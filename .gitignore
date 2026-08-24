@@ -1,0 +1,59 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Distribution / packaging
+dist/
+build/
+*.egg-info/
+*.egg
+
+# Virtual environments
+venv/
+.venv/
+env/
+/omni
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Testing
+seedtts_testset/
+.pytest_cache/
+.coverage
+htmlcov/
+*.wav
+
+# Logs
+*.log
+*.txt
+output.wav
+
+# OS
+.DS_Store
+Thumbs.db
+.ruff_cache/
+uv.lock
+results/
+.humanize/
+.benchmark-data/
+
+.tune-runs/
+.eval-runs/
+benchmarks/eval/*.edit.lock
+asr_seedtts_results.json
+.claude/*
+!.claude/skills/
+/core
+
+/task.md
+/test_minimax_music3.py
+/test_minimax_music3_acoustic.py
+
+# XPU installer lock/backup
+.pyproject.xpu.lock
+.pyproject.cuda.bak
