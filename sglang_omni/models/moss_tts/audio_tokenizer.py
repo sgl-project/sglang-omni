@@ -2344,7 +2344,7 @@ class MossAudioTokenizerVocoder(MossAudioTokenizerStreamingModule):
         # including FP32 LayerNorm. Casting decoder weights/inputs to BF16
         # alone changes streaming PCM.
         autocast_enabled = (
-            codes.device.type == "cuda"
+            codes.device.type in ("cuda", "xpu")
             and self.compute_dtype in (torch.float16, torch.bfloat16)
         ) or (codes.device.type == "cpu" and self.compute_dtype is torch.bfloat16)
         hidden = self.quantizer.decode_codes(codes).to(
