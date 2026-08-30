@@ -7,6 +7,7 @@ import importlib
 from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING
 
+import torch
 from sglang.srt.server_args import ServerArgs
 
 from sglang_omni.model_runner.model_worker import ModelWorker
@@ -19,6 +20,7 @@ from sglang_omni.models.moss_tts_local import stages as moss_local_stages
 from sglang_omni.models.moss_tts_local.request_builders import (
     MossTTSLocalSGLangRequestData,
 )
+from sglang_omni.platforms import current_platform
 from sglang_omni.proto.request import StagePayload
 from sglang_omni.scheduling.bootstrap import InfrastructureOptions
 from sglang_omni.scheduling.engine_factory import (
@@ -91,7 +93,7 @@ class MossTtsLocalEngineBuilder(TtsEngineBuilder[MossTTSLocalSGLangRequestData])
         defaults: GenerationDefaults = {
             "max_running_requests": 16,
             "dtype": dtype,
-            "disable_cuda_graph": False,
+            "disable_cuda_graph": current_platform.is_xpu(),
             "cuda_graph_backend_prefill": CudaGraphBackend.FULL,
             # note (Zhang Yiyang): Keep the measured buckets to bound prefill capture time and memory.
             "cuda_graph_bs_prefill": [64, 128, 256, 512],
@@ -103,9 +105,8 @@ class MossTtsLocalEngineBuilder(TtsEngineBuilder[MossTTSLocalSGLangRequestData])
             "trust_remote_code": True,
         }
         if self.total_gpu_memory_fraction is None:
-            defaults["mem_fraction_static"] = (
-                0.6 if moss_local_stages.torch.cuda.device_count() > 1 else 0.5
-            )
+            device_module = torch.get_device_module(current_platform.device_type)
+            defaults["mem_fraction_static"] = 0.6 if device_module.device_count() > 1 else 0.5
         else:
             pass
         return defaults
