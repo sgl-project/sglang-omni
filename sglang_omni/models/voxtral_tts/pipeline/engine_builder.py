@@ -84,7 +84,7 @@ class VoxtralTtsEngineBuilder(TtsEngineBuilder[VoxtralSGLangRequestData]):
             "disable_cuda_graph": is_xpu,
             "disable_overlap_schedule": True,
             "model_config_parser": VOXTRAL_CONFIG_PARSER,
-            "enable_torch_compile": not is_xpu,
+            "enable_torch_compile": not (is_xpu or current_platform.is_cpu()),
             "mem_fraction_static": 0.85,
             "max_prefill_tokens": 8192,
             "sampling_backend": "pytorch",
