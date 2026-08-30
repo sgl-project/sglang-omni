@@ -731,6 +731,7 @@ def test_voxtral_forward_returns_graph_compatible_logits() -> None:
 def test_voxtral_generation_reenables_cuda_graph_after_bootstrap(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from sglang_omni import platforms
     from sglang_omni.models.voxtral_tts import model_runner as model_runner_mod
     from sglang_omni.models.voxtral_tts import request_builders
     from sglang_omni.models.voxtral_tts.pipeline import stages
@@ -744,6 +745,7 @@ def test_voxtral_generation_reenables_cuda_graph_after_bootstrap(
     init_graph_calls: list[bool] = []
 
     acoustic_graph_sizes: list[list[int]] = []
+    monkeypatch.setattr(platforms.current_platform, "is_cpu", lambda: False)
 
     class FakeModel:
         def init_acoustic_graphs(self, batch_sizes) -> None:
