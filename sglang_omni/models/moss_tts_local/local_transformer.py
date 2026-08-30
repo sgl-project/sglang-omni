@@ -74,6 +74,12 @@ else:
     pass
 
 
+def linear_in_weight_dtype(
+    linear: nn.Linear, hidden_states: torch.Tensor
+) -> torch.Tensor:
+    return linear(hidden_states.to(dtype=linear.weight.dtype))
+
+
 def rotate_half_interleaved(x: torch.Tensor) -> torch.Tensor:
     """Interleaved-pair rotation: [x0, x1, x2, x3, ...] -> [-x1, x0, -x3, x2, ...]."""
     even = x[..., ::2]
@@ -88,7 +94,8 @@ class MossTTSLocalMLP(nn.Module):
         self.fc_out = nn.Linear(inner_size, hidden_size)
 
     def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
-        return self.fc_out(F.silu(self.fc_in(hidden_states)))
+        hidden_states = linear_in_weight_dtype(self.fc_in, hidden_states)
+        return linear_in_weight_dtype(self.fc_out, F.silu(hidden_states))
 
 
 class MossTTSLocalAttention(nn.Module):
@@ -222,7 +229,7 @@ class MossTTSLocalTransformer(nn.Module):
         x = hidden_states
         for layer_idx, block in enumerate(self.h):
             normed = block.ln_1(x)
-            qkv = block.attn.c_attn(normed)
+            qkv = linear_in_weight_dtype(block.attn.c_attn, normed)
             key_cache, value_cache = self.kv_cache[layer_idx]
             if (
                 triton is not None
@@ -270,6 +277,6 @@ class MossTTSLocalTransformer(nn.Module):
                 value_cache[:batch_size, :, : position + 1],
             )
             attn_out = attn_out.squeeze(2).reshape(batch_size, self.hidden_size)
-            x = x + block.attn.c_proj(attn_out)
+            x = x + linear_in_weight_dtype(block.attn.c_proj, attn_out)
             x = x + block.mlp(block.ln_2(x))
         return self.ln_f(x)
