@@ -21,6 +21,7 @@ from sglang_omni.models.voxtral_tts import request_builders
 from sglang_omni.models.voxtral_tts.model_runner import VoxtralTTSModelRunner
 from sglang_omni.models.voxtral_tts.pipeline import stages as voxtral_stages
 from sglang_omni.models.voxtral_tts.request_builders import VoxtralSGLangRequestData
+from sglang_omni.platforms import current_platform
 from sglang_omni.proto.request import StagePayload
 from sglang_omni.scheduling.engine_factory import (
     GenerationDefaults,
@@ -80,7 +81,7 @@ class VoxtralTtsEngineBuilder(TtsEngineBuilder[VoxtralSGLangRequestData]):
             "disable_cuda_graph": False,
             "disable_overlap_schedule": True,
             "model_config_parser": VOXTRAL_CONFIG_PARSER,
-            "enable_torch_compile": True,
+            "enable_torch_compile": not current_platform.is_cpu(),
             "mem_fraction_static": 0.85,
             "max_prefill_tokens": 8192,
             "sampling_backend": "pytorch",
