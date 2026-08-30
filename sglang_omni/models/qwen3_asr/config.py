@@ -37,6 +37,7 @@ QWEN3_ASR_TORCH_MPS_MAX_AUDIO_SECONDS = 60.0
 class Qwen3ASRFactoryArgs(FactoryArgs):
     """Qwen3-ASR's own constructor knobs, typed like the shared ones."""
 
+    enable_encoder_cuda_graph: bool | None = None
     enable_pre_lm_encoder: bool | None = None
     pre_lm_cache_max_entries: int | None = Field(default=None, ge=1)
     pre_lm_cache_size_bytes: int | None = Field(default=None, ge=1)
@@ -100,6 +101,11 @@ class Qwen3ASRPipelineConfig(PipelineConfig):
             terminal=True,
         )
     ]
+
+    def stage_factory_kwargs(self, stage_name: str) -> dict[str, object]:
+        if stage_name == "asr" and current_platform.is_cpu():
+            return {"enable_encoder_cuda_graph": False}
+        return super().stage_factory_kwargs(stage_name)
 
     def resolved_env_defaults(self) -> dict[str, str]:
         # Set before worker startup: torch_npu caches its Host queue settings.
