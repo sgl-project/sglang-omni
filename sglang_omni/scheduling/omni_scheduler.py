@@ -1697,8 +1697,8 @@ class OmniScheduler(Generic[RequestDataT]):
         """Drain inbox on rank 0 and broadcast scheduler inputs to TP followers."""
         if self.is_entry_rank:
             # note (ratish): only this rank reads the clock.
-            # note (Richard Wang): TP above 1 broadcasts the abort in this pass. TP1
-            # applies it now because an off-thread abort can drain it past this pass.
+            # note (Richard Wang): TP above 1 broadcasts the abort in this pass.
+            # TP1 applies it immediately on the scheduler thread.
             for timeout_abort in self.poll_request_timeout_aborts():
                 if timeout_abort.rid in self.aborted_request_ids:
                     continue
@@ -4706,13 +4706,11 @@ class OmniScheduler(Generic[RequestDataT]):
                 self.pending_results[request_id].cancel()
                 return
             elif self.scheduler_thread_id != threading.get_ident() and (
-                self.enable_overlap
-                or (
-                    self.scheduler_thread_id is not None
-                    and (bridge is not None or self.tp_size > 1)
-                )
+                self.enable_overlap or self.scheduler_thread_id is not None
             ):
                 if self.is_entry_rank:
+                    # note (Richard Wang): every TP rank must drop a request in the same pass.
+                    # note (Shuo_O): TP1 can hold requests outside every queue during selection.
                     # note (zhumengzhiren): Block replay now, but leave decode cleanup to the same broadcast step on every rank.
                     if self.queued_result_aborts is None:
                         self.queued_result_aborts = set()
