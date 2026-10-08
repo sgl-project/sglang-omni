@@ -92,3 +92,10 @@ def test_higgs_result_adapter_reads_output_code_buffer() -> None:
 
     assert result.data["output_codes_delayed"] == [[1, 2, 3], [4, 5, 6]]
     assert result.data["completion_tokens"] == 2
+
+
+def test_request_data_asks_the_scheduler_to_enforce_limits() -> None:
+    """Without this flag validate_input_length never runs for this model."""
+    from sglang_omni.models.higgs_tts.request_builders import HiggsSGLangRequestData
+
+    assert HiggsSGLangRequestData().enforce_request_limits is True
