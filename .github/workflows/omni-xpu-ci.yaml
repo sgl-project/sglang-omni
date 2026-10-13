@@ -106,6 +106,10 @@ jobs:
               - 'tests/unit_test/fishaudio_drama3/**'
               - 'tests/unit_test/qwen3_asr/**'
               - 'tests/unit_test/flashhead/test_flashhead_model.py'
+              - 'tests/unit_test/relay/test_level_zero_ipc_relay.py'
+              - 'tests/unit_test/relay/test_level_zero_ipc_validation.py'
+              - 'tests/unit_test/platforms/test_xpu_dlpack.py'
+              - 'tests/unit_test/fixtures/level_zero_pair.py'
               - 'pyproject_xpu.toml'
               - 'scripts/xpu/**'
               - 'docker/xpu.Dockerfile'
@@ -350,7 +354,10 @@ jobs:
               tests/unit_test/nemotron3_5_asr/test_model_runner.py \
               tests/unit_test/fishaudio_drama3/test_gdn_prefill_graph.py \
               tests/unit_test/qwen3_asr/test_encoder_cuda_graph.py \
-              tests/unit_test/flashhead/test_flashhead_model.py -v -x
+              tests/unit_test/flashhead/test_flashhead_model.py \
+              tests/unit_test/relay/test_level_zero_ipc_relay.py \
+              tests/unit_test/relay/test_level_zero_ipc_validation.py \
+              tests/unit_test/platforms/test_xpu_dlpack.py -v -x
 
       - name: Run model tests
         if: needs.preflight.outputs.intel_xpu_test_paths != ''
