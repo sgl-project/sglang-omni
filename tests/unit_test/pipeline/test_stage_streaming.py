@@ -7,14 +7,20 @@ import queue
 from collections.abc import Mapping
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 import torch
 
 import sglang_omni.platforms as platforms
 from sglang_omni.comm import stage_io
-from sglang_omni.comm.data_ref import DataKind, DataRef, TransportKind
+from sglang_omni.comm.data_ref import (
+    BackendRef,
+    DataKind,
+    DataLayout,
+    DataRef,
+    TransportKind,
+)
 from sglang_omni.comm.engine import CommEngine
 from sglang_omni.pipeline.control_plane import deserialize_message, serialize_message
 from sglang_omni.pipeline.local_dispatch import LocalStageDispatcher, LocalStreamChunk
@@ -1853,3 +1859,51 @@ def test_stream_on_sent_runs_after_send_and_skips_aborted_requests() -> None:
         assert [msg.request_id for msg in control_plane.streams] == ["req-live"]
 
     asyncio.run(run())
+
+
+def test_a_stream_chunk_sent_event_names_the_transport_that_carried_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    events: list[dict] = []
+    now_ns = [100]
+    monkeypatch.setattr(
+        "sglang_omni.pipeline.stage.runtime._emit_event",
+        lambda **kwargs: events.append(kwargs),
+    )
+    monkeypatch.setattr(stage_runtime_module.time, "time_ns", lambda: now_ns[0])
+
+    async def send_over_shm(**kwargs) -> DataRef:
+        now_ns[0] = 200
+        return DataRef(
+            version=1,
+            kind=DataKind.STREAM_CHUNK,
+            object_id="chunk-0",
+            transport=TransportKind.SHM,
+            layout=DataLayout.RAW_TENSOR,
+            buffer=BackendRef(transport=TransportKind.SHM, info={}, length=16),
+        )
+
+    async def run() -> None:
+        sender = make_stage(
+            name="talker_ar", endpoints={"code2wav": "inproc://code2wav"}
+        )
+        sender.active_requests.add("req-a")
+        monkeypatch.setattr(
+            sender.comm.router,
+            "relay_for_stream",
+            lambda target, data, metadata: (TransportKind.LEVEL_ZERO_IPC, Mock()),
+        )
+        monkeypatch.setattr(sender.comm, "send_stream_chunk", send_over_shm)
+        hidden = torch.zeros(
+            BATCHED_STREAM_CHUNK_BYTES_LIMIT // 4 + 1, dtype=torch.float32
+        )
+
+        await sender.send_stream_to_target(
+            "req-a", hidden, "code2wav", {"modality": "audio_codes"}
+        )
+
+    asyncio.run(run())
+
+    (sent,) = [e for e in events if e["event_name"] == "stage_stream_chunk_sent"]
+    assert sent["metadata"]["transport"] == "shm"
+    assert sent["timestamp_ns"] == 100
