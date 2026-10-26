@@ -478,6 +478,7 @@ def create_code2wav_executor(
     enable_flow_cuda_graph: bool,
     flow_cuda_graph_capture_shapes: tuple[tuple[int, int], ...],
     packed_dit_cuda_graph_capture_shapes: tuple[tuple[int, int], ...],
+    n_timesteps: int,
     hift_cuda_graph_capture_shapes: tuple[tuple[int, int], ...] = (),
 ) -> SimpleScheduler[StagePayload, StagePayload]:
     model = MiniCPMOCode2Wav(
@@ -495,6 +496,7 @@ def create_code2wav_executor(
         flow_cuda_graph_capture_shapes=flow_cuda_graph_capture_shapes,
         packed_dit_cuda_graph_capture_shapes=packed_dit_cuda_graph_capture_shapes,
         hift_cuda_graph_capture_shapes=hift_cuda_graph_capture_shapes,
+        n_timesteps=n_timesteps,
     )
 
     def codec_token_cost(payload: StagePayload) -> int:
