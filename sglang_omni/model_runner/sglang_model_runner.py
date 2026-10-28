@@ -10,9 +10,15 @@ from threading import Lock
 import torch
 from sglang.srt.configs.draft_parallel import DraftParallelLayout
 from sglang.srt.configs.model_config import ModelConfig
+from sglang.srt.distributed.parallel_state import get_tp_group
 from sglang.srt.layers.radix_attention import RadixAttention
 from sglang.srt.mem_cache.kv_cache_configurator import KVCacheConfigurator
 from sglang.srt.model_executor.cuda_graph_config import Backend as CudaGraphBackend
+from sglang.srt.model_executor.cuda_graph_config import (
+    Phase,
+    check_cuda_graph_backend,
+    with_phase,
+)
 from sglang.srt.model_executor.forward_batch_info import ForwardBatch, PPProxyTensors
 from sglang.srt.model_executor.forward_context import ForwardContext, forward_context
 from sglang.srt.model_executor.graph_memory_usage import (
@@ -33,7 +39,13 @@ from sglang.srt.model_executor.runner.eager_runner import EagerRunner
 from sglang.srt.model_executor.runner.prefill_cuda_graph_runner import (
     PrefillCudaGraphRunner,
 )
-from sglang.srt.runtime_context import get_exec, get_flags, get_parallel, get_schedule
+from sglang.srt.runtime_context import (
+    get_context,
+    get_exec,
+    get_flags,
+    get_parallel,
+    get_schedule,
+)
 from sglang.srt.server_args import ServerArgs
 from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
 from sglang.srt.utils import get_available_gpu_memory
@@ -643,6 +655,32 @@ class SGLModelRunner(ModelRunner):
             pass
         install_prefill_runner_dispatch()
 
+        if (
+            capture_decode_cuda_graph
+            and not check_cuda_graph_backend(Phase.DECODE, CudaGraphBackend.DISABLED)
+            and self.device == current_platform.device_type
+            and get_parallel().tp_size > 1
+            and not current_platform.graph_capture_records_collectives(get_tp_group())
+        ):
+            logger.warning(
+                "Collectives captured in a device graph do not replay on this install "
+                "(on XPU: oneCCL older than 2022.1.2); serving decode eagerly"
+            )
+            capture_decode_cuda_graph = False
+            cuda_graph_config = get_exec().graph.cuda_graph_config
+            if cuda_graph_config is not None:
+                get_context().override(
+                    "omni-collective-capture-probe",
+                    cuda_graph_config=with_phase(
+                        cuda_graph_config,
+                        Phase.DECODE,
+                        backend=CudaGraphBackend.DISABLED,
+                    ),
+                )
+            else:
+                pass
+        else:
+            pass
         result = super().init_cuda_graphs(capture_decode_cuda_graph)
         if self.token_to_kv_pool.post_capture_active:
             self.post_capture_resize_kv_pool()

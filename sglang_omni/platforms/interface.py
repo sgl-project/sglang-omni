@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Protocol, TypedDict
 
 import torch
 from sglang.srt.arg_groups.model_override_base import resolved_view
+from sglang.srt.distributed.parallel_state import GroupCoordinator
 from sglang.srt.platforms.device_mixin import DeviceMixin
 
 from sglang_omni.utils.gpu_memory import narrow_visible_devices
@@ -340,6 +341,10 @@ class OmniPlatform(DeviceMixin):
     def get_stream_priority(self, requested_priority: int) -> int:
         """The priority a stream requested at requested_priority is created at."""
         return requested_priority
+
+    def graph_capture_records_collectives(self, group: GroupCoordinator) -> bool:
+        """Whether collectives issued on group during a graph capture run on replay."""
+        return True
 
     def get_torch_profiler(self) -> TorchProfiler:
         from sglang_omni.profiler.torch_profiler import TorchProfiler
