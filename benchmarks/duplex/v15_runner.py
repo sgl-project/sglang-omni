@@ -110,6 +110,7 @@ def postprocess_variant(
         "violations": case_report["violations"],
         "admission_denials": case_report["metrics"]["admission_denials"],
         "admission_rejections": case_report["metrics"]["admission_rejections"],
+        "end_wait": case_report["end_wait"],
     }
     # The admission counts reach the parent even when the report or the audio fails.
     try:
@@ -343,6 +344,7 @@ async def run_samples(
                 "qualified": False,
                 "errors": list(sample.errors),
                 "violations": [],
+                "end_wait": None,
                 "source": {
                     "file": sample.paths.get(source_key),
                     "sha256": sample.sha256.get(source_key),
@@ -609,6 +611,7 @@ async def run_samples(
                         "admission_denials": case_report["admission_denials"],
                         "admission_rejections": case_report["admission_rejections"],
                     }
+                    variant_state["end_wait"] = case_report["end_wait"]
                     if playout_report is None:
                         logger.error(
                             f"variant {sample_record['id']}/{variant} failed: "

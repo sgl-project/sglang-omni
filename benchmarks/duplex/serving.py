@@ -306,6 +306,12 @@ def summarize_level(run_dir: Path, playback_reserve_s: float) -> dict[str, JsonV
         variant_state.get("failure_kind") == "admission_rejected"
         for variant_state in attempted
     )
+    # Note (wenyao): Runs recorded before --end-wait carry no end_wait state.
+    end_wait_closes = [
+        variant_state["end_wait"]
+        for variant_state in attempted
+        if variant_state.get("end_wait") is not None
+    ]
     # note (jeffro): a native reply comes out one unit per input unit, so its
     # real-time factor tracks the input pace.
     real_time_factor = (
@@ -362,6 +368,10 @@ def summarize_level(run_dir: Path, playback_reserve_s: float) -> dict[str, JsonV
         "session_admission_rejection_events": session_admission_rejection_events,
         "admission_denial_events": http_admission_denial_events
         + session_admission_rejection_events,
+        "sessions_closed_at_end_wait": len(end_wait_closes),
+        "replies_open_at_end_wait": sum(
+            len(end_wait["open_response_ids"]) for end_wait in end_wait_closes
+        ),
         "input_pacing_violations": load["input_pacing_violations"],
         "units_expected": units_expected,
         "units_missed": units_missed,
