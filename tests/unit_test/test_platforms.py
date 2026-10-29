@@ -650,3 +650,12 @@ def test_non_rocm_platforms_return_empty_attention_defaults_without_probing_gpu(
 
     assert defaults == {}
     assert queried_gpu_ids == []
+
+
+@pytest.mark.parametrize(
+    "tp_size, expected", [(1, "intel_xpu"), (4, "intel_xpu"), (8, None)]
+)
+def test_xpu_thinker_attention_backend_keeps_triton_at_tp8(
+    tp_size: int, expected: str | None
+) -> None:
+    assert XPUOmniPlatform().get_thinker_attention_backend(tp_size) == expected

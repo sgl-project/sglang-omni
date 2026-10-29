@@ -62,6 +62,12 @@ class XPUOmniPlatform(XpuDeviceMixin, OmniPlatform):
         # models; torch_native makes SGLang disable both graph phases.
         return "torch_native"
 
+    def get_thinker_attention_backend(self, tp_size: int) -> str | None:
+        if tp_size <= 4:
+            return "intel_xpu"
+        else:
+            return None
+
     def get_fused_qk_norm_rope_with_cos_sin_cache(self):
         try:
             from sgl_kernel import fused_inplace_qknorm_rope
