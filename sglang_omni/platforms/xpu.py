@@ -161,6 +161,9 @@ class XPUOmniPlatform(XpuDeviceMixin, OmniPlatform):
         # Note (siju): Level Zero faults appending a graph whose pages were remapped.
         return False
 
+    def supports_async_device_to_host_copy(self) -> bool:
+        return False
+
     def graph_capture_records_collectives(self, group: GroupCoordinator) -> bool:
         if group.world_size == 1:
             return True
