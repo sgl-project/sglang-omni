@@ -346,6 +346,10 @@ class OmniPlatform(DeviceMixin):
         """Whether collectives issued on group during a graph capture run on replay."""
         return True
 
+    def supports_async_device_to_host_copy(self) -> bool:
+        """Whether a non_blocking copy into pinned host memory returns before queued work."""
+        return True
+
     def get_torch_profiler(self) -> TorchProfiler:
         from sglang_omni.profiler.torch_profiler import TorchProfiler
 

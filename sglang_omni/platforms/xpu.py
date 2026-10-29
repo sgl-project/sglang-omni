@@ -148,6 +148,9 @@ class XPUOmniPlatform(XpuDeviceMixin, OmniPlatform):
         # oneDNN ops segfault on a priority -1 stream and raise on a priority 1 stream.
         return XPU_DEFAULT_STREAM_PRIORITY
 
+    def supports_async_device_to_host_copy(self) -> bool:
+        return False
+
     def graph_capture_records_collectives(self, group: GroupCoordinator) -> bool:
         if group.world_size == 1:
             return True
