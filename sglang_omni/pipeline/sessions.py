@@ -1137,6 +1137,16 @@ class CoordinatorSessions:
                 return
         else:
             pass
+        # Note (wenyao): A control already sent to an owner, such as a returned turn.done, finishes there before that owner closes; control_session stops it before the next owner.
+        while session.control_barriers:
+            session.wake.clear()
+            try:
+                await asyncio.wait_for(
+                    session.wake.wait(),
+                    max(0, cleanup_deadline_s - asyncio.get_running_loop().time()),
+                )
+            except asyncio.TimeoutError:
+                break
         session.pending.clear()
         session.pending_count = session.pending_bytes = 0
         unconfirmed = list(session.opened)
