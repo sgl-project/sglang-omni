@@ -5,6 +5,7 @@ import json
 import logging
 from array import array
 from dataclasses import dataclass, field, replace
+from functools import partial
 from hashlib import sha256
 from itertools import compress
 
@@ -29,6 +30,7 @@ from sglang_omni.models.minicpm_o.native_config import (
     MiniCPMODuplexSampling,
     MiniCPMODuplexWindow,
 )
+from sglang_omni.models.minicpm_o.realtime_warmup import warm_up_minicpm_session
 from sglang_omni.models.minicpm_o.routing import THINKER_STAGE
 from sglang_omni.models.minicpm_o.special_tokens import (
     DELEGATE_SPECIAL_TOKENS,
@@ -1068,30 +1070,33 @@ def build_realtime_deployment(
             atomic_consumption=True,
         )
 
-    return RealtimeDeployment(
-        Capabilities(
-            native_unit_ms=UNIT_MS,
-            output_sample_rate_hz=OUTPUT_SAMPLE_RATE,
-            output_modalities=("audio", "text"),
-            input_modalities=("audio", "image"),
-            image_frames_per_unit=tuple(
-                min(
-                    config.vision.max_frames_per_unit,
-                    config.vision.max_tiles_per_unit
-                    // (1 if slices == 1 else slices + 1),
-                )
-                for slices in range(1, config.vision.max_slice_nums_limit + 1)
-            ),
-            default_max_slice_nums=config.vision.max_slice_nums,
-            tail_policy="pad",
-            supports_natural_finish=True,
-            supports_reference_audio=True,
-            supports_truncate=True,
-            supports_cancel=True,
-            sampling_parameters=tuple(MiniCPMODuplexSampling.model_fields),
-            function_names=(DELEGATE_FUNCTION_NAME,),
+    capabilities = Capabilities(
+        native_unit_ms=UNIT_MS,
+        output_sample_rate_hz=OUTPUT_SAMPLE_RATE,
+        output_modalities=("audio", "text"),
+        input_modalities=("audio", "image"),
+        image_frames_per_unit=tuple(
+            min(
+                config.vision.max_frames_per_unit,
+                config.vision.max_tiles_per_unit
+                // (1 if slices == 1 else slices + 1),
+            )
+            for slices in range(1, config.vision.max_slice_nums_limit + 1)
         ),
+        default_max_slice_nums=config.vision.max_slice_nums,
+        tail_policy="pad",
+        supports_natural_finish=True,
+        supports_reference_audio=True,
+        supports_truncate=True,
+        supports_cancel=True,
+        sampling_parameters=tuple(MiniCPMODuplexSampling.model_fields),
+        function_names=(DELEGATE_FUNCTION_NAME,),
+    )
+    limits = runtime_limits_for_pipeline(config)
+    return RealtimeDeployment(
+        capabilities,
         factory,
-        limits=runtime_limits_for_pipeline(config),
+        limits=limits,
         max_connections=config.max_sessions,
+        warmup=partial(warm_up_minicpm_session, capabilities, factory, limits),
     )
