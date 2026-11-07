@@ -3,7 +3,9 @@
 returns is checked by transcribing it with qwen3_asr_server.
 
     NATIVE_RUNTIME_BIN=<dir with the servers> CI_DATA_ROOT=<provisioned root> \
-        python -m pytest sglang_omni_mlx/native/ci/test_qwen3_tts_tts_api.py
+        python -m pytest sglang_omni_mlx/native/ci/test_qwen3_tts_api.py
+
+Use -k 1.7B to run only the larger checkpoint's synthesis tests.
 """
 
 from __future__ import annotations
@@ -16,11 +18,10 @@ import socket
 import time
 import wave
 from collections.abc import Iterator
-from pathlib import Path
 
 import numpy as np
 import pytest
-from test_server_api import DATA_ROOT, RUNTIME_BIN, Server
+from test_server_api import DATA_ROOT, RUNTIME_BIN, Server, model_directory
 
 pytestmark = pytest.mark.skipif(
     not RUNTIME_BIN or not DATA_ROOT, reason="set NATIVE_RUNTIME_BIN and CI_DATA_ROOT"
@@ -48,16 +49,20 @@ MAX_REQUEST_BODY_BYTES = 1024 * 1024
 CANCEL_SECONDS = 8.0
 
 
-def qwen3_tts_directory() -> Path:
-    return Path(DATA_ROOT) / "models" / QWEN3_TTS_REPO.replace("/", "_")
+custom_voice_sizes = pytest.mark.parametrize(
+    "qwen3_tts_server",
+    [QWEN3_TTS_REPO, "mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-bf16"],
+    ids=["0.6B", "1.7B"],
+    indirect=True,
+)
 
 
-@pytest.fixture(scope="module")
-def qwen3_tts_server() -> Iterator[Server]:
+@pytest.fixture(scope="module", params=[QWEN3_TTS_REPO], ids=["0.6B"])
+def qwen3_tts_server(request: pytest.FixtureRequest) -> Iterator[Server]:
     running = Server(
         "qwen3_tts_server",
         "qwen3_tts",
-        qwen3_tts_directory(),
+        model_directory(request.param),
         (
             "--max-queued-requests",
             str(MAX_QUEUED_REQUESTS),
@@ -183,6 +188,7 @@ def word_errors(reference: list[str], hypothesis: list[str]) -> int:
     return distances[-1]
 
 
+@custom_voice_sizes
 def test_qwen3_tts_wav_speaks_its_input(
     qwen3_tts_server: Server, asr_server: Server
 ) -> None:
@@ -215,6 +221,7 @@ def test_qwen3_tts_wav_speaks_its_input(
     assert word_errors(words(SENTENCE), heard) <= MAX_WORD_ERRORS, heard
 
 
+@custom_voice_sizes
 def test_qwen3_tts_streams_pcm_while_it_speaks(
     qwen3_tts_server: Server, asr_server: Server
 ) -> None:
@@ -443,6 +450,7 @@ def test_qwen3_tts_seed_repeats_its_audio(qwen3_tts_server: Server) -> None:
     assert other[2] != first[2]
 
 
+@custom_voice_sizes
 def test_qwen3_tts_streamed_pcm_matches_whole_pcm(qwen3_tts_server: Server) -> None:
     """A generated frame with first codec ID 0 used to shorten whole audio."""
     body = {
@@ -536,7 +544,7 @@ def test_qwen3_tts_rejects_another_model_than_its_chosen_name() -> None:
     named_server = Server(
         "qwen3_tts_server",
         "qwen3_tts",
-        qwen3_tts_directory(),
+        model_directory(QWEN3_TTS_REPO),
         ("--model-name", CHOSEN_MODEL_NAME),
     )
     try:

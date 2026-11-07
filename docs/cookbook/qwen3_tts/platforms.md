@@ -30,7 +30,9 @@ The 0.6B and 1.7B files intentionally have separate `mem_fraction_static` starti
 
 ## Apple Silicon (Native MLX)
 
-`qwen3_tts_server` from the native MLX runtime (`sglang_omni_mlx/native`) serves the CustomVoice `/v1/audio/speech` API on an Apple Silicon Mac, from the bf16 [`mlx-community/Qwen3-TTS-12Hz-0.6B-CustomVoice-bf16`](https://huggingface.co/mlx-community/Qwen3-TTS-12Hz-0.6B-CustomVoice-bf16) checkpoint, as one C++ process without CUDA, PyTorch or Python.
+`qwen3_tts_server` serves `/v1/audio/speech` on Apple Silicon from the [0.6B](https://huggingface.co/mlx-community/Qwen3-TTS-12Hz-0.6B-CustomVoice-bf16) and [1.7B](https://huggingface.co/mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-bf16) CustomVoice BF16 checkpoints. The native MLX server runs as one C++ process without CUDA, PyTorch or Python.
+
+Build the runtime and start the 0.6B server.
 
 ```bash
 sglang_omni_mlx/native/scripts/build_runtime.sh ~/omni-runtime
@@ -40,6 +42,16 @@ hf download mlx-community/Qwen3-TTS-12Hz-0.6B-CustomVoice-bf16 \
 
 ~/omni-runtime/bin/qwen3_tts_server --model-path qwen3-tts-0.6b-customvoice \
   --model-name Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice --port 8000
+```
+
+For 1.7B, use the same runtime with the following checkpoint and model name.
+
+```bash
+hf download mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-bf16 \
+  --revision 52f4770fd9726457eae3d3b6aa92047a25a10776 --local-dir qwen3-tts-1.7b-customvoice
+
+~/omni-runtime/bin/qwen3_tts_server --model-path qwen3-tts-1.7b-customvoice \
+  --model-name Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice --port 8000
 ```
 
 The [CustomVoice request](../../basic_usage/tts.md#curl) works with the native model ID substituted, with the same speakers, `language` values, sampling defaults (`max_new_tokens` 2048), `stage_params.tts_engine` overrides and prompt: the whole text is in the prompt, as the CUDA server's CustomVoice requests are. The native server differs from the CUDA server in that:
@@ -53,5 +65,7 @@ The [CustomVoice request](../../basic_usage/tts.md#curl) works with the native m
 - Requests run one at a time and `--max-queued-requests` (default 2) more wait; the rest get 503, and `/health` shows the queue.
 - A request not finished `--request-timeout-s` (default 600) seconds after it arrives, time in the queue included, is cancelled: it returns 504, or its stream ends early. A client that disconnects cancels its request.
 - A request body over 1 MiB returns 413.
+
+### Original 0.6B measurements
 
 Measured on an Apple M5 MacBook (24 GB), warm: 0.46 s from launch to a healthy `/health`, 0.22 s (p50) to the first streamed audio, real-time factor 0.50 over 17 requests, and a peak memory footprint of 5.6 GB for a 5 s utterance and 13.2 GB for a 20 s one. The peak is the speech decoder's float32 upsampling over a 300-frame chunk, as in mlx-audio. Transcribed back with Qwen3-ASR-0.6B, 10 English sentences give 0% WER and 5 Chinese sentences 0% CER. With the same seed and MLX build, its audio codes are bit-identical to mlx-audio 0.5.8's Qwen3-TTS on all 22 requests compared, in both the CUDA server's prompt layout and mlx-audio's own; so is its 16-bit PCM up to 72 frames (5.8 s), beyond which the decoder's 72-frame sliding window, which the CUDA vocoder applies and mlx-audio does not, changes the samples. Mac CI checks six seeded requests' codes (English, Chinese, Japanese, Korean, the Beijing dialect speaker, and a `max_new_tokens` cap) against `sglang_omni_mlx/native/ci/model_golden/qwen3-tts-12hz-0.6b-customvoice.json`.
