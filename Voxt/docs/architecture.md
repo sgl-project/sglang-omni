@@ -103,7 +103,7 @@ github.com/sgl-project/sglang-omni/Voxt
 │   │                     templates/{en,zh-Hans}; golden prompts; Untranslated, ParseAnswer;
 │   │                     long speech in pieces (Pieces, BuildParts, JoinParts)
 │   ├── deliver/          the insert transaction: textio.focus, then textio.paste or the answer card
-│   ├── historyapi/       other programs reading the history: the exported fields (Row), its renderers, the Unix-socket server and client (`Voxt history`, docs/history-access.md)  (store)
+│   ├── historyapi/       other programs reading the history: the exported fields (Row), its renderers, the Unix-socket server and client (loopback TCP on Windows; `Voxt history`, docs/history-access.md)  (store)
 │   ├── dictapi/          `Voxt dictionary import`: the command sends a file to the running app over a Unix socket; the app merges it as Dictionary → Import… does and answers with counts
 │   ├── hotkey/           the shortcuts' grammar, bindings for hotkey.configure and the Carbon
 │   │                     fallback, conflict checks, routing an event to an action
