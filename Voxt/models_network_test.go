@@ -38,7 +38,6 @@ func familyValue(t *testing.T, a *app, key string) string {
 // family while VoxtNew follows it, to VoxtNew alone after "Use a different
 // setting for this app"; a custom proxy is checked.
 func TestNetworkDialog(t *testing.T) {
-	skipWindowsActNow(t)
 	a, _, tt := newTestApp(t)
 	a.famStarted = true // familySettingsChanged writes the shared settings
 	addPeer(t, a, dictaID, nil)
@@ -138,7 +137,6 @@ func TestNetworkRejectsProxyPassword(t *testing.T) {
 // TestNetworkUseTheirs: a proxy that differed from the family's at the
 // first start shows "Use theirs" once.
 func TestNetworkUseTheirs(t *testing.T) {
-	skipWindowsActNow(t)
 	a, _, tt := newTestApp(t)
 	a.famStarted = true
 	addPeer(t, a, audioSmithID, nil)
@@ -185,7 +183,6 @@ func TestNetworkUseTheirs(t *testing.T) {
 // one does not count); alone, VoxtNew says nothing of it, though the data
 // still follows the family's files.
 func TestFamilyLinesNeedAnotherApp(t *testing.T) {
-	skipWindowsActNow(t)
 	a, _, tt := newTestApp(t)
 	a.famStarted = true
 	family := []string{"Applies to all apps that use this model library", "Only Voxt uses this setting.", "Use the same setting as the other apps that share this model library",
@@ -242,7 +239,6 @@ func TestFamilyLinesNeedAnotherApp(t *testing.T) {
 // the logs; a new host drops the old host's item, Automatic keeps them
 // for later, and a restart reads them again.
 func TestProxyAuth(t *testing.T) {
-	skipWindowsActNow(t)
 	const password = "Vx-proxy-pw-90417"
 	keys := &memKeys{m: map[string]string{}}
 	useKeys(t, keys)
