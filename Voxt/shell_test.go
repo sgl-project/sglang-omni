@@ -121,7 +121,8 @@ func TestSidebarAndShortcuts(t *testing.T) {
 	// Settings, the System section's last item, opens the dialog over the
 	// page, and is the chosen item while it shows.
 	wantSettings := "/settings/" + a.lastSettings
-	click(t, tt, "Settings")
+	tt.Key(ui.Cmd, ui.KeyComma)
+	frames(tt)
 	if !a.settingsOpen || a.shownPath() != wantSettings || a.router.Path() != "/app-enhancement" || a.nav != settingsPath {
 		t.Fatalf("settings: %v %s over %s, chosen %s; want %s", a.settingsOpen, a.shownPath(), a.router.Path(), a.nav, wantSettings)
 	}
