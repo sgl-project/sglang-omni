@@ -13,6 +13,8 @@ from einops import rearrange
 from torch import nn
 
 from sglang_omni.models.dots_tts.compat import import_dots_tts
+from sglang_omni.utils.cuda_staging import PinnedTransferSlot
+from sglang_omni.utils.device import has_device_streams
 
 if TYPE_CHECKING:
     from dots_tts.modules.backbone.dit_inference import DiTSolver, DiTSolverState
@@ -116,10 +118,8 @@ class DotsTTSFlowHead(nn.Module):
         self.dit_solver: DiTSolver | None = None
         self.tail: DotsTtsAcousticTail | None = None
         self.batched_nfe: int | None = None
-        self.eos_pinned: torch.Tensor | None = None
-        self.eos_event: torch.cuda.Event | None = None
-        self.batched_eos_pinned: torch.Tensor | None = None
-        self.batched_eos_event: torch.cuda.Event | None = None
+        self.eos_transfer_slot: PinnedTransferSlot | None = None
+        self.batched_eos_transfer_slot: PinnedTransferSlot | None = None
         self.batched_eos_host: list[bool] | None = None
         self.batched_eos_pending: int = 0
 
@@ -228,10 +228,7 @@ class DotsTTSFlowHead(nn.Module):
             optimize=optimize,
         )
         self.batched_nfe = int(nfe)
-        self.prepare_batched_eos_staging(
-            int(num_slots),
-            is_cuda=parameter.is_cuda,
-        )
+        self.prepare_batched_eos_staging(int(num_slots), parameter.device)
 
     def validate_request(
         self,
@@ -576,14 +573,24 @@ class DotsTTSFlowHead(nn.Module):
                 .gt(float(eos_threshold))
                 .reshape(())
             )
-            if eos_hit.device.type == "cuda":
-                if self.eos_pinned is None:
-                    self.eos_pinned = torch.zeros((), dtype=torch.bool, pin_memory=True)
-                    self.eos_event = torch.cuda.Event()
+            if has_device_streams(eos_hit.device):
+                if self.eos_transfer_slot is None:
+                    self.eos_transfer_slot = PinnedTransferSlot(
+                        eos_hit.device,
+                        torch.bool,
+                        initial_capacity=1,
+                    )
                 else:
                     pass
-                self.eos_pinned.copy_(eos_hit, non_blocking=True)
-                self.eos_event.record()
+                transfer_slot = self.eos_transfer_slot
+                transfer_slot.view(1).copy_(
+                    eos_hit.to(dtype=torch.bool).reshape(1), non_blocking=True
+                )
+                transfer_slot.record(
+                    torch.get_device_module(eos_hit.device).current_stream(
+                        eos_hit.device
+                    )
+                )
             else:
                 pass
         else:
@@ -631,9 +638,11 @@ class DotsTTSFlowHead(nn.Module):
         )
         if eos_hit is None:
             finished = False
-        elif eos_hit.device.type == "cuda":
-            self.eos_event.synchronize()
-            finished = bool(self.eos_pinned.item())
+        elif has_device_streams(eos_hit.device):
+            transfer_slot = self.eos_transfer_slot
+            assert transfer_slot is not None
+            transfer_slot.synchronize()
+            finished = bool(transfer_slot.view(1)[0].item())
         else:
             finished = bool(eos_hit.item())
         emit = not state.drop_regenerated_prompt_patch
@@ -747,40 +756,36 @@ class DotsTTSFlowHead(nn.Module):
             flags = self.batched_eos_host
             self.batched_eos_host = None
         else:
-            assert self.batched_eos_event is not None
-            assert self.batched_eos_pinned is not None
-            self.batched_eos_event.synchronize()
-            flags = [bool(value) for value in self.batched_eos_pinned[:n].tolist()]
+            transfer_slot = self.batched_eos_transfer_slot
+            assert transfer_slot is not None
+            transfer_slot.synchronize()
+            flags = [bool(value) for value in transfer_slot.view(n).tolist()]
         self.batched_eos_pending = 0
         return flags
 
-    def prepare_batched_eos_staging(self, capacity: int, *, is_cuda: bool) -> None:
-        """Reset pending EOS staging and size the pinned buffer at init."""
+    def prepare_batched_eos_staging(self, capacity: int, device: torch.device) -> None:
+        """Reset pending EOS staging and size the transfer slot at init."""
         self.batched_eos_pending = 0
         self.batched_eos_host = None
-        if not is_cuda or capacity <= 0:
-            self.batched_eos_pinned = None
-            self.batched_eos_event = None
-            return
+        self.batched_eos_transfer_slot = None
+        if has_device_streams(device) and capacity > 0:
+            self.ensure_batched_eos_capacity(capacity, device)
         else:
             pass
-        self.ensure_batched_eos_capacity(capacity, is_cuda=is_cuda)
 
-    def ensure_batched_eos_capacity(self, capacity: int, *, is_cuda: bool) -> None:
-        if not is_cuda or capacity <= 0:
+    def ensure_batched_eos_capacity(self, capacity: int, device: torch.device) -> None:
+        if not has_device_streams(device) or capacity <= 0:
             return
         else:
             pass
-        if (
-            self.batched_eos_pinned is None
-            or int(self.batched_eos_pinned.numel()) < capacity
-        ):
-            self.batched_eos_pinned = torch.zeros(
-                capacity, dtype=torch.bool, pin_memory=True
+        if self.batched_eos_transfer_slot is None:
+            self.batched_eos_transfer_slot = PinnedTransferSlot(
+                device,
+                torch.bool,
+                initial_capacity=capacity,
             )
-            self.batched_eos_event = torch.cuda.Event()
         else:
-            pass
+            self.batched_eos_transfer_slot.ensure_capacity(capacity)
 
     def stage_batched_eos(self, eos_hits: torch.Tensor) -> None:
         if eos_hits.ndim != 1:
@@ -796,17 +801,16 @@ class DotsTTSFlowHead(nn.Module):
             return
         else:
             pass
-        if eos_hits.is_cuda:
-            self.ensure_batched_eos_capacity(
-                n,
-                is_cuda=eos_hits.is_cuda,
-            )
-            assert self.batched_eos_pinned is not None
-            assert self.batched_eos_event is not None
-            self.batched_eos_pinned[:n].copy_(
+        if has_device_streams(eos_hits.device):
+            self.ensure_batched_eos_capacity(n, eos_hits.device)
+            transfer_slot = self.batched_eos_transfer_slot
+            assert transfer_slot is not None
+            transfer_slot.view(n).copy_(
                 eos_hits.to(dtype=torch.bool), non_blocking=True
             )
-            self.batched_eos_event.record()
+            transfer_slot.record(
+                torch.get_device_module(eos_hits.device).current_stream(eos_hits.device)
+            )
             self.batched_eos_host = None
         else:
             self.batched_eos_host = [bool(value) for value in eos_hits.tolist()]
