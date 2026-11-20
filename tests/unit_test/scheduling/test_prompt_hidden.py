@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 import torch
 
+from sglang_omni.scheduling.sglang_backend.prompt_hidden import PromptHiddenStore
 from tests.unit_test.fixtures.prompt_hidden import cuda_prompt_hidden_store
 
 
@@ -39,3 +42,21 @@ def test_a_destroyed_store_leaves_its_rows_free_to_register_again() -> None:
 
     assert int(cudart.cudaHostRegister(rows.data_ptr(), rows.nbytes, 0)) == 0
     assert int(cudart.cudaHostUnregister(rows.data_ptr())) == 0
+
+
+def test_a_cpu_store_reads_back_the_rows_it_staged() -> None:
+    req_to_token = torch.zeros((1, 4), dtype=torch.int32)
+    store = PromptHiddenStore(
+        slot_count=8,
+        hidden_size=2,
+        dtype=torch.float32,
+        req_to_token_pool=SimpleNamespace(req_to_token=req_to_token),
+        device="cpu",
+    )
+    rows = torch.arange(4.0).view(2, 2)
+    store.stage(torch.tensor([3, 5]), rows)
+    store.store_copied(wait=True)
+    req_to_token[0, :2] = torch.tensor([3, 5], dtype=torch.int32)
+
+    assert torch.equal(store.read(0, torch.tensor([0, 1])), rows)
+    store.destroy()

@@ -334,7 +334,9 @@ class Qwen3OmniMoeTalkerSparseMoeBlock(Qwen3OmniMoeThinkerTextSparseMoeBlock):
         hidden_states = hidden_states.view(-1, hidden_dim)
         linear_hidden_states = hidden_states
         linear_dtype = self.shared_expert_gate.weight.dtype
-        if linear_hidden_states.dtype != linear_dtype:
+        # The CPU packed linear dispatches on the input dtype, which must be bf16 or fp16,
+        # and takes an fp32 weight as is, so the input is not cast to the weight's dtype.
+        if linear_hidden_states.dtype != linear_dtype and not current_platform.is_cpu():
             linear_hidden_states = linear_hidden_states.to(dtype=linear_dtype)
         else:
             pass
