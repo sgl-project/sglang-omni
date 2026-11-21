@@ -15,10 +15,17 @@
         "title": "麦克风",
         "ok": false,
         "warn": false,
+<<<<<<< HEAD
         "text": "第一次录音时 macOS 会请求麦克风权限。",
         "kind": "info",
         "action": "现在授权",
         "fix": "microphone"
+=======
+        "text": "没有辅助功能权限时，结果只能复制后由你手动粘贴，右 ⌥ 这类快捷键也无法使用。",
+        "kind": "warn",
+        "action": "打开权限页",
+        "fix": "permissions"
+>>>>>>> d8b8cd7dc (Windows portability for the 2.1.1 test suite)
       }
     ],
     "ready": [
