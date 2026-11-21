@@ -128,6 +128,8 @@
   "Fewer requests; the result is less often ready the moment you stop.": "请求更少；停下时结果已经好的情况更少。",
   "Fewer seams between parts; each part takes longer on a slow model.": "块之间的接缝更少；慢模型每块要更久。",
   "Filters out low hum and evens out the volume before recognition. History keeps the original recording.": "识别前滤除低频嗡声并把音量调匀。历史里仍保存原始录音。",
+  "fn (Auralink's keys)": "fn（和 Auralink 相同）",
+  "fn: matches Auralink and many Voxt 1.x setups. Watch for clashes with the Globe key and input sources.": "fn：与 Auralink 和很多 Voxt 1.x 的设置一致。注意可能与地球键或输入法冲突。",
   "Follow the system": "跟随系统",
   "For a remote language model: how many parts of a long text, or of a meeting's correction and summary, go out together.": "用远程语言模型时，长文的块、会议校对和摘要的请求同时发出几个。",
   "For example: keep the conversation's original tone; use concise sentences; keep English product names in English.": "例如：保留原来的对话语气；句子简洁；英文产品名保持英文。",
