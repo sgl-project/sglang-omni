@@ -431,7 +431,7 @@ func buildModelsDeleteViewState(translator *i18n.Translator, input modelsViewSta
 		state.Shared = &modelSharedDeleteViewState{
 			ID: shared.id, Name: name, ForAll: shared.forAll,
 			RemovePrompt: translator.T("Remove \"%s\" from Voxt?", name),
-			RemoveDetail: translator.N(len(shared.apps), "%s also uses this model, so its files (%s) stay on this Mac.", "%s also use this model, so its files (%s) stay on this Mac.", apps, size),
+			RemoveDetail: i18n.PlatformNFor(translator, len(shared.apps), "%s also uses this model, so its files (%s) stay on this Mac.", "%s also use this model, so its files (%s) stay on this Mac.", "%s also uses this model, so its files (%s) stay on this PC.", "%s also use this model, so its files (%s) stay on this PC.", apps, size),
 			AllPrompt:    translator.T("Delete \"%s\" for all apps?", name), AllDetail: translator.T("%s will need to download it again (%s).", apps, size),
 		}
 	}
