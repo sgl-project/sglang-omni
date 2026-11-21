@@ -185,7 +185,7 @@ func TestRemotePage(t *testing.T) {
 	a.navigate(remotePath)
 	frames(tt)
 	// The groups say where a service runs; their cards carry no label of it.
-	if !has(tt, "On this Mac") || !has(tt, "Online services") || has(tt, "Remote") {
+	if !has(tt, platformText("On this Mac")) || !has(tt, "Online services") || has(tt, "Remote") {
 		t.Errorf("where labels: %q", tt.Texts())
 	}
 	scrollSettingsToText(tt, "DeepSeek")
