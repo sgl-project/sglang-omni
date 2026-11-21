@@ -119,7 +119,7 @@ func onboardingPermissionRows(c *ui.Context, state onboardingPermissionsViewStat
 	}
 	if state.AskRequired {
 		ui.Row(c).Children(func() {
-			if ui.Button(c.Key("perm-ask-required"), i18n.T("Ask for the required permissions")).Tooltip(i18n.T("macOS asks for each in turn: the microphone, then Accessibility.")).Clicked() {
+			if ui.Button(c.Key("perm-ask-required"), i18n.T("Ask for the required permissions")).Tooltip(i18n.Platform("macOS asks for each in turn: the microphone, then Accessibility.", "Windows asks for the microphone the first time you record.")).Clicked() {
 				actions.askRequired()
 			}
 		})
@@ -147,7 +147,7 @@ func onboardingPermissionRows(c *ui.Context, state onboardingPermissionsViewStat
 	row("perm-mic", i18n.T("Microphone"), "", privacyMicrophone, state.Microphone)
 	row("perm-access", i18n.T("Accessibility"), i18n.T("Lets Voxt type results, read the selected text and the browser tab's address, and use single keys like Right ⌥ as shortcuts."), privacyAccessibility, state.Access)
 	sectionTitle(c, i18n.T("Optional"))
-	row("perm-system-audio", i18n.T("System audio recording"), i18n.T("Lets Voxt record sound from other apps during a meeting. macOS asks the first time a meeting records system audio."), privacyAudioCapture, state.SystemAudio)
+	row("perm-system-audio", i18n.T("System audio recording"), i18n.Platform("Lets Voxt record sound from other apps during a meeting. macOS asks the first time a meeting records system audio.", "Lets Voxt record sound from other apps during a meeting. No permission is needed on Windows."), privacyAudioCapture, state.SystemAudio)
 	row("perm-speech", i18n.T("Speech Recognition"), i18n.T("Needed only for System dictation."), privacySpeech, state.Speech)
 	ui.Row(c).Gap(px(t, sp2)).AlignItems(ui.Center).Margin(px(t, sp2), 0, 0, 0).Children(func() {
 		if secondaryIconButton(c.Key("perm-recheck"), icons.Refresh, i18n.T("Check again")).Label(i18n.T("Check again")).Clicked() {
