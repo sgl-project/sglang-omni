@@ -339,6 +339,7 @@ func (a *app) modelsViewStateInput() modelsViewStateInput {
 		NetworkOpen: a.netOpen, NetworkForm: a.netForm, FamilyOthers: familyOthers, FamilyReadOnly: readOnly,
 		AdvancedOpen: a.modelAdvanced, HiddenOpen: a.modelHiddenOpen,
 		Assignment: a.assignmentStateInput(), SpeechContextUnused: a.speechContextUnused(),
+		NoRuntime: a.runtimeKnown && !a.runtimeOK,
 	}
 }
 
