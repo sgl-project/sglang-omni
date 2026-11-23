@@ -331,6 +331,9 @@ class OmniPlatform(DeviceMixin):
         """Whether a draft stage that asks for async decode decodes its draft synchronously, because speculative overlap is unsupported here."""
         return False
 
+    def enable_minimax_music3_batch_invariant_ops(self) -> bool:
+        return True
+
     def enable_zonos2_torch_compile(self) -> bool:
         return True
 
