@@ -3,37 +3,79 @@
 
 from __future__ import annotations
 
-from itertools import accumulate
+import types
 
 import torch
 from sglang.srt.hardware_backend.npu.attention.ascend_backend import AscendAttnBackend
 from sglang.srt.layers.attention.attention_registry import ATTENTION_BACKENDS
-from sglang.srt.layers.radix_attention import RadixAttention
-from sglang.srt.mem_cache.memory_pool import KVWriteLoc
 from sglang.srt.model_executor.forward_batch_info import ForwardBatch
 from sglang.srt.model_executor.model_runner import ModelRunner
 
 from sglang_omni.models.llada2_uni.bootstrap import ASCEND_ATTENTION_BACKEND
-from sglang_omni.models.llada2_uni.cfg_padding import build_cfg_kv_indices
 
 
 class LLaDA2CFGAscendAttnBackend(AscendAttnBackend):
-    """Stock ascend attention plus opt-in image-edit CFG left-pad hiding.
+    """Stock ascend attention plus image-edit CFG left-pad hiding.
 
-    ``npu_fused_infer_attention_score`` only accepts block sizes that are a
-    multiple of 16, so a sub-page left padding cannot be dropped by shortening
-    ``actual_seq_lengths_kv``. The padding tokens are dropped from a gathered
-    dense KV view instead, which keeps the page table untouched.
+    Both padding sites round a companion's left pad up to a page, and
+    overrides._dllm_page_size keeps page_size == block_size for dLLM
+    models, so the pad of every branch covers whole pages and the first real
+    token always starts a page. Hiding the pad is therefore a page table
+    rewrite: drop the leading pad / page_size pages and shorten the KV
+    length by the same token count. Eager and graph replay share that rewrite,
+    and the graph path additionally trims the live batch's seq_lens (see
+    install_cfg_npu_replay_hooks).
     """
 
     def __init__(self, model_runner: ModelRunner) -> None:
         super().__init__(model_runner)
-        self.cfg_kv_indices: torch.Tensor | None = None
-        self.cfg_kv_lens_cumsum: list[int] = []
+        self.cfg_replay_batch: ForwardBatch | None = None
+        self.cfg_replay_untrimmed_seq_lens_cpu: list[int] | None = None
+
+    def rewrite_page_table(
+        self,
+        block_tables: torch.Tensor,
+        req_pool_indices: list[int],
+        seq_lens: list[int],
+        left_pad_lens: list[int],
+    ) -> None:
+        """Start each row's page table at the first real token.
+
+        Left pads are whole pages, so dropping them only shifts the row; any
+        page past the real length is zeroed so the row keeps its width while
+        exposing no stale page to the kernel.
+        """
+        page_size = self.page_size
+        for row, req_index, seq_len, left_pad in zip(
+            block_tables[: len(left_pad_lens)],
+            req_pool_indices,
+            seq_lens,
+            left_pad_lens,
+            strict=True,
+        ):
+            left_pad = int(left_pad)
+            if left_pad <= 0:
+                continue
+            else:
+                pass
+            real_len = int(seq_len) - left_pad
+            row.fill_(0)
+            if real_len <= 0:
+                # A pad longer than the KV of this batch (a chunk that lies
+                # fully inside the pad) hides every page, so the row stays
+                # empty and the KV length for it drops to zero.
+                continue
+            else:
+                pass
+            num_pages = (real_len + page_size - 1) // page_size
+            row[:num_pages].copy_(
+                self.req_to_token[
+                    int(req_index), left_pad : left_pad + real_len : page_size
+                ].to(row.dtype)
+                // page_size
+            )
 
     def init_forward_metadata(self, forward_batch: ForwardBatch) -> None:
-        self.cfg_kv_indices = None
-        self.cfg_kv_lens_cumsum = []
         super().init_forward_metadata(forward_batch)
         if not self.is_dllm_model:
             return
@@ -49,106 +91,64 @@ class LLaDA2CFGAscendAttnBackend(AscendAttnBackend):
         else:
             pass
 
+        num_rows = len(left_pad_lens)
         seq_lens = forward_batch.seq_lens_cpu
         if seq_lens is None:
-            seq_lens = forward_batch.seq_lens
+            seq_lens = forward_batch.seq_lens.cpu()
         else:
             pass
-        self.cfg_kv_indices, kv_lens = build_cfg_kv_indices(
-            self.req_to_token_pool.req_to_token,
-            forward_batch.req_pool_indices.tolist(),
-            seq_lens.tolist(),
+        self.rewrite_page_table(
+            self.forward_metadata.block_tables,
+            forward_batch.req_pool_indices[:num_rows].tolist(),
+            seq_lens[:num_rows].tolist(),
             list(left_pad_lens),
         )
-        self.cfg_kv_lens_cumsum = list(accumulate(kv_lens))
+        # FIA takes the KV length from the metadata, so trim it next to the page
+        # table it now indexes.
+        left_pad = torch.tensor(
+            left_pad_lens, dtype=self.forward_metadata.seq_lens_cpu_int.dtype
+        )
+        seq_lens_cpu_int = self.forward_metadata.seq_lens_cpu_int[:num_rows]
+        seq_lens_cpu_int -= torch.minimum(left_pad, seq_lens_cpu_int)
 
-    def forward_dllm(
+    def init_forward_metadata_out_graph(
         self,
-        q,
-        k,
-        v,
-        layer: RadixAttention,
         forward_batch: ForwardBatch,
-        save_kv_cache: bool = True,
-        q_rope: torch.Tensor | None = None,
-        k_rope: torch.Tensor | None = None,
-        topk_indices: torch.Tensor | None = None,
-    ):
-        if self.cfg_kv_indices is None:
-            return super().forward_dllm(
-                q,
-                k,
-                v,
-                layer,
-                forward_batch,
-                save_kv_cache,
-                q_rope=q_rope,
-                k_rope=k_rope,
-                topk_indices=topk_indices,
-            )
+        in_capture: bool = False,
+    ) -> None:
+        """Plan graph replay metadata with the CFG left pad excluded."""
+        super().init_forward_metadata_out_graph(forward_batch, in_capture)
+        if in_capture:
+            return
+        else:
+            pass
+        batch = self.cfg_replay_batch
+        if batch is None:
+            return
+        else:
+            pass
+        left_pad_lens = getattr(batch, "dllm_left_pad_lens_cpu", None)
+        if not left_pad_lens or not any(left_pad_lens):
+            return
         else:
             pass
 
-        if save_kv_cache:
-            self.token_to_kv_pool.set_kv_buffer(
-                layer,
-                KVWriteLoc(
-                    forward_batch.out_cache_loc,
-                    self.forward_metadata.swa_out_cache_loc,
-                ),
-                k,
-                v,
-            )
-        else:
-            pass
-
-        k_cache = self.token_to_kv_pool.get_key_buffer(layer.layer_id).view(
-            -1, layer.tp_k_head_num * layer.qk_head_dim
+        num_rows = len(left_pad_lens)
+        # The replay hook trims seq_lens before the runner stages it, so the
+        # batch reaching this view already excludes the pad. Use the untrimmed
+        # snapshot the hook kept, or the pad would be subtracted twice.
+        self.rewrite_page_table(
+            self.forward_metadata.block_tables,
+            forward_batch.req_pool_indices[:num_rows].tolist(),
+            self.cfg_replay_untrimmed_seq_lens_cpu[:num_rows],
+            list(left_pad_lens),
         )
-        v_cache = self.token_to_kv_pool.get_value_buffer(layer.layer_id).view(
-            -1, layer.tp_v_head_num * layer.v_head_dim
-        )
-        indices = self.cfg_kv_indices
-        if indices.device != k_cache.device:
-            indices = indices.to(k_cache.device)
-            self.cfg_kv_indices = indices
-        else:
-            pass
-        keys = k_cache.index_select(0, indices).view(
-            -1, layer.tp_k_head_num, layer.qk_head_dim
-        )
-        values = v_cache.index_select(0, indices).view(
-            -1, layer.tp_v_head_num, layer.v_head_dim
-        )
-
-        if self.forward_metadata.extend_seq_lens_cpu_int is None:
-            actual_seq_lengths = self.forward_metadata.seq_lens_list_cumsum
-        else:
-            actual_seq_lengths = (
-                torch.cumsum(self.forward_metadata.extend_seq_lens_cpu_int, dim=0)
-                .int()
-                .tolist()
-            )
-
-        attn_output, _ = torch.ops.npu.npu_fused_infer_attention_score(
-            q.reshape(-1, layer.tp_q_head_num, layer.qk_head_dim),
-            keys,
-            values,
-            num_heads=layer.tp_q_head_num,
-            num_key_value_heads=layer.tp_k_head_num,
-            input_layout="TND",
-            atten_mask=None,
-            scale=layer.scaling,
-            actual_seq_lengths=actual_seq_lengths,
-            actual_seq_lengths_kv=self.cfg_kv_lens_cumsum,
-        )
-        return attn_output.view(-1, layer.tp_q_head_num * layer.v_head_dim)
 
 
 def register_llada2_cfg_ascend_backend() -> None:
     """Route the ascend backend to the CFG variant for this algorithm only.
 
-    NPU server-argument resolution pins the attention backend to ``ascend``
+    NPU server-argument resolution pins the attention backend to ascend
     before the model overrides run, so a dedicated registry name can never be
     selected. Wrapping the factory keeps the stock backend for other models.
     """
@@ -175,3 +175,99 @@ def register_llada2_cfg_ascend_backend() -> None:
 
     _create_backend._llada2_cfg_wrapped = True  # noqa: leading-underscore
     ATTENTION_BACKENDS[ASCEND_ATTENTION_BACKEND] = _create_backend
+
+
+def install_cfg_npu_replay_hooks(model_runner: ModelRunner) -> None:
+    """Make NPU decode-graph replay hide the CFG left pad.
+
+    Ascend FIA receives actual_seq_lengths_kv as a host list that the NPU
+    graph runner rebinds from forward_batch.seq_lens on every replay, so a
+    companion's pad cannot be dropped by attention metadata alone. Shorten the
+    live batch's lengths for the duration of the replay and hand the untrimmed
+    batch to the backend for the page-table rewrite.
+    """
+    runner = getattr(model_runner, "decode_cuda_graph_runner", None)
+    if runner is None or getattr(runner, "llada2_cfg_replay_hook", False):
+        return
+    else:
+        pass
+    original_execute = runner.execute
+
+    def execute(self, forward_batch, pp_proxy_tensors=None):
+        left_pad_lens = getattr(forward_batch, "dllm_left_pad_lens_cpu", None)
+        seq_lens = forward_batch.seq_lens
+        if (
+            not left_pad_lens
+            or not any(left_pad_lens)
+            or len(left_pad_lens) != seq_lens.numel()
+        ):
+            return original_execute(forward_batch, pp_proxy_tensors)
+        else:
+            pass
+        backend = self.attn_backend
+        if not isinstance(backend, LLaDA2CFGAscendAttnBackend):
+            return original_execute(forward_batch, pp_proxy_tensors)
+        else:
+            pass
+        left_pad = torch.tensor(
+            left_pad_lens, dtype=seq_lens.dtype, device=seq_lens.device
+        )
+        backend.cfg_replay_batch = forward_batch
+        if forward_batch.needs_forward_metadata_init():
+            # Only the re-planning step reads these lengths; the replay fast path
+            # must stay free of a device-to-host sync.
+            backend.cfg_replay_untrimmed_seq_lens_cpu = seq_lens.cpu().tolist()
+        else:
+            pass
+        applied = torch.minimum(left_pad, seq_lens)
+        seq_lens.sub_(applied)
+        try:
+            return original_execute(forward_batch, pp_proxy_tensors)
+        finally:
+            seq_lens.add_(applied)
+            backend.cfg_replay_batch = None
+            backend.cfg_replay_untrimmed_seq_lens_cpu = None
+
+    runner.execute = types.MethodType(execute, runner)
+    runner.llada2_cfg_replay_hook = True
+    install_inline_graph_update(runner)
+
+
+class CompletedUpdateFuture:
+    def result(self) -> None:
+        return None
+
+
+class InlineUpdateExecutor:
+    """Run graph.update inline.
+
+    SGLang hands graph.update to a background thread so it can overlap with
+    graph.replay. On Ascend the two calls deadlock once a decode batch holds
+    more than a few rows, even with per-stream Host task queues enabled, so the
+    CFG decode path runs the update before the replay instead.
+    """
+
+    def submit(self, fn, /, *args, **kwargs):
+        fn(*args, **kwargs)
+        return CompletedUpdateFuture()
+
+    def shutdown(self, wait: bool = True, cancel_futures: bool = False) -> None:
+        pass
+
+
+def install_inline_graph_update(runner) -> None:
+    backend = getattr(runner, "backend", None)
+    executor = getattr(
+        backend, "_update_executor", None
+    )  # noqa: leading-underscore - sglang private API
+    if executor is None or isinstance(executor, InlineUpdateExecutor):
+        return
+    else:
+        pass
+    if hasattr(executor, "shutdown"):
+        executor.shutdown(wait=False, cancel_futures=True)
+    else:
+        pass
+    backend._update_executor = (
+        InlineUpdateExecutor()
+    )  # noqa: leading-underscore - sglang private API

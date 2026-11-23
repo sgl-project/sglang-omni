@@ -78,7 +78,8 @@ def test_cfg_thinker_uses_ascend_backend_on_npu(
     # NPU argument resolution pins the backend name; the CFG variant is
     # injected by wrapping the ascend factory instead of renaming it.
     assert overrides["attention_backend"] == "ascend"
-    assert overrides["disable_cuda_graph"] is True
+    # Only the NPU CFG path keeps the decode graph on.
+    assert overrides["disable_cuda_graph"] is False
     assert overrides["dllm_fdfo"] is False
     assert overrides["registered"] is True
 

@@ -27,7 +27,7 @@ from sglang_omni.vendor.sglang.server_args import override_server_args
 ASCEND_ATTENTION_BACKEND = "ascend"
 
 
-def _cfg_backends() -> tuple[str, str]:
+def cfg_backends() -> tuple[str, str]:
     """FlashInfer and Triton backend names, imported only off Ascend.
 
     Both modules pull in a CUDA-only attention stack at import time, so the
@@ -79,7 +79,7 @@ def cfg_attention_backend_name(device_type: str | None = None) -> str:
         return ASCEND_ATTENTION_BACKEND
     else:
         pass
-    flashinfer_backend, triton_backend = _cfg_backends()
+    flashinfer_backend, triton_backend = cfg_backends()
 
     return triton_backend if device_type == "xpu" else flashinfer_backend
 
@@ -93,7 +93,7 @@ def validate_cfg(server_args: ServerArgs) -> None:
     register_llada2_uni_cfg()
     allowed = {cfg_attention_backend_name()}
     if not current_platform.is_npu():
-        allowed.add(_cfg_backends()[1])
+        allowed.add(cfg_backends()[1])
     else:
         pass
     unexpected = sorted(set(attention_backends_of(cfg)) - allowed)
@@ -110,11 +110,11 @@ def validate_cfg(server_args: ServerArgs) -> None:
         pass
     if (
         not current_platform.is_npu()
-        and _cfg_backends()[1] in attention_backends_of(cfg)
+        and cfg_backends()[1] in attention_backends_of(cfg)
         and cfg.cuda_graph_config.decode.backend != CudaGraphBackend.DISABLED
     ):
         raise ValueError(
-            f"{_cfg_backends()[1]} masks CFG padding only in eager "
+            f"{cfg_backends()[1]} masks CFG padding only in eager "
             "mode; set disable_cuda_graph=true"
         )
     else:
