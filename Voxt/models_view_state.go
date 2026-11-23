@@ -142,6 +142,7 @@ type modelsViewState struct {
 	// (#4067), so the editor says so.
 	SpeechContextUnused bool                      `json:"speech_context_unused"`
 	Assignment          *modelAssignmentViewState `json:"assignment,omitempty"`
+	NoRuntimeText       string                    `json:"no_runtime_text,omitempty"`
 }
 
 type modelsViewStateInput struct {
@@ -162,9 +163,14 @@ type modelsViewStateInput struct {
 	AdvancedOpen   bool
 	HiddenOpen     bool
 	Assignment     *modelAssignmentStateInput
+<<<<<<< HEAD
 	// SpeechContextUnused: Transcribe, Translate and Rewrite all use a
 	// local speech model that takes no context.
 	SpeechContextUnused bool
+	// NoRuntime: this copy has no omni runtime, so no local speech model
+	// can run. Downloads and Apply to are not offered, and the page says
+	// so (models_controller.go's probe).
+	NoRuntime bool
 }
 
 func buildModelsViewState(translator *i18n.Translator, input modelsViewStateInput) modelsViewState {
@@ -174,6 +180,11 @@ func buildModelsViewState(translator *i18n.Translator, input modelsViewStateInpu
 		Advanced: buildModelsAdvancedViewState(translator, input), Delete: buildModelsDeleteViewState(translator, input),
 		Network: buildModelsNetworkViewState(translator, input), SpeechContext: input.Settings.Dictionary.SpeechContext,
 		SpeechContextUnused: input.SpeechContextUnused,
+	}
+	if input.NoRuntime {
+		state.NoRuntimeText = i18n.PlatformFor(translator,
+			"This version of Voxt cannot run speech models on this Mac: it has no local runtime. Use an online speech service below.",
+			"This version of Voxt cannot run speech models on this PC: it has no local runtime. Use an online speech service below.")
 	}
 	state.Dictation = buildDictationCard(translator, input, false)
 	if input.Assignment != nil {
@@ -312,7 +323,7 @@ func buildModelRowViewState(translator *i18n.Translator, input modelsViewStateIn
 		row.Actions = buildHideAction(translator, input, model.ID, usedBy)
 	}
 	row.Actions = append(row.Actions, buildModelActions(translator, input, model, status)...)
-	if status.Installed && !model.Retired {
+	if status.Installed && !model.Retired && !input.NoRuntime {
 		row.Actions = append(row.Actions, buildAssignAction(translator, model)...)
 	}
 	row.Progress = buildModelProgress(translator, model, status)
@@ -354,7 +365,7 @@ func buildModelActions(translator *i18n.Translator, input modelsViewStateInput, 
 			return []modelActionViewState{{Kind: modelActionDiscard, ModelID: model.ID, Label: translator.T("Delete"), AccessibilityLabel: translator.T("Delete the partial download of %s", name)}}
 		}
 	case model.Borrowed || status.OnDisk:
-		if status.OnDisk {
+		if status.OnDisk && !input.NoRuntime {
 			return []modelActionViewState{{Kind: modelActionUse, ModelID: model.ID, Label: translator.T("Use it"), AccessibilityLabel: translator.T("Use %s", name)}}
 		}
 	default:
@@ -370,7 +381,7 @@ func buildModelActions(translator *i18n.Translator, input modelsViewStateInput, 
 		case status.Done > 0 && !elsewhere:
 			label = translator.T("Resume")
 		}
-		if status.Err == nil {
+		if status.Err == nil && !input.NoRuntime {
 			actions = append(actions, modelActionViewState{Kind: modelActionDownload, ModelID: model.ID, Label: label, AccessibilityLabel: translator.T("Download %s", name), Disabled: elsewhere})
 		}
 		return actions
