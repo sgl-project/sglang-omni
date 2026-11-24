@@ -24,7 +24,6 @@
 int main(int argc, char **argv) {
   std::string model_path;
   omni_common::DraftOptions draft;
-  draft.policy = omni_common::DraftPolicy::kAdaptive;
   const auto draft_flags = draft.Flags();
   funasr::FunAsrOptions options;
   std::vector<std::string> files;

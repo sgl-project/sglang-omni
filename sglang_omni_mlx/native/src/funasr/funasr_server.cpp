@@ -59,7 +59,6 @@ private:
 
 int main(int argc, char **argv) {
   omni_common::DraftOptions draft;
-  draft.policy = omni_common::DraftPolicy::kAdaptive;
   asr_service::ServedKind kind;
   kind.model_kind = "funasr";
   kind.flags = draft.Flags();
