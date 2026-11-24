@@ -38,6 +38,7 @@ from sglang_omni.models.minicpm_o.components.streaming_perception import (
 from sglang_omni.models.minicpm_o.components.tts_runtime import (
     MiniCPMOVocoderRuntime,
     SynthesisRequest,
+    streaming_hift_capture_shapes,
 )
 from sglang_omni.models.minicpm_o.config import CODE2WAV_DECODE_STREAM_PRIORITY
 from sglang_omni.models.minicpm_o.engine_builder import MiniCPMOThinkerEngineBuilder
@@ -618,8 +619,10 @@ def create_speech_scheduler(
     enable_fused_qkv: bool = DEFAULT_SPEECH_SETTINGS.enable_fused_qkv,
     gather_window_ms: float = DEFAULT_SPEECH_SETTINGS.gather_window_ms,
     stream_decode_chunks: bool = DEFAULT_SPEECH_SETTINGS.stream_decode_chunks,
+    enable_hift_cuda_graph: bool = DEFAULT_SPEECH_SETTINGS.enable_hift_cuda_graph,
 ) -> SessionScheduler:
-    device = str(resolve_concrete_device(device, gpu_id))
+    resolved_device = resolve_concrete_device(device, gpu_id)
+    device = str(resolved_device)
     # note (Junnan Li): Sessions stream one reference each, so the batched-offline options stay off.
     codec = MiniCPMOCode2Wav(
         model_path,
@@ -641,6 +644,12 @@ def create_speech_scheduler(
     if enable_fused_qkv:
         for block in codec.token2wav.flow.decoder.estimator.blocks:
             block.attn.enable_fused_qkv()
+    else:
+        pass
+    if enable_hift_cuda_graph and resolved_device.type == "cuda":
+        codec.capture_hift_body_graphs(
+            streaming_hift_capture_shapes(max_open_sessions, codec.token2wav.flow)
+        )
     else:
         pass
     runtime = MiniCPMOVocoderRuntime(

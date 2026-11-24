@@ -794,3 +794,16 @@ def test_the_thinker_draft_is_off_by_default_and_follows_the_speculative_setting
 
     assert builder.is_draft_enabled == is_drafting
     assert overrides.get("speculative_algorithm") == served_algorithm
+
+
+def test_speech_settings_carry_the_hift_graph_flag() -> None:
+    """The HiFT body graph switch reaches the speech stage's factory kwargs both ways."""
+    config = MiniCPMODuplexPipelineConfig(model_path="unused")
+    assert config.speech.enable_hift_cuda_graph is False
+    assert config.stage_factory_kwargs("speech")["enable_hift_cuda_graph"] is False
+
+    manager = ConfigManager(MiniCPMODuplexPipelineConfig(model_path="unused"))
+    enabled = manager.merge_config(
+        manager.parse_extra_args(["--speech.enable_hift_cuda_graph", "true"])
+    )
+    assert enabled.stage_factory_kwargs("speech")["enable_hift_cuda_graph"] is True
