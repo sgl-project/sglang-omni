@@ -290,7 +290,7 @@ class OmniPlatform(DeviceMixin):
     def enable_thinker_decode_graph(self) -> bool:
         return True
 
-    def enable_whisper_decode_graph(self) -> bool:
+    def enable_whisper_decoder_graphs(self) -> bool:
         return False
 
     def decodes_draft_synchronously(self) -> bool:
