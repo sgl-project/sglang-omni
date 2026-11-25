@@ -90,7 +90,7 @@ func runIsolated(m *testing.M) int {
 	// mygo's sqlite plugin finds its dylib only under UserCacheDir; keep the
 	// real one so each run does not download it from GitHub again.
 	if cache, err := os.UserCacheDir(); err == nil && realCache != "" && cache != realCache {
-		if os.MkdirAll(cache, 0o755) == nil {
+		if _, err := os.Stat(filepath.Join(realCache, "mygo")); err == nil && os.MkdirAll(cache, 0o755) == nil {
 			os.Symlink(filepath.Join(realCache, "mygo"), filepath.Join(cache, "mygo"))
 		}
 	}
@@ -115,6 +115,26 @@ func runIsolated(m *testing.M) int {
 		code = 1
 	}
 	return code
+}
+
+func TestIsolatedHomeDoesNotLinkAMissingMyGoCache(t *testing.T) {
+	if os.Getenv("VOXT_TEST_EMPTY_MYGO_CACHE") == "1" {
+		cache, err := os.UserCacheDir()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Lstat(filepath.Join(cache, "mygo")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("the isolated cache must not link a missing real cache: %v", err)
+		}
+		return
+	}
+	home := t.TempDir()
+	cmd := exec.Command(os.Args[0], "-test.run=^TestIsolatedHomeDoesNotLinkAMissingMyGoCache$")
+	cmd.Env = append(os.Environ(), "HOME="+home, "XDG_CACHE_HOME="+filepath.Join(home, "cache"), "VOXT_TEST_EMPTY_MYGO_CACHE=1")
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("clean-cache test run: %v\n%s", err, output)
+	}
 }
 
 // testHubs are the model libraries of test apps that use another than
@@ -390,6 +410,12 @@ func (f *fakeTimers) install(a *app) *fakeTimers {
 	return f
 }
 
+// clock is f's now as a time.Time, for a.now: only advance moves it, so
+// wall-clock time a test takes changes nothing.
+func (f *fakeTimers) clock() time.Time { return fakeClockBase.Add(f.now) }
+
+var fakeClockBase = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+
 // advance moves the clock on by d, running the timers due (and those
 // they set that are due too).
 func (f *fakeTimers) advance(d time.Duration) {
@@ -427,14 +453,14 @@ func recordingPillFaceW(snapshot session.Snapshot, showTime bool) int {
 	if name := uitext.SceneShort(snapshot); name != "" {
 		scene = float32(textWidth(name, float64(layout.SceneSize)))
 	}
-	row, _ := recordingPillRow(&pill, true, showTime, scene, func(key ovSized) (float32, bool) {
+	row, _ := recordingPillRow(&pill, false, showTime, scene, func(key ovSized) (float32, bool) {
 		return float32(textWidth(key.text, float64(key.size))), true
 	})
 	return row + 2*layout.PillPadX
 }
 
 func (a *app) cardBodyHeight(card *sessionCardViewState) (int, bool) {
-	body, streamHeight, exact := sessionOverlayCardBodyHeight(a.ov.projection.view.SessionID, card, a.ovTextHeight, a.sessionOverlayPreviewHeights(&a.ov.projection.view), a.cardBodyMax(card), a.ov.stream.h)
+	body, streamHeight, exact := sessionOverlayCardBodyHeight(a.ov.projection.view.SessionID, card, a.ovTextHeight, a.sessionOverlayPreviewHeights(&a.ov.projection.view), a.cardBodyMax(card), a.ov.stream.h, layout.CardSizes[card.SizeStep].Width(a.ov.area, a.prefs.Overlay.Margin))
 	a.ov.stream.h = streamHeight
 	return body, exact
 }
