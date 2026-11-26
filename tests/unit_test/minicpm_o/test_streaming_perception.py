@@ -258,7 +258,7 @@ STACKED_COLORS = [(255, 0, 0), (0, 255, 0), (0, 0, 255), (255, 255, 0), (0, 255,
 
 
 @pytest.mark.parametrize(
-    ("stack_frames", "frame_count", "images"),
+    ("stack_frames", "frame_count", "expected_images"),
     [
         (1, 3, [([0], 2), ([1], 2), ([2], 2)]),
         (5, 1, [([0], 2)]),
@@ -270,7 +270,7 @@ def test_stacking_session_sees_first_frame_and_one_stacked_frame(
     state: MiniCPMOPerceptionState,
     stack_frames: int,
     frame_count: int,
-    images: list[tuple[list[int], int]],
+    expected_images: list[tuple[list[int], int]],
 ) -> None:
     """A stacking unit is its first frame at the session's slice count plus one unsliced frame stacking the rest; without stacking each frame stays its own image."""
     frames = [Image.new("RGB", (8, 6), color) for color in STACKED_COLORS[:frame_count]]
@@ -284,9 +284,9 @@ def test_stacking_session_sees_first_frame_and_one_stacked_frame(
     prepared_images = state.prepare_frames(frames)
 
     process_image_calls = state.processor.process_image.call_args_list
-    assert len(prepared_images) == len(process_image_calls) == len(images)
+    assert len(prepared_images) == len(process_image_calls) == len(expected_images)
     for process_image_call, (frame_indices, max_slice_nums) in zip(
-        process_image_calls, images, strict=True
+        process_image_calls, expected_images, strict=True
     ):
         [image] = process_image_call.args[0]
         expected_image = (
@@ -317,7 +317,7 @@ def test_stacking_session_sees_first_frame_and_one_stacked_frame(
 def test_stacked_frame_matches_checkpoint_collage(
     frame_size: tuple[int, int], frame_count: int, grid: tuple[int, int]
 ) -> None:
-    """The checkpoint's collage: cells in reading order on the grid closest to square, 6 px black joints, no outer border; a two-frame tie goes by mean aspect ratio."""
+    """The checkpoint's collage: four frames on a 2x2 grid, two or three in the row or column closer to square (a two-frame tie goes by mean aspect ratio), any other count in one row; cells in reading order with 6 px black joints and no outer border."""
     width, height = frame_size
     rows, columns = grid
     stacked = stacked_frame(

@@ -6,7 +6,7 @@ from PIL import Image
 CELL_BACKGROUND_RGB = (255, 255, 255)
 SEPARATOR_RGB = (0, 0, 0)
 SEPARATOR_PIXELS = 6
-GRID_FRAMES = 4
+GRID_FRAME_COUNT = 4
 
 
 def stacked_frame(frames: list[Image.Image]) -> Image.Image:
@@ -22,7 +22,7 @@ def stacked_frame(frames: list[Image.Image]) -> Image.Image:
         canvas_height = rows * cell_height + (rows - 1) * SEPARATOR_PIXELS
         return abs(canvas_width / max(1, canvas_height) - 1.0)
 
-    if len(frames) == GRID_FRAMES:
+    if len(frames) == GRID_FRAME_COUNT:
         rows, columns = 2, 2
     elif len(frames) in (2, 3):
         row_distance = distance_from_square(1, len(frames))

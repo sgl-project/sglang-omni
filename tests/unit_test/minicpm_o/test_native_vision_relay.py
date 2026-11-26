@@ -264,16 +264,17 @@ def test_batched_sessions_keep_vision_and_audio_associated(
     ]
 
     assert hooks.append_batch(appends) == [first_payload, second_payload]
-    assert frame_colors(perception.encode_images.call_args.args[0]) == [RED, GREEN]
+    [first_frames] = perception.prepare_frames.call_args.args
+    assert frame_colors(first_frames) == [RED, GREEN]
+    perception.encode_images.assert_called_once_with(tuple(first_frames))
     [first_image], [stacked_image] = (
         process_image_call.args[0]
         for process_image_call in second_state.processor.process_image.call_args_list
     )
     assert first_image.getpixel((0, 0)) == BLUE
     assert stacked_image.size == (4, 14)
-    assert frame_colors([stacked_image]) == [YELLOW]
+    assert stacked_image.getpixel((0, 0)) == YELLOW
     assert stacked_image.getpixel((0, 13)) == CYAN
-    perception.encode_images.assert_called_once()
     assert len(second_state.encode_images.call_args.args[0]) == 2
     perception.audio_encoder.forward_streaming_batch.assert_called_once()
     assert len(perception.audio_encoder.forward_streaming_batch.call_args.args[0]) == 2

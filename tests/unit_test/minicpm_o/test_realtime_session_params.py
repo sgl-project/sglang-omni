@@ -539,7 +539,7 @@ async def open_session_params(
 
 @pytest.mark.asyncio
 async def test_session_stack_frames_reach_perception() -> None:
-    """Perception stacks a session's frames only when told to by the open request."""
+    """A session's stack_frames reaches perception in its open request."""
     params = await open_session_params(
         MiniCPMODuplexPipelineConfig(model_path="unused"), {"stack_frames": 5}
     )
