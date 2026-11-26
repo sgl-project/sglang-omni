@@ -18,6 +18,7 @@ from sglang_omni.models.minicpm_o.components.audio_encoder import (
     MiniCPMOAudioEncoder,
     StreamingAudioChunk,
 )
+from sglang_omni.models.minicpm_o.components.frame_stacking import stacked_frame
 from sglang_omni.models.minicpm_o.components.streaming_perception import (
     CONTEXT_FRAMES,
     DYNAMIC_NORM_MIN_SAMPLES,
@@ -37,6 +38,7 @@ from sglang_omni.models.minicpm_o.components.streaming_perception import (
     MiniCPMOPerceptionState,
     PerceptionStepPlan,
     PreparedImageFeatures,
+    decode_frame,
 )
 from sglang_omni.models.minicpm_o.native_stages import PerceptionHooks
 from sglang_omni.preprocessing.cache_key import hash_bytes
@@ -65,6 +67,7 @@ def state() -> MiniCPMOPerceptionState:
         audio_encoder=Mock(),
         image_encoder=Mock(),
         max_slice_nums=1,
+        stack_frames=1,
         mel_filter_bank=Mock(),
     )
 
@@ -175,8 +178,9 @@ def test_prepare_images_and_batch_encoder_preserve_frame_order(
     )
     state.image_encoder.return_value = {"image_embeds": all_image_embeds}
 
-    first_image = state.prepare_image(encoded_image("PNG"))
-    second_image = state.prepare_image(encoded_image("JPEG"))
+    first_image, second_image = state.prepare_frames(
+        [decode_frame(encoded_image("PNG")), decode_frame(encoded_image("JPEG"))]
+    )
     image_embeds = state.encode_images((first_image, second_image))
 
     assert state.processor.process_image.call_count == 2
@@ -232,8 +236,7 @@ def test_encode_images_rejects_output_row_mismatch(
         (encoded_image("PNG"), ValueError, "pixel limit", 15),
     ],
 )
-def test_reject_frame_before_processor(
-    state: MiniCPMOPerceptionState,
+def test_decode_frame_rejects_unsupported_input(
     monkeypatch: pytest.MonkeyPatch,
     encoded: bytes,
     error: type[Exception],
@@ -248,8 +251,107 @@ def test_reject_frame_before_processor(
     else:
         pass
     with pytest.raises(error, match=match):
-        state.prepare_image(encoded)
-    state.processor.process_image.assert_not_called()
+        decode_frame(encoded)
+
+
+STACKED_COLORS = [(255, 0, 0), (0, 255, 0), (0, 0, 255), (255, 255, 0), (0, 255, 255)]
+
+
+@pytest.mark.parametrize(
+    ("stack_frames", "frame_count", "images"),
+    [
+        (1, 3, [([0], 2), ([1], 2), ([2], 2)]),
+        (5, 1, [([0], 2)]),
+        (5, 2, [([0], 2), ([1], 1)]),
+        (5, 5, [([0], 2), ([1, 2, 3, 4], 1)]),
+    ],
+)
+def test_stacking_session_sees_first_frame_and_one_stacked_frame(
+    state: MiniCPMOPerceptionState,
+    stack_frames: int,
+    frame_count: int,
+    images: list[tuple[list[int], int]],
+) -> None:
+    """A stacking unit is its first frame at the session's slice count plus one unsliced frame stacking the rest; without stacking each frame stays its own image."""
+    frames = [Image.new("RGB", (8, 6), color) for color in STACKED_COLORS[:frame_count]]
+    state.max_slice_nums = 2
+    state.stack_frames = stack_frames
+    state.processor.process_image.side_effect = lambda images, max_slice_nums: {
+        "pixel_values": [[torch.zeros((3, 2, 3))]],
+        "tgt_sizes": [torch.tensor([[1, 1]], dtype=torch.int32)],
+    }
+
+    prepared_images = state.prepare_frames(frames)
+
+    process_image_calls = state.processor.process_image.call_args_list
+    assert len(prepared_images) == len(process_image_calls) == len(images)
+    for process_image_call, (frame_indices, max_slice_nums) in zip(
+        process_image_calls, images, strict=True
+    ):
+        [image] = process_image_call.args[0]
+        expected_image = (
+            frames[frame_indices[0]]
+            if len(frame_indices) == 1
+            else stacked_frame([frames[index] for index in frame_indices])
+        )
+        assert (image.size, image.tobytes()) == (
+            expected_image.size,
+            expected_image.tobytes(),
+        )
+        assert process_image_call.kwargs == {"max_slice_nums": max_slice_nums}
+
+
+@pytest.mark.parametrize(
+    ("frame_size", "frame_count", "grid"),
+    [
+        ((8, 6), 1, (1, 1)),
+        ((8, 6), 2, (2, 1)),
+        ((6, 30), 2, (1, 2)),
+        ((22, 30), 2, (2, 1)),
+        ((8, 6), 3, (3, 1)),
+        ((6, 40), 3, (1, 3)),
+        ((8, 6), 4, (2, 2)),
+        ((8, 6), 5, (1, 5)),
+    ],
+)
+def test_stacked_frame_matches_checkpoint_collage(
+    frame_size: tuple[int, int], frame_count: int, grid: tuple[int, int]
+) -> None:
+    """The checkpoint's collage: cells in reading order on the grid closest to square, 6 px black joints, no outer border; a two-frame tie goes by mean aspect ratio."""
+    width, height = frame_size
+    rows, columns = grid
+    stacked = stacked_frame(
+        [Image.new("RGB", frame_size, color) for color in STACKED_COLORS[:frame_count]]
+    )
+    assert stacked.size == (
+        columns * width + (columns - 1) * 6,
+        rows * height + (rows - 1) * 6,
+    )
+    for index, color in enumerate(STACKED_COLORS[:frame_count]):
+        row, column = divmod(index, columns)
+        left, top = column * (width + 6), row * (height + 6)
+        assert stacked.getpixel((left + width // 2, top + height // 2)) == color
+        if column > 0:
+            assert stacked.getpixel((left - 3, top + height // 2)) == (0, 0, 0)
+        elif row > 0:
+            assert stacked.getpixel((left + width // 2, top - 3)) == (0, 0, 0)
+        else:
+            pass
+
+
+def test_stacked_frame_letterboxes_smaller_frames_on_white() -> None:
+    """A smaller frame is scaled to fit the largest cell and centered on white, never stretched."""
+    stacked = stacked_frame(
+        [Image.new("RGB", (8, 6), (255, 0, 0)), Image.new("RGB", (4, 6), (0, 255, 0))]
+    )
+    assert stacked.size == (8, 18)
+    assert [stacked.getpixel((x, 15)) for x in range(8)] == [
+        (255, 255, 255),
+        (255, 255, 255),
+        *[(0, 255, 0)] * 4,
+        (255, 255, 255),
+        (255, 255, 255),
+    ]
 
 
 SESSION_STARTS = {"early": 0, "next": 1, "late": 7}
@@ -399,6 +501,7 @@ def run_staggered_sessions(
             audio_encoder=encoder,
             image_encoder=Mock(),
             max_slice_nums=1,
+            stack_frames=1,
             mel_filter_bank=mel_filter_bank,
         )
         cut_chunk = state.mel_chunk
@@ -544,7 +647,12 @@ def test_sessions_share_one_encoding_per_reference_audio() -> None:
             SessionIdentity(name),
             OmniRequest(
                 None,
-                params={"instructions": "", "max_slice_nums": 1, **params},
+                params={
+                    "instructions": "",
+                    "max_slice_nums": 1,
+                    "stack_frames": 1,
+                    **params,
+                },
             ),
         )
     states = {identity.id: state for identity, state in hooks.states.items()}

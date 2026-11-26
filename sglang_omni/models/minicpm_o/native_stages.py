@@ -30,9 +30,9 @@ from sglang_omni.models.minicpm_o.components.streaming_perception import (
     UNIT_SAMPLES,
     LogMelFilterBank,
     MiniCPMOPerceptionState,
-    PreparedImageFeatures,
     StreamingAudioProcessor,
     audio_feature_batch,
+    decode_frame,
 )
 from sglang_omni.models.minicpm_o.components.tts_runtime import (
     MiniCPMOVocoderRuntime,
@@ -148,6 +148,7 @@ class PerceptionHooks(BatchedSessionHooks):
             ),
             image_encoder=self.image_encoder,
             max_slice_nums=request.params["max_slice_nums"],
+            stack_frames=request.params["stack_frames"],
             mel_filter_bank=self.mel_filter_bank,
         )
 
@@ -165,17 +166,15 @@ class PerceptionHooks(BatchedSessionHooks):
                 else:
                     pcm, encoded_images = chunk.payload, ()
                 # note (Junnan Li): Frames are acked before decoding, so a bad frame is dropped, not fatal.
-                prepared_image_features: list[PreparedImageFeatures] = []
+                frames: list[Image.Image] = []
                 for encoded_image in encoded_images:
                     try:
-                        prepared_image_features.append(
-                            state.prepare_image(encoded_image)
-                        )
+                        frames.append(decode_frame(encoded_image))
                     except (OSError, ValueError, Image.DecompressionBombError) as exc:
                         logger.warning(
                             f"Dropping undecodable frame of unit {chunk.seq}: {exc}"
                         )
-                image_embeds = state.encode_images(tuple(prepared_image_features))
+                image_embeds = state.encode_images(state.prepare_frames(frames))
                 waveform = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768.0
                 pending_mel_units.append(
                     PendingMelUnit(
@@ -233,6 +232,7 @@ class PerceptionHooks(BatchedSessionHooks):
                     audio_encoder=self.audio_encoder,
                     image_encoder=self.image_encoder,
                     max_slice_nums=1,
+                    stack_frames=1,
                     mel_filter_bank=self.mel_filter_bank,
                 )
                 for _ in range(batch_size)

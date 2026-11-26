@@ -54,6 +54,7 @@ from sglang_omni.serve.realtime.manager import (
     RealtimeDeployment,
     runtime_limits_for_pipeline,
 )
+from sglang_omni.serve.realtime.negotiation import STACKED_UNIT_IMAGES
 from sglang_omni.serve.realtime.output import (
     AudioDelta,
     AudioFinished,
@@ -687,6 +688,7 @@ def build_realtime_deployment(
                     "max_slice_nums": session.get("sglang", {}).get(
                         "max_slice_nums", config.vision.max_slice_nums
                     ),
+                    "stack_frames": session.get("sglang", {}).get("stack_frames", 1),
                 },
             ),
             output_converter=OutputConverter(),
@@ -694,21 +696,27 @@ def build_realtime_deployment(
             atomic_consumption=True,
         )
 
+    image_frames_per_unit = tuple(
+        min(
+            config.vision.max_frames_per_unit,
+            config.vision.max_tiles_per_unit // (1 if slices == 1 else slices + 1),
+        )
+        for slices in range(1, config.vision.max_slice_nums_limit + 1)
+    )
     return RealtimeDeployment(
         Capabilities(
             native_unit_ms=UNIT_MS,
             output_sample_rate_hz=OUTPUT_SAMPLE_RATE,
             output_modalities=("audio", "text"),
             input_modalities=("audio", "image"),
-            image_frames_per_unit=tuple(
-                min(
-                    config.vision.max_frames_per_unit,
-                    config.vision.max_tiles_per_unit
-                    // (1 if slices == 1 else slices + 1),
-                )
-                for slices in range(1, config.vision.max_slice_nums_limit + 1)
-            ),
+            image_frames_per_unit=image_frames_per_unit,
             default_max_slice_nums=config.vision.max_slice_nums,
+            # note (CuzMi): A deployment without room for two frames per unit cannot carry a stacked frame.
+            max_stack_frames=(
+                config.vision.stack_frames_limit
+                if image_frames_per_unit[0] >= STACKED_UNIT_IMAGES
+                else 1
+            ),
             tail_policy="pad",
             supports_reference_audio=True,
             supports_truncate=True,
