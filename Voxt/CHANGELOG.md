@@ -29,7 +29,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **Dictionary echo guard drops echoed terms separated by periods** (#4911): when a local speech model echoed dictionary terms on silence or background noise with periods between them (for example `Term A. Term B. Term C.`, or a phrase term followed by a list), Voxt previously stopped at the first period and left the earlier echoed terms in the transcript. It now checks consecutive term-only sentences together in one verification pass while keeping any earlier term sentence the user actually spoke.
 - **Meeting summaries and follow-ups** (#4952): With Main language set to “Same as the app”, Voxt asks the model to use the meeting’s spoken language. If you haven’t set one, Voxt checks the transcript for English, Chinese, Japanese or Korean.
 - **Settings line up**: number fields and menus in Experimental and Audio start at the same place whatever the unit after them, and the buttons in Storage and About have one width. Reset, Erase, Save and Report no longer end in “…”, and the rows of What takes up space are evenly spaced.
-- **Meeting settings' shortcuts are the meeting's own**: Add a shortcut in Meeting settings put the new shortcut on Transcribe, so meetings still had none and Transcribe had one more. Changing or removing a meeting shortcut there, such as one brought over from Voxt 1.x, changed Transcribe's shortcut instead. All three now change only the meeting's shortcuts.
+- **Meeting settings' shortcuts are the meeting's own** (#4656): Add a shortcut in Meeting settings put the new shortcut on Transcribe, so meetings still had none and Transcribe had one more. Changing or removing a meeting shortcut there, such as one brought over from Voxt 1.x, changed Transcribe's shortcut instead. All three now change only the meeting's shortcuts.
 
 ### 中文
 
@@ -58,7 +58,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **词典回显保护也会清掉以句号分隔的回显词条**（#4911）：本地语音模型在静音或杂音上把词典词条按句号隔开背出来时（例如“词条 A。词条 B。词条 C。”，或短语词条后面跟一串词条），Voxt 以前在第一个句号处就停下，把前面的回显词条留在了结果里。现在会在同一次核对里把末尾连续的纯词条句一并清掉，同时保留用户真正说出的词条。
 - **会议摘要和追问**（#4952）：主语言跟随 App 时，Voxt 会请模型用会议设置里指定的口语语言回答。没有指定时，Voxt 会根据转录稿判断会议用的是英语、中文、日语还是韩语。
 - **设置页面对齐了**：“实验功能”和“音频”里的数字框、下拉框不管后面的单位多长，都从同一位置开始；“存储”和“诊断与关于”里的按钮一样宽。“重置”“清除”“保存”“反馈”按钮去掉了后面的“…”，“空间占用”各行的间距也一致了。
-- **会议设置里的快捷键只属于会议**：在会议设置里点「添加快捷键」，新快捷键会加到转录上，会议仍然没有快捷键，转录却多了一个；在那里修改或删除会议快捷键（比如从 Voxt 1.x 带过来的），改的其实是转录的快捷键。现在这三种操作都只改会议自己的快捷键。
+- **会议设置里的快捷键只属于会议**（#4656）：在会议设置里点「添加快捷键」，新快捷键会加到转录上，会议仍然没有快捷键，转录却多了一个；在那里修改或删除会议快捷键（比如从 Voxt 1.x 带过来的），改的其实是转录的快捷键。现在这三种操作都只改会议自己的快捷键。
 
 ## [2.2.0] - 2026-12-09
 
