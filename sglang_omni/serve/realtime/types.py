@@ -129,6 +129,8 @@ class Capabilities:
     # note (Junnan Li): Frame cap per unit, indexed by the session's max_slice_nums minus one.
     image_frames_per_unit: tuple[int, ...] = (1,)
     default_max_slice_nums: int = 1
+    # note (CuzMi): Largest session stack_frames; a unit of N frames reaches the model as its first frame plus one frame stacking the rest.
+    max_stack_frames: int = 1
 
     def __post_init__(self) -> None:
         if self.interaction not in get_args(Interaction):
@@ -141,7 +143,11 @@ class Capabilities:
             raise ValueError("positive rates and cadence required")
         elif self.input_sample_rate_hz * self.native_unit_ms % MS_PER_SECOND:
             raise ValueError("native cadence must contain whole samples")
-        elif self.max_image_bytes <= 0 or min(self.image_frames_per_unit) <= 0:
+        elif (
+            self.max_image_bytes <= 0
+            or min(self.image_frames_per_unit) <= 0
+            or self.max_stack_frames <= 0
+        ):
             raise ValueError("positive image byte and frame limits required")
         elif not 1 <= self.default_max_slice_nums <= len(self.image_frames_per_unit):
             raise ValueError("default slice count exceeds the slice limit")
@@ -208,6 +214,7 @@ class Capabilities:
                     self.default_max_slice_nums - 1
                 ],
                 max_slice_nums=len(self.image_frames_per_unit),
+                max_stack_frames=self.max_stack_frames,
             )
         else:
             pass

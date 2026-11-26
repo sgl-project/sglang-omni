@@ -132,6 +132,16 @@ def test_requested_microturn_is_rejected_without_failing_the_update() -> None:
             "invalid_request",
             "session.sglang.max_slice_nums",
         ),
+        (
+            {"sglang": {"stack_frames": 1}},
+            "not_applicable",
+            "session.sglang.stack_frames",
+        ),
+        (
+            {"sglang": {"stack_frames": 0}},
+            "invalid_request",
+            "session.sglang.stack_frames",
+        ),
     ],
 )
 def test_unsupported_configuration_is_rejected(
@@ -233,6 +243,7 @@ def test_invalid_sampling_is_rejected(field: str, value: JsonValue) -> None:
             }
         },
         {"sglang": {"max_slice_nums": 2}},
+        {"sglang": {"stack_frames": 2}},
     ],
 )
 def test_open_session_freezes_admission_fields(patch: JsonObject) -> None:
@@ -292,3 +303,28 @@ def test_image_frame_grant_follows_slice_setting(
     else:
         _, granted = negotiation.negotiate({}, "CREATED", patch)
         assert granted["input_image_format"]["max_frames_per_unit"] == frames
+
+
+@pytest.mark.parametrize(
+    ("stack_limit", "stack_frames", "slices", "frames"),
+    [(1, 2, 1, None), (5, 1, 1, 4), (5, 5, 1, 5), (5, 5, 4, 5), (5, 5, 5, None)],
+)
+def test_stacked_frames_grant_one_frame_per_slot(
+    stack_limit: int, stack_frames: int, slices: int, frames: int | None
+) -> None:
+    """A stacked unit is its first frame plus one stacked frame, so stacking needs room for two frames at the slice count and grants stack_frames frames per unit."""
+    negotiation = build_negotiation(
+        replace(IMAGE_CAPABILITIES, max_stack_frames=stack_limit)
+    )
+    patch = {"sglang": {"stack_frames": stack_frames, "max_slice_nums": slices}}
+    if frames is None:
+        with pytest.raises(ProtocolError) as exc_info:
+            negotiation.negotiate({}, "CREATED", patch)
+        assert (exc_info.value.code, exc_info.value.param) == (
+            "invalid_request",
+            "session.sglang.stack_frames",
+        )
+    else:
+        _, granted = negotiation.negotiate({}, "CREATED", patch)
+        assert granted["input_image_format"]["max_frames_per_unit"] == frames
+        assert granted["input_image_format"]["max_stack_frames"] == stack_limit

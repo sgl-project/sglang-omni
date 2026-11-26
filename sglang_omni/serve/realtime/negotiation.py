@@ -14,6 +14,9 @@ from sglang_omni.serve.realtime.schema import (
 )
 from sglang_omni.serve.realtime.types import Capabilities, ProtocolError, RuntimeLimits
 
+# note (CuzMi): A stacked unit carries its first frame and one stacked frame of the rest.
+STACKED_UNIT_IMAGES = 2
+
 
 def merge_config(
     current: dict[str, object], patch: dict[str, object]
@@ -201,6 +204,37 @@ class SessionNegotiation:
             )
         else:
             pass
+        stack_frames = extension.get("stack_frames", 1)
+        slice_count = extension.get(
+            "max_slice_nums", self.capabilities.default_max_slice_nums
+        )
+        if (
+            "stack_frames" in extension
+            and "image" not in self.capabilities.input_modalities
+        ):
+            raise ProtocolError(
+                "not_applicable",
+                "image input is unavailable",
+                "session.sglang.stack_frames",
+            )
+        elif stack_frames > self.capabilities.max_stack_frames:
+            raise ProtocolError(
+                "invalid_request",
+                "stacked frame count exceeds deployment limit",
+                "session.sglang.stack_frames",
+            )
+        elif (
+            stack_frames > 1
+            and self.capabilities.image_frames_per_unit[slice_count - 1]
+            < STACKED_UNIT_IMAGES
+        ):
+            raise ProtocolError(
+                "invalid_request",
+                "slice count leaves no room for the stacked frame",
+                "session.sglang.stack_frames",
+            )
+        else:
+            pass
         native_unit_ms = extension.get("timebase", {}).get(
             "native_unit_ms", self.capabilities.native_unit_ms
         )
@@ -225,9 +259,13 @@ class SessionNegotiation:
             slice_count = candidate.get("sglang", {}).get(
                 "max_slice_nums", self.capabilities.default_max_slice_nums
             )
-            granted["input_image_format"]["max_frames_per_unit"] = (
-                self.capabilities.image_frames_per_unit[slice_count - 1]
-            )
+            stack_frames = candidate.get("sglang", {}).get("stack_frames", 1)
+            if stack_frames > 1:
+                granted["input_image_format"]["max_frames_per_unit"] = stack_frames
+            else:
+                granted["input_image_format"]["max_frames_per_unit"] = (
+                    self.capabilities.image_frames_per_unit[slice_count - 1]
+                )
         else:
             pass
         granted.update(

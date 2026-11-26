@@ -138,6 +138,7 @@ def test_image_grant_follows_capabilities(modalities: tuple[str, ...]) -> None:
             "max_bytes": 100,
             "max_frames_per_unit": 1,
             "max_slice_nums": 1,
+            "max_stack_frames": 1,
         }
         assert advertised["input_image_format"] == image_format
         assert granted["input_image_format"] == image_format
