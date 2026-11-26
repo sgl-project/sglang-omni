@@ -72,17 +72,17 @@ export class DuplexSession {
     this.errors = [];
     this.drained = null;
     this.closeReason = null;
-    // Camera frames: one per native unit, stamped on the audio media clock.
+    // Camera frames: framesPerUnit per native unit, stamped on the audio media clock.
     this.image = null;
     this.frameSource = null;
     this.frameBusy = false;
     this.frameGeneration = 0;
-    this.lastFrameUnit = -1;
+    this.lastFrameSlot = -1;
     this.frames = [];
     this.framesSkipped = 0;
   }
 
-  // Granted image parameters ({format, maxBytes, maxShortSide}) or null.
+  // Granted image parameters ({format, maxBytes, maxShortSide, framesPerUnit}) or null.
   get imageGranted() {
     return this.image !== null;
   }
@@ -187,15 +187,16 @@ export class DuplexSession {
     this.frameBusy = false;
   }
 
-  // One frame per native unit: capture on the first input push at or past
-  // k x unit on the media clock. A capture still running when the next
-  // boundary passes makes that unit skip its frame; nothing is queued.
+  // framesPerUnit frames per native unit, one per equal slot: capture on the first
+  // input push at or past k x (unit / framesPerUnit) on the media clock. A capture
+  // still running when the next slot starts makes that slot skip its frame; nothing is queued.
   maybeCaptureFrame() {
     if (!this.image || !this.frameSource || this.frameBusy || this.inputPaused || this.state !== "ready") return;
     const clockMs = this.inputClockMs;
+    const slot = Math.floor((clockMs * this.image.framesPerUnit) / this.unitMs);
+    if (slot <= this.lastFrameSlot) return;
+    this.lastFrameSlot = slot;
     const unit = Math.floor(clockMs / this.unitMs);
-    if (unit <= this.lastFrameUnit) return;
-    this.lastFrameUnit = unit;
     this.frameBusy = true;
     const generation = this.frameGeneration;
     const tMs = Math.round(clockMs);
@@ -332,7 +333,9 @@ export class DuplexSession {
         if (Array.isArray(modalities) && modalities.includes(IMAGE.MODALITY)) {
           const format = { ...IMAGE_DEFAULTS, ...(this.granted[IMAGE.FORMAT_FIELD] || {}) };
           const types = Array.isArray(format.types) && format.types.length ? format.types : IMAGE_DEFAULTS.types;
-          this.image = { format: types[0], maxBytes: format.max_bytes, maxShortSide: IMAGE_DEFAULTS.max_short_side };
+          // A high-refresh session (sglang.stack_frames N) sends N frames per unit; the server stacks all but the first.
+          const framesPerUnit = event.session.sglang.stack_frames || 1;
+          this.image = { format: types[0], maxBytes: format.max_bytes, maxShortSide: IMAGE_DEFAULTS.max_short_side, framesPerUnit };
         } else {
           this.image = null;
           this.stopFrames();

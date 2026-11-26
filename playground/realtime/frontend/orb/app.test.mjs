@@ -515,3 +515,20 @@ test("a stop's mute does not carry into the next session", async () => {
   assert.equal(playback.messages.filter((message) => message.type === "push").length, 2);
   assert.notEqual(app.run("mood(0, 0, performance.now()).line"), "Muted until you speak");
 });
+
+test("a high-refresh session stamps one camera frame per slot of each unit; a default session one per unit", async () => {
+  for (const [stackFrames, stamps] of [[null, [80, 1040, 2000]], [5, [80, 240, 400, 640, 800, 1040, 1200, 1440, 1600, 1840, 2000]]]) {
+    const sent = [];
+    const extension = stackFrames ? { stack_frames: stackFrames } : null;
+    const session = new DuplexSession({ transport: (event) => sent.push(event), now: () => 0, extension });
+    await session.handle({ type: "session.created", session: { id: "s" } });
+    const granted = { input_audio_format: { type: "audio/pcm", rate: 16000 }, native_unit_ms: 1000, input_modalities: ["audio", "image"], input_image_format: { types: ["image/jpeg"], max_bytes: 1024, max_frames_per_unit: stackFrames || 4 } };
+    await session.handle({ type: "session.updated", session: { sglang: { ...extension, granted } } });
+    session.setFrameSource(async () => ({ base64: "AA==", bytes: 1 }));
+    for (let packet = 0; packet < 25; packet += 1) {
+      session.pushInput(new Int16Array(1280));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    assert.deepEqual(sent.filter((event) => event.type === "sglang.input_image.append").map((event) => event.sglang.t_ms), stamps);
+  }
+});

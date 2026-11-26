@@ -16,7 +16,7 @@ const PRESETS = {
   omni: [],
 };
 const PRESET_AUDIO = { ref_audio: { name: "ref_minicpm_signature.wav", data: Buffer.from(new Float32Array(PRESET_SAMPLES).buffer).toString("base64"), duration: PRESET_SAMPLES.length / 16000 } };
-const UI_IDS = ["settingsForm", "settingsLocked", "presetRow", "setPreset", "setPrompt", "voiceRow", "setVoice", "voicePreview", "voiceInfo", "voiceFile", "voiceNameRow", "setVoiceName", "outputRow", "setOutput", "setMic", "turnRow", "setTurnType", "silenceRow", "setSilence", "eagernessRow", "setEagerness", "advanced", "greedyRow", "setGreedy", "samplingFields", "sliceRow", "setSlices", "settingsReset"];
+const UI_IDS = ["settingsForm", "settingsLocked", "presetRow", "setPreset", "setPrompt", "voiceRow", "setVoice", "voicePreview", "voiceInfo", "voiceFile", "voiceNameRow", "setVoiceName", "outputRow", "setOutput", "setMic", "turnRow", "setTurnType", "silenceRow", "setSilence", "eagernessRow", "setEagerness", "advanced", "greedyRow", "setGreedy", "samplingFields", "sliceRow", "setSlices", "stackRow", "setStack", "settingsReset"];
 
 class FakeElement {
   constructor(id) {
@@ -131,6 +131,8 @@ test("MiniCPM-o renders every declared knob with a neutral placeholder and sends
   assert.equal(ui.turnRow.hidden, true);
   assert.equal(ui.presetRow.hidden, false);
   assert.ok(requests.includes("/api/presets"));
+  assert.equal(ui.stackRow.hidden, false);
+  assert.deepEqual(optionValues(ui.setStack), ["", "2", "3", "4", "5"]);
 
   const granted = sessionUpdate(settings);
   assert.deepEqual(Object.keys(granted).sort(), ["instructions", "output_modalities", "sglang"]);
@@ -152,6 +154,8 @@ test("MiniCPM-o renders every declared knob with a neutral placeholder and sends
     instructions: "Answer briefly.",
     sglang: { sampling: { greedy: true, temperature: 0.5, top_k: 40, force_listen_count: 0 } },
   });
+  await choose(ui, "setStack", "5");
+  assert.equal(sessionUpdate(settings).sglang.stack_frames, 5);
 });
 
 test("Qwen3-Omni gets its own sampling knobs and server VAD, no preset and no voice", async () => {
@@ -174,8 +178,10 @@ test("Qwen3-Omni gets its own sampling knobs and server VAD, no preset and no vo
   assert.equal(ui.turnRow.hidden, false);
   assert.deepEqual(optionValues(ui.setTurnType), ["", "server_vad"]);
   assert.equal(ui.silenceRow.hidden, true);
+  assert.equal(ui.stackRow.hidden, true);
   assert.deepEqual(sessionUpdate(settings), { output_modalities: ["audio"] });
 
+  await choose(ui, "setStack", "3");
   await choose(ui, "setTurnType", "server_vad");
   assert.equal(ui.silenceRow.hidden, false);
   assert.equal(ui.eagernessRow.hidden, true);
