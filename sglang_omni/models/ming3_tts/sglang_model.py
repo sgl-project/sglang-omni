@@ -34,6 +34,7 @@ from sglang_omni.models.ming3_tts.acoustic import (
 from sglang_omni.modules.ming_audio.flow.aggregator import Aggregator
 from sglang_omni.modules.ming_audio.flow.cfm import get_epss_timesteps
 from sglang_omni.modules.ming_audio.flow.flow_loss import FlowLoss
+from sglang_omni.modules.ming_audio.moe_scale import enable_ascend_moe_routing_scale
 from sglang_omni.platforms import current_platform
 from sglang_omni.platforms.device_graph import ReplayableGraph
 
@@ -405,6 +406,7 @@ class Ming3TTSModel(SpeechHeadModel, BailingMoeV3ForCausalLM):
     ) -> None:
         super().__init__(config=config, quant_config=quant_config, prefix=prefix)
         install_speech_heads(self, config)
+        enable_ascend_moe_routing_scale(self)
 
     def forward(
         self,
