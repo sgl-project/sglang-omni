@@ -17,6 +17,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 ### Changed
 - **Storage** warns about unencrypted history and meetings before a library export. On desktops with settings transfer, a separate panel shows what will change before you import, sync or undo settings.
 - **Transcribe with Structure on keeps short and conversational dictations natural** (#5203): the shared Transcribe Structure rules (`internal/compose/templates/{en,zh-Hans}/structure.txt`, used on macOS and iOS) now keep short 1–3 sentence thoughts as a single paragraph, break longer dictations into paragraphs at topic shifts instead of over-formatting conversational transitions ("first… second… also…") into bullet lists, and reserve lists for explicit enumerations or action items. On iOS, fresh installs also enable Structure by default and infer Simplified Chinese prompt rules automatically when the recognised text is Chinese.
+- **A shortcut cannot take keys another shortcut of its feature has** (#4656): choosing or typing them keeps the shortcut as it was, and a notice names the shortcut that has them. Before, both were saved and only one of them worked.
 
 ### Fixed
 - **Translation sessions** keep their switch and delete controls when you turn off the translation card and return to an earlier result.
@@ -47,6 +48,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 #### 变更
 - **存储**页会在导出资料库前提示文件包含未加密的历史记录和会议内容。支持配置迁移的桌面端可在单独的面板中预览导入、同步或撤销将产生的改动。
 - **开启“自动整理结构”时，短口述与日常表达保持自然段落**（#5203）：桌面端和 iOS 共用的转录结构化模板（`internal/compose/templates/{en,zh-Hans}/structure.txt`）不再把简短的 1–3 句话强行拆段，也不再把日常口语里的“首先……其次……另外……”硬拆成列表，仅在明确列举多项或待办时使用列表，长口述按话题转换自然分段。iOS 新安装同时默认开启结构整理，并在识别文本为中文时自动选用中文整理模板。
+- **同一个功能的两个快捷键不能用同一个按键**（#4656）：选择或输入另一个快捷键已经在用的按键时，这个快捷键保持不变，并提示是哪一个快捷键在用。之前两个都会保存，但只有一个能用。
 
 #### 修复
 - **翻译会话**。关闭翻译卡片设置后，切回之前的翻译会话仍能切换和删除会话。

@@ -61,6 +61,7 @@
   "Press %s or Start, then say what to write (\"a short note saying I will be late\"). The answer shows here and is not typed anywhere.": "按 %s 或点“开始”，说出要写什么（“写一条短消息说我会晚到”）。结果显示在这里，不会输入到任何地方。",
   "Press a shortcut anywhere, speak, and the text is typed where your cursor is.": "在任何地方按下快捷键说话，文字会输入到光标所在的位置。",
   "Remove shortcut %d": "删除快捷键 %d",
+  "Shortcut %d already uses these keys.": "快捷键 %d 已经在用这个按键。",
   "Removes fillers and false starts, fixes punctuation, and turns spoken punctuation (\"comma\") into marks.": "去掉口头语和说了一半的话，整理标点，把口述的标点（“逗号”）变成符号。",
   "Reset to default": "恢复默认",
   "Rewriting": "改写",
