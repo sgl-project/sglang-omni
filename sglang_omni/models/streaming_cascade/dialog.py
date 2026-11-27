@@ -15,6 +15,7 @@ from sglang_omni.models.streaming_cascade.base import (
     ChatMessage,
     ComponentConfig,
     StreamComponent,
+    audio_bytes,
     control_chunk,
     messages_chunk,
 )
@@ -25,6 +26,8 @@ from sglang_omni.proto.streams import (
     IMAGE_FRAME,
     INTERRUPT,
     MAX_HISTORY_CHARS,
+    PCM16,
+    PCM16_BYTES_PER_SAMPLE,
     REPLY_DELIVERED,
     REPLY_HEARD,
     REPLY_PROGRESS,
@@ -75,8 +78,15 @@ def prompt_messages(messages: list[ChatMessage]) -> list[ChatMessage]:
     """The history as the model reads it: a reply the listener cut ends with … under a system note, and only such a reply ends with …."""
     prompt: list[ChatMessage] = []
     has_cut = False
+    should_skip_reply = False
     for message in messages:
-        if message.is_cut:
+        if message.role == "user" and not (
+            message.content.strip() or message.images or message.audio
+        ):
+            should_skip_reply = True
+        elif message.role == "assistant" and should_skip_reply:
+            should_skip_reply = False
+        elif message.is_cut:
             content = message.content.removesuffix("…")
             prompt.append(ChatMessage(role="assistant", content=f"{content}…"))
             has_cut = True
@@ -99,21 +109,25 @@ class DialogConfig(ComponentConfig):
     """Conversation history; one messages chunk per answered utterance."""
 
     kind: Literal["dialog"] = "dialog"
+    # note (Yuheng Chen): transcript mode for ASR-based pipeline, audio mode for audio VLMs, which directly process the audio input.
+    input_mode: Literal["transcript", "audio"] = "transcript"
     system_prompt: str = "You are a helpful voice assistant. Answer concisely."
     max_history_chars: int = Field(default=MAX_HISTORY_CHARS, gt=0)
     max_text_chars: int = Field(default=16000, gt=0)
     max_history_images: int = Field(default=8, gt=0)
     max_history_image_bytes: int = Field(default=4 * 1024 * 1024, gt=0)
+    max_audio_bytes: int = Field(default=4 * 1024 * 1024, gt=0)
 
 
 @dataclass(kw_only=True)
 class QueuedUtterance:
-    """A recognized question waiting for the preceding reply to finish."""
+    """A question waiting for the preceding reply to finish."""
 
     turn_number: int
     transcript_text: str
     language: str | None
     images: tuple[ChatImage, ...]
+    audio: bytes = b""
 
 
 @dataclass(kw_only=True)
@@ -125,9 +139,9 @@ class ImageUpload:
 
 
 class Dialog(StreamComponent):
-    """Turns final transcripts into prompts and records the replies.
+    """Turns final transcripts or committed audio into prompts and records the replies.
 
-    Each final transcript opens the next turn with turn.queued. An utterance
+    Each final transcript or audio commit opens the next turn with turn.queued. An utterance
     that arrives while a reply is running waits for the turn.done of that
     reply's turn, so history always alternates user and assistant. Speech
     over a reply, or an `interrupt` control, ends the reply: the dialog
@@ -169,6 +183,7 @@ class Dialog(StreamComponent):
         ]
         self.queued_utterances: deque[QueuedUtterance] = deque()
         self.pending_image_uploads: deque[ImageUpload] = deque()
+        self.pending_audio: bytearray = bytearray()
         self.reply: list[str] | None = None
         self.reply_turn: int = 0
         self.turns: int = 0
@@ -211,6 +226,7 @@ class Dialog(StreamComponent):
             self.language = previous.language
             self.is_user_speaking = previous.is_user_speaking
             self.pending_image_uploads = previous.pending_image_uploads
+            self.pending_audio = previous.pending_audio
         else:
             pass
 
@@ -233,7 +249,16 @@ class Dialog(StreamComponent):
         image_byte_count += sum(
             len(upload.image.image_bytes) for upload in self.pending_image_uploads
         )
-        return text_character_count * MAX_UTF8_BYTES_PER_CHARACTER + image_byte_count
+        audio_byte_count = (
+            len(self.pending_audio)
+            + sum(len(utterance.audio) for utterance in self.queued_utterances)
+            + sum(len(message.audio) for message in self.messages)
+        )
+        return (
+            text_character_count * MAX_UTF8_BYTES_PER_CHARACTER
+            + image_byte_count
+            + audio_byte_count
+        )
 
     def is_reply(self, chunk: TimedChunk) -> bool:
         return self.reply is not None and chunk.turn == self.reply_turn
@@ -267,6 +292,7 @@ class Dialog(StreamComponent):
 
     def handle(self, chunk: TimedChunk) -> None:
         assert self.emit is not None
+        event_type = control_type(chunk)
         if chunk.format == IMAGE_FRAME:
             image = ChatImage(
                 media_type=validate_upload_image(chunk.payload),
@@ -287,34 +313,33 @@ class Dialog(StreamComponent):
                 logger.warning(
                     f"dropping the image uploaded at {evicted_upload.timestamp_ms:.0f} ms: pending images exceed the image history budget"
                 )
-        elif chunk.format == TRANSCRIPT_FORMAT and chunk.payload["is_final"]:
-            transcript_text = str(chunk.payload["text"]).strip()
-            images: tuple[ChatImage, ...] = ()
-            if transcript_text:
-                while (
-                    self.pending_image_uploads
-                    and self.pending_image_uploads[0].timestamp_ms <= chunk.t_start_ms
-                ):
-                    images = (*images, self.pending_image_uploads.popleft().image)
+        elif chunk.format == PCM16:
+            self.pending_audio.extend(audio_bytes(chunk))
+            audio_byte_limit = (
+                self.config.max_audio_bytes
+                - self.config.max_audio_bytes % PCM16_BYTES_PER_SAMPLE
+            )
+            excess_byte_count = len(self.pending_audio) - audio_byte_limit
+            if excess_byte_count > 0:
+                del self.pending_audio[:excess_byte_count]
+                logger.warning(
+                    f"dropping {excess_byte_count} oldest PCM bytes: pending audio exceeds max_audio_bytes"
+                )
             else:
                 pass
-            self.turns += 1
-            self.queued_utterances.append(
-                QueuedUtterance(
-                    turn_number=self.turns,
-                    transcript_text=transcript_text,
-                    language=chunk_language(chunk),
-                    images=images,
-                )
+        elif chunk.format == TRANSCRIPT_FORMAT and chunk.payload["is_final"]:
+            self.queue_utterance(
+                chunk.t_start_ms,
+                transcript_text=str(chunk.payload["text"]).strip(),
+                language=chunk_language(chunk),
             )
-            self.emit(control_chunk(TURN_QUEUED, turn=self.turns))
         elif chunk.format == TEXT_DELTA and self.is_reply(chunk):
             self.reply.append(str(chunk.payload["text"]))
             if sum(len(part) for part in self.reply) > self.config.max_text_chars:
                 raise ValueError("reply exceeds max_text_chars")
             else:
                 pass
-        elif control_type(chunk) == TURN_DONE and self.is_reply(chunk):
+        elif event_type == TURN_DONE and self.is_reply(chunk):
             reply = "".join(self.reply)
             self.messages.append(ChatMessage(role="assistant", content=reply))
             self.truncatable = (self.reply_turn, len(self.messages) - 1)
@@ -324,22 +349,28 @@ class Dialog(StreamComponent):
             self.delivered_ms = math.inf
             self.heard_ms = None
             self.reply = None
-        elif control_type(chunk) == SPEECH_STARTED:
+        elif event_type == SPEECH_STARTED:
             self.is_user_speaking = True
             if self.reply is not None:
                 self.interrupt_reply()
             else:
                 pass
-        elif control_type(chunk) in (SPEECH_STOPPED, COMMIT):
+        elif event_type in (SPEECH_STOPPED, COMMIT):
             self.is_user_speaking = False
+            if self.config.input_mode == "audio" and event_type == COMMIT:
+                audio = bytes(self.pending_audio)
+                self.pending_audio.clear()
+                self.queue_utterance(chunk.t_start_ms, audio=audio)
+            else:
+                pass
         elif (
-            control_type(chunk) == REPLY_DELIVERED
+            event_type == REPLY_DELIVERED
             and self.truncatable is not None
             and chunk.turn == self.truncatable[0]
         ):
             self.delivered_ms = float(chunk.payload["audio_ms"])
             self.truncate()
-        elif control_type(chunk) == TRUNCATE:
+        elif event_type == TRUNCATE:
             # note (luojiaxuan): A truncate without a turn names the latest reply, which may have begun after the one a truncate can still cut.
             turn = self.reply_turn if chunk.turn is None else chunk.turn
             if self.truncatable is not None and turn == self.truncatable[0]:
@@ -374,6 +405,36 @@ class Dialog(StreamComponent):
         self.emit(control_chunk(INTERRUPT, turn=turn))
         self.emit(control_chunk(TURN_INTERRUPTED, turn=turn))
 
+    def queue_utterance(
+        self,
+        timestamp_ms: float,
+        *,
+        transcript_text: str = "",
+        language: str | None = None,
+        audio: bytes = b"",
+    ) -> None:
+        assert self.emit is not None
+        images: list[ChatImage] = []
+        if transcript_text or audio:
+            while (
+                self.pending_image_uploads
+                and self.pending_image_uploads[0].timestamp_ms <= timestamp_ms
+            ):
+                images.append(self.pending_image_uploads.popleft().image)
+        else:
+            pass
+        self.turns += 1
+        self.queued_utterances.append(
+            QueuedUtterance(
+                turn_number=self.turns,
+                transcript_text=transcript_text,
+                language=language,
+                images=tuple(images),
+                audio=audio,
+            )
+        )
+        self.emit(control_chunk(TURN_QUEUED, turn=self.turns))
+
     def respond_to_waiting(self) -> None:
         assert self.emit is not None
         # note (luojiaxuan): The next prompt shows the interrupted reply's cut, which has no bound until the graph reports the audio it delivered or a truncate arrives.
@@ -392,6 +453,7 @@ class Dialog(StreamComponent):
                 utterance.transcript_text,
                 utterance.language,
                 utterance.images,
+                audio=utterance.audio,
             ):
                 self.emit(output)
             if self.reply is not None and self.is_user_speaking:
@@ -443,20 +505,30 @@ class Dialog(StreamComponent):
 
     def join_around(self, index: int) -> None:
         """Drop the reply at index, which the history keeps nothing of, and join the user messages around it: nothing of the reply was heard, so the user kept talking, and an empty assistant entry would only show the model an empty answer to copy."""
+        earlier_message = self.messages[index - 1]
+        later_message = self.messages[index + 1]
+        if (
+            len(earlier_message.audio) + len(later_message.audio)
+            > self.config.max_audio_bytes
+        ):
+            audio = later_message.audio
+        else:
+            audio = earlier_message.audio + later_message.audio
         self.messages[index - 1] = ChatMessage(
             role="user",
-            content=f"{self.messages[index - 1].content} {self.messages[index + 1].content}",
+            content=f"{earlier_message.content} {later_message.content}",
+            audio=audio,
             images=(
-                *self.messages[index - 1].images,
+                *earlier_message.images,
                 *(
                     image.model_copy(
                         update={
                             "content_offset": image.content_offset
-                            + len(self.messages[index - 1].content)
+                            + len(earlier_message.content)
                             + 1
                         }
                     )
-                    for image in self.messages[index + 1].images
+                    for image in later_message.images
                 ),
             ),
         )
@@ -472,9 +544,11 @@ class Dialog(StreamComponent):
         text: str,
         language: str | None,
         images: tuple[ChatImage, ...] = (),
+        *,
+        audio: bytes = b"",
     ) -> list[TimedChunk]:
         history_chars = sum(len(message.content) for message in self.messages)
-        if not text:
+        if not text and not audio:
             return [control_chunk(TURN_EMPTY, turn=turn)]
         elif len(text) > self.config.max_text_chars:
             raise ValueError("transcript exceeds max_text_chars")
@@ -486,7 +560,14 @@ class Dialog(StreamComponent):
                 "conversation exceeds max_history_chars; open a new session"
             )
         else:
-            self.messages.append(ChatMessage(role="user", content=text, images=images))
+            self.messages.append(
+                ChatMessage(
+                    role="user",
+                    content=text,
+                    images=images,
+                    audio=audio,
+                )
+            )
             if self.messages[-2].role == "assistant" and not self.messages[-2].content:
                 self.join_around(len(self.messages) - 2)
             else:
@@ -494,7 +575,9 @@ class Dialog(StreamComponent):
             # note (Yuhao Chen): Evict single images, oldest first, so the newest pictures stay visible to follow-up questions.
             retained_image_count = 0
             retained_image_byte_count = 0
-            for index in range(len(self.messages) - 1, 0, -1):
+            retained_audio_byte_count = 0
+            newest_message_index = len(self.messages) - 1
+            for index in range(newest_message_index, 0, -1):
                 message = self.messages[index]
                 retained_images: list[ChatImage] = []
                 for image in reversed(message.images):
@@ -508,9 +591,24 @@ class Dialog(StreamComponent):
                         retained_image_byte_count += len(image.image_bytes)
                     else:
                         pass
-                if len(retained_images) != len(message.images):
+                if (
+                    index == newest_message_index
+                    or retained_audio_byte_count + len(message.audio)
+                    <= self.config.max_audio_bytes
+                ):
+                    retained_audio = message.audio
+                    retained_audio_byte_count += len(retained_audio)
+                else:
+                    retained_audio = b""
+                if (
+                    len(retained_images) != len(message.images)
+                    or retained_audio != message.audio
+                ):
                     self.messages[index] = message.model_copy(
-                        update={"images": tuple(retained_images)}
+                        update={
+                            "images": tuple(retained_images),
+                            "audio": retained_audio,
+                        }
                     )
                 else:
                     pass
@@ -521,7 +619,15 @@ class Dialog(StreamComponent):
             self.reply = []
             self.reply_turn = turn
             self.progress = []
+            messages = messages_chunk(
+                prompt_messages(self.messages), turn, self.language
+            )
+            newest_message = self.messages[-1]
+            if len(newest_message.audio) > self.config.max_audio_bytes:
+                self.messages[-1] = newest_message.model_copy(update={"audio": b""})
+            else:
+                pass
             return [
                 control_chunk(TURN_STARTED, turn=turn),
-                messages_chunk(prompt_messages(self.messages), turn, self.language),
+                messages,
             ]

@@ -101,6 +101,46 @@ def profile_config(profile: str) -> StreamingCascadePipelineConfig:
 
 
 @pytest.mark.asyncio
+async def test_audio_budget_keeps_committed_recordings_and_prunes_history() -> None:
+    """New input cannot displace a committed turn, and merging keeps the latest audio."""
+    settings = (
+        profile_config("nemotron-omni-qwen3-tts")
+        .component_graph()
+        .apply({"nodes": {"dialog": {"max_audio_bytes": 1280}}})
+    )
+    dialog = COMPONENTS.build(settings.node("dialog").component)
+    dialog.place(settings, "dialog")
+    first_pcm_bytes = b"\x01\x00" * 320
+    queued_pcm_bytes = b"\x02\x00" * 320
+    latest_pcm_bytes = b"\x03\x00" * 640
+    outputs = await drain(
+        dialog,
+        [
+            TimedChunk(AUDIO, 0, 20, 0, first_pcm_bytes, format=PCM16),
+            control_chunk(COMMIT, 20),
+            TimedChunk(AUDIO, 20, 20, 0, queued_pcm_bytes, format=PCM16),
+            control_chunk(COMMIT, 40),
+            TimedChunk(AUDIO, 40, 40, 0, latest_pcm_bytes, format=PCM16),
+            control_chunk(COMMIT, 80),
+            text_chunk("The earlier reply.", 1),
+            control_chunk(TURN_DONE, turn=1),
+            control_chunk(TURN_DONE, turn=2),
+        ],
+    )
+    prompts = [chunk for chunk in outputs if chunk.format == MESSAGES]
+    assert [chunk.turn for chunk in prompts] == [1, 2, 3]
+    assert [
+        message.audio for message in messages_of(prompts[1]) if message.role == "user"
+    ] == [
+        first_pcm_bytes,
+        queued_pcm_bytes,
+    ]
+    latest_prompt = messages_of(prompts[-1])
+    assert [message.role for message in latest_prompt] == ["system", "user"]
+    assert latest_prompt[-1].audio == latest_pcm_bytes
+
+
+@pytest.mark.asyncio
 async def test_speech_over_a_reply_makes_the_dialog_interrupt_before_turn_interrupted():
     dialog = build({"kind": "dialog"})
     outputs = await drain(
@@ -993,6 +1033,9 @@ HTTP_SERVICE = {"base_url": "http://127.0.0.1:8000/v1", "model": "test-model"}
 DECLARATION_ERRORS = r"""
 - [{nodes: {tts: {kind: openai_speech, base_url: "http://127.0.0.1:8000/v1", model: test-model, inputs: [input]}}}, produces]
 - [{nodes: {dialog: {kind: dialog, inputs: ["asr:session", llm]}}}, cannot take]
+- [{nodes: {dialog: {kind: dialog, inputs: ["input:pcm16", "input:session", llm]}}}, "produces .*transcript"]
+- [{nodes: {dialog: {kind: dialog, input_mode: audio, inputs: [asr, llm]}}}, "produces .*pcm16"]
+- [{nodes: {dialog: {kind: dialog, inputs: [asr, "input:pcm16", llm]}}}, requires exactly one of pcm16 and transcript]
 - [{nodes: {asr: {kind: nope, inputs: [input]}}}, unknown component kind]
 - [{nodes: {vad: {stages: [vad], inputs: [input], threshold: 0.5}}}, belong to a node of a kind]
 - [{nodes: {asr: {kind: realtime_transcription, base_url: "ws://127.0.0.1:8000", model: test-asr, stages: [asr], inputs: [input]}}}, either stages or a kind]
