@@ -1,0 +1,48 @@
+# Realtime-Venus on GPU 0 hands each task it delegates to Qwen3.8-27B on GPU 1, which may call the example tools, and the server gives the spoken answer back to Venus, so the client only streams audio.
+# Serve from the repository root: PYTHONPATH=. sgl-omni serve --config examples/minicpm_o/venus_delegate.yaml --model-path <the Realtime-Venus-Omni directory> --enable-realtime
+config_cls: MiniCPMODuplexPipelineConfig
+
+services:
+  - name: chat
+    # chat_service runs sglang.launch_server with the same arguments and a qwen3_coder parser that streams string arguments.
+    command: [python, -m, sglang_omni.models.streaming_cascade.chat_service, --model-path, Qwen/Qwen3.8-27B, --reasoning-parser, qwen3, --tool-call-parser, qwen3_coder, --port, "8003", --mem-fraction-static, "0.85"]
+    port: 8003
+    env: {CUDA_VISIBLE_DEVICES: "1"}
+
+delegate:
+  base_url: http://127.0.0.1:8003/v1
+  model: Qwen/Qwen3.8-27B
+  # Thinking off: on the test tasks it picks the same tools and gives the same answers as thinking on, 2 to 3 s sooner.
+  chat_template_kwargs: {enable_thinking: false}
+  tools:
+    get_weather:
+      function:
+        name: get_weather
+        description: Current weather in a city, with today's low and high temperature and chance of rain.
+        parameters:
+          type: object
+          properties:
+            city: {type: string, description: "The city's name in English, such as Shanghai."}
+          required: [city]
+      implementation: examples.minicpm_o.tools.get_weather
+    search_wikipedia:
+      function:
+        name: search_wikipedia
+        description: Look up a topic on Wikipedia and return the title and lead section of the best matching article.
+        parameters:
+          type: object
+          properties:
+            query: {type: string, description: "What to look up, such as Eiffel Tower."}
+            language: {type: string, description: "Wikipedia language code such as en or zh; en when not given."}
+          required: [query]
+      implementation: examples.minicpm_o.tools.search_wikipedia
+    get_current_time:
+      function:
+        name: get_current_time
+        description: The current date, weekday and time in a time zone.
+        parameters:
+          type: object
+          properties:
+            timezone: {type: string, description: "IANA time zone such as Asia/Shanghai."}
+          required: [timezone]
+      implementation: examples.minicpm_o.tools.get_current_time

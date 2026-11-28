@@ -24,6 +24,7 @@ from sglang_omni.config.runtime import (
     apply_typed_stage_kwargs,
     resolve_stage_typed_kwargs,
 )
+from sglang_omni.config.tools import tool_implementations
 from sglang_omni.models.minicpm_o import native_stages, stages
 from sglang_omni.models.minicpm_o.components import audio_encoder, image_encoder
 from sglang_omni.models.minicpm_o.config import MiniCPMOSpeechPipelineConfig
@@ -40,6 +41,7 @@ from sglang_omni.models.minicpm_o.session_adapters import build_realtime_deploym
 from sglang_omni.scheduling.session import BatchedSessionHooks
 from sglang_omni.scheduling.stage_kv_budget import consume_stage_kv_cache_bytes
 from sglang_omni.utils.gpu_memory import GpuDeviceInfo
+from sglang_omni.utils.imports import import_string
 
 
 class ConfigLoaded(Exception):
@@ -405,6 +407,24 @@ def test_duplex_settings_select_decode_graphs_without_compile(
         "disable_cuda_graph"
         not in MiniCPMOThinkerEngineBuilder().generation_defaults(dtype="bfloat16")
     )
+
+
+def test_delegate_example_imports_its_tools_and_targets_its_chat_service() -> None:
+    """The delegate example failed to load, named a tool that does not import, or sent its tasks to a port its chat service does not serve."""
+    config = ConfigManager.from_file(
+        str(
+            Path(__file__).resolve().parents[3]
+            / "examples/minicpm_o/venus_delegate.yaml"
+        ),
+        model_path_override="unused",
+    ).config
+
+    assert isinstance(config, MiniCPMODuplexPipelineConfig)
+    assert config.delegate is not None
+    (chat_service,) = config.services
+    assert config.delegate.base_url == f"http://127.0.0.1:{chat_service.port}/v1"
+    for implementation in tool_implementations(config.delegate.tools).values():
+        assert callable(import_string(implementation)), implementation
 
 
 def test_minicpmo_configs_load_without_sglang(tmp_path: Path) -> None:

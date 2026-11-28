@@ -3,7 +3,7 @@
 
 from typing import Annotated
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, JsonValue
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
 
 class ToolRegistration(BaseModel):
@@ -56,7 +56,9 @@ class TaskAgentConfig(BaseModel):
     api_key_env: str | None = None
     "Environment variable that holds the endpoint's key; None for an endpoint that takes no key."
     tools: ToolRegistry = Field(default_factory=dict)
-    chat_template_kwargs: dict[str, JsonValue] = Field(default_factory=dict)
+    chat_template_kwargs: dict[str, bool | int | float | str] = Field(
+        default_factory=dict
+    )
     "Chat template switches for the rounds that may call tools, such as enable_thinking."
     max_tool_rounds: int = Field(default=4, ge=1)
     request_timeout_s: float = Field(default=60.0, gt=0)
