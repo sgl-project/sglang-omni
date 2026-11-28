@@ -363,15 +363,15 @@ def test_a_draft_swapped_on_the_command_line_outlasts_the_default(
 
 
 @pytest.mark.parametrize(
-    ("file_model_path", "flag_model_path", "extra_args", "serves_draft"),
+    ("file_model_path", "flag_model_path", "extra_args", "served_draft_model"),
     [
-        ("Qwen/Qwen3-ASR-1.7B", "Qwen/Qwen3-ASR-0.6B", [], False),
-        ("Qwen/Qwen3-ASR-0.6B", "Qwen/Qwen3-ASR-1.7B", [], True),
+        ("Qwen/Qwen3-ASR-1.7B", "Qwen/Qwen3-ASR-0.6B", [], "Qwen/Qwen3-ASR-0.6B"),
+        ("Qwen/Qwen3-ASR-0.6B", "Qwen/Qwen3-ASR-1.7B", [], "Qwen/Qwen3-ASR-1.7B"),
         (
             "Qwen/Qwen3-ASR-1.7B",
             "Qwen/Qwen3-ASR-1.7B",
             ["--asr.tp_size", "2", "--asr.gpu", "[0,1]"],
-            False,
+            None,
         ),
     ],
 )
@@ -381,7 +381,7 @@ def test_serve_gives_the_default_draft_by_the_launched_model_path_and_tp_size(
     file_model_path: str,
     flag_model_path: str,
     extra_args: list[str],
-    serves_draft: bool,
+    served_draft_model: str | None,
 ) -> None:
     monkeypatch.setattr(current_platform, "is_cuda", lambda: True)
     config_path = tmp_path / "qwen3_asr.yaml"
@@ -404,16 +404,16 @@ def test_serve_gives_the_default_draft_by_the_launched_model_path_and_tp_size(
         )
     assert result.exit_code == 0, result.output
     (launched,) = launch_server.call_args.args
-    (draft,) = [
-        draft
-        for draft in DRAFT_REGISTRY
-        if draft.model_path == "Qwen/Qwen3-ASR-1.7B" and draft.is_default_on
-    ]
     engine_keys = engine_draft_keys(launched.stage_named("asr").engine)
-    if serves_draft:
-        assert engine_keys == registered_keys(draft)
-    else:
+    if served_draft_model is None:
         assert engine_keys == {}
+    else:
+        (draft,) = [
+            draft
+            for draft in DRAFT_REGISTRY
+            if draft.model_path == served_draft_model and draft.is_default_on
+        ]
+        assert engine_keys == registered_keys(draft)
 
 
 @pytest.mark.parametrize(
