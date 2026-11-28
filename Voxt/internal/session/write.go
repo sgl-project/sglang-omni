@@ -200,6 +200,11 @@ func (r *run) write(raw, selection string) {
 		ctx, cancel := context.WithTimeout(r.ctx, cfg.DeliverTime)
 		res := deliver.Check(ctx, cfg.Text, deliver.Request{Text: "-", Target: r.req.Target, Self: cfg.Self, Replace: true})
 		cancel()
+		if kind == store.KindTranslate {
+			f := res.Focus
+			r.logf("info", "translate focus: role %q subrole %q editable %v in the target %v error %q: %s",
+				f.Role, f.Subrole, f.Editable, f.PID == r.req.Target.PID, f.Error, res.Reason)
+		}
 		if kind == store.KindTranslate && res.Reason == deliver.ReasonNotEditable && res.Focus.PID == r.req.Target.PID &&
 			(res.Focus.Role == "AXTextArea" || res.Focus.Role == "AXTextField") {
 			// Text being read in the app's own text view (a chat's history,
