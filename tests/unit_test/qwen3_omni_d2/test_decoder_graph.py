@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """Captured D2 decoder replays equal eager forwards at every cache cursor."""
 
+import threading
+from concurrent.futures import ThreadPoolExecutor
+
 import pytest
 import torch
 from transformers.models.qwen3_omni_moe.configuration_qwen3_omni_moe import (
@@ -18,6 +21,7 @@ from sglang_omni.models.qwen3_omni_d2.components.decoder_graph import (
     snapshot_cache_prefix,
     static_cache,
 )
+from sglang_omni.models.qwen3_omni_d2.runtime import inference_scope
 
 QUERY_TOKENS = 3
 CHUNKS = 4
@@ -114,3 +118,63 @@ def test_restoring_the_fixed_prompt_restarts_a_captured_continuation() -> None:
     restore_cache_prefix(cache, prefix)
     actual = captured.replay(captured.inputs_embeds, captured.position_ids, cursor=5)
     torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
+@pytest.mark.accelerator
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA graph streams")
+def test_shared_decoder_graphs_keep_concurrent_stream_outputs_isolated() -> None:
+    device = torch.device("cuda")
+    chunks = 16
+    with inference_scope(device):
+        decoder = tiny_decoder()
+        streams = [torch.cuda.Stream() for _ in range(2)]
+        graphs = [
+            DecoderGraph(
+                decoder,
+                static_cache(decoder, QUERY_TOKENS * chunks),
+                (4, 1, QUERY_TOKENS),
+                0,
+                capture_stream=stream,
+            )
+            for stream in streams
+        ]
+        inputs = torch.randn(
+            2, chunks, 1, QUERY_TOKENS, 64, device=device, dtype=torch.bfloat16
+        )
+        torch.cuda.synchronize()
+
+    def replay_chunks(slot: int) -> list[torch.Tensor]:
+        with inference_scope(device), torch.cuda.stream(streams[slot]):
+            outputs = []
+            for chunk in range(chunks):
+                cursor = chunk * QUERY_TOKENS
+                positions = torch.arange(cursor, cursor + QUERY_TOKENS, device=device)
+                outputs.append(
+                    graphs[slot]
+                    .replay(inputs[slot, chunk], positions.expand(4, 1, -1), cursor)
+                    .clone()
+                )
+            streams[slot].synchronize()
+            return outputs
+
+    for graph in graphs:
+        reset_cache(graph.cache)
+    torch.cuda.synchronize()
+    expected = [replay_chunks(slot) for slot in range(2)]
+    for graph in graphs:
+        reset_cache(graph.cache)
+    torch.cuda.synchronize()
+    ready = threading.Barrier(2)
+
+    def replay_together(slot: int) -> list[torch.Tensor]:
+        ready.wait(timeout=5)
+        return replay_chunks(slot)
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        futures = [executor.submit(replay_together, slot) for slot in range(2)]
+        actual = [future.result(timeout=20) for future in futures]
+    for expected_chunks, actual_chunks in zip(expected, actual, strict=True):
+        for expected_hidden, actual_hidden in zip(
+            expected_chunks, actual_chunks, strict=True
+        ):
+            torch.testing.assert_close(actual_hidden, expected_hidden, rtol=0, atol=0)

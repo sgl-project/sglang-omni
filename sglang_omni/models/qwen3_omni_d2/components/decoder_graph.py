@@ -64,6 +64,7 @@ class DecoderGraph:
         position_shape: tuple[int, ...],
         capture_cursor: int,
         hooked_layer: nn.Module | None = None,
+        capture_stream: torch.cuda.Stream | None = None,
     ) -> None:
         self.decoder = decoder
         self.cache = cache
@@ -106,7 +107,11 @@ class DecoderGraph:
         try:
             with (
                 torch.autocast("cuda", dtype=torch.bfloat16),
-                torch.cuda.graph(self.graph, capture_error_mode="thread_local"),
+                torch.cuda.graph(
+                    self.graph,
+                    stream=capture_stream,
+                    capture_error_mode="thread_local",
+                ),
             ):
                 self.last_hidden_state = self.forward()
         finally:

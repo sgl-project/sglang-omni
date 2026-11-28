@@ -66,6 +66,7 @@ class Qwen3OmniD2Talker:
         model: Qwen3OmniD2Model,
         capacity_frames: int,
         generator: torch.Generator,
+        capture_stream: torch.cuda.Stream | None = None,
     ) -> None:
         self.model = model
         self.generator = generator
@@ -79,14 +80,26 @@ class Qwen3OmniD2Talker:
                 torch.tensor([[model.speaker_id]], device=model.device)
             )
         self.graph = DecoderGraph(
-            talker.model, static_cache(talker.model, capacity_frames + 1), (1, 1), 1
+            talker.model,
+            static_cache(talker.model, capacity_frames + 1),
+            (1, 1),
+            1,
+            capture_stream=capture_stream,
         )
         predictor_cache = static_cache(talker.code_predictor.model, CODEBOOKS)
         self.predictor_start = DecoderGraph(
-            talker.code_predictor.model, predictor_cache, (1, 2), 0
+            talker.code_predictor.model,
+            predictor_cache,
+            (1, 2),
+            0,
+            capture_stream=capture_stream,
         )
         self.predictor_step = DecoderGraph(
-            talker.code_predictor.model, predictor_cache, (1, 1), 2
+            talker.code_predictor.model,
+            predictor_cache,
+            (1, 1),
+            2,
+            capture_stream=capture_stream,
         )
         self.silence_codes = torch.tensor(CODEC_SILENCE_FRAME)
         self.speaker_cache: tuple[tuple[torch.Tensor, torch.Tensor], ...] | None = None

@@ -3,6 +3,8 @@
 
 import hashlib
 import json
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import Mock, call
 
@@ -258,3 +260,35 @@ def test_two_conversations_keep_their_slots_when_one_fails_and_reopens() -> None
     ]
     submit(stage, reopened, "close")
     submit(stage, third, "close")
+
+
+def test_concurrent_opens_reserve_different_slots_before_resetting() -> None:
+    runtime = Mock(spec=Qwen3OmniD2Runtime)
+    entered_reset = threading.Barrier(2)
+
+    def reset_together(slot: int) -> None:
+        entered_reset.wait(timeout=3)
+
+    runtime.open_session.side_effect = reset_together
+    hooks = Qwen3OmniD2SessionHooks(runtime, max_sessions=2)
+    identities = [SessionIdentity("first"), SessionIdentity("second")]
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        futures = [
+            executor.submit(hooks.open, identity, OmniRequest(None))
+            for identity in identities
+        ]
+        for future in futures:
+            future.result(timeout=5)
+    assert sorted(hooks.session_slots.values()) == [0, 1]
+
+
+def test_failed_reset_returns_reserved_slot_for_the_next_open() -> None:
+    runtime = Mock(spec=Qwen3OmniD2Runtime)
+    runtime.open_session.side_effect = [RuntimeError("reset failed"), None]
+    hooks = Qwen3OmniD2SessionHooks(runtime)
+    first = SessionIdentity("failed")
+    second = SessionIdentity("healthy")
+    with pytest.raises(RuntimeError, match="reset failed"):
+        hooks.open(first, OmniRequest(None))
+    hooks.open(second, OmniRequest(None))
+    assert hooks.session_slots == {second: 0}

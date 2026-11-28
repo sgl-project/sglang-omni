@@ -93,6 +93,7 @@ class Qwen3OmniD2Thinker:
         capacity_frames: int,
         prompt_token_ids: list[int],
         opening: MandarinOpening | None,
+        capture_stream: torch.cuda.Stream | None = None,
     ) -> None:
         self.model = model
         self.opening = opening
@@ -107,6 +108,7 @@ class Qwen3OmniD2Thinker:
             (4, 1, THINKER_TOKENS_PER_FRAME),
             0,
             model.thinker.layers[model.accept_hidden_layer - 1],
+            capture_stream=capture_stream,
         )
         self.prompt_cache: tuple[tuple[torch.Tensor, torch.Tensor], ...] | None = None
 

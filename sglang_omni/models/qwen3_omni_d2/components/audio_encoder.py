@@ -70,8 +70,10 @@ class Qwen3OmniD2AudioEncoder:
         mel_filters: torch.Tensor,
         fft_window_samples: int,
         hop_samples: int,
+        capture_stream: torch.cuda.Stream | None = None,
     ) -> None:
         self.audio_tower = audio_tower
+        self.capture_stream = capture_stream
         self.mel_filters = mel_filters
         self.fft_window_samples = fft_window_samples
         self.hop_samples = hop_samples
@@ -108,7 +110,11 @@ class Qwen3OmniD2AudioEncoder:
         torch.cuda.synchronize(device)
         with (
             torch.autocast("cuda", dtype=torch.bfloat16),
-            torch.cuda.graph(self.graph, capture_error_mode="thread_local"),
+            torch.cuda.graph(
+                self.graph,
+                stream=self.capture_stream,
+                capture_error_mode="thread_local",
+            ),
         ):
             self.graph_output = self.forward(self.past_token_limit)
         self.reset()
@@ -179,7 +185,11 @@ class Qwen3OmniD2AudioEncoder:
                 torch.cuda.synchronize(self.window.device)
                 with (
                     torch.autocast("cuda", dtype=torch.bfloat16),
-                    torch.cuda.graph(graph, capture_error_mode="thread_local"),
+                    torch.cuda.graph(
+                        graph,
+                        stream=self.capture_stream,
+                        capture_error_mode="thread_local",
+                    ),
                 ):
                     output = self.forward(self.past_tokens)
                 self.startup_graphs[self.past_tokens] = (graph, output)

@@ -2,7 +2,9 @@
 """Advance the Qwen3-Omni D2 session by one 80 ms frame per append."""
 
 from dataclasses import replace
+from threading import Lock
 
+from sglang_omni.admission import QueueFullError
 from sglang_omni.models.qwen3_omni_d2.components.model import RELEASE_FILES
 from sglang_omni.models.qwen3_omni_d2.config import (
     INPUT_BYTES_PER_FRAME,
@@ -31,16 +33,26 @@ class Qwen3OmniD2SessionHooks(SessionHooks):
         self.runtime = runtime
         self.session_slots: dict[SessionIdentity, int] = {}
         self.available_slots: list[int] = list(reversed(range(max_sessions)))
+        self.slot_lock = Lock()
 
     def warm_up_serving_thread(self) -> None:
         """Replay a silent conversation on the serving thread before admitting a caller."""
         self.runtime.warm_up()
 
     def open(self, session_identity: SessionIdentity, request: OmniRequest) -> None:
-        slot = self.available_slots[-1]
-        self.runtime.open_session(slot)
-        self.available_slots.pop()
-        self.session_slots[session_identity] = slot
+        with self.slot_lock:
+            if not self.available_slots:
+                raise QueueFullError()
+            else:
+                slot = self.available_slots.pop()
+        try:
+            self.runtime.open_session(slot)
+        except BaseException:
+            with self.slot_lock:
+                self.available_slots.append(slot)
+            raise
+        with self.slot_lock:
+            self.session_slots[session_identity] = slot
 
     def append(
         self, chunk: TimedChunk, payload: StagePayload, context: SessionContext
@@ -58,9 +70,9 @@ class Qwen3OmniD2SessionHooks(SessionHooks):
                 f"Qwen3-Omni D2 expects {INPUT_BYTES_PER_FRAME} input bytes per {NATIVE_FRAME_MS} ms frame"
             )
         else:
-            frame = self.runtime.step(
-                chunk.payload, slot=self.session_slots[context.session_identity]
-            )
+            with self.slot_lock:
+                slot = self.session_slots[context.session_identity]
+            frame = self.runtime.step(chunk.payload, slot=slot)
             context.emit(
                 TimedChunk(
                     modality=AUDIO,
@@ -77,11 +89,12 @@ class Qwen3OmniD2SessionHooks(SessionHooks):
 
     def close(self, session_identity: SessionIdentity) -> None:
         """Release only this generation's slot; the next open resets its private state."""
-        slot = self.session_slots.pop(session_identity, None)
-        if slot is not None:
-            self.available_slots.append(slot)
-        else:
-            pass
+        with self.slot_lock:
+            slot = self.session_slots.pop(session_identity, None)
+            if slot is not None:
+                self.available_slots.append(slot)
+            else:
+                pass
 
 
 def create_scheduler(
@@ -109,5 +122,5 @@ def create_scheduler(
         return SessionScheduler(
             Qwen3OmniD2SessionHooks(runtime, max_sessions),
             max_open_sessions=max_sessions,
-            max_concurrency=1,
+            max_concurrency=max_sessions,
         )

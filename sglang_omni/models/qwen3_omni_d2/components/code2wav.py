@@ -30,7 +30,12 @@ PCM16_FULL_SCALE = 32767.0
 class Code2WavConvolutionGraph:
     """The Code2Wav upsampling and decoder convolutions for one fixed window of transformer frames."""
 
-    def __init__(self, code2wav: Qwen3OmniMoeCode2Wav, window_frames: int) -> None:
+    def __init__(
+        self,
+        code2wav: Qwen3OmniMoeCode2Wav,
+        window_frames: int,
+        capture_stream: torch.cuda.Stream | None = None,
+    ) -> None:
         self.code2wav = code2wav
         weight = code2wav.code_embedding.weight
         self.transformed = torch.zeros(
@@ -44,7 +49,9 @@ class Code2WavConvolutionGraph:
         torch.cuda.synchronize(weight.device)
         with (
             torch.autocast("cuda", dtype=torch.bfloat16),
-            torch.cuda.graph(self.graph, capture_error_mode="thread_local"),
+            torch.cuda.graph(
+                self.graph, stream=capture_stream, capture_error_mode="thread_local"
+            ),
         ):
             self.waveform = self.forward()
 
@@ -66,16 +73,22 @@ class Code2WavConvolutionGraph:
 class Qwen3OmniD2Code2Wav:
     """Decode one 16-codebook frame at a time from a KV-cached transformer and a bounded window."""
 
-    def __init__(self, code2wav: Qwen3OmniMoeCode2Wav, capacity_frames: int) -> None:
+    def __init__(
+        self,
+        code2wav: Qwen3OmniMoeCode2Wav,
+        capacity_frames: int,
+        capture_stream: torch.cuda.Stream | None = None,
+    ) -> None:
         self.code2wav = code2wav
         self.transformer = DecoderGraph(
             code2wav.pre_transformer,
             static_cache(code2wav.pre_transformer, capacity_frames),
             (1, 1),
             capture_cursor=0,
+            capture_stream=capture_stream,
         )
         self.convolutions = {
-            frames: Code2WavConvolutionGraph(code2wav, frames)
+            frames: Code2WavConvolutionGraph(code2wav, frames, capture_stream)
             for frames in range(1, LEFT_CONTEXT_FRAMES + 2)
         }
         self.reset()

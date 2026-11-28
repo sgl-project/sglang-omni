@@ -97,6 +97,7 @@ class Qwen3OmniD2Runtime:
                 )
             else:
                 opening = None
+            torch.cuda.synchronize(self.device)
             self.sessions: tuple[Qwen3OmniD2Session, ...] = tuple(
                 Qwen3OmniD2Session(
                     model, capacity_frames, prompt_token_ids, seed, opening
@@ -123,8 +124,9 @@ class Qwen3OmniD2Runtime:
                 self.step(silence, slot=slot)
 
     def open_session(self, slot: int = 0) -> None:
-        with inference_scope(self.device):
-            self.sessions[slot].reset()
+        session = self.sessions[slot]
+        with inference_scope(self.device), torch.cuda.stream(session.stream):
+            session.reset()
 
     def step(self, pcm16: bytes, *, slot: int = 0) -> Qwen3OmniD2Frame:
         """Advance one 80 ms frame; the fixed Thinker cache bounds the conversation length."""
@@ -134,5 +136,5 @@ class Qwen3OmniD2Runtime:
                 f"{ContextExhaustedError.CODE}: D2 session reached its fixed context limit"
             )
         else:
-            with inference_scope(self.device):
+            with inference_scope(self.device), torch.cuda.stream(session.stream):
                 return session.step(pcm16)

@@ -49,22 +49,34 @@ class Qwen3OmniD2Session:
     ) -> None:
         self.model = model
         self.seed = seed
+        # note (Ruilin): Concurrent replays changed outputs when sessions shared the default capture stream.
+        self.stream = torch.cuda.Stream(device=model.device)
         self.generator: torch.Generator = torch.Generator(device=model.device)
-        self.audio_encoders = [
-            Qwen3OmniD2AudioEncoder(
-                model.audio_tower,
-                model.mel_filters,
-                model.fft_window_samples,
-                model.hop_samples,
+        with torch.cuda.stream(self.stream):
+            self.audio_encoders = [
+                Qwen3OmniD2AudioEncoder(
+                    model.audio_tower,
+                    model.mel_filters,
+                    model.fft_window_samples,
+                    model.hop_samples,
+                    capture_stream=self.stream,
+                )
+                for _ in range(2)
+            ]
+            self.thinker = Qwen3OmniD2Thinker(
+                model,
+                capacity_frames,
+                prompt_token_ids,
+                opening,
+                capture_stream=self.stream,
             )
-            for _ in range(2)
-        ]
-        self.thinker = Qwen3OmniD2Thinker(
-            model, capacity_frames, prompt_token_ids, opening
-        )
-        self.talker = Qwen3OmniD2Talker(model, capacity_frames, self.generator)
-        self.code2wav = Qwen3OmniD2Code2Wav(model.code2wav, capacity_frames)
-        self.reset()
+            self.talker = Qwen3OmniD2Talker(
+                model, capacity_frames, self.generator, capture_stream=self.stream
+            )
+            self.code2wav = Qwen3OmniD2Code2Wav(
+                model.code2wav, capacity_frames, capture_stream=self.stream
+            )
+            self.reset()
 
     def reset(self) -> None:
         """Start a conversation: same seed, system prompt and speaker, empty history."""
