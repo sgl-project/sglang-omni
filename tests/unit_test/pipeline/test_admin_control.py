@@ -891,6 +891,13 @@ def test_profiler_control_failure_does_not_kill_the_stage(
     direct_calls: list[tuple] = []
     patch_direct_torch_profiler(monkeypatch, direct_calls)
 
+    failures: list[tuple[str, str | None]] = []
+    monkeypatch.setattr(
+        Stage,
+        "profiler_control_failed",
+        lambda self, operation, detail: failures.append((operation, detail)),
+    )
+
     scheduler = ProfilerControlScheduler(succeed=False)
     owner = profiler_stage(
         scheduler, name="tts_engine", owner=True, process_has_owner=True
@@ -904,6 +911,11 @@ def test_profiler_control_failure_does_not_kill_the_stage(
 
     assert [name for name, *_ in scheduler.profiler_calls] == ["start", "stop"]
     assert direct_calls == []
+    # The failure must reach the stage log, not die as an exception inside the worker.
+    assert failures == [
+        ("start", "kineto unavailable"),
+        ("stop", "kineto unavailable"),
+    ]
 
 
 def test_scheduler_thread_mode_off_keeps_legacy_behavior(
@@ -1218,6 +1230,30 @@ def test_expired_profiler_start_is_dropped_when_drained_late() -> None:
     assert late["success"] is False
     assert "expired" in late["error"]
     assert started == []
+
+
+def test_expired_profiler_stop_still_runs_when_drained_late() -> None:
+    """Dropping a late stop would leave the profiler recording, so unlike a
+    start, a stop past its deadline must still run."""
+    from sglang_omni.scheduling.omni_scheduler import OmniScheduler
+
+    scheduler = OmniScheduler.__new__(OmniScheduler)
+    scheduler.tp_size = 1
+    stopped: list[str | None] = []
+
+    class RecordingTorchProfiler:
+        @staticmethod
+        def stop(run_id: str | None = None) -> None:
+            stopped.append(run_id)
+
+    with mock.patch.object(scheduler_module, "TorchProfiler", RecordingTorchProfiler):
+        response = scheduler.run_admin_action(
+            "torch_profiler_stop",
+            {"run_id": "run-1", "_deadline": time.monotonic() - 1.0},
+        )
+
+    assert response["success"] is True
+    assert stopped == ["run-1"]
 
 
 def test_live_profiler_request_carries_a_deadline_but_still_runs() -> None:

@@ -21,7 +21,14 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from dataclasses import replace
 from functools import partial
-from typing import Awaitable, Callable, Literal, Protocol, runtime_checkable
+from typing import (
+    TYPE_CHECKING,
+    Awaitable,
+    Callable,
+    Literal,
+    Protocol,
+    runtime_checkable,
+)
 
 import torch
 
@@ -72,9 +79,13 @@ from sglang_omni.scheduling.message import (
     ResultOwningScheduler,
     StageScheduler,
 )
-from sglang_omni.scheduling.omni_scheduler import AdminActionResult
 from sglang_omni.serve.stage_routes import StageHttpServer, StageRoutesError
 from sglang_omni.utils.process import name_native_thread
+
+if TYPE_CHECKING:
+    from sglang_omni.scheduling.omni_scheduler import AdminActionResult
+else:
+    pass
 
 TorchProfiler = current_platform.get_torch_profiler()
 
@@ -2897,7 +2908,7 @@ class Stage:
         response = profiler_control.start_torch_profiler(template, run_id)
         if not response["success"]:
             self.profiler_control_failed(
-                "start", response.get("error", response["message"])
+                "start", response.get("error") or response.get("message")
             )
         else:
             pass
@@ -2913,7 +2924,7 @@ class Stage:
         response = profiler_control.stop_torch_profiler(run_id)
         if not response["success"]:
             self.profiler_control_failed(
-                "stop", response.get("error", response["message"])
+                "stop", response.get("error") or response.get("message")
             )
         else:
             pass

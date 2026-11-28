@@ -4105,7 +4105,7 @@ class OmniScheduler(Generic[RequestDataT]):
         elif threading.get_ident() == scheduler_thread_id:
             return self.run_admin_action(action, payload)
         else:
-            # note (Estella Liu): the deadline travels with the request, so a scheduler that drains it after the caller timed out drops it instead of leaving an orphan profiler running.
+            # note (Estella Liu): the deadline travels with the request, so a scheduler that drains a start after the caller timed out drops it instead of leaving an orphan profiler running.
             return self.enqueue_admin(
                 action,
                 {
@@ -4132,7 +4132,12 @@ class OmniScheduler(Generic[RequestDataT]):
         deadline = payload.get("_deadline")
         run_id = payload.get("run_id")
         assert run_id is None or isinstance(run_id, str)
-        if isinstance(deadline, float) and time.monotonic() > deadline:
+        # note (Estella Liu): only a start expires; a late stop still runs, because dropping it would leave the profiler recording.
+        if (
+            action == ADMIN_TORCH_PROFILER_START
+            and isinstance(deadline, float)
+            and time.monotonic() > deadline
+        ):
             logger.warning(
                 f"Skipping expired profiler admin action {action} (run_id={run_id}): the caller timed out before the scheduler thread reached it"
             )

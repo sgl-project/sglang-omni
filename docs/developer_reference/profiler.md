@@ -351,7 +351,7 @@ This flag needs a stage to own the process-wide profiler singleton, declared in 
 
 ```yaml
 stages:
-  - name: tts_engine
+  tts_engine:
     torch_profiler_owner: true
 ```
 
