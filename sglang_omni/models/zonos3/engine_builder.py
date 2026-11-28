@@ -110,13 +110,16 @@ class Zonos3EngineBuilder(SGLangGenerationEngineBuilder[Zonos3RequestData]):
         """Register the classes the shim config names and the gated delta net backend; the directory is the contract."""
         AutoConfig.register(MODEL_TYPE, Zonos3Config, exist_ok=True)
         ModelRegistry.models[SGLANG_ARCHITECTURE] = Zonos3SGLangModel
-        # The backend replacement only adds the per-bucket static tables a CUDA prefill graph replays.
-        if current_platform.is_cuda():
-            install_gdn_prefill_graph()
+        if current_platform.is_npu():
+            # A decode graph bucket carries padding rows on Ascend; keep them out of the real batch.
+            from sglang_omni.models.zonos3.gdn_pad_mask import install_gdn_pad_mask
+
+            install_gdn_pad_mask()
         else:
-            pass
+            install_gdn_prefill_graph()
 
     def generation_defaults(self, *, dtype: str) -> GenerationDefaults:
+        attention_backend, _ = _attention_backend_settings()
         return {
             "max_running_requests": self.max_running_requests,
             "disable_cuda_graph": not self.cuda_graph,
