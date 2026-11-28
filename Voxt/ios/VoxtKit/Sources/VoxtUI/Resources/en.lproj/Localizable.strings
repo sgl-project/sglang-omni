@@ -61,7 +61,7 @@
 "Only on this iPhone" = "Only on this iPhone";
 "Uses Apple's speech recognition. With \"Only on this iPhone\" the audio never leaves the device; a language the iPhone cannot recognise offline then fails instead. Voxt's own speech models on the iPhone come in a later version." = "Uses Apple's speech recognition. With \"Only on this iPhone\" the audio never leaves the device; a language the iPhone cannot recognise offline then fails instead. Voxt's own speech models on the iPhone come in a later version.";
 "Address, default https://api.openai.com/v1" = "Address, default https://api.openai.com/v1";
-"Model, default whisper-1" = "Model, default whisper-1";
+"Model, default gpt-4o-mini-transcribe" = "Model, default gpt-4o-mini-transcribe";
 "Any OpenAI-compatible transcription API. The recording goes only to this service." = "Any OpenAI-compatible transcription API. The recording goes only to this service.";
 "Clean up speech" = "Clean up speech";
 "Lists and paragraphs" = "Lists and paragraphs";

@@ -44,7 +44,7 @@ public final class HistoryStore: @unchecked Sendable {
     public func entries() -> [HistoryEntry] {
         lock.lock()
         defer { lock.unlock() }
-        return read()
+        return (try? read(moveCorruptAside: false)) ?? []
     }
 
     @discardableResult
@@ -70,7 +70,7 @@ public final class HistoryStore: @unchecked Sendable {
     private func update(_ change: (inout [HistoryEntry]) -> Void) throws -> [HistoryEntry] {
         lock.lock()
         defer { lock.unlock() }
-        var list = read()
+        var list = try read(moveCorruptAside: true)
         change(&list)
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         let encoder = JSONEncoder()
@@ -79,12 +79,30 @@ public final class HistoryStore: @unchecked Sendable {
         return list
     }
 
-    private func read() -> [HistoryEntry] {
-        guard let data = try? Data(contentsOf: url) else {
+    /// Reads the history file. Missing files return []; unreadable files throw
+    /// so update() never overwrites existing history on a transient I/O error.
+    /// Corrupt JSON is moved aside to history.broken.json when moveCorruptAside is set.
+    private func read(moveCorruptAside: Bool) throws -> [HistoryEntry] {
+        let data: Data
+        do {
+            data = try Data(contentsOf: url)
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            return []
+        } catch let error as NSError where error.domain == NSPOSIXErrorDomain && error.code == Int(ENOENT) {
             return []
         }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        return (try? decoder.decode([HistoryEntry].self, from: data)) ?? []
+        do {
+            return try decoder.decode([HistoryEntry].self, from: data)
+        } catch {
+            if moveCorruptAside {
+                let aside = url.deletingPathExtension().appendingPathExtension("broken.json")
+                try? FileManager.default.removeItem(at: aside)
+                try? FileManager.default.moveItem(at: url, to: aside)
+                return []
+            }
+            throw error
+        }
     }
 }

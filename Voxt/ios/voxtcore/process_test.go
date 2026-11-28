@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sgl-project/sglang-omni/Voxt/internal/llm"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/snippet"
 )
 
@@ -103,9 +104,91 @@ func TestTranscribeKeepsTheSpeechWhenTheModelFails(t *testing.T) {
 	res, err = Process(context.Background(), ProcessRequest{
 		Task: "transcribe", Text: "hello there", MainLanguage: "en", Feature: Feature{Cleanup: true}, Provider: Provider{Preset: "openai"},
 	}, nil)
-	if err != nil || res.Text != "hello there" || !res.Degraded || !strings.Contains(res.Warning, "API key") {
+	if err != nil || res.Text != "hello there" || !res.Degraded || !strings.Contains(res.Warning, "API key") || res.WarningField != FieldKey {
 		t.Fatalf("no key: %+v, %v", res, err)
 	}
+}
+
+func TestTranscribeEmptyCleanupReturnsNoText(t *testing.T) {
+	_, p := serveChat(t, "   ")
+	_, err := Process(context.Background(), ProcessRequest{
+		Task: "transcribe", Text: "um", MainLanguage: "en", Feature: Feature{Cleanup: true}, Provider: p,
+	}, nil)
+	if !errors.Is(err, ErrNoText) {
+		t.Fatalf("err = %v, want ErrNoText", err)
+	}
+}
+
+func TestDictionaryAliasesApplyDeterministically(t *testing.T) {
+	glossary := []Term{{Term: "Voxt", Aliases: []string{"vox"}}}
+	// Transcribe without cleanup still replaces aliases.
+	res, err := Process(context.Background(), ProcessRequest{
+		Task: "transcribe", Text: "hello vox", MainLanguage: "en", Terms: glossary, Provider: Provider{Preset: "custom"},
+	}, nil)
+	if err != nil || res.Text != "hello Voxt" {
+		t.Fatalf("transcribe alias: %+v, %v", res, err)
+	}
+	// Translate replaces aliases on spoken speech, not typed text.
+	f, p := serveChat(t, "你好 Voxt", "你好 vox")
+	if _, err := Process(context.Background(), ProcessRequest{
+		Task: "translate", Text: "hello vox", TargetLanguage: "zh-Hans", MainLanguage: "en", Terms: glossary, Provider: p,
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Process(context.Background(), ProcessRequest{
+		Task: "translate", Text: "hello vox", Typed: true, TargetLanguage: "zh-Hans", MainLanguage: "en", Terms: glossary, Provider: p,
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	calls := f.calls()
+	if !strings.Contains(calls[0].user(), "hello Voxt") || !strings.Contains(calls[1].user(), "hello vox") {
+		t.Fatalf("spoken=%q typed=%q", calls[0].user(), calls[1].user())
+	}
+	// Rewrite replaces aliases in spoken instruction.
+	f2, p2 := serveChat(t, "Rewritten.")
+	if _, err := Process(context.Background(), ProcessRequest{
+		Task: "rewrite", Text: "hi", Instruction: "mention vox", MainLanguage: "en", Terms: glossary, Provider: p2,
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(f2.calls()[0].user(), "mention Voxt") {
+		t.Fatalf("rewrite instruction not aliased: %q", f2.calls()[0].user())
+	}
+}
+
+func TestTranslateFlipsToMainLanguageWhenAlreadyInTarget(t *testing.T) {
+	_, p := serveChat(t, "Hello world, this is English.")
+	_, err := Process(context.Background(), ProcessRequest{
+		Task: "translate", Text: "Hello world, this is English.", TargetLanguage: "en", MainLanguage: "zh", Typed: true, Provider: p,
+	}, nil)
+	if !errors.Is(err, ErrNotTranslated) {
+		t.Fatalf("err = %v, want ErrNotTranslated when back-translation to zh-Hans echoes English", err)
+	}
+}
+
+func TestTranslateReturnsCancellationDuringStrictRetry(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	var n int
+	fake := chatterFunc(func(ctx context.Context, req llm.Request) (llm.Response, error) {
+		n++
+		if n == 1 {
+			return llm.Response{Text: "我们明天三点见。"}, nil
+		}
+		cancel()
+		return llm.Response{}, context.Canceled
+	})
+	_, err := translate(ctx, fake, ProcessRequest{
+		Task: "translate", Text: "我们明天三点见", TargetLanguage: "en", MainLanguage: "zh", Typed: true,
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+}
+
+type chatterFunc func(ctx context.Context, req llm.Request) (llm.Response, error)
+
+func (f chatterFunc) Chat(ctx context.Context, req llm.Request) (llm.Response, error) {
+	return f(ctx, req)
 }
 
 func TestTranslateAsksAgainStrictly(t *testing.T) {

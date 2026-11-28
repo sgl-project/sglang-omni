@@ -37,9 +37,11 @@ public protocol CoreService: Sendable {
     func languages() async throws -> [Language]
 }
 
-/// The Go core over its C ABI. A call runs on a thread of its own (the C
+/// The Go core over its C ABI. A call runs on a background queue (the C
 /// call blocks) and is cancelled with the task that awaits it.
 public struct VoxtCore: CoreService {
+    private static let queue = DispatchQueue(label: "voxt.core", qos: .userInitiated, attributes: .concurrent)
+
     public init() {}
 
     public func process(_ request: ProcessRequest) async throws -> ProcessResult {
@@ -71,16 +73,26 @@ public struct VoxtCore: CoreService {
 
     /// Runs method with params; the reply's result, or its error thrown.
     func call<P: Encodable, R: Decodable>(_ method: String, _ params: P) async throws -> R {
+        try Task.checkCancellation()
         let data = try JSONEncoder().encode(params)
         let id = UUID().uuidString
+        let gate = CallGate()
         let reply: Data = try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
-                Thread.detachNewThread {
-                    continuation.resume(returning: Self.rawCall(id: id, method: method, params: data))
+                Self.queue.async {
+                    guard gate.begin() else {
+                        continuation.resume(throwing: CancellationError())
+                        return
+                    }
+                    let out = Self.rawCall(id: id, method: method, params: data)
+                    gate.finish()
+                    continuation.resume(returning: out)
                 }
             }
         } onCancel: {
-            _ = id.withCString { VoxtCoreCancel($0) }
+            if gate.cancel() {
+                _ = id.withCString { VoxtCoreCancel($0) }
+            }
         }
         let decoded = try JSONDecoder().decode(Reply<R>.self, from: reply)
         if let error = decoded.error {
@@ -100,5 +112,44 @@ public struct VoxtCore: CoreService {
         }
         defer { VoxtCoreFree(reply) }
         return Data(String(cString: reply).utf8)
+    }
+}
+
+/// Synchronizes task cancellation with the background queue running VoxtCoreCall.
+private final class CallGate: @unchecked Sendable {
+    private enum State { case pending, started, finished, cancelled }
+    private let lock = NSLock()
+    private var state = State.pending
+
+    func begin() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard state == .pending else { return false }
+        state = .started
+        return true
+    }
+
+    func finish() {
+        lock.lock()
+        if state == .started {
+            state = .finished
+        }
+        lock.unlock()
+    }
+
+    /// Returns true when VoxtCoreCall has already been entered and needs VoxtCoreCancel.
+    func cancel() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        switch state {
+        case .pending:
+            state = .cancelled
+            return false
+        case .started:
+            state = .cancelled
+            return true
+        case .finished, .cancelled:
+            return false
+        }
     }
 }

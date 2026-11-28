@@ -114,8 +114,12 @@ func Transcribe(ctx context.Context, req SpeechRequest, client *http.Client) (Sp
 	for _, t := range req.Terms {
 		hints = append(hints, t.Term)
 	}
+	fileReq := asr.FileRequest{Audio: audio, Format: "wav", Lang: req.Language, Hints: hints, Prompt: req.Prompt}
+	if pcm, rate, channels, wavErr := asr.ReadWAV(audio); wavErr == nil && channels == 1 && rate > 0 {
+		fileReq.Audio, fileReq.Format, fileReq.SampleRate = pcm, "pcm", rate
+	}
 	start := time.Now()
-	res, err := c.Transcribe(ctx, asr.FileRequest{Audio: audio, Format: "wav", Lang: req.Language, Hints: hints, Prompt: req.Prompt})
+	res, err := c.Transcribe(ctx, fileReq)
 	if err != nil {
 		return SpeechResult{}, err
 	}

@@ -30,12 +30,12 @@ import Testing
 
     @Test func aDegradedCleanupShowsTheWarning() async {
         let h = Harness()
-        h.core.answer = ProcessResult(text: "hello there", degraded: true, warning: "piece 1 of 1 kept as recognised", latencyMillis: 1)
+        h.core.answer = ProcessResult(text: "hello there", degraded: true, warning: "OpenAI needs an API key", warningField: "key", latencyMillis: 1)
         let session = h.session(.transcribe)
         await session.start()
         session.stop()
         await session.settled()
-        #expect(session.state == .done && session.warning.contains("kept as recognised"))
+        #expect(session.state == .done && session.warning.contains("API key") && session.warningField == "key")
     }
 
     @Test func rewriteFollowUpsCarryTheEarlierTurns() async throws {
@@ -136,15 +136,69 @@ import Testing
             await Task.yield()
         }
         await session.start() // a second tap while the audio opens
-        #expect(h.recorder.started == 1 && session.state == .idle)
+        session.source = "typed"
+        session.translateTyped() // blocked while starting
+        #expect(h.recorder.started == 1 && session.state == .starting && session.isBusy)
         session.cancel()
         h.recorder.release()
         await first.value
         #expect(session.state == .idle && h.recorder.cancelled == 1, "the recording opened after the cancel is closed")
 
+        // start -> cancel -> start: the superseded start must not cancel the new recording.
+        h.recorder.holds = true
+        let stale = Task { await session.start() }
+        for _ in 0..<10_000 where !h.recorder.isHolding {
+            await Task.yield()
+        }
+        session.cancel()
         h.recorder.holds = false
+        let fresh = Task { await session.start() }
+        await fresh.value
+        #expect(session.state == .recording && h.recorder.started == 3)
+        let cancelsBeforeStaleReturns = h.recorder.cancelled
+        h.recorder.release()
+        await stale.value
+        #expect(session.state == .recording && h.recorder.cancelled == cancelsBeforeStaleReturns, "stale start must not cancel the active restart")
+    }
+
+    @Test func interruptionStopsAnActiveRecording() async {
+        let h = Harness(speech: "interrupted take")
+        h.core.answer = ProcessResult(text: "Interrupted take.", latencyMillis: 1)
+        let session = h.session(.transcribe)
         await session.start()
-        #expect(session.state == .recording && h.recorder.started == 2)
+        #expect(session.state == .recording)
+        h.recorder.triggerInterruption()
+        for _ in 0..<10_000 where session.state == .recording {
+            await Task.yield()
+        }
+        await session.settled()
+        #expect(session.state == .done && session.result == "Interrupted take.")
+    }
+
+    @Test func speechLanguageHonoursEngineCapabilities() async {
+        // On-device Apple speech keeps explicit mainLanguage even when otherLanguages is set.
+        let h1 = Harness()
+        var s1 = AppSettings()
+        s1.speech.engine = .onDevice
+        s1.general.mainLanguage = "zh"
+        s1.general.otherLanguages = ["en"]
+        let sess1 = h1.session(.transcribe, settings: s1)
+        await sess1.start()
+        sess1.stop()
+        await sess1.settled()
+        #expect(h1.speech.inputs.first?.language == "zh")
+
+        // Remote Whisper passes nil to auto-detect when otherLanguages is non-empty.
+        let h2 = Harness()
+        var s2 = AppSettings()
+        s2.speech.engine = .remote
+        s2.general.mainLanguage = "zh"
+        s2.general.otherLanguages = ["en"]
+        let sess2 = h2.session(.transcribe, settings: s2)
+        await sess2.start()
+        sess2.stop()
+        await sess2.settled()
+        #expect(h2.speech.inputs.first?.language == nil)
     }
 
     @Test func cancelDropsTheRecordingOrTheRequest() async {

@@ -16,6 +16,9 @@ struct VoxtApp: App {
             if phase != .active {
                 model.saveNow() // settings typed just before leaving
             }
+            if phase == .background && (model.session.state == .starting || model.session.state == .recording) {
+                model.session.cancel()
+            }
         }
     }
 }

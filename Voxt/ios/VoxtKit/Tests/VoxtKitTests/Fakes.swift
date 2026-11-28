@@ -11,18 +11,25 @@ final class FakeRecorder: AudioRecorder, @unchecked Sendable {
     var holds = false
     private let lock = NSLock()
     private var waiting: CheckedContinuation<Void, Never>?
+    private var interrupted: (@Sendable () -> Void)?
 
-    func start(onLevel: @escaping @Sendable (Float) -> Void) async throws {
+    func start(onLevel: @escaping @Sendable (Float) -> Void, onInterrupted: @escaping @Sendable () -> Void) async throws {
         if let startError {
             throw startError
         }
         started += 1
+        lock.withLock { interrupted = onInterrupted }
         if holds {
             await withCheckedContinuation { continuation in
                 lock.withLock { waiting = continuation }
             }
         }
         onLevel(0.5)
+    }
+
+    func triggerInterruption() {
+        let cb = lock.withLock { interrupted }
+        cb?()
     }
 
     var isHolding: Bool { lock.withLock { waiting != nil } }

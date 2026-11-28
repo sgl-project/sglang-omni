@@ -38,6 +38,15 @@ public struct Term: Codable, Equatable, Hashable, Identifiable, Sendable {
         term = try c.decode(String.self, forKey: .term)
         aliases = try c.decodeIfPresent([String].self, forKey: .aliases) ?? []
     }
+
+    public static func == (lhs: Term, rhs: Term) -> Bool {
+        lhs.term == rhs.term && lhs.aliases == rhs.aliases
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(term)
+        hasher.combine(aliases)
+    }
 }
 
 /// A spoken trigger and the text it stands for.
@@ -52,6 +61,15 @@ public struct Snippet: Codable, Equatable, Hashable, Identifiable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey { case trigger, text }
+
+    public static func == (lhs: Snippet, rhs: Snippet) -> Bool {
+        lhs.trigger == rhs.trigger && lhs.text == rhs.text
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(trigger)
+        hasher.combine(text)
+    }
 }
 
 /// A feature's settings, as the core reads them.
@@ -100,6 +118,7 @@ public struct ProcessResult: Codable, Equatable, Sendable {
     public var profile: String?
     public var degraded: Bool?
     public var warning: String?
+    public var warningField: String?
     public var retried: Bool?
     public var promptTokens: Int?
     public var completionTokens: Int?

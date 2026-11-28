@@ -31,4 +31,15 @@ import Testing
             ))
         }
     }
+
+    @Test func cancelledTaskAbortsBeforeCallingGo() async {
+        let task = Task {
+            try await Task.sleep(for: .milliseconds(50))
+            return try await VoxtCore().presets()
+        }
+        task.cancel()
+        await #expect(throws: CancellationError.self) {
+            _ = try await task.value
+        }
+    }
 }

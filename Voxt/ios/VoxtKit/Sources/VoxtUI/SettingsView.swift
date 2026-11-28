@@ -45,6 +45,7 @@ struct LanguageModelSettings: View {
     @ObservedObject var model: AppModel
     @State private var testing = false
     @State private var testResult: String?
+    @State private var testTask: Task<Void, Never>?
 
     var body: some View {
         let lm = $model.settings.languageModel
@@ -78,7 +79,10 @@ struct LanguageModelSettings: View {
                 }
             }
             Section {
-                Button(testing ? L("Testing…") : L("Test connection")) { Task { await test() } }
+                Button(testing ? L("Testing…") : L("Test connection")) {
+                    testTask?.cancel()
+                    testTask = Task { await test() }
+                }
                     .disabled(testing)
                     .accessibilityIdentifier("lm.test")
                 if let testResult {
@@ -89,19 +93,33 @@ struct LanguageModelSettings: View {
         }
         .navigationTitle(L("Language models"))
         .onChange(of: model.settings.languageModel.preset) { _, _ in
+            testTask?.cancel()
+            testTask = nil
+            testing = false
             model.settings.languageModel.baseURL = ""
             model.settings.languageModel.model = ""
             testResult = nil
+        }
+        .onDisappear {
+            testTask?.cancel()
+            testTask = nil
+            testing = false
         }
     }
 
     private func test() async {
         testing = true
-        defer { testing = false }
+        defer {
+            if !Task.isCancelled {
+                testing = false
+            }
+        }
         do {
             let result = try await model.core.testProvider(model.settings.languageModel.provider(keys: model.keys))
+            guard !Task.isCancelled else { return }
             testResult = L("Connected in %d ms.", result.latencyMillis)
         } catch {
+            guard !Task.isCancelled else { return }
             testResult = L("Not connected: %@", error.localizedDescription)
         }
     }
@@ -117,6 +135,7 @@ struct KeyField: View {
     var identifier: String
     @State private var key = ""
     @State private var saved = ""
+    @State private var loadedAccount = ""
     @State private var refused: OSStatus?
 
     var body: some View {
@@ -124,11 +143,13 @@ struct KeyField: View {
             .plainInput()
             .accessibilityIdentifier(identifier)
             .task(id: account) {
+                loadedAccount = account
                 key = model.keys.key(account) ?? ""
                 saved = key
                 refused = nil
             }
             .onChange(of: key) { _, value in
+                guard loadedAccount == account else { return }
                 guard value != saved else {
                     refused = nil // back at the key the Keychain holds
                     return
@@ -174,7 +195,7 @@ struct SpeechSettings: View {
                     TextField(L("Address, default https://api.openai.com/v1"), text: speech.endpoint)
                         .plainInput()
                         .accessibilityIdentifier("speech.endpoint")
-                    TextField(L("Model, default whisper-1"), text: speech.model)
+                    TextField(L("Model, default gpt-4o-mini-transcribe"), text: speech.model)
                         .plainInput()
                     KeyField(model: model, title: L("API key"), account: KeyAccount.speech, identifier: "speech.key")
                 } footer: {

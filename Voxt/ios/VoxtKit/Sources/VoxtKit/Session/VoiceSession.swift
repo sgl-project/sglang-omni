@@ -24,6 +24,7 @@ public enum SessionProblem: Equatable, Sendable {
 /// A session's state, as the voice screen shows it.
 public enum SessionState: Equatable, Sendable {
     case idle
+    case starting
     case recording
     case recognizing
     case composing
@@ -81,6 +82,7 @@ public final class VoiceSession: ObservableObject {
     @Published public private(set) var result = ""
     @Published public private(set) var title = ""
     @Published public private(set) var warning = ""
+    @Published public private(set) var warningField = ""
     @Published public private(set) var turns: [CoreTurn] = []
     @Published public var feature: Feature
     /// The text Translate or Rewrite works on when it is typed or pasted.
@@ -103,7 +105,7 @@ public final class VoiceSession: ObservableObject {
 
     public var isBusy: Bool {
         switch state {
-        case .recording, .recognizing, .composing: return true
+        case .starting, .recording, .recognizing, .composing: return true
         default: return false
         }
     }
@@ -119,18 +121,27 @@ public final class VoiceSession: ObservableObject {
             }
         }
         reset(keepTurns: feature == .rewrite)
+        state = .starting
         guard await env.microphoneAllowed() else {
             if starting == attempt {
                 state = .failed(.microphoneDenied)
             }
             return
         }
+        guard starting == attempt else { return }
         do {
-            try await env.recorder.start { [weak self] value in
+            try await env.recorder.start(onLevel: { [weak self] value in
                 Task { @MainActor in self?.level = value }
-            }
+            }, onInterrupted: { [weak self] in
+                Task { @MainActor in
+                    guard let self, self.state == .recording else { return }
+                    self.stop()
+                }
+            })
             guard starting == attempt else {
-                env.recorder.cancel() // cancelled while it opened
+                if starting == nil && state != .recording {
+                    env.recorder.cancel() // cancelled while it opened; a newer start owns the recorder
+                }
                 return
             }
             started = Date()
@@ -199,6 +210,7 @@ public final class VoiceSession: ObservableObject {
         result = ""
         title = ""
         warning = ""
+        warningField = ""
         if !keepTurns {
             turns = []
         }
@@ -206,9 +218,15 @@ public final class VoiceSession: ObservableObject {
     }
 
     private func run(recording: Recording, settings: AppSettings) async {
-        // A Rewrite instruction is in the main language; other speech is
-        // too, unless the user speaks other languages (then detected).
-        let language = feature == .rewrite || settings.general.otherLanguages.isEmpty ? settings.mainLanguage() : nil
+        // On-device Apple speech does not auto-detect, so keep the explicit main
+        // language (or nil when "Same as this iPhone" to preserve the device locale).
+        // Remote Whisper auto-detects when the user speaks other languages.
+        let language: String?
+        if settings.speech.engine == .onDevice {
+            language = settings.general.mainLanguage.isEmpty ? nil : settings.general.mainLanguage
+        } else {
+            language = feature == .rewrite || settings.general.otherLanguages.isEmpty ? settings.mainLanguage() : nil
+        }
         let engine = env.speech(settings, env.keys)
         let text: String
         do {
@@ -231,6 +249,7 @@ public final class VoiceSession: ObservableObject {
             result = answer.text
             title = answer.title ?? ""
             warning = answer.degraded == true ? (answer.warning ?? "") : ""
+            warningField = answer.degraded == true ? (answer.warningField ?? "") : ""
             if feature == .rewrite {
                 turns.append(CoreTurn(instruction: text, source: request.text.isEmpty ? nil : request.text, title: answer.title, answer: answer.text))
                 source = ""

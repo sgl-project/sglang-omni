@@ -17,6 +17,7 @@ package voxtcore
 import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/compose"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/snippet"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
 
 // Provider is the language model a request goes to: a preset's id
@@ -91,9 +92,11 @@ type ProcessResult struct {
 	// Profile names the prompt's layers ("transcribe:cleanup+structure").
 	Profile string `json:"profile,omitempty"`
 	// Degraded: some of the speech could not be cleaned up and is kept as
-	// recognised; Warning says why.
-	Degraded bool   `json:"degraded,omitempty"`
-	Warning  string `json:"warning,omitempty"`
+	// recognised; Warning says why, and WarningField names the missing
+	// language-model setting (Field*) when the setup itself is incomplete.
+	Degraded     bool   `json:"degraded,omitempty"`
+	Warning      string `json:"warning,omitempty"`
+	WarningField string `json:"warningField,omitempty"`
 	// Retried: Translate asked again, strictly.
 	Retried          bool  `json:"retried,omitempty"`
 	PromptTokens     int   `json:"promptTokens,omitempty"`
@@ -143,6 +146,14 @@ func terms(list []Term) []compose.Term {
 	out := make([]compose.Term, 0, len(list))
 	for _, t := range list {
 		out = append(out, compose.Term{Term: t.Term, Aliases: t.Aliases})
+	}
+	return out
+}
+
+func dictTerms(list []Term) []store.Term {
+	out := make([]store.Term, 0, len(list))
+	for _, t := range list {
+		out = append(out, store.Term{Term: t.Term, Aliases: t.Aliases, Enabled: true})
 	}
 	return out
 }

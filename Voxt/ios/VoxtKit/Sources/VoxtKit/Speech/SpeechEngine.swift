@@ -62,6 +62,7 @@ public struct AppleSpeechEngine: SpeechEngine {
         if requireOffline && !recognizer.supportsOnDeviceRecognition {
             throw SpeechError.notOffline(locale.identifier)
         }
+        try Task.checkCancellation()
         let url = try input.recording.write(to: scratch)
         defer { try? FileManager.default.removeItem(at: url) }
         let request = SFSpeechURLRecognitionRequest(url: url)
@@ -70,10 +71,10 @@ public struct AppleSpeechEngine: SpeechEngine {
         request.addsPunctuation = true
         request.contextualStrings = Array(input.terms.map(\.term).prefix(100))
         let box = TaskBox()
+        let once = Once()
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
-                let once = Once()
-                box.task = recognizer.recognitionTask(with: request) { result, error in
+                let task = recognizer.recognitionTask(with: request) { result, error in
                     if let result, result.isFinal {
                         let text = result.bestTranscription.formattedString
                         once.run { text.isEmpty ? continuation.resume(throwing: SpeechError.noSpeech) : continuation.resume(returning: text) }
@@ -84,9 +85,15 @@ public struct AppleSpeechEngine: SpeechEngine {
                         once.run { continuation.resume(throwing: noSpeech ? SpeechError.noSpeech : error) }
                     }
                 }
+                if !box.set(task, cancel: {
+                    once.run { continuation.resume(throwing: CancellationError()) }
+                }) {
+                    task.cancel()
+                    once.run { continuation.resume(throwing: CancellationError()) }
+                }
             }
         } onCancel: {
-            box.task?.cancel()
+            box.cancel()
         }
     }
 
@@ -97,7 +104,11 @@ public struct AppleSpeechEngine: SpeechEngine {
             return current.identifier
         }
         switch code {
-        case "zh": return "zh-CN"
+        case "zh":
+            if current.language.languageCode?.identifier == "zh" {
+                return current.identifier
+            }
+            return "zh-CN"
         case "yue": return "zh-HK"
         default:
             if current.language.languageCode?.identifier == code, let region = current.region?.identifier {
@@ -141,7 +152,33 @@ public struct RemoteSpeechEngine: SpeechEngine {
 }
 
 private final class TaskBox: @unchecked Sendable {
-    var task: SFSpeechRecognitionTask?
+    private let lock = NSLock()
+    private var task: SFSpeechRecognitionTask?
+    private var onCancel: (@Sendable () -> Void)?
+    private var cancelled = false
+
+    func set(_ task: SFSpeechRecognitionTask, cancel: @escaping @Sendable () -> Void) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if cancelled {
+            return false
+        }
+        self.task = task
+        onCancel = cancel
+        return true
+    }
+
+    func cancel() {
+        lock.lock()
+        cancelled = true
+        let task = self.task
+        let callback = onCancel
+        self.task = nil
+        onCancel = nil
+        lock.unlock()
+        task?.cancel()
+        callback?()
+    }
 }
 
 /// Runs its block once, from any thread.

@@ -4,13 +4,20 @@ import Foundation
 /// Records the microphone for a session.
 public protocol AudioRecorder: AnyObject, Sendable {
     /// Starts recording; onLevel gets the input's level (0...1) about
-    /// twenty times a second, on any thread. Opening the audio session
-    /// can block for long (Bluetooth inputs), so it is async.
-    func start(onLevel: @escaping @Sendable (Float) -> Void) async throws
+    /// twenty times a second, on any thread. onInterrupted runs when the
+    /// system interrupts audio or changes the route mid-recording.
+    /// Opening the audio session can block for long (Bluetooth inputs), so it is async.
+    func start(onLevel: @escaping @Sendable (Float) -> Void, onInterrupted: @escaping @Sendable () -> Void) async throws
     /// Stops and returns what was recorded; the audio closes after.
     func stop() -> Recording
     /// Stops and drops what was recorded.
     func cancel()
+}
+
+public extension AudioRecorder {
+    func start(onLevel: @escaping @Sendable (Float) -> Void) async throws {
+        try await start(onLevel: onLevel, onInterrupted: {})
+    }
 }
 
 public enum RecorderError: Error, Equatable {
@@ -29,8 +36,11 @@ public final class MicRecorder: AudioRecorder, @unchecked Sendable {
     private let lock = NSLock()
     private var samples: [Float] = []
     private var running = false
-    /// On the queue: the tap is installed and the session active.
-    private var isOpen = false
+    /// On the queue: resources acquired in begin() that close() must release.
+    private var sessionActive = false
+    private var tapInstalled = false
+    private var engineStarted = false
+    private var observers: [NSObjectProtocol] = []
 
     public init() {}
 
@@ -39,35 +49,42 @@ public final class MicRecorder: AudioRecorder, @unchecked Sendable {
         await AVAudioApplication.requestRecordPermission()
     }
 
-    public func start(onLevel: @escaping @Sendable (Float) -> Void) async throws {
+    public func start(onLevel: @escaping @Sendable (Float) -> Void, onInterrupted: @escaping @Sendable () -> Void) async throws {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             queue.async {
-                continuation.resume(with: Result { try self.open(onLevel: onLevel) })
+                continuation.resume(with: Result { try self.open(onLevel: onLevel, onInterrupted: onInterrupted) })
             }
         }
     }
 
     /// On the queue: opens the session and the tap; a failure part way
-    /// closes what was opened.
-    private func open(onLevel: @escaping @Sendable (Float) -> Void) throws {
+    /// closes only what was opened.
+    private func open(onLevel: @escaping @Sendable (Float) -> Void, onInterrupted: @escaping @Sendable () -> Void) throws {
         close()
-        isOpen = true
         do {
-            try begin(onLevel: onLevel)
+            try begin(onLevel: onLevel, onInterrupted: onInterrupted)
         } catch {
             close()
             throw error
         }
     }
 
-    private func begin(onLevel: @escaping @Sendable (Float) -> Void) throws {
+    private func begin(onLevel: @escaping @Sendable (Float) -> Void, onInterrupted: @escaping @Sendable () -> Void) throws {
         #if os(iOS)
-        let session = AVAudioSession.sharedInstance()
-        try session.setCategory(.playAndRecord, mode: .measurement, options: [.duckOthers, .defaultToSpeaker, .allowBluetoothHFP])
-        try session.setActive(true, options: .notifyOthersOnDeactivation)
         guard AVAudioApplication.shared.recordPermission == .granted else {
             throw RecorderError.microphoneDenied
         }
+        let session = AVAudioSession.sharedInstance()
+        var options: AVAudioSession.CategoryOptions = [.duckOthers, .defaultToSpeaker]
+        #if compiler(>=6.2)
+        options.insert(.allowBluetoothHFP)
+        #else
+        options.insert(.allowBluetooth)
+        #endif
+        try session.setCategory(.playAndRecord, mode: .measurement, options: options)
+        try session.setActive(true, options: .notifyOthersOnDeactivation)
+        sessionActive = true
+        installObservers(onInterrupted: onInterrupted)
         #endif
         let input = engine.inputNode
         let format = input.outputFormat(forBus: 0)
@@ -109,9 +126,35 @@ public final class MicRecorder: AudioRecorder, @unchecked Sendable {
             self.append(chunk)
             onLevel(Self.level(chunk))
         }
+        tapInstalled = true
         engine.prepare()
         try engine.start()
+        engineStarted = true
     }
+
+    #if os(iOS)
+    private func installObservers(onInterrupted: @escaping @Sendable () -> Void) {
+        let center = NotificationCenter.default
+        let notify: @Sendable () -> Void = { [weak self] in
+            guard let self else { return }
+            self.lock.lock()
+            let wasRunning = self.running
+            self.lock.unlock()
+            if wasRunning {
+                onInterrupted()
+            }
+        }
+        let interruption = center.addObserver(forName: AVAudioSession.interruptionNotification, object: AVAudioSession.sharedInstance(), queue: nil) { note in
+            guard let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+                  AVAudioSession.InterruptionType(rawValue: raw) == .began else { return }
+            notify()
+        }
+        let configChange = center.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil) { _ in
+            notify()
+        }
+        observers = [interruption, configChange]
+    }
+    #endif
 
     public func stop() -> Recording {
         lock.lock()
@@ -135,18 +178,30 @@ public final class MicRecorder: AudioRecorder, @unchecked Sendable {
         lock.unlock()
     }
 
-    /// On the queue: removes the tap, stops the engine and gives the audio
-    /// back to other apps.
+    /// On the queue: removes observers and tap, stops and resets the engine,
+    /// and gives the audio back to other apps.
     private func close() {
         lock.lock()
         running = false
         lock.unlock()
-        guard isOpen else { return }
-        isOpen = false
-        engine.inputNode.removeTap(onBus: 0)
-        engine.stop()
+        for observer in observers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        observers = []
+        if tapInstalled {
+            tapInstalled = false
+            engine.inputNode.removeTap(onBus: 0)
+        }
+        if engineStarted {
+            engineStarted = false
+            engine.stop()
+            engine.reset()
+        }
         #if os(iOS)
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        if sessionActive {
+            sessionActive = false
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        }
         #endif
     }
 

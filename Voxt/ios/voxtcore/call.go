@@ -67,8 +67,9 @@ type reply struct {
 type Calls struct {
 	HTTP *http.Client
 
-	mu      sync.Mutex
-	running map[string]context.CancelFunc
+	mu        sync.Mutex
+	running   map[string]context.CancelFunc
+	cancelled map[string]struct{}
 }
 
 // Call runs method with its JSON params and returns the JSON reply. id
@@ -76,7 +77,15 @@ type Calls struct {
 func (c *Calls) Call(id, method string, params []byte) []byte {
 	ctx, done := c.start(id)
 	defer done()
-	result, err := c.dispatch(ctx, method, params)
+	var (
+		result any
+		err    error
+	)
+	if ctx.Err() != nil {
+		err = ctx.Err()
+	} else {
+		result, err = c.dispatch(ctx, method, params)
+	}
 	var r reply
 	if err != nil {
 		r.Error = errorOf(ctx, err)
@@ -90,10 +99,24 @@ func (c *Calls) Call(id, method string, params []byte) []byte {
 	return out
 }
 
-// Cancel ends the running call id; it reports whether there was one.
+// Cancel ends the running call id; it reports whether one was running.
+// If Cancel arrives before Call(id, ...) registers id, that id is marked
+// pre-cancelled so Call aborts immediately on entry.
 func (c *Calls) Cancel(id string) bool {
+	if id == "" {
+		return false
+	}
 	c.mu.Lock()
 	cancel, ok := c.running[id]
+	if !ok {
+		if c.cancelled == nil {
+			c.cancelled = map[string]struct{}{}
+		}
+		if len(c.cancelled) >= 256 {
+			clear(c.cancelled)
+		}
+		c.cancelled[id] = struct{}{}
+	}
 	c.mu.Unlock()
 	if ok {
 		cancel()
@@ -107,6 +130,12 @@ func (c *Calls) start(id string) (context.Context, func()) {
 		return ctx, cancel
 	}
 	c.mu.Lock()
+	if _, pre := c.cancelled[id]; pre {
+		delete(c.cancelled, id)
+		c.mu.Unlock()
+		cancel()
+		return ctx, cancel
+	}
 	if c.running == nil {
 		c.running = map[string]context.CancelFunc{}
 	}

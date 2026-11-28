@@ -23,8 +23,10 @@ import Testing
         s.general.mainLanguage = "zh"
         s.languageModel = .init(preset: "deepseek", baseURL: "", model: "deepseek-chat")
         s.dictionary.terms = [Term(term: "SGLang", aliases: ["s g lang"])]
+        s.snippets = [Snippet(trigger: "addr", text: "1 Main St")]
         try store.save(s)
         let loaded = store.load()
+        #expect(loaded == s, "settings with terms and snippets must round-trip equal")
         #expect(loaded.general.mainLanguage == "zh" && loaded.languageModel.preset == "deepseek")
         #expect(loaded.dictionary.terms.map(\.term) == ["SGLang"])
         try Data("{".utf8).write(to: dir.appendingPathComponent("settings.json"))
@@ -62,7 +64,8 @@ import Testing
     }
 
     @Test func historyIsNewestFirstAndBounded() throws {
-        let store = HistoryStore(directory: scratchDirectory(), limit: 2)
+        let dir = scratchDirectory()
+        let store = HistoryStore(directory: dir, limit: 2)
         let a = HistoryEntry(feature: .transcribe, speech: "a", result: "A")
         let b = HistoryEntry(feature: .translate, speech: "b", result: "B")
         let c = HistoryEntry(feature: .rewrite, speech: "c", result: "C")
@@ -74,6 +77,12 @@ import Testing
         #expect(store.entries().map(\.result) == ["B"])
         try store.clear()
         #expect(store.entries().isEmpty)
+
+        // A corrupt history file is moved aside instead of silently wiped.
+        try Data("{broken".utf8).write(to: dir.appendingPathComponent("history.json"))
+        try store.add(a)
+        #expect(store.entries().map(\.result) == ["A"])
+        #expect(FileManager.default.fileExists(atPath: dir.appendingPathComponent("history.broken.json").path))
     }
 
     @Test func memoryKeysAndAccounts() throws {
@@ -89,6 +98,7 @@ import Testing
         let us = Locale(identifier: "en_US")
         #expect(AppleSpeechEngine.localeIdentifier("en", current: us) == "en-US")
         #expect(AppleSpeechEngine.localeIdentifier("zh", current: us) == "zh-CN")
+        #expect(AppleSpeechEngine.localeIdentifier("zh", current: Locale(identifier: "zh_Hant_TW")) == "zh_TW")
         #expect(AppleSpeechEngine.localeIdentifier("fr", current: us) == "fr")
         #expect(AppleSpeechEngine.localeIdentifier(nil, current: us) == "en_US")
     }

@@ -94,6 +94,7 @@ struct VoiceView: View {
                     Button(L("Paste"), systemImage: "doc.on.clipboard") {
                         session.source = Clipboard.text ?? session.source
                     }
+                    .disabled(session.isBusy)
                 }
                 if session.feature == .translate {
                     Button(L("Translate text"), systemImage: "globe") {
@@ -117,7 +118,7 @@ struct VoiceView: View {
     private var status: some View {
         Group {
             switch session.state {
-            case .idle, .done: EmptyView()
+            case .idle, .starting, .done: EmptyView()
             case .recording: Text(L("Listening… tap to stop"))
             case .recognizing: Label(L("Recognising speech…"), systemImage: "waveform")
             case .composing: Label(L("Asking the language model…"), systemImage: "sparkles")
@@ -140,7 +141,7 @@ struct RecordButton: View {
 
     var body: some View {
         let recording = state == .recording
-        let busy = state == .recognizing || state == .composing
+        let busy = state == .starting || state == .recognizing || state == .composing
         Button(action: action) {
             ZStack {
                 Circle()
@@ -182,8 +183,9 @@ struct ResultCard: View {
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityIdentifier("voice.result")
-                if !session.warning.isEmpty {
-                    Label(L("Kept as recognised: %@", session.warning), systemImage: "info.circle")
+                if !session.warning.isEmpty || !session.warningField.isEmpty {
+                    let detail = session.warningField.isEmpty ? session.warning : SessionProblem.missing(session.warningField).message
+                    Label(L("Kept as recognised: %@", detail), systemImage: "info.circle")
                         .font(.footnote)
                         .foregroundStyle(.orange)
                 }

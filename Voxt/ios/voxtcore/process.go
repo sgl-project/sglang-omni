@@ -11,6 +11,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/compose"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/dict"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/lang"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/llm"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/snippet"
 )
@@ -88,6 +90,9 @@ func transcribe(ctx context.Context, backend chatter, openErr error, req Process
 	if text == "" {
 		return ProcessResult{}, ErrNoText
 	}
+	if len(req.Terms) > 0 {
+		text = dict.Replace(text, dictTerms(req.Terms))
+	}
 	list := snippets(req.Snippets)
 	if s, ok := snippet.Whole(text, list); ok { // only a trigger: the snippet as saved
 		return ProcessResult{Text: snippet.Alone(s.Text)}, nil
@@ -96,7 +101,12 @@ func transcribe(ctx context.Context, backend chatter, openErr error, req Process
 		return ProcessResult{Text: expandSnippets(text, text, list)}, nil
 	}
 	if openErr != nil {
-		return ProcessResult{Text: expandSnippets(text, text, list), Degraded: true, Warning: openErr.Error()}, nil
+		var field string
+		var ce *Error
+		if errors.As(openErr, &ce) {
+			field = ce.Field
+		}
+		return ProcessResult{Text: expandSnippets(text, text, list), Degraded: true, Warning: openErr.Error(), WarningField: field}, nil
 	}
 	in := baseInput(req)
 	marked, said := snippet.Mark(text, list)
@@ -126,6 +136,9 @@ func transcribe(ctx context.Context, backend chatter, openErr error, req Process
 		answers = append(answers, compose.CleanOutput(resp.Text, p.Text, p.Custom()))
 	}
 	res.Text = expandSnippets(text, compose.JoinParts(parts, answers), list)
+	if strings.TrimSpace(res.Text) == "" {
+		return ProcessResult{}, ErrNoText
+	}
 	return res, nil
 }
 
@@ -139,11 +152,22 @@ func expandSnippets(text, result string, list []snippet.Snippet) string {
 	return snippet.Restore(result, said, said)
 }
 
+// translateInto flips target to main when text is already written in target's
+// script (internal/session's TranslateInto).
+func translateInto(target, main, text string) string {
+	if main == "" || !compose.Written(text, target) || compose.Written(text, main) {
+		return target
+	}
+	if lang.Canonical(main) == "zh" {
+		return "zh-Hans"
+	}
+	return main
+}
+
 // translate asks once and, when the answer looks untranslated, once
 // more, strictly (internal/session's write).
 func translate(ctx context.Context, backend chatter, req ProcessRequest) (ProcessResult, error) {
 	in := baseInput(req)
-	in.Task, in.TargetLanguage, in.BackLanguage = compose.Translate, req.TargetLanguage, req.MainLanguage
 	in.Text = strings.TrimSpace(req.Text)
 	if in.Text == "" {
 		return ProcessResult{}, ErrNoText
@@ -151,15 +175,24 @@ func translate(ctx context.Context, backend chatter, req ProcessRequest) (Proces
 	if req.Typed {
 		in.Selected = true
 	} else {
+		if len(req.Terms) > 0 {
+			in.Text = dict.Replace(in.Text, dictTerms(req.Terms))
+		}
 		in.Cleanup = req.Feature.Cleanup
 	}
+	in.Task, in.TargetLanguage, in.BackLanguage = compose.Translate, translateInto(req.TargetLanguage, req.MainLanguage, in.Text), req.MainLanguage
 	answer, res, err := ask(ctx, backend, in)
 	if err != nil {
 		return res, err
 	}
 	if compose.Untranslated(in.Text, answer.Content, in.TargetLanguage) && ctx.Err() == nil {
 		in.Strict = true
-		if again, strict, err := ask(ctx, backend, in); err == nil {
+		again, strict, err := ask(ctx, backend, in)
+		if err != nil {
+			if ctx.Err() != nil {
+				return res, ctx.Err()
+			}
+		} else {
 			strict.PromptTokens += res.PromptTokens
 			strict.CompletionTokens += res.CompletionTokens
 			answer, res = again, strict
@@ -180,7 +213,11 @@ func translate(ctx context.Context, backend chatter, req ProcessRequest) (Proces
 // with a title (an answer card's).
 func rewrite(ctx context.Context, backend chatter, req ProcessRequest) (ProcessResult, error) {
 	in := baseInput(req)
-	in.Task, in.Cleanup, in.Instruction, in.Text = compose.Rewrite, req.Feature.Cleanup, strings.TrimSpace(req.Instruction), req.Text
+	instruction := strings.TrimSpace(req.Instruction)
+	if len(req.Terms) > 0 && instruction != "" {
+		instruction = dict.Replace(instruction, dictTerms(req.Terms))
+	}
+	in.Task, in.Cleanup, in.Instruction, in.Text = compose.Rewrite, req.Feature.Cleanup, instruction, req.Text
 	for _, t := range req.Previous {
 		in.Previous = append(in.Previous, compose.Turn{Instruction: t.Instruction, Selection: t.Source, Answer: compose.Answer{Title: t.Title, Content: t.Answer}})
 	}
