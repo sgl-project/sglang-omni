@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import torch
@@ -30,6 +31,14 @@ else:
     pass
 
 
+@dataclass
+class VoxtralStepCodes:
+    """Codes of one decode step, owned by that step's result."""
+
+    codes: torch.Tensor
+    host_codes: torch.Tensor | None = None
+
+
 class VoxtralTTSModelRunner(ModelRunner):
     model: VoxtralSGLangTTSModel
 
@@ -37,7 +46,6 @@ class VoxtralTTSModelRunner(ModelRunner):
         self, tp_worker: ModelWorker, output_processor: SGLangOutputProcessor
     ) -> None:
         super().__init__(tp_worker, output_processor)
-        self.pending_audio_codes: torch.Tensor | None = None
         # note (rongwen): req_pool_idx addresses a request's feedback row for its life.
         decode_buffer = self.model.decode_input_embed_buffer
         pool_row_count = tp_worker.model_runner.req_to_token_pool.req_to_token.shape[0]
@@ -168,7 +176,7 @@ class VoxtralTTSModelRunner(ModelRunner):
         semantic_ids = codes[:, 0].to(dtype=torch.long)
         result.next_token_ids = semantic_ids
 
-        self.pending_audio_codes = codes
+        result.voxtral_codes = VoxtralStepCodes(codes=codes.clone())
         embeds = self.model.audio_token_embedding(codes.unsqueeze(2)).sum(dim=1)[:, 0]
         self.write_feedback(embeds, forward_batch.req_pool_indices[: codes.shape[0]])
 
@@ -178,23 +186,31 @@ class VoxtralTTSModelRunner(ModelRunner):
         scheduler_output: SchedulerOutput,
         outputs: dict[str, RequestOutput],
     ) -> None:
-        del result
-        codes = self.pending_audio_codes
-        self.pending_audio_codes = None
-        if codes is None:
+        step_codes = getattr(result, "voxtral_codes", None)
+        result.voxtral_codes = None
+        if step_codes is None:
             return
         else:
             pass
 
+        codes = step_codes.codes
+        host_codes = step_codes.host_codes
+        if host_codes is None and any(
+            sched_req.data.stream for sched_req in scheduler_output.requests
+        ):
+            host_codes = codes.to("cpu")
+        else:
+            pass
         eos_id = AudioSpecialTokens.id(AudioSpecialTokens.end_audio)
-        host_codes = (
-            codes.to("cpu")
-            if any(sched_req.data.stream for sched_req in scheduler_output.requests)
-            else None
-        )
         for row_idx, sched_req in enumerate(scheduler_output.requests):
             req_output = outputs[sched_req.request_id]
-            if req_output.data is None or int(req_output.data) == eos_id:
+            req = sched_req.data.req
+            if (
+                req_output.data is None
+                or int(req_output.data) == eos_id
+                or req.finished()
+                or self.req_is_retracted(req)
+            ):
                 continue
             else:
                 pass

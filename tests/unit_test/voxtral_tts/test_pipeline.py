@@ -402,7 +402,6 @@ def test_voxtral_collect_audio_step_reuses_output_tokens_for_eos_filter() -> Non
 
     eos_id = AudioSpecialTokens.id(AudioSpecialTokens.end_audio)
     runner = VoxtralTTSModelRunner.__new__(VoxtralTTSModelRunner)
-    runner.pending_audio_codes = None
     runner.feedback_embeds = torch.zeros(8, 1)
     runner.model = SimpleNamespace(
         run_acoustic_transformer=lambda hidden: torch.tensor(
@@ -419,6 +418,7 @@ def test_voxtral_collect_audio_step_reuses_output_tokens_for_eos_filter() -> Non
         SimpleNamespace(
             request_id="active",
             data=SimpleNamespace(
+                req=SimpleNamespace(finished=lambda: False, is_retracted=False),
                 output_codes=[],
                 stream=True,
                 stream_pending_rows=[],
@@ -427,6 +427,7 @@ def test_voxtral_collect_audio_step_reuses_output_tokens_for_eos_filter() -> Non
         SimpleNamespace(
             request_id="eos",
             data=SimpleNamespace(
+                req=SimpleNamespace(finished=lambda: False, is_retracted=False),
                 output_codes=[],
                 stream=False,
                 stream_pending_rows=[],
@@ -574,6 +575,7 @@ def test_voxtral_steady_decode_reports_cuda_graph_ready(
     runner.bind_execution_bridge(FakeExecutionBridge())
 
     data = SimpleNamespace(
+        req=SimpleNamespace(finished=lambda: False, is_retracted=False),
         output_codes=[],
         stream=False,
         generation_steps=0,
