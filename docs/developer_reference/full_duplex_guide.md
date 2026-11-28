@@ -424,6 +424,8 @@ Send camera frames with `sglang.input_image.append`: a base64 JPEG or PNG in `im
 
 A unit whose length is not whole milliseconds is reported in `session.updated` both as `native_unit_ms`, rounded, and as `native_unit_samples`, an exact fraction of input samples (`numerator` over `denominator`); unit `k` then starts at input sample `floor(k * numerator / denominator)`.
 
+A deployment that grants `video` in `output_modalities` sends each generated frame in `sglang.response.video.delta`: a base64 image in `delta`, its type in `format` (reported as `output_video_format` in `session.updated`), and its start and duration on the output timeline in `sglang.media_time`. The audio deltas of such a deployment carry their output position in the same field, so a client schedules both from one clock. `sglang.response.video.done` ends the frames of a response, and its `response.done` lists an `output_video` content part.
+
 `response.cancel` ends the reply in progress: the turn ends, the server drops the audio of that reply it has not sent yet, and `response.done` arrives with status `cancelled` and reason `interrupted` about one second later, once the unit that was running completes. The unit the client did not receive is dropped from the session history, and the thinker then listens on every unit until the user speaks again, so the model does not resume the stopped answer. A cancel with no reply in progress, or a second cancel of the same reply, does nothing. `conversation.item.truncate` with `audio_end_ms` cuts a reply the client stopped, or one the model ended, at the last unit whose audio fully played, never past what the client received.
 
 ## Full-Duplex-Bench runbook

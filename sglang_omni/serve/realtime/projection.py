@@ -33,6 +33,8 @@ from sglang_omni.serve.realtime.output import (
     TextDelta,
     TextFinished,
     TurnFailure,
+    VideoDelta,
+    VideoFinished,
 )
 from sglang_omni.serve.realtime.schema import (
     AudioConfig,
@@ -40,11 +42,12 @@ from sglang_omni.serve.realtime.schema import (
     SessionExtension,
     SessionType,
     TailPolicy,
+    VideoFrameFormat,
 )
 
 
 class ResponseContent(TypedDict, total=False):
-    type: Literal["output_text", "output_audio"]
+    type: Literal["output_text", "output_audio", "output_video"]
     text: str
     transcript: str
 
@@ -115,6 +118,7 @@ class ServerEvent(TypedDict, total=False):
     output_index: int
     content_index: int
     delta: str
+    format: VideoFrameFormat
     transcript: str
     text: str
     audio_start_ms: float
@@ -159,6 +163,10 @@ def project_output(
             content.append(dict(type="output_audio", transcript=event.text))
         else:
             pass
+        if event.has_video:
+            content.append(dict(type="output_video"))
+        else:
+            pass
         return dict(
             type="response.done",
             response=dict(
@@ -183,7 +191,9 @@ def project_output(
         is_done = isinstance(event, (TextFinished, AudioFinished))
         if is_audio:
             content_name = "output_audio"
-        elif output_modalities == ("audio",):
+        elif output_modalities is not None and (
+            "audio" in output_modalities and "text" not in output_modalities
+        ):
             content_name = "output_audio_transcript"
         else:
             content_name = "output_text"
@@ -196,6 +206,14 @@ def project_output(
         )
         if isinstance(event, AudioDelta):
             server_event["delta"] = base64.b64encode(event.pcm).decode("ascii")
+            if event.t_start_ms is not None and event.duration_ms is not None:
+                server_event["sglang"] = dict(
+                    media_time=dict(
+                        t_start_ms=event.t_start_ms, duration_ms=event.duration_ms
+                    )
+                )
+            else:
+                pass
         elif isinstance(event, TextDelta):
             server_event["delta"] = event.text
         elif isinstance(event, TextFinished) and (
@@ -207,6 +225,27 @@ def project_output(
         else:
             pass
         return server_event
+    elif isinstance(event, VideoDelta):
+        return dict(
+            type="sglang.response.video.delta",
+            response_id=event.response_id,
+            item_id=event.item_id,
+            output_index=0,
+            delta=base64.b64encode(event.frame).decode("ascii"),
+            format=event.format,
+            sglang=dict(
+                media_time=dict(
+                    t_start_ms=event.t_start_ms, duration_ms=event.duration_ms
+                )
+            ),
+        )
+    elif isinstance(event, VideoFinished):
+        return dict(
+            type="sglang.response.video.done",
+            response_id=event.response_id,
+            item_id=event.item_id,
+            output_index=0,
+        )
     elif isinstance(event, ResponseProgress):
         return dict(
             type="sglang.response.progress",
