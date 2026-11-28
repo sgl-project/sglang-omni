@@ -616,7 +616,10 @@
 </li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#lifecycle">Lifecycle</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#generating-reports">Generating reports</a></li>
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#torch-profiler">Torch profiler</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#torch-profiler">Torch profiler</a><ul class="pst-show_toc_level nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#capturing-cpu-operators-from-the-scheduler-thread">Capturing CPU operators from the scheduler thread</a></li>
+</ul>
+</li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#http-surface">HTTP surface</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#discipline">Discipline</a></li>
 </ul>
@@ -1043,6 +1046,48 @@ trace stays small enough to load in <code class="docutils literal notranslate"><
 <p>With all four off (the default), a typical 10-sample MMMU run produces a
 trace in the tens of MB. With all four on, the same workload can produce a
 multi-GB trace — only opt in when you need that specific information.</p>
+<section id="capturing-cpu-operators-from-the-scheduler-thread">
+<h3>Capturing CPU operators from the scheduler thread<a class="headerlink" href="#capturing-cpu-operators-from-the-scheduler-thread" title="Link to this heading">#</a></h3>
+<p>By default the profiler records CPU operators from every thread. Memory profiling (<code class="docutils literal notranslate"><span class="pre">SGLANG_TORCH_PROFILER_PROFILE_MEMORY=1</span></code>) turns that off and records only the thread that starts the profiler, which is the stage control thread, while AR model execution runs on a separate scheduler thread. A memory-profiling trace then has CUDA activity but no CPU operators from model execution.</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd"><th class="head"><p>Env var</p></th>
+<th class="head"><p>Effect</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">SGLANG_TORCH_PROFILER_SCHEDULER_THREAD=1</span></code></p></td>
+<td><p>Start and stop the profiler on the scheduler thread, so a single-thread capture records CPU operators and memory events from model execution</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>This flag needs a stage to own the process-wide profiler singleton, declared in pipeline config:</p>
+<div class="highlight-yaml notranslate"><div class="highlight"><pre><span></span><span class="nt">stages</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">tts_engine</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">torch_profiler_owner</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
+</pre></div>
+</div>
+<p>Ownership is per OS process, because one process can host several stages on a single event loop:</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd"><th class="head"><p>Process</p></th>
+<th class="head"><p>Behavior</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p>has an owner</p></td>
+<td><p>the owner drives the profiler from its scheduler thread; colocated stages leave the singleton alone</p></td>
+</tr>
+<tr class="row-odd"><td><p>has no owner</p></td>
+<td><p>every stage keeps the default direct start and stop, so it still exports a trace</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>Startup fails if one process declares more than one owner, or if the flag is set with no owner declared anywhere (it would silently do nothing). The flag is read from both the launcher environment and pipeline or stage <code class="docutils literal notranslate"><span class="pre">env</span></code> config.</p>
+<p>A failed start or stop is reported in the owning stage’s logs rather than in the HTTP response, because the profiler control plane broadcasts without a reply channel.</p>
+</section>
 </section>
 <section id="http-surface">
 <h2>HTTP surface<a class="headerlink" href="#http-surface" title="Link to this heading">#</a></h2>
@@ -1172,7 +1217,10 @@ from “talker prefill start”.</p></li>
 </li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#lifecycle">Lifecycle</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#generating-reports">Generating reports</a></li>
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#torch-profiler">Torch profiler</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#torch-profiler">Torch profiler</a><ul class="pst-show_toc_level nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#capturing-cpu-operators-from-the-scheduler-thread">Capturing CPU operators from the scheduler thread</a></li>
+</ul>
+</li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#http-surface">HTTP surface</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#discipline">Discipline</a></li>
 </ul>
