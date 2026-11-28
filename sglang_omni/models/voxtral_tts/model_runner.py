@@ -31,12 +31,16 @@ else:
     pass
 
 
-@dataclass
+@dataclass(kw_only=True)
 class VoxtralStepCodes:
     """Codes of one decode step, owned by that step's result."""
 
     codes: torch.Tensor
     host_codes: torch.Tensor | None = None
+
+    @property
+    def semantic_ids(self) -> torch.Tensor:
+        return self.codes[:, 0]
 
 
 class VoxtralAsyncDecodeInfo(TypedDict):
@@ -115,7 +119,7 @@ class VoxtralTTSModelRunner(ModelRunner):
         schedule_batch: ScheduleBatch | None,
         requests: list[SchedulerRequest],
     ) -> None:
-        self.collect_audio_step(result, forward_batch, schedule_batch, requests)
+        self.collect_audio_step(result, forward_batch)
 
     def post_decode(
         self,
@@ -124,7 +128,7 @@ class VoxtralTTSModelRunner(ModelRunner):
         schedule_batch: ScheduleBatch | None,
         requests: list[SchedulerRequest],
     ) -> None:
-        self.collect_audio_step(result, forward_batch, schedule_batch, requests)
+        self.collect_audio_step(result, forward_batch)
 
     def post_decode_launch(
         self,
@@ -138,13 +142,13 @@ class VoxtralTTSModelRunner(ModelRunner):
         else:
             pass
         # note (rongwen): a lookahead prefill already collected in post_prefill on this result.
-        if getattr(result, "voxtral_codes", None) is None:
-            self.collect_audio_step(result, forward_batch, None, requests)
-        else:
+        if forward_batch.forward_mode.is_extend():
             pass
+        else:
+            self.collect_audio_step(result, forward_batch)
         step_codes: VoxtralStepCodes = result.voxtral_codes
         codes = step_codes.codes
-        self.stage_token_ids(result, codes[:, 0].to(dtype=torch.long))
+        self.stage_token_ids(result, step_codes.semantic_ids)
         if any(sched_req.data.stream for sched_req in requests):
             batch_size, codebook_count = codes.shape
             step_codes.host_codes = self.next_host_staging(
@@ -174,7 +178,7 @@ class VoxtralTTSModelRunner(ModelRunner):
         else:
             pass
         result.voxtral_codes = launch_buf
-        result.next_token_ids = launch_buf.codes[:, 0].to(dtype=torch.long)
+        result.next_token_ids = launch_buf.semantic_ids
 
     def model_info(self) -> VoxtralTTSModelInfo:
         return {
@@ -195,9 +199,9 @@ class VoxtralTTSModelRunner(ModelRunner):
         offset = 0
         for sched_req in requests:
             data: VoxtralSGLangRequestData = sched_req.data
-            req = data.req
-            req_len = req.extend_len
-            prefix_len = req.prefix_len
+            request = data.req
+            req_len = request.extend_len
+            prefix_len = request.prefix_len
             full_ids = data.input_ids
             current_ids = full_ids[prefix_len : prefix_len + req_len]
             audio_positions = (current_ids == int(data.audio_token_id)).nonzero(
@@ -232,19 +236,14 @@ class VoxtralTTSModelRunner(ModelRunner):
         self,
         result: GenerationBatchResult,
         forward_batch: ForwardBatch,
-        schedule_batch: ScheduleBatch | None,
-        requests: list[SchedulerRequest],
     ) -> None:
-        del requests
         hidden = result.logits_output.hidden_states
         if hidden.ndim == 3:
             hidden = hidden[:, -1, :]
         else:
             pass
         codes = self.model.run_acoustic_transformer(hidden)
-        semantic_ids = codes[:, 0].to(dtype=torch.long)
-        result.next_token_ids = semantic_ids
-
+        result.next_token_ids = codes[:, 0]
         result.voxtral_codes = VoxtralStepCodes(codes=codes.clone())
         embeds = self.model.audio_token_embedding(codes.unsqueeze(2)).sum(dim=1)[:, 0]
         self.write_feedback(embeds, forward_batch.req_pool_indices[: codes.shape[0]])
@@ -255,13 +254,8 @@ class VoxtralTTSModelRunner(ModelRunner):
         scheduler_output: SchedulerOutput,
         outputs: dict[str, RequestOutput],
     ) -> None:
-        step_codes = getattr(result, "voxtral_codes", None)
+        step_codes = result.voxtral_codes
         result.voxtral_codes = None
-        if step_codes is None:
-            return
-        else:
-            pass
-
         codes = step_codes.codes
         host_codes = step_codes.host_codes
         if host_codes is None and any(
@@ -273,12 +267,12 @@ class VoxtralTTSModelRunner(ModelRunner):
         eos_id = AudioSpecialTokens.id(AudioSpecialTokens.end_audio)
         for row_idx, sched_req in enumerate(scheduler_output.requests):
             req_output = outputs[sched_req.request_id]
-            req = sched_req.data.req
+            request = sched_req.data.req
             if (
                 req_output.data is None
                 or int(req_output.data) == eos_id
-                or req.finished()
-                or self.req_is_retracted(req)
+                or request.finished()
+                or self.req_is_retracted(request)
             ):
                 continue
             else:

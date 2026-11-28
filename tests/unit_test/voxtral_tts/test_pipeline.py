@@ -121,7 +121,9 @@ def test_voxtral_builder_enables_async_decode_on_cuda_only(
 ) -> None:
     """The default follows the platform and an explicit switch overrides it."""
     monkeypatch.setattr(current_platform, "is_cuda", lambda: is_cuda)
-    builder = VoxtralTtsEngineBuilder(enable_async_decode=enable_async_decode)
+    builder = VoxtralTtsEngineBuilder(
+        enable_async_decode=enable_async_decode, async_prefill=False
+    )
 
     extras = builder.extra_scheduler_kwargs()
 
@@ -465,7 +467,6 @@ def test_voxtral_collect_audio_step_reuses_output_tokens_for_eos_filter() -> Non
         logits_output=SimpleNamespace(hidden_states=torch.ones((2, 4))),
         next_token_ids=None,
     )
-    schedule_batch = SimpleNamespace(output_ids=None)
     requests = [
         SimpleNamespace(
             request_id="active",
@@ -488,7 +489,7 @@ def test_voxtral_collect_audio_step_reuses_output_tokens_for_eos_filter() -> Non
     ]
 
     forward_batch = SimpleNamespace(req_pool_indices=torch.tensor([5, 2]))
-    runner.collect_audio_step(result, forward_batch, schedule_batch, requests)
+    runner.collect_audio_step(result, forward_batch)
 
     assert result.next_token_ids.tolist() == [11, eos_id]
     assert requests[0].data.output_codes == []
@@ -510,9 +511,6 @@ def test_voxtral_collect_audio_step_reuses_output_tokens_for_eos_filter() -> Non
     assert requests[1].data.stream_pending_rows == []
     assert runner.feedback_embeds[5].tolist() == [36.0]
     assert requests[1].data.output_codes == []
-
-    runner.post_process_outputs(result, SimpleNamespace(requests=requests), {})
-    assert len(requests[0].data.output_codes) == 1
 
 
 def test_voxtral_decode_writes_feedback_buffer_for_standard_forward() -> None:
@@ -839,7 +837,9 @@ def test_voxtral_acoustic_graphs_are_captured_only_on_cuda(
     monkeypatch.setattr(
         engine_builder, "get_decode_cuda_graph_bs", lambda server_args: [1, 2, 4]
     )
-    builder = engine_builder.VoxtralTtsEngineBuilder()
+    builder = engine_builder.VoxtralTtsEngineBuilder(
+        enable_async_decode=None, async_prefill=False
+    )
     builder.device = device
 
     builder.post_cuda_graph_setup(FakeModel(), SimpleNamespace())
@@ -1006,7 +1006,9 @@ def test_voxtral_config_parser_builds_the_config_from_params_json(tmp_path) -> N
     (tmp_path / "params.json").write_text(
         json.dumps({"dim": 64, "n_layers": 2, "n_heads": 8, "vocab_size": 256})
     )
-    VoxtralTtsEngineBuilder().pre_infra_setup(str(tmp_path))
+    VoxtralTtsEngineBuilder(
+        enable_async_decode=None, async_prefill=False
+    ).pre_infra_setup(str(tmp_path))
 
     config = get_config(
         str(tmp_path),

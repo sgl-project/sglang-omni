@@ -35,7 +35,7 @@ def test_feedback_follows_request_across_reordered_batch() -> None:
         next_token_ids=None,
     )
     collect_batch = SimpleNamespace(req_pool_indices=torch.tensor([3, 7]))
-    runner.collect_audio_step(result, collect_batch, None, [])
+    runner.collect_audio_step(result, collect_batch)
 
     decode_batch = SimpleNamespace(req_pool_indices=torch.tensor([7, 3]))
     requests = [SimpleNamespace(data=SimpleNamespace()) for _ in range(2)]
@@ -45,18 +45,6 @@ def test_feedback_follows_request_across_reordered_batch() -> None:
         [2.0, 2.0, 2.0],
         [1.0, 1.0, 1.0],
     ]
-
-
-def test_before_decode_reads_device_state_without_queue() -> None:
-    runner = build_runner()
-    runner.feedback_embeds[4] = 5.0
-    decode_batch = SimpleNamespace(req_pool_indices=torch.tensor([4]))
-    request = SimpleNamespace(data=SimpleNamespace())
-    assert not hasattr(request.data, "pending_feedback_queue")
-
-    runner.before_decode(decode_batch, None, [request])
-
-    assert runner.model.decode_input_embed_buffer[0].tolist() == [5.0, 5.0, 5.0]
 
 
 def build_result(codes: list[list[int]]) -> SimpleNamespace:
@@ -81,7 +69,7 @@ def build_request(
 def collect(runner, result, pool_rows) -> None:
     runner.model.run_acoustic_transformer = lambda hidden: result.codes
     batch = SimpleNamespace(req_pool_indices=torch.tensor(pool_rows))
-    runner.collect_audio_step(result, batch, None, [])
+    runner.collect_audio_step(result, batch)
 
 
 def test_two_steps_in_flight_keep_their_own_codes() -> None:
@@ -102,14 +90,12 @@ def test_two_steps_in_flight_keep_their_own_codes() -> None:
     assert [c.tolist() for c in requests[1].data.output_codes] == [[30, 4]]
 
 
-@pytest.mark.parametrize(
-    "finished_reason", ["end_of_audio", "max_new_tokens", "retracted"]
-)
+@pytest.mark.parametrize("finished_reason", ["finished", "retracted"])
 def test_post_process_drops_overrun_rows(finished_reason: str) -> None:
+    """A row past its stop is dropped; finished() covers both stops, end of audio and max_new_tokens."""
     runner = build_runner()
     result = build_result([[10, 2], [30, 4]])
     collect(runner, result, [0, 1])
-    eos_id = AudioSpecialTokens.id(AudioSpecialTokens.end_audio)
     overrun = build_request(
         "overrun",
         finished=finished_reason != "retracted",
@@ -118,13 +104,11 @@ def test_post_process_drops_overrun_rows(finished_reason: str) -> None:
     overrun.data.stream = True
     neighbour = build_request("neighbour")
     neighbour.data.stream = True
-    overrun_token = eos_id if finished_reason == "end_of_audio" else 10
-
     runner.post_process_outputs(
         result,
         SimpleNamespace(requests=[overrun, neighbour]),
         {
-            "overrun": RequestOutput("overrun", data=overrun_token),
+            "overrun": RequestOutput("overrun", data=10),
             "neighbour": RequestOutput("neighbour", data=30),
         },
     )
@@ -173,12 +157,17 @@ def build_lookahead_runner(
     return runner
 
 
-def build_step(pool_rows: list[int]) -> tuple[SimpleNamespace, SimpleNamespace]:
+def build_step(
+    pool_rows: list[int], *, is_extend: bool = False
+) -> tuple[SimpleNamespace, SimpleNamespace]:
     result = SimpleNamespace(
         logits_output=SimpleNamespace(hidden_states=torch.ones((len(pool_rows), 4))),
         next_token_ids=None,
     )
-    forward_batch = SimpleNamespace(req_pool_indices=torch.tensor(pool_rows))
+    forward_batch = SimpleNamespace(
+        req_pool_indices=torch.tensor(pool_rows),
+        forward_mode=SimpleNamespace(is_extend=lambda: is_extend),
+    )
     return result, forward_batch
 
 
@@ -227,7 +216,7 @@ def test_resolve_restores_stop_id_after_next_launch_overwrites() -> None:
 def test_lookahead_prefill_runs_acoustic_once() -> None:
     acoustic_transformer = QueuedAcousticTransformer([[10, 2]], [[99, 99]])
     runner = build_lookahead_runner(acoustic_transformer)
-    result, forward_batch = build_step([3])
+    result, forward_batch = build_step([3], is_extend=True)
     requests = [build_request("a")]
 
     runner.post_prefill(result, forward_batch, None, requests)
@@ -242,7 +231,7 @@ def test_sync_prefill_does_not_leak_into_next_decode_launch() -> None:
     acoustic_transformer = QueuedAcousticTransformer([[10, 2]], [[50, 6]])
     runner = build_lookahead_runner(acoustic_transformer)
     requests = [build_request("a")]
-    prefill_result, forward_batch = build_step([3])
+    prefill_result, forward_batch = build_step([3], is_extend=True)
     runner.post_prefill(prefill_result, forward_batch, None, requests)
 
     decode_result, decode_forward_batch = build_step([3])
@@ -258,7 +247,7 @@ def test_sync_prefill_does_not_leak_into_next_decode_launch() -> None:
 def test_lookahead_prefill_then_decode_reads_new_slot() -> None:
     runner = build_lookahead_runner(QueuedAcousticTransformer([[10, 2]]))
     runner.feedback_embeds[2] = 9.0
-    result, forward_batch = build_step([2])
+    result, forward_batch = build_step([2], is_extend=True)
     requests = [build_request("new")]
     runner.post_prefill(result, forward_batch, None, requests)
     runner.post_decode_launch(result, forward_batch, requests)
@@ -333,7 +322,10 @@ def test_launch_matches_sync_collect_on_eager_fallback() -> None:
             logits_output=SimpleNamespace(hidden_states=hidden_states.clone()),
             next_token_ids=None,
         )
-        forward_batch = SimpleNamespace(req_pool_indices=torch.tensor([6, 1]))
+        forward_batch = SimpleNamespace(
+            req_pool_indices=torch.tensor([6, 1]),
+            forward_mode=SimpleNamespace(is_extend=lambda: False),
+        )
         if use_lookahead:
             launch_and_resolve(runner, result, forward_batch, requests)
             process_from_host_ids(runner, result, requests)

@@ -61,8 +61,8 @@ class VoxtralTtsEngineBuilder(TtsEngineBuilder[VoxtralSGLangRequestData]):
     def __init__(
         self,
         *,
-        enable_async_decode: bool | None = None,
-        async_prefill: bool = False,
+        enable_async_decode: bool | None,
+        async_prefill: bool,
     ) -> None:
         self.enable_async_decode = enable_async_decode
         self.async_prefill = async_prefill
