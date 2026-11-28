@@ -12,6 +12,7 @@ from sglang_omni.config import (
     PipelineConfig,
     StageConfig,
 )
+from sglang_omni.config.tools import TaskAgentConfig
 
 PKG = "sglang_omni.models.minicpm_o.native_stages"
 DEFAULT_MAX_SESSIONS = 2
@@ -170,6 +171,8 @@ class MiniCPMODuplexPipelineConfig(PipelineConfig):
     vision: MiniCPMODuplexVision = Field(default_factory=MiniCPMODuplexVision)
     speech: MiniCPMODuplexSpeech = Field(default_factory=MiniCPMODuplexSpeech)
     window: MiniCPMODuplexWindow = Field(default_factory=MiniCPMODuplexWindow)
+    delegate: TaskAgentConfig | None = None
+    "The chat model and tools that complete each task the model delegates, in place of the client; None sends each task to the client as a function call."
     entry_stage: str = "perception"
     stages: list[StageConfig] = Field(default_factory=stages)
 

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """MiniCPM-o unit conversion for the shared session runtime."""
 
+import asyncio
 import json
 import logging
 from array import array
@@ -38,6 +39,7 @@ from sglang_omni.models.minicpm_o.thinker_state import (
     MiniCPMOThinkerSessionState,
     ReplyUnit,
 )
+from sglang_omni.models.tools.agent import TaskAgent
 from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.proto.session import OutputChunk, SessionIdentity, TimedChunk
 from sglang_omni.proto.streams import (
@@ -56,7 +58,7 @@ from sglang_omni.scheduling.sglang_backend.ar_session import (
 )
 from sglang_omni.scheduling.sglang_backend.history_cut import HistoryCut
 from sglang_omni.scheduling.sglang_backend.request_data import EmbeddingSpan
-from sglang_omni.serve.realtime.adapters import CoordinatorAdapter
+from sglang_omni.serve.realtime.adapters import CoordinatorAdapter, RequestBuilder
 from sglang_omni.serve.realtime.manager import (
     RealtimeDeployment,
     runtime_limits_for_pipeline,
@@ -72,7 +74,15 @@ from sglang_omni.serve.realtime.output import (
     TextDelta,
     TextFinished,
 )
-from sglang_omni.serve.realtime.types import Capabilities, ProtocolError, samples_to_ms
+from sglang_omni.serve.realtime.schema import SessionConfiguration
+from sglang_omni.serve.realtime.task_cleanup import cancel_local_tasks
+from sglang_omni.serve.realtime.types import (
+    Capabilities,
+    OutputSink,
+    ProtocolError,
+    Unit,
+    samples_to_ms,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -756,9 +766,75 @@ class OutputConverter:
 
 
 class RealtimeAdapter(CoordinatorAdapter):
-    """The coordinator adapter with the client stop and the client truncate of a native duplex reply."""
+    """The coordinator adapter with the client stop and the client truncate of a native duplex reply; with a task agent, the server completes the tasks the model delegates."""
 
     output_converter: OutputConverter
+
+    def __init__(
+        self,
+        client: Client,
+        *,
+        request_builder: RequestBuilder,
+        task_agent: TaskAgent | None,
+    ) -> None:
+        super().__init__(
+            client,
+            request_builder=request_builder,
+            output_converter=OutputConverter(),
+            input_sample_rate_hz=SAMPLE_RATE,
+            atomic_consumption=True,
+        )
+        self.task_agent = task_agent
+        self.client_output_sink: OutputSink | None = None
+        self.delegated_tasks: set[asyncio.Task[None]] = set()
+
+    async def open(
+        self, session_id: str, config: SessionConfiguration, emit: OutputSink
+    ) -> None:
+        """Open the session; with a task agent, the client gets every output but the calls, which the agent completes."""
+        if self.task_agent is None:
+            await super().open(session_id, config, emit)
+        else:
+            self.client_output_sink = emit
+            await super().open(session_id, config, self.publish)
+
+    async def publish(self, event: OutputEvent, unit: Unit | None = None) -> None:
+        """Pass an event of a finished unit to the client, but start the task agent on a delegated task, which runs while the reply goes on."""
+        assert self.client_output_sink is not None
+        if not isinstance(event, FunctionCallFinished):
+            await self.client_output_sink(event, unit)
+        elif self.is_closing:
+            # note (cuzmi): No one is left to hear the answer to a task delegated while the session closes.
+            pass
+        else:
+            task = asyncio.create_task(
+                self.complete_delegated_task(
+                    event.call_id, json.loads(event.arguments)["task"]
+                )
+            )
+            self.delegated_tasks.add(task)
+            task.add_done_callback(self.forget_delegated_task)
+
+    async def complete_delegated_task(self, call_id: str, task: str) -> None:
+        """Complete task with the task agent and hand the thinker its spoken answer as the output of call_id."""
+        assert self.task_agent is not None
+        logger.info(f"{call_id} delegated {task!r} to the task agent")
+        answer = await self.task_agent.run(task)
+        await self.answer_call(call_id, answer[:MAX_CALL_OUTPUT_CHARS])
+
+    def forget_delegated_task(self, task: asyncio.Task[None]) -> None:
+        """Drop a finished delegated task, logging the error it failed with."""
+        self.delegated_tasks.discard(task)
+        if not task.cancelled() and task.exception() is not None:
+            logger.error("delegated task failed", exc_info=task.exception())
+        else:
+            pass
+
+    async def close(self) -> None:
+        """Stop the delegated tasks still running, whose answers no one is left to hear, then close the session."""
+        self.is_closing = True
+        await cancel_local_tasks(self.delegated_tasks, self.cleanup_timeout_s)
+        await super().close()
 
     async def cancel(self) -> None:
         """Interrupt the open reply's turn: the turn's later audio is dropped, and the thinker forgets the units the client did not receive, then listens until the user speaks again."""
@@ -839,6 +915,7 @@ class RealtimeAdapter(CoordinatorAdapter):
 def build_realtime_deployment(
     client: Client, config: MiniCPMODuplexPipelineConfig
 ) -> RealtimeDeployment:
+    task_agent = None if config.delegate is None else TaskAgent(config.delegate)
 
     def factory() -> RealtimeAdapter:
         return RealtimeAdapter(
@@ -861,9 +938,7 @@ def build_realtime_deployment(
                     ),
                 },
             ),
-            output_converter=OutputConverter(),
-            input_sample_rate_hz=SAMPLE_RATE,
-            atomic_consumption=True,
+            task_agent=task_agent,
         )
 
     return RealtimeDeployment(

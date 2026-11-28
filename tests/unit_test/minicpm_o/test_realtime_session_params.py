@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from sglang_omni.client.client import Client
+from sglang_omni.config.tools import TaskAgentConfig
 from sglang_omni.models.minicpm_o.components.code2wav import OUTPUT_SAMPLE_RATE
 from sglang_omni.models.minicpm_o.components.streaming_perception import (
     SAMPLE_RATE,
@@ -32,6 +33,7 @@ from sglang_omni.serve.realtime.negotiation import SessionNegotiation
 from sglang_omni.serve.realtime.output import (
     AudioDelta,
     AudioFinished,
+    FunctionCallFinished,
     OutputEvent,
     ResponseFinished,
     ResponseStarted,
@@ -39,6 +41,7 @@ from sglang_omni.serve.realtime.output import (
 )
 from sglang_omni.serve.realtime.schema import JsonObject, SessionConfiguration
 from sglang_omni.serve.realtime.types import InteractionAdapter, ProtocolError, Unit
+from tests.unit_test.fixtures.chat_endpoint import CHAT_MODEL, HOLD, ChatEndpoint
 from tests.unit_test.fixtures.session_client import FakeSessionClient
 from tests.unit_test.serve.test_realtime_reference_audio import wav_reference
 
@@ -118,6 +121,7 @@ class VoiceCoordinator(FakeSessionClient):
 
     def __init__(self) -> None:
         super().__init__(auto_done=False)
+        self.control_arrivals: asyncio.Queue[TimedChunk] = asyncio.Queue()
 
     async def append_session(
         self,
@@ -129,6 +133,24 @@ class VoiceCoordinator(FakeSessionClient):
     ) -> int:
         return await super().append_session(session_identity, chunk)
 
+    async def control_session(
+        self,
+        session_identity: SessionIdentity,
+        event: TimedChunk,
+        *,
+        stages: list[str] | None = None,
+        should_preempt: bool = False,
+        is_ordered: bool = True,
+    ) -> None:
+        await super().control_session(
+            session_identity,
+            event,
+            stages=stages,
+            should_preempt=should_preempt,
+            is_ordered=is_ordered,
+        )
+        self.control_arrivals.put_nowait(event)
+
     def voice(
         self, input_seq: int, turn: int | None, payload: dict[str, object]
     ) -> None:
@@ -136,10 +158,11 @@ class VoiceCoordinator(FakeSessionClient):
 
 
 async def open_adapter(
-    coordinator: VoiceCoordinator,
+    coordinator: VoiceCoordinator, delegate: TaskAgentConfig | None = None
 ) -> tuple[InteractionAdapter, list[OutputEvent]]:
     deployment = build_realtime_deployment(
-        Client(coordinator), MiniCPMODuplexPipelineConfig(model_path="unused")
+        Client(coordinator),
+        MiniCPMODuplexPipelineConfig(model_path="unused", delegate=delegate),
     )
     adapter = deployment.adapter_factory()
     events: list[OutputEvent] = []
@@ -516,6 +539,10 @@ async def test_a_reply_without_a_turn_plays_when_nothing_was_cancelled() -> None
 
 
 CALL_ID = "session-call-0"
+TASK = "weather in Nanjing"
+SPOKEN_ANSWER = "It is sunny in Nanjing."
+# Bounds the wait for the task agent, so a session that never runs the task fails instead of hanging.
+TASK_AGENT_TIMEOUT_S = 10
 
 
 def answer_of(call_id: str, output: str) -> tuple[TimedChunk, list[str], bool]:
@@ -532,9 +559,7 @@ def answer_of(call_id: str, output: str) -> tuple[TimedChunk, list[str], bool]:
 async def open_adapter_with_a_call(coordinator: VoiceCoordinator) -> InteractionAdapter:
     """An adapter whose first reply made the call CALL_ID."""
     adapter, _ = await open_adapter(coordinator)
-    await run_unit(
-        adapter, coordinator, 0, 1, voice(HEARD_PCM, delegates=("weather in Nanjing",))
-    )
+    await run_unit(adapter, coordinator, 0, 1, voice(HEARD_PCM, delegates=(TASK,)))
     return adapter
 
 
@@ -580,6 +605,73 @@ async def test_an_output_the_model_cannot_take_is_refused_and_leaves_the_call_op
 
     assert (refusal.value.code, refusal.value.param) == ("invalid_request", param)
     assert coordinator.controlled == [answer_of(CALL_ID, "Sunny.")]
+
+
+def task_agent_for(endpoint: ChatEndpoint) -> TaskAgentConfig:
+    return TaskAgentConfig(base_url=endpoint.base_url, model=CHAT_MODEL)
+
+
+@pytest.mark.asyncio
+async def test_without_a_task_agent_the_client_gets_the_call_to_run() -> None:
+    """No task agent was configured, and the session still kept the delegated task from the client, so no one ran it."""
+    coordinator = VoiceCoordinator()
+    adapter, events = await open_adapter(coordinator)
+
+    await run_unit(adapter, coordinator, 0, 1, voice(HEARD_PCM, delegates=(TASK,)))
+    await adapter.close()
+
+    assert [
+        event.call_id for event in events if isinstance(event, FunctionCallFinished)
+    ] == [CALL_ID]
+
+
+@pytest.mark.asyncio
+async def test_the_task_agent_runs_a_delegated_task_and_the_thinker_gets_its_answer(
+    chat_endpoint: ChatEndpoint,
+) -> None:
+    """With a task agent configured, the client got a call the server runs, or the agent's spoken answer never reached the thinker."""
+    chat_endpoint.replies += [
+        {"content": "Sunny, 21 degrees."},
+        {"content": SPOKEN_ANSWER},
+    ]
+    coordinator = VoiceCoordinator()
+    adapter, events = await open_adapter(coordinator, task_agent_for(chat_endpoint))
+
+    await run_unit(adapter, coordinator, 0, 1, voice(HEARD_PCM, delegates=(TASK,)))
+    await asyncio.wait_for(coordinator.control_arrivals.get(), TASK_AGENT_TIMEOUT_S)
+    await adapter.close()
+
+    assert events == [
+        ResponseStarted(FIRST_RESPONSE),
+        AudioDelta(FIRST_RESPONSE, FIRST_ITEM, HEARD_PCM),
+    ]
+    assert chat_endpoint.requests[0]["messages"][-1] == {
+        "role": "user",
+        "content": TASK,
+    }
+    assert coordinator.controlled == [answer_of(CALL_ID, SPOKEN_ANSWER)]
+
+
+@pytest.mark.asyncio
+async def test_a_running_task_holds_back_no_output_and_stops_when_the_session_closes(
+    chat_endpoint: ChatEndpoint,
+) -> None:
+    """The session held back the model's next words until the task agent answered, or the agent ran on after the session closed."""
+    chat_endpoint.replies.append(HOLD)
+    coordinator = VoiceCoordinator()
+    adapter, events = await open_adapter(coordinator, task_agent_for(chat_endpoint))
+
+    await run_unit(adapter, coordinator, 0, 1, voice(HEARD_PCM, delegates=(TASK,)))
+    assert await asyncio.to_thread(chat_endpoint.is_holding.wait, TASK_AGENT_TIMEOUT_S)
+    await run_unit(adapter, coordinator, 1, 1, voice(RUNNING_UNIT_PCM))
+    await adapter.close()
+
+    assert [event for event in events if isinstance(event, AudioDelta)] == [
+        AudioDelta(FIRST_RESPONSE, FIRST_ITEM, HEARD_PCM),
+        AudioDelta(FIRST_RESPONSE, FIRST_ITEM, RUNNING_UNIT_PCM),
+    ]
+    assert asyncio.all_tasks() == {asyncio.current_task()}
+    assert coordinator.controlled == []
 
 
 def test_the_deployment_grants_the_client_stop() -> None:
