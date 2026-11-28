@@ -107,6 +107,20 @@ The results should be as follows:
 {"model":"openbmb/MiniCPM-o-4_5","interaction":"native","native_full_duplex":true,"proactive_output":false,"turn_control":[null],"client_commit":false,"input_modalities":["audio","image"],"output_modalities":["audio","text"],"input_audio_format":{"type":"audio/pcm","rate":16000},"output_audio_format":{"type":"audio/pcm","rate":24000},"native_unit_ms":1000,"first_unit_ms":1000,"microturn_ms":"variable","tail_policy":"pad","supports_server_interrupt":false,"supports_truncate":true,"supports_cancel":true,"supports_resume":false,"partial_style":"append_only","pressure_policy":"reject","strict_order":true,"sampling_parameters":["greedy","temperature","top_k","top_p","repetition_penalty","listen_prob_scale","force_listen_count","max_new_tokens_per_unit","repetition_window_size","talker_temperature","talker_repetition_penalty"],"supports_reference_audio":true,"supports_instruction_updates":false,"supports_sampling_updates":false,"skips_screen_blocks":false,"input_image_format":{"types":["image/jpeg","image/png"],"max_bytes":524288,"max_frames_per_unit":4,"max_slice_nums":9},"limits":{"max_input_bytes":1920000,"max_output_bytes":33554432,"max_history_chars":65536,"cleanup_timeout_s":30,"session_update_timeout_s":60,"idle_timeout_s":300}}#
 ```
 
+### Awaken-FunAudioChat
+
+On Linux with CUDA, install Awaken’s Transformers 4.52 runtime in a separate environment.
+
+```bash
+uv venv --python 3.11 .venv-awaken
+export AWAKEN_PYTHON="$PWD/.venv-awaken/bin/python"
+uv pip install --python "$AWAKEN_PYTHON" torch==2.8.0 torchaudio==2.8.0 --index-url https://download.pytorch.org/whl/cu128
+uv pip install --python "$AWAKEN_PYTHON" 'awaken-chat @ git+https://github.com/avera-labs/AwakenFullDuplex-FunAudioChat.git@b6b9e4c2c28f9dea93dec1f91f97827fb3094fd4'
+sgl-omni serve --enable-realtime --model-path openmartdev/AwakenFullDuplex-FunAudioChat
+```
+
+`/v1/realtime` serves one session at a time. Stream 24 kHz mono PCM16 continuously, including silence, to advance the model every 200 ms.
+
 ### Native Full Duplex: PersonaPlex
 
 [PersonaPlex](https://huggingface.co/nvidia/personaplex-7b-v1) is served for full duplex with its `session` variant; [PersonaPlex](../cookbook/personaplex.md) covers its installation and offline usage.
