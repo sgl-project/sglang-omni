@@ -216,7 +216,7 @@ func TestClearHistoryEndsSessions(t *testing.T) {
 // TestSessionPillMark: the recording bar names the session only while
 // there are two or more.
 func TestSessionPillMark(t *testing.T) {
-	if got := sessionMarked(2, "Mail"); got != "#2 · Mail" {
+	if got := sessionMarked(2, "Mail"); got != "Session 2 · Mail" {
 		t.Fatalf("marked: %q", got)
 	}
 	if got := sessionMarked(0, "Mail"); got != "Mail" {
