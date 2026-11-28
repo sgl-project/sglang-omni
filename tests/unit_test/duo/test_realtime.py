@@ -200,6 +200,40 @@ def test_session_request_carries_description_reference_and_seed() -> None:
     assert "seed" not in default_params and default_params["sample_id"] == "realtime"
 
 
+def test_block_media_belongs_to_the_unit_that_generated_the_block() -> None:
+    adapter = build_adapter(FakeSessionClient())
+    last_frame_ms = 2 * BLOCK_MS + (FRAMES_PER_BLOCK - 1) * FRAME_MS
+    assert adapter.unit_index_of(output(VIDEO, b"frame", 2 * BLOCK_MS)) == 2
+    assert adapter.unit_index_of(output(VIDEO, b"frame", last_frame_ms)) == 2
+    assert adapter.unit_index_of(output(AUDIO, b"\0\0", 3 * BLOCK_MS)) == 3
+    assert adapter.unit_index_of(output(AUDIO, b"", 4 * BLOCK_MS, eos=True)) == 0
+
+
+def test_media_of_a_succeeded_block_is_published_while_later_units_run() -> None:
+    coordinator = FakeSessionClient()
+    adapter = build_adapter(coordinator)
+    published = []
+
+    async def sink(event: object, unit: object = None) -> None:
+        published.append((event, unit))
+
+    async def read() -> None:
+        adapter.session_identity = IDENTITY
+        adapter.output_sink = sink
+        adapter.succeeded_unit_index = 1
+        adapter.is_closing = True
+        # Note (Junnan Li): Block 1's frame arrives stamped with input 2, the latest input the pipeline accepted.
+        coordinator.outputs.put_nowait(
+            OutputChunk(IDENTITY, 0, 2, VIDEO, BLOCK_MS, FRAME_MS, b"frame")
+        )
+        coordinator.outputs.put_nowait(None)
+        await adapter.read_session_outputs()
+
+    asyncio.run(read())
+    assert [type(event) for event, _ in published] == [ResponseStarted, VideoDelta]
+    assert all(unit is None for _, unit in published)
+
+
 @pytest.mark.parametrize(
     ("model_options", "param"),
     [

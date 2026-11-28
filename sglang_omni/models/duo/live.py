@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""A Duo session: each 17-frame unit runs ASR, Intent and Realization, and its Codec decode overlaps the next unit.
+"""A Duo session: each 17-frame unit runs ASR, Intent and Realization; its Codec decode overlaps the next unit and emits the block when it ends.
 
 Ported from the Duo release (inclusionAI/Duo).
 """
@@ -7,10 +7,11 @@ Ported from the Duo release (inclusionAI/Duo).
 import hashlib
 import io
 import logging
+import threading
 import time
 from collections import OrderedDict
 from concurrent.futures import Future, ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import httpx
 import numpy as np
@@ -33,7 +34,7 @@ from sglang_omni.models.duo.realization_session import RealizationBlock
 from sglang_omni.models.streaming_cascade.recognizers import TranscriptionResult
 from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.proto.session import ResourceUsage, SessionIdentity, TimedChunk
-from sglang_omni.scheduling.session import SessionContext, SessionHooks
+from sglang_omni.scheduling.session import ChunkEmitter, SessionContext, SessionHooks
 
 logger = logging.getLogger(__name__)
 
@@ -69,14 +70,6 @@ class SessionSettings(BaseModel):
 
 
 @dataclass(kw_only=True)
-class DecodedBlock:
-    block: int
-    frames: list[bytes]
-    pcm: bytes
-    decode_seconds: float
-
-
-@dataclass(kw_only=True)
 class DuoSession:
     settings: SessionSettings
     reference: torch.Tensor | None = None
@@ -84,7 +77,11 @@ class DuoSession:
     is_shared_sent: bool = False
     pending_audio: bytes = b""
     should_reset_realization_kv: bool = False
-    decode: Future[DecodedBlock] | None = None
+    emit: ChunkEmitter | None = None
+    decode: Future[None] | None = None
+    uncommitted_block: int | None = None
+    has_unit_reached_intent: bool = False
+    commit_lock: threading.Lock = field(default_factory=threading.Lock)
 
 
 class QwenASR:
@@ -154,6 +151,11 @@ class LiveDuoSessionHooks(SessionHooks):
             settings=SessionSettings.model_validate(request.params)
         )
 
+    def attach_output_stream(
+        self, session_identity: SessionIdentity, emit: ChunkEmitter
+    ) -> None:
+        self.sessions[session_identity].emit = emit
+
     @torch.inference_mode()
     def start(
         self, session_identity: SessionIdentity, session: DuoSession, frame: np.ndarray
@@ -194,32 +196,16 @@ class LiveDuoSessionHooks(SessionHooks):
             session_id, session.settings.seed, session.settings.sample_id
         )
 
-    def emit_decoded(self, session: DuoSession, context: SessionContext) -> float:
-        """Wait for the decode in progress and emit its media; the seconds waited."""
+    def wait_for_decode(self, session: DuoSession) -> float:
+        """Wait for the decode in progress, which emits its own media and may commit the block's clean KV; the seconds waited."""
         if session.decode is None:
             return 0.0
         else:
             pass
         started = time.monotonic()
-        decoded = session.decode.result()
+        session.decode.result()
         session.decode = None
-        waited = time.monotonic() - started
-        start_ms = decoded.block * BLOCK_MS
-        for frame_index, frame in enumerate(decoded.frames):
-            context.emit(
-                TimedChunk(
-                    VIDEO,
-                    start_ms + frame_index * FRAME_MS,
-                    FRAME_MS,
-                    decoded.block,
-                    frame,
-                    format=JPEG,
-                )
-            )
-        context.emit(
-            TimedChunk(AUDIO, start_ms, BLOCK_MS, decoded.block, decoded.pcm, PCM16)
-        )
-        return waited
+        return time.monotonic() - started
 
     def append(
         self, chunk: TimedChunk, payload: StagePayload, context: SessionContext
@@ -242,7 +228,7 @@ class LiveDuoSessionHooks(SessionHooks):
             # Note (Junnan Li): The input ended inside a block; a block without its 17 frames is not generated.
             payload.data = None
         if chunk.eos:
-            self.emit_decoded(session, context)
+            self.wait_for_decode(session)
             context.emit(
                 TimedChunk(
                     AUDIO, session.next_block * BLOCK_MS, 0, chunk.seq, b"", PCM16, True
@@ -283,14 +269,24 @@ class LiveDuoSessionHooks(SessionHooks):
             window = session.pending_audio[:ASR_WINDOW_BYTES]
             session.pending_audio = session.pending_audio[ASR_WINDOW_BYTES:]
             user_text += self.asr.transcribe(window)
+        # Note (Junnan Li): The previous block's clean KV commit shares Intent's GPUs, so Intent waits for one in progress and none starts after it.
+        with session.commit_lock:
+            session.has_unit_reached_intent = True
         asr_done = time.monotonic()
         plan = self.planner.append(
             session_id, frames, user_text, block, context.cancelled
         )
         intent_done = time.monotonic()
-        decode_barrier_seconds = self.emit_decoded(session, context)
+        decode_barrier_seconds = self.wait_for_decode(session)
         if context.cancelled.is_set():
             raise RuntimeError("Duo session cancelled")
+        else:
+            pass
+        decode_barrier_done = time.monotonic()
+        if session.uncommitted_block is not None:
+            # Note (Junnan Li): The previous block's decode ended after this unit's Intent started, so its clean KV is committed here, in turn with Intent and the Codec instead of alongside them.
+            self.realization.commit(session_id, session.uncommitted_block)
+            session.uncommitted_block = None
         else:
             pass
         realization_started = time.monotonic()
@@ -308,8 +304,10 @@ class LiveDuoSessionHooks(SessionHooks):
         session.is_shared_sent = True
         session.should_reset_realization_kv = False
         realization_done = time.monotonic()
+        session.uncommitted_block = block
+        session.has_unit_reached_intent = False
         session.decode = self.decode_executor.submit(
-            self.decode_block, session_id, block, video_latent, audio_latent
+            self.decode_block, session, session_id, block, video_latent, audio_latent
         )
         session.next_block += 1
         metrics = {
@@ -324,6 +322,7 @@ class LiveDuoSessionHooks(SessionHooks):
             "frame_decode_and_asr_seconds": asr_done - started,
             "intent_seconds": intent_done - asr_done,
             "decode_barrier_seconds": decode_barrier_seconds,
+            "clean_commit_seconds": realization_started - decode_barrier_done,
             "realization_seconds": realization_done - realization_started,
             "generate_seconds": realization_done - started,
             "realization": realization_metrics,
@@ -334,11 +333,13 @@ class LiveDuoSessionHooks(SessionHooks):
     @torch.inference_mode()
     def decode_block(
         self,
+        session: DuoSession,
         session_id: str,
         block: int,
         video_latent: torch.Tensor,
         audio_latent: torch.Tensor,
-    ) -> DecodedBlock:
+    ) -> None:
+        """Decode a block and emit its frames and audio on the session's output stream while the next unit runs, then commit its clean KV unless the next unit has reached Intent."""
         started = time.monotonic()
         frames, wave = self.codecs.decode(
             video_latent,
@@ -347,14 +348,28 @@ class LiveDuoSessionHooks(SessionHooks):
             session_id=session_id,
         )
         samples = wave.transpose(0, 1).contiguous().numpy()
-        decoded = DecodedBlock(
-            block=block,
-            frames=frames,
-            pcm=(np.clip(samples, -1, 1) * 32767).astype("<i2").tobytes(),
-            decode_seconds=time.monotonic() - started,
-        )
-        logger.info("Duo block %d decoded in %.3f s", block, decoded.decode_seconds)
-        return decoded
+        pcm = (np.clip(samples, -1, 1) * 32767).astype("<i2").tobytes()
+        logger.info("Duo block %d decoded in %.3f s", block, time.monotonic() - started)
+        start_ms = block * BLOCK_MS
+        for frame_index, frame in enumerate(frames):
+            session.emit(
+                TimedChunk(
+                    VIDEO,
+                    start_ms + frame_index * FRAME_MS,
+                    FRAME_MS,
+                    block,
+                    frame,
+                    format=JPEG,
+                )
+            )
+        session.emit(TimedChunk(AUDIO, start_ms, BLOCK_MS, block, pcm, PCM16))
+        # Note (Junnan Li): The block's latent was complete after its last denoising step and only the next block reads its clean KV. Until the next unit reaches Intent, the GPUs are idle after the decode and the clean forward runs here; the next Realization waits for this thread.
+        with session.commit_lock:
+            if session.has_unit_reached_intent:
+                pass
+            else:
+                self.realization.commit(session_id, block)
+                session.uncommitted_block = None
 
     def control(self, session_identity: SessionIdentity, event: TimedChunk) -> None:
         if event.format == RESET_REALIZATION_KV:
@@ -369,7 +384,7 @@ class LiveDuoSessionHooks(SessionHooks):
         else:
             pass
         if session.decode is not None:
-            # Note (Junnan Li): The Codec stream closes only after the decode that uses it ends; its failure already failed the session.
+            # Note (Junnan Li): The Codec stream and the Realization session close only after the decode and the clean commit that use them end; their failure already failed the session.
             session.decode.exception()
         else:
             pass

@@ -92,6 +92,9 @@ class RealizationMediaSession(BudgetMediaSession):
         )
         self.cuda_timings: dict[str, tuple[torch.cuda.Event, torch.cuda.Event]] = {}
         self.pending_kv_reset = False
+        self.pending_commit: (
+            tuple[RealizationSequence, tuple[torch.Tensor, torch.Tensor]] | None
+        ) = None
 
     def window_start(self, block: int) -> int:
         current = self.index["blocks"][block]
@@ -263,6 +266,7 @@ class RealizationMediaSession(BudgetMediaSession):
     def generate(
         self, features: dict[str, object], block: int
     ) -> tuple[dict[str, torch.Tensor], dict[str, object]]:
+        """Denoise a block and return its latent; commit_pending writes its clean KV before the next block."""
         part = condition(features, block)
         part["position"] = self.position(block)
         # Note (Junnan Li): Only a session's first block prefills the cache; later blocks report zero so every rank reply carries every stage timing.
@@ -272,7 +276,6 @@ class RealizationMediaSession(BudgetMediaSession):
             current = self.current(part, metrics)
             with self.measure("denoise_seconds"):
                 values = self.sample_dmd(current, block)
-            self.commit(current, values)
             height, width = self.observations["reference"].shape[-2:]
             video = (
                 values[0]
@@ -283,7 +286,6 @@ class RealizationMediaSession(BudgetMediaSession):
             audio = (
                 values[1].reshape(2, self.geometry.audio_latents, 32).permute(0, 2, 1)
             )
-            # Note (Junnan Li): The blocking copies also complete the clean KV writes queued before them on this stream.
             latent = dict(
                 video=video.cpu().contiguous(), audio=audio.cpu().contiguous()
             )
@@ -301,8 +303,6 @@ class RealizationMediaSession(BudgetMediaSession):
             denoising_steps=self.args.steps,
             flow_shift=self.args.flow_shift,
             media_cache_policy=ROLLING_MEDIA_CACHE_POLICY,
-            cache_rows=self.kv.length,
-            cache_bytes=self.kv.nbytes,
             current_rows=current.length,
             h50_rows=current.refiner_text.shape[1],
             media_window_start_block=self.start,
@@ -310,7 +310,23 @@ class RealizationMediaSession(BudgetMediaSession):
                 "padded_rows"
             ],
         )
+        self.pending_commit = (current, values)
         return latent, metrics
+
+    @torch.no_grad()
+    def commit_pending(self) -> float:
+        """Write the clean KV of the block generate returned; the seconds the forward took on the GPU."""
+        current, values = self.pending_commit
+        self.pending_commit = None
+        try:
+            self.commit(current, values)
+            start, end = self.cuda_timings["cache_commit_seconds"]
+            end.synchronize()
+        except BaseException:
+            self.failed = True
+            self.kv = None
+            raise
+        return start.elapsed_time(end) / 1000
 
 
 @dataclass(kw_only=True)
@@ -439,6 +455,10 @@ class RealizationRank:
         state.session.pending_kv_reset = conditioning.reset_kv
         latent, metrics = state.session.generate(features, block)
         return latent["video"], latent["audio"], metrics
+
+    @torch.inference_mode()
+    def commit(self, session_id: str) -> float:
+        return self.sessions[session_id].session.commit_pending()
 
     def close(self, session_id: str) -> None:
         self.sessions.pop(session_id, None)

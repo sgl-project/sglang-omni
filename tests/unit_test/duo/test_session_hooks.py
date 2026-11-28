@@ -87,20 +87,32 @@ class FakeRealization:
     blocks: list[RealizationBlock] = field(default_factory=list)
     seeds: list[tuple[int, str]] = field(default_factory=list)
     closed: list[str] = field(default_factory=list)
+    operations: list[str] = field(default_factory=list)
+    is_commit_failing: bool = False
 
     def open(self, session_id: str, seed: int, sample_id: str) -> None:
         self.seeds.append((seed, sample_id))
+
+    def commit(self, session_id: str, block: int) -> None:
+        thread = threading.current_thread().name.rsplit("_", 1)[0]
+        self.operations.append(f"commit {block} {thread}")
+        if self.is_commit_failing:
+            raise RuntimeError("rank failed")
+        else:
+            pass
 
     def append(
         self, session_id: str, block: int, conditioning: RealizationBlock
     ) -> tuple[torch.Tensor, torch.Tensor, dict[str, object]]:
         self.blocks.append(conditioning)
+        self.operations.append(f"append {block}")
         return torch.full((1,), float(block)), torch.zeros(1), {}
 
     def usage(self, session_id: str) -> tuple[int, int]:
         return 20, 200
 
     def close(self, session_id: str) -> None:
+        self.operations.append("close")
         self.closed.append(session_id)
 
 
@@ -165,6 +177,10 @@ class Session:
 
     def open(self, **params: object) -> None:
         self.hooks.open(IDENTITY, OmniRequest(inputs=None, params=params))
+        self.hooks.attach_output_stream(IDENTITY, self.emitted.append)
+
+    def wait_for_decode(self) -> None:
+        self.hooks.sessions[IDENTITY].decode.result(timeout=10)
 
     def append(
         self,
@@ -201,13 +217,16 @@ class Session:
         )
 
 
-def test_block_media_arrives_with_the_next_unit_and_the_last_with_the_end() -> None:
+def test_block_media_is_emitted_when_its_decode_ends() -> None:
     session = Session()
+    session.codecs.release_decode.clear()
     session.open()
     session.append(0)
     assert session.emitted == []
-    session.append(1)
+    session.codecs.release_decode.set()
+    session.wait_for_decode()
     first_block = list(session.emitted)
+    session.append(1)
     session.append(2, frames=0, pcm=b"", is_eos=True)
     session.hooks.close(IDENTITY)
 
@@ -343,6 +362,62 @@ def test_next_realization_waits_for_the_previous_decode() -> None:
     next_unit.join(timeout=10)
     assert len(session.realization.blocks) == 2
     session.hooks.close(IDENTITY)
+
+
+def test_clean_commit_runs_after_the_decode_before_the_next_intent() -> None:
+    session = Session()
+    session.open()
+    session.append(0)
+    session.wait_for_decode()
+    assert session.realization.operations == ["append 0", "commit 0 duo-decode"]
+    session.append(1)
+    session.hooks.close(IDENTITY)
+
+    assert session.realization.operations == [
+        "append 0",
+        "commit 0 duo-decode",
+        "append 1",
+        "commit 1 duo-decode",
+        "close",
+    ]
+    assert len(session.emitted) == 2 * (FRAMES_PER_BLOCK + 1)
+
+
+def test_clean_commit_waits_for_its_turn_once_the_next_intent_started() -> None:
+    session = Session()
+    session.codecs.release_decode.clear()
+    session.open()
+    session.append(0)
+    next_unit = threading.Thread(target=session.append, args=(1,), name="unit")
+    next_unit.start()
+    next_unit.join(timeout=0.2)
+    assert next_unit.is_alive()
+    assert session.realization.operations == ["append 0"]
+    session.codecs.release_decode.set()
+    next_unit.join(timeout=10)
+    session.hooks.close(IDENTITY)
+
+    assert session.realization.operations[:3] == [
+        "append 0",
+        "commit 0 unit",
+        "append 1",
+    ]
+
+
+def test_failed_clean_commit_fails_the_next_unit() -> None:
+    session = Session()
+    session.realization.is_commit_failing = True
+    session.open()
+    session.append(0)
+    assert session.hooks.sessions[IDENTITY].decode.exception(timeout=10) is not None
+    with pytest.raises(RuntimeError, match="rank failed"):
+        session.append(1)
+    assert IDENTITY not in session.hooks.sessions
+    assert session.realization.operations == [
+        "append 0",
+        "commit 0 duo-decode",
+        "close",
+    ]
 
 
 def test_usage_adds_intent_and_realization_state() -> None:

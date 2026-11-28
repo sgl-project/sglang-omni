@@ -36,7 +36,6 @@ RANK_STAGE_TIMINGS = (
     "cache_prefill_seconds",
     "cache_evict_seconds",
     "denoise_seconds",
-    "cache_commit_seconds",
     "worker_seconds",
 )
 
@@ -53,6 +52,11 @@ class RankAppend:
     session_id: str
     block: int
     conditioning: RealizationBlock
+
+
+@dataclass(kw_only=True)
+class RankCommit:
+    session_id: str
 
 
 @dataclass(kw_only=True)
@@ -118,7 +122,9 @@ def run_realization_rank(
         freeze_gc(f"Realization rank {rank}")
         connection.send(RankReply())
         while True:
-            command: RankOpen | RankAppend | RankClose | None = connection.recv()
+            command: RankOpen | RankAppend | RankCommit | RankClose | None = (
+                connection.recv()
+            )
             if command is None:
                 break
             elif isinstance(command, RankOpen):
@@ -141,6 +147,12 @@ def run_realization_rank(
                     reply = RankReply(
                         metrics={name: metrics[name] for name in RANK_STAGE_TIMINGS}
                     )
+            elif isinstance(command, RankCommit):
+                reply = RankReply(
+                    metrics={
+                        "cache_commit_seconds": realization.commit(command.session_id)
+                    }
+                )
             else:
                 realization.close(command.session_id)
                 reply = RankReply()
@@ -227,7 +239,9 @@ class RealizationRanks:
                 replies.append(reply)
         return replies
 
-    def exchange(self, command: RankOpen | RankAppend | RankClose) -> list[RankReply]:
+    def exchange(
+        self, command: RankOpen | RankAppend | RankCommit | RankClose
+    ) -> list[RankReply]:
         if not self.workers:
             raise RuntimeError("Realization rank group is stopped; restart the server")
         else:
@@ -239,6 +253,21 @@ class RealizationRanks:
         except BaseException:
             self.shutdown(abort=True)
             raise
+
+    def commit(self, session_id: str, block: int) -> None:
+        """Write the clean KV of the block append returned; the next append of the session reads it."""
+        started = time.monotonic()
+        replies = self.exchange(RankCommit(session_id=session_id))
+        self.usages[session_id] = (
+            replies[0].kv_tokens,
+            sum(reply.kv_bytes for reply in replies),
+        )
+        logger.info(
+            "Duo block %d clean KV committed in %.3f s (forward %.3f s)",
+            block,
+            time.monotonic() - started,
+            max(reply.metrics["cache_commit_seconds"] for reply in replies),
+        )
 
     def open(self, session_id: str, seed: int, sample_id: str) -> None:
         self.exchange(RankOpen(session_id=session_id, seed=seed, sample_id=sample_id))
@@ -258,10 +287,6 @@ class RealizationRanks:
         ]
         for name in RANK_STAGE_TIMINGS:
             metrics[name] = max(reply.metrics[name] for reply in replies)
-        self.usages[session_id] = (
-            replies[0].kv_tokens,
-            sum(reply.kv_bytes for reply in replies),
-        )
         return replies[0].video_latent, replies[0].audio_latent, metrics
 
     def close(self, session_id: str) -> None:

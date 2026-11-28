@@ -56,7 +56,7 @@ logger = logging.getLogger(__name__)
 
 MAX_FRAME_BYTES = 512 * 1024
 MAX_REFERENCE_IMAGE_BYTES = 8 * 1024 * 1024
-# Note (Junnan Li): The last unit of a session also carries the block decoded after it.
+# Note (Junnan Li): A block decoded before its unit is acknowledged waits with that unit, and the session's last unit holds its own block.
 MAX_BLOCKS_PER_UNIT = 2
 BLOCK_PCM_BYTES = BLOCK_OUTPUT_SAMPLES * OUTPUT_AUDIO_CHANNELS * PCM16_BYTES_PER_SAMPLE
 # Note (Junnan Li): The adapter charges an output event its repr, up to four characters a byte.
@@ -231,6 +231,13 @@ class DuoAdapter(CoordinatorAdapter):
             width=self.width,
             height=self.height,
         )
+
+    def unit_index_of(self, output: OutputChunk) -> int:
+        # Note (Junnan Li): A block is decoded while later units run, so the pipeline stamps its media with a later input; unit k generates block k, and the media time names the block.
+        if output.eos:
+            return output.input_seq
+        else:
+            return int((output.t_start_ms + FRAME_MS / 2) // BLOCK_MS)
 
     async def update(self, config: SessionConfiguration) -> None:
         generation = model_options_of(config).kv_reset_generation
