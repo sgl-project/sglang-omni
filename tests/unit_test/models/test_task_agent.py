@@ -7,7 +7,11 @@ import json
 import pytest
 
 from sglang_omni.config.tools import TaskAgentConfig
-from sglang_omni.models.tools.agent import SPOKEN_ANSWER_INSTRUCTIONS, TaskAgent
+from sglang_omni.models.tools.agent import (
+    SPOKEN_ANSWER_INSTRUCTIONS,
+    TaskAgent,
+    apology_for,
+)
 from tests.unit_test.fixtures.chat_endpoint import CHAT_MODEL, ChatEndpoint
 
 RANDOM_NUMBER_TOOL = {
@@ -24,6 +28,8 @@ RANDOM_NUMBER_TOOL = {
         "implementation": "examples.nemotron_voicechat.tools.generate_random_number",
     }
 }
+
+WEATHER_TASK = "查一下上海的天气。"
 
 
 def tool_call(arguments: str, call_id: str = "call-0") -> dict[str, object]:
@@ -111,6 +117,24 @@ def test_tool_rounds_stop_at_the_limit_and_the_tool_results_are_still_reworded(
         "tool_call_id": "call-1",
         "content": json.dumps({"result": 2}),
     }
+
+
+@pytest.mark.parametrize(
+    ("spoken_reply", "answer"),
+    [
+        (
+            "上海晴，四到十五度。\n</think>\n\n上海今天晴，气温3.9到14.6度。",
+            "上海今天晴，气温3.9到14.6度。",
+        ),
+        ("上海晴，四到十五度。\n</think>\n", apology_for(WEATHER_TASK)),
+    ],
+)
+def test_reasoning_the_model_ends_inside_the_spoken_answer_is_not_spoken(
+    chat_endpoint: ChatEndpoint, spoken_reply: str, answer: str
+) -> None:
+    chat_endpoint.replies += [{"content": "Done."}, {"content": spoken_reply}]
+
+    assert run_task(chat_endpoint, WEATHER_TASK) == answer
 
 
 @pytest.mark.parametrize(

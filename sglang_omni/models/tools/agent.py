@@ -32,6 +32,8 @@ SPOKEN_ANSWER_INSTRUCTIONS = (
     "with no lists, markdown, links or emoji."
 )
 SPOKEN_ANSWER_MAX_TOKENS = 256
+# note (cuzmi): With thinking off the reasoning parser passes the content through, yet the model can still end a reasoning block in it.
+REASONING_END = "</think>"
 # note (cuzmi): The client refuses to start without a key, and an endpoint that takes none ignores it.
 NO_API_KEY = "none"
 
@@ -144,7 +146,8 @@ class TaskAgent:
             )
             return apology_for(task)
         else:
-            answer = (completion.choices[0].message.content or "").strip()
+            content = completion.choices[0].message.content or ""
+            answer = content.rpartition(REASONING_END)[2].strip()
         if not answer:
             logger.warning(f"task {task!r} got no spoken answer")
             return apology_for(task)
