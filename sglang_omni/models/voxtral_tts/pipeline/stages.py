@@ -158,6 +158,8 @@ def create_generation_executor(
     gpu_id: int | None = None,
     max_new_tokens: int = 4096,
     server_args_overrides: Mapping[str, object] | None = None,
+    enable_async_decode: bool | None = None,
+    async_prefill: bool = False,
 ) -> OmniScheduler[VoxtralSGLangRequestData]:
     """Factory for the SGLang-backed AR generation stage."""
     del max_new_tokens
@@ -165,7 +167,10 @@ def create_generation_executor(
         VoxtralTtsEngineBuilder,
     )
 
-    return VoxtralTtsEngineBuilder().build(
+    return VoxtralTtsEngineBuilder(
+        enable_async_decode=enable_async_decode,
+        async_prefill=async_prefill,
+    ).build(
         model_path,
         device=device,
         gpu_id=gpu_id,

@@ -29,6 +29,7 @@ from sglang_omni.models.voxtral_tts.vocoder import (
     VoxtralTTSVocoder,
     ensure_non_empty_audio_codes,
 )
+from sglang_omni.platforms import current_platform
 from sglang_omni.proto import OmniRequest, StagePayload
 from sglang_omni.scheduling.types import RequestOutput
 from tests.unit_test.fakes import FakeExecutionBridge
@@ -42,6 +43,9 @@ def test_voxtral_stage_factories_preserve_generation_placement_and_resolve_vocod
     captured: dict[str, object] = {}
 
     class FakeBuilder:
+        def __init__(self, **kwargs):
+            captured["builder"] = kwargs
+
         def build(self, model_path, **kwargs):
             captured["build"] = (model_path, kwargs)
             return "generation"
@@ -50,6 +54,7 @@ def test_voxtral_stage_factories_preserve_generation_placement_and_resolve_vocod
     generation = stages.create_generation_executor("model", gpu_id=3)
 
     assert generation == "generation"
+    assert captured["builder"] == {"enable_async_decode": None, "async_prefill": False}
     assert captured["build"] == (
         "model",
         {
@@ -59,7 +64,14 @@ def test_voxtral_stage_factories_preserve_generation_placement_and_resolve_vocod
         },
     )
 
-    stages.create_generation_executor("model", device="cuda:2", gpu_id=5)
+    stages.create_generation_executor(
+        "model",
+        device="cuda:2",
+        gpu_id=5,
+        enable_async_decode=True,
+        async_prefill=True,
+    )
+    assert captured["builder"] == {"enable_async_decode": True, "async_prefill": True}
     assert captured["build"] == (
         "model",
         {
@@ -90,6 +102,46 @@ def test_voxtral_stage_factories_preserve_generation_placement_and_resolve_vocod
     stages.create_vocoder_executor("model", gpu_id=4)
     assert resolved_devices == [(None, 4)]
     assert seen_devices == ["npu:4"]
+
+
+@pytest.mark.parametrize(
+    ("is_cuda", "enable_async_decode", "expected"),
+    [
+        (True, None, True),
+        (False, None, False),
+        (True, False, False),
+        (False, True, True),
+    ],
+)
+def test_voxtral_builder_enables_async_decode_on_cuda_only(
+    monkeypatch: pytest.MonkeyPatch,
+    is_cuda: bool,
+    enable_async_decode: bool | None,
+    expected: bool,
+) -> None:
+    """The default follows the platform and an explicit switch overrides it."""
+    monkeypatch.setattr(current_platform, "is_cuda", lambda: is_cuda)
+    builder = VoxtralTtsEngineBuilder(enable_async_decode=enable_async_decode)
+
+    extras = builder.extra_scheduler_kwargs()
+
+    assert extras["enable_async_decode"] is expected
+    assert "stream_output_builder" in extras
+
+
+@pytest.mark.parametrize(
+    ("enable_async_decode", "async_prefill", "expected"),
+    [(True, True, True), (False, True, False), (True, False, False)],
+)
+def test_voxtral_builder_async_prefill_requires_async_decode(
+    enable_async_decode: bool, async_prefill: bool, expected: bool
+) -> None:
+    """A lookahead prefill without a lookahead decode would never be resolved."""
+    builder = VoxtralTtsEngineBuilder(
+        enable_async_decode=enable_async_decode, async_prefill=async_prefill
+    )
+
+    assert builder.extra_scheduler_kwargs()["async_prefill"] is expected
 
 
 def test_voxtral_radix_cache_is_namespaced_by_voice() -> None:
