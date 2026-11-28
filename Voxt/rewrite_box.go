@@ -109,6 +109,7 @@ type rewriteBox struct {
 	panel     bool // win is a panel, over another app's full screen (boxPanel)
 	style     mygo.VibrancyStyle
 	ui        rewriteBoxLocalUI
+	resize    cardResize // a resize from the card's edges in progress
 }
 
 // rewriteBoxViewState is the input box's display state.
@@ -159,6 +160,8 @@ type rewriteBoxActions struct {
 	cardLocal       func() sessionOverlayLocal
 	cardMeasured    func([]sessionOverlayMeasurement)
 	cycleSize       func()
+	resize          func(edges uint8, dx, dy float32)
+	endResize       func()
 	send            func()
 	speak           func()
 	drop            func([]string)

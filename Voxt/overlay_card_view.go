@@ -41,7 +41,7 @@ func overlayCard(context *ui.Context, state *sessionOverlayViewState, layoutStat
 				ui.Text(context, card.Message).FontSize(12).TextColor(ovText2).SingleLine().Ellipsis("…").MinWidth(0).Shrink(1).Tooltip(card.Message)
 			})
 		}
-		cardResizeEdges(context, actions, local.Overlay)
+		cardResizeEdges(context, actions.resizeCard, actions.endCardResize, &local.Overlay.cardResizing)
 	})
 }
 
@@ -59,7 +59,7 @@ var cardResizeHandles = [...]struct {
 	{cardEdgeRight | cardEdgeTop, ui.CursorResizeNESW}, {cardEdgeLeft | cardEdgeBottom, ui.CursorResizeNESW},
 }
 
-func cardResizeEdges(context *ui.Context, actions sessionOverlayActions, local *sessionOverlayLocalUI) {
+func cardResizeEdges(context *ui.Context, resize func(edges uint8, dx, dy float32), end func(), resizing *bool) {
 	held := false
 	for index, handle := range cardResizeHandles {
 		box := ui.Box(context.Key("ov-card-resize").Key(index)).Absolute().Cursor(handle.cursor).Label(i18n.T("Resize the card"))
@@ -86,13 +86,13 @@ func cardResizeEdges(context *ui.Context, actions sessionOverlayActions, local *
 		}
 		if dx, dy, pressed := box.Dragged(); pressed {
 			held = true
-			actions.resizeCard(handle.edges, dx, dy)
+			resize(handle.edges, dx, dy)
 		}
 	}
-	if local.cardResizing && !held {
-		actions.endCardResize()
+	if *resizing && !held {
+		end()
 	}
-	local.cardResizing = held
+	*resizing = held
 }
 
 // cardAttachView says which picture went to the language model.

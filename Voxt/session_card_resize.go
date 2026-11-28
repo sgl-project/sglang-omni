@@ -50,32 +50,44 @@ func (a *app) cardFrame(kind string) settings.CardFrame {
 func (a *app) resizeCard(edges uint8, dx, dy float32) {
 	r := &a.ov.resize
 	if r.edges == 0 {
-		*r = cardResize{edges: edges, from: a.ov.frame, w: a.ov.w, h: a.ov.h}
-		if a.overlayNative() {
-			r.start = overlayCursor()
-		}
+		*r = startCardResize(edges, a.ov.frame, a.ov.w, a.ov.h, a.overlayNative())
 	}
+	r.follow(a.overlayNative(), dx, dy, layout.AnswerW, layout.CardChrome+cardResizeBodyMin)
+	a.overlaySync()
+}
+
+// startCardResize begins a resize of a face w by h in the window at from.
+func startCardResize(edges uint8, from mygo.Rectangle, w, h int, native bool) cardResize {
+	r := cardResize{edges: edges, from: from, w: w, h: h}
+	if native {
+		r.start = overlayCursor()
+	}
+	return r
+}
+
+// follow sets the face's size from the pointer's travel since the press,
+// no smaller than minW by minH.
+func (r *cardResize) follow(native bool, dx, dy float32, minW, minH int) {
 	moveX, moveY := int(r.dx+dx), int(r.dy+dy)
 	r.dx, r.dy = r.dx+dx, r.dy+dy
-	if a.overlayNative() {
+	if native {
 		p := overlayCursor()
 		moveX, moveY = p.X-r.start.X, p.Y-r.start.Y
 	}
 	w, h := r.w, r.h
 	switch {
-	case edges&cardEdgeLeft != 0:
+	case r.edges&cardEdgeLeft != 0:
 		w -= moveX
-	case edges&cardEdgeRight != 0:
+	case r.edges&cardEdgeRight != 0:
 		w += moveX
 	}
 	switch {
-	case edges&cardEdgeTop != 0:
+	case r.edges&cardEdgeTop != 0:
 		h -= moveY
-	case edges&cardEdgeBottom != 0:
+	case r.edges&cardEdgeBottom != 0:
 		h += moveY
 	}
-	r.frame = settings.CardFrame{W: max(w, layout.AnswerW), H: max(h, layout.CardChrome+cardResizeBodyMin)}
-	a.overlaySync()
+	r.frame = settings.CardFrame{W: max(w, minW), H: max(h, minH)}
 }
 
 // endCardResize saves the card's new size and place when the press lets go.

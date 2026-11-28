@@ -30,6 +30,7 @@ type rewriteBoxLocalUI struct {
 	expandedText  map[string]bool
 	previewImage  int
 	addOpen       bool
+	resizing      bool // a resize handle is held
 	editorID      int
 	editorStart   int
 	editorEnd     int
@@ -263,6 +264,7 @@ func rewriteBoxView(context *ui.Context, state rewriteBoxViewState, actions rewr
 					actions.send()
 				}
 			})
+			cardResizeEdges(context, actions.resize, actions.endResize, &local.resizing)
 		})
 	})
 	actions.textChanged(local.text)
