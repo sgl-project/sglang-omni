@@ -168,6 +168,65 @@ The protocol follows the {ref}`MiniCPM-o steps <full-duplex-protocol>`, with the
 
 The whole session is one response, and every unit brings 80 ms of agent audio, silent while the model listens. The session variant only accepts `/v1/realtime` requests; use the default pipeline for offline recordings.
 
+### Native Full Duplex: Duo
+
+[Duo](https://huggingface.co/inclusionAI/Duo-1.0-distill) is a full-duplex audio-video model: it watches the user's camera and hears their speech, and generates a talking video of an agent with stereo audio, 17 frames (about 708 ms) at a time. Three models run each block: Intent (a Qwen3-VL) plans the reply, Realization (a diffusion transformer, four denoising steps) generates the block's video and audio latents, and the Codec decodes them. Speech reaches Intent as text from a Qwen3-ASR service the server starts itself. The default deployment takes eight H200s and serves one conversation at a time.
+
+Duo-1.0-distill holds the Realization adapters of the four-step deployment and runs over the Intent, Realization backbone and Codec of Duo-1.0-causal-base. The speech recognizer is Qwen3-ASR-1.7B, which Duo-1.0-causal-base also ships under `speech/`, so that folder can be left out. Download the three, about 155 GB:
+
+```bash
+hf download inclusionAI/Duo-1.0-causal-base --exclude "speech/*"
+hf download inclusionAI/Duo-1.0-distill
+hf download Qwen/Qwen3-ASR-1.7B
+```
+
+The server reads the releases as they are downloaded: it merges the Intent adapter with its trained tokens into Intent, and the Realization adapters into the backbone, while it loads them, so no prepared copy is written. Releases downloaded with `--local-dir` are named by path: `--model-path` for Duo-1.0-distill, `--base_model_path` for Duo-1.0-causal-base and `--asr_model_path` for the recognizer.
+
+```bash
+SGLANG_OMNI_STARTUP_TIMEOUT=3600 SGLANG_OMNI_WARMUP_TIMEOUT=1800 \
+sgl-omni serve --model-path inclusionAI/Duo-1.0-distill \
+  --enable-realtime --port 8000
+```
+
+The stage loads Intent, Realization and the Codec one after another, about 17 minutes on eight H200s, and reports no startup progress in between, so the default 600-second startup deadline ends the start; `SGLANG_OMNI_STARTUP_TIMEOUT` raises it. A warmup session takes about 7 minutes, most of it compiling kernels for the first block, and `SGLANG_OMNI_WARMUP_TIMEOUT` raises its 600-second deadline.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `--duo.runtime_gpu_ids` | `[0, 1, 2, 3, 4, 5, 6, 7]` | The GPUs the stage's workers run on; the three placements below index this list |
+| `--duo.factory.intent_gpus` | `[0, 1, 2, 3]` | Intent's tensor-parallel ranks |
+| `--duo.factory.realization_gpus` | `[0, 1, 2, 3, 4, 5, 6, 7]` | Realization's tensor-parallel ranks |
+| `--duo.factory.codec_gpus` | `[4, 5, 6, 7]` | One video tile worker per GPU; the first also decodes audio. A block's decode overlaps the next block's Intent, so the two share no GPU |
+| `--duo.factory.height`, `width` | 768, 576 | Size of the generated video and of the reference image |
+| `--duo.factory.steps`, `flow_shift` | 4, 5 | Realization's denoising steps and their flow shift |
+| `--duo.factory.max_new_tokens` | 128 | Intent's reply tokens per block; a longer reply ends the session |
+| `--duo.factory.intent_kv_window_tokens` | 32768 | Intent keeps this many tokens and drops the oldest blocks beyond them |
+| `--duo.factory.realization_kv_window_tokens` | 65536 | Realization keeps this many rows of generated blocks |
+| `--duo.factory.realization_reference_window_chunks` | 14 | Blocks Realization attends to, the current one included; `0` keeps every block its KV window fits |
+| `--duo.factory.max_blocks` | 360 | Blocks in one conversation, about 4 minutes; the next unit ends the session |
+| `base_model_path` | `inclusionAI/Duo-1.0-causal-base` | The release Duo-1.0-distill runs over |
+| `asr_model_path` | `Qwen/Qwen3-ASR-1.7B` | The speech recognizer |
+| `asr_port`, `asr_gpu` | 18084, 3 | Port and GPU of the Qwen3-ASR service. A service already answering on the port is used as it is |
+| `warmup_sample_directory` | none | A directory with `frames/*.jpg` at 24 FPS and `audio.pcm` (16 kHz mono PCM16) for the session of `warmup_blocks` (default 40) blocks the server runs before it reports ready; without it that session is silence over a gray frame |
+
+The full-duplex server is ready when this returns JSON containing `"native_full_duplex":true`, `"native_unit_ms":708` and `"output_modalities":["audio","video"]`:
+
+```bash
+curl --fail http://localhost:8000/v1/realtime/capabilities
+```
+
+The protocol follows the {ref}`MiniCPM-o steps <full-duplex-protocol>`, with these differences:
+
+| Setting | Field | Notes |
+|---|---|---|
+| Units | `input_audio_buffer.append`, `sglang.input_image.append` | A unit is 17 frames at 24 FPS with their 16 kHz mono PCM16 audio, 17/24 s, which `session.updated` reports as `native_unit_samples` of 34000/3. Send frame `n` with `sglang.t_ms` of `n * 1000 / 24`, each a JPEG or PNG of at most 512 KiB, before the audio that completes its unit. A unit with another number of frames ends the session; a trailing partial unit is dropped |
+| Output | `sglang.response.video.delta`, `response.output_audio.delta` | JPEG frames and 32 kHz stereo PCM16 (interleaved left, right), both timed by `sglang.media_time` on the session's output clock. A block's frames and audio arrive as soon as the block is decoded, while the next unit runs |
+| Agent | `sglang.model_options.description` | `appearance`, `environment` and `initial_pose`, each a sentence |
+| Reference image | `sglang.model_options.reference_image` | A base64 JPEG or PNG of the configured size; without it the first camera frame, cropped around its center to the configured size, is the reference |
+| Seed | `sglang.sampling.seed`, `sglang.model_options.sample_id` | Each block's Realization noise is seeded from the seed (42 when unset), the sample id (`realtime` when unset) and the block index |
+| Forget history | `sglang.model_options.kv_reset_generation` | Raising it in a later `session.update` makes Realization drop its generated history at the next block |
+
+The whole session is one response: `response.created` arrives with the first output and `response.done` follows the end of the input. `response.cancel` and `conversation.item.truncate` are answered with `not_supported`. The deployment only accepts `/v1/realtime` requests.
+
 ### Turn-Based: Qwen3-Omni
 
 [Qwen3-Omni-30B-A3B-Instruct](https://huggingface.co/Qwen/Qwen3-Omni-30B-A3B-Instruct) is served as a turn-based voice assistant by its Session graph: a VAD node ends the user's turn, a `dialog` node turns the audio of that turn into one user message, and the model answers it with the conversation so far. It does not listen while it speaks; speech that starts during a reply, or a `response.cancel`, stops the reply. [Qwen3-Omni](../cookbook/qwen3_omni.md) covers its installation and offline usage.
