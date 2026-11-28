@@ -736,6 +736,15 @@ def test_every_model_routes_each_process_replica_to_its_own_gpu(
         with pytest.raises(ValueError, match="serves http_routes"):
             prepare_pipeline_runtime(config)
         return
+    elif any(
+        stage.runtime_gpu_ids is not None
+        for stage in config.stages
+        if stage.name in replicated_stages
+    ):
+        # Note (Junnan Li): A stage that owns a native runtime GPU group is replicated as another stage, not as another process.
+        with pytest.raises(ValueError, match="native runtime GPU group"):
+            prepare_pipeline_runtime(config)
+        return
     else:
         pass
 
