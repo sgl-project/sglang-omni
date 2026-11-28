@@ -417,8 +417,8 @@ func TestReopenCardWithoutHistory(t *testing.T) {
 	}
 }
 
-// With the menu bar icon off, the Dock menu offers the same conversation and
-// clears when the menu bar icon comes back.
+// The Dock menu offers the same conversation with the menu bar icon off,
+// and keeps it when the icon comes back (wall 144).
 func TestReopenCardFromDockMenu(t *testing.T) {
 	a, _, _ := rewriteSelecting(t, &fakeChat{text: "one"}, chatA, "summarize")
 	a.closeAnswer()
@@ -441,7 +441,8 @@ func TestReopenCardFromDockMenu(t *testing.T) {
 	a.prefs.General.MenuBar = true
 	a.tray = &mygo.Tray{} // already present: applyTray need not create a real one
 	a.applyTray()
-	if dock != nil {
-		t.Fatal("the Dock fallback stayed after the menu bar icon returned")
-	}
+	a.closeAnswer()
+	a.pump("the Dock menu with the menu bar icon", func() bool {
+		return dock != nil && findMenuItem(dock.Items(), "Slack · summarize") != nil
+	})
 }

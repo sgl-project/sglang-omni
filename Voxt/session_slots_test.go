@@ -546,3 +546,24 @@ func TestSessionTitleOfAnswer(t *testing.T) {
 		}
 	}
 }
+
+// TestRewriteShortcutStartsANewSession (wall 144): with sessions on, a
+// Rewrite shortcut press in another app, not a follow-up, starts a new
+// session titled after its own instruction; the last one keeps its card.
+// It is no switch of the user's.
+func TestRewriteShortcutStartsANewSession(t *testing.T) {
+	chat := &fakeChat{texts: []string{"one", "two", "Haiku"}}
+	a, tr, _ := rewriteSelecting(t, chat, chatA, "summarize")
+	sessionsOn(a)
+	rewriteSaid(t, a, tr, textEditApp, "write a haiku", "two")
+	if len(a.slots) != 2 || a.slot != a.slots[1].id || a.under.open {
+		t.Fatalf("sessions %d, current %d, card under %v", len(a.slots), a.slot, a.under.open)
+	}
+	if p := a.slots[0]; !p.answer.open || p.answer.text != "one" {
+		t.Fatalf("session 1 kept %+v", p.answer)
+	}
+	a.pump("session 2's own title", func() bool { return a.slots[1].title == "Haiku" })
+	if s := a.prefs.Setup; s.SessionSwitchTotal != 0 {
+		t.Fatalf("counted %d switches", s.SessionSwitchTotal)
+	}
+}

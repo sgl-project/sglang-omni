@@ -226,6 +226,7 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 			// The Rewrite card with the input box opens with the
 			// microphone; the next press (or the hold's release)
 			// finishes the recording and sends.
+			a.freshSession() // session_slots.go
 			a.openBox(target, req)
 			return
 		}
