@@ -1,220 +1,162 @@
 package main
 
-// The Local models page's view (models_page.go): a card per model, with
-// what the ActNow family says of it (family spec §7.10.2–§7.10.4): the
-// other apps that share it, another app downloading it, the app that
-// deleted it for all apps; and the models of other family apps VoxtNew
-// can run (models.Model.Borrowed), shown once they are on this Mac.
+// The cards of Settings → Speech models. All catalogue, family, download and
+// feature-selection decisions live in models_view_state.go.
 
 import (
-	"fmt"
+	"strconv"
 
 	"github.com/egoist/mygo/ui"
-	"github.com/hehehai/actnowkit/hfhub"
-	fammodels "github.com/hehehai/actnowkit/models"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/actnow"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/icons"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/models"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/uitext"
 )
 
-func (a *app) modelsPage(c *ui.Context) {
-	t := c.Theme()
-	pageHeader(c, i18n.T("Local models"), func() {
-		if ghostButton(c.Key("models-network"), i18n.T("Network…")).Tooltip(i18n.T("How model downloads reach Hugging Face")).Clicked() {
-			a.openNetwork()
-		}
-	})
-	ui.Scroll(c.Key("models-scroll")).Grow(1).MinHeight(0).Children(func() {
-		ui.Column(c).Padding(0, px(t, sp6), px(t, sp6)).Gap(px(t, sp3)).MaxWidth(px(t, 880)).Children(func() {
-			caption(c, i18n.T("Voxt recognises speech and runs its language models on this Mac: your audio and text never leave it."))
-			sectionTitleTip(c, i18n.T("Speech recognition"), i18n.T("Turns what you say into text. Every feature needs one to work by voice."))
-			a.modelCards(c, models.ASR)
-			sectionTitleTip(c, i18n.T("Language models"), i18n.T("Cleans up, translates and rewrites the text. Without one, Transcribe types the text as recognised."))
-			a.modelCards(c, models.LLM)
-			a.modelsAdvanced(c) // models_keep.go
-		})
-	})
-	a.modelDeleteDialogs(c) // models_delete.go
-	a.networkDialog(c)      // models_network.go
-}
-
-// modelCards are kind's models of the catalogue.
-func (a *app) modelCards(c *ui.Context, kind models.Kind) {
-	for _, m := range models.Catalog() {
-		if m.Kind == kind && (!m.Borrowed || a.modelStatus[m.ID].OnDisk) { // another app's: only when it is on this Mac
-			a.modelCard(c, m)
-		}
+func modelCards(c *ui.Context, cards []modelCardViewState, actions modelsActions) {
+	for _, model := range cards {
+		modelCard(c, model, actions)
 	}
 }
 
-// modelCard is one model: what it is good at, its languages, its size
-// and state, and what can be done with it.
-func (a *app) modelCard(c *ui.Context, m models.Model) {
+func modelCard(c *ui.Context, model modelCardViewState, actions modelsActions) {
 	t := c.Theme()
-	k := tok(t)
-	st := a.modelStatus[m.ID]
-	ic := icons.Soundwave
-	if m.Kind == models.LLM {
-		ic = icons.ChatRoundLine
-	}
-	card(c.Key("model-" + m.ID)).Children(func() {
-		ui.Row(c).Gap(px(t, sp3)).AlignItems(ui.Start).Children(func() {
-			ui.Icon(c, ic.Linear).Size(px(t, 20), px(t, 20)).TextColor(k.Text2).Shrink(0).Margin(px(t, 1), 0, 0, 0)
-			ui.Column(c).Grow(1).MinWidth(0).Gap(px(t, sp1)).Children(func() {
-				ui.Row(c).Gap(px(t, sp2)).AlignItems(ui.Center).Wrap().Children(func() {
-					ui.Text(c, uitext.ModelName(m.ID)).FontWeight(600)
-					if m.Default {
-						tagChip(c, i18n.T("Default"))
-					}
-					if st.Installed {
-						statusMark(c, icons.CheckCircle, k.Success, i18n.T("Installed"))
-					}
-				})
-				ui.Text(c, uitext.ModelAbout(m.ID))
-				if l := uitext.ModelLanguages(m.ID); l != "" {
-					ui.Row(c).Gap(px(t, 4)).AlignItems(ui.Center).Children(func() {
-						ui.Icon(c, icons.Global.Linear).Size(px(t, 14), px(t, 14)).TextColor(k.Text2).Shrink(0)
-						caption(c, l).MinWidth(0)
-					})
-				}
-				size, family := modelSizeText(m, st), modelFamilyText(m, st)
-				if st.Downloading && st.WaitingFor != "" { // "Downloading in AudioSmith… 43%" says it all
-					size, family = family, ""
-				}
-				if family != "" {
-					caption(c.Key("family"), family)
-				}
-				ui.Row(c).Gap(px(t, sp2)).AlignItems(ui.Center).Wrap().Children(func() {
-					caption(c, size)
-					if mem, ok := a.modelMem[m.ID]; ok && st.Installed { // models_memory.go
-						ui.Row(c.Key("loaded")).Gap(px(t, 6)).AlignItems(ui.Center).Children(func() {
-							statusDot(c, k.Accent)
-							caption(c, modelMemText(mem))
-						})
-					}
-				})
+	colors := tok(t)
+	card(c.Key(model.Key)).Children(func() {
+		if model.FamilyName != "" {
+			ui.Row(c).Gap(px(t, sp3)).AlignItems(ui.Center).Wrap().Children(func() {
+				ui.Icon(c, icons.Soundwave.Linear).Size(px(t, 20), px(t, 20)).TextColor(colors.Text2).Shrink(0)
+				ui.Text(c, model.FamilyName).FontWeight(600).Tooltip(model.Languages)
 			})
-			ui.Row(c.Key("actions")).Gap(px(t, sp2)).Shrink(0).Children(func() { a.modelActions(c, m, st) })
-		})
-		if st.Downloading {
-			frac := 0.0
-			if st.Total > 0 {
-				frac = float64(st.Done) / float64(st.Total)
-			}
-			ui.Progress(c, frac).Label(i18n.T("Downloading %s", uitext.ModelName(m.ID)))
 		}
-		if st.Err != nil && !st.Downloading {
-			msg, more := uitext.DownloadErrorText(st.Err)
-			notice(c, "model-err", noticeError, msg, more, func() {
-				if ui.Button(c.Key("retry"), i18n.T("Try again")).Clicked() {
-					a.downloadModel(m.ID)
-				}
-			}, nil)
+		for _, row := range model.Rows {
+			if model.FamilyName != "" {
+				ui.Box(c.Key("line-" + row.ID)).Height(1).Background(colors.Line).Shrink(0)
+				ui.Column(c.Key("model-" + row.ID)).Gap(px(t, sp3)).Children(func() { modelRow(c, row, false, actions) })
+			} else {
+				modelRow(c, row, true, actions)
+			}
 		}
 	})
 }
 
-// modelSizeText is a model's size, or how much of it came.
-func modelSizeText(m models.Model, st models.Status) string {
-	size := uitext.HumanBytes(m.Size())
-	switch {
-	case st.Downloading:
-		return i18n.T("Downloading: %s of %s (%s)", uitext.HumanBytes(st.Done), uitext.HumanBytes(st.Total), fmt.Sprintf("%d%%", percent(st.Done, st.Total)))
-	case st.Installed || st.OnDisk:
-		return i18n.T("%s on disk", size)
-	case st.Done > 0 && st.Elsewhere == "":
-		return i18n.T("Stopped: %s of %s downloaded", uitext.HumanBytes(st.Done), size)
+func hiddenModelCards(c *ui.Context, cards []modelCardViewState, open *bool, actions modelsActions) {
+	if len(cards) == 0 {
+		return
 	}
-	return i18n.T("%s download", size)
+	collapsible(c.Key("models-hidden"), i18n.T("Hidden models"), open, func() { caption(c, strconv.Itoa(len(cards))) }, func() {
+		modelCards(c, cards, actions)
+	})
 }
 
-// percent is done of total in whole percents (0 without a total).
-func percent(done, total int64) int {
-	if total <= 0 {
-		return 0
+// modelRow is one model: its name, size and available actions.
+func modelRow(c *ui.Context, row modelRowViewState, alone bool, actions modelsActions) {
+	t := c.Theme()
+	colors := tok(t)
+	icon := icons.Soundwave
+	if row.Kind == "llm" {
+		icon = icons.ChatRoundLine
 	}
-	return int(done * 100 / total)
+	ui.Row(c).Gap(px(t, sp3)).AlignItems(ui.Center).Children(func() {
+		ui.Column(c).Grow(1).MinWidth(0).Gap(px(t, 2)).Children(func() {
+			ui.Row(c).Gap(px(t, sp2)).AlignItems(ui.Center).Wrap().Children(func() {
+				if alone {
+					ui.Icon(c, icon.Linear).Size(px(t, 20), px(t, 20)).TextColor(colors.Text2).Shrink(0)
+				}
+				ui.Text(c, row.Name).FontWeight(600).Tooltip(row.Languages)
+				if row.Default {
+					tagChip(c, i18n.T("Default"))
+				}
+				if row.Installed {
+					statusMark(c, icons.CheckCircle, colors.Success, i18n.T("Installed"))
+				}
+			})
+			caption(c, row.SizeText).Tooltip(row.FamilyText)
+		})
+		ui.Row(c.Key("actions")).Gap(px(t, sp2)).Shrink(0).Children(func() {
+			modelActions(c, row.Actions, actions)
+		})
+	})
+	modelProgress(c, "model-err", row.ID, row.Progress, row.Error, actions)
+	if row.Draft != nil {
+		draftRow(c, row.Draft, actions)
+	}
 }
 
-// modelFamilyText is what the family says of a model ("" nothing): the
-// apps that installed a model VoxtNew does not use yet (a borrowed one,
-// or one of its own another app downloaded), the other
-// apps that share it, another app downloading what VoxtNew's download
-// waits for or the model itself, or the app that deleted it for all apps.
-func modelFamilyText(m models.Model, st models.Status) string {
-	switch {
-	case (m.Borrowed || st.OnDisk) && !st.Installed:
-		if len(st.Users) == 0 {
-			return i18n.T("Already on this Mac")
-		}
-		return i18n.T("Installed by %s", uitext.Names(st.Users))
-	case st.Installed && len(st.Users) > 0:
-		return i18n.T("Shared with %s", uitext.Names(st.Users))
-	case st.Downloading && st.WaitingFor != "":
-		return i18n.T("Downloading in %s… %d%%", ownerName(st.WaitingFor), percent(st.Done, st.Total))
-	case !st.Downloading && !st.OnDisk && st.Elsewhere != "":
-		return i18n.T("Downloading in %s…", ownerName(st.Elsewhere))
-	case !st.Downloading && !st.OnDisk && st.DeletedBy != "":
-		return i18n.T("Deleted in %s", ownerName(st.DeletedBy))
+func modelProgress(c *ui.Context, key, modelID string, progress *modelProgressViewState, downloadError *modelErrorViewState, actions modelsActions) {
+	if progress != nil {
+		ui.Progress(c, progress.Fraction).Label(progress.Label)
 	}
-	return ""
+	if downloadError != nil {
+		notice(c, key, noticeError, downloadError.Message, downloadError.Detail, func() {
+			if ui.Button(c.Key("retry"), downloadError.RetryLabel).Clicked() {
+				actions.downloadModel(modelID)
+			}
+		}, nil)
+	}
 }
 
-// ownerName is the name of the family app of bundleID for a sentence:
-// "AudioSmith", "another app" when the holder of a lock is unknown.
-func ownerName(bundleID string) string {
-	if bundleID == "" || bundleID == hfhub.UnknownOwner {
-		return i18n.T("another app")
+func modelActions(c *ui.Context, actions []modelActionViewState, intents modelsActions) {
+	for _, action := range actions {
+		clicked := false
+		switch action.Kind {
+		case modelActionHide, modelActionShow, modelActionDelete, modelActionDiscard, modelActionAssign:
+			clicked = ghostButton(c.Key(string(action.Kind)), action.Label).Label(action.AccessibilityLabel).Tooltip(action.Tooltip).Disabled(action.Disabled).Clicked()
+		case modelActionDownload:
+			clicked = secondaryIconButton(c.Key(string(action.Kind)), icons.DownloadMinimalistic, action.Label).Label(action.AccessibilityLabel).Disabled(action.Disabled).Clicked()
+		default:
+			clicked = ui.Button(c.Key(string(action.Kind)), action.Label).Label(action.AccessibilityLabel).Disabled(action.Disabled).Clicked()
+		}
+		if !clicked {
+			continue
+		}
+		switch action.Kind {
+		case modelActionHide:
+			intents.setModelHidden(action.ModelID, true)
+		case modelActionShow:
+			intents.setModelHidden(action.ModelID, false)
+		case modelActionCancel:
+			intents.cancelModel(action.ModelID)
+		case modelActionDelete:
+			intents.askDeleteModel(action.ModelID)
+		case modelActionDiscard:
+			intents.discardModelDownload(action.ModelID)
+		case modelActionUse:
+			intents.useModel(action.ModelID)
+		case modelActionAssign:
+			intents.openModelAssignment(action.ModelKind, action.ModelID)
+		case modelActionDownload:
+			intents.downloadModel(action.ModelID)
+		}
 	}
-	return actnow.AppName(bundleID)
 }
 
-// modelMemText says a loaded model's memory use (0: not measured).
-func modelMemText(b int64) string {
-	if b <= 0 {
-		return i18n.T("Loaded")
-	}
-	return i18n.T("Loaded · %s in memory", uitext.MemoryBytes(b))
-}
-
-// modelActions are a card's buttons for the model's state.
-func (a *app) modelActions(c *ui.Context, m models.Model, st models.Status) {
-	name := uitext.ModelName(m.ID)
-	switch {
-	case st.Downloading:
-		if ui.Button(c.Key("cancel"), i18n.T("Cancel")).Label(i18n.T("Cancel downloading %s", name)).Clicked() {
-			a.cancelModel(m.ID)
-		}
-	case st.Installed:
-		label, tip := i18n.T("Delete"), i18n.T("Delete %s…", name)
-		if m.Borrowed { // the files are the other app's: VoxtNew lets go of it
-			label, tip = i18n.T("Remove"), i18n.T("Remove %s…", name)
-		}
-		if ghostButton(c.Key("delete"), label).Label(tip).Disabled(a.modelDeciding == m.ID).Clicked() {
-			a.askDeleteModel(m.ID) // models_delete.go
-		}
-	case m.Borrowed || st.OnDisk:
-		// On disk but not VoxtNew's: another app installed it. Download
-		// has nothing to fetch; using it claims it.
-		if st.OnDisk && ui.Button(c.Key("use"), i18n.T("Use it")).Label(i18n.T("Use %s", name)).Clicked() {
-			a.useModel(m.ID)
-		}
-	default:
-		elsewhere := st.Elsewhere != ""
-		if st.Done > 0 && !elsewhere && ghostButton(c.Key("discard"), i18n.T("Delete")).Label(i18n.T("Delete what was downloaded of %s", name)).Clicked() {
-			a.deleteModel(m.ID, fammodels.ThisApp)
-		}
-		label := i18n.T("Download")
-		switch {
-		case st.DeletedBy != "":
-			label = i18n.T("Download again")
-		case st.Done > 0 && !elsewhere:
-			label = i18n.T("Resume")
-		}
-		if st.Err == nil && secondaryIconButton(c.Key("download"), icons.DownloadMinimalistic, label).Label(i18n.T("Download %s", name)).Disabled(elsewhere).Clicked() { // a failure: the notice's Try again
-			a.downloadModel(m.ID)
-		}
+func draftRow(c *ui.Context, draft *modelDraftViewState, actions modelsActions) {
+	t := c.Theme()
+	colors := tok(t)
+	ui.Row(c.Key("draft")).Gap(px(t, sp3)).AlignItems(ui.Center).Children(func() {
+		ui.Column(c).Grow(1).MinWidth(0).Gap(px(t, 2)).Children(func() {
+			ui.Row(c).Gap(px(t, sp2)).AlignItems(ui.Center).Wrap().Children(func() {
+				ui.Text(c, i18n.T("Speed-up model")).FontWeight(600)
+				infoTip(c.Key("how"), draft.Help)
+				if draft.Installed {
+					statusMark(c, icons.CheckCircle, colors.Success, i18n.T("Installed"))
+				}
+			})
+			if draft.NeedsDownload {
+				caption(c.Key("needs"), i18n.T("Download the draft model to use this."))
+			}
+			caption(c.Key("size"), draft.SizeText)
+		})
+		ui.Row(c.Key("actions")).Gap(px(t, sp2)).Shrink(0).AlignItems(ui.Center).Children(func() {
+			modelActions(c, draft.Actions, actions)
+			on := draft.On
+			if ui.Switch(c.Key("faster"), &on).Label(draft.SwitchLabel).Changed() {
+				actions.setModelFaster(draft.ParentID, on)
+			}
+		})
+	})
+	if draft.Progress != nil || draft.Error != nil {
+		ui.Column(c.Key("draft-progress")).Children(func() {
+			modelProgress(c, "draft-err", draft.ModelID, draft.Progress, draft.Error, actions)
+		})
 	}
 }
