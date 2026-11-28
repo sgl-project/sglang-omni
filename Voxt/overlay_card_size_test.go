@@ -78,6 +78,9 @@ func TestCardResizesFromItsEdges(t *testing.T) {
 	frames(tt)
 	drag := func(x, y, dx, dy float32) {
 		t.Helper()
+		// The window is the card's face and its margin, as on screen: the
+		// face fills the window, so a larger one puts its corner elsewhere.
+		tt.SetSize(a.ov.w+2*layout.Pad, a.ov.h+2*layout.Pad)
 		tt.Advance(time.Second)
 		tt.Press(x, y)
 		tt.Move(x+dx/2, y+dy/2)

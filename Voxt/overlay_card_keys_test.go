@@ -207,6 +207,7 @@ func TestHotkeyConfigureHiddenCardUnbindsImmediately(t *testing.T) {
 	}
 	sequences = nil
 	a.answer = answerCard{open: true, id: "A", text: "Answer A"}
+	a.ov.cardHover = true // the pointer over the card: its keys bind
 	a.syncHotkeys()
 	want := len(a.hotkeyPlan().Configure(false).Bindings)
 	if a.hotkeys.Bindings != want {
