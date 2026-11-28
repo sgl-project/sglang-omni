@@ -15,7 +15,7 @@ from pydantic import (
     TypeAdapter,
     field_validator,
 )
-from typing_extensions import TypedDict
+from typing_extensions import NotRequired, TypedDict
 
 from sglang_omni.serve.realtime.reference_audio import (
     MAX_REFERENCE_AUDIO_BYTES,
@@ -36,6 +36,7 @@ VideoFrameFormat = Literal["image/jpeg", "image/png"]
 class AudioFormat(TypedDict):
     type: str
     rate: int
+    channels: NotRequired[int]
 
 
 class ImageFormat(TypedDict):

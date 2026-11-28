@@ -111,6 +111,7 @@ class Capabilities:
     interaction: Interaction = "native"
     input_sample_rate_hz: int = DEFAULT_SAMPLE_RATE_HZ
     output_sample_rate_hz: int = DEFAULT_SAMPLE_RATE_HZ
+    output_audio_channels: int = 1
     output_modalities: tuple[str, ...] = ("text",)
     max_granted_modalities: int = 1
     turn_control: tuple[str | None, ...] = (None,)
@@ -257,6 +258,11 @@ class Capabilities:
                 numerator=self.native_unit_samples.numerator,
                 denominator=self.native_unit_samples.denominator,
             )
+        else:
+            pass
+        # Note (Junnan Li): A format without channels is mono.
+        if self.output_audio_channels != 1:
+            granted["output_audio_format"]["channels"] = self.output_audio_channels
         else:
             pass
         if self.model_options:

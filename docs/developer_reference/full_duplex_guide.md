@@ -422,7 +422,7 @@ Session settings go in the `sglang` field of `session.update`, before the first 
 
 Send camera frames with `sglang.input_image.append`: a base64 JPEG or PNG in `image`, and its position on the audio timeline in `sglang.t_ms`. By default up to 4 frames per second are accepted; `session.updated` reports the actual limit.
 
-A unit whose length is not whole milliseconds is reported in `session.updated` both as `native_unit_ms`, rounded, and as `native_unit_samples`, an exact fraction of input samples (`numerator` over `denominator`); unit `k` then starts at input sample `floor(k * numerator / denominator)`.
+A unit whose length is not whole milliseconds is reported in `session.updated` both as `native_unit_ms`, rounded, and as `native_unit_samples`, an exact fraction of input samples (`numerator` over `denominator`); unit `k` then starts at input sample `floor(k * numerator / denominator)`. Output audio with more than one channel is interleaved, and its `output_audio_format` lists `channels`.
 
 A deployment that grants `video` in `output_modalities` sends each generated frame in `sglang.response.video.delta`: a base64 image in `delta`, its type in `format` (reported as `output_video_format` in `session.updated`), and its start and duration on the output timeline in `sglang.media_time`. The audio deltas of such a deployment carry their output position in the same field, so a client schedules both from one clock. `sglang.response.video.done` ends the frames of a response, and its `response.done` lists an `output_video` content part.
 
