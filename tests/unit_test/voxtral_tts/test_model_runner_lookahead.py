@@ -204,9 +204,7 @@ def test_lookahead_launch_next_step_reads_previous_embedding() -> None:
     _, next_forward_batch = build_step([5])
     runner.before_decode(next_forward_batch, None, [build_request("a")])
 
-    assert runner.model.decode_input_embed_buffer[0].tolist() == code_embedding(
-        [10, 2]
-    )
+    assert runner.model.decode_input_embed_buffer[0].tolist() == code_embedding([10, 2])
 
 
 def test_resolve_restores_stop_id_after_next_launch_overwrites() -> None:
@@ -268,9 +266,7 @@ def test_lookahead_prefill_then_decode_reads_new_slot() -> None:
     _, decode_forward_batch = build_step([2])
     runner.before_decode(decode_forward_batch, None, requests)
 
-    assert runner.model.decode_input_embed_buffer[0].tolist() == code_embedding(
-        [10, 2]
-    )
+    assert runner.model.decode_input_embed_buffer[0].tolist() == code_embedding([10, 2])
 
 
 def test_launch_stages_host_codes_only_when_streaming(
