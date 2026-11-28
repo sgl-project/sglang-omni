@@ -39,6 +39,7 @@ def create_thinker_scheduler(
     """Create the Qwen thinker scheduler."""
     # Note (Junnan Li): The engine, runner and scheduler imports stay in the factory: this module is imported by the platform layer before a device exists.
     from sglang.srt.arg_groups.model_override_base import resolved_view
+    from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
     from sglang.srt.utils.hf_transformers_utils import get_tokenizer
 
     from sglang_omni.model_runner.thinker_model_runner import ThinkerModelRunner
@@ -52,6 +53,7 @@ def create_thinker_scheduler(
     from sglang_omni.models.qwen3_omni.thinker_session_runner import (
         QwenSessionThinkerModelRunner,
     )
+    from sglang_omni.platforms import current_platform
     from sglang_omni.scheduling.bootstrap import (
         create_sglang_infrastructure,
         init_sglang_cuda_graphs,
@@ -155,18 +157,30 @@ def create_thinker_scheduler(
             output_proc,
             capture_prompt_hidden_states=capture_prompt_hidden_states,
         )
+    if (
+        SpeculativeAlgorithm.from_string(
+            resolved_server_args.speculative_algorithm
+        ).is_dflash()
+        and current_platform.is_cuda()
+    ):
+        # note (wilsonzheng0327): SGLang's DFlash verify never applies repetition_penalty; each request verifies one linear block, so the shared verify rows apply it exactly. EAGLE3 keeps refusing it, since its verify rows can form a tree.
+        model_runner.speculative_repetition_penalty_owner = "verify_logits"
+    else:
+        pass
 
     tokenizer = get_tokenizer(
         model_config.model_path,
         trust_remote_code=True,
     )
     thinker_config = model_config.hf_config.thinker_config
+    is_speculative = model_worker.speculative_worker is not None
     request_builder, result_adapter = make_thinker_scheduler_adapters(
         tokenizer=tokenizer,
         vocab_size=model_config.vocab_size,
         thinker_config=thinker_config,
         capture_prompt_hidden_states=capture_prompt_hidden_states,
-        is_speculative=model_worker.speculative_worker is not None,
+        speech_enabled=speech_enabled,
+        is_speculative=is_speculative,
     )
     # Note (Junnan Li): A session turn streams its tokens to the talker like any request; the session only owns the lifecycle.
     stream_output_builder = make_thinker_stream_output_builder(
@@ -177,7 +191,11 @@ def create_thinker_scheduler(
         session_adapter = None
     else:
         session_adapter = QwenThinkerSessionAdapter(
-            tokenizer, model_config.vocab_size, thinker_config
+            tokenizer,
+            model_config.vocab_size,
+            thinker_config,
+            speech_enabled=speech_enabled,
+            is_speculative=is_speculative,
         )
 
     scheduler = OmniScheduler(
@@ -224,7 +242,6 @@ def create_talker_scheduler(
     total_gpu_memory_fraction: float | None = None,
     enable_partial_start: bool = False,
     partial_start_min_chunks: int = 5,
-    enable_talker_start_topology: bool = False,
     code2wav_in_process: bool = False,
     operator_selected_prefill_backend: bool = False,
     codec_coalesce_frames: int = 0,
@@ -392,7 +409,6 @@ def create_talker_scheduler(
         session_adapter=session_adapter,
         enable_partial_start=enable_partial_start,
         partial_start_min_chunks=partial_start_min_chunks,
-        enable_talker_start_topology=enable_talker_start_topology,
         im_end_token_id=root_config.im_end_token_id,
         continuation_aware_admission=continuation_aware_admission,
     )

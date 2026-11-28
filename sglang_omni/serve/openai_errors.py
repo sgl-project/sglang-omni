@@ -9,10 +9,13 @@ from sglang_omni.admission import QueueFullError
 
 _BAD_REQUEST_MARKERS = (
     "Unsupported language:",
+    "beam_width",
+    "beam_search_diversity_rate",
     "longer than the model's context length",
     "Requested token count exceeds the model's maximum context length",
     "Request has no prompt tokens",
     "Request requires more tokens than the thinker KV cache can hold",
+    "CFG request group requires ",
     "speculative decoding reserve",
     "Speculative decoding does not support",
     "out-of-vocabulary token id",
@@ -64,6 +67,7 @@ _BAD_REQUEST_MARKERS = (
     "Unsupported PersonaPlex audio input",
     "Drama 3 request:",
     "Ming 3 ASR request:",
+    "YuE2 request:",
     "; packaged voices:",
     "Native generation request ",
     "Native chat request rejected: ",
