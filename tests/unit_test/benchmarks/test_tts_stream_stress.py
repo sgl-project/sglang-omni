@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Unit tests for the streaming TTS stress test: config, health metrics, and timing."""
 
+import ast
 import base64
 import json
 import random
@@ -26,6 +27,67 @@ from benchmarks.tts_serving.stream_stress.responder import (
 )
 
 BYTES_PER_SECOND = 24000 * 2
+REPO_ROOT = Path(__file__).resolve().parents[3]
+
+
+def frozenset_string_literals(node: ast.AST) -> set[str]:
+    """Return string constants inside a frozenset({...}) literal."""
+    if not (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "frozenset"
+        and node.args
+    ):
+        return set()
+    argument = node.args[0]
+    if not isinstance(argument, (ast.Set, ast.List, ast.Tuple)):
+        return set()
+    return {
+        element.value
+        for element in argument.elts
+        if isinstance(element, ast.Constant) and isinstance(element.value, str)
+    }
+
+
+def server_language_aliases() -> set[str]:
+    """Read the server's accepted language names without importing runtime deps."""
+    protocol_path = REPO_ROOT / "sglang_omni/serve/protocol.py"
+    tree = ast.parse(protocol_path.read_text(encoding="utf-8"))
+    base_names: set[str] = set()
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(
+            isinstance(target, ast.Name) and target.id == "SUPPORTED_TTS_LANGUAGES"
+            for target in node.targets
+        ):
+            base_names = frozenset_string_literals(node.value)
+            break
+    if not base_names:
+        raise AssertionError(
+            "SUPPORTED_TTS_LANGUAGES was not found as a frozenset of strings"
+        )
+
+    extra_names: set[str] = set()
+    config_paths = sorted((REPO_ROOT / "sglang_omni/models").rglob("config.py"))
+    config_paths.append(REPO_ROOT / "sglang_omni/config/schema.py")
+    for config_path in config_paths:
+        for node in ast.walk(ast.parse(config_path.read_text(encoding="utf-8"))):
+            value: ast.AST | None = None
+            if (
+                isinstance(node, ast.AnnAssign)
+                and isinstance(node.target, ast.Name)
+                and node.target.id == "additional_speech_languages"
+            ):
+                value = node.value
+            elif isinstance(node, ast.Assign) and any(
+                isinstance(target, ast.Name)
+                and target.id == "additional_speech_languages"
+                for target in node.targets
+            ):
+                value = node.value
+            if value is not None:
+                extra_names |= frozenset_string_literals(value)
+
+    return {name.strip().lower() for name in base_names | extra_names}
 
 
 def make_config(tmp_path: Path, *args: str) -> StressConfig:
@@ -705,3 +767,36 @@ class TestPerRowLanguage:
                 "--language-field",
                 "lang",
             )
+
+
+class TestSampleCorpus:
+    def test_languages_are_accepted_by_server(self, tmp_path: Path) -> None:
+        corpus = REPO_ROOT / "benchmarks/tts_serving/stream_stress/sample.jsonl"
+        rows = [
+            json.loads(line)
+            for line in corpus.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+        assert all(isinstance(row.get("language"), str) for row in rows)
+
+        aliases = server_language_aliases()
+        invalid = sorted(
+            {
+                row["language"]
+                for row in rows
+                if row["language"].strip().lower() not in aliases
+            }
+        )
+        assert not invalid, (
+            f"sample.jsonl has language values rejected by the server: {invalid}; "
+            f"accepted names: {sorted(aliases)}"
+        )
+
+        config = parse_config(
+            ["--text-jsonl", str(corpus), "--output", str(tmp_path / "out.jsonl")]
+        )
+        payload_languages = {
+            config.payload_for(index)["language"].strip().lower()
+            for index in range(len(config.corpus))
+        }
+        assert payload_languages <= aliases
