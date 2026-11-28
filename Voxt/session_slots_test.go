@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/helper"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
@@ -378,7 +379,7 @@ func TestSessionTitleAndRename(t *testing.T) {
 	}
 	// The title request is no turn of the conversation, and a later
 	// instruction does not rename the session.
-	rewriteSaid(t, a, tr, textEditApp, "shorter", "three")
+	a.recordFollowUp(t, tr, "shorter") // with sessions on, the shortcut starts a new session
 	if got := a.slots[1].title; got != "Autumn rain haiku" || len(a.answer.turns) != 2 {
 		t.Fatalf("after a follow-up: title %q, %d turns", got, len(a.answer.turns))
 	}
@@ -565,5 +566,34 @@ func TestRewriteShortcutStartsANewSession(t *testing.T) {
 	a.pump("session 2's own title", func() bool { return a.slots[1].title == "Haiku" })
 	if s := a.prefs.Setup; s.SessionSwitchTotal != 0 {
 		t.Fatalf("counted %d switches", s.SessionSwitchTotal)
+	}
+}
+
+// Wall 144 in the card's own app: with sessions on, the Rewrite shortcut
+// there starts a new session too; it used to follow the card up (#4013,
+// which still holds with sessions off).
+func TestRewriteShortcutInTheCardsAppStartsANewSession(t *testing.T) {
+	chat := &fakeChat{texts: []string{"one", "two", "Haiku"}}
+	a, tr, _ := rewriteSelecting(t, chat, chatA, "summarize")
+	sessionsOn(a)
+	rewriteSaid(t, a, tr, a.answer.target, "write a haiku", "two")
+	if len(a.slots) != 2 || a.slot != a.slots[1].id || len(a.answer.turns) != 1 {
+		t.Fatalf("sessions %d, current %d, turns %d", len(a.slots), a.slot, len(a.answer.turns))
+	}
+	if p := a.slots[0]; !p.answer.open || p.answer.text != "one" {
+		t.Fatalf("session 1 kept %+v", p.answer)
+	}
+}
+
+// A Rewrite that cannot start (here the helper is down) leaves the
+// sessions and the card as they were: no empty session in front.
+func TestRewriteShortcutThatCannotStartKeepsTheSession(t *testing.T) {
+	chat := &fakeChat{texts: []string{"one"}}
+	a, _, _ := rewriteSelecting(t, chat, chatA, "summarize")
+	sessionsOn(a)
+	a.hstatus.State = helper.Failed
+	tap(a, "rewrite/0", textEditApp)
+	if len(a.slots) != 1 || a.slot != a.slots[0].id || !a.answer.open || a.answer.text != "one" {
+		t.Fatalf("sessions %d, current %d, card open %v %q", len(a.slots), a.slot, a.answer.open, a.answer.text)
 	}
 }

@@ -198,16 +198,17 @@ type boxWindow interface {
 // Rewrite shortcut): the card shows what the session reads and hears,
 // the typed text and the pictures going with it when the recording is
 // stopped. A box that stayed open (a send failed) keeps its content.
-func (a *app) openBox(target proto.App, req session.StartRequest) {
+func (a *app) openBox(target proto.App, req session.StartRequest) bool {
 	req.Box = true
 	if !a.sess.State.Live() {
 		a.boxShare.clearReview()
 	}
 	id, n := a.startSessionID(req)
 	if n != nil || id == "" {
-		return // the notice says what is missing
+		return false // the notice says what is missing
 	}
 	a.showBox(target, id)
+	return true
 }
 
 // showBox shows the box for its session id.
