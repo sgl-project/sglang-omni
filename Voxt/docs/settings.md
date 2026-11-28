@@ -185,7 +185,7 @@ Paths are JSON paths in the document; "Default" is a fresh install's value. Type
 | `overlay.hideLiveText` | bool | `false` | | Show live text (inverted) |
 | `overlay.liveLines` | bool | `true` | `false` = one line that scrolls | Live text layout |
 
-### Shortcuts (Settings → Shortcuts and each feature's Settings section)
+### Shortcuts (each feature's page)
 
 | Path | Type | Default | On the page |
 |---|---|---|---|
@@ -208,7 +208,7 @@ Settings → Shortcuts → presets set the four main shortcuts at once; no field
 | `features.sessionsOn` | boolean | `false`: no session row on the cards, no session list in the menu bar menu, and the session shortcuts do nothing (sessions are an experiment). While on with `privacy.keepHistory` on, the session list is kept over a restart in the database's `sessions` document; with history off it is not saved | Settings → Experimental → Sessions (experimental) |
 | `features.sessions` | array of 4 shortcuts: Go to session 1, 2, 3 (go to that session when it exists; set only in the settings file, the page lists Next session alone), then Next session (the next one in the list, around) | `[{"keys": ""}, {"keys": ""}, {"keys": ""}, {"keys": "Option+Tab", "trigger": "tap"}]` (tap only; `"keys": ""` = that shortcut off) | Settings → Experimental → Sessions |
 
-### Transcribe, Translate and Rewrite (Settings → Transcribe, Translate or Rewrite)
+### Transcribe, Translate and Rewrite (their pages in the sidebar)
 
 Each of `features.transcribe`, `features.translate` and `features.rewrite` has:
 
@@ -233,7 +233,8 @@ And their own fields:
 | `features.translate.cleanup` | bool | `true` | | Basic clean-up |
 | `features.translate.fallback` | string | `""` | a language model id; `""` = none | Fallback model |
 | `features.rewrite.cleanup` | bool | `true` | | Clean up the instruction |
-| `features.cardSizes` | object, string → integer | `{}` | `transcribe`/`translate`/`rewrite` → `0` small, `1` medium, `2` large, `3` fill (the available work-area width) | The answer card's size button |
+| `features.cardSizes` | object, string → integer | `{}` | `transcribe`/`translate`/`rewrite` → `0` small, `1` medium, `2` large, `3` fill (the available work-area width) | The feature page's card size; the Rewrite box's size button |
+| `features.cardFrames` | object, string → `{w, h}` | `{}` | `transcribe`/`translate`/`rewrite` → the answer card's width and height in points, as its edges were dragged; picking a size on the feature's page clears it | Dragging the answer card's edges or corners |
 
 ### Meetings (Meetings → settings)
 

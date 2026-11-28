@@ -21,8 +21,9 @@ var (
 
 // overlayDragged takes where the user moved the overlay window to. OnMove posts
 // it and each sync calls it first: a frame set from a stale place moves it back.
+// A card resized from its left or top edge moves the window itself.
 func (a *app) overlayDragged() {
-	if a.ov.win == nil || !a.ov.shown {
+	if a.ov.win == nil || !a.ov.shown || a.ov.resize.edges != 0 {
 		return
 	}
 	bounds, moved, dragging := draggedBounds(a.ov.win, a.ov.frame, a.ov.dragging)

@@ -150,7 +150,7 @@ func buildSettingsFixture(t *testing.T, input settingsFixtureInput) settingsDial
 	if input.section == "storage" && input.storage.CanOpen {
 		a.win = new(mygo.Window)
 	}
-	state, _ := a.settingsDialogModel(meetingFixtureNow)
+	state := a.settingsDialogModel(meetingFixtureNow)
 	a.win = previousWindow
 	return state
 }

@@ -84,3 +84,24 @@ func TestRewriteCardFirstTurnStaysWhileStreaming(t *testing.T) {
 		t.Fatalf("only %d streamed states seen", streamed)
 	}
 }
+
+// TestRewriteFollowUpLeavesTheComposerOnSend: a spoken follow-up with a
+// picture, sent while the card holds an answer. The composer is empty from
+// the send on, as after the first turn: the picture and the spoken
+// instruction used to stay under the input until the answer came.
+func TestRewriteFollowUpLeavesTheComposerOnSend(t *testing.T) {
+	a, _, _ := newTestApp(t)
+	jpeg := boxJPEGOf(t, 20, 10)
+	bitmap, _ := ui.DecodeBitmap(jpeg)
+	a.answer = answerCard{open: true, kind: store.KindRewrite, id: "r1", text: "Short."}
+	a.box = rewriteBox{open: true, shown: true, session: "r2", images: [][]byte{jpeg}, thumbs: []*ui.Bitmap{bitmap},
+		imageInfo: []boxImageInfo{{Source: "screen.png", Width: 20, Height: 10}}, text: "beside it"}
+	snap(a, session.Snapshot{ID: "r2", Kind: store.KindRewrite, State: session.Recording, Card: true})
+	if v := a.boxViewState(); len(v.Thumbnails) != 1 || v.Text != "beside it" {
+		t.Fatalf("before the send the composer holds the input: %d pictures, text %q", len(v.Thumbnails), v.Text)
+	}
+	snap(a, session.Snapshot{ID: "r2", Kind: store.KindRewrite, State: session.Composing, Card: true, Spoken: "what is in it", ImageHint: "box"})
+	if v := a.boxViewState(); len(v.Thumbnails) != 0 || v.VoiceLine != "" || v.Text != "" {
+		t.Fatalf("the sent follow-up stays in the composer: %d pictures, voice %q, text %q", len(v.Thumbnails), v.VoiceLine, v.Text)
+	}
+}

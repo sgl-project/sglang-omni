@@ -6,7 +6,6 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/transfer"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
 func (a *app) copyOverlayText(text string) {
@@ -37,19 +36,6 @@ func (a *app) copyAnswer() {
 	})
 }
 
-func (a *app) cycleOverlayCardSize() {
-	card := a.ov.projection.view.Card
-	if card == nil {
-		return
-	}
-	a.closeLangMenu()
-	next := a.prefs.Features.CardSize(card.Kind) + 1
-	if next == settings.CardSizeSteps {
-		next = 0
-	}
-	a.setCardSize(card.Kind, next)
-}
-
 func (a *app) toggleQuote(turn int) {
 	if a.answer.ui.quotesOpen == nil {
 		a.answer.ui.quotesOpen = map[int]bool{}
@@ -60,6 +46,17 @@ func (a *app) toggleQuote(turn int) {
 }
 
 const bubbleMark = 1200 * time.Millisecond
+
+// cardHovered binds the card's letter keys while the pointer is over the
+// card and unbinds them when it leaves (wall 146: bound whenever the card
+// showed, c and r could not be typed in other apps).
+func (a *app) cardHovered(on bool) {
+	if on == a.ov.cardHover {
+		return
+	}
+	a.ov.cardHover = on
+	a.post(a.syncHotkeys)
+}
 
 // copyBubble copies the displayed block bytes, including their trimming and
 // empty-text ellipsis, rather than reconstructing a raw conversation turn.

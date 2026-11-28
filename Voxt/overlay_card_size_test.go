@@ -1,7 +1,7 @@
 package main
 
-// The answer card’s sizes: the feature page’s setting, the corner
-// button’s cycle, and the fill size’s work-area clamp.
+// The answer card’s sizes: the feature page’s setting, the size its
+// edges are dragged to, and the fill size’s work-area clamp.
 
 import (
 	"bytes"
@@ -11,10 +11,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/ink"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
@@ -63,29 +63,88 @@ func TestCardSizes(t *testing.T) {
 	}
 }
 
-// TestCardResizeOnCard: the card steps through its sizes from the card
-// itself (#3644 FB41: a long answer needed a trip to the feature's page
-// for a larger card): Small, Medium, Large, Fill and back to Small,
-// saved as the feature's size, and the card takes each at once.
-func TestCardResizeOnCard(t *testing.T) {
+// TestCardResizesFromItsEdges (wall 145): a drag on the card's corner
+// resizes it in both axes at once, a drag on its left edge widens it
+// leftward while its right edge stays, and the size is saved for the
+// feature: the next card has it, until the feature's page picks a size.
+func TestCardResizesFromItsEdges(t *testing.T) {
 	a, _, _ := newTestApp(t)
-	a.answer = answerCard{open: true, kind: store.KindRewrite, text: strings.Repeat("A goroutine is a lightweight thread managed by the Go runtime. ", 30)}
-	a.overlaySync()
+	open := func() {
+		a.answer = answerCard{open: true, kind: store.KindRewrite, text: strings.Repeat("A goroutine is a lightweight thread. ", 6)}
+		a.overlaySync()
+	}
+	open()
 	tt := hudTester(a.overlayView, layout.CardFillW(ovTestArea, a.prefs.Overlay.Margin)+2*layout.Pad, 900)
-	for i, c := range []struct {
-		label string
-		step  int
-	}{{"Make the card larger", 1}, {"Make the card larger", 2}, {"Make the card larger", 3}, {"Make the card smaller", 0}} {
+	frames(tt)
+	drag := func(x, y, dx, dy float32) {
+		t.Helper()
+		// The window is the card's face and its margin, as on screen: the
+		// face fills the window, so a larger one puts its corner elsewhere.
+		tt.SetSize(a.ov.w+2*layout.Pad, a.ov.h+2*layout.Pad)
+		tt.Advance(time.Second)
+		tt.Press(x, y)
+		tt.Move(x+dx/2, y+dy/2)
 		frames(tt)
-		if err := tt.ClickControl(c.label); err != nil {
-			t.Fatalf("step %d: %v (controls %q)", i, err, tt.AccessLabels())
-		}
+		tt.Move(x+dx, y+dy)
 		frames(tt)
-		got := a.settings.Get().Features.CardSizes
-		_, kept := got[hotkey.Rewrite]
-		if want := layout.CardSizes[c.step].Width(ovTestArea, a.prefs.Overlay.Margin); got[hotkey.Rewrite] != c.step || kept != (c.step != 0) || a.ov.w != want {
-			t.Errorf("step %d: sizes %v, the card %d wide, want %d", i, got, a.ov.w, want)
-		}
+		tt.Release(x+dx, y+dy)
+		frames(tt)
+	}
+	w, h, from := a.ov.w, a.ov.h, a.ov.frame
+	drag(float32(layout.Pad+w-4), float32(layout.Pad+h-4), 120, 60)
+	if a.ov.w != w+120 || a.ov.h != h+60 {
+		t.Fatalf("the corner dragged 120×60: the card %d×%d, want %d×%d", a.ov.w, a.ov.h, w+120, h+60)
+	}
+	if a.ov.frame.X != from.X || a.ov.frame.Y != from.Y {
+		t.Errorf("the corner drag moved the card's top-left to %+v from %+v", a.ov.frame, from)
+	}
+	w, h, from = a.ov.w, a.ov.h, a.ov.frame
+	drag(float32(layout.Pad+2), float32(layout.Pad+h/2), -80, 0)
+	if a.ov.w != w+80 || a.ov.h != h {
+		t.Fatalf("the left edge dragged 80: the card %d×%d, want %d×%d", a.ov.w, a.ov.h, w+80, h)
+	}
+	if right := a.ov.frame.X + a.ov.frame.Width; right != from.X+from.Width {
+		t.Errorf("the left edge drag moved the right edge to %d from %d", right, from.X+from.Width)
+	}
+	want := settings.CardFrame{W: w + 80, H: h}
+	if got := a.settings.Get().Features.CardFrames; got[hotkey.Rewrite] != want || len(got) != 1 {
+		t.Fatalf("saved frames %v, want rewrite %v", got, want)
+	}
+	a.closeAnswer()
+	open()
+	if a.ov.w != want.W || a.ov.h != want.H {
+		t.Errorf("the next card %d×%d, want the saved %v", a.ov.w, a.ov.h, want)
+	}
+	a.setCardSize(hotkey.Rewrite, 1)
+	open()
+	if got := a.settings.Get().Features.CardFrames; len(got) != 0 || a.ov.w != layout.CardSizes[1].W {
+		t.Errorf("after the page picked Medium: frames %v, the card %d wide", got, a.ov.w)
+	}
+}
+
+// TestCardLeftEdgeResizeIsNoWindowDrag: a left edge dragged fast moves the
+// window before the window server reports it there, with the button down.
+// That move is the resize's own, not the user dragging the card: the right
+// edge stays and the drag goes on.
+func TestCardLeftEdgeResizeIsNoWindowDrag(t *testing.T) {
+	a, _, _ := newTestApp(t)
+	a.answer = answerCard{open: true, kind: store.KindRewrite, text: strings.Repeat("A goroutine is a lightweight thread. ", 6)}
+	a.overlaySync()
+	start, w := a.ov.frame, a.ov.w
+	previousBounds, previousDown := overlayWindowBounds, overlayPointerDown
+	overlayWindowBounds = func(*mygo.Window, bool) mygo.Rectangle { return start } // trails the resize
+	overlayPointerDown = func() bool { return true }
+	t.Cleanup(func() { overlayWindowBounds, overlayPointerDown = previousBounds, previousDown })
+	a.ov.win = new(mygo.Window) // stands in for the window, which a test does not draw
+	t.Cleanup(func() { a.ov.win = nil })
+
+	a.resizeCard(cardEdgeLeft, -40, 0)
+	a.resizeCard(cardEdgeLeft, -40, 0)
+	if a.ov.dragging || a.ov.w != w+80 {
+		t.Fatalf("dragging %v, the card %d wide, want a resize to %d", a.ov.dragging, a.ov.w, w+80)
+	}
+	if right := a.ov.frame.X + a.ov.frame.Width; right != start.X+start.Width {
+		t.Errorf("the right edge went to %d from %d", right, start.X+start.Width)
 	}
 }
 
@@ -138,28 +197,6 @@ func TestCardFillInk(t *testing.T) {
 	}
 }
 
-// TestCardMessageLeavesRoomForResizeButton: a long status message and the
-// resize control never cover each other.
-func TestCardMessageLeavesRoomForResizeButton(t *testing.T) {
-	a, _, _ := newTestApp(t)
-	message := "No text field is focused. Click where the text should go, then insert."
-	a.answer = answerCard{open: true, kind: store.KindRewrite, text: "Short.", msg: message}
-	a.overlaySync()
-	tt := hudTester(a.overlayView, a.ov.w+2*layout.Pad, a.ov.h+2*layout.Pad)
-	frames(tt)
-	messageBounds, ok := tt.Find(message)
-	if !ok {
-		t.Fatalf("no status message in %q", firstTexts(tt))
-	}
-	button, ok := tt.Find(i18n.T("Make the card larger"))
-	if !ok {
-		t.Fatal("no resize control")
-	}
-	if messageBounds.X+messageBounds.W > button.X && messageBounds.Y+messageBounds.H > button.Y {
-		t.Errorf("status message %+v overlaps resize control %+v", messageBounds, button)
-	}
-}
-
 // TestCardFillFollowsDraggedDisplay: dragging Fill to another display
 // recomputes its width from that display's work area.
 func TestCardFillFollowsDraggedDisplay(t *testing.T) {
@@ -188,33 +225,6 @@ func TestCardFillFollowsDraggedDisplay(t *testing.T) {
 	}
 }
 
-// TestCardSizeButtonVisible: the size button is visible without a
-// hover (#4100: a 16 pt button with a 12 pt icon at 42 % opacity was
-// effectively invisible): a 20 pt hit area with a 14 pt icon, drawn at
-// 0.6 alpha resting (about 170 over the dark face; 0.42 blends to
-// about 128), CardSizeBtnInset from the card's bottom-right corner.
-func TestCardSizeButtonVisible(t *testing.T) {
-	if layout.CardSizeBtn < 20 || layout.CardSizeBtnIcon < 14 {
-		t.Fatalf("the size button is %d pt with a %d pt icon; 16/12 was invisible", layout.CardSizeBtn, layout.CardSizeBtnIcon)
-	}
-	a, _, _ := newTestApp(t)
-	a.answer = answerCard{open: true, kind: store.KindRewrite, text: "Short."}
-	a.overlaySync()
-	img := renderOverlay(t, a)
-	bright := 0
-	for y := 2 * (layout.Pad + a.ov.h - layout.CardSizeBtnInset - layout.CardSizeBtn); y < 2*(layout.Pad+a.ov.h-layout.CardSizeBtnInset); y++ {
-		for x := 2 * (layout.Pad + a.ov.w - layout.CardSizeBtnInset - layout.CardSizeBtn); x < 2*(layout.Pad+a.ov.w-layout.CardSizeBtnInset); x++ {
-			o := img.PixOffset(x, y)
-			if v := (int(img.Pix[o]) + int(img.Pix[o+1]) + int(img.Pix[o+2])) / 3; v > 150 {
-				bright++
-			}
-		}
-	}
-	if bright == 0 {
-		t.Errorf("nothing brighter than 150 in the size button's area: the resting alpha does not show")
-	}
-}
-
 // TestCardFitsTheScreen: a large card with a long answer on a short
 // screen keeps its text to the room the work area leaves, instead of
 // reaching past the screen's other edge.
@@ -228,5 +238,25 @@ func TestCardFitsTheScreen(t *testing.T) {
 	a.overlaySync()
 	if f := a.ov.frame; f.Y < ovTestArea.Y || f.Y+f.Height > ovTestArea.Y+ovTestArea.Height {
 		t.Errorf("the card's window %+v is not inside the work area %+v", f, ovTestArea)
+	}
+}
+
+// TestClosingTheCardEndsItsResize: a card closed in the middle of a resize
+// leaves no resize behind, so the next card's first frame neither takes the
+// half-dragged size nor saves it as the feature's.
+func TestClosingTheCardEndsItsResize(t *testing.T) {
+	a, _, _ := newTestApp(t)
+	open := func() {
+		a.answer = answerCard{open: true, kind: store.KindRewrite, text: "An answer."}
+		a.overlaySync()
+	}
+	open()
+	w := a.ov.w
+	a.resizeCard(cardEdgeRight, 120, 0)
+	a.closeAnswer()
+	open()
+	a.endCardResize() // the next card's first frame after the press
+	if a.ov.w != w || len(a.settings.Get().Features.CardFrames) != 0 {
+		t.Errorf("after a resize cut short: the card %d wide, want %d; saved %v", a.ov.w, w, a.settings.Get().Features.CardFrames)
 	}
 }

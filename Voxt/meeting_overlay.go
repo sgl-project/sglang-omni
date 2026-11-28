@@ -19,6 +19,7 @@ type meetingOverlayLocalUI struct {
 	list      ui.ListState
 	menu      meetingMenu
 	abandon   bool
+	resizing  bool
 }
 
 type meetingOverlayAnimation struct {
@@ -78,6 +79,9 @@ func meetingOverlayView(
 				if model.ShowExpanded {
 					meetingOverlayExpanded(c, state, actions, local)
 				}
+			}
+			if model.ShowExpanded {
+				cardResizeEdges(c, actions.resizeMeetingCard, actions.endMeetingCardResize, &local.resizing)
 			}
 		})
 	})
@@ -216,32 +220,12 @@ func meetingOverlayProblem(c *ui.Context, message string, short bool) {
 	})
 }
 
-func meetingOverlaySizeButton(c *ui.Context, step int) (next int, clicked bool) {
-	step = min(max(step, 0), len(meetingOvWidths)-1)
-	label, icon, next := i18n.T("Make the card larger"), icons.MaximizeSquareMinimalistic, step+1
-	if next == len(meetingOvWidths) {
-		label, icon, next = i18n.T("Make the card smaller"), icons.MinimizeSquareMinimalistic, 0
-	}
-	button := ui.ButtonBase(c).Absolute().Right(layout.CardSizeBtnInset).Bottom(layout.CardSizeBtnInset).
-		Size(layout.CardSizeBtn, layout.CardSizeBtn).Center().Label(label).Tooltip(label)
-	alpha := float32(0.6)
-	if button.Hovered() {
-		alpha = 0.95
-	}
-	return next, button.Children(func() {
-		ui.Icon(c, icon.Linear).Size(layout.CardSizeBtnIcon, layout.CardSizeBtnIcon).TextColor(ui.RGBA(255, 255, 255, alpha))
-	}).Clicked()
-}
-
 func meetingOverlayExpanded(c *ui.Context, state meetingOverlayViewState, actions meetingOverlayActions, local *meetingOverlayLocalUI) {
 	ui.Box(c).Height(1).Shrink(0).Margin(layout.CardRuleTop, 0, 0, 0).Background(ovCardRule)
 	if local.menu != meetingMenuNone && state.Live {
 		meetingOverlayMenu(c, state, actions, local)
 	} else {
 		meetingOverlayTranscript(c, state.Rows, local)
-	}
-	if next, ok := meetingOverlaySizeButton(c.Key("mt-size"), state.CardSize); ok {
-		actions.setMeetingOverlayCardSize(next)
 	}
 }
 

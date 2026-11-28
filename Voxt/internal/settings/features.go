@@ -58,6 +58,16 @@ type Features struct {
 	// medium, 2 large, 3 fill (layout.CardSizes); each feature its own
 	// (#3644 FB41).
 	CardSizes map[string]int `json:"cardSizes,omitempty"`
+	// CardFrames are the answer card's sizes by feature, as the user
+	// dragged its edges (wall 145): each overrides that feature's
+	// CardSizes until a size is picked on the feature's page.
+	CardFrames map[string]CardFrame `json:"cardFrames,omitempty"`
+}
+
+// CardFrame is a size the user gave the answer card, in points.
+type CardFrame struct {
+	W int `json:"w"`
+	H int `json:"h"`
 }
 
 // The features Features.Hidden can hold, each its page's path without the

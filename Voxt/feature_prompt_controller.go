@@ -108,6 +108,7 @@ func (a *app) savePrompt(feature string) {
 
 func (a *app) setCardSize(feature string, step int) {
 	a.updateSettings(func(settingsValue *settings.Settings) {
+		delete(settingsValue.Features.CardFrames, feature) // the page's size wins over a dragged one
 		if step == 0 {
 			delete(settingsValue.Features.CardSizes, feature)
 			return

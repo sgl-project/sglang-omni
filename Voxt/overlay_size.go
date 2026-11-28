@@ -143,13 +143,22 @@ func sessionOverlayLayoutFor(state *sessionOverlayViewState, input sessionOverla
 			break
 		}
 		width := layout.CardSizes[card.SizeStep].Width(input.WorkArea, input.Overlay.Margin)
+		if card.Frame.W > 0 { // dragged to this size (wall 145)
+			width = min(max(card.Frame.W, layout.AnswerW), layout.CardFillW(input.WorkArea, input.Overlay.Margin))
+		}
 		bodyMax := sessionOverlayCardBodyMax(card, input.WorkArea.Height, input.Overlay.Margin)
 		body, streamHeight, exact := sessionOverlayCardBodyHeight(state.SessionID, card, measureHeight, input.PreviewHeights, bodyMax, input.Memory.StreamHeight, width)
-		model.Width, model.Height, model.Exact, model.StreamHeight = width, layout.CardChrome+sessionCardSessionsHeight(card)+sessionCardAttachmentHeight(card)+body, exact, streamHeight
-		model.CardScrolls = body >= bodyMax
+		chrome := layout.CardChrome + sessionCardSessionsHeight(card) + sessionCardAttachmentHeight(card)
 		if card.Message != "" {
-			model.Height += layout.CardMsgGap + layout.CardMsgH
+			chrome += layout.CardMsgGap + layout.CardMsgH
 		}
+		model.CardScrolls = body >= bodyMax
+		if card.Frame.H > 0 {
+			fixed := min(max(card.Frame.H-chrome, cardResizeBodyMin), bodyMax)
+			model.CardScrolls = body > fixed || model.CardScrolls
+			body = fixed
+		}
+		model.Width, model.Height, model.Exact, model.StreamHeight = width, chrome+body, exact, streamHeight
 	case ovNotice:
 		model.Width, model.Height = layout.NoticeW, layout.PillH
 		if notice := state.Notice; notice != nil {

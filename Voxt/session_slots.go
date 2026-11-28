@@ -143,6 +143,38 @@ func (a *app) newSession() {
 	}
 }
 
+// freshSession gives a new Rewrite conversation a session of its own when
+// the current one has been used (wall 144): each Rewrite shortcut press
+// is a new session, titled after its own instruction, and the last one
+// keeps its card. It is not the user's switch: the use counts stay. undo,
+// nil when nothing changed, goes back and drops the new session, for a
+// start that fails.
+func (a *app) freshSession() (undo func()) {
+	n := a.slotIndex(a.slot)
+	if !a.prefs.Features.SessionsOn || n < 0 {
+		return nil
+	}
+	if p := a.slots[n]; p.title == "" && p.name == "" && !a.answer.open {
+		return nil // still new: the conversation starts here
+	}
+	prev := a.slot
+	a.slotSeq++
+	id := a.slotSeq
+	a.slots = append(a.slots, parkedSlot{id: id})
+	if a.switchSlot(id); a.slot != id {
+		a.slots = a.slots[:len(a.slots)-1] // a recording or a paste holds the session
+		return nil
+	}
+	return func() {
+		if a.slot != id {
+			return
+		}
+		if a.switchSlot(prev); a.slot == prev {
+			a.slots = slices.DeleteFunc(a.slots, func(p parkedSlot) bool { return p.id == id })
+		}
+	}
+}
+
 // deleteSession removes session id with its cards (the session row's
 // "×"). The current one leaves for its neighbour, the last one for a new
 // empty session; an answer of its own still streaming is cancelled. It

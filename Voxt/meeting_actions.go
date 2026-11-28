@@ -39,6 +39,9 @@ type meetingOverlayActions interface {
 	copyLiveMeetingTranscript()
 	toggleMeetingMenu(menu meetingMenu)
 	setMeetingOverlayCollapsed(collapsed bool)
-	setMeetingOverlayCardSize(size int)
+	// resizeMeetingCard follows a press on the card's edges, and
+	// endMeetingCardResize saves the size when it lets go (card.go).
+	resizeMeetingCard(edges uint8, dx, dy float32)
+	endMeetingCardResize()
 	requestMeetingDiscard()
 }

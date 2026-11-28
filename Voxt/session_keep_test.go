@@ -10,6 +10,7 @@ import (
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/helpertest"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
@@ -123,9 +124,16 @@ func TestSessionsSurviveRestart(t *testing.T) {
 	if labels, _ := menuLabels(a); labels[2] != "2 My haiku*" {
 		t.Fatalf("menu after the switch: %q", labels)
 	}
-	// A follow-up continues the restored conversation; a new session
-	// gets the next free number.
-	rewriteSaid(t, a, tr, a.answer.target, "shorter", "three")
+	// The card's Continue follows up the restored conversation (the
+	// shortcut would start a new session); a new session gets the next
+	// free number.
+	tr.setText("shorter")
+	if !a.followUpAnswer("") {
+		t.Fatalf("Continue did nothing: %+v", a.answer)
+	}
+	a.pump("the follow-up's audio", func() bool { return a.sess.State == session.Recording && len(a.sess.Levels) >= 5 })
+	a.stopSession()
+	a.pump("the follow-up's answer", func() bool { return a.sess.State.Ended() && a.answer.text == "three" })
 	if len(a.answer.turns) != 2 {
 		t.Fatalf("follow-up: %d turns", len(a.answer.turns))
 	}
@@ -169,6 +177,38 @@ func TestSessionsEndWithHistoryOff(t *testing.T) {
 	}
 }
 
+// TestSessionHistoryToggleRefreshesEmptyCard: the visible empty card
+// redraws when Keep a history changes in either direction.
+func TestSessionHistoryToggleRefreshesEmptyCard(t *testing.T) {
+	for _, test := range []struct {
+		name        string
+		keepHistory bool
+	}{{"off", true}, {"on", false}} {
+		t.Run(test.name, func(t *testing.T) {
+			a, _ := keptApp(t, t.TempDir(), "", &fakeChat{}, "", test.keepHistory)
+			a.newSession()
+			shownText := func() string {
+				card := a.ov.projection.view.Card
+				if card == nil || len(card.Blocks) == 0 {
+					return ""
+				}
+				return card.Blocks[0].Text
+			}
+			const hint = "History is off, so sessions end when Voxt quits."
+			if got := strings.Contains(shownText(), hint); got == test.keepHistory {
+				t.Fatalf("initial empty card: history=%v, text %q", test.keepHistory, shownText())
+			}
+
+			next := !test.keepHistory
+			a.updateSettings(func(s *settings.Settings) { s.Privacy.KeepHistory = next })
+			a.pump("the history setting", func() bool { return (savedDoc(t, a) != "") == next })
+			if got := strings.Contains(shownText(), hint); got == next {
+				t.Fatalf("empty card after history=%v: text %q", next, shownText())
+			}
+		})
+	}
+}
+
 // TestClearHistoryEndsSessions: the other sessions' cards are history,
 // so Clear history leaves only the current session, untitled.
 func TestClearHistoryEndsSessions(t *testing.T) {
@@ -184,7 +224,7 @@ func TestClearHistoryEndsSessions(t *testing.T) {
 // TestSessionPillMark: the recording bar names the session only while
 // there are two or more.
 func TestSessionPillMark(t *testing.T) {
-	if got := sessionMarked(2, "Mail"); got != "#2 · Mail" {
+	if got := sessionMarked(2, "Mail"); got != "Session 2 · Mail" {
 		t.Fatalf("marked: %q", got)
 	}
 	if got := sessionMarked(0, "Mail"); got != "Mail" {

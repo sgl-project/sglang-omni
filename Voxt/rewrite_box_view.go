@@ -30,6 +30,7 @@ type rewriteBoxLocalUI struct {
 	expandedText  map[string]bool
 	previewImage  int
 	addOpen       bool
+	resizing      bool // a resize handle is held
 	editorID      int
 	editorStart   int
 	editorEnd     int
@@ -109,9 +110,6 @@ func rewriteBoxView(context *ui.Context, state rewriteBoxViewState, actions rewr
 				} else {
 					cardIconButton(context.Key("box-insert-off"), i18n.T("Insert"), "", icons.Pen, false)
 					cardIconButton(context.Key("box-copy-off"), i18n.T("Copy"), "", icons.Copy, false)
-				}
-				if label, icon := sizeStepLabel(state.SizeStep); cardIconButton(context.Key("box-size"), label, label, icon, true) {
-					actions.cycleSize()
 				}
 				if cardIconButton(context.Key("box-close"), i18n.T("Close"), "", icons.Close, true) {
 					actions.close()
@@ -263,6 +261,7 @@ func rewriteBoxView(context *ui.Context, state rewriteBoxViewState, actions rewr
 					actions.send()
 				}
 			})
+			cardResizeEdges(context, actions.resize, actions.endResize, &local.resizing)
 		})
 	})
 	actions.textChanged(local.text)
