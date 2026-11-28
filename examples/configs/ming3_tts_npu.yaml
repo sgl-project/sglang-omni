@@ -11,6 +11,9 @@ name: ming3-tts
 stages:
   tts_engine:
     gpu: 0
+    factory:
+      # The Ascend kernels make the fused flow head bit-exact, so keep it on.
+      enable_fused_flow_head: true
     engine:
       attention_backend: ascend
       sampling_backend: pytorch
@@ -22,6 +25,8 @@ stages:
       disable_cuda_graph: false
       disable_prefill_cuda_graph: true
       enable_torch_compile: false
+      # The benchmark runs 16 requests with --cuda-graph-max-bs 64, and the
+      # vocoder shares this device, so the static pool stays at 0.45.
       max_running_requests: 64
       mem_fraction_static: 0.45
   vocoder:

@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from sglang_omni.models.ming3_tts import acoustic, kernels
+from sglang_omni.models.ming3_tts import acoustic, kernels, stages
 
 
 class FakeRotaryEmbedding:
@@ -143,3 +143,15 @@ def test_cfg_solver_step_torch_matches_the_formula(cpu_kernels) -> None:
     torch.testing.assert_close(
         without_noise, sample + drift * step_size, rtol=1e-5, atol=1e-6
     )
+
+
+def test_fused_flow_head_gate(monkeypatch) -> None:
+    npu_platform(monkeypatch, stages)
+    assert stages.fused_flow_head_enabled(True, dense=False) is True
+    assert stages.fused_flow_head_enabled(True, dense=True) is True
+    assert stages.fused_flow_head_enabled(False, dense=True) is False
+
+    monkeypatch.setattr(stages, "current_platform", CpuPlatform())
+    assert stages.fused_flow_head_enabled(True, dense=True) is True
+    assert stages.fused_flow_head_enabled(True, dense=False) is False
+    assert stages.fused_flow_head_enabled(False, dense=True) is False

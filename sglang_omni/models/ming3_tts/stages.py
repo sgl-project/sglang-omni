@@ -60,6 +60,7 @@ from sglang_omni.models.ming3_tts.sglang_model import (
 from sglang_omni.models.ming3_tts.vocoder import create_vocoder_executor
 from sglang_omni.modules.ming_audio.flow.aggregator import Aggregator
 from sglang_omni.modules.ming_audio.vae.modeling_audio_vae import AudioVAE
+from sglang_omni.platforms import current_platform
 from sglang_omni.proto.request import StagePayload
 from sglang_omni.scheduling.bootstrap import create_sglang_infrastructure
 from sglang_omni.scheduling.generation_batch_policy import (
@@ -537,6 +538,11 @@ def create_preprocessing_executor(
     )
 
 
+def fused_flow_head_enabled(requested: bool, dense: bool) -> bool:
+    """The fused head is validated for the dense checkpoint on CUDA; Ascend runs both."""
+    return requested and (dense or current_platform.is_npu())
+
+
 def create_tts_engine_executor(
     model_path: str,
     *,
@@ -764,7 +770,8 @@ def create_tts_engine_executor(
         SGLangOutputProcessor(),
         stop_policy,
         acoustic_graph_max_batch_size,
-        enable_fused_flow_head=enable_fused_flow_head and dense,
+        # note (guomangmang): Ascend matches the module path, so MoE fuses too.
+        enable_fused_flow_head=fused_flow_head_enabled(enable_fused_flow_head, dense),
     )
     return OmniScheduler(
         tp_worker=worker,
