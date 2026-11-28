@@ -119,6 +119,32 @@ func TestCardResizesFromItsEdges(t *testing.T) {
 	}
 }
 
+// TestCardLeftEdgeResizeIsNoWindowDrag: a left edge dragged fast moves the
+// window before the window server reports it there, with the button down.
+// That move is the resize's own, not the user dragging the card: the right
+// edge stays and the drag goes on.
+func TestCardLeftEdgeResizeIsNoWindowDrag(t *testing.T) {
+	a, _, _ := newTestApp(t)
+	a.answer = answerCard{open: true, kind: store.KindRewrite, text: strings.Repeat("A goroutine is a lightweight thread. ", 6)}
+	a.overlaySync()
+	start, w := a.ov.frame, a.ov.w
+	previousBounds, previousDown := overlayWindowBounds, overlayPointerDown
+	overlayWindowBounds = func(*mygo.Window, bool) mygo.Rectangle { return start } // trails the resize
+	overlayPointerDown = func() bool { return true }
+	t.Cleanup(func() { overlayWindowBounds, overlayPointerDown = previousBounds, previousDown })
+	a.ov.win = new(mygo.Window) // stands in for the window, which a test does not draw
+	t.Cleanup(func() { a.ov.win = nil })
+
+	a.resizeCard(cardEdgeLeft, -40, 0)
+	a.resizeCard(cardEdgeLeft, -40, 0)
+	if a.ov.dragging || a.ov.w != w+80 {
+		t.Fatalf("dragging %v, the card %d wide, want a resize to %d", a.ov.dragging, a.ov.w, w+80)
+	}
+	if right := a.ov.frame.X + a.ov.frame.Width; right != start.X+start.Width {
+		t.Errorf("the right edge went to %d from %d", right, start.X+start.Width)
+	}
+}
+
 // TestCardFillSize: the fill size takes the width the work area leaves
 // for the card, never less than the large card, the card's window
 // stays inside the work area, and a rendered fill card passes the ink
