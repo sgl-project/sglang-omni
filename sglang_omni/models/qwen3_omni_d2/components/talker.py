@@ -26,7 +26,9 @@ CODEC_REPETITION_PENALTY = 1.1
 RESIDUAL_TOP_P = 0.8
 
 
-def sample(logits: torch.Tensor, top_p: float) -> torch.Tensor:
+def sample(
+    logits: torch.Tensor, top_p: float, generator: torch.Generator
+) -> torch.Tensor:
     """Temperature, top-k and nucleus sampling in the logits' own dtype."""
     scaled = logits / CODEC_TEMPERATURE
     cutoff = torch.topk(scaled, CODEC_TOP_K, dim=-1).values[..., -1:]
@@ -40,7 +42,9 @@ def sample(logits: torch.Tensor, top_p: float) -> torch.Tensor:
         )
     else:
         pass
-    return torch.multinomial(torch.softmax(scaled, dim=-1), num_samples=1)[..., 0]
+    return torch.multinomial(
+        torch.softmax(scaled, dim=-1), num_samples=1, generator=generator
+    )[..., 0]
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -55,8 +59,14 @@ class TalkerFrame:
 class Qwen3OmniD2Talker:
     """One Talker token per native frame over a fixed cache, then the CodePredictor's residual books."""
 
-    def __init__(self, model: Qwen3OmniD2Model, capacity_frames: int) -> None:
+    def __init__(
+        self,
+        model: Qwen3OmniD2Model,
+        capacity_frames: int,
+        generator: torch.Generator,
+    ) -> None:
         self.model = model
+        self.generator = generator
         talker = model.talker
         with torch.autocast("cuda", dtype=torch.bfloat16):
             self.speaker_prefix = talker.text_projection(
@@ -201,7 +211,7 @@ class Qwen3OmniD2Talker:
             )
         else:
             pass
-        code = sample(logits, top_p=1.0)
+        code = sample(logits, top_p=1.0, generator=self.generator)
         if int(code.item()) == model.codec_eos_id:
             codes = self.silence_codes.clone()
             codes[0] = model.codec_eos_id
@@ -219,7 +229,7 @@ class Qwen3OmniD2Talker:
         for group, head in enumerate(predictor.lm_head, start=1):
             with torch.autocast("cuda", dtype=torch.bfloat16):
                 logits = head(predictor_hidden)[..., :CODEBOOK_SIZE]
-            code = sample(logits, top_p=RESIDUAL_TOP_P)
+            code = sample(logits, top_p=RESIDUAL_TOP_P, generator=self.generator)
             codes.append(code)
             if group < CODEBOOKS - 1:
                 predictor_hidden = self.predictor_step.replay(

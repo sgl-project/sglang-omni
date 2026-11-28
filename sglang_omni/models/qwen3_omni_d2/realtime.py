@@ -6,9 +6,9 @@ from collections.abc import Iterator
 from sglang_omni.client.client import Client
 from sglang_omni.models.qwen3_omni_d2.config import (
     INPUT_SAMPLE_RATE_HZ,
-    MAX_SESSIONS,
     NATIVE_FRAME_MS,
     OUTPUT_SAMPLE_RATE_HZ,
+    Qwen3OmniD2FactoryArgs,
     Qwen3OmniD2PipelineConfig,
 )
 from sglang_omni.models.qwen3_omni_d2.session import Qwen3OmniD2Frame
@@ -93,6 +93,8 @@ class Qwen3OmniD2OutputConverter:
 def create_realtime_deployment(
     client: Client, pipeline_config: Qwen3OmniD2PipelineConfig
 ) -> RealtimeDeployment:
+    factory = pipeline_config.stage_named("duplex").factory
+    assert isinstance(factory, Qwen3OmniD2FactoryArgs)
     return RealtimeDeployment(
         capabilities=Capabilities(
             input_sample_rate_hz=INPUT_SAMPLE_RATE_HZ,
@@ -111,5 +113,5 @@ def create_realtime_deployment(
             atomic_consumption=True,
         ),
         limits=runtime_limits_for_pipeline(pipeline_config),
-        max_connections=MAX_SESSIONS,
+        max_connections=factory.max_sessions,
     )

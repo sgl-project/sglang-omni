@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The resident Qwen3-Omni D2 model and its captured graphs, serving one conversation at a time."""
+"""One resident Qwen3-Omni D2 model with private fixed-cache conversation slots."""
 
 import logging
 from collections.abc import Iterator
@@ -20,6 +20,7 @@ from sglang_omni.models.qwen3_omni_d2.components.model import (
 from sglang_omni.models.qwen3_omni_d2.components.thinker import THINKER_TOKENS_PER_FRAME
 from sglang_omni.models.qwen3_omni_d2.config import (
     INPUT_BYTES_PER_FRAME,
+    MAX_SESSIONS,
     NATIVE_FRAME_MS,
     Qwen3OmniD2Language,
 )
@@ -55,7 +56,7 @@ def inference_scope(device: torch.device) -> Iterator[None]:
 
 
 class Qwen3OmniD2Runtime:
-    """Load the release once; each conversation reuses the same fixed caches and graphs."""
+    """Share released weights; each slot owns its caches, graphs and audio history."""
 
     def __init__(
         self,
@@ -64,7 +65,13 @@ class Qwen3OmniD2Runtime:
         kv_budget: int,
         seed: int,
         language: Qwen3OmniD2Language,
+        *,
+        max_sessions: int = MAX_SESSIONS,
     ) -> None:
+        if max_sessions < 1:
+            raise ValueError("D2 needs at least one conversation slot")
+        else:
+            pass
         self.device = torch.device(device)
         with inference_scope(self.device):
             model = load_release_model(resolve_release(model_path), self.device)
@@ -90,12 +97,15 @@ class Qwen3OmniD2Runtime:
                 )
             else:
                 opening = None
-            self.session = Qwen3OmniD2Session(
-                model, capacity_frames, prompt_token_ids, seed, opening
+            self.sessions: tuple[Qwen3OmniD2Session, ...] = tuple(
+                Qwen3OmniD2Session(
+                    model, capacity_frames, prompt_token_ids, seed, opening
+                )
+                for _ in range(max_sessions)
             )
         logger.info(
             f"Qwen3-Omni D2 ready: {self.max_frames} frames of {NATIVE_FRAME_MS} ms "
-            f"per conversation, language={language}"
+            f"per conversation, language={language}, slots={max_sessions}"
         )
 
     def warm_up(self) -> None:
@@ -104,22 +114,24 @@ class Qwen3OmniD2Runtime:
         Each startup frame attends over a new history length, and the first
         use of every length is several times slower than later ones.
         """
-        startup_frames = self.session.audio_encoders[0].past_token_limit + 2
+        startup_frames = self.sessions[0].audio_encoders[0].past_token_limit + 2
         silence = bytes(INPUT_BYTES_PER_FRAME)
-        self.open_session()
-        for _ in range(min(startup_frames, self.max_frames)):
-            self.step(silence)
+        for slot in range(len(self.sessions)):
+            self.open_session(slot)
+            for _ in range(min(startup_frames, self.max_frames)):
+                self.step(silence, slot=slot)
 
-    def open_session(self) -> None:
+    def open_session(self, slot: int = 0) -> None:
         with inference_scope(self.device):
-            self.session.reset()
+            self.sessions[slot].reset()
 
-    def step(self, pcm16: bytes) -> Qwen3OmniD2Frame:
+    def step(self, pcm16: bytes, *, slot: int = 0) -> Qwen3OmniD2Frame:
         """Advance one 80 ms frame; the fixed Thinker cache bounds the conversation length."""
-        if self.session.frames >= self.max_frames:
+        session = self.sessions[slot]
+        if session.frames >= self.max_frames:
             raise ContextExhaustedError(
                 f"{ContextExhaustedError.CODE}: D2 session reached its fixed context limit"
             )
         else:
             with inference_scope(self.device):
-                return self.session.step(pcm16)
+                return session.step(pcm16)

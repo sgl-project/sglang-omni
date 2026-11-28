@@ -32,6 +32,7 @@ from sglang_omni.proto.session import (
     SessionOperationKind,
     TimedChunk,
 )
+from sglang_omni.proto.streams import PCM16
 from sglang_omni.scheduling.session import SessionScheduler
 from sglang_omni.serve.realtime.output import (
     AudioDelta,
@@ -114,7 +115,7 @@ def test_interrupt_keeps_queued_audio_and_eos_ends_on_the_padded_frame(
             eos=index == 3,
         )
         emitted.extend(submit(stage, identity, "append", chunk))
-    assert runtime.step.call_args_list == [call(pcm16) for pcm16 in inputs]
+    assert runtime.step.call_args_list == [call(pcm16, slot=0) for pcm16 in inputs]
     assert [(frame.t_start_ms, frame.duration_ms, frame.eos) for frame in emitted] == [
         (0, 80, False),
         (80, 80, False),
@@ -217,3 +218,43 @@ def test_failed_unit_releases_capacity_for_a_fresh_conversation(tmp_path: Path) 
     assert isinstance(second[-1], ResponseFinished) and second[-1].text == "fresh"
     submit(stage, reopened, "close")
     assert runtime.open_session.call_count == 2
+
+
+def test_two_conversations_keep_their_slots_when_one_fails_and_reopens() -> None:
+    runtime = Mock(spec=Qwen3OmniD2Runtime)
+    stage = SessionScheduler(
+        Qwen3OmniD2SessionHooks(runtime, max_sessions=2),
+        max_open_sessions=2,
+        max_concurrency=1,
+    )
+    first = SessionIdentity("first", 1)
+    second = SessionIdentity("second", 1)
+    reopened = SessionIdentity("first", 2)
+    third = SessionIdentity("third", 1)
+    submit(stage, first, "open")
+    submit(stage, second, "open")
+    with pytest.raises(QueueFullError):
+        submit(stage, third, "open")
+    runtime.step.return_value = playback(0, "answer")
+    first_pcm16 = bytes([1, 0]) * (INPUT_BYTES_PER_FRAME // 2)
+    second_pcm16 = bytes([2, 0]) * (INPUT_BYTES_PER_FRAME // 2)
+    submit(stage, first, "append", TimedChunk("audio", 0, 80, 0, first_pcm16, PCM16))
+    submit(stage, second, "append", TimedChunk("audio", 0, 80, 0, second_pcm16, PCM16))
+    with pytest.raises(ValueError, match="input bytes per 80 ms frame"):
+        submit(stage, first, "append", TimedChunk("audio", 80, 1, 1, bytes(32), PCM16))
+    submit(stage, reopened, "open")
+    submit(stage, second, "append", TimedChunk("audio", 80, 80, 1, second_pcm16, PCM16))
+    submit(stage, reopened, "append", TimedChunk("audio", 0, 80, 0, first_pcm16, PCM16))
+    with pytest.raises(QueueFullError):
+        submit(stage, third, "open")
+    submit(stage, second, "close")
+    submit(stage, third, "open")
+    assert runtime.open_session.call_args_list == [call(0), call(1), call(0), call(1)]
+    assert runtime.step.call_args_list == [
+        call(first_pcm16, slot=0),
+        call(second_pcm16, slot=1),
+        call(second_pcm16, slot=1),
+        call(first_pcm16, slot=0),
+    ]
+    submit(stage, reopened, "close")
+    submit(stage, third, "close")

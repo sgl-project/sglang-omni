@@ -22,6 +22,7 @@ Qwen3OmniD2Language = Literal["zh", "auto"]
 class Qwen3OmniD2FactoryArgs(FactoryArgs):
     kv_budget: int = Field(default=2048, ge=128)
     seed: int = 1337
+    max_sessions: int = Field(default=MAX_SESSIONS, ge=1)
 
 
 class Qwen3OmniD2StageConfig(StageConfig):

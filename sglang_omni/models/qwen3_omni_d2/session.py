@@ -49,6 +49,7 @@ class Qwen3OmniD2Session:
     ) -> None:
         self.model = model
         self.seed = seed
+        self.generator: torch.Generator = torch.Generator(device=model.device)
         self.audio_encoders = [
             Qwen3OmniD2AudioEncoder(
                 model.audio_tower,
@@ -61,13 +62,13 @@ class Qwen3OmniD2Session:
         self.thinker = Qwen3OmniD2Thinker(
             model, capacity_frames, prompt_token_ids, opening
         )
-        self.talker = Qwen3OmniD2Talker(model, capacity_frames)
+        self.talker = Qwen3OmniD2Talker(model, capacity_frames, self.generator)
         self.code2wav = Qwen3OmniD2Code2Wav(model.code2wav, capacity_frames)
         self.reset()
 
     def reset(self) -> None:
         """Start a conversation: same seed, system prompt and speaker, empty history."""
-        torch.manual_seed(self.seed)
+        self.generator.manual_seed(self.seed)
         for audio_encoder in self.audio_encoders:
             audio_encoder.reset()
         self.thinker.reset()

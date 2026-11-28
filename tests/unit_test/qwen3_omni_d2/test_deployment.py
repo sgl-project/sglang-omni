@@ -13,7 +13,10 @@ from typer.testing import CliRunner
 from sglang_omni.cli import app
 from sglang_omni.client.client import Client
 from sglang_omni.config.manager import ConfigManager
-from sglang_omni.config.runtime import resolve_stage_factory_kwargs
+from sglang_omni.config.runtime import (
+    resolve_stage_factory_args,
+    resolve_stage_factory_kwargs,
+)
 from sglang_omni.models.qwen3_omni_d2.config import Qwen3OmniD2PipelineConfig
 from sglang_omni.models.qwen3_omni_d2.runtime import Qwen3OmniD2Runtime
 from sglang_omni.models.qwen3_omni_d2.stages import create_scheduler
@@ -95,6 +98,34 @@ def test_manifest_selects_the_80ms_realtime_session(tmp_path: Path) -> None:
             rejection = websocket.receive_json()
             assert rejection["type"] == "error"
             assert rejection["error"]["code"] == "not_applicable"
+
+
+def test_slot_capacity_reaches_both_the_runtime_factory_and_realtime_admission(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "d2.json").write_text(
+        json.dumps({"format": "d2.release.v1", "family": "qwen", "latency_ms": 80})
+    )
+    launch = Mock()
+    monkeypatch.setattr("sglang_omni.cli.serve.launch_server", launch)
+    result = CliRunner().invoke(
+        app,
+        [
+            "serve",
+            "--model-path",
+            str(tmp_path),
+            "--enable-realtime",
+            "--duplex.factory.max_sessions=2",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    config = launch.call_args.args[0]
+    kwargs = resolve_stage_factory_args(config.stage_named("duplex"), config)
+    assert kwargs["max_sessions"] == 2
+    deployment = import_string(config.realtime_deployment_factory)(
+        Client(Mock()), config
+    )
+    assert deployment.max_connections == 2
 
 
 @pytest.mark.parametrize(

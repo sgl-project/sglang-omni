@@ -25,15 +25,22 @@ from sglang_omni.utils.hf import is_qwen_d2_release
 
 
 class Qwen3OmniD2SessionHooks(SessionHooks):
-    def __init__(self, runtime: Qwen3OmniD2Runtime) -> None:
+    def __init__(
+        self, runtime: Qwen3OmniD2Runtime, max_sessions: int = MAX_SESSIONS
+    ) -> None:
         self.runtime = runtime
+        self.session_slots: dict[SessionIdentity, int] = {}
+        self.available_slots: list[int] = list(reversed(range(max_sessions)))
 
     def warm_up_serving_thread(self) -> None:
         """Replay a silent conversation on the serving thread before admitting a caller."""
         self.runtime.warm_up()
 
     def open(self, session_identity: SessionIdentity, request: OmniRequest) -> None:
-        self.runtime.open_session()
+        slot = self.available_slots[-1]
+        self.runtime.open_session(slot)
+        self.available_slots.pop()
+        self.session_slots[session_identity] = slot
 
     def append(
         self, chunk: TimedChunk, payload: StagePayload, context: SessionContext
@@ -51,7 +58,9 @@ class Qwen3OmniD2SessionHooks(SessionHooks):
                 f"Qwen3-Omni D2 expects {INPUT_BYTES_PER_FRAME} input bytes per {NATIVE_FRAME_MS} ms frame"
             )
         else:
-            frame = self.runtime.step(chunk.payload)
+            frame = self.runtime.step(
+                chunk.payload, slot=self.session_slots[context.session_identity]
+            )
             context.emit(
                 TimedChunk(
                     modality=AUDIO,
@@ -67,7 +76,12 @@ class Qwen3OmniD2SessionHooks(SessionHooks):
         return payload
 
     def close(self, session_identity: SessionIdentity) -> None:
-        """Nothing outlives a conversation: the next open resets the fixed caches."""
+        """Release only this generation's slot; the next open resets its private state."""
+        slot = self.session_slots.pop(session_identity, None)
+        if slot is not None:
+            self.available_slots.append(slot)
+        else:
+            pass
 
 
 def create_scheduler(
@@ -76,6 +90,7 @@ def create_scheduler(
     kv_budget: int,
     seed: int,
     language: Qwen3OmniD2Language,
+    max_sessions: int = MAX_SESSIONS,
     device: str | None = None,
     gpu_id: int | None = None,
 ) -> SessionScheduler:
@@ -89,9 +104,10 @@ def create_scheduler(
             kv_budget=kv_budget,
             seed=seed,
             language=language,
+            max_sessions=max_sessions,
         )
         return SessionScheduler(
-            Qwen3OmniD2SessionHooks(runtime),
-            max_open_sessions=MAX_SESSIONS,
+            Qwen3OmniD2SessionHooks(runtime, max_sessions),
+            max_open_sessions=max_sessions,
             max_concurrency=1,
         )
