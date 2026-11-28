@@ -45,6 +45,14 @@ async def warmup(api_base: str) -> None:
             return
         else:
             pass
+        if "video" in capabilities["output_modalities"]:
+            logger.info(
+                "Skipping warmup: it sends one camera frame, and a deployment "
+                "that answers with video takes every frame of a unit"
+            )
+            return
+        else:
+            pass
         input_rate_hz = capabilities["input_audio_format"]["rate"]
         divisor = math.gcd(REFERENCE_SAMPLE_RATE_HZ, input_rate_hz)
         input_rate_samples = resample_poly(

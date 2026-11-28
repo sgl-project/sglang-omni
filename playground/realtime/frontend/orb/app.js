@@ -21,7 +21,7 @@ const STOPPED_HOLD_MS = 2000;
 const MODEL_HOLD_MS = 700;
 const MIC_HOLD_MS = 400;
 
-const ids = ["brandName", "statusPill", "statusText", "transcriptBtn", "traceBtn", "themeBtn", "warning", "selfView", "cameraPreview", "frameCount", "orb", "orbCanvas", "statusLine", "caption", "note", "startBtn", "dock", "cameraBtn", "cameraOn", "cameraOff", "muteBtn", "micOn", "micOff", "interruptBtn", "endBtn", "hint", "sheet", "sheetClose", "transcript", "settingsBtn", "settingsPanel", "settingsClose", "settingsForm", "settingsLocked", "presetRow", "setPreset", "setPrompt", "voiceRow", "setVoice", "voicePreview", "voiceInfo", "voiceFile", "voiceNameRow", "setVoiceName", "outputRow", "setOutput", "setMic", "turnRow", "setTurnType", "silenceRow", "setSilence", "eagernessRow", "setEagerness", "advanced", "greedyRow", "setGreedy", "samplingFields", "sliceRow", "setSlices", "settingsReset"];
+const ids = ["brandName", "statusPill", "statusText", "transcriptBtn", "traceBtn", "themeBtn", "warning", "selfView", "cameraPreview", "frameCount", "agentVideo", "orb", "orbCanvas", "statusLine", "caption", "note", "startBtn", "dock", "cameraBtn", "cameraOn", "cameraOff", "muteBtn", "micOn", "micOff", "interruptBtn", "endBtn", "hint", "sheet", "sheetClose", "transcript", "settingsBtn", "settingsPanel", "settingsClose", "settingsForm", "settingsLocked", "presetRow", "setPreset", "setPrompt", "voiceRow", "setVoice", "voicePreview", "voiceInfo", "voiceFile", "voiceNameRow", "setVoiceName", "outputRow", "setOutput", "setMic", "turnRow", "setTurnType", "silenceRow", "setSilence", "eagernessRow", "setEagerness", "advanced", "greedyRow", "setGreedy", "samplingFields", "sliceRow", "setSlices", "settingsReset"];
 const ui = Object.fromEntries(ids.map((id) => [id, document.getElementById(id)]));
 
 function wsUrl() {
@@ -71,6 +71,9 @@ let lastSpokeAt = 0;
 let lastModelLoudAt = -Infinity;
 let lastMicLoudAt = -Infinity;
 let warnTimer = null;
+// Generated frames are shown at outputOffsetMs + their output time; the first waits out the audio's jitter buffer.
+let outputOffsetMs = null;
+const videoTimers = new Set();
 // The camera is offered only when the server declares image input in
 // session.updated; window.DEMO_CAMERA = false hides it even then.
 const OFFER_CAMERA = window.DEMO_CAMERA !== false;
@@ -140,6 +143,7 @@ function setButtons() {
   ui.cameraOn.hidden = !camera.active;
   ui.cameraOff.hidden = camera.active;
   ui.selfView.hidden = !camera.active;
+  ui.orb.hidden = !ui.agentVideo.hidden;
   settings.lock(call);
 }
 
@@ -312,6 +316,28 @@ async function startCamera() {
   }
 }
 
+function showVideo(src, tStartMs) {
+  const now = performance.now();
+  // A frame that arrives after its time moves the clock instead of being skipped, as the audio's buffer does after an underrun.
+  if (outputOffsetMs === null || outputOffsetMs + tStartMs < now) outputOffsetMs = now + JITTER_MS - tStartMs;
+  const timer = setTimeout(() => {
+    videoTimers.delete(timer);
+    ui.agentVideo.src = src;
+    if (ui.agentVideo.hidden) {
+      ui.agentVideo.hidden = false;
+      setButtons();
+    }
+  }, outputOffsetMs + tStartMs - now);
+  videoTimers.add(timer);
+}
+
+function clearVideo() {
+  videoTimers.forEach((timer) => clearTimeout(timer));
+  videoTimers.clear();
+  outputOffsetMs = null;
+  ui.agentVideo.hidden = true;
+}
+
 function stopCamera() {
   if (session) session.setFrameSource(null);
   camera.stop();
@@ -353,10 +379,15 @@ function configurePlayback(unitMs, turnBased) {
   playbackNode.port.postMessage({ type: "config", initialSamples: samples(jitterMs), maxJitterSamples: samples(maxJitterMs), maxSamples: samples(maxMs), keepSamples: samples(keepMs), catchUp, nativeUnitSamples, turnBased });
 }
 
-function pcm16ToFloat(bytes, sourceRate, targetRate) {
+// Interleaved channels are averaged, since playback is mono.
+function pcm16ToFloat(bytes, sourceRate, targetRate, channels = 1) {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const source = new Float32Array(bytes.byteLength >> 1);
-  for (let index = 0; index < source.length; index += 1) source[index] = view.getInt16(index * 2, true) / 32768;
+  const source = new Float32Array(Math.floor(bytes.byteLength / (2 * channels)));
+  for (let index = 0; index < source.length; index += 1) {
+    let sum = 0;
+    for (let channel = 0; channel < channels; channel += 1) sum += view.getInt16((index * channels + channel) * 2, true);
+    source[index] = sum / channels / 32768;
+  }
   if (targetRate === sourceRate || source.length < 2) return source;
   const target = new Float32Array(Math.max(1, Math.round(source.length * targetRate / sourceRate)));
   const ratio = sourceRate / targetRate;
@@ -396,13 +427,14 @@ function sessionListeners(activeSession) {
         node.port.postMessage({ type: "reset", generation });
       }
       setButtons();
-      // One tap starts everything: the microphone follows the grant.
+      // One tap starts everything: the microphone follows the grant, and so does the camera where every unit needs frames.
       startMic().catch((error) => warn(`Microphone: ${error.message}`, true));
+      if (activeSession.image && activeSession.image.framesPerUnit) startCamera().catch((error) => warn(`Camera: ${error.message}`, true));
     },
     audio: ({ bytes, responseId }) => {
       if (!playbackNode) return;
       awaitingAudio = false;
-      const samples = pcm16ToFloat(bytes, activeSession.outputRate, playbackContext.sampleRate);
+      const samples = pcm16ToFloat(bytes, activeSession.outputRate, playbackContext.sampleRate, activeSession.outputChannels);
       if (mutedResponse) {
         // Note (ruoyu): A new response id is no proof of a new answer, a stopped model can continue the old one under it; only the user's next utterance lifts the mute, the server's speech_started where it has turn detection, the microphone's own level on a native model.
         if (!spokeSinceMute(activeSession)) return;
@@ -429,6 +461,9 @@ function sessionListeners(activeSession) {
       renderTranscript();
     },
     text: renderTranscript,
+    video: ({ src, tStartMs }) => {
+      if (session === activeSession && tStartMs !== null) showVideo(src, tStartMs);
+    },
     unit: (unit) => {
       // The model stopped talking (a unit without audio): what is still queued was
       // generated before that decision, keep at most one unit of it.
@@ -453,6 +488,7 @@ async function connect() {
   mutedAt = -Infinity;
   stoppedAt = -Infinity;
   session = null;
+  clearVideo();
   renderTranscript();
   warn("");
   if (playbackNode) playbackNode.port.postMessage({ type: "reset", generation: ++playbackGeneration });
@@ -500,6 +536,7 @@ async function connect() {
       socket = null;
       await stopInput();
       stopCamera();
+      clearVideo();
       if (CLOSE_MESSAGES[event.code]) warn(CLOSE_MESSAGES[event.code], true);
       if (event.code === 4429) remoteBusy = true;
       if (playbackNode) playbackNode.port.postMessage({ type: "reset", generation: ++playbackGeneration });

@@ -515,3 +515,46 @@ test("a stop's mute does not carry into the next session", async () => {
   assert.equal(playback.messages.filter((message) => message.type === "push").length, 2);
   assert.notEqual(app.run("mood(0, 0, performance.now()).line"), "Muted until you speak");
 });
+
+test("a video deployment gets every frame of a unit before the audio that completes it, and its frames are shown", async () => {
+  const sent = [];
+  const shown = [];
+  const session = new DuplexSession({ transport: (event) => sent.push(event), now: () => 0, listeners: { video: (frame) => shown.push(frame) } });
+  const unitSamples = { numerator: 34000, denominator: 3 };
+  await session.handle({ type: "session.created", session: { id: "duo" } });
+  await session.handle({ type: "session.updated", session: { sglang: { granted: {
+    interaction: "native",
+    input_audio_format: { type: "audio/pcm", rate: 16000 },
+    input_modalities: ["audio", "image"],
+    output_modalities: ["audio", "video"],
+    native_unit_ms: 708,
+    native_unit_samples: unitSamples,
+    input_image_format: { types: ["image/jpeg"], max_bytes: 524288, max_frames_per_unit: 17, max_slice_nums: 1 },
+  } } } });
+  session.setFrameSource(async () => ({ base64: "AA==", bytes: 1 }));
+  for (let packet = 0; packet < 30; packet += 1) {
+    session.pushInput(new Int16Array(1280));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+  const unitStart = (unit) => Math.floor((unit * unitSamples.numerator) / unitSamples.denominator);
+  const unitOf = (sample) => {
+    let unit = 0;
+    while (unitStart(unit + 1) <= sample) unit += 1;
+    return unit;
+  };
+  let frames = 0;
+  let audioSamples = 0;
+  for (const event of sent) {
+    if (event.type === "sglang.input_image.append") {
+      assert.equal(unitOf(Math.floor(event.sglang.t_ms * 16)), Math.floor(frames / 17));
+      frames += 1;
+    } else if (event.type === "input_audio_buffer.append") {
+      audioSamples += 1280;
+      assert.ok(frames >= 17 * unitOf(audioSamples), `audio up to sample ${audioSamples} sent after ${frames} frames`);
+    }
+  }
+  assert.ok(frames >= 3 * 17 && audioSamples >= 3 * 11333);
+
+  await session.handle({ type: "sglang.response.video.delta", delta: "AA==", format: "image/jpeg", sglang: { media_time: { t_start_ms: 1000 / 24, duration_ms: 1000 / 24 } } });
+  assert.deepEqual(shown, [{ src: "data:image/jpeg;base64,AA==", tStartMs: 1000 / 24 }]);
+});
