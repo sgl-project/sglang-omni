@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import os
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 
 import pytest
@@ -134,6 +136,60 @@ def test_talker_stage_defaults_breakable_prefill_graphs_on_nvidia(
     assert built["scheduler"]["enable_async_decode"] is (
         True if async_override is None else async_override
     )
+
+
+@pytest.mark.parametrize("load_fails", [False, True])
+def test_talker_removes_its_draft_copy_once_the_draft_has_loaded(
+    monkeypatch: pytest.MonkeyPatch, tmp_path, load_fails: bool
+) -> None:
+    copy = TemporaryDirectory(dir=tmp_path)
+    seen: dict[str, bool] = {}
+
+    def prepare(model_path, overrides, *, session_mode):
+        overrides["speculative_draft_model_path"] = copy.name
+        return 16, copy
+
+    def load(server_args, gpu_id, **kwargs):
+        seen["copy_while_loading"] = os.path.isdir(copy.name)
+        if load_fails:
+            raise RuntimeError("load failed")
+        else:
+            return "scheduler"
+
+    monkeypatch.setattr(current_platform, "is_cuda", lambda: True)
+    monkeypatch.setattr(current_platform, "enable_talker_graph", lambda: True)
+    monkeypatch.setattr(
+        stages, "resolve_concrete_device", lambda device, gpu_id: torch.device("cpu")
+    )
+    monkeypatch.setattr(stages, "register_minicpm_o_hf_config", lambda: None)
+    monkeypatch.setattr(stages, "prepare_talker_draft", prepare)
+    monkeypatch.setattr(
+        stages, "build_sglang_server_args", lambda model_path, context_length, **_: None
+    )
+    monkeypatch.setattr(
+        stages,
+        "resolved_view",
+        lambda server_args: SimpleNamespace(
+            mem_fraction_static=0.5, max_running_requests=32, max_total_tokens=None
+        ),
+    )
+    monkeypatch.setattr(stages, "validate_generation_batch_policy", lambda **_: None)
+    monkeypatch.setattr(stages, "avail_gpu_mem", lambda gpu_id: 0)
+    monkeypatch.setattr(stages, "create_talker_scheduler", load)
+    overrides = {"speculative_algorithm": "DSPARK", "speculative_draft_model_path": "x"}
+
+    if load_fails:
+        with pytest.raises(RuntimeError, match="load failed"):
+            stages.create_sglang_talker_executor_from_config(
+                "model", server_args_overrides=overrides
+            )
+    else:
+        stages.create_sglang_talker_executor_from_config(
+            "model", server_args_overrides=overrides
+        )
+
+    assert seen["copy_while_loading"]
+    assert not os.path.exists(copy.name)
 
 
 @pytest.mark.parametrize("sampling_backend", [None, "flashinfer"])

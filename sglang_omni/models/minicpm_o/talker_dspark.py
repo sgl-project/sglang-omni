@@ -12,11 +12,11 @@ from __future__ import annotations
 
 import json
 import os
-import tempfile
 from collections.abc import Callable, Iterable
+from tempfile import TemporaryDirectory
 
 import torch
-from huggingface_hub import snapshot_download
+from huggingface_hub import hf_hub_download, snapshot_download
 from safetensors import safe_open
 from safetensors.torch import save_file
 from sglang.kernels.ops.speculative.dspark.dspark_accept import (
@@ -90,13 +90,25 @@ LIFTED_DSPARK_FIELDS = (
 )
 
 
-def talker_vocabulary_weights(model_path: str) -> dict[str, torch.Tensor]:
-    """The talker's codec embedding and weight-normed codec head from its checkpoint."""
-    with open(os.path.join(model_path, "model.safetensors.index.json")) as index_file:
+def talker_vocabulary_weights(
+    model_path: str, revision: str | None = None
+) -> dict[str, torch.Tensor]:
+    """The talker's codec embedding and weight-normed codec head from its checkpoint.
+
+    model_path is a checkpoint directory or a Hugging Face model ID read at revision.
+    """
+
+    def checkpoint_file(name: str) -> str:
+        if os.path.isdir(model_path):
+            return os.path.join(model_path, name)
+        else:
+            return hf_hub_download(model_path, name, revision=revision)
+
+    with open(checkpoint_file("model.safetensors.index.json")) as index_file:
         weight_map = json.load(index_file)["weight_map"]
 
     def tensor(name: str) -> torch.Tensor:
-        with safe_open(os.path.join(model_path, weight_map[name]), "pt") as shard:
+        with safe_open(checkpoint_file(weight_map[name]), "pt") as shard:
             return shard.get_tensor(name)
 
     gain = tensor("tts.head_code.0.parametrizations.weight.original0").float()
@@ -110,14 +122,18 @@ def talker_vocabulary_weights(model_path: str) -> dict[str, torch.Tensor]:
 
 
 def materialize_draft_checkpoint(
-    draft_model_path: str, model_path: str, revision: str | None
-) -> tuple[str, int]:
+    draft_model_path: str,
+    model_path: str,
+    revision: str | None,
+    model_revision: str | None = None,
+) -> tuple[TemporaryDirectory[str], int]:
     """Write a loadable copy of a SpecForge DSpark draft for the talker.
 
     The copy names the talker draft class, lifts the DSpark fields SGLang reads to the
     top level, turns off the confidence head (every verify checks a whole block), links
     the draft weights and adds the talker's codec embedding and head, which the draft
-    owns. Returns the copy's path and the draft's block size.
+    owns. Returns the copy, which the caller removes once the draft has loaded, and the
+    draft's block size.
     """
     source_dir = (
         draft_model_path
@@ -138,7 +154,7 @@ def materialize_draft_checkpoint(
         raise ValueError("the MiniCPM-o talker draft supports the vanilla Markov head")
     else:
         pass
-    vocabulary = talker_vocabulary_weights(model_path)
+    vocabulary = talker_vocabulary_weights(model_path, model_revision)
     vocab_size = int(vocabulary["lm_head.weight"].shape[0])
     if int(config["vocab_size"]) != vocab_size:
         raise ValueError(
@@ -153,7 +169,8 @@ def materialize_draft_checkpoint(
     )
     nested["enable_confidence_head"] = False
     config["dflash_config"] = nested
-    draft_dir = tempfile.mkdtemp(prefix="minicpm-o-talker-dspark-")
+    draft_checkpoint = TemporaryDirectory(prefix="minicpm-o-talker-dspark-")
+    draft_dir = draft_checkpoint.name
     with open(os.path.join(draft_dir, "config.json"), "w") as config_file:
         json.dump(config, config_file, indent=2)
     for file_name in os.listdir(source_dir):
@@ -165,7 +182,7 @@ def materialize_draft_checkpoint(
         else:
             pass
     save_file(vocabulary, os.path.join(draft_dir, "talker_vocabulary.safetensors"))
-    return draft_dir, int(config["block_size"])
+    return draft_checkpoint, int(config["block_size"])
 
 
 BlockDraw = Callable[

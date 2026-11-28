@@ -3,10 +3,13 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 import torch
+from safetensors.torch import save_file
 from sglang.kernels.ops.speculative.dspark.dspark_accept import finalize_accept_lens
 from sglang.kernels.ops.speculative.dspark.dspark_verify_window import build_out_tokens
 from sglang.srt.layers.logits_processor import LogitsProcessorOutput
@@ -15,6 +18,7 @@ from sglang.srt.models.dspark import VanillaMarkov
 from sglang.srt.runtime_context import get_context, get_parallel
 from torch import nn
 
+from sglang_omni.models.minicpm_o import talker_dspark
 from sglang_omni.models.minicpm_o.talker_dspark import (
     DraftKvInjectionGraphs,
     ExactAcceptGraphs,
@@ -25,6 +29,7 @@ from sglang_omni.models.minicpm_o.talker_dspark import (
     commit_to_slots,
     draw_block,
     state_from_slots,
+    talker_vocabulary_weights,
 )
 from sglang_omni.models.minicpm_o.talker_dspark_sampling import (
     TalkerSamplingState,
@@ -1149,3 +1154,56 @@ def test_the_slot_commit_kernel_appends_what_commit_to_slots_appends() -> None:
     assert torch.equal(
         committed_slots.generated, expected.generated
     ), "output counts bit-exact"
+
+
+def test_talker_vocabulary_reads_a_checkpoint_directory_and_a_hub_id_alike(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    gain = torch.rand(6, 1) + 0.5
+    direction = torch.randn(6, 4)
+    embedding = torch.randn(6, 4)
+    save_file(
+        {
+            "tts.emb_code.0.weight": embedding,
+            "tts.head_code.0.parametrizations.weight.original0": gain,
+        },
+        tmp_path / "model-1.safetensors",
+    )
+    save_file(
+        {"tts.head_code.0.parametrizations.weight.original1": direction},
+        tmp_path / "model-2.safetensors",
+    )
+    (tmp_path / "model.safetensors.index.json").write_text(
+        json.dumps(
+            {
+                "weight_map": {
+                    "tts.emb_code.0.weight": "model-1.safetensors",
+                    "tts.head_code.0.parametrizations.weight.original0": "model-1.safetensors",
+                    "tts.head_code.0.parametrizations.weight.original1": "model-2.safetensors",
+                }
+            }
+        )
+    )
+    fetched: list[tuple[str, str, str | None]] = []
+
+    def hub_download(repo_id: str, filename: str, *, revision: str | None) -> str:
+        fetched.append((repo_id, filename, revision))
+        return str(tmp_path / filename)
+
+    monkeypatch.setattr(talker_dspark, "hf_hub_download", hub_download)
+
+    local = talker_vocabulary_weights(str(tmp_path))
+    from_hub = talker_vocabulary_weights("openbmb/MiniCPM-o-4_5", "abc123")
+
+    assert set(local) == set(from_hub) == {"embed_tokens.weight", "lm_head.weight"}
+    for name in local:
+        torch.testing.assert_close(local[name], from_hub[name])
+    torch.testing.assert_close(local["embed_tokens.weight"], embedding)
+    assert {filename for _, filename, _ in fetched} == {
+        "model.safetensors.index.json",
+        "model-1.safetensors",
+        "model-2.safetensors",
+    }
+    assert {(repo, revision) for repo, _, revision in fetched} == {
+        ("openbmb/MiniCPM-o-4_5", "abc123")
+    }
