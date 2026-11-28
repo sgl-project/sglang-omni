@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, TypedDict
 
 import torch
 
@@ -37,6 +37,16 @@ class VoxtralStepCodes:
 
     codes: torch.Tensor
     host_codes: torch.Tensor | None = None
+
+
+class VoxtralAsyncDecodeInfo(TypedDict):
+    enabled: bool
+    query_hit: int
+    query_miss: int
+
+
+class VoxtralTTSModelInfo(TypedDict):
+    async_decode: VoxtralAsyncDecodeInfo
 
 
 class VoxtralTTSModelRunner(ModelRunner):
@@ -115,6 +125,65 @@ class VoxtralTTSModelRunner(ModelRunner):
         requests: list[SchedulerRequest],
     ) -> None:
         self.collect_audio_step(result, forward_batch, schedule_batch, requests)
+
+    def post_decode_launch(
+        self,
+        result: GenerationBatchResult,
+        forward_batch: ForwardBatch | None,
+        requests: list[SchedulerRequest],
+    ) -> VoxtralStepCodes | None:
+        """Collect on the GPU and stage the host copies resolve reads."""
+        if not requests:
+            return None
+        else:
+            pass
+        # note (rongwen): a lookahead prefill already collected in post_prefill on this result.
+        if getattr(result, "voxtral_codes", None) is None:
+            self.collect_audio_step(result, forward_batch, None, requests)
+        else:
+            pass
+        step_codes: VoxtralStepCodes = result.voxtral_codes
+        codes = step_codes.codes
+        self.stage_token_ids(result, codes[:, 0].to(dtype=torch.long))
+        if any(sched_req.data.stream for sched_req in requests):
+            batch_size, codebook_count = codes.shape
+            step_codes.host_codes = self.next_host_staging(
+                (batch_size, codebook_count), torch.long
+            )[:batch_size].copy_(codes, non_blocking=True)
+        else:
+            pass
+        return step_codes
+
+    def post_decode_resolve(
+        self,
+        launch_buf: VoxtralStepCodes | None,
+        result: GenerationBatchResult,
+        forward_batch: ForwardBatch | None,
+        schedule_batch: ScheduleBatch | None,
+        requests: list[SchedulerRequest],
+    ) -> None:
+        """Restore the launched step's codes, which later launches overwrite on the shared buffers."""
+        del forward_batch, schedule_batch, requests
+        if launch_buf is None:
+            return
+        else:
+            pass
+        if launch_buf.host_codes is not None:
+            # note (rongwen): the launch after the next one rewrites this staging buffer.
+            launch_buf.host_codes = launch_buf.host_codes.clone()
+        else:
+            pass
+        result.voxtral_codes = launch_buf
+        result.next_token_ids = launch_buf.codes[:, 0].to(dtype=torch.long)
+
+    def model_info(self) -> VoxtralTTSModelInfo:
+        return {
+            "async_decode": {
+                "enabled": self.async_enabled,
+                "query_hit": self.async_query_hit,
+                "query_miss": self.async_query_miss,
+            }
+        }
 
     def build_prefill_input_embeds(
         self,
