@@ -11,6 +11,8 @@ from contextlib import contextmanager, nullcontext
 import numpy as np
 import torch
 from sglang.srt.arg_groups.model_override_base import resolved_view
+from sglang.srt.mem_cache.allocation_sizing import get_alloc_reserve_per_decode
+from sglang.srt.server_args import ServerArgs
 from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
 from transformers import AutoConfig, AutoTokenizer
 
@@ -481,6 +483,18 @@ def create_decode_executor(model_path: str) -> StreamingDetokenizeScheduler:
     )
 
 
+def speculative_reserve_tokens(server_args: ServerArgs) -> int:
+    """KV slots SGLang reserves past a request's tokens at each speculative step, for a chain draft."""
+    cfg = resolved_view(server_args)
+    # note (wilsonzheng0327): get_alloc_reserve_per_decode needs the published config,
+    # which exists only once the worker starts; this is its page-size-1 or top-1 case,
+    # and the thinker checks the two agree once its scheduler is built.
+    return 2 * max(
+        cfg.speculative_num_steps * cfg.speculative_eagle_topk,
+        cfg.speculative_num_draft_tokens,
+    )
+
+
 def create_sglang_thinker_executor_from_config(
     model_path: str,
     *,
@@ -546,6 +560,18 @@ def create_sglang_thinker_executor_from_config(
             pass
         # note (0xtoward): the draft worker verifies whole blocks without mixed-chunk prefill.
         overrides["enable_mixed_chunk"] = False
+    server_args = build_sglang_server_args(
+        model_path,
+        context_length=max_seq_len,
+        **overrides,
+    )
+    if speculative_algorithm.is_none():
+        speculative_reserve = 0
+    else:
+        # note (wilsonzheng0327): each speculative step reserves KV slots past a request's
+        # tokens, so the context grows by that reserve and every request that fits
+        # max_seq_len without the draft still fits with it.
+        speculative_reserve = speculative_reserve_tokens(server_args)
         # The draft has its own positional capacity; the target serves within it.
         draft_context_length = int(
             AutoConfig.from_pretrained(
@@ -553,18 +579,18 @@ def create_sglang_thinker_executor_from_config(
                 revision=overrides.get("speculative_draft_model_revision"),
             ).max_position_embeddings
         )
-        if max_seq_len > draft_context_length:
+        if max_seq_len + speculative_reserve > draft_context_length:
             raise ValueError(
-                f"max_seq_len={max_seq_len} exceeds the draft's "
-                f"{draft_context_length}-token context"
+                f"max_seq_len={max_seq_len} plus the {speculative_reserve}-token "
+                f"speculative reserve exceeds the draft's {draft_context_length}-token context"
             )
         else:
             pass
-    server_args = build_sglang_server_args(
-        model_path,
-        context_length=max_seq_len,
-        **overrides,
-    )
+        server_args = build_sglang_server_args(
+            model_path,
+            context_length=max_seq_len + speculative_reserve,
+            **overrides,
+        )
     validate_generation_batch_policy(
         model_name="MiniCPM-o thinker",
         server_args=server_args,
@@ -587,6 +613,15 @@ def create_sglang_thinker_executor_from_config(
         async_decode_min_batch_size=async_decode_min_batch_size,
         speech_enabled=speech_enabled,
     )
+    if speculative_algorithm.is_none():
+        pass
+    elif get_alloc_reserve_per_decode() != speculative_reserve:
+        raise RuntimeError(
+            f"MiniCPM-o thinker sized its context for a {speculative_reserve}-token "
+            f"speculative reserve, but the scheduler reserves {get_alloc_reserve_per_decode()}"
+        )
+    else:
+        pass
     logger.info(
         f"sglang_ar_started stage=thinker gpu_id={gpu_id} "
         f"post_load_avail_mem={avail_gpu_mem(gpu_id)} pid={os.getpid()}"

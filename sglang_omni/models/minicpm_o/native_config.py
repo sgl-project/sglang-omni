@@ -43,7 +43,11 @@ def stages() -> list[StageConfig]:
             factory_path=f"{PKG}.create_thinker_scheduler",
             next="talker",
             # note (Junnan Li): Compiling every decode graph batch size adds minutes to startup.
-            engine=EngineArgs(enable_torch_compile=False),
+            # note (wilsonzheng0327): the duplex thinker's engine builder serves no draft, so the
+            # registry's default MiniCPM-o draft must stay off this stage.
+            engine=EngineArgs(
+                enable_torch_compile=False, disable_speculative_decoding=True
+            ),
         ),
         EngineStageConfig(
             name="talker",

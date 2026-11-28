@@ -376,6 +376,9 @@ def default_draft_engine_writes(
                 )
             )
             and not stage.engine.disable_speculative_decoding
+            # note (wilsonzheng0327): a draft verifies whole blocks, so a stage that
+            # turns on mixed-chunk prefill keeps plain decoding instead of failing to start.
+            and not stage.engine.overrides().get("enable_mixed_chunk")
             and stage.engine.overrides().get("speculative_algorithm", draft.algorithm)
             == draft.algorithm
         ):

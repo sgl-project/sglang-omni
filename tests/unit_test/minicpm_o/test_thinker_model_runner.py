@@ -774,11 +774,18 @@ def test_the_thinker_stage_keeps_max_seq_len_within_the_draft_context(
             )
         ),
     )
+    monkeypatch.setattr(
+        stages_module, "speculative_reserve_tokens", lambda server_args: 16
+    )
 
-    with pytest.raises(ValueError, match="exceeds the draft's"):
+    # The context grows by the draft's reserve, so a max_seq_len equal to the
+    # draft's context no longer fits it.
+    with pytest.raises(
+        ValueError, match="16-token speculative reserve exceeds the draft's"
+    ):
         stages_module.create_sglang_thinker_executor_from_config(
             "dummy",
-            max_seq_len=8192,
+            max_seq_len=4096,
             server_args_overrides={
                 "speculative_algorithm": "DSPARK",
                 "speculative_draft_model_path": "draft",
