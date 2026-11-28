@@ -200,6 +200,14 @@ func (r *run) write(raw, selection string) {
 		ctx, cancel := context.WithTimeout(r.ctx, cfg.DeliverTime)
 		res := deliver.Check(ctx, cfg.Text, deliver.Request{Text: "-", Target: r.req.Target, Self: cfg.Self, Replace: true})
 		cancel()
+		if kind == store.KindTranslate && res.Reason == deliver.ReasonNotEditable && res.Focus.PID == r.req.Target.PID &&
+			(res.Focus.Role == "AXTextArea" || res.Focus.Role == "AXTextField") {
+			// Text being read in the app's own text view (a chat's history,
+			// the cursor in its input box): the translation goes in at the
+			// cursor, as a spoken one does. A web page being read keeps the card.
+			r.logf("info", "the selection stays; the answer goes in at the cursor: %s", res.Reason)
+			o.replace, res.Reason = false, deliver.ReasonNone
+		}
 		if res.Reason != deliver.ReasonNone && r.ctx.Err() == nil {
 			r.logf("info", "the answer goes to the card: %s", res.Reason)
 			o.card = res.Reason

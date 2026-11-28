@@ -97,6 +97,14 @@ func TestWrite(t *testing.T) {
 				h.rec.waitFor(t, "streaming into the card", func(s Snapshot) bool { return s.State == Composing && s.Card })
 			},
 		},
+		// A chat's history selected, the cursor in its input box: the text
+		// view says it is not editable, and the translation goes in at the
+		// cursor with the card off, as a spoken one does.
+		{
+			name: "a selection in a read-only text view goes in at the cursor", kind: store.KindTranslate, sel: &fakeSelector{text: "Good morning"}, llm: &fakeLLM{text: "早上好"},
+			focus:  &proto.FocusResult{PID: 812, Role: "AXTextArea"},
+			states: "reading composing delivering done", state: Done, result: "早上好", pasted: true,
+		},
 		{
 			name: "reading the selection fails: it records", kind: store.KindTranslate, sel: &fakeSelector{err: errors.New("AX timeout")}, llm: &fakeLLM{text: "你好"},
 			speak: true, states: "reading recording recognizing composing delivering done", state: Done, result: "你好", pasted: true,
