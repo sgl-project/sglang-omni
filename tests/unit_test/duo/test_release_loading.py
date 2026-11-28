@@ -1,13 +1,80 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Duo loads from the released checkpoints: Intent merges its adapter at load."""
+"""Duo loads from the released checkpoints: Realization reads the DMD manifest over the base release's backbone, and Intent merges its adapter at load."""
 
+import hashlib
 import json
 from pathlib import Path
 
+import pytest
 import torch
 from safetensors.torch import save_file
 
 from sglang_omni.models.duo.intent_srt import merged_intent_weights
+from sglang_omni.models.duo.protocol.codec_spec import spec
+from sglang_omni.models.duo.realization_loading import read_realization_checkpoint
+
+ADAPTER_WEIGHTS = {"adapter_model.safetensors": "0" * 64}
+
+
+def write_releases(root: Path, *, stage: str = "dmd") -> tuple[Path, Path]:
+    backbone = root / "base/realization/backbone"
+    backbone.mkdir(parents=True)
+    (backbone / "config.json").write_text("{}")
+    (backbone / "model.safetensors.index.json").write_text('{"weight_map": {}}')
+    realization = root / "distill/realization"
+    realization.mkdir(parents=True)
+    (root / "distill/release.json").write_text(
+        json.dumps({"schema": "duo-release-v1", "name": "Duo-1.0-distill"})
+    )
+    (realization / "complete.json").write_text(
+        json.dumps(
+            {
+                "format": "duo-release-dcp-v1",
+                "stage": stage,
+                "identity": {
+                    "codec": spec("duo_5_17").identity(),
+                    "intent": {"adapter_weights": ADAPTER_WEIGHTS},
+                },
+                "inference": {"flow_shift": 5.0, "sampling_steps": 4},
+                "models": {
+                    "generator": {
+                        "mode": "lora",
+                        "role_embedding": False,
+                        "base": {
+                            "format": "original_duo",
+                            "path": "backbone",
+                            "config_sha256": hashlib.sha256(b"{}").hexdigest(),
+                            "index_sha256": hashlib.sha256(
+                                b'{"weight_map": {}}'
+                            ).hexdigest(),
+                        },
+                        "config": {"hidden_size": 8},
+                        "lora": {"rank": 2, "alpha": 2, "modules": ["proj_in"]},
+                    }
+                },
+            }
+        )
+    )
+    return root / "distill", root / "base"
+
+
+def test_realization_reads_the_distill_release_over_the_base_backbone(
+    tmp_path: Path,
+) -> None:
+    release, base = write_releases(tmp_path)
+    checkpoint = read_realization_checkpoint(
+        release / "realization", base / "realization"
+    )
+    assert checkpoint.backbone == base / "realization/backbone"
+    assert checkpoint.rope == "new"
+    assert checkpoint.lora_modules == ("proj_in",)
+    assert checkpoint.intent_adapter_weights == ADAPTER_WEIGHTS
+
+
+def test_realization_refuses_the_causal_release(tmp_path: Path) -> None:
+    release, base = write_releases(tmp_path, stage="causal")
+    with pytest.raises(ValueError, match="DMD"):
+        read_realization_checkpoint(release / "realization", base / "realization")
 
 
 def test_intent_merge_follows_peft_on_the_resized_vocabulary(tmp_path: Path) -> None:
