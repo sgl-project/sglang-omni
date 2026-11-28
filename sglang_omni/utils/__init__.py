@@ -42,6 +42,10 @@ _EXPORTS: dict[str, tuple[str, str]] = {
         "sglang_omni.utils.hf",
         "try_resolve_arch_from_personaplex_layout",
     ),
+    "try_resolve_arch_from_zonos3_layout": (
+        "sglang_omni.utils.hf",
+        "try_resolve_arch_from_zonos3_layout",
+    ),
     "try_resolve_arch_from_miburi_layout": (
         "sglang_omni.utils.hf",
         "try_resolve_arch_from_miburi_layout",

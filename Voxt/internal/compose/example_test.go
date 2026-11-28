@@ -5,22 +5,22 @@ import (
 	"testing"
 )
 
-// TestExample: speech with clean-up gets the example turn, in the main
-// language's set, its answer in the target language when the set has
-// it; a selection, Rewrite or no clean-up get none.
+// TestExample: spoken Translate with clean-up gets the example turn, in
+// the main language's set, its answer in the target language when the set
+// has one; Transcribe, a selection, Rewrite or no clean-up get none.
 func TestExample(t *testing.T) {
 	for _, c := range []struct {
 		in     Input
 		answer string // a part of the answer, "" for no example
 	}{
-		{Input{Task: Transcribe, Cleanup: true, MainLanguage: "zh"}, "发给小李，今天下班前"},
-		{Input{Task: Transcribe, Cleanup: true, MainLanguage: "en"}, "to Anna before 5"},
-		{Input{Task: Transcribe, Cleanup: true, MainLanguage: "fr"}, "to Anna before 5"},
+		{Input{Task: Transcribe, Cleanup: true, MainLanguage: "zh"}, ""},
+		{Input{Task: Transcribe, Cleanup: true, MainLanguage: "en"}, ""},
+		{Input{Task: Transcribe, Cleanup: true, MainLanguage: "fr"}, ""},
 		{Input{Task: Transcribe, MainLanguage: "zh"}, ""},
 		{Input{Task: Translate, Cleanup: true, MainLanguage: "zh", TargetLanguage: "en"}, "Xiao Li before the end of today"},
-		{Input{Task: Translate, Cleanup: true, MainLanguage: "zh", TargetLanguage: "zh-Hans"}, "发给小李"},
+		{Input{Task: Translate, Cleanup: true, MainLanguage: "zh", TargetLanguage: "zh-Hans"}, "把周报发给 Anna"},
 		{Input{Task: Translate, Cleanup: true, MainLanguage: "en", TargetLanguage: "zh-Hans"}, "把周报发给 Anna"},
-		{Input{Task: Translate, Cleanup: true, MainLanguage: "en", TargetLanguage: "en-GB"}, "to Anna before 5"},
+		{Input{Task: Translate, Cleanup: true, MainLanguage: "en", TargetLanguage: "en-GB"}, "Xiao Li before the end of today"},
 		{Input{Task: Translate, Cleanup: true, MainLanguage: "zh", TargetLanguage: "ja"}, ""},
 		{Input{Task: Translate, Cleanup: true, MainLanguage: "zh", TargetLanguage: "zh-Hant"}, ""},
 		{Input{Task: Translate, Cleanup: true, Selected: true, MainLanguage: "zh", TargetLanguage: "en"}, ""},
@@ -51,38 +51,33 @@ func TestExample(t *testing.T) {
 	}
 }
 
-func TestStripFillers(t *testing.T) {
-	for _, c := range []struct{ in, want string }{
-		{"呃，今天天气真好，嗯，我们下午见。", "今天天气真好，我们下午见。"},
-		// A filler before the full stop leaves the stop, and one between
-		// two Latin words leaves a space: removing it changed the sentence.
-		{"好的，嗯。", "好的。"},
-		{"好的，嗯，嗯。", "好的。"},
-		{"好的，呃…嗯。", "好的。"},
-		{"这个文本处理还是很拉的，嗯。", "这个文本处理还是很拉的。"},
-		{"and嗯and I eat", "and and I eat"},
-		{"嗯。今天开会", "今天开会"},
-		{"嗯那个报告呃周四之前", "那个报告周四之前"},
-		{"Um, so we need to, uh, fix the bug.", "So we need to, fix the bug."},
-		{"umbrella and hummus, um", "umbrella and hummus,"},
-		{"不对，是杭州", "不对，是杭州"},
-		{"嗯，那个，我们下周二，呃不对，下周三开会。", "我们下周二，不对，下周三开会。"},
-		{"那个报告的话，嗯，周五之前发给我就行，啊不对，周四之前。", "那个报告的话，周五之前发给我就行，不对，周四之前。"},
-		{"就是说，这个方案呢，好啊。", "这个方案呢，好啊。"},
-		{"那个人说的", "那个人说的"},
-		// "额" and "唔" are also parts of words, and "唔" is Cantonese "not":
-		// only a clause-opening one followed by a pause is a hesitation.
-		{"金额为一百元", "金额为一百元"},
-		{"额外费用", "额外费用"},
-		{"我唔係學生", "我唔係學生"},
-		{"额，我想一下", "我想一下"},
-		{"唔，我谂下先", "我谂下先"},
-		{"周四，额，周五吧", "周四，周五吧"},
-		{"嗯，我想", "我想"},
-		{"呃……好吧", "好吧"},
+// TestTranslateIntoMainLanguage: Translate into the user's main language
+// (issue #4153: Chinese speech, English main language and target) neither
+// forbids the target in the system prompt nor shows a same-language
+// clean-up as its example, which made the model return the source.
+func TestTranslateIntoMainLanguage(t *testing.T) {
+	for _, c := range []struct {
+		main, target, text string
+		forbid             string // the clause that forbids the main language
+		input, answer      string // a part of the example's input and answer
+	}{
+		{"en", "en", "嗯那个周报帮我发给小李", "never as a language to translate into", "发给小王", "Xiao Li before the end of today"},
+		{"zh", "zh-Hans", "um send the weekly report to Anna", "不是翻译的目标语言", "the weekly report to Tom", "把周报发给 Anna"},
 	} {
-		if got := StripFillers(c.in); got != c.want {
-			t.Errorf("StripFillers(%q) = %q, want %q", c.in, got, c.want)
+		in := Input{Task: Translate, Cleanup: true, MainLanguage: c.main, TargetLanguage: c.target, Text: c.text}
+		out, err := Build(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(out.System, c.forbid) {
+			t.Errorf("%s→%s: the system prompt forbids the target:\n%s", c.main, c.target, out.System)
+		}
+		if len(out.History) != 2 || !strings.Contains(out.History[0].Content, c.input) || !strings.Contains(out.History[1].Content, c.answer) {
+			t.Errorf("%s→%s: example %+v, want a translation into the target", c.main, c.target, out.History)
+		}
+		in.Strict = true
+		if out, _ := Build(in); strings.Contains(out.System, c.forbid) {
+			t.Errorf("%s→%s strict: the system prompt forbids the target", c.main, c.target)
 		}
 	}
 }

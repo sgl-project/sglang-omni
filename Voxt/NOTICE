@@ -6,7 +6,9 @@ VoxtNew derives from Auralink (https://github.com/hehehai/Auralink) at
 commit 748cf55, by the same author, who licenses that code for VoxtNew
 under the Apache License 2.0: almost all of VoxtNew's Go code, the Swift
 helper, its tests and its documentation started there, and were renamed
-and stripped of Auralink's remote services (docs/architecture.md, §5).
+and stripped of Auralink's remote services (docs/architecture.md, §5);
+its remote language models (the OpenAI-compatible transport, the services'
+presets and the Keychain code) came back in 2.1.
 
 Third-party material
 ====================
@@ -17,8 +19,12 @@ CC BY 4.0 (for the icons, which are artwork rather than code) ask for
 their notices to be kept, which this file and LICENSES/ do. Full licence
 texts: LICENSES/Apache-2.0.txt, LICENSES/Unicode-3.0.txt,
 third_party/mygo/LICENSE, LICENSES/go/ (the Go modules' own files,
-copied unchanged), LICENSES/omni/ and LICENSES/llm/ (the runtimes'
-libraries).
+copied unchanged) and LICENSES/omni/ (the speech runtime's libraries).
+
+KaTeX
+  internal/transcriptpreview/katex.min.js contains KaTeX 0.19.1
+  (https://katex.org), Copyright the KaTeX authors, MIT
+  (LICENSES/web/KaTeX.txt). The preview uses its MathML output.
 
 AudioSmith
   Portions of this product come from AudioSmith
@@ -29,13 +35,6 @@ AudioSmith
   and 0002, and the helper supervisor (adapted from its engine
   supervisor). They have been modified; docs/architecture.md lists what
   was taken and how it changed.
-
-Voxt overlay preview background
-  assets/overlay-preview-background.png, the desktop picture behind the
-  overlay's preview in Settings → Overlay style, is taken unchanged from
-  Voxt (https://github.com/hehehai/voxt) at commit baa6f31
-  (Voxt/Assets.xcassets/OverlayPreviewBackground.imageset), Copyright the
-  Voxt authors, licensed under the Apache License 2.0.
 
 Voxt overlay icons
   internal/icons/voxt.go holds the overlay's mode icons (transcription,
@@ -67,6 +66,29 @@ Solar icon set
   https://icon-sets.iconify.design/solar/). Only the icons VoxtNew uses are
   included, converted to Go source in internal/icons/solar_gen.go
   (internal/icons/gen); their shapes are unchanged.
+
+Tabler Icons
+  Some of the share card's and the hat studio's marks in
+  internal/icons/share.go (shuffle, back, eraser, undo, clear, record)
+  are outline icons from Tabler Icons 3.19.0 (https://tabler.io/icons),
+  Copyright (c) 2020-2024 Paweł Kuna, MIT (LICENSES/Tabler-Icons.txt),
+  some redrawn slightly.
+
+Insights cards
+  The paper behind some of the insights cards
+  (assets/share/paper-grain.jpg) is the fibre pattern of a sheet of
+  colored paper from the author's own background pictures, given to this
+  project under its licence. The "in" and the X on the cards' Share to
+  LinkedIn and Share to X buttons (internal/icons/share.go) were drawn
+  for VoxtNew; LinkedIn is a trademark of LinkedIn Corporation and X of
+  X Corp., named only to say where the buttons post.
+
+Lucide
+  The rabbit and the turtle at the ends of Settings → Appearance's
+  opening speed (internal/icons/opening.go) are Lucide's icons
+  (https://lucide.dev), Copyright (c) Lucide Contributors 2022, portions
+  Copyright (c) Cole Bemis 2013-2022 as part of Feather, ISC
+  (LICENSES/Lucide.txt).
 
 Language data
   internal/lang/languages.tsv and aliases.tsv are built by
@@ -113,11 +135,12 @@ MyGo
   https://sqlite.org, in the public domain).
 
 The Omni native runtime (VoxtNew.app/Contents/Resources/omni)
-  bin/qwen3_asr_server is built from sglang-omni's sglang_omni_mlx/native
-  (this repository, Apache License 2.0) by scripts/build-omni.sh. It
-  carries, linked in or beside it:
-  - MLX 0.32.3 (libmlx.dylib, libjaccl.dylib, mlx.metallib), Copyright
-    2023 Apple Inc., MIT (LICENSES/omni/mlx.LICENSE.txt)
+  bin/qwen3_asr_server (and its copy bin/silero_vad_server) is built from
+  sglang-omni's sglang_omni_mlx/native (this repository, Apache License
+  2.0) by scripts/build-omni.sh. It carries, linked in or beside it:
+  - MLX 0.32.5 at commit fc344c9 (libmlx.dylib, libjaccl.dylib,
+    mlx.metallib), Copyright 2023 Apple Inc., MIT
+    (LICENSES/omni/mlx.LICENSE.txt)
   - CivetWeb 1.16, Copyright 2013-2021 the CivetWeb developers, 2004-2013
     Sergey Lyubka, MIT (LICENSES/omni/civetweb.LICENSE.md; only its own
     licence applies: none of the optional parts it lists is built)
@@ -130,33 +153,6 @@ The Omni native runtime (VoxtNew.app/Contents/Resources/omni)
   Qwen3-ASR (Qwen, Apache License 2.0) in the MLX conversions of
   mlx-community, and Silero VAD (MIT).
 
-The language models' runtime (VoxtNew.app/Contents/Resources/llm)
-  voxtnew-llm is built from llm/ (this repository, Apache License 2.0)
-  by scripts/build-llm.sh. Its MLX loader (ModelLoader.swift,
-  PrequantizedModelLoading.swift, LocalTokenizerLoader.swift) and its
-  GGUF runtime come from Voxt (https://github.com/hehehai/voxt,
-  Voxt/Core/Models), Copyright the Voxt authors, Apache License 2.0. It
-  carries, linked in or beside it (licence texts in LICENSES/llm/):
-  - mlx-swift 0.31.6, Copyright (c) 2023 ml-explore, MIT, with MLX
-    (mlx.metallib), Copyright 2023 Apple Inc., MIT; mlx-c, Copyright 2023
-    Apple Inc., MIT; {fmt}, Copyright (c) 2012 - present Victor Zverovich
-    and {fmt} contributors, MIT; JSON for Modern C++, Copyright 2013-2022
-    Niels Lohmann, MIT; metal-cpp, Copyright 2022 Apple Inc., Apache
-    License 2.0
-  - mlx-swift-lm (revision c6446cf), Copyright (c) 2024 ml-explore, MIT
-  - llama.cpp b10549 (llama.framework), Copyright (c) 2023-2026 The ggml
-    authors, MIT, through llama.swift 2.10549.0, Copyright 2025 Mattt, MIT
-  - swift-transformers 1.3.4 (Tokenizers, Hub;
-    swift-transformers_Hub.bundle), swift-huggingface 0.13.0, swift-jinja
-    2.5.1 (Hugging Face), swift-collections 1.7.3, swift-numerics 1.1.1,
-    swift-crypto 4.5.2 and swift-asn1 1.7.3 (Apple; their NOTICE files are
-    in LICENSES/llm/), all Apache License 2.0 (LICENSES/Apache-2.0.txt)
-  - EventSource 1.5.1, Copyright 2025 Mattt, MIT; yyjson 0.12.0,
-    Copyright (c) 2020 YaoYuan, MIT
-  The models it runs are downloaded by the user, not shipped: Qwen3.5
-  (Qwen, Apache License 2.0) in the MLX conversions of mlx-community, and
-  Hy-MT2 (Tencent, Apache License 2.0).
-
 React Bits Sound Lab (the recording's cues, in official builds only)
   VoxtNew's official builds (from actnow.dev) carry sounds from React Bits
   Sound Lab (https://reactbits.dev/tools/sound-lab), Copyright (c) 2026
@@ -167,6 +163,16 @@ React Bits Sound Lab (the recording's cues, in official builds only)
   build fetches them from the ActNow family's private sound library
   (scripts/sync-sounds.sh) into Contents/Resources/sounds. A build from
   this source without them plays macOS's system sounds.
+
+Voxt's own cue sounds
+  The two-note cues in internal/cues (Kalimba, Wood, Vibraphone) are
+  original synthesized sounds made for Voxt and are part of this
+  repository, under the Apache License 2.0.
+
+Chinese character and phrase conversion data
+  The Simplified/Traditional character and phrase dictionaries in internal/lang,
+  distributed with github.com/liuzl/gocc, are OpenCC data licensed under
+  Apache License 2.0 (LICENSES/Apache-2.0.txt).
 
 Go modules compiled into VoxtNew
   Their licence files are copied unchanged into LICENSES/go/.
