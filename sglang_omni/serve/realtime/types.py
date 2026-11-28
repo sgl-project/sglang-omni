@@ -132,6 +132,9 @@ class Capabilities:
     # note (Junnan Li): Frame cap per unit, indexed by the session's max_slice_nums minus one.
     image_frames_per_unit: tuple[int, ...] = (1,)
     default_max_slice_nums: int = 1
+    # Note (Junnan Li): Keys of sglang.model_options the deployment's model defines; the adapter owns their values. The hot ones may change while the session is OPEN.
+    model_options: tuple[str, ...] = ()
+    hot_model_options: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if self.interaction not in get_args(Interaction):
@@ -252,6 +255,11 @@ class Capabilities:
                 numerator=self.native_unit_samples.numerator,
                 denominator=self.native_unit_samples.denominator,
             )
+        else:
+            pass
+        if self.model_options:
+            granted["model_options"] = list(self.model_options)
+            granted["hot_model_options"] = list(self.hot_model_options)
         else:
             pass
 

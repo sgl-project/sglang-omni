@@ -49,6 +49,22 @@ def admission_fields(
             pass
     else:
         pass
+    if capabilities.hot_model_options:
+        extension = admission_config.get("sglang", {})
+        model_options = extension.get("model_options", {})
+        for name in capabilities.hot_model_options:
+            model_options.pop(name, None)
+        # Note (Junnan Li): As with sampling, a session opened without options must compare equal to one whose only options were hot.
+        if not model_options:
+            extension.pop("model_options", None)
+        else:
+            pass
+        if not extension:
+            admission_config.pop("sglang", None)
+        else:
+            pass
+    else:
+        pass
     return admission_config
 
 
@@ -162,6 +178,17 @@ class SessionNegotiation:
                 "not_applicable",
                 f"unsupported sampling parameters: {', '.join(sorted(unsupported_sampling))}",
                 "session.sglang.sampling",
+            )
+        else:
+            pass
+        unsupported_model_options = set(extension.get("model_options", {})) - set(
+            self.capabilities.model_options
+        )
+        if unsupported_model_options:
+            raise ProtocolError(
+                "not_applicable",
+                f"unsupported model options: {', '.join(sorted(unsupported_model_options))}",
+                "session.sglang.model_options",
             )
         else:
             pass

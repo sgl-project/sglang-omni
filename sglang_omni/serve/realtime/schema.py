@@ -6,6 +6,7 @@ import base64
 import binascii
 from typing import Annotated, Literal
 
+import pydantic
 from pydantic import (
     AfterValidator,
     BaseModel,
@@ -142,6 +143,7 @@ class SessionExtension(TypedDict, total=False):
     reference_audio: AudioReference
     tts_reference_audio: AudioReference
     max_slice_nums: Annotated[int, Field(ge=1)]
+    model_options: dict[str, pydantic.JsonValue]
 
 
 class SessionConfiguration(TypedDict, total=False):
@@ -187,6 +189,8 @@ class GrantedCapabilities(TypedDict, total=False):
     supports_reference_audio: bool
     supports_instruction_updates: bool
     supports_sampling_updates: bool
+    model_options: list[str]
+    hot_model_options: list[str]
     skips_screen_blocks: bool
     voices: list[str]
     limits: dict[str, int | float]
