@@ -896,9 +896,13 @@ class CoordinatorSessions:
             self.fail_session(session, exc)
             raise
         except BaseException as exc:
-            logger.warning(
-                "session %s %s failed: %r", session.session_identity.id, operation, exc
-            )
+            if isinstance(exc, asyncio.CancelledError) and session.is_closing:
+                # note (CuzMi): Closing a session cancels its read, so a cancel after the close began is the expected end.
+                pass
+            else:
+                logger.warning(
+                    f"session {session.session_identity.id} {operation} failed: {exc!r}"
+                )
             self.begin_session_close(session)
             future = self.completion_futures.get(request_id)
             if (
