@@ -10,6 +10,7 @@ import (
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/helpertest"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
@@ -123,9 +124,16 @@ func TestSessionsSurviveRestart(t *testing.T) {
 	if labels, _ := menuLabels(a); labels[2] != "2 My haiku*" {
 		t.Fatalf("menu after the switch: %q", labels)
 	}
-	// A follow-up continues the restored conversation; a new session
-	// gets the next free number.
-	rewriteSaid(t, a, tr, a.answer.target, "shorter", "three")
+	// The card's Continue follows up the restored conversation (the
+	// shortcut would start a new session); a new session gets the next
+	// free number.
+	tr.setText("shorter")
+	if !a.followUpAnswer("") {
+		t.Fatalf("Continue did nothing: %+v", a.answer)
+	}
+	a.pump("the follow-up's audio", func() bool { return a.sess.State == session.Recording && len(a.sess.Levels) >= 5 })
+	a.stopSession()
+	a.pump("the follow-up's answer", func() bool { return a.sess.State.Ended() && a.answer.text == "three" })
 	if len(a.answer.turns) != 2 {
 		t.Fatalf("follow-up: %d turns", len(a.answer.turns))
 	}

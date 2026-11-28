@@ -440,6 +440,7 @@ func TestSessionDemoActionCoverage(t *testing.T) {
 	}
 	covered := map[string]bool{
 		"overlayTranscriptResult": true, // TestAnswerCardMathRequestsPreview covers this automatic action.
+		"cardHovered":             true, // TestCardHoverFromTheOverlayView covers this automatic action.
 	}
 	for _, test := range sessionDemoActionCases() {
 		for _, method := range test.methods {

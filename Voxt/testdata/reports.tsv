@@ -48,7 +48,7 @@ report	fix	symptom	level	check
 #4409	#4414	An interrupted final pass lets a timed-out track write its queued PCM and Final into the next meeting	L	TestOldPCMDoesNotEnterNextMeetingAfterFinalFailure
 #4154	#4401	An image-only block selection reaches the language model as the single character U+FFFC with no content	L	testHasText
 #4224	#4326	Hidden Meetings still offer Start meeting in the menu-bar and app menus	L	TestHiddenMeetingsLeaveStartMenus
-#4100	#4341	The answer card can be enlarged only from a small, faint corner icon users do not see	L	TestCardSizeButtonVisible
+#4100	#4341	The answer card can be enlarged only from a small, faint corner icon users do not see	L	TestCardResizesFromItsEdges
 #4416	#4418	MOSS meeting Finals ignore the personal dictionary's hotwords	L	TestMossTranscribeHotwords
 #4067	#4069	A meeting on Automatic opens MOSS-Transcribe-Diarize for a main language it cannot recognise	L	TestMeetingTrackASRLanguageGate
 #4067	#4069	The setup guide offers no download when only the recommended pack's draft is missing, so Faster transcription never starts	L	TestGuidePackDraftLeft

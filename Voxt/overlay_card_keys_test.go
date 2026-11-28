@@ -257,6 +257,7 @@ func TestAnswerCardCancelKeyKeepsPriority(t *testing.T) {
 		t.Fatal("the user's cancel key did not close the card")
 	}
 	openAnswerKeyCard(a, "cancel-c-again", "Answer again")
+	a.cardHovered(true) // closing the card ended the hover
 	_, insertID = configuredCardKeys(fs)
 	fireAnswerKey(a, insertID)
 	if len(*pasted) != 1 || (*pasted)[0].Text != "Answer again" {
