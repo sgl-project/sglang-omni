@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Duo loads from the released checkpoints: Realization reads the DMD manifest over the base release's backbone, and Intent merges its adapter at load."""
+"""Duo loads from the released checkpoints: the release resolves to Duo, Realization reads the DMD manifest over the base release's backbone, and Intent merges its adapter at load."""
 
 import hashlib
 import json
@@ -9,9 +9,11 @@ import pytest
 import torch
 from safetensors.torch import save_file
 
+from sglang_omni.models.duo.config import DUO_ARCHITECTURE
 from sglang_omni.models.duo.intent_srt import merged_intent_weights
 from sglang_omni.models.duo.protocol.codec_spec import spec
 from sglang_omni.models.duo.realization_loading import read_realization_checkpoint
+from sglang_omni.utils.hf import try_resolve_arch_from_duo_layout
 
 ADAPTER_WEIGHTS = {"adapter_model.safetensors": "0" * 64}
 
@@ -56,6 +58,12 @@ def write_releases(root: Path, *, stage: str = "dmd") -> tuple[Path, Path]:
         )
     )
     return root / "distill", root / "base"
+
+
+def test_release_manifest_resolves_to_duo(tmp_path: Path) -> None:
+    release, base = write_releases(tmp_path)
+    assert try_resolve_arch_from_duo_layout(str(release)) == DUO_ARCHITECTURE
+    assert try_resolve_arch_from_duo_layout(str(base)) is None
 
 
 def test_realization_reads_the_distill_release_over_the_base_backbone(

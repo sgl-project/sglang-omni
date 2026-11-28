@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 """Builds the Duo stage: Intent ranks, Realization ranks and the Codec tile workers under one session owner."""
 
+import os
 import sys
 from pathlib import Path
 
+from huggingface_hub import snapshot_download
 from sglang.multimodal_gen.runtime.layers.attention.selector import (
     global_force_attn_backend,
 )
@@ -27,6 +29,8 @@ REALIZATION_DIRECTORY = "realization"
 INTENT_DIRECTORY = "intent"
 INTENT_ADAPTER_DIRECTORY = "intent_adapter"
 REALIZATION_STAGE = "dmd"
+# Note (Junnan Li): The base release also ships the speech recognizer under speech/, 6.1 GB the ASR service loads from asr_model_path instead.
+BASE_RELEASE_IGNORE_PATTERNS = ["speech/*"]
 # Note (Junnan Li): The Realization workspace holds its KV window and the widest block appended to it: 2,218 media rows and at most max_new_tokens plan rows fit in 4,096.
 REALIZATION_WORKSPACE_BLOCK_TOKENS = 4096
 
@@ -60,7 +64,17 @@ def create_duo_session_scheduler(
         if runtime_gpu_ids is not None
         else [resolve_concrete_device(device, gpu_id).index]
     )
-    base = Path(resolve_checkpoint(base_model_path))
+    if os.path.isdir(base_model_path):
+        base = Path(base_model_path)
+    else:
+        repo_id, _, revision = base_model_path.partition("@")
+        base = Path(
+            snapshot_download(
+                repo_id,
+                revision=revision or None,
+                ignore_patterns=BASE_RELEASE_IGNORE_PATTERNS,
+            )
+        )
     codec_path = str(base / CODEC_DIRECTORY)
     checkpoint = read_realization_checkpoint(
         Path(resolve_checkpoint(model_path)) / REALIZATION_DIRECTORY,
