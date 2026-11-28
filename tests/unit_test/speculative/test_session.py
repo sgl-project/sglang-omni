@@ -319,6 +319,25 @@ def test_session_capacity_reserves_a_draft_block_for_each_pending_append(
 
 
 @pytest.mark.parametrize(
+    ("pool_size", "expected_refusal"),
+    [(36, None), (35, "session KV capacity exhausted")],
+)
+def test_session_capacity_reserves_only_the_new_tokens_of_a_pending_append(
+    pool_size: int, expected_refusal: str | None
+) -> None:
+    """A pending append reuses the KV its session retains; admission used to reserve that history again and refuse sessions while the pool had room."""
+    pools = SessionPools(size=pool_size)
+    for session_id in ("a", "b"):
+        pools.open(session_id)
+        first_request = pools.append(session_id, f"{session_id}1", [1, 2, 3, 4, 5], 3)
+        pools.allocate(first_request, 12)
+        pools.finish(first_request, [6, 7, 8, 9, 10], 3)
+    pools.append("a", "a2", [11], 1)
+    pools.append("b", "b2", [12], 1)
+    assert pools.bridge.check_session_capacity("b2") == expected_refusal
+
+
+@pytest.mark.parametrize(
     (
         "algorithm",
         "enable_overlap",

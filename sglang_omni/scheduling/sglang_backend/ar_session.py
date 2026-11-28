@@ -708,7 +708,16 @@ class ARSessionBridge:
                     continue
                 else:
                     active_session_request = active_append_unit.session_request
-                    allocated_kv_tokens = active_session_request.kv.kv_allocated_len
+                    active_record = records.get(active_append_unit.session_identity.id)
+                    # note (CuzMi): A waiting unit borrows its session's KV only when scheduled, so that KV is read from the record.
+                    allocated_kv_tokens = max(
+                        active_session_request.kv.kv_allocated_len,
+                        (
+                            active_record.kv_allocated_len
+                            if active_record is not None
+                            else 0
+                        ),
+                    )
                     reserved_kv_tokens += max(
                         0,
                         len(active_session_request.origin_input_ids)
