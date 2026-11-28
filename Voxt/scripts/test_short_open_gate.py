@@ -1,12 +1,28 @@
 #!/usr/bin/env python3
 import json
+import os
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 
-SCRIPT = Path(__file__).resolve().parent / "short_open_gate.py"
+SCRIPTS = Path(__file__).resolve().parent
+SCRIPT = SCRIPTS / "short_open_gate.py"
+
+GO_STUB = """#!/usr/bin/env bash
+set -euo pipefail
+out="$VOXTNEW_LATENCY_OUT"
+rows="$FAKE_ROWS_DIR/$(basename "$out")"
+[[ -f "$rows" ]] || rows="$FAKE_ROWS_DIR/ok.jsonl"
+cat "$rows" > "$out"
+cat <<'LOG'
+latency.go:100: MEASURE latency scenario=cold first_partial_ms=1200 n=3
+latency.go:101: MEASURE latency scenario=warm first_partial_ms=1180 n=3
+latency.go:102: MEASURE latency scenario=switch first_partial_ms=2400 n=3
+LOG
+"""
 
 
 def row(scenario, **overrides):
@@ -103,6 +119,74 @@ class ShortOpenGateRunnerTests(unittest.TestCase):
             [self.pair(first_partial_ms=None), self.pair(), self.pair()], {}
         )
         self.assertEqual(proc.returncode, 1)
+
+
+@unittest.skipUnless(sys.platform == "darwin", "mac-latency.sh runs on a Mac")
+class MacLatencyRunnerTests(unittest.TestCase):
+    """The actual shell runner, driven by a fake go: the gate's own tests
+    cannot see that mac-latency.sh must pass the group gate before any
+    MEASURE line reaches stdout."""
+
+    def run_runner(self, bad_rounds):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            scripts = root / "scripts"
+            scripts.mkdir()
+            for name in (
+                "mac-latency.sh",
+                "short_open_gate.py",
+                "attempt_env.py",
+                "profile_loop.py",
+            ):
+                shutil.copy(SCRIPTS / name, scripts / name)
+            rows_dir = root / "rows"
+            rows_dir.mkdir()
+            ok = [row("cold"), row("warm")]
+            (rows_dir / "ok.jsonl").write_text(
+                "\n".join(json.dumps(r) for r in ok) + "\n"
+            )
+            for attempt, rows in bad_rounds.items():
+                (rows_dir / f"latency-round-{attempt}.jsonl").write_text(
+                    "\n".join(json.dumps(r) for r in rows) + "\n"
+                )
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            stubs = {
+                "go": GO_STUB,
+                "pgrep": "#!/usr/bin/env bash\nexit 1\n",
+                "pmset": "#!/usr/bin/env bash\necho \"Now drawing from 'AC Power'\"\n",
+                "sysctl": "#!/usr/bin/env bash\necho 1\n",
+            }
+            for name, content in stubs.items():
+                stub = bin_dir / name
+                stub.write_text(content)
+                stub.chmod(0o755)
+            env = dict(os.environ)
+            env["PATH"] = f"{bin_dir}:{env['PATH']}"
+            env["VOXTNEW_MAIN_SHA"] = "0" * 40
+            env["FAKE_ROWS_DIR"] = str(rows_dir)
+            return subprocess.run(
+                ["bash", str(scripts / "mac-latency.sh"), "accurate", "fast", "3"],
+                cwd=root,
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+
+    def test_no_partial_round_prints_no_median(self):
+        bad = [row("cold", first_partial_ms=None), row("warm", first_partial_ms=None)]
+        proc = self.run_runner({2: bad})
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertNotIn("MEASURE", proc.stdout)
+        self.assertIn("no median", proc.stderr)
+
+    def test_clean_group_prints_medians_after_the_gate(self):
+        proc = self.run_runner({})
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("MEASURE", proc.stdout)
+        self.assertLess(
+            proc.stdout.find('"complete": true'), proc.stdout.find("MEASURE")
+        )
 
 
 if __name__ == "__main__":
