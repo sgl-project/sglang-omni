@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import collections
 import json
 from types import SimpleNamespace
 
@@ -404,7 +403,7 @@ def test_voxtral_collect_audio_step_reuses_output_tokens_for_eos_filter() -> Non
     eos_id = AudioSpecialTokens.id(AudioSpecialTokens.end_audio)
     runner = VoxtralTTSModelRunner.__new__(VoxtralTTSModelRunner)
     runner.pending_audio_codes = None
-    runner.pending_audio_embeds = None
+    runner.feedback_embeds = torch.zeros(8, 1)
     runner.model = SimpleNamespace(
         run_acoustic_transformer=lambda hidden: torch.tensor(
             [[11, 12, 13], [eos_id, 21, 22]], dtype=torch.long
@@ -421,7 +420,6 @@ def test_voxtral_collect_audio_step_reuses_output_tokens_for_eos_filter() -> Non
             request_id="active",
             data=SimpleNamespace(
                 output_codes=[],
-                pending_feedback_queue=[],
                 stream=True,
                 stream_pending_rows=[],
             ),
@@ -430,14 +428,14 @@ def test_voxtral_collect_audio_step_reuses_output_tokens_for_eos_filter() -> Non
             request_id="eos",
             data=SimpleNamespace(
                 output_codes=[],
-                pending_feedback_queue=[],
                 stream=False,
                 stream_pending_rows=[],
             ),
         ),
     ]
 
-    runner.collect_audio_step(result, schedule_batch, requests)
+    forward_batch = SimpleNamespace(req_pool_indices=torch.tensor([5, 2]))
+    runner.collect_audio_step(result, forward_batch, schedule_batch, requests)
 
     assert result.next_token_ids.tolist() == [11, eos_id]
     assert requests[0].data.output_codes == []
@@ -457,9 +455,8 @@ def test_voxtral_collect_audio_step_reuses_output_tokens_for_eos_filter() -> Non
         [11, 12, 13]
     ]
     assert requests[1].data.stream_pending_rows == []
-    assert len(requests[0].data.pending_feedback_queue) == 1
+    assert runner.feedback_embeds[5].tolist() == [36.0]
     assert requests[1].data.output_codes == []
-    assert requests[1].data.pending_feedback_queue == []
 
     runner.post_process_outputs(result, SimpleNamespace(requests=requests), {})
     assert len(requests[0].data.output_codes) == 1
@@ -473,19 +470,14 @@ def test_voxtral_decode_writes_feedback_buffer_for_standard_forward() -> None:
         hidden_size=3,
         decode_input_embed_buffer=torch.zeros(2, 3, dtype=torch.float16),
     )
-    first = SimpleNamespace(
-        data=SimpleNamespace(
-            pending_feedback_queue=collections.deque([torch.tensor([1.0, 2.0, 3.0])])
-        )
-    )
-    second = SimpleNamespace(
-        data=SimpleNamespace(pending_feedback_queue=collections.deque())
-    )
+    runner.feedback_embeds = torch.zeros(4, 3, dtype=torch.float16)
+    runner.feedback_embeds[2] = torch.tensor([1.0, 2.0, 3.0])
+    forward_batch = SimpleNamespace(req_pool_indices=torch.tensor([2, 1]))
+    requests = [SimpleNamespace(data=SimpleNamespace()) for _ in range(2)]
 
-    result = runner.before_decode(object(), object(), [first, second])
+    result = runner.before_decode(forward_batch, object(), requests)
 
     assert result is None
-    assert not first.data.pending_feedback_queue
     assert torch.equal(
         runner.model.decode_input_embed_buffer,
         torch.tensor(
@@ -503,8 +495,10 @@ def test_voxtral_decode_empty_batch_keeps_feedback_buffer() -> None:
         hidden_size=3,
         decode_input_embed_buffer=torch.ones(1, 3, dtype=torch.float16),
     )
+    runner.feedback_embeds = torch.zeros(4, 3, dtype=torch.float16)
+    forward_batch = SimpleNamespace(req_pool_indices=torch.tensor([], dtype=torch.long))
 
-    result = runner.before_decode(object(), object(), [])
+    result = runner.before_decode(forward_batch, object(), [])
 
     assert result is None
     assert torch.equal(
@@ -525,6 +519,7 @@ def test_voxtral_steady_decode_reports_cuda_graph_ready(
         input_ids=torch.tensor([1]),
         positions=torch.tensor([0]),
         mrope_positions=None,
+        req_pool_indices=torch.tensor([0]),
     )
     monkeypatch.setattr(
         forward_batch_info.ForwardBatch,
@@ -546,7 +541,7 @@ def test_voxtral_steady_decode_reports_cuda_graph_ready(
 
         def audio_token_embedding(self, codes):
             del codes
-            return torch.ones(1, 1, 3)
+            return torch.ones(1, 1, 1, 3)
 
     class FakeTPWorker:
         gpu_id = 0
@@ -575,10 +570,10 @@ def test_voxtral_steady_decode_reports_cuda_graph_ready(
     runner.output_processor = FakeOutputProcessor()
     runner.device = torch.device("cpu")
     runner.model = runner.tp_worker.model_runner.model
+    runner.feedback_embeds = torch.tensor([[1.0, 2.0, 3.0]])
     runner.bind_execution_bridge(FakeExecutionBridge())
 
     data = SimpleNamespace(
-        pending_feedback_queue=collections.deque([torch.tensor([1.0, 2.0, 3.0])]),
         output_codes=[],
         stream=False,
         generation_steps=0,

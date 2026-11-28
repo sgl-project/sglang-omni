@@ -38,7 +38,15 @@ class VoxtralTTSModelRunner(ModelRunner):
     ) -> None:
         super().__init__(tp_worker, output_processor)
         self.pending_audio_codes: torch.Tensor | None = None
-        self.pending_audio_embeds: torch.Tensor | None = None
+        # note (rongwen): req_pool_idx addresses a request's feedback row for its life.
+        decode_buffer = self.model.decode_input_embed_buffer
+        pool_row_count = tp_worker.model_runner.req_to_token_pool.req_to_token.shape[0]
+        self.feedback_embeds = torch.zeros(
+            pool_row_count,
+            self.model.hidden_size,
+            dtype=decode_buffer.dtype,
+            device=decode_buffer.device,
+        )
 
     def before_prefill(
         self,
@@ -60,30 +68,27 @@ class VoxtralTTSModelRunner(ModelRunner):
         is_lookahead: bool = False,
     ) -> None:
         del is_lookahead
-        del forward_batch, schedule_batch
-        self.write_decode_input_embed_buffer(requests)
+        del schedule_batch
+        self.write_decode_input_embed_buffer(forward_batch, len(requests))
 
-    def write_decode_input_embed_buffer(self, requests: list[SchedulerRequest]) -> None:
-        batch_size = len(requests)
+    def write_feedback(self, embeds: torch.Tensor, pool_rows: torch.Tensor) -> None:
+        self.feedback_embeds.index_copy_(
+            0, pool_rows, embeds.to(dtype=self.feedback_embeds.dtype)
+        )
+
+    def write_decode_input_embed_buffer(
+        self, forward_batch: ForwardBatch, batch_size: int
+    ) -> None:
         if batch_size == 0:
             return
         else:
             pass
-        buffer = self.model.decode_input_embed_buffer
-        rows: list[torch.Tensor] = []
-        for sched_req in requests:
-            queue = sched_req.data.pending_feedback_queue
-            if not queue:
-                rows.append(torch.zeros(self.model.hidden_size, device=buffer.device))
-                continue
-            else:
-                pass
-            rows.append(queue.popleft())
-        stacked = torch.stack(rows, dim=0).to(
-            device=buffer.device,
-            dtype=buffer.dtype,
+        torch.index_select(
+            self.feedback_embeds,
+            0,
+            forward_batch.req_pool_indices[:batch_size],
+            out=self.model.decode_input_embed_buffer[:batch_size],
         )
-        buffer[:batch_size].copy_(stacked)
 
     def post_prefill(
         self,
@@ -92,8 +97,7 @@ class VoxtralTTSModelRunner(ModelRunner):
         schedule_batch: ScheduleBatch | None,
         requests: list[SchedulerRequest],
     ) -> None:
-        del forward_batch
-        self.collect_audio_step(result, schedule_batch, requests)
+        self.collect_audio_step(result, forward_batch, schedule_batch, requests)
 
     def post_decode(
         self,
@@ -102,8 +106,7 @@ class VoxtralTTSModelRunner(ModelRunner):
         schedule_batch: ScheduleBatch | None,
         requests: list[SchedulerRequest],
     ) -> None:
-        del forward_batch
-        self.collect_audio_step(result, schedule_batch, requests)
+        self.collect_audio_step(result, forward_batch, schedule_batch, requests)
 
     def build_prefill_input_embeds(
         self,
@@ -151,6 +154,7 @@ class VoxtralTTSModelRunner(ModelRunner):
     def collect_audio_step(
         self,
         result: GenerationBatchResult,
+        forward_batch: ForwardBatch,
         schedule_batch: ScheduleBatch | None,
         requests: list[SchedulerRequest],
     ) -> None:
@@ -165,9 +169,8 @@ class VoxtralTTSModelRunner(ModelRunner):
         result.next_token_ids = semantic_ids
 
         self.pending_audio_codes = codes
-        self.pending_audio_embeds = self.model.audio_token_embedding(
-            codes.unsqueeze(2)
-        ).sum(dim=1)
+        embeds = self.model.audio_token_embedding(codes.unsqueeze(2)).sum(dim=1)[:, 0]
+        self.write_feedback(embeds, forward_batch.req_pool_indices[: codes.shape[0]])
 
     def post_process_outputs(
         self,
@@ -177,10 +180,8 @@ class VoxtralTTSModelRunner(ModelRunner):
     ) -> None:
         del result
         codes = self.pending_audio_codes
-        embeds = self.pending_audio_embeds
         self.pending_audio_codes = None
-        self.pending_audio_embeds = None
-        if codes is None or embeds is None:
+        if codes is None:
             return
         else:
             pass
@@ -202,6 +203,3 @@ class VoxtralTTSModelRunner(ModelRunner):
                 sched_req.data.stream_pending_rows.append(host_codes[row_idx])
             else:
                 pass
-            sched_req.data.pending_feedback_queue.append(
-                embeds[row_idx, 0].detach().clone()
-            )
