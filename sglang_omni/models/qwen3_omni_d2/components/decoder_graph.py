@@ -25,6 +25,26 @@ def reset_cache(cache: Cache) -> None:
     set_cache_cursor(cache, 0)
 
 
+def snapshot_cache_prefix(
+    cache: Cache, tokens: int
+) -> tuple[tuple[torch.Tensor, torch.Tensor], ...]:
+    return tuple(
+        (layer.keys[..., :tokens, :].clone(), layer.values[..., :tokens, :].clone())
+        for layer in cache.layers
+    )
+
+
+def restore_cache_prefix(
+    cache: Cache, prefix: tuple[tuple[torch.Tensor, torch.Tensor], ...]
+) -> None:
+    reset_cache(cache)
+    tokens = prefix[0][0].shape[-2]
+    for layer, (keys, values) in zip(cache.layers, prefix, strict=True):
+        layer.keys[..., :tokens, :].copy_(keys)
+        layer.values[..., :tokens, :].copy_(values)
+    set_cache_cursor(cache, tokens)
+
+
 def causal_cache_mask(
     cursor: int, query_tokens: int, capacity_tokens: int, device: torch.device
 ) -> torch.Tensor:

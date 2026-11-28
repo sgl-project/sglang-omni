@@ -14,6 +14,8 @@ from sglang_omni.models.qwen3_omni_d2.components.decoder_graph import (
     DecoderGraph,
     causal_cache_mask,
     reset_cache,
+    restore_cache_prefix,
+    snapshot_cache_prefix,
     static_cache,
 )
 
@@ -21,12 +23,7 @@ QUERY_TOKENS = 3
 CHUNKS = 4
 
 
-@pytest.mark.accelerator
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA graphs")
-@torch.no_grad()
-def test_replays_at_advancing_cursors_match_eager_chunks() -> None:
-    """The cache advances its own cursor inside the graph, so a stale cursor would shift every later chunk."""
-    torch.manual_seed(0)
+def tiny_decoder() -> Qwen3OmniMoeThinkerTextModel:
     config = Qwen3OmniMoeTextConfig(
         vocab_size=32,
         hidden_size=64,
@@ -46,7 +43,16 @@ def test_replays_at_advancing_cursors_match_eager_chunks() -> None:
         attn_implementation="sdpa",
         experts_implementation="grouped_mm",
     )
-    decoder = Qwen3OmniMoeThinkerTextModel(config).cuda().bfloat16().eval()
+    return Qwen3OmniMoeThinkerTextModel(config).cuda().bfloat16().eval()
+
+
+@pytest.mark.accelerator
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA graphs")
+@torch.no_grad()
+def test_replays_at_advancing_cursors_match_eager_chunks() -> None:
+    """The cache advances its own cursor inside the graph, so a stale cursor would shift every later chunk."""
+    torch.manual_seed(0)
+    decoder = tiny_decoder()
     capacity_tokens = QUERY_TOKENS * CHUNKS + 2
     captured = DecoderGraph(
         decoder,
@@ -82,3 +88,29 @@ def test_replays_at_advancing_cursors_match_eager_chunks() -> None:
             ).last_hidden_state
         torch.testing.assert_close(graph_output, eager_output, rtol=1e-2, atol=1e-2)
         torch.testing.assert_close(graph_layer, hooked[-1], rtol=1e-2, atol=1e-2)
+
+
+@pytest.mark.accelerator
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA prompt cache")
+@torch.no_grad()
+def test_restoring_the_fixed_prompt_restarts_a_captured_continuation() -> None:
+    decoder = tiny_decoder()
+    cache = static_cache(decoder, 16)
+    prompt = torch.randn(1, 5, 64, device="cuda", dtype=torch.bfloat16)
+    with torch.autocast("cuda", dtype=torch.bfloat16):
+        decoder(
+            inputs_embeds=prompt,
+            attention_mask=causal_cache_mask(0, 5, 16, prompt.device),
+            position_ids=torch.arange(5, device="cuda").expand(4, 1, -1),
+            past_key_values=cache,
+            use_cache=True,
+        )
+    prefix = snapshot_cache_prefix(cache, 5)
+    captured = DecoderGraph(decoder, cache, (4, 1, 3), capture_cursor=5)
+    expected = captured.replay(
+        captured.inputs_embeds, captured.position_ids, cursor=5
+    ).clone()
+    reset_cache(cache)
+    restore_cache_prefix(cache, prefix)
+    actual = captured.replay(captured.inputs_embeds, captured.position_ids, cursor=5)
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)

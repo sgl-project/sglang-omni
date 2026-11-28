@@ -100,6 +100,7 @@ class Qwen3OmniD2AudioEncoder:
             slots - 1 : slots
         ]
         self.graph = torch.cuda.CUDAGraph()
+        self.startup_graphs: dict[int, tuple[torch.cuda.CUDAGraph, torch.Tensor]] = {}
         self.reset()
         with torch.autocast("cuda", dtype=torch.bfloat16):
             self.forward(self.past_token_limit)
@@ -170,10 +171,23 @@ class Qwen3OmniD2AudioEncoder:
         )
         self.window[:, -MEL_FRAMES_PER_TOKEN:].copy_(mel)
         if self.past_tokens < self.past_token_limit:
-            with torch.autocast("cuda", dtype=torch.bfloat16):
-                output = self.forward(self.past_tokens)
+            if self.past_tokens not in self.startup_graphs:
+                # note (Ruilin): Before the window fills, appending at the same history length leaves its earlier keys unchanged, so warmup and capture can repeat that append.
+                with torch.autocast("cuda", dtype=torch.bfloat16):
+                    self.forward(self.past_tokens)
+                graph = torch.cuda.CUDAGraph()
+                torch.cuda.synchronize(self.window.device)
+                with (
+                    torch.autocast("cuda", dtype=torch.bfloat16),
+                    torch.cuda.graph(graph, capture_error_mode="thread_local"),
+                ):
+                    output = self.forward(self.past_tokens)
+                self.startup_graphs[self.past_tokens] = (graph, output)
+            else:
+                graph, output = self.startup_graphs[self.past_tokens]
+            graph.replay()
             self.past_tokens += 1
-            return output
+            return output.clone()
         else:
             self.graph.replay()
             return self.graph_output.clone()

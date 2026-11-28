@@ -103,6 +103,7 @@ class Qwen3OmniD2Runtime:
                 )
                 for _ in range(max_sessions)
             )
+            torch.cuda.synchronize(self.device)
         logger.info(
             f"Qwen3-Omni D2 ready: {self.max_frames} frames of {NATIVE_FRAME_MS} ms "
             f"per conversation, language={language}, slots={max_sessions}"

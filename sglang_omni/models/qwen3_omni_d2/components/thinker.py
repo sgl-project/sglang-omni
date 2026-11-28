@@ -10,6 +10,8 @@ from sglang_omni.models.qwen3_omni_d2.components.decoder_graph import (
     DecoderGraph,
     causal_cache_mask,
     reset_cache,
+    restore_cache_prefix,
+    snapshot_cache_prefix,
     static_cache,
 )
 from sglang_omni.models.qwen3_omni_d2.components.mandarin import MandarinOpening
@@ -106,24 +108,32 @@ class Qwen3OmniD2Thinker:
             0,
             model.thinker.layers[model.accept_hidden_layer - 1],
         )
+        self.prompt_cache: tuple[tuple[torch.Tensor, torch.Tensor], ...] | None = None
 
     def reset(self) -> None:
         """Empty the cache, prefill the system prompt and restart the text history."""
         model = self.model
-        reset_cache(self.cache)
         prompt_tokens = self.prompt_token_ids.shape[1]
-        with torch.autocast("cuda", dtype=torch.bfloat16):
-            model.thinker(
-                inputs_embeds=model.thinker.embed_tokens(self.prompt_token_ids),
-                attention_mask=causal_cache_mask(
-                    0, prompt_tokens, self.cache.layers[0].max_cache_len, model.device
-                ),
-                position_ids=torch.arange(prompt_tokens, device=model.device).expand(
-                    4, 1, -1
-                ),
-                past_key_values=self.cache,
-                use_cache=True,
-            )
+        if self.prompt_cache is None:
+            reset_cache(self.cache)
+            with torch.autocast("cuda", dtype=torch.bfloat16):
+                model.thinker(
+                    inputs_embeds=model.thinker.embed_tokens(self.prompt_token_ids),
+                    attention_mask=causal_cache_mask(
+                        0,
+                        prompt_tokens,
+                        self.cache.layers[0].max_cache_len,
+                        model.device,
+                    ),
+                    position_ids=torch.arange(
+                        prompt_tokens, device=model.device
+                    ).expand(4, 1, -1),
+                    past_key_values=self.cache,
+                    use_cache=True,
+                )
+            self.prompt_cache = snapshot_cache_prefix(self.cache, prompt_tokens)
+        else:
+            restore_cache_prefix(self.cache, self.prompt_cache)
         self.previous_token_id = model.pad_token_id
         self.generated_token_ids: list[int] = []
 

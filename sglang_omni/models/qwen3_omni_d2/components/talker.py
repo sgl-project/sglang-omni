@@ -9,6 +9,8 @@ from sglang_omni.models.qwen3_omni_d2.components.decoder_graph import (
     DecoderGraph,
     causal_cache_mask,
     reset_cache,
+    restore_cache_prefix,
+    snapshot_cache_prefix,
     static_cache,
 )
 from sglang_omni.models.qwen3_omni_d2.components.model import Qwen3OmniD2Model
@@ -87,21 +89,28 @@ class Qwen3OmniD2Talker:
             talker.code_predictor.model, predictor_cache, (1, 1), 2
         )
         self.silence_codes = torch.tensor(CODEC_SILENCE_FRAME)
+        self.speaker_cache: tuple[tuple[torch.Tensor, torch.Tensor], ...] | None = None
 
     def reset(self) -> None:
         """Empty the cache and prefill the speaker position."""
         model = self.model
-        reset_cache(self.graph.cache)
-        with torch.autocast("cuda", dtype=torch.bfloat16):
-            model.talker.model(
-                inputs_embeds=self.speaker_prefix,
-                attention_mask=causal_cache_mask(
-                    0, 1, self.graph.cache.layers[0].max_cache_len, model.device
-                ),
-                position_ids=torch.zeros((1, 1), dtype=torch.long, device=model.device),
-                past_key_values=self.graph.cache,
-                use_cache=True,
-            )
+        if self.speaker_cache is None:
+            reset_cache(self.graph.cache)
+            with torch.autocast("cuda", dtype=torch.bfloat16):
+                model.talker.model(
+                    inputs_embeds=self.speaker_prefix,
+                    attention_mask=causal_cache_mask(
+                        0, 1, self.graph.cache.layers[0].max_cache_len, model.device
+                    ),
+                    position_ids=torch.zeros(
+                        (1, 1), dtype=torch.long, device=model.device
+                    ),
+                    past_key_values=self.graph.cache,
+                    use_cache=True,
+                )
+            self.speaker_cache = snapshot_cache_prefix(self.graph.cache, 1)
+        else:
+            restore_cache_prefix(self.graph.cache, self.speaker_cache)
         self.codes: torch.Tensor | None = None
         self.codec0_history: list[int] = []
 
