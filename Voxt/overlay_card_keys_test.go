@@ -178,6 +178,7 @@ func TestAnswerCardKeyRejectsPreviousGeneration(t *testing.T) {
 	oldCopy, oldInsert := configuredCardKeys(fs)
 	a.closeAnswer()
 	openAnswerKeyCard(a, "card-b", "Answer B")
+	a.cardHovered(true) // closing the card ended the hover
 	newCopy, newInsert := configuredCardKeys(fs)
 	if oldCopy == newCopy || oldInsert == newInsert {
 		t.Errorf("card generations did not change: %q %q", oldCopy, oldInsert)
@@ -235,6 +236,7 @@ func TestAnswerCardCancelInsertKeyKeepsPriority(t *testing.T) {
 		t.Fatal("the user's cancel key did not close the card")
 	}
 	openAnswerKeyCard(a, "cancel-r-again", "Answer again")
+	a.cardHovered(true) // closing the card ended the hover
 	a.prefs.Features.Cancel.Keys = "R"
 	a.syncHotkeys()
 	copyID, _ = configuredCardKeys(fs)

@@ -438,10 +438,10 @@ func TestReopenCardFromDockMenu(t *testing.T) {
 	if len(a.answer.turns) != 1 || a.answer.text != "one" {
 		t.Fatalf("restored %+v", a.answer)
 	}
+	// With the menu bar icon too; the Dock menu does not depend on it. A
+	// tray needs the main loop, so the test builds the menus without one.
 	a.prefs.General.MenuBar = true
-	a.tray = &mygo.Tray{} // already present: applyTray need not create a real one
-	a.applyTray()
-	a.closeAnswer()
+	a.closeAnswer() // builds the menus
 	a.pump("the Dock menu with the menu bar icon", func() bool {
 		return dock != nil && findMenuItem(dock.Items(), "Slack · summarize") != nil
 	})
