@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -189,6 +190,70 @@ func TestKeyedServiceModelMenuListsServer(t *testing.T) {
 	}
 	if got, want := a.provDlg.modelOptions(preset), []string{"gpt-6.1-sol", "gpt-5.2", "gpt-4.1-mini", otherModel()}; !slices.Equal(got, want) {
 		t.Errorf("menu %q, want %q", got, want)
+	}
+}
+
+// staleKeyring fires a hook once inside Get, so a test can run a
+// re-entrant discovery while an older one is still reading the keychain.
+type staleKeyring struct {
+	memKeys
+	beforeGet func()
+}
+
+func (k *staleKeyring) Get(account string) (string, error) {
+	if k.beforeGet != nil {
+		hook := k.beforeGet
+		k.beforeGet = nil
+		hook()
+	}
+	return k.memKeys.Get(account)
+}
+
+// TestStaleDiscoveryCompletionIsRejected: an older discovery whose
+// keychain read returns after a newer discovery filled the Model menu
+// must not touch it — not with no key, not with an error, not with an
+// empty answer. Only the dialog's latest listModels call may answer.
+func TestStaleDiscoveryCompletionIsRejected(t *testing.T) {
+	for _, stale := range []struct {
+		name   string
+		saved  string // the older call's saved key, "": none
+		models []string
+		err    error
+	}{
+		{"no-key", "", nil, nil},
+		{"error", "sk-old", nil, errors.New("offline")},
+		{"empty", "sk-old", []string{}, nil},
+	} {
+		t.Run(stale.name, func(t *testing.T) {
+			acct := providers.Account(local.LLM, "openai")
+			keys := &staleKeyring{memKeys: memKeys{m: map[string]string{}}}
+			useKeys(t, &keys.memKeys)
+			if stale.saved != "" {
+				if err := keys.Set(acct, "", stale.saved); err != nil {
+					t.Fatal(err)
+				}
+			}
+			runListModels = func(_ context.Context, _ settings.Provider, key string, _ *http.Client) ([]string, error) {
+				if key == "sk-test" {
+					return []string{"fresh-chat"}, nil
+				}
+				return stale.models, stale.err
+			}
+			t.Cleanup(func() { runListModels = failListModels })
+			a, _, _ := newTestApp(t)
+			a.keys = keys
+			a.keyMasks[acct] = ""
+			keys.beforeGet = func() {
+				a.provDlg.key = "sk-test"
+				a.listModels()
+			}
+
+			a.openProviderDialog(local.LLM, "openai")
+
+			if got, want := a.provDlg.served, []string{"fresh-chat"}; !slices.Equal(got, want) {
+				t.Errorf("stale %s completion replaced the newer discovery: served %q, want %q", stale.name, got, want)
+			}
+		})
 	}
 }
 

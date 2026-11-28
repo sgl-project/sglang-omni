@@ -39,6 +39,10 @@ type providerDialog struct {
 	saving bool
 	test   providerTest
 	served []string // the models the server says it has (listModels); nil: the preset's list
+	// discoveryGen is the dialog's latest listModels call. An older
+	// call's completion is stale: it must not touch served, not even
+	// with no key, an error or an empty answer.
+	discoveryGen int
 	// was is the setup the dialog opened with: a click beside the dialog,
 	// or Escape, does not close it while the form differs (unsaved).
 	was settings.Provider
@@ -89,6 +93,9 @@ func (a *app) listModels() {
 	p, acct := d.setup(), providers.Account(d.kind, d.id)
 	typed, _ := secrets.Clean(d.key)
 	remove, kr, client := d.removeKey, a.keys, a.remoteHTTP.Load()
+	a.modelDiscoveryGen++
+	gen := a.modelDiscoveryGen
+	d.discoveryGen = gen
 	a.async(func() {
 		key := typed
 		if key == "" && !remove {
@@ -100,8 +107,8 @@ func (a *app) listModels() {
 			models, err = runListModels(context.Background(), p, key, client)
 		}
 		a.post(func() {
-			if !a.provDlg.open || providers.Account(a.provDlg.kind, a.provDlg.id) != acct || a.provDlg.setup().Endpoint != p.Endpoint {
-				return // closed, or an answer for an address since changed
+			if !a.provDlg.open || providers.Account(a.provDlg.kind, a.provDlg.id) != acct || a.provDlg.setup().Endpoint != p.Endpoint || a.provDlg.discoveryGen != gen {
+				return // closed, superseded, or an answer for an address since changed
 			}
 			if err != nil || len(models) == 0 {
 				a.provDlg.served = nil // back to the preset's list, not another address's
