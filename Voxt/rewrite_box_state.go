@@ -84,7 +84,7 @@ func (a *app) boxViewState() rewriteBoxViewState {
 	recording := box.session != "" && a.sess.ID == box.session && a.sess.State == session.Recording
 	state := rewriteBoxViewState{
 		Sessions:  a.sessionChips(),
-		Selection: selection, Conversation: a.boxConversing(), SizeStep: a.prefs.Features.CardSize(string(store.KindRewrite)), SelectionBlock: newBoxTextSegment(selection, selectionSource, true), Text: box.text, TextSegments: slices.Clone(box.textSegments),
+		Selection: selection, Conversation: a.boxConversing(), SelectionBlock: newBoxTextSegment(selection, selectionSource, true), Text: box.text, TextSegments: slices.Clone(box.textSegments),
 		Thumbnails: thumbnails, ImageInfo: imageInfo, ManualImages: len(box.images), VoiceLine: a.boxVoiceLine(), EditorPlaceholder: i18n.T("Or type here"), Subtitle: a.boxSubtitle(selection), SubtitleError: box.err != "",
 		CanSend: resendReview || box.sending == "" && (box.session != "" && a.sess.ID == box.session && (a.sess.State == session.Recording || a.sess.State == session.Recognizing && a.sess.ImagePreviewKind == "window" && len(a.sess.ImagePreview) > 0) || box.session == "" && box.instruction != ""),
 		Limit:   box.limit, FocusText: box.focusText, ShowTip: box.showTip,
@@ -94,8 +94,11 @@ func (a *app) boxViewState() rewriteBoxViewState {
 	if state.Conversation {
 		state.Card, state.CardSessionID, state.CardWidth = a.boxCardView(), a.ov.projection.view.SessionID, a.boxFaceWidth()
 	}
-	if a.boxWriting() { // the sent turn shows them: the composer is empty again
-		state.Thumbnails, state.ImageInfo, state.Selection, state.SelectionBlock, state.Text, state.TextSegments, state.VoiceLine = nil, nil, "", boxTextSegment{}, "", nil, ""
+	if a.boxSent() { // the sent turn shows them: the composer is empty again
+		state.Thumbnails, state.ImageInfo, state.Selection, state.SelectionBlock, state.VoiceLine = nil, nil, "", boxTextSegment{}, ""
+		if !box.typedFollowUp { // a typed follow-up took its text; what is there now is new
+			state.Text, state.TextSegments = "", nil
+		}
 	}
 	if (a.boxAnswered() && box.instruction == "" || a.boxIdle()) && !a.sess.State.Live() && strings.TrimSpace(a.boxTextContent()) != "" {
 		state.CanSend = true // a typed follow-up, or a new session's first instruction
@@ -118,7 +121,7 @@ func (a *app) boxViewState() rewriteBoxViewState {
 func (a *app) boxActions() rewriteBoxActions {
 	return rewriteBoxActions{
 		viewState: a.boxViewState,
-		close:     a.boxCloseCard, escape: a.boxEscape, card: boxCardActions{a}, cardLocal: func() sessionOverlayLocal { return sessionOverlayLocal{Overlay: &a.ov.ui, Card: &a.answer.ui} }, cardMeasured: a.postSessionOverlayMeasurements, cycleSize: a.boxCycleSize, resize: a.resizeBox, endResize: a.endBoxResize, send: a.boxSendNow, speak: a.boxSpeak, drop: a.boxDrop, chooseImages: a.boxChooseImages, chooseFile: a.boxChooseFile,
+		close:     a.boxCloseCard, escape: a.boxEscape, card: boxCardActions{a}, cardLocal: func() sessionOverlayLocal { return sessionOverlayLocal{Overlay: &a.ov.ui, Card: &a.answer.ui} }, cardMeasured: a.postSessionOverlayMeasurements, resize: a.resizeBox, endResize: a.endBoxResize, send: a.boxSendNow, speak: a.boxSpeak, drop: a.boxDrop, chooseImages: a.boxChooseImages, chooseFile: a.boxChooseFile,
 		paste: a.boxPaste, pasteText: a.boxPasteTextAt, pasteClipboard: a.boxPasteClipboard,
 		remove: a.boxRemoveImage, removeText: a.boxRemoveText, removeSelection: a.boxRemoveSelection, removeAutoImage: a.boxRemoveAutoImage, segmentChanged: a.boxSegmentChanged,
 		dismissTip: a.dismissBoxTip,
@@ -243,16 +246,6 @@ type boxCardActions struct{ *app }
 
 func (boxCardActions) overlayTranscriptResult(*uiContext, sessionOverlayPreviewRequest) bool {
 	return false
-}
-
-// boxCycleSize is the card's size button: the next card size.
-func (a *app) boxCycleSize() {
-	next := a.prefs.Features.CardSize(string(store.KindRewrite)) + 1
-	if next == settings.CardSizeSteps {
-		next = 0
-	}
-	a.setCardSize(string(store.KindRewrite), next)
-	a.boxSync()
 }
 
 // boxWinW and boxWinH are the box window's size at the small card

@@ -122,7 +122,6 @@ type rewriteBoxViewState struct {
 	Sessions          []sessionChipViewState // the session row (#4005)
 	CardSessionID     string
 	CardWidth         int
-	SizeStep          int
 	SelectionBlock    boxTextSegment
 	Text              string
 	TextSegments      []boxTextSegment
@@ -159,7 +158,6 @@ type rewriteBoxActions struct {
 	card            sessionOverlayActions // the answer card's, for the blocks drawn here
 	cardLocal       func() sessionOverlayLocal
 	cardMeasured    func([]sessionOverlayMeasurement)
-	cycleSize       func()
 	resize          func(edges uint8, dx, dy float32)
 	endResize       func()
 	send            func()

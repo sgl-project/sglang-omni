@@ -129,14 +129,6 @@ func cardAttachView(context *ui.Context, card *sessionCardViewState, local sessi
 	})
 }
 
-// sizeStepLabel names the Rewrite box's size button's next step.
-func sizeStepLabel(step int) (string, icons.Icon) {
-	if step+1 == len(layout.CardSizes) {
-		return i18n.T("Make the card smaller"), icons.MinimizeSquareMinimalistic
-	}
-	return i18n.T("Make the card larger"), icons.MaximizeSquareMinimalistic
-}
-
 func cardHeader(context *ui.Context, card *sessionCardViewState, top bool, actions sessionOverlayActions, local sessionOverlayLocal, animation sessionOverlayAnimation) {
 	icon := icons.VoxtAnswer
 	if card.Conversation {

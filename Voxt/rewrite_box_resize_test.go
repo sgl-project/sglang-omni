@@ -34,8 +34,8 @@ func TestRewriteBoxResizesFromItsEdges(t *testing.T) {
 	if got := a.boxFrame(); got != moved {
 		t.Errorf("let go: %+v, dragged to %+v", got, moved)
 	}
-	a.boxCycleSize()
+	a.setCardSize(string(store.KindRewrite), 1)
 	if _, kept := a.prefs.Features.CardFrames[string(store.KindRewrite)]; kept {
-		t.Error("the size button kept the dragged size")
+		t.Error("a size picked on Rewrite's page kept the dragged size")
 	}
 }
