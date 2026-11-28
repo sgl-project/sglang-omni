@@ -5,6 +5,7 @@ import (
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/meeting"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
 // TestMeetingCardResizesFromItsEdges: the meeting card resizes from its
@@ -30,5 +31,17 @@ func TestMeetingCardResizesFromItsEdges(t *testing.T) {
 	a.resizeMeetingCard(cardEdgeLeft|cardEdgeTop, 5000, 5000)
 	if l := a.meetingOverlayModel().Layout; l.Width != meetingOvWidths[0]+2*layout.Pad || l.Height != meetingOvChrome+cardResizeBodyMin+2*layout.Pad {
 		t.Errorf("dragged past the smallest: %+v", l)
+	}
+}
+
+// TestMeetingCardSavedSizeFitsTheScreen: a size saved on a larger display
+// is no larger than this one's work area, so no edge is off the screen.
+func TestMeetingCardSavedSizeFitsTheScreen(t *testing.T) {
+	a, _, _ := newTestApp(t)
+	a.meetSnap = meeting.Snapshot{State: meeting.StateRecording}
+	a.setCardFrame(meetingCardSize, settings.CardFrame{W: 1800, H: 1100})
+	l := a.meetingOverlayModel().Layout
+	if l.Width-2*layout.Pad > layout.CardFillW(ovTestArea, a.prefs.Overlay.Margin) || l.Height > ovTestArea.Height {
+		t.Errorf("a 1800x1100 size on a %dx%d work area: %+v", ovTestArea.Width, ovTestArea.Height, l)
 	}
 }

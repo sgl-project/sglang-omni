@@ -34,7 +34,13 @@ func (a *app) rebuildMeetingOverlay() {
 		a.meetOvLocale = i18n.Locale()
 	}
 	a.meetOvView = buildMeetingOverlayViewState(a.meetOvTranslator, a.meetSnap, a.meetingOverlayCollapsed(), a.prefs.Features.CardSize(meetingCardSize))
-	a.meetOvView.Frame = a.prefs.Features.CardFrames[meetingCardSize]
+	if frame := a.prefs.Features.CardFrames[meetingCardSize]; frame.W > 0 && frame.H > 0 {
+		minW, minH := meetingCardWindow{a}.minFace()
+		frame.W, frame.H = fitFace(frame, minW, minH, a.meetingOverlayArea(), a.prefs.Overlay.Margin)
+		a.meetOvView.Frame = frame
+	} else {
+		a.meetOvView.Frame = settings.CardFrame{}
+	}
 	if a.meetOvResize.edges != 0 {
 		a.meetOvView.Frame = a.meetOvResize.frame
 	}
@@ -57,6 +63,7 @@ func (a *app) syncMeetingOverlay() {
 			a.meetOvWin.Hide()
 			a.meetOvShown = false
 		}
+		a.meetOvResize = cardResize{} // a resize the card's end cut short
 		return
 	}
 	width, height := model.Layout.Width, model.Layout.Height
@@ -84,10 +91,7 @@ func (a *app) syncMeetingOverlay() {
 	if a.meetOvShown {
 		at = a.meetOvWin.ContentBounds()
 	}
-	area := a.overlayArea()
-	if at.Width > 0 {
-		area = mygo.Screen.DisplayMatching(at).WorkArea
-	}
+	area := a.meetingOverlayArea()
 	frame := meetingOverlayFrame(at, area, width, height)
 	if a.meetOvResize.edges != 0 {
 		frame = a.meetOvResize.resizedFrame(frame) // on the screen once let go
@@ -130,6 +134,15 @@ func (a *app) setMeetingOverlayCollapsed(collapsed bool) {
 	a.meetOvUI.collapsed, a.meetOvUI.menu = collapsed, meetingMenuNone
 	a.updateSettings(func(state *settings.Settings) { state.Features.Meeting.Collapsed = collapsed })
 	a.syncMeetingOverlay()
+}
+
+// meetingOverlayArea is the work area of the display the meeting card is
+// on, or the overlay's before it shows.
+func (a *app) meetingOverlayArea() mygo.Rectangle {
+	if a.meetOvWin != nil && a.meetOvShown {
+		return mygo.Screen.DisplayMatching(a.meetOvWin.ContentBounds()).WorkArea
+	}
+	return a.overlayArea()
 }
 
 // The meeting card as a card (card.go).

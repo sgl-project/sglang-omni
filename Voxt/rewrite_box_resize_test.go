@@ -3,6 +3,8 @@ package main
 import (
 	"testing"
 
+	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
 
@@ -37,5 +39,21 @@ func TestRewriteBoxResizesFromItsEdges(t *testing.T) {
 	a.setCardSize(string(store.KindRewrite), 1)
 	if _, kept := a.prefs.Features.CardFrames[string(store.KindRewrite)]; kept {
 		t.Error("a size picked on Rewrite's page kept the dragged size")
+	}
+}
+
+// TestRewriteBoxSavedSizeKeepsItsBounds: the answer card shares Rewrite's
+// saved size and may be lower than the Rewrite card's text box and
+// buttons need, and a size saved on a larger display may not fit this one.
+func TestRewriteBoxSavedSizeKeepsItsBounds(t *testing.T) {
+	a, _, _ := newTestApp(t)
+	a.box = rewriteBox{open: true, shown: true, area: ovTestArea}
+	a.setCardFrame(string(store.KindRewrite), settings.CardFrame{W: 400, H: 150})
+	if w, h := a.boxFace(); w < layout.AnswerW || h < boxResizeMinH {
+		t.Errorf("a saved 400x150: the Rewrite card %dx%d, want at least %dx%d", w, h, layout.AnswerW, boxResizeMinH)
+	}
+	a.setCardFrame(string(store.KindRewrite), settings.CardFrame{W: 5000, H: 5000})
+	if w, h := a.boxFace(); w > layout.CardFillW(ovTestArea, a.prefs.Overlay.Margin) || h > ovTestArea.Height {
+		t.Errorf("a saved 5000x5000: the Rewrite card %dx%d on a %dx%d work area", w, h, ovTestArea.Width, ovTestArea.Height)
 	}
 }

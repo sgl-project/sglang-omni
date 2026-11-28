@@ -240,3 +240,23 @@ func TestCardFitsTheScreen(t *testing.T) {
 		t.Errorf("the card's window %+v is not inside the work area %+v", f, ovTestArea)
 	}
 }
+
+// TestClosingTheCardEndsItsResize: a card closed in the middle of a resize
+// leaves no resize behind, so the next card's first frame neither takes the
+// half-dragged size nor saves it as the feature's.
+func TestClosingTheCardEndsItsResize(t *testing.T) {
+	a, _, _ := newTestApp(t)
+	open := func() {
+		a.answer = answerCard{open: true, kind: store.KindRewrite, text: "An answer."}
+		a.overlaySync()
+	}
+	open()
+	w := a.ov.w
+	a.resizeCard(cardEdgeRight, 120, 0)
+	a.closeAnswer()
+	open()
+	a.endCardResize() // the next card's first frame after the press
+	if a.ov.w != w || len(a.settings.Get().Features.CardFrames) != 0 {
+		t.Errorf("after a resize cut short: the card %d wide, want %d; saved %v", a.ov.w, w, a.settings.Get().Features.CardFrames)
+	}
+}

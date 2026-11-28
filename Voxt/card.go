@@ -7,7 +7,10 @@ package main
 // where they are, and the size saved for the card when it lets go.
 
 import (
+	"math"
+
 	"github.com/egoist/mygo"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
@@ -91,15 +94,33 @@ func (a *app) endCardResizeOf(c floatingCard) {
 	window, w, h := c.face()
 	*r = cardResize{}
 	if key := c.sizeKey(); key != "" {
-		a.updateSettings(func(s *settings.Settings) {
-			if s.Features.CardFrames == nil {
-				s.Features.CardFrames = map[string]settings.CardFrame{}
-			}
-			s.Features.CardFrames[key] = settings.CardFrame{W: w, H: h}
-		})
+		a.setCardFrame(key, settings.CardFrame{W: w, H: h})
 	}
 	c.placed(window)
 	c.sync()
+}
+
+// setCardFrame saves frame as the size of key's cards.
+func (a *app) setCardFrame(key string, frame settings.CardFrame) {
+	a.updateSettings(func(s *settings.Settings) {
+		if s.Features.CardFrames == nil {
+			s.Features.CardFrames = map[string]settings.CardFrame{}
+		}
+		s.Features.CardFrames[key] = frame
+	})
+}
+
+// fitFace is a saved face size kept to what the card allows on the work
+// area: at least its least size (a smaller card shares Rewrite's size), at
+// most the fill width and the area's height (a size saved on a larger
+// display). An unknown area bounds only the least size.
+func fitFace(frame settings.CardFrame, minW, minH int, area mygo.Rectangle, margin float64) (int, int) {
+	w, h := max(frame.W, minW), max(frame.H, minH)
+	if area.Width > 0 && area.Height > 0 {
+		w = min(w, layout.CardFillW(area, margin))
+		h = min(h, max(area.Height-int(math.Round(margin))-layout.Pad, minH))
+	}
+	return w, h
 }
 
 // resizedFrame keeps the edges a resize does not hold where they were
