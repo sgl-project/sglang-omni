@@ -46,7 +46,10 @@ type sessionOverlayActions interface {
 	toggleThinkMenu()
 	togglePillThinkMenu()
 	chooseThinking(value sessionThinkingValue)
-	cycleOverlayCardSize()
+	// resizeCard follows a press on the answer card's edges, and
+	// endCardResize saves the size when it lets go (wall 145).
+	resizeCard(edges uint8, dx, dy float32)
+	endCardResize()
 	toggleQuote(turn int)
 	copyBubble(block sessionCardBlock)
 	// cardHovered says whether the pointer is over the answer card.

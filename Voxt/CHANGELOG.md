@@ -13,6 +13,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **Transcribe, Translate and Rewrite are back in the sidebar**: their shortcuts, models, prompts and Try areas have their own pages again, opened with ⌘3–⌘5, instead of sections of Settings (#4478). Links to the Settings sections open the pages.
 - **With sessions on, each Rewrite shortcut press starts a new session** (#4799): also when the answer card is open in the same app; follow up with the card's microphone or Continue. The Dock menu lists the sessions to switch to.
 - **The recording bar says "Session 2"** instead of "#2".
+- **Resize the answer card by dragging any edge or corner** (#4801): a corner changes both width and height. Each feature keeps the size you drag to, until you pick a size on its page again. The button that cycled through four sizes is gone from the card.
 - **The microphone starts sooner from the second recording on, and stays off in between**: after a recording stops, Voxt keeps its audio engine built and prepared, without opening the microphone, so the next recording on the same input gives its first sound in about 0.28 s instead of 0.4 s. The microphone and its indicator are off between recordings, as before.
 
 ### Fixed
@@ -33,6 +34,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **转录、翻译、改写回到侧栏**：它们的快捷键、模型、提示词和试用区重新有了自己的页面，⌘3–⌘5 打开，不再是设置里的分区（#4478）。指向设置分区的旧链接会打开这些页面。
 - **打开多会话后，每按一次改写快捷键都开一个新会话**（#4799）：答案卡片开在同一个 App 里时也一样；要追问就用卡片上的麦克风或“继续”。Dock 菜单列出所有会话，可以切换。
 - **录音条显示“Session 2”**，不再是“#2”。
+- **拖答案卡片的任意一条边或一个角就能调整大小**（#4801）：拖角时宽和高一起变。每个功能记住你拖出来的大小，直到在功能页上重新选一次卡片大小。卡片上切换四档大小的按钮去掉了。
 - **从第二次录音起麦克风启动更快，两次录音之间仍然关着**：录音停止后，Voxt 把录音引擎建好、准备好，但不打开麦克风；同一个输入的下一次录音约 0.28 秒出声，以前约 0.4 秒。两次录音之间麦克风和它的指示灯照旧是关的。
 
 #### 修复

@@ -37,6 +37,7 @@ type sessionOverlayLocalUI struct {
 	cardThumbs    []*ui.Bitmap
 	cardPreviews  []answerInputPreview
 	bubbleCopied  string
+	cardResizing  bool // a resize handle of the answer card is held
 	bubbleSeq     int
 	langScroll    ui.ScrollState
 	// mdCard and mdBubble are how the card's and its bubbles' Markdown

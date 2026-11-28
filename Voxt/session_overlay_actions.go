@@ -6,7 +6,6 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/transfer"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
 func (a *app) copyOverlayText(text string) {
@@ -35,19 +34,6 @@ func (a *app) copyAnswer() {
 			}
 		}
 	})
-}
-
-func (a *app) cycleOverlayCardSize() {
-	card := a.ov.projection.view.Card
-	if card == nil {
-		return
-	}
-	a.closeLangMenu()
-	next := a.prefs.Features.CardSize(card.Kind) + 1
-	if next == settings.CardSizeSteps {
-		next = 0
-	}
-	a.setCardSize(card.Kind, next)
 }
 
 func (a *app) toggleQuote(turn int) {
