@@ -66,6 +66,8 @@ class SpeechToTextForm:
     max_new_tokens: int | None
     stream: bool
     return_spec_tokens_details: bool
+    beam_width: int | None
+    beam_search_diversity_rate: float | None
 
 
 async def parse_speech_to_text_form(
@@ -74,11 +76,14 @@ async def parse_speech_to_text_form(
     language: str | None = Form(default=None),
     prompt: str | None = Form(default=None),
     response_format: str = Form(default="json"),
-    temperature: float | None = Form(default=None),
+    temperature: float | None = Form(default=None, ge=0.0),
     repetition_penalty: float | None = Form(default=None, gt=0.0, le=2.0),
     max_new_tokens: int | None = Form(default=None, ge=1),
     stream: bool = Form(default=False),
     return_spec_tokens_details: bool = Form(default=False),
+    # The upper bound is the endpoints' 400, not a form 422.
+    beam_width: int | None = Form(default=None, ge=1),
+    beam_search_diversity_rate: float | None = Form(default=None, allow_inf_nan=False),
 ) -> SpeechToTextForm:
     return SpeechToTextForm(
         file=file,
@@ -91,6 +96,8 @@ async def parse_speech_to_text_form(
         max_new_tokens=max_new_tokens,
         stream=stream,
         return_spec_tokens_details=return_spec_tokens_details,
+        beam_width=beam_width,
+        beam_search_diversity_rate=beam_search_diversity_rate,
     )
 
 
@@ -157,9 +164,11 @@ def build_speech_to_text_generate_request(
     task: str = "transcribe",
     detect_language: bool = False,
     segment_timestamps: bool = False,
+    beam_width: int | None = None,
+    beam_search_diversity_rate: float | None = None,
 ) -> GenerateRequest:
     """Keep endpoint policy out of model-neutral request construction."""
-    params: dict[str, str | bool] = {"task": task}
+    params: dict[str, str | bool | int | float] = {"task": task}
     if detect_language:
         params["detect_language"] = True
     else:
@@ -175,6 +184,14 @@ def build_speech_to_text_generate_request(
         pass
     if segment_timestamps:
         params["segment_timestamps"] = True
+    else:
+        pass
+    if beam_width is not None:
+        params["beam_width"] = beam_width
+    else:
+        pass
+    if beam_search_diversity_rate is not None:
+        params["beam_search_diversity_rate"] = beam_search_diversity_rate
     else:
         pass
     # note (ratish): 0.0 is the transcription API's own default temperature.
@@ -372,17 +389,20 @@ def av_duration(audio_bytes: bytes) -> float:
             else {}
         )
         with av.open(io.BytesIO(audio_bytes), **open_kwargs) as container:
+            # note (suninnn): the container's duration also covers a longer video track.
+            audio_stream = next(iter(container.streams.audio), None)
+            if (
+                audio_stream is not None
+                and audio_stream.duration
+                and audio_stream.time_base
+            ):
+                return max(float(audio_stream.duration * audio_stream.time_base), 0.0)
+            else:
+                pass
             if container.duration:  # in av.time_base units (microseconds)
                 return max(container.duration / 1_000_000, 0.0)
             else:
                 pass
-            for audio_stream in container.streams.audio:
-                if audio_stream.duration and audio_stream.time_base:
-                    return max(
-                        float(audio_stream.duration * audio_stream.time_base), 0.0
-                    )
-                else:
-                    pass
     except (av.error.FFmpegError, ValueError):
         logger.debug("Could not probe audio duration", exc_info=True)
     return 0.0
@@ -394,9 +414,9 @@ def probe_audio_duration(audio_bytes: bytes) -> float:
     Metadata-only: reads container headers, never decodes. soundfile answers
     WAV/FLAC in microseconds of CPU and only serves formats whose header
     states the exact sample count; every other format (MP3, M4A, WebM, ...)
-    keeps the PyAV path, which wraps the same FFmpeg demuxers load_audio
-    decodes with, so their measurements are unchanged. 0.0 means unknown;
-    callers treat that as "duration not available".
+    goes to PyAV, which reads the first audio track (the one load_audio
+    decodes) and falls back to the container when the track states no
+    duration. 0.0 means unknown; callers treat that as "duration not available".
     """
     duration_s = soundfile_duration(audio_bytes)
     if duration_s > 0:
