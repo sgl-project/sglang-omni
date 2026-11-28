@@ -15,6 +15,7 @@ import (
 func newAnswerKeyTest(t *testing.T) (*app, *fakeSupervisor, *[]string, *[]proto.PasteParams) {
 	t.Helper()
 	a, fs, _ := newTestApp(t)
+	a.ov.cardHover = true // the pointer over the card
 	copied := []string{}
 	a.copyText = func(s string) error { copied = append(copied, s); return nil }
 	pasted := []proto.PasteParams{}
@@ -259,5 +260,29 @@ func TestAnswerCardCancelKeyKeepsPriority(t *testing.T) {
 	fireAnswerKey(a, insertID)
 	if len(*pasted) != 1 || (*pasted)[0].Text != "Answer again" {
 		t.Errorf("the nonconflicting insert key: %v", *pasted)
+	}
+}
+
+// TestAnswerCardKeysOnlyUnderThePointer (wall 146): the card's c and r
+// bind only while the pointer is over it, so they can be typed in the app
+// in front while the card shows.
+func TestAnswerCardKeysOnlyUnderThePointer(t *testing.T) {
+	a, fs, copied, _ := newAnswerKeyTest(t)
+	a.ov.cardHover = false
+	openAnswerKeyCard(a, "away", "Answer away")
+	if copyID, insertID := configuredCardKeys(fs); copyID != "" || insertID != "" {
+		t.Fatalf("bound with the pointer elsewhere: copy %q, insert %q", copyID, insertID)
+	}
+	a.cardHovered(true)
+	a.syncHotkeys()
+	copyID, _ := configuredCardKeys(fs)
+	fireAnswerKey(a, copyID)
+	if copyID == "" || len(*copied) != 1 {
+		t.Fatalf("over the card: copy %q, copied %v", copyID, *copied)
+	}
+	a.cardHovered(false)
+	a.syncHotkeys()
+	if copyID, insertID := configuredCardKeys(fs); copyID != "" || insertID != "" {
+		t.Errorf("bound after the pointer left: copy %q, insert %q", copyID, insertID)
 	}
 }

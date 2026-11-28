@@ -302,6 +302,8 @@ func updateSessionDemoQuote(block *sessionCardBlock, turn int, open bool) {
 	block.Quote, block.Cut = quoteText(block.FullQuote, open)
 }
 
+func (host *meetingDemoHost) cardHovered(bool) {}
+
 func (host *meetingDemoHost) copyBubble(block sessionCardBlock) {
 	text := block.Text
 	if block.Title != "" {

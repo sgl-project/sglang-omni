@@ -36,6 +36,7 @@ type overlayState struct {
 		dragging       bool // the user is moving the window (overlayDragged)
 		cardDragged    struct{ x, y int }
 		cardDraggedSet bool
+		cardHover      bool // the pointer is over the answer card: its letter keys bind
 		style          mygo.VibrancyStyle
 		passThrough    bool
 		reveal         bool

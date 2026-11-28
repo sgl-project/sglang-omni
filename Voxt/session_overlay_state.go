@@ -49,6 +49,8 @@ type sessionOverlayActions interface {
 	cycleOverlayCardSize()
 	toggleQuote(turn int)
 	copyBubble(block sessionCardBlock)
+	// cardHovered says whether the pointer is over the answer card.
+	cardHovered(on bool)
 	// overlayTranscriptResult shows formatted text in the overlay's WebView
 	// and says whether it did; the view uses its native renderer when not.
 	overlayTranscriptResult(context *uiContext, request sessionOverlayPreviewRequest) bool

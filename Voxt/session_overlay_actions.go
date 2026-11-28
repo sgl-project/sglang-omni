@@ -63,6 +63,17 @@ const bubbleMark = 1200 * time.Millisecond
 
 // copyBubble copies the displayed block bytes, including their trimming and
 // empty-text ellipsis, rather than reconstructing a raw conversation turn.
+// cardHovered binds the card's letter keys while the pointer is over the
+// card and unbinds them when it leaves (wall 146: bound whenever the card
+// showed, c and r could not be typed in other apps).
+func (a *app) cardHovered(on bool) {
+	if on == a.ov.cardHover {
+		return
+	}
+	a.ov.cardHover = on
+	a.post(a.syncHotkeys)
+}
+
 func (a *app) copyBubble(block sessionCardBlock) {
 	text := block.Text
 	if block.Title != "" {
