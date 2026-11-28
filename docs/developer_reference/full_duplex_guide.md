@@ -421,6 +421,8 @@ Session settings go in the `sglang` field of `session.update`, before the first 
 
 Send camera frames with `sglang.input_image.append`: a base64 JPEG or PNG in `image`, and its position on the audio timeline in `sglang.t_ms`. By default up to 4 frames per second are accepted; `session.updated` reports the actual limit.
 
+A unit whose length is not whole milliseconds is reported in `session.updated` both as `native_unit_ms`, rounded, and as `native_unit_samples`, an exact fraction of input samples (`numerator` over `denominator`); unit `k` then starts at input sample `floor(k * numerator / denominator)`.
+
 `response.cancel` ends the reply in progress: the turn ends, the server drops the audio of that reply it has not sent yet, and `response.done` arrives with status `cancelled` and reason `interrupted` about one second later, once the unit that was running completes. The unit the client did not receive is dropped from the session history, and the thinker then listens on every unit until the user speaks again, so the model does not resume the stopped answer. A cancel with no reply in progress, or a second cancel of the same reply, does nothing. `conversation.item.truncate` with `audio_end_ms` cuts a reply the client stopped, or one the model ended, at the last unit whose audio fully played, never past what the client received.
 
 ## Full-Duplex-Bench runbook
