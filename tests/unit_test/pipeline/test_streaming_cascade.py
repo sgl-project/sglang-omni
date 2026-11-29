@@ -19,11 +19,15 @@ from sglang_omni.proto.streams import (
     INTERRUPT,
     PCM16,
     PCM_F32,
+    SPEECH_ERROR,
+    SPEECH_STARTED,
+    SPEECH_STOPPED,
     TEXT_DELTA,
     TRUNCATE,
     TURN_DONE,
     TURN_EMPTY,
     TURN_INTERRUPTED,
+    TURN_QUEUED,
     TURN_STARTED,
     control_type,
 )
@@ -109,16 +113,17 @@ class Conversation:
                 self.changed.clear()
                 await self.changed.wait()
 
-    async def append(self, chunk):
-        sequence = self.sequence
-        self.sequence += 1
-        await self.coordinator.append_session(
-            self.identity, replace(chunk, seq=sequence)
-        )
-        await self.until(
-            lambda: any(
-                o.kind == "input_done" and o.input_seq == sequence for o in self.outputs
+    async def append(self, *chunks):
+        """Append the chunks back to back, then wait until each is confirmed."""
+        first = self.sequence
+        for chunk in chunks:
+            await self.coordinator.append_session(
+                self.identity, replace(chunk, seq=self.sequence)
             )
+            self.sequence += 1
+        await self.until(
+            lambda: set(range(first, self.sequence))
+            <= {o.input_seq for o in self.outputs if o.kind == "input_done"}
         )
 
     async def audio(self, eos=False):
@@ -176,6 +181,133 @@ async def test_eos_flushes_uncommitted_audio_and_history(backends):
         assert session.outputs[-1].eos and session.outputs[-1].kind == "input_done"
 
 
+async def prompts_reach(messages: list[list[dict]], count: int) -> None:
+    while len(messages) < count:
+        await asyncio.sleep(0.01)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("backends", ["speech_tool"], indirect=True)
+async def test_a_model_speaking_through_a_tool_reaches_the_client_as_one_reply_per_utterance(
+    backends, backend_requests
+):
+    config, _, words, messages = backends
+    async with conversation(config) as session:
+        for turn in (1, 2):
+            await session.audio()
+            await session.command(COMMIT)
+            await session.until(
+                lambda: any(
+                    control_type(o) == TURN_DONE and o.turn == turn
+                    for o in session.outputs
+                )
+            )
+        # A completed speech prompts nothing, so each utterance took one prompt, and the second read the first call's answer.
+        assert len(messages) == 2
+        assert words == ["Hello", "world."] * 2
+        assert [message["role"] for message in messages[1]] == [
+            "system",
+            "user",
+            "assistant",
+            "tool",
+            "user",
+        ]
+        assert messages[1][3]["content"] == '{"status": "completed"}'
+        arguments = messages[1][2]["tool_calls"][0]["function"]["arguments"]
+        assert yaml.safe_load(arguments) == {"text": "Hello world."}
+        replies = [
+            (control_type(o), o.turn)
+            for o in session.outputs
+            if control_type(o) in (TURN_STARTED, TURN_DONE, TURN_EMPTY)
+        ]
+        assert replies == [
+            (TURN_STARTED, 1),
+            (TURN_DONE, 1),
+            (TURN_STARTED, 2),
+            (TURN_DONE, 2),
+        ]
+        # A speech is spoken as the model writes it, so its caption comes in pieces.
+        captions: dict[int, str] = {}
+        for o in session.outputs:
+            if o.format == TEXT_DELTA:
+                captions[o.turn] = captions.get(o.turn, "") + o.payload["text"]
+            else:
+                pass
+        assert captions == {1: "Hello world.", 2: "Hello world."}
+        assert [
+            request.get("tool_choice")
+            for request in backend_requests
+            if request.get("max_tokens") != 1
+        ] == ["required", "required"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("backends", ["speech_tool_failed_speech"], indirect=True)
+async def test_a_speech_the_service_failed_is_said_again_in_a_turn_of_its_own(backends):
+    """Through the Session graph, the speech service fails the first speech: the model reads the failure and its second speech reaches the client as the next turn."""
+    config, _, words, messages = backends
+    async with conversation(config) as session:
+        await session.audio()
+        await session.command(COMMIT)
+        await session.until(
+            lambda: any(
+                control_type(o) == TURN_DONE and o.turn == 2 for o in session.outputs
+            )
+        )
+        assert words == ["Hello", "Hello", "world."]
+        assert [message["role"] for message in messages[1]] == [
+            "system",
+            "user",
+            "assistant",
+            "tool",
+        ]
+        assert yaml.safe_load(messages[1][3]["content"])["status"] == "failed"
+        ends = {
+            o.turn: SPEECH_ERROR in o.payload
+            for o in session.outputs
+            if control_type(o) == TURN_DONE
+        }
+        assert ends == {1: True, 2: False}
+        replies = [
+            (control_type(o), o.turn)
+            for o in session.outputs
+            if control_type(o) in (TURN_STARTED, TURN_DONE, TURN_EMPTY)
+        ]
+        assert replies == [
+            (TURN_STARTED, 1),
+            (TURN_DONE, 1),
+            (TURN_STARTED, 2),
+            (TURN_DONE, 2),
+        ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("backends", ["speech_tool"], indirect=True)
+async def test_new_instructions_reach_the_prompt_for_the_next_utterance(backends):
+    config, _, _, messages = backends
+    async with conversation(config) as session:
+        await session.audio()
+        await session.command(COMMIT)
+        await session.until(
+            lambda: any(
+                control_type(o) == TURN_DONE and o.turn == 1 for o in session.outputs
+            )
+        )
+        await session.command(CONFIGURE, instructions="Say banana.")
+        await session.audio()
+        await session.command(COMMIT)
+        await asyncio.wait_for(prompts_reach(messages, 2), 15)
+        assert messages[-1][0] == {"role": "system", "content": "Say banana."}
+        assert messages[-1][-1]["content"].endswith("[Say banana.]")
+        assert [message["role"] for message in messages[-1]] == [
+            "system",
+            "user",
+            "assistant",
+            "tool",
+            "user",
+        ]
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("backends", ["slow_first"], indirect=True)
 async def test_interrupt_cancels_old_reply_and_next_turn_completes(backends):
@@ -202,6 +334,46 @@ async def test_interrupt_cancels_old_reply_and_next_turn_completes(backends):
             for o in session.outputs[interrupted_at:]
         )
         assert len(messages) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("backends", ["slow_first"], indirect=True)
+@pytest.mark.parametrize(
+    "is_reply_open", [False, True], ids=["before_the_reply_opens", "before_its_audio"]
+)
+async def test_speech_that_resumes_before_the_reply_is_heard_interrupts_it(
+    backends, is_reply_open
+):
+    config, _, _, messages = backends
+    async with conversation(config) as session:
+        await session.command(SPEECH_STARTED, t_ms=session.clock)
+        await session.audio()
+        stopped = control_chunk(SPEECH_STOPPED, session.clock, t_ms=session.clock)
+        resumed = control_chunk(SPEECH_STARTED, session.clock, t_ms=session.clock)
+        if is_reply_open:
+            await session.append(stopped)
+            await session.until(
+                lambda: any(control_type(o) == TURN_STARTED for o in session.outputs)
+            )
+            await session.append(resumed)
+        else:
+            await session.append(stopped, resumed)
+        await session.audio()
+        await session.command(SPEECH_STOPPED, t_ms=session.clock)
+        await session.audio(eos=True)
+        assert [
+            control_type(o)
+            for o in session.outputs
+            if o.turn == 1 and o.kind == "data" and o.format != TEXT_DELTA
+        ] == [TURN_QUEUED, TURN_STARTED, TURN_INTERRUPTED]
+        assert any(o.turn == 2 and o.format == PCM_F32 for o in session.outputs)
+        assert any(
+            control_type(o) == TURN_DONE and o.turn == 2 for o in session.outputs
+        )
+        assert messages[-1][-1] == {
+            "role": "user",
+            "content": "test question test question",
+        }
 
 
 @pytest.mark.asyncio
@@ -298,6 +470,32 @@ async def test_reply_cut_at_max_tokens_ends_its_turn(backends):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("backends", ["long_audio"], indirect=True)
+async def test_a_reply_still_playing_after_its_audio_left_is_interruptible(backends):
+    """A reply whose audio had all left the server ended while the client still played it, so speaking over its tail interrupted nothing."""
+    config = backends[0].model_copy(update={"max_output_lead_ms": 5000})
+    async with conversation(config) as session:
+        await session.audio()
+        await session.command(COMMIT)
+        await session.until(
+            lambda: sum(o.duration_ms for o in session.outputs if o.format == PCM_F32)
+            == 2000
+        )
+        await session.coordinator.control_session(
+            session.identity,
+            control_chunk(INTERRUPT, session.clock),
+            should_preempt=True,
+        )
+        await session.until(
+            lambda: any(control_type(o) == TURN_INTERRUPTED for o in session.outputs)
+        )
+        assert not any(
+            control_type(o) == TURN_DONE and o.turn == 1 for o in session.outputs
+        )
+        await session.audio(eos=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("backends", ["long_audio"], indirect=True)
 async def test_audio_stays_paced_and_held_turn_is_interruptible(backends):
     config = backends[0].model_copy(update={"max_output_lead_ms": 100})
     async with conversation(config) as session:
@@ -318,7 +516,9 @@ async def test_audio_stays_paced_and_held_turn_is_interruptible(backends):
         last = len(session.outputs)
         await session.command(TRUNCATE, t_ms=0)
         await session.audio(eos=True)
-        assert backends[3][1][-2] == {"role": "assistant", "content": ""}
+        assert backends[3][1][1:] == [
+            {"role": "user", "content": "test question test question"}
+        ]
         assert not any(
             o.turn == 1 and o.format == PCM_F32 for o in session.outputs[last:]
         )

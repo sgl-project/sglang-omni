@@ -214,9 +214,9 @@ class MingTTSReferenceEncoder:
         return store_ming_tts_state(payload, state)
 
     def load_reference_waveform(self, path: str) -> tuple[torch.Tensor, torch.Tensor]:
-        waveform, sample_rate = load_with_torchaudio(
-            path, source_name="speaker reference"
-        )
+        # TorchCodec may not be installed, in which case torchaudio.load fails;
+        # the shared loader falls back to soundfile.
+        waveform, sample_rate = load_with_torchaudio(path, source_name=path)
         if waveform.ndim != 2 or int(waveform.shape[0]) != 1:
             raise ValueError(
                 "Ming-Omni-TTS currently supports only mono reference audio, "

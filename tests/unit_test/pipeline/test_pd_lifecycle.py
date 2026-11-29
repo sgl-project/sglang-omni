@@ -18,10 +18,10 @@ from sglang.srt.mem_cache.allocator.swa import (
 )
 from sglang.srt.mem_cache.allocator.token import TokenToKVPoolAllocator
 from sglang.srt.mem_cache.cache_init_params import CacheInitParams
-from sglang.srt.mem_cache.chunk_cache import ChunkCache
 from sglang.srt.mem_cache.memory_pool import HybridReqToTokenPool, ReqToTokenPool
+from sglang.srt.mem_cache.unified_cache.components import ComponentType
+from sglang.srt.mem_cache.unified_radix_cache import UnifiedRadixCache
 from sglang.srt.runtime_context import get_context
-from sglang.srt.session.streaming_session import StreamingSession
 
 from sglang_omni.comm import KVPageTransfer
 from sglang_omni.scheduling import pd_utils
@@ -478,6 +478,37 @@ def test_deferred_admission_abort_frees_committed_pages_once():
     assert scheduler.waiting_queue == []
 
 
+def test_transfer_abort_holds_lifecycle_lock_through_slot_release() -> None:
+    scheduler = decode_scheduler()
+    receiver = scheduler.pd_receiver
+    message = make_message()
+    destination = receiver.reserve(message)
+    allocator = scheduler.token_to_kv_pool_allocator
+    free_slots = allocator.free
+
+    def can_enter_lifecycle() -> bool:
+        if not receiver.lock.acquire(blocking=False):
+            return False
+        else:
+            pass
+        receiver.lock.release()
+        return True
+
+    with ThreadPoolExecutor(1) as observer:
+
+        def free(slots: torch.Tensor) -> None:
+            assert not observer.submit(can_enter_lifecycle).result(timeout=5)
+            free_slots(slots)
+
+        allocator.free = free
+        receiver.abort(message, destination, RuntimeError("copy failed"))
+        receiver.abort(message, destination, RuntimeError("duplicate abort"))
+    assert [slots.tolist() for slots in allocator.freed] == [
+        list(destination.page_indices)
+    ]
+    assert not receiver.has_reservations()
+
+
 def test_stop_string_requires_and_uses_model_tokenizer():
     req = prefill_req()
     req.sampling_params.stop_strs = ["END"]
@@ -619,6 +650,7 @@ def test_memory_pressure_fails_one_request_without_upstream_rebootstrap():
     scheduler = decode_scheduler()
     scheduler.disaggregation_mode = DisaggregationMode.DECODE
     scheduler.new_token_ratio_tracker = SimpleNamespace(current=0.5)
+    scheduler.enable_skip_finishing_decode = False
     scheduler.tree_cache = SimpleNamespace(req_to_token_pool=SimpleNamespace())
     scheduler.metrics_reporter = SimpleNamespace(enable_metrics=False)
     scheduler.server_args = SimpleNamespace()
@@ -626,7 +658,7 @@ def test_memory_pressure_fails_one_request_without_upstream_rebootstrap():
     scheduler.emit_request_error = Mock()
     batch = SimpleNamespace(
         batch_size=lambda: 1,
-        filter_batch=lambda: None,
+        filter_batch=lambda *, reqs_to_exclude: None,
         is_empty=lambda: False,
         check_decode_mem=lambda: False,
         retract_decode=lambda: ([SimpleNamespace(rid="full")], 0.5, []),
@@ -772,18 +804,21 @@ def test_pd_rejects_retained_session_adapter(
         validate_pd_runtime(scheduler)
 
 
-@pytest.mark.parametrize("session_wrapper", [False, True])
-def test_pd_rebuilt_request_releases_real_kv_once(session_wrapper: bool) -> None:
+def test_pd_rebuilt_request_releases_real_kv_once() -> None:
     with get_context().override_server_args(
         speculative_algorithm=None, strip_thinking_cache=False
     ):
         allocator = TokenToKVPoolAllocator(8, torch.float32, "cpu", None, False)
         request_pool = ReqToTokenPool(2, 32, "cpu", enable_memory_saver=False)
-        cache = ChunkCache(CacheInitParams(True, request_pool, allocator, 1))
-        if session_wrapper:
-            cache = StreamingSession(cache)
-        else:
-            pass
+        cache = UnifiedRadixCache(
+            CacheInitParams(
+                True,
+                request_pool,
+                allocator,
+                1,
+                tree_components=(ComponentType.FULL,),
+            )
+        )
         scheduler = decode_scheduler()
         scheduler.tree_cache = cache
         initial_free = allocator.available_size()

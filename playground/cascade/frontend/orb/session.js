@@ -32,12 +32,58 @@ export function heardTextEnd(progress, playedMs) {
   return textEnd;
 }
 
+// note (Haoling Pu): the server counts text_end in code points, while String.slice counts UTF-16 code units.
+function codeUnitOffset(text, codePoints) {
+  let offset = 0;
+  let count = 0;
+  for (const char of text) {
+    if (count === codePoints) break;
+    offset += char.length;
+    count += 1;
+  }
+  return offset;
+}
+
+// A screen tag still arriving at the end of the text, such as "<scr" or "</scre".
+const SCREEN_TAG_ARRIVING = String.raw`<\/?(?:s(?:c(?:r(?:e(?:e(?:n)?)?)?)?)?)?$`;
+// note (Haoling Pu): a reply shows what it writes between <screen> and </screen> and never speaks it; a block still streaming runs to the end, and so does a tag still arriving.
+const SCREEN_BLOCK = new RegExp(String.raw`<screen>[\s\S]*?(?:<\/screen>|$)|<\/screen>|${SCREEN_TAG_ARRIVING}`, "gi");
+// The text of each screen block, without a tag still arriving at its end, and its closing tag when it has one.
+const SCREEN_TEXT = new RegExp(String.raw`<screen>([\s\S]*?)(?:(<\/screen>)|${SCREEN_TAG_ARRIVING}|$)`, "gi");
+
+const WORDS = new Intl.Segmenter(undefined, { granularity: "word" });
+
+// note (luojiaxuan): How far into a playing reply's text the caption has reached, in UTF-16 code
+// units: past the last progress point whose audio has played, then on through the stretch being
+// played to the last whole word its played share of audio reaches.
+export function playingTextEnd(text, progress, playedMs) {
+  let start = { textEnd: 0, audioMs: 0 };
+  let next = null;
+  for (const point of progress) {
+    if (point.audioMs <= playedMs && point.textEnd > start.textEnd) start = point;
+    else if (point.audioMs > playedMs && point.textEnd > start.textEnd && (next === null || point.textEnd < next.textEnd)) next = point;
+  }
+  const startUnits = codeUnitOffset(text, start.textEnd);
+  if (next === null || next.textEnd <= start.textEnd) return startUnits;
+  // note (luojiaxuan): Only the two ends of the stretch are timed, so the caption takes its words as evenly paced between them; a stretch whose end is not timed yet waits at its start.
+  const reached = codeUnitOffset(text, Math.floor(start.textEnd + ((next.textEnd - start.textEnd) * (playedMs - start.audioMs)) / (next.audioMs - start.audioMs)));
+  let end = startUnits;
+  for (const { index, segment, isWordLike } of WORDS.segment(text)) {
+    if (index + segment.length > reached) break;
+    if (isWordLike && index + segment.length > startUnits) end = index + segment.length;
+  }
+  return end;
+}
+
 export class DuplexSession {
   // transport(event) sends one JSON-serialisable client event; now() returns ms.
-  constructor({ transport, now, outputModalities = ["audio"], listeners = {} }) {
+  constructor({ transport, now, outputModalities = ["audio"], instructions = "", extension = null, turnDetection = null, listeners = {} }) {
     this.transport = transport;
     this.now = now;
     this.outputModalities = outputModalities;
+    this.instructions = instructions;
+    this.extension = extension;
+    this.turnDetection = turnDetection;
     this.listeners = listeners;
     this.state = "connecting";
     this.sessionId = null;
@@ -76,16 +122,58 @@ export class DuplexSession {
     return reply ? Math.min(heardTextEnd(reply.progress, reply.playedMs), reply.text.length) : 0;
   }
 
-  // What the caption shows of a reply: the heard part and the part still to play. A reply that ended
-  // other than completed keeps only what was heard, nothing when none of its audio played; without
-  // progress from the server a reply is shown whole unless none of it played.
+  // What the caption shows of a reply: the heard part and the part still to play, without its screen
+  // blocks when the reply audio skips them. A reply that ended other than completed, or that the player
+  // stopped, keeps only what was heard: the prefix the server's history kept once it reports one, else
+  // where its caption was when it stopped, and nothing when none of its audio played. A reply without
+  // progress from the server is shown whole until it is cut.
   captionParts(responseId) {
     const reply = this.reply(responseId);
     if (!reply) return { heard: "", pending: "" };
-    const cut = reply.status !== null && reply.status !== "completed";
+    const cut = (reply.status !== null && reply.status !== "completed") || reply.stopped;
     if (cut && reply.playedMs <= 0) return { heard: "", pending: "" };
-    const end = reply.progress.length ? this.heardEnd(responseId) : reply.text.length;
-    return { heard: reply.text.slice(0, end), pending: cut ? "" : reply.text.slice(end) };
+    let end;
+    if (cut && reply.keptEnd !== null) {
+      end = codeUnitOffset(reply.text, reply.keptEnd);
+    } else if (reply.progress.length) {
+      // note (luojiaxuan): A playing reply's heard part moves word by word through the stretch being played; playedMs stops with a stopped reply, so its caption stays put until the kept prefix arrives.
+      end = playingTextEnd(reply.text, reply.progress, reply.playedMs);
+    } else if (cut) {
+      end = 0;
+    } else {
+      end = reply.text.length;
+    }
+    // Screen blocks turn into spaces of the same length, so the offsets into the reply still fit.
+    const spoken = this.skipsScreenBlocks ? reply.text.replace(SCREEN_BLOCK, (block) => " ".repeat(block.length)) : reply.text;
+    return { heard: spoken.slice(0, end), pending: cut ? "" : spoken.slice(end) };
+  }
+
+  // What the screen shows when the reply audio skips screen blocks: the played screen blocks of the latest reply
+  // that has any. A block has played once a progress point past its closing tag has played, or, after a cut, once
+  // its closing tag lies in the prefix the server's history kept, which is when that history keeps it whole, so a
+  // reply cut before or inside its block never shows it. A block the reply left open ends with the reply once it
+  // has completed.
+  get screen() {
+    if (!this.skipsScreenBlocks) return "";
+    for (const reply of [...this.replies.values()].reverse()) {
+      const cut = (reply.status !== null && reply.status !== "completed") || reply.stopped;
+      let reachedEnd;
+      if (cut && reply.keptEnd !== null) {
+        reachedEnd = reply.keptEnd;
+      } else {
+        // note (Haoling Pu): the caption runs ahead of the audio, over the whole reply before the first progress event and word by word between two points, so the card waits for a point that has played.
+        // note (Haoling Pu): the server sums audio_ms chunk by chunk and the player divides its sample count once, so a reply's last point can sit a rounding error, about 1e-11 ms, past the played ms; 0.01 ms is under one 24 kHz sample.
+        reachedEnd = heardTextEnd(reply.progress, reply.playedMs + 0.01);
+      }
+      const reached = codeUnitOffset(reply.text, reachedEnd);
+      // note (Haoling Pu): the server reports a progress point at each line of a block, so a block is matched in the whole text, not in the played prefix, where a block cut short would match as one ending there.
+      const blocks = [...reply.text.matchAll(SCREEN_TEXT)]
+        .filter((match) => (match[2] !== undefined || reply.status === "completed") && match.index + match[0].length <= reached)
+        .map((match) => match[1].trim())
+        .filter(Boolean);
+      if (blocks.length) return blocks.join("\n\n");
+    }
+    return "";
   }
 
   // The player's count of a reply's audio; a cut reply tells the server how much was heard.
@@ -102,8 +190,18 @@ export class DuplexSession {
     this.emit("played", responseId);
   }
 
+  // note (Haoling Pu): only a turn-based server stops its open reply on response.cancel; the player's truncate then cuts its history.
+  cancelReply() {
+    if (this.state === "ready" && this.turnBased && this.responseOpen) this.send("response.cancel");
+  }
+
   get turnBased() {
     return Boolean(this.granted) && this.granted.interaction === "turn_based";
+  }
+
+  // note (Haoling Pu): only a profile whose reply audio skips screen blocks has a screen; in any other a screen tag is spoken, so the caption keeps it.
+  get skipsScreenBlocks() {
+    return Boolean(this.granted) && this.granted.skips_screen_blocks === true;
   }
 
   // Input PCM rate the server granted; the microphone is resampled to it.
@@ -221,7 +319,11 @@ export class DuplexSession {
       case "session.created": {
         this.sessionId = event.session && event.session.id;
         this.state = "negotiating";
-        this.send("session.update", { session: { output_modalities: this.outputModalities } });
+        const session = { output_modalities: this.outputModalities };
+        if (this.instructions) session.instructions = this.instructions;
+        if (this.turnDetection) session.audio = { input: { turn_detection: this.turnDetection } };
+        if (this.extension && Object.keys(this.extension).length) session.sglang = this.extension;
+        this.send("session.update", { session });
         break;
       }
       case "session.updated": {
@@ -254,7 +356,7 @@ export class DuplexSession {
       case "response.created":
         this.responseOpen = true;
         this.responseId = (event.response && event.response.id) || null;
-        this.replies.set(this.responseId, { text: "", itemId: null, progress: [], playedMs: 0, stopped: false, status: null });
+        this.replies.set(this.responseId, { text: "", itemId: null, progress: [], playedMs: 0, stopped: false, status: null, keptEnd: null });
         this.lastReplyId = this.responseId;
         if (this.replies.size > MAX_REPLIES_KEPT) this.replies.delete(this.replies.keys().next().value);
         this.emit("response", { open: true, id: this.responseId });
@@ -277,6 +379,12 @@ export class DuplexSession {
       case "sglang.response.progress": {
         const reply = this.reply(event.response_id);
         if (reply) reply.progress.push({ textEnd: event.text_end, audioMs: event.audio_ms });
+        this.emit("progress", event.response_id);
+        break;
+      }
+      case "sglang.response.heard": {
+        const reply = this.reply(event.response_id);
+        if (reply) reply.keptEnd = event.text_end;
         this.emit("progress", event.response_id);
         break;
       }
