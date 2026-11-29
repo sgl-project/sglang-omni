@@ -66,6 +66,8 @@ public:
 
   mutable std::atomic<int> transcription_count{0};
   mutable std::atomic<int> reuse_count{0};
+  mutable std::atomic<int> batch_calls{0};
+  mutable std::atomic<int> batch_request_count{0};
   std::atomic<bool> fail_transcribe{false};
   bool length_on_prefix = false;
 
@@ -117,6 +119,9 @@ public:
 
   void TranscribeBatch(const std::vector<BatchRequest> &requests,
                        const BatchFinished &on_finished) const {
+    batch_calls.fetch_add(1, std::memory_order_release);
+    batch_request_count.store(static_cast<int>(requests.size()),
+                              std::memory_order_release);
     for (size_t i = 0; i < requests.size(); ++i) {
       on_finished(
           i, BatchOutcome{Transcribe(*requests[i].samples, *requests[i].options,

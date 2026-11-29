@@ -257,6 +257,8 @@ int main() {
       !Check(reused_events[0]["started_at_ms"] <=
                  reused_events[0]["finished_at_ms"],
              "reused HTTP Final decode order") ||
+      !Check(reused_job.target<qwen3_asr::BatchableTranscription>() == nullptr,
+             "reused HTTP Final is not batched") ||
       !Check(http_transcriber.reuse_count.load(std::memory_order_acquire) == 1,
              "reused HTTP Final passed reuse")) {
     return 1;
@@ -279,6 +281,8 @@ int main() {
       !Check(direct_events[0]["submitted_at_ms"] <=
                  direct_events[0]["started_at_ms"],
              "direct HTTP Final queue order") ||
+      !Check(direct_job.target<qwen3_asr::BatchableTranscription>() == nullptr,
+             "direct HTTP Final is not batched") ||
       !Check(direct_events[0]["started_at_ms"] <=
                  direct_events[0]["finished_at_ms"],
              "direct HTTP Final decode order")) {
@@ -335,6 +339,12 @@ int main() {
   const auto batch_job_b = qwen3_asr::PrepareHTTPFinalDecode(
       http_transcriber, http_settings, std::vector<float>(1600, 0.1f),
       qwen3_asr::TranscriptionOptions{}, qwen3_asr::FinalReuse{}, false);
+  if (!Check(batch_job_a.target<qwen3_asr::BatchableTranscription>() != nullptr,
+             "batch Final A is batchable") ||
+      !Check(batch_job_b.target<qwen3_asr::BatchableTranscription>() != nullptr,
+             "batch Final B is batchable")) {
+    return 1;
+  }
   std::atomic<int> batch_completed{0};
   std::ostringstream batch_captured;
   const auto batch_old = std::cerr.rdbuf(batch_captured.rdbuf());
@@ -352,7 +362,12 @@ int main() {
   const auto batch_events = Timings(batch_captured.str());
   if (!Check(batch_blocker_running, "batch blocker started") ||
       !Check(batch_done, "batch completed") ||
-      !Check(batch_events.size() == 2, "two batch Final timings")) {
+      !Check(batch_events.size() == 2, "two batch Final timings") ||
+      !Check(http_transcriber.batch_calls.load(std::memory_order_acquire) == 1,
+             "one batch call") ||
+      !Check(http_transcriber.batch_request_count.load(
+                 std::memory_order_acquire) == 2,
+             "two requests batched")) {
     return 1;
   }
   for (const auto &event : batch_events) {
