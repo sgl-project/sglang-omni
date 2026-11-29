@@ -105,13 +105,14 @@ def test_workflow_enforces_minimal_permissions_idempotent_notify_and_pinned_acti
     assert (
         evaluate_job["outputs"]["outcome"] == "${{ steps.gate.outputs.outcome }}"
     ), "gate outcome must flow to notify-maintainers and admission-gate"
+    assert notify_job["name"] == "Sync Review Notice"
     assert notify_job["needs"] == ["evaluate"]
     assert notify_job["permissions"] == {
         "pull-requests": "write",
     }, "notify-maintainers must only write PR comments"
-    assert (
-        notify_job["if"] == "needs.evaluate.outputs.outcome == 'blocked'"
-    ), "notify-maintainers must run only on genuine policy blocks"
+    assert "needs.evaluate.result == 'success'" in notify_job["if"]
+    assert "needs.evaluate.outputs.outcome == 'blocked'" in notify_job["if"]
+    assert "needs.evaluate.outputs.outcome == 'passed'" in notify_job["if"]
     assert verdict_job["name"] == "CI Admission Gate"
     assert verdict_job["needs"] == ["evaluate"]
     assert (
@@ -134,13 +135,19 @@ def test_workflow_enforces_minimal_permissions_idempotent_notify_and_pinned_acti
             assert (
                 f"{uses} # v8.0.0" in workflow_text
             ), "github-script version comment must match SHA"
+            assert step.get("env") == {
+                "GATE_OUTCOME": "${{ needs.evaluate.outputs.outcome }}"
+            }
             script = step["with"]["script"]
             assert (
                 "${{" not in script
             ), "notification JS must never interpolate context expressions"
             assert "@fengxiaohu @0xtoward" in script
             assert "startsWith(marker)" in script
-            assert "existing.body === body" in script
+            assert "existing.body === blockedBody" in script
+            assert 'outcome === "passed"' in script
+            assert "existing.body !== passedBody" in script
+            assert "CI Admission Gate Passed" in script
         else:
             pass
 
