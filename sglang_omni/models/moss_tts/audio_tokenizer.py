@@ -48,6 +48,7 @@ from sglang_omni.models.weight_loader import (
     load_weights_by_prefix,
     resolve_model_path,
 )
+from sglang_omni.utils.audio import load_with_torchaudio
 from sglang_omni.utils.json import JsonValue
 
 logger = logging.getLogger(__name__)
@@ -1712,8 +1713,6 @@ class MossAudioEncoder:
         paths: Sequence[str | PathLike[str]],
     ) -> list[tuple[torch.Tensor, int]]:
         import torchaudio
-
-        from sglang_omni.utils.audio import load_with_torchaudio
 
         waveforms = []
         for path in paths:
