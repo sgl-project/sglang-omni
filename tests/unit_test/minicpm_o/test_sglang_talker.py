@@ -131,10 +131,16 @@ def test_talker_stage_defaults_breakable_prefill_graphs_on_nvidia(
     )
 
     assert built["cuda_graph_backend_prefill"] == backend
-    assert (
-        max(built["cuda_graph_bs_prefill"])
-        == stages.TALKER_PREFILL_CUDA_GRAPH_MAX_TOKENS
-    )
+    if session_mode:
+        assert (
+            max(built["cuda_graph_bs_prefill"])
+            == stages.DUPLEX_PREFILL_CUDA_GRAPH_MAX_TOKENS
+        )
+    else:
+        assert (
+            max(built["cuda_graph_bs_prefill"])
+            == stages.TALKER_PREFILL_CUDA_GRAPH_MAX_TOKENS
+        )
     assert built["scheduler"]["operator_selected_prefill_backend"] is operator_selected
 
 

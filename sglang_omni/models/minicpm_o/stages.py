@@ -27,7 +27,10 @@ from sglang_omni.models.minicpm_o.components.image_encoder import MiniCPMOImageE
 from sglang_omni.models.minicpm_o.components.preprocessor import MiniCPMOPreprocessor
 from sglang_omni.models.minicpm_o.hf_config import register_minicpm_o_hf_config
 from sglang_omni.models.minicpm_o.merge import build_decode_result
-from sglang_omni.models.minicpm_o.native_config import TALKER_CONTEXT_LENGTH
+from sglang_omni.models.minicpm_o.native_config import (
+    DUPLEX_PREFILL_CUDA_GRAPH_MAX_TOKENS,
+    TALKER_CONTEXT_LENGTH,
+)
 from sglang_omni.models.minicpm_o.payload_types import MiniCPMOPipelineState
 from sglang_omni.models.minicpm_o.request_builders import build_encoder_request
 from sglang_omni.models.minicpm_o.routing import TALKER_STAGE, code2wav_reference_audio
@@ -269,6 +272,10 @@ def create_sglang_talker_executor_from_config(
         prefill_graph_backend = CudaGraphBackend.BREAKABLE
     else:
         prefill_graph_backend = CudaGraphBackend.DISABLED
+    if session_mode:
+        prefill_graph_max_tokens = DUPLEX_PREFILL_CUDA_GRAPH_MAX_TOKENS
+    else:
+        prefill_graph_max_tokens = TALKER_PREFILL_CUDA_GRAPH_MAX_TOKENS
     overrides = build_generation_batch_overrides(
         max_running_requests=32,
         server_args_overrides=server_args_overrides,
@@ -278,7 +285,7 @@ def create_sglang_talker_executor_from_config(
         sampling_backend="pytorch",
         cuda_graph_backend_prefill=prefill_graph_backend,
         cuda_graph_bs_prefill=build_default_prefill_cuda_graph_bs(
-            TALKER_PREFILL_CUDA_GRAPH_MAX_TOKENS
+            prefill_graph_max_tokens
         ),
     )
     overrides.setdefault("trust_remote_code", False)

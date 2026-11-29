@@ -19,6 +19,7 @@ from sglang_omni.models.minicpm_o.components.sglang_thinker import (
 from sglang_omni.models.minicpm_o.hf_config import register_minicpm_o_hf_config
 from sglang_omni.models.minicpm_o.native_config import (
     DEFAULT_WINDOW_SETTINGS,
+    DUPLEX_PREFILL_CUDA_GRAPH_MAX_TOKENS,
     THINKER_CONTEXT_LENGTH,
     MiniCPMODuplexWindow,
 )
@@ -31,12 +32,10 @@ from sglang_omni.scheduling.engine_factory import SGLangGenerationEngineBuilder
 from sglang_omni.scheduling.generation_batch_policy import (
     CudaGraphBackend,
     build_default_prefill_cuda_graph_bs,
+    validate_generation_batch_policy,
 )
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
-
-# note (Xinhao Tan): the thinker prefills unchunked, so no chunk size bounds the capture. Prefills above this many tokens run eagerly.
-THINKER_PREFILL_CUDA_GRAPH_MAX_TOKENS = 512
 
 
 def check_window_kv_cache(window: MiniCPMODuplexWindow, kv_cache: KVCache) -> None:
@@ -91,8 +90,15 @@ class MiniCPMOThinkerEngineBuilder(SGLangGenerationEngineBuilder):
                 else CudaGraphBackend.DISABLED
             ),
             cuda_graph_bs_prefill=build_default_prefill_cuda_graph_bs(
-                THINKER_PREFILL_CUDA_GRAPH_MAX_TOKENS
+                DUPLEX_PREFILL_CUDA_GRAPH_MAX_TOKENS
             ),
+        )
+
+    def validate_before_infrastructure(self, server_args: ServerArgs) -> None:
+        validate_generation_batch_policy(
+            model_name=self.model_name,
+            server_args=server_args,
+            allowed_prefill_backends=self.allowed_prefill_cuda_graph_backends(),
         )
 
     def pre_infra_setup(self, checkpoint_dir: str) -> None:
