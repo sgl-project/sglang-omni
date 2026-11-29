@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import json
 import logging
 import os
 import socket
@@ -30,6 +31,7 @@ from benchmarks.benchmarker.fingerprint import (
 from benchmarks.benchmarker.options import RunOptions
 from benchmarks.benchmarker.registry import BENCHMARKS
 from benchmarks.benchmarker.results import (
+    RAW_OUTPUTS_FILE,
     REQUESTS_FILE,
     Distribution,
     InputCounts,
@@ -110,7 +112,13 @@ def served_model(options: RunOptions) -> str:
 
 
 @contextmanager
-def managed_server(options: RunOptions, model: str, output_dir: Path) -> Iterator[None]:
+def managed_server(
+    options: RunOptions,
+    model: str,
+    output_dir: Path,
+    *,
+    slots: int | None = None,
+) -> Iterator[None]:
     """Serve the model from --serve-config for the duration."""
     address = urlsplit(options.base_url)
     # note (wilsonzheng0327): a server stopped for a cold restart can hold its port for a few seconds.
@@ -129,11 +137,19 @@ def managed_server(options: RunOptions, model: str, output_dir: Path) -> Iterato
         host=address.hostname,
         log_file=output_dir / f"server_{log_index}.log",
         server_config=options.serve_config,
+        # note (wilsonzheng0327): None keeps the config's own limits.
+        max_running_requests=slots,
+        cuda_graph_max_bs=slots,
         timeout=options.server_timeout_s,
         # note (wilsonzheng0327): waiting for the release also ends every other process on the GPU.
         wait_for_gpu_release=False,
     ):
         yield
+
+
+def server_slots(benchmark: Benchmark, concurrencies: list[int]) -> int | None:
+    """The running limit and CUDA graph batch of a server this run starts, where the benchmark sizes it to the load."""
+    return max(concurrencies) if benchmark.sizes_server_to_load else None
 
 
 async def measure_repeat(
@@ -146,6 +162,7 @@ async def measure_repeat(
     warmup: int,
     repeat: int,
     session: aiohttp.ClientSession | None = None,
+    output_dir: Path | None = None,
 ) -> tuple[RepeatResult, list[dict[str, JsonValue]]]:
     """One timed pass at one concurrency, scored by the benchmark's task, with what was measured around it."""
     monitor = (
@@ -186,6 +203,24 @@ async def measure_repeat(
             else {"available": False, "error": "resource monitoring disabled"}
         )
         utilization = sampler.stop().to_dict() if sampler is not None else None
+    if output_dir is not None and repeat > 0:
+        # note (wilsonzheng0327): replies are saved before they are scored, so a scoring failure after an hour of long audio loses none of them.
+        with open(output_dir / RAW_OUTPUTS_FILE, "a", encoding="utf-8") as raw_file:
+            for output in outputs:
+                raw_file.write(
+                    json.dumps(
+                        {
+                            "concurrency": concurrency,
+                            "repeat": repeat,
+                            **dataclasses.asdict(output),
+                        },
+                        ensure_ascii=False,
+                        default=str,
+                    )
+                    + "\n"
+                )
+    else:
+        pass
     result, records = benchmark.task.score(
         loaded,
         outputs,
@@ -243,7 +278,12 @@ async def measure_loads(
             repeats: list[RepeatResult] = []
             for repeat in range(1, repeat_count + 1):
                 with (
-                    managed_server(options, model, output_dir)
+                    managed_server(
+                        options,
+                        model,
+                        output_dir,
+                        slots=server_slots(benchmark, [concurrency]),
+                    )
                     if is_cold
                     else nullcontext()
                 ):
@@ -270,6 +310,7 @@ async def measure_loads(
                         warmup=0 if is_cold else warmup,
                         repeat=repeat,
                         session=session,
+                        output_dir=output_dir,
                     )
                 repeats.append(result)
                 keep_records(repeat_records)
@@ -299,7 +340,12 @@ async def measure_loads(
 
                 # note (wilsonzheng0327): under cold the server is down between passes, and profiling is switched on over HTTP, so it must be up before the lifecycle starts.
                 with (
-                    managed_server(options, model, output_dir)
+                    managed_server(
+                        options,
+                        model,
+                        output_dir,
+                        slots=server_slots(benchmark, [concurrency]),
+                    )
                     if is_cold
                     else nullcontext()
                 ):
@@ -432,6 +478,9 @@ def summarize(
         concurrency=concurrencies,
         repeats=repeat_count,
         warmup=warmup,
+        # note (wilsonzheng0327): what a request carried, the benchmark's own default included.
+        max_tokens=options.max_tokens or benchmark.max_tokens,
+        timeout_s=options.timeout_s or benchmark.timeout_s,
         output_dir=None,
     )
     finished = sum(len(load.repeats) for load in loads)
@@ -475,6 +524,7 @@ def run(benchmark_id: str, options: RunOptions) -> Results:
         "%Y%m%d-%H%M%S"
     )
     output_dir.mkdir(parents=True, exist_ok=True)
+    (output_dir / RAW_OUTPUTS_FILE).unlink(missing_ok=True)
     counts = InputCounts(sent=len(loaded.samples), unique=loaded.unique_count)
     print(
         f"{benchmark_id}: {counts.sent} requests per pass over {counts.unique} distinct inputs "
@@ -494,7 +544,12 @@ def run(benchmark_id: str, options: RunOptions) -> Results:
     async def measure() -> None:
         is_one_server = options.serve_config is not None and options.cache != "cold"
         with (
-            managed_server(options, model, output_dir)
+            managed_server(
+                options,
+                model,
+                output_dir,
+                slots=server_slots(benchmark, concurrencies),
+            )
             if is_one_server
             else nullcontext()
         ):
