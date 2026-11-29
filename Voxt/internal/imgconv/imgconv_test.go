@@ -100,8 +100,9 @@ func TestJPEGRejectsOversize(t *testing.T) {
 	if _, err := JPEGFile(path); err == nil || err.Error() != "image is too large" {
 		t.Fatalf("oversize file: err=%v", err)
 	}
-	// An effectively unbounded file: /dev/zero on unix, a sparse 64 GB
-	// file on Windows.
+	// An effectively unbounded file: /dev/zero on unix, a sparse 1 GB
+	// file on Windows (the check is by size, well under MaxFileBytes;
+	// 64 GB does not truncate on a smaller disk).
 	huge := "/dev/zero"
 	if runtime.GOOS == "windows" {
 		huge = filepath.Join(t.TempDir(), "huge.bin")
@@ -109,7 +110,7 @@ func TestJPEGRejectsOversize(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := f.Truncate(64 << 30); err != nil {
+		if err := f.Truncate(1 << 30); err != nil {
 			t.Fatal(err)
 		}
 		f.Close()

@@ -409,6 +409,7 @@ var windowsHotkeyExpectation = strings.NewReplacer(
 	"⌘6", "Win 6",
 	"⌃⌥K", "Ctrl Alt K",
 	"⌃⌥A", "Ctrl Alt A",
+	"⌃⌥4", "Ctrl Alt 4",
 	"macOS 已把这组按键用于", "Windows 已把这组按键用于",
 	`testdata\\`, "testdata/",
 	`\\data`, `/data`,

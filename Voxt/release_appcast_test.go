@@ -167,7 +167,7 @@ func TestPublishingChecksTheFeed(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return string(data)
+		return strings.ReplaceAll(string(data), "\r\n", "\n")
 	}
 	release := read("voxt-release.yaml")
 	publish := strings.Index(release, "- name: Publish the beta as a prerelease")

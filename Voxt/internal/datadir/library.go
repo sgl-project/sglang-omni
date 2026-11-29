@@ -7,12 +7,10 @@ package datadir
 // models and the Keychain's API keys stay on each Mac.
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"log"
 	"os"
-	"os/exec"
 	"path/filepath"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store/sqlitestore"
@@ -30,10 +28,6 @@ const (
 	exportedRoot = "/voxt-exported-library"
 )
 
-// sqlite3 is macOS's: its .backup copies a consistent snapshot while the
-// app keeps writing (the sqlite plugin refuses VACUUM INTO).
-var sqlite3 = "/usr/bin/sqlite3"
-
 // ExportLibrary writes the database of dataDir to dst as one file.
 func ExportLibrary(ctx context.Context, dataDir, dst string) error {
 	tmp, err := os.MkdirTemp("", "voxt-export-")
@@ -42,9 +36,8 @@ func ExportLibrary(ctx context.Context, dataDir, dst string) error {
 	}
 	defer os.RemoveAll(tmp)
 	snap := filepath.Join(tmp, "library.db")
-	out, err := exec.CommandContext(ctx, sqlite3, filepath.Join(dataDir, sqlitestore.FileName), ".backup '"+snap+"'").CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("copying the library: %v: %s", err, bytes.TrimSpace(out))
+	if err := backupDB(ctx, filepath.Join(dataDir, sqlitestore.FileName), snap); err != nil {
+		return err
 	}
 	if _, err := sqlitestore.RewritePaths(ctx, snap, dataDir, exportedRoot); err != nil {
 		return err
