@@ -8,6 +8,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/helpertest"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
@@ -49,9 +50,12 @@ func chipLine(a *sessionApp) string {
 func TestSessionSlotSwitchKeepsConversations(t *testing.T) {
 	chat := &fakeChat{texts: []string{"one", "two", "three"}}
 	a, tr, _ := rewriteSelecting(t, chat, chatA, "summarize")
+	sessionsOn(a)
+	a.slots[0].title = "First"
 	conv1 := a.answer.conv
 
 	a.newSession()
+	a.slots[1].title = "Second"
 	if a.slot != 1 || a.answer.open || len(a.slots) != 2 {
 		t.Fatalf("switched: slot=%d answer=%+v sessions=%d", a.slot, a.answer, len(a.slots))
 	}
@@ -77,7 +81,7 @@ func TestSessionSlotSwitchKeepsConversations(t *testing.T) {
 	slackCardBack(t, a, "back in session 1")
 
 	// Its follow-up continues its conversation, with the first turn.
-	rewriteSaid(t, a, tr, a.answer.target, "shorter", "three")
+	rewriteSaid(t, a, tr, textEditApp, "shorter", "three")
 	msgs = chatMessages(chat.requests()[len(chat.requests())-1])
 	if len(msgs) != 4 || len(a.answer.turns) != 2 || !strings.Contains(msgs[1][1], "summarize") || !strings.Contains(msgs[3][1], "shorter") {
 		t.Fatalf("follow-up: %d messages, %d turns: %q", len(msgs), len(a.answer.turns), msgs)
@@ -548,40 +552,61 @@ func TestSessionTitleOfAnswer(t *testing.T) {
 	}
 }
 
-// TestRewriteShortcutStartsANewSession (wall 144): with sessions on, a
-// Rewrite shortcut press in another app, not a follow-up, starts a new
-// session titled after its own instruction; the last one keeps its card.
-// It is no switch of the user's.
-func TestRewriteShortcutStartsANewSession(t *testing.T) {
+// Explicitly starting a new session excludes the current conversation,
+// even when Rewrite is triggered in the same app.
+func TestNewSessionStartsNewRewriteConversation(t *testing.T) {
 	chat := &fakeChat{texts: []string{"one", "two", "Haiku"}}
 	a, tr, _ := rewriteSelecting(t, chat, chatA, "summarize")
 	sessionsOn(a)
-	rewriteSaid(t, a, tr, textEditApp, "write a haiku", "two")
+	conversation, target := a.answer.conv, a.answer.target
+	a.newSession()
+	rewriteSaid(t, a, tr, target, "write a haiku", "two")
 	if len(a.slots) != 2 || a.slot != a.slots[1].id || a.under.open {
 		t.Fatalf("sessions %d, current %d, card under %v", len(a.slots), a.slot, a.under.open)
 	}
 	if p := a.slots[0]; !p.answer.open || p.answer.text != "one" {
 		t.Fatalf("session 1 kept %+v", p.answer)
 	}
+	if msgs := chatMessages(chat.requests()[1]); len(msgs) != 2 || len(a.answer.turns) != 1 || a.answer.conv == conversation {
+		t.Fatalf("new session carries the old conversation: %q, card %+v", msgs, a.answer)
+	}
 	a.pump("session 2's own title", func() bool { return a.slots[1].title == "Haiku" })
-	if s := a.prefs.Setup; s.SessionSwitchTotal != 0 {
+	if s := a.prefs.Setup; s.SessionSwitchTotal != 1 {
 		t.Fatalf("counted %d switches", s.SessionSwitchTotal)
 	}
 }
 
-// Wall 144 in the card's own app: with sessions on, the Rewrite shortcut
-// there starts a new session too; it used to follow the card up (#4013,
-// which still holds with sessions off).
-func TestRewriteShortcutInTheCardsAppStartsANewSession(t *testing.T) {
-	chat := &fakeChat{texts: []string{"one", "two", "Haiku"}}
-	a, tr, _ := rewriteSelecting(t, chat, chatA, "summarize")
-	sessionsOn(a)
-	rewriteSaid(t, a, tr, a.answer.target, "write a haiku", "two")
-	if len(a.slots) != 2 || a.slot != a.slots[1].id || len(a.answer.turns) != 1 {
-		t.Fatalf("sessions %d, current %d, turns %d", len(a.slots), a.slot, len(a.answer.turns))
-	}
-	if p := a.slots[0]; !p.answer.open || p.answer.text != "one" {
-		t.Fatalf("session 1 kept %+v", p.answer)
+// Repeated Rewrite shortcuts used to create sessions and drop the prior
+// turns from the request, even when the user stayed in the same app.
+func TestRewriteShortcutKeepsSessionContext(t *testing.T) {
+	slack := helpertest.Apps["com.tinyspeck.slackmacgap"]
+	relaunched := slack
+	relaunched.PID++
+	for _, front := range []proto.App{slack, textEditApp, {BundleID: selfBundleID, Name: "Voxt"}, {}, relaunched} {
+		t.Run(front.Name+strconv.Itoa(front.PID), func(t *testing.T) {
+			chat := &fakeChat{texts: []string{"one", "two"}}
+			a, tr, _ := rewriteSelecting(t, chat, chatA, "summarize")
+			sessionsOn(a)
+			a.slots[0].title = "Original"
+			conversation, slot, target := a.answer.conv, a.slot, a.answer.target
+			if front.BundleID != "" && !isSelf(front) {
+				target = front
+			}
+			rewriteSaid(t, a, tr, front, "shorter", "two")
+			if len(a.slots) != 1 || a.slot != slot || a.answer.conv != conversation || len(a.answer.turns) != 2 || a.under.open {
+				t.Fatalf("sessions %d, current %d, card %+v", len(a.slots), a.slot, a.answer)
+			}
+			msgs := chatMessages(chat.requests()[1])
+			if len(msgs) != 4 || !strings.Contains(msgs[1][1], chatA) || msgs[2][1] != "one" || !strings.Contains(msgs[3][1], "shorter") {
+				t.Fatalf("follow-up lost context: %q", msgs)
+			}
+			if a.answer.target != target || a.box.target != target || a.sess.Target != target {
+				t.Fatalf("target: card %+v, box %+v, session %+v; want %+v", a.answer.target, a.box.target, a.sess.Target, target)
+			}
+			if a.slots[0].title != "Original" || a.prefs.Setup.SessionSwitchTotal != 0 {
+				t.Fatal("a follow-up renamed or switched the session")
+			}
+		})
 	}
 }
 

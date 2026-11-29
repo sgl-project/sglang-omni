@@ -189,13 +189,15 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 		if (d.Feature == hotkey.Transcribe || d.Feature == hotkey.Note) && isSelf(target) && a.boxAnswered() && a.followUpAnswer(hold) {
 			return
 		}
-		// In another app than the card's, the Rewrite shortcut begins a new
-		// conversation (the card waits under it, setAside); the card's
-		// Continue still follows up from any app (#4013). With sessions on,
-		// every press is a new session (wall 144): the card's microphone
-		// and Continue follow up.
-		if d.Feature == hotkey.Rewrite && !a.prefs.Features.SessionsOn && a.inCardApp(target) && a.followUpAnswer(hold) {
-			return
+		if d.Feature == hotkey.Rewrite {
+			if a.prefs.Features.SessionsOn {
+				a.showSession(a.slot) // a restored session's card may still be parked
+			}
+			// Sessions keep their conversation across apps; each shortcut
+			// supplies this turn's selection policy and insertion target.
+			if (a.prefs.Features.SessionsOn || a.inCardApp(target)) && a.followUpWith(target, hold, "") {
+				return
+			}
 		}
 		kind := store.KindTranscribe
 		switch d.Feature {
@@ -230,10 +232,7 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 			// The Rewrite card with the input box opens with the
 			// microphone; the next press (or the hold's release)
 			// finishes the recording and sends.
-			undo := a.freshSession() // session_slots.go
-			if !a.openBox(target, req) && undo != nil {
-				undo() // the card stays where it was
-			}
+			a.openBox(target, req)
 			return
 		}
 		a.startSession(req)

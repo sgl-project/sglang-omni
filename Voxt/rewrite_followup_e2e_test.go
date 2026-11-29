@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -152,11 +153,12 @@ func TestRewriteThreeFollowUpsSelecting(t *testing.T) {
 func TestRewriteFollowUpSelectionEscape(t *testing.T) {
 	chat := &fakeChat{texts: []string{"one", "two"}}
 	a, tr, path := rewriteSelecting(t, chat, chatA, "summarize")
+	sessionsOn(a)
+	a.slots[0].title = "Original"
+	conversation, target := a.answer.conv, a.answer.target
 	selectNow(t, path, chatB)
 	before := a.sess.ID
-	if !a.followUpAnswer("") {
-		t.Fatal("Continue did nothing")
-	}
+	startSaying(a, tr, "rewrite/0", textEditApp, "add these")
 	a.pump("the follow-up's selection", func() bool {
 		return a.sess.ID != before && a.sess.State == session.Recording && a.sess.Selection == chatB
 	})
@@ -165,7 +167,8 @@ func TestRewriteFollowUpSelectionEscape(t *testing.T) {
 	}
 	a.hotkeyFired(proto.HotkeyEventParams{Binding: proto.HotkeyCancel, Phase: proto.PhaseTrigger})
 	a.pump("the cancel", func() bool { return a.sess.State == session.Cancelled })
-	if !a.answer.open || len(a.answer.turns) != 1 || a.answer.text != "one" || len(chat.requests()) != 1 {
+	if !a.answer.open || len(a.answer.turns) != 1 || a.answer.text != "one" || len(chat.requests()) != 1 ||
+		a.answer.conv != conversation || a.answer.target != target || len(a.slots) != 1 {
 		t.Errorf("after Escape %+v", a.answer)
 	}
 	// The cancelled recording lets the microphone go a moment later; the
@@ -199,17 +202,73 @@ func TestRewriteShortcutFollowUpSelection(t *testing.T) {
 	}
 }
 
+// A cross-app follow-up keeps the conversation but reads the new app's
+// selection with its copy policy, and its result is inserted there.
+func TestRewriteSessionFollowsTriggerApp(t *testing.T) {
+	chat := &fakeChat{texts: []string{"one", "two"}}
+	path := filepath.Join(t.TempDir(), "selection")
+	log := filepath.Join(t.TempDir(), "selection.jsonl")
+	selectNow(t, path, chatA)
+	target := proto.App{PID: 701, BundleID: "md.obsidian", Name: "md.obsidian"}
+	opts := helpertest.Opt("selection-file", path) + "," + helpertest.Opt("selection-log", log) + ",switch=md.obsidian,"
+	a, tr := rewriteOnce(t, opts, chat, "summarize")
+	sessionsOn(a)
+	a.slots[0].title = "Original"
+	conversation := a.answer.conv
+	selectNow(t, path, chatB)
+	rewriteSaid(t, a, tr, target, "add these", "two")
+	msgs := chatMessages(chat.requests()[1])
+	if len(msgs) != 4 || !strings.Contains(msgs[1][1], chatA) || msgs[2][1] != "one" ||
+		msgs[3][1] != "<selected_text>\n"+chatB+"\n</selected_text>\n\n<instruction>\nadd these\n</instruction>" {
+		t.Fatalf("cross-app follow-up messages: %q", msgs)
+	}
+	if a.answer.conv != conversation || a.answer.target != target || a.box.target != target {
+		t.Fatalf("cross-app card: %+v, box target %+v", a.answer, a.box.target)
+	}
+	b, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoder := json.NewDecoder(strings.NewReader(string(b)))
+	var first, next proto.SelectionParams
+	if err := decoder.Decode(&first); err != nil {
+		t.Fatal(err)
+	}
+	if err := decoder.Decode(&next); err != nil {
+		t.Fatal(err)
+	}
+	if !first.AllowCopy || next.AllowCopy {
+		t.Fatalf("selection policy did not follow Slack to Obsidian: %+v, %+v", first, next)
+	}
+	a.pump("both turns in history", func() bool { return len(a.history()) == 2 })
+	entry := a.history()[0]
+	if entry.Conversation != conversation || entry.AppBundle != target.BundleID || entry.SourceText != chatB {
+		t.Fatalf("follow-up history: %+v", entry)
+	}
+	a.insertAnswer()
+	a.pump("insert into the triggering app", func() bool { return !a.answer.open })
+	if pasted := a.pasted(); len(pasted) != 1 || pasted[0].TargetPID != target.PID || pasted[0].Text != "two" {
+		t.Fatalf("insert target: %+v", pasted)
+	}
+}
+
 // TestRewriteFollowUpSelectionRetry: the model fails on a follow-up with
 // text selected: the input card keeps the error, Enter asks it again in
 // the conversation, with that text, and the card keeps the earlier turns.
 func TestRewriteFollowUpSelectionRetry(t *testing.T) {
 	chat := &fakeChat{text: "one"}
 	a, tr, path := rewriteSelecting(t, chat, chatA, "summarize")
+	sessionsOn(a)
+	a.slots[0].title = "Original"
+	conversation, target := a.answer.conv, a.answer.target
 	selectNow(t, path, chatB)
 	chat.set("", 503)
-	a.recordFollowUp(t, tr, "add the new messages")
+	rewriteSaid(t, a, tr, textEditApp, "add the new messages", "one")
 	if !a.box.shown || a.box.err == "" || !a.boxHoldsCard(a.overlayModeNow()) || len(a.answer.turns) != 1 || a.box.selection != chatB {
 		t.Fatalf("after the failure: box %v %q, overlay %s, card %+v", a.box.shown, a.box.err, a.overlayModeNow(), a.answer)
+	}
+	if a.answer.conv != conversation || a.answer.target != target || a.box.target != textEditApp || len(a.slots) != 1 {
+		t.Fatalf("failure changed the conversation or lost the retry target: card %+v, box target %+v", a.answer, a.box.target)
 	}
 	chat.set("two", 0)
 	a.ov.dragged.x, a.ov.dragged.y = -300, -200
@@ -224,6 +283,9 @@ func TestRewriteFollowUpSelectionRetry(t *testing.T) {
 	}
 	if a.answer.text != "two" || len(a.answer.turns) != 2 || a.answer.turns[1].Selection != chatB || !a.answer.conversation {
 		t.Errorf("card %+v", a.answer)
+	}
+	if a.answer.conv != conversation || a.answer.target != textEditApp {
+		t.Errorf("retry lost its conversation or target: %+v", a.answer)
 	}
 	if frame := a.ov.frame; frame.X != moved.X || frame.Y+frame.Height != moved.Y+moved.Height || frame.Width != moved.Width {
 		t.Errorf("retry moved the card: %+v, want the position and width of %+v", frame, moved)

@@ -124,9 +124,8 @@ func TestSessionsSurviveRestart(t *testing.T) {
 	if labels, _ := menuLabels(a); labels[2] != "2 My haiku*" {
 		t.Fatalf("menu after the switch: %q", labels)
 	}
-	// The card's Continue follows up the restored conversation (the
-	// shortcut would start a new session); a new session gets the next
-	// free number.
+	// Continue follows up the restored conversation; a new session gets
+	// the next free number.
 	tr.setText("shorter")
 	if !a.followUpAnswer("") {
 		t.Fatalf("Continue did nothing: %+v", a.answer)
@@ -140,6 +139,25 @@ func TestSessionsSurviveRestart(t *testing.T) {
 	a.newSession()
 	if a.slot != 2 {
 		t.Fatalf("new session id %d, want 2", a.slot)
+	}
+}
+
+// A Rewrite shortcut after restart must resume the selected session's
+// parked conversation without needing to open its card from the menu.
+func TestRewriteShortcutResumesParkedSession(t *testing.T) {
+	dir := t.TempDir()
+	t.Run("before restart", func(t *testing.T) { twoSessions(t, dir) })
+	chat := &fakeChat{text: "three"}
+	a, tr := keptApp(t, dir, "", chat, "shorter", true)
+	conversation := a.slots[0].answer.conv
+	rewriteSaid(t, a, tr, textEditApp, "shorter", "three")
+	msgs := chatMessages(chat.requests()[0])
+	if len(a.slots) != 2 || a.slot != 0 || a.answer.conv != conversation || len(a.answer.turns) != 2 ||
+		len(msgs) != 4 || !strings.Contains(msgs[1][1], chatA) || msgs[2][1] != "one" || a.answer.target != textEditApp {
+		t.Fatalf("shortcut lost the restored conversation: messages %q, slot %d, card %+v", msgs, a.slot, a.answer)
+	}
+	if a.slots[1].answer.text != "two" {
+		t.Fatal("the other session's answer changed")
 	}
 }
 

@@ -186,15 +186,15 @@ func (a *app) redoAnswer(req session.StartRequest) {
 // translation is the conversation's first turn, its source as the
 // selection (#3897).
 func (a *app) followUpAnswer(hold string) bool {
-	return a.followUpWith(hold, "")
+	return a.followUpWith(a.answer.target, hold, "")
 }
 
 // followUpTyped asks the follow-up typed into the card: no recording.
 func (a *app) followUpTyped(typed string) bool {
-	return a.followUpWith("", typed)
+	return a.followUpWith(a.answer.target, "", typed)
 }
 
-func (a *app) followUpWith(hold, typed string) bool {
+func (a *app) followUpWith(target proto.App, hold, typed string) bool {
 	a.closeLangMenu()
 	if !a.canFollowUp() {
 		return false
@@ -205,10 +205,13 @@ func (a *app) followUpWith(hold, typed string) bool {
 			Selection: cmpOr(in.Selection, in.Raw), Answer: compose.Answer{Content: a.answer.text}}}
 	}
 	card := a.answer
+	if target.BundleID == "" || isSelf(target) {
+		target = card.target // continuing inside Voxt keeps the external destination
+	}
 	a.followUp = card.id
 	// It is asked in the input card, as the first turn was: spoken or
 	// typed, with the answer it changes on top.
-	req := session.StartRequest{Kind: store.KindRewrite, Box: true, Target: card.target, HoldBinding: hold, Previous: card.turns, Conversation: card.conv}
+	req := session.StartRequest{Kind: store.KindRewrite, Box: true, Target: target, HoldBinding: hold, Previous: card.turns, Conversation: card.conv}
 	// The box's pictures go with the follow-up too: the same bytes in
 	// the same position, so the server's prefix cache reuses them.
 	req.Images = card.images
@@ -233,7 +236,7 @@ func (a *app) followUpWith(hold, typed string) bool {
 		// The card turns into a conversation, which the follow-up's answer
 		// joins (Voxt's).
 		a.answer.conversation, a.answer.msg = true, ""
-		a.showBox(card.target, id)
+		a.showBox(target, id)
 		a.box.typedFollowUp = typed != ""
 		a.overlaySync()
 	}
