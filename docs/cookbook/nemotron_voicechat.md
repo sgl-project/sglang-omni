@@ -26,6 +26,8 @@ On CUDA the talker captures its decode step as a CUDA graph by default; the thin
 
 `--thinker.engine.disable_cuda_graph false` captures the thinker as well, roughly halving its decode step and the time to first text. Greedy reply text can then change where two candidate tokens tie in bf16 (7 of 44 test clips), so it is off by default.
 
+In duplex sessions, set `--talker.engine.disable_radix_cache false` to reuse the talker's fixed speaker prompt across callers. On a cache hit, bfloat16 rounding can change the sampled codec tokens. Restart the service to update talker weights when prefix reuse is enabled.
+
 ## Running the offline example
 
 ```bash
