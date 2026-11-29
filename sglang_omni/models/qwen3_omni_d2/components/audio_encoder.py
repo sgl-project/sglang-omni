@@ -183,10 +183,12 @@ class Qwen3OmniD2AudioEncoder:
                     self.forward(self.past_tokens)
                 graph = torch.cuda.CUDAGraph()
                 torch.cuda.synchronize(self.window.device)
+                # note (cuzmi): One graph replays at a time and push clones its output, so every history length reuses one memory pool instead of reserving its own.
                 with (
                     torch.autocast("cuda", dtype=torch.bfloat16),
                     torch.cuda.graph(
                         graph,
+                        pool=self.graph.pool(),
                         stream=self.capture_stream,
                         capture_error_mode="thread_local",
                     ),

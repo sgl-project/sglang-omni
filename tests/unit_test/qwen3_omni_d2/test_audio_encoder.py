@@ -20,6 +20,8 @@ from sglang_omni.models.qwen3_omni_d2.runtime import inference_scope
 
 SAMPLE_RATE_HZ = 16_000
 INTERVAL_SAMPLES = 1_280
+# note (cuzmi): With a private memory pool per startup history length, this tower reserved 206 MiB on an H100.
+STARTUP_GRAPHS_RESERVED_LIMIT_BYTES = 32 * 2**20
 
 
 def frontend() -> CausalLogMel:
@@ -86,11 +88,16 @@ def test_startup_graphs_match_eager_history_and_replay_after_reset() -> None:
             return output
 
         random = torch.Generator().manual_seed(17)
+        reserved_before_bytes = torch.cuda.memory_reserved()
         for _ in range(captured.past_token_limit + 3):
             waveform = torch.randn(INTERVAL_SAMPLES, generator=random)
             torch.testing.assert_close(
                 captured.push(waveform), eager_frame(waveform), rtol=0, atol=0
             )
+        reserved_growth_bytes = torch.cuda.memory_reserved() - reserved_before_bytes
+        assert (
+            reserved_growth_bytes < STARTUP_GRAPHS_RESERVED_LIMIT_BYTES
+        ), f"startup graphs reserved {reserved_growth_bytes / 2**20:.1f} MiB"
         captured.reset()
         eager.reset()
         for _ in range(6):
