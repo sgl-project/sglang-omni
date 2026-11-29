@@ -259,7 +259,9 @@ func buildSessionCardViewState(translator *i18n.Translator, input sessionCardPro
 		copySessionLevels(&state.Levels, snapshot.Levels)
 	}
 	if last := len(state.Blocks) - 1; input.Reveal != "" && last >= 0 && !state.Blocks[last].User {
-		state.Blocks[last].Text, state.Blocks[last].Live, state.Blocks[last].Selectable = strings.TrimSpace(input.Reveal), true, false
+		// The text shown so far keeps the block's Selectable: it can be
+		// selected and copied while the rest is still paced in (#4151).
+		state.Blocks[last].Text, state.Blocks[last].Live = strings.TrimSpace(input.Reveal), true
 	}
 	state.Live, state.LiveCount = buildSessionCardLiveTail(input, follow)
 	if state.Conversation && card.problem != nil && state.Message == "" {
