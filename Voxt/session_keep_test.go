@@ -161,6 +161,31 @@ func TestRewriteShortcutResumesParkedSession(t *testing.T) {
 	}
 }
 
+// A closed card's conversation must still be saved with its session,
+// otherwise restarting after Close loses the context again.
+func TestClosedSessionCardSurvivesRestart(t *testing.T) {
+	dir := t.TempDir()
+	var conversation string
+	t.Run("before restart", func(t *testing.T) {
+		a := twoSessions(t, dir)
+		conversation = a.answer.conv
+		a.boxCloseCard()
+		a.keepSessions()
+		a.pump("closed conversation on disk", func() bool {
+			return strings.Contains(savedDoc(t, a), conversation)
+		})
+	})
+	chat := &fakeChat{text: "three"}
+	a, tr := keptApp(t, dir, "", chat, "shorter", true)
+	if a.answer.open || a.box.open || a.slots[0].answer.conv != conversation {
+		t.Fatalf("closed card was not restored silently: %+v", a.slots[0])
+	}
+	rewriteSaid(t, a, tr, textEditApp, "shorter", "three")
+	if msgs := chatMessages(chat.requests()[0]); len(msgs) != 4 || a.answer.conv != conversation || len(a.answer.turns) != 2 {
+		t.Fatalf("closed conversation lost after restart: %q, card %+v", msgs, a.answer)
+	}
+}
+
 // TestSessionsEndWithHistoryOff: with Keep a history off nothing is
 // restored and the saved sessions are deleted, at start and at once
 // when the switch goes off; the empty card says so.

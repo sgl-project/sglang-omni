@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/helpertest"
@@ -559,6 +560,7 @@ func TestNewSessionStartsNewRewriteConversation(t *testing.T) {
 	a, tr, _ := rewriteSelecting(t, chat, chatA, "summarize")
 	sessionsOn(a)
 	conversation, target := a.answer.conv, a.answer.target
+	a.boxCloseCard()
 	a.newSession()
 	rewriteSaid(t, a, tr, target, "write a haiku", "two")
 	if len(a.slots) != 2 || a.slot != a.slots[1].id || a.under.open {
@@ -620,5 +622,94 @@ func TestRewriteShortcutThatCannotStartKeepsTheSession(t *testing.T) {
 	tap(a, "rewrite/0", textEditApp)
 	if len(a.slots) != 1 || a.slot != a.slots[0].id || !a.answer.open || a.answer.text != "one" {
 		t.Fatalf("sessions %d, current %d, card open %v %q", len(a.slots), a.slot, a.answer.open, a.answer.text)
+	}
+}
+
+type sessionResumeWindow struct {
+	fakeBoxDropWindow
+	manager        *session.Manager
+	oldID          string
+	prematureFocus bool
+}
+
+func (w *sessionResumeWindow) Focus() {
+	w.fakeBoxDropWindow.Focus()
+	current := w.manager.Current()
+	if current.ID == w.oldID || current.ReadingSelection {
+		w.prematureFocus = true
+	}
+}
+
+// Restoring a parked card used to focus Voxt before Start marked the
+// external selection as being read, sending the selection copy to Voxt.
+func TestRewriteParkedSessionWaitsForSelectionBeforeFocus(t *testing.T) {
+	chat := &fakeChat{texts: []string{"one", "two"}}
+	a, tr, path := rewriteSelecting(t, chat, chatA, "summarize")
+	sessionsOn(a)
+	card := a.answer
+	a.closeBox()
+	a.answer = answerCard{}
+	a.slots[0].answer, a.slots[0].title = card, "Original"
+	native := &sessionResumeWindow{manager: a.mgr, oldID: a.sess.ID}
+	window, front := newBoxNativeWindow, frontmostPID
+	pointer, display := overlayPointerDisplay, overlayDisplayMatching
+	t.Cleanup(func() {
+		newBoxNativeWindow, frontmostPID = window, front
+		overlayPointerDisplay, overlayDisplayMatching = pointer, display
+		a.ov.native = false
+	})
+	newBoxNativeWindow = func(mygo.WindowOptions) boxDropWindow { return native }
+	frontmostPID = func() int { return card.target.PID }
+	overlayPointerDisplay = func() mygo.Display { return mygo.Display{WorkArea: ovTestArea} }
+	overlayDisplayMatching = func(mygo.Rectangle) mygo.Display { return mygo.Display{WorkArea: ovTestArea} }
+	a.ov.native = true
+	selectNow(t, path, chatB)
+	rewriteSaid(t, a, tr, card.target, "add these", "two")
+	if native.prematureFocus || native.focused == 0 {
+		t.Fatalf("restored card focus: premature %v, total %d", native.prematureFocus, native.focused)
+	}
+	if a.answer.conv != card.conv || len(a.answer.turns) != 2 || a.answer.turns[1].Selection != chatB {
+		t.Fatalf("restored follow-up lost its selection or context: %+v", a.answer)
+	}
+}
+
+// Closing the card used to erase its conversation while keeping the
+// session number, so the next Rewrite silently started a new dialogue.
+func TestClosedCardKeepsSessionContext(t *testing.T) {
+	for _, enabled := range []bool{true, false} {
+		for _, escape := range []bool{true, false} {
+			t.Run(strconv.FormatBool(enabled)+"/escape="+strconv.FormatBool(escape), func(t *testing.T) {
+				chat := &fakeChat{texts: []string{"one", "two"}}
+				a, tr, _ := rewriteSelecting(t, chat, chatA, "summarize")
+				if enabled {
+					sessionsOn(a)
+					a.slots[0].title = "Original"
+				}
+				conversation, target, slot := a.answer.conv, a.answer.target, a.slot
+				if escape {
+					tap(a, proto.HotkeyCancel, target)
+				} else {
+					a.answer.ui.langOpen = true
+					a.answer.ui.thinkMenu = true
+					a.answer.ui.pillMenu = true
+					a.boxCloseCard()
+				}
+				if a.answer.open || a.box.open || a.emptyCard {
+					t.Fatal("closing the card did not hide it")
+				}
+				rewriteSaid(t, a, tr, target, "shorter", "two")
+				messages, turns := 2, 1
+				if enabled {
+					messages, turns = 4, 2
+				}
+				msgs := chatMessages(chat.requests()[1])
+				if len(msgs) != messages || len(a.answer.turns) != turns || (a.answer.conv == conversation) != enabled || a.slot != slot {
+					t.Fatalf("after closing: messages %q, card %+v, slot %d", msgs, a.answer, a.slot)
+				}
+				if a.answer.ui.langOpen || a.answer.ui.thinkMenu || a.answer.ui.pillMenu {
+					t.Fatal("a closed card restored an open menu")
+				}
+			})
+		}
 	}
 }

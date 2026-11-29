@@ -171,16 +171,29 @@ func (a *app) showSession(id int) {
 		a.switchSession(id)
 		return
 	}
-	if a.answer.open || a.sess.State.Live() || a.box.open || a.bgVisible() {
+	if !a.restoreCurrentSession() {
 		return
+	}
+	a.boxForAnswer()
+	a.buildTrayMenu()
+	a.overlaySync()
+}
+
+// restoreCurrentSession restores the cards without showing a window:
+// a shortcut must start reading the selection before the card takes focus.
+func (a *app) restoreCurrentSession() bool {
+	if a.answer.open || a.sess.State.Live() || a.box.open || a.bgVisible() {
+		return false
+	}
+	n := a.slotIndex(a.slot)
+	if n < 0 {
+		return false
 	}
 	p := &a.slots[n]
 	a.answer, a.under, a.followUp = p.answer, p.under, p.followUp
 	p.answer, p.under, p.followUp = answerCard{}, answerCard{}, ""
 	a.emptyCard = a.prefs.Features.SessionsOn && !a.answer.open
-	a.boxForAnswer()
-	a.buildTrayMenu()
-	a.overlaySync()
+	return true
 }
 
 // endSessions is Clear history's part here: the other sessions' cards

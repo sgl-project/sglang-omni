@@ -257,6 +257,7 @@ func (a *app) canFollowUp() bool {
 // closeAnswer closes the answer card (and cancels a follow-up, another
 // language, or the backgrounded answer, on its way).
 func (a *app) closeAnswer() {
+	card := a.answer
 	if a.cardSessionLive() || a.writingAnswer() || a.bgVisible() && a.bgSess.State.Live() {
 		a.cancelCardSession()
 	}
@@ -270,6 +271,14 @@ func (a *app) closeAnswer() {
 		a.boxSync()
 	}
 	a.resurface()
+	if a.prefs.Features.SessionsOn && !a.answer.open && !a.under.open && card.open &&
+		(card.kind == store.KindRewrite && len(card.turns) > 0 || card.kind == store.KindTranslate && card.text != "") {
+		card.redo, card.redoLang, card.redoThink = "", "", nil
+		card.inserting, card.copied = false, false
+		card.ui.langOpen, card.ui.thinkMenu, card.ui.pillMenu = false, false, false
+		n := a.slotIndex(a.slot)
+		a.slots[n].answer, a.slots[n].under, a.slots[n].followUp = card, answerCard{}, ""
+	}
 	a.buildTrayMenu()
 	a.syncHotkeys()
 	a.overlaySync()

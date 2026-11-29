@@ -191,7 +191,7 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 		}
 		if d.Feature == hotkey.Rewrite {
 			if a.prefs.Features.SessionsOn {
-				a.showSession(a.slot) // a restored session's card may still be parked
+				a.restoreCurrentSession() // Start must protect the selection before the card shows
 			}
 			// Sessions keep their conversation across apps; each shortcut
 			// supplies this turn's selection policy and insertion target.

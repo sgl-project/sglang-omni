@@ -85,3 +85,5 @@ report	fix	symptom	level	check
 #4801	#4800	The answer card only cycles four fixed sizes; its edges and corners cannot resize it	L	TestCardResizesFromItsEdges
 #4798	#4800	The answer card's c and r keys swallow typing in other apps while the card is open	L	TestAnswerCardKeysOnlyUnderThePointer
 #4005	#4814	Repeated Rewrite shortcuts start a new session instead of retaining the selected session's conversation	L	TestRewriteShortcutKeepsSessionContext
+#4005	#4814	Restoring the selected session focuses its card before the follow-up starts reading the external selection	L	TestRewriteParkedSessionWaitsForSelectionBeforeFocus
+#4005	#4814	Closing the answer card erases its session's conversation before the next Rewrite	L	TestClosedCardKeepsSessionContext
