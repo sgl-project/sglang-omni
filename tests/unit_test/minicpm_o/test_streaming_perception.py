@@ -165,7 +165,6 @@ def test_prepare_images_and_batch_encoder_preserve_frame_order(
     fourth_slice = torch.full((3, 2, 12), 4.0)
     first_tgt_sizes = torch.tensor([[1, 1], [1, 2], [1, 3]], dtype=torch.int32)
     second_tgt_sizes = torch.tensor([[1, 4]], dtype=torch.int32)
-    state.max_slice_nums = 4
     state.processor.process_image.side_effect = [
         {
             "pixel_values": [[first_slice, second_slice, third_slice]],
@@ -178,9 +177,8 @@ def test_prepare_images_and_batch_encoder_preserve_frame_order(
     )
     state.image_encoder.return_value = {"image_embeds": all_image_embeds}
 
-    first_image, second_image = state.prepare_frames(
-        [decode_frame(encoded_image("PNG")), decode_frame(encoded_image("JPEG"))]
-    )
+    first_image = state.prepare_image(decode_frame(encoded_image("PNG")), 4)
+    second_image = state.prepare_image(decode_frame(encoded_image("JPEG")), 4)
     image_embeds = state.encode_images((first_image, second_image))
 
     assert state.processor.process_image.call_count == 2
@@ -276,19 +274,13 @@ def test_stacking_session_sees_first_frame_and_one_stacked_frame(
     frames = [Image.new("RGB", (8, 6), color) for color in STACKED_COLORS[:frame_count]]
     state.max_slice_nums = 2
     state.stack_frames = stack_frames
-    state.processor.process_image.side_effect = lambda images, max_slice_nums: {
-        "pixel_values": [[torch.zeros((3, 2, 3))]],
-        "tgt_sizes": [torch.tensor([[1, 1]], dtype=torch.int32)],
-    }
 
-    prepared_images = state.prepare_frames(frames)
+    unit_images = state.unit_images(frames)
 
-    process_image_calls = state.processor.process_image.call_args_list
-    assert len(prepared_images) == len(process_image_calls) == len(expected_images)
-    for process_image_call, (frame_indices, max_slice_nums) in zip(
-        process_image_calls, expected_images, strict=True
+    assert len(unit_images) == len(expected_images)
+    for (image, max_slice_nums), (frame_indices, expected_slice_nums) in zip(
+        unit_images, expected_images, strict=True
     ):
-        [image] = process_image_call.args[0]
         expected_image = (
             frames[frame_indices[0]]
             if len(frame_indices) == 1
@@ -298,7 +290,7 @@ def test_stacking_session_sees_first_frame_and_one_stacked_frame(
             expected_image.size,
             expected_image.tobytes(),
         )
-        assert process_image_call.kwargs == {"max_slice_nums": max_slice_nums}
+        assert max_slice_nums == expected_slice_nums
 
 
 @pytest.mark.parametrize(

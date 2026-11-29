@@ -369,29 +369,26 @@ class MiniCPMOPerceptionState:
         self.audio_encoder_state = audio_encoder_state
         self.audio_chunk_index += 1
 
-    def prepare_frames(
-        self, frames: list[Image.Image]
-    ) -> tuple[PreparedImageFeatures, ...]:
-        """The unit's images in order; a stacking session's frames after the first become one stacked frame."""
+    def unit_images(self, frames: list[Image.Image]) -> list[tuple[Image.Image, int]]:
+        """The unit's images in order with their slice counts; a stacking session's frames after the first become one stacked frame."""
         if self.stack_frames > 1 and len(frames) > 1:
-            images_and_slice_nums = [
+            return [
                 (frames[0], self.max_slice_nums),
                 (stacked_frame(frames[1:]), STACKED_FRAME_SLICE_NUMS),
             ]
         else:
-            images_and_slice_nums = [(frame, self.max_slice_nums) for frame in frames]
-        prepared_image_features: list[PreparedImageFeatures] = []
-        for image, max_slice_nums in images_and_slice_nums:
-            processed_image = self.processor.process_image(
-                [image], max_slice_nums=max_slice_nums
-            )
-            prepared_image_features.append(
-                PreparedImageFeatures(
-                    pixel_values=processed_image["pixel_values"][0],
-                    tgt_sizes=processed_image["tgt_sizes"][0],
-                )
-            )
-        return tuple(prepared_image_features)
+            return [(frame, self.max_slice_nums) for frame in frames]
+
+    def prepare_image(
+        self, image: Image.Image, max_slice_nums: int
+    ) -> PreparedImageFeatures:
+        processed_image = self.processor.process_image(
+            [image], max_slice_nums=max_slice_nums
+        )
+        return PreparedImageFeatures(
+            pixel_values=processed_image["pixel_values"][0],
+            tgt_sizes=processed_image["tgt_sizes"][0],
+        )
 
     def encode_images(
         self, prepared_image_features: tuple[PreparedImageFeatures, ...]

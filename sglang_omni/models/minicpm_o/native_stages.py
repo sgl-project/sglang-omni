@@ -30,6 +30,7 @@ from sglang_omni.models.minicpm_o.components.streaming_perception import (
     UNIT_SAMPLES,
     LogMelFilterBank,
     MiniCPMOPerceptionState,
+    PreparedImageFeatures,
     StreamingAudioProcessor,
     audio_feature_batch,
     decode_frame,
@@ -174,7 +175,17 @@ class PerceptionHooks(BatchedSessionHooks):
                         logger.warning(
                             f"Dropping undecodable frame of unit {chunk.seq}: {exc}"
                         )
-                image_embeds = state.encode_images(state.prepare_frames(frames))
+                prepared_image_features: list[PreparedImageFeatures] = []
+                for image, max_slice_nums in state.unit_images(frames):
+                    try:
+                        prepared_image_features.append(
+                            state.prepare_image(image, max_slice_nums)
+                        )
+                    except ValueError as exc:
+                        logger.warning(
+                            f"Dropping unprocessable image of unit {chunk.seq}: {exc}"
+                        )
+                image_embeds = state.encode_images(tuple(prepared_image_features))
                 waveform = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768.0
                 pending_mel_units.append(
                     PendingMelUnit(
