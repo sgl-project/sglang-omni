@@ -7,16 +7,14 @@ import pytest
 import torch
 from torchaudio import functional as AF
 
-from sglang_omni.models.minimax_music3.acoustic import (
-    MiniMaxMusic3AcousticScheduler,
-    StreamingResampler,
-)
+from sglang_omni.models.minimax_music3.acoustic import MiniMaxMusic3AcousticScheduler
 from sglang_omni.models.minimax_music3.chunking import chunk_windows
 from sglang_omni.models.minimax_music3.constants import (
     DAV_SAMPLE_RATE,
     OUTPUT_SAMPLE_RATE,
 )
 from sglang_omni.models.minimax_music3.payload_types import MiniMaxMusic3State
+from sglang_omni.models.minimax_music3.streaming_resampler import StreamingResampler
 from sglang_omni.pipeline.stage.stream_queue import StreamItem
 from sglang_omni.proto import OmniRequest, StagePayload
 

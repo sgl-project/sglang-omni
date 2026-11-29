@@ -8,18 +8,18 @@ import logging
 import math
 import threading
 import time
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager, nullcontext
+from collections.abc import Callable
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 
 import torch
-import torchaudio.functional as AF
 from torch import Tensor
 
 from sglang_omni.models.minimax_music3.serial_offload import (
     get_coordinator,
     torch_memory_saver,
 )
+from sglang_omni.models.minimax_music3.streaming_resampler import StreamingResampler
 from sglang_omni.pipeline.stage.stream_queue import StreamItem
 from sglang_omni.proto import StagePayload
 from sglang_omni.scheduling.message import OutgoingMessage
@@ -35,7 +35,6 @@ from .constants import (
     AR_CHUNK_FRAMES,
     AR_CHUNK_HOP_FRAMES,
     AR_HIDDEN_SIZE,
-    DAV_SAMPLE_RATE,
     DEFAULT_DIT_CFG_SCALE,
     DEFAULT_DIT_STEPS,
     OUTPUT_SAMPLE_RATE,
@@ -57,82 +56,6 @@ def derive_seed(seed: int, *parts: object) -> int:
         digest.update(len(raw).to_bytes(4, "little"))
         digest.update(raw)
     return int.from_bytes(digest.digest(), "little") & ((1 << 63) - 1)
-
-
-RESAMPLE_GCD = math.gcd(DAV_SAMPLE_RATE, OUTPUT_SAMPLE_RATE)
-RESAMPLE_INPUT_BLOCK = DAV_SAMPLE_RATE // RESAMPLE_GCD
-RESAMPLE_OUTPUT_BLOCK = OUTPUT_SAMPLE_RATE // RESAMPLE_GCD
-
-
-@contextmanager
-def single_intra_op_thread() -> Iterator[None]:
-    # note (ruiling): a piece takes a few ms on one thread; the default pool wakes
-    # every core on each piece and slowed eight concurrent songs by 10%.
-    threads = torch.get_num_threads()
-    torch.set_num_threads(1)
-    try:
-        yield
-    finally:
-        torch.set_num_threads(threads)
-
-
-class StreamingResampler:
-    """Resample 44.1 kHz audio to 32 kHz as it arrives, one piece per push.
-
-    Every output block of 320 samples comes from one 441-sample input block plus
-    the filter's reach on either side. A piece covers whole blocks and is
-    resampled with one block of input on each side, wider than the filter's
-    reach, so each block sees the input it would see in one pass over the
-    joined audio. Stream and full responses join the same pieces.
-    """
-
-    def __init__(self) -> None:
-        self.pending: Tensor | None = None
-        self.pending_start = 0
-        self.input_samples = 0
-        self.output_samples = 0
-        self.emitted_blocks = 0
-
-    def push(self, wave: Tensor, *, final: bool) -> Tensor | None:
-        """Append [channels, samples] of 44.1 kHz audio; return the 32 kHz audio now settled."""
-        wave = wave.float()
-        self.pending = (
-            wave if self.pending is None else torch.cat((self.pending, wave), dim=-1)
-        )
-        self.input_samples += int(wave.shape[-1])
-        if final:
-            total = math.ceil(
-                self.input_samples * RESAMPLE_OUTPUT_BLOCK / RESAMPLE_INPUT_BLOCK
-            )
-            ready = math.ceil(total / RESAMPLE_OUTPUT_BLOCK)
-        else:
-            total = None
-            ready = max(0, self.input_samples // RESAMPLE_INPUT_BLOCK - 1)
-        if ready <= self.emitted_blocks and total is None:
-            return None
-        else:
-            pass
-        context = 1 if self.emitted_blocks else 0
-        start = (self.emitted_blocks - context) * RESAMPLE_INPUT_BLOCK
-        end = self.input_samples if final else (ready + 1) * RESAMPLE_INPUT_BLOCK
-        segment = self.pending[:, start - self.pending_start : end - self.pending_start]
-        with single_intra_op_thread():
-            resampled = AF.resample(segment, DAV_SAMPLE_RATE, OUTPUT_SAMPLE_RATE)
-        first = context * RESAMPLE_OUTPUT_BLOCK
-        if total is None:
-            last = first + (ready - self.emitted_blocks) * RESAMPLE_OUTPUT_BLOCK
-        else:
-            last = first + total - self.output_samples
-        piece = resampled[:, first:last]
-        self.emitted_blocks = ready
-        self.output_samples += int(piece.shape[-1])
-        keep_from = (self.emitted_blocks - 1) * RESAMPLE_INPUT_BLOCK
-        if keep_from > self.pending_start:
-            self.pending = self.pending[:, keep_from - self.pending_start :]
-            self.pending_start = keep_from
-        else:
-            pass
-        return piece if piece.shape[-1] else None
 
 
 def positive_int(name: str, value: object) -> int:
