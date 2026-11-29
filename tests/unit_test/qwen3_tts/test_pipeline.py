@@ -7347,22 +7347,37 @@ def test_qwen3_tts_bootstrap_suppression_skips_at_high_concurrency() -> None:
 def test_qwen3_tts_bootstrap_suppression_keeps_the_extra_frame_when_the_payload_lands_before_the_first_decode(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A payload landing after the first chunk and before the first decode reset the first chunk to one frame, so the first decode held only the silent frame and sent it."""
+    """A payload landing after the first chunk and before the first decode reset the first chunk to the requested width, which dropped the trim's extra frame, so the first message came out one frame short."""
     scheduler, _ = stateful_qwen3_tts_scheduler(monkeypatch)
     scheduler.initial_worker = object()
     scheduler.followup_worker = object()
-    payload = make_payload(inputs="target", params={"stream": True})
+    payload = make_payload(
+        inputs="target", params={"stream": True, "initial_codec_chunk_frames": 4}
+    )
     payload.request_id = "request"
-    opening = qwen3_tts_stream_item(
-        torch.tensor([[0, 1]], dtype=torch.long), chunk_id=0, ref_code_len=0
+    _, _, stream_output_builder = (
+        qwen3_request_builders.make_qwen3_tts_scheduler_adapters(
+            model=None,
+            wrapper=None,
+        )
     )
-    assert opening.metadata is not None
-    opening.metadata["bootstrap_silence_suppression"] = True
-    scheduler.handle_stream_chunk("request", opening)
-    scheduler.handle_stream_chunk(
-        "request",
-        qwen3_tts_stream_item(torch.tensor([[10, 1]], dtype=torch.long), chunk_id=1),
+    data = Qwen3TTSSGLangRequestData(
+        stream_codec_output=True,
+        suppress_bootstrap_silence=True,
+        stage_payload=payload,
     )
+    for chunk_id, code in enumerate((0, 10, 11, 12, 13)):
+        data.latest_stream_code_chunk = torch.tensor([code, 1])
+        (message,) = stream_output_builder("request", data, None)
+        scheduler.handle_stream_chunk(
+            "request",
+            StreamItem(
+                chunk_id=chunk_id,
+                data=message.data,
+                from_stage="tts_engine",
+                metadata=message.metadata,
+            ),
+        )
     scheduler.handle_stream_done("request")
     scheduler.handle_streaming_new_request("request", payload)
 
@@ -7370,7 +7385,7 @@ def test_qwen3_tts_bootstrap_suppression_keeps_the_extra_frame_when_the_payload_
 
     first = scheduler.outbox.get_nowait()
     assert first.type == "stream"
-    assert chunk_samples(first) == [10.0] * 4
+    assert chunk_samples(first) == [10.0] * 4 + [11.0] * 4 + [12.0] * 4 + [13.0] * 4
 
 
 def test_qwen3_tts_bootstrap_suppression_trims_one_silent_frame_once() -> None:
