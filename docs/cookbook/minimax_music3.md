@@ -696,3 +696,23 @@ The request is refused rather than silently ignored, so a mistake is visible imm
 **Memory.** `mem_fraction_static` defaults to `0.50` and budgets the SGLang backbone KV cache only; the acoustic stage's DIT and DAV weights sit outside that fraction. It is a share of total device memory, so the absolute KV pool shrinks on smaller cards automatically. Lowering it does not reliably help — measured at `0.35` the pipeline is about 6% slower. Budget against rows rather than requests: guidance means the pool has to hold two sequences per concurrent request, so raising `max_running_requests` costs KV twice as fast as the number suggests.
 
 **Attention backends.** The DIT accepts `auto`, `torch_sdpa`, `fa` and `sage_attn` through the dit_dav stage's `factory` group; `torch_sdpa` is the default and measured the fastest of them for these shapes. `cache_dit` is an approximate, default-off option that trades audio quality for speed, and reducing the solver's `dit_steps` below 30 is measurably a quality reduction rather than a free win.
+
+## Reproduce streaming and batching measurements
+
+Run from a clean checkout after installing the repository dependencies. Pin the checkpoint with `hf download MiniMaxAI/MiniMax-Music3 --revision MODEL_REVISION`, then use the returned snapshot directory as `MODEL_SNAPSHOT`. Keep the output directory outside the checkout so generated evidence does not change its Git status.
+
+```bash
+SOURCE_SHA="$(git rev-parse HEAD)"
+CUDA_VISIBLE_DEVICES=0 python -m benchmarks.eval.benchmark_music_generation \
+  --model-path "$MODEL_SNAPSHOT" --model-revision "$MODEL_REVISION" \
+  --expected-sha "$SOURCE_SHA" \
+  --plan benchmarks/dataset/minimax_music3_http.json \
+  --output-dir "$RESULTS_DIR" --port 18542 \
+  --server-args --model-name MiniMaxAI/MiniMax-Music3 \
+  --minimax_music3_ar.engine.max_running_requests 8 \
+  --minimax_music3_ar.engine.kv_cache_bytes 4294967296
+```
+
+The plan measures full and streaming WAV/stereo and PCM/mono responses, eight simultaneous requests, mixed durations and cancellation followed by recovery. Each seeded case has a sequential reference; decoded sample hashes must agree across repeats, streaming and batching. First audio excludes the WAV header. Throughput uses the actual returned audio duration and the elapsed request-round time. Warmups are recorded separately from measured requests.
+
+The output contains `manifest.json` (clean source SHA, package and GPU identity, checkpoint revision and server command), the executed `plan.json`, `warmup.jsonl`, per-request `requests.jsonl`, `summary.json` and `server.log`. The command exits unsuccessfully if any request, audio validation or parity check fails. Publish those artifacts with the source SHA; results from another head are historical measurements.
