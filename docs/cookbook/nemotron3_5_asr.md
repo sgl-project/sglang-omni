@@ -2,15 +2,18 @@
 
 [Nemotron 3.5 ASR Streaming 0.6B](https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b)
 is a multilingual speech-recognition model with a FastConformer encoder and
-an RNN-T decoder. SGLang-Omni supports complete-file transcription through
-`/v1/audio/transcriptions` and native cache-aware PCM streaming through the shared
-WebSocket session API.
+an RNN-T decoder. SGLang-Omni transcribes complete files through the
+OpenAI-compatible `/v1/audio/transcriptions` endpoint and transcribes live PCM
+through the native, cache-aware `/v1/realtime` WebSocket session. Shared request fields,
+response formats, SSE streaming, and the Python client are covered in
+[ASR Model Usage](../basic_usage/asr.md). This page keeps the Nemotron launch
+recipe, its native streaming path, its tuning options, and its limits.
 
 ## Prerequisites
 
-Follow [Installation](../get_started/installation.md), then run the examples
-from the repository root. Use the repository's pinned Transformers version;
-the Nemotron compatibility implementation is included.
+Install `sglang-omni` by following [Installation](../get_started/installation.md),
+then run the examples from the repository root. Use the repository's pinned
+Transformers version; the Nemotron compatibility implementation is included.
 
 For Intel GPUs, follow the [Nemotron 3.5 ASR XPU recipe](../other_platforms/installation_xpu.md#nemotron-35-asr-speech-to-text-single-xpu).
 
@@ -24,33 +27,16 @@ sgl-omni serve \
   --port 8000
 ```
 
-Tune the ASR stage with `--asr.factory.*` flags:
-
-| Option | Default | Description |
-|---|---|---|
-| `dtype` | `float32` | Model dtype |
-| `num_lookahead_tokens` | `3` | Encoder right context; the checkpoint supports `0`, `3`, `6`, and `13` |
-| `max_batch_size` | `8` | Maximum number of requests in a scheduler batch |
-| `max_batch_wait_ms` | `2.0` | Maximum wait to form a batch, in milliseconds |
-| `enable_encoder_cuda_graph` | `true` | Capture steady-state streaming encoder batches at startup |
-| `encoder_graph_max_batch_size` | `16` | Maximum captured batch size, capped by `max_batch_size` and pool capacity |
-| `session_max_concurrency` | `max(4, max_batch_size)` | Concurrent hooks/ordinary requests per ASR replica |
-| `max_open_sessions` | `64` | Open streams per ASR replica |
-| `max_state_bytes` | `8 GiB` | Total reserved session state budget, excluding shared model weights |
-| `max_pcm_bytes` | `2 MiB` | Buffered PCM per session; consumed audio is discarded except overlap |
-| `max_history_tokens` | `16384` | Bounded token/duration history; excess fails the session |
-| `max_text_bytes` | `2 MiB` | Combined raw/clean transcript limit |
-
-For example:
+Add `--enable-realtime` when the server should also accept live audio; see
+[Native Streaming](#native-streaming). Startup captures the streaming encoder
+CUDA graphs, so wait in another terminal until `/health` returns HTTP 200:
 
 ```bash
-sgl-omni serve \
-  --model-path nvidia/nemotron-3.5-asr-streaming-0.6b \
-  --asr.factory.num_lookahead_tokens 3 \
-  --asr.factory.max_batch_size 8 \
-  --asr.factory.max_batch_wait_ms 2 \
-  --port 8000
+curl -i http://localhost:8000/health
 ```
+
+The stage options, from the encoder right context to the session budgets, are
+listed under [Tuning](#tuning); the defaults serve one GPU as they are.
 
 Within each scheduler batch, complete-file requests with the same
 `max_new_tokens` value share one model `generate()` call. Different token limits
@@ -68,41 +54,46 @@ curl http://localhost:8000/v1/audio/transcriptions \
   -F response_format=verbose_json
 ```
 
-Use `response_format=text` for the transcript alone, or `json` for a JSON
-response. `verbose_json` also includes duration and language information.
+`verbose_json` adds the duration and language information to the transcript;
+`text` returns the transcript alone, and `json` returns it as a JSON response.
 Locale tags are removed from the transcript. With `language=auto`, the
 response reports a language when the model emits one unambiguous locale tag.
 
+The Python client and the SSE delta stream follow the same shape as every other
+ASR pipeline; see [ASR Model Usage](../basic_usage/asr.md#use-python). Setting
+`stream=true` streams the response to a complete uploaded file and accepts only
+the `json` and `text` formats. It does not select native PCM input; for live
+audio, use [Native Streaming](#native-streaming).
+
 ## Request Parameters
+
+The table lists only Nemotron-specific behavior. For the shared fields `file`,
+`model`, and `stream`, see
+[ASR Model Usage](../basic_usage/asr.md#request-parameters).
 
 | Parameter | Default | Description |
 |---|---|---|
-| `file` | required | Audio file uploaded as multipart form data |
-| `model` | server default | Model identifier |
 | `language` | `auto` | Checkpoint-defined locale or language code, matched case-insensitively; `auto` enables language detection |
 | `response_format` | `json` | `json`, `verbose_json`, or `text`; streaming responses accept only `json` or `text` |
 | `temperature` | `0` | Greedy RNN-T decoding only; non-zero values are rejected |
 | `max_new_tokens` | model default | Optional positive output-token limit |
 | `prompt` | unset | Text prompts are unsupported; non-empty values are rejected |
-| `stream` | `false` | Stream the HTTP response after a complete file upload; see below |
 
-Supported language values come from the checkpoint's prompt dictionary.
-Unsupported values fail before model inference. Nemotron supports transcription
-only; `/v1/audio/translations` returns HTTP 400. Segment timestamps, SRT/VTT
-output, and speaker diarization are not supported.
+Supported language values come from the checkpoint's prompt dictionary, and
+unsupported values fail before model inference.
 
 ## Native Streaming
 
-Enable realtime on the server with `--enable-realtime`, then connect to
-`/v1/realtime?model=nvidia/nemotron-3.5-asr-streaming-0.6b`.
-This uses the shared native path (default `intent=conversation`) for ASR text.
-It does not add support for `intent=transcription`, VAD, manual commit, or
-conversation generation.
+Start the server with `--enable-realtime`, then connect to
+`/v1/realtime?model=nvidia/nemotron-3.5-asr-streaming-0.6b`. This uses the
+shared native path (default `intent=conversation`) for ASR text. It does not
+add support for `intent=transcription`, VAD, manual commit, or conversation
+generation.
 
-The public configuration accepts 16 kHz mono PCM16 and text output. Language
-is auto and decoding uses the model default; the shared schema has no language
-or max_new_tokens fields. Instructions are unsupported. Ordinary file
-transcription parameters above are unchanged.
+A session accepts 16 kHz mono PCM16 and returns text. Language is `auto` and
+decoding uses the model default: the shared session schema has no `language`
+or `max_new_tokens` fields, and `instructions` are rejected. The file
+transcription parameters above do not apply to a session.
 
 Run this example with a mono 16 kHz PCM16 WAV file:
 
@@ -164,35 +155,84 @@ async def transcribe(path: str) -> None:
 asyncio.run(transcribe("tests/data/query_to_draw.wav"))
 ```
 
-One session is one recognition stream. EOS flushes a residual window and
-emits exactly one final, including an empty final for an empty stream.
-Audio after EOS is rejected. Close/disconnect cancels and releases state;
-it does not flush. Clear only discards PCM still pending in the realtime
-runtime, preserving an active unit and model caches already submitted to
-the stage. Open a new session for another recognition stream.
+The client follows the native event sequence from the
+[Full-Duplex Guide](../developer_reference/full_duplex_guide.md#native-full-duplex-protocol).
+It configures the session after `session.created` and appends audio as it is
+captured. It then sends `sglang.input_audio.end`, waits for
+`sglang.input_audio.drained`, and closes. The session rules specific to
+Nemotron are:
 
-The 20 ms native unit is an input operation, not a model window or a first
-text latency guarantee. Deployment callers can configure native_unit_ms
-on create_realtime_deployment. Short units complete without waiting for a
-future window; long appends drain all currently runnable windows.
+- One session is one recognition stream. Open a new session for another
+  recognition stream.
+- The end of input flushes a residual window and emits exactly one final
+  transcript, including an empty final for an empty stream. Audio sent after
+  the end is rejected.
+- Closing or disconnecting cancels the stream and releases its state; it does
+  not flush.
+- Clearing the input buffer discards only the PCM still pending in the realtime
+  runtime. An active unit and the model caches already submitted to the stage
+  are preserved.
+- The 20 ms native unit is an input operation, not a model window or a first
+  text latency guarantee. Short units complete without waiting for a future
+  window; long appends drain all currently runnable windows. Deployment callers
+  can configure `native_unit_ms` on `create_realtime_deployment`.
 
-Each ASR replica owns one engine and model thread. Different sessions share
-model batches while retaining separate attention, convolution and RNN-T
-caches. H concurrent hook threads plus one inbox bridge thread feed that
-engine; if H is smaller than max_batch_size, the public path cannot submit a
-full batch. Replicas do not share batches. Offline and streaming work
-alternate at batch boundaries when both are ready; a long offline forward
-cannot be preempted. max_batch_wait_ms is a collection deadline, not an
-end-to-end latency bound.
+## Tuning
+
+Tune the ASR stage with `--asr.factory.*` flags:
+
+| Option | Default | Description |
+|---|---|---|
+| `dtype` | `float32` | Model dtype |
+| `num_lookahead_tokens` | `3` | Encoder right context; the checkpoint supports `0`, `3`, `6`, and `13` |
+| `max_batch_size` | `8` | Maximum number of requests in a scheduler batch |
+| `max_batch_wait_ms` | `2.0` | Maximum wait to form a batch, in milliseconds |
+| `enable_encoder_cuda_graph` | `true` | Capture steady-state streaming encoder batches at startup |
+| `encoder_graph_max_batch_size` | `16` | Maximum captured batch size, capped by `max_batch_size` and pool capacity |
+| `session_max_concurrency` | `max(4, max_batch_size)` | Concurrent hooks/ordinary requests per ASR replica |
+| `max_open_sessions` | `64` | Open streams per ASR replica |
+| `max_state_bytes` | `8 GiB` | Total reserved session state budget, excluding shared model weights |
+| `max_pcm_bytes` | `2 MiB` | Buffered PCM per session; consumed audio is discarded except overlap |
+| `max_history_tokens` | `16384` | Bounded token/duration history; excess fails the session |
+| `max_text_bytes` | `2 MiB` | Combined raw/clean transcript limit |
+
+For example:
+
+```bash
+sgl-omni serve \
+  --model-path nvidia/nemotron-3.5-asr-streaming-0.6b \
+  --asr.factory.num_lookahead_tokens 3 \
+  --asr.factory.max_batch_size 8 \
+  --asr.factory.max_batch_wait_ms 2 \
+  --port 8000
+```
+
+### Batching across sessions
+
+Each ASR replica owns one engine and one model thread. Different sessions
+share model batches while retaining separate attention, convolution and RNN-T
+caches. `session_max_concurrency` hook threads plus one inbox bridge thread
+feed that engine; when the concurrency is smaller than `max_batch_size`, the
+public path cannot submit a full batch. Replicas do not share batches.
+
+Offline and streaming work alternate at batch boundaries when both are ready;
+a long offline forward cannot be preempted. `max_batch_wait_ms` is a
+collection deadline, not an end-to-end latency bound.
+
+### Session budgets
 
 Model task, PCM, cache reservation, token history and text budgets are
-bounded. Usage reports actual persistent cache/history/PCM bytes; batch
-temporaries and shared weights are measured separately at process level.
-When an explicit internal-session token limit is reached, later PCM is
-validated and counted toward duration without further inference or buffering.
-Budget errors after stage acceptance terminate the stream; they are not a
-promise that retrying the same seq is safe. Public admission rejection follows
-the shared runtime's sequence/retry contract.
+bounded by the options above. Usage reports the actual persistent cache,
+history and PCM bytes; batch temporaries and shared weights are measured
+separately at process level.
+
+- When an explicit internal-session token limit is reached, later PCM is
+  validated and counted toward duration without further inference or
+  buffering.
+- Budget errors after stage acceptance terminate the stream; they are not a
+  promise that retrying the same `seq` is safe.
+- Public admission rejection follows the shared runtime's sequence/retry
+  contract.
 
 ### Persistent encoder state pool
 
@@ -220,5 +260,18 @@ Graphs update persistent attention, convolution and frame-count state by slot ID
 History length therefore needs no additional buckets or Python cache packing.
 Graph workspaces and static inputs and outputs are outside `max_state_bytes`.
 
-Setting stream=true on /v1/audio/transcriptions streams the response to a
-complete uploaded file. It does not select native PCM input.
+## Known Limitations
+
+- Nemotron supports transcription only; `/v1/audio/translations` returns
+  HTTP 400. See [Audio Translations](../basic_usage/audio_translations.md#model-support).
+- Decoding is greedy RNN-T. Non-zero `temperature` values and non-empty
+  `prompt` values are rejected.
+- Segment timestamps, SRT/VTT output, and speaker diarization are not
+  supported.
+- The native session has no `intent=transcription`, VAD, manual commit,
+  conversation generation, `language`, or `max_new_tokens`; `instructions` are
+  rejected.
+- `stream=true` on `/v1/audio/transcriptions` streams a complete upload and
+  does not select native PCM input.
+- Streaming encoder graphs are captured on CUDA and Intel XPU only; other
+  devices run the encoder eager.
