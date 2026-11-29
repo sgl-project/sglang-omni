@@ -55,7 +55,7 @@ Setup notes:
 - A run passes five checks: `no_sessions_left`, `slots_recovered`, `final_session_completed`, `no_errored_sessions` and `no_unexpected_denials`. A check the server gives no data for is reported as unmeasured, not as passed.
 - The matrix below is 21 cells, each run three times against a mock of its own: 63 runs and 174,240 sessions at commit `c6e968c42`.
 - On the shared-session path every cell left no session behind, got all 64 slots back after every cycle and completed its final session, in all three runs. That holds for clients that reset the connection or send a close frame after `session.update`, after their packets or in the middle of a reply, for replies that are cancelled or interrupted, for idle sessions and for reconnects.
-- One cell does not pass: `legacy_drop_frame` leaves all of its 1,280 sessions on the server in every run on `main`, and none with the serving change of #3504 applied. No session errored in any run.
+- One cell does not pass: `legacy_drop_frame` leaves all of its 1,280 sessions on the server in every run at that commit, which is before #3504, and none with the serving change of #3504 applied. #3504 has since been merged. No session errored in any run.
 - The mock is model-free and runs on one CPU host. It replaces only the model adapter; the route, the admission check, the session manager and the session runtime are the code a model server runs. So it says how the serving layer cleans up, and nothing about races between the stages of a model pipeline, which is where #3565 was found.
 
 | Cell | Sessions per run | Outcome per run | Left | Cleanup p50 / p99 ms | Scenario figures | Checks |
@@ -105,12 +105,12 @@ The tool changes no serving code. It is built on `main` and holds what `main` ho
 | #3013 | merged | close codes for shared sessions | idle rows: the close is 1008 with the name of the limit |
 | #3014 | merged | release when admission or input processing is cancelled | drop and cancel rows: no session left, every slot back |
 | #3015 | merged | configurable idle timeouts that release the slot | idle rows: no close before the published limit |
-| #3504 | open | release the legacy session when its client vanishes mid-send | `legacy_drop_frame` row |
+| #3504 | merged | release the legacy session when its client vanishes mid-send | `legacy_drop_frame` row |
 | #3623 | merged | Qwen3-Omni's connection cap follows `max_sessions` | the capacity probe: one cap to confirm instead of two |
-| #3561 | open | one Silero session shared across VAD streams | not exercised: the mock replaces Silero |
+| #3561 | merged | one Silero session shared across VAD streams | not exercised: the mock replaces Silero |
 | #3565 | open bug | `unknown session open index` in the log as sessions close | `--server-log`, on a model server only; 0 lines in the GPU run |
 
-Until #3504 is merged, the `legacy_drop_frame` row leaks on `main` and fails `no_sessions_left`. That is the leak #3504 fixes and not a fault of the tool; the same row against the serving code of #3504 is the comparison. #3504 and #3561 are on the legacy path, which the GPU run above does not take.
+The matrix ran before #3504 was merged, so its `legacy_drop_frame` row leaks and fails `no_sessions_left`. That is the leak #3504 fixes and not a fault of the tool; the same row against the serving code of #3504 is the comparison, and the row has not been rerun on `main` since the merge. #3504 and #3561 are on the legacy path, which the GPU run above does not take.
 
 ## Scenarios
 
@@ -166,9 +166,9 @@ How to read the matrix under Mock results:
 - Every probe, the one after the final session included, got 64 sessions in and the 65th denied.
 - Resident memory on this macOS host moved by more than 100 MB in either direction within some runs, so the table has no memory column. The one run with a steady slope is the leaking cell below.
 
-`legacy_drop_frame` on `main` and with the serving change of #3504, three runs each:
+`legacy_drop_frame` before #3504 and with its serving change, three runs each:
 
-| | `main` | with #3504 at `074ab1d86` |
+| | `c6e968c42`, before #3504 | with #3504 at `074ab1d86` |
 |---|---|---|
 | Sessions left of 1,280 | 1,280 | 0 |
 | Cleanup p50 / p99 ms | timed out in 20 of 20 cycles | 12 to 13 / 14 to 16 |
