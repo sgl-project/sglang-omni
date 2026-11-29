@@ -397,7 +397,7 @@ def mpeg4_video(tmp_path: Path) -> Path:
     [
         # A minimum frame size that pushes the clip past the total budget.
         lambda path: video.load_video_path(
-            path, fps=2, min_pixels=200704, total_pixels=200704
+            path, fps=2, min_pixels=200704, total_pixels=200704, decode_threads=16
         ),
         lambda path: video.check_caller_video_budget(
             max_frames=None,
