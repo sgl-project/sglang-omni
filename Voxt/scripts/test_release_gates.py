@@ -768,25 +768,11 @@ print("    mac_e2e_latency_test.go:257: MEASURE latency cold n=3 valid")
         observations = json.loads(result["observations"])
         self.assertEqual(len(observations), 3)
         self.assertTrue(all(observation["kept"] for observation in observations))
-
-    def test_shell_writes_text_consistency_for_complete_group(self):
-        result = self.run_latency_shell()
-        self.assertEqual(result["process"].returncode, 0)
         self.assertIsNotNone(result["consistency"])
         consistency = json.loads(result["consistency"])
         self.assertTrue(consistency["shared_text_hash"])
         self.assertEqual(consistency["scenarios"]["cold"], ["a" * 64] * 3)
         self.assertEqual(consistency["scenarios"]["warm"], ["a" * 64] * 3)
-
-    def test_shell_writes_text_consistency_for_rejected_group(self):
-        result = self.run_latency_shell(drift=True)
-        self.assertEqual(result["process"].returncode, 1)
-        self.assertIsNotNone(result["consistency"])
-        consistency = json.loads(result["consistency"])
-        self.assertFalse(consistency["shared_text_hash"])
-        self.assertEqual(
-            consistency["scenarios"]["warm"], ["a" * 64, "b" * 64, "a" * 64]
-        )
 
     def test_shell_rejects_no_partial_without_measure(self):
         result = self.run_latency_shell(no_partial=True)
@@ -804,6 +790,12 @@ print("    mac_e2e_latency_test.go:257: MEASURE latency cold n=3 valid")
         self.assertIsNotNone(result["attempt"])
         observations = json.loads(result["observations"])
         self.assertFalse(observations[1]["kept"])
+        self.assertIsNotNone(result["consistency"])
+        consistency = json.loads(result["consistency"])
+        self.assertFalse(consistency["shared_text_hash"])
+        self.assertEqual(
+            consistency["scenarios"]["warm"], ["a" * 64, "b" * 64, "a" * 64]
+        )
 
     def test_shell_rejects_pressure_that_rises_during_the_run(self):
         result = self.run_latency_shell(pressure_after=True)
