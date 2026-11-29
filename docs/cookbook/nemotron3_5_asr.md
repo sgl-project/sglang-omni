@@ -54,16 +54,32 @@ curl http://localhost:8000/v1/audio/transcriptions \
   -F response_format=verbose_json
 ```
 
-`verbose_json` adds the duration and language information to the transcript;
-`text` returns the transcript alone, and `json` returns it as a JSON response.
-Locale tags are removed from the transcript. With `language=auto`, the
-response reports a language when the model emits one unambiguous locale tag.
+The response has the OpenAI verbose shape. `text` is the transcript with its
+locale tags removed, `language` is the locale the model emitted, and the single
+segment spans the whole file rather than carrying a model-derived timestamp:
 
-The Python client and the SSE delta stream follow the same shape as every other
-ASR pipeline; see [ASR Model Usage](../basic_usage/asr.md#use-python). Setting
-`stream=true` streams the response to a complete uploaded file and accepts only
-the `json` and `text` formats. It does not select native PCM input; for live
-audio, use [Native Streaming](#native-streaming).
+```json
+{
+  "task": "transcribe",
+  "language": "en-US",
+  "duration": 4.62,
+  "text": "...",
+  "segments": [{"id": 0, "start": 0.0, "end": 4.62, "text": "..."}],
+  "usage": {"type": "duration", "seconds": 5}
+}
+```
+
+With `language=auto`, `language` is present only when the model emits one
+unambiguous locale tag. `response_format=text` returns the transcript alone,
+and `json` returns `text` and `usage`.
+
+The Python client and the SSE delta stream in
+[ASR Model Usage](../basic_usage/asr.md#use-python) work as written after one
+substitution: replace the `model` value `Qwen/Qwen3-ASR-1.7B` with
+`nvidia/nemotron-3.5-asr-streaming-0.6b`. Setting `stream=true` streams the
+response to a complete uploaded file and accepts only the `json` and `text`
+formats. It does not select native PCM input; for live audio, use
+[Native Streaming](#native-streaming).
 
 ## Request Parameters
 
