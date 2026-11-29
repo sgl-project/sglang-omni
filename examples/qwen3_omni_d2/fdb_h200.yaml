@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# Qwen3-Omni D2 80 ms for Full-Duplex-Bench on one H200. language auto keeps
+# the checkpoint's own prompt and decoding, so English questions get English
+# replies. One conversation slot, so no recording shares the GPU with another.
+config_cls: Qwen3OmniD2PipelineConfig
+model_path: penguinfish1688/dialogue-to-duplex@0237f21b29d2a762750ddee08e37ec4fe8e00473
+language: auto
+
+stages:
+  duplex:
+    factory:
+      max_sessions: 1
