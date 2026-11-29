@@ -88,6 +88,12 @@ class MusicResult:
 
 
 @dataclass(kw_only=True)
+class MusicTransfer:
+    result: MusicResult
+    body: bytearray
+
+
+@dataclass(kw_only=True)
 class PhaseSummary:
     phase: str
     requests: int
@@ -167,7 +173,7 @@ def audio_stats(body: bytes, case: MusicCase) -> AudioStats:
 
 def run_request(
     client: httpx.Client, base_url: str, case: MusicCase, phase: str, repeat: int
-) -> MusicResult:
+) -> MusicTransfer:
     result = MusicResult(phase=phase, repeat=repeat, case=case.name)
     body = bytearray()
     header_remaining_bytes = WAV_HEADER_BYTES if case.audio_format == "wav" else 0
@@ -217,21 +223,34 @@ def run_request(
                 elif result.cancelled:
                     result.succeeded = True
                 else:
-                    result.audio = audio_stats(bytes(body), case)
                     result.succeeded = True
-        chunk_durations_seconds = [
-            size / (case.sample_rate_hz * case.channels * PCM_SAMPLE_BYTES)
-            for size in result.chunk_audio_bytes
-        ]
-        result.max_playback_underrun_seconds = compute_max_playback_underrun_s(
-            result.chunk_arrival_seconds, chunk_durations_seconds
-        )
-    except (httpx.HTTPError, ValueError, wave.Error) as error:
+    except (httpx.HTTPError, ValueError) as error:
         result.error = f"{type(error).__name__}: {error}"
     finally:
         result.latency_seconds = time.perf_counter() - started_seconds
         result.response_bytes = len(body)
-        result.response_sha256 = hashlib.sha256(body).hexdigest()
+    return MusicTransfer(result=result, body=body)
+
+
+def validate_response(transfer: MusicTransfer, case: MusicCase) -> MusicResult:
+    """Check samples after the measured request round has finished."""
+    result = transfer.result
+    result.response_sha256 = hashlib.sha256(transfer.body).hexdigest()
+    if result.succeeded and result.status == 200 and not result.cancelled:
+        try:
+            result.audio = audio_stats(bytes(transfer.body), case)
+        except (ValueError, wave.Error) as error:
+            result.succeeded = False
+            result.error = f"{type(error).__name__}: {error}"
+    else:
+        pass
+    chunk_durations_seconds = [
+        size / (case.sample_rate_hz * case.channels * PCM_SAMPLE_BYTES)
+        for size in result.chunk_audio_bytes
+    ]
+    result.max_playback_underrun_seconds = compute_max_playback_underrun_s(
+        result.chunk_arrival_seconds, chunk_durations_seconds
+    )
     return result
 
 
@@ -243,8 +262,10 @@ def run_phase(
     output_dir: Path,
 ) -> list[MusicResult]:
     for warmup_index in range(phase.warmup):
-        warmup = run_request(
-            client, base_url, cases[phase.cases[0]], phase.name, -warmup_index - 1
+        warmup_case = cases[phase.cases[0]]
+        warmup = validate_response(
+            run_request(client, base_url, warmup_case, phase.name, -warmup_index - 1),
+            warmup_case,
         )
         with (output_dir / "warmup.jsonl").open("a", encoding="utf-8") as artifact:
             artifact.write(json.dumps(asdict(warmup), allow_nan=False) + "\n")
@@ -262,8 +283,12 @@ def run_phase(
                 )
                 for name in phase.cases
             ]
-            batch_results = [future.result() for future in pending]
+            transfers = [future.result() for future in pending]
         elapsed_seconds = time.perf_counter() - started_seconds
+        batch_results = [
+            validate_response(transfer, cases[transfer.result.case])
+            for transfer in transfers
+        ]
         for result in batch_results:
             result.round_elapsed_seconds = elapsed_seconds
         results.extend(batch_results)

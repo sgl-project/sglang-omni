@@ -75,3 +75,5 @@ The plan records seven measured requests after two warmups for each 10, 30, 120 
 Run the same command with a different output directory and append `--generation.factory.enable_torch_compile false --generation.factory.enable_cuda_graph false` to measure eager execution on the same source and checkpoint. Compare the two `summary.json` files; warmup records are excluded from latency percentiles and throughput uses actual generated audio duration.
 
 Each output directory contains `manifest.json` (source SHA, package and GPU identity, checkpoint revision and exact server command), the executed `plan.json`, `warmup.jsonl`, per-request `requests.jsonl`, `summary.json` and `server.log`. The runner requires the expected clean head and exits unsuccessfully on request, audio or parity failures. Preserve raw artifacts with each published table, and identify results from older heads as historical measurements.
+
+Latency and request-round throughput stop at response receipt, before sample validation, hashing and amplitude statistics. Those checks run after all requests in the round finish.

@@ -5,6 +5,7 @@ import hashlib
 import io
 import wave
 from collections.abc import Iterator
+from pathlib import Path
 from typing import Literal
 
 import httpx
@@ -14,9 +15,10 @@ import pytest
 import benchmarks.benchmarker.music as benchmark
 from benchmarks.benchmarker.music import (
     MusicCase,
+    MusicPhase,
     MusicResult,
     audio_stats,
-    run_request,
+    run_phase,
     summarize,
 )
 
@@ -44,6 +46,7 @@ def music_case(name: str = "full") -> MusicCase:
 
 def test_first_audio_waits_for_pcm_after_a_header_only_chunk(
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
     """A WAV header by itself used to be counted as audible output by the old probe."""
     clock = [100.0]
@@ -57,13 +60,30 @@ def test_first_audio_waits_for_pcm_after_a_header_only_chunk(
             yield waveform[44:]
 
     monkeypatch.setattr(benchmark.time, "perf_counter", lambda: clock[0])
+    check_audio = benchmark.audio_stats
+
+    def slow_validation(body: bytes, case: MusicCase) -> benchmark.AudioStats:
+        clock[0] += 10.0
+        return check_audio(body, case)
+
+    monkeypatch.setattr(benchmark, "audio_stats", slow_validation)
     transport = httpx.MockTransport(
         lambda request: httpx.Response(200, stream=TimedChunks())
     )
     with httpx.Client(transport=transport) as client:
-        result = run_request(client, "http://music.test", music_case(), "stream", 0)
+        result = run_phase(
+            client,
+            "http://music.test",
+            MusicPhase(
+                name="stream", cases=["full"], concurrency=1, repeats=1, warmup=0
+            ),
+            {"full": music_case()},
+            tmp_path,
+        )[0]
     assert result.succeeded
     assert result.first_audio_seconds == pytest.approx(0.4)
+    assert result.latency_seconds == pytest.approx(0.4)
+    assert result.round_elapsed_seconds == pytest.approx(0.4)
     assert result.chunk_audio_bytes == [8]
     assert result.audio is not None
     assert result.audio.pcm_sha256 == hashlib.sha256(waveform[44:]).hexdigest()
