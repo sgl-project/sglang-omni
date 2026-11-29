@@ -119,7 +119,7 @@ uv pip install --python "$AWAKEN_PYTHON" 'awaken-chat @ git+https://github.com/a
 sgl-omni serve --enable-realtime --model-path openmartdev/AwakenFullDuplex-FunAudioChat
 ```
 
-`/v1/realtime` serves one session at a time. Stream 24 kHz mono PCM16 continuously, including silence, to advance the model every 200 ms.
+The server admits four concurrent sessions by default. Set `--max_sessions 1` for a single caller. Stream 24 kHz mono PCM16 continuously, including silence. Ready sessions share backbone and speech-code forwards on a 200 ms clock. Each session owns its microphone history, KV cache slots and streaming vocoder state. The vocoder uses the PyTorch backend.
 
 ### Native Full Duplex: PersonaPlex
 

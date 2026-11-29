@@ -336,6 +336,35 @@ def test_failed_batch_ends_only_its_sessions():
     assert hooks.calls == [["a0", "b0"]]
 
 
+def test_one_row_can_exhaust_its_context_while_another_keeps_streaming():
+    class LimitedHooks(SequentialHooks, BatchedSessionHooks):
+        def append_batch(
+            self, appends: list[SessionAppend]
+        ) -> list[StagePayload | Exception]:
+            return [
+                (
+                    ValueError("context exhausted")
+                    if append.payload.request_id == "a0"
+                    else append.payload
+                )
+                for append in appends
+            ]
+
+    scheduler = SessionScheduler(LimitedHooks())
+    outputs = run_backlog(
+        scheduler,
+        opens("a", "b")
+        + [
+            message("a0", "append", "a", 0),
+            message("b0", "append", "b", 0),
+            message("a1", "append", "a", 1),
+            message("b1", "append", "b", 1),
+        ],
+    )
+    assert outputs["a0"].type == outputs["a1"].type == "error"
+    assert outputs["b0"].type == outputs["b1"].type == "result"
+
+
 def test_aborted_unit_leaves_the_batch_without_blocking_its_session():
     hooks = RecordingHooks()
     scheduler = SessionScheduler(hooks)

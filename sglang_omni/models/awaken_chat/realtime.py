@@ -31,7 +31,11 @@ FRAME_MS = 200
 
 def session_request(config: SessionConfiguration) -> OmniRequest:
     return OmniRequest(
-        inputs=None, params={"instructions": config.get("instructions", "")}
+        inputs=None,
+        params={
+            "instructions": config.get("instructions", ""),
+            "seed": config.get("sglang", {}).get("sampling", {}).get("seed"),
+        },
     )
 
 
@@ -100,6 +104,7 @@ def create_realtime_deployment(
             output_modalities=("audio", "text"),
             native_unit_ms=FRAME_MS,
             tail_policy="pad",
+            sampling_parameters=("seed",),
         ),
         adapter_factory=lambda: CoordinatorAdapter(
             client,
@@ -108,6 +113,6 @@ def create_realtime_deployment(
             input_sample_rate_hz=SAMPLE_RATE_HZ,
             atomic_consumption=True,
         ),
-        max_connections=1,
+        max_connections=pipeline_config.max_sessions,
         limits=runtime_limits_for_pipeline(pipeline_config),
     )

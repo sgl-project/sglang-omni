@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Single-session pipeline for the Awaken-FunAudioChat checkpoint."""
+"""Full-duplex pipeline for the Awaken-FunAudioChat checkpoint."""
 
 from typing import ClassVar
+
+from pydantic import Field
 
 from sglang_omni.config import PipelineConfig, StageConfig
 
@@ -14,6 +16,7 @@ class AwakenChatPipelineConfig(PipelineConfig):
     realtime_deployment_factory: ClassVar[str] = (
         "sglang_omni.models.awaken_chat.realtime.create_realtime_deployment"
     )
+    max_sessions: int = Field(default=4, ge=1)
     stages: list[StageConfig] = [
         StageConfig(
             name="duplex",
@@ -24,6 +27,9 @@ class AwakenChatPipelineConfig(PipelineConfig):
             factory_path="sglang_omni.models.awaken_chat.stage.create_scheduler",
         )
     ]
+
+    def stage_factory_kwargs(self, stage_name: str) -> dict[str, int]:
+        return {"max_sessions": self.max_sessions}
 
 
 EntryClass = AwakenChatPipelineConfig

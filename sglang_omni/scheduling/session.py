@@ -47,7 +47,7 @@ import asyncio
 import queue
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
 from functools import partial
@@ -150,8 +150,10 @@ class BatchedSessionHooks(SessionHooks):
 
     gather_window_ms: float = 0.0
 
-    def append_batch(self, appends: list[SessionAppend]) -> list[StagePayload]:
-        """Run one unit for each of several distinct sessions, in order."""
+    def append_batch(
+        self, appends: list[SessionAppend]
+    ) -> Sequence[StagePayload | Exception]:
+        """Return each session's updated payload or its individual failure, in order."""
         raise NotImplementedError
 
     def gathers_peers(self, payload: StagePayload, chunk: TimedChunk) -> bool:
@@ -881,8 +883,11 @@ class SessionScheduler(SimpleScheduler[StagePayload, StagePayload]):
                             started, started_sessions, updated_payloads, strict=True
                         ):
                             try:
-                                self.check_usage(append.context.session_identity)
-                                results[append.payload.request_id] = updated_payload
+                                if isinstance(updated_payload, Exception):
+                                    raise updated_payload
+                                else:
+                                    self.check_usage(append.context.session_identity)
+                                    results[append.payload.request_id] = updated_payload
                             except Exception as exc:
                                 fail(append, session, exc)
                 else:
