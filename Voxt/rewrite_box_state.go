@@ -84,7 +84,7 @@ func (a *app) boxViewState() rewriteBoxViewState {
 	recording := box.session != "" && a.sess.ID == box.session && a.sess.State == session.Recording
 	state := rewriteBoxViewState{
 		Sessions:  a.sessionChips(),
-		Selection: selection, Conversation: a.boxConversing(), SizeStep: a.prefs.Features.CardSize(string(store.KindRewrite)), SelectionBlock: newBoxTextSegment(selection, selectionSource, true), Text: box.text, TextSegments: slices.Clone(box.textSegments),
+		Selection: selection, Conversation: a.boxConversing(), SelectionBlock: newBoxTextSegment(selection, selectionSource, true), Text: box.text, TextSegments: slices.Clone(box.textSegments),
 		Thumbnails: thumbnails, ImageInfo: imageInfo, ManualImages: len(box.images), VoiceLine: a.boxVoiceLine(), EditorPlaceholder: i18n.T("Or type here"), Subtitle: a.boxSubtitle(selection), SubtitleError: box.err != "",
 		CanSend: resendReview || box.sending == "" && (box.session != "" && a.sess.ID == box.session && (a.sess.State == session.Recording || a.sess.State == session.Recognizing && a.sess.ImagePreviewKind == "window" && len(a.sess.ImagePreview) > 0) || box.session == "" && box.instruction != ""),
 		Limit:   box.limit, FocusText: box.focusText, ShowTip: box.showTip,
@@ -92,10 +92,13 @@ func (a *app) boxViewState() rewriteBoxViewState {
 		Radius: faceRadius(a.prefs.Overlay, ovAnswer, boxWinH), Alpha: layout.FaceAlpha(a.prefs.Overlay), Palette: a.prefs.Appearance.Palette,
 	}
 	if state.Conversation {
-		state.Card, state.CardSessionID, state.CardWidth = a.boxCardView(), a.ov.projection.view.SessionID, a.boxFaceW()
+		state.Card, state.CardSessionID, state.CardWidth = a.boxCardView(), a.ov.projection.view.SessionID, a.boxFaceWidth()
 	}
-	if a.boxWriting() { // the sent turn shows them: the composer is empty again
-		state.Thumbnails, state.ImageInfo, state.Selection, state.SelectionBlock, state.Text, state.TextSegments, state.VoiceLine = nil, nil, "", boxTextSegment{}, "", nil, ""
+	if a.boxSent() { // the sent turn shows them: the composer is empty again
+		state.Thumbnails, state.ImageInfo, state.Selection, state.SelectionBlock, state.VoiceLine = nil, nil, "", boxTextSegment{}, ""
+		if !box.typedFollowUp { // a typed follow-up took its text; what is there now is new
+			state.Text, state.TextSegments = "", nil
+		}
 	}
 	if (a.boxAnswered() && box.instruction == "" || a.boxIdle()) && !a.sess.State.Live() && strings.TrimSpace(a.boxTextContent()) != "" {
 		state.CanSend = true // a typed follow-up, or a new session's first instruction
@@ -118,7 +121,7 @@ func (a *app) boxViewState() rewriteBoxViewState {
 func (a *app) boxActions() rewriteBoxActions {
 	return rewriteBoxActions{
 		viewState: a.boxViewState,
-		close:     a.boxCloseCard, escape: a.boxEscape, card: boxCardActions{a}, cardLocal: func() sessionOverlayLocal { return sessionOverlayLocal{Overlay: &a.ov.ui, Card: &a.answer.ui} }, cardMeasured: a.postSessionOverlayMeasurements, cycleSize: a.boxCycleSize, send: a.boxSendNow, speak: a.boxSpeak, drop: a.boxDrop, chooseImages: a.boxChooseImages, chooseFile: a.boxChooseFile,
+		close:     a.boxCloseCard, escape: a.boxEscape, card: boxCardActions{a}, cardLocal: func() sessionOverlayLocal { return sessionOverlayLocal{Overlay: &a.ov.ui, Card: &a.answer.ui} }, cardMeasured: a.postSessionOverlayMeasurements, resize: a.resizeBox, endResize: a.endBoxResize, send: a.boxSendNow, speak: a.boxSpeak, drop: a.boxDrop, chooseImages: a.boxChooseImages, chooseFile: a.boxChooseFile,
 		paste: a.boxPaste, pasteText: a.boxPasteTextAt, pasteClipboard: a.boxPasteClipboard,
 		remove: a.boxRemoveImage, removeText: a.boxRemoveText, removeSelection: a.boxRemoveSelection, removeAutoImage: a.boxRemoveAutoImage, segmentChanged: a.boxSegmentChanged,
 		dismissTip: a.dismissBoxTip,
@@ -245,16 +248,6 @@ func (boxCardActions) overlayTranscriptResult(*uiContext, sessionOverlayPreviewR
 	return false
 }
 
-// boxCycleSize is the card's size button: the next card size.
-func (a *app) boxCycleSize() {
-	next := a.prefs.Features.CardSize(string(store.KindRewrite)) + 1
-	if next == settings.CardSizeSteps {
-		next = 0
-	}
-	a.setCardSize(string(store.KindRewrite), next)
-	a.boxSync()
-}
-
 // boxWinW and boxWinH are the box window's size at the small card
 // size; boxFaceH is its face's height, at every size.
 const (
@@ -266,15 +259,20 @@ const (
 // opens, as wide as its card size, moved by as much as the user dragged
 // it and kept on the screen, as the answer card is (overlayFrame).
 func (a *app) boxFrame() mygo.Rectangle {
-	frame, area := layout.Frame(a.box.area, a.prefs.Overlay, a.boxFaceW(), boxFaceH), a.box.area
+	w, h := a.boxFace()
+	frame, area := layout.Frame(a.box.area, a.prefs.Overlay, w, h), a.box.area
 	frame.X, frame.Y = frame.X+a.box.dragged.x, frame.Y+a.box.dragged.y
+	if a.box.resize.edges != 0 {
+		return a.box.resize.resizedFrame(frame) // on the screen once let go
+	}
 	return a.pinnedFrame(frame, area)
 }
 
 // boxDragged keeps where the user dragged the card to (its face drags
 // the window). Main thread.
 func (a *app) boxDragged() {
-	if a.box.win != nil && a.box.winShown {
+	// A resize from the left or top edge moves the window itself.
+	if a.box.win != nil && a.box.winShown && a.box.resize.edges == 0 {
 		a.boxDraggedTo(a.box.win.ContentBounds())
 	}
 }
@@ -291,7 +289,8 @@ func (a *app) boxDraggedTo(bounds mygo.Rectangle) {
 	}
 	display := area != a.box.area
 	a.box.area, a.slotPin = area, nil
-	anchor := layout.Frame(area, a.prefs.Overlay, a.boxFaceW(), boxFaceH)
+	w, h := a.boxFace()
+	anchor := layout.Frame(area, a.prefs.Overlay, w, h)
 	a.box.dragged.x, a.box.dragged.y = bounds.X-anchor.X, bounds.Y-anchor.Y
 	a.box.frame.X, a.box.frame.Y = bounds.X, bounds.Y
 	a.ov.dragged = a.box.dragged
@@ -301,8 +300,27 @@ func (a *app) boxDraggedTo(bounds mygo.Rectangle) {
 	}
 }
 
-// boxFaceW is the card's width: Rewrite's card size.
-func (a *app) boxFaceW() int {
+// boxFaceWidth is the card's width.
+func (a *app) boxFaceWidth() int {
+	w, _ := a.boxFace()
+	return w
+}
+
+// boxFace is the card's size: the one being dragged to, the one the user
+// gave Rewrite's card, or Rewrite's card size.
+func (a *app) boxFace() (int, int) {
+	if a.box.resize.edges != 0 {
+		return a.box.resize.frame.W, a.box.resize.frame.H
+	}
+	if frame := a.prefs.Features.CardFrames[string(store.KindRewrite)]; frame.W > 0 && frame.H > 0 {
+		minW, minH := rewriteCardWindow{a}.minFace()
+		return fitFace(frame, minW, minH, a.box.area, a.prefs.Overlay.Margin)
+	}
+	return a.boxSizeW(), boxFaceH
+}
+
+// boxSizeW is the width of Rewrite's card size.
+func (a *app) boxSizeW() int {
 	return layout.CardSizes[a.prefs.Features.CardSize(string(store.KindRewrite))].Width(a.box.area, a.prefs.Overlay.Margin)
 }
 
