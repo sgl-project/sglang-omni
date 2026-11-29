@@ -200,9 +200,19 @@ func sessionDemoActionCases() []sessionDemoActionCase {
 				t.Fatalf("bubble copy mark has %q", host.sessionUI.bubbleCopied)
 			}
 		}},
-		{name: "size cycle wraps", fixture: "en/card-short", methods: []string{"cycleOverlayCardSize"}, steps: steps("Make the card larger", "Make the card larger", "Make the card larger", "Make the card smaller"), want: []string{"cycleOverlayCardSize", "cycleOverlayCardSize", "cycleOverlayCardSize", "cycleOverlayCardSize"}, check: func(t *testing.T, host *meetingDemoHost, tester *ui.Tester) {
-			if host.sessionState.Card.SizeStep != 0 {
-				t.Fatalf("size step %d, want wrapped step 0", host.sessionState.Card.SizeStep)
+		{name: "resize from an edge", fixture: "en/card-short", methods: []string{"resizeCard", "endCardResize"}, check: func(t *testing.T, host *meetingDemoHost, tester *ui.Tester) {
+			edge, ok := tester.Find("Resize the card")
+			if !ok {
+				t.Fatalf("no resize handle in %q", tester.AccessLabels())
+			}
+			x, y := edge.X+edge.W/2, edge.Y+edge.H/2
+			tester.Press(x, y)
+			tester.Move(x-20, y)
+			frames(tester)
+			tester.Release(x-20, y)
+			frames(tester)
+			if len(host.calls) < 2 || host.calls[0] != "resizeCard 1" || host.calls[len(host.calls)-1] != "endCardResize" {
+				t.Fatalf("calls %q, want resizeCard 1 then endCardResize", host.calls)
 			}
 		}},
 		{name: "disabled controls", fixture: "en/card-redo", disabledLabels: []string{"Insert", "Translate into"}},
@@ -430,6 +440,7 @@ func TestSessionDemoActionCoverage(t *testing.T) {
 	}
 	covered := map[string]bool{
 		"overlayTranscriptResult": true, // TestAnswerCardMathRequestsPreview covers this automatic action.
+		"cardHovered":             true, // TestCardHoverFromTheOverlayView covers this automatic action.
 	}
 	for _, test := range sessionDemoActionCases() {
 		for _, method := range test.methods {
