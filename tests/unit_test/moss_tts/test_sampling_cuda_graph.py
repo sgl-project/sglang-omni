@@ -768,13 +768,6 @@ def test_text_draw_rows_skips_only_the_forced_countdown() -> None:
         )
 
     device = torch.device("cpu")
-    forced_audio = [
-        audio_routing_state(is_audio=True, audio_end_step=end),
-        audio_routing_state(is_audio=True, audio_end_step=end),
-    ]
-    rows = runner.text_draw_rows(forced_audio, [delay_row + 2, end], device)
-    assert rows is not None
-    assert rows.tolist() == [0]
     mixed = [
         audio_routing_state(is_audio=True, audio_end_step=end),
         audio_routing_state(is_audio=False, audio_end_step=None),
@@ -864,29 +857,100 @@ def test_mixed_sampling_graph_compacted_text_draw_matches_full(
     batch = DelayGraphBatch(delay_state=state, seeds=seeds, generation_steps=steps)
     rows = torch.arange(text_count, device=device, dtype=torch.long)
     expected = graph.replay(text_logits, audio_logits, batch)
+    expected_rows = expected.rows.clone()
+    expected_state = expected.next_delay_state.clone()
     compacted = graph.replay(text_logits, audio_logits, batch, text_rows=rows)
-    assert torch.equal(compacted.rows, expected.rows)
-    assert torch.equal(compacted.next_delay_state, expected.next_delay_state)
+    assert torch.equal(compacted.rows, expected_rows)
+    assert torch.equal(compacted.next_delay_state, expected_state)
 
-    # All rows in their forced countdown: the drawn token is discarded, so a
-    # one-row compacted draw must still match the full draw.
-    countdown_state = torch.tensor(
-        [[n_vq, index + 1, 1] for index in range(batch_size)],
-        dtype=torch.long,
-        device=device,
+
+@pytest.mark.accelerator
+@pytest.mark.parametrize("text_count", [1, 2, 3, 4, 5])
+def test_lookahead_compacted_graph_uses_committed_countdown_history(
+    text_count: int,
+    graph_device: torch.device,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    device = graph_device
+    config = make_config(n_vq=32, audio_vocab=1025)
+    config.vocab_size_list[0] = 128
+    sampler = MossTTSDelayMixedGraphSampler(config).to(device)
+    model = SimpleNamespace(
+        config=config, device=device, sample_mixed_fixed_shape=sampler
     )
-    countdown_batch = DelayGraphBatch(
-        delay_state=countdown_state, seeds=seeds, generation_steps=steps
+    graph = MossTTSDelayMixedSamplingCudaGraphRunner.capture(
+        model=model,
+        capture_bs=(8,),
+        disable_padding=False,
     )
-    dummy_row = torch.zeros(1, dtype=torch.long, device=device)
-    expected_countdown = graph.replay(text_logits, audio_logits, countdown_batch)
-    compacted_countdown = graph.replay(
-        text_logits, audio_logits, countdown_batch, text_rows=dummy_row
+    runner = MossTTSModelRunner.__new__(MossTTSModelRunner)
+    runner.model = model
+    model.prepare_multi_modal_inputs = lambda rows: rows.float()
+    runner.next_host_staging = lambda shape, dtype: torch.empty(
+        shape, dtype=dtype, device="cpu"
     )
-    assert torch.equal(compacted_countdown.rows, expected_countdown.rows)
-    assert torch.equal(
-        compacted_countdown.next_delay_state, expected_countdown.next_delay_state
+    chosen = [0, 2, 4, 6, 7][:text_count]
+    requests = []
+    states = []
+    for index in range(8):
+        live = index in chosen
+        position = 33 if live and index == 0 else (1 if not live else 4)
+        is_audio = not live or index == 0
+        state = torch.tensor(
+            [32, INT64_MAX if live else 1, int(is_audio)], device=device
+        )
+        states.append(state)
+        data = SimpleNamespace(
+            is_audio=is_audio,
+            output_rows=[torch.tensor([config.audio_assistant_delay_slot_token_id])],
+            audio_end_step=None,
+            audio_end_scanned_rows=0,
+            generation_steps=position,
+            sampling_steps=position,
+            delay_state=state,
+            sampling_seed=321 + index,
+            pending_feedback_queue=deque(),
+        )
+        requests.append(SimpleNamespace(data=data))
+    text_logits = torch.randn(8, 128, device=device)
+    audio_logits = torch.randn(8, 32, 1025, device=device)
+    seeds = torch.arange(8, device=device, dtype=torch.long) + 321
+    positions = torch.tensor(
+        [req.data.generation_steps for req in requests], device=device
     )
+    batch = DelayGraphBatch(torch.stack(states), seeds, positions)
+    expected = graph.replay(text_logits, audio_logits, batch)
+    expected_rows = expected.rows.clone()
+    expected_state = expected.next_delay_state.clone()
+    runner.channel_logits_from_result = lambda *args, **kwargs: [
+        text_logits,
+        *[audio_logits[:, index] for index in range(32)],
+    ]
+    runner.sampling_metadata_host_bufs = []
+    runner.sampling_metadata_slot = 0
+    runner.sampling_metadata_events = [None, None]
+
+    def sample(text, audio, selected_batch, *, text_rows):
+        assert text_rows.tolist() == chosen
+        output = graph.replay(text, audio, selected_batch, text_rows=text_rows)
+        assert torch.equal(output.rows, expected_rows)
+        assert torch.equal(output.next_delay_state, expected_state)
+        return output
+
+    model.sample_mixed_graphed = sample
+
+    def forbid_device_scalar(value):
+        if value.device.type != "cpu":
+            raise AssertionError("replay synchronized a device tensor")
+        return value.item()
+
+    monkeypatch.setattr(torch.Tensor, "__int__", forbid_device_scalar)
+    result = SimpleNamespace()
+    runner.post_decode_launch(result, None, requests)
+    assert torch.equal(result.next_token_ids, expected_rows[:, 0])
+    assert requests[0].data.audio_end_step == 32
+    assert requests[0].data.sampling_steps == 34
+    graph.clear()
 
 
 @pytest.mark.accelerator

@@ -6,6 +6,7 @@ from __future__ import annotations
 import gc
 import logging
 from bisect import bisect_left
+from collections.abc import Callable
 from typing import TYPE_CHECKING, NamedTuple
 
 import torch
@@ -261,7 +262,7 @@ class MossTTSDelaySamplingCudaGraphRunner:
 
     def capture_callable(
         self,
-        step,
+        step: Callable[[], DelaySamplingOutput],
     ) -> CapturedSamplingGraph:
         device = self.model.device
         graph_backend = self.graph_backend
@@ -605,7 +606,7 @@ class MossTTSDelayMixedSamplingCudaGraphRunner(MossTTSDelaySamplingCudaGraphRunn
                 inputs.control_logits[text_count:width].copy_(
                     inputs.control_logits[:1].expand(pad, -1)
                 )
-                inputs.text_rows[text_count:width].fill_(int(text_rows[0]))
+                inputs.text_rows[text_count:width].copy_(text_rows[:1].expand(pad))
             else:
                 pass
             captured = self.compacted_graphs[bucket][width]

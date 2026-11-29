@@ -395,22 +395,20 @@ class MossTTSDelayMixedGraphSampler(nn.Module):
         sampling_text_mask = delayed > self.n_vq
 
         if text_rows is None:
-            text_rows = torch.arange(
-                batch_size, dtype=torch.long, device=text_logits.device
-            )
+            row_is_audio = is_audio
+            row_steps = generation_steps
+            row_seeds = seeds
         else:
-            text_rows = text_rows.to(torch.long)
-        text_rows = text_rows.reshape(-1)
-        if int(text_rows.numel()) != int(text_logits.shape[0]):
-            raise ValueError(
-                "MOSS-TTS mixed sampler text rows must match the text logits "
-                f"rows, got rows={int(text_rows.numel())} "
-                f"logits={int(text_logits.shape[0])}"
-            )
-        else:
-            pass
-        row_is_audio = is_audio[text_rows]
-        row_steps = generation_steps[text_rows]
+            text_rows = text_rows.to(torch.long).reshape(-1)
+            if int(text_rows.numel()) != int(text_logits.shape[0]):
+                raise ValueError(
+                    "MOSS-TTS mixed sampler text rows must match the text logits rows"
+                )
+            else:
+                pass
+            row_is_audio = is_audio[text_rows]
+            row_steps = generation_steps[text_rows]
+            row_seeds = seeds[text_rows]
         masked_text_logits = text_logits.float().masked_fill(
             (~row_is_audio).unsqueeze(1) & self.text_excluded_mask, _NEG_INF
         )
@@ -427,18 +425,19 @@ class MossTTSDelayMixedGraphSampler(nn.Module):
         )
         sampled_rows = sample_default_text_tokens(
             masked_text_logits,
-            seeds=seeds[text_rows],
+            seeds=row_seeds,
             positions=row_steps * self.num_channels,
         )
-        # Duplicate indices only appear for capture padding; they carry the
-        # same state, logits, seed and position, so they store the same token.
-        sampled_text = torch.full(
-            (batch_size,),
-            self.pad_token_id,
-            dtype=torch.long,
-            device=text_logits.device,
-        )
-        sampled_text.index_copy_(0, text_rows, sampled_rows)
+        if text_rows is None:
+            sampled_text = sampled_rows
+        else:
+            sampled_text = torch.full(
+                (batch_size,),
+                self.pad_token_id,
+                dtype=torch.long,
+                device=text_logits.device,
+            )
+            sampled_text.index_copy_(0, text_rows, sampled_rows)
         next_text = torch.where(sampling_text_mask, sampled_text, next_text)
         is_audio = (is_audio | (next_text == self.audio_start_token_id)) & (
             next_text != self.im_end_token_id

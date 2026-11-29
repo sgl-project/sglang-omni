@@ -10,6 +10,7 @@ import torch
 from sglang.srt.layers.sampler import multinomial_with_seed
 from sglang.srt.managers.schedule_batch import ScheduleBatch
 from sglang.srt.model_executor.forward_batch_info import ForwardBatch
+from sglang.srt.utils import async_h2d
 
 from sglang_omni.model_runner.base import ModelRunner
 from sglang_omni.model_runner.model_worker import ModelWorker
@@ -203,15 +204,7 @@ class MossTTSModelRunner(ModelRunner):
     def needs_full_text_vocabulary(
         self, data: MossTTSSGLangRequestData, position: int
     ) -> bool:
-        """Whether ``data`` can still draw a free text token at ``position``.
-
-        Only two things make the full-vocabulary draw dead work: a non-audio row
-        would draw text unconditionally, and an audio row is forced through the
-        delay countdown for positions strictly after the ``delay_slot`` row up to
-        the forced ``audio_end``. In that window the Delay FSM fixes the text
-        token, so the draw is discarded. Anything still ambiguous (no countdown
-        yet, or past ``audio_end``) keeps the draw.
-        """
+        """Only audio rows in the forced delay countdown skip the text draw."""
         if not data.is_audio:
             return True
         else:
@@ -238,11 +231,10 @@ class MossTTSModelRunner(ModelRunner):
             for index, (data, position) in enumerate(zip(datas, positions))
             if self.needs_full_text_vocabulary(data, position)
         ]
-        if len(indices) == len(datas):
+        if not indices or len(indices) == len(datas):
             return None
         else:
-            # If all rows discard the token, replay the narrowest graph on row 0.
-            return torch.tensor(indices or [0], dtype=torch.long, device=device)
+            return async_h2d(indices, dtype=torch.long, device=device)
 
     def post_decode_launch(
         self,
