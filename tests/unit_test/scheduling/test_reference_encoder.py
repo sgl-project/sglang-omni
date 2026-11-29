@@ -16,6 +16,7 @@ from sglang_omni.scheduling.reference_encoder import (
     ReferenceEncodeKey,
     ReferenceEncodeService,
     TensorReferenceEncodeHook,
+    fresh_exception,
 )
 
 
@@ -323,6 +324,33 @@ def test_exception_propagates_to_all_waiters_and_does_not_poison(
     result = service.get_or_encode("flaky")
     assert torch.equal(result, torch.tensor([9], dtype=torch.long))
     assert hook.calls["flaky"] == 2
+
+
+def test_grouped_failure_copies_isolate_nested_diagnostics() -> None:
+    """Nested encoder failures keep their notes isolated between caller copies."""
+    with pytest.raises(PermissionError) as raised:
+        raise PermissionError("reference could not be read")
+    source_error = raised.value
+    source_error.add_note("decoder failed")
+    group = ExceptionGroup("all decode attempts failed", [source_error])
+    outer_error = ValueError("reference encode failed")
+    outer_error.__cause__ = ExceptionGroup("reference failures", [group])
+
+    first, second = fresh_exception(outer_error), fresh_exception(outer_error)
+    assert isinstance(first.__cause__, ExceptionGroup)
+    assert isinstance(second.__cause__, ExceptionGroup)
+    first_nested, second_nested = (
+        first.__cause__.exceptions[0],
+        second.__cause__.exceptions[0],
+    )
+    assert isinstance(first_nested, ExceptionGroup)
+    assert isinstance(second_nested, ExceptionGroup)
+    first_error, second_error = first_nested.exceptions[0], second_nested.exceptions[0]
+    assert isinstance(second_error, PermissionError)
+    first_error.add_note("first request")
+    assert second_error.__notes__ == ["decoder failed"]
+    assert source_error.__notes__ == ["decoder failed"]
+    assert first_error.__traceback__ is second_error.__traceback__ is None
 
 
 def test_lru_eviction_respects_max_bytes() -> None:

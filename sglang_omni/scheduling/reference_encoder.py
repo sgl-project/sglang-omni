@@ -125,14 +125,32 @@ def fresh_exception(exception: BaseException) -> BaseException:
     pending = [exception]
     copies: dict[int, tuple[BaseException, BaseException]] = {}
     while pending:
-        original = pending.pop()
+        original = pending[-1]
         original_id = id(original)
         if original_id in copies:
+            pending.pop()
             continue
         else:
             pass
+        if isinstance(original, BaseExceptionGroup):
+            uncopied_members = [
+                member for member in original.exceptions if id(member) not in copies
+            ]
+            if uncopied_members:
+                pending.extend(uncopied_members)
+                continue
+            else:
+                pass
+        else:
+            pass
+        pending.pop()
         try:
-            fresh = copy(original)
+            if isinstance(original, BaseExceptionGroup):
+                fresh = original.derive(
+                    [copies[id(member)][1] for member in original.exceptions]
+                )
+            else:
+                fresh = copy(original)
         except Exception:
             fresh = RuntimeError(str(original))
         if fresh is original:
