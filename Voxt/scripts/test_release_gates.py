@@ -620,6 +620,7 @@ class ShortOpenRunnerTests(unittest.TestCase):
         fail_before_rows=False,
         contender_after=False,
         contender_during=False,
+        no_partial=False,
     ):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -687,7 +688,11 @@ for attempt in range(first_attempt, first_attempt + rounds):
             "text": "fixed text",
             "text_sha256": text_hash,
             "min_preview_samples": 20000,
-            "first_partial_ms": 1200.0,
+            "first_partial_ms": (
+                None
+                if os.environ.get("LATENCY_FAKE_NO_PARTIAL") == "1" and attempt == 2
+                else 1200.0
+            ),
             "stop_to_final_ms": 900.0,
             "stop_to_insert_ms": 1000.0,
             "stop_to_done_ms": 1100.0,
@@ -713,6 +718,7 @@ print("    mac_e2e_latency_test.go:257: MEASURE latency cold n=3 valid")
             environment["LATENCY_FAKE_CONTENDER_DURING"] = (
                 "1" if contender_during else "0"
             )
+            environment["LATENCY_FAKE_NO_PARTIAL"] = "1" if no_partial else "0"
             arguments = [str(scripts / "mac-latency.sh"), "accurate", "fast"]
             if rounds is not None:
                 arguments.append(str(rounds))
@@ -747,11 +753,23 @@ print("    mac_e2e_latency_test.go:257: MEASURE latency cold n=3 valid")
             result["process"].stdout + result["process"].stderr,
         )
         self.assertIn("MEASURE latency", result["process"].stdout)
+        self.assertLess(
+            result["process"].stdout.find('"complete": true'),
+            result["process"].stdout.find("MEASURE latency"),
+        )
         self.assertIsNotNone(result["attempt"])
         self.assertEqual(len(result["attempt"].splitlines()), 3)
         observations = json.loads(result["observations"])
         self.assertEqual(len(observations), 3)
         self.assertTrue(all(observation["kept"] for observation in observations))
+
+    def test_shell_rejects_no_partial_without_measure(self):
+        result = self.run_latency_shell(no_partial=True)
+        self.assertEqual(result["process"].returncode, 1)
+        self.assertNotIn("MEASURE latency", result["process"].stdout)
+        self.assertIn('"complete": false', result["process"].stdout)
+        observations = json.loads(result["observations"])
+        self.assertFalse(observations[1]["kept"])
 
     def test_shell_rejects_invalid_attempt_without_measure_and_keeps_evidence(self):
         result = self.run_latency_shell(drift=True)
