@@ -7,9 +7,36 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/macx"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
+
+type cardFirstWindowFake struct {
+	frontRecorder
+	bounds    mygo.Rectangle
+	destroyed bool
+}
+
+func (w *cardFirstWindowFake) Bounds() mygo.Rectangle              { return w.bounds }
+func (w *cardFirstWindowFake) ContentBounds() mygo.Rectangle       { return w.bounds }
+func (w *cardFirstWindowFake) Destroy()                            { w.destroyed = true }
+func (w *cardFirstWindowFake) Hide()                               {}
+func (w *cardFirstWindowFake) Invalidate()                         {}
+func (w *cardFirstWindowFake) IsVisible() bool                     { return !w.destroyed }
+func (w *cardFirstWindowFake) NativeHandle() uintptr               { return 0 }
+func (w *cardFirstWindowFake) OnMove(func()) func()                { return func() {} }
+func (w *cardFirstWindowFake) SetIgnoreMouseEvents(bool)           {}
+func (w *cardFirstWindowFake) SetOpacity(float64)                  {}
+func (w *cardFirstWindowFake) SetVibrancyStyle(mygo.VibrancyStyle) {}
+func (w *cardFirstWindowFake) SetVisibleOnAllWorkspaces(bool)      {}
+func (w *cardFirstWindowFake) Update(fn func())                    { fn() }
+
+func (w *cardFirstWindowFake) SetContentBounds(bounds mygo.Rectangle) { w.bounds = bounds }
+
+func (w *cardFirstWindowFake) SetPosition(x, y int) {
+	w.bounds.X, w.bounds.Y = x, y
+}
 
 // TestCardFirstOverlay covers the whole live card lifecycle, including
 // hidden live text, without changing Rewrite's separate input flow.
@@ -74,25 +101,44 @@ func TestCardFirstOverlayWithBackgroundAnswerInAnotherSession(t *testing.T) {
 func TestCardFirstFrontOwnership(t *testing.T) {
 	t.Run("native window activation follows the card phase", func(t *testing.T) {
 		a, _, _ := newTestApp(t)
-		a.sess = session.Snapshot{ID: "card-first", Kind: store.KindTranscribe, State: session.Recording, Card: true}
-		if opts := sessionOverlayWindowOptions(mygo.Rectangle{}, nil, a.liveCard()); !opts.NonActivating {
-			t.Fatal("a click or drag on the recording window can activate Voxt")
+		oldFactory := newSessionOverlayWindow
+		oldFrame, oldMatching, oldPointer := overlayFocusedWindowFrame, overlayDisplayMatching, overlayPointerDisplay
+		oldBounds, oldDown := overlayWindowBounds, overlayPointerDown
+		t.Cleanup(func() {
+			newSessionOverlayWindow = oldFactory
+			overlayFocusedWindowFrame, overlayDisplayMatching, overlayPointerDisplay = oldFrame, oldMatching, oldPointer
+			overlayWindowBounds, overlayPointerDown = oldBounds, oldDown
+		})
+		display := mygo.Display{WorkArea: ovTestArea}
+		overlayFocusedWindowFrame = func() (macx.WindowFrame, bool) { return macx.WindowFrame{}, false }
+		overlayDisplayMatching = func(mygo.Rectangle) mygo.Display { return display }
+		overlayPointerDisplay = func() mygo.Display { return display }
+		overlayWindowBounds = func(window sessionOverlayWindow, _ bool) mygo.Rectangle { return window.ContentBounds() }
+		overlayPointerDown = func() bool { return false }
+		var options []mygo.WindowOptions
+		var windows []*cardFirstWindowFake
+		newSessionOverlayWindow = func(opts mygo.WindowOptions) sessionOverlayWindow {
+			options = append(options, opts)
+			window := &cardFirstWindowFake{}
+			windows = append(windows, window)
+			return window
 		}
-		a.ov.win = &mygo.Window{}
-		t.Cleanup(func() { a.ov.win = nil })
-		if !a.overlayWindowNeedsRecreate() {
-			t.Fatal("an ordinary preview window was reused for recording")
+		(&fakeTimers{}).install(a)
+		a.ov.native = true
+		a.sess = session.Snapshot{ID: "card-first", Kind: store.KindTranscribe, State: session.Recording, Card: true, Target: slackApp}
+		a.overlaySync()
+		if len(windows) != 1 || a.ov.win != windows[0] || !options[0].NonActivating || !a.ov.nonActivating {
+			t.Fatalf("recording window: created %d, options %+v, state %v", len(windows), options, a.ov.nonActivating)
 		}
-		a.ov.nonActivating = true
-		if a.overlayWindowNeedsRecreate() {
-			t.Fatal("the recording window was recreated without an activation change")
+		recordingWindow := windows[0]
+		a.sess.State, a.sess.Result = session.Done, "Answer"
+		a.answer = answerCard{open: true, id: "answer", target: slackApp}
+		a.overlaySync()
+		if len(windows) != 2 || a.ov.win != windows[1] || a.ov.win == recordingWindow {
+			t.Fatalf("answer did not replace the recording window: created %d", len(windows))
 		}
-		a.answer = answerCard{open: true}
-		if opts := sessionOverlayWindowOptions(mygo.Rectangle{}, nil, a.liveCard()); opts.NonActivating {
-			t.Fatal("the finished answer did not recover its ordinary window")
-		}
-		if !a.overlayWindowNeedsRecreate() {
-			t.Fatal("the recording panel was reused for the finished answer")
+		if !recordingWindow.destroyed || options[1].NonActivating || a.ov.nonActivating {
+			t.Fatalf("answer window: destroyed %v, options %+v, state %v", recordingWindow.destroyed, options, a.ov.nonActivating)
 		}
 	})
 

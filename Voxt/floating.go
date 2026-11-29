@@ -61,9 +61,15 @@ func floatingVibrancyStyle(radius float32) mygo.VibrancyStyle {
 		Radius: float64(radius), Dark: true}
 }
 
+type floatingWindow interface {
+	SetVisibleOnAllWorkspaces(bool)
+	SetPosition(int, int)
+	ShowInactive()
+}
+
 // showFloating shows a floating window at x, y (screen DIPs) on every
 // Space, without activating VoxtNew. Main thread.
-func showFloating(w *mygo.Window, x, y int) {
+func showFloating(w floatingWindow, x, y int) {
 	w.SetVisibleOnAllWorkspaces(true)
 	w.SetPosition(x, y)
 	w.ShowInactive()
@@ -83,6 +89,26 @@ type cardWindow interface {
 	ShowInactive()
 	Focus()
 	IsOnActiveSpace() bool
+}
+
+// sessionOverlayWindow is the session overlay's native window. Tests drive
+// the same lifecycle with a fake instead of starting the app's main loop.
+type sessionOverlayWindow interface {
+	floatingWindow
+	cardWindow
+	Bounds() mygo.Rectangle
+	ContentBounds() mygo.Rectangle
+	Destroy()
+	Hide()
+	Invalidate()
+	IsVisible() bool
+	NativeHandle() uintptr
+	OnMove(func()) func()
+	SetContentBounds(mygo.Rectangle)
+	SetIgnoreMouseEvents(bool)
+	SetOpacity(float64)
+	SetVibrancyStyle(mygo.VibrancyStyle)
+	Update(func())
 }
 
 // cardMay says whether a card the user acted on may take the front now.

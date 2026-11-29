@@ -15,11 +15,12 @@ import (
 // import MyGo's UI (shell.go's aliases do the same).
 type uiColor = ui.Color
 
-func (p *transcriptPreview) place(c *ui.Context, win *mygo.Window, in transcriptPreviewInput, fallback, limit float32) ui.Element {
-	if win == nil || in.source == "" {
+func (p *transcriptPreview) place(c *ui.Context, win sessionOverlayWindow, in transcriptPreviewInput, fallback, limit float32) ui.Element {
+	native, _ := win.(*mygo.Window)
+	if native == nil || in.source == "" {
 		return ui.Element{}
 	}
-	p.request(win, in)
+	p.request(native, in)
 	if !p.ready || p.view == nil || p.view.IsDestroyed() {
 		return ui.Element{}
 	}

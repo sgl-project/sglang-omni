@@ -14,11 +14,11 @@ type overlayState struct {
 	overlayTranscript transcriptPreview
 	bubbleTranscripts []*transcriptPreview
 	ov                struct {
-		win *mygo.Window
+		win sessionOverlayWindow
 		// other is the window kept hidden: the ordinary one while win is
 		// the panel shown over another app's full screen, or that panel
 		// (overlayOnSpace); otherFront is its overlayFront.
-		other         *mygo.Window
+		other         sessionOverlayWindow
 		otherFront    overlayFront
 		panel         bool // win is the panel
 		nonActivating bool // the window's activation behavior, fixed at creation
@@ -163,9 +163,13 @@ func sessionOverlayWindowOptions(frame mygo.Rectangle, content mygo.Content, non
 	return opts
 }
 
+var newSessionOverlayWindow = func(options mygo.WindowOptions) sessionOverlayWindow {
+	return mygo.NewWindow(options)
+}
+
 // newOverlayWin creates the overlay window at frame: an ordinary one, or
 // a panel (overlayOnSpace).
-func (a *app) newOverlayWin(frame mygo.Rectangle, panel bool) *mygo.Window {
+func (a *app) newOverlayWin(frame mygo.Rectangle, panel bool) sessionOverlayWindow {
 	content := sessionOverlayContent(
 		func() *sessionOverlayViewState {
 			a.refreshSessionOverlay(time.Now())
@@ -183,7 +187,7 @@ func (a *app) newOverlayWin(frame mygo.Rectangle, panel bool) *mygo.Window {
 	nonActivating := a.liveCard()
 	opts := sessionOverlayWindowOptions(frame, hudContent(content), nonActivating)
 	opts.Panel = panel
-	win := mygo.NewWindow(opts)
+	win := newSessionOverlayWindow(opts)
 	a.ov.nonActivating = nonActivating
 	win.OnMove(func() { a.post(a.overlayDragged) })
 	return win
@@ -199,7 +203,7 @@ func (a *app) overlayWindowNeedsRecreate() bool {
 // the Rewrite card's (boxPanel). It reports whether it changed windows.
 // Main thread.
 func (a *app) overlayOnSpace(frame mygo.Rectangle) bool {
-	show, keep, panel := spaceSwap(a.ov.win, a.ov.other, a.ov.panel, func() *mygo.Window {
+	show, keep, panel := spaceSwap(a.ov.win, a.ov.other, a.ov.panel, func() sessionOverlayWindow {
 		win := a.newOverlayWin(frame, true)
 		win.SetIgnoreMouseEvents(a.ov.passThrough)
 		return win
@@ -531,7 +535,10 @@ func (a *app) overlayRestyle() {
 
 // invalidatePaletteOverlays redraws the overlay windows in a new palette.
 func (a *app) invalidatePaletteOverlays() {
-	for _, window := range []*mygo.Window{a.ov.win, a.ov.lang.win, a.meetOvWin, a.pill.win} {
+	if a.ov.win != nil {
+		a.ov.win.Invalidate()
+	}
+	for _, window := range []*mygo.Window{a.ov.lang.win, a.meetOvWin, a.pill.win} {
 		if window != nil {
 			window.Invalidate()
 		}
