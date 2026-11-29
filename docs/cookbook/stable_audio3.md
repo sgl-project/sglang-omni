@@ -55,3 +55,23 @@ STABLE_AUDIO3_MODEL_PATH=stabilityai/stable-audio-3-medium pytest tests/test_mod
 ```
 
 These tests start a server on the real checkpoint and check the returned lengths, that concurrent requests of mixed lengths return the audio of one request at a time, seeded reproducibility and invalid requests. They are skipped unless `STABLE_AUDIO3_MODEL_PATH` is set.
+
+## Reproduce performance measurements
+
+Run from a clean checkout with the repository dependencies installed. Download a fixed revision with `hf download stabilityai/stable-audio-3-medium --revision MODEL_REVISION` and use its returned snapshot directory as `MODEL_SNAPSHOT`. Keep `RESULTS_DIR` outside the checkout.
+
+```bash
+SOURCE_SHA="$(git rev-parse HEAD)"
+CUDA_VISIBLE_DEVICES=0 python -m benchmarks.eval.benchmark_music_generation \
+  --model-path "$MODEL_SNAPSHOT" --model-revision "$MODEL_REVISION" \
+  --expected-sha "$SOURCE_SHA" \
+  --plan benchmarks/dataset/stable_audio3_http.json \
+  --output-dir "$RESULTS_DIR" --port 18528 \
+  --server-args --model-name stabilityai/stable-audio-3-medium
+```
+
+The plan records seven measured requests after two warmups for each 10, 30, 120 and 380 second duration, then compares 32 mixed-duration requests served sequentially and at concurrency 32. Exact returned sample counts and seeded sample hashes are checked. Batch invariance requires the Hopper FA3 backend; this plan is not a claim of byte equality for the SDPA path described above.
+
+Run the same command with a different output directory and append `--generation.factory.enable_torch_compile false --generation.factory.enable_cuda_graph false` to measure eager execution on the same source and checkpoint. Compare the two `summary.json` files; warmup records are excluded from latency percentiles and throughput uses actual generated audio duration.
+
+Each output directory contains `manifest.json` (source SHA, package and GPU identity, checkpoint revision and exact server command), the executed `plan.json`, `warmup.jsonl`, per-request `requests.jsonl`, `summary.json` and `server.log`. The runner requires the expected clean head and exits unsuccessfully on request, audio or parity failures. Preserve raw artifacts with each published table, and identify results from older heads as historical measurements.
