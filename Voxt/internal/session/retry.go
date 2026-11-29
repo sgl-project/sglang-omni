@@ -221,6 +221,9 @@ func (r *run) retry(e store.Entry, pcm []byte, stage func(State)) (store.Entry, 
 		}
 	} else {
 		var ans compose.Answer
+		if e.Kind == store.KindRewrite {
+			text = r.polishInstruction(text) // as the first run did
+		}
 		ans, _, _, llmErr = r.askOrFallback(r.writeInput(text, e.SourceText)) // nothing is pasted: a cut-off answer only updates the entry
 		e.Result, e.Title = strings.TrimSpace(ans.Content), ans.Title
 		if llmErr == nil && e.Result == "" {
