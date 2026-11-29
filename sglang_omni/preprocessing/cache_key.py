@@ -250,7 +250,13 @@ def hash_media_item(item: object) -> str | None:
         for frame in cpu if by_frame else [cpu]:
             # NumPy cannot represent BF16/FP8; reinterpret storage without
             # converting values, so existing dtypes keep the same digest.
-            raw = frame.contiguous().reshape(-1).view(torch.uint8)
+            flat_frame = frame.contiguous().reshape(-1)
+            if flat_frame.stride(0) != 1:
+                # note (Gavin-Meng): A contiguous singleton view can retain a non-unit stride.
+                flat_frame = flat_frame.clone(memory_format=torch.contiguous_format)
+            else:
+                pass
+            raw = flat_frame.view(torch.uint8)
             state.update(memoryview(raw.numpy()))
         return f"pt:{meta}:{state.hexdigest()}"
     else:

@@ -202,6 +202,14 @@ def test_tensor_raw_byte_hash_keeps_existing_dtype_keys(tensor):
     assert cache_key.hash_media_item(tensor) == expected
 
 
+@pytest.mark.parametrize("dtype", [torch.float32, torch.int16, torch.bfloat16])
+def test_hash_media_item_accepts_a_singleton_strided_view(dtype):
+    """A single-value view has the key of an independent tensor with that value."""
+    view = torch.arange(8, dtype=torch.float32).to(dtype)[::2][1:2]
+    expected = torch.tensor([2], dtype=dtype)
+    assert cache_key.hash_media_item(view) == cache_key.hash_media_item(expected)
+
+
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float32])
 def test_prompt_row_cache_keys_follow_row_content(dtype) -> None:
     rows = (torch.arange(32).reshape(4, 8) * 7 - 50).to(dtype)
