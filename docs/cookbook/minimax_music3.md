@@ -716,3 +716,5 @@ CUDA_VISIBLE_DEVICES=0 python -m benchmarks.eval.benchmark_music_generation \
 The plan measures full and streaming WAV/stereo and PCM/mono responses, eight simultaneous requests, mixed durations and cancellation followed by recovery. Each seeded case has a sequential reference; decoded sample hashes must agree across repeats, streaming and batching. First audio excludes the WAV header. Throughput uses the actual returned audio duration and the elapsed request-round time. Warmups are recorded separately from measured requests.
 
 The output contains `manifest.json` (clean source SHA, package and GPU identity, checkpoint revision and server command), the executed `plan.json`, `warmup.jsonl`, per-request `requests.jsonl`, `summary.json` and `server.log`. The command exits unsuccessfully if any request, audio validation or parity check fails. Publish those artifacts with the source SHA; results from another head are historical measurements.
+
+Latency and request-round throughput stop at response receipt, before sample validation, hashing and amplitude statistics. Those checks run after all requests in the round finish.
