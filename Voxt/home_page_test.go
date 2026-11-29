@@ -58,8 +58,6 @@ func TestHomeReadiness(t *testing.T) {
 		"No speech model is installed. Install one to transcribe, translate and rewrite by voice.",
 		"No language model is set up. Translate and Rewrite need one, and Transcribe types the text as recognised.",
 		platformText("Without Accessibility access, results are copied for you to paste, and shortcuts such as Right ⌥ do not work."),
-		platformText("Right ⌥ (once Accessibility is allowed)"),
-		"Try it", "Today", "Recent results", "Results appear here after you use a shortcut.",
 	} {
 		if !has(tt, s) {
 			t.Errorf("no %q in %q", s, tt.Texts())

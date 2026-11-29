@@ -1,6 +1,5 @@
 {
   "%d tokens": "%d 个 token",
-  "%s (default)": "%s（默认）",
   "Copy (C)": "复制（C）",
   "Could not save the note, so the card shows it.": "笔记没能保存，内容显示在答案卡片里。",
   "Follow up by voice (%s). Text you select first goes with it.": "语音追问（%s）。先选中的文字会一起加进对话。",

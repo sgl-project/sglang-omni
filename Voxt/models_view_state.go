@@ -163,7 +163,6 @@ type modelsViewStateInput struct {
 	AdvancedOpen   bool
 	HiddenOpen     bool
 	Assignment     *modelAssignmentStateInput
-<<<<<<< HEAD
 	// SpeechContextUnused: Transcribe, Translate and Rewrite all use a
 	// local speech model that takes no context.
 	SpeechContextUnused bool
