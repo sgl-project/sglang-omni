@@ -31,7 +31,12 @@ from sglang_omni.models.weight_loader import (
     default_weight_loader,
     load_weights_by_prefix,
 )
+from sglang_omni.modules.ming_audio.flow.aggregator import Aggregator
+from sglang_omni.modules.ming_audio.flow.cfm import CFM, get_epss_timesteps
+from sglang_omni.modules.ming_audio.flow.dit import DiT
+from sglang_omni.modules.ming_audio.flow.execution import TalkerExecutionConfig
 from sglang_omni.platforms import current_platform
+from sglang_omni.utils.audio import load_with_torchaudio
 from sglang_omni.utils.audio_features import cached_fbank
 
 from .configuration_bailing_talker import MingOmniTalkerConfig
@@ -39,10 +44,6 @@ from .device_runtime import TalkerDeviceRuntime
 from .front.number_en import normalize_numbers
 from .front.text_segment_cut import cut_text_by_semantic_length, is_chinese
 from .front.toolkit import tokenize_mixed_text_iterator
-from .talker_module.aggregator import Aggregator
-from .talker_module.cfm import CFM, get_epss_timesteps
-from .talker_module.dit import DiT
-from .talker_module.execution import TalkerExecutionConfig
 from .talker_module.packed_qkv import (
     PACKED_QKV_SHARD_IDS,
     PackedQKVLinear,
@@ -399,7 +400,9 @@ class MingOmniTalker(nn.Module):
         self.initial_lock = threading.Lock()
         self.registered_prompt: dict = {}
         self.max_conc = config.max_conc
-        self.executor = ThreadPoolExecutor(max_workers=self.max_conc)
+        self.executor = ThreadPoolExecutor(
+            max_workers=self.max_conc, thread_name_prefix="ming-talker"
+        )
         self.sampler_pool = CFMGraphExecutorPool(
             self.config,
             self.cfm,
@@ -1281,7 +1284,9 @@ class MingOmniTalker(nn.Module):
         speech_parts = []
         spk_emb_list = []
         for x in prompt_wav_path:
-            speech_tmp, sample_rate = torchaudio.load(x, backend="soundfile")
+            speech_tmp, sample_rate = load_with_torchaudio(
+                x, source_name="speaker prompt"
+            )
             speech_tmp1 = speech_tmp.clone()
             if sample_rate != audio_detokenizer.config.sample_rate:
                 speech_tmp = torchaudio.transforms.Resample(

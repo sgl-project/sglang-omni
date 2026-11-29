@@ -11,6 +11,8 @@ from fastapi import WebSocket
 from starlette.websockets import WebSocketState
 from typing_extensions import Unpack
 
+from sglang_omni.audio.semantic_vad import SemanticEOUModel, SemanticVADConfig
+from sglang_omni.audio.vad import Emit, StreamingVAD, VADConfig, VADEvent, offsets_to_ms
 from sglang_omni.client import Client, GenerateRequest, Message, SamplingParams
 from sglang_omni.serve.realtime.audio_buffer import RealtimeAudioBuffer
 from sglang_omni.serve.realtime.events import (
@@ -26,15 +28,8 @@ from sglang_omni.serve.realtime.events import (
     make_event,
     parse_conversation_client_event,
 )
-from sglang_omni.serve.realtime.semantic_vad import SemanticEOUModel, SemanticVADConfig
+from sglang_omni.serve.realtime.task_cleanup import close_websocket
 from sglang_omni.serve.realtime.turn_detector import TurnDetector, build_turn_detector
-from sglang_omni.serve.realtime.vad import (
-    Emit,
-    StreamingVAD,
-    VADConfig,
-    VADEvent,
-    offsets_to_ms,
-)
 
 DEFAULT_INSTRUCTIONS = (
     "You are a helpful realtime voice assistant. Respond conversationally."
@@ -1241,7 +1236,4 @@ class RealtimeSession:
         else:
             pass
         await self.cancel_and_abort(self.queue_drainer, None)
-        if self.websocket.client_state == WebSocketState.CONNECTED:
-            await self.websocket.close()
-        else:
-            pass
+        await close_websocket(self.websocket)

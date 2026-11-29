@@ -108,6 +108,12 @@ outside the upstream scheduler. (Overlap scheduling is explicitly unsupported:
 `OmniScheduler._event_loop_overlap` refuses to run because the
 `Req.inflight_middle_chunks` decrement would lag one iteration on that loop.)
 
+An AR stage can pair an `ARSessionAdapter` with synchronous DFlash or EAGLE3 decoding when its builder already opts into speculative decoding. This requires unquantized static NHD KV pools with page size 1, a shared request-to-token table, and a draft using shared full-dimension Neox RoPE without draft windowing; an EAGLE3 draft must also run on one draft runner (`enable_multi_layer_eagle` off). Other configurations are rejected at startup.
+
+Session admission reserves space for the draft block, including other pending appends. A finished speculative turn retains the same KV prefix as plain decoding: it ends before the final output token, which the next unit's prefill recomputes. A history cut moves and repositions both target and draft KV before releasing their shared tail slots. Under TP above 1, each rank applies the same session edits to its own shard of both pools. Terminal session stages stream each committed token through the session adapter's stream method.
+
+An EAGLE3 draft's KV at a position also encodes the token after it. The retained prefix ends just before the final output token, which starts the next prefill, so the draft's last retained position already holds that token and the next draft extend covers only the new positions. After a rewind or a history cut, the draft position just before each boundary keeps the token that used to follow it, which can lower acceptance there.
+
 ### SimpleScheduler
 
 `SimpleScheduler` is for non-AR stages such as preprocessing, encoders,
@@ -165,6 +171,8 @@ which tells the client to retry later), the pipeline aborts its queued and
 running phase work, and the request closes once with reason `shed`, just as a
 request that reaches its deadline fails with the `timeout_s` error (HTTP 500)
 and closes with reason `expired`.
+
+A step can also list phases in `dispatches` to run them at once, at most one per stage of a request. A step that starts no phase waits while others run, and `advance` reports each result as it returns, so an adapter whose phases finish out of order holds its outputs to publish them in model order.
 
 A pipeline config subclasses `UMMPipelineConfig` and declares an
 `orchestrator` stage (factory `create_umm_controller`, route_fn `route_umm`,
