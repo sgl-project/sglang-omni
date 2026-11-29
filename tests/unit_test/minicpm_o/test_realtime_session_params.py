@@ -121,7 +121,6 @@ class VoiceCoordinator(FakeSessionClient):
 
     def __init__(self) -> None:
         super().__init__(auto_done=False)
-        self.control_arrivals: asyncio.Queue[TimedChunk] = asyncio.Queue()
 
     async def append_session(
         self,
@@ -132,24 +131,6 @@ class VoiceCoordinator(FakeSessionClient):
         ready_run_id: str | None = None,
     ) -> int:
         return await super().append_session(session_identity, chunk)
-
-    async def control_session(
-        self,
-        session_identity: SessionIdentity,
-        event: TimedChunk,
-        *,
-        stages: list[str] | None = None,
-        should_preempt: bool = False,
-        is_ordered: bool = True,
-    ) -> None:
-        await super().control_session(
-            session_identity,
-            event,
-            stages=stages,
-            should_preempt=should_preempt,
-            is_ordered=is_ordered,
-        )
-        self.control_arrivals.put_nowait(event)
 
     def voice(
         self, input_seq: int, turn: int | None, payload: dict[str, object]
@@ -541,7 +522,7 @@ async def test_a_reply_without_a_turn_plays_when_nothing_was_cancelled() -> None
 CALL_ID = "session-call-0"
 TASK = "weather in Nanjing"
 SPOKEN_ANSWER = "It is sunny in Nanjing."
-# Bounds the wait for the task agent, so a session that never runs the task fails instead of hanging.
+# note (cuzmi): Bounds the wait for the task agent, so a session that never runs the task fails instead of hanging.
 TASK_AGENT_TIMEOUT_S = 10
 
 
@@ -556,31 +537,6 @@ def answer_of(call_id: str, output: str) -> tuple[TimedChunk, list[str], bool]:
     )
 
 
-async def open_adapter_with_a_call(coordinator: VoiceCoordinator) -> InteractionAdapter:
-    """An adapter whose first reply made the call CALL_ID."""
-    adapter, _ = await open_adapter(coordinator)
-    await run_unit(adapter, coordinator, 0, 1, voice(HEARD_PCM, delegates=(TASK,)))
-    return adapter
-
-
-@pytest.mark.asyncio
-async def test_the_output_of_a_call_reaches_the_thinker_once() -> None:
-    """The client answered a call the model made, and the model never read the result, or read it twice."""
-    coordinator = VoiceCoordinator()
-    adapter = await open_adapter_with_a_call(coordinator)
-
-    await adapter.answer_call(CALL_ID, "Sunny.")
-    with pytest.raises(ProtocolError) as refusal:
-        await adapter.answer_call(CALL_ID, "Sunny.")
-    await adapter.close()
-
-    assert coordinator.controlled == [answer_of(CALL_ID, "Sunny.")]
-    assert (refusal.value.code, refusal.value.param) == (
-        "invalid_request",
-        "item.call_id",
-    )
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("call_id", "output", "param"),
@@ -591,38 +547,34 @@ async def test_the_output_of_a_call_reaches_the_thinker_once() -> None:
     ],
     ids=["a_call_the_model_never_made", "a_blank_output", "an_output_past_the_bound"],
 )
-async def test_an_output_the_model_cannot_take_is_refused_and_leaves_the_call_open(
+async def test_without_a_task_agent_the_client_answers_a_call_once_with_an_output_the_model_can_take(
     call_id: str, output: str, param: str
 ) -> None:
-    """The client sent an output the model cannot take, and the session passed it on, or used up the call so that the client could not answer it again."""
+    """Without a task agent the session kept the call from the client, passed on an output the model cannot take or used up the call on it, or let the model read an answer twice."""
     coordinator = VoiceCoordinator()
-    adapter = await open_adapter_with_a_call(coordinator)
+    adapter, events = await open_adapter(coordinator)
+    await run_unit(adapter, coordinator, 0, 1, voice(HEARD_PCM, delegates=(TASK,)))
 
     with pytest.raises(ProtocolError) as refusal:
         await adapter.answer_call(call_id, output)
     await adapter.answer_call(CALL_ID, "Sunny.")
-    await adapter.close()
-
-    assert (refusal.value.code, refusal.value.param) == ("invalid_request", param)
-    assert coordinator.controlled == [answer_of(CALL_ID, "Sunny.")]
-
-
-def task_agent_for(endpoint: ChatEndpoint) -> TaskAgentConfig:
-    return TaskAgentConfig(base_url=endpoint.base_url, model=CHAT_MODEL)
-
-
-@pytest.mark.asyncio
-async def test_without_a_task_agent_the_client_gets_the_call_to_run() -> None:
-    """No task agent was configured, and the session still kept the delegated task from the client, so no one ran it."""
-    coordinator = VoiceCoordinator()
-    adapter, events = await open_adapter(coordinator)
-
-    await run_unit(adapter, coordinator, 0, 1, voice(HEARD_PCM, delegates=(TASK,)))
+    with pytest.raises(ProtocolError) as repeat_refusal:
+        await adapter.answer_call(CALL_ID, "Sunny.")
     await adapter.close()
 
     assert [
         event.call_id for event in events if isinstance(event, FunctionCallFinished)
     ] == [CALL_ID]
+    assert (refusal.value.code, refusal.value.param) == ("invalid_request", param)
+    assert (repeat_refusal.value.code, repeat_refusal.value.param) == (
+        "invalid_request",
+        "item.call_id",
+    )
+    assert coordinator.controlled == [answer_of(CALL_ID, "Sunny.")]
+
+
+def task_agent_for(endpoint: ChatEndpoint) -> TaskAgentConfig:
+    return TaskAgentConfig(base_url=endpoint.base_url, model=CHAT_MODEL)
 
 
 @pytest.mark.asyncio

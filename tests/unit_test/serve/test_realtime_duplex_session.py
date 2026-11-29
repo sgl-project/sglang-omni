@@ -5,8 +5,8 @@ from __future__ import annotations
 
 import base64
 import logging
-from dataclasses import dataclass, field
 from typing import Literal
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi.testclient import TestClient
@@ -489,19 +489,10 @@ def test_malformed_or_unsupported_frames_are_non_fatal(
     assert updated["type"] == "session.updated"
 
 
-@dataclass(kw_only=True)
-class CallAnsweringAdapter(ScriptedAdapter):
-    """Records the outputs the client sends for the session's function calls."""
-
-    answers: list[tuple[str, str]] = field(default_factory=list)
-
-    async def answer_call(self, call_id: str, output: str) -> None:
-        self.answers.append((call_id, output))
-
-
 def test_a_function_call_output_reaches_the_adapter_as_the_answer_to_its_call() -> None:
     """The client answered a function call the session made, and the session refused the answer, so the model never heard the result."""
-    adapter = CallAnsweringAdapter()
+    adapter = ScriptedAdapter()
+    adapter.answer_call = AsyncMock()  # type: ignore[method-assign]
     with build_test_client(adapter).websocket_connect("/v1/realtime") as websocket:
         open_session(websocket)
         send_event(
@@ -517,7 +508,7 @@ def test_a_function_call_output_reaches_the_adapter_as_the_answer_to_its_call() 
         updated = websocket.receive_json()
 
     assert updated["type"] == "session.updated"
-    assert adapter.answers == [("call", "Sunny.")]
+    adapter.answer_call.assert_awaited_once_with("call", "Sunny.")
 
 
 def test_full_admission_queue_releases_adapter_and_allows_retry(

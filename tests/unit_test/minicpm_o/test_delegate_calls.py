@@ -71,22 +71,13 @@ def call(
     ("units", "expected"),
     [
         (
-            [voice(0, text="Sure.", pcm=PCM, delegates=(TASK,))],
-            [
-                ResponseStarted("session-response-0"),
-                TextDelta("session-response-0", "session-response-0-message", "Sure."),
-                AudioDelta("session-response-0", "session-response-0-message", PCM),
-                call(0, 1, 0, TASK),
-            ],
-        ),
-        (
             [voice(0, delegates=(TASK,))],
             [ResponseStarted("session-response-0"), call(0, 1, 0, TASK)],
         ),
         (
             [
-                voice(0, text="Sure.", pcm=PCM),
-                voice(1, delegates=(TASK, OTHER_TASK)),
+                voice(0, text="Sure.", pcm=PCM, delegates=(TASK,)),
+                voice(1, delegates=(OTHER_TASK, TASK)),
             ],
             [
                 ResponseStarted("session-response-0"),
@@ -94,6 +85,7 @@ def call(
                 AudioDelta("session-response-0", "session-response-0-message", PCM),
                 call(0, 1, 0, TASK),
                 call(0, 2, 1, OTHER_TASK),
+                call(0, 3, 2, TASK),
             ],
         ),
         (
@@ -119,9 +111,8 @@ def call(
         ),
     ],
     ids=[
-        "a_spoken_unit_calls_after_its_words",
         "a_silent_unit_still_opens_a_reply_for_its_call",
-        "each_task_is_its_own_call",
+        "a_spoken_unit_calls_after_its_words_and_each_task_is_its_own_call",
         "a_later_reply_numbers_its_calls_on_from_the_session",
     ],
 )
@@ -136,27 +127,20 @@ def test_each_task_the_model_hands_off_reaches_the_client_once_as_a_call(
     assert events == expected
 
 
-def test_a_task_from_a_reply_the_client_stopped_is_never_called() -> None:
-    """The client stopped the reply, the thinker forgot what came after it, and the client still ran the task written there."""
-    converter = OutputConverter()
-    converter(voice(0, text="Sure.", pcm=PCM))
-    converter.cancel()
-
-    events = converter(voice(1, delegates=(TASK,)))
-
-    assert [event for event in events if isinstance(event, FunctionCallFinished)] == []
-
-
-def test_a_stop_keeps_the_unit_whose_call_the_client_received() -> None:
-    """The client stopped the reply after it got a call from a unit with no speech, and the thinker forgot the task the client was running."""
+def test_a_stop_keeps_the_unit_whose_call_the_client_received_and_calls_no_later_task() -> (
+    None
+):
+    """The client stopped the reply after it got a call from a unit with no speech, and the thinker forgot the task the client was running; or the thinker forgot what came after the stop, and the client still ran the task written there."""
     converter = OutputConverter()
     converter(voice(0, text="Sure.", pcm=PCM))
     converter(voice(1, delegates=(TASK,)))
 
     kept_reply = converter.cancel()
+    events = converter(voice(2, delegates=(OTHER_TASK,)))
 
     assert kept_reply is not None
     assert kept_reply.keep_through_unit == 1
+    assert [event for event in events if isinstance(event, FunctionCallFinished)] == []
 
 
 def test_a_call_reaches_the_wire_as_its_finished_arguments() -> None:

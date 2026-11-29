@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import math
 import wave
+from itertools import count
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -780,17 +781,10 @@ def test_speech_verify_capacity_is_checked_before_graph_capture(
 def duplex_tokenizer(*, has_delegate_tokens: bool = False) -> Mock:
     """The duplex tokens, then the delegate tokens when has_delegate_tokens; any other token is unknown."""
     tokenizer = Mock(unk_token_id=0, bad_token_ids=list(BAD_TOKEN_IDS))
-    special_tokens = (
-        (*REQUIRED_SPECIAL_TOKENS, *DELEGATE_SPECIAL_TOKENS)
-        if has_delegate_tokens
-        else REQUIRED_SPECIAL_TOKENS
+    special_tokens = REQUIRED_SPECIAL_TOKENS + (
+        DELEGATE_SPECIAL_TOKENS if has_delegate_tokens else ()
     )
-    special_token_ids = dict(
-        zip(
-            special_tokens,
-            range(SPECIAL_TOKEN_ID_START, SPECIAL_TOKEN_ID_START + len(special_tokens)),
-        )
-    )
+    special_token_ids = dict(zip(special_tokens, count(SPECIAL_TOKEN_ID_START)))
     tokenizer.convert_tokens_to_ids.side_effect = lambda token: special_token_ids.get(
         token, tokenizer.unk_token_id
     )
@@ -960,9 +954,16 @@ def spoken_output(token_id: int, ends_turn: bool) -> tuple[list[int], list[int]]
     ], generated_unit_ids
 
 
-def open_duplex_adapter() -> tuple[ThinkerAdapter, OmniRequest]:
-    tokenizer = duplex_tokenizer()
+# note (cuzmi): The duplex tokenizer encodes every call result to these ids.
+RESULT_IDS = [THIRD_TOKEN_ID, OTHER_TOKEN_ID]
+
+
+def open_duplex_adapter(
+    *, has_delegate_tokens: bool = False
+) -> tuple[ThinkerAdapter, OmniRequest]:
+    tokenizer = duplex_tokenizer(has_delegate_tokens=has_delegate_tokens)
     tokenizer.decode.return_value = ""
+    tokenizer.encode.return_value = RESULT_IDS
     adapter = make_thinker_adapter(tokenizer)
     request = OmniRequest(
         None, params=MiniCPMODuplexSampling(force_listen_count=0).model_dump()
@@ -1693,47 +1694,6 @@ WORDS = {
 }
 
 
-def speak_generated_units(
-    units: list[list[int]], stop_before_unit: int | None
-) -> list[dict[str, object]]:
-    """Run a thinker that has the delegate tokens through one unit per list of generated ids, a client stop arriving before stop_before_unit, and return each unit's result for the talker."""
-    tokenizer = duplex_tokenizer(has_delegate_tokens=True)
-    tokenizer.decode.side_effect = lambda token_ids, skip_special_tokens: "".join(
-        WORDS.get(token_id, "") for token_id in token_ids
-    )
-    adapter = make_thinker_adapter(tokenizer)
-    request = OmniRequest(
-        None, params=MiniCPMODuplexSampling(force_listen_count=0).model_dump()
-    )
-    adapter.open(SESSION, request)
-    results: list[dict[str, object]] = []
-    for unit_index, generated_unit_ids in enumerate(units):
-        if unit_index == stop_before_unit:
-            adapter.control(SESSION, interrupt_after(unit_index - 1))
-        else:
-            pass
-        unit = adapter.build(
-            SESSION, audio_unit(unit_index), step_plan_payload(request)
-        )
-        unit.talker_conditions = [
-            (token_id, torch.zeros(1), token_id == TURN_EOS)
-            for token_id in generated_unit_ids
-        ]
-        complete_unit(
-            adapter,
-            unit,
-            prompt_length=FIRST_UNIT_PROMPT_LENGTH,
-            output_ids=(
-                [SPECIAL_TOKENS.speak, *generated_unit_ids, SPECIAL_TOKENS.chunk_eos]
-                if generated_unit_ids
-                else [SPECIAL_TOKENS.listen]
-            ),
-            generated_unit_ids=generated_unit_ids,
-        )
-        results.append(unit.stage_payload.data)
-    return results
-
-
 @pytest.mark.parametrize(
     ("units", "stop_before_unit", "spoken_ids", "texts", "delegates"),
     [
@@ -1798,7 +1758,38 @@ def test_a_delegate_span_is_never_spoken_and_gives_its_task_once_closed(
     delegates: list[list[str]],
 ) -> None:
     """The task the model writes inside a delegate span was spoken aloud and transcribed as part of the reply, and never reached the client as a task."""
-    results = speak_generated_units(units, stop_before_unit)
+    adapter, request = open_duplex_adapter(has_delegate_tokens=True)
+    adapter.tokenizer.decode.side_effect = (
+        lambda token_ids, skip_special_tokens: "".join(
+            WORDS.get(token_id, "") for token_id in token_ids
+        )
+    )
+    results: list[dict[str, object]] = []
+
+    for unit_index, generated_unit_ids in enumerate(units):
+        if unit_index == stop_before_unit:
+            adapter.control(SESSION, interrupt_after(unit_index - 1))
+        else:
+            pass
+        unit = adapter.build(
+            SESSION, audio_unit(unit_index), step_plan_payload(request)
+        )
+        unit.talker_conditions = [
+            (token_id, torch.zeros(1), token_id == TURN_EOS)
+            for token_id in generated_unit_ids
+        ]
+        complete_unit(
+            adapter,
+            unit,
+            prompt_length=FIRST_UNIT_PROMPT_LENGTH,
+            output_ids=(
+                [SPECIAL_TOKENS.speak, *generated_unit_ids, SPECIAL_TOKENS.chunk_eos]
+                if generated_unit_ids
+                else [SPECIAL_TOKENS.listen]
+            ),
+            generated_unit_ids=generated_unit_ids,
+        )
+        results.append(unit.stage_payload.data)
 
     assert [
         [token_id for token_id, _, _ in result["talker_conditions"]]
@@ -1809,23 +1800,8 @@ def test_a_delegate_span_is_never_spoken_and_gives_its_task_once_closed(
 
 
 BACKEND_START = DELEGATE_TOKENS.backend_start
-BACKEND_END = DELEGATE_TOKENS.backend_end
 RESULT = "Sunny, 25 degrees."
-# note (cuzmi): The call result tests' tokenizer encodes every result to these ids.
-RESULT_IDS = [THIRD_TOKEN_ID, OTHER_TOKEN_ID]
-BACKEND_SPAN = [BACKEND_START, *RESULT_IDS, BACKEND_END]
-
-
-def open_delegate_adapter() -> tuple[ThinkerAdapter, OmniRequest]:
-    tokenizer = duplex_tokenizer(has_delegate_tokens=True)
-    tokenizer.decode.return_value = ""
-    tokenizer.encode.return_value = RESULT_IDS
-    adapter = make_thinker_adapter(tokenizer)
-    request = OmniRequest(
-        None, params=MiniCPMODuplexSampling(force_listen_count=0).model_dump()
-    )
-    adapter.open(SESSION, request)
-    return adapter, request
+BACKEND_SPAN = [BACKEND_START, *RESULT_IDS, DELEGATE_TOKENS.backend_end]
 
 
 def call_result(output: str) -> TimedChunk:
@@ -1853,7 +1829,7 @@ def test_a_call_result_waits_as_plain_text_in_its_own_backend_span(
     outputs: list[str],
 ) -> None:
     """A result that spelled a protocol token, or hid one inside another, closed its backend span early or switched the model between speaking and listening."""
-    adapter, _ = open_delegate_adapter()
+    adapter, _ = open_duplex_adapter(has_delegate_tokens=True)
 
     for output in outputs:
         adapter.control(SESSION, call_result(output))
@@ -1862,16 +1838,6 @@ def test_a_call_result_waits_as_plain_text_in_its_own_backend_span(
     assert adapter.tokenizer.encode.call_args_list == [
         call(RESULT, add_special_tokens=False, split_special_tokens=True)
     ] * len(outputs)
-
-
-def test_a_stop_keeps_the_result_of_a_task_the_client_already_ran() -> None:
-    """The client stopped the reply after a task's result had arrived, and the model never heard the outcome of a task that had run."""
-    adapter, _ = open_delegate_adapter()
-    adapter.control(SESSION, call_result(RESULT))
-
-    adapter.control(SESSION, interrupt_after(0))
-
-    assert adapter.states[SESSION].backend_token_ids == BACKEND_SPAN
 
 
 @pytest.mark.parametrize(
@@ -1886,7 +1852,7 @@ def test_a_call_result_is_read_once_in_the_first_unit_the_model_is_idle_in(
     spoken_units: dict[int, bool], result_before_unit: int, reading_unit: int
 ) -> None:
     """The model read a task's result while it still spoke a reply, or while the talker still spoke the reply it had ended, so its answer broke into speech the user was hearing; or it read the same result twice."""
-    adapter, request = open_delegate_adapter()
+    adapter, request = open_duplex_adapter(has_delegate_tokens=True)
     input_ids: list[list[int]] = []
 
     for unit_index in range(6):
@@ -1914,10 +1880,20 @@ def test_a_call_result_is_read_once_in_the_first_unit_the_model_is_idle_in(
     ]
 
 
-def test_a_call_result_waits_out_the_listen_a_stop_holds() -> None:
-    """The model read a task's result in a unit a stop made it listen in, so its history showed it passing the result over in silence and it never told the user the outcome."""
-    adapter, request = open_delegate_adapter()
-    adapter.states[SESSION].is_turn_ended = False
+@pytest.mark.parametrize(
+    ("is_turn_ended", "interrupted_input_ids"),
+    [
+        (False, [*UNIT_INPUT_IDS, SPECIAL_TOKENS.turn_eos]),
+        (True, UNIT_INPUT_IDS),
+    ],
+    ids=["mid_reply", "after_the_model_ended_its_turn"],
+)
+def test_a_call_result_waits_out_the_listen_a_stop_holds(
+    is_turn_ended: bool, interrupted_input_ids: list[int]
+) -> None:
+    """The model read a task's result in a unit a stop made it listen in, so its history showed it passing the result over in silence, or the stop dropped a result that had already arrived; either way it never told the user the outcome."""
+    adapter, request = open_duplex_adapter(has_delegate_tokens=True)
+    adapter.states[SESSION].is_turn_ended = is_turn_ended
     adapter.control(SESSION, call_result(RESULT))
 
     finished_units = listen_after_a_stop(
@@ -1932,7 +1908,7 @@ def test_a_call_result_waits_out_the_listen_a_stop_holds() -> None:
     )
 
     assert [unit_request.input_ids.tolist() for unit_request, _ in finished_units] == [
-        [*UNIT_INPUT_IDS, SPECIAL_TOKENS.turn_eos],
+        interrupted_input_ids,
         [SPECIAL_TOKENS.unit_end, *UNIT_INPUT_IDS],
         [SPECIAL_TOKENS.unit_end, *UNIT_INPUT_IDS, *BACKEND_SPAN],
         [SPECIAL_TOKENS.unit_end, *UNIT_INPUT_IDS],
@@ -1941,7 +1917,7 @@ def test_a_call_result_waits_out_the_listen_a_stop_holds() -> None:
 
 def test_a_cut_keeps_the_result_a_later_unit_read() -> None:
     """A truncate cut a reply after the model had read a task's result in one of the listen units after it, and the model forgot the result."""
-    adapter, request = open_delegate_adapter()
+    adapter, request = open_duplex_adapter(has_delegate_tokens=True)
     feed_unit(adapter, request, 0, spoken_token_id=PLAIN_TOKEN_ID, ends_turn=True)
     adapter.control(SESSION, call_result(RESULT))
     for unit_index in range(1, 5):

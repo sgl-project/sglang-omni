@@ -295,14 +295,13 @@ def speech_append(
     is_listen: bool,
     end_of_turn: bool = False,
     eos: bool = False,
-    delegates: list[str] | None = None,
 ) -> SessionAppend:
     return SessionAppend(
         chunk=TimedChunk("text", 0, 1000, 0, None, eos=eos),
         payload=SimpleNamespace(
             data=dict(
                 text="hi",
-                delegates=delegates or [],
+                delegates=[],
                 codec_tokens=codec_tokens,
                 talker_conditions=[] if is_listen else [object()],
                 is_listen=is_listen,
@@ -494,24 +493,31 @@ def test_speech_hooks_stamp_voice_chunks_with_the_reply_turn(
 def test_speech_after_the_model_ends_its_turn_stays_in_that_turn_until_a_new_reply_closes_it() -> (
     None
 ):
-    """The talker's speech in units after the model ended its turn was never vocoded, and a new reply that cut it left the old reply open with the old turn's audio state."""
+    """The talker's speech in units after the model ended its turn was never vocoded, and a new reply that cut it left the old reply open with the old turn's audio state, or put the tasks of the new reply's first unit on the old turn's end instead of that unit's own chunk."""
     hooks = speech_hooks(open_runtime([]))
     session_identity = SessionIdentity("s")
     hooks.open(session_identity, SimpleNamespace(params={}))
     chunks: list[TimedChunk] = []
     new_reply_tokens = list(range(100, 100 + CODEC_CHUNK_SIZE))
     units = [
-        (SPEAKING_TOKENS, False, True, False),
-        (SPEAKING_TOKENS, False, False, False),
-        (SPEAKING_TOKENS, True, False, False),
-        (new_reply_tokens, False, True, True),
+        (SPEAKING_TOKENS, False, True, False, []),
+        (SPEAKING_TOKENS, False, False, False, []),
+        (SPEAKING_TOKENS, True, False, False, []),
+        (new_reply_tokens, False, True, True, ["weather in Nanjing"]),
     ]
-    for codec_tokens, is_listen, speech_turn_start, ends_previous_turn in units:
+    for (
+        codec_tokens,
+        is_listen,
+        speech_turn_start,
+        ends_previous_turn,
+        delegates,
+    ) in units:
         append = speech_append(
             session_identity, chunks, codec_tokens=codec_tokens, is_listen=is_listen
         )
         append.payload.data["speech_turn_start"] = speech_turn_start
         append.payload.data["ends_previous_turn"] = ends_previous_turn
+        append.payload.data["delegates"] = delegates
         hooks.append_batch([append])
     fresh_hooks = speech_hooks(open_runtime([]))
     fresh_hooks.open(session_identity, SimpleNamespace(params={}))
@@ -539,36 +545,5 @@ def test_speech_after_the_model_ends_its_turn_stays_in_that_turn_until_a_new_rep
     ]
     assert chunks[3].payload["is_speech_cut"] is True
     assert chunks[4].payload["pcm"] == fresh_chunks[0].payload["pcm"]
-
-
-def test_a_units_delegates_ride_its_own_voice_chunk_not_the_turn_end_it_closes() -> (
-    None
-):
-    """The client runs each task the model hands it once, from the unit that wrote it, and the end of the turn that unit closes carries none."""
-    hooks = speech_hooks(open_runtime([]))
-    session_identity = SessionIdentity("s")
-    hooks.open(session_identity, SimpleNamespace(params={}))
-    chunks: list[TimedChunk] = []
-    hooks.append_batch(
-        [
-            speech_append(
-                session_identity, chunks, codec_tokens=SPEAKING_TOKENS, is_listen=False
-            )
-        ]
-    )
-    append = speech_append(
-        session_identity,
-        chunks,
-        codec_tokens=SPEAKING_TOKENS,
-        is_listen=False,
-        delegates=["weather in Nanjing"],
-    )
-    append.payload.data["speech_turn_start"] = True
-    append.payload.data["ends_previous_turn"] = True
-
-    hooks.append_batch([append])
-
-    assert [
-        (chunk.turn, chunk.payload["end_of_turn"], chunk.payload["delegates"])
-        for chunk in chunks
-    ] == [(0, False, []), (0, True, []), (1, False, ["weather in Nanjing"])]
+    assert [chunk.payload["delegates"] for chunk in chunks[:4]] == [[]] * 4
+    assert chunks[4].payload["delegates"] == ["weather in Nanjing"]
