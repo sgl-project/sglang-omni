@@ -661,6 +661,9 @@ func TestNoPartialSessionRejectsTheFabricatedPartial(t *testing.T) {
 	t.Setenv("VOXTNEW_MAIN_SHA", "49f60636411e24ce4f7441878c9333d68e649a83")
 	t.Setenv("VOXTNEW_LATENCY_ALLOW_NO_PARTIAL", "1")
 	t.Setenv("VOXTNEW_LATENCY_SPEAK", "50ms")
+	if firstPartialWait != 5*time.Minute {
+		t.Fatalf("the no-partial wait is %v, want five minutes", firstPartialWait)
+	}
 	oldWait, oldAfter, oldLogf := firstPartialWait, latencyAfter, noPartialLogf
 	firstPartialWait = 200 * time.Millisecond
 	var a *sessionApp
@@ -743,20 +746,6 @@ func TestMacLatencyScriptRequiresMainSHA(t *testing.T) {
 	}
 	if !strings.Contains(string(script), `VOXTNEW_MAIN_SHA="${VOXTNEW_MAIN_SHA:?`) {
 		t.Fatal("the latency runner does not require an explicit source SHA")
-	}
-}
-
-func TestMacLatencyNoPartialLogMatchesWait(t *testing.T) {
-	source, err := os.ReadFile("mac_e2e_latency_test.go")
-	if err != nil {
-		t.Fatal(err)
-	}
-	production := strings.SplitN(string(source), "func TestLatencyResultJSON", 2)[0]
-	if !strings.Contains(production, "firstPartialWait = 5 * time.Minute") {
-		t.Fatal("the no-partial wait is no longer five minutes")
-	}
-	if !strings.Contains(production, "no live text before the wait elapsed") {
-		t.Fatal("the no-partial log does not match the configured wait")
 	}
 }
 
