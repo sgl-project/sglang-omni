@@ -324,6 +324,12 @@ def test_each_model_launches_exactly_its_default_on_drafts_and_only_on_cuda(
             False,
         ),
         ("/checkpoints/Qwen/Qwen3-ASR-1.7B", False),
+        # A fine-tune stored beside or inside the cached repo is not the model the draft was trained for.
+        ("/models/models--Qwen--Qwen3-ASR-1.7B/finetuned", False),
+        (
+            "/root/.cache/huggingface/hub/models--Qwen--Qwen3-ASR-1.7B/snapshots/7278e1e70fe206f11671096ffdd38061171dd6e5/finetuned",
+            False,
+        ),
     ],
 )
 def test_a_pinned_revision_or_cache_snapshot_serves_the_default_draft(

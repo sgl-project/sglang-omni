@@ -528,6 +528,8 @@ def patch_engine_dependencies(
         "resolve_device_spec",
         lambda device, gpu_id: f"cuda:{gpu_id or 0}",
     )
+    # The scheduler SGLang would build reserves two verify widths of the block-8 test draft.
+    monkeypatch.setattr(qwen3_asr_builder, "get_alloc_reserve_per_decode", lambda: 16)
 
     monkeypatch.setattr(
         qwen3_asr_builder.AutoTokenizer,
@@ -916,6 +918,84 @@ def test_qwen3_asr_async_decode_false_turns_speculative_overlap_off(
         builder.draft_checkpoint.cleanup()
     else:
         assert builder.infra_kwargs() == {}
+
+
+@pytest.mark.parametrize("with_draft", [False, True])
+@pytest.mark.parametrize("context_override", [{}, {"context_length": 1000}])
+def test_a_request_that_fits_the_context_without_a_draft_fits_with_its_reserve(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    with_draft: bool,
+    context_override: dict[str, int],
+) -> None:
+    """Under a draft, a transcription whose prompt and max_new_tokens filled the context was refused for the draft's reserve, while the same request served without one."""
+    monkeypatch.setattr(qwen3_asr_builder.current_platform, "is_cuda", lambda: True)
+    monkeypatch.setattr(
+        request_builders, "make_qwen3_asr_scheduler_adapters", lambda **kwargs: kwargs
+    )
+    write_dflash_checkpoint(tmp_path, non_causal=False)
+    builder = make_engine_builder()
+    request_context_length = context_override.get("context_length", 1636)
+    overrides: dict[str, object] = {"disable_cuda_graph": True, **context_override}
+    if with_draft:
+        overrides["speculative_algorithm"] = "DFLASH"
+        overrides["speculative_draft_model_path"] = str(tmp_path)
+    else:
+        pass
+
+    builder.adjust_overrides(overrides)
+
+    reserve_tokens = 16 if with_draft else 0
+    monkeypatch.setattr(
+        omni_scheduler, "get_alloc_reserve_per_decode", lambda: reserve_tokens
+    )
+    # The scheduler sets max_req_len to one token below the model context.
+    scheduler = SimpleNamespace(
+        draft_worker=object() if with_draft else None,
+        enable_plain_fallback=False,
+        max_req_len=builder.context_length - 1,
+    )
+    # The request builder admits a prompt plus max_new_tokens up to one token below its context.
+    full_context_request = SimpleNamespace(
+        origin_input_ids=[0] * 600,
+        sampling_params=SimpleNamespace(max_new_tokens=request_context_length - 601),
+    )
+    assert (
+        omni_scheduler.OmniScheduler.request_kv_capacity_error(
+            scheduler, full_context_request
+        )
+        is None
+    )
+    assert builder.make_adapters(object())["context_length"] == request_context_length
+    assert builder.context_length == request_context_length + reserve_tokens
+    if with_draft:
+        builder.draft_checkpoint.cleanup()
+    else:
+        pass
+
+
+def test_the_qwen3_asr_context_reserve_must_match_the_scheduler(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The reserve is sized before the server args resolve; a mismatch with what the scheduler later reserves would refuse full-context requests at runtime instead."""
+    monkeypatch.setattr(qwen3_asr_builder.current_platform, "is_cuda", lambda: True)
+    write_dflash_checkpoint(tmp_path, non_causal=False)
+    builder = make_engine_builder()
+    monkeypatch.setattr(builder, "log_memory_checkpoint", lambda checkpoint: None)
+    builder.adjust_overrides(
+        {
+            "disable_cuda_graph": True,
+            "speculative_algorithm": "DFLASH",
+            "speculative_draft_model_path": str(tmp_path),
+        }
+    )
+    builder.draft_checkpoint.cleanup()
+
+    monkeypatch.setattr(qwen3_asr_builder, "get_alloc_reserve_per_decode", lambda: 16)
+    builder.validate_after_model_setup(object(), object())
+    monkeypatch.setattr(qwen3_asr_builder, "get_alloc_reserve_per_decode", lambda: 24)
+    with pytest.raises(RuntimeError, match="16-token speculative reserve"):
+        builder.validate_after_model_setup(object(), object())
 
 
 @pytest.mark.parametrize("with_draft", [False, True])

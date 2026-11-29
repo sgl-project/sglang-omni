@@ -7,7 +7,6 @@ import os
 import shutil
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from pathlib import Path
 
 from sglang_omni.config.patch import ConfigPatch
 from sglang_omni.config.path import ConfigPath
@@ -20,6 +19,7 @@ from sglang_omni.mps.runtime import (
 )
 from sglang_omni.mps.state import MpsGpuPaths
 from sglang_omni.platforms import current_platform
+from sglang_omni.utils.checkpoint import names_hub_repo
 
 ProfileValue = int | float | str | list[int]
 
@@ -371,15 +371,11 @@ def decide_replica_profile(
 
     It applies when no source sizes or places the replicas, the pipeline sits on one idle GPU of the measured model, and MPS can start there: no state left by an earlier run blocks a new launch from joining the GPU's daemon.
     """
-    model_path_parts = Path(config.model_path).parts
     candidates = [
         profile
         for profile in REPLICA_PROFILES
         if profile.config_cls == type(config).__name__
-        and (
-            profile.model_path == config.model_path.partition("@")[0]
-            or "models--" + profile.model_path.replace("/", "--") in model_path_parts
-        )
+        and names_hub_repo(config.model_path, profile.model_path)
     ]
     if not candidates:
         return ReplicaProfileDecision(profile=None, writes={}, message=None)
