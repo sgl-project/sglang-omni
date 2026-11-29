@@ -27,11 +27,21 @@ from benchmarks.dataset.stt_benchmark import (
     load_stt_benchmark_samples,
 )
 from benchmarks.tasks.asr import ASR_LANGUAGES
+from benchmarks.tasks.transcribe_diarize import (
+    AISHELL4_REPO_ID,
+    GOOGLETIME_REPO_ID,
+    LONG_AUDIO_MAX_NEW_TOKENS,
+    MOVIES800_REPO_ID,
+    REQUEST_TIMEOUT_S,
+    Movies800Sample,
+    load_movies800_samples,
+)
 
 LIBRISPEECH_DATASET_ID = "openslr/librispeech_asr"
 LIBRISPEECH_DATASET_REVISION = "71cacbfb7e2354c4226d01e70d77d5fca3d04ba1"
 
-AsrLoader = Literal["seedtts", "stt", "longform"]
+AsrLoader = Literal["seedtts", "stt", "longform", "transcribe_diarize"]
+TRANSCRIBE_DIARIZE_SPLIT = "validation"
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -56,17 +66,21 @@ class Benchmark:
     concurrency: tuple[int, ...] = (1, 2, 4, 8, 16, 32, 64)
     repeats: int = 3
     warmup: int = 0
+    # note (wilsonzheng0327): the token budget and timeout a benchmark sends when the run names none; None leaves them to the server and the family.
+    max_tokens: int | None = None
+    timeout_s: int | None = None
 
 
 @dataclass(kw_only=True)
 class LoadedSamples:
-    samples: list[SampleInput]
+    samples: list[SampleInput] | list[Movies800Sample]
     unique_count: int
     dataset_id: str
     revision: str | None
-    language: str
+    # note (wilsonzheng0327): None sends no language, which only the transcribe-diarize benchmarks allow.
+    language: str | None
     # note (wilsonzheng0327): one input outside the measured set, for warming a cold server up.
-    extra_sample: SampleInput | None
+    extra_sample: SampleInput | Movies800Sample | None
 
 
 def stt_benchmark(
@@ -161,6 +175,30 @@ BENCHMARKS: dict[str, Benchmark] = {
             )
             for name, config in ASR_LONGFORM_DATASETS.items()
         ),
+        # note (wilsonzheng0327): the MOSS-Transcribe-Diarize sets are private and unpinned; a full load is still checked against its row count.
+        *(
+            Benchmark(
+                id=f"asr/{name}",
+                family="asr",
+                dataset=DatasetSpec(
+                    loader="transcribe_diarize",
+                    source=source,
+                    revision=None,
+                    split=TRANSCRIBE_DIARIZE_SPLIT,
+                    expected_sample_count=expected_sample_count,
+                    fingerprint_namespace=f"transcribe-diarize-{name}",
+                ),
+                concurrency=(16,),
+                repeats=1,
+                max_tokens=max_tokens,
+                timeout_s=REQUEST_TIMEOUT_S,
+            )
+            for name, source, expected_sample_count, max_tokens in (
+                ("movies800times", MOVIES800_REPO_ID, 800, None),
+                ("aishell4-long", AISHELL4_REPO_ID, 20, LONG_AUDIO_MAX_NEW_TOKENS),
+                ("googletime", GOOGLETIME_REPO_ID, 25, LONG_AUDIO_MAX_NEW_TOKENS),
+            )
+        ),
     )
 }
 
@@ -196,12 +234,57 @@ def check_sample_count(
         pass
 
 
+def load_transcribe_diarize_samples(
+    benchmark: Benchmark, options: RunOptions
+) -> LoadedSamples:
+    """One clip per row, each with its speaker-and-timestamp reference; every row is a distinct input."""
+    spec = benchmark.dataset
+    if options.subset is not None or options.revision is not None:
+        raise ValueError(f"{benchmark.id} takes no --subset or --revision")
+    else:
+        pass
+    source = options.dataset_source or spec.source
+    split = options.split or spec.split
+    needs_extra = options.cache == "cold" and options.max_samples is not None
+    limit = options.max_samples + 1 if needs_extra else options.max_samples
+    is_full_pinned_load = (
+        options.max_samples is None and source == spec.source and split == spec.split
+    )
+    selected = load_movies800_samples(
+        repo_id=source,
+        split=split,
+        audio_column="audio",
+        expected_column="transcription",
+        max_samples=limit,
+        expected_sample_count=(
+            spec.expected_sample_count if is_full_pinned_load else None
+        ),
+    )
+    if needs_extra and len(selected) > options.max_samples:
+        samples, extra_sample = (
+            selected[: options.max_samples],
+            selected[options.max_samples],
+        )
+    else:
+        samples, extra_sample = selected, None
+    return LoadedSamples(
+        samples=samples,
+        unique_count=len({sample.audio_path for sample in samples}),
+        dataset_id=source,
+        revision=None,
+        language=options.language,
+        extra_sample=extra_sample,
+    )
+
+
 def load_samples(benchmark: Benchmark, options: RunOptions) -> LoadedSamples:
     """Load the samples a run measures, as the options select them."""
     spec = benchmark.dataset
     source = options.dataset_source or spec.source
     language = options.language or spec.language
-    if language is None:
+    if spec.loader == "transcribe_diarize":
+        return load_transcribe_diarize_samples(benchmark, options)
+    elif language is None:
         raise ValueError(f"{benchmark.id} needs --language")
     elif language not in ASR_LANGUAGES:
         raise ValueError(f"--language must be one of {ASR_LANGUAGES}, got {language!r}")

@@ -17,24 +17,21 @@ from pydantic import JsonValue
 from benchmarks.benchmarker import run as benchmark_run
 from benchmarks.benchmarker.data import RequestResult
 from benchmarks.benchmarker.options import RunOptions
-from benchmarks.benchmarker.registry import LoadedSamples
+from benchmarks.benchmarker.registry import BENCHMARKS, LoadedSamples
 from benchmarks.benchmarker.results import (
     InputCounts,
+    RepeatResult,
     Results,
+    Speed,
     aggregate_repeats,
     write_results,
 )
 from benchmarks.dataset.seedtts import SampleInput
 from benchmarks.eval import speculative_omni, speculative_sweep, speculative_workloads
-from benchmarks.eval.benchmark_asr_transcribe_diarize import (
-    RESULTS_FILE,
-    SPEED_RESULTS_FILE,
-)
 from benchmarks.eval.speculative_sweep import parse_args, write_side_configs
 from benchmarks.eval.speculative_workloads import (
     WORKLOADS,
     LoadSettings,
-    TranscribeDiarizeWorkload,
     measure_asr,
     measure_transcribe_diarize,
 )
@@ -556,6 +553,7 @@ async def test_scoring_skips_do_not_fail_a_successful_http_sweep(
             result, repeat_records = await benchmark_run.measure_asr_repeat(
                 loaded,
                 options,
+                benchmark=BENCHMARKS["asr/seedtts-en"],
                 model="test-asr",
                 concurrency=1,
                 warmup=0,
@@ -648,48 +646,49 @@ def test_missing_results_and_request_errors_are_not_scoring_skips() -> None:
     assert report["speed"]["failed_requests"] == 2
 
 
-def test_meeting_throughput_comes_from_the_wall_clock_not_the_rounded_rate(
+def test_meeting_sweep_reads_each_load_from_the_new_results(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """The client rounds throughput_qps to 3 decimals, so two aishell4_long runs 0.4% apart both read 0.028 requests/s."""
-    wall_clocks_s = iter([716.0, 719.0])
+    """One run per concurrency, warmed up at its own size; throughput, CER and DER are the mean over its repeats."""
+    commands: list[list[str]] = []
 
     def write_client_files(command: list[str], log_path: Path, *, check: bool) -> None:
-        run_dir = Path(command[command.index("--output-dir") + 1])
-        run_dir.mkdir()
-        (run_dir / SPEED_RESULTS_FILE).write_text(
-            json.dumps(
-                {
-                    "config": {"wall_clock_s": next(wall_clocks_s)},
-                    "speed": {
-                        "total_requests": 20,
-                        "completed_requests": 20,
-                        "failed_requests": 0,
-                        "throughput_qps": 0.028,
-                        "latency_p95_s": 43.5,
-                    },
-                }
+        commands.append(command)
+        repeats = [
+            RepeatResult(
+                repeat=index,
+                wall_s=wall_s,
+                requests=20,
+                failed=0,
+                rejected=0,
+                scored=20,
+                skipped=0,
+                max_token_hits=0,
+                finish_reason_observed=None,
+                speed=Speed(throughput_rps=20 / wall_s),
+                accuracy={"cer": 0.1395, "der": 0.0999},
             )
-        )
-        (run_dir / RESULTS_FILE).write_text(
-            json.dumps(
-                {
-                    "diarization_metrics": {
-                        "cer": 0.1395,
-                        "speaker_timestamp_der": 0.0999,
-                    }
-                }
-            )
+            for index, wall_s in enumerate([716.0, 719.0], start=1)
+        ]
+        write_results(
+            Results(
+                benchmark="asr/aishell4-long",
+                provenance={},
+                options={},
+                inputs=InputCounts(sent=20, unique=20),
+                loads=[aggregate_repeats(4, repeats)],
+            ),
+            Path(command[command.index("--output-dir") + 1]),
         )
 
     monkeypatch.setattr(speculative_workloads, "run_client", write_client_files)
 
     [measurement] = measure_transcribe_diarize(
-        TranscribeDiarizeWorkload(dataset="aishell4_long"),
+        WORKLOADS["aishell4-long"],
         LoadSettings(
-            concurrencies=[1],
+            concurrencies=[4],
             repeats=2,
-            warmup=False,
+            warmup=True,
             max_samples=None,
             client_arguments=[],
         ),
@@ -698,6 +697,11 @@ def test_meeting_throughput_comes_from_the_wall_clock_not_the_rounded_rate(
         leg_dir=tmp_path,
     )
 
+    [command] = commands
+    assert command[:3] == ["benchmarks", "run", "asr/aishell4-long"]
+    assert command[command.index("--concurrency") + 1] == "4"
+    assert command[command.index("--repeats") + 1] == "2"
+    assert command[command.index("--warmup") + 1] == "4"
     assert measurement.throughput_requests_per_s == pytest.approx(
         (20 / 716.0 + 20 / 719.0) / 2
     )
@@ -772,16 +776,6 @@ def test_only_tts_workloads_accept_evaluator_options(
             "0",
             [*REQUIRED, "--", "--base-url=http://127.0.0.1:8000"],
             id="client-base-url-equals",
-        ),
-        pytest.param(
-            "0",
-            [*REQUIRED, "--", "--reuse-asr-results", "/tmp/old-asr.json"],
-            id="client-reused-results",
-        ),
-        pytest.param(
-            "0",
-            [*REQUIRED, "--", "--reuse", "/tmp/old-asr.json"],
-            id="client-reused-results-abbreviation",
         ),
         pytest.param("0", [*REQUIRED, "--concurrencies", "0"], id="zero-concurrency"),
         pytest.param("0", [*REQUIRED, "--concurrencies", "1,1"], id="duplicate-load"),

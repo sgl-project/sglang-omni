@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import hashlib
+import json
 import logging
 import os
 import socket
@@ -32,6 +33,7 @@ from benchmarks.benchmarker.registry import (
     load_samples,
 )
 from benchmarks.benchmarker.results import (
+    RAW_OUTPUTS_FILE,
     REQUESTS_FILE,
     Distribution,
     InputCounts,
@@ -57,21 +59,39 @@ from benchmarks.tasks.asr import (
     build_asr_eval_results,
     run_asr_transcription,
 )
+from benchmarks.tasks.transcribe_diarize import (
+    Movies800Sample,
+    build_evaluation_payload,
+    run_eval,
+)
 
 logger = logging.getLogger(__name__)
 
 PORT_RELEASE_TIMEOUT_S = 120
 
 
-def evaluation_input_sha256(samples: list[SampleInput], *, namespace: str) -> str:
+def evaluation_input_sha256(
+    samples: list[SampleInput] | list[Movies800Sample], *, namespace: str
+) -> str:
     """Fingerprint the exact evaluation input: ids, texts, and audio bytes."""
     digest = hashlib.sha256(f"{namespace}-evaluation-input-v1\0".encode())
     for sample in samples:
-        for value in (sample.sample_id, sample.ref_text, sample.target_text):
+        if isinstance(sample, Movies800Sample):
+            texts, audio_path = (
+                sample.sample_id,
+                sample.expected_text,
+            ), sample.audio_path
+        else:
+            texts, audio_path = (
+                sample.sample_id,
+                sample.ref_text,
+                sample.target_text,
+            ), sample.ref_audio
+        for value in texts:
             encoded = value.encode()
             digest.update(len(encoded).to_bytes(8, "big"))
             digest.update(encoded)
-        with open(sample.ref_audio, "rb") as audio:
+        with open(audio_path, "rb") as audio:
             size = os.fstat(audio.fileno()).st_size
             digest.update(size.to_bytes(8, "big"))
             while chunk := audio.read(1024 * 1024):
@@ -141,7 +161,12 @@ def served_model(options: RunOptions) -> str:
 
 @contextmanager
 def managed_server(
-    options: RunOptions, model: str, output_dir: Path, *, is_active: bool
+    options: RunOptions,
+    model: str,
+    output_dir: Path,
+    *,
+    is_active: bool,
+    max_running_requests: int | None = None,
 ) -> Iterator[None]:
     """Serve the model from --serve-config for the duration, or do nothing."""
     if is_active:
@@ -162,6 +187,9 @@ def managed_server(
             host=address.hostname,
             log_file=output_dir / f"server_{log_index}.log",
             server_config=options.serve_config,
+            max_running_requests=max_running_requests,
+            # note (wilsonzheng0327): the transcribe-diarize script sized the CUDA graph batch to its slots; None for the others keeps their config's.
+            cuda_graph_max_bs=max_running_requests,
             timeout=options.server_timeout_s,
             # note (wilsonzheng0327): waiting for the release also ends every other process on the GPU.
             wait_for_gpu_release=False,
@@ -171,16 +199,44 @@ def managed_server(
         yield
 
 
+def is_transcribe_diarize(benchmark: Benchmark) -> bool:
+    return benchmark.dataset.loader == "transcribe_diarize"
+
+
+def server_slots(benchmark: Benchmark, concurrencies: list[int]) -> int | None:
+    """max_running_requests and cuda_graph_max_bs for a server this run starts: a transcribe-diarize server gets one slot per client slot, as its script gave it; others keep their config's."""
+    return max(concurrencies) if is_transcribe_diarize(benchmark) else None
+
+
 async def transcribe(
-    samples: list[SampleInput],
+    samples: list[SampleInput] | list[Movies800Sample],
     options: RunOptions,
     *,
+    benchmark: Benchmark,
     model: str,
-    language: str,
+    language: str | None,
     concurrency: int,
     warmup: int,
     session: aiohttp.ClientSession | None = None,
 ) -> tuple[list[RequestResult], float]:
+    """Send the samples once at one concurrency; the benchmark decides the request and its defaults."""
+    if is_transcribe_diarize(benchmark):
+        # note (wilsonzheng0327): this client opens its own connections per pass, as its script did.
+        return await run_eval(
+            samples,
+            base_url=options.base_url,
+            model_path=model,
+            language=language,
+            concurrency=concurrency,
+            warmup=warmup,
+            request_rate=options.request_rate or float("inf"),
+            disable_tqdm=not options.progress,
+            request_timeout_s=options.timeout_s or benchmark.timeout_s,
+            max_new_tokens=options.max_tokens or benchmark.max_tokens,
+            stream=options.stream,
+        )
+    else:
+        pass
     address = urlsplit(options.base_url)
     return await run_asr_transcription(
         samples,
@@ -231,11 +287,13 @@ async def measure_asr_repeat(
     loaded: LoadedSamples,
     options: RunOptions,
     *,
+    benchmark: Benchmark,
     model: str,
     concurrency: int,
     warmup: int,
     repeat: int,
     session: aiohttp.ClientSession | None = None,
+    output_dir: Path | None = None,
 ) -> tuple[RepeatResult, list[dict[str, JsonValue]]]:
     """One timed pass at one concurrency, scored, with its per-request records."""
     monitor = (
@@ -261,6 +319,7 @@ async def measure_asr_repeat(
         outputs, wall_clock_s = await transcribe(
             loaded.samples,
             options,
+            benchmark=benchmark,
             model=model,
             language=loaded.language,
             concurrency=concurrency,
@@ -275,6 +334,53 @@ async def measure_asr_repeat(
             else {"available": False, "error": "resource monitoring disabled"}
         )
         utilization = sampler.stop().to_dict() if sampler is not None else None
+    if output_dir is not None and repeat > 0:
+        # note (wilsonzheng0327): replies are saved before they are scored, so a scoring failure after an hour of long audio loses none of them.
+        with open(output_dir / RAW_OUTPUTS_FILE, "a", encoding="utf-8") as raw_file:
+            for output in outputs:
+                raw_file.write(
+                    json.dumps(
+                        {
+                            "concurrency": concurrency,
+                            "repeat": repeat,
+                            **dataclasses.asdict(output),
+                        },
+                        ensure_ascii=False,
+                        default=str,
+                    )
+                    + "\n"
+                )
+    else:
+        pass
+    score = score_transcribe_diarize if is_transcribe_diarize(benchmark) else score_asr
+    return score(
+        loaded,
+        outputs,
+        wall_clock_s,
+        benchmark=benchmark,
+        model=model,
+        concurrency=concurrency,
+        repeat=repeat,
+        workers=worker_delta(before, after),
+        resources=resources,
+        utilization=utilization,
+    )
+
+
+def score_asr(
+    loaded: LoadedSamples,
+    outputs: list[RequestResult],
+    wall_clock_s: float,
+    *,
+    benchmark: Benchmark,
+    model: str,
+    concurrency: int,
+    repeat: int,
+    workers: dict[str, int | dict[str, int]],
+    resources: dict[str, JsonValue],
+    utilization: dict[str, JsonValue] | None,
+) -> tuple[RepeatResult, list[dict[str, JsonValue]]]:
+    """Score one pass of a single-speaker benchmark: corpus WER or CER, with its per-request records."""
     report = build_asr_eval_results(
         loaded.samples,
         outputs,
@@ -314,7 +420,7 @@ async def measure_asr_repeat(
             error_rate: summary["corpus_wer"] if is_scored else None,
             "per_sample_max": summary["wer_per_sample_max"] if is_scored else None,
         },
-        workers=worker_delta(before, after),
+        workers=workers,
         resources=resources,
         utilization=utilization,
         details={"summary": summary, "speed": speed},
@@ -328,6 +434,106 @@ async def measure_asr_repeat(
                 "repeat": repeat,
                 **record,
                 "status": request_status(record, output),
+                "http_status": output.http_status if output is not None else None,
+                "finish_reason": (
+                    output.finish_reason if output is not None else FinishReason.UNKNOWN
+                ).value,
+            }
+        )
+    return result, records
+
+
+def score_transcribe_diarize(
+    loaded: LoadedSamples,
+    outputs: list[RequestResult],
+    wall_clock_s: float,
+    *,
+    benchmark: Benchmark,
+    model: str,
+    concurrency: int,
+    repeat: int,
+    workers: dict[str, int | dict[str, int]],
+    resources: dict[str, JsonValue],
+    utilization: dict[str, JsonValue] | None,
+) -> tuple[RepeatResult, list[dict[str, JsonValue]]]:
+    """Score one pass of a transcribe-diarize benchmark: CER, cpCER and speaker-timestamp DER."""
+    payload = build_evaluation_payload(
+        samples=loaded.samples,
+        outputs=outputs,
+        wall_clock_s=wall_clock_s,
+        model_path=model,
+        concurrency=concurrency,
+        repo_id=loaded.dataset_id,
+        split=benchmark.dataset.split,
+        # note (wilsonzheng0327): the script's dataset names, which the config block of details keeps.
+        dataset=benchmark.id.partition("/")[2].replace("-", "_"),
+    )
+    summary, speed = payload["summary"], payload["speed"]
+    metrics = payload["diarization_metrics"]
+    result_by_id = {output.request_id: output for output in outputs}
+    rejected = sum(output.is_rejected for output in outputs)
+    failed = speed["failed_requests"] - rejected
+    is_transcribed = summary["evaluated"] > 0
+    result = RepeatResult(
+        repeat=repeat,
+        wall_s=wall_clock_s,
+        requests=summary["total_samples"],
+        failed=failed,
+        rejected=rejected,
+        scored=summary["evaluated"],
+        skipped=summary["total_samples"] - summary["evaluated"] - failed - rejected,
+        max_token_hits=sum(
+            output.finish_reason is FinishReason.LENGTH for output in outputs
+        ),
+        finish_reason_observed=None,
+        speed=Speed(
+            # note (wilsonzheng0327): the speed block rounds throughput_qps to 3 decimals, which hides a 1% gap at the 0.03 requests/s of a long-audio load.
+            throughput_rps=(
+                speed["completed_requests"] / wall_clock_s if wall_clock_s > 0 else 0.0
+            ),
+            latency_s=distribution(speed, "latency", has_values=is_transcribed),
+            first_output_s=distribution(speed, "text_ttft"),
+            inter_chunk_s=distribution(speed, "inter_chunk"),
+            rtf=distribution(speed, "rtf", has_values=speed.get("rtf_p95") is not None),
+            rtfx=speed.get("audio_throughput_s_per_s"),
+        ),
+        # note (wilsonzheng0327): cer is the primary figure; der is the speaker-timestamp DER.
+        accuracy={
+            "cer": metrics.get("cer"),
+            "cp_cer": metrics.get("cp_cer"),
+            "cer_no_spk": metrics.get("cer_no_spk"),
+            "delta_cer": metrics.get("delta_cer"),
+            "der": metrics.get("speaker_timestamp_der"),
+        },
+        workers=workers,
+        resources=resources,
+        utilization=utilization,
+        details={
+            name: payload[name]
+            for name in (
+                "config",
+                "summary",
+                "speed",
+                "diarization_metrics",
+                "diarization_metrics_percent",
+            )
+        },
+    )
+    records = []
+    for record in payload["per_sample"]:
+        output = result_by_id.get(record["id"])
+        if output is not None and output.is_rejected:
+            status = "rejected"
+        elif output is None or not output.is_success:
+            status = "failed"
+        else:
+            status = "ok"
+        records.append(
+            {
+                "concurrency": concurrency,
+                "repeat": repeat,
+                **record,
+                "status": status,
                 "http_status": output.http_status if output is not None else None,
                 "finish_reason": (
                     output.finish_reason if output is not None else FinishReason.UNKNOWN
@@ -367,6 +573,7 @@ async def measure_loads(
                 await transcribe(
                     loaded.samples,
                     options,
+                    benchmark=benchmark,
                     model=model,
                     language=loaded.language,
                     concurrency=concurrency,
@@ -377,12 +584,19 @@ async def measure_loads(
                 pass
             repeats: list[RepeatResult] = []
             for repeat in range(1, repeat_count + 1):
-                with managed_server(options, model, output_dir, is_active=is_cold):
+                with managed_server(
+                    options,
+                    model,
+                    output_dir,
+                    is_active=is_cold,
+                    max_running_requests=server_slots(benchmark, [concurrency]),
+                ):
                     if is_cold and warmup > 0:
                         # note (wilsonzheng0327): a cold run warms up on an input outside the measured set, so graphs compile while the caches stay empty for what is timed.
                         await transcribe(
                             [loaded.extra_sample] * warmup,
                             options,
+                            benchmark=benchmark,
                             model=model,
                             language=loaded.language,
                             concurrency=concurrency,
@@ -393,11 +607,13 @@ async def measure_loads(
                     result, repeat_records = await measure_asr_repeat(
                         loaded,
                         options,
+                        benchmark=benchmark,
                         model=model,
                         concurrency=concurrency,
                         warmup=0 if is_cold else warmup,
                         repeat=repeat,
                         session=session,
+                        output_dir=output_dir,
                     )
                 repeats.append(result)
                 keep_records(repeat_records)
@@ -413,10 +629,17 @@ async def measure_loads(
                 run_id = f"asrbench-c{concurrency}-{int(time.time())}"
 
                 async def profiled_pass() -> dict[str, JsonValue]:
-                    with managed_server(options, model, output_dir, is_active=is_cold):
+                    with managed_server(
+                        options,
+                        model,
+                        output_dir,
+                        is_active=is_cold,
+                        max_running_requests=server_slots(benchmark, [concurrency]),
+                    ):
                         result, _ = await measure_asr_repeat(
                             loaded,
                             options,
+                            benchmark=benchmark,
                             model=model,
                             concurrency=concurrency,
                             warmup=0,
@@ -451,7 +674,7 @@ def repeat_line(concurrency: int, result: RepeatResult) -> str:
     error_rate, corpus_error = next(iter(result.accuracy.items()))
     line = (
         f"[conc={concurrency} rep={result.repeat}] wall={result.wall_s:.3f}s "
-        f"thrpt={result.speed.throughput_rps:.3f}/s rtfx={result.speed.rtfx:.3f} "
+        f"thrpt={result.speed.throughput_rps:.3f}/s rtfx={metric(result.speed.rtfx, 3)} "
         f"lat_mean={metric(latency.mean, 3, 's')} lat_p95={metric(latency.p95, 3, 's')} "
         f"rtf_mean={metric(rtf.mean, 4)} "
     )
@@ -525,6 +748,18 @@ def run(benchmark_id: str, options: RunOptions) -> Results:
         )
     elif options.cache == "cold" and options.serve_config is None:
         raise ValueError("--cache cold restarts the server, so it needs --serve-config")
+    elif not is_transcribe_diarize(benchmark) and (
+        options.request_rate is not None or options.max_tokens is not None
+    ):
+        raise ValueError(
+            f"{benchmark_id} takes no --request-rate or --max-tokens yet; the transcribe-diarize benchmarks do"
+        )
+    elif is_transcribe_diarize(benchmark) and (
+        options.inputs is not None or options.asr.fallback_percentage
+    ):
+        raise ValueError(
+            f"{benchmark_id} takes no --inputs or --fallback-percentage: every row is its own clip, and its request has no fallback"
+        )
     else:
         pass
     loaded = load_samples(benchmark, options)
@@ -544,6 +779,7 @@ def run(benchmark_id: str, options: RunOptions) -> Results:
         "%Y%m%d-%H%M%S"
     )
     output_dir.mkdir(parents=True, exist_ok=True)
+    (output_dir / RAW_OUTPUTS_FILE).unlink(missing_ok=True)
     counts = InputCounts(sent=len(loaded.samples), unique=loaded.unique_count)
     print(
         f"{benchmark_id}: {counts.sent} requests per pass over {counts.unique} distinct inputs "
@@ -564,7 +800,13 @@ def run(benchmark_id: str, options: RunOptions) -> Results:
 
     async def measure() -> None:
         is_one_server = options.serve_config is not None and options.cache != "cold"
-        with managed_server(options, model, output_dir, is_active=is_one_server):
+        with managed_server(
+            options,
+            model,
+            output_dir,
+            is_active=is_one_server,
+            max_running_requests=server_slots(benchmark, concurrencies),
+        ):
             await measure_loads(
                 benchmark,
                 loaded,
@@ -600,6 +842,9 @@ def run(benchmark_id: str, options: RunOptions) -> Results:
             concurrency=concurrencies,
             repeats=repeat_count,
             warmup=warmup,
+            # note (wilsonzheng0327): what a request carried, the benchmark's own default included.
+            max_tokens=options.max_tokens or benchmark.max_tokens,
+            timeout_s=options.timeout_s or benchmark.timeout_s,
             output_dir=None,
         )
         finished = sum(len(load.repeats) for load in loads)

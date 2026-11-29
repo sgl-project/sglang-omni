@@ -11,7 +11,7 @@ import pytest
 from benchmarks import runtime_metrics
 from benchmarks.benchmarker import run as benchmark_run
 from benchmarks.benchmarker.options import RunOptions
-from benchmarks.benchmarker.registry import LoadedSamples
+from benchmarks.benchmarker.registry import BENCHMARKS, LoadedSamples
 from benchmarks.runtime_metrics import (
     ResourceMonitor,
     ResourceSample,
@@ -301,6 +301,7 @@ async def test_asr_repeat_stops_resource_monitor_when_request_fails(
         await benchmark_run.measure_asr_repeat(
             loaded,
             RunOptions(monitor_utilization=True),
+            benchmark=BENCHMARKS["asr/seedtts-en"],
             model="model",
             concurrency=1,
             warmup=0,

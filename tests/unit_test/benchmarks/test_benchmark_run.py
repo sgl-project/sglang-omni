@@ -4,16 +4,19 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
 
+from benchmarks.benchmarker import registry
 from benchmarks.benchmarker import run as benchmark_run
 from benchmarks.benchmarker.data import RequestResult, is_capacity_rejection
 from benchmarks.benchmarker.options import RunOptions
 from benchmarks.benchmarker.registry import BENCHMARKS, LoadedSamples
 from benchmarks.benchmarker.results import (
+    RAW_OUTPUTS_FILE,
     REQUESTS_FILE,
     Distribution,
     LoadResult,
@@ -23,6 +26,7 @@ from benchmarks.benchmarker.results import (
     read_results,
 )
 from benchmarks.dataset.seedtts import SampleInput
+from benchmarks.tasks.transcribe_diarize import Movies800Sample
 
 
 def make_repeat_result(repeat: int, median: float | None) -> RepeatResult:
@@ -76,7 +80,16 @@ def test_profiled_pass_is_an_extra_repeat_outside_the_aggregate(
     measured_repeats: list[int] = []
 
     async def fake_measure_asr_repeat(
-        loaded, options, *, model, concurrency, warmup, repeat, session=None
+        loaded,
+        options,
+        *,
+        benchmark,
+        model,
+        concurrency,
+        warmup,
+        repeat,
+        session=None,
+        output_dir=None,
     ):
         measured_repeats.append(repeat)
         return make_repeat_result(repeat, 0.4), []
@@ -171,7 +184,15 @@ def test_cache_state_decides_what_the_server_sees_before_a_timed_pass(
     extra = SampleInput("extra", "text", "extra.wav", "text")
 
     async def fake_transcribe(
-        samples, options, *, model, language, concurrency, warmup, session=None
+        samples,
+        options,
+        *,
+        benchmark,
+        model,
+        language,
+        concurrency,
+        warmup,
+        session=None,
     ):
         names = ",".join(sample.sample_id for sample in samples)
         sessions.setdefault(concurrency, set()).add(session)
@@ -179,14 +200,25 @@ def test_cache_state_decides_what_the_server_sees_before_a_timed_pass(
         return [], 1.0
 
     async def fake_measure_asr_repeat(
-        loaded, options, *, model, concurrency, warmup, repeat, session=None
+        loaded,
+        options,
+        *,
+        benchmark,
+        model,
+        concurrency,
+        warmup,
+        repeat,
+        session=None,
+        output_dir=None,
     ):
         sessions.setdefault(concurrency, set()).add(session)
         events.append(f"c{concurrency} timed warmup={warmup}")
         return make_repeat_result(repeat, 0.4), []
 
     @contextmanager
-    def fake_managed_server(options, model, output_dir, *, is_active):
+    def fake_managed_server(
+        options, model, output_dir, *, is_active, max_running_requests=None
+    ):
         if is_active:
             events.append("start")
             yield
@@ -240,7 +272,16 @@ def test_a_run_that_stops_early_keeps_its_finished_repeats_marked_partial(
     sample = SampleInput("clip", "text", "clip.wav", "text")
 
     async def fake_measure_asr_repeat(
-        loaded, options, *, model, concurrency, warmup, repeat, session=None
+        loaded,
+        options,
+        *,
+        benchmark,
+        model,
+        concurrency,
+        warmup,
+        repeat,
+        session=None,
+        output_dir=None,
     ):
         if (concurrency, repeat) == (4, 2):
             raise RuntimeError("server went away")
@@ -384,3 +425,234 @@ def test_a_load_sums_its_counts_over_repeats() -> None:
     unreported = repeats[0].model_copy(update={"finish_reason_observed": None})
     assert aggregate_repeats(1, [unreported, repeats[1]]).finish_reason_observed is None
     assert not any(name.startswith(("failed", "rejected")) for name in load.aggregate)
+
+
+@pytest.mark.parametrize(
+    ("benchmark_id", "max_tokens", "expected_sample_count"),
+    [
+        ("asr/movies800times", None, 800),
+        ("asr/aishell4-long", 65536, 20),
+        ("asr/googletime", 65536, 25),
+    ],
+)
+def test_transcribe_diarize_presets(
+    monkeypatch: pytest.MonkeyPatch,
+    benchmark_id: str,
+    max_tokens: int | None,
+    expected_sample_count: int,
+) -> None:
+    """A 65536-token budget on movies800times let short clips loop for over a minute, so only the long-meeting sets send one; a full load checks its row count and a subset does not."""
+    benchmark = BENCHMARKS[benchmark_id]
+    assert benchmark.max_tokens == max_tokens
+    assert benchmark.timeout_s == 1800
+    assert (benchmark.concurrency, benchmark.repeats, benchmark.warmup) == ((16,), 1, 0)
+    loads: list[dict[str, object]] = []
+
+    def fake_load_movies800_samples(**settings: object) -> list[object]:
+        loads.append(settings)
+        return []
+
+    monkeypatch.setattr(registry, "load_movies800_samples", fake_load_movies800_samples)
+    registry.load_samples(benchmark, RunOptions())
+    registry.load_samples(benchmark, RunOptions(max_samples=4))
+    assert [load["expected_sample_count"] for load in loads] == [
+        expected_sample_count,
+        None,
+    ]
+    assert loads[0]["repo_id"] == benchmark.dataset.source
+
+
+def test_transcribe_diarize_score_counts_add_up_and_keeps_unrounded_throughput() -> (
+    None
+):
+    """Every request lands under exactly one count, and throughput is completed over wall clock, not the 3-decimal rate of the speed block."""
+    samples = [
+        Movies800Sample(f"clip-{index}", f"clip-{index}.wav", "[0.00][S01]hello[1.00]")
+        for index in range(3)
+    ]
+    outputs = [
+        RequestResult(
+            request_id="clip-0",
+            text="[0.00][S01]hello[1.00]",
+            is_success=True,
+            latency_s=40.0,
+            audio_duration_s=60.0,
+            rtf=40.0 / 60.0,
+            http_status=200,
+        ),
+        RequestResult(request_id="clip-1", error="HTTP 500: boom", http_status=500),
+        RequestResult(
+            request_id="clip-2",
+            error="HTTP 429: busy",
+            http_status=429,
+            is_rejected=True,
+        ),
+    ]
+    result, records = benchmark_run.score_transcribe_diarize(
+        LoadedSamples(
+            samples=samples,
+            unique_count=3,
+            dataset_id="zhaochenyang20/AISHELL4",
+            revision=None,
+            language=None,
+            extra_sample=None,
+        ),
+        outputs,
+        716.0,
+        benchmark=BENCHMARKS["asr/aishell4-long"],
+        model="model",
+        concurrency=1,
+        repeat=1,
+        workers={},
+        resources={},
+        utilization=None,
+    )
+    assert (result.requests, result.scored, result.failed, result.rejected) == (
+        3,
+        1,
+        1,
+        1,
+    )
+    assert result.skipped == 0
+    assert result.speed.throughput_rps == pytest.approx(1 / 716.0)
+    assert result.details["speed"]["throughput_qps"] == 0.001
+    assert result.accuracy["cer"] == 0.0
+    assert set(result.accuracy) == {"cer", "cp_cer", "cer_no_spk", "delta_cer", "der"}
+    assert [record["status"] for record in records] == ["ok", "failed", "rejected"]
+
+
+def test_replies_are_saved_before_they_are_scored(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A scoring failure after a long pass must not lose the replies."""
+
+    async def fake_transcribe(samples, options, **settings):
+        return [RequestResult(request_id="clip-0", text="hello", is_success=True)], 1.0
+
+    def failing_score(*arguments, **settings):
+        raise RuntimeError("scoring failed")
+
+    monkeypatch.setattr(benchmark_run, "transcribe", fake_transcribe)
+    monkeypatch.setattr(benchmark_run, "score_transcribe_diarize", failing_score)
+    monkeypatch.setattr(benchmark_run, "fetch_worker_snapshot", lambda base_url: None)
+    with pytest.raises(RuntimeError, match="scoring failed"):
+        asyncio.run(
+            benchmark_run.measure_asr_repeat(
+                LoadedSamples(
+                    samples=[Movies800Sample("clip-0", "clip-0.wav", "hello")],
+                    unique_count=1,
+                    dataset_id="example",
+                    revision=None,
+                    language=None,
+                    extra_sample=None,
+                ),
+                RunOptions(monitor=False),
+                benchmark=BENCHMARKS["asr/movies800times"],
+                model="model",
+                concurrency=2,
+                warmup=0,
+                repeat=1,
+                output_dir=tmp_path,
+            )
+        )
+    [saved] = [
+        json.loads(line)
+        for line in (tmp_path / RAW_OUTPUTS_FILE).read_text().splitlines()
+    ]
+    assert (
+        saved["request_id"],
+        saved["text"],
+        saved["concurrency"],
+        saved["repeat"],
+    ) == (
+        "clip-0",
+        "hello",
+        2,
+        1,
+    )
+
+
+def test_a_pass_with_no_success_is_still_reported() -> None:
+    """A dead server fails every request; the run must reach its results file instead of crashing on a missing speed figure."""
+    result, records = benchmark_run.score_transcribe_diarize(
+        LoadedSamples(
+            samples=[Movies800Sample("clip-0", "clip-0.wav", "[0.00][S01]hi[1.00]")],
+            unique_count=1,
+            dataset_id="example",
+            revision=None,
+            language=None,
+            extra_sample=None,
+        ),
+        [RequestResult(request_id="clip-0", error="refused")],
+        1.0,
+        benchmark=BENCHMARKS["asr/movies800times"],
+        model="model",
+        concurrency=1,
+        repeat=1,
+        workers={},
+        resources={},
+        utilization=None,
+    )
+    assert (result.failed, result.scored, result.speed.rtfx) == (1, 0, None)
+    assert "rtfx=n/a" in benchmark_run.repeat_line(1, result)
+    assert [record["status"] for record in records] == ["failed"]
+
+
+@pytest.mark.parametrize(
+    ("benchmark_id", "options", "max_new_tokens", "request_rate"),
+    [
+        ("asr/movies800times", RunOptions(), None, float("inf")),
+        ("asr/googletime", RunOptions(), 65536, float("inf")),
+        ("asr/googletime", RunOptions(max_tokens=100, request_rate=2.0), 100, 2.0),
+    ],
+)
+def test_transcribe_diarize_request_carries_the_benchmark_defaults(
+    monkeypatch: pytest.MonkeyPatch,
+    benchmark_id: str,
+    options: RunOptions,
+    max_new_tokens: int | None,
+    request_rate: float,
+) -> None:
+    """The token budget, timeout and arrival rate that reach the client: the benchmark's own unless the run names one."""
+    sent: dict[str, object] = {}
+
+    async def fake_run_eval(samples, **settings):
+        sent.update(settings)
+        return [], 0.0
+
+    monkeypatch.setattr(benchmark_run, "run_eval", fake_run_eval)
+    asyncio.run(
+        benchmark_run.transcribe(
+            [],
+            options,
+            benchmark=BENCHMARKS[benchmark_id],
+            model="model",
+            language=None,
+            concurrency=4,
+            warmup=0,
+        )
+    )
+    assert (
+        sent["max_new_tokens"],
+        sent["request_timeout_s"],
+        sent["request_rate"],
+    ) == (max_new_tokens, 1800, request_rate)
+
+
+@pytest.mark.parametrize(
+    ("benchmark_id", "options"),
+    [
+        ("asr/seedtts-en", RunOptions(max_tokens=64)),
+        ("asr/seedtts-en", RunOptions(request_rate=2.0)),
+        ("asr/movies800times", RunOptions(inputs="unique")),
+    ],
+)
+def test_an_option_the_benchmark_cannot_honor_is_refused_before_loading(
+    monkeypatch: pytest.MonkeyPatch, benchmark_id: str, options: RunOptions
+) -> None:
+    def must_not_load(benchmark, options):
+        raise AssertionError("loaded samples before refusing the option")
+
+    monkeypatch.setattr(benchmark_run, "load_samples", must_not_load)
+    with pytest.raises(ValueError, match="takes no"):
+        benchmark_run.run(benchmark_id, options)
