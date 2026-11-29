@@ -2,7 +2,7 @@ name: Docs Preview
 
 # Publishes the Sphinx build of a pull request to
 # https://sgl-project.github.io/sglang-omni/pr-preview/pr-<number>/ and
-# comments on the pull request with the link and a per-page rendered diff, so
+# comments on the pull request with the link and a side-by-side rendered diff, so
 # reviewers read what changed without a local build.
 #
 # Which pull requests get a preview:
