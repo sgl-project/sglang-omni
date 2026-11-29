@@ -246,7 +246,9 @@ func TestReopenCardAndFollowUp(t *testing.T) {
 	if len(card.turns) != 2 || !card.conversation || card.text != "two" || card.target != slack || card.turns[0].Selection != chatA {
 		t.Fatalf("restored %+v; target want %+v", card, slack)
 	}
-	if a.ov.frame != moved {
+	// Its place: the height follows what it holds (the Rewrite card quotes
+	// the first selection, the answer card names it in its input row).
+	if f := a.ov.frame; f.X != moved.X || f.Y != moved.Y || f.Width != moved.Width {
 		t.Fatalf("restored frame %+v, want the card's moved frame %+v", a.ov.frame, moved)
 	}
 	waitReopenItems(a)
@@ -415,8 +417,8 @@ func TestReopenCardWithoutHistory(t *testing.T) {
 	}
 }
 
-// With the menu bar icon off, the Dock menu offers the same conversation and
-// clears when the menu bar icon comes back.
+// The Dock menu offers the same conversation with the menu bar icon off,
+// and keeps it when the icon comes back (wall 144).
 func TestReopenCardFromDockMenu(t *testing.T) {
 	a, _, _ := rewriteSelecting(t, &fakeChat{text: "one"}, chatA, "summarize")
 	a.closeAnswer()
@@ -436,10 +438,11 @@ func TestReopenCardFromDockMenu(t *testing.T) {
 	if len(a.answer.turns) != 1 || a.answer.text != "one" {
 		t.Fatalf("restored %+v", a.answer)
 	}
+	// With the menu bar icon too; the Dock menu does not depend on it. A
+	// tray needs the main loop, so the test builds the menus without one.
 	a.prefs.General.MenuBar = true
-	a.tray = &mygo.Tray{} // already present: applyTray need not create a real one
-	a.applyTray()
-	if dock != nil {
-		t.Fatal("the Dock fallback stayed after the menu bar icon returned")
-	}
+	a.closeAnswer() // builds the menus
+	a.pump("the Dock menu with the menu bar icon", func() bool {
+		return dock != nil && findMenuItem(dock.Items(), "Slack · summarize") != nil
+	})
 }
