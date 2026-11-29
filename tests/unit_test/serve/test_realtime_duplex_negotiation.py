@@ -331,3 +331,22 @@ def test_stacked_frames_grant_one_frame_per_slot(
         assert granted["input_image_format"]["max_frames_per_unit"] == frames
         assert granted["input_image_format"]["max_stack_frames"] == stack_limit
         assert granted["input_image_format"]["max_stack_slice_nums"] == 4
+
+
+def test_stacking_checks_a_default_slice_count_the_grant_advertises() -> None:
+    """A stacking session that leaves max_slice_nums unset is checked against the deployment default, which the grant advertises so a client can pick a lower slice count."""
+    negotiation = build_negotiation(
+        replace(
+            IMAGE_CAPABILITIES,
+            default_max_slice_nums=5,
+            max_stack_frames=5,
+            max_stack_slice_nums=4,
+        )
+    )
+    with pytest.raises(ProtocolError) as exc_info:
+        negotiation.negotiate({}, "CREATED", {"sglang": {"stack_frames": 5}})
+    assert exc_info.value.param == "session.sglang.stack_frames"
+    _, granted = negotiation.negotiate(
+        {}, "CREATED", {"sglang": {"stack_frames": 5, "max_slice_nums": 4}}
+    )
+    assert granted["input_image_format"]["default_max_slice_nums"] == 5

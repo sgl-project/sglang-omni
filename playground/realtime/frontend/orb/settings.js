@@ -314,14 +314,15 @@ export class Settings {
     // High refresh: N frames per second, the first seen as is and the rest as one stacked frame.
     ui.stackRow.hidden = !image || !(image.max_stack_frames > 1);
     // The server takes high refresh only up to camera detail max_stack_slice_nums, so each control greys out the other's choices that cannot go with it.
+    // Server default stands for the deployment's default_max_slice_nums, which can be above that limit too.
     const stackSliceLimit = (image && image.max_stack_slice_nums) || 1;
     if (image) {
       ui.setStack.replaceChildren(new Option("1 (off)", ""), ...Array.from({ length: Math.max((image.max_stack_frames || 1) - 1, 0) }, (_, index) => new Option(String(index + 2), String(index + 2))));
       ui.setStack.value = this.state.stackFrames || "";
       const stackingChosen = !ui.stackRow.hidden && Boolean(this.state.stackFrames);
-      const chosenSliceCount = Math.min(parseInt(this.state.sliceNums, 10), image.max_slice_nums || 1);
-      for (const option of ui.setSlices.options) option.disabled = stackingChosen && parseInt(option.value, 10) > stackSliceLimit;
-      for (const option of ui.setStack.options) option.disabled = chosenSliceCount > stackSliceLimit && option.value !== "";
+      const sliceCount = (value) => (value ? Math.min(parseInt(value, 10), image.max_slice_nums || 1) : image.default_max_slice_nums || 1);
+      for (const option of ui.setSlices.options) option.disabled = stackingChosen && sliceCount(option.value) > stackSliceLimit;
+      for (const option of ui.setStack.options) option.disabled = sliceCount(this.state.sliceNums) > stackSliceLimit && option.value !== "";
     }
     ui.stackHint.hidden = ui.stackRow.hidden || ui.sliceRow.hidden || stackSliceLimit >= image.max_slice_nums;
     ui.stackHint.textContent = `More than 1 camera frame per second needs camera detail ${stackSliceLimit} or lower.`;

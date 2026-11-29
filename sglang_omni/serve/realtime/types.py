@@ -218,6 +218,7 @@ class Capabilities:
                     self.default_max_slice_nums - 1
                 ],
                 max_slice_nums=len(self.image_frames_per_unit),
+                default_max_slice_nums=self.default_max_slice_nums,
                 max_stack_frames=self.max_stack_frames,
                 max_stack_slice_nums=self.max_stack_slice_nums,
             )

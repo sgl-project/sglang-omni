@@ -82,6 +82,10 @@ function optionValues(select) {
   return select.options.map((option) => option.value);
 }
 
+function disabledChoices(ui) {
+  return [ui.setSlices, ui.setStack].map((select) => select.options.filter((option) => option.disabled).map((option) => option.value));
+}
+
 function choose(ui, id, value) {
   ui[id].value = value;
   return ui[id].listeners.change();
@@ -160,16 +164,25 @@ test("MiniCPM-o renders every declared knob with a neutral placeholder and sends
 
 test("MiniCPM-o greys out the camera detail and frames per second that the server cannot take together", async () => {
   const { ui } = await createSettings(CAPABILITIES.minicpm_o);
-  const disabledValues = () => [ui.setSlices, ui.setStack].map((select) => select.options.filter((option) => option.disabled).map((option) => option.value));
   assert.equal(ui.stackHint.hidden, false);
   assert.equal(ui.stackHint.textContent, "More than 1 camera frame per second needs camera detail 4 or lower.");
-  assert.deepEqual(disabledValues(), [[], []]);
+  assert.deepEqual(disabledChoices(ui), [[], []]);
 
   await choose(ui, "setStack", "5");
-  assert.deepEqual(disabledValues(), [["5", "6", "7", "8", "9"], []]);
+  assert.deepEqual(disabledChoices(ui), [["5", "6", "7", "8", "9"], []]);
   await choose(ui, "setStack", "");
   await choose(ui, "setSlices", "5");
-  assert.deepEqual(disabledValues(), [[], ["2", "3", "4", "5"]]);
+  assert.deepEqual(disabledChoices(ui), [[], ["2", "3", "4", "5"]]);
+});
+
+test("MiniCPM-o reads Server default camera detail as the deployment's default, which can rule out high refresh", async () => {
+  const image = { ...CAPABILITIES.minicpm_o.input_image_format, default_max_slice_nums: 5 };
+  const { ui } = await createSettings({ ...CAPABILITIES.minicpm_o, input_image_format: image });
+  assert.deepEqual(disabledChoices(ui), [[], ["2", "3", "4", "5"]]);
+
+  await choose(ui, "setSlices", "4");
+  await choose(ui, "setStack", "5");
+  assert.deepEqual(disabledChoices(ui), [["", "5", "6", "7", "8", "9"], []]);
 });
 
 test("Qwen3-Omni gets its own sampling knobs and server VAD, no preset and no voice", async () => {
