@@ -514,3 +514,30 @@ func TestRewriteCardStaysBesideTranscribe(t *testing.T) {
 		t.Fatalf("beside the streaming answer: bg=%q, Rewrite card open %v, answer card open %v", a.bgID, a.box.open, a.answer.open)
 	}
 }
+
+// TestTranscribeLeavesAnIdleRewriteCardOpen: a Rewrite card waits for its
+// instruction (a new session's card, nothing answered); a Transcribe in
+// another app types there and the card stays open as it was (wall 158).
+// It used to close the card, which read as the card shrinking.
+func TestTranscribeLeavesAnIdleRewriteCardOpen(t *testing.T) {
+	set, keys, tr := fileSetup(t, "unused", &fakeChat{text: "unused"})
+	a := newSessionApp(t, script(t), func(s *settings.Settings) {
+		set(s)
+		s.Features.Transcribe.Enhance = false
+	}, keys)
+	a.boxIn(textEditApp)
+	if !a.box.open || a.boxAnswered() {
+		t.Fatalf("an idle card: open %v answered %v", a.box.open, a.boxAnswered())
+	}
+	tr.setText("dictated words")
+	tap(a, "transcribe/0", textEditApp)
+	a.pump("recording", func() bool { return a.sess.Kind == store.KindTranscribe && a.sess.State == session.Recording })
+	tap(a, "transcribe/0", textEditApp)
+	a.pump("the transcription's end", func() bool { return a.sess.State.Ended() })
+	if p := a.pasted(); len(p) != 1 || p[0].Text != "dictated words" {
+		t.Fatalf("pasted %+v", p)
+	}
+	if !a.box.open || !a.box.shown {
+		t.Fatalf("the Rewrite card after the transcription: open %v shown %v", a.box.open, a.box.shown)
+	}
+}

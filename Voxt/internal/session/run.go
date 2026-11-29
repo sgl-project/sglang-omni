@@ -323,7 +323,7 @@ func (r *run) main() {
 				return
 			}
 		}
-		r.write(text, sel)
+		r.write(r.polishInstruction(text), sel)
 	}
 }
 

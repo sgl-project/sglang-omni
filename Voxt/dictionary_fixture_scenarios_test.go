@@ -133,6 +133,7 @@ func dictionaryFixtureScenarios() []meetingFixtureScenario {
 func dictionaryFixtureInput() dictionaryViewStateInput {
 	preferences := settings.Defaults()
 	preferences.Features.Transcribe.LLM = "fixture"
+	preferences.Dictionary.Learn = false // the fixtures show it off, the switch turns it on
 	model := local.Model{Kind: local.LLM, ID: "fixture", Name: "Fixture model"}
 	return dictionaryViewStateInput{
 		Terms: []store.Term{

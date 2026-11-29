@@ -5,6 +5,8 @@
   "Basic clean-up": "基础整理",
   "The recording stays in History, so you can retry.": "录音会留在历史里，可以重试。",
   "Clean up the instruction": "整理口述指令",
+  "Polish the instruction like Transcribe": "像转录一样润色指令",
+  "Runs what you say through Transcribe's clean-up and dictionary first, so names and terms come out as they do in Transcribe. One more language model request.": "先用转录的润色和词典整理你说的指令，名字和术语会和转录里一样。会多一次语言模型请求。",
   "Clean up with a language model": "用语言模型整理",
   "Clean-up": "整理",
   "Cleans up what you say before translating it. Selected text is translated as it is.": "翻译前先整理口述内容。选中的文字按原样翻译。",

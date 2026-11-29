@@ -107,6 +107,9 @@ func (host *meetingDemoHost) selectFeatureFallback(id string) {
 }
 func (host *meetingDemoHost) setFeatureEnhance(on bool) { host.record("setFeatureEnhance %t", on) }
 func (host *meetingDemoHost) setFeatureCleanup(on bool) { host.record("setFeatureCleanup %t", on) }
+func (host *meetingDemoHost) setFeatureRewritePolish(on bool) {
+	host.record("setFeatureRewritePolish %t", on)
+}
 func (host *meetingDemoHost) setFeatureStructure(on bool) {
 	host.record("setFeatureStructure %t", on)
 }

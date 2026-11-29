@@ -276,8 +276,9 @@ func TestLearnNeverLogsTheEdit(t *testing.T) {
 	}
 }
 
-// TestLearnSwitch: both settings and the page's menu save the setting, and
-// the settings help says how long the field is read, from the watch's constant.
+// TestLearnSwitch: learning is on for a fresh install, both settings and the
+// page's menu turn it off and save that, and the settings help says how long
+// the field is read, from the watch's constant.
 func TestLearnSwitch(t *testing.T) {
 	for _, test := range []struct {
 		name string
@@ -290,8 +291,8 @@ func TestLearnSwitch(t *testing.T) {
 			a, _, tt := newTestAppIn(t, testDir(t))
 			a.navigate("/dictionary")
 			frames(tt)
-			if a.prefs.Dictionary.Learn {
-				t.Fatal("learning is on by default")
+			if !a.prefs.Dictionary.Learn {
+				t.Fatal("learning is off for a fresh install")
 			}
 			if test.menu {
 				chooseDictionaryMenuItem(t, tt, "Learn from my corrections")
@@ -315,7 +316,7 @@ func TestLearnSwitch(t *testing.T) {
 				}
 				clickControl(t, tt, name)
 			}
-			if !a.prefs.Dictionary.Learn || !a.settings.Get().Dictionary.Learn {
+			if a.prefs.Dictionary.Learn || a.settings.Get().Dictionary.Learn {
 				t.Fatalf("the switch saved nothing: %+v", a.settings.Get().Dictionary)
 			}
 		})

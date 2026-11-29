@@ -46,6 +46,7 @@ type featurePromptViewState struct {
 	Target        *featureSelectViewState `json:"target,omitempty"`
 	TargetWarning bool                    `json:"target_warning"`
 	Cleanup       bool                    `json:"cleanup"`
+	Polish        bool                    `json:"polish_instruction,omitempty"`
 	Card          featureCardViewState    `json:"card"`
 	Rules         featureRulesViewState   `json:"rules"`
 }
@@ -77,6 +78,7 @@ func buildFeaturePromptViewState(translator *i18n.Translator, input featurePromp
 	case hotkey.Rewrite:
 		state.Card.Show = input.Settings.Features.Rewrite.ShowCard
 		state.Cleanup = input.Settings.Features.Rewrite.Cleanup
+		state.Polish = input.Settings.Features.Rewrite.PolishInstruction
 	default:
 		state.Card.Show = input.Settings.Features.Transcribe.ShowCard
 	}

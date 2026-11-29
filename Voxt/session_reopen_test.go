@@ -446,3 +446,20 @@ func TestReopenCardFromDockMenu(t *testing.T) {
 		return dock != nil && findMenuItem(dock.Items(), "Slack · summarize") != nil
 	})
 }
+
+// TestCardFromHistoryTranscription: a session's saved card can be
+// Transcribe's (its card on). After a restart it comes back as that card,
+// so the session keeps its card and title (wall 158); the reopen menu
+// still lists only Rewrite and Translate.
+func TestCardFromHistoryTranscription(t *testing.T) {
+	now := time.Now()
+	transcription := reopenEntry("transcribe", "", "dictated words", now.Add(-time.Minute))
+	transcription.Kind, transcription.RawText = store.KindTranscribe, "dictated words"
+	card, ok := cardFromHistory([]store.Entry{transcription}, "transcribe")
+	if !ok || !card.open || card.kind != store.KindTranscribe || card.text != "dictated words" {
+		t.Fatalf("restored %+v, %v", card, ok)
+	}
+	if got := reopenConversations([]store.Entry{transcription}, now); len(got) != 0 {
+		t.Fatalf("the reopen menu lists a transcription: %+v", got)
+	}
+}
