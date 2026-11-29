@@ -64,7 +64,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
   <meta name="docsearch:version" content="0.2.0" />
-    <meta name="docbuild:last-update" content="Nov 28, 2026"/>
+    <meta name="docbuild:last-update" content="Nov 29, 2026"/>
   
     
     <script src="../_static/searchtools.js"></script>
@@ -606,6 +606,7 @@
             </div>
             <nav aria-label="Page">
                 <ul class="pst-show_toc_level nav section-nav flex-column">
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#automatic-ci-labels">Automatic CI labels</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#choosing-labels">Choosing labels</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#overview">Overview</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#checks-on-every-pull-request">Checks On Every Pull Request</a></li>
@@ -644,6 +645,12 @@
 <p>SGLang-Omni CI has two parts. A few fast checks run on GitHub-hosted runners for every pull request, though one that changes only the MLX path runs just Lint among them. Everything else runs on self-hosted runners (H100 machines for the GPU stages, an Intel Xeon host and an Intel GPU host), except Mac CI, which runs on GitHub’s macOS runners but also needs its label.</p>
 <p><strong>A pull request runs none of the self-hosted CI until a maintainer adds CI labels.</strong> Once labeled, every later push re-runs CI for as long as the labels stay. Draft pull requests are blocked from self-hosted CI even when they are labeled.</p>
 <p>Two kinds of labels combine: a stage label runs a part of the self-hosted CI, and a model label picks the model it runs on. An ASR, TTS or Omni model label alone also runs the jobs that test its model. <code class="docutils literal notranslate"><span class="pre">.github/scripts/resolve_ci_labels.py</span></code> implements the <a class="reference internal" href="#label-rules"><span class="std std-ref">label rules</span></a>, and every self-hosted workflow resolves its labels through that script.</p>
+<section id="automatic-ci-labels">
+<h2>Automatic CI labels<a class="headerlink" href="#automatic-ci-labels" title="Link to this heading">#</a></h2>
+<p>The PR labeler adds <code class="docutils literal notranslate"><span class="pre">run-lint-only</span></code> to a non-draft, documentation-only pull request from a trusted contributor when it has no other CI label. For a rename, both the old and new paths must qualify as documentation. When a push includes code, the labeler removes a stale <code class="docutils literal notranslate"><span class="pre">run-lint-only</span></code> for any author.</p>
+<p>The interim policy trusts authors whose GitHub association is <code class="docutils literal notranslate"><span class="pre">OWNER</span></code>, <code class="docutils literal notranslate"><span class="pre">MEMBER</span></code> or <code class="docutils literal notranslate"><span class="pre">COLLABORATOR</span></code>, and individual accounts listed in <code class="docutils literal notranslate"><span class="pre">.github/CODEOWNERS</span></code> on the repository default branch. Account matching is case-insensitive and excludes team entries. If the file cannot be read, only the three GitHub associations qualify. Every automatic <code class="docutils literal notranslate"><span class="pre">run-*</span></code> label uses this policy. Triage labels such as <code class="docutils literal notranslate"><span class="pre">bug</span></code>, <code class="docutils literal notranslate"><span class="pre">enhancement</span></code> and <code class="docutils literal notranslate"><span class="pre">documentation</span></code> remain available to all authors and drafts.</p>
+<p>For other external contributors, including first-time authors and people with previously merged contributions, a maintainer reviews the changes, approves the fork workflow when GitHub requests it, and adds the relevant CI label manually or uses <code class="docutils literal notranslate"><span class="pre">/tag-and-rerun-ci</span></code> with a target such as <code class="docutils literal notranslate"><span class="pre">unit-test</span></code>.</p>
+</section>
 <section id="choosing-labels">
 <h2>Choosing labels<a class="headerlink" href="#choosing-labels" title="Link to this heading">#</a></h2>
 <p>Add the labels that match the change. They combine, and no label runs all of CI.</p>
@@ -1332,6 +1339,7 @@
   </div>
   <nav id="pst-page-toc-nav" class="page-toc" aria-labelledby="pst-page-navigation-heading-2">
     <ul class="pst-show_toc_level nav section-nav flex-column">
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#automatic-ci-labels">Automatic CI labels</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#choosing-labels">Choosing labels</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#overview">Overview</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#checks-on-every-pull-request">Checks On Every Pull Request</a></li>
@@ -1387,7 +1395,7 @@ By SGLang-Omni Team
   
   <div class="footer-item">
     <p class="last-updated">
-  Last updated on Nov 28, 2026.
+  Last updated on Nov 29, 2026.
   <br/>
 </p>
   </div>
