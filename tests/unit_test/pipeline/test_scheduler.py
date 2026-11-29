@@ -2624,6 +2624,7 @@ def test_speculative_step_lengths_survive_the_next_verify_replay() -> None:
         ({"sampling_seed": 42}, False, False, None, "seed"),
         ({"sampling_seed": 42, "top_k": 1}, False, False, None, None),
         ({"repetition_penalty": 1.2, "max_new_tokens": 1}, False, False, None, None),
+        ({"sampling_seed": 42, "max_new_tokens": 1}, False, False, None, None),
     ],
 )
 def test_speculative_admission_refuses_sampling_the_draft_cannot_reproduce(
