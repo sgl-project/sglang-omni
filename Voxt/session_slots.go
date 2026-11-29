@@ -237,12 +237,20 @@ func (a *app) sessionChips() []sessionChipViewState {
 }
 
 // sessionNumber is the current session's number on the recording pill:
-// 0 with sessions off or one session only.
+// 0 with sessions off, one session only, or a run outside the sessions.
 func (a *app) sessionNumber() int {
-	if !a.prefs.Features.SessionsOn || len(a.sessions()) < 2 {
+	if !a.prefs.Features.SessionsOn || len(a.sessions()) < 2 || !a.inSession(a.sess.Kind) {
 		return 0
 	}
 	return a.slotIndex(a.slot) + 1
+}
+
+// inSession says whether a run of kind belongs to the current session:
+// only a feature that opens a card does (wall 159). Rewrite always opens
+// its card; Transcribe and Translate with their card off just type. With
+// nothing running (kind "") the session row's number stands.
+func (a *app) inSession(kind store.Kind) bool {
+	return kind == "" || kind == store.KindRewrite || a.prefs.Features.ShowsCard(string(kind))
 }
 
 // sessionsMenu lists the sessions for the menu bar menu:
@@ -300,7 +308,7 @@ func (a *app) titleSession(s session.Snapshot) {
 	}
 	n := a.slotIndex(id)
 	text := strings.TrimSpace(cmpOr(cmpOr(strings.TrimSpace(s.Raw), strings.TrimSpace(s.Typed)), s.Selection))
-	if !a.prefs.Features.SessionsOn || n < 0 || a.slots[n].title != "" || text == "" {
+	if !a.prefs.Features.SessionsOn || !a.inSession(s.Kind) || n < 0 || a.slots[n].title != "" || text == "" {
 		return
 	}
 	a.slots[n].title, a.slots[n].titled = sessionTitle(text), text
