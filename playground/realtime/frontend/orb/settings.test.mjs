@@ -16,7 +16,7 @@ const PRESETS = {
   omni: [],
 };
 const PRESET_AUDIO = { ref_audio: { name: "ref_minicpm_signature.wav", data: Buffer.from(new Float32Array(PRESET_SAMPLES).buffer).toString("base64"), duration: PRESET_SAMPLES.length / 16000 } };
-const UI_IDS = ["settingsForm", "settingsLocked", "presetRow", "setPreset", "setPrompt", "voiceRow", "setVoice", "voicePreview", "voiceInfo", "voiceFile", "voiceNameRow", "setVoiceName", "outputRow", "setOutput", "setMic", "turnRow", "setTurnType", "silenceRow", "setSilence", "eagernessRow", "setEagerness", "advanced", "greedyRow", "setGreedy", "samplingFields", "sliceRow", "setSlices", "stackRow", "setStack", "settingsReset"];
+const UI_IDS = ["settingsForm", "settingsLocked", "presetRow", "setPreset", "setPrompt", "voiceRow", "setVoice", "voicePreview", "voiceInfo", "voiceFile", "voiceNameRow", "setVoiceName", "outputRow", "setOutput", "setMic", "turnRow", "setTurnType", "silenceRow", "setSilence", "eagernessRow", "setEagerness", "advanced", "greedyRow", "setGreedy", "samplingFields", "sliceRow", "setSlices", "stackRow", "setStack", "stackHint", "settingsReset"];
 
 class FakeElement {
   constructor(id) {
@@ -158,6 +158,20 @@ test("MiniCPM-o renders every declared knob with a neutral placeholder and sends
   assert.equal(sessionUpdate(settings).sglang.stack_frames, 5);
 });
 
+test("MiniCPM-o greys out the camera detail and frames per second that the server cannot take together", async () => {
+  const { ui } = await createSettings(CAPABILITIES.minicpm_o);
+  const disabledValues = () => [ui.setSlices, ui.setStack].map((select) => select.options.filter((option) => option.disabled).map((option) => option.value));
+  assert.equal(ui.stackHint.hidden, false);
+  assert.equal(ui.stackHint.textContent, "More than 1 camera frame per second needs camera detail 4 or lower.");
+  assert.deepEqual(disabledValues(), [[], []]);
+
+  await choose(ui, "setStack", "5");
+  assert.deepEqual(disabledValues(), [["5", "6", "7", "8", "9"], []]);
+  await choose(ui, "setStack", "");
+  await choose(ui, "setSlices", "5");
+  assert.deepEqual(disabledValues(), [[], ["2", "3", "4", "5"]]);
+});
+
 test("Qwen3-Omni gets its own sampling knobs and server VAD, no preset and no voice", async () => {
   const { settings, ui, requests } = await createSettings(CAPABILITIES.qwen3_omni);
   assert.deepEqual(renderedFields(ui), [
@@ -179,6 +193,7 @@ test("Qwen3-Omni gets its own sampling knobs and server VAD, no preset and no vo
   assert.deepEqual(optionValues(ui.setTurnType), ["", "server_vad"]);
   assert.equal(ui.silenceRow.hidden, true);
   assert.equal(ui.stackRow.hidden, true);
+  assert.equal(ui.stackHint.hidden, true);
   assert.deepEqual(sessionUpdate(settings), { output_modalities: ["audio"] });
 
   await choose(ui, "setStack", "3");

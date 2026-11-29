@@ -54,7 +54,6 @@ from sglang_omni.serve.realtime.manager import (
     RealtimeDeployment,
     runtime_limits_for_pipeline,
 )
-from sglang_omni.serve.realtime.negotiation import STACKED_UNIT_IMAGES
 from sglang_omni.serve.realtime.output import (
     AudioDelta,
     AudioFinished,
@@ -69,6 +68,8 @@ from sglang_omni.serve.realtime.types import Capabilities, samples_to_ms
 
 # note (ruoyu): A client's truncate follows its stop within a unit or two; this many listen units after a reply's last spoken unit, a cut would re-feed more audio than any stop needs, so the reply is no longer cut.
 TRUNCATE_WINDOW_UNITS = 10
+# note (CuzMi): A stacked unit carries its first frame and one stacked frame of the rest.
+STACKED_UNIT_IMAGES = 2
 
 
 def keep_through_unit_of(event: TimedChunk) -> int | None:
@@ -703,6 +704,11 @@ def build_realtime_deployment(
         )
         for slices in range(1, config.vision.max_slice_nums_limit + 1)
     )
+    stacking_slice_counts = [
+        slice_count
+        for slice_count, frame_count in enumerate(image_frames_per_unit, start=1)
+        if frame_count >= STACKED_UNIT_IMAGES
+    ]
     return RealtimeDeployment(
         Capabilities(
             native_unit_ms=UNIT_MS,
@@ -713,10 +719,9 @@ def build_realtime_deployment(
             default_max_slice_nums=config.vision.max_slice_nums,
             # note (CuzMi): A deployment without room for two frames per unit cannot carry a stacked frame.
             max_stack_frames=(
-                config.vision.stack_frames_limit
-                if image_frames_per_unit[0] >= STACKED_UNIT_IMAGES
-                else 1
+                config.vision.stack_frames_limit if stacking_slice_counts else 1
             ),
+            max_stack_slice_nums=max(stacking_slice_counts, default=1),
             tail_policy="pad",
             supports_reference_audio=True,
             supports_truncate=True,

@@ -42,6 +42,7 @@ class ImageFormat(TypedDict):
     max_frames_per_unit: int
     max_slice_nums: int
     max_stack_frames: int
+    max_stack_slice_nums: int
 
 
 class TurnDetectionConfig(TypedDict, total=False):

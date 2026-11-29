@@ -312,9 +312,11 @@ def test_image_frame_grant_follows_slice_setting(
 def test_stacked_frames_grant_one_frame_per_slot(
     stack_limit: int, stack_frames: int, slices: int, frames: int | None
 ) -> None:
-    """A stacked unit is its first frame plus one stacked frame, so stacking needs room for two frames at the slice count and grants stack_frames frames per unit."""
+    """Stacking is granted up to the deployment's stacking slice count, which a client can read from the grant, with stack_frames frames per unit."""
     negotiation = build_negotiation(
-        replace(IMAGE_CAPABILITIES, max_stack_frames=stack_limit)
+        replace(
+            IMAGE_CAPABILITIES, max_stack_frames=stack_limit, max_stack_slice_nums=4
+        )
     )
     patch = {"sglang": {"stack_frames": stack_frames, "max_slice_nums": slices}}
     if frames is None:
@@ -328,3 +330,4 @@ def test_stacked_frames_grant_one_frame_per_slot(
         _, granted = negotiation.negotiate({}, "CREATED", patch)
         assert granted["input_image_format"]["max_frames_per_unit"] == frames
         assert granted["input_image_format"]["max_stack_frames"] == stack_limit
+        assert granted["input_image_format"]["max_stack_slice_nums"] == 4

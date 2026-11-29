@@ -131,6 +131,8 @@ class Capabilities:
     default_max_slice_nums: int = 1
     # note (CuzMi): Largest session stack_frames; a unit of N frames reaches the model as its first frame plus one frame stacking the rest.
     max_stack_frames: int = 1
+    # note (CuzMi): Largest max_slice_nums a session may use with stack_frames above 1.
+    max_stack_slice_nums: int = 1
 
     def __post_init__(self) -> None:
         if self.interaction not in get_args(Interaction):
@@ -151,6 +153,8 @@ class Capabilities:
             raise ValueError("positive image byte and frame limits required")
         elif not 1 <= self.default_max_slice_nums <= len(self.image_frames_per_unit):
             raise ValueError("default slice count exceeds the slice limit")
+        elif not 1 <= self.max_stack_slice_nums <= len(self.image_frames_per_unit):
+            raise ValueError("stacking slice count exceeds the slice limit")
         elif self.tail_policy not in get_args(TailPolicy):
             raise ValueError("unsupported tail policy")
         elif (
@@ -215,6 +219,7 @@ class Capabilities:
                 ],
                 max_slice_nums=len(self.image_frames_per_unit),
                 max_stack_frames=self.max_stack_frames,
+                max_stack_slice_nums=self.max_stack_slice_nums,
             )
         else:
             pass

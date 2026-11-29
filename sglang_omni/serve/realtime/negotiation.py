@@ -14,9 +14,6 @@ from sglang_omni.serve.realtime.schema import (
 )
 from sglang_omni.serve.realtime.types import Capabilities, ProtocolError, RuntimeLimits
 
-# note (CuzMi): A stacked unit carries its first frame and one stacked frame of the rest.
-STACKED_UNIT_IMAGES = 2
-
 
 def merge_config(
     current: dict[str, object], patch: dict[str, object]
@@ -223,14 +220,10 @@ class SessionNegotiation:
                 "stacked frame count exceeds deployment limit",
                 "session.sglang.stack_frames",
             )
-        elif (
-            stack_frames > 1
-            and self.capabilities.image_frames_per_unit[slice_count - 1]
-            < STACKED_UNIT_IMAGES
-        ):
+        elif stack_frames > 1 and slice_count > self.capabilities.max_stack_slice_nums:
             raise ProtocolError(
                 "invalid_request",
-                "slice count leaves no room for the stacked frame",
+                f"stacked frames need max_slice_nums {self.capabilities.max_stack_slice_nums} or lower",
                 "session.sglang.stack_frames",
             )
         else:

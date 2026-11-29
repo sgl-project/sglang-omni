@@ -50,6 +50,7 @@ export class DuplexSession {
     this.state = "connecting";
     this.sessionId = null;
     this.granted = null;
+    this.updateEventId = null;
     this.eventSequence = 0;
     this.trace = [];
     this.packets = [];
@@ -315,7 +316,7 @@ export class DuplexSession {
         if (this.instructions) session.instructions = this.instructions;
         if (this.turnDetection) session.audio = { input: { turn_detection: this.turnDetection } };
         if (this.extension && Object.keys(this.extension).length) session.sglang = this.extension;
-        this.send("session.update", { session });
+        this.updateEventId = this.send("session.update", { session }).event_id;
         break;
       }
       case "session.updated": {
@@ -460,6 +461,11 @@ export class DuplexSession {
     const error = event.error || {};
     const extension = event.sglang || {};
     if (!extension.fatal && error.event_id && this.abandoned.has(error.event_id)) return;
+    if (!extension.fatal && this.state === "negotiating" && error.event_id === this.updateEventId) {
+      // The server keeps waiting for a session.update it can accept, but this page sends only one, so the call cannot start.
+      this.fail(`The server rejected these settings: ${error.message || error.code || "unknown error"}${error.param ? ` (${error.param})` : ""}`);
+      return;
+    }
     const frame = this.frameFor(error.event_id);
     if (!extension.fatal && frame) {
       // invalid_state (late, second frame, after input end), buffer_overflow (too far
@@ -497,7 +503,7 @@ export class DuplexSession {
 
   fail(message) {
     this.errors.push({ code: "client", message });
-    this.emit("warning", message);
+    this.emit("failed", message);
     this.close();
   }
 
