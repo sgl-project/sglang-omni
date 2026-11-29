@@ -33,7 +33,7 @@ func TestNoSessionNumberWithoutCard(t *testing.T) {
 		if c.want != 0 {
 			continue
 		}
-		a.titleSession(session.Snapshot{Kind: c.kind, State: session.Done, Raw: "what I said"})
+		a.titleSession(session.Snapshot{ID: "run", Kind: c.kind, State: session.Done, Raw: "what I said"})
 		if title := a.slots[1].title; title != "" {
 			t.Errorf("%s without its card titled the session %q", c.kind, title)
 		}
@@ -46,7 +46,7 @@ func TestNoSessionNumberWithoutCard(t *testing.T) {
 func TestCardlessTranslateTitlesWhenItLandsOnACard(t *testing.T) {
 	a := &app{slots: []parkedSlot{{id: 0, title: "earlier"}, {id: 1}}, slot: 1}
 	a.prefs.Features.SessionsOn = true
-	a.titleSession(session.Snapshot{Kind: store.KindTranslate, State: session.Done, Card: true, Raw: "what I said"})
+	a.titleSession(session.Snapshot{ID: "run", Kind: store.KindTranslate, State: session.Done, Card: true, Raw: "what I said"})
 	if title := a.slots[1].title; title == "" {
 		t.Error("a Translate answer on a card left its session untitled")
 	}
