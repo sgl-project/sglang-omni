@@ -52,6 +52,7 @@ from sglang_omni.model_runner.base import PendingStep
 from sglang_omni.proto import OmniRequest, StagePayload
 from sglang_omni.proto.session import SessionIdentity, SessionOperation, TimedChunk
 from sglang_omni.scheduling import omni_scheduler
+from sglang_omni.scheduling.beam_search import OmniBeamCoordinator
 from sglang_omni.scheduling.omni_scheduler import (
     OmniScheduler,
     PendingDecode,
@@ -149,7 +150,9 @@ class AdmissionScheduler:
         )
         self.session_controller = SessionController(self.tree_cache)
         self.max_running_requests = request_rows
-        self.beam_coordinator = SimpleNamespace(pending_member_rows=lambda batch: 0)
+        self.beam_coordinator = SimpleNamespace(
+            has_live_groups=False, pending_member_rows=lambda batch: 0
+        )
         self.running_batch = ScheduleBatch(reqs=[], batch_is_full=False)
         self.waiting_queue: list[Req] = []
         self.session_bridge = ARSessionBridge(self, adapter=None)
@@ -396,6 +399,7 @@ def native_prefill_scheduler(pool_state: AdmissionScheduler) -> OmniScheduler:
 
 
 @pytest.mark.parametrize("continuation_aware_admission", [True, False])
+@pytest.mark.parametrize("priority_preemption", [True, False])
 @pytest.mark.parametrize(
     "device",
     [
@@ -414,6 +418,7 @@ def native_prefill_scheduler(pool_state: AdmissionScheduler) -> OmniScheduler:
 def test_native_batch_slot_pressure_starts_session_capacity_deadline(
     native_runtime_context: None,
     continuation_aware_admission: bool,
+    priority_preemption: bool,
     device: str,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -430,6 +435,7 @@ def test_native_batch_slot_pressure_starts_session_capacity_deadline(
         )
         pool.open_session("waiting-session", holds_row=False)
         waiting = pool.append_unit("waiting-unit", "waiting-session", is_enqueued=True)
+        waiting.priority = 0
         waiting.sampling_params.normalize(None)
         (row,) = pool.req_to_token_pool.alloc_rows(1)
         positions = pool.token_to_kv_pool_allocator.alloc(1)
@@ -442,8 +448,10 @@ def test_native_batch_slot_pressure_starts_session_capacity_deadline(
             sampling_params=SamplingParams(max_new_tokens=20),
         )
         running.kv = ReqKvInfo(req_pool_idx=row, kv_committed_len=1, kv_allocated_len=1)
+        running.priority = 0
         pool.running_batch.reqs.append(running)
         scheduler = native_prefill_scheduler(pool)
+        scheduler.enable_priority_preemption = priority_preemption
         scheduler.session_admission_timeout_seconds = 30.0
         assert scheduler.req_to_token_pool.available_size() == 3
         assert scheduler.session_bridge.check_session_capacity(waiting.rid) is None
@@ -465,6 +473,418 @@ def test_native_batch_slot_pressure_starts_session_capacity_deadline(
                 expirations = scheduler.poll_request_timeout_aborts()
             assert [expiration.rid for expiration in expirations] == [waiting.rid]
             assert expirations[0].is_session_capacity
+
+
+@pytest.mark.accelerator
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is required")
+@pytest.mark.parametrize("continuation_aware_admission", [True, False])
+@pytest.mark.parametrize("priority_preemption", [True, False])
+def test_native_prefill_bypasses_beam_that_cannot_fit_free_rows(
+    native_runtime_context: None,
+    continuation_aware_admission: bool,
+    priority_preemption: bool,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A beam needing more rows cannot strand a continuation without a deadline."""
+    with get_context().override_server_args(page_size=1):
+        pool = AdmissionScheduler(
+            request_rows=4,
+            kv_pool_tokens=128,
+            device="cuda",
+            continuation_aware_admission=continuation_aware_admission,
+        )
+        for session_id in ("held", "idle-a", "idle-b"):
+            pool.open_session(session_id, holds_row=True)
+        held = pool.append_unit("held-unit", "held", is_enqueued=True, prompt_tokens=11)
+        beam = pool.queue_request("beam-leader")
+        beam.origin_input_ids = array("q", beam.origin_input_ids)
+        beam.sampling_params.max_new_tokens = 8
+        beam.beam_group = BeamGroup(beam_width=3, max_new_tokens=8, device="cuda")
+        beam.beam_group.leader = beam
+        for request in (beam, held):
+            request.sampling_params.normalize(None)
+        scheduler = native_prefill_scheduler(pool)
+        scheduler.enable_priority_preemption = priority_preemption
+        scheduler.waiting_queue = [beam, held]
+        scheduler.beam_coordinator = SimpleNamespace(
+            has_live_groups=True, pending_member_rows=lambda batch: 0
+        )
+        scheduler.session_admission_timeout_seconds = 30.0
+        assert scheduler.req_to_token_pool.available_size() == 1
+        monkeypatch.setattr(omni_scheduler.time, "perf_counter", lambda: 10.0)
+        plan = scheduler.get_new_batch_prefill(scheduler.running_batch)
+
+        if continuation_aware_admission:
+            assert plan.batch_to_run is not None
+            assert plan.batch_to_run.reqs == [held]
+            assert scheduler.waiting_queue == [beam]
+        else:
+            assert plan.batch_to_run is None
+            assert scheduler.waiting_queue == [beam, held]
+            unit = scheduler.session_bridge.units_by_request_id[held.rid]
+            assert unit.capacity_wait_started_at == 10.0
+            monkeypatch.setattr(omni_scheduler.time, "perf_counter", lambda: 41.0)
+            with envs.SGLANG_REQ_WAITING_TIMEOUT.override(-1):
+                expirations = scheduler.poll_request_timeout_aborts()
+            assert [expiration.rid for expiration in expirations] == [held.rid]
+            assert expirations[0].is_session_capacity
+
+
+@pytest.mark.accelerator
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is required")
+def test_ordinary_kv_block_starts_following_session_deadline_when_retry_disabled(
+    native_runtime_context: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A non-session request blocked on KV must not leave a session waiting forever."""
+    with get_context().override_server_args(page_size=4):
+        pool = AdmissionScheduler(
+            request_rows=4,
+            kv_pool_tokens=24,
+            device="cuda",
+            page_size=4,
+            continuation_aware_admission=False,
+        )
+        pool.open_session("held", holds_row=True)
+        ordinary = pool.queue_request("ordinary")
+        ordinary.origin_input_ids = array("q", range(50, 59))
+        ordinary.sampling_params.max_new_tokens = 3
+        held = pool.append_unit("held-unit", "held", is_enqueued=True, prompt_tokens=9)
+        for request in (ordinary, held):
+            request.sampling_params.normalize(None)
+        scheduler = native_prefill_scheduler(pool)
+        scheduler.session_admission_timeout_seconds = 30.0
+        monkeypatch.setattr(omni_scheduler.time, "perf_counter", lambda: 10.0)
+
+        plan = scheduler.get_new_batch_prefill(scheduler.running_batch)
+
+        assert plan.batch_to_run is None
+        unit = scheduler.session_bridge.units_by_request_id[held.rid]
+        assert unit.capacity_wait_started_at == 10.0
+        monkeypatch.setattr(omni_scheduler.time, "perf_counter", lambda: 41.0)
+        with envs.SGLANG_REQ_WAITING_TIMEOUT.override(-1):
+            expirations = scheduler.poll_request_timeout_aborts()
+        assert [expiration.rid for expiration in expirations] == [held.rid]
+        assert expirations[0].is_session_capacity
+
+
+@pytest.mark.accelerator
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is required")
+@pytest.mark.parametrize("free_rows", [0, 1])
+@pytest.mark.parametrize("first_is_session", [False, True])
+def test_retry_lets_a_higher_priority_beam_preempt_for_its_rows(
+    native_runtime_context: None,
+    free_rows: int,
+    first_is_session: bool,
+) -> None:
+    """Retry must let a beam preempt before admitting a lower-priority continuation."""
+    with (
+        get_context().override_server_args(page_size=1),
+        get_schedule().override(schedule_low_priority_values_first=True),
+    ):
+        pool = AdmissionScheduler(request_rows=4, kv_pool_tokens=64, device="cuda")
+        for session_id in ("held", "idle"):
+            pool.open_session(session_id, holds_row=True)
+        running_requests = []
+        for index in range(2 - free_rows):
+            (row,) = pool.req_to_token_pool.alloc_rows(1)
+            positions = pool.token_to_kv_pool_allocator.alloc(8)
+            assert positions is not None
+            pool.req_to_token_pool.write((row, slice(0, 8)), positions)
+            running = Req(
+                rid=f"running-{index}",
+                origin_input_text="",
+                origin_input_ids=array("q", range(8)),
+                sampling_params=SamplingParams(max_new_tokens=12),
+            )
+            running.kv = ReqKvInfo(
+                req_pool_idx=row, kv_committed_len=8, kv_allocated_len=8
+            )
+            running.output_ids.append(9)
+            running.skip_radix_cache_insert = True
+            running.priority = 10 + index
+            pool.running_batch.reqs.append(running)
+            running_requests.append(running)
+        if first_is_session:
+            ordinary = pool.append_unit(
+                "ordinary",
+                "idle",
+                is_enqueued=True,
+                prompt_tokens=16,
+                max_new_tokens=35,
+            )
+        else:
+            ordinary = pool.queue_request("ordinary")
+        ordinary.origin_input_ids = array("q", range(16))
+        ordinary.sampling_params.max_new_tokens = 35
+        ordinary.priority = 0
+        beam = pool.queue_request("beam")
+        beam.origin_input_ids = array("q", range(3))
+        beam_max_new_tokens = 27 if free_rows == 0 else 2
+        beam.sampling_params.max_new_tokens = beam_max_new_tokens
+        beam.sampling_params.ignore_eos = True
+        beam.beam_group = BeamGroup(
+            beam_width=2, max_new_tokens=beam_max_new_tokens, device="cuda"
+        )
+        beam.beam_group.leader = beam
+        beam.priority = 1
+        held = pool.append_unit("held-unit", "held", is_enqueued=True, prompt_tokens=11)
+        held.priority = 2
+        for request in (*running_requests, ordinary, beam, held):
+            request.sampling_params.normalize(None)
+        scheduler = native_prefill_scheduler(pool)
+        scheduler.enable_priority_preemption = True
+        scheduler.enable_priority_scheduling = True
+        scheduler.schedule_low_priority_values_first = True
+        scheduler.abort_on_priority_when_disabled = False
+        scheduler.disaggregation_mode = DisaggregationMode.NULL
+        scheduler.max_queued_requests = None
+        scheduler.policy = SchedulePolicy(
+            "fcfs", scheduler.tree_cache, False, True, True
+        )
+        scheduler.beam_coordinator = OmniBeamCoordinator(
+            model_config=scheduler.model_config,
+            spec_algorithm=SpeculativeAlgorithm.NONE,
+            dllm_enabled=False,
+            max_req_len=64,
+            req_to_token_pool=scheduler.req_to_token_pool,
+            token_to_kv_pool_allocator=scheduler.token_to_kv_pool_allocator,
+            tree_cache=scheduler.tree_cache,
+            future_map=None,
+            _num_live_groups=1,
+        )
+        scheduler._add_request_to_queue = lambda request: scheduler.waiting_queue.append(  # noqa: leading-underscore  # native scheduler override
+            request
+        )
+        batch = scheduler.running_batch
+        batch.device = "cuda"
+        batch.model_config = scheduler.model_config
+        batch.token_to_kv_pool_allocator = scheduler.token_to_kv_pool_allocator
+        batch.req_to_token_pool = scheduler.req_to_token_pool
+        batch.tree_cache = scheduler.tree_cache
+        batch.hisparse_coordinator = None
+        assert scheduler.req_to_token_pool.available_size() == free_rows
+
+        plan = scheduler.get_new_batch_prefill(batch)
+
+    assert plan.batch_to_run is not None
+    assert plan.batch_to_run.reqs == [beam]
+    assert held in scheduler.waiting_queue
+    assert all(running in scheduler.waiting_queue for running in running_requests)
+
+
+@pytest.mark.accelerator
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is required")
+def test_retry_bypasses_beam_after_preemption_fails(
+    native_runtime_context: None,
+) -> None:
+    """A beam with no preemptible rows must not strand a later held-row session."""
+    with (
+        get_context().override_server_args(page_size=1),
+        get_schedule().override(schedule_low_priority_values_first=True),
+    ):
+        pool = AdmissionScheduler(request_rows=4, kv_pool_tokens=48, device="cuda")
+        for session_id in ("held", "idle-a", "idle-b"):
+            pool.open_session(session_id, holds_row=True)
+        ordinary = pool.queue_request("ordinary")
+        ordinary.origin_input_ids = array("q", range(16))
+        ordinary.sampling_params.max_new_tokens = 15
+        ordinary.priority = 0
+        beam = pool.queue_request("beam")
+        beam.origin_input_ids = array("q", range(3))
+        beam.sampling_params.max_new_tokens = 2
+        beam.sampling_params.ignore_eos = True
+        beam.beam_group = BeamGroup(beam_width=2, max_new_tokens=2, device="cuda")
+        beam.beam_group.leader = beam
+        beam.priority = 1
+        held = pool.append_unit("held-unit", "held", is_enqueued=True, prompt_tokens=11)
+        held.priority = 2
+        for request in (ordinary, beam, held):
+            request.sampling_params.normalize(None)
+        scheduler = native_prefill_scheduler(pool)
+        scheduler.enable_priority_preemption = True
+        scheduler.enable_priority_scheduling = True
+        scheduler.policy = SchedulePolicy(
+            "fcfs", scheduler.tree_cache, False, True, True
+        )
+        scheduler.beam_coordinator = SimpleNamespace(
+            has_live_groups=True, pending_member_rows=lambda batch: 0
+        )
+        assert scheduler.req_to_token_pool.available_size() == 1
+
+        plan = scheduler.get_new_batch_prefill(scheduler.running_batch)
+
+    assert plan.batch_to_run is not None
+    assert plan.batch_to_run.reqs == [held]
+    assert scheduler.waiting_queue == [ordinary, beam]
+
+
+@pytest.mark.accelerator
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is required")
+@pytest.mark.parametrize("ordinary_preemptible", [True, False])
+@pytest.mark.parametrize("batch_at_limit", [True, False])
+def test_priority_preemption_keeps_active_sessions_and_reclaims_ordinary_rows(
+    native_runtime_context: None,
+    ordinary_preemptible: bool,
+    batch_at_limit: bool,
+    per_batch_limit: SimpleNamespace,
+) -> None:
+    """Priority admission must not retract a live session whose row stays retained."""
+    with (
+        get_context().override_server_args(page_size=1),
+        get_schedule().override(schedule_low_priority_values_first=True),
+    ):
+        pool = AdmissionScheduler(request_rows=2, kv_pool_tokens=64, device="cuda")
+        pool.open_session("active", holds_row=True)
+        pool.open_session("waiting", holds_row=False)
+        active = pool.append_unit(
+            "active-unit",
+            "active",
+            is_enqueued=True,
+            prompt_tokens=8,
+            max_new_tokens=20,
+        )
+        active.kv = pool.tree_cache.session.slots["active"].kv
+        active.output_ids.extend([9, 10])
+        active.priority = 10
+        active.skip_radix_cache_insert = True
+        (row,) = pool.req_to_token_pool.alloc_rows(1)
+        positions = pool.token_to_kv_pool_allocator.alloc(8)
+        assert positions is not None
+        pool.req_to_token_pool.write((row, slice(0, 8)), positions)
+        ordinary = Req(
+            rid="ordinary-running",
+            origin_input_text="",
+            origin_input_ids=array("q", range(8)),
+            sampling_params=SamplingParams(max_new_tokens=20),
+        )
+        ordinary.kv = ReqKvInfo(
+            req_pool_idx=row, kv_committed_len=8, kv_allocated_len=8
+        )
+        ordinary.output_ids.append(9)
+        ordinary.priority = 5 if ordinary_preemptible else -1
+        ordinary.skip_radix_cache_insert = True
+        pool.running_batch.reqs = [active, ordinary]
+        pool.waiting_queue.clear()
+        waiting = pool.append_unit(
+            "waiting-unit",
+            "waiting",
+            is_enqueued=True,
+            prompt_tokens=3,
+            max_new_tokens=2,
+        )
+        waiting.priority = 0
+        for request in (active, ordinary, waiting):
+            request.sampling_params.normalize(None)
+        scheduler = native_prefill_scheduler(pool)
+        scheduler.enable_priority_preemption = True
+        scheduler.enable_priority_scheduling = True
+        if batch_at_limit:
+            per_batch_limit.pp_max_micro_batch_size = 2
+        else:
+            pass
+        scheduler.schedule_low_priority_values_first = True
+        scheduler.abort_on_priority_when_disabled = False
+        scheduler.disaggregation_mode = DisaggregationMode.NULL
+        scheduler.max_queued_requests = None
+        scheduler.policy = SchedulePolicy(
+            "fcfs", scheduler.tree_cache, False, True, True
+        )
+        scheduler._add_request_to_queue = lambda request: scheduler.waiting_queue.append(  # noqa: leading-underscore  # native scheduler override
+            request
+        )
+        batch = scheduler.running_batch
+        batch.device = "cuda"
+        batch.model_config = scheduler.model_config
+        batch.token_to_kv_pool_allocator = scheduler.token_to_kv_pool_allocator
+        batch.req_to_token_pool = scheduler.req_to_token_pool
+        batch.tree_cache = scheduler.tree_cache
+        batch.hisparse_coordinator = None
+        batch.req_pool_indices = torch.tensor(
+            [active.kv.req_pool_idx, ordinary.kv.req_pool_idx], device="cuda"
+        )
+        batch.req_pool_indices_cpu = batch.req_pool_indices.cpu()
+        batch.seq_lens = torch.tensor([8, 8], device="cuda")
+        batch.seq_lens_cpu = batch.seq_lens.cpu()
+        batch.orig_seq_lens = batch.seq_lens.clone()
+        batch.sampling_info = SamplingBatchInfo.from_schedule_batch(
+            batch, vocab_size=128
+        )
+
+        plan = scheduler.get_new_batch_prefill(batch)
+
+    if ordinary_preemptible:
+        assert plan.batch_to_run is not None
+        assert plan.batch_to_run.reqs == [waiting]
+        assert batch.reqs == [active]
+        assert ordinary in scheduler.waiting_queue
+    else:
+        assert plan.batch_to_run is None
+        assert batch.reqs == [active, ordinary]
+        assert (
+            scheduler.session_bridge.units_by_request_id[
+                waiting.rid
+            ].capacity_wait_started_at
+            is not None
+        )
+    assert active.output_ids.tolist() == [9, 10]
+    assert active.kv.holds_kv
+    assert scheduler.session_bridge.units_by_request_id[active.rid].is_enqueued
+
+
+def test_full_batch_of_active_sessions_does_not_repeat_unpreemptible_selection(
+    native_runtime_context: None,
+    per_batch_limit: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A full batch of protected sessions needs no repeated preemption scans."""
+    with get_schedule().override(schedule_low_priority_values_first=True):
+        pool = AdmissionScheduler(request_rows=6, kv_pool_tokens=64)
+        for index in range(3):
+            name = f"active-{index}"
+            pool.open_session(name, holds_row=True)
+            request = pool.append_unit(name, name, is_enqueued=True, prompt_tokens=8)
+            request.kv = pool.tree_cache.session.slots[name].kv
+            request.priority = 10
+            request.sampling_params.normalize(None)
+            pool.running_batch.reqs.append(request)
+        pool.waiting_queue.clear()
+        for index in range(3):
+            name = f"waiting-{index}"
+            pool.open_session(name, holds_row=False)
+            request = pool.append_unit(name, name, is_enqueued=True)
+            request.priority = 0
+            request.sampling_params.normalize(None)
+        scheduler = native_prefill_scheduler(pool)
+        scheduler.enable_priority_preemption = True
+        scheduler.enable_priority_scheduling = True
+        scheduler.policy = SchedulePolicy(
+            "fcfs", scheduler.tree_cache, False, True, True
+        )
+        per_batch_limit.pp_max_micro_batch_size = 3
+        calls = []
+        native_prefill = upstream_scheduler.Scheduler.get_new_batch_prefill
+
+        def record_prefill(
+            scheduler: OmniScheduler, batch: ScheduleBatch
+        ) -> NextBatchPlan:
+            calls.append(1)
+            return native_prefill(scheduler, batch)
+
+        monkeypatch.setattr(
+            upstream_scheduler.Scheduler, "get_new_batch_prefill", record_prefill
+        )
+        plan = scheduler.get_new_batch_prefill(scheduler.running_batch)
+
+    assert plan.batch_to_run is None
+    assert len(calls) == 1
+    assert len(scheduler.waiting_queue) == 3
+    assert all(
+        scheduler.session_bridge.units_by_request_id[
+            request.rid
+        ].capacity_wait_started_at
+        is not None
+        for request in scheduler.waiting_queue
+    )
 
 
 @pytest.mark.accelerator
@@ -499,7 +919,7 @@ def test_native_prefill_reuses_held_row_when_beam_reserves_free_rows(
         beam.beam_group.leader = beam
         pool.running_batch.reqs.append(beam)
         scheduler = native_prefill_scheduler(pool)
-        scheduler.beam_coordinator = BeamCoordinator(
+        scheduler.beam_coordinator = OmniBeamCoordinator(
             model_config=scheduler.model_config,
             spec_algorithm=SpeculativeAlgorithm.NONE,
             dllm_enabled=False,
@@ -845,10 +1265,13 @@ def test_native_prefill_retry_restores_queued_and_requeued_requests(
     scheduler.waiting_queue = [first, continuation]
     scheduler.session_bridge = SimpleNamespace()
     scheduler.continuation_aware_admission = True
+    scheduler.enable_priority_preemption = False
     scheduler.is_retrying_session_prefill = False
     scheduler.session_prefill_row_cache = None
     scheduler.req_to_token_pool = SimpleNamespace(available_size=lambda: 1)
-    scheduler.beam_coordinator = SimpleNamespace(pending_member_rows=lambda batch: 0)
+    scheduler.beam_coordinator = SimpleNamespace(
+        has_live_groups=False, pending_member_rows=lambda batch: 0
+    )
     running_batch = SimpleNamespace(batch_is_full=False, reqs=[])
     calls = []
 
@@ -879,6 +1302,90 @@ def test_native_prefill_retry_restores_queued_and_requeued_requests(
     assert scheduler.waiting_queue == [first, continuation, requeued]
     assert not scheduler.is_retrying_session_prefill
     assert scheduler.session_prefill_row_cache is None
+
+
+@pytest.mark.parametrize("raise_on_retry", [False, True])
+def test_multiple_preemption_refusals_restore_requeued_requests(
+    monkeypatch: pytest.MonkeyPatch, raise_on_retry: bool
+) -> None:
+    """A requeued request survives a later preemption refusal or selection error."""
+    scheduler = object.__new__(OmniScheduler)
+    first = Req("first", "", [1], SamplingParams(max_new_tokens=1))
+    continuation = Req("continuation", "", [2], SamplingParams(max_new_tokens=1))
+    continuation.session = SimpleNamespace(streaming=True)
+    requeued = Req("requeued", "", [3], SamplingParams(max_new_tokens=1))
+    scheduler.waiting_queue = [first, continuation]
+    scheduler.session_bridge = SimpleNamespace()
+    scheduler.continuation_aware_admission = True
+    scheduler.enable_priority_preemption = True
+    scheduler.enable_lora = False
+    scheduler.is_retrying_session_prefill = False
+    scheduler.req_to_token_pool = SimpleNamespace(available_size=lambda: 1)
+    scheduler.beam_coordinator = SimpleNamespace(
+        has_live_groups=False, pending_member_rows=lambda batch: 0
+    )
+    running_batch = SimpleNamespace(batch_is_full=False, reqs=[])
+    calls = []
+
+    def native_prefill(scheduler: OmniScheduler, batch: ScheduleBatch) -> NextBatchPlan:
+        calls.append(list(scheduler.waiting_queue))
+        if len(calls) == 2:
+            scheduler.waiting_queue.append(requeued)
+            scheduler.session_prefill_preempt_refusal = first
+        elif len(calls) == 3:
+            if raise_on_retry:
+                raise RuntimeError("native prefill failed")
+            else:
+                scheduler.session_prefill_preempt_refusal = requeued
+        else:
+            pass
+        return NextBatchPlan(batch_to_run=None, running_batch=batch)
+
+    monkeypatch.setattr(
+        upstream_scheduler.Scheduler, "get_new_batch_prefill", native_prefill
+    )
+    if raise_on_retry:
+        with pytest.raises(RuntimeError, match="native prefill failed"):
+            scheduler.get_native_batch_prefill(running_batch)
+    else:
+        scheduler.get_native_batch_prefill(running_batch)
+        assert calls[-1] == [continuation]
+    assert scheduler.waiting_queue == [first, continuation, requeued]
+    assert not scheduler.is_retrying_session_prefill
+    assert scheduler.session_prefill_preempt_refusal is None
+
+
+def test_capacity_deadline_skips_sessions_before_the_refused_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A session skipped before a capacity refusal must not start waiting for it."""
+    scheduler = object.__new__(OmniScheduler)
+    skipped = Req("skipped", "", [1], SamplingParams(max_new_tokens=1))
+    blocked = Req("blocked", "", [2], SamplingParams(max_new_tokens=1))
+    later = Req("later", "", [3], SamplingParams(max_new_tokens=1))
+    units = {
+        request.rid: SimpleNamespace(capacity_wait_started_at=None)
+        for request in (skipped, later)
+    }
+    scheduler.session_bridge = SimpleNamespace(units_by_request_id=units)
+    scheduler.waiting_queue = [skipped, blocked, later]
+    scheduler.continuation_aware_admission = False
+    scheduler.is_retrying_session_prefill = False
+    running_batch = SimpleNamespace(batch_is_full=False, reqs=[])
+
+    def native_prefill(scheduler: OmniScheduler, batch: ScheduleBatch) -> NextBatchPlan:
+        scheduler.session_prefill_refusals.add(blocked.rid)
+        return NextBatchPlan(batch_to_run=None, running_batch=batch)
+
+    monkeypatch.setattr(
+        upstream_scheduler.Scheduler, "get_new_batch_prefill", native_prefill
+    )
+    monkeypatch.setattr(omni_scheduler.time, "perf_counter", lambda: 10.0)
+
+    scheduler.get_native_batch_prefill(running_batch)
+
+    assert units[skipped.rid].capacity_wait_started_at is None
+    assert units[later.rid].capacity_wait_started_at == 10.0
 
 
 @pytest.mark.parametrize(

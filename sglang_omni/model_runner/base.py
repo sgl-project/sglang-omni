@@ -14,6 +14,8 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Generic, Literal, Protocol, TypeAlias
 
 import torch
+from sglang.srt.beam_search.logits_capture import capture_pre_sample_logits
+from sglang.srt.speculative.ragged_verify import RaggedVerifyLayout
 from sglang.srt.utils.common import async_h2d, is_pin_memory_available
 
 from sglang_omni.model_runner.model_worker import ModelWorker
@@ -28,6 +30,7 @@ from sglang_omni.sampling.seed import (
     derive_sampling_seed,
     resolve_row_seed,
 )
+from sglang_omni.scheduling.beam_search import OmniBeamCoordinator
 from sglang_omni.scheduling.types import (
     ModelRunnerOutput,
     RequestDataInput,
@@ -122,6 +125,17 @@ def resolve_deferred_prefill_inputs(
     schedule_batch.prefill_input_ids_cpu = None
 
 
+def request_suppress_tokens(sched_req: SchedulerRequest) -> list[int] | None:
+    """The codec ids a request suppresses: the builder's list, else the one cached on its Req."""
+    suppress_tokens = sched_req.data.suppress_tokens
+    if suppress_tokens:
+        return suppress_tokens
+    else:
+        return getattr(
+            sched_req.data.req, "_codec_suppress_tokens", None
+        )  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
+
+
 @dataclass
 class PendingStep:
     """One decode step launched on the GPU but not yet consumed on the host.
@@ -184,6 +198,8 @@ class ModelRunner(Generic[RequestDataInput]):
     retained_prefill_input_embeds: torch.Tensor | None = None
     # [request slots, vocab + 1] bool, made on the first request whose repetition_penalty a verify applies.
     committed_token_presence: torch.Tensor | None = None
+    # Bound by the scheduler; selects the next tokens of beam rows after sampling.
+    beam_coordinator: OmniBeamCoordinator | None = None
 
     def __init__(
         self,
@@ -683,6 +699,16 @@ class ModelRunner(Generic[RequestDataInput]):
                 batch_result = self.tp_worker.forward_batch_generation(forward_batch)
             else:
                 pass
+            if (
+                self.beam_coordinator is not None
+                and self.beam_coordinator.has_live_groups
+            ):
+                # Sampling rewrites the logits in place and covers only one row per request.
+                capture_pre_sample_logits(
+                    schedule_batch, forward_batch, batch_result.logits_output
+                )
+            else:
+                pass
 
             if (
                 not schedule_batch.is_prefill_only
@@ -747,6 +773,13 @@ class ModelRunner(Generic[RequestDataInput]):
         rows = [request for request in requests for _ in range(rows_per_request)]
         self.apply_codec_suppress_tokens(logits_output, rows)
         self.process_sampling_logits(logits_output, rows)
+
+    def verify_rows_take_logits_hooks(self, requests: list[SchedulerRequest]) -> bool:
+        """Whether apply_speculative_verify_logits would change a verify row of these requests.
+
+        The base hooks only suppress codec tokens; a runner with more hooks extends this.
+        """
+        return any(request_suppress_tokens(request) for request in requests)
 
     def speculative_penalized_rows(self, requests: list[Req]) -> list[int]:
         """Batch rows whose repetition_penalty this runner applies in speculative verify."""
@@ -884,9 +917,18 @@ class ModelRunner(Generic[RequestDataInput]):
             )
 
     def after_speculative_step(
-        self, batch: ScheduleBatch, *, is_prefill: bool, num_draft_tokens: int
+        self,
+        batch: ScheduleBatch,
+        *,
+        is_prefill: bool,
+        num_draft_tokens: int,
+        verify_layout: RaggedVerifyLayout | None = None,
     ) -> None:
-        """Hook right after a speculative step, before its tokens are emitted."""
+        """Hook right after a speculative step, before its tokens are emitted.
+
+        verify_layout is the step's layout under a compact verify, which packs each
+        request's rows back to back, and None when every request has num_draft_tokens rows.
+        """
         return None
 
     def on_speculative_tokens(
@@ -1041,6 +1083,10 @@ class ModelRunner(Generic[RequestDataInput]):
             schedule_batch,
             self.next_input_token_ids(result, forward_batch, requests),
         )
+        if self.beam_coordinator is not None:
+            self.beam_coordinator.maybe_select_and_relay(schedule_batch, result)
+        else:
+            pass
 
     # ------------------------------------------------------------------
     # Hooks — override in subclasses
@@ -1137,6 +1183,7 @@ class ModelRunner(Generic[RequestDataInput]):
                 and sp.presence_penalty == 0.0
                 and sp.min_new_tokens == 0
                 and req.custom_logit_processor is None
+                and req.beam_group is None
             )
 
         return all(_history_free(req) for req in batch.reqs)
@@ -1443,17 +1490,7 @@ class ModelRunner(Generic[RequestDataInput]):
         ] = {}
         for row_idx, sched_req in enumerate(requests):
             data = sched_req.data
-            suppress_tokens = data.suppress_tokens
-            if not suppress_tokens:
-                req = data.req
-                try:
-                    suppress_tokens = (
-                        req._codec_suppress_tokens
-                    )  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
-                except AttributeError:
-                    suppress_tokens = None
-            else:
-                pass
+            suppress_tokens = request_suppress_tokens(sched_req)
             if not suppress_tokens:
                 continue
             else:

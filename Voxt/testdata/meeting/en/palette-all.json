@@ -58,6 +58,11 @@
         "title": "Dictionary"
       },
       {
+        "id": "go/snippets",
+        "group": "Go to",
+        "title": "Snippets"
+      },
+      {
         "id": "go/logs",
         "group": "Go to",
         "title": "Logs"
@@ -117,6 +122,11 @@
         "id": "go/settings/storage",
         "group": "Settings",
         "title": "Storage"
+      },
+      {
+        "id": "go/settings/experimental",
+        "group": "Settings",
+        "title": "Experimental"
       },
       {
         "id": "go/settings/about",
