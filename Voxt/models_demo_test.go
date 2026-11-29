@@ -228,7 +228,7 @@ func TestModelsDemoTooltips(t *testing.T) {
 					frames(tester)
 					tester.Advance(time.Second)
 					frames(tester)
-					if !tester.HasText(test.want) {
+					if !tester.HasText(platformText(test.want)) {
 						t.Fatalf("hovering %q does not show %q: %q", test.anchor, test.want, tester.Texts())
 					}
 				})

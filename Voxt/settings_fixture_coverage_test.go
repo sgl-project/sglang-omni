@@ -297,7 +297,7 @@ func checkSettingsExperimentalFixtures(t *testing.T, locale string, fixtures map
 	if len(experimental.Sessions) != 1 {
 		t.Fatalf("%s: experimental fixture has %d session rows, want Next session only", locale, len(experimental.Sessions))
 	}
-	if next := experimental.Sessions[0]; next.Slot != 3 || next.Title != translator.T("Next session") || next.Recorder.DisplayedKeys != "⌥Tab" {
+	if next := experimental.Sessions[0]; next.Slot != 3 || next.Title != translator.T("Next session") || next.Recorder.DisplayedKeys != platformText("⌥Tab") {
 		t.Errorf("%s: next-session row is %+v", locale, next)
 	}
 }

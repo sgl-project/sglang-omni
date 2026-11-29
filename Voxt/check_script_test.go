@@ -79,7 +79,7 @@ func TestCIShardsRunEveryTest(t *testing.T) {
 	const shards = 3
 	ran := map[string]int{}
 	for shard := range shards {
-		cmd := exec.Command("scripts/test-shard.sh", strconv.Itoa(shard), strconv.Itoa(shards))
+		cmd := exec.Command("bash", "scripts/test-shard.sh", strconv.Itoa(shard), strconv.Itoa(shards))
 		cmd.Stdin = strings.NewReader(list)
 		out, err := cmd.Output()
 		if err != nil {
