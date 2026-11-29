@@ -11,7 +11,7 @@ from typing import Literal
 import pytest
 
 CHAT_MODEL = "Qwen/Qwen3.8-27B"
-# A scripted reply that keeps its request waiting, unanswered, until the endpoint shuts down.
+# note (cuzmi): A scripted reply that keeps its request waiting, unanswered, until the endpoint shuts down.
 HOLD = "hold"
 
 
@@ -46,21 +46,9 @@ def chat_endpoint() -> Iterator[ChatEndpoint]:
                 self.send_response(reply)
                 self.end_headers()
             else:
-                finish_reason = "tool_calls" if reply.get("tool_calls") else "stop"
+                # note (cuzmi): The task agent reads only the message, and the client fills the fields a reply leaves out with None.
                 payload = json.dumps(
-                    {
-                        "id": "chatcmpl-test",
-                        "object": "chat.completion",
-                        "created": 0,
-                        "model": CHAT_MODEL,
-                        "choices": [
-                            {
-                                "index": 0,
-                                "message": {"role": "assistant", **reply},
-                                "finish_reason": finish_reason,
-                            }
-                        ],
-                    }
+                    {"choices": [{"message": {"role": "assistant", **reply}}]}
                 ).encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")

@@ -16,15 +16,7 @@ from tests.unit_test.fixtures.chat_endpoint import CHAT_MODEL, ChatEndpoint
 
 RANDOM_NUMBER_TOOL = {
     "generate_random_number": {
-        "function": {
-            "name": "generate_random_number",
-            "description": "Generate a random integer between min and max (inclusive).",
-            "parameters": {
-                "type": "object",
-                "properties": {"min": {"type": "integer"}, "max": {"type": "integer"}},
-                "required": ["min", "max"],
-            },
-        },
+        "function": {"name": "generate_random_number"},
         "implementation": "examples.nemotron_voicechat.tools.generate_random_number",
     }
 }
@@ -127,9 +119,10 @@ def test_tool_rounds_stop_at_the_limit_and_the_tool_results_are_still_reworded(
             "上海今天晴，气温3.9到14.6度。",
         ),
         ("上海晴，四到十五度。\n</think>\n", apology_for(WEATHER_TASK)),
+        (" ", apology_for(WEATHER_TASK)),
     ],
 )
-def test_reasoning_the_model_ends_inside_the_spoken_answer_is_not_spoken(
+def test_only_the_answer_after_the_reasoning_is_spoken_and_no_answer_becomes_an_apology(
     chat_endpoint: ChatEndpoint, spoken_reply: str, answer: str
 ) -> None:
     chat_endpoint.replies += [{"content": "Done."}, {"content": spoken_reply}]
@@ -138,20 +131,13 @@ def test_reasoning_the_model_ends_inside_the_spoken_answer_is_not_spoken(
 
 
 @pytest.mark.parametrize(
-    ("replies", "task", "is_chinese"),
-    [
-        ([500], "查询上海今天的天气情况。", True),
-        ([500], "Check the weather in Shanghai.", False),
-        ([{"content": "Done."}, {"content": " "}], "查一下上海的天气。", True),
-    ],
+    ("task", "is_chinese"),
+    [("查询上海今天的天气情况。", True), ("Check the weather in Shanghai.", False)],
 )
-def test_a_failed_or_blank_answer_becomes_an_apology_in_the_language_of_the_task(
-    chat_endpoint: ChatEndpoint,
-    replies: list[dict[str, object] | int],
-    task: str,
-    is_chinese: bool,
+def test_a_failed_request_becomes_an_apology_in_the_language_of_the_task(
+    chat_endpoint: ChatEndpoint, task: str, is_chinese: bool
 ) -> None:
-    chat_endpoint.replies += replies
+    chat_endpoint.replies.append(500)
 
     answer = run_task(chat_endpoint, task)
 
