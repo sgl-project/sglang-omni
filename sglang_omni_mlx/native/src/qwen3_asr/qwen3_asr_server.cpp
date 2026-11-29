@@ -11,6 +11,7 @@
 #include <string>
 
 #include "common/asr_service.h"
+#include "qwen3_asr/http_final.h"
 #include "qwen3_asr/realtime.h"
 #include "silero_vad/vad_service.h"
 #include "sortformer/sortformer_service.h"
@@ -19,22 +20,6 @@ namespace {
 
 using qwen3_asr::AudioLayout;
 using qwen3_asr::TranscriptionOptions;
-
-std::shared_ptr<qwen3_asr::RealtimeDecodeTiming>
-NewHTTPDecodeTiming(const qwen3_asr::RealtimeSettings &settings,
-                    int audio_sample_count) {
-  if (!settings.profile) {
-    return nullptr;
-  }
-  auto timing = std::make_shared<qwen3_asr::RealtimeDecodeTiming>();
-  timing->session_id = qwen3_asr::NextRealtimeProfileSessionId();
-  timing->decode_index = 1;
-  timing->kind = "http_final";
-  timing->audio_sample_count = audio_sample_count;
-  timing->end_sample = audio_sample_count;
-  timing->submitted_at_ms = qwen3_asr::NowRealtimeMilliseconds();
-  return timing;
-}
 
 class Qwen3ASRModel : public asr_service::ServedModel {
 public:
@@ -123,66 +108,9 @@ public:
                       ? std::optional<long>(*piece_end_sample)
                       : std::nullopt)
             : qwen3_asr::FinalReuse();
-    auto timing =
-        NewHTTPDecodeTiming(realtime_, static_cast<int>(samples.size()));
-    if (final_reuse.reuse != nullptr || final_reuse.piece.has_value()) {
-      // note (chenye): auto-language decoding generates a language header
-      // before the transcript. Propose both from the session's preview and
-      // verify them through the existing guessed-token path. Leave
-      // options.language unset so the decoder still detects the language.
-      if (guess_auto_language && final_reuse.auto_language_guess.has_value()) {
-        const auto &guess = *final_reuse.auto_language_guess;
-        options.guessed_token_ids =
-            transcriber_.AutoLanguageGuesses(guess.language, guess.text);
-      }
-      // note (XXXXRT666): the session's shadow Final decided the early text on
-      // more audio than the preview did.
-      if (final_reuse.shadow_guess.has_value() &&
-          options.repetition_penalty == 1.0f) {
-        const qwen3_asr::FinalPreviewGuess &shadow = *final_reuse.shadow_guess;
-        options.guessed_token_ids = qwen3_asr::MergedGuesses(
-            options.language.has_value()
-                ? transcriber_.RetainedPrefix(shadow.text, 0).prefix_ids
-                : transcriber_.AutoLanguageGuesses(shadow.language,
-                                                   shadow.text),
-            options.guessed_token_ids);
-      } else {
-      }
-      return [this, final_reuse, samples = std::move(samples),
-              options = std::move(options),
-              timing](const std::atomic<bool> &cancel) {
-        // note (XXXXRT666): a copy the refreshes keep using shares the
-        // buffers, so the decode copies them; one taken for the Final does
-        // not.
-        return qwen3_asr::RunRealtimeDecodeTiming(timing, [&] {
-          if (cancel.load()) {
-            throw omni_common::GenerationCancelled();
-          } else {
-          }
-          qwen3_asr::RefreshReuse reuse;
-          if (!final_reuse.piece.has_value()) {
-            reuse = final_reuse.is_taken ? std::move(*final_reuse.reuse)
-                                         : *final_reuse.reuse;
-          } else if (const auto session = final_reuse.piece->session.lock()) {
-            reuse = session->TakePieceReuse(final_reuse.piece->context,
-                                            final_reuse.piece->end_sample);
-          } else {
-          }
-          return transcriber_.Transcribe(samples, options, cancel, &reuse);
-        });
-      };
-    } else if (transcriber_.CanBatch(samples.size(), options)) {
-      return qwen3_asr::BatchableTranscription{
-          &transcriber_, std::move(samples), std::move(options),
-          std::move(timing)};
-    } else {
-      return [this, samples = std::move(samples), options = std::move(options),
-              timing](const std::atomic<bool> &cancel) {
-        return qwen3_asr::RunRealtimeDecodeTiming(timing, [&] {
-          return transcriber_.Transcribe(samples, options, cancel);
-        });
-      };
-    }
+    return qwen3_asr::PrepareHTTPFinalDecode(
+        transcriber_, realtime_, std::move(samples), std::move(options),
+        final_reuse, guess_auto_language);
   }
 
   void AddHandlers(mg_context *context,

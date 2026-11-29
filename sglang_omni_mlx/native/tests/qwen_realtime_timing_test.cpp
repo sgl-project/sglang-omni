@@ -12,6 +12,7 @@
 
 #include "common/generation.h"
 #include "common/transcription.h"
+#include "qwen3_asr/http_final.h"
 #include "qwen3_asr/realtime.h"
 
 namespace {
@@ -230,53 +231,110 @@ int main() {
     }
   }
 
-  const auto http_timing = std::make_shared<qwen3_asr::RealtimeDecodeTiming>();
-  http_timing->session_id = qwen3_asr::NextRealtimeProfileSessionId();
-  http_timing->decode_index = 1;
-  http_timing->kind = "http_final";
-  http_timing->audio_sample_count = 1600;
-  http_timing->end_sample = 1600;
-  http_timing->submitted_at_ms = qwen3_asr::NowRealtimeMilliseconds();
+  qwen3_asr::RealtimeSettings http_settings =
+      qwen3_asr::MakeRealtimeSettings(1000, 100, 30);
+  http_settings.profile = true;
   qwen3_asr::Qwen3ASRTranscriber http_transcriber;
-  qwen3_asr::BatchableTranscription http_job{
-      &http_transcriber, std::vector<float>(1600, 0.1f), {}, http_timing};
-  std::ostringstream http_captured;
-  const auto http_old = std::cerr.rdbuf(http_captured.rdbuf());
-  const std::atomic<bool> cancel{false};
-  http_job(cancel);
-  std::cerr.rdbuf(http_old);
-  const auto http_events = Timings(http_captured.str());
-  if (!Check(http_events.size() == 1, "HTTP Final timing") ||
-      !Check(http_events[0]["kind"] == "http_final", "HTTP Final kind") ||
-      !Check(http_events[0]["succeeded"], "HTTP Final succeeded") ||
-      !Check(http_events[0]["submitted_at_ms"] <=
-                 http_events[0]["started_at_ms"],
-             "HTTP Final queue order") ||
-      !Check(http_events[0]["started_at_ms"] <=
-                 http_events[0]["finished_at_ms"],
-             "HTTP Final decode order")) {
+  const std::atomic<bool> no_cancel{false};
+
+  qwen3_asr::FinalReuse reuse;
+  reuse.reuse = std::make_shared<qwen3_asr::RefreshReuse>();
+  const auto reused_job = qwen3_asr::PrepareHTTPFinalDecode(
+      http_transcriber, http_settings, std::vector<float>(1600, 0.1f),
+      qwen3_asr::TranscriptionOptions{}, reuse, false);
+  std::ostringstream reused_captured;
+  const auto reused_old = std::cerr.rdbuf(reused_captured.rdbuf());
+  reused_job(no_cancel);
+  std::cerr.rdbuf(reused_old);
+  const auto reused_events = Timings(reused_captured.str());
+  if (!Check(reused_events.size() == 1, "reused HTTP Final timing") ||
+      !Check(reused_events[0]["kind"] == "http_final",
+             "reused HTTP Final kind") ||
+      !Check(reused_events[0]["succeeded"], "reused HTTP Final succeeded") ||
+      !Check(reused_events[0]["submitted_at_ms"] <=
+                 reused_events[0]["started_at_ms"],
+             "reused HTTP Final queue order") ||
+      !Check(reused_events[0]["started_at_ms"] <=
+                 reused_events[0]["finished_at_ms"],
+             "reused HTTP Final decode order") ||
+      !Check(http_transcriber.reuse_count.load(std::memory_order_acquire) == 1,
+             "reused HTTP Final passed reuse")) {
     return 1;
   }
 
-  const auto make_http_timing = [] {
-    auto timing = std::make_shared<qwen3_asr::RealtimeDecodeTiming>();
-    timing->session_id = qwen3_asr::NextRealtimeProfileSessionId();
-    timing->decode_index = 1;
-    timing->kind = "http_final";
-    timing->audio_sample_count = 1600;
-    timing->end_sample = 1600;
-    timing->submitted_at_ms = qwen3_asr::NowRealtimeMilliseconds();
-    return timing;
-  };
-  omni_server::TranscriptionWorker batch_worker([] {}, [] {}, 2);
-  qwen3_asr::BatchableTranscription batch_job_a{&http_transcriber,
-                                                std::vector<float>(1600, 0.1f),
-                                                {},
-                                                make_http_timing()};
-  qwen3_asr::BatchableTranscription batch_job_b{&http_transcriber,
-                                                std::vector<float>(1600, 0.1f),
-                                                {},
-                                                make_http_timing()};
+  qwen3_asr::TranscriptionOptions direct_options;
+  direct_options.repetition_penalty = 1.1f;
+  const auto direct_job = qwen3_asr::PrepareHTTPFinalDecode(
+      http_transcriber, http_settings, std::vector<float>(1600, 0.1f),
+      direct_options, qwen3_asr::FinalReuse{}, false);
+  std::ostringstream direct_captured;
+  const auto direct_old = std::cerr.rdbuf(direct_captured.rdbuf());
+  direct_job(no_cancel);
+  std::cerr.rdbuf(direct_old);
+  const auto direct_events = Timings(direct_captured.str());
+  if (!Check(direct_events.size() == 1, "direct HTTP Final timing") ||
+      !Check(direct_events[0]["kind"] == "http_final",
+             "direct HTTP Final kind") ||
+      !Check(direct_events[0]["succeeded"], "direct HTTP Final succeeded") ||
+      !Check(direct_events[0]["submitted_at_ms"] <=
+                 direct_events[0]["started_at_ms"],
+             "direct HTTP Final queue order") ||
+      !Check(direct_events[0]["started_at_ms"] <=
+                 direct_events[0]["finished_at_ms"],
+             "direct HTTP Final decode order")) {
+    return 1;
+  }
+
+  http_transcriber.fail_transcribe.store(true, std::memory_order_release);
+  const auto failed_job = qwen3_asr::PrepareHTTPFinalDecode(
+      http_transcriber, http_settings, std::vector<float>(1600, 0.1f),
+      direct_options, qwen3_asr::FinalReuse{}, false);
+  std::ostringstream failed_captured;
+  const auto failed_old = std::cerr.rdbuf(failed_captured.rdbuf());
+  bool failed_threw = false;
+  try {
+    failed_job(no_cancel);
+  } catch (...) {
+    failed_threw = true;
+  }
+  std::cerr.rdbuf(failed_old);
+  http_transcriber.fail_transcribe.store(false, std::memory_order_release);
+  const auto failed_events = Timings(failed_captured.str());
+  if (!Check(failed_threw, "failed HTTP Final threw") ||
+      !Check(failed_events.size() == 1, "failed HTTP Final timing") ||
+      !Check(failed_events[0]["kind"] == "http_final",
+             "failed HTTP Final kind") ||
+      !Check(!failed_events[0]["succeeded"],
+             "failed HTTP Final did not succeed") ||
+      !Check(failed_events[0]["started_at_ms"] <=
+                 failed_events[0]["finished_at_ms"],
+             "failed HTTP Final decode order")) {
+    return 1;
+  }
+
+  const auto ignore_completion =
+      [](std::optional<omni_common::TranscriptionResult>, std::exception_ptr) {
+      };
+  omni_server::TranscriptionWorker batch_worker(
+      [] {}, [] {}, 2, qwen3_asr::BatchableTranscriptionRunner());
+  std::atomic<int> batch_blocker_started{0};
+  std::atomic<int> release_batch_blocker{0};
+  batch_worker.Submit(
+      [&](const std::atomic<bool> &) {
+        batch_blocker_started.store(1, std::memory_order_release);
+        while (!release_batch_blocker.load(std::memory_order_acquire)) {
+          std::this_thread::yield();
+        }
+        return omni_common::TranscriptionResult{};
+      },
+      omni_server::NewCancelFlag(), ignore_completion);
+  const bool batch_blocker_running = WaitFor(batch_blocker_started, 1);
+  const auto batch_job_a = qwen3_asr::PrepareHTTPFinalDecode(
+      http_transcriber, http_settings, std::vector<float>(1600, 0.1f),
+      qwen3_asr::TranscriptionOptions{}, qwen3_asr::FinalReuse{}, false);
+  const auto batch_job_b = qwen3_asr::PrepareHTTPFinalDecode(
+      http_transcriber, http_settings, std::vector<float>(1600, 0.1f),
+      qwen3_asr::TranscriptionOptions{}, qwen3_asr::FinalReuse{}, false);
   std::atomic<int> batch_completed{0};
   std::ostringstream batch_captured;
   const auto batch_old = std::cerr.rdbuf(batch_captured.rdbuf());
@@ -288,10 +346,12 @@ int main() {
                       complete_batch);
   batch_worker.Submit(batch_job_b, omni_server::NewCancelFlag(),
                       complete_batch);
+  release_batch_blocker.store(1, std::memory_order_release);
   const bool batch_done = WaitFor(batch_completed, 2);
   std::cerr.rdbuf(batch_old);
   const auto batch_events = Timings(batch_captured.str());
-  if (!Check(batch_done, "batch completed") ||
+  if (!Check(batch_blocker_running, "batch blocker started") ||
+      !Check(batch_done, "batch completed") ||
       !Check(batch_events.size() == 2, "two batch Final timings")) {
     return 1;
   }
@@ -310,9 +370,6 @@ int main() {
       [] {}, [] {}, 1, qwen3_asr::BatchableTranscriptionRunner());
   std::atomic<int> blocker_started{0};
   std::atomic<int> release_blocker{0};
-  const auto ignore_completion =
-      [](std::optional<omni_common::TranscriptionResult>, std::exception_ptr) {
-      };
   cancel_worker.Submit(
       [&](const std::atomic<bool> &) {
         blocker_started.store(1, std::memory_order_release);
@@ -323,11 +380,9 @@ int main() {
       },
       omni_server::NewCancelFlag(), ignore_completion);
   const bool blocker_running = WaitFor(blocker_started, 1);
-  qwen3_asr::BatchableTranscription cancelled_job{
-      &http_transcriber,
-      std::vector<float>(1600, 0.1f),
-      {},
-      make_http_timing()};
+  const auto cancelled_job = qwen3_asr::PrepareHTTPFinalDecode(
+      http_transcriber, http_settings, std::vector<float>(1600, 0.1f),
+      qwen3_asr::TranscriptionOptions{}, qwen3_asr::FinalReuse{}, false);
   const auto cancelled_cancel = omni_server::NewCancelFlag();
   std::atomic<int> cancelled_completed{0};
   std::atomic<bool> cancelled_generation{false};
@@ -370,13 +425,12 @@ int main() {
              "queued cancellation decode order")) {
     return 1;
   }
-
   const SessionOutput unprofiled = RunSession(false);
   if (!Check(unprofiled.previews == 1, "unprofiled preview completed") ||
       !Check(Timings(unprofiled.log).empty(), "profiling is off by default")) {
     return 1;
   }
-  std::puts("ok: preview, Final-retry, direct, batch and cancelled HTTP Final "
-            "timings");
+  std::puts("ok: preview, Final-retry, reused, direct, batch, failed and "
+            "cancelled HTTP Final timings");
   return 0;
 }
