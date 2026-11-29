@@ -5586,6 +5586,7 @@ def qwen3_tts_stream_item(
     *,
     chunk_id: int,
     ref_code_len: int | None = None,
+    initial_codec_chunk_frames: int | None = None,
 ) -> StreamItem:
     metadata: dict[str, object] = {
         "modality": "audio_codes",
@@ -5594,6 +5595,10 @@ def qwen3_tts_stream_item(
     }
     if ref_code_len is not None:
         metadata["ref_code_len"] = ref_code_len
+    if initial_codec_chunk_frames is not None:
+        metadata["initial_codec_chunk_frames"] = initial_codec_chunk_frames
+    else:
+        pass
     return StreamItem(
         chunk_id=chunk_id,
         data=codes,
@@ -5614,15 +5619,16 @@ def test_qwen3_tts_initial_chunk_override_is_message_order_independent() -> None
     )
     payload.request_id = "payload-first"
     scheduler.handle_streaming_new_request(payload.request_id, payload)
-
-    chunk = qwen3_tts_stream_item(
-        torch.ones((1, 2), dtype=torch.long),
-        chunk_id=0,
-        ref_code_len=0,
-    )
-    assert chunk.metadata is not None
-    chunk.metadata["initial_codec_chunk_frames"] = 32
-    scheduler.handle_stream_chunk("chunk-first", chunk)
+    for request_id in ("payload-first", "chunk-first"):
+        scheduler.handle_stream_chunk(
+            request_id,
+            qwen3_tts_stream_item(
+                torch.ones((1, 2), dtype=torch.long),
+                chunk_id=0,
+                ref_code_len=0,
+                initial_codec_chunk_frames=32,
+            ),
+        )
 
     assert scheduler.stream_states["payload-first"].initial_chunk_frames == 16
     assert scheduler.stream_states["chunk-first"].initial_chunk_frames == 16
@@ -6832,6 +6838,7 @@ def test_qwen3_tts_streaming_vocoder_request_override_resizes_only_first_chunk()
                 torch.ones((frames, 2), dtype=torch.long),
                 chunk_id=chunk_id,
                 ref_code_len=0 if chunk_id == 0 else None,
+                initial_codec_chunk_frames=1 if chunk_id == 0 else None,
             ),
         )
         while not scheduler.outbox.empty():
@@ -6862,6 +6869,7 @@ def test_qwen3_tts_streaming_vocoder_zero_override_with_ramp() -> None:
                 torch.ones((frames, 2), dtype=torch.long),
                 chunk_id=chunk_id,
                 ref_code_len=0 if chunk_id == 0 else None,
+                initial_codec_chunk_frames=0 if chunk_id == 0 else None,
             ),
         )
         while not scheduler.outbox.empty():
@@ -6998,6 +7006,7 @@ def test_qwen3_tts_streaming_vocoder_zero_initial_chunk_uses_steady_stride() -> 
             torch.ones((15, 2), dtype=torch.long),
             chunk_id=0,
             ref_code_len=0,
+            initial_codec_chunk_frames=0,
         ),
     )
     assert scheduler.outbox.qsize() == 0
