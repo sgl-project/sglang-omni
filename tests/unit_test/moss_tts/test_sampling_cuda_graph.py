@@ -7,6 +7,7 @@ from collections import deque
 from contextlib import nullcontext
 from types import SimpleNamespace
 from typing import Literal
+from unittest.mock import Mock
 
 import pytest
 import torch
@@ -864,32 +865,44 @@ def test_mixed_sampling_graph_compacted_text_draw_matches_full(
     assert torch.equal(compacted.next_delay_state, expected_state)
 
 
-def test_compacted_capture_preserves_headroom_between_widths(
+@pytest.mark.parametrize("stop_reason", ["low_headroom", "oom"])
+def test_optional_capture_keeps_completed_widths_and_stops(
+    stop_reason: str,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    runner = MossTTSDelayMixedSamplingCudaGraphRunner.__new__(
-        MossTTSDelayMixedSamplingCudaGraphRunner
+    runner = MossTTSDelayMixedSamplingCudaGraphRunner(
+        model=SimpleNamespace(device=torch.device("cpu")), capture_bs=(8, 16)
     )
-    runner.model = SimpleNamespace(device=torch.device("cpu"))
-    runner.capture_bs = (8,)
-    runner.graphs = {}
-    runner.compacted_graphs = {}
 
     def capture_full(graph_runner):
-        graph_runner.graphs[8] = SimpleNamespace()
+        graph_runner.graphs.update(
+            {bucket: SimpleNamespace() for bucket in graph_runner.capture_buckets}
+        )
 
     monkeypatch.setattr(
         MossTTSDelaySamplingCudaGraphRunner, "capture_all", capture_full
     )
-    remaining_bytes = iter([600 * 1024**2, 500 * 1024**2, 400 * 1024**2])
-    monkeypatch.setattr(runner, "free_memory_bytes", lambda: next(remaining_bytes))
-    monkeypatch.setattr(runner, "capture_callable", lambda _step: SimpleNamespace())
+    free_memory = Mock(return_value=600 * 1024**2)
+    capture = Mock(return_value=SimpleNamespace())
+    if stop_reason == "low_headroom":
+        free_memory.side_effect = [600 * 1024**2, 500 * 1024**2]
+        expected_attempts = 1
+    else:
+        capture.side_effect = [
+            capture.return_value,
+            torch.OutOfMemoryError("optional width"),
+        ]
+        expected_attempts = 2
+    monkeypatch.setattr(runner, "free_memory_bytes", free_memory)
+    monkeypatch.setattr(runner, "capture_callable", capture)
 
     runner.capture_all()
 
-    assert set(runner.compacted_graphs[8]) == {1}
+    assert capture.call_count == expected_attempts
+    assert runner.can_replay(8) and runner.can_replay(16)
     assert runner.compacted_text_width(8, 1) == 1
     assert runner.compacted_text_width(8, 2) is None
+    assert runner.compacted_text_width(16, 1) is None
 
 
 def test_lookahead_routes_using_launched_position_after_audio_end() -> None:
@@ -946,9 +959,12 @@ def test_lookahead_routes_using_launched_position_after_audio_end() -> None:
 
 
 @pytest.mark.accelerator
-@pytest.mark.parametrize("text_count", [1, 2, 3, 4, 5])
+@pytest.mark.parametrize(
+    ("text_count", "expected_width"), [(1, 1), (2, 2), (3, 4), (4, 4), (5, None)]
+)
 def test_lookahead_compacted_graph_uses_committed_countdown_history(
     text_count: int,
+    expected_width: int | None,
     graph_device: torch.device,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1046,8 +1062,18 @@ def test_lookahead_compacted_graph_uses_committed_countdown_history(
         return value.item()
 
     monkeypatch.setattr(torch.Tensor, "__int__", forbid_device_scalar)
+    full_graph = graph.graphs[8].graph
+    expected_graph = (
+        full_graph
+        if expected_width is None
+        else graph.compacted_graphs[8][expected_width].graph
+    )
+    graph_type = type(full_graph)
+    replay = Mock(side_effect=graph_type.replay)
+    monkeypatch.setattr(graph_type, "replay", lambda device_graph: replay(device_graph))
     result = SimpleNamespace()
     runner.post_decode_launch(result, None, requests)
+    replay.assert_called_once_with(expected_graph)
     assert torch.equal(result.next_token_ids, expected_rows[:, 0])
     assert requests[0].data.audio_end_step == 33
     assert requests[0].data.generation_steps == 33

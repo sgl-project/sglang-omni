@@ -6,8 +6,7 @@ from __future__ import annotations
 import gc
 import logging
 from bisect import bisect_left
-from collections.abc import Callable
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING, NamedTuple, Protocol
 
 import torch
 
@@ -23,6 +22,10 @@ else:
 logger = logging.getLogger(__name__)
 
 _MIN_CAPTURE_FREE_BYTES = 512 * 1024**2
+
+
+class SamplingStep(Protocol):
+    def __call__(self) -> DelaySamplingOutput: ...
 
 
 class StaticSamplingInputs(NamedTuple):
@@ -262,7 +265,7 @@ class MossTTSDelaySamplingCudaGraphRunner:
 
     def capture_callable(
         self,
-        step: Callable[[], DelaySamplingOutput],
+        step: SamplingStep,
     ) -> CapturedSamplingGraph:
         device = self.model.device
         graph_backend = self.graph_backend
@@ -477,7 +480,6 @@ class MossTTSDelayMixedSamplingCudaGraphRunner(MossTTSDelaySamplingCudaGraphRunn
                 continue
             else:
                 pass
-            captured: dict[int, CapturedSamplingGraph] = {}
             for width in widths:
                 if self.free_memory_bytes() < _MIN_CAPTURE_FREE_BYTES:
                     logger.warning(
@@ -486,28 +488,23 @@ class MossTTSDelayMixedSamplingCudaGraphRunner(MossTTSDelaySamplingCudaGraphRunn
                         f"{_MIN_CAPTURE_FREE_BYTES / 1024**3:.2f} GiB headroom; "
                         "using captured widths or the full-width graph"
                     )
-                    if captured:
-                        self.compacted_graphs[bucket] = captured
-                    else:
-                        pass
                     return
                 else:
                     pass
                 try:
-                    captured[width] = self.capture_callable(
+                    captured_graph = self.capture_callable(
                         lambda b=bucket, w=width: self.run_static(b, w)
                     )
                 except Exception as exc:
                     if self.is_cuda_oom(exc):
                         logger.exception(
-                            "MOSS-TTS compacted text-draw CUDA graph OOM for "
-                            "backbone_bucket=%s text_bucket=%s; falling back to "
-                            "the full-width graph for this bucket",
+                            "Stopping optional MOSS-TTS graph capture after OOM "
+                            "on %s for backbone_bucket=%s text_bucket=%s",
+                            self.model.device,
                             bucket,
                             width,
                         )
-                        captured = {}
-                        break
+                        return
                     else:
                         pass
                     logger.exception(
@@ -517,12 +514,13 @@ class MossTTSDelayMixedSamplingCudaGraphRunner(MossTTSDelaySamplingCudaGraphRunn
                         bucket,
                         width,
                     )
-            if captured:
-                self.compacted_graphs[bucket] = captured
+                else:
+                    self.compacted_graphs.setdefault(bucket, {})[width] = captured_graph
+            if bucket in self.compacted_graphs:
                 logger.info(
                     "Captured MOSS-TTS compacted text-draw graphs "
                     f"device={self.model.device} backbone_bucket={bucket} "
-                    f"text_buckets={sorted(captured)}"
+                    f"text_buckets={sorted(self.compacted_graphs[bucket])}"
                 )
             else:
                 pass
