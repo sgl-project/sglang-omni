@@ -118,19 +118,9 @@ func meetingDemoView(c *ui.Context, host *meetingDemoHost) {
 				modelAssignmentDialog(c, state.Assignment, host, &host.modelsUI.assign)
 			case "feature":
 				state := host.featureViewState(fixture.state.Feature)
-				columnPageHeader(c, state.Title, nil)
-				ui.Scroll(c.Key(state.Prefix + "-scroll")).Grow(1).MinHeight(0).Children(func() {
-					pageColumn(c).Gap(px(c.Theme(), sp3)).Children(func() {
-						featureSettings(c, &state, host, &host.feature.local, host)
-					})
-				})
+				featurePage(c, &state, host, &host.feature.local, host)
 			case "settings":
-				state := *fixture.state.Settings
-				if state.Feature != nil {
-					feature := host.featureViewState(state.Feature)
-					state.Feature = &feature
-				}
-				settingsDialog(c, state, host, host.settingsDialogUI, host)
+				settingsDialog(c, *fixture.state.Settings, host, host.settingsDialogUI)
 			case "meeting-settings":
 				dialogFrame(c, "mt-set", &host.pageUI.setOpen, i18n.T("Meeting settings"), "", 560, func() {
 					state := *fixture.state.MeetingSettings
@@ -158,7 +148,7 @@ func meetingDemoView(c *ui.Context, host *meetingDemoHost) {
 					announcementDialog(c, fixture.state.Announcement, &host.announcementOpen)
 				})
 			case "shell-nav":
-				sidebarFrame(c, fixture.state.Nav, fixture.state.Notices, host, host, &host.navUI, func() {
+				sidebarFrame(c, fixture.state.Nav, fixture.state.Notices, nil, host, host, host, &host.navUI, func() {
 					ui.Column(c).Grow(1).Center().Children(func() { ui.Text(c, fixture.name) })
 				})
 			case "shell-notices":

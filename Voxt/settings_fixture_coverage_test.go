@@ -82,12 +82,6 @@ func checkSettingsDialogFixture(t *testing.T, locale, name string, state *settin
 			t.Errorf("%s/%s: %s section present=%t, want %t", locale, name, id, present, want)
 		}
 	}
-	featureSection := sectionID == "transcribe" || sectionID == "translate" || sectionID == "rewrite"
-	if present := state.Feature != nil; present != featureSection {
-		t.Errorf("%s/%s: feature section present=%t, want %t", locale, name, present, featureSection)
-	} else if present && state.Feature.Feature != sectionID {
-		t.Errorf("%s/%s: feature state is %q, want %q", locale, name, state.Feature.Feature, sectionID)
-	}
 	if present := state.Updates != nil; present != (sectionID == "about") {
 		t.Errorf("%s/%s: updates state present=%t, want %t", locale, name, present, sectionID == "about")
 	}
@@ -385,7 +379,7 @@ func checkSettingsAboutFixtures(t *testing.T, locale string, fixtures map[string
 		!checkOnly.AutoCheck || checkOnly.AutoInstall || !checkOnly.Beta {
 		t.Errorf("%s: check-only updater fixture has unexpected state %+v", locale, checkOnly)
 	}
-	if checkOnly.CheckDescription != expectedDescription || checkOnly.AutomaticDescription != translator.T("Once a day. A card says when a new version is out.") ||
+	if checkOnly.CheckDescription != expectedDescription || checkOnly.AutomaticDescription != translator.T("Once a day. An Update button shows when a new version is out.") ||
 		checkOnly.BetaNote != translator.T("Betas and releases, whichever is newer.") {
 		t.Errorf("%s: check-only updater fixture has unexpected text %+v", locale, checkOnly)
 	}
