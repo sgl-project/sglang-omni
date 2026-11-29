@@ -569,7 +569,7 @@ func TestLatencyResultWritesUnavailableEvidenceAsNull(t *testing.T) {
 
 func gateAttemptEnv(t *testing.T, dir string, attempt int) {
 	t.Helper()
-	body := fmt.Sprintf(`{"before":{"others":"","pressure":"1"},"after":{"others":"","pressure":"1"},"environment_reasons":[],"peak_pressure":"normal"}`)
+	body := fmt.Sprintf(`{"returncode":0,"before":{"others":"","pressure":"1"},"after":{"others":"","pressure":"1"},"environment_reasons":[],"peak_pressure":"normal"}`)
 	if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("latency-attempt-%d.json", attempt)), []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -581,9 +581,6 @@ func gateAttemptEnv(t *testing.T, dir string, attempt int) {
 // traceback) is a test failure, not a rejection.
 func requireGateRejects(t *testing.T, python, dir string) {
 	t.Helper()
-	if err := os.WriteFile(filepath.Join(dir, "latency-returncode.txt"), []byte("0"), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	out, err := exec.Command(python, "scripts/short_open_gate.py", dir, "3").CombinedOutput()
 	var exit *exec.ExitError
 	if !errors.As(err, &exit) || exit.ExitCode() != 1 {
