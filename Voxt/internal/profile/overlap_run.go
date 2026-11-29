@@ -13,24 +13,27 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/vad"
 )
 
+type overlapResourceMonitor interface {
+	Stop(context.Context) ResourceReport
+}
+
 type overlapOptions struct {
 	now        func() time.Time
 	waitUntil  func(context.Context, time.Time) error
 	afterFeed  func(context.Context, int) error
 	newLLM     func() overlapLLM
-	newMonitor func(context.Context) *ResourceMonitor
+	newMonitor func(context.Context) overlapResourceMonitor
 }
 
 type overlapRun struct {
 	config           OverlapConfig
-	monitor          *ResourceMonitor
-	resources        ResourceReport
 	method           string
 	speech           asr.FileTranscriber
 	pcm              []byte
 	chunks           []meeting.Chunk
 	llm              overlapLLM
 	options          overlapOptions
+	monitor          overlapResourceMonitor
 	started          time.Time
 	recordingStarted time.Time
 	stopped          time.Time
@@ -75,16 +78,10 @@ func defaultOverlapOptions(config OverlapConfig) overlapOptions {
 
 // RunOverlap runs comparable one_shot, serial, and overlap experiments over
 // the same PCM and one shared speech-model client.
-func RunOverlap(ctx context.Context, config OverlapConfig, pcm []byte, speech asr.FileTranscriber, detector vad.Model) []OverlapReport {
-	return runOverlapWithOptions(ctx, config, pcm, speech, detector, defaultOverlapOptions(config))
-}
-
-// RunOverlapMonitored is RunOverlap with a resource monitor per method run
-// (the caller owns the speech-model servers and names their pids).
-func RunOverlapMonitored(ctx context.Context, config OverlapConfig, pcm []byte, speech asr.FileTranscriber, detector vad.Model, processes func() []int) []OverlapReport {
+func RunOverlap(ctx context.Context, config OverlapConfig, pcm []byte, speech asr.FileTranscriber, detector vad.Model, nativePIDs func() []int) []OverlapReport {
 	options := defaultOverlapOptions(config)
-	options.newMonitor = func(ctx context.Context) *ResourceMonitor {
-		return StartResourceMonitor(ctx, SelfAndNative(processes))
+	options.newMonitor = func(ctx context.Context) overlapResourceMonitor {
+		return StartResourceMonitor(ctx, SelfAndNative(nativePIDs))
 	}
 	return runOverlapWithOptions(ctx, config, pcm, speech, detector, options)
 }
@@ -113,7 +110,7 @@ func runOverlapMethod(ctx context.Context, config OverlapConfig, pcm []byte, spe
 	}
 	if err := run.plan(ctx, detector); err != nil {
 		run.fail(err)
-		return run.finish()
+		return run.finish(ctx)
 	}
 	run.recordingStarted = run.options.now()
 	switch method {
@@ -137,7 +134,7 @@ func runOverlapMethod(ctx context.Context, config OverlapConfig, pcm []byte, spe
 	if !run.hasFailed() && config.Mode == "meeting" {
 		run.reduceSummary(ctx)
 	}
-	return run.finish()
+	return run.finish(ctx)
 }
 
 func (r *overlapRun) plan(ctx context.Context, detector vad.Model) error {

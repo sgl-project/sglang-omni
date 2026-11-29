@@ -8,15 +8,12 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
 )
 
-func (r *overlapRun) finish() OverlapReport {
-	finished := r.options.now()
-	monitored := r.monitor != nil
-	if monitored {
-		// Every path out of the run stops its monitor once, or the report
-		// keeps a zero Resources (and the next method would sample over it).
-		r.resources = r.monitor.Stop(context.WithoutCancel(context.Background()))
-		r.monitor = nil
+func (r *overlapRun) finish(ctx context.Context) OverlapReport {
+	resources := ResourceReport{PeakMemoryPressure: Unavailable[string]("overlap resource monitor was not configured")}
+	if r.monitor != nil {
+		resources = r.monitor.Stop(context.WithoutCancel(ctx))
 	}
+	finished := r.options.now()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	report := OverlapReport{
@@ -30,17 +27,10 @@ func (r *overlapRun) finish() OverlapReport {
 			LLMTotalMS: Available(milliseconds(r.llmTotal)), LLMAfterStopMS: Unavailable[float64]("recording did not stop"),
 			ASRCalls: r.asrCalls, LLMCalls: r.llmCalls, LLMSegmentsTotal: r.segmentCount,
 		},
-		BacklogAtStop: r.backlog, Config: r.config, Stages: append([]OverlapStage(nil), r.stages...),
+		BacklogAtStop: r.backlog, Resources: resources, Config: r.config, Stages: append([]OverlapStage(nil), r.stages...),
 		SummaryUnavailableReason: "the run did not produce a final meeting summary",
 		Structure:                OverlapStructureArtifact{UnavailableReason: "the run did not produce a complete ordered structure"},
 		Warnings:                 []string{}, Errors: append([]string(nil), r.errors...),
-	}
-	if monitored {
-		report.Resources = r.resources
-	} else {
-		report.Resources = ResourceReport{
-			PeakMemoryPressure: Unavailable[string]("no resource monitor configured by the caller"),
-		}
 	}
 	if report.AudioDurationMS > 0 {
 		report.TotalRTF = Available(report.TotalWallMS / float64(report.AudioDurationMS))

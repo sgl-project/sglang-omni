@@ -6,6 +6,7 @@
 #
 #   scripts/mac-latency.sh ACCURATE_DIR FAST_DIR [ROUNDS [SETTLE]]
 #
+# ROUNDS must be 3 because the group gate requires three attempts.
 # SETTLE (3s) is the wait between the app's start, or the change of model,
 # and the shortcut.
 #
@@ -19,6 +20,8 @@ set -euo pipefail
 
 [[ "$(uname -s)" == "Darwin" ]] || { echo "run it on a Mac" >&2; exit 1; }
 [[ $# -ge 2 ]] || { sed -n '2,17p' "$0" >&2; exit 1; }
+rounds="${3:-3}"
+[[ "$rounds" == 3 ]] || { echo "ROUNDS must be 3: a short-open median requires exactly three attempts" >&2; exit 2; }
 cd "$(dirname "$0")/.."
 APP="${VOXTNEW_APP:-/Applications/Voxt.app}"
 HUB="${VOXTNEW_HUB:-$HOME/Library/Application Support/SGLang Omni/models}"
@@ -26,24 +29,16 @@ silero="$(ls -d "$HUB"/models--mlx-community--silero-vad-v6/snapshots/* 2>/dev/n
 models="asr.accurate=$1;asr.fast=$2"
 [[ -n "$silero" ]] && models="$models;vad.silero=$silero"
 mkdir -p build
-rm -f build/latency-attempt-*.json build/latency-round-*.jsonl build/latency.log build/text-consistency.json
-rounds="${3:-3}"
-rc=0
+rm -f build/latency.jsonl build/latency.log build/text-consistency.json build/short-open-observations.json
+rm -f build/latency-round-*.jsonl build/latency-attempt-*.json build/latency-attempt-*.jsonl
 for round in $(seq 1 "$rounds"); do
-  attempt="build/latency-attempt-$round.json"
-  before_others="$(pgrep -fl 'qwen3_asr_server|silero_vad_server' || true)"
-  before_power="$(pmset -g ps 2>/dev/null || true)"
-  before_pressure="$(sysctl -n kern.memorystatus_vm_pressure_level 2>/dev/null || echo 0)"
-  export VOXTNEW_LATENCY=1 VOXTNEW_LATENCY_ROUNDS=1 VOXTNEW_LATENCY_SETTLE="${4:-3s}" VOXTNEW_OMNI_MODELS="$models"
+  export VOXTNEW_LATENCY=1 VOXTNEW_LATENCY_ROUNDS=1 VOXTNEW_LATENCY_ATTEMPT="$round" VOXTNEW_LATENCY_SETTLE="${4:-3s}" VOXTNEW_OMNI_MODELS="$models"
   export VOXTNEW_MAIN_SHA="${VOXTNEW_MAIN_SHA:?VOXTNEW_MAIN_SHA must name the source commit}"
   export VOXTNEW_OMNI_RUNTIME="${VOXTNEW_OMNI_RUNTIME:-$APP/Contents/Resources/omni}"
   export VOXTNEW_LATENCY_OUT="build/latency-round-$round.jsonl"
-  go test -count=1 -run TestMacE2EFirstLatency -v -timeout 30m . >>build/latency.log 2>&1 || rc=$((rc+1))
-  after_others="$(pgrep -fl 'qwen3_asr_server|silero_vad_server' || true)"
-  after_pressure="$(sysctl -n kern.memorystatus_vm_pressure_level 2>/dev/null || echo 0)"
-  python3 scripts/attempt_env.py "$attempt" "$before_others" "$before_power" "$before_pressure" "$after_others" "$after_pressure"
+  python3 scripts/attempt_env.py "build/latency-attempt-$round.json" "build/latency-attempt-$round-samples.jsonl" build/latency.log \
+    go test -count=1 -run TestMacE2EFirstLatency -v -timeout 30m . || true
 done
-echo "$rc" > build/latency-returncode.txt
 python3 - <<'PY'
 import json
 import sys
@@ -61,6 +56,7 @@ PY
 if python3 scripts/short_open_gate.py build "$rounds"; then
   grep 'MEASURE latency' build/latency.log | sed 's/^ *[a-z_0-9]*\.go:[0-9]*: //' || true
 else
+  tail -30 build/latency.log | grep -v 'MEASURE latency' || true
   echo "short-open group incomplete: no median (see build/latency-attempt-*.json and build/latency-round-*.jsonl)" >&2
   exit 1
 fi

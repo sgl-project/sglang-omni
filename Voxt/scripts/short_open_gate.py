@@ -1,11 +1,8 @@
 #!/usr/bin/env python3
-"""Gate a short-open latency run (mac-latency.sh): medians only when every
-per-attempt environment is clean and the group completes.
+"""Gate a short-open latency run (mac-latency.sh).
 
-Each attempt runs its own go-test process with its own before/after
-environment record (build/latency-attempt-N.json) and its own latency rows
-(build/latency-round-N.jsonl), so a contender or pressure spike that
-appears and disappears inside one attempt cannot pass as clean.
+Each attempt has its own latency rows and before/during/after environment
+record. Only three kept attempts with one shared text hash produce medians.
 """
 import json
 import sys
@@ -17,7 +14,9 @@ import profile_loop as loop
 
 def medians(rows, key):
     values = sorted(row[key] for row in rows if isinstance(row.get(key), (int, float)))
-    return values[len(values) // 2] if values else None
+    if not values:
+        return None
+    return values[len(values) // 2]
 
 
 def main(argv):
@@ -25,23 +24,21 @@ def main(argv):
         print("usage: short_open_gate.py <build_dir> <rounds>", file=sys.stderr)
         return 2
     build, rounds = Path(argv[1]), int(argv[2])
-    returncode = 0
-    rc_file = build / "latency-returncode.txt"
-    if rc_file.exists():
-        returncode = int(rc_file.read_text().strip() or 0)
     observations = []
     for attempt in range(1, rounds + 1):
-        env_path = build / f"latency-attempt-{attempt}.json"
-        env = (
-            json.loads(env_path.read_text())
-            if env_path.exists()
+        environment_path = build / f"latency-attempt-{attempt}.json"
+        environment = (
+            json.loads(environment_path.read_text())
+            if environment_path.exists()
             else {
+                "returncode": 1,
                 "environment_reasons": ["no environment record"],
                 "peak_pressure": "warn",
+                "samples": [],
             }
         )
         rows_path = build / f"latency-round-{attempt}.jsonl"
-        rows = (
+        attempt_rows = (
             [
                 json.loads(line)
                 for line in rows_path.read_text().splitlines()
@@ -50,29 +47,41 @@ def main(argv):
             if rows_path.exists()
             else []
         )
-        pair = [r for r in rows if r.get("scenario") in ("cold", "warm")]
-        pair.sort(key=lambda r: r.get("scenario", ""))
+        (build / f"latency-attempt-{attempt}.jsonl").write_text(
+            "".join(json.dumps(row) + "\n" for row in attempt_rows),
+            encoding="utf-8",
+        )
+        pair = [row for row in attempt_rows if row.get("scenario") in ("cold", "warm")]
+        pair.sort(key=lambda row: row.get("scenario", ""))
         kept = loop.short_open_attempt_kept(
-            returncode,
-            list(env.get("environment_reasons", [])),
-            env.get("peak_pressure", ""),
+            int(environment.get("returncode", 1)),
+            list(environment.get("environment_reasons", [])),
+            environment.get("peak_pressure", ""),
             pair,
         )
         observations.append(
             {
                 "attempt": attempt,
+                "returncode": int(environment.get("returncode", 1)),
+                "environment_invalid_reason": environment.get(
+                    "environment_reasons", []
+                ),
+                "peak_memory_pressure": environment.get("peak_pressure", ""),
                 "kept": kept,
-                "rows": pair,
-                "environment_reasons": env.get("environment_reasons", []),
+                "rows": attempt_rows,
             }
         )
+    loop.write_json(build / "short-open-observations.json", observations)
     if not loop.short_open_group_complete(observations):
         detail = [
             {
                 "attempt": o["attempt"],
                 "kept": o["kept"],
-                "reasons": o["environment_reasons"],
-                "scenarios": [r.get("scenario") for r in o["rows"]],
+                "scenarios": [
+                    row.get("scenario")
+                    for row in o["rows"]
+                    if row.get("scenario") in ("cold", "warm")
+                ],
             }
             for o in observations
         ]

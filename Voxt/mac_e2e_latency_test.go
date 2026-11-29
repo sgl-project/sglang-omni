@@ -749,6 +749,20 @@ func TestMacLatencyScriptRequiresMainSHA(t *testing.T) {
 	}
 }
 
+func TestMacLatencyNoPartialLogMatchesWait(t *testing.T) {
+	source, err := os.ReadFile("mac_e2e_latency_test.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	production := strings.SplitN(string(source), "func TestLatencyResultJSON", 2)[0]
+	if !strings.Contains(production, "firstPartialWait = 5 * time.Minute") {
+		t.Fatal("the no-partial wait is no longer five minutes")
+	}
+	if !strings.Contains(production, "no live text before the wait elapsed") {
+		t.Fatal("the no-partial log does not match the configured wait")
+	}
+}
+
 func TestLatencyLogReadsNativePreviewConfig(t *testing.T) {
 	var log latencyLog
 	log.add("omni: asr.one ready on 127.0.0.1:1 after 50ms (pid 1)")
