@@ -618,6 +618,7 @@
 </ul>
 </li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#speculative-decoding">Speculative decoding</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#talker-speculative-decoding">Talker speculative decoding</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#known-limitations">Known limitations</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#next-steps">Next steps</a></li>
 </ul>
@@ -738,6 +739,16 @@ python<span class="w"> </span>download_models.py<span class="w"> </span>--model<
 <p>On one H100, the draft raised speech throughput 1.26–1.46x at 1 to 32 concurrent requests on Seed-TTS English voice cloning, and text throughput 1.13–1.21x at 1 to 4 concurrent requests on MMSU.</p>
 <p>Add <code class="docutils literal notranslate"><span class="pre">&quot;return_spec_tokens_details&quot;:</span> <span class="pre">true</span></code> to a chat request to get the acceptance statistics in <code class="docutils literal notranslate"><span class="pre">sglext.spec_tokens_details</span></code>.</p>
 </section>
+<section id="talker-speculative-decoding">
+<h2>Talker speculative decoding<a class="headerlink" href="#talker-speculative-decoding" title="Link to this heading">#</a></h2>
+<p>Use a DSpark draft to propose several codec tokens per Talker step:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>openbmb/MiniCPM-o-4_5<span class="w"> </span>--variant<span class="w"> </span>speech<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--talker.engine.speculative_algorithm<span class="w"> </span>DSPARK<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--talker.engine.speculative_draft_model_path<span class="w"> </span>Qun1023/MiniCPM-o-4_5-talker-DSpark
+</pre></div>
+</div>
+<p>Talker DSpark requires the PyTorch sampling backend and static verification. The verifier preserves the Talker’s codec mask, sliding repetition penalty, minimum output length, temperature, top-k and top-p. Drafts use a filtered proposal distribution, and rejection sampling corrects them against the target distribution. The block size comes from the draft checkpoint. Async decode is enabled by default; set <code class="docutils literal notranslate"><span class="pre">--talker.factory.enable_async_decode</span> <span class="pre">false</span></code> to run the Talker synchronously. Sampled verification does not support a request seed. This path supports non-streaming speech requests, not native full-duplex sessions.</p>
+</section>
 <section id="known-limitations">
 <h2>Known limitations<a class="headerlink" href="#known-limitations" title="Link to this heading">#</a></h2>
 <ul class="simple">
@@ -812,6 +823,7 @@ python<span class="w"> </span>download_models.py<span class="w"> </span>--model<
 </ul>
 </li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#speculative-decoding">Speculative decoding</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#talker-speculative-decoding">Talker speculative decoding</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#known-limitations">Known limitations</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#next-steps">Next steps</a></li>
 </ul>
