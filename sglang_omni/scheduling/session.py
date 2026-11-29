@@ -593,7 +593,11 @@ class SessionScheduler(SimpleScheduler[StagePayload, StagePayload]):
             pass
 
     def close_session(
-        self, session_identity: SessionIdentity, session: StageSession
+        self,
+        session_identity: SessionIdentity,
+        session: StageSession,
+        *,
+        error: BaseException | None = None,
     ) -> None:
         """Release one session's state on this stage.
 
@@ -611,11 +615,13 @@ class SessionScheduler(SimpleScheduler[StagePayload, StagePayload]):
             self.open_sessions.pop(session_identity, None)
             reader = session.output_read
             session.output_read = None
-        if reader is not None:
+        if reader is None:
+            pass
+        elif error is not None:
+            self.emit_error(reader.request_id, error, self.outbox)
+        else:
             reader.data = {"closed": True}
             self.emit_result(reader.request_id, reader, self.outbox)
-        else:
-            pass
 
     def emit_output(self, session_identity: SessionIdentity, chunk: TimedChunk) -> None:
         """Stream a chunk emitted outside an append on the session's read, from any thread."""
@@ -758,9 +764,9 @@ class SessionScheduler(SimpleScheduler[StagePayload, StagePayload]):
                             )
                             self.check_usage(session_identity)
                             return updated_payload
-                        except BaseException:
+                        except BaseException as error:
                             # note (Junnan Li): A later unit of this session may already be queued; closing keeps it off the state this unit left behind.
-                            self.close_session(session_identity, session)
+                            self.close_session(session_identity, session, error=error)
                             raise
                         finally:
                             with self.session_table_lock:
