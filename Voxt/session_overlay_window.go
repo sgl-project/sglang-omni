@@ -18,15 +18,16 @@ type overlayState struct {
 		// other is the window kept hidden: the ordinary one while win is
 		// the panel shown over another app's full screen, or that panel
 		// (overlayOnSpace); otherFront is its overlayFront.
-		other      *mygo.Window
-		otherFront overlayFront
-		panel      bool // win is the panel
-		shown      bool
-		visible    bool
-		mode       overlayMode
-		w, h       int
-		frame      mygo.Rectangle
-		live       struct {
+		other         *mygo.Window
+		otherFront    overlayFront
+		panel         bool // win is the panel
+		nonActivating bool // the window's activation behavior, fixed at creation
+		shown         bool
+		visible       bool
+		mode          overlayMode
+		w, h          int
+		frame         mygo.Rectangle
+		live          struct {
 			id string
 			w  int
 		}
@@ -154,8 +155,9 @@ func (a *app) pillModeNow(main overlayMode) overlayMode {
 
 // sessionOverlayWindowOptions leaves StateKey empty because the pill and
 // card share this window; restored bounds would move the next mode.
-func sessionOverlayWindowOptions(frame mygo.Rectangle, content mygo.Content) mygo.WindowOptions {
+func sessionOverlayWindowOptions(frame mygo.Rectangle, content mygo.Content, nonActivating bool) mygo.WindowOptions {
 	opts := cardWindowOptions("Voxt", frame.Width, frame.Height, content)
+	opts.NonActivating = nonActivating
 	opts.Vibrancy = mygo.VibrancyHUD
 	opts.X, opts.Y = frame.X, frame.Y
 	return opts
@@ -178,11 +180,17 @@ func (a *app) newOverlayWin(frame mygo.Rectangle, panel bool) *mygo.Window {
 		a.postSessionOverlayMeasurements,
 		func() { a.ov.reveal = false; a.post(a.revealOverlay) },
 	)
-	opts := sessionOverlayWindowOptions(frame, hudContent(content))
+	nonActivating := a.liveCard()
+	opts := sessionOverlayWindowOptions(frame, hudContent(content), nonActivating)
 	opts.Panel = panel
 	win := mygo.NewWindow(opts)
+	a.ov.nonActivating = nonActivating
 	win.OnMove(func() { a.post(a.overlayDragged) })
 	return win
+}
+
+func (a *app) overlayWindowNeedsRecreate() bool {
+	return a.ov.win != nil && a.ov.nonActivating != a.liveCard()
 }
 
 // overlayOnSpace makes the overlay window, about to show, one that shows
@@ -255,6 +263,10 @@ func (a *app) overlaySync() {
 	a.refreshSessionOverlay(time.Now())
 	mode := a.overlayModeNow()
 	defer a.pillOverlaySync(mode) // the session pill's own window (wall 116)
+	if a.overlayWindowNeedsRecreate() {
+		// Native activation is fixed at creation; the real answer uses an ordinary window again.
+		a.closeOverlay()
+	}
 	was := a.ov.shown
 	if mode == ovAnswer && a.ov.mode != ovAnswer && a.ov.cardDraggedSet {
 		a.ov.dragged = a.ov.cardDragged

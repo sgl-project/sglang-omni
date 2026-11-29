@@ -223,7 +223,7 @@ func (a *app) cardMayTake(target int) cardMay {
 // leaves VoxtNew in front with no window of its own open, as closing a
 // launcher's window does. Main thread.
 func (a *app) giveFrontBack(target int) {
-	if !a.overlayNative() || target == 0 || target == os.Getpid() || frontmostPID() != os.Getpid() || a.win != nil && a.win.IsVisible() {
+	if target == 0 || target == os.Getpid() || frontmostPID() != os.Getpid() || a.win != nil && a.win.IsVisible() {
 		return
 	}
 	go func() { _, _ = activateTarget(target) }() // it waits: the card is gone, nothing to report

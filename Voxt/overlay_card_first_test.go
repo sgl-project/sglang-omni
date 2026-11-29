@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
@@ -71,6 +72,30 @@ func TestCardFirstOverlayWithBackgroundAnswerInAnotherSession(t *testing.T) {
 // TestCardFirstFrontOwnership keeps the live card above the target app
 // without activating Voxt, then restores the answer card's front behavior.
 func TestCardFirstFrontOwnership(t *testing.T) {
+	t.Run("native window activation follows the card phase", func(t *testing.T) {
+		a, _, _ := newTestApp(t)
+		a.sess = session.Snapshot{ID: "card-first", Kind: store.KindTranscribe, State: session.Recording, Card: true}
+		if opts := sessionOverlayWindowOptions(mygo.Rectangle{}, nil, a.liveCard()); !opts.NonActivating {
+			t.Fatal("a click or drag on the recording window can activate Voxt")
+		}
+		a.ov.win = &mygo.Window{}
+		t.Cleanup(func() { a.ov.win = nil })
+		if !a.overlayWindowNeedsRecreate() {
+			t.Fatal("an ordinary preview window was reused for recording")
+		}
+		a.ov.nonActivating = true
+		if a.overlayWindowNeedsRecreate() {
+			t.Fatal("the recording window was recreated without an activation change")
+		}
+		a.answer = answerCard{open: true}
+		if opts := sessionOverlayWindowOptions(mygo.Rectangle{}, nil, a.liveCard()); opts.NonActivating {
+			t.Fatal("the finished answer did not recover its ordinary window")
+		}
+		if !a.overlayWindowNeedsRecreate() {
+			t.Fatal("the recording panel was reused for the finished answer")
+		}
+	})
+
 	t.Run("live card floats until the answer opens", func(t *testing.T) {
 		a, _, _ := newTestApp(t)
 		previous := frontmostPID
@@ -99,9 +124,8 @@ func TestCardFirstFrontOwnership(t *testing.T) {
 			return true, 0
 		}
 		a.sess = session.Snapshot{ID: "card-first", Kind: store.KindTranscribe, State: session.Recording, Card: true, Target: slackApp}
-		a.ov.native = true
 		frontmostPID = func() int { return os.Getpid() }
-		a.giveAnswerFrontBack(a.liveCard())
+		a.closeAnswer()
 		select {
 		case pid := <-activated:
 			if pid != slackApp.PID {

@@ -67,7 +67,7 @@ func (a *app) cardHotkeyGeneration() uint64 {
 	// A title being typed takes c and r, a session's empty card has
 	// nothing for them to act on, and the Rewrite card's input takes them.
 	mode := a.overlayModeNow()
-	if mode == ovAnswer && !a.renaming && (a.answer.open || !a.emptyCard) && !a.boxHoldsCard(mode) {
+	if mode == ovAnswer && !a.liveCard() && !a.renaming && (a.answer.open || !a.emptyCard) && !a.boxHoldsCard(mode) {
 		identity = a.sess.ID + "/draft"
 		if a.answer.open {
 			identity = a.answer.id + "/open"

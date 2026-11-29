@@ -338,7 +338,7 @@ func TestRestoredCardFrameAllowsNewContentSize(t *testing.T) {
 // The recording pill and answer card share one window, so restoring its
 // bounds after a restart can put the next overlay where the last one was.
 func TestSessionOverlayDoesNotRestoreSharedWindowBounds(t *testing.T) {
-	opts := sessionOverlayWindowOptions(mygo.Rectangle{X: 100, Y: 200, Width: 476, Height: 130}, nil)
+	opts := sessionOverlayWindowOptions(mygo.Rectangle{X: 100, Y: 200, Width: 476, Height: 130}, nil, false)
 	if opts.StateKey != "" {
 		t.Fatalf("the shared session overlay restores window bounds under %q", opts.StateKey)
 	}

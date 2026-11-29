@@ -23,6 +23,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/helpertest"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/models/modelstest"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
@@ -397,12 +398,19 @@ func TestSessionStreamingCard(t *testing.T) {
 		s.Features.Transcribe.Enhance, s.Features.Transcribe.ShowCard = false, true
 	}, &fakeLocal{ASRP: fakeStreamer{final: "你好，VoxtNew"}})
 	partial := false
+	recordingHotkeys := ""
 	a.pump("the end", func() bool {
-		partial = partial || a.sess.State == session.Recording && a.sess.Partial == "hello" && a.ov.mode == ovAnswer && a.cardNow().text == "hello"
+		if !partial && a.sess.State == session.Recording && a.sess.Partial == "hello" && a.ov.mode == ovAnswer && a.cardNow().text == "hello" {
+			partial = true
+			recordingHotkeys = a.hotkeysSent
+		}
 		return a.sess.State.Ended()
 	})
 	if !partial {
 		t.Error("no partial while recording")
+	}
+	if strings.Contains(recordingHotkeys, hotkey.CardCopy) || strings.Contains(recordingHotkeys, hotkey.CardInsert) {
+		t.Errorf("the recording swallowed the target app's c and r: %s", recordingHotkeys)
 	}
 	end := a.sess
 	if end.State != session.Done || end.Result != "你好，VoxtNew" || end.Inserted || !end.Card || a.ov.mode != ovAnswer || !a.answer.open {
@@ -413,6 +421,9 @@ func TestSessionStreamingCard(t *testing.T) {
 	}
 	if !strings.Contains(a.hotkeysSent, `"active":true`) {
 		t.Error("Escape should close the card")
+	}
+	if !strings.Contains(a.hotkeysSent, hotkey.CardCopy) || !strings.Contains(a.hotkeysSent, hotkey.CardInsert) {
+		t.Errorf("the open answer lost its c and r shortcuts: %s", a.hotkeysSent)
 	}
 	a.insertAnswer()
 	a.pump("the insert", func() bool { return !a.answer.open })
