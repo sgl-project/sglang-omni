@@ -159,7 +159,10 @@ class StableAudio3Runtime:
         )
 
     def compile_blocks(self) -> None:
-        """Compiles the DiT and decoder blocks, one compiled forward per stack, folding their norms, modulation and rotary into fewer kernels."""
+        """Replace each DiT and decoder block's forward with a compiled wrapper in place.
+
+        All blocks in a stack share one compiled function; each wrapper marks dynamic dimensions before calling it.
+        """
         compiled_dit_block = torch.compile(type(self.dit.transformer.layers[0]).forward)
         compiled_decoder_block = torch.compile(
             type(self.decoder.decoder.resampling.transformers[0]).forward

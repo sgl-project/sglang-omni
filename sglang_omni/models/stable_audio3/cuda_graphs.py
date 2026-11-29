@@ -1,8 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Bucketed CUDA graphs for the Stable Audio 3 prompt encoder and DiT step; every bucket is recorded before serving and requests only replay.
-
-Rows pad up to the batch bucket and latents up to the length bucket; each row's keys stop at its own key length, so padding never reaches a real row.
-"""
+"""Startup graph capture and sequential replay for Stable Audio 3 prompt encoding and DiT steps."""
 
 import logging
 from dataclasses import dataclass
@@ -149,7 +146,10 @@ def capture_graph(
 
 
 class PromptEncoderCudaGraphRunner:
-    """Replays the text encoder per batch bucket; prompts pad to one fixed length, where eager encoding on H200 spends 9 ms launching 2 ms of work."""
+    """Replay prompt buckets recorded by capture_buckets, with eager fallback for other shapes.
+
+    A replayed encode returns a view of shared output storage; consume it before the next encode call.
+    """
 
     def __init__(
         self,
@@ -226,7 +226,10 @@ class PromptEncoderCudaGraphRunner:
 
 
 class DiTCudaGraphRunner:
-    """Captures one DiT step per bucket and replays it; buckets past the token budget run eager."""
+    """Load conditions and capture buckets at startup, then bind and replay one batch at a time.
+
+    bind replaces shared condition buffers; run its step on the same device stream and consume each returned velocity view before the next replay.
+    """
 
     def __init__(
         self,
@@ -280,7 +283,10 @@ class DiTCudaGraphRunner:
     def bind(
         self, conditions: SamplingConditions, batch_size: int, latent_length: int
     ) -> GraphedStep | None:
-        """Loads this batch's conditions and returns its graphed step, or None to run eager."""
+        """Copy this batch's conditions into shared buffers and return its replay step, or None for eager.
+
+        Another successful bind replaces the conditions used by previously returned steps.
+        """
         batch_bucket = bucket_batch(batch_size, self.max_batch_size)
         latent_bucket = bucket_latents(latent_length)
         if batch_bucket is None or not self.within_budget(batch_bucket, latent_bucket):
@@ -303,6 +309,7 @@ class DiTCudaGraphRunner:
         return step
 
     def load_conditions(self, conditions: SamplingConditions, batch_size: int) -> None:
+        """Allocate persistent condition buffers on first use, then overwrite them for this batch."""
         if self.conditions is None:
             self.conditions = ConditionBuffers(
                 seconds_embedding=conditions.seconds_embedding.new_zeros(
