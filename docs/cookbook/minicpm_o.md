@@ -108,10 +108,22 @@ On one H100, the draft raised speech throughput 1.26–1.46x at 1 to 32 concurre
 
 Add `"return_spec_tokens_details": true` to a chat request to get the acceptance statistics in `sglext.spec_tokens_details`.
 
+## Talker speculative decoding
+
+Use a DSpark draft to propose several codec tokens per Talker step:
+
+```bash
+sgl-omni serve --model-path openbmb/MiniCPM-o-4_5 --variant speech \
+  --talker.engine.speculative_algorithm DSPARK \
+  --talker.engine.speculative_draft_model_path Qun1023/MiniCPM-o-4_5-talker-DSpark
+```
+
+Talker DSpark requires the PyTorch sampling backend and static verification. The verifier preserves the Talker's codec mask, sliding repetition penalty, minimum output length, temperature, top-k and top-p. Drafts use a filtered proposal distribution, and rejection sampling corrects them against the target distribution. The block size comes from the draft checkpoint. Async decode is enabled by default; set `--talker.factory.enable_async_decode false` to run the Talker synchronously. Sampled verification does not support a request seed. This path supports non-streaming speech requests, not native full-duplex sessions.
+
 ## Known limitations
 
 - `/v1/audio/speech` output is non-streaming.
-- With a draft, requests with `frequency_penalty`, `presence_penalty`, logprobs, or a non-greedy `min_p` are rejected. With speculative decoding enabled, sampled requests can use `seed` only with DSpark at TP=1 with static verification. On CUDA, DSpark and DFlash support `repetition_penalty`. Single-token requests (`max_tokens=1`) are exempt.
+- With a draft, requests with `frequency_penalty`, `presence_penalty` or logprobs are rejected. With speculative decoding enabled, sampled requests can use `seed` and `min_p` only with DSpark at TP=1 with static verification; other drafts reject a sampled `min_p`. On CUDA, DSpark and DFlash support `repetition_penalty`. Single-token requests (`max_tokens=1`) are exempt.
 - DSpark uses static verification by default; `SGLANG_RAGGED_VERIFY_MODE=compact` (with `--thinker.engine.speculative_dspark_sps_table_path`) also rejects `length_penalty` and `repetition_penalty`.
 - The limits shared by all omni models are in [Known Limitations](../basic_usage/omni.md#known-limitations).
 
