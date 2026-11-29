@@ -308,7 +308,7 @@ func (a *app) titleSession(s session.Snapshot) {
 	}
 	n := a.slotIndex(id)
 	text := strings.TrimSpace(cmpOr(cmpOr(strings.TrimSpace(s.Raw), strings.TrimSpace(s.Typed)), s.Selection))
-	if !a.prefs.Features.SessionsOn || !a.inSession(s.Kind) || n < 0 || a.slots[n].title != "" || text == "" {
+	if !a.prefs.Features.SessionsOn || !s.Card && !a.inSession(s.Kind) || n < 0 || a.slots[n].title != "" || text == "" {
 		return
 	}
 	a.slots[n].title, a.slots[n].titled = sessionTitle(text), text

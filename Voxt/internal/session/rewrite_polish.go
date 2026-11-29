@@ -11,6 +11,8 @@ func (r *run) polishInstruction(text string) string {
 		return text
 	}
 	cleaned, _, err := r.cleanUp(text, nil)
+	// The clean-up drafts into the card; the instruction is not the answer.
+	r.m.update(r, func(s *Snapshot) { s.Draft = "" })
 	if err != nil || strings.TrimSpace(cleaned) == "" {
 		r.logf("warn", "the instruction stays as heard: %v", err)
 		return text

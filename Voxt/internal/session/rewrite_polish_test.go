@@ -11,7 +11,8 @@ import (
 // TestRewritePolishesTheInstruction: with Rewrite's polish switch on, the
 // spoken instruction goes through Transcribe's clean-up first and the
 // rewrite follows the cleaned one (wall 148: "GLM" heard as "gom"); off,
-// one request follows the instruction as heard.
+// one request follows the instruction as heard. The polished instruction
+// never shows on the card as the answer.
 func TestRewritePolishesTheInstruction(t *testing.T) {
 	for _, on := range []bool{true, false} {
 		model := &fakeLLM{texts: []string{"Write a note about GLM.", `{"title":"GLM","content":"A note."}`}}
@@ -29,6 +30,11 @@ func TestRewritePolishesTheInstruction(t *testing.T) {
 		h.speak(id, 5)
 		if end := h.rec.wait(t); end.State != Done {
 			t.Fatalf("polish %t: end %s (problem %+v)", on, end.State, end.Problem)
+		}
+		for _, s := range h.rec.all() {
+			if strings.Contains(s.Draft, "note about") {
+				t.Fatalf("polish %t: the card showed the instruction as the answer: %q", on, s.Draft)
+			}
 		}
 		reqs := model.requests()
 		want := map[bool]int{true: 2, false: 1}[on]

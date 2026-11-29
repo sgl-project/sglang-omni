@@ -39,3 +39,15 @@ func TestNoSessionNumberWithoutCard(t *testing.T) {
 		}
 	}
 }
+
+// TestCardlessTranslateTitlesWhenItLandsOnACard: Translate with its card
+// off still answers on a card when the target cannot take typing; that
+// card belongs to the session, so the session gets its title.
+func TestCardlessTranslateTitlesWhenItLandsOnACard(t *testing.T) {
+	a := &app{slots: []parkedSlot{{id: 0, title: "earlier"}, {id: 1}}, slot: 1}
+	a.prefs.Features.SessionsOn = true
+	a.titleSession(session.Snapshot{Kind: store.KindTranslate, State: session.Done, Card: true, Raw: "what I said"})
+	if title := a.slots[1].title; title == "" {
+		t.Error("a Translate answer on a card left its session untitled")
+	}
+}
