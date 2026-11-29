@@ -38,7 +38,11 @@ class SpeculativeTargetWorker:
         self.tokenizer: None = None
         # An EAGLE draft extends on the embeddings the target prefilled with.
         self.publishes_prefill_input_embeds: bool = speculative_algorithm.is_eagle()
+        # SGLang's EAGLE sampler scales verify rows by acc_scaling_penalties, its relaxed repetition_penalty.
+        self.verify_applies_relaxed_penalty: bool = speculative_algorithm.is_eagle()
         self.omni_runner: ModelRunner | None = None
+        # note (0xtoward): the step in flight, in verify-row order; set by the scheduler.
+        self.verify_requests: list[SchedulerRequest] = []
 
     def attach_runner(self, omni_runner: ModelRunner) -> None:
         if omni_runner.tp_worker is not self.model_worker:
@@ -71,6 +75,51 @@ class SpeculativeTargetWorker:
                 skip_attn_backend_init
             )
             output = self.model_runner.forward(forward_batch=forward_batch)
+            requests = self.verify_requests
+            logits = output.logits_output.next_token_logits
+            # note (wilsonzheng0327): a compact verify's graph epilogue copies the logits
+            # before these hooks would run, so the scheduler admits under it only requests
+            # whose hooks change nothing (speculative_request_error).
+            is_compact_verify = (
+                getattr(forward_batch.spec_info, "ragged_verify_layout", None)
+                is not None
+            )
+            if (
+                self.omni_runner is not None
+                and requests
+                and logits is not None
+                and not is_compact_verify
+            ):
+                assert logits.shape[0] % len(requests) == 0, (
+                    f"{logits.shape[0]} verify rows do not split over "
+                    f"{len(requests)} requests"
+                )
+                rows_per_request = logits.shape[0] // len(requests)
+                if self.omni_runner.speculative_verify_takes_logits_hooks:
+                    self.omni_runner.apply_speculative_verify_logits(
+                        output.logits_output, requests, rows_per_request
+                    )
+                else:
+                    pass
+                if (
+                    self.omni_runner.speculative_repetition_penalty_owner
+                    == "verify_logits"
+                ):
+                    self.omni_runner.apply_speculative_repetition_penalty(
+                        logits.view(len(requests), rows_per_request, -1),
+                        forward_batch,
+                        requests,
+                    )
+                    if self.verify_applies_relaxed_penalty:
+                        # note (wilsonzheng0327): repetition_penalty is SGLang's only scaling penalty and the rows
+                        # above already carry it exactly, so the sampler must not scale them again.
+                        forward_batch.sampling_info.acc_scaling_penalties = None
+                    else:
+                        pass
+                else:
+                    pass
+            else:
+                pass
             return GenerationBatchResult(
                 logits_output=output.logits_output,
                 can_run_cuda_graph=output.can_run_graph,

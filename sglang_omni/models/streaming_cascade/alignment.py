@@ -25,6 +25,7 @@ from sglang_omni.models.streaming_cascade.base import (
     SPEECH_SAMPLE_RATE_HZ,
     ComponentConfig,
     StreamComponent,
+    blank_screen_blocks,
     control_chunk,
     iterate,
     probe_models,
@@ -41,6 +42,7 @@ from sglang_omni.proto.streams import (
     PCM_F32,
     REPLY_DELIVERED,
     REPLY_PROGRESS,
+    REPLY_SENTENCE,
     TEXT_DELTA,
     TRUNCATE,
     chunk_language,
@@ -104,7 +106,8 @@ class AlignmentConfig(ComponentConfig):
     part of its text the transcript says counts as heard. `forced` with
     `heard_asr_url` does the same for a sentence that has no word end at or
     after the cut, such as one an interruption cut off before its audio was
-    complete.
+    complete. `skip_screen_blocks` aligns and recognizes each sentence
+    without its screen blocks, for a synthesizer that never speaks them.
     """
 
     kind: Literal["alignment"] = "alignment"
@@ -113,6 +116,7 @@ class AlignmentConfig(ComponentConfig):
     heard_asr_url: str = Field(default="", pattern=r"^(https?://[^/]+.*)?$")
     heard_asr_model: str = ""
     timeout_s: float = Field(default=2, gt=0)
+    skip_screen_blocks: bool = False
 
     @model_validator(mode="after")
     def check_worker(self) -> "AlignmentConfig":
@@ -167,7 +171,7 @@ async def probe_alignment_worker(config: AlignmentConfig) -> None:
 
 @dataclass(frozen=True)
 class SentenceAudio:
-    """A spoken sentence of `turn` for the forced aligner: `text` begins at character `start` of the reply and its audio at `start_ms`; `language` is the reply's, None while unknown."""
+    """A spoken sentence of `turn` for the forced aligner: `text` begins at character `start` of the reply and its audio at `start_ms`; `language` is the synthesizer's tag for it, or the reply's when it sent none, None while unknown."""
 
     turn: int
     text: str
@@ -191,7 +195,7 @@ class HeardAudio:
 
 @dataclass
 class SpokenReply:
-    """One reply's text, language and audio; `start` and `start_ms` open the sentence being spoken.
+    """One reply's text, language and audio; `start` and `start_ms` open the sentence being spoken, and `sentence_language` is the synthesizer's tag for it.
 
     With a transcription service the reply also keeps its ended sentences,
     the word ends the forced aligner found, the cut positions the client's
@@ -203,6 +207,7 @@ class SpokenReply:
     language: str | None = None
     start: int = 0
     start_ms: float = 0.0
+    sentence_language: str | None = None
     samples: list[np.ndarray] = field(default_factory=list)
     sentences: list[SentenceAudio] = field(default_factory=list)
     word_ends: list[tuple[int, float]] = field(default_factory=list)
@@ -294,6 +299,8 @@ class Alignment(StreamComponent):
             self.reply_of(chunk.turn).samples.append(
                 np.frombuffer(chunk.payload, dtype="<f4")
             )
+        elif event == REPLY_SENTENCE:
+            self.reply_of(chunk.turn).sentence_language = chunk.payload.get("language")
         elif event == REPLY_PROGRESS:
             self.end_sentence(
                 self.reply_of(chunk.turn),
@@ -329,7 +336,10 @@ class Alignment(StreamComponent):
         emit: ChunkEmitter,
         sentences: asyncio.Queue[SentenceAudio | HeardAudio | None],
     ) -> None:
-        span = reply.text[reply.start : text_end]
+        if self.config.skip_screen_blocks:
+            span = blank_screen_blocks(reply.text)[reply.start : text_end]
+        else:
+            span = reply.text[reply.start : text_end]
         text = span.strip()
         progress(emit, reply.turn, text_end, audio_ms)
         if self.keeps_audio() and text and reply.samples:
@@ -339,7 +349,11 @@ class Alignment(StreamComponent):
                 reply.start + len(span) - len(span.lstrip()),
                 reply.start_ms,
                 np.concatenate(reply.samples),
-                reply.language,
+                (
+                    reply.language
+                    if reply.sentence_language is None
+                    else reply.sentence_language
+                ),
             )
             if self.config.method == "forced":
                 sentences.put_nowait(sentence)
@@ -366,7 +380,7 @@ class Alignment(StreamComponent):
             pass
         else:
             reply.heard_ms = cut_ms
-            heard = heard_audio(reply, cut_ms)
+            heard = heard_audio(reply, cut_ms, self.config.skip_screen_blocks)
             if heard is None:
                 pass
             else:
@@ -534,8 +548,10 @@ def alignment_request(
     )
 
 
-def heard_audio(reply: SpokenReply, cut_ms: float) -> HeardAudio | None:
-    """The audio of the reply's sentence at `cut_ms` from the sentence's start to the cut; None when the cut falls on a sentence end or outside the reply's audio."""
+def heard_audio(
+    reply: SpokenReply, cut_ms: float, skip_screen_blocks: bool
+) -> HeardAudio | None:
+    """The audio of the reply's sentence at `cut_ms` from the sentence's start to the cut, with its text without screen blocks when `skip_screen_blocks`; None when the cut falls on a sentence end or outside the reply's audio."""
     ended = [
         sentence
         for sentence in reply.sentences
@@ -545,21 +561,30 @@ def heard_audio(reply: SpokenReply, cut_ms: float) -> HeardAudio | None:
     ]
     if ended:
         sentence = ended[0]
-        text, start, start_ms, samples = (
+        text, start, start_ms, samples, language = (
             sentence.text,
             sentence.start,
             sentence.start_ms,
             sentence.samples,
+            sentence.language,
         )
     elif reply.samples and cut_ms > reply.start_ms:
-        span = reply.text[reply.start :]
+        if skip_screen_blocks:
+            span = blank_screen_blocks(reply.text)[reply.start :]
+        else:
+            span = reply.text[reply.start :]
         text = span.strip()
         start = reply.start + len(span) - len(span.lstrip())
         start_ms, samples = reply.start_ms, np.concatenate(reply.samples)
+        language = (
+            reply.language
+            if reply.sentence_language is None
+            else reply.sentence_language
+        )
     else:
         return None
     cut = samples[: round((cut_ms - start_ms) * SPEECH_SAMPLE_RATE_HZ / 1000)]
     if text and len(cut):
-        return HeardAudio(reply.turn, text, start, cut_ms, cut, reply.language)
+        return HeardAudio(reply.turn, text, start, cut_ms, cut, language)
     else:
         return None

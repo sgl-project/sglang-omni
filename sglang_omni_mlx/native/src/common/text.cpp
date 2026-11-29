@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "common/text.h"
 
+#include <CoreFoundation/CoreFoundation.h>
+
+#include <algorithm>
+#include <cctype>
 #include <set>
+#include <utility>
 
 namespace omni_common {
 
@@ -9,6 +14,29 @@ namespace {
 
 constexpr size_t kTokenLoopWindow = 24;
 constexpr size_t kTokenLoopMaxDistinct = 3;
+// Note (Minyi Tang): half the window, as a short unit can stop the guard while
+// the window still holds a token from before the loop.
+constexpr size_t kTokenLoopMinTokens = kTokenLoopWindow / 2;
+
+constexpr std::pair<uint32_t, uint32_t> kUnspacedScriptRanges[] = {
+    {0x0E00, 0x0EFF}, {0x1000, 0x109F}, {0x1780, 0x17FF},
+    {0x2E80, 0x303F}, {0x3040, 0x30FF}, {0x3400, 0x9FFF},
+    {0xF900, 0xFAFF}, {0xFF00, 0xFFEF}, {0x20000, 0x2FA1F},
+};
+
+bool IsSpacedScript(uint32_t code_point) {
+  if (IsUnicodeSpace(code_point)) {
+    return false;
+  } else {
+  }
+  for (const auto &[low, high] : kUnspacedScriptRanges) {
+    if (code_point >= low && code_point <= high) {
+      return false;
+    } else {
+    }
+  }
+  return true;
+}
 
 } // namespace
 
@@ -49,6 +77,31 @@ std::vector<uint32_t> CodePoints(const std::string &text) {
   return code_points;
 }
 
+void AppendUtf8(uint32_t code_point, std::string &out) {
+  if (code_point < 0x80) {
+    out.push_back(static_cast<char>(code_point));
+  } else if (code_point < 0x800) {
+    out.push_back(static_cast<char>(0xC0 | (code_point >> 6)));
+    out.push_back(static_cast<char>(0x80 | (code_point & 0x3F)));
+  } else if (code_point < 0x10000) {
+    out.push_back(static_cast<char>(0xE0 | (code_point >> 12)));
+    out.push_back(static_cast<char>(0x80 | ((code_point >> 6) & 0x3F)));
+    out.push_back(static_cast<char>(0x80 | (code_point & 0x3F)));
+  } else {
+    out.push_back(static_cast<char>(0xF0 | (code_point >> 18)));
+    out.push_back(static_cast<char>(0x80 | ((code_point >> 12) & 0x3F)));
+    out.push_back(static_cast<char>(0x80 | ((code_point >> 6) & 0x3F)));
+    out.push_back(static_cast<char>(0x80 | (code_point & 0x3F)));
+  }
+}
+
+size_t CodePointCount(const std::string &text) {
+  return static_cast<size_t>(
+      std::count_if(text.begin(), text.end(), [](char byte) {
+        return (static_cast<unsigned char>(byte) & 0xc0) != 0x80;
+      }));
+}
+
 std::string StripUnicodeWhitespace(const std::string &text) {
   const std::vector<uint32_t> code_points = CodePoints(text);
   size_t begin_cp = 0;
@@ -73,6 +126,22 @@ std::string StripUnicodeWhitespace(const std::string &text) {
   return text.substr(begin_byte, end_byte - begin_byte);
 }
 
+std::string JoinTranscriptParts(const std::vector<std::string> &parts) {
+  std::string joined;
+  for (const std::string &raw_part : parts) {
+    const std::string part = StripUnicodeWhitespace(raw_part);
+    if (part.empty()) {
+      continue;
+    } else if (!joined.empty() && IsSpacedScript(CodePoints(joined).back()) &&
+               IsSpacedScript(CodePoints(part).front())) {
+      joined += " " + part;
+    } else {
+      joined += part;
+    }
+  }
+  return joined;
+}
+
 bool IsTokenLoop(const std::vector<int> &output_ids) {
   if (output_ids.size() < kTokenLoopWindow) {
     return false;
@@ -81,6 +150,28 @@ bool IsTokenLoop(const std::vector<int> &output_ids) {
   const std::set<int> distinct(output_ids.end() - kTokenLoopWindow,
                                output_ids.end());
   return distinct.size() <= kTokenLoopMaxDistinct;
+}
+
+std::vector<int> CollapseTokenLoop(const std::vector<int> &output_ids) {
+  const size_t token_count = output_ids.size();
+  for (size_t unit_token_count = 1;
+       2 * unit_token_count <= std::min(token_count, kTokenLoopWindow);
+       ++unit_token_count) {
+    size_t loop_start = token_count - unit_token_count;
+    while (loop_start > 0 &&
+           output_ids[loop_start - 1] ==
+               output_ids[loop_start - 1 + unit_token_count]) {
+      --loop_start;
+    }
+    if (token_count - loop_start >=
+        std::max(kTokenLoopMinTokens, 2 * unit_token_count)) {
+      return std::vector<int>(output_ids.begin(), output_ids.begin() +
+                                                      loop_start +
+                                                      unit_token_count);
+    } else {
+    }
+  }
+  return output_ids;
 }
 
 std::optional<std::vector<uint8_t>> DecodeBase64(const std::string &text) {
@@ -127,6 +218,32 @@ std::optional<std::vector<uint8_t>> DecodeBase64(const std::string &text) {
     }
   }
   return bytes;
+}
+
+std::string AsciiLowercase(std::string text) {
+  std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) {
+    return static_cast<char>(std::tolower(c));
+  });
+  return text;
+}
+
+bool Contains(const std::string &text, const char *needle) {
+  return text.find(needle) != std::string::npos;
+}
+
+bool ContainsStandaloneSpace(const std::string &text) {
+  const std::vector<uint32_t> code_points = CodePoints(text);
+  const CFCharacterSetRef combining =
+      CFCharacterSetGetPredefined(kCFCharacterSetNonBase);
+  for (size_t index = 0; index < code_points.size(); ++index) {
+    if (code_points[index] == ' ' && (index + 1 == code_points.size() ||
+                                      !CFCharacterSetIsLongCharacterMember(
+                                          combining, code_points[index + 1]))) {
+      return true;
+    } else {
+    }
+  }
+  return false;
 }
 
 } // namespace omni_common
