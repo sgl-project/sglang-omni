@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import concurrent.futures
+import errno
 import threading
 import time
+import traceback
 from collections import Counter
 from typing import Any
 
@@ -207,31 +209,51 @@ def test_key_none_bypasses_cache() -> None:
     assert stats["entries"] == 0
 
 
-@pytest.mark.parametrize("failure_type", [ValueError, TimeoutError])
+@pytest.mark.parametrize(
+    ("failure_type", "chain_kind"),
+    [
+        (ValueError, "none"),
+        (TimeoutError, "none"),
+        (ValueError, "explicit"),
+        (ValueError, "implicit"),
+        (ValueError, "suppressed"),
+    ],
+)
 def test_exception_propagates_to_all_waiters_and_does_not_poison(
     failure_type: type[Exception],
+    chain_kind: str,
 ) -> None:
-    """A failed shared encode must report only the requesting caller's context."""
+    """Shared failures should retain their cause and isolate caller diagnostics."""
     release = threading.Event()
     entered = threading.Event()
     worker_count = 4
-    gate = FirstWaveGate(worker_count)
 
     class FlakyHook(TensorHook):
-        def normalize_input(self, raw_input: Any) -> str:
-            item = super().normalize_input(raw_input)
-            gate.wait()
-            return item
-
         def encode_one(self, item: str) -> torch.Tensor:
             with self.lock:
                 self.calls[item] += 1
                 call = self.calls[item]
             entered.set()
             assert release.wait(timeout=5)
-            if call == 1:
-                raise failure_type("boom")
-            return torch.tensor([9], dtype=torch.long)
+            if call != 1:
+                return torch.tensor([9], dtype=torch.long)
+
+            failure = failure_type("boom")
+            failure.add_note("encoder failure")
+            if chain_kind == "none":
+                raise failure
+
+            try:
+                raise PermissionError(
+                    errno.EACCES, "permission denied", "reference.wav"
+                )
+            except PermissionError as source_error:
+                source_error.add_note("reference read failed")
+                if chain_kind == "explicit":
+                    raise failure from source_error
+                if chain_kind == "suppressed":
+                    raise failure from None
+                raise failure
 
     hook = FlakyHook()
     service = ReferenceEncodeService(hook, max_items=16, max_bytes=1024)
@@ -239,16 +261,23 @@ def test_exception_propagates_to_all_waiters_and_does_not_poison(
 
     def worker(index: int) -> None:
         try:
-            service.get_or_encode("flaky", desc=f"caller-{index}")
+            if chain_kind == "implicit" and index == 1:
+                try:
+                    raise LookupError("earlier waiter failure")
+                except LookupError:
+                    service.get_or_encode("flaky", desc=f"caller-{index}")
+            else:
+                service.get_or_encode("flaky", desc=f"caller-{index}")
         except Exception as exc:
             errors[index] = exc
 
     threads = [
         threading.Thread(target=worker, args=(index,)) for index in range(worker_count)
     ]
-    for thread in threads:
-        thread.start()
+    threads[0].start()
     assert entered.wait(timeout=5)
+    for thread in threads[1:]:
+        thread.start()
     wait_for_merged(service, worker_count - 1)
     release.set()
     for thread in threads:
@@ -257,11 +286,39 @@ def test_exception_propagates_to_all_waiters_and_does_not_poison(
     assert len(errors) == 4
     assert all(isinstance(error, failure_type) for error in errors.values())
     assert all(str(error) == "boom" for error in errors.values())
+    source_errors = []
     for index, error in errors.items():
-        assert error.__notes__ == [f"Reference encode context: caller-{index}"]
-        assert error.__cause__ is None
-        assert error.__context__ is None
+        assert error.__notes__ == [
+            "encoder failure",
+            f"Reference encode context: caller-{index}",
+        ]
+        frame_names = [
+            frame.name for frame in traceback.extract_tb(error.__traceback__)
+        ]
+        assert frame_names.count("worker") == 1
+        assert ("encode_one" in frame_names) == (index == 0)
+        if chain_kind == "none":
+            assert error.__cause__ is None
+            assert error.__context__ is None
+            continue
+
+        source_error = error.__context__
+        assert isinstance(source_error, PermissionError)
+        assert source_error.filename == "reference.wav"
+        assert source_error.__notes__ == ["reference read failed"]
+        assert (source_error.__traceback__ is not None) == (index == 0)
+        assert error.__cause__ is (source_error if chain_kind == "explicit" else None)
+        assert error.__suppress_context__ is (chain_kind != "implicit")
+        formatted_error = "".join(traceback.format_exception(error))
+        assert ("reference read failed" in formatted_error) == (
+            chain_kind != "suppressed"
+        )
+        assert "earlier waiter failure" not in formatted_error
+        source_errors.append(source_error)
     assert len({id(error) for error in errors.values()}) == len(errors)
+    assert len({id(error.__notes__) for error in errors.values()}) == len(errors)
+    assert len({id(error) for error in source_errors}) == len(source_errors)
+    assert len({id(error.__notes__) for error in source_errors}) == len(source_errors)
     assert service.stats()["entries"] == 0
     result = service.get_or_encode("flaky")
     assert torch.equal(result, torch.tensor([9], dtype=torch.long))

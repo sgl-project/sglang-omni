@@ -6,6 +6,7 @@ import logging
 import queue as _queue_mod
 import threading
 import time
+from copy import copy
 from dataclasses import asdict, dataclass
 from typing import Generic, cast
 
@@ -119,18 +120,45 @@ class TensorReferenceEncodeHook(
         return stored.detach().to(dtype=self.output_dtype, copy=True)
 
 
-def fresh_exception(exc: BaseException) -> BaseException:
-    try:
-        fresh = type(exc)(*getattr(exc, "args", ()))
-    except Exception:
-        fresh = RuntimeError(str(exc))
-    for note in getattr(exc, "__notes__", ()):
-        add_note = getattr(fresh, "add_note", None)
-        if callable(add_note):
-            add_note(note)
+def fresh_exception(exception: BaseException) -> BaseException:
+    """Copy an exception chain without retaining any traceback frames."""
+    pending = [exception]
+    copies: dict[int, tuple[BaseException, BaseException]] = {}
+    while pending:
+        original = pending.pop()
+        original_id = id(original)
+        if original_id in copies:
+            continue
         else:
             pass
-    return fresh
+        try:
+            fresh = copy(original)
+        except Exception:
+            fresh = RuntimeError(str(original))
+        if fresh is original:
+            fresh = RuntimeError(str(original))
+        else:
+            pass
+        notes = getattr(original, "__notes__", None)
+        if notes is not None:
+            fresh.__notes__ = list(notes)
+        else:
+            pass
+        fresh.__traceback__ = None
+        copies[original_id] = (original, fresh)
+        pending.extend(
+            related
+            for related in (original.__cause__, original.__context__)
+            if related is not None
+        )
+
+    for original, fresh in copies.values():
+        cause = original.__cause__
+        context = original.__context__
+        fresh.__cause__ = copies[id(cause)][1] if cause is not None else None
+        fresh.__context__ = copies[id(context)][1] if context is not None else None
+        fresh.__suppress_context__ = original.__suppress_context__
+    return copies[id(exception)][1]
 
 
 class ReferenceEncodeService(Generic[InputT, ArtifactT, StoredT, RawInputT]):
@@ -387,7 +415,15 @@ class ReferenceEncodeService(Generic[InputT, ArtifactT, StoredT, RawInputT]):
             if shared_exception is not None:
                 caller_exception = fresh_exception(shared_exception)
                 self.add_exception_note(caller_exception, desc)
-                raise caller_exception
+                encoder_context = caller_exception.__context__
+                try:
+                    raise caller_exception
+                finally:
+                    # note (Gavin-Meng): Raising inside a waiter's handler can replace the encoder context.
+                    if encoder_context is not None:
+                        caller_exception.__context__ = encoder_context
+                    else:
+                        pass
             else:
                 pass
             stored = follower_fut.result()
