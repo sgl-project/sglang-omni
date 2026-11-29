@@ -5628,6 +5628,28 @@ def test_qwen3_tts_initial_chunk_override_is_message_order_independent() -> None
     assert scheduler.stream_states["chunk-first"].initial_chunk_frames == 16
 
 
+def test_qwen3_tts_configured_initial_chunk_is_message_order_independent() -> None:
+    """A payload landing before the first chunk clamped the configured first chunk width to the stride, while a stream whose chunk landed first kept the configured width, so the first chunk size depended on message order."""
+    scheduler = Qwen3TTSStreamingVocoderScheduler(
+        FakeQwen3TTSSpeechTokenizer(),
+        device="cpu",
+        initial_chunk_frames=6,
+        stream_stride=4,
+    )
+    payload = make_payload(inputs="target", params={"stream": True})
+    payload.request_id = "payload-first"
+    scheduler.handle_streaming_new_request(payload.request_id, payload)
+    scheduler.handle_stream_chunk(
+        "chunk-first",
+        qwen3_tts_stream_item(
+            torch.ones((1, 2), dtype=torch.long), chunk_id=0, ref_code_len=0
+        ),
+    )
+
+    assert scheduler.stream_states["payload-first"].initial_chunk_frames == 6
+    assert scheduler.stream_states["chunk-first"].initial_chunk_frames == 6
+
+
 def test_qwen3_tts_streaming_vocoder_keeps_codec_chunks_on_source_device() -> None:
     scheduler = Qwen3TTSStreamingVocoderScheduler(
         FakeQwen3TTSSpeechTokenizer(),

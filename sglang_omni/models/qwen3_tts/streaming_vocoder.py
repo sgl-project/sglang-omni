@@ -1552,8 +1552,12 @@ class Qwen3TTSStreamingVocoderScheduler(
     ) -> None:
         if origin == "payload":
             params = source.request.params
-            # note (ratish): once a frame is in, the first chunk's metadata owns this width, which may already carry the trim's extra frame.
-            if isinstance(params, Mapping) and state.total_frames == 0:
+            # note (ratish): a stream starts at the configured width, so a payload sets only a requested width and only before the first chunk, whose metadata then owns it with the trim's extra frame.
+            if (
+                isinstance(params, Mapping)
+                and INITIAL_CODEC_CHUNK_FRAMES_PARAM in params
+                and state.total_frames == 0
+            ):
                 state.initial_chunk_frames = resolve_initial_codec_chunk_frames(
                     params,
                     steady_chunk_frames=self.stream_stride,
