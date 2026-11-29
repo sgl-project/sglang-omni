@@ -13,8 +13,8 @@ import pytest
 import soundfile
 from pydantic import JsonValue
 
-from benchmarks.c3.containment import write_json_atomic
-from benchmarks.c3.registry import C3_SUBTASK_SPECS, C3SubtaskSpec
+from benchmarks.dataset.c3 import C3_SUBTASK_SPECS, C3SubtaskSpec
+from benchmarks.tasks.c3 import write_json_atomic
 
 SYNTHETIC_AUDIO_SAMPLE_RATE_HZ = 24000
 SYNTHETIC_AUDIO_SAMPLE_COUNT = 2400

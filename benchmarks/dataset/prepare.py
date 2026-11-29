@@ -31,8 +31,11 @@ import argparse
 import logging
 from pathlib import Path
 
-from benchmarks.c3.registry import C3_DATASET_ID, C3_DATASET_REVISION
-from benchmarks.dataset.c3 import download_c3_dataset
+from benchmarks.dataset.c3 import (
+    C3_DATASET_ID,
+    C3_DATASET_REVISION,
+    download_c3_dataset,
+)
 from benchmarks.dataset.duplex_mpe import (
     DUPLEX_MPE_DATASET_ID,
     DUPLEX_MPE_DATASET_REVISION,

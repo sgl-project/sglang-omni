@@ -744,10 +744,10 @@ python -m benchmarks.eval.benchmark_omni_c3 \
 
 Phases can execute independently via `--phase {generate,judge,score}` against the same `--output-dir` and the same selection flags (`--scope`, `--language`, `--subtasks`, `--mini`, `--max-samples-per-subtask`). `generate` writes `run.json` and `predictions.json` (plus `inference_failures.json` on failures), `judge` writes `judge_manifest.json` and `judgments.json` (plus structured `judge_failures.json`, preserving all previously required judges unless a new `--output-dir` is chosen), and `score` validates those authoritative manifests and emits `c3_results.json` and `RESULTS.md` with a shared `scoring_attempt_id`, exiting non-zero whenever any selected instance, LLM judgment, or required human annotation is missing or failed.
 
-To run the full `1,079`-instance paper scope (`c3_paper_full_macro_accuracy`, including the `34` human-scored phonological generation items), generate with `--scope full --modalities text,audio` (or add `--export-generation-audio` to upgrade `auto` to `full`), judge the `1,045` automated items, have human annotators listen to `<output-dir>/generation_audio/<lang>/<subtask>/<index>.wav`, and pass `--manual-generation-annotations annotations.json` during `--phase score` (where `annotations.json` maps each selected human-generation `instance_id`, such as `"en/phonological_generation/0"`, to `{"correct": true, "prediction_sha256": "<from predictions.json>", "generated_audio_sha256": "<from predictions.json>", "annotator_id": "optional_name"}`):
+To run the full `1,079`-instance paper scope (`c3_paper_full_macro_accuracy`, including the `34` human-scored phonological generation items), generate with `--scope full --modalities text,audio` (or add `--export-generation-audio` to upgrade `auto` to `full`), judge the `1,045` automated items, have human annotators listen to `<output-dir>/generation_audio/<lang>/<subtask>/<index>.wav`, and pass `--manual-generation-annotations annotations.json` during `--phase score` (where `annotations.json` maps each selected human-generation `instance_id`, such as `"en/phonological_generation/0"`, to `true`/`false`, `"The answer is: yes."`/`"最终答案为：是。"`, or `{"correct": true, "annotator_id": "optional_name"}`):
 
 ```bash
-# 2a. Generate all 1,079 instances and export verified WAVs for the 34 generation items
+# 2a. Generate all 1,079 instances and export WAVs for the 34 generation items
 python -m benchmarks.eval.benchmark_omni_c3 \
     --dataset-root benchmarks/cache/c3 \
     --output-dir benchmarks/results/c3_full_qwen3_omni \
@@ -769,7 +769,7 @@ python -m benchmarks.eval.benchmark_omni_c3 \
     --manual-generation-annotations /path/to/manual_generation_annotations.json
 ```
 
-Following the official C3 aggregation rules, `omission` and `coreference` average their two branches (`detection` and `completion`/`resolution`), each language's overall macro score averages its five phenomena equally, and multi-judge configurations average across judges. Reference `C3-Auto` (`1,045` instances: `744` English + `301` Chinese, `temperature=0.0`, `seed=1`, `--text-only` on NVIDIA H20, dual-judged by `Qwen/Qwen3.8-27B` at `dbdc473dea0d6a9763042881cc33d6058d1742d2` with `enable_thinking=false` and `zai-org/GLM-4-32B-0414` at `077b5c2f5c43bd3239fd605a0600229e8facbd4a`):
+Following the official C3 aggregation rules, `omission` and `coreference` average their two branches (`detection` and `completion`/`resolution`), each language's overall macro score averages its five phenomena equally, and multi-judge configurations average across judges. Reference `C3-Auto` (`1,045` automated instances: `744` English + `301` Chinese, `temperature=0.0`, `seed=1`, `--text-only` on NVIDIA H20, dual-judged by open-weight `Qwen/Qwen3.8-27B` at `dbdc473dea0d6a9763042881cc33d6058d1742d2` with `enable_thinking=false` and `zai-org/GLM-4-32B-0414` at `077b5c2f5c43bd3239fd605a0600229e8facbd4a`; note that the paper's public leaderboard reports `1,079`-instance `scope=full` including the `34` human-listened speech-generation items and pairs `gpt-4o` + `deepseek-r1` as judges, so open-weight `C3-Auto` numbers are self-hosted SGLang-Omni baselines rather than 1:1 comparable to the paper's `scope=full` table):
 
 | Model (Revision) | Language | Phonological | Semantic | Omission | Coreference | Multi-turn | `c3_auto_macro_accuracy` |
 |---|---|---|---|---|---|---|---|
@@ -778,7 +778,7 @@ Following the official C3 aggregation rules, `omission` and `coreference` averag
 | `openbmb/MiniCPM-o-4_5` (`1f761131`) | `en` (`744`) | 26.47% | 48.04% | 19.61% | 85.19% | 64.71% | **48.80%** |
 | `openbmb/MiniCPM-o-4_5` (`1f761131`) | `zh` (`301`) | 6.67% | 2.97% | 41.43% | 65.00% | 86.84% | **40.58%** |
 
-The dataset is released under CC BY 4.0 and code under MIT; cite:
+The C3 dataset is released under CC BY 4.0 and upstream C3 evaluation templates/code under MIT (`benchmarks/licenses/LICENSE.c3`); cite:
 
 ```bibtex
 @inproceedings{ma2025c3,

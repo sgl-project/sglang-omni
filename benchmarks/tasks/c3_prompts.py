@@ -1,24 +1,14 @@
 # SPDX-License-Identifier: Apache-2.0 AND MIT
-# Portions derived from https://github.com/step-out/C3 (Copyright (c) 2025-2026 C3 Benchmark Authors, MIT License; see benchmarks/c3/LICENSE).
+# Portions derived from https://github.com/step-out/C3 (Copyright (c) 2025-2026 C3 Benchmark Authors, MIT License; see benchmarks/licenses/LICENSE.c3).
 """Official English and Chinese LLM-judge prompt templates and verdict parsing for C3."""
 
 from __future__ import annotations
 
 import hashlib
 import json
-import re
 from pathlib import Path
-from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
-
-from benchmarks.c3.containment import read_bytes_nofollow
-from benchmarks.c3.registry import (
-    C3JudgeTemplateId,
-    C3Language,
-    validate_c3_instance_id,
-)
-from benchmarks.c3.schemas import (
+from benchmarks.dataset.c3 import (
     C3ChineseAmbiguityReference,
     C3ChineseContextReference,
     C3ChineseMultiturnReference,
@@ -27,8 +17,11 @@ from benchmarks.c3.schemas import (
     C3EnglishHeterographReference,
     C3EnglishMultiturnReference,
     C3EnglishSyntacticReference,
+    C3InstanceRecord,
+    C3JudgeTemplateId,
+    C3Language,
+    validate_c3_instance_id,
 )
-from benchmarks.dataset.c3 import C3InstanceRecord
 
 C3_SYSTEM_PROMPTS: dict[C3Language, str] = {
     "en": (
@@ -186,38 +179,6 @@ C3_EVALUATION_TEMPLATES: dict[C3Language, dict[C3JudgeTemplateId, str]] = {
     },
 }
 
-ENGLISH_VERDICT_RE = re.compile(
-    r"(?:^|\n|\s|[.!?;:,，。！？；：])the answer is:\s*(yes|no)[.!。]?\s*\Z",
-    re.IGNORECASE,
-)
-CHINESE_VERDICT_RE = re.compile(
-    r"(?:^|\n|\s|[，。！？；：,.!?;:])最终答案为[：:]\s*(是|否)[。.!]?\s*\Z"
-)
-
-
-TrimmedNonBlankIdentifier = Annotated[
-    str, StringConstraints(strip_whitespace=True, min_length=1)
-]
-
-
-class C3ManualAnnotationInputRow(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
-
-    correct: bool | str
-    prediction_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
-    generated_audio_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
-    annotator_id: TrimmedNonBlankIdentifier | None = None
-
-
-class C3ManualGenerationAnnotation(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    instance_id: str
-    correct: bool
-    prediction_sha256: str
-    generated_audio_sha256: str
-    annotator_id: str | None = None
-
 
 def compute_c3_prompt_bundle_sha256() -> str:
     canonical_payload = json.dumps(
@@ -231,17 +192,50 @@ def compute_c3_prompt_bundle_sha256() -> str:
     return hashlib.sha256(canonical_payload).hexdigest()
 
 
+def compute_c3_judge_prompt_sha256(system_prompt: str, user_prompt: str) -> str:
+    serialized_prompt_bytes = json.dumps(
+        {"system": system_prompt, "user": user_prompt},
+        sort_keys=True,
+        ensure_ascii=False,
+    ).encode("utf-8")
+    return hashlib.sha256(serialized_prompt_bytes).hexdigest()
+
+
 def parse_c3_judge_verdict(raw_output: str, language: C3Language) -> bool | None:
-    """Return True or False for a valid terminal verdict, or None when missing or malformed."""
-    if not isinstance(raw_output, str) or not raw_output.strip():
+    """Parse a C3 judge verdict by splitting on the verdict marker and matching the leading prefix."""
+    if not isinstance(raw_output, str):
         return None
     else:
-        verdict_pattern = ENGLISH_VERDICT_RE if language == "en" else CHINESE_VERDICT_RE
-        verdict_match = verdict_pattern.search(raw_output)
-        if verdict_match is None:
+        cleaned_text = (
+            raw_output.replace("*", "").replace("`", "").replace("_", "").strip()
+        )
+    if not cleaned_text:
+        return None
+    elif language == "zh":
+        normalized_zh = cleaned_text.replace("最终答案为:", "最终答案为：")
+        segments = normalized_zh.split("最终答案为：")
+        if len(segments) < 2:
             return None
         else:
-            return verdict_match.group(1).lower() in ("yes", "是")
+            verdict_tail = segments[-1].lstrip(" \t\r\n\"'“”‘’")
+            if verdict_tail.startswith("是"):
+                return True
+            elif verdict_tail.startswith("否"):
+                return False
+            else:
+                return None
+    else:
+        segments = cleaned_text.lower().split("the answer is:")
+        if len(segments) < 2:
+            return None
+        else:
+            verdict_tail = segments[-1].lstrip(" \t\r\n\"'“”‘’")
+            if verdict_tail.startswith("yes"):
+                return True
+            elif verdict_tail.startswith("no"):
+                return False
+            else:
+                return None
 
 
 def build_c3_judge_messages(
@@ -360,32 +354,20 @@ def build_c3_judge_messages(
         )
 
 
-def compute_c3_judge_prompt_sha256(system_prompt: str, user_prompt: str) -> str:
-    serialized_prompt_bytes = json.dumps(
-        {"system": system_prompt, "user": user_prompt},
-        sort_keys=True,
-        ensure_ascii=False,
-    ).encode("utf-8")
-    return hashlib.sha256(serialized_prompt_bytes).hexdigest()
-
-
 def load_manual_generation_annotations(
     annotations_path: Path,
     *,
     allowed_human_instances: dict[str, C3InstanceRecord],
-    expected_hashes_by_instance: dict[str, tuple[str, str | None]],
-) -> tuple[dict[str, C3ManualGenerationAnnotation], str]:
-    """Read once via O_NOFOLLOW, validate Pydantic rows against audio/prediction SHA-256, and return (annotations, file_sha256)."""
+    completed_prediction_ids: set[str],
+) -> dict[str, dict[str, bool | str | None]]:
+    """Load human listening annotations keyed by human-generation instance_id."""
     if not allowed_human_instances:
         raise ValueError(
             "Manual generation annotations were supplied, but no human-scored phonological generation instances are selected"
         )
     else:
         pass
-    expanded_path = annotations_path.expanduser()
-    annotation_bytes = read_bytes_nofollow(expanded_path.parent, expanded_path.name)
-    annotations_file_sha256 = hashlib.sha256(annotation_bytes).hexdigest()
-    raw_payload = json.loads(annotation_bytes.decode("utf-8"))
+    raw_payload = json.loads(annotations_path.expanduser().read_text(encoding="utf-8"))
     if not isinstance(raw_payload, dict):
         raise ValueError(
             f"{annotations_path} must be a JSON object keyed by human-generation instance_id"
@@ -393,58 +375,66 @@ def load_manual_generation_annotations(
     else:
         pass
 
-    validated_annotations: dict[str, C3ManualGenerationAnnotation] = {}
+    validated_annotations: dict[str, dict[str, bool | str | None]] = {}
     for raw_instance_id, raw_row in raw_payload.items():
         instance_id = validate_c3_instance_id(raw_instance_id)
         if instance_id not in allowed_human_instances:
             raise ValueError(
                 f"Manual annotation key {instance_id!r} in {annotations_path} is not a selected human-scored generation instance"
             )
-        elif instance_id not in expected_hashes_by_instance:
+        elif instance_id not in completed_prediction_ids:
             raise ValueError(
                 f"Manual annotation for {instance_id!r} has no completed prediction in predictions.json"
             )
         else:
             pass
 
-        parsed_row = C3ManualAnnotationInputRow.model_validate(raw_row)
-        expected_prediction_sha256, expected_audio_sha256 = expected_hashes_by_instance[
-            instance_id
-        ]
-        if expected_audio_sha256 is None:
-            raise ValueError(
-                f"Prediction for {instance_id!r} has no verified exported WAV audio (generated_audio_sha256)"
-            )
-        elif parsed_row.prediction_sha256 != expected_prediction_sha256:
-            raise ValueError(
-                f"Manual annotation prediction_sha256 mismatch for {instance_id!r} in {annotations_path}"
-            )
-        elif parsed_row.generated_audio_sha256 != expected_audio_sha256:
-            raise ValueError(
-                f"Manual annotation generated_audio_sha256 mismatch for {instance_id!r} in {annotations_path}"
-            )
-        else:
-            pass
-
         instance = allowed_human_instances[instance_id]
-        if isinstance(parsed_row.correct, bool):
-            parsed_verdict = parsed_row.correct
-        else:
-            maybe_verdict = parse_c3_judge_verdict(
-                parsed_row.correct, instance.language
-            )
+        annotator_id: str | None = None
+        if isinstance(raw_row, bool):
+            parsed_verdict = raw_row
+        elif isinstance(raw_row, str):
+            maybe_verdict = parse_c3_judge_verdict(raw_row, instance.language)
             if maybe_verdict is None:
                 raise ValueError(
                     f"Invalid verdict string for {instance_id!r} in {annotations_path}"
                 )
             else:
                 parsed_verdict = maybe_verdict
+        elif isinstance(raw_row, dict):
+            raw_correct = raw_row.get("correct", raw_row.get("check_answer"))
+            if isinstance(raw_correct, bool):
+                parsed_verdict = raw_correct
+            elif isinstance(raw_correct, str):
+                maybe_verdict = parse_c3_judge_verdict(raw_correct, instance.language)
+                if maybe_verdict is None:
+                    raise ValueError(
+                        f"Invalid verdict string for {instance_id!r} in {annotations_path}"
+                    )
+                else:
+                    parsed_verdict = maybe_verdict
+            else:
+                raise ValueError(
+                    f"Manual annotation {instance_id!r} must specify boolean or verdict string in 'correct'"
+                )
+            raw_annotator = raw_row.get("annotator_id")
+            if raw_annotator is not None:
+                if not isinstance(raw_annotator, str) or not raw_annotator.strip():
+                    raise ValueError(
+                        f"Manual annotation annotator_id for {instance_id!r} must be non-empty"
+                    )
+                else:
+                    annotator_id = raw_annotator.strip()
+            else:
+                pass
+        else:
+            raise ValueError(
+                f"Manual annotation entry for {instance_id!r} must be a boolean, verdict string, or object"
+            )
 
-        validated_annotations[instance_id] = C3ManualGenerationAnnotation(
-            instance_id=instance_id,
-            correct=parsed_verdict,
-            prediction_sha256=parsed_row.prediction_sha256,
-            generated_audio_sha256=parsed_row.generated_audio_sha256,
-            annotator_id=parsed_row.annotator_id,
-        )
-    return validated_annotations, annotations_file_sha256
+        validated_annotations[instance_id] = {
+            "instance_id": instance_id,
+            "correct": parsed_verdict,
+            "annotator_id": annotator_id,
+        }
+    return validated_annotations
