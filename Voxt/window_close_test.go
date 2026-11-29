@@ -50,12 +50,15 @@ func findMenuItem(items []*mygo.MenuItem, label string) *mygo.MenuItem {
 	return nil
 }
 
-// newMenuApp is a test app with a menu bar. Its hotkeys need MyGo's main loop,
-// which tests lack, so the cleanup turns the menu off before the app quits.
+// newMenuApp is a test app with a menu bar. Its hotkeys and the Dock menu need
+// MyGo's main loop, which tests lack, so the Dock menu goes nowhere and the
+// cleanup turns the menu off before the app quits.
 func newMenuApp(t *testing.T) *app {
 	a, _, _ := newTestApp(t)
-	t.Cleanup(func() { a.tray = nil; a.hasMenu = false }) // runs before a.quit
-	a.hasMenu = true                                      // buildMenu sets the menu only in the running app
+	oldSetDockMenu := setDockMenu
+	setDockMenu = func(*mygo.Menu) {}
+	t.Cleanup(func() { a.tray, a.hasMenu, setDockMenu = nil, false, oldSetDockMenu }) // runs before a.quit
+	a.hasMenu = true                                                                  // buildMenu sets the menu only in the running app
 	return a
 }
 
@@ -103,9 +106,9 @@ func TestHiddenMeetingsLeaveStartMenus(t *testing.T) {
 	}
 }
 
-// TestGoMenuLeavesOutHiddenPages: the Go menu lists a remaining feature page
-// only while the feature is shown, as the sidebar and ⌘K do. The three moved
-// features stay in Settings. The settings-change path rebuilds the menu.
+// TestGoMenuLeavesOutHiddenPages: the Go menu lists a feature's page only
+// while the feature is shown, as the sidebar and ⌘K do. The settings-change
+// path rebuilds it without a restart.
 func TestGoMenuLeavesOutHiddenPages(t *testing.T) {
 	a := newMenuApp(t)
 	a.hotkeys.Installed = true // keep this test off MyGo's Carbon main loop
@@ -113,31 +116,26 @@ func TestGoMenuLeavesOutHiddenPages(t *testing.T) {
 		return findMenuItem(mygo.App.Menu().Items(), "Go").Submenu
 	}
 	a.buildMenu()
-	for _, title := range []string{"Transcribe", "Translate", "Rewrite"} {
-		if findMenuItem(goMenu(), title) != nil {
-			t.Errorf("%s still has a Go-menu page instead of its Settings section", title)
-		}
-	}
-	if findMenuItem(goMenu(), "App enhancement") == nil {
-		t.Fatal("App enhancement is shown and not in the Go menu")
+	if findMenuItem(goMenu(), "Translate") == nil {
+		t.Fatal("Translate is shown and not in the Go menu")
 	}
 	oldPreferences := a.prefs
 	newPreferences := oldPreferences
-	newPreferences.Features.Hidden = []string{settings.HideAppEnhancement}
+	newPreferences.Features.Hidden = []string{settings.HideTranslate}
 	a.settingsChanged(oldPreferences, newPreferences)
 	items := goMenu()
-	if findMenuItem(items, "App enhancement") != nil {
-		t.Error("the Go menu lists hidden App enhancement")
+	if findMenuItem(items, "Translate") != nil {
+		t.Error("the Go menu lists the hidden Translate")
 	}
-	if findMenuItem(items, "Notes") == nil {
-		t.Error("the Go menu lost Notes")
+	if findMenuItem(items, "Transcribe") == nil {
+		t.Error("the Go menu lost Transcribe")
 	}
 	oldPreferences = newPreferences
 	newPreferences = oldPreferences
 	newPreferences.Features.Hidden = nil
 	a.settingsChanged(oldPreferences, newPreferences)
-	if findMenuItem(goMenu(), "App enhancement") == nil {
-		t.Error("the Go menu did not restore App enhancement")
+	if findMenuItem(goMenu(), "Translate") == nil {
+		t.Error("the Go menu did not restore Translate")
 	}
 }
 

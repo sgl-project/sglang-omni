@@ -46,6 +46,7 @@ from sglang.srt.managers.schedule_batch import (
     ScheduleBatch,
     retract_all,
 )
+from sglang.srt.managers.schedule_policy import PrefillAdder
 from sglang.srt.managers.scheduler import (
     PAUSE_WINDOWS_MAX,
     TEST_RETRACT,
@@ -107,6 +108,13 @@ from sglang_omni.proto.admin import (
 )
 from sglang_omni.proto.request import StagePayload
 from sglang_omni.proto.session import find_session_operation
+from sglang_omni.scheduling.beam_search import (
+    BeamPrefillAdder,
+    OmniBeamCoordinator,
+    beam_hypotheses,
+    install_encoder_beam_tail,
+    strip_encoder_beam_tail,
+)
 from sglang_omni.scheduling.generation_batch_policy import (
     CudaGraphBackend,
     get_prefill_cuda_graph_backend,
@@ -151,6 +159,8 @@ class AdminActionResult(RequiredAdminActionResult, total=False):
     error: str | None
 
 
+TorchProfiler = current_platform.get_torch_profiler()
+
 _FAILED_BATCH_RESULT = object()
 
 _ABORTED_REQUEST_ID_LIMIT = 10000
@@ -160,6 +170,11 @@ _PENDING_STREAM_REQUEST_LIMIT = 10000
 _PENDING_STREAM_REQUEST_RETAINED = 5000
 _IDLE_WAIT_S = 0.02
 MAX_STREAM_ALLOCATION_ATTEMPTS = 65
+ADMIN_TORCH_PROFILER_START = "torch_profiler_start"
+ADMIN_TORCH_PROFILER_STOP = "torch_profiler_stop"
+# note (Estella Liu): the admin queue drains every loop step, so far below the 300s generic admin timeout that would pin the stage control thread.
+PROFILER_ADMIN_TIMEOUT_S = 30.0
+SCHEDULER_THREAD_READY_POLL_S = 0.01
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -363,6 +378,8 @@ class OmniScheduler(Generic[RequestDataT]):
     async_decode_resolve_before_prefill: bool = False
     early_request_builds: bool = False
     draft_worker: BaseSpecWorker | None = None
+    # Installed by init_beam_coordinator; shared with the runner and the result processor.
+    beam_coordinator: OmniBeamCoordinator | None = None
     async_prefill: bool = False
     request_build_admission_wait_s: float = _REQUEST_BUILD_ADMISSION_WAIT_S
     enable_plain_fallback: bool = False
@@ -917,6 +934,7 @@ class OmniScheduler(Generic[RequestDataT]):
             self.enable_async_decode and self.draft_worker is None
         )
         model_runner.bind_execution_bridge(bridge)
+        model_runner.beam_coordinator = self.beam_coordinator
         if self.draft_worker is not None:
             self.tp_worker.speculative_target_worker.attach_runner(model_runner)
         else:
@@ -1168,6 +1186,24 @@ class OmniScheduler(Generic[RequestDataT]):
             beam_coordinator=self.beam_coordinator,
             abort_request=lambda request: self.abort(request.rid),
         )
+
+    def init_beam_coordinator(self) -> None:
+        """Install the beam coordinator that the result processor and the runner share."""
+        self.beam_coordinator = OmniBeamCoordinator(
+            model_config=self.model_config,
+            spec_algorithm=self.draft_algorithm,
+            dllm_enabled=self.dllm_config is not None,
+            max_req_len=self.max_req_len,
+            req_to_token_pool=self.req_to_token_pool,
+            token_to_kv_pool_allocator=self.token_to_kv_pool_allocator,
+            tree_cache=self.tree_cache,
+            future_map=self.plain_future_map,
+        )
+        install_encoder_beam_tail()
+        if self.model_runner is not None:
+            self.model_runner.beam_coordinator = self.beam_coordinator
+        else:
+            pass
 
     def self_check_during_idle(self) -> None:
         self.new_token_ratio_tracker.reset()
@@ -2139,6 +2175,18 @@ class OmniScheduler(Generic[RequestDataT]):
             return
         else:
             pass
+        beam_search = req_data.beam_search
+        beam_error = (
+            None
+            if beam_search is None
+            else self.beam_coordinator.beam_request_error(req, beam_search)
+        )
+        if beam_error is not None:
+            self.emit_request_error(req_id, ValueError(beam_error))
+            self.abort(req_id)
+            return
+        else:
+            pass
         self.initialize_request_stream_state(req_data, payload)
         ingress = self.pending_stream_ingress.pop(req_id, None)
         if ingress is not None:
@@ -2210,6 +2258,11 @@ class OmniScheduler(Generic[RequestDataT]):
                 row.omni_data = (
                     row_data  # noqa: leading-underscore  # upstream spelling
                 )
+            if beam_search is not None:
+                # Attached here, after the last early return, so a dropped request never holds a live group.
+                self.beam_coordinator.attach_group(req, beam_search)
+            else:
+                pass
             self.waiting_queue.extend(row_data.req for row_data in request_rows)
             enqueued_unit = self.active_session_unit(req_id)
             if enqueued_unit is not None:
@@ -2509,13 +2562,19 @@ class OmniScheduler(Generic[RequestDataT]):
         # penalty once per verify block; logprobs come from the runner's sampler, which
         # speculative decode bypasses, and hidden-state results need the per-request
         # extend lengths run_speculative_batch leaves unset. A greedy request keeps
-        # min_p, since min_p never drops the most likely token.
+        # min_p, since min_p never drops the most likely token, and so does a sampled
+        # one when the runner's verify filters the target distribution by it.
         unsupported_options = [
             option_name
             for option_name, is_set in (
                 ("logprobs", request_data.return_logprob),
                 ("return_hidden_states", request.return_hidden_states),
-                ("min_p", sampling_params.min_p > 0.0 and sampling_params.top_k != 1),
+                (
+                    "min_p",
+                    sampling_params.min_p > 0.0
+                    and sampling_params.top_k != 1
+                    and not self.model_runner.speculative_verify_applies_min_p,
+                ),
                 (
                     "seed",
                     sampling_params.sampling_seed is not None
@@ -2909,6 +2968,12 @@ class OmniScheduler(Generic[RequestDataT]):
             default=now_s,
         )
         return now_s - oldest_enqueue_s < self.prefill_coalesce_wait_s
+
+    def get_prefill_adder_class(self) -> type[PrefillAdder]:
+        if self.beam_coordinator is not None and self.beam_coordinator.has_live_groups:
+            return BeamPrefillAdder
+        else:
+            return _Upstream.get_prefill_adder_class(self)
 
     def get_new_batch_prefill(self, running_batch: ScheduleBatch) -> NextBatchPlan:
         if not self.enable_plain_fallback:
@@ -3541,12 +3606,17 @@ class OmniScheduler(Generic[RequestDataT]):
                     model_runner.on_request_finished(rid, data)
                 else:
                     pass
-                data.output_ids = list(
-                    req.output_ids
-                    if self.draft_worker is None
-                    or (self.enable_plain_fallback and data.decode_path == "plain")
-                    else req.output_ids_through_stop
-                )
+                if req.beam_group is not None:
+                    # A beam leader's own output ids are length placeholders; its group holds the N-best.
+                    data.beam_hypotheses = beam_hypotheses(req.beam_group)
+                    data.output_ids = list(data.beam_hypotheses[0].token_ids)
+                else:
+                    data.output_ids = list(
+                        req.output_ids
+                        if self.draft_worker is None
+                        or (self.enable_plain_fallback and data.decode_path == "plain")
+                        else req.output_ids_through_stop
+                    )
                 data.weight_version = get_serving().weight_version
                 if self.draft_worker is not None and req.spec_verify_ct > 0:
                     # note (detemmienation): every verify commits the bonus token, so the accept length counts it while the accept rate does not.
@@ -3969,6 +4039,10 @@ class OmniScheduler(Generic[RequestDataT]):
             waiting_queue = []
             for req in self.waiting_queue:
                 if req.rid == request_id:
+                    if req.beam_group is not None:
+                        self.beam_coordinator.retire_group(req)
+                    else:
+                        pass
                     detach_request_data(req)
                 else:
                     waiting_queue.append(req)
@@ -3991,6 +4065,10 @@ class OmniScheduler(Generic[RequestDataT]):
         self.prefill_end_done.discard(request_id)
         if not running_abort:
             for req in immediate_reqs:
+                if req.beam_group is not None:
+                    self.beam_coordinator.abort_group(req)
+                else:
+                    pass
                 self.release_request_kv_cache(req)
                 detach_request_data(req)
         else:
@@ -4006,6 +4084,79 @@ class OmniScheduler(Generic[RequestDataT]):
         else:
             pass
         return self.run_admin_action(action, payload)
+
+    def wait_until_scheduler_thread_ready(self, timeout_s: float) -> bool:
+        """Wait until admin actions would reach the scheduler thread instead of running inline on the caller."""
+
+        deadline = time.monotonic() + timeout_s
+        while time.monotonic() < deadline:
+            if self.running and self.scheduler_thread_id is not None:
+                return True
+            else:
+                time.sleep(SCHEDULER_THREAD_READY_POLL_S)
+        return self.running and self.scheduler_thread_id is not None
+
+    def run_profiler_admin(
+        self, action: str, payload: dict[str, str | None]
+    ) -> AdminActionResult:
+        """Run a profiler action on the scheduler thread, or fail; never inline on the caller's thread."""
+
+        scheduler_thread_id = self.scheduler_thread_id
+        if not self.running or scheduler_thread_id is None:
+            return {
+                "success": False,
+                "error": "scheduler thread is not running",
+                "message": "scheduler thread is not running",
+            }
+        elif threading.get_ident() == scheduler_thread_id:
+            return self.run_admin_action(action, payload)
+        else:
+            # note (Estella Liu): the deadline travels with the request, so a scheduler that drains a start after the caller timed out drops it instead of leaving an orphan profiler running.
+            return self.enqueue_admin(
+                action,
+                {
+                    **payload,
+                    "_admin_timeout_s": PROFILER_ADMIN_TIMEOUT_S,
+                    "_deadline": time.monotonic() + PROFILER_ADMIN_TIMEOUT_S,
+                },
+            )
+
+    def start_torch_profiler(
+        self, trace_path_template: str, run_id: str | None
+    ) -> AdminActionResult:
+        return self.run_profiler_admin(
+            ADMIN_TORCH_PROFILER_START,
+            {"trace_path_template": trace_path_template, "run_id": run_id},
+        )
+
+    def stop_torch_profiler(self, run_id: str | None) -> AdminActionResult:
+        return self.run_profiler_admin(ADMIN_TORCH_PROFILER_STOP, {"run_id": run_id})
+
+    def run_torch_profiler_admin(
+        self, action: str, payload: Mapping[str, object]
+    ) -> AdminActionResult:
+        deadline = payload.get("_deadline")
+        run_id = payload.get("run_id")
+        assert run_id is None or isinstance(run_id, str)
+        # note (Estella Liu): only a start expires; a late stop still runs, because dropping it would leave the profiler recording.
+        if (
+            action == ADMIN_TORCH_PROFILER_START
+            and isinstance(deadline, float)
+            and time.monotonic() > deadline
+        ):
+            logger.warning(
+                f"Skipping expired profiler admin action {action} (run_id={run_id}): the caller timed out before the scheduler thread reached it"
+            )
+            message = "profiler request expired before the scheduler thread ran it"
+            return {"success": False, "error": message, "message": message}
+        elif action == ADMIN_TORCH_PROFILER_START:
+            trace_path_template = payload["trace_path_template"]
+            assert isinstance(trace_path_template, str)
+            trace = TorchProfiler.start(trace_path_template, run_id=run_id)
+            return {"success": True, "message": trace, "data": {"trace": trace}}
+        else:
+            TorchProfiler.stop(run_id=run_id)
+            return {"success": True, "message": "", "data": {}}
 
     def should_enqueue_admin(self) -> bool:
         scheduler_thread_id = self.scheduler_thread_id
@@ -4089,7 +4240,9 @@ class OmniScheduler(Generic[RequestDataT]):
         self, action: str, payload: dict[str, object] | None = None
     ) -> AdminActionResult:
         payload = dict(payload or {})
-        if action == ADMIN_MODEL_INFO:
+        if action in (ADMIN_TORCH_PROFILER_START, ADMIN_TORCH_PROFILER_STOP):
+            return self.run_torch_profiler_admin(action, payload)
+        elif action == ADMIN_MODEL_INFO:
             return self.admin_model_info()
         else:
             pass
@@ -4511,7 +4664,8 @@ class OmniScheduler(Generic[RequestDataT]):
 
     def retract_running_requests(self) -> int:
         """Retract and requeue each unfinished request holding KV, including one cut
-        between chunked extends, which sits only in last_batch and chunked_req."""
+        between chunked extends, which sits only in last_batch and chunked_req.
+        Beam search requests end with an admin-dropped error instead."""
         candidate_requests = list(self.running_batch.reqs)
         for batch in self.pending_batches():
             candidate_requests.extend(batch.reqs)
@@ -4525,11 +4679,32 @@ class OmniScheduler(Generic[RequestDataT]):
         else:
             pass
         requests_by_identity = {id(request): request for request in candidate_requests}
-        retracted_requests = [
+        unfinished_requests = [
             request
             for request in requests_by_identity.values()
             if not request.finished()
         ]
+        # note (zhumengzhiren): a beam group cannot be requeued: its members alias the leader's prompt KV and its beams live in the group, not in output_ids. The pause ends it, as newer SGLang's retract_all does.
+        beam_request_ids = [
+            request.rid
+            for request in unfinished_requests
+            if request.beam_group is not None
+        ]
+        for request_id in beam_request_ids:
+            self.abort(request_id, defer_running_cleanup=False)
+            self.emit_request_error(request_id, AdminDroppedRequestError())
+        if beam_request_ids:
+            logger.warning(
+                f"pause_generation(mode='retract') ended {len(beam_request_ids)} beam search "
+                f"requests, which cannot be requeued: {beam_request_ids}"
+            )
+        else:
+            pass
+        retracted_requests = [
+            request for request in unfinished_requests if request.beam_group is None
+        ]
+        # Clearing reqs under an attached beam tail would fail the tail's row check at the next batch mutation.
+        strip_encoder_beam_tail(self.running_batch)
         retract_all(
             reqs=retracted_requests,
             req_to_token_pool=self.req_to_token_pool,
@@ -4863,6 +5038,8 @@ class OmniScheduler(Generic[RequestDataT]):
             and not batch.is_prefill_only
             and not batch.return_logprob
             and all(req.inflight_middle_chunks <= 0 for req in batch.reqs)
+            # A beam leader's first selection must land before the next forward resolves its inputs.
+            and all(req.beam_group is None for req in batch.reqs)
         )
 
     def pending_batches(self) -> Iterable[ScheduleBatch]:
