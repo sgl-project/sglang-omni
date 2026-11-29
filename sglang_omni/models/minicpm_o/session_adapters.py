@@ -6,6 +6,7 @@ import json
 import logging
 from array import array
 from dataclasses import dataclass, field
+from itertools import compress
 
 import torch
 from sglang.srt.layers.rotary_embedding.base import RotaryEmbedding
@@ -161,30 +162,27 @@ class ThinkerAdapter(ARSessionAdapter):
                 pass
         elif event.format == TOOL_RESPONSE:
             state = self.states[session_identity]
+            delegate_tokens = self.special.delegate_tokens
             for response in tool_responses_of(event):
                 assert isinstance(response.response, str)
-                state.backend_token_ids.extend(
-                    self.backend_token_ids_of(response.response)
-                )
+                assert delegate_tokens is not None
+                # note (cuzmi): No text in a result's backend span reads as a special token, so a result can neither open a span nor switch the model between speaking and listening.
+                sanitized = response.response
+                # note (cuzmi): The official harness strips the protocol tokens until none is left, so that one spelled across another is gone too.
+                while any(token in sanitized for token in PROTOCOL_TOKENS):
+                    for token in PROTOCOL_TOKENS:
+                        sanitized = sanitized.replace(token, "")
+                state.backend_token_ids += [
+                    delegate_tokens.backend_start,
+                    *self.tokenizer.encode(
+                        sanitized.strip(),
+                        add_special_tokens=False,
+                        split_special_tokens=True,
+                    ),
+                    delegate_tokens.backend_end,
+                ]
         else:
             pass
-
-    def backend_token_ids_of(self, text: str) -> list[int]:
-        """The backend span a call's result enters the history as: no text inside it reads as a special token, so a result can neither open a span nor switch the model between speaking and listening."""
-        delegate_tokens = self.special.delegate_tokens
-        assert delegate_tokens is not None
-        sanitized = text
-        # note (cuzmi): The official harness strips the protocol tokens until none is left, so that one spelled across another is gone too.
-        while any(token in sanitized for token in PROTOCOL_TOKENS):
-            for token in PROTOCOL_TOKENS:
-                sanitized = sanitized.replace(token, "")
-        return [
-            delegate_tokens.backend_start,
-            *self.tokenizer.encode(
-                sanitized.strip(), add_special_tokens=False, split_special_tokens=True
-            ),
-            delegate_tokens.backend_end,
-        ]
 
     def cut_reply(
         self, state: MiniCPMOThinkerSessionState, keep_through_unit: int | None
@@ -487,21 +485,9 @@ class ThinkerAdapter(ARSessionAdapter):
             pass
         data.stage_payload.data = dict(
             # note (cuzmi): The talker conditions pair one to one, in order, with the generated ids.
-            talker_conditions=[
-                condition
-                for condition, is_condition_spoken in zip(
-                    data.talker_conditions, is_spoken
-                )
-                if is_condition_spoken
-            ],
+            talker_conditions=list(compress(data.talker_conditions, is_spoken)),
             text=self.tokenizer.decode(
-                [
-                    token_id
-                    for token_id, is_token_spoken in zip(
-                        data.generated_unit_ids, is_spoken
-                    )
-                    if is_token_spoken
-                ],
+                list(compress(data.generated_unit_ids, is_spoken)),
                 skip_special_tokens=True,
             ),
             is_listen=bool(
@@ -619,17 +605,6 @@ class OutputConverter:
             reply.is_cancelled = True
             reply.keep_through_unit = reply.last_delivered_unit
             return KeptReply(turn=reply.turn, keep_through_unit=reply.keep_through_unit)
-
-    def answer(self, call_id: str) -> None:
-        """Take call_id off the calls waiting for their result; a call the session never made, or one already answered, is the client's error."""
-        if call_id in self.unanswered_call_ids:
-            self.unanswered_call_ids.remove(call_id)
-        else:
-            raise ProtocolError(
-                "invalid_request",
-                "call_id names no function call awaiting output",
-                "item.call_id",
-            )
 
     def truncate(self, item_id: str, audio_end_ms: float) -> KeptReply | None:
         """Keep the latest reply, when item_id names it and the client stopped it or the model ended it, through the last unit the client had played at audio_end_ms, never past a unit it received or a unit already kept; None when the position does not move back."""
@@ -785,35 +760,29 @@ class RealtimeAdapter(CoordinatorAdapter):
             atomic_consumption=True,
         )
         self.task_agent = task_agent
-        self.client_output_sink: OutputSink | None = None
         self.delegated_tasks: set[asyncio.Task[None]] = set()
 
     async def open(
         self, session_id: str, config: SessionConfiguration, emit: OutputSink
     ) -> None:
-        """Open the session; with a task agent, the client gets every output but the calls, which the agent completes."""
-        if self.task_agent is None:
-            await super().open(session_id, config, emit)
-        else:
-            self.client_output_sink = emit
-            await super().open(session_id, config, self.publish)
+        """Open the session; with a task agent, the client gets every output but the calls, which the agent completes while the reply goes on."""
 
-    async def publish(self, event: OutputEvent, unit: Unit | None = None) -> None:
-        """Pass an event of a finished unit to the client, but start the task agent on a delegated task, which runs while the reply goes on."""
-        assert self.client_output_sink is not None
-        if not isinstance(event, FunctionCallFinished):
-            await self.client_output_sink(event, unit)
-        elif self.is_closing:
-            # note (cuzmi): No one is left to hear the answer to a task delegated while the session closes.
-            pass
-        else:
-            task = asyncio.create_task(
-                self.complete_delegated_task(
-                    event.call_id, json.loads(event.arguments)["task"]
+        async def publish(event: OutputEvent, unit: Unit | None = None) -> None:
+            if self.task_agent is None or not isinstance(event, FunctionCallFinished):
+                await emit(event, unit)
+            elif self.is_closing:
+                # note (cuzmi): No one is left to hear the answer to a task delegated while the session closes.
+                pass
+            else:
+                task = asyncio.create_task(
+                    self.complete_delegated_task(
+                        event.call_id, json.loads(event.arguments)["task"]
+                    )
                 )
-            )
-            self.delegated_tasks.add(task)
-            task.add_done_callback(self.forget_delegated_task)
+                self.delegated_tasks.add(task)
+                task.add_done_callback(self.forget_delegated_task)
+
+        await super().open(session_id, config, publish)
 
     async def complete_delegated_task(self, call_id: str, task: str) -> None:
         """Complete task with the task agent and hand the thinker its spoken answer as the output of call_id."""
@@ -896,8 +865,14 @@ class RealtimeAdapter(CoordinatorAdapter):
                 f"function call output exceeds {MAX_CALL_OUTPUT_CHARS} characters",
                 "item.output",
             )
+        elif call_id not in self.output_converter.unanswered_call_ids:
+            raise ProtocolError(
+                "invalid_request",
+                "call_id names no function call awaiting output",
+                "item.call_id",
+            )
         else:
-            self.output_converter.answer(call_id)
+            self.output_converter.unanswered_call_ids.remove(call_id)
         await self.client.control_session(
             self.session_identity,
             tool_response_chunk(

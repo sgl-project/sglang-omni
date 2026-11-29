@@ -130,6 +130,7 @@ class OutputBuffer:
                 ResponseProgress,
                 AudioFinished,
                 ResponseFinished,
+                FunctionCallFinished,
             ),
         ):
             response_state = self.responses.get(event.response_id)
@@ -137,11 +138,13 @@ class OutputBuffer:
                 raise RuntimeError("response output precedes creation")
             elif response_state.is_terminal:
                 return
+            elif isinstance(event, FunctionCallFinished):
+                # note (cuzmi): A call is an output item of its own, beside the reply's message.
+                pass
             elif response_state.item_id and event.item_id != response_state.item_id:
                 raise RuntimeError("only one message item per response is supported")
             else:
-                pass
-            response_state.item_id = event.item_id
+                response_state.item_id = event.item_id
             if isinstance(event, (TextDelta, TextFinished)):
                 response_text = (
                     response_state.text + event.text
@@ -174,14 +177,6 @@ class OutputBuffer:
                     )
                 else:
                     pass
-            else:
-                pass
-        elif isinstance(event, FunctionCallFinished):
-            response_state = self.responses.get(event.response_id)
-            if response_state is None:
-                raise RuntimeError("response output precedes creation")
-            elif response_state.is_terminal:
-                return
             else:
                 pass
         else:

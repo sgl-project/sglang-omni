@@ -90,13 +90,7 @@ def resolve_special_token_ids(
     if None in delegate_token_ids:
         delegate_tokens = None
     else:
-        delegate_start, delegate_end, backend_start, backend_end = delegate_token_ids
-        delegate_tokens = DelegateTokenIds(
-            delegate_start=delegate_start,
-            delegate_end=delegate_end,
-            backend_start=backend_start,
-            backend_end=backend_end,
-        )
+        delegate_tokens = DelegateTokenIds(*delegate_token_ids)
 
     (
         unit,
