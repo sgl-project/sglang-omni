@@ -645,18 +645,17 @@
 </section>
 <section id="mtp-decoding">
 <h2>MTP decoding<a class="headerlink" href="#mtp-decoding" title="Link to this heading">#</a></h2>
-<p>Multi-token prediction (MTP) can accelerate transcription and audio-chat text generation using the prediction layer included in the checkpoint. MTP is off by default. Enable it with:</p>
+<p>Multi-token prediction (MTP) accelerates transcription and audio-chat text generation with the prediction layer included in the checkpoint. The thinker decodes with MTP by default. To serve without it:</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="nv">CUDA_VISIBLE_DEVICES</span><span class="o">=</span><span class="m">0</span>,1<span class="w"> </span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--model-path<span class="w"> </span>inclusionAI/Ming-3.0-audio-flash<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--thinker.tp_size<span class="w"> </span><span class="m">2</span><span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--thinker.engine.revision<span class="w"> </span>db94e0de19f6d05adc0413c255a28eb480cd1fae<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--thinker.engine.speculative_algorithm<span class="w"> </span>NEXTN
+<span class="w">  </span>--thinker.engine.disable_speculative_decoding<span class="w"> </span><span class="nb">true</span>
 </pre></div>
 </div>
-<p>MTP uses additional GPU memory. Speedup depends on the workload and output length. Standalone speech synthesis is unaffected.</p>
+<p>MTP is on by default on CUDA for a thinker <code class="docutils literal notranslate"><span class="pre">tp_size</span></code> of up to 4 and <code class="docutils literal notranslate"><span class="pre">max_running_requests</span></code> of up to 32 (the default is 8). A larger thinker, or a larger <code class="docutils literal notranslate"><span class="pre">max_running_requests</span></code>, serves without it unless <code class="docutils literal notranslate"><span class="pre">--thinker.engine.speculative_algorithm</span> <span class="pre">NEXTN</span></code> is set.</p>
+<p>MTP uses additional GPU memory: the Kimi delta attention layers keep state for each proposed token of every running request. On two GPUs, MTP starts with <code class="docutils literal notranslate"><span class="pre">--thinker.engine.max_running_requests</span> <span class="pre">32</span></code> but not with 64. Speedup depends on the workload and output length. Standalone speech synthesis is unaffected.</p>
 <p>Usage notes:</p>
 <ul class="simple">
-<li><p>To disable MTP in a config that enables it, add <code class="docutils literal notranslate"><span class="pre">--thinker.engine.disable_speculative_decoding</span> <span class="pre">true</span></code>.</p></li>
 <li><p>MTP decodes synchronously by default. Add <code class="docutils literal notranslate"><span class="pre">--thinker.factory.enable_async_decode</span> <span class="pre">true</span></code> to overlap each verify round with the host work of the previous one. <code class="docutils literal notranslate"><span class="pre">--thinker.factory.async_decode_min_batch_size</span> <span class="pre">N</span></code> keeps batches of fewer than N requests synchronous. On 4×H20 at TP4, overlap raised MTP transcription throughput by 5–6% at 16 and 32 running requests and made no measurable difference at 8 or fewer, so leave it off at low load.</p></li>
 <li><p>Keep <code class="docutils literal notranslate"><span class="pre">speculative_eagle_topk=1</span></code>. On CUDA, MTP applies <code class="docutils literal notranslate"><span class="pre">repetition_penalty</span></code> exactly as decoding without it does. Prefix caching and chunked prefill are unavailable for this model.</p></li>
 </ul>
@@ -724,7 +723,7 @@
 </tr>
 <tr class="row-odd"><td><p>32</p></td>
 <td class="text-right"><p>21.92 clips/s</p></td>
-<td class="text-right"><p>Does not start</p></td>
+<td class="text-right"><p>1.31x, see below</p></td>
 <td class="text-right"><p>34.20 (1.56x)</p></td>
 </tr>
 <tr class="row-even"><td><p>64</p></td>
@@ -735,11 +734,11 @@
 </tbody>
 </table>
 </div>
-<p>MTP at 32 starts only when the thinker loads before the other stages on its GPUs.</p>
+<p>At 32 running requests, a later measurement gave MTP 32.40 clips/s against 24.67 without a draft, with SeedTTS English WER 1.218% against 1.233%.</p>
 <p>Usage notes:</p>
 <ul class="simple">
 <li><p>Verifying on the Kimi delta attention layers records each proposed token’s inputs in a ring buffer and folds the accepted prefix into the state (<code class="docutils literal notranslate"><span class="pre">--thinker.engine.enable_linear_replayssm_spec</span></code>, on by default with the draft).</p></li>
-<li><p>SeedTTS English WER is 1.227% and Chinese CER 0.747% with the draft, against 1.219% and 0.741% without it. One at a time, MTP output is identical to the server without a draft; the draft’s is identical on 81 of 84 held-out transcripts and differs more on long answers. At 8 at a time, both agree with the server without a draft on 263-264 of 280 transcripts, because greedy decoding on this thinker depends on the batch.</p></li>
+<li><p>SeedTTS English WER is 1.227% and Chinese CER 0.747% with the draft, against 1.219% and 0.741% without it. One at a time at TP 2, MTP output is identical to the server without a draft; at TP 4, greedy chat answers with MTP diverge from it after about 90 characters, with the same transcription WER and MMSU accuracy. The draft’s is identical on 81 of 84 held-out transcripts and differs more on long answers. At 8 at a time, both agree with the server without a draft on 263-264 of 280 transcripts, because greedy decoding on this thinker depends on the batch.</p></li>
 <li><p>The draft decodes synchronously. Keep <code class="docutils literal notranslate"><span class="pre">repetition_penalty=1</span></code>. The draft rejects a request <code class="docutils literal notranslate"><span class="pre">seed</span></code> when sampling; greedy and one-token requests still accept a seed. Standalone speech synthesis is unaffected.</p></li>
 </ul>
 </section>
