@@ -477,18 +477,22 @@ class MossTTSDelayMixedSamplingCudaGraphRunner(MossTTSDelaySamplingCudaGraphRunn
                 continue
             else:
                 pass
-            if self.free_memory_bytes() < _MIN_CAPTURE_FREE_BYTES:
-                logger.warning(
-                    "MOSS-TTS compacted text-draw graph capture skipped on "
-                    f"{self.model.device}: free device memory is below the "
-                    f"{_MIN_CAPTURE_FREE_BYTES / 1024**3:.2f} GiB headroom; "
-                    "falling back to the full-width graph for this bucket"
-                )
-                break
-            else:
-                pass
             captured: dict[int, CapturedSamplingGraph] = {}
             for width in widths:
+                if self.free_memory_bytes() < _MIN_CAPTURE_FREE_BYTES:
+                    logger.warning(
+                        "MOSS-TTS compacted text-draw graph capture stopped on "
+                        f"{self.model.device}: free device memory is below the "
+                        f"{_MIN_CAPTURE_FREE_BYTES / 1024**3:.2f} GiB headroom; "
+                        "using captured widths or the full-width graph"
+                    )
+                    if captured:
+                        self.compacted_graphs[bucket] = captured
+                    else:
+                        pass
+                    return
+                else:
+                    pass
                 try:
                     captured[width] = self.capture_callable(
                         lambda b=bucket, w=width: self.run_static(b, w)

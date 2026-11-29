@@ -864,6 +864,87 @@ def test_mixed_sampling_graph_compacted_text_draw_matches_full(
     assert torch.equal(compacted.next_delay_state, expected_state)
 
 
+def test_compacted_capture_preserves_headroom_between_widths(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runner = MossTTSDelayMixedSamplingCudaGraphRunner.__new__(
+        MossTTSDelayMixedSamplingCudaGraphRunner
+    )
+    runner.model = SimpleNamespace(device=torch.device("cpu"))
+    runner.capture_bs = (8,)
+    runner.graphs = {}
+    runner.compacted_graphs = {}
+
+    def capture_full(graph_runner):
+        graph_runner.graphs[8] = SimpleNamespace()
+
+    monkeypatch.setattr(
+        MossTTSDelaySamplingCudaGraphRunner, "capture_all", capture_full
+    )
+    remaining_bytes = iter([600 * 1024**2, 500 * 1024**2, 400 * 1024**2])
+    monkeypatch.setattr(runner, "free_memory_bytes", lambda: next(remaining_bytes))
+    monkeypatch.setattr(runner, "capture_callable", lambda _step: SimpleNamespace())
+
+    runner.capture_all()
+
+    assert set(runner.compacted_graphs[8]) == {1}
+    assert runner.compacted_text_width(8, 1) == 1
+    assert runner.compacted_text_width(8, 2) is None
+
+
+def test_lookahead_routes_using_launched_position_after_audio_end() -> None:
+    config = make_config(n_vq=32)
+    runner = MossTTSModelRunner.__new__(MossTTSModelRunner)
+    runner.model = SimpleNamespace(
+        config=config, prepare_multi_modal_inputs=lambda rows: rows.float()
+    )
+    delay_token = torch.tensor([config.audio_assistant_delay_slot_token_id])
+    requests = [
+        SimpleNamespace(
+            data=SimpleNamespace(
+                is_audio=True,
+                output_rows=[torch.tensor([config.audio_start_token_id])]
+                + [delay_token.clone() for _ in range(32)],
+                audio_end_step=None,
+                audio_end_scanned_rows=0,
+                generation_steps=33,
+                sampling_steps=34,
+                delay_state=torch.tensor([0, INT64_MAX, 0]),
+                pending_feedback_queue=deque(),
+            )
+        ),
+        SimpleNamespace(
+            data=SimpleNamespace(
+                is_audio=True,
+                output_rows=[delay_token.clone()],
+                audio_end_step=None,
+                audio_end_scanned_rows=0,
+                generation_steps=1,
+                sampling_steps=1,
+                delay_state=torch.tensor([32, 1, 1]),
+                pending_feedback_queue=deque(),
+            )
+        ),
+    ]
+    runner.channel_logits_from_result = lambda *args, **kwargs: [torch.zeros(2, 20)]
+    runner.next_host_staging = lambda shape, dtype: torch.empty(shape, dtype=dtype)
+
+    def sample(_logits, _datas, positions, *, full_text_vocabulary, text_rows):
+        assert full_text_vocabulary
+        assert positions == [34, 1]
+        assert text_rows is not None
+        assert text_rows.tolist() == [0]
+        return torch.tensor([[15, 0, 0], [13, 0, 0]])
+
+    runner.sample_rows_graphed = sample
+    result = SimpleNamespace()
+    runner.post_decode_launch(result, None, requests)
+    assert result.next_token_ids.tolist() == [15, 13]
+    assert requests[0].data.audio_end_step == 33
+    assert requests[0].data.generation_steps == 33
+    assert requests[0].data.sampling_steps == 35
+
+
 @pytest.mark.accelerator
 @pytest.mark.parametrize("text_count", [1, 2, 3, 4, 5])
 def test_lookahead_compacted_graph_uses_committed_countdown_history(
@@ -892,36 +973,55 @@ def test_lookahead_compacted_graph_uses_committed_countdown_history(
     chosen = [0, 2, 4, 6, 7][:text_count]
     requests = []
     states = []
+    delay_token = torch.tensor([config.audio_assistant_delay_slot_token_id])
+    text_token = torch.tensor([25])
     for index in range(8):
         live = index in chosen
-        position = 33 if live and index == 0 else (1 if not live else 4)
-        is_audio = not live or index == 0
-        state = torch.tensor(
-            [32, INT64_MAX if live else 1, int(is_audio)], device=device
-        )
+        if index == 0:
+            # The audio_end launch completed on device but is not committed on host.
+            output_rows = [torch.tensor([config.audio_start_token_id])] + [
+                delay_token.clone() for _ in range(32)
+            ]
+            generation_steps, sampling_steps = 33, 34
+            is_audio = True
+            state = torch.tensor([0, INT64_MAX, 0], device=device)
+        elif live:
+            output_rows = [text_token.clone() for _ in range(4)]
+            generation_steps, sampling_steps = 4, 4
+            is_audio = False
+            state = torch.tensor([0, INT64_MAX, 0], device=device)
+        else:
+            output_rows = [delay_token.clone()]
+            generation_steps, sampling_steps = 1, 1
+            is_audio = True
+            state = torch.tensor([32, 1, 1], device=device)
         states.append(state)
         data = SimpleNamespace(
             is_audio=is_audio,
-            output_rows=[torch.tensor([config.audio_assistant_delay_slot_token_id])],
+            output_rows=output_rows,
             audio_end_step=None,
             audio_end_scanned_rows=0,
-            generation_steps=position,
-            sampling_steps=position,
+            generation_steps=generation_steps,
+            sampling_steps=sampling_steps,
             delay_state=state,
             sampling_seed=321 + index,
             pending_feedback_queue=deque(),
         )
         requests.append(SimpleNamespace(data=data))
     text_logits = torch.randn(8, 128, device=device)
+    text_logits[0].fill_(-100)
+    text_logits[0, 25] = 100
     audio_logits = torch.randn(8, 32, 1025, device=device)
     seeds = torch.arange(8, device=device, dtype=torch.long) + 321
     positions = torch.tensor(
-        [req.data.generation_steps for req in requests], device=device
+        [max(req.data.generation_steps, req.data.sampling_steps) for req in requests],
+        device=device,
     )
     batch = DelayGraphBatch(torch.stack(states), seeds, positions)
     expected = graph.replay(text_logits, audio_logits, batch)
     expected_rows = expected.rows.clone()
     expected_state = expected.next_delay_state.clone()
+    assert expected_rows[0, 0].item() == 25
     runner.channel_logits_from_result = lambda *args, **kwargs: [
         text_logits,
         *[audio_logits[:, index] for index in range(32)],
@@ -931,8 +1031,9 @@ def test_lookahead_compacted_graph_uses_committed_countdown_history(
     runner.sampling_metadata_events = [None, None]
 
     def sample(text, audio, selected_batch, *, text_rows):
-        assert text_rows.tolist() == chosen
+        assert text_rows is not None
         output = graph.replay(text, audio, selected_batch, text_rows=text_rows)
+        assert text_rows.tolist() == chosen
         assert torch.equal(output.rows, expected_rows)
         assert torch.equal(output.next_delay_state, expected_state)
         return output
@@ -948,8 +1049,9 @@ def test_lookahead_compacted_graph_uses_committed_countdown_history(
     result = SimpleNamespace()
     runner.post_decode_launch(result, None, requests)
     assert torch.equal(result.next_token_ids, expected_rows[:, 0])
-    assert requests[0].data.audio_end_step == 32
-    assert requests[0].data.sampling_steps == 34
+    assert requests[0].data.audio_end_step == 33
+    assert requests[0].data.generation_steps == 33
+    assert requests[0].data.sampling_steps == 35
     graph.clear()
 
 
