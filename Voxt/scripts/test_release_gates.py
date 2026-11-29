@@ -611,6 +611,8 @@ class EnvironmentProbeTests(unittest.TestCase):
         self.assertIn("footprint", str(scoped["unavailable_reason"]))
         self.assertEqual(scoped["rss_bytes"], 2048 * 1024)
         self.assertIsNone(scoped["rss_unavailable_reason"])
+
+
 class ShortOpenRunnerTests(unittest.TestCase):
     def run_latency_shell(
         self,
