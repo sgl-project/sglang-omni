@@ -313,7 +313,6 @@ async def read_sse_stream(
     buffer = bytearray()
     async for network_bytes in response.content.iter_any():
         observed_at = time.perf_counter()
-        # note (GEJXD): A CRLF blank line can start in the last three buffered bytes.
         search_start_byte = max(0, len(buffer) - 3)
         buffer.extend(network_bytes)
         while (frame := pop_sse_frame(buffer, search_start_byte)) is not None:
