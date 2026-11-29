@@ -192,6 +192,60 @@ def test_a_read_attaches_on_arrival_streams_emitted_chunks_and_is_answered_by_th
         emitters[identity](chunk)
 
 
+@pytest.mark.parametrize(
+    "failure",
+    [
+        ContextExhaustedError("context_exhausted: the fixed cache is full"),
+        RuntimeError("append failed"),
+    ],
+)
+def test_failed_append_reports_its_error_to_the_output_reader(
+    failure: ContextExhaustedError | RuntimeError,
+) -> None:
+    """An append failure closed the output read successfully and hid the original context error."""
+
+    class FailingAppendHooks(Hooks):
+        def append(
+            self, chunk: TimedChunk, payload: StagePayload, context: SessionContext
+        ) -> StagePayload:
+            if chunk.payload == b"fail":
+                raise failure
+            else:
+                return payload
+
+    scheduler = SessionScheduler(FailingAppendHooks("source", queue.Queue()))
+    failed_identity = SessionIdentity("failed")
+    healthy_identity = SessionIdentity("healthy")
+    for identity in (failed_identity, healthy_identity):
+        compute_registered(
+            scheduler, operation_payload(f"{identity.id}-open", "open", identity)
+        )
+        read = operation_payload(f"{identity.id}-read", "read", identity)
+        scheduler.inbox.put(IncomingMessage(read.request_id, "new_request", read))
+    with pytest.raises(type(failure), match=str(failure)):
+        compute_registered(
+            scheduler,
+            operation_payload(
+                "failed-append",
+                "append",
+                failed_identity,
+                TimedChunk("audio", 0, 20, 0, b"fail", "pcm16"),
+            ),
+        )
+    completion = scheduler.outbox.get_nowait()
+    assert (completion.request_id, completion.type) == ("failed-read", "error")
+    assert completion.data is failure
+    assert failed_identity not in scheduler.open_sessions
+    assert healthy_identity in scheduler.open_sessions
+    compute_registered(
+        scheduler, operation_payload("healthy-close", "close", healthy_identity)
+    )
+    completion = scheduler.outbox.get_nowait()
+    assert (completion.request_id, completion.type) == ("healthy-read", "result")
+    assert completion.data.data == {"closed": True}
+    assert scheduler.outbox.empty()
+
+
 def test_malformed_operation_fails_inside_the_request_boundary():
 
     scheduler = SessionScheduler(Hooks("source", queue.Queue()))
