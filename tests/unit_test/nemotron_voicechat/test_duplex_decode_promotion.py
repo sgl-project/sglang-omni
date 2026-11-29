@@ -94,9 +94,10 @@ def test_talker_decode_stages_rows_and_samples_codes_like_prefill() -> None:
     runner = Mock(spec=DuplexTalkerRunner, model=model)
     runner.generate_codes.side_effect = lambda index: torch.full((1, 3), index)
     requests = [unit_request("a", torch.full((38, 4), 1.0), torch.full((1, 4), 9.0))]
-    DuplexTalkerRunner.before_decode(runner, Mock(), Mock(), requests)
+    forward_batch = Mock(forward_mode=ForwardMode.DECODE)
+    DuplexTalkerRunner.before_decode(runner, forward_batch, Mock(), requests)
     torch.testing.assert_close(model.fusion_buffer[0], torch.full((4,), 9.0))
     assert model.fusion_mask.tolist() == [True, False]
     runner.post_prefill = lambda *args: DuplexTalkerRunner.post_prefill(runner, *args)
-    DuplexTalkerRunner.post_decode(runner, Mock(), Mock(), Mock(), requests)
+    DuplexTalkerRunner.post_decode(runner, Mock(), forward_batch, Mock(), requests)
     assert requests[0].data.talker_model_inputs["duplex_codes"].tolist() == [[0, 0, 0]]
