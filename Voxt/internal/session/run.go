@@ -327,22 +327,6 @@ func (r *run) main() {
 	}
 }
 
-// polishInstruction runs a spoken Rewrite instruction through
-// Transcribe's clean-up first when the user turned that on (wall 148):
-// its prompt, dictionary and glossary fix the terms before the
-// instruction is followed. A failure keeps the instruction as heard.
-func (r *run) polishInstruction(text string) string {
-	if !r.settings.Features.Rewrite.PolishInstruction || r.svc.LLM == nil || strings.TrimSpace(text) == "" {
-		return text
-	}
-	cleaned, _, err := r.cleanUp(text, nil)
-	if err != nil || strings.TrimSpace(cleaned) == "" {
-		r.logf("warn", "the instruction stays as heard: %v", err)
-		return text
-	}
-	return strings.TrimSpace(cleaned)
-}
-
 // finishOpts say how a result is delivered: card, when set, sends it to
 // the answer card without trying to insert it (the reason it shows
 // there); replace replaces the selection, only in the app it was made in
