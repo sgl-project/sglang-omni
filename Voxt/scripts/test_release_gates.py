@@ -734,6 +734,7 @@ print("    mac_e2e_latency_test.go:257: MEASURE latency cold n=3 valid")
             attempt_path = root / "build" / "latency-attempt-2.jsonl"
             environment_path = root / "build" / "latency-attempt-2.json"
             observations_path = root / "build" / "short-open-observations.json"
+            consistency_path = root / "build" / "text-consistency.json"
             return {
                 "process": process,
                 "attempt": attempt_path.read_text() if attempt_path.exists() else None,
@@ -744,6 +745,9 @@ print("    mac_e2e_latency_test.go:257: MEASURE latency cold n=3 valid")
                     observations_path.read_text()
                     if observations_path.exists()
                     else None
+                ),
+                "consistency": (
+                    consistency_path.read_text() if consistency_path.exists() else None
                 ),
             }
 
@@ -764,6 +768,25 @@ print("    mac_e2e_latency_test.go:257: MEASURE latency cold n=3 valid")
         observations = json.loads(result["observations"])
         self.assertEqual(len(observations), 3)
         self.assertTrue(all(observation["kept"] for observation in observations))
+
+    def test_shell_writes_text_consistency_for_complete_group(self):
+        result = self.run_latency_shell()
+        self.assertEqual(result["process"].returncode, 0)
+        self.assertIsNotNone(result["consistency"])
+        consistency = json.loads(result["consistency"])
+        self.assertTrue(consistency["shared_text_hash"])
+        self.assertEqual(consistency["scenarios"]["cold"], ["a" * 64] * 3)
+        self.assertEqual(consistency["scenarios"]["warm"], ["a" * 64] * 3)
+
+    def test_shell_writes_text_consistency_for_rejected_group(self):
+        result = self.run_latency_shell(drift=True)
+        self.assertEqual(result["process"].returncode, 1)
+        self.assertIsNotNone(result["consistency"])
+        consistency = json.loads(result["consistency"])
+        self.assertFalse(consistency["shared_text_hash"])
+        self.assertEqual(
+            consistency["scenarios"]["warm"], ["a" * 64, "b" * 64, "a" * 64]
+        )
 
     def test_shell_rejects_no_partial_without_measure(self):
         result = self.run_latency_shell(no_partial=True)
