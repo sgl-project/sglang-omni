@@ -67,20 +67,28 @@ class TensorHook(TensorReferenceEncodeHook[str]):
         return torch.full((2,), value, dtype=torch.long)
 
 
-def test_service_close_delegates_to_hook() -> None:
+@pytest.mark.parametrize("first_close_fails", [False, True])
+def test_service_close_delegates_to_hook(first_close_fails: bool) -> None:
     class ClosableHook(TensorHook):
         close_calls = 0
 
         def close(self) -> None:
             self.close_calls += 1
+            if first_close_fails and self.close_calls == 1:
+                raise OSError("temporary cleanup failure")
 
     hook = ClosableHook()
     service = ReferenceEncodeService(hook)
 
+    if first_close_fails:
+        with pytest.raises(OSError, match="temporary cleanup failure"):
+            service.close()
+        with pytest.raises(RuntimeError, match="shutting down"):
+            service.get_or_encode("reference")
     service.close()
     service.close()
 
-    assert hook.close_calls == 1
+    assert hook.close_calls == (2 if first_close_fails else 1)
 
 
 def test_tensor_hook_builds_key_and_owns_stored_and_loaded_tensors() -> None:
