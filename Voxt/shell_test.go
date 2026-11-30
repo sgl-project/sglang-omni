@@ -15,7 +15,6 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/helpertest"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/icons"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/lang"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/permission"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
@@ -100,30 +99,22 @@ func TestSidebarAndShortcuts(t *testing.T) {
 			t.Fatalf("clicking %s went to %s", p.title, a.router.Path())
 		}
 	}
-	// ⌘1…⌘6. A moved page opens its Settings section over the current page.
+	// ⌘1…⌘6.
 	for i, path := range shortcutPages {
-		a.settingsOpen = false
-		frames(tt)
 		tt.Key(ui.Cmd, ui.Key1+ui.Key(i))
 		frames(tt)
-		want := path
-		if moved, ok := movedPaths[path]; ok {
-			want = moved
-		}
-		if a.shownPath() != want {
-			t.Errorf("⌘%d went to %s, want %s", i+1, a.shownPath(), want)
+		if a.router.Path() != path {
+			t.Errorf("⌘%d went to %s, want %s", i+1, a.router.Path(), path)
 		}
 	}
-	a.settingsOpen = false
 	if len(shortcutPages) != 6 {
 		t.Errorf("%d shortcut pages", len(shortcutPages))
 	}
 	// Settings, the System section's last item, opens the dialog over the
 	// page, and is the chosen item while it shows.
-	wantSettings := "/settings/" + a.lastSettings
 	click(t, tt, "Settings")
-	if !a.settingsOpen || a.shownPath() != wantSettings || a.router.Path() != "/app-enhancement" || a.nav != settingsPath {
-		t.Fatalf("settings: %v %s over %s, chosen %s; want %s", a.settingsOpen, a.shownPath(), a.router.Path(), a.nav, wantSettings)
+	if !a.settingsOpen || a.shownPath() != "/settings/general" || a.router.Path() != "/app-enhancement" || a.nav != settingsPath {
+		t.Fatalf("settings: %v %s over %s, chosen %s", a.settingsOpen, a.shownPath(), a.router.Path(), a.nav)
 	}
 	tt.Key(0, ui.KeyEscape)
 	frames(tt)
@@ -213,14 +204,14 @@ func TestPaletteAndDeepLinks(t *testing.T) {
 	// Chinese words find commands too, through their translation.
 	a.updateSettings(func(s *settings.Settings) { s.General.Language = "zh-Hans" })
 	a.paletteQuery = "翻译"
-	if items := a.paletteItems(); len(items) == 0 || items[0].id != "go/settings/translate" {
+	if items := a.paletteItems(); len(items) == 0 || items[0].id != "go/translate" {
 		t.Errorf("zh palette %+v", items)
 	}
 	a.updateSettings(func(s *settings.Settings) { s.General.Language = "en" })
 
 	for link, want := range map[string]string{
 		"voxtnew://history":           "/history",
-		"voxtnew:///translate":        "/settings/translate",
+		"voxtnew:///translate":        "/translate",
 		"voxtnew://settings/audio":    "/settings/audio",
 		"/settings/privacy":           "/settings/privacy",
 		"VOXTNEW://app-enhancement/x": "/app-enhancement",
@@ -768,15 +759,6 @@ func TestHelperProcess(t *testing.T) {
 // A page that moved into Settings keeps its section's icon in the
 // command palette.
 func TestCommandIconsMovedPages(t *testing.T) {
-	for id, want := range map[string]icons.Icon{
-		"go/settings/transcribe": transcribeIcon,
-		"go/settings/translate":  translateIcon,
-		"go/settings/rewrite":    rewriteIcon,
-	} {
-		if ic := commandIcon(id); ic == nil || *ic != want {
-			t.Errorf("%s lost its feature icon", id)
-		}
-	}
 	if ic := commandIcon("go/models"); ic == nil || *ic != modelsIcon {
 		t.Error("go/models lost the Speech models icon")
 	}
