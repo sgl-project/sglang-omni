@@ -385,7 +385,15 @@ def gap_percent(values: list[float]) -> float | None:
     )
 
 
-def render(comparison: Comparison, legs: list[Leg], *, title: str) -> str:
+def render(
+    comparison: Comparison,
+    legs: list[Leg],
+    *,
+    title: str,
+    side_names: tuple[str, str] = ("no draft", "draft"),
+) -> str:
+    """The summary of a comparison. side_names label sides A and B, which are no draft and draft unless two configs were given."""
+    a, b = side_names
     has_first_output = any(
         row.baseline.first_output_latencies_p95_s
         or row.draft.first_output_latencies_p95_s
@@ -393,28 +401,28 @@ def render(comparison: Comparison, legs: list[Leg], *, title: str) -> str:
     )
     headers = [
         "c",
-        "No draft",
-        "Draft",
+        a.capitalize(),
+        b.capitalize(),
         "Gain",
-        "Gap, no draft",
-        "Gap, draft",
-        "p95, no draft (s)",
-        "p95, draft (s)",
+        f"Gap, {a}",
+        f"Gap, {b}",
+        f"p95, {a} (s)",
+        f"p95, {b} (s)",
         "p95 change",
     ]
     if has_first_output:
         headers += [
-            "First output p95, no draft (s)",
-            "First output p95, draft (s)",
+            f"First output p95, {a} (s)",
+            f"First output p95, {b} (s)",
             "First output change",
         ]
     else:
         pass
     for metric in comparison.accuracy_metrics:
-        headers += [f"{metric}, no draft", f"{metric}, draft"]
-    headers += ["Failed, no draft", "Failed, draft"]
+        headers += [f"{metric}, {a}", f"{metric}, {b}"]
+    headers += [f"Failed, {a}", f"Failed, {b}"]
     lines = [
-        f"# {title}: draft against no draft",
+        f"# {title}: {b} against {a}",
         "",
         f"Legs in order: {', '.join(leg.name for leg in legs)}. Throughput is requests per second, the mean of each side's legs; gap is the spread between a side's legs.",
         "",
@@ -451,7 +459,7 @@ def render(comparison: Comparison, legs: list[Leg], *, title: str) -> str:
     lines += [
         "",
         f"- k, the highest complete concurrency with at least {K_GAIN}x: {comparison.k if comparison.k is not None else 'none'}",
-        f"- Worse than no draft (throughput under {NEVER_WORSE_THROUGHPUT_RATIO}x, p95 over {NEVER_WORSE_LATENCY_RATIO}x, or first-output p95 over both {NEVER_WORSE_LATENCY_RATIO}x and +{FIRST_OUTPUT_LATENCY_SLACK_S * 1000:g} ms): "
+        f"- Worse than {a} (throughput under {NEVER_WORSE_THROUGHPUT_RATIO}x, p95 over {NEVER_WORSE_LATENCY_RATIO}x, or first-output p95 over both {NEVER_WORSE_LATENCY_RATIO}x and +{FIRST_OUTPUT_LATENCY_SLACK_S * 1000:g} ms): "
         f"{', '.join(f'c{concurrency}' for concurrency in comparison.worse_concurrencies) or 'none'}",
         "- Incomplete, so left out of k, the never-worse check and accuracy summaries (failed requests, missing numbers or incomplete evaluation): "
         f"{', '.join(f'c{concurrency}' for concurrency in comparison.incomplete_concurrencies) or 'none'}",
@@ -482,8 +490,8 @@ def render(comparison: Comparison, legs: list[Leg], *, title: str) -> str:
     }
     for metric, values in accuracy_by_side.items():
         lines.append(
-            f"- {metric} across legs and concurrencies: no draft {percent(min(values['baseline'], default=None))} to {percent(max(values['baseline'], default=None))}, "
-            f"draft {percent(min(values['draft'], default=None))} to {percent(max(values['draft'], default=None))}"
+            f"- {metric} across legs and concurrencies: {a} {percent(min(values['baseline'], default=None))} to {percent(max(values['baseline'], default=None))}, "
+            f"{b} {percent(min(values['draft'], default=None))} to {percent(max(values['draft'], default=None))}"
         )
     lines += [
         "",
@@ -505,7 +513,7 @@ def render(comparison: Comparison, legs: list[Leg], *, title: str) -> str:
         "",
         "Logged generation throughput by requests running in one batch: the median of the server's gen throughput lines, a window rate that includes prefill and idle time between log lines.",
         "",
-        "| Running | Lines, no draft | Lines, draft | Logged tokens/s, no draft | Logged tokens/s, draft | Logged gain | Accept len | CUDA graph, no draft | CUDA graph, draft |",
+        f"| Running | Lines, {a} | Lines, {b} | Logged tokens/s, {a} | Logged tokens/s, {b} | Logged gain | Accept len | CUDA graph, {a} | CUDA graph, {b} |",
         "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
     for decode_row in comparison.decode_rows:

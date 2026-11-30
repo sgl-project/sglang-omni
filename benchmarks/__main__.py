@@ -8,6 +8,8 @@ Usage:
     python -m benchmarks run asr/seedtts-en --base-url http://127.0.0.1:8000 \\
         --concurrency 1,2,4,8,16,32,64 --repeats 3
     python -m benchmarks score results/tts/seedtts-en/20261201-1200 --metrics wer
+    python -m benchmarks ab asr/seedtts-en --draft-config examples/configs/qwen3_asr_1_7b_dflash.yaml \\
+        --output-dir results/ab/qwen3_asr
 
 run measures a running server, or with --serve-config one it starts itself, and writes results.json and requests.jsonl to --output-dir. It exits 1 when a measured request failed or was rejected at capacity. Results are saved as each repeat finishes: a run stopped with Ctrl-C keeps them, marked partial, and exits 130.
 
@@ -33,6 +35,7 @@ import logging
 import sys
 from pathlib import Path
 
+from benchmarks.benchmarker import ab
 from benchmarks.benchmarker.options import add_run_arguments, run_options_from_arguments
 from benchmarks.benchmarker.registry import BENCHMARKS
 from benchmarks.benchmarker.run import run
@@ -109,11 +112,22 @@ def main() -> None:
         default=None,
         help="Score a directory that holds one saved pass and no results.json.",
     )
-    arguments = parser.parse_args()
-
+    # note (wilsonzheng0327): ab parses its own arguments, since what follows -- goes to the benchmark's run command.
+    commands.add_parser(
+        "ab",
+        help="Compare two server configs on one benchmark.",
+        add_help=False,
+    )
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s"
     )
+    if sys.argv[1:2] == ["ab"]:
+        configure_dependency_loggers()
+        ab.main(sys.argv[2:])
+        return
+    else:
+        arguments = parser.parse_args()
+
     configure_dependency_loggers()
     if arguments.command == "list":
         for benchmark in BENCHMARKS.values():
