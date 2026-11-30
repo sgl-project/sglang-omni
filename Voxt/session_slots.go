@@ -143,6 +143,38 @@ func (a *app) newSession() {
 	}
 }
 
+// freshSession gives a new Rewrite conversation a session of its own when
+// the current one has been used (wall 144): each Rewrite shortcut press
+// is a new session, titled after its own instruction, and the last one
+// keeps its card. It is not the user's switch: the use counts stay. undo,
+// nil when nothing changed, goes back and drops the new session, for a
+// start that fails.
+func (a *app) freshSession() (undo func()) {
+	n := a.slotIndex(a.slot)
+	if !a.prefs.Features.SessionsOn || n < 0 {
+		return nil
+	}
+	if p := a.slots[n]; p.title == "" && p.name == "" && !a.answer.open {
+		return nil // still new: the conversation starts here
+	}
+	prev := a.slot
+	a.slotSeq++
+	id := a.slotSeq
+	a.slots = append(a.slots, parkedSlot{id: id})
+	if a.switchSlot(id); a.slot != id {
+		a.slots = a.slots[:len(a.slots)-1] // a recording or a paste holds the session
+		return nil
+	}
+	return func() {
+		if a.slot != id {
+			return
+		}
+		if a.switchSlot(prev); a.slot == prev {
+			a.slots = slices.DeleteFunc(a.slots, func(p parkedSlot) bool { return p.id == id })
+		}
+	}
+}
+
 // deleteSession removes session id with its cards (the session row's
 // "×"). The current one leaves for its neighbour, the last one for a new
 // empty session; an answer of its own still streaming is cancelled. It
@@ -205,12 +237,20 @@ func (a *app) sessionChips() []sessionChipViewState {
 }
 
 // sessionNumber is the current session's number on the recording pill:
-// 0 with sessions off or one session only.
+// 0 with sessions off, one session only, or a run outside the sessions.
 func (a *app) sessionNumber() int {
-	if !a.prefs.Features.SessionsOn || len(a.sessions()) < 2 {
+	if !a.prefs.Features.SessionsOn || len(a.sessions()) < 2 || !a.inSession(a.sess.Kind) {
 		return 0
 	}
 	return a.slotIndex(a.slot) + 1
+}
+
+// inSession says whether a run of kind belongs to the current session:
+// only a feature that opens a card does (wall 159). Rewrite always opens
+// its card; Transcribe and Translate with their card off just type. With
+// nothing running (kind "") the session row's number stands.
+func (a *app) inSession(kind store.Kind) bool {
+	return kind == "" || kind == store.KindRewrite || a.prefs.Features.ShowsCard(string(kind))
 }
 
 // sessionsMenu lists the sessions for the menu bar menu:
@@ -268,7 +308,7 @@ func (a *app) titleSession(s session.Snapshot) {
 	}
 	n := a.slotIndex(id)
 	text := strings.TrimSpace(cmpOr(cmpOr(strings.TrimSpace(s.Raw), strings.TrimSpace(s.Typed)), s.Selection))
-	if !a.prefs.Features.SessionsOn || n < 0 || a.slots[n].title != "" || text == "" {
+	if !a.prefs.Features.SessionsOn || !s.Card && !a.inSession(s.Kind) || n < 0 || a.slots[n].title != "" || text == "" {
 		return
 	}
 	a.slots[n].title, a.slots[n].titled = sessionTitle(text), text

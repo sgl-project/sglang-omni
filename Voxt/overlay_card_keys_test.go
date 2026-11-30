@@ -9,12 +9,14 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/deliver"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 )
 
 func newAnswerKeyTest(t *testing.T) (*app, *fakeSupervisor, *[]string, *[]proto.PasteParams) {
 	t.Helper()
 	a, fs, _ := newTestApp(t)
+	a.ov.cardHover = true // the pointer over the card
 	copied := []string{}
 	a.copyText = func(s string) error { copied = append(copied, s); return nil }
 	pasted := []proto.PasteParams{}
@@ -176,6 +178,7 @@ func TestAnswerCardKeyRejectsPreviousGeneration(t *testing.T) {
 	oldCopy, oldInsert := configuredCardKeys(fs)
 	a.closeAnswer()
 	openAnswerKeyCard(a, "card-b", "Answer B")
+	a.cardHovered(true) // closing the card ended the hover
 	newCopy, newInsert := configuredCardKeys(fs)
 	if oldCopy == newCopy || oldInsert == newInsert {
 		t.Errorf("card generations did not change: %q %q", oldCopy, oldInsert)
@@ -205,6 +208,7 @@ func TestHotkeyConfigureHiddenCardUnbindsImmediately(t *testing.T) {
 	}
 	sequences = nil
 	a.answer = answerCard{open: true, id: "A", text: "Answer A"}
+	a.ov.cardHover = true // the pointer over the card: its keys bind
 	a.syncHotkeys()
 	want := len(a.hotkeyPlan().Configure(false).Bindings)
 	if a.hotkeys.Bindings != want {
@@ -232,6 +236,7 @@ func TestAnswerCardCancelInsertKeyKeepsPriority(t *testing.T) {
 		t.Fatal("the user's cancel key did not close the card")
 	}
 	openAnswerKeyCard(a, "cancel-r-again", "Answer again")
+	a.cardHovered(true) // closing the card ended the hover
 	a.prefs.Features.Cancel.Keys = "R"
 	a.syncHotkeys()
 	copyID, _ = configuredCardKeys(fs)
@@ -255,9 +260,80 @@ func TestAnswerCardCancelKeyKeepsPriority(t *testing.T) {
 		t.Fatal("the user's cancel key did not close the card")
 	}
 	openAnswerKeyCard(a, "cancel-c-again", "Answer again")
+	a.cardHovered(true) // closing the card ended the hover
 	_, insertID = configuredCardKeys(fs)
 	fireAnswerKey(a, insertID)
 	if len(*pasted) != 1 || (*pasted)[0].Text != "Answer again" {
 		t.Errorf("the nonconflicting insert key: %v", *pasted)
+	}
+}
+
+// TestAnswerCardKeysOnlyUnderThePointer (wall 146): the card's c and r
+// bind only while the pointer is over it, so they can be typed in the app
+// in front while the card shows.
+func TestAnswerCardKeysOnlyUnderThePointer(t *testing.T) {
+	a, fs, copied, _ := newAnswerKeyTest(t)
+	a.ov.cardHover = false
+	openAnswerKeyCard(a, "away", "Answer away")
+	if copyID, insertID := configuredCardKeys(fs); copyID != "" || insertID != "" {
+		t.Fatalf("bound with the pointer elsewhere: copy %q, insert %q", copyID, insertID)
+	}
+	a.cardHovered(true)
+	a.syncHotkeys()
+	copyID, _ := configuredCardKeys(fs)
+	fireAnswerKey(a, copyID)
+	if copyID == "" || len(*copied) != 1 {
+		t.Fatalf("over the card: copy %q, copied %v", copyID, *copied)
+	}
+	a.cardHovered(false)
+	a.syncHotkeys()
+	if copyID, insertID := configuredCardKeys(fs); copyID != "" || insertID != "" {
+		t.Errorf("bound after the pointer left: copy %q, insert %q", copyID, insertID)
+	}
+}
+
+// The overlay's view reports the pointer over the card (wall 146): keys
+// bind with the pointer on it and unbind when it moves to the margin.
+func TestCardHoverFromTheOverlayView(t *testing.T) {
+	a, fs, _, _ := newAnswerKeyTest(t)
+	a.ov.cardHover = false
+	var posts []func()
+	a.postQueue = func(fn func()) { posts = append(posts, fn) }
+	flush := func() {
+		for len(posts) > 0 {
+			fn := posts[0]
+			posts = posts[1:]
+			fn()
+		}
+	}
+	openAnswerKeyCard(a, "hover", "Answer hover")
+	tt := hudTester(a.overlayView, layout.AnswerW+2*layout.Pad, 640)
+	frame := func() {
+		tt.SetSize(a.ov.w+2*layout.Pad, a.ov.h+2*layout.Pad)
+		tt.Frame()
+		flush()
+	}
+	frame()
+	tt.Move(float32(layout.Pad+layout.AnswerW/2), float32(layout.Pad+layout.CardChrome))
+	frame()
+	if copyID, _ := configuredCardKeys(fs); !a.ov.cardHover || copyID == "" {
+		t.Fatalf("pointer on the card: hover %v, copy key %q", a.ov.cardHover, copyID)
+	}
+	tt.Move(1, 1) // the window's margin, outside the card
+	frame()
+	if copyID, _ := configuredCardKeys(fs); a.ov.cardHover || copyID != "" {
+		t.Errorf("pointer in the margin: hover %v, copy key %q", a.ov.cardHover, copyID)
+	}
+}
+
+// Closing the card under the pointer leaves no hover behind: the next
+// card does not bind c and r until the pointer is on it.
+func TestClosedCardForgetsTheHover(t *testing.T) {
+	a, fs, _, _ := newAnswerKeyTest(t)
+	openAnswerKeyCard(a, "first", "Answer one")
+	a.closeAnswer()
+	openAnswerKeyCard(a, "second", "Answer two")
+	if copyID, insertID := configuredCardKeys(fs); copyID != "" || insertID != "" {
+		t.Errorf("the next card bound keys with no pointer on it: copy %q, insert %q", copyID, insertID)
 	}
 }
