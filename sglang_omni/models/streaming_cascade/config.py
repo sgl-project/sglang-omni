@@ -51,14 +51,13 @@ from sglang_omni.proto.streams import (
     PCM16,
     REPLY_DELIVERED,
     REPLY_PROGRESS,
+    REPLY_TIMELINE,
     SESSION_CONTROL,
     SESSION_INPUT_SAMPLE_RATE_HZ,
     TEXT_DELTA,
-    TIMELINE,
     TOOL_CALL,
     TRUNCATE,
     AudioPort,
-    PluginPort,
     SessionPorts,
     published_audio_port,
 )
@@ -325,17 +324,6 @@ class ComponentGraphConfig(BaseModel):
             else:
                 ports.extend(AudioPort(format, rate) for format in audio)
         return ports
-
-    def published_plugin_ports(self) -> tuple[PluginPort, ...]:
-        """The port of each published format a node's kind declares as a plugin port."""
-        return tuple(
-            dict.fromkeys(
-                port
-                for name, formats in self.publish.items()
-                for port in COMPONENTS.kind(self.node(name).component.kind).plugin_ports
-                if port.format in formats
-            )
-        )
 
     def check_turn_roles(self) -> None:
         enders = sorted(
@@ -621,7 +609,6 @@ class ComponentGraphConfig(BaseModel):
             # note (Haoling Pu): only a speaker whose audio is published reaches the user, and one that says the blocks would leave the client hiding words the user hears, so each of them has to skip the blocks.
             skips_screen_blocks=bool(speakers)
             and all(speaker.skip_screen_blocks for speaker in speakers),
-            plugin_output=self.published_plugin_ports(),
         )
 
 
@@ -757,12 +744,7 @@ class StreamingCascadePipelineConfig(AudioSessionPipelineConfig):
                     if isinstance(entry, SessionControlEdgeConfig)
                 ),
             )
-        published_ports = [
-            (name, port)
-            for name, node in self.session_nodes.items()
-            for port in self.plugin_output_ports(name, node)
-            if port.format in self.session_publish.get(name, ())
-        ]
+        published_ports = self.published_plugin_ports()
         return SessionGraph(
             shared_timeline=True,
             nodes=nodes,
@@ -772,12 +754,12 @@ class StreamingCascadePipelineConfig(AudioSessionPipelineConfig):
             plugin_formats=frozenset(
                 port.format
                 for _, port in published_ports
-                if port.params.get(TIMELINE) != INPUT_TIMELINE
+                if port.timeline == REPLY_TIMELINE
             ),
             input_timed=frozenset(
                 (name, port.format)
                 for name, port in published_ports
-                if port.params.get(TIMELINE) == INPUT_TIMELINE
+                if port.timeline == INPUT_TIMELINE
             ),
         )
 
@@ -828,16 +810,6 @@ class StreamingCascadePipelineConfig(AudioSessionPipelineConfig):
             return self.component_graph().ports(self.unit_ms)
         else:
             return super().node_ports(name, node)
-
-    def plugin_output_ports(
-        self, name: str, node: CascadeSessionNodeConfig
-    ) -> tuple[PluginPort, ...]:
-        """The plugin output ports of one node: its component kind's, or those of its stage group."""
-        if node.kind is not None:
-            return COMPONENTS.kind(node.kind).plugin_ports
-        else:
-            ports = self.node_ports(name, node)
-            return () if ports is None else ports.plugin_output
 
 
 EntryClass = StreamingCascadePipelineConfig

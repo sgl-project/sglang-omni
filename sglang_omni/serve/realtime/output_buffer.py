@@ -168,7 +168,7 @@ class OutputBuffer:
                         (envelope, size_bytes)
                         for envelope, size_bytes in self.queued_envelopes
                         if not (
-                            isinstance(envelope.event, AudioDelta)
+                            isinstance(envelope.event, (AudioDelta, PluginChunk))
                             and envelope.event.response_id == event.response_id
                         )
                     )

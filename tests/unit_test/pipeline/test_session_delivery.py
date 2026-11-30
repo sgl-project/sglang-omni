@@ -182,6 +182,21 @@ def test_declared_plugin_media_waits_for_the_horizon_and_only_audio_is_cut(
     assert not pacer.items
 
 
+def test_plugin_media_without_a_turn_passes_and_leaves_the_reply_clock(plugin_pacer):
+    """Such a chunk counted as a new reply: it restarted the reply clock at its own start, so the turn's next media left before the client reached it."""
+    pacer = plugin_pacer
+    pacer.offer(control("turn.started"), 10)
+    pacer.offer(motion(0), 20)
+    assert labels(pacer.release(100.0)) == ["turn.started", "smplx_motion"]
+    pacer.offer(
+        output(5000, 80, b"pose", "smplx_motion", modality="motion", turn=None), 20
+    )
+    assert [item.turn for item, _ in pacer.release(100.1)] == [None]
+    pacer.offer(motion(600), 20)
+    assert pacer.release(100.2) == []
+    assert labels(pacer.release(100.4)) == ["smplx_motion"]
+
+
 def test_a_chunk_of_no_declared_plugin_format_passes_on_arrival(plugin_pacer):
     """A native duplex model's reply chunk, whose adapter reads it per input unit, is no plugin format: holding it past its unit's input_done would drop it."""
     pacer = plugin_pacer

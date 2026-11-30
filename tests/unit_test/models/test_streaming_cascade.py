@@ -79,7 +79,6 @@ from sglang_omni.proto.streams import (
     SPEECH_STARTED,
     SPEECH_STOPPED,
     TEXT_DELTA,
-    TIMELINE,
     TRANSCRIPT_FORMAT,
     TRUNCATE,
     TURN_DONE,
@@ -1386,32 +1385,12 @@ def test_profile_graph_turns_formats_and_ports():
     assert settings.node("dialog").required == dialog_formats
 
 
-def test_a_kind_s_plugin_ports_join_the_session_ports_and_the_graph_once_published(
+def test_a_stage_group_s_published_plugin_ports_join_the_graph_on_their_timeline(
     monkeypatch,
 ):
-    motion = PluginPort("motion", "smplx_motion", {"fps": 25})
-    speech = COMPONENTS.kind("openai_speech")
-    monkeypatch.setitem(
-        COMPONENTS.kinds,
-        "openai_speech",
-        replace(
-            speech, produces=speech.produces | {"smplx_motion"}, plugin_ports=(motion,)
-        ),
-    )
-    assert declared().session_ports().plugin_output == ()
-    assert declared().session_graph().plugin_formats == frozenset()
-    gesturing = declared(publish={"tts": [PCM_F32, "smplx_motion", SESSION_CONTROL]})
-    ports = gesturing.session_ports()
-    assert (ports.output, ports.plugin_output) == (CASCADE_PORTS.output, (motion,))
-    assert gesturing.session_graph().plugin_formats == {"smplx_motion"}
-
-
-def test_a_stage_group_s_plugin_ports_join_the_graph_on_their_timeline(monkeypatch):
-    """The graph took plugin formats from component kinds only, so a stage-route node's published media were restamped to the input's end and never paced."""
+    """The graph took plugin formats from component kinds only, so a stage-route node's published media were restamped to the input's end, and the Session advertised a port its node did not publish."""
+    motion = PluginPort("motion", "smplh_flame_motion", {"fps": 30}, INPUT_TIMELINE)
     reply_motion = PluginPort("motion", "smplx_motion", {"fps": 25})
-    input_motion = PluginPort(
-        "motion", "smplh_flame_motion", {"fps": 30, TIMELINE: INPUT_TIMELINE}
-    )
     motion_stage = vad_stage().model_copy(
         update={"name": "motion", "process": "motion"}
     )
@@ -1427,21 +1406,20 @@ def test_a_stage_group_s_plugin_ports_join_the_graph_on_their_timeline(monkeypat
                     input=(CASCADE_PORTS.audio_input,),
                     output=None,
                     unit_ms=200,
-                    plugin_output=(reply_motion, input_motion),
+                    plugin_output=(motion, reply_motion),
                 ),
             ),
         ),
     )
     motion_node = {"motion": {"stages": ["motion"], "inputs": ["input:pcm16"]}}
-    assert declared(nodes=motion_node).session_graph().input_timed == frozenset()
-    moving = declared(
-        nodes=motion_node,
-        publish={"motion": ["smplx_motion", "smplh_flame_motion"]},
-    )
-    graph = moving.session_graph()
-    assert graph.plugin_formats == {"smplx_motion"}
-    assert graph.input_timed == {("motion", "smplh_flame_motion")}
-    assert moving.session_ports().plugin_output == (reply_motion, input_motion)
+    silent = declared(nodes=motion_node)
+    assert silent.session_graph().input_timed == frozenset()
+    assert silent.session_ports().plugin_output == ()
+    moving = declared(nodes=motion_node, publish={"motion": ["smplh_flame_motion"]})
+    assert moving.session_graph().input_timed == {("motion", "smplh_flame_motion")}
+    assert moving.session_ports().plugin_output == (motion,)
+    with pytest.raises(ValueError, match="no clock for the plugin formats"):
+        declared(nodes=motion_node, publish={"motion": ["smplx_motion"]})
 
 
 def test_a_dialog_without_the_input_interrupt_edge_grants_no_client_stop():

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
+from typing import Literal
 
 from sglang_omni.proto.session import OutputChunk, TimedChunk
 
@@ -144,24 +145,28 @@ class ImagePort:
     format: str
 
 
-# Port param: the node stamps the stream's chunks on the Session input timeline, as one that also produces while the user speaks does; a shared timeline keeps those stamps and keeps the stream off the reply clocks.
-TIMELINE = "timeline"
+# The timeline a plugin port's node stamps its chunks on: its reply's, or the Session input's for a stream it also produces while the user speaks, such as body motion or avatar video.
+REPLY_TIMELINE = "reply"
 INPUT_TIMELINE = "input"
+PluginTimeline = Literal["reply", "input"]
 
 
 @dataclass(frozen=True)
 class PluginPort:
-    """A stream of a format neither the framework nor the realtime protocol interprets, such as PluginPort("motion", "smplx_motion", {"fps": 25}); a client renders or sends the formats it knows."""
+    """A stream of a format neither the framework nor the realtime protocol interprets, such as PluginPort("motion", "smplx_motion", {"fps": 25}); a client renders the formats it knows by their `params`, and the Session times their chunks by `timeline`."""
 
     modality: str
     format: str
-    params: dict[str, object] = field(default_factory=dict)
-
-    def __hash__(self) -> int:
-        return hash((self.modality, self.format, tuple(sorted(self.params.items()))))
+    # Note (Junnan Li): params hold any JSON value, lists included, so they stay out of the hash; equal ports still have equal params.
+    params: dict[str, object] = field(default_factory=dict, hash=False)
+    timeline: PluginTimeline = REPLY_TIMELINE
 
     def to_dict(self) -> dict[str, object]:
-        return {"modality": self.modality, "format": self.format, "params": self.params}
+        return {
+            "modality": self.modality,
+            "format": self.format,
+            "params": dict(self.params),
+        }
 
 
 @dataclass(frozen=True)
@@ -176,8 +181,7 @@ class SessionPorts:
     sampling_parameters: tuple[str, ...] = ()
     turn_detection_types: tuple[str, ...] = ()
     skips_screen_blocks: bool = False
-    # Note (Junnan Li): Ports of formats a model package defines, which the realtime protocol forwards as they are beside its audio and camera.
-    plugin_input: tuple[PluginPort, ...] = ()
+    # Note (Junnan Li): Ports of the formats a model package defines and publishes, which the realtime protocol forwards as they are beside its audio.
     plugin_output: tuple[PluginPort, ...] = ()
 
     def __post_init__(self) -> None:
@@ -232,6 +236,5 @@ class SessionPorts:
                 if kind not in self.turn_detection_types
             ),
             skips_screen_blocks=self.skips_screen_blocks or node.skips_screen_blocks,
-            plugin_input=tuple(dict.fromkeys(self.plugin_input + node.plugin_input)),
             plugin_output=tuple(dict.fromkeys(self.plugin_output + node.plugin_output)),
         )

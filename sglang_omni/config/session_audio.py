@@ -17,7 +17,7 @@ from sglang_omni.models.turn_detection.node import (
 from sglang_omni.models.vad.node import SESSION_PORTS as VAD_PORTS
 from sglang_omni.models.vad.node import VAD_STAGE, VADStageConfig, vad_stage
 from sglang_omni.proto.session import SessionLimits
-from sglang_omni.proto.streams import SESSION_UNIT_MS, SessionPorts
+from sglang_omni.proto.streams import SESSION_UNIT_MS, PluginPort, SessionPorts
 
 REALTIME_OPERATION_TIMEOUT_S = 300
 REALTIME_IDLE_TIMEOUT_S = 6 * 3600
@@ -179,7 +179,25 @@ class AudioSessionPipelineConfig(PipelineConfig):
         first, *others = [ports for ports in by_node.values() if ports is not None]
         for ports in others:
             first = first.with_node(ports)
-        return replace(first, unit_ms=self.unit_ms)
+        return replace(
+            first,
+            unit_ms=self.unit_ms,
+            plugin_output=tuple(
+                dict.fromkeys(port for _, port in self.published_plugin_ports())
+            ),
+        )
+
+    def published_plugin_ports(self) -> list[tuple[str, PluginPort]]:
+        """(node, port) of each plugin output port whose format its node publishes; a node's other plugin ports reach neither the graph nor the client."""
+        published = []
+        for name, node in self.session_nodes.items():
+            ports = self.node_ports(name, node)
+            published += [
+                (name, port)
+                for port in (() if ports is None else ports.plugin_output)
+                if port.format in self.session_publish.get(name, ())
+            ]
+        return published
 
     def session_limits(self) -> SessionLimits:
         return SessionLimits(
