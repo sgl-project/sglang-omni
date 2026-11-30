@@ -171,8 +171,7 @@ class SessionPorts:
     sampling_parameters: tuple[str, ...] = ()
     turn_detection_types: tuple[str, ...] = ()
     skips_screen_blocks: bool = False
-    # Note (Junnan Li): Ports of formats a model package defines, which the realtime protocol forwards as they are beside its audio and camera.
-    plugin_input: tuple[PluginPort, ...] = ()
+    # Note (Junnan Li): Ports of the formats a model package defines and publishes, which the realtime protocol forwards as they are beside its audio.
     plugin_output: tuple[PluginPort, ...] = ()
 
     def __post_init__(self) -> None:
@@ -227,6 +226,5 @@ class SessionPorts:
                 if kind not in self.turn_detection_types
             ),
             skips_screen_blocks=self.skips_screen_blocks or node.skips_screen_blocks,
-            plugin_input=tuple(dict.fromkeys(self.plugin_input + node.plugin_input)),
             plugin_output=tuple(dict.fromkeys(self.plugin_output + node.plugin_output)),
         )

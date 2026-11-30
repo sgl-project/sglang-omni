@@ -10,15 +10,10 @@ from functools import partial
 
 import numpy as np
 
-from sglang_omni.admission import (
-    ContextExhaustedError,
-    QueueFullError,
-    SessionCapacityExhaustedError,
-)
+from sglang_omni.admission import ContextExhaustedError, SessionCapacityExhaustedError
 from sglang_omni.client.client import Client
 from sglang_omni.proto.request import OmniRequest
 from sglang_omni.proto.session import (
-    ChunkPayload,
     OutputChunk,
     SessionIdentity,
     SessionLimits,
@@ -135,7 +130,6 @@ def capabilities_of(ports: SessionPorts) -> Capabilities:
         supports_cancel=INTERRUPT in ports.controls,
         supports_client_commit=COMMIT in ports.controls,
         skips_screen_blocks=ports.skips_screen_blocks,
-        plugin_input_ports=ports.plugin_input,
         plugin_output_ports=ports.plugin_output,
     )
 
@@ -183,9 +177,6 @@ class SessionBridge(InteractionAdapter):
         self.limits = limits or SessionLimits()
         self.cleanup_timeout_s = self.limits.operation_timeout_s
         self.encode_input = INPUT_ENCODERS[ports.audio_input.format]
-        self.plugin_inputs = {
-            (port.modality, port.format) for port in ports.plugin_input
-        }
         self.projections: dict[
             tuple[str, str | None], Callable[[OutputChunk], list[OutputEvent]]
         ] = {
@@ -309,39 +300,6 @@ class SessionBridge(InteractionAdapter):
         finally:
             self.pending_input_sequence = None
             self.input_done = None
-
-    async def append_plugin_chunk(
-        self,
-        modality: str,
-        format: str,
-        t_ms: float,
-        duration_ms: float,
-        payload: ChunkPayload,
-    ) -> None:
-        if (modality, format) not in self.plugin_inputs:
-            raise ProtocolError(
-                "not_supported", f"no plugin input port takes {modality}/{format}"
-            )
-        else:
-            pass
-        try:
-            async with self.append_lock:
-                await self.append_chunk(
-                    TimedChunk(
-                        modality,
-                        t_ms,
-                        duration_ms,
-                        self.next_input_sequence,
-                        payload,
-                        format=format,
-                    )
-                )
-        except QueueFullError:
-            raise ProtocolError(
-                "buffer_overflow", "input budget exhausted; retry this chunk"
-            ) from None
-        except ValueError as exc:
-            raise ProtocolError("invalid_request", str(exc)) from exc
 
     async def append_control(
         self, control: dict[str, object], *, turn: int | None = None
