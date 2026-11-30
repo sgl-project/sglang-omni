@@ -73,18 +73,15 @@ func (v *VAD) speechTimed(ctx context.Context, requestID uint64, pcm []byte, rat
 	_ = w.WriteField("min_speech_duration_ms", itoa(int(t.MinSpeech/time.Millisecond)))
 	_ = w.WriteField("min_silence_duration_ms", itoa(int(t.MinSilence/time.Millisecond)))
 	_ = w.WriteField("speech_pad_ms", itoa(int(t.SpeechPad/time.Millisecond)))
-	fw, _ := w.CreateFormFile("file", "audio.wav")
-	_, _ = fw.Write(asr.WAV(pcm, sampleRate))
-	_ = w.Close()
-	logRequestStage(v.rt, requestID, "vad", "multipart", started, len(pcm), b.Len())
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, l.endpoint().base()+"/v1/vad/speech_timestamps", &b)
+	body, contentType := pcmMultipartBody(&b, w, pcm)
+	logRequestStage(v.rt, requestID, "vad", "multipart", started, len(pcm), body.Len())
+	req, err := body.request(ctx, l.endpoint().base()+"/v1/vad/speech_timestamps", contentType)
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Content-Type", w.FormDataContentType())
 	started = time.Now()
 	resp, err := loopback.Do(req)
-	logRequestStage(v.rt, requestID, "vad", "http_headers", started, b.Len(), 0)
+	logRequestStage(v.rt, requestID, "vad", "http_headers", started, body.Len(), 0)
 	if err != nil {
 		return nil, asr.NetError(ctx, Provider, err)
 	}

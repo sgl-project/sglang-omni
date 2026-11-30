@@ -1,0 +1,24 @@
+goos: darwin
+goarch: arm64
+pkg: github.com/sgl-project/sglang-omni/Voxt/internal/omni
+cpu: Apple M4
+BenchmarkFinalMultipartHTTP/audio_600s-2         	       1	  20172375 ns/op	 951.80 MB/s	38522720 B/op	     300 allocs/op
+PASS
+        0.05 real         0.01 user         0.06 sys
+            94224384  maximum resident set size
+                   0  average shared memory size
+                   0  average unshared data size
+                   0  average unshared stack size
+                5999  page reclaims
+                   0  page faults
+                   0  swaps
+                   0  block input operations
+                   0  block output operations
+                1176  messages sent
+                4692  messages received
+                  19  signals received
+                   0  voluntary context switches
+                1866  involuntary context switches
+           848860630  instructions retired
+           289536204  cycles elapsed
+            84492888  peak memory footprint

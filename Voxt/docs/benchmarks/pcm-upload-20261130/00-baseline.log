@@ -1,0 +1,23 @@
+goos: darwin
+goarch: arm64
+pkg: github.com/sgl-project/sglang-omni/Voxt/internal/omni
+cpu: Apple M4
+BenchmarkFinalMultipart/audio_1s-2         	   26611	     10405 ns/op	   82741 B/op	     165 allocs/op
+BenchmarkFinalMultipart/audio_2s-2         	   20932	     14327 ns/op	  140091 B/op	     165 allocs/op
+BenchmarkFinalMultipart/audio_5s-2         	   10000	     29109 ns/op	  336729 B/op	     165 allocs/op
+BenchmarkFinalMultipart/audio_10s-2        	    5457	     56078 ns/op	  664456 B/op	     165 allocs/op
+BenchmarkFinalMultipart/audio_16s-2        	    3301	     90570 ns/op	 1041365 B/op	     166 allocs/op
+BenchmarkFinalMultipart/audio_17s-2        	    3276	    100698 ns/op	 1106873 B/op	     166 allocs/op
+BenchmarkFinalMultipart/audio_30s-2        	    2166	    139188 ns/op	 1942601 B/op	     167 allocs/op
+BenchmarkFinalMultipart/audio_120s-2       	     952	    284210 ns/op	 7693429 B/op	     167 allocs/op
+BenchmarkFinalMultipart/audio_600s-2       	     211	   1405837 ns/op	38413521 B/op	     168 allocs/op
+BenchmarkFinalMultipartHTTP/audio_1s-2     	    2614	    113740 ns/op	 281.34 MB/s	  190676 B/op	     278 allocs/op
+BenchmarkFinalMultipartHTTP/audio_2s-2     	    2205	    138667 ns/op	 461.54 MB/s	  248438 B/op	     278 allocs/op
+BenchmarkFinalMultipartHTTP/audio_5s-2     	    1310	    234023 ns/op	 683.69 MB/s	  448507 B/op	     281 allocs/op
+BenchmarkFinalMultipartHTTP/audio_10s-2    	     734	    402017 ns/op	 795.99 MB/s	  782940 B/op	     285 allocs/op
+BenchmarkFinalMultipartHTTP/audio_16s-2    	     508	    609260 ns/op	 840.36 MB/s	 1160828 B/op	     287 allocs/op
+BenchmarkFinalMultipartHTTP/audio_17s-2    	     460	    637415 ns/op	 853.45 MB/s	 1228207 B/op	     288 allocs/op
+BenchmarkFinalMultipartHTTP/audio_30s-2    	     288	   1028183 ns/op	 933.69 MB/s	 2070497 B/op	     293 allocs/op
+BenchmarkFinalMultipartHTTP/audio_120s-2   	      75	   3629146 ns/op	1058.10 MB/s	 7825086 B/op	     297 allocs/op
+BenchmarkFinalMultipartHTTP/audio_600s-2   	      15	  18556450 ns/op	1034.68 MB/s	38546315 B/op	     302 allocs/op
+PASS

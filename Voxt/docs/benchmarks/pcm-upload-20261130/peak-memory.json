@@ -1,0 +1,62 @@
+{
+  "scope": "fresh Go test process, nonzero 600-second PCM input, production client plus loopback HTTP and fixed SSE; excludes speech model and installed app",
+  "method": "/usr/bin/time -l, one timed upload after one warm-up, GOMAXPROCS=2",
+  "runs": [
+    {
+      "index": 0,
+      "label": "baseline",
+      "exit_code": 0,
+      "maximum_resident_bytes": 94011392,
+      "log": "peak-00-baseline.log"
+    },
+    {
+      "index": 1,
+      "label": "candidate",
+      "exit_code": 0,
+      "maximum_resident_bytes": 36683776,
+      "log": "peak-01-candidate.log"
+    },
+    {
+      "index": 2,
+      "label": "candidate",
+      "exit_code": 0,
+      "maximum_resident_bytes": 36241408,
+      "log": "peak-02-candidate.log"
+    },
+    {
+      "index": 3,
+      "label": "baseline",
+      "exit_code": 0,
+      "maximum_resident_bytes": 94240768,
+      "log": "peak-03-baseline.log"
+    },
+    {
+      "index": 4,
+      "label": "baseline",
+      "exit_code": 0,
+      "maximum_resident_bytes": 95027200,
+      "log": "peak-04-baseline.log"
+    },
+    {
+      "index": 5,
+      "label": "candidate",
+      "exit_code": 0,
+      "maximum_resident_bytes": 36978688,
+      "log": "peak-05-candidate.log"
+    },
+    {
+      "index": 6,
+      "label": "candidate",
+      "exit_code": 0,
+      "maximum_resident_bytes": 36896768,
+      "log": "peak-06-candidate.log"
+    },
+    {
+      "index": 7,
+      "label": "baseline",
+      "exit_code": 0,
+      "maximum_resident_bytes": 94224384,
+      "log": "peak-07-baseline.log"
+    }
+  ]
+}

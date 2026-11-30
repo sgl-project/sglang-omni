@@ -1,0 +1,179 @@
+{
+  "baseline_commit": "479d023174d5e3eaf4ae17b516d684725f139722",
+  "hardware": "Apple M4, 24 GiB",
+  "os": "26.6.2",
+  "go": "go version go1.27.4 darwin/arm64",
+  "GOMAXPROCS": 2,
+  "scope": "multipart construction; production transcribe client plus loopback HTTP upload and fixed SSE response; no model inference",
+  "input": "deterministic PCM16 bytes, byte i = i modulo 256, 16000 Hz mono",
+  "benchtime": "250ms",
+  "order": [
+    "baseline",
+    "candidate",
+    "candidate",
+    "baseline",
+    "baseline",
+    "candidate",
+    "candidate",
+    "baseline",
+    "baseline",
+    "candidate",
+    "candidate",
+    "baseline"
+  ],
+  "runs": [
+    {
+      "index": 0,
+      "label": "baseline",
+      "exit_code": 0,
+      "wall_seconds": 5.765,
+      "load_before": [
+        2.1552734375,
+        4.15869140625,
+        8.55126953125
+      ],
+      "log": "00-baseline.log"
+    },
+    {
+      "index": 1,
+      "label": "candidate",
+      "exit_code": 0,
+      "wall_seconds": 5.663,
+      "load_before": [
+        2.142578125,
+        4.12255859375,
+        8.5126953125
+      ],
+      "log": "01-candidate.log"
+    },
+    {
+      "index": 2,
+      "label": "candidate",
+      "exit_code": 0,
+      "wall_seconds": 5.427,
+      "load_before": [
+        2.37109375,
+        4.13671875,
+        8.49169921875
+      ],
+      "log": "02-candidate.log"
+    },
+    {
+      "index": 3,
+      "label": "baseline",
+      "exit_code": 0,
+      "wall_seconds": 5.331,
+      "load_before": [
+        2.50146484375,
+        4.13427734375,
+        8.46533203125
+      ],
+      "log": "03-baseline.log"
+    },
+    {
+      "index": 4,
+      "label": "baseline",
+      "exit_code": 0,
+      "wall_seconds": 5.399,
+      "load_before": [
+        2.541015625,
+        4.115234375,
+        8.43310546875
+      ],
+      "log": "04-baseline.log"
+    },
+    {
+      "index": 5,
+      "label": "candidate",
+      "exit_code": 0,
+      "wall_seconds": 5.349,
+      "load_before": [
+        2.85791015625,
+        4.12841796875,
+        8.38671875
+      ],
+      "log": "05-candidate.log"
+    },
+    {
+      "index": 6,
+      "label": "candidate",
+      "exit_code": 0,
+      "wall_seconds": 5.394,
+      "load_before": [
+        2.7890625,
+        4.0927734375,
+        8.34912109375
+      ],
+      "log": "06-candidate.log"
+    },
+    {
+      "index": 7,
+      "label": "baseline",
+      "exit_code": 0,
+      "wall_seconds": 5.439,
+      "load_before": [
+        2.7255859375,
+        4.0576171875,
+        8.3115234375
+      ],
+      "log": "07-baseline.log"
+    },
+    {
+      "index": 8,
+      "label": "baseline",
+      "exit_code": 0,
+      "wall_seconds": 5.424,
+      "load_before": [
+        2.74755859375,
+        4.0400390625,
+        8.2802734375
+      ],
+      "log": "08-baseline.log"
+    },
+    {
+      "index": 9,
+      "label": "candidate",
+      "exit_code": 0,
+      "wall_seconds": 5.467,
+      "load_before": [
+        2.6875,
+        4.005859375,
+        8.2431640625
+      ],
+      "log": "09-candidate.log"
+    },
+    {
+      "index": 10,
+      "label": "candidate",
+      "exit_code": 0,
+      "wall_seconds": 5.431,
+      "load_before": [
+        2.79248046875,
+        4.00537109375,
+        8.21826171875
+      ],
+      "log": "10-candidate.log"
+    },
+    {
+      "index": 11,
+      "label": "baseline",
+      "exit_code": 0,
+      "wall_seconds": 5.412,
+      "load_before": [
+        2.80908203125,
+        3.98828125,
+        8.1875
+      ],
+      "log": "11-baseline.log"
+    }
+  ],
+  "source_sha256": {
+    "Voxt/internal/asr/audio.go": "04e2fcd9ac4a1aee6bf3e06ef81d502c8911af0b1f83160d181c90dc6bf1963d",
+    "Voxt/internal/omni/final.go": "3401603326590f1e215e5089bb6bccce85e58c45b6a1d969eb5a1f88338e5523",
+    "Voxt/internal/omni/vad.go": "597d9322a7d8965c489c2a21b294ca5aa8740deb3792e3febde9f42781c0e388",
+    "Voxt/internal/omni/upload.go": "c82f74c4f4d3d3995a4379f93f4ac6994875d97d1e41cbcda5a9da97ebdf7c9d",
+    "Voxt/internal/omni/upload_bench_test.go": "a90b9240b4c67adfe69e30ee825cde3acd8b9a716d6c929279536f53271d7bf8"
+  },
+  "baseline_binary_sha256": "7027aece7a3f5eb9186dba5fb2923067cf50ddcc4bf4be9e9c66ea35ac5aea89",
+  "candidate_binary_sha256": "79502b98bc53cd08806751b0b10363c12d0a19e822a3c634fb4ef4163a12a029"
+}
