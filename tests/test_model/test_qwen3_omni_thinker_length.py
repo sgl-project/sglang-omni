@@ -35,9 +35,14 @@ def post_chat(
         )
 
 
+# The short-context fixture serves 128 tokens; a request may use context_length - 1.
+MINICPMO_REQUEST_LIMIT = 127
+
+
 def assert_minicpmo_length_error(
     detail: str, *, max_new_tokens: int, overlong_prompt: bool
-) -> None:
+) -> int:
+    """Check the error and return the prompt's input_tokens."""
     match = re.search(
         r"Request requires more tokens than the thinker KV cache can hold "
         r"\(input_tokens=(\d+), max_new_tokens=(\d+), "
@@ -47,14 +52,19 @@ def assert_minicpmo_length_error(
     assert match, detail
     input_tokens, requested_tokens, required_tokens, capacity = map(int, match.groups())
     assert requested_tokens == max_new_tokens, detail
-    # The short-context fixture caps requests at context_length - 1.
-    assert capacity == 127, detail
-    assert required_tokens == input_tokens + requested_tokens, detail
-    assert required_tokens > capacity, detail
+    # note (wilsonzheng0327): the default DSpark draft widens the context by its KV
+    # reserve and counts the reserve in required_tokens; without a draft it is 0.
+    speculative_reserve = capacity - MINICPMO_REQUEST_LIMIT
+    assert speculative_reserve >= 0, detail
+    assert (
+        required_tokens == input_tokens + requested_tokens + speculative_reserve
+    ), detail
+    assert input_tokens + requested_tokens > MINICPMO_REQUEST_LIMIT, detail
     if overlong_prompt:
-        assert input_tokens > capacity, detail
+        assert input_tokens > MINICPMO_REQUEST_LIMIT, detail
     else:
-        assert 0 < input_tokens < capacity, detail
+        assert 0 < input_tokens < MINICPMO_REQUEST_LIMIT, detail
+    return input_tokens
 
 
 def test_overlong_prompt_returns_400(
@@ -104,9 +114,20 @@ def test_total_token_overflow_returns_400(
     assert resp.status_code == 400, resp.text
     body = resp.json()
     if omni_ci_model.name == "minicpmo":
-        assert_minicpmo_length_error(
+        input_tokens = assert_minicpmo_length_error(
             body["detail"], max_new_tokens=200, overlong_prompt=False
         )
+        # A request that exactly fills the limit still fits with the draft's reserve.
+        resp = post_chat(
+            omni_ci_server.port,
+            {
+                "model": omni_ci_model.name,
+                "messages": [{"role": "user", "content": "hello"}],
+                "max_tokens": MINICPMO_REQUEST_LIMIT - input_tokens,
+                "stream": False,
+            },
+        )
+        assert resp.status_code == 200, resp.text
     else:
         assert (
             "Requested token count exceeds the model's maximum context length"

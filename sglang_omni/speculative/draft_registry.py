@@ -176,8 +176,9 @@ DRAFT_REGISTRY: tuple[PinnedDraft, ...] = (
         stage="thinker",
         algorithm="DSPARK",
         draft_model_path="Qun1023/MiniCPM-o-4_5-thinker-DSpark-mm",
-        draft_model_revision="c4c310aca2c768343165261cb22c21b90c1f79e0",
-        license=None,
+        draft_model_revision="1ff708cd91a2b4e13168fbec85ef2602f60849ed",
+        license="mit",
+        is_default_on=True,
     ),
     PinnedDraft(
         model_path="openbmb/MiniCPM-o-4_5",
