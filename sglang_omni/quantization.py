@@ -347,6 +347,12 @@ def normalize_stage_module_exclusions(
     exclusion list against runtime module names, so a stage that loads
     prefix-prefixed weights under another root silently quantizes them. Returns
     whether the list changed.
+
+    Only the exact stage prefix, bare (`tts`) or dotted (`tts.`), is rewritten;
+    the real MiniCPM-o AWQ checkpoint lists the talker exactly that way. A
+    nested entry such as `tts.model` is deliberately left alone: the rewrite is
+    a stage-level boundary, not a prefix mapping, so a checkpoint that names
+    nested talker modules needs its exclusion list fixed at the source.
     """
     entries = quant_config.get("modules_to_not_convert")
     if not isinstance(entries, list):
