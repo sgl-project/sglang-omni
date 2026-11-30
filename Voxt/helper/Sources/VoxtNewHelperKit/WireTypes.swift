@@ -177,12 +177,17 @@ public struct PCMParams: Codable, Sendable {
     public var offset: Int
     /// Mono PCM16 little endian; base64 on the wire.
     public var data: Data
+    /// When the frame's first sample was in the air (the device's time stamp
+    /// less its latency, or plus it for the system tap), in ms of the host
+    /// clock every capture shares; nil for the test-only file inputs.
+    public var hostMs: Double?
 
-    public init(job: String, seq: Int, offset: Int, data: Data) {
+    public init(job: String, seq: Int, offset: Int, data: Data, hostMs: Double? = nil) {
         self.job = job
         self.seq = seq
         self.offset = offset
         self.data = data
+        self.hostMs = hostMs
     }
 }
 
@@ -394,6 +399,12 @@ public struct FocusResult: Codable, Sendable {
 public struct SelectionParams: Codable, Sendable {
     public var allowCopy: Bool?
     public var copyTimeoutMs: Int?
+    /// A caret-only reading waits out a settle for a selection made with
+    /// ⌘A in the shortcut's motion (#4467), a reading every caretPollMs.
+    public var caretSettleMs: Int?
+    public var caretPollMs: Int?
+    /// The ⌘C waits this long for the shortcut's held modifiers to lift (#3835).
+    public var modifierWaitMs: Int?
 }
 
 public enum SelectionVia {

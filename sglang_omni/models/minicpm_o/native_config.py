@@ -20,6 +20,8 @@ DEFAULT_SPEECH_STATE_BYTES_PER_SESSION = 2 << 30
 THINKER_CONTEXT_LENGTH = 8192
 THINKER_GPU_MEMORY_FRACTION = 0.52
 TALKER_CONTEXT_LENGTH = 4096
+# note (Xinhao Tan): the duplex thinker and session talker prefill unchunked, so this caps the capture. One unit prefilled at most 337 tokens on FDB v1.5, and a longer prefill runs eagerly.
+DUPLEX_PREFILL_CUDA_GRAPH_MAX_TOKENS = 512
 # note (Junnan Li): One vocoder forward with the chunk graphs costs about this much before its width adds to it.
 FORWARD_FLOOR_MS = 45
 # note (wenyao): The thinker writes text faster than the talker speaks it, so a turn the model ends can still owe speech; at most this many more units speak it.

@@ -62,8 +62,8 @@ func (a *app) applyTray() {
 		a.loadTrayRecent()
 		return
 	}
-	setDockMenu(nil) // the Dock fallback belongs only to the iconless mode
 	if a.tray != nil {
+		a.buildTrayMenu()
 		return
 	}
 	live := a.trayShowsRecording()
@@ -141,10 +141,19 @@ var setDockMenu = mygo.App.Dock.SetMenu
 // buildTrayMenu builds the icon's menu in the current language, and
 // shows the recording icon while a session runs.
 func (a *app) buildTrayMenu() {
-	if a.hasMenu && !a.prefs.General.MenuBar {
-		items := a.reopenMenu(func(fn func()) func(*mygo.MenuItem, *mygo.Window) {
+	if a.hasMenu {
+		// The Dock icon's menu lists the sessions and the cards to reopen
+		// too, menu bar icon or not (wall 144: people right-click the Dock).
+		act := func(fn func()) func(*mygo.MenuItem, *mygo.Window) {
 			return func(*mygo.MenuItem, *mygo.Window) { a.post(fn) }
-		})
+		}
+		items := a.sessionsMenu(act)
+		if reopen := a.reopenMenu(act); len(reopen) > 0 {
+			if len(items) > 0 {
+				items = append(items, mygo.Separator())
+			}
+			items = append(items, reopen...)
+		}
 		var menu *mygo.Menu
 		if len(items) > 0 {
 			menu = mygo.NewMenu(items)
@@ -195,10 +204,30 @@ func (a *app) trayItems() []*mygo.MenuItem {
 	if len(f.Transcribe.Hotkeys) > 0 {
 		start += "    " + uitext.HotkeyGlyphs(f.Transcribe.Hotkeys[0].Keys)
 	}
-	items := []*mygo.MenuItem{
-		{Label: start, Click: act(a.toggleTranscribe)},
-		{Label: i18n.T("Paste the last result") + "    " + uitext.HotkeyGlyphs(f.PasteLast.Keys), Click: act(func() { a.pasteLast(a.front) })},
-		{Label: i18n.T("Microphone"), Submenu: a.trayMicrophones(act)},
+	var items []*mygo.MenuItem
+	if a.bundleUpdated {
+		label := i18n.T("Restart Voxt to update")
+		if v := a.updPrefs.InstalledVersion; v != "" {
+			label = i18n.T("Restart Voxt to update (%s)", v)
+		}
+		items = append(items,
+			&mygo.MenuItem{Label: label, Click: act(a.relaunch)},
+			mygo.Separator(),
+		)
+	} else if v := a.availableUpdateVersion(); v != "" {
+		items = append(items,
+			&mygo.MenuItem{Label: i18n.T("Update available (%s)…", v), Click: act(a.checkForUpdates)},
+			mygo.Separator(),
+		)
+	}
+	items = append(items,
+		&mygo.MenuItem{Label: start, Click: act(a.toggleTranscribe)},
+		&mygo.MenuItem{Label: i18n.T("Paste the last result") + "    " + uitext.HotkeyGlyphs(f.PasteLast.Keys), Click: act(func() { a.pasteLast(a.front) })},
+		&mygo.MenuItem{Label: i18n.T("Microphone"), Submenu: a.trayMicrophones(act)},
+	)
+	if sessions := a.sessionsMenu(act); len(sessions) > 0 {
+		items = append(items, mygo.Separator())
+		items = append(items, sessions...)
 	}
 	if reopen := a.reopenMenu(act); len(reopen) > 0 {
 		items = append(items, mygo.Separator())
