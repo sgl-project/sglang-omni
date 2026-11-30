@@ -8,6 +8,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/compose"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/meeting"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
 type meetingModeOptionState struct {
@@ -54,6 +55,7 @@ type meetingOverlayViewState struct {
 	Modes            []meetingModeOptionState      `json:"modes"`
 	MoreItems        []meetingMoreOptionState      `json:"more_items"`
 	CardSize         int                           `json:"card_size"`
+	Frame            settings.CardFrame            `json:"-"` // the size the user dragged the card to
 }
 
 func buildMeetingOverlayViewState(translator *i18n.Translator, snapshot meeting.Snapshot, collapsed bool, cardSize int) meetingOverlayViewState {

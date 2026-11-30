@@ -2,8 +2,6 @@ package main
 
 import (
 	"slices"
-
-	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
 )
 
 var _ sessionOverlayActions = (*meetingDemoHost)(nil)
@@ -267,14 +265,12 @@ func (host *meetingDemoHost) chooseThinking(value sessionThinkingValue) {
 	host.record("chooseThinking %q %q %d", value.Mode, value.Effort, value.Budget)
 }
 
-func (host *meetingDemoHost) cycleOverlayCardSize() {
-	host.closeSessionMenu()
-	card := host.sessionState.Card
-	if card == nil {
-		return
-	}
-	card.SizeStep = (card.SizeStep + 1) % len(layout.CardSizes)
-	host.record("cycleOverlayCardSize")
+func (host *meetingDemoHost) resizeCard(edges uint8, dx, dy float32) {
+	host.record("resizeCard %d", edges)
+}
+
+func (host *meetingDemoHost) endCardResize() {
+	host.record("endCardResize")
 }
 
 func (host *meetingDemoHost) toggleQuote(turn int) {
@@ -301,6 +297,8 @@ func updateSessionDemoQuote(block *sessionCardBlock, turn int, open bool) {
 	block.Open = open
 	block.Quote, block.Cut = quoteText(block.FullQuote, open)
 }
+
+func (host *meetingDemoHost) cardHovered(bool) {}
 
 func (host *meetingDemoHost) copyBubble(block sessionCardBlock) {
 	text := block.Text
