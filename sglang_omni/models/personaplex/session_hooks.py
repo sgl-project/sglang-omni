@@ -168,7 +168,7 @@ class Code2WavHooks(BatchedSessionHooks):
     relays_agent_frames, also each unit's agent frames for a reading node."""
 
     def __init__(
-        self, decode_slots: MimiDecodeSlots, *, relays_agent_frames: bool
+        self, decode_slots: MimiDecodeSlots, *, relays_agent_frames: bool = False
     ) -> None:
         self.decode_slots = decode_slots
         self.relays_agent_frames = relays_agent_frames

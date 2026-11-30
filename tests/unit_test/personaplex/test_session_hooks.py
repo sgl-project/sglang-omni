@@ -122,7 +122,7 @@ def test_code2wav_decodes_sessions_together_and_emits_each_unit_once(random_code
     sessions = [SessionIdentity("a"), SessionIdentity("b")]
     frames_per_unit = {sessions[0]: [2, 1, 1], sessions[1]: [1, 1, 2]}
     codes = {session: torch.randint(0, 2048, (4, 8)) for session in sessions}
-    hooks = Code2WavHooks(decode_slots(random_codec, 2), relays_agent_frames=False)
+    hooks = Code2WavHooks(decode_slots(random_codec, 2))
     emitted: dict[SessionIdentity, list[TimedChunk]] = {}
     for session in sessions:
         hooks.open(session, OmniRequest(inputs=None))
@@ -208,9 +208,7 @@ def test_relayed_agent_frames_carry_each_frames_tokens_and_audio_energy(random_c
 
 
 def test_an_empty_end_of_input_emits_only_the_end(random_codec):
-    hooks = open_hooks(
-        Code2WavHooks(decode_slots(random_codec, 1), relays_agent_frames=False)
-    )
+    hooks = open_hooks(Code2WavHooks(decode_slots(random_codec, 1)))
     emitted: list[TimedChunk] = []
     state = PersonaPlexState(codes=torch.zeros(0, 8, dtype=torch.long))
     hooks.append_batch(
@@ -229,7 +227,7 @@ def test_an_empty_end_of_input_emits_only_the_end(random_codec):
 
 def test_warm_up_runs_both_codecs_and_opens_no_call(random_codec):
     encode = MimiEncodeHooks(random_codec, torch.device("cpu"))
-    decode = Code2WavHooks(decode_slots(random_codec, 1), relays_agent_frames=False)
+    decode = Code2WavHooks(decode_slots(random_codec, 1))
     encode.warm_up_serving_thread()
     decode.warm_up_serving_thread()
     assert encode.states == {} and decode.states == {}
