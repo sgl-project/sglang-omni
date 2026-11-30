@@ -233,6 +233,7 @@ And their own fields:
 | `features.translate.cleanup` | bool | `true` | | Basic clean-up |
 | `features.translate.fallback` | string | `""` | a language model id; `""` = none | Fallback model |
 | `features.rewrite.cleanup` | bool | `true` | | Clean up the instruction |
+| `features.rewrite.polishInstruction` | bool | `false` | | Polish the instruction like Transcribe |
 | `features.cardSizes` | object, string → integer | `{}` | `transcribe`/`translate`/`rewrite` → `0` small, `1` medium, `2` large, `3` fill (the available work-area width) | The feature page's card size; the Rewrite box's size button |
 | `features.cardFrames` | object, string → `{w, h}` | `{}` | `transcribe`/`translate`/`rewrite` → the answer card's width and height in points, as its edges were dragged; picking a size on the feature's page clears it | Dragging the answer card's edges or corners |
 
@@ -262,7 +263,7 @@ And their own fields:
 | `dictionary.speechContext` | string | `""` | Free text about the speech (who speaks, about what) for the speech model |
 | `dictionary.notes` | string | `""` | The personal dictionary: Markdown sent to the language model of the three features |
 | `dictionary.notesOff` | bool | `false` | Keep the personal dictionary out of the prompt |
-| `dictionary.learn` | bool | `false` | Learn from my corrections (suggest terms) |
+| `dictionary.learn` | bool | `true` (off when kept from before settings version 7) | Learn from my corrections (suggest terms) |
 
 ### App enhancement (App enhancement page)
 

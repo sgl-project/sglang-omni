@@ -14,7 +14,7 @@ const pageSource = readFileSync(new URL("./index.html", import.meta.url), "utf8"
 
 // The page with a settings panel that answers the given session options; locks records what the page asked the panel to lock
 // and panelOptions what it constructed the panel with; posted is every message the page sent the playback worklet.
-function createApp(sessionOptions, search = "") {
+function createApp(sessionOptions) {
   const sockets = [];
   const posted = [];
   const locks = [];
@@ -30,7 +30,7 @@ function createApp(sessionOptions, search = "") {
     VideoFrameView,
     jpegFrameRenderer,
     window: { DEMO_WS_URL: "ws://localhost/v1/realtime", addEventListener() {} },
-    location: { search },
+    location: { search: "" },
     URLSearchParams,
     performance: { now: () => clock.ms },
     navigator: { mediaDevices: { getUserMedia: async () => { throw new Error("No microphone in playback test"); } } },
@@ -154,25 +154,23 @@ test("the page sends only output_modalities while the panel is empty and the cho
   });
 });
 
-test("a reply's audio waits for its first frame of a drawn port that follows replies, and plays on arrival with ?av_sync=free", async () => {
+test("a reply's audio waits for its first frame of a drawn port that follows replies", async () => {
   registerPluginRenderer("test_frame", () => {});
-  const port = { modality: "video", format: "test_frame", params: { fps: 25, timeline: "input", follows_replies: true } };
+  const port = { modality: "video", format: "test_frame", params: { fps: 25, follows_replies: true, reply_media_wait_ms: 600 } };
   const pushes = (app) => app.posted.filter((message) => message.type === "push").map((message) => message.responseId);
-  for (const [search, beforeShown] of [["", []], ["?av_sync=free", ["resp_1"]]]) {
-    const app = createApp({ instructions: "", outputModalities: ["audio"], extension: {}, turnDetection: null }, search);
-    const { socket } = await firstSessionUpdate(app);
-    socket.receive({ type: "session.updated", session: { sglang: { granted: { input_audio_format: { rate: 16000 }, output_audio_format: { rate: 24000 } }, plugin_output_ports: [port] } } });
-    socket.receive({ type: "response.created", response: { id: "resp_1" } });
-    socket.receive({ type: "response.output_audio.delta", response_id: "resp_1", item_id: "item_1", delta: Buffer.alloc(480).toString("base64") });
-    await app.settled();
-    assert.deepEqual(pushes(app), beforeShown, search);
-    app.run('mediaGate.shown("resp_1")');
-    assert.deepEqual(pushes(app), ["resp_1"], search);
-  }
+  const app = createApp({ instructions: "", outputModalities: ["audio"], extension: {}, turnDetection: null });
+  const { socket } = await firstSessionUpdate(app);
+  socket.receive({ type: "session.updated", session: { sglang: { granted: { input_audio_format: { rate: 16000 }, output_audio_format: { rate: 24000 } }, plugin_output_ports: [port] } } });
+  socket.receive({ type: "response.created", response: { id: "resp_1" } });
+  socket.receive({ type: "response.output_audio.delta", response_id: "resp_1", item_id: "item_1", delta: Buffer.alloc(480).toString("base64") });
+  await app.settled();
+  assert.deepEqual(pushes(app), []);
+  app.run('mediaGate.shown("resp_1")');
+  assert.deepEqual(pushes(app), ["resp_1"]);
 });
 
 test("with a jpeg_frame port, a reply's audio waits for the reply's first frame to be due, and an interrupt drops the reply's frames", async () => {
-  const video = { modality: "video", format: "jpeg_frame", params: { fps: 25, timeline: "input", follows_replies: true, reply_media_wait_ms: 1000, width: 512, height: 512 } };
+  const video = { modality: "video", format: "jpeg_frame", params: { fps: 25, follows_replies: true, reply_media_wait_ms: 1000, width: 512, height: 512 } };
   const app = createApp({ instructions: "", outputModalities: ["audio"], extension: {}, turnDetection: null });
   const { socket } = await firstSessionUpdate(app);
   socket.receive({ type: "session.updated", session: { sglang: { granted: { input_audio_format: { rate: 16000 }, output_audio_format: { rate: 24000 } }, plugin_output_ports: [video] } } });

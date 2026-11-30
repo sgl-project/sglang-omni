@@ -52,9 +52,8 @@ let captureNode = null;
 let micAnalyser = null;
 let playbackContext = null;
 let playbackNode = null;
-// A renderer of a format whose port follows replies calls mediaGate.shown(responseId) once it shows a reply's first frame; ?av_sync=free plays the audio unheld.
+// A renderer of a format whose port follows replies calls mediaGate.shown(responseId) once it shows a reply's first frame.
 const mediaGate = new ReplyMediaGate({
-  policy: new URLSearchParams(location.search).get("av_sync") || "hold",
   now: () => performance.now(),
   post: (message, transfer) => playbackNode.port.postMessage(message, transfer),
 });
@@ -364,8 +363,9 @@ function sessionListeners() {
     },
     granted: async () => {
       sessionStart = performance.now();
-      await ensurePlayback(session.outputRate);
+      // Before the await: a reply's audio may arrive while the playback starts.
       mediaGate.follow(session.pluginOutputPorts, drawsPluginFormat);
+      await ensurePlayback(session.outputRate);
       setButtons();
       // One tap starts everything: the microphone follows the grant.
       startMic().catch((error) => warn(`Microphone: ${error.message}`, true));
@@ -387,6 +387,7 @@ function sessionListeners() {
     },
     response: ({ open, id, status }) => {
       if (open) mutedResponse = false;
+      if (open) mediaGate.open(id);
       awaitingAudio = open;
       setButtons();
       // A cancelled reply stops now; a completed one plays out what is buffered.
@@ -414,7 +415,7 @@ async function connect() {
   renderTranscript();
   warn("");
   if (playbackNode) playbackNode.port.postMessage({ type: "reset" });
-  mediaGate.reset();
+  mediaGate.clear();
   videoView.reset();
   ui.avatarView.hidden = true;
   ui.orb.hidden = false;
@@ -463,6 +464,7 @@ async function connect() {
       if (CLOSE_MESSAGES[event.code]) warn(CLOSE_MESSAGES[event.code], true);
       if (event.code === 4429) remoteBusy = true;
       if (playbackNode) playbackNode.port.postMessage({ type: "reset" });
+      mediaGate.clear();
       setButtons();
       pollStatus();
     });
@@ -544,6 +546,7 @@ async function stopInput() {
 async function closeNow() {
   await stopInput();
   if (playbackNode) playbackNode.port.postMessage({ type: "clear" });
+  mediaGate.clear();
   if (session && isOpen()) session.close();
   else if (socket) socket.close();
   setButtons();
@@ -554,6 +557,7 @@ function interrupt() {
   mutedQuietMs = 0;
   if (session) session.cancelReply();
   if (playbackNode) playbackNode.port.postMessage({ type: "clear" });
+  mediaGate.clear();
   setButtons();
 }
 

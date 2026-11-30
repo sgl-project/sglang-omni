@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """The video format the speech_video node publishes; its layout needs no model code, so configs and clients import it alone."""
 
-from sglang_omni.proto.streams import INPUT_TIMELINE, TIMELINE, PluginPort
+from sglang_omni.proto.streams import PluginPort
 
 VIDEO = "video"
 # bytes, one baseline JPEG per frame at the port's width and height; an empty payload keeps the previous picture
@@ -29,7 +29,6 @@ def jpeg_frame_port(
         JPEG_FRAME,
         {
             "fps": fps,
-            TIMELINE: INPUT_TIMELINE,
             "follows_replies": True,
             "reply_media_wait_ms": round(chunk_ms + lookahead_ms + render_lead_ms),
             "chunk_ms": chunk_ms,

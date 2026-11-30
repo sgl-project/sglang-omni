@@ -703,8 +703,7 @@ async def test_a_producer_held_on_a_full_edge_drops_a_turn_interrupted_meanwhile
 def timeline_runtime(
     sessions: SessionGraphRunner,
     publish: tuple[str, ...],
-    plugin_formats: frozenset[str],
-    input_timed: frozenset[tuple[str, str]] = frozenset(),
+    plugin_streams: frozenset[tuple[str, str]],
 ) -> SessionGraphRuntime:
     """The `reply` graph with a shared timeline, publishing `publish`, after 600 ms of input."""
     graph = reply_runtime(sessions)
@@ -712,8 +711,7 @@ def timeline_runtime(
         graph.graph,
         publish={"reply": publish},
         shared_timeline=True,
-        plugin_formats=plugin_formats,
-        input_timed=input_timed,
+        plugin_streams=plugin_streams,
     )
     graph.modality_end_ms[AUDIO] = 600.0
     return graph
@@ -744,90 +742,6 @@ def published_timeline(graph: SessionGraphRuntime) -> list[tuple[str, float]]:
     return timeline
 
 
-@pytest.mark.asyncio
-async def test_a_shared_timeline_stamps_replies_after_the_input():
-    sessions = NodeOutputsRunner(
-        [
-            reply_output("session", {"type": "speech.stopped", "t_ms": 123.0}, 1),
-            reply_output("session", {"type": "turn.started"}, 1),
-            reply_output("text_delta", {"text": "Hi"}, 1),
-            media_output(AUDIO, PCM16, 100, 1),
-            media_output(AUDIO, PCM16, 100, 1),
-            reply_output("session", {"type": "turn.done"}, 1),
-        ]
-    )
-    graph = timeline_runtime(sessions, (PCM16, "text_delta", "session"), frozenset())
-    await sessions.route_graph_outputs(graph, "reply")
-    assert published_timeline(graph) == [
-        ("speech.stopped", 0.0),
-        ("turn.started", 600.0),
-        ("text_delta", 600.0),
-        (PCM16, 600.0),
-        (PCM16, 700.0),
-        ("turn.done", 800.0),
-    ]
-
-
-@pytest.mark.asyncio
-async def test_a_shared_timeline_gives_each_plugin_format_a_clock_and_ends_the_turn_after_all():
-    def motion(turn: int) -> OutputChunk:
-        return media_output("motion", "smplx_motion", 80, turn)
-
-    def audio(turn: int) -> OutputChunk:
-        return media_output(AUDIO, PCM16, 100, turn)
-
-    sessions = NodeOutputsRunner(
-        [
-            reply_output("session", {"type": "turn.started"}, 1),
-            audio(1),
-            motion(1),
-            motion(1),
-            motion(1),
-            audio(1),
-            media_output(IMAGE, "image_asset", 0, 1),
-            media_output("video", "video_frame", 500, 1),
-            reply_output("session", {"type": "turn.done"}, 1),
-        ]
-    )
-    graph = timeline_runtime(
-        sessions,
-        (PCM16, "smplx_motion", "image_asset", "video_frame", "session"),
-        frozenset({"smplx_motion", "image_asset"}),
-    )
-    await sessions.route_graph_outputs(graph, "reply")
-    assert published_timeline(graph) == [
-        ("turn.started", 600.0),
-        (PCM16, 600.0),
-        ("smplx_motion", 600.0),
-        ("smplx_motion", 680.0),
-        ("smplx_motion", 760.0),
-        (PCM16, 700.0),
-        ("image_asset", 600.0),
-        ("video_frame", 600.0),
-        ("turn.done", 840.0),
-    ]
-    graph.modality_end_ms[AUDIO] = 1000.0
-    sessions.node_outputs = [
-        reply_output("session", {"type": "turn.started"}, 2),
-        motion(2),
-        reply_output("session", {"type": "turn.interrupted"}, 2),
-        reply_output("session", {"type": "turn.started"}, 3),
-        audio(3),
-        motion(3),
-        reply_output("session", {"type": "turn.done"}, 3),
-    ]
-    await sessions.route_graph_outputs(graph, "reply")
-    assert published_timeline(graph) == [
-        ("turn.started", 1000.0),
-        ("smplx_motion", 1000.0),
-        ("turn.interrupted", 1000.0),
-        ("turn.started", 1000.0),
-        (PCM16, 1000.0),
-        ("smplx_motion", 1000.0),
-        ("turn.done", 1100.0),
-    ]
-
-
 def stamped_motion(t_start_ms: float, turn: int | None) -> OutputChunk:
     """An 800 ms block of a continuous motion stream its node stamps on the input timeline, with the reply turn it shows or none while it listens."""
     return OutputChunk(
@@ -845,7 +759,7 @@ def stamped_motion(t_start_ms: float, turn: int | None) -> OutputChunk:
 
 @pytest.mark.asyncio
 async def test_a_stream_on_the_input_timeline_keeps_its_stamps_and_moves_no_reply_clock():
-    """Motion produced while the user speaks too was restamped to the reply clock, so each reply start left a gap in it and its blocks pushed the next reply and turn.done back."""
+    """A plugin stream keeps its node's input-timeline stamps, so a reply's start neither shifts it nor waits for it, and turn.done never waits for it."""
 
     def audio(turn: int) -> OutputChunk:
         return media_output(AUDIO, PCM16, 100, turn)
@@ -865,7 +779,6 @@ async def test_a_stream_on_the_input_timeline_keeps_its_stamps_and_moves_no_repl
     graph = timeline_runtime(
         sessions,
         (PCM16, "stamped_motion", "session"),
-        frozenset(),
         frozenset({("reply", "stamped_motion")}),
     )
     graph.modality_end_ms[AUDIO] = 1000.0
@@ -906,7 +819,6 @@ async def test_an_interrupt_drops_the_interrupted_turn_of_a_stream_on_the_input_
     graph = timeline_runtime(
         sessions,
         ("stamped_motion", "session"),
-        frozenset(),
         frozenset({("reply", "stamped_motion")}),
     )
     interrupt = TimedChunk("control", 0, 0, 0, {"type": "interrupt"}, "session", turn=1)
