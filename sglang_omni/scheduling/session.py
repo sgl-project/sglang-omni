@@ -604,7 +604,8 @@ class SessionScheduler(SimpleScheduler[StagePayload, StagePayload]):
         Note (chenyang):
 
         close_session is used when a session is closed. The other sessions
-        on the stage/scheduler should not be affected.
+        on the stage/scheduler should not be affected. A held output read
+        fails with error when supplied, or completes with closed=True.
         """
         if session.is_open:
             self.session_hooks.close(session_identity)
@@ -836,7 +837,7 @@ class SessionScheduler(SimpleScheduler[StagePayload, StagePayload]):
 
         def fail(append: SessionAppend, session: StageSession, exc: Exception) -> None:
             # note (Junnan Li): A later unit of this session may already be queued; closing keeps it off the state this unit left behind.
-            self.close_session(append.context.session_identity, session)
+            self.close_session(append.context.session_identity, session, error=exc)
             results[append.payload.request_id] = exc
 
         try:

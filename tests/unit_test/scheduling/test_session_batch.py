@@ -9,7 +9,7 @@ from unittest.mock import Mock
 import pytest
 
 import sglang_omni.scheduling.session as session_module
-from sglang_omni.admission import QueueFullError
+from sglang_omni.admission import ContextExhaustedError, QueueFullError
 from sglang_omni.profiler.event_recorder import get_recorder
 from sglang_omni.proto import OmniRequest, StagePayload
 from sglang_omni.proto.session import (
@@ -18,6 +18,7 @@ from sglang_omni.proto.session import (
     SessionIdentity,
     SessionOperation,
     TimedChunk,
+    find_session_operation,
 )
 from sglang_omni.scheduling.message import IncomingMessage, OutgoingMessage
 from sglang_omni.scheduling.session import (
@@ -27,6 +28,7 @@ from sglang_omni.scheduling.session import (
     SessionHooks,
     SessionScheduler,
 )
+from tests.unit_test.fixtures.session_pipeline import compute_registered
 
 OUTBOX_TIMEOUT_S = 5
 STATE_BYTES_PER_UNIT = 100
@@ -85,7 +87,7 @@ class RecordingHooks(SequentialHooks, BatchedSessionHooks):
 
 def message(
     request_id: str,
-    operation: Literal["open", "append", "close"],
+    operation: Literal["open", "append", "close", "read"],
     session_id: str,
     seq: int = 0,
 ) -> IncomingMessage:
@@ -334,6 +336,71 @@ def test_failed_batch_ends_only_its_sessions():
     # note (Junnan Li): a1 was queued behind the failed a0, so it must not run on a's state.
     assert outputs["a1"].type == "error"
     assert hooks.calls == [["a0", "b0"]]
+
+
+@pytest.mark.parametrize("failure_kind", ["context", "runtime", "budget"])
+def test_failed_batch_reports_errors_to_held_reads(
+    failure_kind: Literal["context", "runtime", "budget"],
+) -> None:
+    """Batch failures completed held reads successfully, hiding the original error."""
+    failure = (
+        ContextExhaustedError("context_exhausted: the fixed cache is full")
+        if failure_kind == "context"
+        else RuntimeError("batch failed")
+    )
+
+    class FailingBatchHooks(RecordingHooks):
+        def append_batch(self, appends: list[SessionAppend]) -> list[StagePayload]:
+            if failure_kind == "budget":
+                self.units_by_session[SessionIdentity("b")] += 1
+                return [append.payload for append in appends]
+            else:
+                raise failure
+
+    scheduler = SessionScheduler(
+        FailingBatchHooks(growing_session="b"),
+        max_state_bytes_per_session=STATE_BYTES_PER_UNIT // 2,
+    )
+    for session_id in ("a", "b", "healthy"):
+        compute_registered(
+            scheduler, message(f"open-{session_id}", "open", session_id).data
+        )
+        scheduler.inbox.put(message(f"read-{session_id}", "read", session_id))
+    appends: list[tuple[StagePayload, SessionOperation]] = []
+    for session_id in ("a", "b"):
+        scheduler.inbox.put(message(f"append-{session_id}", "append", session_id))
+        payload = scheduler.inbox.get_nowait().data
+        operation = find_session_operation(payload.request.metadata)
+        assert operation is not None
+        appends.append((payload, operation))
+    results = scheduler.compute_appends(appends)
+    failed_sessions = ("b",) if failure_kind == "budget" else ("a", "b")
+    for session_id in failed_sessions:
+        completion = scheduler.outbox.get_nowait()
+        assert (completion.request_id, completion.type) == (
+            f"read-{session_id}",
+            "error",
+        )
+        assert completion.data is results[f"append-{session_id}"]
+        if failure_kind == "budget":
+            assert isinstance(completion.data, QueueFullError)
+        else:
+            assert completion.data is failure
+        assert SessionIdentity(session_id) not in scheduler.open_sessions
+    if failure_kind == "budget":
+        assert isinstance(results["append-a"], StagePayload)
+        compute_registered(scheduler, message("close-a", "close", "a").data)
+        completion = scheduler.outbox.get_nowait()
+        assert (completion.request_id, completion.type) == ("read-a", "result")
+        assert completion.data.data == {"closed": True}
+    else:
+        pass
+    assert SessionIdentity("healthy") in scheduler.open_sessions
+    compute_registered(scheduler, message("close-healthy", "close", "healthy").data)
+    completion = scheduler.outbox.get_nowait()
+    assert (completion.request_id, completion.type) == ("read-healthy", "result")
+    assert completion.data.data == {"closed": True}
+    assert scheduler.outbox.empty()
 
 
 def test_aborted_unit_leaves_the_batch_without_blocking_its_session():

@@ -2,6 +2,7 @@
 """Session value validation and stage state ownership without worker processes."""
 
 import queue
+import re
 import threading
 from array import array
 from collections import deque
@@ -193,16 +194,19 @@ def test_a_read_attaches_on_arrival_streams_emitted_chunks_and_is_answered_by_th
 
 
 @pytest.mark.parametrize(
-    "failure",
+    "failure_type, message",
     [
-        ContextExhaustedError("context_exhausted: the fixed cache is full"),
-        RuntimeError("append failed"),
+        (ContextExhaustedError, "context_exhausted: the fixed cache is full"),
+        (RuntimeError, "append failed (audio[0])"),
     ],
 )
 def test_failed_append_reports_its_error_to_the_output_reader(
-    failure: ContextExhaustedError | RuntimeError,
+    failure_type: type[ContextExhaustedError] | type[RuntimeError],
+    message: str,
 ) -> None:
     """An append failure closed the output read successfully and hid the original context error."""
+
+    failure = failure_type(message)
 
     class FailingAppendHooks(Hooks):
         def append(
@@ -222,7 +226,7 @@ def test_failed_append_reports_its_error_to_the_output_reader(
         )
         read = operation_payload(f"{identity.id}-read", "read", identity)
         scheduler.inbox.put(IncomingMessage(read.request_id, "new_request", read))
-    with pytest.raises(type(failure), match=str(failure)):
+    with pytest.raises(type(failure), match=re.escape(str(failure))):
         compute_registered(
             scheduler,
             operation_payload(
