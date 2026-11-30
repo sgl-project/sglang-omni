@@ -520,9 +520,15 @@ class CausalConditionalCFM(torch.nn.Module):
                 # note (Junnan Li): stepaudio2 starts a chunk's noise at its own history length.
                 noise_offsets = layout.history_counts
                 attention_mask = layout.attention_mask(mu.device).repeat(2, 1, 1)
-                valid_frame_counts = torch.tensor(
-                    layout.frame_counts, device=mu.device
-                ).repeat(2)
+                # Mixed attention histories do not require per-row convolution history indices when every new frame is valid.
+                if all(
+                    frame_count == mu.size(2) for frame_count in layout.frame_counts
+                ):
+                    valid_frame_counts = None
+                else:
+                    valid_frame_counts = torch.tensor(
+                        layout.frame_counts, device=mu.device
+                    ).repeat(2)
             states = [
                 DiTState(
                     convolution=convolution_cache[index],
