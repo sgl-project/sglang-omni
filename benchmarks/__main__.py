@@ -34,7 +34,7 @@ import sys
 from pathlib import Path
 
 from benchmarks.benchmarker.options import add_run_arguments, run_options_from_arguments
-from benchmarks.benchmarker.registry import BENCHMARKS
+from benchmarks.benchmarker.registry import BENCHMARKS, SPEECH_FAMILIES
 from benchmarks.benchmarker.run import run
 from benchmarks.benchmarker.speech import SCORE_METRICS, score
 from benchmarks.dataset.prepare import DATASETS, download_dataset
@@ -69,7 +69,9 @@ def main() -> None:
         "score", help="Score the audio a speech benchmark saved."
     )
     score_parser.add_argument(
-        "results_dir", type=Path, help="The --output-dir of a tts/... run."
+        "results_dir",
+        type=Path,
+        help="The --output-dir of a tts/... or omni/seedtts-... run.",
     )
     score_parser.add_argument(
         "--metrics",
@@ -98,7 +100,11 @@ def main() -> None:
     )
     score_parser.add_argument(
         "--benchmark",
-        choices=[name for name in BENCHMARKS if name.startswith("tts/")],
+        choices=[
+            name
+            for name, benchmark in BENCHMARKS.items()
+            if benchmark.family in SPEECH_FAMILIES
+        ],
         default=None,
         help="Score a directory that holds one saved pass and no results.json.",
     )

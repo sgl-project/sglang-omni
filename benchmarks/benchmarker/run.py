@@ -28,6 +28,7 @@ from benchmarks.benchmarker.fingerprint import (
 from benchmarks.benchmarker.options import RunOptions
 from benchmarks.benchmarker.registry import (
     BENCHMARKS,
+    SPEECH_FAMILIES,
     Benchmark,
     LoadedSamples,
     load_samples,
@@ -47,7 +48,7 @@ from benchmarks.benchmarker.results import (
 )
 from benchmarks.benchmarker.runner import BenchmarkRunner, RunConfig, resolve_warmup
 from benchmarks.benchmarker.speech import (
-    check_tts_options,
+    check_speech_options,
     measure_speech_loads,
     speech_points,
 )
@@ -66,6 +67,7 @@ from benchmarks.tasks.asr import (
     build_asr_eval_results,
     run_asr_transcription,
 )
+from benchmarks.tasks.omni_seedtts import TalkerOptions
 from benchmarks.tasks.omni_understanding import (
     OmniOptions,
     OmniSample,
@@ -878,12 +880,13 @@ def run(benchmark_id: str, options: RunOptions) -> Results:
     elif options.cache == "cold" and options.serve_config is None:
         raise ValueError("--cache cold restarts the server, so it needs --serve-config")
     elif not (
-        is_transcribe_diarize(benchmark) or benchmark.family in ("omni", "tts")
+        is_transcribe_diarize(benchmark)
+        or benchmark.family in ("omni", *SPEECH_FAMILIES)
     ) and (options.request_rate is not None or options.max_tokens is not None):
         raise ValueError(
             f"{benchmark_id} takes no --request-rate or --max-tokens yet; the transcribe-diarize, omni and TTS benchmarks do"
         )
-    elif benchmark.family not in ("omni", "tts") and (
+    elif benchmark.family not in ("omni", *SPEECH_FAMILIES) and (
         options.temperature is not None or options.seed is not None
     ):
         raise ValueError(
@@ -917,8 +920,12 @@ def run(benchmark_id: str, options: RunOptions) -> Results:
         )
     else:
         pass
-    if benchmark.family == "tts":
-        check_tts_options(benchmark, options)
+    if benchmark.family != "talker" and options.talker != TalkerOptions():
+        raise ValueError(f"{benchmark_id} takes no talker option")
+    else:
+        pass
+    if benchmark.family in SPEECH_FAMILIES:
+        check_speech_options(benchmark, options)
     elif 0 in (options.concurrency or []):
         raise ValueError(f"{benchmark_id} needs a --concurrency above 0")
     else:
@@ -935,7 +942,7 @@ def run(benchmark_id: str, options: RunOptions) -> Results:
         )
     else:
         pass
-    if benchmark.family == "tts":
+    if benchmark.family in SPEECH_FAMILIES:
         concurrencies = [
             clients for clients, _, _ in speech_points(benchmark, options, model=model)
         ]
@@ -979,7 +986,7 @@ def run(benchmark_id: str, options: RunOptions) -> Results:
             is_active=is_one_server,
             max_running_requests=server_slots(benchmark, concurrencies),
         ):
-            if benchmark.family == "tts":
+            if benchmark.family in SPEECH_FAMILIES:
                 await measure_speech_loads(
                     benchmark,
                     options,

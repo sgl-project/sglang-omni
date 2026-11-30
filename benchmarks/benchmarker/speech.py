@@ -36,6 +36,11 @@ from benchmarks.tasks.asr import (
     DEFAULT_ASR_TRANSCRIBE_CONCURRENCY,
     QWEN3_ASR_MODEL_PATH,
 )
+from benchmarks.tasks.omni_seedtts import (
+    OmniSeedttsBenchmarkConfig,
+    evaluate_generated_audio,
+    run_omni_seedtts_benchmark,
+)
 from benchmarks.tasks.tts import run_seedtts_similarity, run_seedtts_utmos
 from benchmarks.tasks.tts_seedtts import (
     DEFAULT_MIXTURE_DURATION_S,
@@ -110,6 +115,57 @@ def tts_config(
         mixture_settle_s=tts.mixture_settle_s,
         server_config=options.serve_config,
     )
+
+
+def talker_config(
+    benchmark: Benchmark,
+    options: RunOptions,
+    *,
+    model: str,
+    concurrency: int,
+    output_dir: Path,
+) -> OmniSeedttsBenchmarkConfig:
+    """The talker engine's settings for one pass: what the run names, else the benchmark's default."""
+    talker = options.talker
+    return OmniSeedttsBenchmarkConfig(
+        model=model,
+        meta=options.dataset_source or benchmark.dataset.source,
+        base_url=options.base_url,
+        lang=benchmark.dataset.language,
+        output_dir=str(output_dir),
+        max_samples=options.max_samples,
+        max_new_tokens=options.max_tokens or benchmark.max_tokens,
+        temperature=(
+            benchmark.temperature
+            if options.temperature is None
+            else options.temperature
+        ),
+        seed=options.seed,
+        warmup=options.warmup,
+        warmup_meta=talker.warmup_source,
+        max_concurrency=concurrency,
+        request_rate=options.request_rate or float("inf"),
+        stream=options.stream,
+        disable_tqdm=not options.progress,
+        speaker=talker.speaker,
+        voice_clone=talker.voice_clone,
+        reference_audio_field=talker.reference_audio_field,
+        system_prompt=talker.system_prompt,
+        talker_temperature=talker.talker_temperature,
+        talker_top_p=talker.talker_top_p,
+        talker_top_k=talker.talker_top_k,
+        talker_repetition_penalty=talker.talker_repetition_penalty,
+    )
+
+
+def check_speech_options(benchmark: Benchmark, options: RunOptions) -> None:
+    """Refuse what a speech benchmark cannot run; the talker shares the TTS rules and has no mixture, soak or uncapped load."""
+    if benchmark.family == "talker" and (
+        options.monitor or 0 in (options.concurrency or [])
+    ):
+        raise ValueError(f"{benchmark.id} takes no --monitor or --concurrency 0")
+    else:
+        check_tts_options(benchmark, options)
 
 
 def check_tts_options(benchmark: Benchmark, options: RunOptions) -> None:
@@ -290,7 +346,9 @@ def speech_points(
     benchmark: Benchmark, options: RunOptions, *, model: str
 ) -> list[tuple[int, str, MixtureLoad | None]]:
     """The loads of a run as (clients in flight, directory name, mixture): each mixture, one soak, or each concurrency."""
-    profile = profile_for_model(model).argument_defaults
+    profile = (
+        profile_for_model(model).argument_defaults if benchmark.family == "tts" else {}
+    )
     if options.tts.mixture is not None and profile:
         raise ValueError(
             f"the profile of {model} sets its concurrency and warmup, so --mixture is not supported for it"
@@ -348,18 +406,17 @@ async def measure_speech_loads(
             point_dir = output_dir / (
                 name if repeat_count == 1 else f"{name}_r{repeat}"
             )
-            config = tts_config(
-                benchmark,
-                options,
-                model=model,
-                concurrency=concurrency,
-                output_dir=point_dir,
-            )
             if mixture is not None:
                 results = json.loads((point_dir / "speed_results.json").read_text())
             elif name == "overshoot":
                 soak = await run_tts_sustained_overshoot(
-                    replace(config, output_dir=str(output_dir))
+                    tts_config(
+                        benchmark,
+                        options,
+                        model=model,
+                        concurrency=concurrency,
+                        output_dir=output_dir,
+                    )
                 )
                 results = {
                     "summary": soak["summary"],
@@ -368,8 +425,27 @@ async def measure_speech_loads(
                         (point_dir / "speed_results.json").read_text()
                     )["per_request"],
                 }
+            elif benchmark.family == "talker":
+                results = await run_omni_seedtts_benchmark(
+                    talker_config(
+                        benchmark,
+                        options,
+                        model=model,
+                        concurrency=concurrency,
+                        output_dir=point_dir,
+                    )
+                )
             else:
-                results = await run_tts_seedtts_benchmark(config, samples=samples)
+                results = await run_tts_seedtts_benchmark(
+                    tts_config(
+                        benchmark,
+                        options,
+                        model=model,
+                        concurrency=concurrency,
+                        output_dir=point_dir,
+                    ),
+                    samples=samples,
+                )
             result, records = speech_repeat(
                 results, repeat=repeat, output_dir=point_dir
             )
@@ -457,9 +533,32 @@ def score(
     else:
         pass
 
-    def pass_config(directory: Path) -> TtsSeedttsBenchmarkConfig:
+    is_talker = benchmark.family == "talker"
+
+    def pass_config(
+        directory: Path,
+    ) -> TtsSeedttsBenchmarkConfig | OmniSeedttsBenchmarkConfig:
         """The settings the pass was generated with, read back from what it saved, plus how to score it."""
         saved = json.loads((directory / "speed_results.json").read_text())["config"]
+        if is_talker:
+            talker_fields = OmniSeedttsBenchmarkConfig.__dataclass_fields__
+            return OmniSeedttsBenchmarkConfig(
+                **{
+                    name: value
+                    for name, value in saved.items()
+                    if name in talker_fields
+                    and name not in ("max_samples", "lang", "warmup")
+                },
+                lang=benchmark.dataset.language,
+                output_dir=str(directory),
+                max_samples=max_samples,
+                asr_model_path=asr_model,
+                asr_concurrency=asr_concurrency,
+                device=device,
+                similarity_checkpoint=similarity_checkpoint,
+            )
+        else:
+            pass
         fields = TtsSeedttsBenchmarkConfig.__dataclass_fields__
         generated_with = {
             name: value
@@ -497,9 +596,15 @@ def score(
 
     def transcribe_all(port: int) -> None:
         for repeat, directory in passes:
-            summary = run_tts_seedtts_transcribe(
-                pass_config(directory), asr_router_port=port
-            )["wer_summary"]
+            if is_talker:
+                # note (wilsonzheng0327): the talker's transcription reads the ASR port from its config.
+                summary = evaluate_generated_audio(
+                    replace(pass_config(directory), port=port)
+                )["wer_summary"]
+            else:
+                summary = run_tts_seedtts_transcribe(
+                    pass_config(directory), asr_router_port=port
+                )["wer_summary"]
             is_rated = summary["evaluated"] > 0
             error_rate = "cer" if benchmark.dataset.language == "zh" else "wer"
             repeat.accuracy.update(
