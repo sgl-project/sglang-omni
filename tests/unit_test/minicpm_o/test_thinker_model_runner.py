@@ -1837,6 +1837,51 @@ def test_sampled_rows_draw_from_their_filtered_support(
     ) == ([OTHER_TOKEN_ID], [], [PLAIN_TOKEN_ID])
 
 
+@pytest.mark.parametrize("enable_compact_top_k", [False, True])
+def test_top_k_cutoff_ties_and_seeded_draws(enable_compact_top_k: bool) -> None:
+    runner = duplex_runner(SPECIAL_TOKENS)
+    logits = unit_logits(
+        {PLAIN_TOKEN_ID: 1.0, OTHER_TOKEN_ID: 0.0, THIRD_TOKEN_ID: 0.0}
+    )
+
+    def draw_with_seed() -> list[int]:
+        torch.manual_seed(2026)
+        state = session_state(
+            greedy=False,
+            temperature=1.0,
+            top_k=2,
+            top_p=1.0,
+            enable_compact_top_k=enable_compact_top_k,
+        )
+        return [sample(runner, logits, [unit_request(state)])[0] for _ in range(64)]
+
+    token_ids = draw_with_seed()
+    assert token_ids == draw_with_seed()
+    sampled_token_ids = set(token_ids)
+    assert PLAIN_TOKEN_ID in sampled_token_ids
+    assert sampled_token_ids <= {PLAIN_TOKEN_ID, OTHER_TOKEN_ID, THIRD_TOKEN_ID}
+    assert len(sampled_token_ids) == (2 if enable_compact_top_k else 3)
+
+
+def test_compact_top_k_preserves_seeded_draws_when_top_k_is_disabled() -> None:
+    runner = duplex_runner(SPECIAL_TOKENS)
+    logits = unit_logits({PLAIN_TOKEN_ID: 1.0, OTHER_TOKEN_ID: 0.0})
+    draws: list[list[int]] = []
+    for enable_compact_top_k in (False, True):
+        torch.manual_seed(2026)
+        state = session_state(
+            greedy=False,
+            temperature=1.0,
+            top_k=-1,
+            top_p=1.0,
+            enable_compact_top_k=enable_compact_top_k,
+        )
+        draws.append(
+            [sample(runner, logits, [unit_request(state)])[0] for _ in range(64)]
+        )
+    assert draws[0] == draws[1]
+
+
 DRAW_COUNT = 6000
 FREQUENCY_TOLERANCE = 0.03
 
