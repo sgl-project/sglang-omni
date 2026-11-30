@@ -143,14 +143,14 @@ jobs:
       - name: Select Xcode
         run: |
           if [ ! -d "${DEVELOPER_DIR}" ]; then
-            developer_dir="$(env -u DEVELOPER_DIR xcode-select -p)"
-            echo "::notice::${DEVELOPER_DIR} is absent on ${RUNNER_NAME}: using ${developer_dir}"
-            echo "DEVELOPER_DIR=${developer_dir}" >> "${GITHUB_ENV}"
+            missing="${DEVELOPER_DIR}"
+            DEVELOPER_DIR="$(env -u DEVELOPER_DIR xcode-select -p)"
+            echo "::notice::${missing} is absent on ${RUNNER_NAME}: using ${DEVELOPER_DIR}"
+            echo "DEVELOPER_DIR=${DEVELOPER_DIR}" >> "${GITHUB_ENV}"
           fi
           echo "runner=${RUNNER_NAME} cpus=$(sysctl -n hw.ncpu) memory=$(( $(sysctl -n hw.memsize) / 1073741824 )) GiB vm=$(sysctl -n kern.hv_vmm_present)"
           sw_vers -productVersion
-          env -u DEVELOPER_DIR xcode-select -p
-          xcodebuild -version
+          DEVELOPER_DIR="${DEVELOPER_DIR}" xcodebuild -version
 
       - uses: actions/checkout@v4
 
@@ -232,14 +232,14 @@ jobs:
       - name: Select Xcode
         run: |
           if [ ! -d "${DEVELOPER_DIR}" ]; then
-            developer_dir="$(env -u DEVELOPER_DIR xcode-select -p)"
-            echo "::notice::${DEVELOPER_DIR} is absent on ${RUNNER_NAME}: using ${developer_dir}"
-            echo "DEVELOPER_DIR=${developer_dir}" >> "${GITHUB_ENV}"
+            missing="${DEVELOPER_DIR}"
+            DEVELOPER_DIR="$(env -u DEVELOPER_DIR xcode-select -p)"
+            echo "::notice::${missing} is absent on ${RUNNER_NAME}: using ${DEVELOPER_DIR}"
+            echo "DEVELOPER_DIR=${DEVELOPER_DIR}" >> "${GITHUB_ENV}"
           fi
           echo "runner=${RUNNER_NAME} cpus=$(sysctl -n hw.ncpu) memory=$(( $(sysctl -n hw.memsize) / 1073741824 )) GiB vm=$(sysctl -n kern.hv_vmm_present)"
           sw_vers -productVersion
-          env -u DEVELOPER_DIR xcode-select -p
-          xcodebuild -version
+          DEVELOPER_DIR="${DEVELOPER_DIR}" xcodebuild -version
 
       - uses: actions/checkout@v4
 
