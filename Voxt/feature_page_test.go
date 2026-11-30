@@ -201,7 +201,8 @@ func TestTranscribeServicesAndSwitches(t *testing.T) {
 // TestFeatureModelControls: each feature manages its speech model where it
 // picks one, from the first download through deletion and download progress.
 // System dictation does not hide the first download or replace installed or
-// configured models' controls.
+// configured models' controls. With no speech model installed the download
+// is the guide's recommendation, Qwen3-ASR 1.7B (8bit) (#4069).
 func TestFeatureModelControls(t *testing.T) {
 	a, tt := trTester(t)
 	a.local = onlyDictation{&fakeLocal{}}
@@ -241,6 +242,35 @@ func TestFeatureModelControls(t *testing.T) {
 	})
 	if status := a.featureModelStatus(local.ASR, hotkey.Transcribe, "openai"); status.Model != nil || status.Service == nil {
 		t.Errorf("configured remote speech service lost its controls: %+v", status)
+	}
+}
+
+// TestFeatureModelRecommendedDownload: a fresh install (System dictation
+// only) sees the guide's recommendation beside Transcribe's and
+// Translate's pickers, and its inline Download fetches the recommended
+// model's catalogue draft too, so Faster transcription is on from the
+// first download (#4069).
+func TestFeatureModelRecommendedDownload(t *testing.T) {
+	countingHub(t)
+	a, tt := trTester(t)
+	drain := queuePosts(a)
+	reopenModels(a)
+	a.local = onlyDictation{&fakeLocal{}}
+	for _, feature := range []string{hotkey.Transcribe, hotkey.Translate} {
+		a.navigate("/" + feature)
+		frames(tt)
+		if !slices.Contains(tt.AccessLabels(), "Download Qwen3-ASR 1.7B (8bit)") {
+			t.Fatalf("%s does not recommend Qwen3-ASR 1.7B (8bit): %q", feature, tt.AccessLabels())
+		}
+		if !has(tt, "Qwen3-ASR 1.7B (8bit) · 3.2 GB download") {
+			t.Errorf("%s labels the pack's size, not the speech model's alone: %q", feature, tt.Texts())
+		}
+	}
+	click(t, tt, "Download Qwen3-ASR 1.7B (8bit)")
+	downloadAsked(t, a, drain, models.ASRAccurate)
+	downloadAsked(t, a, drain, models.ASRAccurateDraft)
+	if s := a.models.Status(models.ASRMoss); s.Err != nil || s.Downloading {
+		t.Errorf("MOSS-Transcribe-Diarize downloaded too: %+v", s)
 	}
 }
 

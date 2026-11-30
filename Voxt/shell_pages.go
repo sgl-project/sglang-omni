@@ -149,6 +149,10 @@ var movedPaths = map[string]string{
 	"/models":          modelsPath,
 	"/models/network":  networkPath,
 	"/language-models": remotePath,
+	// Settings sections in 2.1.4 (#4478), pages of the sidebar again.
+	"/settings/transcribe": "/transcribe",
+	"/settings/translate":  "/translate",
+	"/settings/rewrite":    "/rewrite",
 }
 
 // The pages' and shell's icons: the brand microphone and Solar icons.
