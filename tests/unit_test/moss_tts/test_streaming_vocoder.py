@@ -6,6 +6,7 @@ import asyncio
 import queue
 from types import SimpleNamespace
 from typing import Literal
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
@@ -26,6 +27,7 @@ from sglang_omni.models.moss_tts.streaming_vocoder import MossStreamingVocoderSc
 from sglang_omni.models.moss_tts.vocoder import MossTTSVocoder
 from sglang_omni.pipeline.stage.stream_queue import StreamItem
 from sglang_omni.proto import OmniRequest, StagePayload
+from sglang_omni.scheduling.omni_scheduler import OmniScheduler
 from sglang_omni.scheduling.types import RequestOutput
 from tests.unit_test.moss_tts.test_encoder import tiny_moss_audio_tokenizer_v1_config
 
@@ -215,8 +217,16 @@ def test_stream_builder_batches_only_initial_delay_rows(
         if scenario == "stop":
             data.output_rows.append(torch.tensor([11, 99, 99, 99]))
             assert builder("req", data, RequestOutput("req", data=11)) == []
-        messages = builder.flush("req", data)
+        scheduler = Mock(spec=OmniScheduler)
+        scheduler.active_session_unit.return_value = None
+        scheduler.stream_output_builder = builder
+        OmniScheduler.flush_stream_output(scheduler, "req", data)
+
+        scheduler.put_stream_messages.assert_called_once()
+        request_id, messages = scheduler.put_stream_messages.call_args.args
+        assert request_id == "req"
         assert len(messages) == 1
+        assert messages[0].target == "vocoder"
         assert messages[0].data.tolist() == [[1, 99, 99], [2, 3, 99]]
         assert messages[0].metadata["row_index"] == 0
         assert builder.flush("req", data) == []
