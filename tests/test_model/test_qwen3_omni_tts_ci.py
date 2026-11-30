@@ -20,13 +20,13 @@ import pytest
 import requests
 
 from benchmarks.dataset.prepare import DATASETS, download_dataset
-from benchmarks.eval.benchmark_omni_seedtts import (
-    OmniSeedttsBenchmarkConfig,
-    run_omni_seedtts_benchmark,
-)
 from benchmarks.metrics._format import format_benchmark_dataset_label
 from benchmarks.metrics.performance import print_speed_summary
 from benchmarks.metrics.wer import print_wer_summary
+from benchmarks.tasks.omni_seedtts import (
+    OmniSeedttsBenchmarkConfig,
+    run_omni_seedtts_benchmark,
+)
 from tests.test_model.omni_ci_config import OmniCiModelPreset
 from tests.test_model.omni_router_utils import (
     ManagedRouterHandle,
@@ -122,7 +122,7 @@ def run_wer_transcribe(
     device: str = "cuda:0",
 ) -> dict:
     """Transcribe saved audio and compute WER via Qwen3-ASR router."""
-    from benchmarks.eval.benchmark_omni_seedtts import (
+    from benchmarks.tasks.omni_seedtts import (
         OmniSeedttsBenchmarkConfig,
         evaluate_generated_audio,
     )
@@ -172,17 +172,17 @@ def run_similarity(
     device: str = "cuda:0",
 ) -> dict:
     """Compute SeedTTS speaker similarity in CI (mirrors WER subprocess pattern)."""
+    # note (wilsonzheng0327): the dataset and model come from the speed_results.json this pass saved.
     cmd = [
         sys.executable,
         "-m",
-        "benchmarks.eval.benchmark_omni_seedtts",
-        "--similarity-only",
-        "--meta",
-        meta,
-        "--output-dir",
+        "benchmarks",
+        "score",
         output_dir,
-        "--model",
-        omni_ci_model.name,
+        "--benchmark",
+        "omni/seedtts-en",
+        "--metrics",
+        "similarity",
         "--device",
         device,
     ]
@@ -252,14 +252,13 @@ def run_utmos(
     cmd = [
         sys.executable,
         "-m",
-        "benchmarks.eval.benchmark_omni_seedtts",
-        "--utmos-only",
-        "--meta",
-        DATASETS["seedtts-50"],
-        "--output-dir",
+        "benchmarks",
+        "score",
         output_dir,
-        "--model",
-        omni_ci_model.name,
+        "--benchmark",
+        "omni/seedtts-en",
+        "--metrics",
+        "utmos",
         "--device",
         device,
     ]
