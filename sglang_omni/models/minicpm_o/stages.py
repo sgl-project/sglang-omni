@@ -579,16 +579,29 @@ def create_sglang_thinker_executor_from_config(
                 revision=overrides.get("speculative_draft_model_revision"),
             ).max_position_embeddings
         )
-        if max_seq_len + speculative_reserve > draft_context_length:
+        if max_seq_len > draft_context_length:
             raise ValueError(
-                f"max_seq_len={max_seq_len} plus the {speculative_reserve}-token "
-                f"speculative reserve exceeds the draft's {draft_context_length}-token context"
+                f"max_seq_len={max_seq_len} exceeds the draft's "
+                f"{draft_context_length}-token context"
+            )
+        else:
+            pass
+        # note (wilsonzheng0327): the reserve stays within the draft's positions, so at
+        # max_seq_len near that limit admission refuses the requests the reserve leaves no room for.
+        engine_context_length = min(
+            max_seq_len + speculative_reserve, draft_context_length
+        )
+        # note (wilsonzheng0327): a capped KV pool holds the same reserve, so a request
+        # that fits the cap without a draft still fits with one.
+        if "max_total_tokens" in overrides:
+            overrides["max_total_tokens"] = (
+                int(overrides["max_total_tokens"]) + speculative_reserve
             )
         else:
             pass
         server_args = build_sglang_server_args(
             model_path,
-            context_length=max_seq_len + speculative_reserve,
+            context_length=engine_context_length,
             **overrides,
         )
     validate_generation_batch_policy(
