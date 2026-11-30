@@ -609,6 +609,7 @@
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#declarative-config">Declarative Config</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#consumer-groups">Consumer Groups</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#setting-values-yaml-and-cli">Setting Values: YAML and CLI</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#metrics">Metrics</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#stageconfig-reference"><code class="docutils literal notranslate"><span class="pre">StageConfig</span></code> Reference</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#pipelineconfig-reference"><code class="docutils literal notranslate"><span class="pre">PipelineConfig</span></code> Reference</a><ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#stage-fusion">Stage Fusion</a></li>
@@ -823,6 +824,30 @@ flag left; a dotted per-stage spelling overrides it without being a conflict.</p
 with the same arguments would use (<code class="docutils literal notranslate"><span class="pre">--show</span> <span class="pre">config|diff|provenance</span></code>), and
 <code class="docutils literal notranslate"><span class="pre">sgl-omni</span> <span class="pre">config</span> <span class="pre">explain</span> <span class="pre">PATH</span></code> names the source that set a value and what it
 overrode. Both run the same merge as <code class="docutils literal notranslate"><span class="pre">serve</span></code>.</p>
+</section>
+<section id="metrics">
+<h2>Metrics<a class="headerlink" href="#metrics" title="Link to this heading">#</a></h2>
+<p><code class="docutils literal notranslate"><span class="pre">engine.enable_metrics:</span> <span class="pre">true</span></code> on an SGLang engine stage makes <code class="docutils literal notranslate"><span class="pre">sgl-omni</span> <span class="pre">serve</span></code>
+export that stage’s scheduler metrics in Prometheus format at <code class="docutils literal notranslate"><span class="pre">/metrics</span></code>. To
+turn it on for every engine stage:</p>
+<div class="highlight-yaml notranslate"><div class="highlight"><pre><span></span><span class="nt">shared</span><span class="p">:</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">select</span><span class="p">:</span>
+<span class="w">      </span><span class="nt">engine</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
+<span class="w">    </span><span class="nt">engine</span><span class="p">:</span>
+<span class="w">      </span><span class="nt">enable_metrics</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
+</pre></div>
+</div>
+<p>or per stage, <code class="docutils literal notranslate"><span class="pre">--thinker.engine.enable_metrics</span> <span class="pre">true</span></code>. Each series carries a
+<code class="docutils literal notranslate"><span class="pre">stage</span></code> label with the stage name, besides SGLang’s <code class="docutils literal notranslate"><span class="pre">model_name</span></code> and rank
+labels, so two stages of one model stay apart. The launch adds it whether it
+starts from <code class="docutils literal notranslate"><span class="pre">sgl-omni</span> <span class="pre">serve</span></code> or <code class="docutils literal notranslate"><span class="pre">launch_server</span></code>, other <code class="docutils literal notranslate"><span class="pre">extra_metric_labels</span></code>
+are kept but cannot replace <code class="docutils literal notranslate"><span class="pre">stage</span></code>, and <code class="docutils literal notranslate"><span class="pre">sgl-omni</span> <span class="pre">config</span> <span class="pre">resolve</span></code> shows it.
+With a speculative draft, <code class="docutils literal notranslate"><span class="pre">sglang:spec_accept_length</span></code> is the mean number of
+tokens each verify step keeps and <code class="docutils literal notranslate"><span class="pre">sglang:spec_accept_rate</span></code> the share of
+proposed draft tokens accepted. SGLang updates these gauges each time it logs
+decode stats (every 40 decode steps by default), so a falling acceptance
+length shows a draft that has stopped paying off on the traffic it serves.
+Without <code class="docutils literal notranslate"><span class="pre">enable_metrics</span></code> on any stage, <code class="docutils literal notranslate"><span class="pre">/metrics</span></code> is not served.</p>
 </section>
 <section id="stageconfig-reference">
 <h2><code class="docutils literal notranslate"><span class="pre">StageConfig</span></code> Reference<a class="headerlink" href="#stageconfig-reference" title="Link to this heading">#</a></h2>
@@ -1202,6 +1227,7 @@ inside one pipeline.</p>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#declarative-config">Declarative Config</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#consumer-groups">Consumer Groups</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#setting-values-yaml-and-cli">Setting Values: YAML and CLI</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#metrics">Metrics</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#stageconfig-reference"><code class="docutils literal notranslate"><span class="pre">StageConfig</span></code> Reference</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#pipelineconfig-reference"><code class="docutils literal notranslate"><span class="pre">PipelineConfig</span></code> Reference</a><ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#stage-fusion">Stage Fusion</a></li>
