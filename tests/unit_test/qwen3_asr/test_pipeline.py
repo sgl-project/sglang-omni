@@ -921,7 +921,11 @@ def test_qwen3_asr_async_decode_false_turns_speculative_overlap_off(
 
 
 @pytest.mark.parametrize("with_draft", [False, True])
-@pytest.mark.parametrize("context_override", [{}, {"context_length": 1000}])
+@pytest.mark.parametrize(
+    "context_override",
+    [{}, {"context_length": 1000}, {"max_total_tokens": 1000}],
+    ids=["model-context", "context-override", "kv-pool-cap"],
+)
 def test_a_request_that_fits_the_context_without_a_draft_fits_with_its_reserve(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -935,7 +939,11 @@ def test_a_request_that_fits_the_context_without_a_draft_fits_with_its_reserve(
     )
     write_dflash_checkpoint(tmp_path, non_causal=False)
     builder = make_engine_builder()
-    request_context_length = context_override.get("context_length", 1636)
+    # note: a KV pool cap below the context limits a request to one token below the cap.
+    request_context_length = min(
+        context_override.get("context_length", 1636),
+        context_override.get("max_total_tokens", 1636),
+    )
     overrides: dict[str, object] = {"disable_cuda_graph": True, **context_override}
     if with_draft:
         overrides["speculative_algorithm"] = "DFLASH"
@@ -953,7 +961,11 @@ def test_a_request_that_fits_the_context_without_a_draft_fits_with_its_reserve(
     scheduler = SimpleNamespace(
         draft_worker=object() if with_draft else None,
         enable_plain_fallback=False,
-        max_req_len=builder.context_length - 1,
+        max_req_len=min(
+            builder.context_length,
+            overrides.get("max_total_tokens", builder.context_length),
+        )
+        - 1,
     )
     # The request builder admits a prompt plus max_new_tokens up to one token below its context.
     full_context_request = SimpleNamespace(
@@ -966,8 +978,13 @@ def test_a_request_that_fits_the_context_without_a_draft_fits_with_its_reserve(
         )
         is None
     )
-    assert builder.make_adapters(object())["context_length"] == request_context_length
-    assert builder.context_length == request_context_length + reserve_tokens
+    if "max_total_tokens" in context_override:
+        assert overrides["max_total_tokens"] == request_context_length + reserve_tokens
+    else:
+        assert (
+            builder.make_adapters(object())["context_length"] == request_context_length
+        )
+        assert builder.context_length == request_context_length + reserve_tokens
     if with_draft:
         builder.draft_checkpoint.cleanup()
     else:

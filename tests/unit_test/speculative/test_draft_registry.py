@@ -276,9 +276,16 @@ def test_each_model_launches_exactly_its_default_on_drafts_and_only_on_cuda(
     model_paths = registry_paths + [
         f"{path}-without-a-draft" for path in registry_paths
     ]
-    monkeypatch.chdir(tmp_path)
-    for model_path in model_paths:
-        (tmp_path / model_path).mkdir(parents=True)
+    # note (wilsonzheng0327): a local directory named like a repo is a local checkpoint, so each path launches as a cache snapshot.
+    snapshot_paths = {
+        model_path: tmp_path
+        / f"models--{model_path.replace('/', '--')}"
+        / "snapshots"
+        / "0"
+        for model_path in model_paths
+    }
+    for snapshot_path in snapshot_paths.values():
+        snapshot_path.mkdir(parents=True)
     default_drafts = set()
     for config_module_path in sorted(
         (REPO_ROOT / "sglang_omni" / "models").glob("*/config.py")
@@ -294,7 +301,7 @@ def test_each_model_launches_exactly_its_default_on_drafts_and_only_on_cuda(
             else:
                 for model_path in model_paths:
                     launched = apply_default_draft_engine_overrides(
-                        config_cls(model_path=model_path)
+                        config_cls(model_path=str(snapshot_paths[model_path]))
                     )
                     for stage in launched.stages:
                         engine_keys = engine_draft_keys(stage.engine)
@@ -309,6 +316,19 @@ def test_each_model_launches_exactly_its_default_on_drafts_and_only_on_cuda(
         for draft in DRAFT_REGISTRY
         if draft.is_default_on and is_cuda
     }
+
+
+def test_a_local_directory_named_like_the_repo_serves_without_the_default_draft(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A local fine-tune at ./Qwen/Qwen3-ASR-0.6B loads local weights, so the official draft would not match it."""
+    monkeypatch.setattr(current_platform, "is_cuda", lambda: True)
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "Qwen" / "Qwen3-ASR-0.6B").mkdir(parents=True)
+    launched = apply_default_draft_engine_overrides(
+        Qwen3ASRPipelineConfig(model_path="Qwen/Qwen3-ASR-0.6B")
+    )
+    assert engine_draft_keys(launched.stage_named("asr").engine) == {}
 
 
 @pytest.mark.parametrize(
