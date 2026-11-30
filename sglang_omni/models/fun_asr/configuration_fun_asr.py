@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, ClassVar, TypedDict
+from typing import ClassVar, TypedDict
 
 import numpy as np
 import numpy.typing as npt
@@ -23,11 +23,6 @@ from sglang_omni.utils.audio_features import cached_fbank
 
 from .tool_funcs.audio_lengths import fun_asr_low_frame_rate_length
 
-if TYPE_CHECKING:
-    import mlx.core as mx
-else:
-    pass
-
 AUDIO_PLACEHOLDER_TOKEN = "<|object_ref_start|>"
 
 
@@ -47,8 +42,8 @@ class FunAsrNanoFeatureExtractor(SequenceFeatureExtractor):
         self,
         feature_size: int = 80,
         sampling_rate: int = 16000,
-        frame_length: int = 25,
-        frame_shift: int = 10,
+        frame_length: float = 25,
+        frame_shift: float = 10,
         num_frames_lfr: int = 7,
         stride_lfr: int = 6,
         window: str = "hamming",
@@ -92,6 +87,25 @@ class FunAsrNanoFeatureExtractor(SequenceFeatureExtractor):
         max_mel = int(round(30.0 * self.sampling_rate / self.hop_length))
         return (max_mel + self.stride_lfr - 1) // self.stride_lfr
 
+    def effective_frame_length_ms(self, num_samples: int) -> float:
+        return min(self.frame_length, num_samples / self.sampling_rate * 1000)
+
+    def num_lfr_frames(self, num_samples: int) -> int | None:
+        """Predict valid LFR frames, leaving invalid windows to the extractor."""
+        frame_length_ms = self.effective_frame_length_ms(num_samples)
+        window_samples = int(self.sampling_rate * frame_length_ms * 0.001)
+        shift_samples = int(self.sampling_rate * self.frame_shift * 0.001)
+        if (
+            window_samples < 2
+            or window_samples > num_samples
+            or shift_samples <= 0
+            or self.stride_lfr <= 0
+        ):
+            return None
+        else:
+            mel_frames = 1 + (num_samples - window_samples) // shift_samples
+            return (mel_frames + self.stride_lfr - 1) // self.stride_lfr
+
     def extract_fbank(self, waveform: np.ndarray) -> tuple[torch.Tensor, int]:
         """Compute 80-mel log-mel fbank via Kaldi compliance (matches funasr WavFrontend).
 
@@ -110,7 +124,7 @@ class FunAsrNanoFeatureExtractor(SequenceFeatureExtractor):
         # encoder/adaptor produce embeddings the LLM cannot decode (→ /sil).
         wav_t = torch.from_numpy(wav).unsqueeze(0) * (1 << 15)
         # Cap frame_length for very short audio (funasr WavFrontend does this).
-        frame_length = min(self.frame_length, wav.shape[0] / self.sampling_rate * 1000)
+        frame_length = self.effective_frame_length_ms(wav.shape[0])
         mat = cached_fbank(
             wav_t,
             num_mel_bins=self.n_mels,
@@ -242,11 +256,7 @@ class FunAsrNanoInputs(TypedDict, total=False):
     input_features: torch.Tensor | npt.NDArray[np.float32]
     feature_attention_mask: torch.Tensor | npt.NDArray[np.int64]
     input_ids: (
-        torch.Tensor
-        | npt.NDArray[np.int64 | np.object_]
-        | mx.array
-        | list[int]
-        | list[list[int]]
+        torch.Tensor | npt.NDArray[np.int64 | np.object_] | list[int] | list[list[int]]
     )
 
 
@@ -495,8 +505,10 @@ class FunAsrNanoConfig(PretrainedConfig):
         return text_config
 
 
-AutoConfig.register("fun_asr_nano", FunAsrNanoConfig)
-AutoConfig.register("fun_asr_nano_encoder", FunAsrNanoEncoderConfig)
+# note (ratish): the installed transformers may map these types to its own
+# classes; the model reads this package's layout, so the mapping is replaced.
+AutoConfig.register("fun_asr_nano", FunAsrNanoConfig, exist_ok=True)
+AutoConfig.register("fun_asr_nano_encoder", FunAsrNanoEncoderConfig, exist_ok=True)
 
 # note(LauraGPT): The checkpoint metadata names this local feature extractor.
 AutoFeatureExtractor.register("FunAsrNanoFeatureExtractor", FunAsrNanoFeatureExtractor)

@@ -7,7 +7,6 @@ import asyncio
 import base64
 import logging
 import os
-import random
 import re
 import time
 from typing import TypedDict
@@ -15,9 +14,10 @@ from typing import TypedDict
 import aiohttp
 
 from benchmarks.benchmarker.conditions import sampling_seed_field
-from benchmarks.benchmarker.data import RequestResult
+from benchmarks.benchmarker.data import RequestResult, finish_reason_from_server
 from benchmarks.benchmarker.runner import SendFn
 from benchmarks.dataset.mmmu import MMMUSample
+from benchmarks.tasks.chat_stream import consume_text_chat_stream
 
 logger = logging.getLogger(__name__)
 
@@ -43,7 +43,7 @@ class MMMURecord(TypedDict):
     raw_response: str
     is_correct: bool
     is_success: bool
-    is_mc_fallback: bool
+    is_unparseable: bool
     error: str
 
 
@@ -175,19 +175,21 @@ def parse_multi_choice_response(
 ) -> tuple[str, bool]:
     """Extract a single answer letter from the model response.
 
-    Priority: ``Answer: X`` → ``(A)`` bracket → ``·A·`` space-padded →
-    option-text match → last-occurrence tie-break → random fallback.
-
-    Returns ``(choice, is_fallback)``. ``is_fallback`` is ``True`` iff
-    nothing could be parsed out of *response* and a random choice was
-    returned — this counter is observational and doesn't change scoring
-    behavior vs. the MMMU reference eval.
+    Priority: Answer: X, then (A), then a space-padded letter, then the option text, with the last occurrence breaking ties.
+    Returns (choice, is_unparseable); a response that names no option returns an empty choice, which scores as wrong.
     """
-    answer_matches = re.findall(r"[Aa]nswer\s*:\s*\*?\*?\s*\(?([A-Z])\)?", response)
+    # note (ratish): a lowercase letter counts only when no word follows it, so the article in "Answer: a dog" is not read as A.
+    answer_matches = re.findall(
+        r"[Aa]nswer\s*:\s*\*?\*?\s*\(?([A-Z]|[a-z](?![\w ]))\)?", response
+    )
     if answer_matches:
-        candidate = answer_matches[-1]
+        candidate = answer_matches[-1].upper()
         if candidate in all_choices:
             return candidate, False
+        else:
+            pass
+    else:
+        pass
 
     for char in (",", ".", "!", "?", ";", ":", "'"):
         response = response.strip(char)
@@ -206,7 +208,9 @@ def parse_multi_choice_response(
             if ans and ans.lower() in response.lower():
                 candidates.append(idx)
     if not candidates:
-        return random.choice(all_choices), True
+        # note (ratish): a random letter credits a guess, and with one seed per run each guess
+        # depends on how many answers before it went unparsed.
+        return "", True
     if len(candidates) == 1:
         return candidates[0], False
 
@@ -230,6 +234,7 @@ def make_mmmu_send_fn(
     seed: int | None = None,
     enable_audio: bool = False,
     audio_dir: str | None = None,
+    stream: bool = False,
 ) -> SendFn:
     """Return a *send_fn* that sends an MMMUSample to /v1/chat/completions.
 
@@ -239,6 +244,10 @@ def make_mmmu_send_fn(
     audio response, saves it as a WAV file under *audio_dir*, and stores
     the path in ``RequestResult.wav_path``.
     """
+    if stream and enable_audio:
+        raise ValueError("Streaming MMMU supports text output only")
+    else:
+        pass
     modalities = ["text", "audio"] if enable_audio else ["text"]
     if enable_audio:
         import soundfile as sf
@@ -258,7 +267,8 @@ def make_mmmu_send_fn(
             "modalities": modalities,
             "max_tokens": max_tokens,
             "temperature": temperature,
-            "stream": False,
+            "stream": stream,
+            **({"stream_options": {"include_usage": True}} if stream else {}),
             **sampling_seed_field(seed),
         }
         if enable_audio:
@@ -268,11 +278,18 @@ def make_mmmu_send_fn(
         try:
             async with session.post(api_url, json=payload) as response:
                 response.raise_for_status()
-                body = await response.json()
+                if stream:
+                    await consume_text_chat_stream(response, result, start_time)
+                    return result
+                else:
+                    body = await response.json()
 
             message = body.get("choices", [{}])[0].get("message", {})
             content = message.get("content", "")
             result.text = content or ""
+            result.finish_reason = finish_reason_from_server(
+                body.get("choices", [{}])[0].get("finish_reason")
+            )
 
             if enable_audio and audio_dir:
                 audio_obj = message.get("audio")
@@ -304,7 +321,7 @@ def make_mmmu_send_fn(
                 result.rtf = elapsed / result.audio_duration_s
             if result.completion_tokens > 0 and result.engine_time_s > 0:
                 result.tok_per_s = result.completion_tokens / result.engine_time_s
-        except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as exc:
             result.error = str(exc)
         finally:
             result.latency_s = time.perf_counter() - start_time
@@ -322,8 +339,6 @@ def build_mmmu_result_records(
     assert len(samples) == len(
         results
     ), f"Sample/result count mismatch: {len(samples)} samples vs {len(results)} results"
-    # Fix the random seed so MC fallback choices stay deterministic across CI runs.
-    random.seed(42)
 
     per_sample: list[MMMURecord] = []
 
@@ -343,28 +358,29 @@ def build_mmmu_result_records(
             "raw_response": result.error,
             "is_correct": False,
             "is_success": False,
-            "is_mc_fallback": False,
+            "is_unparseable": False,
             "error": result.error,
         }
 
         if result.is_success:
             gold = sample.answer
-            is_fallback = False
+            is_unparseable = False
             if (
                 sample.question_type == "multiple-choice"
                 and sample.all_choices
                 and sample.index2ans
             ):
-                predicted, is_fallback = parse_multi_choice_response(
+                predicted, is_unparseable = parse_multi_choice_response(
                     result.text,
                     sample.all_choices,
                     sample.index2ans,
                 )
-                if is_fallback:
+                if is_unparseable:
                     logger.debug(
-                        f"MMMU multi-choice parse fallback for sample "
-                        f"{sample.sample_id}"
+                        f"MMMU answer unparseable for sample {sample.sample_id}"
                     )
+                else:
+                    pass
                 is_correct = gold is not None and predicted == gold
             else:
                 parsed_list = parse_open_response(result.text)
@@ -376,7 +392,7 @@ def build_mmmu_result_records(
                 raw_response=result.text,
                 is_correct=is_correct,
                 is_success=True,
-                is_mc_fallback=is_fallback,
+                is_unparseable=is_unparseable,
                 error="",
             )
 

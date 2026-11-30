@@ -2,11 +2,13 @@
 
 [Qwen3-ASR](https://huggingface.co/Qwen/Qwen3-ASR-1.7B) is an audio transcription model served through the OpenAI-compatible `/v1/audio/transcriptions` endpoint. It accepts one uploaded audio file per request and returns text.
 
-Qwen3-ASR does not support `/v1/audio/translations`; that endpoint returns HTTP 400. Use `/v1/audio/transcriptions`.
+Qwen3-ASR does not serve `/v1/audio/translations`; that route returns HTTP 400. The endpoint semantics, response formats, SSE lifecycle, and request parameters that Qwen3-ASR shares with the other ASR models are documented in [ASR Model Usage](../basic_usage/asr.md); this page keeps the behavior specific to this checkpoint.
+
+![Qwen3-ASR model architecture](https://qianwen-res.oss-cn-beijing.aliyuncs.com/Qwen3-ASR-Repo/overview.jpg)
 
 ## Prerequisites
 
-Install `sglang-omni` by following [Installation](../get_started/installation.md), then download the model:
+Install `sglang-omni` by following the [CUDA installation](../get_started/installation.md) or [Apple Silicon installation](../other_platforms/installation_apple_silicon.md), then download the model:
 
 ```bash
 MODEL_REVISION=7278e1e70fe206f11671096ffdd38061171dd6e5
@@ -17,114 +19,9 @@ MODEL_PATH="$(
 )"
 ```
 
-### Apple Silicon (MLX)
-
-The Apple Silicon path requires macOS 14 or newer, Python 3.12, Homebrew, and
-SGLang's MLX runtime. Audio decoding also requires Homebrew's versioned FFmpeg 7 formula:
-
-```bash
-brew install ffmpeg@7
-export DYLD_LIBRARY_PATH="$(brew --prefix ffmpeg@7)/lib${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}"
-```
-
-Do not replace `ffmpeg@7` with the unversioned `ffmpeg` formula. The latter
-currently installs FFmpeg 9, while Apple installs `torchcodec==0.15.0`, which
-supports FFmpeg 4 through 8. Because `ffmpeg@7` is keg-only, its library
-directory must also be present in `DYLD_LIBRARY_PATH` whenever the server starts.
-
-macOS may remove `DYLD_*` variables when a SIP-protected system executable
-launches the server. Set `DYLD_LIBRARY_PATH` on the final `sgl-omni` process;
-for example, place `/usr/bin/env DYLD_LIBRARY_PATH=...` after wrappers such as
-`/usr/bin/time`. Test a compressed input such as M4A or MP3, since WAV decoding
-can succeed without loading FFmpeg.
-
-Create one virtual environment for both repositories, then install the pinned
-SGLang tag from source with its `all_mps` dependencies before installing
-SGLang-Omni:
-
-```bash
-git clone --branch v0.5.21 https://github.com/sgl-project/sglang.git
-git clone https://github.com/sgl-project/sglang-omni.git
-
-uv venv -p 3.12 sglang-omni/.venv-apple
-source sglang-omni/.venv-apple/bin/activate
-
-cd sglang
-cp python/pyproject_other.toml python/pyproject.toml
-uv pip install -e "python[all_mps]"
-
-cd ../sglang-omni
-uv pip install -e .
-```
-
-This installs MLX through SGLang. It does not install or use the `mlx-audio`
-package. Before downloading a model, verify both Metal and FFmpeg loading:
-
-```bash
-SGLANG_USE_MLX=1 python - <<'PY'
-import mlx.core as mx
-from torchcodec.decoders import AudioDecoder
-
-assert mx.metal.is_available()
-print("MLX Metal and TorchCodec FFmpeg loading are available")
-PY
-```
-
-Use an MLX-converted Qwen3-ASR checkpoint and opt into the MLX runner:
-
-```bash
-export SGLANG_USE_MLX=1
-export DYLD_LIBRARY_PATH="$(brew --prefix ffmpeg@7)/lib${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}"
-
-sgl-omni serve \
-  --model-path mlx-community/Qwen3-ASR-0.6B-4bit \
-  --model-name Qwen/Qwen3-ASR-0.6B \
-  --asr.engine.max_running_requests 1 \
-  --port 8000
-```
-
-The MLX path currently supports one device (`tp_size=1`) and greedy decoding.
-Radix caching, chunked prefill, and CUDA graphs are not used by this path. The
-HTTP and SSE transcription interfaces below are the same as on CUDA;
-`stream=true` provides pseudo-streaming transcript deltas as tokens are decoded.
-The Apple paths do not provide sampling penalties or token logprobs yet. MLX
-can batch multiple requests, but `max_running_requests=1` is recommended when
-single-request latency matters; increase it only when throughput is preferred.
-
-To use the Torch MPS compatibility path instead, leave `SGLANG_USE_MLX` unset
-and pass an official PyTorch Qwen3-ASR checkpoint. It currently uses one device,
-greedy decoding, and the eager `torch_native`/`sdpa` profile:
-
-```bash
-unset SGLANG_USE_MLX
-sgl-omni serve \
-  --model-path Qwen/Qwen3-ASR-0.6B \
-  --model-name Qwen/Qwen3-ASR-0.6B \
-  --asr.engine.max_running_requests 1 \
-  --port 8000
-```
-
-The initial Torch MPS profile is bounded to a 2,048-token KV budget, uses
-`audio_chunking.max_audio_clip_s` for non-streaming chunks (30 seconds by
-default), and caps native/whole-upload requests at 60 seconds. Values above
-that qualified limit are rejected. Use the MLX path for long audio and the
-larger native context limit.
-
 ## Server Configuration
 
-Qwen3-ASR runs a single ASR stage on one GPU. Its default `auto` dtype follows
-the checkpoint configuration (BF16 for Qwen3-ASR-1.7B); pass
-`--asr.factory.dtype float16` to force FP16.
-Async decode is enabled by default for all decode batch sizes, allowing the
-shared one-step-lookahead path to overlap host-side result processing with the
-next GPU decode forward even for a single request. Use
-`--asr.factory.enable_async_decode false` to disable it, or tune the crossover
-with `--asr.factory.async_decode_min_batch_size`.
-The request builders also use the shared LM prefill-admission gate: prefill
-starts when 16 built requests are ready or after the oldest ready request waits
-40 ms. Once request-build work drains, a ready prefill is released immediately
-if decode is idle; while decode is active, it continues coalescing until the
-same request target or deadline.
+Start the default CUDA server with the downloaded checkpoint:
 
 ```bash
 sgl-omni serve \
@@ -132,6 +29,8 @@ sgl-omni serve \
   --model-name Qwen/Qwen3-ASR-1.7B \
   --port 8000
 ```
+
+Qwen3-ASR runs a single ASR stage on one GPU. Its default `auto` dtype follows the checkpoint configuration (BF16 for Qwen3-ASR-1.7B); pass `--asr.factory.dtype float16` to force FP16. For decode scheduling and admission controls, see [Concurrency tuning](#concurrency-tuning).
 
 For a single 24 GB RTX 4090 (SM89), use the checked-in consumer profile:
 
@@ -141,10 +40,7 @@ sgl-omni serve \
   --port 8000
 ```
 
-This qualified profile keeps the model in BF16, limits the stage to 16 running
-requests, and sets `mem_fraction_static` to `0.65`. Its bounds are specific to
-the validated RTX 4090 layout; use the default configuration or a separately
-qualified profile on other GPU architectures.
+This qualified profile keeps the model in BF16, limits the stage to 16 running requests, and sets `mem_fraction_static` to `0.65`. Its bounds are specific to the validated RTX 4090 layout; use the default configuration or a separately qualified profile on other GPU architectures.
 
 For a single 32 GB RTX 5090, use:
 
@@ -154,79 +50,43 @@ sgl-omni serve \
   --port 8000
 ```
 
-This profile uses BF16, allows up to 16 running requests, and sets
-`mem_fraction_static=0.65`. See the
-[RTX 5090 benchmark report](https://github.com/sgl-project/sglang-omni/issues/1212)
-for results measured on an earlier release.
+This profile uses BF16, allows up to 16 running requests, and sets `mem_fraction_static=0.65`. See the [RTX 5090 benchmark report](https://github.com/sgl-project/sglang-omni/issues/1212) for results measured on an earlier release.
 
-For example, force synchronous decode when comparing modes:
+Apple Silicon and Ascend NPU launch different configurations; see [Platform Configuration](#platform-configuration).
 
-```bash
-sgl-omni serve \
-  --model-path Qwen/Qwen3-ASR-1.7B \
-  --asr.factory.enable_async_decode false \
-  --port 8000
-```
+## Choose a Transcription Method
+
+| Goal | Method | Audio input |
+|---|---|---|
+| Transcribe a file | [HTTP transcription](#transcribe-audio) | Upload a complete file |
+| Receive text incrementally | [SSE transcription](#stream-transcription) | Upload a complete file before decoding starts |
+| Transcribe live audio | [Realtime WebSocket](#realtime-transcription-websocket) | Send PCM audio packets as they arrive |
 
 ## Transcribe Audio
+
+Send a local audio file to the running server:
 
 ```bash
 curl -X POST http://localhost:8000/v1/audio/transcriptions \
   -F model=Qwen/Qwen3-ASR-1.7B \
-  -F file=@tests/data/query_to_cars.wav \
+  -F file=@path/to/audio.wav \
   -F response_format=json
 ```
 
-```python
-import requests
+Replace `path/to/audio.wav` with your audio file. The JSON response contains the transcript in `text`.
 
-with open("tests/data/query_to_cars.wav", "rb") as f:
-    resp = requests.post(
-        "http://localhost:8000/v1/audio/transcriptions",
-        data={
-            "model": "Qwen/Qwen3-ASR-1.7B",
-            "response_format": "json",
-        },
-        files={"file": ("query_to_cars.wav", f, "audio/wav")},
-        timeout=300,
-    )
-
-resp.raise_for_status()
-print(resp.json()["text"])
-```
+Send one uploaded file to `POST /v1/audio/transcriptions`. The request shape and the `response_format` semantics shared with the other ASR models are documented in [ASR Model Usage](../basic_usage/asr.md#use-curl). Qwen3-ASR adds one detail: `verbose_json` reports one segment per transcribed chunk with that chunk's real start and end timestamps, not word-level timestamps. When duration probing succeeds, it also includes duration-based usage (rounded-up audio seconds).
 
 ## Stream Transcription
 
-Set `stream=true` to receive incremental transcript deltas over SSE. Use
-`curl -N` to disable client-side response buffering:
+Set `stream=true` to receive incremental transcript text over SSE. The event lifecycle, batching behavior, and the response formats that streaming accepts are shared and documented in [ASR Model Usage](../basic_usage/asr.md#stream-transcription). Qwen3-ASR batches deltas for up to 50 ms by default, and EOS or another terminal condition flushes any buffered text before the final transcript event.
 
-```bash
-curl -N -X POST http://localhost:8000/v1/audio/transcriptions \
-  -F model=Qwen/Qwen3-ASR-1.7B \
-  -F file=@tests/data/query_to_cars.wav \
-  -F language=en \
-  -F response_format=json \
-  -F stream=true
-```
+<a id="realtime-audio"></a>
+<a id="live-pcm-transcription"></a>
 
-The stream contains zero or more delta events, followed by the complete final
-transcript and the SSE sentinel:
+## Realtime Transcription (WebSocket)
 
-```text
-data: {"type":"transcript.text.delta","delta":"..."}
-
-data: {"type":"transcript.text.done","text":"..."}
-
-data: [DONE]
-```
-
-Qwen3-ASR batches deltas for up to 50 ms by default. EOS and other terminal
-conditions flush any buffered text before the final transcript event.
-
-### Live PCM transcription
-
-The SSE mode above starts decoding after a complete multipart upload. For live
-audio ingestion, mount the realtime WebSocket endpoint:
+SSE streaming starts decoding after a complete multipart upload. For live audio ingestion, mount the realtime WebSocket endpoint:
 
 ```bash
 sgl-omni serve \
@@ -236,19 +96,14 @@ sgl-omni serve \
   --port 8000
 ```
 
-Connect to `/v1/realtime?intent=transcription`, configure the session, and
-append base64-encoded mono 16 kHz PCM16 packets. `input_audio_buffer.commit`
-finalizes the active segment manually; server VAD also finalizes after the
-configured silence interval. Send `transcription.done` after the final packet
-to receive `transcription.completed`. `input_audio_buffer.clear` discards the
-current segment and any partial hypothesis derived from it while keeping the
-WebSocket session open for new audio.
+Connect to `/v1/realtime?intent=transcription`, configure the session, and append base64-encoded mono 16 kHz PCM16 packets. `input_audio_buffer.commit` finalizes the active segment manually; server VAD also finalizes after the configured silence interval. Send `transcription.done` after the final packet to receive `transcription.completed`. `input_audio_buffer.clear` discards the current segment and any partial hypothesis derived from it while keeping the WebSocket session open for new audio.
 
 ```json
 {
   "type": "session.update",
   "session": {
     "language": "English",
+    "decode_interval_ms": 1000,
     "turn_detection": {
       "type": "server_vad",
       "threshold": 0.5,
@@ -259,12 +114,9 @@ WebSocket session open for new audio.
 }
 ```
 
-Each periodic decode is an ordinary stateless Qwen3-ASR request over all audio
-in the active segment. After the first two refreshes, the server rolls five
-tokens back from the prior hypothesis and uses the retained text as the next
-prompt prefix. No decoder KV cache or worker affinity is retained. Segments are
-also finalized at the configured `audio_chunking.max_audio_clip_s` boundary
-(30 seconds by default).
+`decode_interval_ms` is how much new audio arrives between partial decodes. It defaults to 2000 ms, must be at least 200 ms, and `null` restores the default. Like `language` and `turn_detection`, it can change only while no uncommitted audio is buffered; with server VAD that means before the first audio packet.
+
+Each periodic decode is an ordinary stateless Qwen3-ASR request over all audio in the active segment. After the first two refreshes, the server rolls five tokens back from the prior hypothesis and uses the retained text as the next prompt prefix. No decoder KV cache or worker affinity is retained. Segments are also finalized at the configured `audio_chunking.max_audio_clip_s` boundary (30 seconds by default).
 
 Partial results are full replacements, not append-only deltas:
 
@@ -276,52 +128,103 @@ Partial results are full replacements, not append-only deltas:
   "audio_start_ms": 0,
   "audio_end_ms": 2000,
   "text": "hello wor",
-  "is_final": false
+  "is_final": false,
+  "language": "English"
 }
 ```
 
-A later event for the same `segment_id` replaces this text. `audio_start_ms`
-and `audio_end_ms` are the span of input audio the text was decoded from.
-A partial can trail the audio already sent, since audio that arrives while it
-decodes is left to the next partial. `audio_start_ms` stays fixed for the
-segment, including segments opened by the 30 second boundary, which have no
-`input_audio_buffer.speech_started` event. An event with
-`is_final=true` is immutable. `transcription.completed` contains the joined
-text from all final segments.
+A later event for the same `segment_id` replaces this text. `audio_start_ms` and `audio_end_ms` are the span of input audio the text was decoded from. A partial can trail the audio already sent, since audio that arrives while it decodes is left to the next partial. `audio_start_ms` stays fixed for the segment, including segments opened by the 30 second boundary, which have no `input_audio_buffer.speech_started` event. An event with `is_final=true` is immutable. `transcription.completed` contains the joined text from all final segments.
 
-Append events are not idempotent. After a transport failure, reconnect and
-restart the transcription rather than retrying packets on the old session.
-Reconnecting resets uncommitted audio, partial hypotheses, VAD state, and Qwen
-rollback state.
+`language` is the language the segment was transcribed in, as Qwen3-ASR names it (for example `English`): the detected language, or the `language` hint when the session set one. `transcription.completed` carries the language of its last non-empty final segment. Both fields are `null` when the language is unknown.
+
+Append events are not idempotent. After a transport failure, reconnect and restart the transcription rather than retrying packets on the old session. Reconnecting resets uncommitted audio, partial hypotheses, VAD state, and Qwen rollback state.
+
+First convert the repository sample, which is 48 kHz, to the format required by the WebSocket endpoint:
+
+```bash
+ffmpeg -i tests/data/query_to_cars.wav -ac 1 -ar 16000 -c:a pcm_s16le query_to_cars_16k.wav
+```
+
+A minimal client appends packets containing 100 ms of audio, commits the segment, and waits for the completed transcript:
+
+```python
+import asyncio
+import base64
+import json
+import wave
+
+import websockets
+
+
+async def main() -> None:
+    async with websockets.connect(
+        "ws://localhost:8000/v1/realtime?intent=transcription"
+    ) as ws:
+        await ws.send(json.dumps({
+            "type": "session.update",
+            "session": {"language": "English"},
+        }))
+        event = json.loads(await ws.recv())
+        if event["type"] == "error":
+            raise RuntimeError(event["error"]["message"])
+        else:
+            print(event)
+
+        with wave.open("query_to_cars_16k.wav", "rb") as audio_file:
+            if (
+                audio_file.getnchannels() != 1
+                or audio_file.getframerate() != 16000
+                or audio_file.getsampwidth() != 2
+                or audio_file.getcomptype() != "NONE"
+            ):
+                raise ValueError("Expected an uncompressed mono 16 kHz PCM16 WAV file")
+            else:
+                pcm16 = audio_file.readframes(audio_file.getnframes())
+        packet_bytes = 1600 * 2
+        for start in range(0, len(pcm16), packet_bytes):
+            await ws.send(json.dumps({
+                "type": "input_audio_buffer.append",
+                "audio": base64.b64encode(pcm16[start:start + packet_bytes]).decode(),
+            }))
+
+        await ws.send(json.dumps({"type": "input_audio_buffer.commit"}))
+        await ws.send(json.dumps({"type": "transcription.done"}))
+
+        while True:
+            event = json.loads(await ws.recv())
+            if event["type"] == "error":
+                raise RuntimeError(event["error"]["message"])
+            elif event["type"] == "transcription.completed":
+                print(event["text"])
+                break
+            else:
+                pass
+
+
+asyncio.run(main())
+```
+
+Server `error` events raise `RuntimeError`, so a failed segment or rejected session update cannot silently produce a successful-looking partial transcript.
+
+The example extracts PCM frames from an uncompressed mono 16 kHz PCM16 WAV file and sends packets containing 100 ms of audio. It sends the file as fast as possible; add pacing when simulating live capture. The WebSocket endpoint does not resample audio, so convert other input formats before sending them.
 
 ## Request Parameters
 
-| Parameter | Type | Default | Description |
-|---|---|---|---|
-| `file` | file | required | Audio file uploaded as multipart form data |
-| `model` | string | server default | Model identifier |
-| `language` | string | none | Optional language hint as a supported code or canonical name (case-insensitive); omit it for automatic detection |
-| `prompt` | string | none | Vocabulary biasing: terms likely to appear in the audio, such as names and jargon. See the note below the table |
-| `response_format` | string | `json` | `json`, `verbose_json`, or `text` |
-| `temperature` | float | `0` | Sampling temperature; `0` uses greedy decoding |
-| `max_new_tokens` | integer | server stage limit | Per-request generation-token limit |
-| `stream` | boolean | `false` | Return SSE transcript deltas; supports `json` or `text` response format |
+The endpoint accepts the shared ASR request fields (`file`, `model`, `language`, `response_format`, `temperature`, `stream`) described in [ASR Model Usage](../basic_usage/asr.md#request-parameters). Qwen3-ASR also accepts:
 
-Biasing raises the model's preference for the supplied terms. It does not
-force them: a term the audio does not contain will not be inserted, and an
-irrelevant list biases the model toward words that were never spoken, which
-hurts accuracy. A short, relevant list works best — in testing, accuracy
-stopped improving past roughly 20 terms, while latency kept growing because
-the text is prefilled with every request.
+| Field | Default | Usage |
+|---|---|---|
+| `prompt` | None | Vocabulary biasing; see below |
+| `repetition_penalty` | `1.0` | Range `(0, 2]`; values above `1` discourage repeats but can reduce accuracy on clean audio. Keep the default unless repetition occurs. See [DFlash](#dflash-speculative-decoding) for platform restrictions. |
+| `max_new_tokens` | Stage limit | Per-request generation cap |
 
-`verbose_json` uses the model adapter's verbose response schema and includes
-duration-based usage (rounded-up audio seconds) when duration probing succeeds.
+### Prompt and Vocabulary Biasing
+
+`prompt` raises the model's preference for supplied terms without guaranteeing them. An irrelevant list can introduce words that were not spoken. Use a short, relevant list; testing found little accuracy improvement beyond roughly 20 terms, while latency continued to grow because the prompt is prefilled with every request.
 
 ### Language Hints
 
-When `language` is omitted, Qwen3-ASR detects the spoken language before
-transcribing. Set an explicit hint when the language is known or automatic
-detection is unreliable for short or ambiguous audio.
+When `language` is omitted, Qwen3-ASR detects the spoken language before transcribing. Set an explicit hint when the language is known or automatic detection is unreliable for short or ambiguous audio.
 
 Qwen3-ASR accepts the following 30 explicit language codes and their canonical names:
 
@@ -331,85 +234,132 @@ Qwen3-ASR accepts the following 30 explicit language codes and their canonical n
 | `de`, `el`, `hi`, `hu`, `id`, `it`, `ja`, `ko`, `mk`, `ms` | German, Greek, Hindi, Hungarian, Indonesian, Italian, Japanese, Korean, Macedonian, Malay |
 | `fa`, `pl`, `pt`, `ro`, `ru`, `es`, `sv`, `th`, `tr`, `vi` | Persian, Polish, Portuguese, Romanian, Russian, Spanish, Swedish, Thai, Turkish, Vietnamese |
 
-For example, `language=es` and `language=Spanish` both force the prompt suffix
-`language Spanish<asr_text>`. The legacy `cn` and regional `zh-*` spellings are
-also accepted as Chinese. Unsupported language hints return HTTP 400 instead of
-silently falling back to English.
+For example, `language=es` and `language=Spanish` both force the prompt suffix `language Spanish<asr_text>`. The legacy `cn` and regional `zh-*` spellings are also accepted as Chinese. Unsupported language hints return HTTP 400 instead of silently falling back to English.
 
-The model also has ASR coverage for 22 Chinese dialects, but those dialect names
-are not supported as forced `language` hints; use `Chinese`/`zh` for them.
+The model also has ASR coverage for 22 Chinese dialects, but those dialect names are not supported as forced `language` hints; use `Chinese`/`zh` for them.
 
 ## Long Audio
 
-The current Qwen3-ASR model accepts at most 1,200 seconds of audio in one
-request, so we transcribe longer uploads in chunks: we split the audio, run
-each chunk as its own engine request, and join the transcripts back in
-order. The behavior follows two kinds of values.
+For non-streaming uploads, audio longer than `audio_chunking.max_audio_clip_s` is split into chunks, which are transcribed separately and joined in order. The default chunk length is 30 seconds, below the model's native 1,200-second single-request limit.
 
-The scheduling policy is yours to tune, with dotted flags or the matching
-YAML keys:
-
-| Name | Default | Meaning |
+| Setting | Default | Purpose |
 |---|---|---|
-| `--audio_chunking.max_audio_clip_s` | `30` | Longest clip we send to the engine in one request, and therefore the chunk length. It sits well below the model's native 1,200s on purpose: shorter chunks batch better, and the output-token budget scales with clip length on its own. Capped at the native clip limit. |
-| `--audio_chunking.max_concurrent_chunks` | `8` | How many chunks of one request run in the engine at once. A per-request cap so one long upload can't crowd out everyone else's requests. |
-| `--audio_chunking.max_total_audio_s` | `3600` | Upper limit on one upload; you get HTTP 400 above it. It bounds a single decoded waveform, not the total across uploads; that is the next knob's job. |
-| `--audio_chunking.max_concurrent_long_audio_requests` | `max_running_requests // (2 × max_concurrent_chunks)`, at least 1; `4` with the stock defaults | How many long uploads the server admits at once. A long upload past the cap gets HTTP 503 instead of queueing; short uploads are never gated. The slot is taken before the upload is decoded and returned when its chunks are done. |
+| `audio_chunking.max_audio_clip_s` | `30` | Chunk length in seconds; capped at the native clip limit |
+| `audio_chunking.max_concurrent_chunks` | `8` | Concurrent chunks per upload |
+| `audio_chunking.max_total_audio_s` | `3600` | Upload limit in seconds; longer uploads return HTTP 400 |
+| `audio_chunking.max_concurrent_long_audio_requests` | Derived from engine capacity; `4` with stock defaults | Admitted long uploads; excess requests return HTTP 503 |
 
-The last knob is the aggregate guard. Each admitted upload holds its decoded
-waveform (float32 at 16 kHz, about 230 MB for an hour) and drives up to
-`max_concurrent_chunks` engine requests, so:
+Set these values with dotted CLI flags or matching YAML keys. Torch MPS caps the whole upload at 60 seconds. `stream=true` cannot use chunking; see [Known Limitations](#known-limitations). If duration probing fails for an unusual audio format, the server uses the non-chunked path.
 
-- decoded waveforms held at once are at most
-  `max_concurrent_long_audio_requests × max_total_audio_s × 16000 × 4` bytes
-  (decoding itself has transient peaks above that);
-- engine slots long audio can take together are at most
-  `max_concurrent_long_audio_requests × max_concurrent_chunks`.
+For the shared behavior, see [ASR Model Usage](../basic_usage/asr.md#long-audio). For capacity planning, model properties, and encoder-graph memory costs, see [Long-audio capacity](../developer_reference/qwen3_asr_concurrency_profile.md#long-audio-capacity).
 
-The default keeps that product at half of `--asr.engine.max_running_requests`
-so short requests always have slots left. Setting the knob explicitly to a
-value whose product reaches `max_running_requests` logs a warning at startup:
-it is not an error, since extra chunks only queue in the engine, but short
-requests then wait behind long audio whenever it is saturated. Raising
-`max_running_requests` instead also resizes CUDA graph capture, so treat it
-as the GPU capacity knob and this one as the long-audio share of it.
+## Known Limitations
 
-The model properties are ClassVars on `Qwen3ASRPipelineConfig`; no
-configuration path reaches them:
+The limits shared with the other ASR models are listed in [ASR Model Usage](../basic_usage/asr.md#known-limitations). Qwen3-ASR adds:
 
-| Name | Value | Meaning |
-|---|---|---|
-| `allow_audio_chunking` | `true` | Qwen3-ASR transcribes an isolated chunk correctly, so chunking is on. |
-| `max_native_clip_s` | `1200` | Longest clip the model takes as one request (its native limit). Streaming cannot chunk, so this is the streaming cutoff; the Torch MPS compatibility path resolves it to its qualified 60-second cap. |
-| `min_tail_s` | `0.5` | Shortest final chunk worth transcribing; if the tail would be shorter, we move the previous cut earlier to absorb it. This matches the model's own minimum input length. |
+- The Torch MPS path caps both native and whole-upload requests at 60 seconds,
+  rejects longer audio, and provides no token logprobs or sampling controls
+  beyond `repetition_penalty`.
+- Streaming requests cannot chunk and run as one engine request, bounded by
+  `max_native_clip_s` (1,200 s) on CUDA and 60 seconds on Torch MPS. Use
+  `stream=false` for longer uploads.
 
-Note: Raising `audio_chunking.max_audio_clip_s` also resizes the encoder CUDA-graph bucket
-ladder, which is derived from the chunk length: a longer chunk means more and
-larger captured graphs, and their static buffers stay resident for the life of
-the server (roughly 6.6 KB per token of ladder ceiling; at 1,200s the ceiling
-is 124,800 tokens). Budget for that when you raise the flag on small GPUs.
+## Platform Configuration
 
-Behavior notes:
+<a id="ascend-npu-graph-execution"></a>
 
-- **`verbose_json` returns one segment per chunk** with the chunk's real
-  start/end timestamps -- chunk-level granularity, not word-level (Qwen3-ASR
-  does not emit word timestamps).
-- A few unusual audio formats may not expose a readable duration; we fall
-  back to the non-chunked path for those uploads.
-- Streamed responses (`stream=true`) do not support chunking yet; a stream
-  request runs as one engine request. MLX and CUDA accept audio up to the
-  model-native `max_native_clip_s` (1,200s), while Torch MPS accepts up to its
-  qualified 60-second cap and returns HTTP 400 above that -- use `stream=false`
-  for longer uploads.
+### Ascend NPU
+
+See [Qwen3-ASR graph execution on Ascend NPU](../other_platforms/installation_npu.md#qwen3-asr-graph-execution) for queue settings and runtime restrictions.
+
+After following the [Ascend NPU installation guide](../other_platforms/installation_npu.md), start the server with the shared example.
+
+```bash
+sgl-omni serve --config examples/configs/qwen3_asr_ascend910.yaml --port 8000
+```
+
+The example defaults to Qwen3-ASR-1.7B. To use 0.6B, add `--model-path Qwen/Qwen3-ASR-0.6B`. For a local checkpoint, pass its path with `--model-path` and the model identifier used in transcription requests with `--model-name`.
+
+This example uses eager LM decode and prefill to avoid truncated outputs observed in [targeted transcription checks on Ascend910_9362](https://github.com/sgl-project/sglang-omni/pull/3199#discussion_r4510634009), while retaining the default encoder graphs.
+
+DFlash has its own validated NPU examples on the same queue setup. NPU DFlash supports only greedy decoding (`temperature=0`): requests with a nonzero temperature are rejected because NPU verification uses argmax. NPU DFlash does not apply `repetition_penalty`: a value other than `1.0` returns HTTP 400. Serve without a draft to use the penalty; per-request plain fallback currently requires CUDA. For one Ascend device, use the BF16 eager example, which uses the same pinned draft that CUDA serves by default and sets `enable_async_decode: false` to retain the validated greedy, synchronous configuration:
+
+```bash
+sgl-omni serve --config examples/configs/qwen3_asr_1_7b_dflash_npu.yaml --port 8000
+```
+
+To enable draft and target verification decode graphs, select `examples/configs/qwen3_asr_1_7b_dflash_npu_graph.yaml` instead. Its request buckets are one and two; prefill and encoder remain eager, and Torch Compile stays disabled. Keep `SGLANG_DFLASH_EAGER_DRAFT_SAMPLER` unset or `0` to capture the reduced-vocabulary draft head. These buckets describe the validated example, not a platform concurrency limit or an optimal performance setting.
+
+Both NPU examples explicitly select `ascend` for target and draft attention. Direct factory callers must supply the same engine overrides and `enable_encoder_cuda_graph=False`. Keep effective `context_length`, including the audio/text prefix and verification reserve, within the pinned causal draft's 32768-token attention window; a larger output budget or context override can exceed it. For offline serving, pass local snapshots with `--model-path` and `--asr.engine.speculative_draft_model_path`. Overlap, realtime, TP>1, quantization and longer contexts remain outside this validation.
+
+<a id="apple-silicon-torch-mps"></a>
+
+### Apple Silicon
+
+Qwen3-ASR runs on Apple Silicon through a Torch/MPS compatibility path. Install with the [Apple Silicon installer](../other_platforms/installation_apple_silicon.md) and follow its environment-activation and `DYLD_LIBRARY_PATH` steps; TorchCodec needs Homebrew's keg-only FFmpeg libraries on the path before the server starts.
+
+Pass an official PyTorch checkpoint such as `Qwen/Qwen3-ASR-0.6B`. The path uses one device (`tp_size=1`), greedy decoding, and the eager `torch_native`/`sdpa` profile:
+
+```bash
+export DYLD_LIBRARY_PATH="$(brew --prefix ffmpeg@7)/lib${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}"
+
+sgl-omni serve \
+  --model-path Qwen/Qwen3-ASR-0.6B \
+  --model-name Qwen/Qwen3-ASR-0.6B \
+  --asr.engine.max_running_requests 1 \
+  --port 8000
+```
+
+Radix caching, chunked prefill, and CUDA graphs are not used by this path. The HTTP and SSE transcription interfaces above are the same as on CUDA; `stream=true` provides pseudo-streaming transcript deltas as tokens are decoded. The Apple path applies `repetition_penalty` but does not provide other sampling penalties or token logprobs yet.
+
+The initial Torch MPS profile is bounded to a 2,048-token KV budget, uses `audio_chunking.max_audio_clip_s` for non-streaming chunks (30 seconds by default), and caps native/whole-upload requests at 60 seconds. Values above that qualified limit are rejected.
+
+## DFlash speculative decoding
+
+On one CUDA GPU, Qwen3-ASR-1.7B serves with its DFlash draft, [`wilsonzheng0327/Qwen3-ASR-1.7B-dflash`](https://huggingface.co/wilsonzheng0327/Qwen3-ASR-1.7B-dflash), by default, at the revision `sglang_omni/speculative/draft_registry.py` pins. This holds when the model path that launches, from `--model-path` or a config file, is `Qwen/Qwen3-ASR-1.7B`, with or without an `@<revision>` pin, or a Hugging Face cache snapshot of it, such as `${MODEL_PATH}` above. The 1.7B default does not apply on other platforms, to a stage with `tp_size` above 1, to another checkpoint, or to a copy outside the Hugging Face cache. Qwen3-ASR-0.6B remains off by default and has the opt-in profile below. The RTX 4090 and RTX 5090 profiles above turn the 1.7B draft off, since they were validated without it.
+
+Qwen3-ASR-0.6B can opt in to its pinned Apache-2.0 DFlash draft with the memory-conservative RTX 3090 profile:
+
+```bash
+sgl-omni serve \
+  --config examples/configs/qwen3_asr_0_6b_dflash_rtx3090.yaml \
+  --port 8000
+```
+
+The registry pins [`wilsonzheng0327/Qwen3-ASR-0.6B-dflash`](https://huggingface.co/wilsonzheng0327/Qwen3-ASR-0.6B-dflash) at `fbf0ce97e3b76d8cd9f3da1791a8872c3d4c3a45`; an ordinary `--model-path Qwen/Qwen3-ASR-0.6B` launch stays on plain decoding. The profile uses BF16, caps running requests at 16 and gives the stage a 0.65 static memory fraction. Add `--asr.engine.disable_speculative_decoding true` to the command above for the same profile without its draft.
+
+On CUDA, DFlash supports sampling temperatures and applies `repetition_penalty` during target verification. The draft does not see the penalty, so stronger penalties can lower acceptance. CUDA realtime sessions use the draft too. Ascend NPU uses separate opt-in examples, supports greedy decoding only, and rejects non-default repetition penalties; see [Ascend NPU](#ascend-npu).
+
+On CUDA with the draft, async decode defaults to batches of at least two requests; a single request decodes synchronously. Set `--asr.factory.enable_async_decode false` for synchronous scheduling, or `--asr.factory.async_decode_min_batch_size 1` to overlap every batch. Draft weights and KV cache share the stage memory budget. Benchmark your workload: speedups vary with GPU, concurrency, and prefix-cache use, and high concurrency can reduce throughput. See the [DFlash benchmark report](../developer_reference/qwen3_asr_dflash_benchmarks.md) for measured results and test conditions.
+
+To serve without the draft:
+
+```bash
+sgl-omni serve \
+  --model-path Qwen/Qwen3-ASR-1.7B \
+  --asr.engine.disable_speculative_decoding true \
+  --port 8000
+```
+
+Send the form field `return_spec_tokens_details=true` to get `sglext.spec_tokens_details` (`spec_accept_length`, `spec_accept_rate`, the draft counts and the per-verify histogram) on `json` and `verbose_json` responses and on the streamed `transcript.text.done` event. Audio long enough to be transcribed in chunks returns none. `spec_accept_rate` and `spec_num_proposed_drafts` are left out when no drafts were proposed or the draft width is adaptive.
+
+### Per-request plain fallback
+
+Set `asr.factory.enable_plain_fallback` to route requests that DFlash cannot serve through ordinary decoding: requests that fit the target context but leave too little room for draft KV. CUDA already applies `repetition_penalty` during DFlash verification; this fallback does not enable that parameter on NPU.
+
+```bash
+sgl-omni serve \
+  --config examples/configs/qwen3_asr_1_7b_plain_fallback.yaml \
+  --port 8000
+```
+
+This option requires synchronous DFlash on one CUDA GPU, with prefill CUDA graphs, mixed chunks, and DP attention disabled. Decode CUDA graphs and radix caching can stay enabled. Both paths share the target model and KV pool, and each path caches its prefixes separately.
+
+When both paths have work, the scheduler gives speculative batches one to two turns per plain turn, according to their live request counts. This reduces the cost of sparse fallback traffic on speculative requests, but increases latency for plain requests. The two-turn cap prevents plain requests from starving; it does not bound wall-clock waiting time because forward durations vary. Fallback requires synchronous decoding, while Qwen3-ASR DFlash on its own overlaps draft execution by default from 2 decoding requests, so even 0% fallback can cost throughput relative to the default DFlash server. Benchmark both request cohorts before enabling this option.
 
 ## Benchmarking
 
-Use `benchmarks/eval/benchmark_asr_seedtts.py` to sweep ASR concurrency on
-SeedTTS reference audio through `/v1/audio/transcriptions`. It defaults to
-`--model-path Qwen/Qwen3-ASR-1.7B`; the shared request and metric logic lives in
-`benchmarks.tasks.asr` and also supports Fun-ASR through `--model-path`.
-The report includes RTF (processing time divided by audio duration) and RTFx
-(successful input-audio seconds divided by wall-clock seconds).
+The benchmark entry point, its metric definitions, and the flags shared by all ASR checkpoints are documented in [ASR Model Usage](../basic_usage/asr.md#benchmarking). The command below pins a Qwen3-ASR-1.7B checkpoint and dataset revision for this example. Individual benchmark reports record their own model, draft, and runtime revisions.
 
 ```bash
 sgl-omni serve \
@@ -428,80 +378,19 @@ python -m benchmarks.eval.benchmark_asr_seedtts \
   --repeats 3 --warmup
 ```
 
-The result JSON includes the applied dataset revision, declared model revision,
-an effective evaluation-input content hash, normalization, repository and
-dependency fingerprints, complete sample counts, and latency/RTF/throughput.
-When local NVML and `psutil` sampling are available, it also includes CPU use,
-power, and peak/steady GPU memory. Pass each server GPU PID reported by NVML via
-`--gpu-process-pid`; without explicit PIDs, process-specific metrics remain
-unavailable rather than including unrelated workloads on the same GPU. In a
-Docker container, use the host PID namespace (`--pid=host`) to collect process
-CPU metrics. Unavailable metrics and monitor errors remain explicit. Optional
-server settings and an exact launch command can be declared with the benchmark's
-provenance flags.
+Result fields, GPU sampling, and the provenance flags are documented in [ASR Model Usage](../basic_usage/asr.md#benchmarking) and the [ASR benchmark runbook](../developer_reference/asr_bench.md).
 
-The ASR CI gate runs the selected ASR CI model preset on this same benchmark
-entry point (`tests/test_model/test_asr_ci_seedtts.py`). Qwen3-ASR remains
-the transcriber for the TTS and talker WER stages.
-
-For the current-main concurrency baseline, the fixed-baseline comparison, and
-the per-stage bottleneck decomposition (issue #1324), see
-[Qwen3-ASR concurrency profile](../developer_reference/qwen3_asr_concurrency_profile.md).
-The benchmark's `--profile-events`, `--sample-util`, `--save-raw-dir`, and
-`--fingerprint` flags capture the telemetry that report uses.
+For the current-main concurrency baseline, the fixed-baseline comparison, and the per-stage bottleneck decomposition (issue #1324), see [Qwen3-ASR concurrency profile](../developer_reference/qwen3_asr_concurrency_profile.md). The benchmark's `--profile-events`, `--sample-util`, `--save-raw-dir`, and `--fingerprint` flags capture the telemetry that report uses.
 
 ## Concurrency tuning
 
-The request-build, admission, and CUDA-graph policy defaults come from a
-measured sweep (issue #1324 Q-PR5): `request_build_max_workers` {2, 4, 8} ×
-`request_build_max_pending` {16, 32, 64} × `max_running_requests` {16, 32, 64}
-with matching CUDA-graph coverage, each configuration a full SeedTTS EN
-concurrency sweep (1–64, three repeats plus warmup) on one 141 GB GPU with the
-pre-LM encoder enabled and its embedding cache disabled (unique-input regime).
-Requests/s by client concurrency:
+The stock request-build settings are 8 workers and 32 pending requests; the default engine running cap is 64. GPU profiles can lower this cap to fit their memory budget. Start with a validated profile, then measure throughput, latency, and rejected requests at your expected concurrency before raising capacity.
 
-| config (workers/pending/running) | c=8 | c=16 | c=32 | c=64 | shed at c=64 |
-|---|---:|---:|---:|---:|---:|
-| 2 / 16 / 32 | 39.1 | 47.5 | 52.3 | 51.0 | 704/3264 |
-| 4 / 16 / 32 | 47.6 | 60.3 | 70.4 | 55.4 | 301/3264 |
-| 8 / 16 / 32 | 48.5 | 75.6 | 89.7 | 64.6 | 173/3264 |
-| 8 / 16 / 16 | 57.6 | 75.4 | 42.2 | 46.7 | 250/3264 |
-| 8 / 32 / 32 | 57.7 | 76.5 | 87.1 | 65.1 | 0 |
-| 8 / 64 / 32 | 55.2 | 76.6 | 87.9 | 64.7 | 0 |
-| **8 / 32 / 64 (default)** | 57.4 | 77.0 | 90.2 | 96.8 | 0 |
-| 8 / 64 / 64 | 57.0 | 74.3 | 88.8 | 100.3 | 0 |
-
-Reading, and the resulting defaults:
-
-- **Build workers scale monotonically to 8** at every concurrency ≥ 8 and cost
-  nothing at concurrency 1 (0.099–0.101 s mean everywhere), so 8 is the
-  default. Those workers do CPU request construction (decode audio,
-  optional mel FFT) and submit encoder work asynchronously. When no extra
-  builds are queued, the request builder waits for encode and returns a
-  ready request like the sync path; when pending+backlog exceeds the
-  worker pool, it returns a deferred admission so workers can pull the
-  backlog. A cache hit still skips mel extraction entirely.
-- **Pending 16 → 32 removes all concurrency-64 shedding** and lifts
-  concurrency-8 throughput ~19 %; 64 adds nothing further. 32 is the default.
-- **`max_running_requests` 16 collapses concurrency 32** (queue-bound) with no
-  light-load latency benefit, so there is no latency-first case for lowering
-  it. The default is 64 because it unlocks the concurrency-64 regime (+~50 %
-  requests/s, zero shedding), at the price of larger CUDA-graph and KV memory.
-  On memory-constrained GPUs, use the memory-conservative override:
+`--asr.engine.max_running_requests` controls engine capacity and affects CUDA-graph and KV memory. The long-upload admission limit controls how much of that capacity long audio may occupy. For memory-constrained GPUs without a dedicated profile, the earlier sweep used this override:
 
 ```bash
 sgl-omni serve --model-path Qwen/Qwen3-ASR-1.7B \
   --asr.engine.max_running_requests 32
 ```
 
-- Corpus WER stayed 0.0122 for every configuration at every level.
-
-## Known Limitations
-
-- The HTTP endpoint accepts one uploaded file per request. Live PCM uses
-  `/v1/realtime?intent=transcription` and requires `--enable-realtime`.
-- Non-streaming uploads up to `max_total_audio_s` (default one hour) are
-  transcribed in full via chunking; see Long Audio above. Streaming requests
-  are limited to `max_native_clip_s` (1,200s) on MLX/CUDA; Torch MPS caps both
-  native and whole-upload requests at 60 seconds.
-- Audio is resampled to 16 kHz before transcription.
+Async decode is enabled by default. Set `--asr.factory.enable_async_decode false` to compare synchronous execution. See [Scheduling defaults](../developer_reference/qwen3_asr_concurrency_profile.md#scheduling-defaults) for prefill coalescing and the [historical capacity sweep](../developer_reference/qwen3_asr_concurrency_profile.md#capacity-sweep) for the evidence behind the defaults. These results are specific to their recorded hardware and workload.
