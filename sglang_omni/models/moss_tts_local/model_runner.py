@@ -580,22 +580,6 @@ class MossTTSLocalModelRunner(ModelRunner):
         penalized = torch.where(logits < 0, logits * penalties, logits / penalties)
         logits.copy_(torch.where(active, penalized, logits))
 
-    @staticmethod
-    def is_chunked_request(sched_req: SchedulerRequest) -> bool:
-        try:
-            req = sched_req.data.req
-        except AttributeError:
-            return False
-        if req is None:
-            return False
-        else:
-            pass
-        try:
-            middle_chunks = req.inflight_middle_chunks
-        except AttributeError:
-            return False
-        return int(middle_chunks) > 0
-
     def finalize_skip_rids(self, scheduler_output: SchedulerOutput) -> set[str]:
         """Non-final chunked-prefill rows must not advance ``generation_steps``.
 

@@ -1472,12 +1472,31 @@ class ModelRunner(Generic[RequestDataInput]):
             pass
         for row_idx, sched_req in enumerate(requests):
             data = sched_req.data
-            if data.return_logprob:
+            # note (wilsonzheng0327): a middle prefill chunk samples a token the scheduler
+            # never commits, so its logprob would leave one more logprob than tokens.
+            if data.return_logprob and not self.is_chunked_request(sched_req):
                 data.output_token_logprobs.append(
                     [logprobs[row_idx], token_ids[row_idx]]
                 )
             else:
                 pass
+
+    @staticmethod
+    def is_chunked_request(sched_req: SchedulerRequest) -> bool:
+        """Whether this row is a prefill chunk before the request's last one."""
+        try:
+            req = sched_req.data.req
+        except AttributeError:
+            return False
+        if req is None:
+            return False
+        else:
+            pass
+        try:
+            middle_chunks = req.inflight_middle_chunks
+        except AttributeError:
+            return False
+        return int(middle_chunks) > 0
 
     @staticmethod
     def req_is_retracted(req: Req) -> bool:
