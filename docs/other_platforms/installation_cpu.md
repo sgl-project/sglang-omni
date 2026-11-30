@@ -143,9 +143,12 @@ there are more processes than nodes and two workers end up on the same node.
 reports:
 
 ```bash
-# one node per stage; a tp_size=2 stage takes two nodes joined by '+'
-SGLANG_OMNI_CPU_NUMA_MAP="thinker=0+1,talker=2" \
+# one node per stage
+SGLANG_OMNI_CPU_NUMA_MAP="thinker=0,talker=2" \
 SGLANG_USE_CPU_ENGINE=1 sgl-omni serve --model-path <model> --port 8000
+
+# a stage with tp_size=2 takes two nodes joined by '+', one per tensor-parallel rank
+SGLANG_OMNI_CPU_NUMA_MAP="thinker=0+1,talker=2"
 ```
 
 Nodes named in the map are reserved, so other workers avoid them while free
