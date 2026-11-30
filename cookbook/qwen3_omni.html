@@ -967,6 +967,7 @@ sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\<
 <span class="w">  </span>--thinker.engine.speculative_algorithm<span class="w"> </span>DFLASH<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--thinker.engine.speculative_draft_model_path<span class="w"> </span>yuekai/qwen3_omni_30b_a3b_instruct_dflash_block8<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--thinker.engine.speculative_num_draft_tokens<span class="w"> </span><span class="m">8</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--preprocessing.factory.max_concurrency<span class="w"> </span><span class="m">4</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
 
 <span class="c1"># EAGLE3: a 3-step chain</span>
@@ -985,12 +986,75 @@ sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\<
 <li><p><strong>Acceptance statistics.</strong> Set <code class="docutils literal notranslate"><span class="pre">return_spec_tokens_details:</span> <span class="pre">true</span></code> to include thinker draft statistics in <code class="docutils literal notranslate"><span class="pre">sglext.spec_tokens_details</span></code>.</p></li>
 <li><p><strong>Context.</strong> These drafts have an 8,192-token context; the prompt, output budget, and speculative reservations must fit. Set <code class="docutils literal notranslate"><span class="pre">--preprocessing.factory.max_seq_len</span> <span class="pre">8192</span></code> to reject oversized prompts early.</p></li>
 <li><p><strong>Sampling.</strong> On CUDA, DFlash applies <code class="docutils literal notranslate"><span class="pre">repetition_penalty</span></code> exactly as decoding without the draft does; under EAGLE3 use <code class="docutils literal notranslate"><span class="pre">repetition_penalty=1</span></code>. Use <code class="docutils literal notranslate"><span class="pre">frequency_penalty=0</span></code> and <code class="docutils literal notranslate"><span class="pre">presence_penalty=0</span></code>. A sampled request also needs <code class="docutils literal notranslate"><span class="pre">min_p=0</span></code>; a greedy request keeps <code class="docutils literal notranslate"><span class="pre">min_p</span></code>. Disable logprobs and <code class="docutils literal notranslate"><span class="pre">return_hidden_states</span></code>. For <code class="docutils literal notranslate"><span class="pre">/generate</span></code>, set <code class="docutils literal notranslate"><span class="pre">return_logprob:</span> <span class="pre">false</span></code>.</p></li>
-<li><p><strong>Scheduling.</strong> Speculative decoding is synchronous by default. Add <code class="docutils literal notranslate"><span class="pre">--thinker.factory.enable_async_decode</span> <span class="pre">true</span></code> to overlap work. With <code class="docutils literal notranslate"><span class="pre">--thinker.factory.async_decode_min_batch_size</span></code> set above 1, a decode batch smaller than it, or a prefill after which fewer requests than it are decoding, has its result processed before the next batch is chosen; other batches overlap. Mixed prefill/decode batches (<code class="docutils literal notranslate"><span class="pre">enable_mixed_chunk=true</span></code>) and weight updates are unsupported with a draft.</p></li>
-<li><p><strong>Overlap trade-offs.</strong> Overlap can improve decode throughput, but prefill-heavy workloads or short outputs may have higher TTFT and lower throughput.</p></li>
+<li><p><strong>Scheduling.</strong> With the DFlash draft, a request server overlaps each verify round with host work by default. Add <code class="docutils literal notranslate"><span class="pre">--thinker.factory.enable_async_decode</span> <span class="pre">false</span></code> to run the synchronous verify loop instead. EAGLE3 and the session profile are synchronous by default; add <code class="docutils literal notranslate"><span class="pre">--thinker.factory.enable_async_decode</span> <span class="pre">true</span></code> to overlap EAGLE3. With <code class="docutils literal notranslate"><span class="pre">--thinker.factory.async_decode_min_batch_size</span></code> set above 1, a decode batch smaller than it has its result processed before the next batch is chosen; larger decode batches overlap. Mixed prefill/decode batches (<code class="docutils literal notranslate"><span class="pre">enable_mixed_chunk=true</span></code>) and weight updates are unsupported with a draft.</p></li>
+<li><p><strong>Prefill drain.</strong> With overlap, the scheduler processes every prefill’s result before it chooses the next batch by default, so a new request’s first text token does not wait for the verify round launched after its prefill. Decode rounds still overlap. <code class="docutils literal notranslate"><span class="pre">--thinker.factory.prefill_drain_below_batch_size</span> <span class="pre">N</span></code> drains a prefill only while fewer than N requests are decoding, and values below 2 never drain. It applies only with the draft and overlap.</p></li>
+<li><p><strong>Preprocessing.</strong> The DFlash command above and <code class="docutils literal notranslate"><span class="pre">examples/configs/qwen3_omni_dflash.yaml</span></code> set <code class="docutils literal notranslate"><span class="pre">--preprocessing.factory.max_concurrency</span> <span class="pre">4</span></code>. The draft serves requests faster, so with serial preprocessing more of them wait for it, and at 16 requests first text p95 was more than 5% later than the server without a draft in every scheduling mode. With 4 on both servers, the default was within 5% at every load from 1 to 16 requests on one H200. Preprocessing stays serial by default because threaded preprocessing changes how requests are batched in the thinker, which changed greedy answers in the Video-MME CI (<a class="reference external" href="https://github.com/sgl-project/sglang-omni/pull/1958">#1958</a>); on MMMU, two serial runs already disagreed on as many answers as a serial and a threaded run.</p></li>
+<li><p><strong>Overlap trade-offs.</strong> Overlap can improve decode throughput, but prefill-heavy workloads or short outputs may have higher TTFT and lower throughput. The table below shows both on one H200.</p></li>
 <li><p><strong>Prefill boundary.</strong> Set <code class="docutils literal notranslate"><span class="pre">SGLANG_DISABLE_CONSECUTIVE_PREFILL_OVERLAP=1</span></code> before launch to process the previous prefill batch’s result before launching the next consecutive prefill batch. This can lower TTFT at a throughput cost; decode rounds still follow <code class="docutils literal notranslate"><span class="pre">async_decode_min_batch_size</span></code>.</p></li>
 <li><p><strong>Execution failure.</strong> A failure during speculative overlap stops the pipeline and fails pending requests.</p></li>
 <li><p><strong>Speech output.</strong> A request server needs <code class="docutils literal notranslate"><span class="pre">--text-only</span></code> with a draft. The session profile keeps speech output with either draft.</p></li>
 <li><p><strong>Sessions.</strong> The session profile takes either draft with synchronous decoding. The draft’s 8,192-token context bounds the whole conversation, so add <code class="docutils literal notranslate"><span class="pre">--thinker.factory.max_seq_len</span> <span class="pre">8192</span> <span class="pre">--preprocessing.factory.max_seq_len</span> <span class="pre">8192</span></code> to the session command along with the draft flags above.</p></li>
+</ul>
+<p>DFlash against the same server without a draft, on one H200 with SGLang 0.5.23, streamed text, serial preprocessing and the prefix cache off (<code class="docutils literal notranslate"><span class="pre">python</span> <span class="pre">-m</span> <span class="pre">benchmarks.eval.speculative_sweep</span></code> with <code class="docutils literal notranslate"><span class="pre">examples/configs/qwen3_omni_dflash.yaml</span></code> before it set <code class="docutils literal notranslate"><span class="pre">max_concurrency:</span> <span class="pre">4</span></code>). Each cell is the throughput ratio, then the first-text p95 difference. MMMU uses its first 200 samples and MMSU the 2,000 samples of <code class="docutils literal notranslate"><span class="pre">zhaochenyang20/mmsu-ci-2000</span></code>. Each cell is the mean of 4 runs; MMMU at 8 and 16 requests is the mean of 8 runs over two rounds. The synchronous row sets <code class="docutils literal notranslate"><span class="pre">enable_async_decode:</span> <span class="pre">false</span></code>, the overlap row <code class="docutils literal notranslate"><span class="pre">enable_async_decode:</span> <span class="pre">true</span></code>, and the default row also <code class="docutils literal notranslate"><span class="pre">prefill_drain_below_batch_size:</span> <span class="pre">4096</span></code>, which drains every prefill at these loads.</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd"><th class="head"><p>Dataset</p></th>
+<th class="head"><p>Scheduling</p></th>
+<th class="head text-right"><p>Concurrency 1</p></th>
+<th class="head text-right"><p>4</p></th>
+<th class="head text-right"><p>8</p></th>
+<th class="head text-right"><p>16</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p>MMMU</p></td>
+<td><p>Synchronous</p></td>
+<td class="text-right"><p>1.29x, -41 ms</p></td>
+<td class="text-right"><p>1.31x, -16 ms</p></td>
+<td class="text-right"><p>1.34x, +101 ms</p></td>
+<td class="text-right"><p>1.44x, +68 ms</p></td>
+</tr>
+<tr class="row-odd"><td><p>MMMU</p></td>
+<td><p>Overlap</p></td>
+<td class="text-right"><p>1.43x, +29 ms</p></td>
+<td class="text-right"><p>1.48x, +3 ms</p></td>
+<td class="text-right"><p>1.49x, +62 ms</p></td>
+<td class="text-right"><p>1.65x, +214 ms</p></td>
+</tr>
+<tr class="row-even"><td><p>MMMU</p></td>
+<td><p>Default (overlap and drain)</p></td>
+<td class="text-right"><p>1.43x, +2 ms</p></td>
+<td class="text-right"><p>1.43x, -46 ms</p></td>
+<td class="text-right"><p>1.48x, +29 ms</p></td>
+<td class="text-right"><p>1.60x, +118 ms</p></td>
+</tr>
+<tr class="row-odd"><td><p>MMSU</p></td>
+<td><p>Synchronous</p></td>
+<td class="text-right"><p>0.91x, +0 ms</p></td>
+<td class="text-right"><p>0.89x, +6 ms</p></td>
+<td class="text-right"><p>0.85x, +14 ms</p></td>
+<td class="text-right"><p>0.77x, +29 ms</p></td>
+</tr>
+<tr class="row-even"><td><p>MMSU</p></td>
+<td><p>Overlap</p></td>
+<td class="text-right"><p>0.88x, +3 ms</p></td>
+<td class="text-right"><p>0.88x, +6 ms</p></td>
+<td class="text-right"><p>0.85x, +15 ms</p></td>
+<td class="text-right"><p>0.77x, +36 ms</p></td>
+</tr>
+<tr class="row-odd"><td><p>MMSU</p></td>
+<td><p>Default (overlap and drain)</p></td>
+<td class="text-right"><p>0.86x, +1 ms</p></td>
+<td class="text-right"><p>0.86x, +2 ms</p></td>
+<td class="text-right"><p>0.84x, +14 ms</p></td>
+<td class="text-right"><p>0.76x, +30 ms</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<ul class="simple">
+<li><p><strong>MMMU.</strong> First-text differences between the three modes were within run-to-run noise: the standard deviation of per-run p95 was usually 10-80 ms, and a few single runs took 1.0-1.7 s. At 16 requests the default’s delay was beyond that noise; Preprocessing above gives the cause and the setting that removes it.</p></li>
+<li><p><strong>MMSU.</strong> The answers are short, so the draft does not pay off in any scheduling mode.</p></li>
 </ul>
 <p>On a single H20, EAGLE3 delivered lower request throughput than the no-draft baseline on both MMMU and MMSU. Use <code class="docutils literal notranslate"><span class="pre">qwen3_omni_eagle3.yaml</span></code> to benchmark EAGLE3.</p>
 <p>The shared speculative sweep supports <code class="docutils literal notranslate"><span class="pre">omni-mmmu</span></code> (image input) and <code class="docutils literal notranslate"><span class="pre">omni-mmsu</span></code> (audio input), both with streamed text output. Use <code class="docutils literal notranslate"><span class="pre">examples/configs/qwen3_omni_dflash.yaml</span></code> or <code class="docutils literal notranslate"><span class="pre">examples/configs/qwen3_omni_eagle3.yaml</span></code>; the sweep derives the matching no-draft configuration. For a small functional check:</p>
