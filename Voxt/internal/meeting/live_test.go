@@ -417,3 +417,79 @@ func TestLiveDropsWordsForSilence(t *testing.T) {
 		}
 	}
 }
+
+type fixedProbModel struct{ prob float64 }
+
+func (m *fixedProbModel) Feed([]byte) ([]float64, error) { return []float64{m.prob}, nil }
+func (m *fixedProbModel) Chunk() int                     { return 160 }
+func (m *fixedProbModel) Threshold() float64             { return 0.5 }
+func (m *fixedProbModel) Close()                         {}
+
+// #4683: with neural VAD active, long fabricated text (songwriter credits or
+// gibberish > 12 runes) during silence or noise is dropped, while real speech
+// whose partial arrives after the speaker paused is still committed.
+func TestLiveDropsLongHallucinationWhenModelHearsNoSpeech(t *testing.T) {
+	const rate = 16000
+	ctx := context.Background()
+
+	t.Run("long hallucination on noise is dropped", func(t *testing.T) {
+		fs := &liveFakeStreamer{partial: "Subtitles by the Amara.org community"}
+		var got []Segment
+		live := &Live{
+			Clock:    (&tickingClock{t: time.Unix(0, 0)}).Now,
+			Streamer: fs,
+			Req:      asr.StreamRequest{SampleRate: rate},
+			Speech:   NewSpeech(rate, &fixedProbModel{prob: 0.05}),
+			OnCommit: func(s Segment) { got = append(got, s) },
+		}
+		if err := live.Open(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if err := live.Push(ctx, speechPCM(3*time.Second, rate)); err != nil {
+			t.Fatal(err)
+		}
+		if err := live.Finish(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != 0 {
+			t.Fatalf("hallucination committed despite Silero silence: %+v", got)
+		}
+	})
+
+	t.Run("delayed partial after real speech is kept", func(t *testing.T) {
+		fs := &liveFakeStreamer{partial: " "}
+		vadStream := &fixedProbModel{prob: 0.9}
+		var got []Segment
+		live := &Live{
+			Clock:    (&tickingClock{t: time.Unix(0, 0)}).Now,
+			Streamer: fs,
+			Req:      asr.StreamRequest{SampleRate: rate},
+			Speech:   NewSpeech(rate, vadStream),
+			OnCommit: func(s Segment) { got = append(got, s) },
+		}
+		if err := live.Open(ctx); err != nil {
+			t.Fatal(err)
+		}
+		// User speaks for 1 s while ASR has not emitted a partial yet.
+		if err := live.Push(ctx, speechPCM(time.Second, rate)); err != nil {
+			t.Fatal(err)
+		}
+		// User stops; 300 ms later the slower model delivers the partial.
+		vadStream.prob = 0.05
+		if err := live.Push(ctx, silencePCM(300*time.Millisecond, rate)); err != nil {
+			t.Fatal(err)
+		}
+		fs.streams[0].mu.Lock()
+		fs.streams[0].partial = "Quiet speech that arrived after the pause."
+		fs.streams[0].mu.Unlock()
+		if err := live.Push(ctx, silencePCM(time.Second, rate)); err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != 1 || got[0].Text != "Quiet speech that arrived after the pause." {
+			t.Fatalf("delayed speech partial dropped: %+v", got)
+		}
+		if got[0].Start > 100*time.Millisecond {
+			t.Fatalf("phrase start %v shifted past the real speech", got[0].Start)
+		}
+	})
+}

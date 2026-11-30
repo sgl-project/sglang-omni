@@ -85,10 +85,12 @@ func (l *Live) Push(ctx context.Context, pcm []byte) error {
 	l.timeline += pcmDuration(pcm)
 	l.drainEvents()
 	speaking, silence := l.Speech.Push(pcm)
-	if !speaking && l.committer.Live() == "" {
+	if !speaking && l.committer.Live() == "" && !l.Speech.SpokeSince(l.committer.phraseStart) {
 		// Nothing said since the last commit: the next phrase starts after
 		// this silence, not at that commit (11-15: a reply that came 20 s
-		// later sorted before the line it answered).
+		// later sorted before the line it answered). Preserve phraseStart
+		// once speech has already occurred while a slower model's partial is
+		// still in flight.
 		l.committer.BeginPhrase(l.timeline)
 	}
 	if tail := l.committer.Live(); collapseLoops(tail) != tail {
@@ -209,10 +211,11 @@ func (l *Live) stalePartial(speaking bool) bool {
 const silenceWordsMax = 12
 
 func (l *Live) emit(seg Segment) {
-	if l.Speech != nil && !l.Speech.SpokeSince(seg.Start) && len([]rune(strings.TrimSpace(seg.Text))) <= silenceWordsMax {
+	if l.Speech != nil && !l.Speech.SpokeSince(seg.Start) && (l.Speech.HasModel() || len([]rune(strings.TrimSpace(seg.Text))) <= silenceWordsMax) {
 		// The model's words for silence ("在" on a quiet system track,
-		// 11-15): no speech since the phrase began, nothing was said.
-		// shortcut: longer text is kept, since the VAD may have missed a quiet speaker.
+		// 11-15, or fabricated credits/gibberish on noise, #4683): no speech
+		// since the phrase began, nothing was said. With energy-only fallback,
+		// longer text stays so a missed quiet speaker is not dropped.
 		return
 	}
 	seg.Source = l.Source
