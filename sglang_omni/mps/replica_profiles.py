@@ -325,6 +325,56 @@ REPLICA_PROFILES: tuple[ReplicaProfile, ...] = (
             "stages.asr.engine.max_total_tokens": 157670,
         },
     ),
+    # note (Yuanfan Chen): measured with sglang-omni d36c1c37a against the model's own config. MOSS-TTS Local and Nemotron keep each stage's B200 budget in GB and the B200 limits; Qwen3-TTS CustomVoice keeps the engine's own request limits, which beat 6 replicas at the B200 limits, and its 3 replicas split the GPU's memory.
+    ReplicaProfile(
+        config_cls="MossTTSLocalPipelineConfig",
+        model_path="OpenMOSS-Team/MOSS-TTS-Local-Transformer-v1.5",
+        gpu=H200,
+        num_replicas=4,
+        replicated_processes=("pipeline", "vocoder"),
+        settings={
+            "stages.preprocessing.gpu_memory_fraction": 0.0284,
+            "stages.tts_engine.gpu_memory_fraction": 0.1361,
+            "stages.tts_engine.engine.mem_fraction_static": 0.1248,
+            "stages.tts_engine.engine.max_running_requests": 16,
+            "stages.tts_engine.engine.max_queued_requests": 16,
+            "stages.tts_engine.engine.cuda_graph_max_bs": 32,
+            "stages.tts_engine.engine.max_total_tokens": 16384,
+            # note (Yuanfan Chen): the B200 profile's prefill backend and graph, which this measurement kept.
+            "stages.tts_engine.engine.prefill_attention_backend": "flashinfer",
+            "stages.tts_engine.engine.cuda_graph_backend_prefill": "full",
+            "stages.vocoder.gpu_memory_fraction": 0.0794,
+        },
+    ),
+    ReplicaProfile(
+        config_cls="Nemotron3_5ASRPipelineConfig",
+        model_path="nvidia/nemotron-3.5-asr-streaming-0.6b",
+        gpu=H200,
+        num_replicas=6,
+        replicated_processes=("asr",),
+        settings={
+            "stages.asr.gpu_memory_fraction": 0.0794,
+            "stages.asr.factory.max_batch_size": 16,
+            "stages.asr.factory.session_max_concurrency": 16,
+            "stages.asr.env.OMP_NUM_THREADS": "4",
+            "stages.asr.env.MKL_NUM_THREADS": "4",
+            "stages.asr.env.OPENBLAS_NUM_THREADS": "4",
+        },
+    ),
+    ReplicaProfile(
+        config_cls="Qwen3TTSPipelineConfig",
+        model_path="Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice",
+        gpu=H200,
+        num_replicas=3,
+        replicated_processes=("pipeline", "vocoder"),
+        settings={
+            "stages.tts_engine.gpu_memory_fraction": 0.2421,
+            "stages.tts_engine.engine.mem_fraction_static": 0.8865,
+            "stages.tts_engine.engine.max_total_tokens": 93217,
+            "stages.vocoder.gpu_memory_fraction": 0.0646,
+            "stages.vocoder.process": "vocoder",
+        },
+    ),
 )
 
 
