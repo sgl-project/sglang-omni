@@ -4,10 +4,10 @@ package meeting
 // (behavior.md: the transcript's correction). Once the first track's
 // final segments exist, their correction batches start while the next
 // track still transcribes; one request is in flight at a time, and the
-// correction that follows reuses the results by line text. Echo dropping
-// only removes whole mic lines, never rewrites them, so a surviving
-// line's speculative correction stays valid and a dropped line's one is
-// discarded with it.
+// correction that follows reuses the results by exact batch and store
+// index. Echo dropping only removes whole mic lines, never rewrites
+// them, so a surviving line's speculative correction stays valid and a
+// dropped line's one is discarded with it.
 
 import (
 	"context"

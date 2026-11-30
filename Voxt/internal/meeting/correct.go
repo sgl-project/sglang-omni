@@ -130,10 +130,6 @@ func speculativelyCorrected(batch []store.MeetingSegment, speculative map[string
 	return len(batch) > 0
 }
 
-func correctedLineKey(s store.MeetingSegment) string {
-	return string(s.Source) + "\x00" + s.Text
-}
-
 func correctionBatchKey(batch []store.MeetingSegment) string {
 	var key strings.Builder
 	for _, s := range batch {
