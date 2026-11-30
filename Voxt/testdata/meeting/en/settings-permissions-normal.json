@@ -57,6 +57,11 @@
         "english": "Storage disk data folder reset"
       },
       {
+        "id": "experimental",
+        "title": "Experimental",
+        "english": "Experimental sessions session shortcuts history"
+      },
+      {
         "id": "about",
         "title": "About",
         "english": "Diagnostics about version bug report"
@@ -88,6 +93,7 @@
         "status": "Unknown",
         "allowed": false,
         "known": false,
+        "tip": "macOS does not let apps read this permission. Check it in System Settings.",
         "ask": true,
         "open": true
       },
