@@ -24,6 +24,11 @@ from sglang_omni.models.nemotron3_5_asr.config import (
     Nemotron3_5ASRPipelineConfig,
     Nemotron3_5ASRStageConfig,
 )
+from sglang_omni.models.speech_avatar.node import (
+    SPEECH_VIDEO_STAGE,
+    SpeechVideoStageConfig,
+    speech_video_stage,
+)
 from sglang_omni.models.streaming_cascade.base import ComponentConfig
 from sglang_omni.models.streaming_cascade.components import COMPONENTS
 from sglang_omni.models.streaming_cascade.dialog import DialogConfig
@@ -653,10 +658,12 @@ class StreamingCascadePipelineConfig(AudioSessionPipelineConfig):
             None,
             NEMOTRON_ASR_MODEL_PATH,
         ),
+        StageGroup(lambda: [speech_video_stage()], None, None),
     )
     stage_config_types: ClassVar[dict[str, type[StageConfig]]] = {
         **AudioSessionPipelineConfig.stage_config_types,
         **Nemotron3_5ASRPipelineConfig.stage_config_types,
+        SPEECH_VIDEO_STAGE: SpeechVideoStageConfig,
     }
     timeout_s: float = Field(default=120, gt=0, allow_inf_nan=False)
     max_sessions: int = Field(default=NODE_STAGE_MAX_OPEN_SESSIONS, ge=1)
@@ -826,6 +833,9 @@ class StreamingCascadePipelineConfig(AudioSessionPipelineConfig):
     ) -> SessionPorts | None:
         if node.kind is not None:
             return self.component_graph().ports(self.unit_ms)
+        elif node.stages[0] == SPEECH_VIDEO_STAGE:
+            # Note (Junnan Li): the video port carries the frame size and chunk the stage is configured with.
+            return self.stage_named(SPEECH_VIDEO_STAGE).session_ports()
         else:
             return super().node_ports(name, node)
 

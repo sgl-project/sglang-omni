@@ -1727,6 +1727,29 @@ Declared as `turn_detection: {stages: [turn_detection], inputs: ["input:pcm16", 
 
 Declared as `asr: {stages: [asr], inputs: ["input:pcm16"]}`; runs Nemotron 3.5 streaming ASR on the GPU set by `stages.asr.gpu` (default 0) and produces the running `text` a `running_transcript` node reads.
 
+(stage-speech_video)=
+
+**Stage `speech_video`**
+
+
+Declared as `speech_video: {stages: [speech_video], inputs: ["input:pcm16", "tts:pcm_f32le", "tts:session", {kind: control, source: dialog, event: interrupt}]}` with `session_publish: {speech_video: [jpeg_frame]}`; a CPU stage that animates a talking head from the agent's reply audio and publishes it on the port `("video", "jpeg_frame", {"fps", "timeline": "input", "follows_replies": true, "reply_media_wait_ms", "chunk_ms", "width", "height"})`: one JPEG per frame at the workers' size, stamped on the Session input timeline, with the turn of the reply audio it shows; an empty payload keeps the previous picture. The user's audio is only the node's clock: while the agent is silent the node publishes empty frames as it arrives, the Session's first one carrying the worker's idle picture. A reply starts on the first frame `render_lead_ms` past the frame the node has reached, once a chunk of it and the look-ahead arrived, its turn ended, or its audio stopped arriving for `reply_quiet_ms`; its chunks render from there as soon as the audio their window reads is in, and keep rendering `tail_ms` past it. An interrupt cuts the reply at the frames the client has not shown: chunks rendered ahead from the reply's start on are taken back and the next reply starts there. `reply_media_wait_ms` is `chunk_ms + lookahead_ms + render_lead_ms`, the latest a reply's first frame is due; under the `hold` A/V sync policy the reply's audio waits for that frame at most that long.
+
+The frames come from worker services that run the model in its own environment, started beforehand, one process per worker. A worker serves the HTTP protocol of `examples/speech_avatar_workers/chunk_server.py` (`/health`, `/info`, `/idle`, `/render`) and renders one chunk at a time; it keeps no Session state, as each chunk carries its Session's state and the next one comes back with the frames, so a Session's chunks render in order on whichever worker is free. The stage waits for every worker's `/health` at start, as long as the launcher waits for a service, and fails its start when the workers' `/info` differs from one another or from the stage's `fps`, `width`, `height`, `chunk_ms` and `lookahead_ms`. A chunk whose worker fails (a 5xx answer, a broken connection, a timeout) is published as empty frames, the Session keeps its last state, and the worker takes chunks again once its `/health` answers; a Session fails when a chunk failed on as many workers in a row as the pool has. `examples/speech_avatar_workers/bench_worker.py` drives one worker with a WAV for its per-chunk time.
+
+| Option | Type | Default | Effect |
+| --- | --- | --- | --- |
+| `worker_urls` | list of strings | required | The worker services, `http://host:port` each. |
+| `speech_sample_rate_hz` | integer > 0 | required | The rate of the speech node's `pcm_f32le` audio; 24000 for `openai_speech`. |
+| `render_lead_ms` | number ≥ 0 | `chunk_ms` | How far past the frame the node has reached a reply starts, so a reply's first frame is rendered when it is due. A worker that keeps real time renders a chunk within one chunk; the workers' chunk time on their GPU starts replies sooner. |
+| `fps`, `width`, `height` | integers | 25, 512, 512 | The workers' frame rate and size, which the port advertises. |
+| `chunk_ms` | number > 0 | `200` | The workers' chunk. |
+| `lookahead_ms` | number ≥ 0 | `0` | The agent's speech past a chunk its window reads. |
+| `tail_ms` | number ≥ 0 | `0` | Chunks keep rendering this long past a reply, so the mouth settles before the picture holds. |
+| `reply_quiet_ms` | number ≥ 0 | `150` | A reply shorter than a chunk starts once its audio stopped arriving for this long, as the speech node ends a turn only once its audio played out. |
+| `sessions_per_worker` | integer ≥ 1 | `1` | Sessions the stage holds per worker: `max_open_sessions` is this times the number of workers. |
+
+To verify, run `python -m benchmarks.eval.speech_avatar_e2e` against a running profile for one conversation over `/v1/realtime` or `/v1/session`; it checks the frames' size, that each reply's frames cover its audio, that the stamps join, and with `--barge-in-s` that an interrupted reply's frames stop within two chunks. The cascade playground draws the frames in place of the orb.
+
 (compatibility-and-constraints)=
 
 ### Compatibility and Constraints
