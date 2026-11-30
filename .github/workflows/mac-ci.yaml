@@ -1,7 +1,8 @@
 name: Mac CI
 
-# Builds the native MLX runtime (sglang_omni_mlx/native) on GitHub's macOS
-# runners, then checks what the app relies on without running a model: the
+# Builds the native MLX runtime (sglang_omni_mlx/native) on the mlx-pr Mac VM
+# (the Voxt helper job runs on GitHub's macOS runners), then checks what the
+# app relies on without running a model: the
 # supervisor protocol, the transcription, speech, chat and realtime APIs (served by
 # the stub server around stand-in models) and each server's startup checks;
 # Voxt's Swift helper; and the helper's headless end-to-end tests
@@ -131,8 +132,12 @@ jobs:
     name: native runtime (build + protocol)
     needs: [preflight]
     if: needs.preflight.outputs.run_mac == 'true' && needs.preflight.outputs.run_native_runtime == 'true'
-    runs-on: macos-26
+    # A fresh 15-core VM per job: a cold MLX build takes about 2.5 min there and about 15 min on macos-26.
+    runs-on: [mlx-pr]
     timeout-minutes: 30
+    env:
+      # mlx-pr's image keeps Xcode 26.5 at the default path.
+      DEVELOPER_DIR: /Applications/Xcode.app/Contents/Developer
     steps:
       - uses: actions/checkout@v4
 
