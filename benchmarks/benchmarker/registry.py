@@ -52,6 +52,10 @@ LIBRISPEECH_DATASET_REVISION = "71cacbfb7e2354c4226d01e70d77d5fca3d04ba1"
 AsrLoader = Literal["seedtts", "stt", "longform", "transcribe_diarize"]
 # note (wilsonzheng0327): SeedTTS as text to speak with a reference clip, loaded by the TTS engine itself.
 TtsLoader = Literal["seedtts_speech"]
+# note (wilsonzheng0327): the benchmarks that generate speech: run saves audio and score rates it.
+SPEECH_FAMILIES = ("tts", "talker")
+TALKER_MAX_TOKENS = 256
+TALKER_TEMPERATURE = 0.7
 TRANSCRIBE_DIARIZE_SPLIT = "validation"
 OMNI_TIMEOUT_S = 300
 MMAU_MMAR_PROMPT = (
@@ -77,7 +81,7 @@ class DatasetSpec:
 @dataclass(frozen=True, kw_only=True)
 class Benchmark:
     id: str
-    family: Literal["asr", "omni", "tts"]
+    family: Literal["asr", "omni", "tts", "talker"]
     dataset: DatasetSpec
     concurrency: tuple[int, ...] = (1, 2, 4, 8, 16, 32, 64)
     repeats: int = 3
@@ -236,6 +240,28 @@ BENCHMARKS: dict[str, Benchmark] = {
                 concurrency=(DEFAULT_TTS_BENCHMARK_CONCURRENCY,),
                 repeats=1,
                 warmup=None,
+                monitor=False,
+            )
+            for language in ("en", "zh")
+        ),
+        # note (wilsonzheng0327): the same rows spoken by an omni model's talker through chat completions.
+        *(
+            Benchmark(
+                id=f"omni/seedtts-{language}",
+                family="talker",
+                dataset=DatasetSpec(
+                    loader="seedtts_speech",
+                    source=SEEDTTS_DATASET_ID,
+                    revision=None,
+                    split=language,
+                    language=language,
+                    fingerprint_namespace="omni-seedtts",
+                ),
+                concurrency=(DEFAULT_TTS_BENCHMARK_CONCURRENCY,),
+                repeats=1,
+                warmup=None,
+                max_tokens=TALKER_MAX_TOKENS,
+                temperature=TALKER_TEMPERATURE,
                 monitor=False,
             )
             for language in ("en", "zh")
@@ -399,7 +425,7 @@ def load_samples(benchmark: Benchmark, options: RunOptions) -> LoadedSamples:
         return load_transcribe_diarize_samples(benchmark, options)
     elif benchmark.family == "omni":
         return load_omni_understanding_samples(benchmark, options)
-    elif benchmark.family == "tts":
+    elif benchmark.family in SPEECH_FAMILIES:
         # note (wilsonzheng0327): every row is a text to speak; rows that share a reference clip are still distinct requests.
         head = (
             options.sample_offset + options.max_samples
