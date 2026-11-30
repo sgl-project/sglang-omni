@@ -274,10 +274,8 @@ class SessionGraph:
     publish: dict[str, tuple[str, ...]]
     # note (Junnan Li): Reply components may emit untimed chunks; the coordinator gives their published outputs one shared media clock.
     shared_timeline: bool = False
-    # Note (Junnan Li): The formats of the plugin output ports a node stamps on its reply's timeline; a node's pacer holds their chunks with a duration to the reply clock.
-    plugin_formats: frozenset[str] = frozenset()
-    # Note (Junnan Li): (node, format) of the published plugin streams their node stamps on the input timeline; they keep their stamps, move no clock and pass the pacer on arrival.
-    input_timed: frozenset[tuple[str, str]] = frozenset()
+    # Note (Junnan Li): (node, format) of the published plugin streams, which their node stamps on the input timeline; a shared timeline keeps their stamps and moves no clock by them.
+    plugin_streams: frozenset[tuple[str, str]] = frozenset()
 
     def __post_init__(self) -> None:
         if not self.nodes or GRAPH_INPUT in self.nodes:
@@ -330,10 +328,6 @@ class SessionGraph:
         elif not set(self.publish) <= set(self.nodes):
             raise ValueError(
                 f"publish names unknown nodes {sorted(set(self.publish) - set(self.nodes))}"
-            )
-        elif self.shared_timeline and self.plugin_formats:
-            raise ValueError(
-                f"a shared timeline has no clock for the plugin formats {sorted(self.plugin_formats)}; their nodes stamp them on the input timeline"
             )
         else:
             self.order()
