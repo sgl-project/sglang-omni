@@ -29,8 +29,9 @@ def test_create_sglang_infrastructure_runs_the_upstream_initialization_phases(
     monkeypatch.setattr(
         bootstrap,
         "describe_sglang_runtime_configuration",
-        lambda _server_args, _gpu_id: events.append("runtime_configuration")
-        or "runtime configuration",
+        lambda _server_args, _gpu_id: (
+            events.append("runtime_configuration") or "runtime configuration"
+        ),
     )
 
     class FakeRunner:
@@ -522,6 +523,7 @@ def test_create_sglang_infrastructure_fails_fast_on_arch_mismatch(
         decode_attention_backend=None,
         prefill_attention_backend=None,
         sampling_backend="pytorch",
+        speculative_algorithm=None,
     )
 
     with pytest.raises(
