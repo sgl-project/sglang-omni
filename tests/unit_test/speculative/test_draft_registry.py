@@ -587,6 +587,52 @@ def test_serve_gives_the_default_draft_only_to_a_stage_under_its_algorithm(
 
 
 @pytest.mark.parametrize(
+    ("config_cls", "extra_args", "serves_draft"),
+    [
+        ("MiniCPMOSpeechPipelineConfig", [], True),
+        ("MiniCPMOPipelineConfig", [], True),
+        ("MiniCPMODuplexPipelineConfig", ["--enable-realtime"], False),
+        (
+            "MiniCPMOPipelineConfig",
+            ["--thinker.engine.enable_mixed_chunk", "true"],
+            False,
+        ),
+    ],
+)
+def test_serve_gives_minicpm_o_its_default_draft_except_on_the_duplex_thinker(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    config_cls: str,
+    extra_args: list[str],
+    serves_draft: bool,
+) -> None:
+    """The duplex thinker's engine builder refuses a draft, and a draft refuses mixed-chunk prefill."""
+    monkeypatch.setattr(current_platform, "is_cuda", lambda: True)
+    (draft,) = [
+        draft
+        for draft in DRAFT_REGISTRY
+        if draft.model_path == "openbmb/MiniCPM-o-4_5"
+        and draft.stage == "thinker"
+        and draft.is_default_on
+    ]
+    config_path = tmp_path / "minicpm_o.yaml"
+    config_path.write_text(
+        yaml.safe_dump({"config_cls": config_cls, "model_path": draft.model_path})
+    )
+    with mock.patch("sglang_omni.cli.serve.launch_server") as launch_server:
+        result = CliRunner().invoke(
+            app, ["serve", "--config", str(config_path), *extra_args]
+        )
+    assert result.exit_code == 0, result.output
+    (launched,) = launch_server.call_args.args
+    engine_keys = engine_draft_keys(launched.stage_named("thinker").engine)
+    if serves_draft:
+        assert engine_keys == registered_keys(draft)
+    else:
+        assert engine_keys == {}
+
+
+@pytest.mark.parametrize(
     ("extra_args", "names_the_draft"),
     [([], True), (["--asr.engine.disable_speculative_decoding", "true"], False)],
 )
