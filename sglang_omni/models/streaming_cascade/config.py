@@ -45,13 +45,11 @@ from sglang_omni.proto.streams import (
     AUDIO_FORMATS,
     COMMIT,
     CONFIGURE,
-    INPUT_TIMELINE,
     INTERRUPT,
     MESSAGES,
     PCM16,
     REPLY_DELIVERED,
     REPLY_PROGRESS,
-    REPLY_TIMELINE,
     SESSION_CONTROL,
     SESSION_INPUT_SAMPLE_RATE_HZ,
     TEXT_DELTA,
@@ -744,22 +742,14 @@ class StreamingCascadePipelineConfig(AudioSessionPipelineConfig):
                     if isinstance(entry, SessionControlEdgeConfig)
                 ),
             )
-        published_ports = self.published_plugin_ports()
         return SessionGraph(
             shared_timeline=True,
             nodes=nodes,
             publish={
                 name: tuple(formats) for name, formats in self.session_publish.items()
             },
-            plugin_formats=frozenset(
-                port.format
-                for _, port in published_ports
-                if port.timeline == REPLY_TIMELINE
-            ),
-            input_timed=frozenset(
-                (name, port.format)
-                for name, port in published_ports
-                if port.timeline == INPUT_TIMELINE
+            plugin_streams=frozenset(
+                (name, port.format) for name, port in self.published_plugin_ports()
             ),
         )
 

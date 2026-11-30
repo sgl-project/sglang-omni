@@ -5,7 +5,6 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
-from typing import Literal
 
 from sglang_omni.proto.session import OutputChunk, TimedChunk
 
@@ -145,21 +144,14 @@ class ImagePort:
     format: str
 
 
-# The timeline a plugin port's node stamps its chunks on: its reply's, or the Session input's for a stream it also produces while the user speaks, such as body motion or avatar video.
-REPLY_TIMELINE = "reply"
-INPUT_TIMELINE = "input"
-PluginTimeline = Literal["reply", "input"]
-
-
 @dataclass(frozen=True)
 class PluginPort:
-    """A stream of a format neither the framework nor the realtime protocol interprets, such as PluginPort("motion", "smplx_motion", {"fps": 25}); a client renders the formats it knows by their `params`, and the Session times their chunks by `timeline`."""
+    """A stream of a format neither the framework nor the realtime protocol interprets, such as PluginPort("motion", "smplx_motion", {"fps": 25}); its node stamps the chunks on the Session input timeline, and a client renders the formats it knows by their `params`."""
 
     modality: str
     format: str
     # Note (Junnan Li): params hold any JSON value, lists included, so they stay out of the hash; equal ports still have equal params.
     params: dict[str, object] = field(default_factory=dict, hash=False)
-    timeline: PluginTimeline = REPLY_TIMELINE
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -236,5 +228,4 @@ class SessionPorts:
                 if kind not in self.turn_detection_types
             ),
             skips_screen_blocks=self.skips_screen_blocks or node.skips_screen_blocks,
-            plugin_output=tuple(dict.fromkeys(self.plugin_output + node.plugin_output)),
         )

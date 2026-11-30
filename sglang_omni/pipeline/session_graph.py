@@ -255,11 +255,9 @@ class SessionGraphRunner(CoordinatorSessions):
             inboxes={name: NodeInbox() for name in nodes},
             outputs=asyncio.Queue(maxsize=limits.max_output_chunks),
             pacers={
-                name: DeliveryPacer(
-                    self.max_output_lead_ms, asyncio.Event(), graph.plugin_formats
-                )
+                name: DeliveryPacer(self.max_output_lead_ms, asyncio.Event())
                 for name, formats in graph.publish.items()
-                if (AUDIO_FORMATS | graph.plugin_formats) & set(formats)
+                if AUDIO_FORMATS & set(formats)
             },
             client_sequences={name: {} for name in nodes},
         )
@@ -732,10 +730,10 @@ class SessionGraphRunner(CoordinatorSessions):
     def time_graph_output(
         self, graph: SessionGraphRuntime, name: str, output: OutputChunk
     ) -> OutputChunk:
-        """Timestamp published reply chunks on the graph's shared media clock; a stream node `name` stamps on the input timeline keeps its stamps and moves no clock."""
+        """Timestamp published reply chunks on the graph's shared media clock; a plugin stream of node `name` keeps its stamps and moves no clock."""
         input_end_ms = graph.modality_end_ms.get(AUDIO, 0.0)
         event = control_type(output)
-        if (name, output.format) in graph.graph.input_timed:
+        if (name, output.format) in graph.graph.plugin_streams:
             return output
         elif output.format in AUDIO_FORMATS:
             start = max(graph.output_end_ms, graph.reply_start_ms)

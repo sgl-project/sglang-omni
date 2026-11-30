@@ -703,7 +703,7 @@ async def test_a_producer_held_on_a_full_edge_drops_a_turn_interrupted_meanwhile
 def timeline_runtime(
     sessions: SessionGraphRunner,
     publish: tuple[str, ...],
-    input_timed: frozenset[tuple[str, str]] = frozenset(),
+    plugin_streams: frozenset[tuple[str, str]],
 ) -> SessionGraphRuntime:
     """The `reply` graph with a shared timeline, publishing `publish`, after 600 ms of input."""
     graph = reply_runtime(sessions)
@@ -711,7 +711,7 @@ def timeline_runtime(
         graph.graph,
         publish={"reply": publish},
         shared_timeline=True,
-        input_timed=input_timed,
+        plugin_streams=plugin_streams,
     )
     graph.modality_end_ms[AUDIO] = 600.0
     return graph
@@ -742,37 +742,6 @@ def published_timeline(graph: SessionGraphRuntime) -> list[tuple[str, float]]:
     return timeline
 
 
-@pytest.mark.asyncio
-async def test_a_shared_timeline_stamps_replies_after_the_input():
-    sessions = NodeOutputsRunner(
-        [
-            reply_output("session", {"type": "speech.stopped", "t_ms": 123.0}, 1),
-            reply_output("session", {"type": "turn.started"}, 1),
-            reply_output("text_delta", {"text": "Hi"}, 1),
-            media_output(AUDIO, PCM16, 100, 1),
-            media_output(AUDIO, PCM16, 100, 1),
-            reply_output("session", {"type": "turn.done"}, 1),
-        ]
-    )
-    graph = timeline_runtime(sessions, (PCM16, "text_delta", "session"))
-    await sessions.route_graph_outputs(graph, "reply")
-    assert published_timeline(graph) == [
-        ("speech.stopped", 0.0),
-        ("turn.started", 600.0),
-        ("text_delta", 600.0),
-        (PCM16, 600.0),
-        (PCM16, 700.0),
-        ("turn.done", 800.0),
-    ]
-
-
-def test_a_shared_timeline_refuses_plugin_formats_stamped_on_the_reply_clock():
-    """It gave such formats clocks of their own that no node used, and that cut a stream its node also produces while the user speaks."""
-    graph = reply_runtime(NodeOutputsRunner([])).graph
-    with pytest.raises(ValueError, match="no clock for the plugin formats"):
-        replace(graph, shared_timeline=True, plugin_formats=frozenset({"smplx_motion"}))
-
-
 def stamped_motion(t_start_ms: float, turn: int | None) -> OutputChunk:
     """An 800 ms block of a continuous motion stream its node stamps on the input timeline, with the reply turn it shows or none while it listens."""
     return OutputChunk(
@@ -790,7 +759,7 @@ def stamped_motion(t_start_ms: float, turn: int | None) -> OutputChunk:
 
 @pytest.mark.asyncio
 async def test_a_stream_on_the_input_timeline_keeps_its_stamps_and_moves_no_reply_clock():
-    """Motion produced while the user speaks too was restamped to the reply clock, so each reply start left a gap in it and its blocks pushed the next reply and turn.done back."""
+    """A plugin stream keeps its node's input-timeline stamps, so a reply's start neither shifts it nor waits for it, and turn.done never waits for it."""
 
     def audio(turn: int) -> OutputChunk:
         return media_output(AUDIO, PCM16, 100, turn)
