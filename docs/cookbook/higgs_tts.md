@@ -587,7 +587,7 @@ Pair each token with the matching onomatopoeia immediately after it.
 
 ### Performance
 
-Throughput on Seed-TTS EN (full set, **N=1088** per run). Client `--max-concurrency` sweep against a Higgs server (`max_running_requests=16`, bf16, CUDA Graph on). Each row is the **mean of 3 runs**. Hardware: **1× H100**.
+Throughput on Seed-TTS EN (full set, **N=1088** per run). Client `--concurrency` sweep against a Higgs server (`max_running_requests=16`, bf16, CUDA Graph on). Each row is the **mean of 3 runs**. Hardware: **1× H100**.
 
 | Concurrency | Throughput (req/s) | Mean latency | RTF (per-req) | audio_s/s |
 |---:|---:|---:|---:|---:|
@@ -598,10 +598,10 @@ Throughput on Seed-TTS EN (full set, **N=1088** per run). Client `--max-concurre
 | 16 | 14.74 | 1079 ms | 0.262 | 61.84 |
 
 
-- **Concurrency** — Maximum number of in-flight client requests (`--max-concurrency`).
+- **Concurrency** — Maximum number of in-flight client requests (`--concurrency`).
 - **Throughput (req/s)** — Completed requests divided by total benchmark wall-clock time.
 - **Mean latency** — Average end-to-end time per request (send to full response received).
 - **RTF (per-req)** — Average ratio of processing time to generated audio duration per request. `<1` is faster than real time.
 - **audio_s/s** — Total seconds of audio produced divided by total benchmark wall-clock time.
 
-To reproduce the results, follow the instructions in [this script](https://github.com/sgl-project/sglang-omni/blob/main/benchmarks/eval/benchmark_tts_seedtts.py).
+To reproduce the results, run `python -m benchmarks run tts/seedtts-en` as described in the [benchmarks README](https://github.com/sgl-project/sglang-omni/blob/main/benchmarks/README.md).

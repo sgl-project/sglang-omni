@@ -46,6 +46,11 @@ from benchmarks.benchmarker.results import (
     write_results,
 )
 from benchmarks.benchmarker.runner import BenchmarkRunner, RunConfig, resolve_warmup
+from benchmarks.benchmarker.speech import (
+    check_tts_options,
+    measure_speech_loads,
+    speech_points,
+)
 from benchmarks.benchmarker.utils import managed_omni_server
 from benchmarks.dataset.seedtts import SampleInput
 from benchmarks.eval.asr_profiling import (
@@ -72,6 +77,7 @@ from benchmarks.tasks.transcribe_diarize import (
     build_evaluation_payload,
     run_eval,
 )
+from benchmarks.tasks.tts_seedtts import TtsOptions, profile_for_model
 
 logger = logging.getLogger(__name__)
 
@@ -871,19 +877,31 @@ def run(benchmark_id: str, options: RunOptions) -> Results:
         )
     elif options.cache == "cold" and options.serve_config is None:
         raise ValueError("--cache cold restarts the server, so it needs --serve-config")
-    elif not (is_transcribe_diarize(benchmark) or benchmark.family == "omni") and (
-        options.request_rate is not None or options.max_tokens is not None
-    ):
+    elif not (
+        is_transcribe_diarize(benchmark) or benchmark.family in ("omni", "tts")
+    ) and (options.request_rate is not None or options.max_tokens is not None):
         raise ValueError(
-            f"{benchmark_id} takes no --request-rate or --max-tokens yet; the transcribe-diarize and omni benchmarks do"
+            f"{benchmark_id} takes no --request-rate or --max-tokens yet; the transcribe-diarize, omni and TTS benchmarks do"
         )
-    elif benchmark.family != "omni" and (
-        options.temperature is not None
-        or options.seed is not None
-        or options.omni != OmniOptions()
+    elif benchmark.family not in ("omni", "tts") and (
+        options.temperature is not None or options.seed is not None
     ):
         raise ValueError(
-            f"{benchmark_id} takes no --temperature, --seed or omni option; the omni benchmarks do"
+            f"{benchmark_id} takes no --temperature or --seed; the omni and TTS benchmarks do"
+        )
+    elif benchmark.family != "omni" and options.omni != OmniOptions():
+        raise ValueError(f"{benchmark_id} takes no omni option")
+    elif benchmark.family != "tts" and (
+        options.tts != TtsOptions()
+        or options.sample_offset
+        or options.arrival_seed is not None
+        or options.duration_s is not None
+        or options.top_p is not None
+        or options.top_k is not None
+        or options.repetition_penalty is not None
+    ):
+        raise ValueError(
+            f"{benchmark_id} takes no TTS option, --sample-offset, --arrival-seed, --duration, --top-p, --top-k or --repetition-penalty"
         )
     elif benchmark.family == "omni" and (
         options.asr.fallback_percentage or options.profile_events
@@ -899,6 +917,12 @@ def run(benchmark_id: str, options: RunOptions) -> Results:
         )
     else:
         pass
+    if benchmark.family == "tts":
+        check_tts_options(benchmark, options)
+    elif 0 in (options.concurrency or []):
+        raise ValueError(f"{benchmark_id} needs a --concurrency above 0")
+    else:
+        pass
     # note (wilsonzheng0327): the server is asked for its model before a dataset of several gigabytes loads.
     model = served_model(options)
     loaded = load_samples(benchmark, options)
@@ -911,7 +935,12 @@ def run(benchmark_id: str, options: RunOptions) -> Results:
         )
     else:
         pass
-    concurrencies = options.concurrency or list(benchmark.concurrency)
+    if benchmark.family == "tts":
+        concurrencies = [
+            clients for clients, _, _ in speech_points(benchmark, options, model=model)
+        ]
+    else:
+        concurrencies = options.concurrency or list(benchmark.concurrency)
     repeat_count = options.repeats or benchmark.repeats
     output_dir = options.output_dir or Path("results") / benchmark_id / time.strftime(
         "%Y%m%d-%H%M%S"
@@ -950,15 +979,26 @@ def run(benchmark_id: str, options: RunOptions) -> Results:
             is_active=is_one_server,
             max_running_requests=server_slots(benchmark, concurrencies),
         ):
-            await measure_loads(
-                benchmark,
-                loaded,
-                options,
-                model=model,
-                output_dir=output_dir,
-                loads=loads,
-                keep_records=keep_records,
-            )
+            if benchmark.family == "tts":
+                await measure_speech_loads(
+                    benchmark,
+                    options,
+                    model=model,
+                    samples=loaded.samples,
+                    output_dir=output_dir,
+                    loads=loads,
+                    keep_records=keep_records,
+                )
+            else:
+                await measure_loads(
+                    benchmark,
+                    loaded,
+                    options,
+                    model=model,
+                    output_dir=output_dir,
+                    loads=loads,
+                    keep_records=keep_records,
+                )
 
     def summarize() -> Results:
         provenance = collect_benchmark_provenance(
@@ -978,6 +1018,9 @@ def run(benchmark_id: str, options: RunOptions) -> Results:
             }
         else:
             pass
+        # note (wilsonzheng0327): a TTS model's profile fills the warmup, seed and token budget a run leaves unset.
+        profile = profile_for_model(model) if benchmark.family == "tts" else None
+        profile_defaults = profile.argument_defaults if profile is not None else {}
         planned = dataclasses.replace(
             options,
             model=model,
@@ -986,12 +1029,23 @@ def run(benchmark_id: str, options: RunOptions) -> Results:
             repeats=repeat_count,
             # note (wilsonzheng0327): None is one warmup request per concurrent slot, which differs by load.
             warmup=(
-                resolve_warmup(warmup, concurrencies[0])
+                resolve_warmup(
+                    profile_defaults.get("warmup") if warmup is None else warmup,
+                    concurrencies[0],
+                )
                 if len(concurrencies) == 1
                 else warmup
             ),
+            seed=(
+                options.seed
+                if options.seed is not None
+                else profile_defaults.get("seed")
+            ),
             # note (wilsonzheng0327): what a request carried, the benchmark's own default included.
-            max_tokens=options.max_tokens or benchmark.max_tokens,
+            max_tokens=options.max_tokens
+            or (
+                profile.max_new_tokens if profile is not None else benchmark.max_tokens
+            ),
             timeout_s=options.timeout_s or benchmark.timeout_s,
             temperature=(
                 benchmark.temperature
@@ -1021,8 +1075,11 @@ def run(benchmark_id: str, options: RunOptions) -> Results:
             asyncio.run(measure())
         finally:
             # note (wilsonzheng0327): a run that is interrupted or fails still writes every repeat it finished, marked partial.
-            if loads:
+            if loads and loads[0].repeats[0].accuracy:
                 print_table(loads)
+            else:
+                pass
+            if loads:
                 results = summarize()
                 write_results(results, output_dir)
                 print(

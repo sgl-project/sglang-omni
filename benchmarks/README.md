@@ -54,47 +54,42 @@ python -m sglang_omni.cli serve \
     --model-path Qwen/Qwen3-Omni-30B-A3B-Instruct --text-only --port 8000
 
 # 2a. S2-Pro — full pipeline: generate + WER (server needed for phase 1 only)
-python -m benchmarks.eval.benchmark_tts_seedtts \
-    --meta zhaochenyang20/seed-tts-eval-arrow \
-    --model fishaudio/s2-pro --port 8000 \
-    --output-dir results/s2pro_en --lang en --max-samples 50 --concurrency 8
+python -m benchmarks run tts/seedtts-en \
+    --model fishaudio/s2-pro \
+    --output-dir results/s2pro_en --max-samples 50 --concurrency 8
+python -m benchmarks score results/s2pro_en --metrics wer
 
 # 2b. S2-Pro — generate only (speed metrics, no transcription)
-python -m benchmarks.eval.benchmark_tts_seedtts \
-    --generate-only --stream \
-    --meta zhaochenyang20/seed-tts-eval-arrow \
-    --model fishaudio/s2-pro --port 8000 --max-samples 50 --concurrency 8
+python -m benchmarks run tts/seedtts-en \
+    --stream \
+    --model fishaudio/s2-pro --max-samples 50 --concurrency 8
 
 # 2c. S2-Pro — transcribe only (reuses audio from a prior generate run; no server)
-python -m benchmarks.eval.benchmark_tts_seedtts \
-    --transcribe-only \
-    --meta zhaochenyang20/seed-tts-eval-arrow \
-    --model fishaudio/s2-pro \
-    --output-dir results/s2pro_en --lang en --device cuda:0
+python -m benchmarks score results/s2pro_en --metrics wer
 
 # 2d. Voxtral — full pipeline without voice cloning
-python -m benchmarks.eval.benchmark_tts_seedtts \
-    --meta zhaochenyang20/seed-tts-eval-arrow \
-    --model mistralai/Voxtral-4B-TTS-2603 --port 8000 \
-    --max-concurrency 16 \
-    --output-dir results/voxtral_en --lang en --max-samples 50 \
+python -m benchmarks run tts/seedtts-en \
+    --model mistralai/Voxtral-4B-TTS-2603 \
+    --concurrency 16 \
+    --output-dir results/voxtral_en --max-samples 50 \
     --no-ref-audio --voice cheerful_female
+python -m benchmarks score results/voxtral_en --metrics wer
 
 # 2e. Higgs TTS — full pipeline with SeedTTS voice-cloning references
-python -m benchmarks.eval.benchmark_tts_seedtts \
-    --meta zhaochenyang20/seed-tts-eval-arrow \
-    --model boson-sglang/higgs-audio-v3-tts-4b-base --port 8000 \
+python -m benchmarks run tts/seedtts-en \
+    --model boson-sglang/higgs-audio-v3-tts-4b-base \
     --ref-format references \
-    --max-concurrency 16 \
-    --output-dir results/higgs_tts_en --lang en --max-samples 50
+    --concurrency 16 \
+    --output-dir results/higgs_tts_en --max-samples 50
+python -m benchmarks score results/higgs_tts_en --metrics wer
 
 # 2f. MOSS-TTS — full pipeline with SeedTTS voice-cloning references
-python -m benchmarks.eval.benchmark_tts_seedtts \
-    --meta zhaochenyang20/seed-tts-eval-arrow \
-    --model OpenMOSS-Team/MOSS-TTS-v1.5 --port 8000 \
+python -m benchmarks run tts/seedtts-en \
+    --model OpenMOSS-Team/MOSS-TTS-v1.5 \
     --ref-format references --token-count auto \
-    --max-concurrency 8 \
-    --output-dir results/moss_tts_en --lang en --max-samples 50
+    --concurrency 8 \
+    --output-dir results/moss_tts_en --max-samples 50
+python -m benchmarks score results/moss_tts_en --metrics wer
 
 # 3a. Qwen3-Omni — full pipeline (generate + transcribe)
 python -m benchmarks.eval.benchmark_omni_seedtts \
@@ -155,8 +150,7 @@ python -m benchmarks.eval.benchmark_omni_socialomni \
 
 # 10a. Offline UTMOS (naturalness MOS prediction) scoring on existing output
 # For custom TTS models (e.g. S2-Pro, Voxtral, Higgs TTS):
-python -m benchmarks.eval.benchmark_tts_seedtts \
-    --utmos-only --output-dir results/s2pro_en --device cuda:0
+python -m benchmarks score results/s2pro_en --metrics utmos --device cuda:0
 
 # For Qwen3-Omni:
 python -m benchmarks.eval.benchmark_omni_seedtts \
@@ -164,8 +158,7 @@ python -m benchmarks.eval.benchmark_omni_seedtts \
 
 # 10b. Offline Speaker Similarity (voice resemblance) scoring on existing output
 # For custom TTS models (e.g. S2-Pro, Voxtral, Higgs TTS):
-python -m benchmarks.eval.benchmark_tts_seedtts \
-    --similarity-only --output-dir results/s2pro_en --device cuda:0
+python -m benchmarks score results/s2pro_en --metrics similarity --device cuda:0
 
 # For Qwen3-Omni:
 python -m benchmarks.eval.benchmark_omni_seedtts \
@@ -176,7 +169,7 @@ python -m benchmarks.eval.benchmark_omni_seedtts \
 
 | Script | Task | Model | API |
 |--------|------|-------|-----|
-| `eval/benchmark_tts_seedtts.py` | TTS speed + WER (unified) | e.g. S2-Pro, Voxtral, Higgs TTS | `/v1/audio/speech` |
+| `python -m benchmarks run tts/seedtts-en`, `tts/seedtts-zh`, then `python -m benchmarks score` | TTS speed + WER | e.g. S2-Pro, Voxtral, Higgs TTS | `/v1/audio/speech` |
 | `eval/benchmark_tts_serving.py` | TTS serving contract | OpenAI-compatible TTS models | `/v1/audio/speech`, raw PCM streaming, WebSocket, voice and batch contracts |
 | `eval/benchmark_omni_seedtts.py` | TTS speed + WER (unified) | Qwen3-Omni, MiniCPM-o | `/v1/chat/completions` |
 | `python -m benchmarks run omni/mmsu`, `omni/mmsu-ci-2000`, `omni/mmau`, `omni/mmar` | Audio comprehension and reasoning, multiple choice | Qwen3-Omni | `/v1/chat/completions` |
@@ -195,28 +188,32 @@ python -m benchmarks.eval.benchmark_omni_seedtts \
 See [tts_serving/README.md](tts_serving/README.md) for the TTS serving
 benchmark design, harness contract, scenario matrix, and Docker usage.
 
-The two `*_seedtts.py` scripts merge the previous `benchmark_*_tts_speed.py`
-and `voice_clone_*_wer.py` pairs into a single two-phase pipeline: phase 1
+The SeedTTS speech benchmarks are a two-phase pipeline: phase 1
 generates + persists WAVs while the TTS server runs, phase 2 transcribes through
-an ASR server to avoid GPU contention with the TTS server. Use `--generate-only` or
-`--transcribe-only` to run a single phase. For TTS, `--concurrency` and
-`--max-concurrency` are equivalent (see `benchmark_tts_seedtts.py`).
-`benchmark_tts_seedtts.py` also handles model-specific voice-cloning reference
+an ASR server to avoid GPU contention with the TTS server. In
+`benchmark_omni_seedtts.py`, use `--generate-only` or
+`--transcribe-only` to run a single phase. For TTS, the phases are two commands:
+`python -m benchmarks run tts/seedtts-en` (or `tts/seedtts-zh`) generates against
+the server at `--base-url`, and `python -m benchmarks score <output-dir> --metrics wer`
+transcribes, starting and stopping its own ASR server unless `--asr-base-url`
+names a running one. `run` exits 1 when a request failed or was rejected.
+`run` also handles model-specific voice-cloning reference
 payloads: the default `--ref-format flat` sends `ref_audio`/`ref_text`, while
 `--ref-format references` sends `references=[{audio_path, text}]` for Higgs TTS
 and MOSS-TTS. MOSS-TTS additionally supports duration control through
 `--token-count`. `--seed`, `--temperature`, `--top-p`, `--top-k`, and
 `--repetition-penalty` are recorded in the speed results. Reference audio on
 this endpoint is a filesystem path, so it is not client-encoded inside the
-request timer. `--concurrencies 1,16 --repeats 5 --generate-only` repeats each
+request timer. `--concurrency 1,16 --repeats 5` repeats each
 level. One repeat keeps the directory `c<level>`; further repeats write
-`c<level>_r<repeat>`. Every row in `concurrency_sweep.json` is an aggregate
-of the same speed metrics as the Omni sweep, with `per_repeat` holding each
-raw summary.
+`c<level>_r<repeat>`. Each directory holds that pass's `audio/`,
+`speed_results.json` and `generated.json`. Every load in `<output-dir>/results.json`
+is an aggregate of its repeats' speed metrics, with `repeats` holding each
+raw summary; `score` adds accuracy to the same file.
 `--fingerprint` records the client environment and the server `/v1/models`
 identity.
 
-`--mixture 48+16,48+0,0+16 --generate-only` runs non streaming and streaming closed loop clients at the same time, one load after another on one server, and measures each load over a fixed window (`--mixture-duration-s`, default 120, after `--mixture-settle-s`, default 10). Each load writes `ns<NS>_s<S>[_r<k>]/speed_results.json` with per class `summary_by_class` and a `mixture` block, and `mixture_sweep.json` aggregates the loads. One load without `--generate-only` writes to `--output-dir` and then scores WER on every request in `generated.json`. See [the TTS benchmark runbook](../docs/developer_reference/tts_bench.md#mixed-streaming-and-non-streaming-load) for the fields and caveats.
+`--mixture 48+16,48+0,0+16` runs non streaming and streaming closed loop clients at the same time, one load after another on one server, and measures each load over a fixed window (`--duration`, default 120, after `--mixture-settle`, default 10). Each load writes `ns<NS>_s<S>[_r<k>]/speed_results.json` with per class `summary_by_class` and a `mixture` block, and `mixture_sweep.json` aggregates the loads. `score` then rates WER on every request in each load's `generated.json`. See [the TTS benchmark runbook](../docs/developer_reference/tts_bench.md#mixed-streaming-and-non-streaming-load) for the fields and caveats.
 
 Chat-completion speed runs forward `--seed` on the request when it is set
 (MMSU, MMAU, and MMAR also use it to shuffle the dataset) and accept
@@ -644,7 +641,7 @@ and `unified-score` for the metrics in
 [full_duplex_guide.md](../docs/developer_reference/full_duplex_guide.md#full-duplex-bench-v10-unified-metrics).
 The [runbook](../docs/developer_reference/full_duplex_guide.md) runs all of them.
 
-Both `*_seedtts.py` scripts also support speech quality and similarity evaluation via UTMOS and WavLM speaker verification metrics. Running with `--utmos-only` or `--similarity-only` loads the respective pre-trained predictor and computes scores on the previously generated audio in the output directory without requiring the TTS/ASR servers to be running.
+`python -m benchmarks score` and `benchmark_omni_seedtts.py` also support speech quality and similarity evaluation via UTMOS and WavLM speaker verification metrics. Running `score` with `--metrics utmos` or `--metrics similarity`, or the Omni script with `--utmos-only` or `--similarity-only`, loads the respective pre-trained predictor and computes scores on the previously generated audio in the output directory without requiring the TTS/ASR servers to be running.
 
 ## Duplex-MPE (Multi-Party Full-Duplex Evaluation)
 

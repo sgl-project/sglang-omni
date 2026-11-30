@@ -441,7 +441,7 @@ With SpeechSpec's draft, LLM speech-token throughput without the vocoder (Seed-T
 
 With SpeechSpec's benchmark sampling (`temperature 0.8`, `top_p 0.95`, `top_k 15`, `repetition_penalty 1.1`), the speedups are 1.64x, 1.61x, 1.57x and 1.42x.
 
-End-to-end streaming on the same GPU (`benchmark_tts_seedtts --stream`, all 2,020 Seed-TTS zh utterances, default sampling), baseline → DSpark:
+End-to-end streaming on the same GPU (`python -m benchmarks run tts/seedtts-zh --stream`, all 2,020 Seed-TTS zh utterances, default sampling), baseline → DSpark:
 
 | Concurrency | Throughput | RTF mean | TTFC mean | WER (Qwen3-ASR) |
 |---|---|---|---|---|
@@ -599,14 +599,14 @@ Sampling is repetition-aware, as in upstream CosyVoice: a sampled speech token t
 Measure causal streaming with Seed-TTS-Eval against a running server:
 
 ```bash
-python -m benchmarks.eval.benchmark_tts_seedtts \
+python -m benchmarks run tts/seedtts-en \
   --model FunAudioLLM/Fun-CosyVoice3-0.5B-2512 \
-  --port 8000 --lang en --max-concurrency 16 \
-  --use-existing-server --generate-only --stream \
+  --concurrency 16 \
+  --stream \
   --output-dir results/fun_cosyvoice3_en
 ```
 
-Use `--lang zh --no-ref-text` for the Chinese cross-lingual split. See
+Use `tts/seedtts-zh --no-ref-text` for the Chinese cross-lingual split. See
 `benchmarks/README.md` for the full workflow.
 
 ## Model Architecture
