@@ -91,6 +91,10 @@ class TestPlaybackUnderrun:
         maximum, count = compute_playback_underrun(chunks)
         assert maximum == pytest.approx(0.5)
         assert count == 1
+        maximum, count = compute_playback_underrun(chunks, startup_buffer_seconds=0.1)
+        assert maximum == pytest.approx(0.4)
+        assert count == 1
+        assert compute_playback_underrun(chunks, startup_buffer_seconds=0.5) == (0.0, 0)
 
     def test_large_gap_covered_by_buffer_is_not_underrun(self) -> None:
         chunks = [audio_chunk(0.0, 5.0), audio_chunk(3.0, 1.0)]

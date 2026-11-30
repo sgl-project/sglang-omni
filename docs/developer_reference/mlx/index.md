@@ -46,6 +46,19 @@ The legacy MLX code in `sglang_omni` (`mlx_model_worker.py`,
 back. If a change really needs a cross-path abstraction, open an issue and
 agree on it with a maintainer first.
 
+## Voxtral streaming benchmark
+
+Run this from the repository root with a native runtime build and the local Voxtral 4-bit snapshot (`mlx-community/Voxtral-4B-TTS-2603-mlx-4bit`).
+
+```bash
+python -m sglang_omni_mlx.native.ci.benchmark_voxtral_streaming \
+    --runtime-bin /path/to/native/build \
+    --model-directory /path/to/voxtral-checkpoint \
+    --output voxtral-streaming.json
+```
+
+The benchmark warms the server, then alternates single requests with simultaneous pairs. The report separates the first and queued requests, records HTTP PCM arrivals, and estimates playback starvation when playback starts at first audio or 100 ms later. The disconnect cases close a long stream after its first audio and time the next request's first audio, both with a request already queued and with one submitted immediately after disconnect.
+
 ## Speculative decoding
 
 `qwen3_asr_server` and `qwen3_asr_transcribe` take `--draft-model-path DIR` (and `--draft-bits 4|6|8` to quantize the draft at load). The Qwen3-ASR target then verifies a DFlash draft's block of proposals each step and keeps its own greedy transcript; the parity tool reports `verify_rounds` per clip. The draft is a Speculators-layout DFlash checkpoint (`aux_hidden_state_layer_ids`, `block_size`, `mask_token_id`, `transformer_layer_config`; weights `fc`, `hidden_norm`, `layers.*`, `norm`, `lm_head`, `d2t`) checked against the target at load: hidden size, the layers it reads (in order), the `fc`, `lm_head` and `d2t` shapes, `d2t` landing inside the target's vocabulary, and a causal block; one that does not fit is refused at load. A request that sets `repetition_penalty` decodes without the draft.
