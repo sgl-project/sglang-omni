@@ -200,6 +200,7 @@ class OmniKVCacheConfigurator(KVCacheConfigurator):
 
     total_gpu_memory_fraction: float | None = None
     kv_cache_bytes: int | None = None
+    mem_fraction_static_explicit: bool = False
 
     def _resolve_kv_pool_class(  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
         self, *, kind: KVPoolKind, default: type[KVCache]
@@ -276,9 +277,14 @@ class OmniKVCacheConfigurator(KVCacheConfigurator):
         else:
             pass
 
+        # Like the GPU path, an explicit static fraction without a stage budget keeps SGLang's own sizing.
         cpu_budget = (
             self.profile_available_bytes_from_numa_nodes()
             if str(self.device) == "cpu"
+            and (
+                self.total_gpu_memory_fraction is not None
+                or not self.mem_fraction_static_explicit
+            )
             else None
         )
         if cpu_budget is not None:
@@ -395,6 +401,7 @@ class OmniKVCacheConfigurator(KVCacheConfigurator):
             pass
         # Node sysfs ignores container limits. Size the container's share like the node's, from
         # its limit, so a worker that profiles before its peers load still leaves them room.
+        # The remaining headroom is split too, since the workers draw on it at once.
         cgroup = cgroup_memory_limit_and_usage()
         if cgroup is not None:
             cgroup_limit_bytes, cgroup_usage_bytes = cgroup
@@ -411,7 +418,7 @@ class OmniKVCacheConfigurator(KVCacheConfigurator):
                     memory_fraction=cgroup_fraction,
                     accounted_memory_label="process_used",
                 ),
-                cgroup_limit_bytes - cgroup_usage_bytes,
+                (cgroup_limit_bytes - cgroup_usage_bytes) // worker_count,
             )
             available_bytes = min(available_bytes, cgroup_available_bytes)
             if available_bytes <= 0:
@@ -1073,4 +1080,10 @@ class SGLModelRunner(ModelRunner):
             },
             total_gpu_memory_fraction=self.total_gpu_memory_fraction,
             kv_cache_bytes=self.kv_cache_bytes,
+            mem_fraction_static_explicit=(
+                (getattr(self.server_args, "_raw_input", None) or {}).get(
+                    "mem_fraction_static"
+                )
+                is not None
+            ),
         )

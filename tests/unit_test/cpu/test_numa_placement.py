@@ -1078,8 +1078,16 @@ def _numa_budget(
             },
             130,
         ),
-        # Little container headroom left caps the budget whatever the fraction says.
-        ({"node_free_gib": 200, "share": 1.0, "cgroup_gib": (400, 380)}, 20),
+        # 20 GiB of container headroom left is split between the 2 workers.
+        (
+            {
+                "node_free_gib": 200,
+                "share": 1.0,
+                "cgroup_gib": (400, 380),
+                "worker_count": 2,
+            },
+            10,
+        ),
         # Tensor-parallel ranks size the pool by the smallest budget among them.
         ({"node_free_gib": 200, "share": 1.0, "peer_budget_gib": 80}, 80),
     ],
@@ -1095,6 +1103,36 @@ def _numa_budget(
 )
 def test_numa_budget(monkeypatch, kwargs, expected_gib) -> None:
     assert _numa_budget(monkeypatch, **kwargs) == pytest.approx(expected_gib)
+
+
+@pytest.mark.parametrize(
+    ("explicit", "declared", "uses_numa_budget"),
+    [(False, None, True), (True, None, False), (True, 0.4, True)],
+    ids=["default", "explicit_static_fraction", "explicit_with_stage_fraction"],
+)
+def test_explicit_static_fraction_keeps_sglang_sizing(
+    monkeypatch, explicit, declared, uses_numa_budget
+) -> None:
+    native = object()
+    monkeypatch.setattr(
+        runner.KVCacheConfigurator, "_profile_available_bytes", lambda *_a: native
+    )
+    configurator = SimpleNamespace(
+        kv_cache_bytes=None,
+        device="cpu",
+        mambaish_config=None,
+        total_gpu_memory_fraction=declared,
+        mem_fraction_static_explicit=explicit,
+        profile_available_bytes_from_numa_nodes=lambda: 123,
+    )
+    if declared is not None:
+        monkeypatch.setattr(runner, "get_process_gpu_memory_bytes", lambda _g: None)
+
+    result = runner.OmniKVCacheConfigurator._profile_available_bytes(configurator, 0)
+
+    assert (result == 123) == uses_numa_budget
+    if not uses_numa_budget:
+        assert result is native
 
 
 def test_stage_gpus_become_numa_nodes_beneath_the_env_map(monkeypatch) -> None:
