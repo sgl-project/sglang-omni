@@ -793,7 +793,9 @@ class MossTTSStreamOutputBuilder:
             pass
 
         data.stream_initial_rows.extend(rows)
-        if len(data.stream_initial_rows) < rows[0].shape[0]:
+        codebook_count = rows[0].shape[0]
+        # note (BraveBeter): The first frame spans one delayed row per codebook.
+        if len(data.stream_initial_rows) < codebook_count:
             return []
         else:
             return self.flush(request_id, data)
