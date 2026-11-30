@@ -284,6 +284,7 @@ class Code2WavScheduler(StreamingVocoderBase[Code2WavStreamState, "list[int]"]):
             tuple[IncomingMessage, SessionIdentity | None, float]
         ] = deque()
         self.open_inbox_lock = Lock()
+        self.open_wakeup_pending = False
         self.queued_opens: dict[SessionIdentity, int] = {}
         self.pending_finalizations: dict[str, float] = {}
         self.inbox_iterations = 0
@@ -1019,9 +1020,28 @@ class Code2WavScheduler(StreamingVocoderBase[Code2WavStreamState, "list[int]"]):
         else:
             pass
         try:
-            return self.inbox.get(timeout=0.1)
+            message = self.inbox.get(timeout=0.1)
         except queue.Empty:
             return None
+        if self.consume_wakeup(message):
+            return None
+        else:
+            return message
+
+    def get_batch_message(self, *, timeout: float = 0.0) -> IncomingMessage:
+        message = super().get_batch_message(timeout=timeout)
+        while self.consume_wakeup(message):
+            # Do not wait for more batch items when there is control work.
+            message = super().get_batch_message()
+        return message
+
+    def consume_wakeup(self, message: IncomingMessage) -> bool:
+        if message.type != "wakeup":
+            return False
+        else:
+            with self.open_inbox_lock:
+                self.open_wakeup_pending = False
+            return True
 
     def ready(self, state: Code2WavStreamState) -> int:
         return len(state.chunks) - state.emitted
@@ -1222,6 +1242,13 @@ class Code2WavScheduler(StreamingVocoderBase[Code2WavStreamState, "list[int]"]):
                             self.queued_opens.get(identity, 0) + 1
                         )
                         self.open_inbox.append((message, identity, time.monotonic()))
+                        if not self.open_wakeup_pending:
+                            self.open_wakeup_pending = True
+                            self.inbox.put(
+                                IncomingMessage(request_id="", type="wakeup")
+                            )
+                        else:
+                            pass
                         return
                     elif identity in self.queued_opens:
                         # READ and media require an OPEN ack. An early CLOSE
