@@ -379,8 +379,6 @@
   "Sign in": "登录",
   "Manage usage": "管理用量",
   "Your ChatGPT plan has no usage left, so the recognised text was inserted.": "ChatGPT 套餐的额度用完了，已插入识别原文。",
-  "Make the card larger": "放大卡片",
-  "Make the card smaller": "缩小卡片",
   "Language model debug": "语言模型调试",
   "The Target language menu on the Translate page. Translate only.": "来自翻译页的“目标语言”菜单。只有翻译用到。",
   "The app in front, when an App enhancement group matches it. The features that group applies to.": "最前面的 App，在它匹配某个应用增强分组时填入。用于该分组生效的功能。",

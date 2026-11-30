@@ -55,4 +55,18 @@ func TestMeetingOverlayActsAfterItsFrame(t *testing.T) {
 	if !a.meetOvUI.collapsed || !a.meetOvUI.endAsk {
 		t.Fatalf("after the frame: %+v", a.meetOvUI)
 	}
+	a.setMeetingOverlayCollapsed(false)
+	a.meetSnap.State = meeting.StateRecording
+	queued = nil
+	actions.resizeMeetingCard(cardEdgeRight|cardEdgeBottom, 20, 30)
+	actions.endMeetingCardResize()
+	if a.meetOvResize.edges != 0 || a.prefs.Features.CardFrames[meetingCardSize].W != 0 {
+		t.Fatal("resized during the frame")
+	}
+	for _, fn := range queued {
+		fn()
+	}
+	if a.meetOvResize.edges != 0 || a.prefs.Features.CardFrames[meetingCardSize].W == 0 {
+		t.Fatal("resize was not saved after the frame")
+	}
 }

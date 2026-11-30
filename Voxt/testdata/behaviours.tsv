@@ -58,6 +58,7 @@ Meeting detection	M	TestMacHelperMicWatch	none
 Meeting detection	M	TestMacE2EMeetingDetect	none
 Meeting detection	manual	docs/manual-test.md	A real meeting app joining a call is checked by hand only
 Meeting permissions	manual	docs/manual-test.md	System permission state can only be checked on a Mac
+Meeting recordings line up	L	TestArchivePlacesFramesByCaptureTime	The devices' latencies and the speakers-to-microphone lag are measured by hand on a Mac
 History	L	TestHistoryTabs	No real-app check that each session leaves one entry
 History	L	TestHistoryAllTab	none
 Reopen a card from the menu bar, history for other programs	L	TestHistoryAccessOff	none
@@ -90,7 +91,7 @@ Opening at each start of the app	L	TestOpeningLength	none
 Settings and appearance	L	TestWindowTransparencySettings	none
 Settings and appearance	M	TestTextFitsItsOwnWidth	none
 Settings and appearance	M	TestTranslationsFit	none
-Feature settings navigation	L	TestFeaturesMovedToSettings	none
+Feature settings navigation	L	TestFeaturePagesInSidebar	none
 Announcements and release notes	L	TestAnnouncements	none
 Privacy and where data goes	L	TestRemoteErrorKeepsNoKey	none
 Privacy and where data goes	L	TestDefaultSessionContactsNoRemoteHost	Only HTTP requests through the default transport are recorded

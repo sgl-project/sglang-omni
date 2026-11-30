@@ -39,7 +39,10 @@ type meetingOverlayActions interface {
 	copyLiveMeetingTranscript()
 	toggleMeetingMenu(menu meetingMenu)
 	setMeetingOverlayCollapsed(collapsed bool)
-	setMeetingOverlayCardSize(size int)
+	// resizeMeetingCard follows a press on the card's edges, and
+	// endMeetingCardResize saves the size when it lets go (card.go).
+	resizeMeetingCard(edges uint8, dx, dy float32)
+	endMeetingCardResize()
 	requestMeetingDiscard()
 	requestMeetingFinish()
 	keepMeetingRecording()
@@ -71,9 +74,10 @@ func (o meetingOverlayAfterFrame) toggleMeetingMenu(menu meetingMenu) {
 func (o meetingOverlayAfterFrame) setMeetingOverlayCollapsed(collapsed bool) {
 	o.a.post(func() { o.a.setMeetingOverlayCollapsed(collapsed) })
 }
-func (o meetingOverlayAfterFrame) setMeetingOverlayCardSize(size int) {
-	o.a.post(func() { o.a.setMeetingOverlayCardSize(size) })
+func (o meetingOverlayAfterFrame) resizeMeetingCard(edges uint8, dx, dy float32) {
+	o.a.post(func() { o.a.resizeMeetingCard(edges, dx, dy) })
 }
+func (o meetingOverlayAfterFrame) endMeetingCardResize()  { o.a.post(o.a.endMeetingCardResize) }
 func (o meetingOverlayAfterFrame) requestMeetingDiscard() { o.a.post(o.a.requestMeetingDiscard) }
 func (o meetingOverlayAfterFrame) requestMeetingFinish()  { o.a.post(o.a.requestMeetingFinish) }
 func (o meetingOverlayAfterFrame) keepMeetingRecording()  { o.a.post(o.a.keepMeetingRecording) }
