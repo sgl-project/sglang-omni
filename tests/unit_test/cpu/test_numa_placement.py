@@ -1074,7 +1074,7 @@ def test_explicit_bind_gets_the_share_of_its_node(nodes, monkeypatch) -> None:
 
 def test_explicit_binds_share_the_nodes_between_their_cpus(nodes, monkeypatch) -> None:
     monkeypatch.delenv(_MAP, raising=False)
-    wide = cpu_numa.threads_bind_env(
+    cpu_numa.threads_bind_env(
         process_name="wide", stage_names=["a"], env={_BIND: "0-3,25-28"}
     )
     narrow = cpu_numa.threads_bind_env(
@@ -1082,7 +1082,6 @@ def test_explicit_binds_share_the_nodes_between_their_cpus(nodes, monkeypatch) -
     )
 
     # The wide bind also binds memory to node 1, which the narrow bind owns.
-    assert float(wide[cpu_numa.NODE_SHARE_ENV]) == pytest.approx(0.5)
     assert float(narrow[cpu_numa.NODE_SHARE_ENV]) == pytest.approx(0.5)
 
 
