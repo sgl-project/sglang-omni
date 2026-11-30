@@ -22,6 +22,7 @@ from sglang_omni.admission import QueueFullError
 from sglang_omni.audio.segmentation import UtteranceSegmenter
 from sglang_omni.config.manager import ConfigManager
 from sglang_omni.config.runtime import resolve_stage_factory_args
+from sglang_omni.config.session_audio import StageGroup
 from sglang_omni.models.streaming_cascade.alignment import AlignmentConfig
 from sglang_omni.models.streaming_cascade.base import (
     ChatMessage,
@@ -57,6 +58,7 @@ from sglang_omni.models.streaming_cascade.session import (
     ComponentHooks,
     ComponentSession,
 )
+from sglang_omni.models.vad.node import vad_stage
 from sglang_omni.proto import StagePayload
 from sglang_omni.proto.request import OmniRequest
 from sglang_omni.proto.session import SessionIdentity, TimedChunk
@@ -64,6 +66,7 @@ from sglang_omni.proto.streams import (
     AUDIO,
     COMMIT,
     CONFIGURE,
+    INPUT_TIMELINE,
     INTERRUPT,
     MESSAGES,
     PCM16,
@@ -83,6 +86,7 @@ from sglang_omni.proto.streams import (
     TURN_QUEUED,
     TURN_STARTED,
     AudioPort,
+    PluginPort,
     SessionPorts,
     control_type,
 )
@@ -1379,6 +1383,43 @@ def test_profile_graph_turns_formats_and_ports():
     assert (chat.consumes, chat.required) == ({MESSAGES, SESSION_CONTROL}, {MESSAGES})
     dialog_formats = {TRANSCRIPT_FORMAT, TEXT_DELTA, SESSION_CONTROL}
     assert settings.node("dialog").required == dialog_formats
+
+
+def test_a_stage_group_s_published_plugin_ports_join_the_graph_on_their_timeline(
+    monkeypatch,
+):
+    """The graph took plugin formats from component kinds only, so a stage-route node's published media were restamped to the input's end, and the Session advertised a port its node did not publish."""
+    motion = PluginPort("motion", "smplh_flame_motion", {"fps": 30}, INPUT_TIMELINE)
+    reply_motion = PluginPort("motion", "smplx_motion", {"fps": 25})
+    motion_stage = vad_stage().model_copy(
+        update={"name": "motion", "process": "motion"}
+    )
+    monkeypatch.setattr(
+        StreamingCascadePipelineConfig,
+        "stage_groups",
+        (
+            *StreamingCascadePipelineConfig.stage_groups,
+            StageGroup(
+                lambda: [motion_stage],
+                None,
+                SessionPorts(
+                    input=(CASCADE_PORTS.audio_input,),
+                    output=None,
+                    unit_ms=200,
+                    plugin_output=(motion, reply_motion),
+                ),
+            ),
+        ),
+    )
+    motion_node = {"motion": {"stages": ["motion"], "inputs": ["input:pcm16"]}}
+    silent = declared(nodes=motion_node)
+    assert silent.session_graph().input_timed == frozenset()
+    assert silent.session_ports().plugin_output == ()
+    moving = declared(nodes=motion_node, publish={"motion": ["smplh_flame_motion"]})
+    assert moving.session_graph().input_timed == {("motion", "smplh_flame_motion")}
+    assert moving.session_ports().plugin_output == (motion,)
+    with pytest.raises(ValueError, match="no clock for the plugin formats"):
+        declared(nodes=motion_node, publish={"motion": ["smplx_motion"]})
 
 
 def test_a_dialog_without_the_input_interrupt_edge_grants_no_client_stop():

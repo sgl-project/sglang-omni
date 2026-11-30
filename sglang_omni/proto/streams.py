@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
+from typing import Literal
 
 from sglang_omni.proto.session import OutputChunk, TimedChunk
 
@@ -144,19 +145,28 @@ class ImagePort:
     format: str
 
 
+# The timeline a plugin port's node stamps its chunks on: its reply's, or the Session input's for a stream it also produces while the user speaks, such as body motion or avatar video.
+REPLY_TIMELINE = "reply"
+INPUT_TIMELINE = "input"
+PluginTimeline = Literal["reply", "input"]
+
+
 @dataclass(frozen=True)
 class PluginPort:
-    """A stream of a format neither the framework nor the realtime protocol interprets, such as PluginPort("motion", "smplx_motion", {"fps": 25}); a client renders or sends the formats it knows."""
+    """A stream of a format neither the framework nor the realtime protocol interprets, such as PluginPort("motion", "smplx_motion", {"fps": 25}); a client renders the formats it knows by their `params`, and the Session times their chunks by `timeline`."""
 
     modality: str
     format: str
-    params: dict[str, object] = field(default_factory=dict)
-
-    def __hash__(self) -> int:
-        return hash((self.modality, self.format, tuple(sorted(self.params.items()))))
+    # Note (Junnan Li): params hold any JSON value, lists included, so they stay out of the hash; equal ports still have equal params.
+    params: dict[str, object] = field(default_factory=dict, hash=False)
+    timeline: PluginTimeline = REPLY_TIMELINE
 
     def to_dict(self) -> dict[str, object]:
-        return {"modality": self.modality, "format": self.format, "params": self.params}
+        return {
+            "modality": self.modality,
+            "format": self.format,
+            "params": dict(self.params),
+        }
 
 
 @dataclass(frozen=True)
