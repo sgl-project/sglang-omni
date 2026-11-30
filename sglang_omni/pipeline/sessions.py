@@ -896,18 +896,28 @@ class CoordinatorSessions:
             self.fail_session(session, exc)
             raise
         except BaseException as exc:
-            logger.warning(
-                "session %s %s failed: %r", session.session_identity.id, operation, exc
-            )
-            self.begin_session_close(session)
             future = self.completion_futures.get(request_id)
-            if (
+            is_aborted = (
                 isinstance(exc, asyncio.CancelledError)
                 and future is not None
                 and future.done()
                 and not future.cancelled()
                 and isinstance(future.exception(), asyncio.CancelledError)
+            )
+            if (
+                operation == "read"
+                and isinstance(exc, asyncio.CancelledError)
+                and session.is_closing
+                and not is_aborted
             ):
+                # note (CuzMi): Closing a session cancels its read, so a read cancel after the close began is the expected end.
+                pass
+            else:
+                logger.warning(
+                    f"session {session.session_identity.id} {operation} failed: {exc!r}"
+                )
+            self.begin_session_close(session)
+            if is_aborted:
                 # note (Richard Wang): an abort of this operation's request, such
                 # as an admin drop, is a session failure, not a cancel of the
                 # pump, so the pump still closes the session and its owners.
