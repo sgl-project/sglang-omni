@@ -289,7 +289,7 @@ class OmniKVCacheConfigurator(KVCacheConfigurator):
         )
         if cpu_budget is not None:
             available_bytes = cpu_budget
-        elif self.total_gpu_memory_fraction is None:
+        elif self.total_gpu_memory_fraction is None or str(self.device) == "cpu":
             native_bytes = KVCacheConfigurator._profile_available_bytes(
                 self, pre_model_load_memory
             )
@@ -298,11 +298,12 @@ class OmniKVCacheConfigurator(KVCacheConfigurator):
             cgroup_available_bytes = (
                 self.cgroup_budget_bytes() if str(self.device) == "cpu" else None
             )
-            return (
-                native_bytes
-                if cgroup_available_bytes is None
-                else min(native_bytes, cgroup_available_bytes)
-            )
+            if cgroup_available_bytes is None:
+                return native_bytes
+            else:
+                return self.min_across_tp_ranks(
+                    min(native_bytes, cgroup_available_bytes)
+                )
         else:
             process_memory = get_process_gpu_memory_bytes(self.gpu_id)
             device_info = get_gpu_device_info(self.gpu_id)
@@ -356,6 +357,21 @@ class OmniKVCacheConfigurator(KVCacheConfigurator):
 
     def free_gpu_memory_bytes(self) -> int:
         return free_gpu_memory_bytes(self.device, self.gpu_id)
+
+    @staticmethod
+    def min_across_tp_ranks(available_bytes: int) -> int:
+        """Each rank samples its own node and container usage, but every tensor-parallel rank must size the same pool."""
+        world_group = get_parallel().world_group
+        if world_group.world_size > 1:
+            budget_tensor = torch.tensor(available_bytes, dtype=torch.int64)
+            torch.distributed.all_reduce(
+                budget_tensor,
+                op=torch.distributed.ReduceOp.MIN,
+                group=world_group.cpu_group,
+            )
+            return int(budget_tensor.item())
+        else:
+            return available_bytes
 
     def cgroup_budget_bytes(self, process_memory: int = 0) -> int | None:
         """What a container memory limit leaves for this worker's KV cache; None without a limit.
@@ -419,47 +435,50 @@ class OmniKVCacheConfigurator(KVCacheConfigurator):
             else cpu_numa.node_memory_share() * get_schedule().mem_fraction_static
         )
         process_memory = cpu_numa.process_node_bytes(nodes)
-        available_bytes = calculate_stage_budget_available_bytes(
-            total_memory_bytes=total_memory,
-            accounted_memory_bytes=process_memory,
-            memory_fraction=fraction,
-            accounted_memory_label="process_used",
-        )
-        # Strict membind fails past what the nodes can hand out now, whatever the budget says.
         node_free_bytes = cpu_numa.bound_node_free_bytes(nodes)
-        if node_free_bytes is not None:
-            # A declared stage fraction already leaves the reserve out; otherwise keep SGLang's own.
-            non_static_slack_bytes = (
-                0
-                if self.total_gpu_memory_fraction is not None
-                else int(total_memory * (1 - get_schedule().mem_fraction_static))
+        # A rank without headroom must still join the all_reduce below, or its peers hang in it.
+        failure = None
+        try:
+            available_bytes = calculate_stage_budget_available_bytes(
+                total_memory_bytes=total_memory,
+                accounted_memory_bytes=process_memory,
+                memory_fraction=fraction,
+                accounted_memory_label="process_used",
             )
-            available_bytes = min(
-                available_bytes, node_free_bytes - non_static_slack_bytes
-            )
-            if available_bytes <= 0:
-                raise RuntimeError(
-                    "NUMA nodes leave no KV-cache headroom: "
-                    f"free={format_bytes_gib(node_free_bytes)}, "
-                    f"non_static_slack={format_bytes_gib(non_static_slack_bytes)}"
+            # Strict membind fails past what the nodes can hand out now, whatever the budget says.
+            if node_free_bytes is not None:
+                # A declared stage fraction already leaves the reserve out; otherwise keep SGLang's own.
+                non_static_slack_bytes = (
+                    0
+                    if self.total_gpu_memory_fraction is not None
+                    else int(total_memory * (1 - get_schedule().mem_fraction_static))
                 )
+                available_bytes = min(
+                    available_bytes, node_free_bytes - non_static_slack_bytes
+                )
+                if available_bytes <= 0:
+                    raise RuntimeError(
+                        "NUMA nodes leave no KV-cache headroom: "
+                        f"free={format_bytes_gib(node_free_bytes)}, "
+                        f"non_static_slack={format_bytes_gib(non_static_slack_bytes)}"
+                    )
+                else:
+                    pass
             else:
                 pass
-        else:
-            pass
-        cgroup_available_bytes = self.cgroup_budget_bytes(process_memory)
-        if cgroup_available_bytes is not None:
-            available_bytes = min(available_bytes, cgroup_available_bytes)
-        world_group = get_parallel().world_group
-        if world_group.world_size > 1:
-            # Each rank sees its own node, but every tensor-parallel rank must size the same pool.
-            budget_tensor = torch.tensor(available_bytes, dtype=torch.int64)
-            torch.distributed.all_reduce(
-                budget_tensor,
-                op=torch.distributed.ReduceOp.MIN,
-                group=world_group.cpu_group,
+            cgroup_available_bytes = self.cgroup_budget_bytes(process_memory)
+            if cgroup_available_bytes is not None:
+                available_bytes = min(available_bytes, cgroup_available_bytes)
+            else:
+                pass
+        except RuntimeError as exc:
+            failure = exc
+            available_bytes = 0
+        available_bytes = self.min_across_tp_ranks(available_bytes)
+        if available_bytes <= 0:
+            raise failure or RuntimeError(
+                "A tensor-parallel rank has no KV-cache headroom."
             )
-            available_bytes = int(budget_tensor.item())
         else:
             pass
         logger.info(

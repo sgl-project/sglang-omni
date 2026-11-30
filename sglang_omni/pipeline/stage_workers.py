@@ -277,8 +277,7 @@ def spawn_affinity(spec: StageWorkerProcessSpec) -> Generator[None, None, None]:
     target_cpus = launcher_cpus & set(planned_cpus) if on_cpu else set(planned_cpus)
     if not target_cpus:
         logger.warning(
-            "Process %s plans CPUs outside the launcher's allowed CPUs; starting it unbound.",
-            spec.process_name,
+            f"Process {spec.process_name} plans CPUs outside the launcher's allowed CPUs; starting it unbound."
         )
         yield
         return

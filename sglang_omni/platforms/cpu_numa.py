@@ -128,8 +128,7 @@ def nodes_of_cpus(cpus: set[int]) -> set[int] | None:
         return {node for cpu, _, _, node in read_lscpu() if cpu in cpus}
     except RuntimeError as exc:
         logger.warning(
-            "Could not read the NUMA topology (%s); the nodes of the bound CPUs are unknown.",
-            exc,
+            f"Could not read the NUMA topology ({exc}); the nodes of the bound CPUs are unknown."
         )
         return None
 
@@ -139,7 +138,7 @@ def read_numa_nodes(consequence: str) -> dict[int, str] | None:
     try:
         return numa_nodes()
     except (RuntimeError, OSError) as exc:
-        logger.warning("Could not read the NUMA topology (%s); %s.", exc, consequence)
+        logger.warning(f"Could not read the NUMA topology ({exc}); {consequence}.")
         return None
 
 
@@ -186,9 +185,7 @@ def assign_node(
             tp_group_nodes[group] = planned
             if any(node_usage[node] for node in planned):
                 logger.warning(
-                    "Tensor-parallel ranks of %s share NUMA nodes with other worker processes; spread them with %s.",
-                    group,
-                    NUMA_MAP_ENV,
+                    f"Tensor-parallel ranks of {group} share NUMA nodes with other worker processes; spread them with {NUMA_MAP_ENV}."
                 )
             node_usage.update(planned)
         node = planned[tp_rank]
@@ -210,11 +207,8 @@ def assign_node(
         node = next(iter(requested.values())) if requested else by_load[0]
         if node_usage[node]:
             logger.warning(
-                "Process %s shares NUMA node %d with another worker process; "
-                "their OMP threads are pinned to the same cores. Spread them with %s.",
-                process_name,
-                node,
-                NUMA_MAP_ENV,
+                f"Process {process_name} shares NUMA node {node} with another worker process; "
+                f"their OMP threads are pinned to the same cores. Spread them with {NUMA_MAP_ENV}."
             )
         node_usage[node] += 1
     node_by_process_name[process_name] = node
@@ -231,16 +225,12 @@ def reserve_mapped_nodes(env: Mapping[str, str]) -> None:
 
 
 def claim_explicit_nodes(process_name: str, env: Mapping[str, str]) -> None:
-    """Count the nodes a user-set bind list covers, so auto placement does not stack other workers on them."""
-    claimed = bound_cpus(env)
-    if not claimed:
+    """Count the nodes a user-set bind list binds memory to, so auto placement does not stack other workers on them."""
+    covered = bound_nodes(env)
+    if not covered:
         return
-    covered = nodes_of_cpus(claimed)
-    if covered is None:
-        return
-    covered = sorted(covered)
     with node_assignment_lock:
-        if covered and process_name not in node_by_process_name:
+        if process_name not in node_by_process_name:
             node_usage.update(covered)
             node_by_process_name[process_name] = covered[0]
 
@@ -278,11 +268,8 @@ def threads_bind_env(
                 topology,
             )
     logger.info(
-        "Binding CPU process %s (stages: %s) to NUMA node %d (of %d with CPUs).",
-        process_name,
-        ", ".join(stage_names) or "<none>",
-        node,
-        len(topology),
+        f"Binding CPU process {process_name} (stages: {', '.join(stage_names) or '<none>'}) "
+        f"to NUMA node {node} (of {len(topology)} with CPUs)."
     )
     return {THREADS_BIND_ENV: topology[node], **memory_share_env([node])}
 
@@ -343,7 +330,7 @@ def bound_nodes(env: Mapping[str, str] | None = None) -> list[int] | None:
     try:
         node_of_cpu = {cpu: node for cpu, _, _, node in read_lscpu()}
     except (RuntimeError, OSError) as exc:
-        logger.warning("Could not read the NUMA topology (%s).", exc)
+        logger.warning(f"Could not read the NUMA topology ({exc}).")
         return None
     # The topology lists the CPUs the launcher may use, so bind entries outside it are skipped.
     visible_cpus = cpus & node_of_cpu.keys()
@@ -438,15 +425,13 @@ def apply_bound_affinity() -> None:
         sglang_node_count = len(get_cpu_ids_by_node())
         omni_node_count = len(numa_nodes())
     except (RuntimeError, OSError) as exc:
-        logger.warning("Could not cache the NUMA topology (%s).", exc)
+        logger.warning(f"Could not cache the NUMA topology ({exc}).")
         if launcher_cpus:
             os.sched_setaffinity(0, spawned_cpus)
         return
     if sglang_node_count != omni_node_count:
         logger.warning(
-            "SGLang sees %d NUMA nodes but %d have allowed CPUs, for example when only some SMT siblings of a core are allowed or SGLang groups CPUs by cache block; its per-node memory budget may be off.",
-            sglang_node_count,
-            omni_node_count,
+            f"SGLang sees {sglang_node_count} NUMA nodes but {omni_node_count} have allowed CPUs, for example when only some SMT siblings of a core are allowed or SGLang groups CPUs by cache block; its per-node memory budget may be off."
         )
     else:
         pass
@@ -460,7 +445,7 @@ def apply_bound_affinity() -> None:
     try:
         os.sched_setaffinity(0, target_cpus)
     except OSError as exc:
-        logger.warning("Could not apply the bound CPU range (%s).", exc)
+        logger.warning(f"Could not apply the bound CPU range ({exc}).")
         os.sched_setaffinity(0, spawned_cpus)
 
 
@@ -524,14 +509,12 @@ def install_binding_hook() -> bool:
         )
         if torch.get_num_threads() != len(pinned):
             logger.warning(
-                "SGLang left %d compute threads for %d pinned CPUs.",
-                torch.get_num_threads(),
-                len(pinned),
+                f"SGLang left {torch.get_num_threads()} compute threads for {len(pinned)} pinned CPUs."
             )
         try:
             os.sched_setaffinity(0, cpus)
         except OSError as exc:
-            logger.warning("Could not widen the CPU mask to the bound range (%s).", exc)
+            logger.warning(f"Could not widen the CPU mask to the bound range ({exc}).")
 
     sglang_bootstrap._init_cpu_threads_env = widen_after_binding
     setattr(sglang_bootstrap, WIDEN_HOOK_MARKER, True)

@@ -847,6 +847,7 @@ def _numa_budget(
     peer_budget_gib: float | None = None,
     cgroup_gib: tuple[int, int] | None = None,
     worker_count: int = 1,
+    reductions: list | None = None,
 ) -> float:
     gib = 1 << 30
     monkeypatch.setattr(cpu_numa, "bound_nodes", lambda: [3])
@@ -874,12 +875,17 @@ def _numa_budget(
     if peer_budget_gib is not None:
 
         def all_reduce_min(tensor, op, group) -> None:
+            if reductions is not None:
+                reductions.append(tensor.item())
             tensor.fill_(min(tensor.item(), int(peer_budget_gib * gib)))
 
         monkeypatch.setattr(runner.torch.distributed, "all_reduce", all_reduce_min)
     configurator = SimpleNamespace(total_gpu_memory_fraction=declared_fraction)
     configurator.cgroup_budget_bytes = functools.partial(
         runner.OmniKVCacheConfigurator.cgroup_budget_bytes, configurator
+    )
+    configurator.min_across_tp_ranks = (
+        runner.OmniKVCacheConfigurator.min_across_tp_ranks
     )
     available = runner.OmniKVCacheConfigurator.profile_available_bytes_from_numa_nodes(
         configurator
@@ -937,13 +943,44 @@ def test_numa_budget(monkeypatch, kwargs, expected_gib) -> None:
 
 
 @pytest.mark.parametrize(
-    ("explicit", "declared", "cgroup_bytes", "expected"),
+    ("kwargs", "match", "joins_reduction"),
     [
-        (False, None, None, 123),
-        (True, None, None, 100),
-        (True, None, 40, 40),
-        (True, None, 500, 100),
-        (True, 0.4, 40, 123),
+        # It still joins the all_reduce its peers wait in.
+        (
+            {"node_free_gib": 20, "share": 1.0, "peer_budget_gib": 80},
+            "NUMA nodes leave no KV-cache headroom",
+            True,
+        ),
+        # A peer without headroom reduces to zero here.
+        (
+            {"node_free_gib": 200, "share": 1.0, "peer_budget_gib": 0},
+            "tensor-parallel rank has no KV-cache headroom",
+            True,
+        ),
+        ({"node_free_gib": 20, "share": 1.0}, "NUMA nodes leave no", False),
+    ],
+    ids=["own_rank_fails", "peer_rank_fails", "single_rank_fails"],
+)
+def test_numa_budget_failure_is_raised_after_the_ranks_agree(
+    monkeypatch, kwargs, match, joins_reduction
+) -> None:
+    reductions: list = []
+
+    with pytest.raises(RuntimeError, match=match):
+        _numa_budget(monkeypatch, reductions=reductions, **kwargs)
+
+    assert bool(reductions) == joins_reduction
+
+
+@pytest.mark.parametrize(
+    ("explicit", "declared", "cgroup_bytes", "numa_bytes", "expected"),
+    [
+        (False, None, None, 123, 123),
+        (True, None, None, 123, 100),
+        (True, None, 40, 123, 40),
+        (True, None, 500, 123, 100),
+        (True, 0.4, 40, 123, 123),
+        (True, 0.4, 40, None, 40),
     ],
     ids=[
         "default_uses_numa_budget",
@@ -951,10 +988,11 @@ def test_numa_budget(monkeypatch, kwargs, expected_gib) -> None:
         "explicit_lowered_by_container_limit",
         "explicit_never_raised_by_container_limit",
         "explicit_with_stage_fraction_uses_numa_budget",
+        "unbound_process_with_stage_fraction_falls_back_to_native",
     ],
 )
 def test_explicit_static_fraction_keeps_sglang_sizing(
-    monkeypatch, explicit, declared, cgroup_bytes, expected
+    monkeypatch, explicit, declared, cgroup_bytes, numa_bytes, expected
 ) -> None:
     monkeypatch.setattr(
         runner.KVCacheConfigurator, "_profile_available_bytes", lambda *_a: 100
@@ -965,8 +1003,9 @@ def test_explicit_static_fraction_keeps_sglang_sizing(
         mambaish_config=None,
         total_gpu_memory_fraction=declared,
         mem_fraction_static_explicit=explicit,
-        profile_available_bytes_from_numa_nodes=lambda: 123,
+        profile_available_bytes_from_numa_nodes=lambda: numa_bytes,
         cgroup_budget_bytes=lambda: cgroup_bytes,
+        min_across_tp_ranks=lambda budget: budget,
     )
     if declared is not None:
         monkeypatch.setattr(runner, "get_process_gpu_memory_bytes", lambda _g: None)
@@ -974,6 +1013,39 @@ def test_explicit_static_fraction_keeps_sglang_sizing(
     result = runner.OmniKVCacheConfigurator._profile_available_bytes(configurator, 0)
 
     assert result == expected
+
+
+def test_explicit_static_fraction_cgroup_cap_is_shared_by_the_tp_ranks(
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(
+        runner.KVCacheConfigurator, "_profile_available_bytes", lambda *_a: 100
+    )
+    monkeypatch.setattr(
+        runner,
+        "get_parallel",
+        lambda: SimpleNamespace(
+            world_group=SimpleNamespace(world_size=2, cpu_group=None)
+        ),
+    )
+
+    def all_reduce_min(tensor, op, group) -> None:
+        tensor.fill_(min(tensor.item(), 30))
+
+    monkeypatch.setattr(runner.torch.distributed, "all_reduce", all_reduce_min)
+    configurator = SimpleNamespace(
+        kv_cache_bytes=None,
+        device="cpu",
+        mambaish_config=None,
+        total_gpu_memory_fraction=None,
+        mem_fraction_static_explicit=True,
+        cgroup_budget_bytes=lambda: 40,
+        min_across_tp_ranks=runner.OmniKVCacheConfigurator.min_across_tp_ranks,
+    )
+
+    result = runner.OmniKVCacheConfigurator._profile_available_bytes(configurator, 0)
+
+    assert result == 30
 
 
 def test_stage_gpus_become_numa_nodes_beneath_the_env_map(monkeypatch) -> None:
@@ -989,7 +1061,6 @@ def test_stage_gpus_become_numa_nodes_beneath_the_env_map(monkeypatch) -> None:
 
 def test_explicit_bind_gets_the_share_of_its_node(nodes, monkeypatch) -> None:
     monkeypatch.delenv(_MAP, raising=False)
-    monkeypatch.setattr(cpu_numa, "nodes_of_cpus", lambda _cpus: {0})
     monkeypatch.setattr(cpu_numa, "bound_nodes", lambda _env=None: [0])
     env = {_BIND: "0-3"}
     for name in ("a", "b"):
@@ -999,6 +1070,20 @@ def test_explicit_bind_gets_the_share_of_its_node(nodes, monkeypatch) -> None:
 
     assert float(memory_env[cpu_numa.NODE_SHARE_ENV]) == pytest.approx(0.5)
     assert memory_env[cpu_numa.KV_WORKER_COUNT_ENV] == "2"
+
+
+def test_explicit_binds_share_the_nodes_between_their_cpus(nodes, monkeypatch) -> None:
+    monkeypatch.delenv(_MAP, raising=False)
+    wide = cpu_numa.threads_bind_env(
+        process_name="wide", stage_names=["a"], env={_BIND: "0-3,25-28"}
+    )
+    narrow = cpu_numa.threads_bind_env(
+        process_name="narrow", stage_names=["b"], env={_BIND: "10-13"}
+    )
+
+    # The wide bind also binds memory to node 1, which the narrow bind owns.
+    assert float(wide[cpu_numa.NODE_SHARE_ENV]) == pytest.approx(0.5)
+    assert float(narrow[cpu_numa.NODE_SHARE_ENV]) == pytest.approx(0.5)
 
 
 def test_bound_nodes_skips_cpus_the_topology_hides_and_orders_the_nodes(
