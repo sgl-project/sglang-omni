@@ -290,17 +290,19 @@ class OmniKVCacheConfigurator(KVCacheConfigurator):
         if cpu_budget is not None:
             available_bytes = cpu_budget
         elif self.total_gpu_memory_fraction is None or str(self.device) == "cpu":
-            native_bytes = KVCacheConfigurator._profile_available_bytes(
-                self, pre_model_load_memory
-            )
             if str(self.device) != "cpu":
-                return native_bytes
+                return KVCacheConfigurator._profile_available_bytes(
+                    self, pre_model_load_memory
+                )
             else:
                 pass
 
             # SGLang reads the host's free memory, not a container limit. On CPU the limit
             # only ever lowers the size SGLang chose for the fraction the user passed.
             def capped_bytes() -> int:
+                native_bytes = KVCacheConfigurator._profile_available_bytes(
+                    self, pre_model_load_memory
+                )
                 cgroup_available_bytes = self.cgroup_budget_bytes()
                 return (
                     native_bytes
