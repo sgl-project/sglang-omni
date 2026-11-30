@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
-#include "qwen3_asr/draft_backoff.h"
+#include "common/draft_backoff.h"
 
 #include <cassert>
 
-using qwen3_asr::DraftBackoff;
+using omni_common::DraftBackoff;
 
 void RecordWindow(DraftBackoff &backoff, int token_count, double seconds) {
   for (int i = 0; i < 4; ++i) {
@@ -126,5 +126,17 @@ int main() {
     RecordWindow(next_request, 4, 2.0);
     assert(next_request.ShouldMeasurePlain());
     assert(!next_request.ObservePlain(1.0));
+  }
+  {
+    // An earlier request's plain timing needs no probe while the draft beats
+    // it, and is probed again once the draft falls behind it.
+    DraftBackoff backoff(0.004);
+    backoff.RecordRound(1, 0.100);
+    RecordWindow(backoff, 1, 0.003);
+    RecordWindow(backoff, 1, 0.003);
+    assert(!backoff.ShouldMeasurePlain());
+    RecordWindow(backoff, 1, 0.005);
+    RecordWindow(backoff, 1, 0.005);
+    assert(backoff.ShouldMeasurePlain());
   }
 }

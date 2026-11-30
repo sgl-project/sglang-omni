@@ -45,7 +45,13 @@ def build_payload(
 
 def test_cached_result_skips_the_encoder_forward() -> None:
     encoder = CountingEncoder()
-    executor = create_encoder_executor(encoder, stage_name=STAGE_NAME)
+    executor = create_encoder_executor(
+        encoder,
+        stage_name=STAGE_NAME,
+        max_batch_size=1,
+        max_batch_wait_ms=0,
+        max_batch_mel_frames=None,
+    )
     cached_result = {"image_embeds": torch.ones(2, 3)}
 
     output = executor.fn(

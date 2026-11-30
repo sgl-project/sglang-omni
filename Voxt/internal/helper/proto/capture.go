@@ -55,7 +55,8 @@ type SystemParams struct {
 
 // CaptureStartedParams: the job records. Until it comes the user's first
 // words are not being heard (200–400 ms after capture.start).
-// capture.system: Device is the output's UID, DeviceName "" (a Bluetooth
+// capture.system sends this when the output tap is running, even during
+// silence. Device is the output's UID, DeviceName "" (a Bluetooth
 // device's name may hold a person's), DeviceChannels 1 (the mix).
 type CaptureStartedParams struct {
 	Job        string `json:"job"`
@@ -87,6 +88,11 @@ type PCMParams struct {
 	Seq    int    `json:"seq"`
 	Offset int    `json:"offset"`
 	Data   []byte `json:"data"`
+	// HostMS is when the frame's first sample was in the air (the device's
+	// time stamp less its latency, or plus it for capture.system), in ms of
+	// the host clock both share; 0 when the input gives no time (the
+	// test-only file inputs).
+	HostMS float64 `json:"hostMs,omitempty"`
 }
 
 // RestartedParams: the job's audio engine was rebuilt (Reason
