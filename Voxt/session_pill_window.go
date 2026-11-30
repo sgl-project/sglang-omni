@@ -45,7 +45,11 @@ func (a *app) pillOverlaySync(main overlayMode) {
 	moved := frame != a.pill.frame
 	a.pill.mode, a.pill.w, a.pill.h, a.pill.frame = mode, width, height, frame
 	a.pill.shown = true
-	a.pill.fade++
+	if !was {
+		// Bump fade only on hidden -> shown so a running fade-out stops
+		// without cancelling this show's ovRevealMax fallback on later syncs.
+		a.pill.fade++
+	}
 	a.pill.visible = true
 	if a.pill.epoch.IsZero() {
 		a.pill.epoch = time.Now()
@@ -88,10 +92,10 @@ func (a *app) pillOverlaySync(main overlayMode) {
 		a.pill.win.SetContentBounds(frame)
 	}
 	a.syncPillOverlayMaterial()
-	a.pill.win.Invalidate()
 	if !was {
 		showFloating(a.pill.win, frame.X, frame.Y)
 	}
+	a.pill.win.Invalidate()
 }
 
 // pillWindowOptions are the pill window's: a floating window that never

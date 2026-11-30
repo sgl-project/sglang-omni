@@ -69,3 +69,60 @@ func TestPillFadeKeepsLastFrame(t *testing.T) {
 		t.Fatalf("projection: %s, want it to follow the session", v.Mode)
 	}
 }
+
+// TestOverlayRevealFallbackSurvivesSubsequentSync: showing the overlay arms
+// an ovRevealMax fallback while opacity is 0. A second overlaySync arriving
+// before the first paint (audio levels, live text) must not bump ov.fade and
+// cancel that fallback, or the window stays invisible at opacity 0.
+func TestOverlayRevealFallbackSurvivesSubsequentSync(t *testing.T) {
+	a, _, _ := newTestApp(t)
+	ft := new(fakeTimers).install(a)
+	snap(a, session.Snapshot{ID: "s1", State: session.Recording})
+	if !a.ov.shown {
+		t.Fatalf("recording: overlay not shown (mode %s)", a.ov.mode)
+	}
+	showFade := a.ov.fade
+	// Simulate the native reveal arm (SetOpacity(0) + reveal=true + ovRevealMax timer).
+	a.ov.reveal = true
+	a.later(ovRevealMax, func() {
+		if a.ov.fade == showFade && a.ov.shown {
+			a.revealOverlay()
+		}
+	})
+	// Another snapshot arrives before the first paint finishes.
+	snap(a, session.Snapshot{ID: "s1", State: session.Recording, Partial: "hello"})
+	if a.ov.fade != showFade {
+		t.Fatalf("subsequent sync bumped ov.fade from %d to %d, cancelling reveal fallback", showFade, a.ov.fade)
+	}
+	ft.advance(ovRevealMax)
+	if a.ov.reveal {
+		t.Fatal("ovRevealMax fallback did not clear ov.reveal after subsequent sync")
+	}
+}
+
+// TestPillRevealFallbackSurvivesSubsequentSync: the pill's own window must
+// also keep its ovRevealMax fallback intact when later snapshots sync it.
+func TestPillRevealFallbackSurvivesSubsequentSync(t *testing.T) {
+	chat := &fakeChat{texts: []string{"one", "two"}}
+	a, tr, _ := rewriteSelecting(t, chat, chatA, "summarize")
+	ft := new(fakeTimers).install(a.app)
+	startSaying(a, tr, "transcribe/0", textEditApp, "dictated")
+	if !a.pill.shown {
+		t.Fatalf("recording: pill not shown (mode %s)", a.pill.mode)
+	}
+	showFade := a.pill.fade
+	a.pill.reveal = true
+	a.later(ovRevealMax, func() {
+		if a.pill.fade == showFade && a.pill.shown {
+			a.revealPillOverlay()
+		}
+	})
+	a.pillOverlaySync(a.ov.mode)
+	if a.pill.fade != showFade {
+		t.Fatalf("subsequent sync bumped pill.fade from %d to %d, cancelling reveal fallback", showFade, a.pill.fade)
+	}
+	ft.advance(ovRevealMax)
+	if a.pill.reveal {
+		t.Fatal("ovRevealMax fallback did not clear pill.reveal after subsequent sync")
+	}
+}
