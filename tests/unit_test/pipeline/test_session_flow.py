@@ -318,7 +318,6 @@ async def test_a_control_stops_at_the_owners_a_close_overtakes(
         *,
         owner: str | None = None,
         chunks: TimedChunk | Sequence[TimedChunk] = (),
-        request_id: str | None = None,
         should_preempt: bool = False,
         preempted_request_ids: tuple[str, ...] = (),
     ) -> None:
@@ -327,7 +326,6 @@ async def test_a_control_stops_at_the_owners_a_close_overtakes(
             operation,
             owner=owner,
             chunks=chunks,
-            request_id=request_id,
             should_preempt=should_preempt,
             preempted_request_ids=preempted_request_ids,
         )

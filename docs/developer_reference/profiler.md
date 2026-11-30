@@ -156,6 +156,8 @@ The event boundaries have these meanings:
   `session_stage_started` for queue and start timing.
 - `session_stage_started` marks execution after per-session ordering for a
   `SessionScheduler` stage.
+- In a multi-chunk append, `session_unit_batched` links each additional Unit to the first Unit's transport request via `batch_request_id`. All members share the stage dispatch and completion timestamps. Each member that executes has its own `session_stage_started`, so its service interval includes any subsequent chunks before the shared completion.
+- When profiling starts after batch submission, the report matches observed stage events to coordinator Unit events by `(session_id, session_open_index, input_seq)` when that identity has a unique request ID. Missing dispatch or execution boundaries leave the stage timing incomplete.
 - `session_stage_bypassed` is the authoritative AR decision that an input
   Unit completed without generation. Its `reason` metadata identifies the
   bypass path, such as `generation_bypassed` or `finish_input`.

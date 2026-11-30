@@ -353,6 +353,7 @@ class StreamMessage:
     stage_name: str | None = None
     modality: str | None = None
     chunk_id: int | None = None
+    input_seq: int | None = None
 
     def to_dict(self) -> dict[str, object]:
         d: dict[str, object] = {
@@ -368,6 +369,10 @@ class StreamMessage:
             d["chunk_id"] = self.chunk_id
         else:
             pass
+        if self.input_seq is not None:
+            d["input_seq"] = self.input_seq
+        else:
+            pass
         return d
 
     @classmethod
@@ -380,6 +385,7 @@ class StreamMessage:
             stage_name=d.get("stage_name"),
             modality=d.get("modality"),
             chunk_id=d.get("chunk_id"),
+            input_seq=d.get("input_seq"),
         )
 
 

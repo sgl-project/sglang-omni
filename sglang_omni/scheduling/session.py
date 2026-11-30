@@ -766,9 +766,7 @@ class SessionScheduler(SimpleScheduler[StagePayload, StagePayload]):
                         chunks = session.restore_append_chunks(
                             payload, session_operation
                         )
-                        with self.append_context(
-                            payload.request_id, session_identity
-                        ) as context:
+                        with self.append_cancellation(payload.request_id) as cancelled:
                             try:
                                 for chunk in chunks:
                                     if self.is_aborted(payload.request_id):
@@ -780,6 +778,12 @@ class SessionScheduler(SimpleScheduler[StagePayload, StagePayload]):
                                         session_identity=session_identity,
                                         input_chunk=chunk,
                                     )
+                                    context = self.append_context(
+                                        payload.request_id,
+                                        session_identity,
+                                        chunk.seq,
+                                        cancelled,
+                                    )
                                     payload = self.session_hooks.append(
                                         chunk, payload, context
                                     )
@@ -790,25 +794,35 @@ class SessionScheduler(SimpleScheduler[StagePayload, StagePayload]):
                                 self.close_session(session_identity, session)
                                 raise
 
-    @contextmanager
     def append_context(
-        self, request_id: str, session_identity: SessionIdentity
-    ) -> Generator[SessionContext, None, None]:
-        cancel_event = threading.Event()
-
+        self,
+        request_id: str,
+        session_identity: SessionIdentity,
+        input_seq: int,
+        cancelled: threading.Event,
+    ) -> SessionContext:
         def emit_chunk(chunk: TimedChunk) -> None:
-            if not cancel_event.is_set():
+            if not cancelled.is_set():
                 self.outbox.put(
                     OutgoingMessage(
                         request_id=request_id,
                         type="stream",
                         data=chunk.to_dict(),
-                        metadata={"modality": chunk.modality},
+                        metadata={"modality": chunk.modality, "input_seq": input_seq},
                     )
                 )
             else:
                 pass
 
+        return SessionContext(
+            session_identity=session_identity, cancelled=cancelled, emit=emit_chunk
+        )
+
+    @contextmanager
+    def append_cancellation(
+        self, request_id: str
+    ) -> Generator[threading.Event, None, None]:
+        cancel_event = threading.Event()
         with self.session_table_lock:
             self.append_cancel_events[request_id] = cancel_event
         try:
@@ -816,11 +830,7 @@ class SessionScheduler(SimpleScheduler[StagePayload, StagePayload]):
                 cancel_event.set()
             else:
                 pass
-            yield SessionContext(
-                session_identity=session_identity,
-                cancelled=cancel_event,
-                emit=emit_chunk,
-            )
+            yield cancel_event
         finally:
             with self.session_table_lock:
                 self.append_cancel_events.pop(request_id, None)
@@ -863,11 +873,14 @@ class SessionScheduler(SimpleScheduler[StagePayload, StagePayload]):
                             (chunk,) = session.restore_append_chunks(
                                 payload, session_operation
                             )
-                            context = stack.enter_context(
-                                self.append_context(
-                                    payload.request_id,
-                                    session_operation.session_identity,
-                                )
+                            cancelled = stack.enter_context(
+                                self.append_cancellation(payload.request_id)
+                            )
+                            context = self.append_context(
+                                payload.request_id,
+                                session_operation.session_identity,
+                                chunk.seq,
+                                cancelled,
                             )
                             started.append(
                                 SessionAppend(

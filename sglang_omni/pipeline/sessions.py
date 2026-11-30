@@ -20,9 +20,11 @@ from sglang_omni.pipeline.session_delivery import DeliveryPacer
 from sglang_omni.pipeline.types import SessionIdleTimeoutError, SessionOutputBudgetError
 from sglang_omni.profiler.duplex_events import (
     emit_session_output_event,
+    emit_session_unit_batched,
     emit_session_unit_event,
     emit_session_unit_ready_event,
 )
+from sglang_omni.profiler.event_recorder import get_recorder
 from sglang_omni.proto import OmniRequest, StreamMessage
 from sglang_omni.proto.session import (
     DEFAULT_MAX_OUTPUT_LEAD_MS,
@@ -47,11 +49,19 @@ class SessionStreamHandler(Protocol):
     def __call__(self, message: StreamMessage) -> None: ...
 
 
+def new_session_request_id() -> str:
+    return f"session-{uuid.uuid4()}"
+
+
 @dataclass(frozen=True, kw_only=True)
-class PendingSessionChunk:
+class SessionOperationInput:
     chunk: TimedChunk
+    request_id: str = field(default_factory=new_session_request_id)
+
+
+@dataclass(frozen=True, kw_only=True)
+class PendingSessionChunk(SessionOperationInput):
     encoded_bytes: int
-    request_id: str
     # note (luojiaxuan): the chunk is a fragment the next input continues; it goes only to the route's first owner.
     # continues: bool
     input_kind: SessionInputKind
@@ -493,15 +503,10 @@ class CoordinatorSessions:
             raise QueueFullError()
         else:
             pass
-        request_id = f"session-{uuid.uuid4()}"
-        session.pending.append(
-            PendingSessionChunk(
-                chunk=chunk,
-                encoded_bytes=encoded_bytes,
-                request_id=request_id,
-                input_kind=input_kind,
-            )
+        pending = PendingSessionChunk(
+            chunk=chunk, encoded_bytes=encoded_bytes, input_kind=input_kind
         )
+        session.pending.append(pending)
         session.pending_count += 1
         session.pending_bytes += encoded_bytes
         session.next_input += 1
@@ -511,14 +516,14 @@ class CoordinatorSessions:
         else:
             pass
         emit_session_unit_ready_event(
-            request_id=request_id,
+            request_id=pending.request_id,
             session_identity=session.session_identity,
             input_chunk=chunk,
             ready_timestamp_ns=ready_timestamp_ns,
             ready_run_id=ready_run_id,
         )
         emit_session_unit_event(
-            request_id=request_id,
+            request_id=pending.request_id,
             event_name="session_unit_admitted",
             session_identity=session.session_identity,
             input_chunk=chunk,
@@ -691,8 +696,7 @@ class CoordinatorSessions:
                         session,
                         operation,
                         owner=session.stages[0] if operation == "fragment" else None,
-                        chunks=tuple(item.chunk for item in batch_chunks),
-                        request_id=pending_chunk.request_id,
+                        inputs=batch_chunks,
                     )
                     if operation == "append":
                         session.submitted_appends[request_id] = chunk
@@ -841,16 +845,15 @@ class CoordinatorSessions:
         *,
         owner: str | None = None,
         chunks: TimedChunk | Sequence[TimedChunk] = (),
-        request_id: str | None = None,
         should_preempt: bool = False,
         preempted_request_ids: tuple[str, ...] = (),
     ) -> None:
+        chunks = (chunks,) if isinstance(chunks, TimedChunk) else chunks
         request_id = await self.submit_session_operation(
             session,
             operation,
             owner=owner,
-            chunks=chunks,
-            request_id=request_id,
+            inputs=tuple(SessionOperationInput(chunk=chunk) for chunk in chunks),
             should_preempt=should_preempt,
             preempted_request_ids=preempted_request_ids,
         )
@@ -862,8 +865,7 @@ class CoordinatorSessions:
         operation: SessionOperationKind,
         *,
         owner: str | None = None,
-        chunks: TimedChunk | Sequence[TimedChunk] = (),
-        request_id: str | None = None,
+        inputs: Sequence[SessionOperationInput] = (),
         should_preempt: bool = False,
         preempted_request_ids: tuple[str, ...] = (),
     ) -> str:
@@ -873,7 +875,7 @@ class CoordinatorSessions:
             operation=operation,
             session_identity=session_identity,
             stages=session.stages,
-            chunks=(chunks,) if isinstance(chunks, TimedChunk) else tuple(chunks),
+            chunks=tuple(member.chunk for member in inputs),
             should_preempt=should_preempt,
             preempted_request_ids=preempted_request_ids,
         )
@@ -884,24 +886,42 @@ class CoordinatorSessions:
                 SESSION_METADATA_KEY: session_operation.to_dict(),
             },
         )
-        if request_id is None:
-            request_id = f"session-{uuid.uuid4()}"
+        request_id = inputs[0].request_id if inputs else new_session_request_id()
+        if len(inputs) > 1 and get_recorder().is_active():
+            for member in inputs[1:]:
+                emit_session_unit_batched(
+                    request_id=member.request_id,
+                    batch_request_id=request_id,
+                    session_identity=session_identity,
+                    input_chunk=member.chunk,
+                )
         else:
             pass
 
         if operation in ("append", "read"):
+            request_ids_by_input_seq = {
+                member.chunk.seq: member.request_id for member in inputs
+            }
 
             def emit_operation_output(message: StreamMessage) -> None:
-                # Note (Junnan Li): A read's chunk belongs to the latest input the session accepted.
-                input_seq = (
-                    session_operation.chunks[0].seq
-                    if operation == "append"
-                    else max(session.next_input - 1, 0)
-                )
                 try:
+                    if operation == "read":
+                        # Note (Junnan Li): A read's chunk belongs to the latest input the session accepted.
+                        input_seq = max(session.next_input - 1, 0)
+                        output_request_id = request_id
+                    else:
+                        if message.input_seq is not None:
+                            input_seq = message.input_seq
+                        elif len(inputs) == 1:
+                            input_seq = inputs[0].chunk.seq
+                        else:
+                            raise ValueError(
+                                "batched append output is missing input_seq"
+                            )
+                        output_request_id = request_ids_by_input_seq[input_seq]
                     self.emit_session_output(
                         session,
-                        request_id,
+                        output_request_id,
                         input_seq,
                         TimedChunk.from_dict(message.chunk),
                     )
