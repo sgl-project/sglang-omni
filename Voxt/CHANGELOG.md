@@ -17,6 +17,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **The recording bar says "Session 2"** instead of "#2".
 - **Resize the answer card by dragging any edge or corner** (#4801): a corner changes both width and height. Each feature keeps the size you drag to, until you pick a size on its page again. The button that cycled through four sizes is gone from the card.
 - **The microphone starts sooner from the second recording on, and stays off in between**: after a recording stops, Voxt keeps its audio engine built and prepared, without opening the microphone, so the next recording on the same input gives its first sound in about 0.28 s instead of 0.4 s. The microphone and its indicator are off between recordings, as before.
+- **A shortcut cannot take keys another shortcut of its feature has** (#4656): choosing or typing them keeps the shortcut as it was, and a notice names the shortcut that has them. Before, both were saved and only one of them worked.
 
 ### Fixed
 - **No session number on the recording bar for Transcribe or Translate with their card off** (Wall 147, Wall 159): those runs only type into the app, so they no longer show "Session 2" or title the session.
@@ -26,6 +27,8 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **Session rename always starts empty** (#4005): opening Rename session again no longer brings back the last submitted or cancelled input, so an empty Return can restore the automatic title.
 - **The empty session card follows Keep a history immediately**: turning the setting off or on updates the open card's explanation of whether sessions survive a restart, without waiting for a resize.
 - **The microphone starts at once again when the chosen input is the default one**: with a microphone chosen in Settings → Audio that is also the system's default input, Voxt bound the recording to it explicitly, and a USB microphone then gave no sound until Voxt rebuilt the recording twice and fell back to the default input: 3.1–3.6 s of "Starting the microphone…" at every start, and the first words lost. Voxt now records such an input as the default input, which gives sound in about 0.35 s, and binds it only once another input becomes the default.
+- **Meeting shortcuts start and end a meeting** (#4656): a meeting shortcut was never bound, so pressing it did nothing. Now a press starts a meeting, or ends the one in progress, as Start meeting and End meeting in the menu bar do. It does not start a meeting while you dictate, and it is off while Meetings is hidden.
+- **Meeting settings' shortcuts are the meeting's own** (#4656): Add a shortcut in Meeting settings put the new shortcut on Transcribe, so meetings still had none and Transcribe had one more. Changing or removing a meeting shortcut there, such as one brought over from Voxt 1.x, changed Transcribe's shortcut instead. All three now change only the meeting's shortcuts. A second Add a shortcut picks another free key, and a meeting shortcut that clashes with another shortcut is flagged.
 
 ### 中文
 
@@ -42,6 +45,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **录音条显示“Session 2”**，不再是“#2”。
 - **拖答案卡片的任意一条边或一个角就能调整大小**（#4801）：拖角时宽和高一起变。每个功能记住你拖出来的大小，直到在功能页上重新选一次卡片大小。卡片上切换四档大小的按钮去掉了。
 - **从第二次录音起麦克风启动更快，两次录音之间仍然关着**：录音停止后，Voxt 把录音引擎建好、准备好，但不打开麦克风；同一个输入的下一次录音约 0.28 秒出声，以前约 0.4 秒。两次录音之间麦克风和它的指示灯照旧是关的。
+- **同一个功能的两个快捷键不能用同一个按键**（#4656）：选择或输入另一个快捷键已经在用的按键时，这个快捷键保持不变，并提示是哪一个快捷键在用。之前两个都会保存，但只有一个能用。
 
 #### 修复
 - **卡片关着的转录、翻译不在录音条上标会话序号**（许愿墙 147、159）：它们只往 App 里打字，不再显示「会话 2」，也不给会话起标题。
@@ -51,6 +55,8 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **每次重命名会话都从空输入框开始**（#4005）：再次打开「重命名会话」时，不再残留上次提交或取消的输入，直接按回车即可恢复自动标题。
 - **选中的麦克风就是系统默认输入时，又能一按就开始录了**：在设置 → 音频里选的麦克风如果正好也是系统默认输入，Voxt 会把录音显式绑到它上面，USB 麦克风这时一直没有声音，要等 Voxt 重建两次录音、退回默认输入才出声：每次开始都有 3.1–3.6 秒显示“正在启动麦克风…”，开头的话录不下来。现在这种情况按默认输入来录，约 0.35 秒就有声音；只有别的输入变成默认输入后，才绑定到选中的麦克风。
 - **空会话卡片立即跟随「保存历史」设置更新**：关闭或打开该设置时，已打开的卡片会立即更新会话能否在重启后保留的说明，不再需要调整卡片大小。
+- **会议快捷键可以开始和结束会议**（#4656）：会议快捷键以前根本没有绑定，按下去没有反应。现在按一下开始会议，会议进行中再按一下结束，和菜单栏的「开始会议」「结束会议」一样。正在听写时不会开始会议；隐藏会议页时，这个快捷键也不生效。
+- **会议设置里的快捷键只属于会议**（#4656）：在会议设置里点「添加快捷键」，新快捷键会加到转录上，会议仍然没有快捷键，转录却多了一个；在那里修改或删除会议快捷键（比如从 Voxt 1.x 带过来的），改的其实是转录的快捷键。现在这三种操作都只改会议自己的快捷键。再点一次「添加快捷键」会换一个没被占用的键；会议快捷键和别的快捷键冲突时，也会有提示。
 
 ## [2.1.4] - 2026-11-26
 

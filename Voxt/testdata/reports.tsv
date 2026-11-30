@@ -85,3 +85,5 @@ report	fix	symptom	level	check
 #4799	#4800	With sessions on, the Rewrite shortcut in the open card's app follows up the card instead of starting a new session	L	TestRewriteShortcutInTheCardsAppStartsANewSession
 #4801	#4800	The answer card only cycles four fixed sizes; its edges and corners cannot resize it	L	TestCardResizesFromItsEdges
 #4798	#4800	The answer card's c and r keys swallow typing in other apps while the card is open	L	TestAnswerCardKeysOnlyUnderThePointer
+#4641	#4656	Add a shortcut in Meeting settings saved the shortcut to Transcribe, and choosing or removing a meeting shortcut there changed Transcribe's	L	TestMeetingSettingsShortcuts
+#4641	#4656	Pressing a meeting shortcut did not start or end a meeting: it was never bound	L	TestMeetingShortcutStartsAndEndsMeeting
