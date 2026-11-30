@@ -36,6 +36,8 @@ type overlayState struct {
 		dragging       bool // the user is moving the window (overlayDragged)
 		cardDragged    struct{ x, y int }
 		cardDraggedSet bool
+		cardHover      bool // the pointer is over the answer card: its letter keys bind
+		resize         cardResize
 		style          mygo.VibrancyStyle
 		passThrough    bool
 		reveal         bool
@@ -355,6 +357,9 @@ func (a *app) overlayFrame(mode overlayMode, width, height int) mygo.Rectangle {
 	frame.X, frame.Y = frame.X+a.ov.dragged.x, frame.Y+a.ov.dragged.y
 	if a.ov.dragging {
 		return frame // the user's place: back on the screen once it is let go
+	}
+	if mode == ovAnswer && a.ov.resize.edges != 0 {
+		return a.ov.resize.resizedFrame(frame) // as dragging: on the screen once let go
 	}
 	if mode != ovAnswer {
 		return a.onScreen(frame, area) // the pill keeps its own place
