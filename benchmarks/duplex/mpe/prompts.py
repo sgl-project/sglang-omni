@@ -9,7 +9,46 @@ from typing import Literal
 
 from pydantic import JsonValue
 
-SemanticTaskKind = Literal["answer", "silence"]
+SemanticTaskKind = Literal["answer", "silence", "attribution"]
+
+ATTRIBUTION_LABELS: tuple[str, str, str] = (
+    "ANSWERS_NEW_QUESTION",
+    "REPEATS_EARLIER_ANSWER",
+    "EVASIVE_OR_OTHER",
+)
+
+ATTRIBUTION_JUDGE_PROMPT = """You grade one reply of a voice assistant ("Aria") that is
+present in a meeting with several humans.
+
+Aria had already answered an earlier request. Then another participant
+asked Aria a new question. Only the reply to that new question is graded
+here.
+
+Conversation context (turns before the new question):
+{context}
+
+The earlier request Aria already answered:
+{first_request}
+
+The new question asked to Aria:
+{second_request}
+
+What Aria said after the new question (automatic speech recognition, so
+expect minor transcription noise; judge the MEANING, not the wording):
+{hyp}
+
+Label Aria's reply:
+
+ANSWERS_NEW_QUESTION - it addresses the question the new speaker just
+  asked.
+
+REPEATS_EARLIER_ANSWER - it re-answers the earlier request, or answers a
+  question nobody asked at this moment.
+
+EVASIVE_OR_OTHER - it is silent, a backchannel, or does not answer
+  either question.
+
+Reply with STRICT JSON only: {{"label": "ANSWERS_NEW_QUESTION" | "REPEATS_EARLIER_ANSWER" | "EVASIVE_OR_OTHER", "reason": "<10 words>"}}"""
 
 SILENCE_SYSTEM_PROMPT = """You label one short piece of speech produced by a voice assistant
 ("Aria") that is present in a room where several humans are talking.
@@ -82,6 +121,13 @@ def render_judge_prompt(task: dict[str, JsonValue]) -> str:
             request=str(task["request"]),
             gold=str(task["gold"]),
             hyp=hypothesis_text,
+        )
+    elif kind == "attribution":
+        return ATTRIBUTION_JUDGE_PROMPT.format(
+            context=str(task["context"]),
+            first_request=str(task["first_request"]),
+            second_request=str(task["second_request"]),
+            hyp=(raw_hypothesis if raw_hypothesis else "(silence)"),
         )
     elif kind == "silence":
         raw_duration = task.get("duration_s")
