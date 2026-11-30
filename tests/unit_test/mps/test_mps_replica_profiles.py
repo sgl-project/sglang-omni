@@ -14,6 +14,7 @@ from sglang_omni.cli.config import resolve_sources
 from sglang_omni.cli.serve import apply_engine_writes, patches_from_broadcast_flags
 from sglang_omni.config.manager import ConfigManager
 from sglang_omni.config.patch import ConfigPatch
+from sglang_omni.config.placement import build_stage_placement_plan
 from sglang_omni.config.resolver import diff_configs
 from sglang_omni.config.schema import PipelineConfig
 from sglang_omni.config.sources import patches_from_dotted_cli
@@ -527,3 +528,52 @@ def test_byte_reserves_count_toward_the_memory_the_replicas_need(mps_host) -> No
     assert decision.message.endswith(
         "GPU 0 has 130.0 GiB free and 2 replicas reserve 139.4 GiB"
     )
+
+
+@pytest.mark.parametrize(
+    "model_path, argv, reason",
+    [
+        (
+            WHISPER,
+            ["--asr.gpu", "1", "--asr.factory.device", "cuda:1"],
+            "a process on GPU 1 names CUDA ordinal(s) [1], "
+            "and under MPS each process sees its GPU as cuda:0",
+        ),
+        (
+            WHISPER,
+            ["--placement.max_total_gpu_memory_fraction_per_gpu", "0.4"],
+            "the launch would refuse the profiled config: "
+            "GPU 0 total_gpu_memory_fraction=0.481 exceeds placement limit 0.400",
+        ),
+        (
+            "fishaudio/drama-3",
+            [
+                "--vocoder.factory.stateful_decode",
+                "true",
+                "--vocoder.factory.stream_crossfade_samples",
+                "0",
+            ],
+            "the launch would refuse the profiled config: Value error, "
+            "stateful_decode requires a dedicated TP1 vocoder process, "
+            "single replicas, and fixed routing",
+        ),
+    ],
+)
+def test_config_the_launch_would_refuse_with_the_profile_keeps_serving_as_it_is(
+    mps_host, model_path, argv, reason
+) -> None:
+    """Each of these configs launches as it is, and fails MPS planning, the placement limit or Drama 3's validation once replicated."""
+    manager = ConfigManager(model_default(profile_for(model_path)))
+    config = manager.merge_config(manager.parse_extra_args(argv))
+    _, stages = compile_logical_processes(config)
+    build_stage_placement_plan(config, stages_cfg=stages, apply_policy=False)
+
+    decision = decide_replica_profile(
+        config,
+        user_patches=cli_patches(manager.config, argv),
+        device_info=FakeDeviceInfo(idle_b200()),
+        mps_client=FakeMpsClient(),
+    )
+
+    assert decision.writes == {}
+    assert decision.message.endswith(f"{model_path} not applied: {reason}")
