@@ -276,9 +276,16 @@ def test_each_model_launches_exactly_its_default_on_drafts_and_only_on_cuda(
     model_paths = registry_paths + [
         f"{path}-without-a-draft" for path in registry_paths
     ]
-    monkeypatch.chdir(tmp_path)
-    for model_path in model_paths:
-        (tmp_path / model_path).mkdir(parents=True)
+    # note (wilsonzheng0327): a local directory named like a repo is a local checkpoint, so each path launches as a cache snapshot.
+    snapshot_paths = {
+        model_path: tmp_path
+        / f"models--{model_path.replace('/', '--')}"
+        / "snapshots"
+        / "0"
+        for model_path in model_paths
+    }
+    for snapshot_path in snapshot_paths.values():
+        snapshot_path.mkdir(parents=True)
     default_drafts = set()
     for config_module_path in sorted(
         (REPO_ROOT / "sglang_omni" / "models").glob("*/config.py")
@@ -294,7 +301,7 @@ def test_each_model_launches_exactly_its_default_on_drafts_and_only_on_cuda(
             else:
                 for model_path in model_paths:
                     launched = apply_default_draft_engine_overrides(
-                        config_cls(model_path=model_path)
+                        config_cls(model_path=str(snapshot_paths[model_path]))
                     )
                     for stage in launched.stages:
                         engine_keys = engine_draft_keys(stage.engine)
@@ -311,6 +318,19 @@ def test_each_model_launches_exactly_its_default_on_drafts_and_only_on_cuda(
     }
 
 
+def test_a_local_directory_named_like_the_repo_serves_without_the_default_draft(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A local fine-tune at ./Qwen/Qwen3-ASR-0.6B loads local weights, so the official draft would not match it."""
+    monkeypatch.setattr(current_platform, "is_cuda", lambda: True)
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "Qwen" / "Qwen3-ASR-0.6B").mkdir(parents=True)
+    launched = apply_default_draft_engine_overrides(
+        Qwen3ASRPipelineConfig(model_path="Qwen/Qwen3-ASR-0.6B")
+    )
+    assert engine_draft_keys(launched.stage_named("asr").engine) == {}
+
+
 @pytest.mark.parametrize(
     ("model_path", "serves_draft"),
     [
@@ -324,6 +344,12 @@ def test_each_model_launches_exactly_its_default_on_drafts_and_only_on_cuda(
             False,
         ),
         ("/checkpoints/Qwen/Qwen3-ASR-1.7B", False),
+        # A fine-tune stored beside or inside the cached repo is not the model the draft was trained for.
+        ("/models/models--Qwen--Qwen3-ASR-1.7B/finetuned", False),
+        (
+            "/root/.cache/huggingface/hub/models--Qwen--Qwen3-ASR-1.7B/snapshots/7278e1e70fe206f11671096ffdd38061171dd6e5/finetuned",
+            False,
+        ),
     ],
 )
 def test_a_pinned_revision_or_cache_snapshot_serves_the_default_draft(
@@ -363,15 +389,15 @@ def test_a_draft_swapped_on_the_command_line_outlasts_the_default(
 
 
 @pytest.mark.parametrize(
-    ("file_model_path", "flag_model_path", "extra_args", "serves_draft"),
+    ("file_model_path", "flag_model_path", "extra_args", "served_draft_model"),
     [
-        ("Qwen/Qwen3-ASR-1.7B", "Qwen/Qwen3-ASR-0.6B", [], False),
-        ("Qwen/Qwen3-ASR-0.6B", "Qwen/Qwen3-ASR-1.7B", [], True),
+        ("Qwen/Qwen3-ASR-1.7B", "Qwen/Qwen3-ASR-0.6B", [], "Qwen/Qwen3-ASR-0.6B"),
+        ("Qwen/Qwen3-ASR-0.6B", "Qwen/Qwen3-ASR-1.7B", [], "Qwen/Qwen3-ASR-1.7B"),
         (
             "Qwen/Qwen3-ASR-1.7B",
             "Qwen/Qwen3-ASR-1.7B",
             ["--asr.tp_size", "2", "--asr.gpu", "[0,1]"],
-            False,
+            None,
         ),
     ],
 )
@@ -381,7 +407,7 @@ def test_serve_gives_the_default_draft_by_the_launched_model_path_and_tp_size(
     file_model_path: str,
     flag_model_path: str,
     extra_args: list[str],
-    serves_draft: bool,
+    served_draft_model: str | None,
 ) -> None:
     monkeypatch.setattr(current_platform, "is_cuda", lambda: True)
     config_path = tmp_path / "qwen3_asr.yaml"
@@ -404,16 +430,16 @@ def test_serve_gives_the_default_draft_by_the_launched_model_path_and_tp_size(
         )
     assert result.exit_code == 0, result.output
     (launched,) = launch_server.call_args.args
-    (draft,) = [
-        draft
-        for draft in DRAFT_REGISTRY
-        if draft.model_path == "Qwen/Qwen3-ASR-1.7B" and draft.is_default_on
-    ]
     engine_keys = engine_draft_keys(launched.stage_named("asr").engine)
-    if serves_draft:
-        assert engine_keys == registered_keys(draft)
-    else:
+    if served_draft_model is None:
         assert engine_keys == {}
+    else:
+        (draft,) = [
+            draft
+            for draft in DRAFT_REGISTRY
+            if draft.model_path == served_draft_model and draft.is_default_on
+        ]
+        assert engine_keys == registered_keys(draft)
 
 
 @pytest.mark.parametrize(

@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import logging
-from pathlib import Path
 from typing import Annotated, Literal, NoReturn
 
 import click
@@ -37,6 +36,7 @@ from sglang_omni.preprocessing.resource_connector import (
 from sglang_omni.serve.protocol import DEFAULT_TTS_BATCH_MAX_ITEMS
 from sglang_omni.serve.realtime.types import RuntimeLimits
 from sglang_omni.speculative.draft_registry import DRAFT_REGISTRY
+from sglang_omni.utils.checkpoint import names_hub_repo
 from sglang_omni.utils.gpu_compat import should_disable_custom_all_reduce_for_gpus
 from sglang_omni.utils.logging import configure_dependency_loggers
 from sglang_omni.utils.process import exit_without_teardown
@@ -350,15 +350,11 @@ def default_draft_engine_writes(
         return {}
     else:
         pass
-    model_path_parts = Path(pipeline_config.model_path).parts
     default_drafts = {
         draft.stage: draft
         for draft in DRAFT_REGISTRY
         if draft.is_default_on
-        and (
-            draft.model_path == pipeline_config.model_path.partition("@")[0]
-            or "models--" + draft.model_path.replace("/", "--") in model_path_parts
-        )
+        and names_hub_repo(pipeline_config.model_path, draft.model_path)
     }
     writes: dict[str, object] = {}
     for stage in pipeline_config.stages:

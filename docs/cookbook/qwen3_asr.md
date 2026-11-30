@@ -316,9 +316,9 @@ The initial Torch MPS profile is bounded to a 2,048-token KV budget, uses `audio
 
 ## DFlash speculative decoding
 
-On one CUDA GPU, Qwen3-ASR-1.7B serves with its DFlash draft, [`wilsonzheng0327/Qwen3-ASR-1.7B-dflash`](https://huggingface.co/wilsonzheng0327/Qwen3-ASR-1.7B-dflash), by default, at the revision `sglang_omni/speculative/draft_registry.py` pins. This holds when the model path that launches, from `--model-path` or a config file, is `Qwen/Qwen3-ASR-1.7B`, with or without an `@<revision>` pin, or a Hugging Face cache snapshot of it, such as `${MODEL_PATH}` above. The 1.7B default does not apply on other platforms, to a stage with `tp_size` above 1, to another checkpoint, or to a copy outside the Hugging Face cache. Qwen3-ASR-0.6B remains off by default and has the opt-in profile below. The RTX 4090 and RTX 5090 profiles above turn the 1.7B draft off, since they were validated without it.
+On one CUDA GPU, Qwen3-ASR-1.7B serves with its DFlash draft, [`wilsonzheng0327/Qwen3-ASR-1.7B-dflash`](https://huggingface.co/wilsonzheng0327/Qwen3-ASR-1.7B-dflash), by default, at the revision `sglang_omni/speculative/draft_registry.py` pins. This holds when the model path that launches, from `--model-path` or a config file, is `Qwen/Qwen3-ASR-1.7B`, with or without an `@<revision>` pin, or a Hugging Face cache snapshot of it, such as `${MODEL_PATH}` above. Qwen3-ASR-0.6B serves its own DFlash draft, [`wilsonzheng0327/Qwen3-ASR-0.6B-dflash`](https://huggingface.co/wilsonzheng0327/Qwen3-ASR-0.6B-dflash), by default in the same way when the launched model path is `Qwen/Qwen3-ASR-0.6B`. Neither default applies on other platforms, to a stage with `tp_size` above 1, to another checkpoint, or to a copy outside the Hugging Face cache. The RTX 4090 and RTX 5090 profiles above turn the 1.7B draft off, since they were validated without it.
 
-Qwen3-ASR-0.6B can opt in to its pinned Apache-2.0 DFlash draft with the memory-conservative RTX 3090 profile:
+For a 24 GB card, the memory-conservative RTX 3090 profile serves Qwen3-ASR-0.6B with the same draft:
 
 ```bash
 sgl-omni serve \
@@ -326,7 +326,7 @@ sgl-omni serve \
   --port 8000
 ```
 
-The registry pins [`wilsonzheng0327/Qwen3-ASR-0.6B-dflash`](https://huggingface.co/wilsonzheng0327/Qwen3-ASR-0.6B-dflash) at `fbf0ce97e3b76d8cd9f3da1791a8872c3d4c3a45`; an ordinary `--model-path Qwen/Qwen3-ASR-0.6B` launch stays on plain decoding. The profile uses BF16, caps running requests at 16 and gives the stage a 0.65 static memory fraction. Add `--asr.engine.disable_speculative_decoding true` to the command above for the same profile without its draft.
+The registry pins [`wilsonzheng0327/Qwen3-ASR-0.6B-dflash`](https://huggingface.co/wilsonzheng0327/Qwen3-ASR-0.6B-dflash) at `fbf0ce97e3b76d8cd9f3da1791a8872c3d4c3a45`. The profile uses BF16, caps running requests at 16 and gives the stage a 0.65 static memory fraction. Add `--asr.engine.disable_speculative_decoding true` to the command above for the same profile without its draft.
 
 On CUDA, DFlash supports sampling temperatures and applies `repetition_penalty` during target verification. The draft does not see the penalty, so stronger penalties can lower acceptance. CUDA realtime sessions use the draft too. Ascend NPU uses separate opt-in examples, supports greedy decoding only, and rejects non-default repetition penalties; see [Ascend NPU](#ascend-npu).
 
