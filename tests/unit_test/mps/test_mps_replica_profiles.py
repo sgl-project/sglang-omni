@@ -44,6 +44,7 @@ EXAMPLES = sorted(
 MIB = 1 << 20
 WHISPER = "openai/whisper-large-v3"
 MOSS_TD = "OpenMOSS-Team/MOSS-Transcribe-Diarize"
+NEMOTRON = "nvidia/nemotron-3.5-asr-streaming-0.6b"
 
 
 class FakeMpsClient:
@@ -237,16 +238,18 @@ def idle_h100() -> MpsPhysicalDevice:
 
 
 @pytest.mark.parametrize(
-    "device, gpu",
+    "device, gpu, model_path",
     [
-        (idle_b200(), B200),
-        (idle_h100(), H100),
-        (idle_h200(), H200),
-        (idle_4090_d(), RTX_4090_D),
+        (idle_b200(), B200, MOSS_TD),
+        (idle_h100(), H100, NEMOTRON),
+        (idle_h200(), H200, MOSS_TD),
+        (idle_4090_d(), RTX_4090_D, MOSS_TD),
     ],
 )
-def test_each_gpu_serves_its_own_measured_count(mps_host, device, gpu) -> None:
-    profile = profile_for(MOSS_TD, gpu)
+def test_each_gpu_serves_its_own_measured_count(
+    mps_host, device, gpu, model_path
+) -> None:
+    profile = profile_for(model_path, gpu)
 
     decision = decide_replica_profile(
         model_default(profile),
@@ -257,6 +260,23 @@ def test_each_gpu_serves_its_own_measured_count(mps_host, device, gpu) -> None:
 
     assert decision.profile is profile
     assert decision.writes["processes.asr.num_replicas"] == profile.num_replicas
+
+
+def test_moss_td_keeps_its_own_config_on_an_h100(mps_host) -> None:
+    config = model_default(profile_for(MOSS_TD))
+
+    decision = decide_replica_profile(
+        config,
+        user_patches=[],
+        device_info=FakeDeviceInfo(idle_h100()),
+        mps_client=FakeMpsClient(),
+    )
+
+    assert decision.writes == {}
+    assert (
+        "GPU 0 is NVIDIA H100 80GB HBM3 (81559 MiB); replica counts were measured on "
+        "NVIDIA B200 (183359 MiB), NVIDIA GeForce RTX 4090 D (24564 MiB), NVIDIA H200 (143771 MiB)"
+    ) in decision.message
 
 
 def test_model_measured_on_another_gpu_keeps_its_config_on_a_4090_d(mps_host) -> None:

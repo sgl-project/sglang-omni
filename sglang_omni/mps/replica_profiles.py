@@ -234,7 +234,7 @@ REPLICA_PROFILES: tuple[ReplicaProfile, ...] = (
             "stages.asr.env.OPENBLAS_NUM_THREADS": "4",
         },
     ),
-    # note (Yuanfan Chen): searched with sglang-omni 8848e500 and measured again on c9e8e34e6, each against the model's own config. Where the B200 caps of 16 running and 16 queued requests lost to it, each replica keeps the engine's own limits and the replicas split the GPU's memory.
+    # note (Yuanfan Chen): searched with sglang-omni 8848e500 and measured again on c9e8e34e6, each against the model's own config.
     ReplicaProfile(
         config_cls="Ming3TTSPipelineConfig",
         model_path="inclusionAI/Ming-3.0-tts-0.5B",
@@ -249,18 +249,6 @@ REPLICA_PROFILES: tuple[ReplicaProfile, ...] = (
             "stages.tts_engine.engine.max_queued_requests": 16,
             "stages.tts_engine.engine.max_total_tokens": 32768,
             "stages.vocoder.gpu_memory_fraction": 0.04,
-        },
-    ),
-    ReplicaProfile(
-        config_cls="MossTranscribeDiarizePipelineConfig",
-        model_path="OpenMOSS-Team/MOSS-Transcribe-Diarize",
-        gpu=H100,
-        num_replicas=2,
-        replicated_processes=("asr",),
-        settings={
-            "stages.asr.gpu_memory_fraction": 0.46,
-            "stages.asr.engine.mem_fraction_static": 0.94,
-            "stages.asr.engine.max_total_tokens": 89402,
         },
     ),
     ReplicaProfile(
