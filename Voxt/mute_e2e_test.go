@@ -14,6 +14,7 @@ import (
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/helpertest"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/meeting"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
@@ -151,16 +152,17 @@ func TestSessionMuteHelperCrash(t *testing.T) {
 
 // TestSessionPointsToMeetings: Transcribe starting while another app plays
 // sound says in the pill that Meetings records calls; not when none does,
-// and not for Translate.
+// not for Translate, and not while Meetings already records.
 func TestSessionPointsToMeetings(t *testing.T) {
 	for _, tc := range []struct {
 		name, opts, binding string
-		want                bool
+		meeting, want       bool
 	}{
 		{name: "transcribe, another app playing", opts: "out-playing", binding: "transcribe/0", want: true},
 		{name: "transcribe, quiet", binding: "transcribe/0"},
 		{name: "translate, another app playing", opts: "out-playing", binding: "translate/0"},
 		{name: "transcribe, older helper", opts: "out-playing,no-output", binding: "transcribe/0"},
+		{name: "transcribe, meeting recording", opts: "out-playing", binding: "transcribe/0", meeting: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			set, svc, _ := fileSetup(t, "hello there", &fakeChat{text: "Hello there."})
@@ -169,6 +171,9 @@ func TestSessionPointsToMeetings(t *testing.T) {
 				opts = tc.opts + "," + opts
 			}
 			a := newSessionApp(t, opts, set, svc)
+			if tc.meeting {
+				a.meetSnap.ID, a.meetSnap.State = "m1", meeting.StateRecording
+			}
 			seen := false
 			a.pump("the end", func() bool {
 				seen = seen || a.sess.State == session.Recording && a.pillNote.text == meetingsHintText()

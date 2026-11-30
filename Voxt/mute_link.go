@@ -229,10 +229,11 @@ func (a *app) inputSwitched(was, s session.Snapshot) {
 
 // meetingsHint says in the pill, as Transcribe starts recording while
 // another app plays sound (a call, a video), that Transcribe hears only
-// the microphone and Meetings records the Mac's sound too.
+// the microphone and Meetings records the Mac's sound too; not while a
+// meeting already records.
 func (a *app) meetingsHint(was, s session.Snapshot) {
 	if s.State != session.Recording || was.State == session.Recording && was.ID == s.ID || s.Kind != store.KindTranscribe || s.Try ||
-		!a.hstatus.Has(proto.MethodOutputPlaying) {
+		a.meetingActive() || !a.hstatus.Has(proto.MethodOutputPlaying) {
 		return
 	}
 	id := s.ID
