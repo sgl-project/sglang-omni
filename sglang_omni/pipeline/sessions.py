@@ -166,6 +166,7 @@ class Session:
     ended_modalities: set[str] = field(default_factory=set)
     wake: asyncio.Event = field(default_factory=asyncio.Event)
     output_wake: asyncio.Event = field(default_factory=asyncio.Event)
+    output_space_freed: asyncio.Event = field(default_factory=asyncio.Event)
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     pump: asyncio.Task[None] | None = None
     # The read of the terminal owner: what the stage emits outside an append arrives on it.
@@ -565,15 +566,18 @@ class CoordinatorSessions:
                     while session.outputs and not session.is_closing:
                         output, size = session.outputs.popleft()
                         session.output_bytes -= size
+                        session.output_space_freed.set()
                         yield output
                 else:
                     while session.outputs and not session.is_closing:
                         output, size = session.outputs.popleft()
                         session.output_bytes -= session.pacer.offer(output, size)
+                        session.output_space_freed.set()
                     session.pacer.unsent.extend(session.pacer.release(loop.time()))
                     while session.pacer.unsent and not session.is_closing:
                         output, size = session.pacer.unsent.popleft()
                         session.output_bytes -= size
+                        session.output_space_freed.set()
                         self.return_turn_end(session.session_identity, output)
                         seq = session.next_delivered
                         session.next_delivered += 1
@@ -642,6 +646,36 @@ class CoordinatorSessions:
         session.next_output += 1
         session.output_wake.set()
 
+    async def deliver_input_receipts(
+        self, session: Session, inputs: Sequence[SessionOperationInput]
+    ) -> None:
+        loop = asyncio.get_running_loop()
+        for member in inputs:
+            receipt = replace(member.chunk, payload=None)
+            deadline = loop.time() + session.limits.operation_timeout_s
+            while not session.is_closing:
+                try:
+                    self.emit_session_output(
+                        session,
+                        member.request_id,
+                        receipt.seq,
+                        receipt,
+                        kind="input_done",
+                    )
+                except SessionOutputBudgetError:
+                    if not session.has_output_consumer or not session.output_bytes:
+                        raise
+                    else:
+                        pass
+                    session.output_space_freed.clear()
+                    try:
+                        async with asyncio.timeout_at(deadline):
+                            await session.output_space_freed.wait()
+                    except TimeoutError as exc:
+                        raise SessionOutputBudgetError() from exc
+                else:
+                    break
+
     async def pump_session(self, session: Session, should_batch_appends: bool) -> None:
         def can_dispatch_next_chunk() -> bool:
             return bool(session.pending) and (
@@ -705,14 +739,7 @@ class CoordinatorSessions:
                     session.in_flight_append = "submitted"
                     session.wake.set()
                     await self.finish_session_operation(session, operation, request_id)
-                    for item in batch_chunks:
-                        self.emit_session_output(
-                            session,
-                            item.request_id,
-                            item.chunk.seq,
-                            replace(item.chunk, payload=None),
-                            kind="input_done",
-                        )
+                    await self.deliver_input_receipts(session, batch_chunks)
                 finally:
                     session.in_flight_append = None
                     session.pending_count -= len(batch_chunks)
@@ -780,6 +807,7 @@ class CoordinatorSessions:
             raise RuntimeError("session is closing")
         elif control_type(event) == INTERRUPT and session.pacer is not None:
             session.output_bytes -= session.pacer.purge(event.turn)
+            session.output_space_freed.set()
         else:
             pass
         owners = [
@@ -1038,6 +1066,7 @@ class CoordinatorSessions:
         else:
             pass
         session.output_bytes = 0
+        session.output_space_freed.set()
         session.wake.set()
         session.output_wake.set()
 

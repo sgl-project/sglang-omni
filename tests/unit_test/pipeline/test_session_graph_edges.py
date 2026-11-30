@@ -18,6 +18,7 @@ from sglang_omni.admission import QueueFullError
 from sglang_omni.config.manager import ConfigManager
 from sglang_omni.config.session_audio import REALTIME_MAX_PENDING_CHUNKS
 from sglang_omni.pipeline.coordinator import Coordinator
+from sglang_omni.pipeline.types import SessionOutputBudgetError
 from sglang_omni.proto import OmniRequest, StagePayload
 from sglang_omni.proto.messages import SubmitMessage
 from sglang_omni.proto.session import (
@@ -808,6 +809,58 @@ async def test_queued_text_reaches_owner_in_order_without_a_round_trip_per_piece
                 for operation in operations
                 for chunk in operation.chunks
             )
+        finally:
+            await outputs.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("limits", "stall_reader"),
+    [
+        pytest.param(SessionLimits(max_output_chunks=2), False, id="receipt-count"),
+        pytest.param(SessionLimits(max_output_bytes=256), False, id="receipt-bytes"),
+        pytest.param(
+            SessionLimits(max_output_chunks=2, operation_timeout_s=1),
+            True,
+            id="stalled-reader",
+        ),
+    ],
+)
+async def test_batched_receipts_respect_the_readers_output_budget(
+    tmp_path: Path, limits: SessionLimits, stall_reader: bool
+) -> None:
+    """A burst of input_done receipts closed a session while its reader was waiting."""
+    async with pipeline(tmp_path, names=["reader"]) as (coordinator, events, _):
+        identity = await coordinator.open_route(
+            OmniRequest(None, {"emit_every": 99}),
+            stages=["reader"],
+            limits=limits,
+            session_id="reader",
+            is_node=True,
+            should_batch_appends=True,
+        )
+        session = coordinator.get_session(identity)
+        outputs = coordinator.session_outputs(identity)
+        try:
+            for seq in range(6):
+                coordinator.enqueue_session_input(
+                    session,
+                    text_chunk("x", seq, turn=1),
+                    input_kind="inter_stage_chunk",
+                )
+            async with asyncio.timeout(OUTPUT_TIMEOUT_S):
+                first = await anext(outputs)
+                assert (first.kind, first.input_seq) == ("input_done", 0)
+                if stall_reader:
+                    log = Log(events)
+                    await wait_until(lambda: log.names("close") == ["reader"])
+                    with pytest.raises(SessionOutputBudgetError):
+                        await anext(outputs)
+                else:
+                    receipts = [await anext(outputs) for _ in range(5)]
+                    assert [(out.kind, out.input_seq) for out in receipts] == [
+                        ("input_done", seq) for seq in range(1, 6)
+                    ]
         finally:
             await outputs.aclose()
 
