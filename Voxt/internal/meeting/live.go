@@ -31,6 +31,7 @@ type Live struct {
 	lastPartial time.Time
 	gotPartial  bool
 	rotateDue   bool
+	wasSpeaking bool
 	// lang is the language the last Final heard, for the next stream when
 	// Req has no hint: its live text then stays in the meeting's language (#3981).
 	lang string
@@ -83,18 +84,26 @@ func (l *Live) Push(ctx context.Context, pcm []byte) error {
 	if err := l.stream.Send(pcm); err != nil {
 		return err
 	}
+	prevTimeline := l.timeline
 	l.timeline += pcmDuration(pcm)
 	l.drainEvents()
 	speaking, silence := l.Speech.Push(pcm)
-	if !speaking && l.committer.Live() == "" && (!l.Speech.SpokeSince(l.committer.phraseStart) || silence >= phraseStartHold) {
-		// Nothing said since the last commit, or a VAD-positive blip (cough,
-		// laugh, click) produced no partial within phraseStartHold: advance
-		// phraseStart past the silence so a later reply keeps its real start
-		// time (11-15) instead of pinning at the blip or triggering an early
-		// 8 s cut. Keep phraseStart briefly while a slower model's partial is
-		// still in flight.
-		l.committer.BeginPhrase(l.timeline)
+	if l.committer.Live() == "" {
+		if speaking && !l.wasSpeaking {
+			// Follow the onset of the latest speech run so repeated no-text
+			// VAD blips (typing, music) do not pin phraseStart at the first one.
+			l.committer.BeginPhrase(max(prevTimeline, l.committer.phraseStart))
+		} else if !speaking && (!l.Speech.SpokeSince(l.committer.phraseStart) || silence >= phraseStartHold) {
+			// Nothing said since the last commit, or a VAD-positive blip (cough,
+			// laugh, click) produced no partial within phraseStartHold: advance
+			// phraseStart past the silence so a later reply keeps its real start
+			// time (11-15) instead of pinning at the blip or triggering an early
+			// 8 s cut. Keep phraseStart briefly while a slower model's partial is
+			// still in flight.
+			l.committer.BeginPhrase(l.timeline)
+		}
 	}
+	l.wasSpeaking = speaking
 	if tail := l.committer.Live(); collapseLoops(tail) != tail {
 		// The model loops (#3981): commit the text once and restart it, so the
 		// loop does not run on into the next segments.

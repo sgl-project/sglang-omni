@@ -496,13 +496,13 @@ func TestWhisperSpeechOnlyAndPreview(t *testing.T) {
 		}
 	})
 
-	t.Run("KeepSilence bypasses Whisper SpeechOnly gate", func(t *testing.T) {
+	t.Run("KeepSilence bypasses Whisper gate but keeps MOSS gate", func(t *testing.T) {
 		f, a := whisperWithVAD(t, omnitest.Opts{Text: "raw"})
 		res, err := a.Transcribe(context.Background(), asr.FileRequest{
 			Audio: silence(2 * time.Second), Format: "pcm", SampleRate: sampleRate, KeepSilence: true,
 		})
 		if err != nil || res.Text != "raw" || len(f.records("final")) != 1 {
-			t.Fatalf("KeepSilence transcribe: %q, %v, finals %+v", res.Text, err, f.records("final"))
+			t.Fatalf("KeepSilence whisper transcribe: %q, %v, finals %+v", res.Text, err, f.records("final"))
 		}
 		st, err := a.Open(context.Background(), asr.StreamRequest{SampleRate: sampleRate, KeepSilence: true})
 		if err != nil {
@@ -514,7 +514,44 @@ func TestWhisperSpeechOnlyAndPreview(t *testing.T) {
 		}
 		evs := drain(t, st)
 		if last := evs[len(evs)-1]; last.Kind != asr.EventFinal || last.Text != "raw" {
-			t.Fatalf("KeepSilence stream events %+v", evs)
+			t.Fatalf("KeepSilence whisper stream events %+v", evs)
+		}
+
+		mf, ma := mossWithVAD(t, omnitest.Opts{Text: "never"})
+		mres, err := ma.Transcribe(context.Background(), asr.FileRequest{
+			Audio: silence(2 * time.Second), Format: "pcm", SampleRate: sampleRate, KeepSilence: true,
+		})
+		if err != nil || mres.Text != "" || len(mf.records("final")) != 0 {
+			t.Fatalf("KeepSilence MOSS transcribe bypassed gate: %q, %v, finals %+v", mres.Text, err, mf.records("final"))
+		}
+		dres, err := ma.Diarize(context.Background(), asr.FileRequest{
+			Audio: silence(2 * time.Second), Format: "pcm", SampleRate: sampleRate, KeepSilence: true,
+		})
+		if err != nil || dres.Text != "" || len(mf.records("final")) != 0 {
+			t.Fatalf("KeepSilence MOSS diarize bypassed gate: %q, %v, finals %+v", dres.Text, err, mf.records("final"))
+		}
+		mst, err := ma.Open(context.Background(), asr.StreamRequest{SampleRate: sampleRate, KeepSilence: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ms := mst.(*live)
+		if ms.cut == nil {
+			t.Fatal("KeepSilence disabled MOSS pauseCut")
+		}
+		sendAll(t, mst, silence(2*time.Second))
+		waitIdle(t, ms)
+		if err := mst.Finish(); err != nil {
+			t.Fatal(err)
+		}
+		mevs := drain(t, mst)
+		if last := mevs[len(mevs)-1]; last.Kind != asr.EventFinal || last.Text != "" {
+			t.Fatalf("KeepSilence MOSS stream bypassed gate: %+v", mevs)
+		}
+		mf.waitLogged(t, "live session ended")
+		for _, rec := range mf.records("live") {
+			if rec.Samples != 0 {
+				t.Fatalf("KeepSilence MOSS live socket received silence: %+v", rec)
+			}
 		}
 	})
 }

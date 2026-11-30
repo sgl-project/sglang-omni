@@ -134,10 +134,11 @@ func (a *ASR) Caps() asr.Caps {
 	return asr.Caps{Stream: true, File: true, Prompt: context, Hints: context}
 }
 
-// withoutSpeechOnly returns a shallow copy with SpeechOnly turned off so a
-// caller that explicitly disabled voice activity gating sends audio whole.
+// withoutSpeechOnly returns a shallow copy with Whisper's SpeechOnly gate
+// turned off when the caller explicitly disabled voice activity gating.
+// MOSS keeps its built-in SpeechOnly gate regardless, matching main.
 func (a *ASR) withoutSpeechOnly() *ASR {
-	if !a.spec.ASR.SpeechOnly {
+	if a.spec.Kind != kindWhisper || !a.spec.ASR.SpeechOnly {
 		return a
 	}
 	c := *a
@@ -184,7 +185,7 @@ func (a *ASR) Diarize(ctx context.Context, req asr.FileRequest) (asr.Result, err
 	}
 	defer l.release()
 	start := time.Now()
-	if !req.KeepSilence && a.noSpeech(ctx, pcm) {
+	if a.noSpeech(ctx, pcm) {
 		return asr.Result{Duration: asr.Duration(pcm, sampleRate), Model: a.spec.ID, Latency: time.Since(start)}, nil
 	}
 	b := a.spec.ASR.contextBias(req.Hints, req.Prompt)
