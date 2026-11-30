@@ -29,6 +29,7 @@ from sglang_omni.models.qwen3_asr.config import Qwen3ASRPipelineConfig
 from sglang_omni.models.qwen3_asr.engine_builder import Qwen3ASREngineBuilder
 from sglang_omni.models.qwen3_asr.stages import create_sglang_qwen3_asr_executor
 from sglang_omni.models.registry import PIPELINE_CONFIG_REGISTRY
+from sglang_omni.mps.replica_profiles import B200, REPLICA_PROFILES
 from sglang_omni.platforms.cpu import CPUOmniPlatform
 from sglang_omni.platforms.cuda import CUDAOmniPlatform
 from sglang_omni.platforms.interface import OmniPlatform
@@ -931,6 +932,14 @@ SGLANG_AUTOMATIC_ATTENTION_BACKEND: dict[int, str] = {
     100: "trtllm_mha",
     103: "trtllm_mha",
 }
+# note (Xuanfei): the engine block the B200 replica profile of Qwen3-ASR-1.7B gives each replica, which sizes the engine's memory.
+QWEN3_ASR_B200_REPLICA_ENGINE_BLOCK: dict[str, int | float | str] = {
+    path.removeprefix("stages.asr.engine."): value
+    for profile in REPLICA_PROFILES
+    if profile.config_cls == "Qwen3ASRPipelineConfig" and profile.gpu == B200
+    for path, value in profile.settings.items()
+    if path.startswith("stages.asr.engine.")
+}
 
 
 def patch_cuda_platform(
@@ -957,9 +966,17 @@ def patch_cuda_platform(
         (100, {"cuda_graph_backend_prefill": "full"}, "flashinfer", "full"),
         (100, {"prefill_attention_backend": "trtllm_mha"}, "trtllm_mha", "breakable"),
         (100, {"disable_cuda_graph": True}, None, "disabled"),
+        (100, QWEN3_ASR_B200_REPLICA_ENGINE_BLOCK, None, "breakable"),
         (103, {}, None, "breakable"),
     ],
-    ids=["sm100_default", "sm100_explicit_full", "sm100_opt_out", "no_graphs", "sm103"],
+    ids=[
+        "sm100_default",
+        "sm100_explicit_full",
+        "sm100_opt_out",
+        "no_graphs",
+        "sm100_replica_profile",
+        "sm103",
+    ],
 )
 def test_qwen3_asr_build_defaults_sm100_prefill_attention_to_flashinfer_for_the_full_graph(
     monkeypatch: pytest.MonkeyPatch,

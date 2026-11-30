@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import importlib
 from collections.abc import Callable
 from pathlib import Path
@@ -19,13 +20,16 @@ from sglang.srt.runtime_context import override_platform
 from sglang.srt.server_args import ServerArgs
 
 import sglang_omni.platforms as platforms
-from sglang_omni.scheduling import sglang_backend
+from sglang_omni.scheduling import bootstrap, engine_factory, sglang_backend
 from sglang_omni.scheduling.engine_factory import GenerationDefaults, TtsEngineBuilder
 from sglang_omni.scheduling.generation_batch_policy import CudaGraphBackend
+from sglang_omni.scheduling.stage_kv_budget import stage_kv_cache_budget
+from sglang_omni.utils import cuda_graph_batch_validator
 from tests.unit_test.fixtures.mini_checkpoint import write_mini_llama_checkpoint
-from tests.unit_test.fixtures.sm100_build import SM100_PLATFORM, patch_visible_gpu
 
 TEST_MAX_TOTAL_TOKENS = 82000
+# note (Xuanfei): override_platform flags under which SGLang picks trtllm_mha, as on a B200.
+SM100_PLATFORM: dict[str, bool] = {"is_sm100": True, "is_hopper_with_cuda_12_3": False}
 
 
 def test_legacy_tts_engine_factory_paths_remain_importable() -> None:
@@ -776,20 +780,33 @@ def build_full_prefill_builder(
     sm_versions: frozenset[int] | None,
     sm_version: int | None,
     is_cuda: bool = True,
+    supports_breakable: bool = False,
 ) -> tuple[type[TtsEngineBuilder], list[ServerArgs]]:
-    """A model that defaults to the full prefill graph and refuses the breakable one, built with real SGLang argument parsing; sm_versions None keeps the inherited opt-in, and the list collects the server args of every build that reaches model setup."""
+    """A model that defaults to the full prefill graph, built with real SGLang argument parsing on a visible GPU that reports sm_version.
+
+    By default the model has not adopted the breakable graph, and sm_versions None keeps the inherited opt-in. Graph capture and attestation, which need a real model runner, are skipped. The list collects the server args of every build that reaches model setup.
+    """
     real_build_sglang_server_args = sglang_backend.build_sglang_server_args
     MinimalBuilder, _, _ = build_minimal_tts_builder_harness(monkeypatch)
     monkeypatch.setattr(
         sglang_backend, "build_sglang_server_args", real_build_sglang_server_args
     )
-    patch_visible_gpu(monkeypatch, sm_version=sm_version, is_cuda=is_cuda)
+    monkeypatch.setattr(
+        engine_factory, "get_visible_gpu_sm_version", lambda gpu_id: sm_version
+    )
+    monkeypatch.setattr(platforms.current_platform, "is_cuda", lambda: is_cuda)
+    monkeypatch.setattr(bootstrap, "init_sglang_cuda_graphs", lambda model_worker: None)
+    monkeypatch.setattr(
+        cuda_graph_batch_validator,
+        "attest_prefill_cuda_graphs",
+        lambda model_runner, *, operator_selected: None,
+    )
     server_args_by_build: list[ServerArgs] = []
 
     class FullPrefillBuilder(MinimalBuilder):
         context_length = 1024
         supports_full_prefill_cuda_graph = True
-        supports_breakable_prefill_cuda_graph = False
+        supports_breakable_prefill_cuda_graph = supports_breakable
 
         def generation_defaults(self, *, dtype: str) -> GenerationDefaults:
             return {
@@ -831,13 +848,13 @@ def build_full_prefill_builder(
         "nested_disabled_graph",
     ],
 )
-def test_a_model_that_refuses_breakable_starts_on_sm100(
+def test_the_substitute_keeps_the_full_prefill_graph_on_a_listed_sm_version(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     engine_overrides: dict[str, object],
     expected: tuple[str, str, CudaGraphBackend],
 ) -> None:
-    """Issue 4316: on a listed SM version the substitute keeps the full graph, so a model that refuses the breakable graph starts; default turns red if SGLang stops picking trtllm_mha on SM100 (issue 4269)."""
+    """On a listed SM version the substitute keeps the full graph where the fallback would prefill this model eagerly; default turns red if SGLang stops picking trtllm_mha on SM100 (issue 4269)."""
     FullPrefillBuilder, server_args_by_build = build_full_prefill_builder(
         monkeypatch, sm_versions=frozenset({100}), sm_version=100
     )
@@ -859,17 +876,32 @@ def test_a_model_that_refuses_breakable_starts_on_sm100(
 
 
 @pytest.mark.parametrize(
-    ("sm_versions", "sm_version", "is_cuda", "engine_overrides"),
+    ("sm_versions", "sm_version", "is_cuda", "engine_overrides", "kv_cache_bytes"),
     [
-        (None, 100, True, {}),
-        (frozenset({100}), 90, True, {}),
-        (frozenset({100}), 103, True, {}),
-        (frozenset({100}), None, True, {}),
-        (frozenset({100}), 100, False, {}),
-        (frozenset({100}), 100, True, {"attention_backend": "trtllm_mha"}),
-        (frozenset({100}), 100, True, {"prefill_attention_backend": "trtllm_mha"}),
-        (frozenset({100}), 100, True, {"decode_attention_backend": "trtllm_mha"}),
-        (frozenset({100}), 100, True, {"kv_cache_dtype": "fp8_e4m3"}),
+        (None, 100, True, {}, None),
+        (frozenset({100}), 90, True, {}, None),
+        (frozenset({100}), 103, True, {}, None),
+        (frozenset({100}), None, True, {}, None),
+        (frozenset({100}), 100, False, {}, None),
+        (frozenset({100}), 100, True, {"attention_backend": "trtllm_mha"}, None),
+        (
+            frozenset({100}),
+            100,
+            True,
+            {"prefill_attention_backend": "trtllm_mha"},
+            None,
+        ),
+        (
+            frozenset({100}),
+            100,
+            True,
+            {"decode_attention_backend": "trtllm_mha"},
+            None,
+        ),
+        (frozenset({100}), 100, True, {"kv_cache_dtype": "fp8_e4m3"}, None),
+        (frozenset({100}), 100, True, {"max_total_tokens": 16384}, None),
+        (frozenset({100}), 100, True, {"mem_fraction_static": 0.5}, None),
+        (frozenset({100}), 100, True, {}, 2 * 1024**3),
     ],
     ids=[
         "not_opted_in",
@@ -881,24 +913,31 @@ def test_a_model_that_refuses_breakable_starts_on_sm100(
         "explicit_prefill_backend",
         "explicit_decode_backend",
         "quantized_kv",
+        "explicit_token_budget",
+        "explicit_memory_fraction",
+        "explicit_kv_bytes",
     ],
 )
-def test_without_the_substitute_the_breakable_fallback_is_refused(
+def test_without_the_substitute_the_fallback_prefills_eagerly(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     sm_versions: frozenset[int] | None,
     sm_version: int | None,
     is_cuda: bool,
     engine_overrides: dict[str, object],
+    kv_cache_bytes: int | None,
 ) -> None:
+    """Outside the measured case the prefill attention backend stays as resolved, and the fallback prefills this model eagerly."""
     FullPrefillBuilder, server_args_by_build = build_full_prefill_builder(
         monkeypatch, sm_versions=sm_versions, sm_version=sm_version, is_cuda=is_cuda
     )
+    kv_budget = (
+        contextlib.nullcontext()
+        if kv_cache_bytes is None
+        else stage_kv_cache_budget("tts_engine", kv_cache_bytes)
+    )
 
-    with (
-        override_platform(**SM100_PLATFORM),
-        pytest.raises(RuntimeError, match="has not adopted the breakable prefill"),
-    ):
+    with override_platform(**SM100_PLATFORM), kv_budget:
         FullPrefillBuilder().build(
             write_mini_llama_checkpoint(tmp_path),
             device="cuda",
@@ -906,4 +945,53 @@ def test_without_the_substitute_the_breakable_fallback_is_refused(
             server_args_overrides=engine_overrides,
         )
 
-    assert server_args_by_build == []
+    (server_args,) = server_args_by_build
+    cfg = resolved_view(server_args)
+    assert (
+        *attention_backends_of(cfg),
+        cfg.cuda_graph_config.prefill.backend,
+    ) == ("trtllm_mha", "trtllm_mha", CudaGraphBackend.DISABLED)
+
+
+@pytest.mark.parametrize(
+    ("sm_version", "engine_overrides", "expected"),
+    [
+        (100, {}, ("flashinfer", "trtllm_mha", CudaGraphBackend.FULL)),
+        (103, {}, ("trtllm_mha", "trtllm_mha", CudaGraphBackend.BREAKABLE)),
+        (
+            100,
+            {"max_total_tokens": 16384, "mem_fraction_static": 0.5},
+            ("trtllm_mha", "trtllm_mha", CudaGraphBackend.BREAKABLE),
+        ),
+    ],
+    ids=["listed_sm", "sm103", "explicit_memory_sizing"],
+)
+def test_a_model_with_the_breakable_graph_gets_the_substitute_or_falls_back_to_breakable(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    sm_version: int,
+    engine_overrides: dict[str, object],
+    expected: tuple[str, str, CudaGraphBackend],
+) -> None:
+    """A model that has adopted the breakable graph, as Qwen3-ASR has, gets the substitute on a listed SM version and falls back to the breakable graph wherever the substitute does not apply."""
+    FullPrefillBuilder, server_args_by_build = build_full_prefill_builder(
+        monkeypatch,
+        sm_versions=frozenset({100}),
+        sm_version=sm_version,
+        supports_breakable=True,
+    )
+
+    with override_platform(**SM100_PLATFORM):
+        FullPrefillBuilder().build(
+            write_mini_llama_checkpoint(tmp_path),
+            device="cuda",
+            gpu_id=0,
+            server_args_overrides=engine_overrides,
+        )
+
+    (server_args,) = server_args_by_build
+    cfg = resolved_view(server_args)
+    assert (
+        *attention_backends_of(cfg),
+        cfg.cuda_graph_config.prefill.backend,
+    ) == expected

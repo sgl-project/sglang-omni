@@ -125,7 +125,7 @@ class SGLangGenerationEngineBuilder(ABC, Generic[RequestDataT]):
     # CUDA graph contract; a deployment override cannot enable it otherwise.
     supports_breakable_prefill_cuda_graph: bool = False
     supports_full_prefill_cuda_graph: bool = False
-    # note (Xuanfei): SM versions on which this model was verified to serve with the full prefill graph on a substitute prefill attention backend; empty keeps the existing fallback, or refusal, everywhere.
+    # note (Xuanfei): SM versions on which this model was verified to serve with the full prefill graph on a substitute prefill attention backend; empty keeps the existing fallback everywhere.
     full_prefill_substitute_sm_versions: ClassVar[frozenset[int]] = frozenset()
 
     def allowed_prefill_cuda_graph_backends(self) -> tuple[str, ...]:
@@ -253,7 +253,7 @@ class SGLangGenerationEngineBuilder(ABC, Generic[RequestDataT]):
                     automatic_prefill_attention_backend
                 )
             )
-            # note (Xuanfei): the substitute was measured only with automatic attention backends, the default KV cache dtype and no draft; under a draft the prefill backend also serves target verify and the draft worker.
+            # note (Xuanfei): the substitute was measured only with automatic attention backends, the default KV cache dtype, no draft and no explicit engine memory size, which an MPS replica profile may set; under a draft the prefill backend also serves target verify and the draft worker.
             if (
                 substitute_prefill_attention_backend is not None
                 and overrides.get("attention_backend") is None
@@ -261,6 +261,9 @@ class SGLangGenerationEngineBuilder(ABC, Generic[RequestDataT]):
                 and overrides.get("decode_attention_backend") is None
                 and cfg.kv_cache_dtype in (None, "auto")
                 and cfg.speculative_algorithm is None
+                and self.server_args_overrides.get("max_total_tokens") is None
+                and self.server_args_overrides.get("mem_fraction_static") is None
+                and peek_stage_kv_cache_bytes() is None
             ):
                 logger.info(
                     f"{self.model_name}: prefill attention backend "
