@@ -62,6 +62,8 @@ jobs:
           current="$(sed -n 's/^  version "\(.*\)"$/\1/p' Casks/voxt.rb)"
           if [[ "$version" == "$current" ]]; then
             echo "Casks/voxt.rb already offers Voxt $version"
+          elif [[ "$(printf '%s\n' "$version" "$current" | sort -t. -k1,1n -k2,2n -k3,3n | tail -1)" == "$current" ]]; then
+            echo "Casks/voxt.rb already offers newer Voxt $current"
           elif [[ -n "$(gh pr list --head "voxt-$version" --state open --json number --jq '.[].number')" ]]; then
             echo "A pull request for Voxt $version is already open"
           else

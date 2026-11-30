@@ -116,3 +116,115 @@ func TestHomebrewTapBumpsToStableReleases(t *testing.T) {
 		}
 	}
 }
+
+func TestHomebrewTapReleaseSelection(t *testing.T) {
+	data, err := os.ReadFile("release/homebrew-tap/.github/workflows/bump.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, step, ok := strings.Cut(string(data), "      - name: Find a newer stable Voxt\n")
+	if !ok {
+		t.Fatal("the tap's bump.yml has no release-selection step")
+	}
+	step, _, _ = strings.Cut(step, "\n      - name:")
+	_, script, ok := strings.Cut(step, "        run: |\n")
+	if !ok {
+		t.Fatal("the tap's release-selection step has no shell script")
+	}
+	lines := strings.Split(script, "\n")
+	for i, line := range lines {
+		lines[i] = strings.TrimPrefix(line, "          ")
+	}
+	script = strings.Join(lines, "\n")
+
+	const localGH = `#!/bin/bash
+set -euo pipefail
+if [[ "${1:-}" == "api" && "${2:-}" == "repos/sgl-project/sglang-omni/releases?per_page=100" ]]; then
+  printf '%s\n' "$FIXTURE_RELEASES" | jq -r "$4"
+elif [[ "${1:-} ${2:-}" == "pr list" ]]; then
+  if [[ "$4" == "voxt-$FIXTURE_EXISTING_PR" ]]; then
+    printf '%s\n' '[{"number":123}]' | jq -r "${@: -1}"
+  else
+    printf '%s\n' '[]' | jq -r "${@: -1}"
+  fi
+else
+  printf 'unexpected gh call: %s\n' "$*" >&2
+  exit 1
+fi
+`
+	runSelection := func(t *testing.T, current, releases, existingPR string) (string, string, error) {
+		t.Helper()
+		dir := t.TempDir()
+		for _, subdirectory := range []string{"Casks", "bin"} {
+			if err := os.Mkdir(filepath.Join(dir, subdirectory), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		cask := "cask \"voxt\" do\n  version \"" + current + "\"\nend\n"
+		if err := os.WriteFile(filepath.Join(dir, "Casks", "voxt.rb"), []byte(cask), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "bin", "gh"), []byte(localGH), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		outputPath := filepath.Join(dir, "github-output")
+		if err := os.WriteFile(outputPath, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		command := exec.Command("bash", "-c", script)
+		command.Dir = dir
+		command.Env = append(os.Environ(),
+			"SOURCE=sgl-project/sglang-omni",
+			"GITHUB_OUTPUT="+outputPath,
+			"PATH="+filepath.Join(dir, "bin")+":"+os.Getenv("PATH"),
+			"FIXTURE_RELEASES="+releases,
+			"FIXTURE_EXISTING_PR="+existingPR,
+		)
+		log, err := command.CombinedOutput()
+		output, readErr := os.ReadFile(outputPath)
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		return string(output), string(log), err
+	}
+
+	stable210 := `[{"tag_name":"voxt-v2.1.10","draft":false,"prerelease":false}]`
+	for name, test := range map[string]struct {
+		current, releases, existingPR, wantOutput, wantLog string
+		wantError                                          bool
+	}{
+		"a newer stable release": {
+			current: "2.1.9", releases: stable210,
+			wantOutput: "tag=voxt-v2.1.10\nversion=2.1.10\n",
+		},
+		"the same stable release": {
+			current: "2.1.4", releases: `[{"tag_name":"voxt-v2.1.4","draft":false,"prerelease":false}]`,
+		},
+		"only a beta release": {
+			current: "2.1.4", releases: `[{"tag_name":"voxt-v2.1.5-beta.1","draft":false,"prerelease":true}]`,
+			wantLog: "has no stable voxt-v release", wantError: true,
+		},
+		"an existing pull request": {
+			current: "2.1.9", releases: stable210, existingPR: "2.1.10",
+		},
+		"the newest stable release was withdrawn": {
+			current:  "2.1.4",
+			releases: `[{"tag_name":"voxt-v2.1.3","draft":false,"prerelease":false},{"tag_name":"voxt-v2.1.5-beta.1","draft":false,"prerelease":true}]`,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for attempt := 1; attempt <= 2; attempt++ {
+				output, log, err := runSelection(t, test.current, test.releases, test.existingPR)
+				if (err != nil) != test.wantError {
+					t.Fatalf("attempt %d: error = %v, wantError %v; log:\n%s", attempt, err, test.wantError, log)
+				}
+				if test.wantLog != "" && !strings.Contains(log, test.wantLog) {
+					t.Errorf("attempt %d: log has no %q:\n%s", attempt, test.wantLog, log)
+				}
+				if output != test.wantOutput {
+					t.Errorf("attempt %d: output = %q, want %q; log:\n%s", attempt, output, test.wantOutput, log)
+				}
+			}
+		})
+	}
+}
