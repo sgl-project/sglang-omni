@@ -160,14 +160,15 @@ unknown node id is rejected at startup.
 A `--<stage>.gpu` flag on the command line also names NUMA nodes on CPU, so
 `--thinker.tp_size 2 --thinker.gpu "[0, 1]" --talker_ar.gpu 2` binds the thinker
 ranks to nodes 0 and 1 and the talker to node 2. A stage that
-`SGLANG_OMNI_CPU_NUMA_MAP` names, in the environment or a stage `env`, keeps the map's entry. Preset and YAML
-`gpu` values are not read this way, so the automatic placement still applies to
-them.
+`SGLANG_OMNI_CPU_NUMA_MAP` names, in the environment or a stage `env`, keeps the
+map's entry. Preset and YAML `gpu` values are not read this way, so the
+automatic placement still applies to them.
 
 Setting `SGLANG_CPU_OMP_THREADS_BIND` yourself overrides the placement for that
-worker, which still shares its nodes' memory with the other workers bound there. The OMP thread count of each worker is capped to the size of its bound
-CPU set, restricted to the CPUs the launcher may use, and to its share of the
-container CPU quota. A bind list that spans several nodes is applied whole, so
+worker, which still shares its nodes' memory with the other workers bound there.
+The OMP thread count of each worker is capped to the size of its bound CPU set,
+restricted to the CPUs the launcher may use, and to its share of the container
+CPU quota. A bind list that spans several nodes is applied whole, so
 its thread count is the length of the list rather than the OMP cap.
 
 ## KV cache memory
@@ -176,9 +177,11 @@ Without `--mem-fraction-static`, each AR stage (for example the thinker and the
 talker) sizes its KV cache from the NUMA nodes it is bound to, the way the GPU
 path sizes it from a colocated GPU: node memory × the stage's static fraction ×
 the process's share of the node, minus what the process already holds there.
-The share is 1 / the processes pinned to the node. The result is also capped by
-the node's free memory, since a strict bind fails past it, and by the container's
-memory limit divided among the workers when a cgroup limit applies. Tensor-parallel ranks
-use the smallest budget among them. `--mem-fraction-static` changes the static
-fraction, and a stage `gpu_memory_fraction` or `kv_cache_bytes` replaces the
-computed budget.
+The share is 1 / the processes pinned to the node, also for a worker you bind
+yourself. The result is also capped by the node's free memory, since a strict bind fails
+past it. When a cgroup memory limit applies, the container gets the same
+treatment: the limit × the static fraction divided among the workers, minus what
+the process already holds, and never more than the limit's current headroom.
+Tensor-parallel ranks use the smallest budget among them. `--mem-fraction-static`
+changes the static fraction, and a stage `gpu_memory_fraction` or `kv_cache_bytes`
+replaces the computed budget.

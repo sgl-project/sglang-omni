@@ -165,12 +165,12 @@ def read_cgroup_bytes(path: Path) -> int | None:
     return value if 0 <= value < 1 << 60 else None
 
 
-def cgroup_memory_headroom_bytes(
+def cgroup_memory_limit_and_usage(
     *,
     cgroup_root: Path = _CGROUP_ROOT,
     proc_self_cgroup: Path = _PROC_SELF_CGROUP,
-) -> int | None:
-    """Memory the process's cgroup and its ancestors can still hand out, or None if none of them has a limit."""
+) -> tuple[int, int] | None:
+    """Limit and usage of the process's cgroup or ancestor with the least headroom; None if none has a limit."""
     v2_path: str | None = None
     v1_memory_path: str | None = None
     try:
@@ -190,7 +190,7 @@ def cgroup_memory_headroom_bytes(
         else:
             pass
 
-    headrooms: list[int] = []
+    tightest: tuple[int, int] | None = None
     for relative, controller_root, limit_name, usage_name in (
         (v2_path, cgroup_root, "memory.max", "memory.current"),
         (
@@ -206,10 +206,13 @@ def cgroup_memory_headroom_bytes(
             limit = read_cgroup_bytes(directory / limit_name)
             usage = read_cgroup_bytes(directory / usage_name)
             if limit is not None and usage is not None:
-                headrooms.append(max(limit - usage, 0))
+                if tightest is None or limit - usage < tightest[0] - tightest[1]:
+                    tightest = (limit, usage)
+                else:
+                    pass
             else:
                 pass
-    return min(headrooms) if headrooms else None
+    return tightest
 
 
 def effective_cpu_count() -> int:

@@ -53,7 +53,7 @@ from torch import nn
 
 from sglang_omni.model_runner.prefill_inputs import get_omni_prefill_inputs
 from sglang_omni.platforms import cpu_numa
-from sglang_omni.utils.cpu import cgroup_memory_headroom_bytes
+from sglang_omni.utils.cpu import cgroup_memory_limit_and_usage
 from sglang_omni.utils.gpu_memory import (
     calculate_stage_budget_available_bytes,
     calculate_stage_load_delta_bytes,
@@ -393,17 +393,32 @@ class OmniKVCacheConfigurator(KVCacheConfigurator):
                 pass
         else:
             pass
-        # Node sysfs ignores container limits; the cgroup's headroom is shared by every worker.
-        cgroup_headroom_bytes = cgroup_memory_headroom_bytes()
-        if cgroup_headroom_bytes is not None:
+        # Node sysfs ignores container limits. Size the container's share like the node's, from
+        # its limit, so a worker that profiles before its peers load still leaves them room.
+        cgroup = cgroup_memory_limit_and_usage()
+        if cgroup is not None:
+            cgroup_limit_bytes, cgroup_usage_bytes = cgroup
             worker_count = max(int(os.environ.get(cpu_numa.WORKER_COUNT_ENV, "1")), 1)
-            available_bytes = min(
-                available_bytes, cgroup_headroom_bytes // worker_count
+            cgroup_fraction = (
+                self.total_gpu_memory_fraction
+                if self.total_gpu_memory_fraction is not None
+                else get_schedule().mem_fraction_static / worker_count
             )
+            cgroup_available_bytes = min(
+                calculate_stage_budget_available_bytes(
+                    total_memory_bytes=cgroup_limit_bytes,
+                    accounted_memory_bytes=process_memory,
+                    memory_fraction=cgroup_fraction,
+                    accounted_memory_label="process_used",
+                ),
+                cgroup_limit_bytes - cgroup_usage_bytes,
+            )
+            available_bytes = min(available_bytes, cgroup_available_bytes)
             if available_bytes <= 0:
                 raise RuntimeError(
                     "The cgroup memory limit leaves no KV-cache headroom: "
-                    f"headroom={format_bytes_gib(cgroup_headroom_bytes)}, workers={worker_count}"
+                    f"limit={format_bytes_gib(cgroup_limit_bytes)}, "
+                    f"used={format_bytes_gib(cgroup_usage_bytes)}, workers={worker_count}"
                 )
             else:
                 pass

@@ -1018,7 +1018,7 @@ def _numa_budget(
     share: float,
     declared_fraction: float | None = None,
     peer_budget_gib: float | None = None,
-    cgroup_headroom_gib: float | None = None,
+    cgroup_gib: tuple[int, int] | None = None,
     worker_count: int = 1,
 ) -> float:
     gib = 1 << 30
@@ -1032,8 +1032,8 @@ def _numa_budget(
     monkeypatch.setattr(
         runner, "get_schedule", lambda: SimpleNamespace(mem_fraction_static=0.9)
     )
-    headroom = None if cgroup_headroom_gib is None else int(cgroup_headroom_gib * gib)
-    monkeypatch.setattr(runner, "cgroup_memory_headroom_bytes", lambda: headroom)
+    cgroup = None if cgroup_gib is None else (cgroup_gib[0] * gib, cgroup_gib[1] * gib)
+    monkeypatch.setattr(runner, "cgroup_memory_limit_and_usage", lambda: cgroup)
     monkeypatch.setenv(cpu_numa.WORKER_COUNT_ENV, str(worker_count))
     world_size = 1 if peer_budget_gib is None else 2
     monkeypatch.setattr(
@@ -1068,16 +1068,18 @@ def _numa_budget(
         ({"node_free_gib": 200, "share": 1.0, "declared_fraction": 0.4}, 50),
         # A free node leaves 100 GiB, which the declared 0.4 fraction must not shrink by a slack.
         ({"node_free_gib": 100, "share": 1.0, "declared_fraction": 0.4}, 50),
-        # A container limit of 60 GiB is shared by 3 workers.
+        # A 400 GiB container gives each of 2 workers 400 * 0.9 / 2 = 180, minus 50 used.
         (
             {
                 "node_free_gib": 200,
                 "share": 1.0,
-                "cgroup_headroom_gib": 60,
-                "worker_count": 3,
+                "cgroup_gib": (400, 100),
+                "worker_count": 2,
             },
-            20,
+            130,
         ),
+        # Little container headroom left caps the budget whatever the fraction says.
+        ({"node_free_gib": 200, "share": 1.0, "cgroup_gib": (400, 380)}, 20),
         # Tensor-parallel ranks size the pool by the smallest budget among them.
         ({"node_free_gib": 200, "share": 1.0, "peer_budget_gib": 80}, 80),
     ],
@@ -1086,7 +1088,8 @@ def _numa_budget(
         "free_cap",
         "declared_fraction",
         "declared_fraction_no_slack",
-        "cgroup_cap",
+        "cgroup_fraction_per_worker",
+        "cgroup_headroom",
         "tp_minimum",
     ],
 )
@@ -1134,7 +1137,7 @@ def test_bound_nodes_skips_cpus_the_topology_hides_and_orders_the_nodes(
     assert cpu_numa.bound_nodes() is None
 
 
-def test_cgroup_memory_headroom_is_the_tightest_ancestor(tmp_path) -> None:
+def test_cgroup_memory_is_that_of_the_tightest_ancestor(tmp_path) -> None:
     leaf = tmp_path / "a" / "b"
     leaf.mkdir(parents=True)
     for directory, limit, used in (
@@ -1148,10 +1151,10 @@ def test_cgroup_memory_headroom_is_the_tightest_ancestor(tmp_path) -> None:
     proc.write_text("0::/a/b\n")
 
     assert (
-        cpu_utils.cgroup_memory_headroom_bytes(
+        cpu_utils.cgroup_memory_limit_and_usage(
             cgroup_root=tmp_path, proc_self_cgroup=proc
         )
-        == 30
+        == (80, 50)
     )
 
 
