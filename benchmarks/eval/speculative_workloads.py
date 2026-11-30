@@ -13,7 +13,6 @@ from benchmarks.benchmarker.results import read_results
 from benchmarks.metrics.speculative import AccuracyMetric, LoadMeasurement
 
 HOST = "127.0.0.1"
-TTS_CLIENT = "benchmarks.eval.benchmark_tts_seedtts"
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -41,10 +40,9 @@ class OmniWorkload:
 
 @dataclass(frozen=True, kw_only=True)
 class TtsWorkload:
-    """SeedTTS synthesis followed by transcription after the TTS server stops."""
+    """A registered TTS benchmark: synthesis, then transcription after the TTS server stops."""
 
-    client: str
-    client_arguments: tuple[str, ...]
+    benchmark: str
     error_rate: Literal["WER", "CER"]
 
 
@@ -54,13 +52,11 @@ WORKLOADS: dict[
     "omni-mmmu": OmniWorkload(benchmark="omni/mmmu"),
     "omni-mmsu": OmniWorkload(benchmark="omni/mmsu"),
     "tts-seedtts-en": TtsWorkload(
-        client=TTS_CLIENT,
-        client_arguments=("--lang", "en"),
+        benchmark="tts/seedtts-en",
         error_rate="WER",
     ),
     "tts-seedtts-zh": TtsWorkload(
-        client=TTS_CLIENT,
-        client_arguments=("--lang", "zh"),
+        benchmark="tts/seedtts-zh",
         error_rate="CER",
     ),
     # note (wilsonzheng0327): two copies of one clip sent together are prefilled as one batch, which hides the wait of a request that arrives alone. The names keep these runs apart from earlier ones over every SeedTTS row.

@@ -45,6 +45,7 @@ from benchmarks.benchmarker.results import (
 from benchmarks.benchmarker.runner import resolve_warmup
 from benchmarks.benchmarker.task import (
     Benchmark,
+    LadderTask,
     LoadedSamples,
     refuse_unaccepted_options,
 )
@@ -479,28 +480,36 @@ def summarize(
         }
     else:
         pass
-    planned = dataclasses.replace(
-        options,
-        model=model,
-        language=loaded.language,
-        concurrency=concurrencies,
-        repeats=repeat_count,
+    planned_fields = {
+        "model": model,
+        "language": loaded.language,
+        "concurrency": concurrencies,
+        "repeats": repeat_count,
         # note (wilsonzheng0327): None is one warmup request per concurrent slot, which differs by load.
-        warmup=(
+        "warmup": (
             resolve_warmup(warmup, concurrencies[0])
             if len(concurrencies) == 1
             else warmup
         ),
-        temperature=(
+        "temperature": (
             benchmark.temperature
             if options.temperature is None
             else options.temperature
         ),
         # note (wilsonzheng0327): what a request carried, the benchmark's own default included.
-        max_tokens=options.max_tokens or benchmark.max_tokens,
-        timeout_s=options.timeout_s or benchmark.timeout_s,
-        output_dir=None,
-    )
+        "max_tokens": options.max_tokens or benchmark.max_tokens,
+        "timeout_s": options.timeout_s or benchmark.timeout_s,
+        "output_dir": None,
+    }
+    if isinstance(benchmark.task, LadderTask):
+        planned_fields.update(
+            benchmark.task.planned(
+                benchmark, options, model=model, concurrencies=concurrencies
+            )
+        )
+    else:
+        pass
+    planned = dataclasses.replace(options, **planned_fields)
     finished = sum(len(load.repeats) for load in loads)
     return Results(
         benchmark=benchmark.id,
@@ -538,7 +547,13 @@ def run(benchmark_id: str, options: RunOptions) -> Results:
         )
     else:
         pass
-    concurrencies = options.concurrency or list(benchmark.concurrency)
+    # note (wilsonzheng0327): a ladder task plans and measures its own loads; every other task gets one timed pass per concurrency from measure_loads.
+    if isinstance(benchmark.task, LadderTask):
+        concurrencies = benchmark.task.concurrencies(benchmark, options, model=model)
+        ladder = benchmark.task.measure_loads
+    else:
+        concurrencies = options.concurrency or list(benchmark.concurrency)
+        ladder = measure_loads
     repeat_count = options.repeats or benchmark.repeats
     output_dir = options.output_dir or Path("results") / benchmark_id / time.strftime(
         "%Y%m%d-%H%M%S"
@@ -578,7 +593,7 @@ def run(benchmark_id: str, options: RunOptions) -> Results:
             if is_one_server
             else nullcontext()
         ):
-            await measure_loads(
+            await ladder(
                 benchmark,
                 loaded,
                 options,
@@ -598,8 +613,12 @@ def run(benchmark_id: str, options: RunOptions) -> Results:
             asyncio.run(measure())
         finally:
             # note (wilsonzheng0327): a run that is interrupted or fails still writes every repeat it finished, marked partial.
-            if loads:
+            # note (wilsonzheng0327): a speech pass has no accuracy until `score` rates it, and prints its own line per pass.
+            if loads and loads[0].repeats[0].accuracy:
                 print_table(loads)
+            else:
+                pass
+            if loads:
                 results = summarize(
                     benchmark,
                     loaded,

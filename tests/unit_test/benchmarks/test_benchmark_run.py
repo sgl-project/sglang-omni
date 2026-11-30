@@ -51,6 +51,7 @@ from benchmarks.tasks.transcribe_diarize_benchmark import (
     TRANSCRIBE_DIARIZE_TASK,
     TranscribeDiarizeTask,
 )
+from benchmarks.tasks.tts_seedtts import TtsOptions
 
 
 def make_repeat_result(repeat: int, median: float | None) -> RepeatResult:
@@ -607,6 +608,72 @@ def test_run_hands_every_family_step_to_the_benchmarks_task(
     ]
     assert results.loads[0].requests == 20
     assert results.provenance["artifacts"]["evaluation_input_sha256"] == "0" * 64
+
+
+def test_run_leaves_the_loads_to_a_task_that_plans_its_own(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A speech load can be a mixture or a soak and every pass saves audio, so such a task names and measures its loads itself; run() still refuses, loads, fingerprints and writes the results."""
+    calls: list[str] = []
+
+    class RecordingLadderTask:
+        accepts: frozenset[str] = frozenset()
+
+        def check(self, benchmark, options) -> None:
+            calls.append("check")
+
+        def load(self, benchmark, options) -> LoadedSamples:
+            calls.append("load")
+            return LoadedSamples(
+                samples=[SampleInput("clip", "text", "clip.wav", "text")],
+                unique_count=1,
+                dataset_id="example",
+                revision=None,
+                language="en",
+            )
+
+        def input_sha256(self, benchmark, loaded) -> str:
+            return "0" * 64
+
+        def concurrencies(self, benchmark, options, *, model) -> list[int]:
+            return [0]
+
+        def planned(self, benchmark, options, *, model, concurrencies):
+            return {"seed": 7}
+
+        async def measure_loads(self, benchmark, loaded, options, **settings) -> None:
+            calls.append("measure_loads")
+            settings["loads"].append(aggregate_repeats(0, [make_repeat_result(1, 0.4)]))
+            settings["keep_records"]([{"id": "clip"}])
+
+    benchmark = dataclasses.replace(
+        BENCHMARKS["asr/seedtts-en"], task=RecordingLadderTask()
+    )
+    monkeypatch.setitem(BENCHMARKS, "asr/seedtts-en", benchmark)
+    results = benchmark_run.run(
+        "asr/seedtts-en",
+        RunOptions(model="model", concurrency=[0], output_dir=tmp_path),
+    )
+    assert calls == ["check", "load", "measure_loads"]
+    assert (results.options["concurrency"], results.options["seed"]) == ([0], 7)
+    assert [load.concurrency for load in results.loads] == [0]
+    assert (tmp_path / "requests.jsonl").read_text().count("clip") == 1
+
+
+@pytest.mark.parametrize(
+    ("options", "message"),
+    [
+        (RunOptions(concurrency=[0]), "needs a --concurrency above 0"),
+        (RunOptions(duration_s=5.0), "takes no --duration"),
+        (RunOptions(sample_offset=4, top_p=0.9), "takes no --sample-offset, --top-p"),
+        (RunOptions(tts=TtsOptions(voice="alloy")), "takes no tts options"),
+    ],
+)
+def test_speech_only_options_are_refused_on_other_benchmarks(
+    options: RunOptions, message: str
+) -> None:
+    with pytest.raises(ValueError, match=message):
+        benchmark_run.run("asr/seedtts-en", options)
 
 
 @pytest.mark.parametrize(

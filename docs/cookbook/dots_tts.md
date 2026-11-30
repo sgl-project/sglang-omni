@@ -259,7 +259,7 @@ Seed-TTS EN benchmark at main commit `2b45073c`, seed 42, with 10 warmup request
 
 All requests completed successfully.
 
-- **Concurrency** — Maximum number of in-flight client requests (`--max-concurrency`).
+- **Concurrency** — Maximum number of in-flight client requests (`--concurrency`).
 - **Throughput (req/s)** — Completed requests divided by total benchmark wall-clock time.
 - **Mean latency** — Average end-to-end time per request (send to full response received).
 - **RTF (per-req)** — Average ratio of processing time to generated audio duration per request. `<1` is faster than real time.
@@ -269,19 +269,11 @@ All requests completed successfully.
 To reproduce, start the server as in [Prerequisites](#prerequisites) and run the benchmark against it:
 
 ```bash
-python -m benchmarks.eval.benchmark_tts_seedtts \
-  --meta zhaochenyang20/seed-tts-eval-arrow \
+python -m benchmarks run tts/seedtts-en \
   --model dots-studio/dots.tts-mf \
   --ref-format references \
-  --base-url http://127.0.0.1:8000 --port 8000 \
-  --lang en --max-concurrency 16 --max-samples 1088 --warmup 10 --seed 42 \
-  --generate-only --use-existing-server \
+  --concurrency 16 --max-samples 1088 --warmup 10 --seed 42 \
   --output-dir results/dots-seedtts-en-c16
 
-python -m benchmarks.eval.benchmark_tts_seedtts \
-  --meta zhaochenyang20/seed-tts-eval-arrow \
-  --model dots-studio/dots.tts-mf \
-  --ref-format references --lang en --seed 42 \
-  --transcribe-only --port 8000 \
-  --output-dir results/dots-seedtts-en-c16
+python -m benchmarks score results/dots-seedtts-en-c16 --metrics wer
 ```

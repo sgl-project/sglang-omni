@@ -8,7 +8,7 @@ from statistics import mean
 
 from pydantic import BaseModel, Field
 
-from benchmarks.dataset.prepare import SEEDTTS_DATASET_ID
+from benchmarks.benchmarker.results import RESULTS_FILE, read_results
 from benchmarks.eval.speculative_workloads import (
     HOST,
     LoadSettings,
@@ -72,26 +72,23 @@ def generate_tts(
     leg_dir: Path,
 ) -> None:
     """Save every concurrency and repeat on the running TTS server."""
+    # note (wilsonzheng0327): the run exits 1 when a request failed, after saving every pass; measure_tts counts failures itself.
     run_client(
         [
-            workload.client,
-            "--generate-only",
-            "--measure-gpu-memory",
-            "--use-existing-server",
-            "--host",
-            HOST,
-            "--port",
-            str(port),
+            "benchmarks",
+            "run",
+            workload.benchmark,
+            "--base-url",
+            f"http://{HOST}:{port}",
             "--model",
             model_path,
-            "--meta",
-            SEEDTTS_DATASET_ID,
             "--output-dir",
             str(leg_dir),
-            "--concurrencies",
+            "--concurrency",
             ",".join(str(concurrency) for concurrency in settings.concurrencies),
             "--repeats",
             str(settings.repeats),
+            "--monitor",
             # note (swsqy): the TTS client defaults to one warmup request per concurrent slot; its flag takes a count, not a boolean.
             *([] if settings.warmup else ["--warmup", "0"]),
             *(
@@ -99,12 +96,19 @@ def generate_tts(
                 if settings.max_samples is not None
                 else []
             ),
-            *workload.client_arguments,
             *settings.client_arguments,
         ],
         leg_dir / "generate.log",
-        check=True,
+        check=False,
     )
+    if not (leg_dir / RESULTS_FILE).is_file():
+        raise RuntimeError(
+            f"generation wrote no results; see {leg_dir / 'generate.log'}"
+        )
+    elif read_results(leg_dir).partial:
+        raise RuntimeError(f"{leg_dir} stopped before every load finished")
+    else:
+        pass
 
 
 def measure_tts(
@@ -118,6 +122,24 @@ def measure_tts(
     leg_dir: Path,
 ) -> list[LoadMeasurement]:
     """Score saved audio on the running ASR server and read TTS timings."""
+    # note (wilsonzheng0327): one score call transcribes every saved pass on the ASR server and writes wer_results.json beside each.
+    run_client(
+        [
+            "benchmarks",
+            "score",
+            str(leg_dir),
+            "--metrics",
+            "wer",
+            "--asr-base-url",
+            f"http://{HOST}:{port}",
+            "--asr-model",
+            asr_model_path,
+            "--asr-concurrency",
+            str(asr_concurrency),
+        ],
+        leg_dir / "transcribe.log",
+        check=True,
+    )
     loads = []
     for concurrency in settings.concurrencies:
         speed_summaries = []
@@ -139,38 +161,6 @@ def measure_tts(
                 )
             else:
                 pass
-            run_client(
-                [
-                    workload.client,
-                    "--transcribe-only",
-                    "--use-existing-server",
-                    "--host",
-                    HOST,
-                    "--port",
-                    str(port),
-                    "--model",
-                    model_path,
-                    "--meta",
-                    SEEDTTS_DATASET_ID,
-                    "--output-dir",
-                    str(point_dir),
-                    "--concurrency",
-                    str(concurrency),
-                    "--asr-model-path",
-                    asr_model_path,
-                    "--asr-concurrency",
-                    str(asr_concurrency),
-                    *(
-                        ["--max-samples", str(settings.max_samples)]
-                        if settings.max_samples is not None
-                        else []
-                    ),
-                    *workload.client_arguments,
-                    *settings.client_arguments,
-                ],
-                point_dir / "transcribe.log",
-                check=True,
-            )
             quality = TtsQualityFile.model_validate_json(
                 (point_dir / "wer_results.json").read_text()
             )

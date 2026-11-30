@@ -6,15 +6,17 @@ run() owns the ladder of loads, repeats, cache states, monitoring and results; e
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Generic, Literal, Protocol, TypeVar
+from pathlib import Path
+from typing import Generic, Literal, Protocol, TypeVar, runtime_checkable
 
 import aiohttp
 from pydantic import JsonValue
 
 from benchmarks.benchmarker.data import RequestResult
 from benchmarks.benchmarker.options import RunOptions
-from benchmarks.benchmarker.results import RepeatResult
+from benchmarks.benchmarker.results import LoadResult, RepeatResult
 
 SampleT = TypeVar("SampleT")
 
@@ -52,8 +54,15 @@ FAMILY_SCOPED_OPTIONS = (
     "max_tokens",
     "temperature",
     "seed",
+    "sample_offset",
+    "arrival_seed",
+    "duration_s",
+    "top_p",
+    "top_k",
+    "repetition_penalty",
     "asr",
     "omni",
+    "tts",
 )
 
 
@@ -61,13 +70,21 @@ def refuse_unaccepted_options(benchmark: Benchmark, options: RunOptions) -> None
     """Fail when a run sets a family-scoped option its benchmark's task does not accept."""
     defaults = RunOptions()
     refused = [
-        f"{name} options" if name in ("asr", "omni") else f"--{name.replace('_', '-')}"
+        (
+            f"{name} options"
+            if name in ("asr", "omni", "tts")
+            else f"--{name.removesuffix('_s').replace('_', '-')}"
+        )
         for name in FAMILY_SCOPED_OPTIONS
         if name not in benchmark.task.accepts
         and getattr(options, name) != getattr(defaults, name)
     ]
     if refused:
         raise ValueError(f"{benchmark.id} takes no {', '.join(refused)}")
+    elif 0 in (options.concurrency or []) and not isinstance(
+        benchmark.task, LadderTask
+    ):
+        raise ValueError(f"{benchmark.id} needs a --concurrency above 0")
     else:
         pass
 
@@ -115,12 +132,59 @@ class Task(Protocol[SampleT]):
         """One pass scored: its counts, speed and accuracy, and one record per request. run() adds what it measured around the pass."""
 
 
+@runtime_checkable
+class LadderTask(Protocol[SampleT]):
+    """A task whose loads are not one timed pass per concurrency, so it plans and measures them itself.
+
+    The speech benchmarks are these: a load can be a mixture of clients or a soak, and every pass saves audio in a directory of its own.
+    """
+
+    accepts: frozenset[str]
+
+    def check(self, benchmark: Benchmark, options: RunOptions) -> None:
+        """Refuse options this benchmark cannot honor, before anything loads."""
+
+    def load(self, benchmark: Benchmark, options: RunOptions) -> LoadedSamples[SampleT]:
+        """The samples a run measures, as the options select them."""
+
+    def input_sha256(self, benchmark: Benchmark, loaded: LoadedSamples[SampleT]) -> str:
+        """A fingerprint of exactly what will be sent."""
+
+    def concurrencies(
+        self, benchmark: Benchmark, options: RunOptions, *, model: str
+    ) -> list[int]:
+        """The clients in flight of each load the run will measure, in order."""
+
+    def planned(
+        self,
+        benchmark: Benchmark,
+        options: RunOptions,
+        *,
+        model: str,
+        concurrencies: list[int],
+    ) -> dict[str, JsonValue]:
+        """The options this task fills from its own defaults when the run leaves them unset, as results.json records them."""
+
+    async def measure_loads(
+        self,
+        benchmark: Benchmark,
+        loaded: LoadedSamples[SampleT],
+        options: RunOptions,
+        *,
+        model: str,
+        output_dir: Path,
+        loads: list[LoadResult],
+        keep_records: Callable[[list[dict[str, JsonValue]]], None],
+    ) -> None:
+        """Measure every load, adding to loads and handing over request records as each repeat finishes."""
+
+
 @dataclass(frozen=True, kw_only=True)
 class Benchmark:
     id: str
-    family: Literal["asr", "omni"]
+    family: Literal["asr", "omni", "tts"]
     dataset: DatasetSpec
-    task: Task
+    task: Task | LadderTask
     concurrency: tuple[int, ...] = (1, 2, 4, 8, 16, 32, 64)
     repeats: int = 3
     # note (wilsonzheng0327): None warms up with as many requests as the load's concurrency.
