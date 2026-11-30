@@ -1058,7 +1058,7 @@ def construct_stage(
         spec.tp_size,
     )
 
-    scheduler = construct_scheduler(spec, gpu_id, log)
+    scheduler = construct_scheduler(spec, gpu_id, log, startup_lock_wait_callback)
     if (
         spec.should_batch_appends
         and isinstance(scheduler, SessionScheduler)
@@ -1070,8 +1070,6 @@ def construct_stage(
         )
     else:
         pass
-
-    scheduler = construct_scheduler(spec, gpu_id, log, startup_lock_wait_callback)
 
     def _target_list(targets: str | list[str] | None) -> list[str]:
         if targets is None:
