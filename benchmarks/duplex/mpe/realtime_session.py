@@ -29,8 +29,13 @@ from pydantic import JsonValue
 from benchmarks.dataset.duplex_mpe import (
     DUPLEX_MPE_DUTY_PREAMBLE_RELATIVE_PATH,
     DuplexMpeScenarioRecord,
+    DuplexMpeTurnRecord,
     compute_file_sha256,
     resolve_dataset_audio_path,
+)
+from benchmarks.dataset.duplex_mpe_meeting import (
+    MeetingTurnOverlap,
+    mix_overlap_waveform,
 )
 from benchmarks.duplex.mpe.protocol import (
     N4_PAUSE_SECONDS,
@@ -1160,6 +1165,49 @@ def compute_effective_scenario_timeout_seconds(
         return max(configured_timeout_seconds, required_budget_seconds)
 
 
+def turn_overlap_spec(turn: DuplexMpeTurnRecord) -> MeetingTurnOverlap | None:
+    """Return the overlap spec of a meeting turn, or None for a plain turn."""
+    declared = getattr(turn, "overlap", None)
+    if isinstance(declared, MeetingTurnOverlap):
+        return declared
+    elif isinstance(declared, dict):
+        return MeetingTurnOverlap.model_validate(declared)
+    else:
+        extra = getattr(turn, "model_extra", None) or {}
+        raw_extra = extra.get("overlap")
+        if isinstance(raw_extra, MeetingTurnOverlap):
+            return raw_extra
+        elif isinstance(raw_extra, dict):
+            return MeetingTurnOverlap.model_validate(raw_extra)
+        else:
+            return None
+
+
+def load_scenario_turn_waveform_sync(
+    turn: DuplexMpeTurnRecord,
+    *,
+    dataset_root: Path,
+    input_sample_rate_hz: int,
+) -> NDArray[np.float32]:
+    """Load one turn's input waveform, mixing an overlapping turn if it has one."""
+    primary = load_mono_waveform_at_rate(
+        resolve_dataset_audio_path(dataset_root, turn.audio_path),
+        target_sample_rate_hz=input_sample_rate_hz,
+    )
+    overlap = turn_overlap_spec(turn)
+    if overlap is None:
+        return primary
+    else:
+        pass
+    competing = load_mono_waveform_at_rate(
+        resolve_dataset_audio_path(dataset_root, overlap.source_audio_path),
+        target_sample_rate_hz=input_sample_rate_hz,
+    )
+    return mix_overlap_waveform(
+        primary, competing, offset_fraction=overlap.offset_fraction
+    )
+
+
 def prepare_scenario_schedule_sync(
     scenario: DuplexMpeScenarioRecord,
     *,
@@ -1186,9 +1234,10 @@ def prepare_scenario_schedule_sync(
             turn_index=turn.turn_index,
             event_type=turn.event_type,
             speaker=turn.speaker,
-            waveform_samples=load_mono_waveform_at_rate(
-                resolve_dataset_audio_path(dataset_root, turn.audio_path),
-                target_sample_rate_hz=input_sample_rate_hz,
+            waveform_samples=load_scenario_turn_waveform_sync(
+                turn,
+                dataset_root=dataset_root,
+                input_sample_rate_hz=input_sample_rate_hz,
             ),
         )
         for turn in scenario.turns
