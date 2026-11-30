@@ -58,8 +58,9 @@ class FakeToken2Wav:
         *,
         stream_counts: tuple[int, ...],
         frame_counts: tuple[int, ...],
-    ) -> None:
+    ) -> bool:
         self.captured_graphs.append((stream_counts, frame_counts))
+        return True
 
     def warm_up_vocoder(self, max_rows: int, max_chunk_frames: int) -> None:
         self.vocoder_warm_ups.append((max_rows, max_chunk_frames))
@@ -214,19 +215,20 @@ def test_units_finish_before_later_rounds_in_request_order() -> None:
 
 @pytest.mark.parametrize("capture_chunk_graphs", [True, False])
 @pytest.mark.parametrize(
-    ("max_open_sessions", "stream_counts", "forward_widths"),
+    ("max_open_sessions", "stream_counts"),
     [
-        (1, (1,), (2,)),
-        (2, (1, 2), (2,)),
-        (6, (1, 2, 4, 6), (2,)),
-        (CHUNK_GRAPH_MAX_STREAMS, (1, 2, 4, 8), (2,)),
-        (CHUNK_GRAPH_MAX_STREAMS + 1, (1, 2, 4, 8), (2, CHUNK_GRAPH_MAX_STREAMS + 1)),
+        (1, (1,)),
+        (2, (1, 2)),
+        (6, (1, 2, 4, 6)),
+        (12, (1, 2, 4, 8, 12)),
+        (20, (1, 2, 4, 8, 12, 16, 20)),
+        (CHUNK_GRAPH_MAX_STREAMS, (1, 2, 4, 8, 12, 16, 24, 32)),
+        (CHUNK_GRAPH_MAX_STREAMS + 1, (1, 2, 4, 8, 12, 16, 24, 32)),
     ],
 )
 def test_warm_up_decodes_equal_and_ragged_forwards_of_every_reachable_width(
     max_open_sessions: int,
     stream_counts: tuple[int, ...],
-    forward_widths: tuple[int, ...],
     capture_chunk_graphs: bool,
 ) -> None:
     runtime = MiniCPMOVocoderRuntime(
@@ -261,16 +263,43 @@ def test_warm_up_decodes_equal_and_ragged_forwards_of_every_reachable_width(
         ]
     else:
         assert runtime.token2wav.captured_graphs == []
-    expected_forwards = []
-    for width in forward_widths:
-        expected_forwards += [
-            [(window, False, OPENED_HISTORY_FRAMES)] * width,
-            [(window, False, OPENED_HISTORY_FRAMES + 1)] * (width - 1)
-            + [(PRE_LOOKAHEAD, True, OPENED_HISTORY_FRAMES + 1)],
-        ]
-    assert forwards == expected_forwards
+    assert forwards == [
+        [(window, False, OPENED_HISTORY_FRAMES)] * 2,
+        [
+            (window, False, OPENED_HISTORY_FRAMES + 1),
+            (PRE_LOOKAHEAD, True, OPENED_HISTORY_FRAMES + 1),
+        ],
+    ]
     assert not runtime.sessions and not runtime.speakers
     assert runtime.token2wav.vocoder_warm_ups == []
+
+
+@pytest.mark.parametrize(
+    ("capture_chunk_graphs", "expected_forward_sizes"),
+    [(True, [32, 8]), (False, [40])],
+    ids=["graphed", "eager"],
+)
+def test_forward_width_splits_at_widest_captured_chunk_graph(
+    capture_chunk_graphs: bool, expected_forward_sizes: list[int]
+) -> None:
+    session_ids = [str(index) for index in range(40)]
+    runtime = MiniCPMOVocoderRuntime(
+        FakeCode2Wav(),
+        max_state_bytes_per_session=DEFAULT_SPEECH_STATE_BYTES_PER_SESSION,
+        max_open_sessions=len(session_ids),
+    )
+    runtime.warm_up(b"voice", capture_chunk_graphs=capture_chunk_graphs)
+    runtime.token2wav.forward_sizes.clear()
+    for session_id in session_ids:
+        runtime.open_session(session_id, reference_audio=b"voice")
+    requests = [
+        request(session_id, list(range(CODEC_CHUNK_SIZE)), is_turn_start=True)
+        for session_id in session_ids
+    ]
+
+    list(runtime.synthesize_batch(requests))
+
+    assert runtime.token2wav.forward_sizes == expected_forward_sizes
 
 
 def speech_hooks(runtime: MiniCPMOVocoderRuntime) -> SpeechHooks:
