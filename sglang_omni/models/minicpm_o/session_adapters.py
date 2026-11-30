@@ -163,6 +163,11 @@ class ThinkerAdapter(ARSessionAdapter):
         elif event.format == TOOL_RESPONSE:
             state = self.states[session_identity]
             delegate_tokens = self.special.delegate_tokens
+            if state.backend_token_ids:
+                pass
+            else:
+                # note (cuzmi): Like a hold, a result's wait may follow units the detector never heard, so it starts the detector afresh.
+                state.speech_detector.reset()
             for response in tool_responses_of(event):
                 assert isinstance(response.response, str)
                 assert delegate_tokens is not None
@@ -269,7 +274,11 @@ class ThinkerAdapter(ARSessionAdapter):
         is_interrupted = state.is_interrupt_pending
         state.is_interrupt_pending = False
         is_reply_draining = state.drain_units_left > 0
-        if state.is_listen_held or is_reply_draining:
+        if (
+            state.is_listen_held
+            or is_reply_draining
+            or (state.is_turn_ended and state.backend_token_ids)
+        ):
             pcm = (
                 chunk.payload["pcm"]
                 if isinstance(chunk.payload, dict)
@@ -304,8 +313,13 @@ class ThinkerAdapter(ARSessionAdapter):
             or state.is_listen_held
             or state.force_listen_counter < sampling.force_listen_count
         )
-        if state.is_turn_ended and not is_reply_draining and not is_listen_forced:
-            # note (cuzmi): As in the official harness, a result waits until no speech is in flight and the model is free to answer it; otherwise it breaks into speech the user is hearing, or a forced listen right after it reads as the model passing it over.
+        if (
+            state.is_turn_ended
+            and not is_reply_draining
+            and not is_listen_forced
+            and not hears_user
+        ):
+            # note (cuzmi): As in the official harness, a result waits for a unit in which no one speaks and the model is free to answer it; otherwise the answer talks over the user or over the reply still playing, or a forced listen right after it reads as the model passing it over.
             backend_token_ids = state.backend_token_ids
             state.backend_token_ids = []
         else:

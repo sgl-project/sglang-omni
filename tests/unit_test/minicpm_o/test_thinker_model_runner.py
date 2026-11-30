@@ -1447,11 +1447,12 @@ def feed_unit(
     *,
     spoken_token_id: int | None,
     ends_turn: bool = False,
+    pcm: bytes = b"",
 ) -> DuplexUnitRequestData:
-    """Build and finish unit unit_index on its perception plan: a listen unit, or one that speaks spoken_token_id and closes the turn when ends_turn, with the sampler state as the duplex sampler leaves it."""
+    """Build and finish unit unit_index on its perception plan, with pcm as its input audio: a listen unit, or one that speaks spoken_token_id and closes the turn when ends_turn, with the sampler state as the duplex sampler leaves it."""
     state = adapter.states[SESSION]
     unit_request = adapter.build(
-        SESSION, audio_unit(unit_index), perception_payload(request, unit_index)
+        SESSION, audio_unit(unit_index, pcm), perception_payload(request, unit_index)
     )
     if spoken_token_id is None:
         output_ids: list[int] = [SPECIAL_TOKENS.listen]
@@ -1907,17 +1908,25 @@ def test_a_call_result_waits_as_plain_text_in_its_own_backend_span(
 
 
 @pytest.mark.parametrize(
-    ("spoken_units", "result_before_unit", "reading_unit"),
-    [({}, 1, 1), ({0: False, 1: True}, 1, 5)],
+    ("spoken_units", "voiced_units", "result_before_unit", "reading_unit"),
+    [
+        ({}, set(), 1, 1),
+        ({0: False, 1: True}, set(), 1, 5),
+        ({}, {1, 2}, 1, 3),
+    ],
     ids=[
         "an_idle_model_reads_it_in_its_next_unit",
         "a_reply_reads_it_once_the_speech_it_owes_has_drained",
+        "an_idle_model_reads_it_once_the_user_stops_speaking",
     ],
 )
-def test_a_call_result_is_read_once_in_the_first_unit_the_model_is_idle_in(
-    spoken_units: dict[int, bool], result_before_unit: int, reading_unit: int
+def test_a_call_result_is_read_once_in_the_first_unit_no_one_speaks_in(
+    spoken_units: dict[int, bool],
+    voiced_units: set[int],
+    result_before_unit: int,
+    reading_unit: int,
 ) -> None:
-    """The model read a task's result while it still spoke a reply, or while the talker still spoke the reply it had ended, so its answer broke into speech the user was hearing; or it read the same result twice."""
+    """The model read a task's result while it still spoke a reply, or while the talker still spoke the reply it had ended, so its answer broke into speech the user was hearing; or while the user spoke, so its answer talked over them; or it read the same result twice."""
     adapter, request = open_duplex_adapter(has_delegate_tokens=True)
     input_ids: list[list[int]] = []
 
@@ -1932,6 +1941,11 @@ def test_a_call_result_is_read_once_in_the_first_unit_the_model_is_idle_in(
             unit_index,
             spoken_token_id=PLAIN_TOKEN_ID if unit_index in spoken_units else None,
             ends_turn=spoken_units.get(unit_index, False),
+            pcm=(
+                unit_pcm(speech(UNIT_SAMPLES), VOICE_DBFS)
+                if unit_index in voiced_units
+                else b""
+            ),
         )
         input_ids.append(unit_request.input_ids.tolist())
 
@@ -1957,7 +1971,7 @@ def test_a_call_result_is_read_once_in_the_first_unit_the_model_is_idle_in(
 def test_a_call_result_waits_out_the_listen_a_stop_holds(
     is_turn_ended: bool, interrupted_input_ids: list[int]
 ) -> None:
-    """The model read a task's result in a unit a stop made it listen in, so its history showed it passing the result over in silence, or the stop dropped a result that had already arrived; either way it never told the user the outcome."""
+    """The model read a task's result in a unit a stop made it listen in, so its history showed it passing the result over in silence, or the stop dropped a result that had already arrived, so it never told the user the outcome; or it read the result in the unit whose words freed it, so its answer talked over the user."""
     adapter, request = open_duplex_adapter(has_delegate_tokens=True)
     adapter.states[SESSION].is_turn_ended = is_turn_ended
     adapter.control(SESSION, call_result(RESULT))
@@ -1968,7 +1982,13 @@ def test_a_call_result_waits_out_the_listen_a_stop_holds(
         [
             SILENT_UNIT_PCM,
             SILENT_UNIT_PCM,
-            unit_pcm(speech(UNIT_SAMPLES), VOICE_DBFS),
+            # note (cuzmi): The words end mid-unit, as speech does, so no tail of them reaches the detector's frames of the next unit.
+            unit_pcm(
+                np.concatenate(
+                    [speech(UNIT_SAMPLES // 2), np.zeros(UNIT_SAMPLES // 2)]
+                ),
+                VOICE_DBFS,
+            ),
             SILENT_UNIT_PCM,
         ],
     )
@@ -1976,8 +1996,8 @@ def test_a_call_result_waits_out_the_listen_a_stop_holds(
     assert [unit_request.input_ids.tolist() for unit_request, _ in finished_units] == [
         interrupted_input_ids,
         [SPECIAL_TOKENS.unit_end, *UNIT_INPUT_IDS],
-        [SPECIAL_TOKENS.unit_end, *UNIT_INPUT_IDS, *BACKEND_SPAN],
         [SPECIAL_TOKENS.unit_end, *UNIT_INPUT_IDS],
+        [SPECIAL_TOKENS.unit_end, *UNIT_INPUT_IDS, *BACKEND_SPAN],
     ]
 
 
