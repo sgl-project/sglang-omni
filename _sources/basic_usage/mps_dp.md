@@ -265,6 +265,18 @@ Goodput is one value per arrival seed at 0.5 s, counted as in the RTX 4090 D tab
 
 The Qwen3-TTS measurements used sglang-omni a385eac6 and the MOSS-Transcribe-Diarize ones main 96e99a8cc, both with sglang 0.5.23, torch 2.14.1 with CUDA 13.0 and NVIDIA driver 595.71.05, with other tenants on the host's other GPUs. Each cell ran on 16 CPU threads of its GPU's NUMA node.
 
+Measured on main d36c1c37a against the model's own config (`--mps off`), three more models serve several replicas by default on an H200, and Ming-3.0-tts 0.5B keeps its own config there.
+
+| Model | Model's own config | Default replicas | Request limits per replica | Goodput of that count |
+|---|---:|---:|---|---:|
+| MOSS-TTS Local Transformer v1.5 | 53 / 54 / 40 | 4 | 16 running, 16 queued | 120 / 136 / 129 |
+| Nemotron 3.5 ASR Streaming 0.6B | 115 / 130 / 0 | 6 | 16 operations at a time, 4 threads | 640 / 666 / 631 |
+| Qwen3-TTS 1.7B CustomVoice | 252 / 259 / 273 | 3 | the engine's own | 407 / 412 / 407 |
+
+Goodput is counted as in the table above, one value per arrival seed at 0.5 s: p99 request latency for Nemotron, p99 stall-free start of generated audio for the TTS models. The 0 is a seed on which the model's own config missed 0.5 s at the lowest rate measured. Each default also beats the model's own config on every seed at 1 and 3 s. MOSS-TTS Local and Nemotron keep each stage's B200 budget in GB. Nemotron's 16 limits the operations each replica runs at a time, such as transcription requests and appends to streaming sessions; open streaming sessions keep the engine's limit of 64. At that budget 5 MOSS-TTS Local replicas do not fit on the GPU, and 3 served 131 / 134 / 117, about as much as 4 at 0.5 s but less at 1 and 3 s, 137 and 160 against 146 and 173 on average. Nemotron as 4, 5, 7 and 8 replicas served 559, 606, 588 and 581 at 0.5 s on average, against 646 for 6; at 1 and 3 s, 7 replicas served the most, 959 against 873 for 6. Each Qwen3-TTS CustomVoice replica keeps the engine's own limits of 64 running and 64 queued requests, and the 3 replicas split the GPU's memory; 6 replicas with the B200 budget and limits served 323 / 312 / 347. Ming-3.0-tts 0.5B as 2 replicas with the B200 limits served 29 / 33 / 29 at 0.5 s against its own config's 32 / 33 / 32, and 3 replicas met 0.5 s at no rate, although both served more than its own config at 1 and 3 s, for example 73 / 74 / 73 against 50 / 52 / 55 for 3 replicas at 3 s.
+
+These measurements used sglang-omni d36c1c37a, sglang 0.5.23, torch 2.14.1 with CUDA 13.0 and NVIDIA driver 595.71.05. Each config ran pinned to 16 CPU threads of its GPU's NUMA node, with the other configs of this measurement on three other GPUs of the host at the same time.
+
 ## Default replica counts on an H100
 
 On an 80 GB NVIDIA H100, NVML reporting `NVIDIA H100 80GB HBM3` with 81,559 MiB, `sgl-omni serve --model-path <model>` serves each model below as several replicas under native MPS, under the same conditions as on a B200. A search on sglang-omni 8848e500 compared every replica count that fits with the model's own config, one replica on the whole GPU with the model's own request limits, and a count is the default only if it served more audio than that config on every arrival seed at 0.5 s. The table measures each default again on main, against the model's own config (`--mps off`). `examples/mps_dp/h100/` has each default as `<model>_h100_dp<N>.yaml`.
@@ -272,7 +284,7 @@ On an 80 GB NVIDIA H100, NVML reporting `NVIDIA H100 80GB HBM3` with 81,559 MiB,
 | Model | Default replicas | Request limits per replica | Goodput at 0.5 / 1 / 3 s | Model's own config at 0.5 / 1 / 3 s |
 |---|---:|---|---:|---:|
 | Ming-3.0-tts 0.5B | 2 | 16 running, 16 queued | 44 / 71 / 81 | 37 / 52 / 60 |
-| Nemotron 3.5 ASR Streaming 0.6B | 6 | 16 sessions, 4 threads | 829 / 990 / 990 | 160 / 189 / 262 |
+| Nemotron 3.5 ASR Streaming 0.6B | 6 | 16 operations at a time, 4 threads | 829 / 990 / 990 | 160 / 189 / 262 |
 
 Goodput and the rules that count a rate are those of the B200 table, averaged over three arrival seeds. On main, each default beats the model's own config on every seed at 0.5, 1 and 3 s; the closest is Ming-3.0-tts 0.5B at 0.5 s, 44 against 40 on one seed. In the search, each default also kept at least 92% of the best count's audio at 1 and 3 s, the lowest being Nemotron 3.5 ASR at 1 s, where 7 replicas served 1081.
 
