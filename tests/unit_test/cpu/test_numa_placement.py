@@ -27,6 +27,15 @@ def nodes(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """A fixed four-node topology, so tests do not depend on the host."""
     topology = ["0-9", "10-19", "20-29", "30-39"]
     monkeypatch.setattr(cpu_numa, "numa_nodes", lambda: dict(enumerate(topology)))
+    monkeypatch.setattr(
+        cpu_numa,
+        "read_lscpu",
+        lambda: [
+            (cpu, cpu, 0, node)
+            for node, ids in enumerate(topology)
+            for cpu in cpu_numa.parse_cpu_list(ids)
+        ],
+    )
     return topology
 
 
@@ -840,6 +849,27 @@ def test_a_numa_map_beside_an_explicit_bind_reserves_nothing(
     platform.plan_process_placement([pinned])
 
     assert _bind(platform, "auto", ["a"], {})[_BIND] == nodes[0]
+
+
+def test_an_explicit_bind_on_smt_siblings_still_claims_its_node(monkeypatch) -> None:
+    import os
+    import subprocess
+
+    lscpu = "\n".join(
+        ["# CPU,Core,Socket,Node"]
+        + [f"{cpu},{cpu},0,{cpu // 2}" for cpu in range(4)]
+        + [f"{cpu + 4},{cpu},0,{cpu // 2}" for cpu in range(4)]
+    )
+    monkeypatch.setattr(subprocess, "check_output", lambda *a, **k: lscpu)
+    monkeypatch.setattr(os, "sched_getaffinity", lambda _pid: set(range(8)))
+    monkeypatch.delenv(_BIND, raising=False)
+    platform = CPUOmniPlatform()
+    pinned = _spawn_spec({_BIND: "4,5"})
+    pinned.process_name = "pinned"
+
+    platform.plan_process_placement([pinned])
+
+    assert _bind(platform, "auto", ["a"], {})[_BIND] == "2,3"
 
 
 def test_numa_nodes_use_the_node_column_not_cache_blocks(monkeypatch) -> None:

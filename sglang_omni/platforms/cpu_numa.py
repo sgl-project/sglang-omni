@@ -64,11 +64,8 @@ def parse_numa_map(raw: str | None) -> dict[str, tuple[int, ...]]:
     return mapping
 
 
-def numa_nodes() -> dict[int, str]:
-    """Physical-core CPU lists of the NUMA nodes that have allowed CPUs, keyed by the node id lscpu reports, which need not be contiguous.
-
-    SGLang's own helper keys by cache block on hosts with more L3 blocks than nodes, so the NODE column is read directly.
-    """
+def read_lscpu() -> list[tuple[int, int, int, int]]:
+    """Allowed CPUs as (cpu, core, socket, node), the node being the NODE column lscpu reports."""
     try:
         output = subprocess.check_output(
             ["lscpu", "-p=CPU,Core,Socket,Node"], text=True
@@ -76,7 +73,7 @@ def numa_nodes() -> dict[int, str]:
     except (OSError, subprocess.CalledProcessError) as exc:
         raise RuntimeError(f"Could not run lscpu: {exc}") from exc
     allowed = os.sched_getaffinity(0)
-    first_cpu_of_core: dict[tuple[int, int, int], int] = {}
+    rows = []
     for line in output.splitlines():
         if line.startswith("#") or not line.strip():
             continue
@@ -87,15 +84,38 @@ def numa_nodes() -> dict[int, str]:
             raise RuntimeError(f"Unexpected lscpu line {line!r}") from exc
         # lscpu leaves the node empty on hosts without NUMA information.
         node = int(parts[3]) if len(parts) > 3 and parts[3].isdigit() else 0
-        # Filter before picking a sibling, so a core whose first thread is not allowed still counts.
+        # Only allowed CPUs are kept, so a core whose first thread is not allowed still counts through its other sibling.
         if cpu in allowed:
-            first_cpu_of_core.setdefault((node, socket, core), cpu)
+            rows.append((cpu, core, socket, node))
+    return rows
+
+
+def numa_nodes() -> dict[int, str]:
+    """Physical-core CPU lists of the NUMA nodes that have allowed CPUs, keyed by the node id lscpu reports, which need not be contiguous.
+
+    SGLang's own helper keys by cache block on hosts with more L3 blocks than nodes, so the NODE column is read directly.
+    """
+    first_cpu_of_core: dict[tuple[int, int, int], int] = {}
+    for cpu, core, socket, node in read_lscpu():
+        first_cpu_of_core.setdefault((node, socket, core), cpu)
     by_node: dict[int, set[int]] = {}
     for (node, _, _), cpu in first_cpu_of_core.items():
         by_node.setdefault(node, set()).add(cpu)
     return {
         node: ",".join(map(str, sorted(cpus))) for node, cpus in sorted(by_node.items())
     }
+
+
+def nodes_of_cpus(cpus: set[int]) -> set[int] | None:
+    """NUMA nodes any of the CPUs sit on, SMT siblings included; None with a warning when lscpu cannot be read."""
+    try:
+        return {node for cpu, _, _, node in read_lscpu() if cpu in cpus}
+    except RuntimeError as exc:
+        logger.warning(
+            "Could not read the NUMA topology (%s); the nodes of the bound CPUs are unknown.",
+            exc,
+        )
+        return None
 
 
 def read_numa_nodes(consequence: str) -> dict[int, str] | None:
@@ -200,10 +220,10 @@ def claim_explicit_nodes(process_name: str, env: Mapping[str, str]) -> None:
     claimed = bound_cpus(env)
     if not claimed:
         return
-    topology = read_numa_nodes("explicit binds are not counted")
-    if topology is None:
+    covered = nodes_of_cpus(claimed)
+    if covered is None:
         return
-    covered = [node for node, ids in topology.items() if parse_cpu_list(ids) & claimed]
+    covered = sorted(covered)
     with node_assignment_lock:
         if covered and process_name not in node_by_process_name:
             node_usage.update(covered)
@@ -286,7 +306,7 @@ def apply_bound_affinity() -> None:
         return
     if sglang_node_count != omni_node_count:
         logger.warning(
-            "SGLang sees %d NUMA nodes but %d have allowed CPUs, which happens when only some SMT siblings of a core are allowed; its per-node memory budget may be off.",
+            "SGLang sees %d NUMA nodes but %d have allowed CPUs, for example when only some SMT siblings of a core are allowed or SGLang groups CPUs by cache block; its per-node memory budget may be off.",
             sglang_node_count,
             omni_node_count,
         )
@@ -316,10 +336,8 @@ def node_core_count() -> int | None:
 
 def spans_one_node(cpus: set[int]) -> bool:
     """Whether the CPUs sit on a single NUMA node; False when the topology cannot be read."""
-    topology = read_numa_nodes("keeping the bind list whole")
-    if topology is None:
-        return False
-    return sum(1 for ids in topology.values() if parse_cpu_list(ids) & cpus) <= 1
+    nodes = nodes_of_cpus(cpus)
+    return nodes is not None and len(nodes) <= 1
 
 
 def install_binding_hook() -> bool:
