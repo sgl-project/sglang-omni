@@ -52,7 +52,7 @@ from sglang_omni.utils.gpu_compat import (
     apply_gpu_compat_env_defaults,
     get_gpu_compat_env_defaults,
 )
-from sglang_omni.utils.gpu_memory import gpu_startup_lock
+from sglang_omni.utils.gpu_memory import StartupLockWaitCallback, gpu_startup_lock
 from sglang_omni.utils.imports import import_string
 from sglang_omni.utils.ipc_weights import prepare_weight_share_process_compat
 from sglang_omni.utils.logging import configure_dependency_loggers
@@ -144,6 +144,8 @@ class StageLaunchConfig:
     can_accept_stream_before_payload: bool = False
     disable_direct_cuda_ipc_payload: bool = False
     should_batch_appends: bool = False
+    torch_profiler_owner: bool = False
+    torch_profiler_process_has_owner: bool = False
 
     # Same-process full payload wiring
     same_process_targets: set[str] = field(default_factory=set)
@@ -852,6 +854,10 @@ def run_process(
     def on_compile_end(_args: CallbackArgs) -> None:
         report_startup_progress(spec)
 
+    # note (Yuanfan Chen): a process queued on its GPU's startup lock is not stalled, and the process holding the lock still answers to its own deadline.
+    def on_startup_lock_wait() -> None:
+        report_startup_progress(spec)
+
     callback_handler.register_end_callback(on_compile_end)
 
     async def _start_and_run() -> None:
@@ -898,6 +904,7 @@ def run_process(
                         if spec.failure_event is not None
                         else None
                     ),
+                    startup_lock_wait_callback=on_startup_lock_wait,
                 )
             )
             report_startup_progress(spec)
@@ -1030,6 +1037,7 @@ def construct_stage(
     log: logging.Logger,
     local_dispatcher: LocalStageDispatcher | None = None,
     process_failure_callback: ProcessFailureCallback | None = None,
+    startup_lock_wait_callback: StartupLockWaitCallback | None = None,
 ) -> Stage:
     gpu_id = spec.gpu_id
     # A stage whose native engine owns subprocesses never computes in this
@@ -1062,6 +1070,8 @@ def construct_stage(
         )
     else:
         pass
+
+    scheduler = construct_scheduler(spec, gpu_id, log, startup_lock_wait_callback)
 
     def _target_list(targets: str | list[str] | None) -> list[str]:
         if targets is None:
@@ -1247,6 +1257,8 @@ def construct_stage(
         local_dispatcher=local_dispatcher,
         can_accept_stream_before_payload=spec.can_accept_stream_before_payload,
         disable_direct_cuda_ipc_payload=spec.disable_direct_cuda_ipc_payload,
+        torch_profiler_owner=spec.torch_profiler_owner,
+        torch_profiler_process_has_owner=spec.torch_profiler_process_has_owner,
         tp_fanout=tp_fanout,
         is_terminal=spec.is_terminal,
         replica_topology=spec.replica_topology or None,
@@ -1312,6 +1324,7 @@ def construct_scheduler(
     spec: StageLaunchConfig,
     gpu_id: int | None,
     log: logging.Logger,
+    startup_lock_wait_callback: StartupLockWaitCallback | None = None,
 ) -> StageScheduler:
     """Build a scheduler, serializing GPU factory work per visible device."""
 
@@ -1347,7 +1360,7 @@ def construct_scheduler(
     else:
         pass
 
-    with gpu_startup_lock(int(gpu_id)) as lock_path:
+    with gpu_startup_lock(int(gpu_id), startup_lock_wait_callback) as lock_path:
         log.info(f"Acquired GPU startup lock for stage {spec.stage_name}: {lock_path}")
         return _invoke()
 

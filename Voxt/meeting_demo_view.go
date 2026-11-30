@@ -70,8 +70,9 @@ func meetingDemoView(c *ui.Context, host *meetingDemoHost) {
 			case "updates-release":
 				releaseDialog(c, *fixture.state.UpdatesRelease, host, &host.updatesUI)
 			case "home":
-				homePage(c, fixture.state.Home, host, &host.historyUI, nil)
-				historyDeleteDialog(c, &host.historyUI, host)
+				state := *fixture.state.Home
+				state.InsightsClosed = host.insightsClosed
+				homePage(c, &state, host)
 			case "onboarding":
 				onboardingView(c, *fixture.state.Onboarding, host, &host.onboardingUI)
 			case "appenhance":
@@ -147,7 +148,7 @@ func meetingDemoView(c *ui.Context, host *meetingDemoHost) {
 					announcementDialog(c, fixture.state.Announcement, &host.announcementOpen)
 				})
 			case "shell-nav":
-				sidebarFrame(c, fixture.state.Nav, fixture.state.Notices, host, host, &host.navUI, func() {
+				sidebarFrame(c, fixture.state.Nav, fixture.state.Notices, nil, host, host, host, &host.navUI, func() {
 					ui.Column(c).Grow(1).Center().Children(func() { ui.Text(c, fixture.name) })
 				})
 			case "shell-notices":
