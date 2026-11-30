@@ -177,9 +177,11 @@ Without `--mem-fraction-static`, each AR stage (for example the thinker and the
 talker) sizes its KV cache from the NUMA nodes it is bound to, the way the GPU
 path sizes it from a colocated GPU: node memory × the stage's static fraction ×
 the process's share of the node, minus what the process already holds there.
-The share is 1 / the processes pinned to the node, also for a worker you bind
-yourself. The result is also capped by the node's free memory, since a strict bind fails
-past it. When a cgroup memory limit applies, the container is one pool that every
+The share is 1 / the processes pinned to the node. For a worker you bind
+yourself, it is 1 / the most crowded node of the range SGLang binds its memory
+to (every node between the first and the last bound CPU), and that whole range
+counts as used when other workers are placed. The result is also capped by the
+node's free memory, since a strict bind fails past it. When a cgroup memory limit applies, the container is one pool that every
 worker draws on: the limit × the static fraction, minus everything the container
 already holds (reclaimable inactive file cache excluded), divided among the KV workers (the processes with an SGLang engine).
 Tensor-parallel ranks use the smallest budget among them. A stage
@@ -190,7 +192,8 @@ workers. A stage `kv_cache_bytes` takes priority over all of this.
 
 Passing `--mem-fraction-static` yourself, as on GPU, keeps SGLang's own sizing
 (free memory minus the non-static reserve) instead of this budget, unless the
-stage also declares a `gpu_memory_fraction`. SGLang reads the host's free memory,
+stage also declares a `gpu_memory_fraction`. A process that is not bound to NUMA
+nodes keeps SGLang's own sizing too. SGLang reads the host's free memory,
 not a container limit, so under a cgroup memory limit the limit × the fraction you
 passed, minus what the container already holds and divided among the KV workers,
-only ever lowers that size.
+only ever lowers that size. Tensor-parallel ranks still use the smallest result.
