@@ -112,11 +112,11 @@ class MiniCPMODuplexVision(BaseModel):
 
 
 class MiniCPMODuplexSpeech(BaseModel):
-    """Vocoder settings of the speech stage; the defaults follow the reference demo's streaming decode."""
+    """Vocoder settings of the speech stage."""
 
     model_config = ConfigDict(extra="forbid")
 
-    dtype: Literal["float32", "float16", "bfloat16"] = "float32"
+    dtype: Literal["float32", "float16", "bfloat16"] = "float16"
     enable_dit_torch_compile: bool = False
     enable_hift_torch_compile: bool = False
     n_timesteps: int = Field(default=5, ge=1)
