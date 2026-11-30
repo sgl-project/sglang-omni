@@ -292,3 +292,30 @@ func TestDeletedEntryUntitlesSession(t *testing.T) {
 		t.Fatalf("menu: %q", got)
 	}
 }
+
+// TestDeletingSessionsKeepsTheRest: after a restart the user deletes an
+// earlier session and opens a new one; the later session keeps its card
+// and title, on screen and on disk over the next restart (wall 158).
+func TestDeletingSessionsKeepsTheRest(t *testing.T) {
+	dir := t.TempDir()
+	t.Run("before restart", func(t *testing.T) { twoSessions(t, dir) })
+	t.Run("delete and open a new one", func(t *testing.T) {
+		a, _ := keptApp(t, dir, "", &fakeChat{}, "", true)
+		a.switchSession(1)
+		a.deleteSession(0)
+		a.newSession()
+		n := a.slotIndex(1)
+		if n < 0 || a.slots[n].name != "My haiku" || !a.slots[n].answer.open || a.slots[n].answer.text != "two" {
+			t.Fatalf("the kept session after delete and new: %+v", a.slots)
+		}
+		a.pump("the sessions on disk", func() bool {
+			doc := savedDoc(t, a)
+			return strings.Contains(doc, "My haiku") && !strings.Contains(doc, "Docs status") && strings.Contains(doc, `"current":2`)
+		})
+	})
+	a, _ := keptApp(t, dir, "", &fakeChat{}, "", true)
+	n := a.slotIndex(1)
+	if len(a.slots) != 2 || n < 0 || a.slots[n].answer.text != "two" || a.slots[n].name != "My haiku" {
+		t.Fatalf("after the second restart: %+v", a.slots)
+	}
+}

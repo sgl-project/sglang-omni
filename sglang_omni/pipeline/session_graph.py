@@ -255,11 +255,9 @@ class SessionGraphRunner(CoordinatorSessions):
             inboxes={name: NodeInbox() for name in nodes},
             outputs=asyncio.Queue(maxsize=limits.max_output_chunks),
             pacers={
-                name: DeliveryPacer(
-                    self.max_output_lead_ms, asyncio.Event(), graph.plugin_formats
-                )
+                name: DeliveryPacer(self.max_output_lead_ms, asyncio.Event())
                 for name, formats in graph.publish.items()
-                if (AUDIO_FORMATS | graph.plugin_formats) & set(formats)
+                if AUDIO_FORMATS & set(formats)
             },
             client_sequences={name: {} for name in nodes},
         )
@@ -656,7 +654,7 @@ class SessionGraphRunner(CoordinatorSessions):
             else:
                 pass
             if is_published and graph.graph.shared_timeline:
-                output = self.time_graph_output(graph, output)
+                output = self.time_graph_output(graph, name, output)
                 chunk = output_chunk(output)
             else:
                 pass
@@ -730,31 +728,23 @@ class SessionGraphRunner(CoordinatorSessions):
             return True
 
     def time_graph_output(
-        self, graph: SessionGraphRuntime, output: OutputChunk
+        self, graph: SessionGraphRuntime, name: str, output: OutputChunk
     ) -> OutputChunk:
-        """Timestamp published reply chunks on the graph's shared media clock."""
+        """Timestamp published reply chunks on the graph's shared media clock; a plugin stream of node `name` keeps its stamps and moves no clock."""
         input_end_ms = graph.modality_end_ms.get(AUDIO, 0.0)
         event = control_type(output)
-        if output.format in AUDIO_FORMATS:
+        if (name, output.format) in graph.graph.plugin_streams:
+            return output
+        elif output.format in AUDIO_FORMATS:
             start = max(graph.output_end_ms, graph.reply_start_ms)
             graph.output_end_ms = start + output.duration_ms
-        elif output.format in graph.graph.plugin_formats and output.duration_ms > 0:
-            start = max(
-                graph.plugin_end_ms.get(output.format, 0.0), graph.reply_start_ms
-            )
-            graph.plugin_end_ms[output.format] = start + output.duration_ms
         elif event == TURN_STARTED:
-            start = max(
-                graph.output_end_ms, *graph.plugin_end_ms.values(), input_end_ms
-            )
+            start = max(graph.output_end_ms, input_end_ms)
             graph.reply_start_ms = start
         elif event == TURN_DONE:
-            start = max(
-                graph.output_end_ms, *graph.plugin_end_ms.values(), graph.reply_start_ms
-            )
+            start = max(graph.output_end_ms, graph.reply_start_ms)
         elif event == TURN_INTERRUPTED:
             graph.output_end_ms = input_end_ms
-            graph.plugin_end_ms = dict.fromkeys(graph.plugin_end_ms, input_end_ms)
             start = input_end_ms
         elif event in (SPEECH_STARTED, SPEECH_STOPPED):
             return output

@@ -32,6 +32,7 @@ type featureActions interface {
 	selectFeatureTarget(code string)
 	setFeatureTranslateCleanup(on bool)
 	setFeatureRewriteCleanup(on bool)
+	setFeatureRewritePolish(on bool)
 	setFeatureShowCard(feature string, on bool)
 	setCardSize(feature string, size int)
 	addFeatureTargetVariable()

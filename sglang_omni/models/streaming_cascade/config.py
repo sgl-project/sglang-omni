@@ -56,7 +56,6 @@ from sglang_omni.proto.streams import (
     TOOL_CALL,
     TRUNCATE,
     AudioPort,
-    PluginPort,
     SessionPorts,
     published_audio_port,
 )
@@ -323,17 +322,6 @@ class ComponentGraphConfig(BaseModel):
             else:
                 ports.extend(AudioPort(format, rate) for format in audio)
         return ports
-
-    def published_plugin_ports(self) -> tuple[PluginPort, ...]:
-        """The port of each published format a node's kind declares as a plugin port."""
-        return tuple(
-            dict.fromkeys(
-                port
-                for name, formats in self.publish.items()
-                for port in COMPONENTS.kind(self.node(name).component.kind).plugin_ports
-                if port.format in formats
-            )
-        )
 
     def check_turn_roles(self) -> None:
         enders = sorted(
@@ -619,7 +607,6 @@ class ComponentGraphConfig(BaseModel):
             # note (Haoling Pu): only a speaker whose audio is published reaches the user, and one that says the blocks would leave the client hiding words the user hears, so each of them has to skip the blocks.
             skips_screen_blocks=bool(speakers)
             and all(speaker.skip_screen_blocks for speaker in speakers),
-            plugin_output=self.published_plugin_ports(),
         )
 
 
@@ -761,12 +748,8 @@ class StreamingCascadePipelineConfig(AudioSessionPipelineConfig):
             publish={
                 name: tuple(formats) for name, formats in self.session_publish.items()
             },
-            plugin_formats=frozenset(
-                port.format
-                for name, node in self.session_nodes.items()
-                if node.kind is not None
-                for port in COMPONENTS.kind(node.kind).plugin_ports
-                if port.format in self.session_publish.get(name, ())
+            plugin_streams=frozenset(
+                (name, port.format) for name, port in self.published_plugin_ports()
             ),
         )
 
