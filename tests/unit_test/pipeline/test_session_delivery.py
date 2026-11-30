@@ -182,19 +182,36 @@ def test_declared_plugin_media_waits_for_the_horizon_and_only_audio_is_cut(
     assert not pacer.items
 
 
-def test_plugin_media_without_a_turn_passes_and_leaves_the_reply_clock(plugin_pacer):
+def test_plugin_media_without_a_turn_keeps_the_running_reply_s_clock(plugin_pacer):
     """Such a chunk counted as a new reply: it restarted the reply clock at its own start, so the turn's next media left before the client reached it."""
     pacer = plugin_pacer
     pacer.offer(control("turn.started"), 10)
     pacer.offer(motion(0), 20)
     assert labels(pacer.release(100.0)) == ["turn.started", "smplx_motion"]
     pacer.offer(
-        output(5000, 80, b"pose", "smplx_motion", modality="motion", turn=None), 20
+        output(300, 80, b"pose", "smplx_motion", modality="motion", turn=None), 20
     )
     assert [item.turn for item, _ in pacer.release(100.1)] == [None]
     pacer.offer(motion(600), 20)
     assert pacer.release(100.2) == []
     assert labels(pacer.release(100.4)) == ["smplx_motion"]
+
+
+def test_plugin_media_of_a_session_without_turns_keeps_its_pacing(plugin_pacer):
+    """A native duplex Session such as MIBURI's publishes its motion without turns; no reply clock starts, so its chunks leave on arrival, in order, as they did."""
+    pacer = plugin_pacer
+
+    def turnless_motion(t_start_ms: float) -> OutputChunk:
+        return output(
+            t_start_ms, 80, b"pose", "smplx_motion", modality="motion", turn=None
+        )
+
+    for t_start_ms in (0, 80, 5000):
+        pacer.offer(turnless_motion(t_start_ms), 20)
+    assert [item.t_start_ms for item, _ in pacer.release(100.0)] == [0, 80, 5000]
+    pacer.offer(turnless_motion(5080), 20)
+    assert [item.t_start_ms for item, _ in pacer.release(100.0)] == [5080]
+    assert not pacer.items
 
 
 def test_a_chunk_of_no_declared_plugin_format_passes_on_arrival(plugin_pacer):

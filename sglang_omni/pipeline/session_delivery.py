@@ -156,19 +156,20 @@ class DeliveryPacer:
         held: deque[Budgeted] = deque()
         for output, size in self.items:
             is_reply_audio = output.kind == "data" and output.format in AUDIO_FORMATS
-            # Note (Junnan Li): Plugin media without a turn shows no reply, so it passes and leaves the reply clock alone.
             is_plugin_media = (
                 output.kind == "data"
                 and output.format in self.plugin_formats
                 and output.duration_ms > 0
-                and output.turn is not None
             )
             if held and (
                 is_reply_audio or is_plugin_media or control_type(output) == TURN_DONE
             ):
                 held.append((output, size))
             elif (is_reply_audio or is_plugin_media) and not self.is_input_ended:
-                if output.turn != self.clock_turn:
+                # Note (Junnan Li): Plugin media without a turn shows no reply, so it keeps the running reply's clock instead of starting one.
+                if output.turn != self.clock_turn and not (
+                    is_plugin_media and output.turn is None
+                ):
                     self.clock_turn = output.turn
                     self.reply_start_ms = output.t_start_ms
                     self.reply_started_at = now
@@ -178,15 +179,18 @@ class DeliveryPacer:
                 if output.t_start_ms >= horizon_ms:
                     held.append((output, size))
                 elif is_plugin_media:
-                    if output.turn != self.released_plugin_turn:
-                        self.released_plugin_turn = output.turn
-                        self.released_plugin_end_ms = 0.0
-                    else:
+                    if output.turn is None:
                         pass
-                    self.released_plugin_end_ms = max(
-                        self.released_plugin_end_ms,
-                        output.t_start_ms + output.duration_ms,
-                    )
+                    elif output.turn != self.released_plugin_turn:
+                        self.released_plugin_turn = output.turn
+                        self.released_plugin_end_ms = (
+                            output.t_start_ms + output.duration_ms
+                        )
+                    else:
+                        self.released_plugin_end_ms = max(
+                            self.released_plugin_end_ms,
+                            output.t_start_ms + output.duration_ms,
+                        )
                     released.append((output, size))
                 elif (
                     output.t_start_ms + output.duration_ms > horizon_ms
