@@ -9,7 +9,6 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Callable
-from dataclasses import replace
 from pathlib import Path
 
 from pydantic import JsonValue
@@ -36,6 +35,7 @@ from benchmarks.tasks.tts_seedtts import (
     profile_for_model,
     run_tts_mixture_sweep,
     run_tts_seedtts_benchmark,
+    run_tts_seedtts_transcribe,
     run_tts_sustained_overshoot,
 )
 from sglang_omni.admission import QueueFullError
@@ -216,7 +216,10 @@ def speech_points(
 
 
 class TtsSeedttsTask:
-    """Generate one clip per request through /v1/audio/speech and save it. It plans its own loads: each concurrency, each mixture of clients, or one soak."""
+    """Generate one clip per request through /v1/audio/speech and save it. It plans its own loads: each concurrency, each mixture of clients, or one soak.
+
+    The omni talker's task subclasses this for what it shares: the rows, the ladder of passes and their directories.
+    """
 
     accepts = frozenset(
         {
@@ -340,12 +343,82 @@ class TtsSeedttsTask:
             language=spec.language,
         )
 
+    def points(
+        self, benchmark: Benchmark, options: RunOptions, *, model: str
+    ) -> list[tuple[int, str, MixtureLoad | None]]:
+        return speech_points(benchmark, options, model=model)
+
     def concurrencies(
         self, benchmark: Benchmark, options: RunOptions, *, model: str
     ) -> list[int]:
         return [
-            clients for clients, _, _ in speech_points(benchmark, options, model=model)
+            clients for clients, _, _ in self.points(benchmark, options, model=model)
         ]
+
+    async def generate(
+        self,
+        benchmark: Benchmark,
+        loaded: LoadedSamples[SampleInput],
+        options: RunOptions,
+        *,
+        model: str,
+        concurrency: int,
+        output_dir: Path,
+    ) -> dict[str, JsonValue]:
+        """One closed-loop or open-loop pass: the engine's results, with the audio and its files saved under output_dir."""
+        return await run_tts_seedtts_benchmark(
+            tts_config(
+                benchmark,
+                options,
+                model=model,
+                concurrency=concurrency,
+                output_dir=output_dir,
+            ),
+            samples=loaded.samples,
+        )
+
+    def scoring_config(
+        self,
+        benchmark: Benchmark,
+        directory: Path,
+        *,
+        max_samples: int | None,
+        asr_model: str,
+        asr_concurrency: int,
+        device: str,
+        similarity_checkpoint: str | None,
+    ) -> TtsSeedttsBenchmarkConfig:
+        """The settings a pass was generated with, read back from what it saved, plus how to score it."""
+        saved = json.loads((directory / "speed_results.json").read_text())["config"]
+        fields = TtsSeedttsBenchmarkConfig.__dataclass_fields__
+        generated_with = {
+            name: value
+            for name, value in saved.items()
+            if name in fields and name not in ("mixture", "max_samples")
+        }
+        return TtsSeedttsBenchmarkConfig(
+            **{
+                **generated_with,
+                # note (wilsonzheng0327): a mixture or uncapped pass saves no single concurrency.
+                "concurrency": saved.get("concurrency") or 0,
+                "stream": bool(saved.get("stream")),
+                "request_rate": saved.get("request_rate") or float("inf"),
+            },
+            lang=benchmark.dataset.language,
+            output_dir=str(directory),
+            # note (wilsonzheng0327): None rates every clip the pass generated; a number rates only the first rows of the dataset.
+            max_samples=max_samples,
+            asr_model_path=asr_model,
+            asr_concurrency=asr_concurrency,
+            device=device,
+            similarity_checkpoint=similarity_checkpoint,
+        )
+
+    def transcribe(
+        self, config: TtsSeedttsBenchmarkConfig, *, port: int
+    ) -> dict[str, JsonValue]:
+        """Transcribe a pass's saved audio through the local ASR server on port; the WER summary."""
+        return run_tts_seedtts_transcribe(config, asr_router_port=port)["wer_summary"]
 
     def planned(
         self,
@@ -389,7 +462,7 @@ class TtsSeedttsTask:
     ) -> None:
         """Generate every load and repeat, each pass in its own directory under output_dir."""
         repeat_count = options.repeats or benchmark.repeats
-        points = speech_points(benchmark, options, model=model)
+        points = self.points(benchmark, options, model=model)
         if options.tts.mixture is not None:
             # note (wilsonzheng0327): the mixture sweep runs every load and repeat itself and writes mixture_sweep.json; it raises after saving when a request failed, and the counts below carry that.
             try:
@@ -415,18 +488,17 @@ class TtsSeedttsTask:
                 point_dir = output_dir / (
                     name if repeat_count == 1 else f"{name}_r{repeat}"
                 )
-                config = tts_config(
-                    benchmark,
-                    options,
-                    model=model,
-                    concurrency=concurrency,
-                    output_dir=point_dir,
-                )
                 if mixture is not None:
                     results = json.loads((point_dir / "speed_results.json").read_text())
                 elif name == "overshoot":
                     soak = await run_tts_sustained_overshoot(
-                        replace(config, output_dir=str(output_dir))
+                        tts_config(
+                            benchmark,
+                            options,
+                            model=model,
+                            concurrency=concurrency,
+                            output_dir=output_dir,
+                        )
                     )
                     results = {
                         "summary": soak["summary"],
@@ -436,8 +508,13 @@ class TtsSeedttsTask:
                         )["per_request"],
                     }
                 else:
-                    results = await run_tts_seedtts_benchmark(
-                        config, samples=loaded.samples
+                    results = await self.generate(
+                        benchmark,
+                        loaded,
+                        options,
+                        model=model,
+                        concurrency=concurrency,
+                        output_dir=point_dir,
                     )
                 result, records = speech_repeat(
                     results, repeat=repeat, output_dir=point_dir

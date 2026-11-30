@@ -42,6 +42,7 @@ from benchmarks.tasks.asr import (
     DEFAULT_ASR_TRANSCRIBE_CONCURRENCY,
     QWEN3_ASR_MODEL_PATH,
 )
+from benchmarks.tasks.tts_benchmark import TtsSeedttsTask
 from sglang_omni.utils.logging import configure_dependency_loggers
 
 
@@ -69,7 +70,9 @@ def main() -> None:
         "score", help="Score the audio a speech benchmark saved."
     )
     score_parser.add_argument(
-        "results_dir", type=Path, help="The --output-dir of a tts/... run."
+        "results_dir",
+        type=Path,
+        help="The --output-dir of a tts/... or omni/seedtts-... run.",
     )
     score_parser.add_argument(
         "--metrics",
@@ -98,7 +101,11 @@ def main() -> None:
     )
     score_parser.add_argument(
         "--benchmark",
-        choices=[name for name in BENCHMARKS if name.startswith("tts/")],
+        choices=[
+            name
+            for name, benchmark in BENCHMARKS.items()
+            if isinstance(benchmark.task, TtsSeedttsTask)
+        ],
         default=None,
         help="Score a directory that holds one saved pass and no results.json.",
     )
