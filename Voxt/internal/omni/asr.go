@@ -239,6 +239,18 @@ func (a *ASR) final(ctx context.Context, l *lease, pcm []byte, language string, 
 	if a.spec.Kind == kindWhisper {
 		chunks = trimWhisperSilenceTail(chunks)
 	}
+	speechFiltered := false
+	if batchWhisper && a.spec.ASR.SpeechOnly && a.vad != nil {
+		var err error
+		chunks, err = a.filterSpeechChunks(ctx, chunks)
+		if err != nil {
+			return "", "", err
+		}
+		if len(chunks) == 0 {
+			return "", language, nil
+		}
+		speechFiltered = true
+	}
 	if len(chunks) > 1 {
 		known.text = "" // the text is of all the chunks: none of them is all of it
 		known.guessAutoLanguage = false
@@ -274,11 +286,15 @@ func (a *ASR) final(ctx context.Context, l *lease, pcm []byte, language string, 
 		start := known
 		known = prior{}
 		requestID := nextOfflineRequestID()
-		pcm, ok := a.speechOnlyTimed(ctx, requestID, c.pcm)
-		if !ok {
-			continue
+		chunkPCM := c.pcm
+		if !speechFiltered {
+			var ok bool
+			chunkPCM, ok = a.speechOnlyTimed(ctx, requestID, c.pcm)
+			if !ok {
+				continue
+			}
 		}
-		req := finalRequest{pcm: pcm, language: language, context: b.context, maxTokens: budget, layout: t.AudioLayout, known: start}
+		req := finalRequest{pcm: chunkPCM, language: language, context: b.context, maxTokens: budget, layout: t.AudioLayout, known: start}
 		r, err := transcribeTimed(ctx, l, req, a.rt.cfg.StallTimeout, requestID)
 		if err != nil {
 			return "", "", err
@@ -293,6 +309,25 @@ func (a *ASR) final(ctx context.Context, l *lease, pcm []byte, language string, 
 		parts = append(parts, r.text)
 	}
 	return joinParts(parts), language, nil
+}
+
+// filterSpeechChunks runs Silero speech gating on each chunk before Whisper
+// batching packs them, dropping non-speech chunks and compacting long pauses.
+func (a *ASR) filterSpeechChunks(ctx context.Context, chunks []chunk) ([]chunk, error) {
+	out := make([]chunk, 0, len(chunks))
+	for _, c := range chunks {
+		if err := ctx.Err(); err != nil {
+			return nil, asr.NetError(ctx, Provider, err)
+		}
+		requestID := nextOfflineRequestID()
+		pcm, ok := a.speechOnlyTimed(ctx, requestID, c.pcm)
+		if !ok {
+			continue
+		}
+		c.pcm = pcm
+		out = append(out, c)
+	}
+	return out, nil
 }
 
 // transcribeWhisperBatch reassembles each quiet-cut chunk before joinParts

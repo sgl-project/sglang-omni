@@ -409,3 +409,122 @@ func TestPauseCutLargeChunk(t *testing.T) {
 		t.Fatalf("only %d of at least %d speech bytes passed", len(out), speech)
 	}
 }
+
+func whisperWithVAD(t *testing.T, opts omnitest.Opts) (*fake, *ASR) {
+	t.Helper()
+	f := newFake(t, opts, withServers(t, "whisper_server"))
+	v, err := NewVAD(f.rt, f.model(VADSilero))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return f, f.asr(t, ASRWhisperTurbo).WithVAD(v)
+}
+
+// #4683: Whisper with Silero drops silence and non-speech noise in single-chunk
+// Finals, batched multi-chunk Finals, and live batch previews while keeping
+// speech and compacting long silent pauses.
+func TestWhisperSpeechOnlyAndPreview(t *testing.T) {
+	t.Run("single chunk silence and pause compaction", func(t *testing.T) {
+		f, a := whisperWithVAD(t, omnitest.Opts{Text: "spoken"})
+		res, err := a.Transcribe(context.Background(), asr.FileRequest{Audio: silence(5 * time.Second), Format: "pcm", SampleRate: sampleRate})
+		if err != nil || res.Text != "" || len(f.records("final")) != 0 {
+			t.Fatalf("silence: %q, %v, finals %+v", res.Text, err, f.records("final"))
+		}
+		pcm := append(append(tone(time.Second, 0.3), silence(6*time.Second)...), tone(time.Second, 0.3)...)
+		res, err = a.Transcribe(context.Background(), asr.FileRequest{Audio: pcm, Format: "pcm", SampleRate: sampleRate})
+		if err != nil || res.Text != "spoken" {
+			t.Fatalf("speech with pause: %q, %v", res.Text, err)
+		}
+		finals := f.records("final")
+		if len(finals) != 1 || finals[0].Samples >= 4*sampleRate || finals[0].Samples < 2*sampleRate {
+			t.Fatalf("finals %+v", finals)
+		}
+	})
+
+	t.Run("batched chunks drop silent chunks before packing", func(t *testing.T) {
+		f, a := whisperWithVAD(t, omnitest.Opts{Text: "chunk", WindowTexts: []string{"first", "second"}})
+		// 20 s speech + 40 s silence + 10 s speech -> 3 chunks, middle chunk has no speech.
+		pcm := append(tone(20*time.Second, 0.3), silence(40*time.Second)...)
+		pcm = append(pcm, tone(10*time.Second, 0.3)...)
+		res, err := a.Transcribe(context.Background(), asr.FileRequest{Audio: pcm, Format: "pcm", SampleRate: sampleRate})
+		if err != nil {
+			t.Fatal(err)
+		}
+		finals := f.records("final")
+		if len(finals) != 1 || finals[0].Samples != 2*30*sampleRate || res.Text != "first second" {
+			t.Fatalf("batched result %q, finals %+v (want 2 speech windows, not 3)", res.Text, finals)
+		}
+	})
+
+	t.Run("batch preview skips silence and keeps speech", func(t *testing.T) {
+		f, a := whisperWithVAD(t, omnitest.Opts{Text: "hello"})
+		st, err := a.Open(context.Background(), asr.StreamRequest{SampleRate: sampleRate})
+		if err != nil {
+			t.Fatal(err)
+		}
+		sendAll(t, st, silence(2500*time.Millisecond))
+		if err := st.Finish(); err != nil {
+			t.Fatal(err)
+		}
+		evs := drain(t, st)
+		if last := evs[len(evs)-1]; last.Kind != asr.EventFinal || last.Text != "" {
+			t.Fatalf("silent stream events %+v", evs)
+		}
+		if finals := f.records("final"); len(finals) != 0 {
+			t.Fatalf("silent Whisper stream sent %d requests: %+v", len(finals), finals)
+		}
+
+		st2, err := a.Open(context.Background(), asr.StreamRequest{SampleRate: sampleRate})
+		if err != nil {
+			t.Fatal(err)
+		}
+		sendAll(t, st2, tone(2500*time.Millisecond, 0.3))
+		select {
+		case ev := <-st2.Events():
+			if ev.Kind != asr.EventPartial || ev.Text != "hello" {
+				t.Fatalf("preview %+v", ev)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("no preview for speech")
+		}
+		if err := st2.Finish(); err != nil {
+			t.Fatal(err)
+		}
+		evs2 := drain(t, st2)
+		if last := evs2[len(evs2)-1]; last.Kind != asr.EventFinal || last.Text != "hello" {
+			t.Fatalf("speech stream events %+v", evs2)
+		}
+	})
+}
+
+type fakePauseVAD struct {
+	prob   float64
+	closes int
+}
+
+func (f *fakePauseVAD) Feed([]byte) ([]float64, error) { return []float64{f.prob}, nil }
+func (f *fakePauseVAD) Chunk() int                     { return 512 }
+func (f *fakePauseVAD) Threshold() float64             { return 0.5 }
+func (f *fakePauseVAD) Close()                         { f.closes++ }
+
+// #4683: pauseCut uses Silero probabilities so loud non-speech noise is kept
+// off MOSS's realtime socket while quiet speech still passes.
+func TestPauseCutUsesSileroModel(t *testing.T) {
+	ms := &fakePauseVAD{prob: 0.05}
+	c := newPauseCutWithModel(ms)
+	// Loud noise that energy VAD would treat as speech, but Silero rejects.
+	if out, _ := c.push(tone(2*time.Second, 0.3)); len(out) != 0 {
+		t.Fatalf("non-speech noise passed %d bytes", len(out))
+	}
+	// Very quiet speech (-50 dBFS) that Silero recognises as speech.
+	ms.prob = 0.9
+	quietSpeech := tone(time.Second, 0.004)
+	if out, _ := c.push(quietSpeech); len(out) < len(quietSpeech) {
+		t.Fatalf("quiet speech passed %d bytes, want at least %d", len(out), len(quietSpeech))
+	}
+	c.close()
+	c.close()
+	if ms.closes != 1 {
+		t.Fatalf("closes = %d, want 1", ms.closes)
+	}
+}

@@ -41,8 +41,22 @@ func (s *live) previewBatch(ctx context.Context) {
 		}
 		shown = len(audio)
 		tail := audio[done:]
-		req := finalRequest{pcm: padPiece(tail, t), language: language, context: s.bias.context,
-			maxTokens: t.tokenBudget(asr.Duration(tail, sampleRate)), layout: t.AudioLayout, preview: true}
+		sent, ok := s.a.speechOnly(ctx, tail)
+		if !ok {
+			s.mu.Lock()
+			if !s.finished {
+				s.previewed = shown
+				if stable := joinParts(texts); stable != "" || s.asm.text() != "" {
+					if text, changed := s.asm.apply(0, 0, stable, false); changed {
+						s.emit(asr.Event{Kind: asr.EventPartial, Text: text})
+					}
+				}
+			}
+			s.mu.Unlock()
+			continue
+		}
+		req := finalRequest{pcm: padPiece(sent, t), language: language, context: s.bias.context,
+			maxTokens: t.tokenBudget(asr.Duration(sent, sampleRate)), layout: t.AudioLayout, preview: true}
 		r, err := transcribe(ctx, s.l, req, s.a.rt.cfg.StallTimeout)
 		if err != nil {
 			if ctx.Err() == nil {
