@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Fail-closed PR CI admission gate inspecting paths and Git tree modes via GitHub APIs."""
+"""Advisory PR CI admission gate inspecting paths and Git tree modes via GitHub APIs."""
 
 from __future__ import annotations
 
@@ -24,29 +24,30 @@ ALLOWED_ROOT_FILES = frozenset(
     {
         "readme.md",
         "contributing.md",
+        ".gitignore",
     }
+)
+
+# note (0xtoward): Voxt and MLX follow separate Mac CI pipelines and are ignored by this gate.
+IGNORED_PREFIXES = (
+    "sglang_omni_mlx/",
+    "voxt/",
 )
 
 # note (0xtoward): sglang_omni_router compiles on H100 setup and is excluded for manual review.
 ALLOWED_PREFIXES = (
     "sglang_omni/",
-    "sglang_omni_mlx/",
     "tests/",
     "docs/",
     "examples/",
     "benchmarks/",
     "playground/",
-    "voxt/",
-)
-
-PROTECTED_PREFIXES = (
-    "sglang_omni_mlx/native/scripts/",
-    "voxt/scripts/",
 )
 
 PROTECTED_FILENAMES = frozenset(
     {
         "conftest.py",
+        "conf.py",
         "setup.py",
         "setup.cfg",
         "pyproject.toml",
@@ -76,12 +77,6 @@ ALLOWED_EXTENSIONLESS_FILENAMES = frozenset(
         "copying",
         "license",
         "notice",
-    }
-)
-
-ALLOWED_EXACT_PATHS = frozenset(
-    {
-        "voxt/third_party/mygo/voxtnew-vendored",
     }
 )
 
@@ -146,6 +141,27 @@ VALID_FILE_STATUSES = frozenset(
     {"added", "modified", "removed", "renamed", "copied", "changed"}
 )
 TRANSIENT_HTTP_CODES = frozenset({429, 500, 502, 503, 504})
+TRUSTED_AUTHOR_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
+WRITE_REPOSITORY_PERMISSIONS = frozenset({"admin", "write", "maintain"})
+MAX_COMMENT_PATHS = 5
+MAX_LOG_PATHS = 50
+MAX_DISPLAY_PATH_LENGTH = 160
+BIDI_CONTROL_CODEPOINTS = frozenset(
+    {
+        0x061C,
+        0x200E,
+        0x200F,
+        0x202A,
+        0x202B,
+        0x202C,
+        0x202D,
+        0x202E,
+        0x2066,
+        0x2067,
+        0x2068,
+        0x2069,
+    }
+)
 
 PYPROJECT_PATTERN = re.compile(r"^pyproject_[a-z0-9_]+\.toml$")
 REQUIREMENTS_PATTERN = re.compile(r"^requirements(?:[-_][a-z0-9_.-]+)?\.txt$")
@@ -176,6 +192,15 @@ class TreeNode:
     mode: str
     entry_type: str
     sha: str
+
+
+@dataclass(frozen=True, kw_only=True)
+class GateResult:
+    """Outcome, sorted reason categories, and sanitized flagged paths for one PR evaluation."""
+
+    outcome: str
+    categories: tuple[str, ...]
+    flagged_paths: tuple[str, ...]
 
 
 JsonFetcher = Callable[[str], object]
@@ -262,11 +287,18 @@ def normalize_repo_path(raw_path: str) -> str | None:
                 return norm
 
 
+def is_ignored_path(norm_path: str) -> bool:
+    """Return True when a normalized path belongs to a prefix skipped by this gate."""
+    return norm_path.casefold().startswith(IGNORED_PREFIXES)
+
+
 def classify_touched_path(raw_path: str) -> str | None:
-    """Return a block reason category when a touched path needs manual review, else None."""
+    """Return a review reason category when a touched path needs manual review, else None."""
     norm = normalize_repo_path(raw_path)
     if norm is None:
         return "invalid_path"
+    elif is_ignored_path(norm):
+        return None
     else:
         lowered = norm.casefold()
         if lowered in ALLOWED_ROOT_FILES:
@@ -277,8 +309,6 @@ def classify_touched_path(raw_path: str) -> str | None:
             parts = lowered.split("/")
             if any(segment.startswith(".") for segment in parts):
                 return "protected_path"
-            elif lowered.startswith(PROTECTED_PREFIXES):
-                return "protected_path"
             else:
                 basename = parts[-1]
                 suffix = posixpath.splitext(basename)[1]
@@ -286,12 +316,10 @@ def classify_touched_path(raw_path: str) -> str | None:
                     basename in PROTECTED_FILENAMES
                     or PYPROJECT_PATTERN.match(basename)
                     or REQUIREMENTS_PATTERN.match(basename)
+                    or (lowered.startswith("docs/") and suffix in (".py", ".pyi"))
                 ):
                     return "protected_path"
-                elif (
-                    lowered in ALLOWED_EXACT_PATHS
-                    or basename in ALLOWED_EXTENSIONLESS_FILENAMES
-                ):
+                elif basename in ALLOWED_EXTENSIONLESS_FILENAMES:
                     return None
                 elif suffix not in ALLOWED_SUFFIXES:
                     return "disallowed_extension"
@@ -433,14 +461,92 @@ def extract_live_pull_state(pull_data: object) -> tuple[str, str, str, int]:
             return base_obj["ref"], base_obj["sha"], head_obj["sha"], changed_files
 
 
-def write_github_output(outcome: str) -> None:
-    """Write the gate outcome to GITHUB_OUTPUT when running in GitHub Actions."""
+def write_github_output(
+    outcome: str,
+    categories: tuple[str, ...] = (),
+    flagged_paths: tuple[str, ...] = (),
+) -> None:
+    """Write gate outcome and sanitized details to GITHUB_OUTPUT when running in Actions."""
     output_path = os.environ.get("GITHUB_OUTPUT")
     if not output_path:
         return
     else:
+        paths_json = json.dumps(
+            list(flagged_paths[:MAX_COMMENT_PATHS]),
+            ensure_ascii=True,
+            separators=(",", ":"),
+        )
         with open(output_path, "a", encoding="utf-8") as output_file:
             output_file.write(f"outcome={outcome}\n")
+            output_file.write(f"categories={','.join(categories)}\n")
+            output_file.write(f"paths_json={paths_json}\n")
+            output_file.write(f"total_flagged_paths={len(flagged_paths)}\n")
+
+
+def sanitize_display_path(raw_path: str) -> str:
+    """Normalize a repository path for plain-text logs and PR notices."""
+    cleaned_characters: list[str] = []
+    for character in raw_path:
+        codepoint = ord(character)
+        if character == "`":
+            cleaned_characters.append("'")
+        elif (
+            codepoint < 32
+            or codepoint == 127
+            or not character.isprintable()
+            or codepoint in BIDI_CONTROL_CODEPOINTS
+        ):
+            cleaned_characters.append("?")
+        else:
+            cleaned_characters.append(character)
+    cleaned = "".join(cleaned_characters)
+    if len(cleaned) > MAX_DISPLAY_PATH_LENGTH:
+        return f"{cleaned[: MAX_DISPLAY_PATH_LENGTH - 3]}..."
+    else:
+        return cleaned
+
+
+def has_trusted_write_author(pull_data: object, fetch_json: JsonFetcher) -> bool:
+    """Return True only when the live PR author is a human collaborator with write access."""
+    if not isinstance(pull_data, dict):
+        return False
+    else:
+        association = pull_data.get("author_association")
+        user = pull_data.get("user")
+        if association not in TRUSTED_AUTHOR_ASSOCIATIONS or not isinstance(user, dict):
+            return False
+        else:
+            author_login = user.get("login")
+            author_id = user.get("id")
+            if (
+                user.get("type") != "User"
+                or not isinstance(author_login, str)
+                or not author_login
+                or type(author_id) is not int
+            ):
+                return False
+            else:
+                try:
+                    permission_data = fetch_json(
+                        f"/collaborators/{urllib.parse.quote(author_login, safe='')}/permission"
+                    )
+                except MetadataFetchError as exc:
+                    if exc.status_code == 404:
+                        return False
+                    else:
+                        raise
+                if not isinstance(permission_data, dict):
+                    return False
+                else:
+                    permission_user = permission_data.get("user")
+                    permission_level = permission_data.get("permission")
+                    return (
+                        isinstance(permission_level, str)
+                        and permission_level in WRITE_REPOSITORY_PERMISSIONS
+                        and isinstance(permission_user, dict)
+                        and type(permission_user.get("id")) is int
+                        and permission_user["id"] == author_id
+                    )
 
 
 def extract_tree_sha(commit_obj: object) -> str:
@@ -480,23 +586,31 @@ def evaluate_pull_request(
     head_sha: str,
     same_repository: bool,
     fetch_json: JsonFetcher,
-) -> tuple[str, list[str]]:
+) -> GateResult:
     """Evaluate a pull request strictly against pinned Compare and Git Tree snapshots."""
     if same_repository:
-        return "passed", []
+        return GateResult(outcome="passed", categories=(), flagged_paths=())
     else:
         pass
 
+    live_pull_data = fetch_json(f"/pulls/{pull_number}")
     live_base_ref, live_base_sha, live_head_before, changed_files_count = (
-        extract_live_pull_state(fetch_json(f"/pulls/{pull_number}"))
+        extract_live_pull_state(live_pull_data)
     )
     if live_head_before != head_sha:
-        return "superseded", ["head_sha_mismatch"]
+        return GateResult(
+            outcome="superseded", categories=("head_sha_mismatch",), flagged_paths=()
+        )
     elif live_base_ref != base_ref:
-        return "superseded", ["base_ref_changed"]
+        return GateResult(
+            outcome="superseded", categories=("base_ref_changed",), flagged_paths=()
+        )
+    elif has_trusted_write_author(live_pull_data, fetch_json):
+        return GateResult(outcome="passed", categories=(), flagged_paths=())
     else:
         pass
 
+    # note (0xtoward): Compare per_page limits the commits array while still returning page 1 of files so large histories stay under the 8 MiB response cap.
     compare_data = fetch_json(
         f"/compare/{urllib.parse.quote(live_base_sha, safe='')}...{urllib.parse.quote(head_sha, safe='')}?per_page=1"
     )
@@ -509,11 +623,18 @@ def evaluate_pull_request(
 
     files_raw = compare_data["files"]
     if len(files_raw) != changed_files_count:
-        return "blocked", ["snapshot_mismatch"]
+        return GateResult(
+            outcome="review_required",
+            categories=("snapshot_mismatch",),
+            flagged_paths=(
+                f"<changed_files={changed_files_count}, compared={len(files_raw)}>",
+            ),
+        )
     else:
         pass
 
     categories: set[str] = set()
+    flagged_paths: set[str] = set()
     head_targets: set[str] = set()
     base_targets: set[str] = set()
     seen_casefold_paths: set[str] = set()
@@ -521,7 +642,11 @@ def evaluate_pull_request(
 
     for entry in files_raw:
         if not isinstance(entry, dict):
-            return "blocked", ["snapshot_mismatch"]
+            return GateResult(
+                outcome="review_required",
+                categories=("snapshot_mismatch",),
+                flagged_paths=("<malformed_compare_entry>",),
+            )
         else:
             pass
         status = entry.get("status")
@@ -533,6 +658,7 @@ def evaluate_pull_request(
             or not isinstance(raw_filename, str)
         ):
             categories.add("snapshot_mismatch")
+            flagged_paths.add("<malformed_compare_entry>")
             continue
         else:
             pass
@@ -540,12 +666,14 @@ def evaluate_pull_request(
         norm_filename = normalize_repo_path(raw_filename)
         if norm_filename is None:
             categories.add("invalid_path")
+            flagged_paths.add("<invalid_path>")
             continue
         else:
             pass
         path_reason = classify_touched_path(norm_filename)
         if path_reason is not None:
             categories.add(path_reason)
+            flagged_paths.add(sanitize_display_path(norm_filename))
         else:
             pass
 
@@ -555,18 +683,28 @@ def evaluate_pull_request(
         ):
             if not isinstance(raw_previous, str) or not raw_previous:
                 categories.add("snapshot_mismatch")
+                flagged_paths.add(sanitize_display_path(norm_filename))
                 continue
             else:
                 norm_previous = normalize_repo_path(raw_previous)
                 if norm_previous is None:
                     categories.add("invalid_path")
+                    flagged_paths.add("<invalid_path>")
                     continue
                 else:
                     prev_reason = classify_touched_path(norm_previous)
                     if prev_reason is not None:
                         categories.add(prev_reason)
+                        flagged_paths.add(sanitize_display_path(norm_previous))
                     else:
                         pass
+        else:
+            pass
+
+        if is_ignored_path(norm_filename) and (
+            norm_previous is None or is_ignored_path(norm_previous)
+        ):
+            continue
         else:
             pass
 
@@ -574,6 +712,7 @@ def evaluate_pull_request(
         if status != "removed":
             if folded_filename in seen_casefold_paths:
                 categories.add("case_collision")
+                flagged_paths.add(sanitize_display_path(norm_filename))
             else:
                 seen_casefold_paths.add(folded_filename)
             head_targets.add(norm_filename)
@@ -590,7 +729,11 @@ def evaluate_pull_request(
         parsed_entries.append((entry, status, norm_filename, norm_previous))
 
     if categories:
-        return "blocked", sorted(categories)
+        return GateResult(
+            outcome="review_required",
+            categories=tuple(sorted(categories)),
+            flagged_paths=tuple(sorted(flagged_paths)),
+        )
     else:
         pass
 
@@ -603,6 +746,7 @@ def evaluate_pull_request(
     ):
         base_tree_sha = extract_tree_sha(merge_base_commit["commit"])
     else:
+        # note (0xtoward): Fall back to live_base_sha when compare omits merge_base_commit so executable-bit checks stay conservative.
         base_tree_sha = extract_tree_sha(
             fetch_json(f"/git/commits/{urllib.parse.quote(live_base_sha, safe='')}")
         )
@@ -614,7 +758,10 @@ def evaluate_pull_request(
         if status == "removed":
             base_node = base_tree_map.get(norm_filename)
             if base_node is not None:
-                inspect_tree_mode(base_node, categories, check_blob_type=False)
+                if not inspect_tree_mode(base_node, categories, check_blob_type=False):
+                    flagged_paths.add(sanitize_display_path(norm_filename))
+                else:
+                    pass
             else:
                 pass
             continue
@@ -624,10 +771,12 @@ def evaluate_pull_request(
         head_node = head_tree_map.get(norm_filename)
         if head_node is None:
             categories.add("snapshot_mismatch")
+            flagged_paths.add(sanitize_display_path(norm_filename))
             continue
         else:
             pass
         if not inspect_tree_mode(head_node, categories, check_blob_type=True):
+            flagged_paths.add(sanitize_display_path(norm_filename))
             continue
         else:
             pass
@@ -635,6 +784,7 @@ def evaluate_pull_request(
         entry_sha = entry.get("sha")
         if isinstance(entry_sha, str) and entry_sha and entry_sha != head_node.sha:
             categories.add("snapshot_mismatch")
+            flagged_paths.add(sanitize_display_path(norm_filename))
             continue
         else:
             pass
@@ -644,6 +794,7 @@ def evaluate_pull_request(
         if base_node is not None and not inspect_tree_mode(
             base_node, categories, check_blob_type=False
         ):
+            flagged_paths.add(sanitize_display_path(base_lookup))
             continue
         else:
             pass
@@ -652,6 +803,7 @@ def evaluate_pull_request(
             status == "added" or base_node is None or base_node.mode != "100755"
         ):
             categories.add("executable_mode_change")
+            flagged_paths.add(sanitize_display_path(norm_filename))
         else:
             pass
 
@@ -659,13 +811,21 @@ def evaluate_pull_request(
         fetch_json(f"/pulls/{pull_number}")
     )
     if live_head_after != head_sha:
-        return "superseded", ["head_sha_mismatch"]
+        return GateResult(
+            outcome="superseded", categories=("head_sha_mismatch",), flagged_paths=()
+        )
     elif live_base_ref_after != base_ref:
-        return "superseded", ["base_ref_changed"]
+        return GateResult(
+            outcome="superseded", categories=("base_ref_changed",), flagged_paths=()
+        )
     elif categories:
-        return "blocked", sorted(categories)
+        return GateResult(
+            outcome="review_required",
+            categories=tuple(sorted(categories)),
+            flagged_paths=tuple(sorted(flagged_paths)),
+        )
     else:
-        return "passed", []
+        return GateResult(outcome="passed", categories=(), flagged_paths=())
 
 
 def main() -> int:
@@ -705,7 +865,7 @@ def main() -> int:
             return github_get_json(token, repo, api_path)
 
         same_repository = is_same_repository_pr(pull_request, repo)
-        outcome, _ = evaluate_pull_request(
+        result = evaluate_pull_request(
             pull_number=pull_number,
             base_ref=base_ref,
             head_sha=head_sha,
@@ -727,11 +887,28 @@ def main() -> int:
         )
         return 1
     else:
-        write_github_output(outcome)
-        if outcome == "passed":
+        write_github_output(result.outcome, result.categories, result.flagged_paths)
+        if result.outcome == "passed":
             print("CI Admission Gate passed.")
             return 0
-        elif outcome == "superseded":
+        elif result.outcome == "review_required":
+            categories_summary = ", ".join(result.categories)
+            print(
+                f"::warning::CI Admission Gate requested manual maintainer review ({categories_summary})."
+            )
+            print(f"Flagged categories: {categories_summary}")
+            if result.flagged_paths:
+                print("Flagged paths:")
+                for display_path in result.flagged_paths[:MAX_LOG_PATHS]:
+                    print(f"  - {display_path}")
+                if len(result.flagged_paths) > MAX_LOG_PATHS:
+                    print(f"  ... and {len(result.flagged_paths) - MAX_LOG_PATHS} more")
+                else:
+                    pass
+            else:
+                pass
+            return 0
+        elif result.outcome == "superseded":
             print(
                 "CI Admission Gate superseded by a newer pull request update.",
                 file=sys.stderr,
@@ -739,7 +916,7 @@ def main() -> int:
             return 1
         else:
             print(
-                "::error::CI Admission Gate requires manual maintainer review.",
+                "::error::CI Admission Gate failed closed due to an unexpected outcome.",
                 file=sys.stderr,
             )
             return 1

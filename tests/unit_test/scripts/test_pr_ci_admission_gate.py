@@ -44,11 +44,18 @@ def make_pull(
     base_sha: str = BASE_SHA,
     head_sha: str = HEAD_SHA,
     changed_files: int = 1,
+    *,
+    author_association: str = "NONE",
+    author_login: str = "ext",
+    author_id: int = 1001,
+    author_type: str = "User",
 ) -> dict[str, object]:
     return {
         "base": {"ref": base_ref, "sha": base_sha},
         "head": {"sha": head_sha},
         "changed_files": changed_files,
+        "author_association": author_association,
+        "user": {"login": author_login, "id": author_id, "type": author_type},
     }
 
 
@@ -105,10 +112,14 @@ def make_snapshot_fetcher(
     pull_data: dict[str, object] | list[dict[str, object]],
     compare_data: dict[str, object] | None = None,
     trees: dict[str, dict[str, object]] | None = None,
+    collaborator_permissions: dict[str, dict[str, object] | Exception] | None = None,
 ) -> tuple[Callable[[str], object], list[str]]:
     requested_paths: list[str] = []
     compare_map = compare_data if compare_data is not None else {}
     tree_map = trees if trees is not None else {}
+    permission_map = (
+        collaborator_permissions if collaborator_permissions is not None else {}
+    )
     pull_state_index = 0
 
     def fetch_json(api_path: str) -> object:
@@ -121,6 +132,18 @@ def make_snapshot_fetcher(
                 return current
             else:
                 return pull_data
+        elif api_path.startswith("/collaborators/") and api_path.endswith(
+            "/permission"
+        ):
+            login = api_path.removeprefix("/collaborators/").removesuffix("/permission")
+            if login not in permission_map:
+                raise GATE.MetadataFetchError(status_code=404)
+            else:
+                entry = permission_map[login]
+                if isinstance(entry, Exception):
+                    raise entry
+                else:
+                    return entry
         elif api_path.startswith("/compare/"):
             return compare_map
         elif api_path == f"/git/commits/{HEAD_SHA}":
@@ -146,16 +169,27 @@ def run_gate(
     *,
     base_ref: str = "main",
     same_repository: bool = False,
-) -> tuple[str, list[str], list[str]]:
-    fetch_json, requested = make_snapshot_fetcher(pull_data, compare_data, trees=trees)
-    outcome, categories = GATE.evaluate_pull_request(
+    collaborator_permissions: dict[str, dict[str, object] | Exception] | None = None,
+) -> tuple[str, list[str], list[str], list[str]]:
+    fetch_json, requested = make_snapshot_fetcher(
+        pull_data,
+        compare_data,
+        trees=trees,
+        collaborator_permissions=collaborator_permissions,
+    )
+    result = GATE.evaluate_pull_request(
         pull_number=11,
         base_ref=base_ref,
         head_sha=HEAD_SHA,
         same_repository=same_repository,
         fetch_json=fetch_json,
     )
-    return outcome, categories, requested
+    return (
+        result.outcome,
+        list(result.categories),
+        list(result.flagged_paths),
+        requested,
+    )
 
 
 def test_workflow_enforces_minimal_permissions_idempotent_notify_and_pinned_actions() -> (
@@ -174,13 +208,18 @@ def test_workflow_enforces_minimal_permissions_idempotent_notify_and_pinned_acti
     assert workflow["concurrency"]["cancel-in-progress"] is True
     assert "head.repo.full_name != github.repository" in evaluate_job["if"]
     assert evaluate_job["permissions"] == {"contents": "read", "pull-requests": "read"}
-    assert evaluate_job["outputs"]["outcome"] == "${{ steps.gate.outputs.outcome }}"
+    assert evaluate_job["outputs"] == {
+        "outcome": "${{ steps.gate.outputs.outcome }}",
+        "categories": "${{ steps.gate.outputs.categories }}",
+        "paths_json": "${{ steps.gate.outputs.paths_json }}",
+        "total_flagged_paths": "${{ steps.gate.outputs.total_flagged_paths }}",
+    }
     assert notify_job["name"] == "Sync Review Notice"
     assert notify_job["needs"] == ["evaluate"]
     assert notify_job["permissions"] == {"pull-requests": "write"}
     for expression in (
         "result == 'success'",
-        "outcome == 'blocked'",
+        "outcome == 'review_required'",
         "outcome == 'passed'",
     ):
         assert expression in notify_job["if"]
@@ -196,6 +235,10 @@ def test_workflow_enforces_minimal_permissions_idempotent_notify_and_pinned_acti
         "EVALUATE_RESULT": "${{ needs.evaluate.result }}",
         "GATE_OUTCOME": "${{ needs.evaluate.outputs.outcome }}",
     }
+    verdict_run = verdict_job["steps"][0]["run"]
+    assert 'GATE_OUTCOME}" = "review_required"' in verdict_run
+    assert "::warning::" in verdict_run
+    assert verdict_run.count("exit 1") == 2
 
     for step in notify_job["steps"]:
         uses = step.get("uses", "")
@@ -203,17 +246,23 @@ def test_workflow_enforces_minimal_permissions_idempotent_notify_and_pinned_acti
         if uses.startswith("actions/github-script@"):
             assert f"{uses} # v8.0.0" in workflow_text
             assert step.get("env") == {
-                "GATE_OUTCOME": "${{ needs.evaluate.outputs.outcome }}"
+                "GATE_OUTCOME": "${{ needs.evaluate.outputs.outcome }}",
+                "GATE_CATEGORIES": "${{ needs.evaluate.outputs.categories }}",
+                "GATE_PATHS_JSON": "${{ needs.evaluate.outputs.paths_json }}",
+                "GATE_TOTAL_FLAGGED_PATHS": "${{ needs.evaluate.outputs.total_flagged_paths }}",
             }
             script = step["with"]["script"]
             assert "${{" not in script
             for token in (
-                "@fengxiaohu @0xtoward",
+                "@fengxiaohu @0xtoward @stevejake007",
+                "GATE_PATHS_JSON",
+                "Reasons:",
+                "Flagged paths",
                 "startsWith(marker)",
-                "existing.body === blockedBody",
+                "existing.body === reviewRequiredBody",
                 'outcome === "passed"',
                 "existing.body !== passedBody",
-                "CI Admission Gate Passed",
+                "CI Admission Gate Cleared",
             ):
                 assert token in script
         else:
@@ -253,14 +302,15 @@ def test_workflow_enforces_minimal_permissions_idempotent_notify_and_pinned_acti
         ("sglang_omni\\evil.py", "invalid_path"),
         ("sglang_omni/../.github/x.yaml", "invalid_path"),
         ("tests/unit_test/Conftest.py", "protected_path"),
-        ("sglang_omni_mlx/native/CMakeLists.txt", "protected_path"),
-        ("Voxt/scripts/test-shard.sh", "protected_path"),
-        ("Voxt/go.mod", "protected_path"),
-        ("Voxt/helper/Package.swift", "protected_path"),
+        ("docs/conf.py", "protected_path"),
+        ("docs/deploy.py", "protected_path"),
+        ("docs/extensions/helper.py", "protected_path"),
+        ("sglang_omni/CMakeLists.txt", "protected_path"),
         ("playground/package.json", "protected_path"),
         ("tests/requirements-dev.txt", "protected_path"),
         ("sglang_omni/.github/helper.py", "protected_path"),
         ("docs/.gitattributes", "protected_path"),
+        ("docs/.gitignore", "protected_path"),
         ("docs/serve.sh", "disallowed_extension"),
         ("sglang_omni/foo.pth", "disallowed_extension"),
         ("sglang_omni/libbad.so", "disallowed_extension"),
@@ -281,12 +331,19 @@ def test_classify_touched_path_blocks_sensitive_and_untrusted_paths(
     [
         "README.md",
         "CONTRIBUTING.md",
+        ".gitignore",
         "sglang_omni/models/qwen.py",
         "sglang_omni/models/qwen.pyi",
         "tests/unit_test/test_foo.py",
         "docs/guide.md",
         "Voxt/main.go",
+        "Voxt/scripts/test-shard.sh",
+        "Voxt/go.mod",
+        "Voxt/helper/Package.swift",
         "sglang_omni_mlx/native/runtime.cc",
+        "sglang_omni_mlx/native/CMakeLists.txt",
+        "sglang_omni_mlx/native/ci/provision.py",
+        "sglang_omni_mlx/native/ci/golden/qwen3-asr-1.7b-8bit.json",
         "playground/cascade/frontend/orb/app.test.mjs",
         "Voxt/third_party/mygo-patches/0023-updater-status.patch",
         "Voxt/third_party/mygo/VOXTNEW-VENDORED",
@@ -343,7 +400,111 @@ def test_is_same_repository_pr_only_exempts_non_fork_base_repo_branches(
 def test_evaluate_pull_request_exempts_same_repository_without_snapshot_calls() -> None:
     result = run_gate({}, same_repository=True)
 
-    assert result == ("passed", [], [])
+    assert result == ("passed", [], [], [])
+
+
+@pytest.mark.parametrize(
+    ("association", "permission", "user_type", "pull_user_id", "perm_user_id"),
+    [
+        ("OWNER", "admin", "User", 42, 42),
+        ("MEMBER", "write", "User", 43, 43),
+        ("COLLABORATOR", "maintain", "User", 44, 44),
+    ],
+)
+def test_evaluate_pull_request_exempts_human_write_collaborator_authors(
+    association: str,
+    permission: str,
+    user_type: str,
+    pull_user_id: int,
+    perm_user_id: int,
+) -> None:
+    pull_data = make_pull(
+        author_association=association,
+        author_login="maint",
+        author_id=pull_user_id,
+        author_type=user_type,
+    )
+    permissions = {"maint": {"permission": permission, "user": {"id": perm_user_id}}}
+
+    outcome, categories, flagged_paths, requested = run_gate(
+        pull_data,
+        collaborator_permissions=permissions,
+    )
+
+    assert (outcome, categories, flagged_paths) == ("passed", [], [])
+    assert not any(path.startswith("/compare/") for path in requested)
+
+
+@pytest.mark.parametrize(
+    ("association", "permission_entry", "user_type", "pull_user_id"),
+    [
+        ("COLLABORATOR", {"permission": "read", "user": {"id": 50}}, "User", 50),
+        ("MEMBER", {"permission": "write", "user": {"id": 51}}, "Bot", 51),
+        ("COLLABORATOR", {"permission": "write", "user": {"id": 999}}, "User", 52),
+        ("COLLABORATOR", None, "User", 53),
+    ],
+)
+def test_evaluate_pull_request_does_not_exempt_untrusted_or_read_only_collaborators(
+    association: str,
+    permission_entry: dict[str, object] | None,
+    user_type: str,
+    pull_user_id: int,
+) -> None:
+    pull_data = make_pull(
+        author_association=association,
+        author_login="candidate",
+        author_id=pull_user_id,
+        author_type=user_type,
+    )
+    permissions: dict[str, dict[str, object] | Exception] = {}
+    if permission_entry is not None:
+        permissions["candidate"] = permission_entry
+    else:
+        pass
+    path = ".github/workflows/omni-ci.yaml"
+
+    outcome, categories, flagged_paths, _ = run_gate(
+        pull_data,
+        make_compare((path, "modified")),
+        make_tree(path),
+        collaborator_permissions=permissions,
+    )
+
+    assert outcome == "review_required"
+    assert categories == ["outside_allowlist"]
+    assert flagged_paths == [path]
+
+
+def test_evaluate_pull_request_fails_closed_when_collaborator_permission_check_errors() -> (
+    None
+):
+    pull_data = make_pull(
+        author_association="COLLABORATOR",
+        author_login="maint",
+        author_id=60,
+        author_type="User",
+    )
+    permissions: dict[str, dict[str, object] | Exception] = {
+        "maint": GATE.MetadataFetchError(status_code=500, request_id="req-500")
+    }
+
+    with pytest.raises(GATE.MetadataFetchError, match="status=500, request_id=req-500"):
+        run_gate(pull_data, collaborator_permissions=permissions)
+
+
+def test_evaluate_pull_request_never_exempts_superseded_write_collaborator_pr() -> None:
+    pull_data = make_pull(
+        head_sha="f" * 40,
+        author_association="MEMBER",
+        author_login="maint",
+        author_id=70,
+        author_type="User",
+    )
+    permissions = {"maint": {"permission": "write", "user": {"id": 70}}}
+
+    result = run_gate(pull_data, collaborator_permissions=permissions)
+
+    assert result == ("superseded", ["head_sha_mismatch"], [], ["/pulls/11"])
 
 
 def test_evaluate_pull_request_audits_pinned_fork_snapshot_and_passes_clean_pr() -> (
@@ -351,45 +512,57 @@ def test_evaluate_pull_request_audits_pinned_fork_snapshot_and_passes_clean_pr()
 ):
     path = "sglang_omni/models/clean.py"
 
-    outcome, categories, requested = run_gate(
+    outcome, categories, flagged_paths, requested = run_gate(
         make_pull(), make_compare(path), make_tree(path)
     )
 
-    assert (outcome, categories) == ("passed", [])
+    assert (outcome, categories, flagged_paths) == ("passed", [], [])
     assert f"/compare/{BASE_SHA}...{HEAD_SHA}?per_page=1" in requested
 
 
 def test_evaluate_pull_request_passes_when_main_advances_mid_run() -> None:
     path = "sglang_omni/models/clean.py"
 
-    outcome, categories, requested = run_gate(
+    outcome, categories, flagged_paths, requested = run_gate(
         [make_pull(base_sha=NEW_MAIN_SHA), make_pull(base_sha="9" * 40)],
         make_compare(path),
         make_tree(path),
     )
 
-    assert (outcome, categories) == ("passed", [])
+    assert (outcome, categories, flagged_paths) == ("passed", [], [])
     assert f"/compare/{NEW_MAIN_SHA}...{HEAD_SHA}?per_page=1" in requested
 
 
 @pytest.mark.parametrize(
-    ("filename", "expected_outcome", "expected_categories"),
+    ("filename", "expected_outcome", "expected_categories", "expected_flagged"),
     [
-        ("docs/guide.md", "passed", []),
-        (".github/workflows/omni-ci.yaml", "blocked", ["outside_allowlist"]),
+        ("docs/guide.md", "passed", [], []),
+        (
+            ".github/workflows/omni-ci.yaml",
+            "review_required",
+            ["outside_allowlist"],
+            [".github/workflows/omni-ci.yaml"],
+        ),
     ],
 )
 def test_evaluate_pull_request_audits_non_default_base_branch_against_live_base(
-    filename: str, expected_outcome: str, expected_categories: list[str]
+    filename: str,
+    expected_outcome: str,
+    expected_categories: list[str],
+    expected_flagged: list[str],
 ) -> None:
-    outcome, categories, requested = run_gate(
+    outcome, categories, flagged_paths, requested = run_gate(
         make_pull(base_ref="release/v1"),
         make_compare(filename),
         make_tree(filename),
         base_ref="release/v1",
     )
 
-    assert (outcome, categories) == (expected_outcome, expected_categories)
+    assert (outcome, categories, flagged_paths) == (
+        expected_outcome,
+        expected_categories,
+        expected_flagged,
+    )
     assert f"/compare/{BASE_SHA}...{HEAD_SHA}?per_page=1" in requested
 
 
@@ -398,17 +571,17 @@ def test_evaluate_pull_request_marks_superseded_when_non_default_base_retargeted
 ):
     result = run_gate(make_pull(base_ref="main"), base_ref="ASR_eval")
 
-    assert result == ("superseded", ["base_ref_changed"], ["/pulls/11"])
+    assert result == ("superseded", ["base_ref_changed"], [], ["/pulls/11"])
 
 
 def test_evaluate_pull_request_allows_large_clean_pr_above_fifty_files() -> None:
     paths = [f"docs/file_{index}.md" for index in range(60)]
 
-    outcome, categories, _ = run_gate(
+    outcome, categories, flagged_paths, _ = run_gate(
         make_pull(changed_files=len(paths)), make_compare(*paths), make_tree(*paths)
     )
 
-    assert (outcome, categories) == ("passed", [])
+    assert (outcome, categories, flagged_paths) == ("passed", [], [])
 
 
 def test_evaluate_pull_request_resolves_truncated_recursive_tree_via_subtrees() -> None:
@@ -439,31 +612,36 @@ def test_evaluate_pull_request_resolves_truncated_recursive_tree_via_subtrees() 
         },
     }
 
-    outcome, categories, _ = run_gate(make_pull(), make_compare("docs/link.md"), trees)
+    outcome, categories, flagged_paths, _ = run_gate(
+        make_pull(), make_compare("docs/link.md"), trees
+    )
 
-    assert outcome == "blocked"
+    assert outcome == "review_required"
     assert "symlink_change" in categories
+    assert flagged_paths == ["docs/link.md"]
 
 
 @pytest.mark.parametrize(
     ("path", "mode", "entry_type", "expected_category"),
     [
         ("docs/secret.md", "120000", "blob", "symlink_change"),
+        (".gitignore", "120000", "blob", "symlink_change"),
         ("examples/sub.md", "160000", "commit", "submodule_change"),
         ("examples/tool.py", "100755", "blob", "executable_mode_change"),
-        ("Voxt/NOTICE", "100755", "blob", "executable_mode_change"),
+        ("benchmarks/c3/NOTICE", "100755", "blob", "executable_mode_change"),
         ("benchmarks/c3/LICENSE", "120000", "blob", "symlink_change"),
     ],
 )
 def test_evaluate_pull_request_blocks_malicious_git_tree_modes(
     path: str, mode: str, entry_type: str, expected_category: str
 ) -> None:
-    outcome, categories, _ = run_gate(
+    outcome, categories, flagged_paths, _ = run_gate(
         make_pull(), make_compare(path), make_tree((path, mode, entry_type))
     )
 
-    assert outcome == "blocked"
+    assert outcome == "review_required"
     assert expected_category in categories
+    assert flagged_paths == [path]
 
 
 @pytest.mark.parametrize(
@@ -491,35 +669,35 @@ def test_evaluate_pull_request_blocks_malicious_git_tree_modes(
                 include_merge_base=False,
             ),
             {},
-            "blocked",
+            "review_required",
             "snapshot_mismatch",
         ),
         (
             make_pull(changed_files=2),
             make_compare("sglang_omni/a.py", include_merge_base=False),
             {},
-            "blocked",
+            "review_required",
             "snapshot_mismatch",
         ),
         (
             make_pull(),
             make_compare("examples/sub"),
             {},
-            "blocked",
+            "review_required",
             "disallowed_extension",
         ),
         (
             make_pull(changed_files=2),
             make_compare("docs/Guide.md", "docs/guide.md"),
             {},
-            "blocked",
+            "review_required",
             "case_collision",
         ),
         (
             make_pull(),
             make_compare(("docs/empty.md", "renamed")),
             {},
-            "blocked",
+            "review_required",
             "snapshot_mismatch",
         ),
         (
@@ -528,7 +706,7 @@ def test_evaluate_pull_request_blocks_malicious_git_tree_modes(
                 ("docs/moved.md", "renamed", ".github/workflows/omni-ci.yaml")
             ),
             {},
-            "blocked",
+            "review_required",
             "outside_allowlist",
         ),
     ],
@@ -540,31 +718,55 @@ def test_evaluate_pull_request_fails_closed_on_snapshot_and_tree_anomalies(
     expected_outcome: str,
     expected_category: str,
 ) -> None:
-    outcome, categories, _ = run_gate(pull_data, compare_data, trees)
+    outcome, categories, _, _ = run_gate(pull_data, compare_data, trees)
 
     assert outcome == expected_outcome
     assert expected_category in categories
 
 
+def test_evaluate_pull_request_skips_git_tree_audit_for_ignored_prefixes() -> None:
+    paths = [
+        ("Voxt/scripts/build.sh", "modified"),
+        ("sglang_omni_mlx/native/ci/provision.py", "added"),
+    ]
+
+    outcome, categories, flagged_paths, requested = run_gate(
+        make_pull(changed_files=2),
+        make_compare(*paths),
+        make_tree(("Voxt/scripts/build.sh", "100755", "blob")),
+    )
+
+    assert (outcome, categories, flagged_paths) == ("passed", [], [])
+    assert not any(path.startswith("/git/trees/") for path in requested)
+
+
 @pytest.mark.parametrize(
-    ("association", "filename", "live_head_sha", "expected_exit", "expected_outcome"),
+    ("filename", "previous_filename"),
     [
-        ("NONE", ".github/workflows/omni-ci.yaml", HEAD_SHA, 1, "blocked"),
-        ("MEMBER", ".github/workflows/omni-ci.yaml", HEAD_SHA, 1, "blocked"),
-        ("NONE", "docs/guide.md", "f" * 40, 1, "superseded"),
-        ("NONE", "docs/guide.md", HEAD_SHA, 0, "passed"),
+        ("Voxt/moved.txt", ".github/workflows/omni-ci.yaml"),
+        (".github/workflows/evil.yaml", "Voxt/a.txt"),
+        ("sglang_omni_mlx/moved.txt", ".github/workflows/omni-ci.yaml"),
     ],
 )
-def test_main_writes_github_output_and_sanitized_stderr(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-    association: str,
-    filename: str,
-    live_head_sha: str,
-    expected_exit: int,
-    expected_outcome: str,
+def test_evaluate_pull_request_audits_renames_crossing_ignored_prefixes(
+    filename: str, previous_filename: str
 ) -> None:
+    outcome, categories, flagged_paths, _ = run_gate(
+        make_pull(),
+        make_compare((filename, "renamed", previous_filename)),
+        {},
+    )
+
+    assert outcome == "review_required"
+    assert "outside_allowlist" in categories
+    assert flagged_paths == [".github/workflows/omni-ci.yaml"] or flagged_paths == [
+        ".github/workflows/evil.yaml"
+    ]
+
+
+def configure_main_event_env(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, association: str
+) -> Path:
     event_file = tmp_path / "event.json"
     output_file = tmp_path / "github_output"
     event_file.write_text(
@@ -574,7 +776,7 @@ def test_main_writes_github_output_and_sanitized_stderr(
                 "pull_request": {
                     "number": 99,
                     "author_association": association,
-                    "user": {"login": "ext"},
+                    "user": {"login": "ext", "id": 1001, "type": "User"},
                     "base": {"ref": "main", "sha": BASE_SHA},
                     "head": {
                         "sha": HEAD_SHA,
@@ -586,12 +788,6 @@ def test_main_writes_github_output_and_sanitized_stderr(
         ),
         encoding="utf-8",
     )
-    status = "modified" if filename.startswith(".github/") else "added"
-    fetch_json, _ = make_snapshot_fetcher(
-        make_pull(head_sha=live_head_sha),
-        make_compare((filename, status)),
-        make_tree(filename),
-    )
     for env_name, env_value in {
         "GITHUB_EVENT_NAME": "pull_request_target",
         "GITHUB_TOKEN": "dummy-token",
@@ -600,6 +796,94 @@ def test_main_writes_github_output_and_sanitized_stderr(
         "GITHUB_OUTPUT": str(output_file),
     }.items():
         monkeypatch.setenv(env_name, env_value)
+    return output_file
+
+
+def parse_github_outputs(output_file: Path) -> dict[str, str]:
+    parsed: dict[str, str] = {}
+    for line in output_file.read_text(encoding="utf-8").splitlines():
+        if "=" in line:
+            key_name, value = line.split("=", 1)
+            parsed[key_name] = value
+        else:
+            pass
+    return parsed
+
+
+@pytest.mark.parametrize(
+    (
+        "association",
+        "filename",
+        "live_head_sha",
+        "expected_exit",
+        "expected_outcome",
+        "expected_categories",
+        "expected_paths",
+        "expected_stdout_marker",
+    ),
+    [
+        (
+            "NONE",
+            ".github/workflows/omni-ci.yaml",
+            HEAD_SHA,
+            0,
+            "review_required",
+            "outside_allowlist",
+            [".github/workflows/omni-ci.yaml"],
+            "::warning::",
+        ),
+        (
+            "NONE",
+            "docs/conf.py",
+            HEAD_SHA,
+            0,
+            "review_required",
+            "protected_path",
+            ["docs/conf.py"],
+            "::warning::",
+        ),
+        (
+            "NONE",
+            "docs/guide.md",
+            "f" * 40,
+            1,
+            "superseded",
+            "head_sha_mismatch",
+            [],
+            "",
+        ),
+        (
+            "NONE",
+            "docs/guide.md",
+            HEAD_SHA,
+            0,
+            "passed",
+            "",
+            [],
+            "CI Admission Gate passed.",
+        ),
+    ],
+)
+def test_main_writes_github_output_and_logs_sanitized_details(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    association: str,
+    filename: str,
+    live_head_sha: str,
+    expected_exit: int,
+    expected_outcome: str,
+    expected_categories: str,
+    expected_paths: list[str],
+    expected_stdout_marker: str,
+) -> None:
+    output_file = configure_main_event_env(tmp_path, monkeypatch, association)
+    status = "modified" if filename.startswith(".github/") else "added"
+    fetch_json, _ = make_snapshot_fetcher(
+        make_pull(head_sha=live_head_sha, author_association=association),
+        make_compare((filename, status)),
+        make_tree(filename),
+    )
     monkeypatch.setattr(
         GATE, "github_get_json", lambda token, repo, api_path: fetch_json(api_path)
     )
@@ -607,7 +891,75 @@ def test_main_writes_github_output_and_sanitized_stderr(
     exit_code = GATE.main()
     captured = capsys.readouterr()
 
+    outputs = parse_github_outputs(output_file)
     assert exit_code == expected_exit
-    assert f"outcome={expected_outcome}" in output_file.read_text(encoding="utf-8")
-    assert "omni-ci.yaml" not in captured.err
-    assert "outside_allowlist" not in captured.err
+    assert outputs["outcome"] == expected_outcome
+    assert outputs["categories"] == expected_categories
+    assert json.loads(outputs["paths_json"]) == expected_paths
+    assert outputs["total_flagged_paths"] == str(len(expected_paths))
+    if expected_stdout_marker:
+        assert expected_stdout_marker in captured.out
+    else:
+        assert "superseded" in captured.err
+    for expected_path in expected_paths:
+        assert expected_path in captured.out
+
+
+def test_main_sanitizes_flagged_paths_and_caps_comment_paths(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    output_file = configure_main_event_env(tmp_path, monkeypatch, "NONE")
+    files = (
+        "scripts/`evil\u202epy.sh",
+        "../escape.py",
+        "scripts/a.sh",
+        "scripts/b.sh",
+        "scripts/c.sh",
+        "scripts/d.sh",
+    )
+    fetch_json, _ = make_snapshot_fetcher(
+        make_pull(changed_files=len(files)),
+        make_compare(*files),
+        {},
+    )
+    monkeypatch.setattr(
+        GATE, "github_get_json", lambda token, repo, api_path: fetch_json(api_path)
+    )
+
+    exit_code = GATE.main()
+    captured = capsys.readouterr()
+
+    outputs = parse_github_outputs(output_file)
+    comment_paths = json.loads(outputs["paths_json"])
+    assert exit_code == 0
+    assert outputs["outcome"] == "review_required"
+    assert outputs["total_flagged_paths"] == "6"
+    assert len(comment_paths) == GATE.MAX_COMMENT_PATHS
+    assert "<invalid_path>" in comment_paths
+    assert "`" not in outputs["paths_json"] and "`" not in captured.out
+    assert "\u202e" not in outputs["paths_json"] and "\u202e" not in captured.out
+    assert "scripts/'evil?py.sh" in captured.out
+
+
+def test_main_fails_closed_when_github_api_raises_metadata_fetch_error(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    output_file = configure_main_event_env(tmp_path, monkeypatch, "NONE")
+
+    def raise_metadata_error(token: str, repo: str, api_path: str) -> object:
+        raise GATE.MetadataFetchError(status_code=503, request_id="req-503")
+
+    monkeypatch.setattr(GATE, "github_get_json", raise_metadata_error)
+
+    exit_code = GATE.main()
+    captured = capsys.readouterr()
+
+    outputs = parse_github_outputs(output_file)
+    assert exit_code == 1
+    assert outputs["outcome"] == "error"
+    assert "::error::" in captured.err
+    assert "status=503, request_id=req-503" in captured.err

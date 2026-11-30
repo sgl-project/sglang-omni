@@ -29,6 +29,9 @@ jobs:
       pull-requests: read
     outputs:
       outcome: ${{ steps.gate.outputs.outcome }}
+      categories: ${{ steps.gate.outputs.categories }}
+      paths_json: ${{ steps.gate.outputs.paths_json }}
+      total_flagged_paths: ${{ steps.gate.outputs.total_flagged_paths }}
     steps:
       - name: Checkout trusted base branch
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -54,7 +57,7 @@ jobs:
       - evaluate
     if: >-
       needs.evaluate.result == 'success' &&
-      (needs.evaluate.outputs.outcome == 'blocked' ||
+      (needs.evaluate.outputs.outcome == 'review_required' ||
        needs.evaluate.outputs.outcome == 'passed')
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -65,23 +68,67 @@ jobs:
         uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
         env:
           GATE_OUTCOME: ${{ needs.evaluate.outputs.outcome }}
+          GATE_CATEGORIES: ${{ needs.evaluate.outputs.categories }}
+          GATE_PATHS_JSON: ${{ needs.evaluate.outputs.paths_json }}
+          GATE_TOTAL_FLAGGED_PATHS: ${{ needs.evaluate.outputs.total_flagged_paths }}
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           script: |
             const outcome = process.env.GATE_OUTCOME;
             const marker = "<!-- pr-ci-admission-gate -->";
-            const blockedBody = [
+            const rawCategories = (process.env.GATE_CATEGORIES || "")
+              .split(",")
+              .map((value) => value.trim())
+              .filter(Boolean);
+            let flaggedPaths = [];
+            try {
+              const parsed = JSON.parse(process.env.GATE_PATHS_JSON || "[]");
+              if (Array.isArray(parsed)) {
+                flaggedPaths = parsed
+                  .filter((item) => typeof item === "string")
+                  .map((item) => item.replace(/`/g, "'"));
+              }
+            } catch {
+              flaggedPaths = [];
+            }
+            const totalFlagged = Number.parseInt(
+              process.env.GATE_TOTAL_FLAGGED_PATHS || "0",
+              10,
+            );
+            const detailLines = [];
+            if (rawCategories.length > 0) {
+              detailLines.push(`- Reasons: ${rawCategories.map((c) => `\`${c}\``).join(", ")}`);
+            }
+            if (flaggedPaths.length > 0) {
+              const count =
+                Number.isFinite(totalFlagged) && totalFlagged >= flaggedPaths.length
+                  ? totalFlagged
+                  : flaggedPaths.length;
+              const pathLines = [...flaggedPaths];
+              if (count > flaggedPaths.length) {
+                pathLines.push(
+                  `... and ${count - flaggedPaths.length} more (see Evaluate CI Admission Gate logs)`,
+                );
+              }
+              detailLines.push(`- Flagged paths (${count}):`);
+              detailLines.push("```text");
+              detailLines.push(...pathLines);
+              detailLines.push("```");
+            }
+            const reviewRequiredBody = [
               marker,
-              "### Manual CI Admission Review Required",
+              "### Manual CI Admission Review Requested",
               "",
-              "@fengxiaohu @0xtoward — manual review is requested for this pull request before CI runs are approved.",
-              "Check the latest CI Admission Gate status for current results.",
+              "@fengxiaohu @0xtoward @stevejake007 — this fork pull request touches guarded workflow, CI, or build paths. Please review the diff before approving CI runs.",
+              ...(detailLines.length > 0 ? ["", ...detailLines] : []),
+              "",
+              "This notice is advisory and clears automatically if a later commit touches only standard paths.",
             ].join("\n");
             const passedBody = [
               marker,
-              "### CI Admission Gate Passed",
+              "### CI Admission Gate Cleared",
               "",
-              "The latest commit passed the CI Admission Gate. The previous manual review notice no longer applies.",
+              "The latest commit touches only standard paths. The previous manual review notice no longer applies.",
             ].join("\n");
 
             const comments = await github.paginate(github.rest.issues.listComments, {
@@ -97,23 +144,23 @@ jobs:
                 typeof comment.body === "string" &&
                 comment.body.startsWith(marker),
             );
-            if (outcome === "blocked") {
+            if (outcome === "review_required") {
               if (existing) {
-                if (existing.body === blockedBody) {
+                if (existing.body === reviewRequiredBody) {
                   return;
                 }
                 await github.rest.issues.updateComment({
                   owner: context.repo.owner,
                   repo: context.repo.repo,
                   comment_id: existing.id,
-                  body: blockedBody,
+                  body: reviewRequiredBody,
                 });
               } else {
                 await github.rest.issues.createComment({
                   owner: context.repo.owner,
                   repo: context.repo.repo,
                   issue_number: context.issue.number,
-                  body: blockedBody,
+                  body: reviewRequiredBody,
                 });
               }
             } else if (outcome === "passed" && existing && existing.body !== passedBody) {
@@ -141,10 +188,12 @@ jobs:
         run: |
           if [ "${EVALUATE_RESULT}" = "success" ] && [ "${GATE_OUTCOME}" = "passed" ]; then
             echo "CI Admission Gate passed."
+          elif [ "${EVALUATE_RESULT}" = "success" ] && [ "${GATE_OUTCOME}" = "review_required" ]; then
+            echo "::warning::Manual maintainer review requested for guarded workflow, CI, or build paths. See the review notice comment."
           elif [ "${GATE_OUTCOME}" = "superseded" ]; then
             echo "CI Admission Gate superseded by a newer pull request update." >&2
             exit 1
           else
-            echo "::error::CI Admission Gate requires manual maintainer review." >&2
+            echo "::error::CI Admission Gate failed due to a verification error." >&2
             exit 1
           fi
