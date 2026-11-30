@@ -105,6 +105,9 @@ class VoxtralTTSModelRunner(ModelRunner):
             return
         else:
             pass
+        # note (rongwen): a pool row is never read before its own prefill writes it. sglang caps
+        # the prefix match at input_len - 1, so even a full cache hit extends one token, and
+        # post_prefill collects on every prefill forward, re-prefill after retraction included.
         torch.index_select(
             self.feedback_embeds,
             0,
@@ -254,6 +257,11 @@ class VoxtralTTSModelRunner(ModelRunner):
         scheduler_output: SchedulerOutput,
         outputs: dict[str, RequestOutput],
     ) -> None:
+        # note (rongwen): an empty launch returns before collecting, so its result has no codes.
+        if not scheduler_output.requests:
+            return
+        else:
+            pass
         step_codes = result.voxtral_codes
         result.voxtral_codes = None
         codes = step_codes.codes
@@ -268,6 +276,9 @@ class VoxtralTTSModelRunner(ModelRunner):
         for row_idx, sched_req in enumerate(scheduler_output.requests):
             req_output = outputs[sched_req.request_id]
             request = sched_req.data.req
+            # note (rongwen): finished() and retracted mean finished before this step, so this is
+            # a lookahead overrun row (the rows finalize's skip_rids drops). A row that reaches
+            # max_new_tokens on this step is marked finished only after finalize, so it keeps its frame.
             if (
                 req_output.data is None
                 or int(req_output.data) == eos_id

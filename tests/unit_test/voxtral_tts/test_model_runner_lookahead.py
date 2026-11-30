@@ -185,6 +185,17 @@ def process_from_host_ids(runner, result, requests) -> None:
     runner.post_process_outputs(result, SimpleNamespace(requests=requests), outputs)
 
 
+def test_empty_launch_then_post_process_is_a_noop() -> None:
+    """An empty launch collects nothing, so its result carries no codes to read."""
+    runner = build_lookahead_runner(QueuedAcousticTransformer())
+    result, forward_batch = build_step([])
+
+    assert runner.post_decode_launch(result, forward_batch, []) is None
+    runner.post_process_outputs(result, SimpleNamespace(requests=[]), {})
+
+    assert runner.model.run_acoustic_transformer.calls == 0
+
+
 def test_lookahead_launch_next_step_reads_previous_embedding() -> None:
     runner = build_lookahead_runner(QueuedAcousticTransformer([[10, 2]]))
     result, forward_batch = build_step([5])
