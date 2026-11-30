@@ -152,3 +152,30 @@ func TestFormatMeetingElapsed(t *testing.T) {
 		}
 	}
 }
+
+// TestMeetingOverlayTranslation: with live translation on, each line has
+// its translation under it (joined like the lines); off, none shows.
+func TestMeetingOverlayTranslation(t *testing.T) {
+	sec := func(n float64) time.Duration { return time.Duration(n * float64(time.Second)) }
+	s := meeting.Snapshot{
+		Translate: "zh-Hans",
+		Segments: []meeting.Segment{
+			{ID: "a", Source: meeting.SourceSystem, Start: sec(0), End: sec(1), Text: "Sounds", Translation: "听起来"},
+			{ID: "b", Source: meeting.SourceSystem, Start: sec(1.4), End: sec(4), Text: "good.", Translation: "不错。"},
+			{ID: "c", Source: meeting.SourceMic, Speaker: "me", Start: sec(5), End: sec(6), Text: "好的。"},
+		},
+	}
+	var got []string
+	for _, r := range meetingOverlayRows(s) {
+		got = append(got, r.Text+" / "+r.Translation)
+	}
+	if want := []string{"Sounds good. / 听起来不错。", "好的。 / "}; strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Fatalf("rows %q\nwant %q", got, want)
+	}
+	s.Translate = ""
+	for _, r := range meetingOverlayRows(s) {
+		if r.Translation != "" {
+			t.Fatalf("translation off, but %q shows %q", r.Text, r.Translation)
+		}
+	}
+}

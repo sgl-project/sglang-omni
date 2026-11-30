@@ -30,6 +30,7 @@ func (m *Manager) refreshTranslatorTarget() {
 		return
 	}
 	m.translator.Target = target
+	m.translator.Main = m.translateMain
 	if m.cfg.LLM != nil {
 		chat, err := m.cfg.LLM(context.Background(), m.cfg.Settings().LLM)
 		if err == nil {
