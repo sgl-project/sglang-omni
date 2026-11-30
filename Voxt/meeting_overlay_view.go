@@ -50,6 +50,9 @@ func meetingOverlayLayoutModel(state meetingOverlayViewState, menu meetingMenu) 
 	problem := state.ProblemText != "" && !asking && !finishing
 	if !pill {
 		width := meetingOvWidths[min(max(state.CardSize, 0), len(meetingOvWidths)-1)]
+		if state.Frame.W > 0 {
+			width = state.Frame.W
+		}
 		body := meetingOverlayBodyHeight(state.Rows, width-2*layout.CardPadX-layout.CardInset)
 		if menu != meetingMenuNone {
 			body = max(body, menuHeight(menu, state))
@@ -58,7 +61,14 @@ func meetingOverlayLayoutModel(state meetingOverlayViewState, menu meetingMenu) 
 		if problem {
 			height += meetingOvProblemH
 		}
-		model.Layout.Width, model.Layout.Height = width+2*layout.Pad, min(height, meetingOvMaxFaceH)+2*layout.Pad
+		height = min(height, meetingOvMaxFaceH)
+		if state.Frame.H > 0 { // a dragged height holds; the transcript scrolls in it
+			height = state.Frame.H
+			if menu != meetingMenuNone {
+				height = max(height, meetingOvChrome+menuHeight(menu, state))
+			}
+		}
+		model.Layout.Width, model.Layout.Height = width+2*layout.Pad, height+2*layout.Pad
 	} else if problem {
 		model.Layout.Height += meetingOvProblemH
 	}
