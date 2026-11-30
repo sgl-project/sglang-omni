@@ -19,6 +19,7 @@ from sglang_omni.models.minicpm_o.components.sglang_thinker import (
 from sglang_omni.models.minicpm_o.hf_config import register_minicpm_o_hf_config
 from sglang_omni.models.minicpm_o.native_config import (
     DEFAULT_WINDOW_SETTINGS,
+    DUPLEX_PREFILL_CUDA_GRAPH_MAX_TOKENS,
     THINKER_CONTEXT_LENGTH,
     MiniCPMODuplexWindow,
 )
@@ -26,7 +27,13 @@ from sglang_omni.models.minicpm_o.native_thinker_model_runner import (
     MiniCPMOThinkerModelRunner,
 )
 from sglang_omni.models.minicpm_o.session_adapters import ThinkerAdapter
+from sglang_omni.platforms import current_platform
 from sglang_omni.scheduling.engine_factory import SGLangGenerationEngineBuilder
+from sglang_omni.scheduling.generation_batch_policy import (
+    CudaGraphBackend,
+    build_default_prefill_cuda_graph_bs,
+    validate_generation_batch_policy,
+)
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
 
@@ -53,6 +60,7 @@ class MiniCPMOThinkerEngineBuilder(SGLangGenerationEngineBuilder):
     model_arch_override: str = "MiniCPMO"
     context_length: int = THINKER_CONTEXT_LENGTH
     supports_context_length_override: ClassVar[bool] = True
+    supports_breakable_prefill_cuda_graph = True
     tokenizer: PreTrainedTokenizerBase
     adapter: ThinkerAdapter
     window: MiniCPMODuplexWindow
@@ -62,7 +70,9 @@ class MiniCPMOThinkerEngineBuilder(SGLangGenerationEngineBuilder):
     ) -> None:
         self.window = window
 
-    def generation_defaults(self, *, dtype: str) -> dict[str, str | int | float | bool]:
+    def generation_defaults(
+        self, *, dtype: str
+    ) -> dict[str, str | int | float | bool | list[int]]:
         return dict(
             max_running_requests=4,
             dtype=dtype,
@@ -74,6 +84,21 @@ class MiniCPMOThinkerEngineBuilder(SGLangGenerationEngineBuilder):
             trust_remote_code=False,
             # note (Chenyang): CI serves MiniCPM-o with SGLang torch compile off.
             enable_torch_compile=False,
+            cuda_graph_backend_prefill=(
+                CudaGraphBackend.BREAKABLE
+                if current_platform.is_cuda()
+                else CudaGraphBackend.DISABLED
+            ),
+            cuda_graph_bs_prefill=build_default_prefill_cuda_graph_bs(
+                DUPLEX_PREFILL_CUDA_GRAPH_MAX_TOKENS
+            ),
+        )
+
+    def validate_before_infrastructure(self, server_args: ServerArgs) -> None:
+        validate_generation_batch_policy(
+            model_name=self.model_name,
+            server_args=server_args,
+            allowed_prefill_backends=self.allowed_prefill_cuda_graph_backends(),
         )
 
     def pre_infra_setup(self, checkpoint_dir: str) -> None:
