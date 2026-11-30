@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The speech_video node of a Session graph: pictures on the input timeline from the agent's speech, rendered by a pool of chunk workers."""
+"""The speech_video node of a Session graph (MuseTalk): pictures on the input timeline from the agent's speech, rendered by a pool of chunk workers."""
 
 import socket
 import struct
@@ -45,6 +45,10 @@ ROOT = Path(__file__).parents[3]
 INKLING_PROFILE = (
     ROOT
     / "examples/streaming_cascade/profiles/qwen3-asr-inkling-2-mini-vivian-tts-tool/launch.yaml"
+)
+MUSETALK_PROFILE = (
+    ROOT
+    / "examples/streaming_cascade/profiles/qwen3-asr-inkling-2-mini-vivian-tts-tool-musetalk/launch.yaml"
 )
 WORKERS = ROOT / "examples/speech_avatar_workers"
 SPEECH_RATE_HZ = 24000
@@ -124,6 +128,22 @@ def test_without_a_render_lead_a_reply_starts_one_chunk_ahead(tmp_path):
     ).config
     (port,) = config.session_ports().plugin_output
     assert port.params["reply_media_wait_ms"] == 200 + 80 + 200
+
+
+def test_the_musetalk_profile_is_the_inkling_profile_with_a_speech_video_node_on_its_speech():
+    musetalk = yaml.safe_load(MUSETALK_PROFILE.read_text())
+    inkling = yaml.safe_load(INKLING_PROFILE.read_text())
+    assert musetalk.pop("stages").keys() == {SPEECH_VIDEO_STAGE}
+    assert musetalk["session_nodes"].pop("speech_video") == SPEECH_VIDEO_NODE
+    assert musetalk["session_publish"].pop("speech_video") == [JPEG_FRAME]
+    assert musetalk.pop("model_path") == str(MUSETALK_PROFILE.parent.relative_to(ROOT))
+    inkling.pop("model_path")
+    assert musetalk == inkling
+    config = ConfigManager.from_file(str(MUSETALK_PROFILE)).config
+    assert "speech_video" in config.session_graph().reading_nodes("tts", PCM_F32)
+    (port,) = config.session_ports().plugin_output
+    assert (port.params["width"], port.params["height"]) == (512, 512)
+    assert port.params["reply_media_wait_ms"] == 200 + 80 + 130
 
 
 def test_only_the_streaming_cascade_offers_the_speech_video_stage():

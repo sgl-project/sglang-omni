@@ -218,6 +218,7 @@ The cascade composes independent speech recognition, language model and speech s
 | --- | --- | --- | --- | --- | --- |
 | `qwen3-asr-qwen3-tts-base-clone` | Qwen3-ASR-1.7B on 8002 | Qwen3-4B-Instruct-2507 on 8000 | Qwen3-TTS-12Hz-1.7B-Base on 8005, cloning `reference_zh.wav` in the profile directory, with Smart Turn v3.2 turn detection | 1 | Alignment worker on 8010 |
 | `qwen3-asr-inkling-2-mini-vivian-tts-tool` (benchmark and CI) | Qwen3-ASR-1.7B on 8002 | Inkling-2-Mini with DSpark on 8003, from {ref}`a venv of its own <inkling-2-mini-the-default-chat-model>`, its reasoning kept out of the speech, speaking through `tts_start` ([speaking through a tool](#speaking-through-a-tool)) | Qwen3-TTS-12Hz-1.7B-Base on 8005, cloning `voices/vivian.wav` with its transcript | 2: the language model on GPU 0, both speech models on GPU 1 | Alignment worker on 8010 |
+| `qwen3-asr-inkling-2-mini-vivian-tts-tool-musetalk` | As above | As above | As above, with a `speech_video` node running the [`speech_video` stage](#stage-speech_video) over a MuseTalk 1.5 worker and publishing `jpeg_frame` | 2, as above, the MuseTalk worker on GPU 1 | Alignment worker on 8010; a MuseTalk worker on 8032 |
 | `qwen3-asr-qwen3.8-27b-vivian-tts-tool` (rollback) | Qwen3-ASR-1.7B on 8002 | Qwen3.8-27B on 8003, thinking off, speaking through `tts_start` ([speaking through a tool](#speaking-through-a-tool)) | Qwen3-TTS-12Hz-1.7B-Base on 8005, cloning `voices/vivian.wav` with its transcript | 2: the language model on GPU 0, both speech models on GPU 1; one H200 with {ref}`other memory fractions <a-live-demo-of-the-reference-profile>` | Alignment worker on 8010 |
 | `qwen3-asr-qwen3.8-27b-vivian-screen` | As above | Qwen3.8-27B on 8003, thinking off, writing what the user should read between `<screen>` and `</screen>` | As above | 2, as above | Alignment worker on 8010 |
 | `qwen3-asr-qwen3.8-27b-vivian-styles` | Qwen3-ASR-1.7B on 8002 | Qwen3.8-27B on 8003, thinking off, starting every reply with a style tag such as `[calm]`, held to the styles by a `regex` | Qwen3-TTS-12Hz-1.7B-Base on 8005, cloning `voices/vivian.wav`, or the Vivian recording of the reply's style, with its transcript ([speaking styles](#speaking-styles)) | 2, as above | Alignment worker on 8010 |
@@ -1747,6 +1748,13 @@ The frames come from worker services that run the model in its own environment, 
 | `tail_ms` | number ≥ 0 | `0` | Chunks keep rendering this long past a reply, so the mouth settles before the picture holds. |
 | `reply_quiet_ms` | number ≥ 0 | `150` | A reply shorter than a chunk starts once its audio stopped arriving for this long, as the speech node ends a turn only once its audio played out. |
 | `sessions_per_worker` | integer ≥ 1 | `1` | Sessions the stage holds per worker: `max_open_sessions` is this times the number of workers. |
+
+`examples/speech_avatar_workers/musetalk_worker.py` serves MuseTalk 1.5 (`TMElyralab/MuseTalk`) in MuseTalk's own environment, with its models downloaded into the repository as its README describes, following its realtime inference: Whisper-tiny features of the chunk's window, one UNet step per frame on a prepared avatar's latents, the VAE decoder, compiled with `torch.compile` during the warm-up, and the face blended back into the avatar frame. Prepare the avatar once with MuseTalk's `scripts/realtime_inference.py` (`preparation: True`), then start the worker on the GPU of the speech models; `qwen3-asr-inkling-2-mini-vivian-tts-tool-musetalk` is the bundled profile:
+
+```bash
+CUDA_VISIBLE_DEVICES=1 python examples/speech_avatar_workers/musetalk_worker.py \
+  --repo /path/to/MuseTalk --avatar-dir /path/to/prepared/avatar --port 8032
+```
 
 To verify, run `python -m benchmarks.eval.speech_avatar_e2e` against a running profile for one conversation over `/v1/realtime` or `/v1/session`; it checks the frames' size, that each reply's frames cover its audio, that the stamps join, and with `--barge-in-s` that an interrupted reply's frames stop within two chunks. The cascade playground draws the frames in place of the orb.
 
