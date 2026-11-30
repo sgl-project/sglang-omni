@@ -10,7 +10,10 @@ func (r *run) polishInstruction(text string) string {
 	if !r.settings.Features.Rewrite.PolishInstruction || r.svc.LLM == nil || strings.TrimSpace(text) == "" {
 		return text
 	}
+	images, clip, shot, onDraft := r.req.Images, r.clip, r.shot, r.onDraft
+	r.req.Images, r.clip, r.shot, r.onDraft = nil, nil, nil, nil
 	cleaned, _, err := r.cleanUp(text, nil)
+	r.req.Images, r.clip, r.shot, r.onDraft = images, clip, shot, onDraft
 	// The clean-up drafts into the card; the instruction is not the answer.
 	r.m.update(r, func(s *Snapshot) { s.Draft = "" })
 	if err != nil || strings.TrimSpace(cleaned) == "" {

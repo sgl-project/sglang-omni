@@ -84,6 +84,23 @@ func TestCardFromHistoryRedo(t *testing.T) {
 	if !ok || len(card.turns) != 2 || card.id != "follow-up" || card.text != "final answer" || card.turns[0].Answer.Content != "new answer" || card.turns[0].Answer.Title != "New" {
 		t.Fatalf("restored %+v", card)
 	}
+
+	recorded := reopenEntry("recorded", "write a note about gom", "first answer", now)
+	recorded.SpokenInstruction = true
+	textRedo := reopenEntry("text-redo", "write a note about gom", "second answer", now.Add(time.Minute))
+	textRedo.Conversation, textRedo.Replaces = "recorded", "recorded"
+	card, ok = cardFromHistory([]store.Entry{textRedo, recorded}, "recorded")
+	if !ok || !card.input.SpokenInstruction {
+		t.Fatalf("a text redo lost the recorded instruction's provenance: %+v", card.input)
+	}
+}
+
+func TestOpenAnswerTypedSilentInstructionIsNotSpoken(t *testing.T) {
+	a := &app{}
+	a.openAnswer(session.Snapshot{ID: "typed", Kind: store.KindRewrite, State: session.Done, Raw: "typed", HeardAt: time.Now(), Timings: session.Timings{Audio: time.Second, Sent: time.Second}})
+	if a.answer.input.SpokenInstruction {
+		t.Fatal("a typed instruction after a silent recording inherited spoken provenance")
+	}
 }
 
 // Typed text returns with its original role after a restart: typed-only
@@ -149,11 +166,12 @@ func TestCardFromHistoryTypedText(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			entry := reopenEntry("rewrite", "polish", "Polished", time.Now())
 			entry.SourceText, entry.TypedText = tc.selection, tc.typed
+			entry.AudioMS, entry.SentMS = 1000, 1000 // typed text can follow a blank recognition
 			card, ok := cardFromHistory([]store.Entry{entry}, "rewrite")
 			if !ok || len(card.turns) != 1 {
 				t.Fatalf("restored %+v", card)
 			}
-			if card.input.Raw != "polish" || card.input.Selection != tc.selection || card.input.Typed != tc.typed {
+			if card.input.Raw != "polish" || card.input.Selection != tc.selection || card.input.Typed != tc.typed || card.input.SpokenInstruction {
 				t.Errorf("redo input %+v", card.input)
 			}
 			turn := card.turns[0]
@@ -231,6 +249,9 @@ func TestReopenCardAfterRestartTypedInput(t *testing.T) {
 func TestReopenCardAndFollowUp(t *testing.T) {
 	chat := &fakeChat{texts: []string{"one", "two", "three"}}
 	a, tr, _ := rewriteSelecting(t, chat, chatA, "decline politely")
+	if !a.answer.input.SpokenInstruction {
+		t.Fatal("a recorded instruction lost its provenance in the answer card")
+	}
 	slack := a.answer.target
 	rewriteSaid(t, a, tr, slack, "shorter", "two")
 	conversation := a.answer.conv
@@ -243,7 +264,7 @@ func TestReopenCardAndFollowUp(t *testing.T) {
 	a.restoreAnswer(conversation)
 	a.pump("the restored card", func() bool { return a.answer.open })
 	card := a.answer
-	if len(card.turns) != 2 || !card.conversation || card.text != "two" || card.target != slack || card.turns[0].Selection != chatA {
+	if len(card.turns) != 2 || !card.conversation || !card.input.SpokenInstruction || card.text != "two" || card.target != slack || card.turns[0].Selection != chatA {
 		t.Fatalf("restored %+v; target want %+v", card, slack)
 	}
 	// Its place: the height follows what it holds (the Rewrite card quotes

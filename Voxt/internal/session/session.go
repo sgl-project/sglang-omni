@@ -209,6 +209,9 @@ type Snapshot struct {
 	// Typed is Rewrite's typed text that went with the request (the
 	// input box's; "" for none).
 	Typed string
+	// SpokenInstruction distinguishes a recognised Rewrite instruction from
+	// typed text promoted after an empty recognition.
+	SpokenInstruction bool
 	// TargetLanguage is Translate's (a code: "en", "zh-Hans").
 	TargetLanguage string
 	// Draft is the answer so far while the language model writes
@@ -437,6 +440,9 @@ type TextInput struct {
 	Selection string
 	// Typed is Rewrite's typed text ("" for none).
 	Typed string
+	// SpokenInstruction reports that Raw came from recognition, so a text
+	// retry keeps the same preprocessing as the original spoken session.
+	SpokenInstruction bool
 }
 
 func (s Snapshot) clone() Snapshot {

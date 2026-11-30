@@ -111,6 +111,8 @@ type run struct {
 	// typed is Rewrite's typed text: StartRequest.Text's, or the input
 	// box's (Config.BoxInput) when the answer is asked for.
 	typed string
+	// instructionSpoken is false when an empty recognition promotes typed text.
+	instructionSpoken bool
 	// heard carries whole-text updates and advisory candidates to the session owner.
 	heard chan heardText
 	// svcResolved is closed when the session's services are resolved
@@ -249,8 +251,13 @@ func (r *run) main() {
 
 	if t := r.req.Text; t != nil {
 		r.typed = t.Typed
+		r.instructionSpoken = t.SpokenInstruction
 		if r.awaitServices() {
-			r.write(r.spoken(strings.TrimSpace(t.Raw)), t.Selection)
+			text := r.spoken(strings.TrimSpace(t.Raw))
+			if kind == store.KindRewrite && t.SpokenInstruction {
+				text = r.polishInstruction(text)
+			}
+			r.write(text, t.Selection)
 		}
 		return
 	}
@@ -323,6 +330,7 @@ func (r *run) main() {
 				return
 			}
 		}
+		r.instructionSpoken = true
 		r.write(r.polishInstruction(text), sel)
 	}
 }
@@ -511,7 +519,7 @@ func (r *run) keep(s Snapshot, status store.Status) {
 	e := store.Entry{
 		ID: r.id, Kind: r.req.Kind, CreatedAt: s.StartedAt, Status: status, Conversation: cmp.Or(r.req.Conversation, r.id), Replaces: r.req.Replaces,
 		AppBundle: s.Target.BundleID, AppName: s.Target.Name,
-		RawText: s.Raw, Result: s.Result, Title: s.Title, SourceText: s.Selection, TypedText: s.Typed, TargetLang: s.TargetLanguage,
+		RawText: s.Raw, Result: s.Result, Title: s.Title, SourceText: s.Selection, TypedText: s.Typed, SpokenInstruction: s.SpokenInstruction, TargetLang: s.TargetLanguage,
 		ASRProvider: s.ASR.ID, ASRModel: s.ASR.Model, LLMProvider: s.LLM.ID, LLMModel: s.LLM.Model,
 		AudioMS: s.Timings.Audio.Milliseconds(), SentMS: s.Timings.Sent.Milliseconds(), ASRMS: s.Timings.ASR.Milliseconds(), LLMMS: s.Timings.LLM.Milliseconds(),
 		TotalMS: s.Timings.Total.Milliseconds(), DSP: s.DSP, GainDB: s.GainDB,

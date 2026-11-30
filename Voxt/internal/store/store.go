@@ -91,9 +91,12 @@ type Entry struct {
 	SourceText string
 	TypedText  string
 	PromptText string
-	Result     string
-	Title      string // Rewrite's answer title; "" for other kinds and older entries
-	TargetLang string
+	// SpokenInstruction distinguishes a recognised Rewrite instruction from
+	// typed text used after an empty recognition. Older entries leave it false.
+	SpokenInstruction bool
+	Result            string
+	Title             string // Rewrite's answer title; "" for other kinds and older entries
+	TargetLang        string
 	// Delivery: "insert" (pasted where the cursor was), "copy" or "card"
 	// (shown in the answer card).
 	Delivery string

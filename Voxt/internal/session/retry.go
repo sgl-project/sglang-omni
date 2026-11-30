@@ -62,7 +62,7 @@ func (m *Manager) Retry(ctx context.Context, req RetryRequest) (store.Entry, err
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	r := &run{m: m, id: e.ID, req: StartRequest{Kind: e.Kind}, settings: cfg.Settings(), ctx: ctx, cancel: cancel, llmCtx: ctx,
-		stop: make(chan struct{}), recorded: make(chan struct{}), pcm: newPCMBuffer(), target: e.TargetLang, typed: e.TypedText, historyRetry: true, onDraft: req.OnDraft}
+		stop: make(chan struct{}), recorded: make(chan struct{}), pcm: newPCMBuffer(), target: e.TargetLang, typed: e.TypedText, instructionSpoken: e.Kind == store.KindRewrite, historyRetry: true, onDraft: req.OnDraft}
 	r.pcm.append(pcm)
 	r.retryScene(e)
 	stage := func(st State) {
@@ -188,7 +188,7 @@ func (r *run) retry(e store.Entry, pcm []byte, stage func(State)) (store.Entry, 
 	}
 	text := r.spoken(raw)
 	if e.Kind == store.KindRewrite {
-		e.PromptText = raw
+		e.PromptText, e.SpokenInstruction = raw, true
 	} else {
 		e.RawText = raw
 	}
@@ -206,6 +206,9 @@ func (r *run) retry(e store.Entry, pcm []byte, stage func(State)) (store.Entry, 
 	stage(Composing)
 	llmStart := r.now()
 	var llmErr error
+	if e.Kind == store.KindRewrite {
+		text = r.polishInstruction(text)
+	}
 	if e.Kind == store.KindTranscribe {
 		e.Result, _, llmErr = r.cleanUp(text, nil)
 		if r.useFallback(llmErr) && r.swapFallback(llmErr) {

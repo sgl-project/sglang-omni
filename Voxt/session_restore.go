@@ -63,11 +63,26 @@ func cardFromHistory(entries []store.Entry, conversation string) (answerCard, bo
 		return answerCard{}, false
 	}
 	hasRewrite := slices.ContainsFunc(turns, func(entry store.Entry) bool { return entry.Kind == store.KindRewrite })
+	byID := make(map[string]store.Entry, len(entries))
+	for _, entry := range entries {
+		byID[entry.ID] = entry
+	}
 	card := answerCard{open: true, conv: conversation, kind: store.KindTranslate}
 	for _, entry := range turns {
 		card.id, card.text, card.title, card.llmID = entry.ID, entry.Result, entry.Title, entry.LLMProvider
 		card.target = proto.App{BundleID: entry.AppBundle, Name: entry.AppName}
-		card.input = session.TextInput{Raw: entry.RawText, Selection: entry.SourceText, Typed: entry.TypedText}
+		spoken, replaces := entry.SpokenInstruction, entry.Replaces
+		for range entries {
+			if spoken || replaces == "" {
+				break
+			}
+			previous, ok := byID[replaces]
+			if !ok {
+				break
+			}
+			spoken, replaces = previous.SpokenInstruction, previous.Replaces
+		}
+		card.input = session.TextInput{Raw: entry.RawText, Selection: entry.SourceText, Typed: entry.TypedText, SpokenInstruction: spoken}
 		if !hasRewrite {
 			card.kind, card.lang = entry.Kind, entry.TargetLang
 			continue

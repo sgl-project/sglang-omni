@@ -156,6 +156,7 @@ func (r *run) write(raw, selection string) {
 	if kind == store.KindRewrite && raw == "" && r.typed != "" {
 		// Nothing said: the typed text is the instruction, in the request,
 		// the card's conversation and the history.
+		r.instructionSpoken = false
 		raw, r.typed = r.typed, ""
 		r.m.update(r, func(s *Snapshot) { s.Raw = raw })
 	}
@@ -188,6 +189,7 @@ func (r *run) write(raw, selection string) {
 	r.m.update(r, func(s *Snapshot) {
 		s.State, s.Selection, s.Card, s.CanSkip, s.Spoken = Composing, selection, o.card != "" && !r.req.Try, keepSpeech, raw
 		s.Typed = r.typed
+		s.SpokenInstruction = kind == store.KindRewrite && r.instructionSpoken
 		if kind == store.KindTranslate {
 			s.TargetLanguage = r.target
 		}
