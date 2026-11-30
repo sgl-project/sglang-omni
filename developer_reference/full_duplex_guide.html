@@ -838,19 +838,23 @@
 <td><p><code class="docutils literal notranslate"><span class="pre">false</span></code></p></td>
 <td><p>Compiles every decode graph batch size; adds minutes to startup</p></td>
 </tr>
-<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">sampling</span></code></p></td>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">stages.thinker/talker.engine.cuda_graph_backend_prefill</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">breakable</span></code> on NVIDIA GPUs, <code class="docutils literal notranslate"><span class="pre">disabled</span></code> on other devices</p></td>
+<td><p>Replays a prefill from the CUDA graphs that the server records at startup. The graphs cover prefills of up to 512 tokens, and a larger prefill runs eagerly. <code class="docutils literal notranslate"><span class="pre">disabled</span></code> runs every prefill eagerly</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">sampling</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">MiniCPMODuplexSampling</span></code> in <code class="docutils literal notranslate"><span class="pre">sglang_omni/models/minicpm_o/native_config.py</span></code></p></td>
 <td><p>Default sampling when a session does not set its own; <code class="docutils literal notranslate"><span class="pre">--sampling.&lt;field&gt;</span></code> changes one, such as <code class="docutils literal notranslate"><span class="pre">--sampling.temperature</span> <span class="pre">0.5</span></code></p></td>
 </tr>
-<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">vision</span></code></p></td>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">vision</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">MiniCPMODuplexVision</span></code> in the same file</p></td>
 <td><p>Camera-frame limits per unit (1 s of audio); <code class="docutils literal notranslate"><span class="pre">--vision.&lt;field&gt;</span></code> changes one, such as <code class="docutils literal notranslate"><span class="pre">--vision.max_frames_per_unit</span> <span class="pre">2</span></code></p></td>
 </tr>
-<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">window.sliding_window_mode</span></code></p></td>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">window.sliding_window_mode</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">basic</span></code></p></td>
 <td><p>The checkpoint’s <code class="docutils literal notranslate"><span class="pre">DuplexWindowConfig</span></code> mode: <code class="docutils literal notranslate"><span class="pre">basic</span></code> drops the oldest units of a long conversation; <code class="docutils literal notranslate"><span class="pre">off</span></code> keeps every unit and closes the session when its history fills</p></td>
 </tr>
-<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">window.basic_window_high_tokens</span></code> / <code class="docutils literal notranslate"><span class="pre">window.basic_window_low_tokens</span></code></p></td>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">window.basic_window_high_tokens</span></code> / <code class="docutils literal notranslate"><span class="pre">window.basic_window_low_tokens</span></code></p></td>
 <td><p>8000 / 6000</p></td>
 <td><p>History length that starts a drop, and the length the drop goes down to</p></td>
 </tr>
