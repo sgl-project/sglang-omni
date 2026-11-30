@@ -6,11 +6,13 @@ from __future__ import annotations
 import gc
 import logging
 from bisect import bisect_left
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING, NamedTuple, Protocol
 
 import torch
 
 from sglang_omni.models.moss_tts.sampler import DelayGraphBatch, DelaySamplingOutput
+from sglang_omni.platforms import current_platform
+from sglang_omni.platforms.device_graph import DeviceGraphPool, ReplayableGraph
 
 if TYPE_CHECKING:
     from sglang_omni.models.moss_tts.sglang_model import MossTTSDelaySGLangModel
@@ -22,6 +24,10 @@ logger = logging.getLogger(__name__)
 _MIN_CAPTURE_FREE_BYTES = 512 * 1024**2
 
 
+class SamplingStep(Protocol):
+    def __call__(self) -> DelaySamplingOutput: ...
+
+
 class StaticSamplingInputs(NamedTuple):
     control_logits: torch.Tensor
     audio_logits: torch.Tensor
@@ -29,10 +35,13 @@ class StaticSamplingInputs(NamedTuple):
     seeds: torch.Tensor
     generation_steps: torch.Tensor
     audio_sample_output: torch.Tensor
+    # Row indices the full-vocabulary text draw reads; only the mixed runner
+    # compacts it, but the buffer is shared so capture can stage any width.
+    text_rows: torch.Tensor
 
 
 class CapturedSamplingGraph(NamedTuple):
-    graph: torch.cuda.CUDAGraph
+    graph: ReplayableGraph
     rows: torch.Tensor
     next_delay_state: torch.Tensor
 
@@ -67,13 +76,16 @@ class MossTTSDelaySamplingCudaGraphRunner:
         else:
             pass
         self.model = model
+        self.device_module = torch.npu if model.device.type == "npu" else torch.cuda
+        self.graph_backend = current_platform.get_device_graph_backend(model.device)
         self.capture_bs = tuple(int(batch_size) for batch_size in capture_bs)
         self.disable_padding = bool(disable_padding)
         self.graphs: dict[int, CapturedSamplingGraph] = {}
+        self.compacted_graphs: dict[int, dict[int, CapturedSamplingGraph]] = {}
         self.inputs: StaticSamplingInputs | None = None
-        self.graph_pool = None
-        self.warmup_stream: torch.cuda.Stream | None = None
-        self.capture_stream: torch.cuda.Stream | None = None
+        self.graph_pool: DeviceGraphPool | None = None
+        self.warmup_stream: torch.Stream | None = None
+        self.capture_stream: torch.Stream | None = None
 
     @classmethod
     def capture(
@@ -90,16 +102,15 @@ class MossTTSDelaySamplingCudaGraphRunner:
         )
         capture_failed = False
         try:
-            with torch.cuda.device(model.device):
-                torch.cuda.synchronize()
+            with runner.device_module.device(model.device):
+                runner.device_module.synchronize()
                 runner.capture_all()
         except Exception as exc:
             capture_failed = True
             failure = "OOM" if runner.is_cuda_oom(exc) else "failure"
             logger.exception(
-                "MOSS-TTS Delay sampling CUDA graph initialization %s; "
-                "discarding partial graphs and using eager sampling",
-                failure,
+                f"MOSS-TTS Delay sampling graph initialization {failure} "
+                f"on {model.device}; discarding partial graphs"
             )
         # note (Zhang Yiyang): Clear outside the active exception scope so its
         # traceback cannot retain failed-capture tensors while empty_cache runs.
@@ -108,8 +119,8 @@ class MossTTSDelaySamplingCudaGraphRunner:
                 runner.clear()
             except Exception:
                 logger.exception(
-                    "Failed to release MOSS-TTS Delay sampling CUDA graph "
-                    "resources after capture failure"
+                    f"Failed to release MOSS-TTS Delay sampling graph resources "
+                    f"on {model.device} after capture failure"
                 )
         else:
             pass
@@ -124,14 +135,13 @@ class MossTTSDelaySamplingCudaGraphRunner:
         self.inputs = self.make_static_inputs(buckets[-1])
 
         for bucket in reversed(buckets):
-            free_bytes, _ = torch.cuda.mem_get_info(self.model.device)
+            free_bytes, _ = self.device_module.mem_get_info(self.model.device)
             if free_bytes < _MIN_CAPTURE_FREE_BYTES:
                 logger.warning(
-                    "MOSS-TTS Delay sampling CUDA graph capture stopped: free "
-                    "VRAM %.2f GiB is below %.2f GiB headroom; discarding "
-                    "partial graphs and using eager sampling",
-                    free_bytes / 1024**3,
-                    _MIN_CAPTURE_FREE_BYTES / 1024**3,
+                    f"MOSS-TTS Delay sampling graph capture stopped on {self.model.device}: "
+                    f"free device memory {free_bytes / 1024**3:.2f} GiB is below "
+                    f"{_MIN_CAPTURE_FREE_BYTES / 1024**3:.2f} GiB headroom; "
+                    "discarding partial graphs"
                 )
                 self.clear()
                 return
@@ -141,25 +151,23 @@ class MossTTSDelaySamplingCudaGraphRunner:
             try:
                 self.graphs[bucket] = self.capture_bucket(bucket)
                 logger.info(
-                    "Captured MOSS-TTS Delay sampling CUDA graph backbone_bucket=%s",
-                    bucket,
+                    f"Captured MOSS-TTS Delay sampling graph device={self.model.device} "
+                    f"backbone_bucket={bucket}"
                 )
             except Exception as exc:
                 self.graphs.pop(bucket, None)
                 if self.is_cuda_oom(exc):
                     logger.exception(
-                        "MOSS-TTS Delay sampling CUDA graph OOM for "
-                        "backbone_bucket=%s; discarding partial graphs",
-                        bucket,
+                        f"MOSS-TTS Delay sampling graph OOM on {self.model.device} "
+                        f"for backbone_bucket={bucket}; discarding partial graphs"
                     )
                     self.clear()
                     return
                 else:
                     pass
                 logger.exception(
-                    "Failed to capture MOSS-TTS Delay sampling CUDA graph "
-                    "backbone_bucket=%s; that bucket will use eager",
-                    bucket,
+                    f"Failed to capture MOSS-TTS Delay sampling graph "
+                    f"on {self.model.device} for backbone_bucket={bucket}"
                 )
 
     @staticmethod
@@ -171,12 +179,13 @@ class MossTTSDelaySamplingCudaGraphRunner:
 
     def clear(self) -> None:
         self.graphs.clear()
+        self.compacted_graphs.clear()
         self.inputs = None
         self.graph_pool = None
         self.warmup_stream = None
         self.capture_stream = None
         gc.collect()
-        if self.model.device.type in ("cuda", "musa"):
+        if self.model.device.type in ("cuda", "musa", "npu"):
             device_module = torch.get_device_module(self.model.device)
             if device_module.is_available():
                 with device_module.device(self.model.device):
@@ -221,6 +230,7 @@ class MossTTSDelaySamplingCudaGraphRunner:
                 device=device,
                 dtype=torch.long,
             ),
+            text_rows=torch.zeros(max_bs, device=device, dtype=torch.long),
         )
 
     def require_inputs(self) -> StaticSamplingInputs:
@@ -251,44 +261,54 @@ class MossTTSDelaySamplingCudaGraphRunner:
         self,
         bucket: int,
     ) -> CapturedSamplingGraph:
+        return self.capture_callable(lambda: self.run_static(bucket))
+
+    def capture_callable(
+        self,
+        step: SamplingStep,
+    ) -> CapturedSamplingGraph:
         device = self.model.device
+        graph_backend = self.graph_backend
+        assert graph_backend is not None
         if self.warmup_stream is None:
-            self.warmup_stream = torch.cuda.Stream(device=device)
+            self.warmup_stream = self.device_module.Stream(device=device)
         else:
             pass
         warmup_stream = self.warmup_stream
-        warmup_stream.wait_stream(torch.cuda.current_stream(device))
-        with torch.cuda.stream(warmup_stream):
+        warmup_stream.wait_stream(self.device_module.current_stream(device))
+        with self.device_module.stream(warmup_stream):
             for _ in range(2):
-                self.run_static(bucket)
-        torch.cuda.current_stream(device).wait_stream(warmup_stream)
-        torch.cuda.synchronize(device)
+                step()
+        self.device_module.current_stream(device).wait_stream(warmup_stream)
+        self.device_module.synchronize(device)
 
         if self.graph_pool is None:
-            self.graph_pool = torch.cuda.graph_pool_handle()
+            self.graph_pool = graph_backend.graph_pool_handle()
         else:
             pass
         if self.capture_stream is None:
-            self.capture_stream = torch.cuda.Stream(device=device)
+            self.capture_stream = self.device_module.Stream(device=device)
         else:
             pass
         capture_stream = self.capture_stream
-        capture_stream.wait_stream(torch.cuda.current_stream(device))
-        graph = torch.cuda.CUDAGraph()
-        with torch.cuda.stream(capture_stream):
-            with torch.cuda.graph(
-                graph,
+        capture_stream.wait_stream(self.device_module.current_stream(device))
+        with self.device_module.stream(capture_stream):
+            with graph_backend.capture(
                 pool=self.graph_pool,
                 stream=capture_stream,
-                capture_error_mode="thread_local",
-            ):
-                output = self.run_static(bucket)
-        torch.cuda.current_stream(device).wait_stream(capture_stream)
+                thread_local_errors=True,
+            ) as graph:
+                output = step()
+        self.device_module.current_stream(device).wait_stream(capture_stream)
         return CapturedSamplingGraph(
             graph=graph,
             rows=output.rows,
             next_delay_state=output.next_delay_state,
         )
+
+    def free_memory_bytes(self) -> int:
+        free_bytes, _ = self.device_module.mem_get_info(self.model.device)
+        return int(free_bytes)
 
     def canonical_bucket(self, batch_size: int) -> int | None:
         index = bisect_left(self.capture_bs, int(batch_size))
@@ -314,14 +334,7 @@ class MossTTSDelaySamplingCudaGraphRunner:
         key = self.graph_key(batch_size)
         return key is not None and key in self.graphs
 
-    @torch.no_grad()
-    def replay(
-        self,
-        control_logits: torch.Tensor,
-        audio_logits: torch.Tensor,
-        batch: DelayGraphBatch,
-    ) -> DelaySamplingOutput:
-        batch_size = int(control_logits.shape[0])
+    def require_full_graph(self, batch_size: int) -> tuple[int, int]:
         bucket = self.canonical_bucket(batch_size)
         key = self.graph_key(batch_size)
         if key is None or key not in self.graphs:
@@ -331,21 +344,21 @@ class MossTTSDelaySamplingCudaGraphRunner:
             )
         else:
             pass
+        bucket = int(bucket)
+        return int(key), bucket
 
-        inputs = self.require_inputs()
+    @staticmethod
+    def validate_audio_rows(
+        inputs: StaticSamplingInputs,
+        audio_logits: torch.Tensor,
+        batch: DelayGraphBatch,
+        batch_size: int,
+    ) -> None:
         expected_audio_shape = (
             batch_size,
             int(inputs.audio_logits.shape[1]),
             int(inputs.audio_logits.shape[2]),
         )
-        expected_control_shape = (batch_size, int(inputs.control_logits.shape[1]))
-        if tuple(control_logits.shape) != expected_control_shape:
-            raise RuntimeError(
-                "MOSS-TTS Delay sampling graph control-logits shape mismatch: "
-                f"got {tuple(control_logits.shape)}, expected {expected_control_shape}"
-            )
-        else:
-            pass
         if tuple(audio_logits.shape) != expected_audio_shape:
             raise RuntimeError(
                 "MOSS-TTS Delay sampling graph audio-logits shape mismatch: "
@@ -358,20 +371,51 @@ class MossTTSDelaySamplingCudaGraphRunner:
         else:
             pass
 
-        inputs.control_logits[:batch_size].copy_(control_logits)
+    @staticmethod
+    def stage_audio_rows(
+        inputs: StaticSamplingInputs,
+        audio_logits: torch.Tensor,
+        batch: DelayGraphBatch,
+        batch_size: int,
+        bucket: int,
+    ) -> None:
         inputs.audio_logits[:batch_size].copy_(audio_logits)
         inputs.delay_state[:batch_size].copy_(batch.delay_state)
         inputs.seeds[:batch_size].copy_(batch.seeds)
         inputs.generation_steps[:batch_size].copy_(batch.generation_steps)
-        assert bucket is not None
         if batch_size < bucket:
-            inputs.control_logits[batch_size:bucket].zero_()
             inputs.audio_logits[batch_size:bucket].zero_()
             inputs.delay_state[batch_size:bucket].zero_()
             inputs.seeds[batch_size:bucket].zero_()
             inputs.generation_steps[batch_size:bucket].zero_()
         else:
             pass
+
+    @torch.no_grad()
+    def replay(
+        self,
+        control_logits: torch.Tensor,
+        audio_logits: torch.Tensor,
+        batch: DelayGraphBatch,
+    ) -> DelaySamplingOutput:
+        batch_size = int(control_logits.shape[0])
+        key, bucket = self.require_full_graph(batch_size)
+        inputs = self.require_inputs()
+        expected_control_shape = (batch_size, int(inputs.control_logits.shape[1]))
+        if tuple(control_logits.shape) != expected_control_shape:
+            raise RuntimeError(
+                "MOSS-TTS Delay sampling graph control-logits shape mismatch: "
+                f"got {tuple(control_logits.shape)}, expected {expected_control_shape}"
+            )
+        else:
+            pass
+        self.validate_audio_rows(inputs, audio_logits, batch, batch_size)
+        inputs.control_logits[:batch_size].copy_(control_logits)
+        if batch_size < bucket:
+            inputs.control_logits[batch_size:bucket].zero_()
+        else:
+            pass
+        self.stage_audio_rows(inputs, audio_logits, batch, batch_size, bucket)
 
         captured = self.graphs[key]
         captured.graph.replay()
@@ -382,23 +426,195 @@ class MossTTSDelaySamplingCudaGraphRunner:
 
 
 class MossTTSDelayMixedSamplingCudaGraphRunner(MossTTSDelaySamplingCudaGraphRunner):
-    """Sampling graphs for batches that sample the full text vocabulary."""
+    """Sampling graphs for batches that sample the full text vocabulary.
+
+    Besides the full-width graph per backbone bucket, this runner captures
+    narrower text-draw graphs so a step that only has a few live text rows does
+    not pay for the whole bucket's ``[rows, text_vocab]`` Hash32/FP64 draw. Every
+    width samples exactly the rows the caller names in ``text_rows``; rows
+    outside that set are FSM-fixed by the Delay countdown and never read the
+    drawn token.
+    """
+
+    TEXT_ROW_BUCKETS = (1, 2, 4, 8, 16)
 
     def control_logit_columns(self) -> int:
         return int(self.model.config.vocab_size_list[0])
 
+    def compacted_text_buckets(self, bucket: int) -> tuple[int, ...]:
+        return tuple(size for size in self.TEXT_ROW_BUCKETS if size < bucket)
+
     def run_static(
         self,
         bucket: int,
+        text_bucket: int | None = None,
     ) -> DelaySamplingOutput:
         inputs = self.require_inputs()
+        width = bucket if text_bucket is None else int(text_bucket)
         batch = DelayGraphBatch(
             delay_state=inputs.delay_state[:bucket],
             seeds=inputs.seeds[:bucket],
             generation_steps=inputs.generation_steps[:bucket],
         )
+        text_rows = None if text_bucket is None else inputs.text_rows[:width]
         return self.model.sample_mixed_fixed_shape(
-            inputs.control_logits[:bucket],
+            inputs.control_logits[:width],
             inputs.audio_logits[:bucket],
             batch,
+            text_rows=text_rows,
+        )
+
+    def capture_all(self) -> None:
+        super().capture_all()
+        if not self.graphs:
+            return
+        else:
+            pass
+        for bucket in self.capture_buckets:
+            if bucket not in self.graphs:
+                continue
+            else:
+                pass
+            widths = self.compacted_text_buckets(bucket)
+            if not widths:
+                continue
+            else:
+                pass
+            for width in widths:
+                if self.free_memory_bytes() < _MIN_CAPTURE_FREE_BYTES:
+                    logger.warning(
+                        "MOSS-TTS compacted text-draw graph capture stopped on "
+                        f"{self.model.device}: free device memory is below the "
+                        f"{_MIN_CAPTURE_FREE_BYTES / 1024**3:.2f} GiB headroom; "
+                        "using captured widths or the full-width graph"
+                    )
+                    return
+                else:
+                    pass
+                try:
+                    captured_graph = self.capture_callable(
+                        lambda b=bucket, w=width: self.run_static(b, w)
+                    )
+                except Exception as exc:
+                    if self.is_cuda_oom(exc):
+                        logger.exception(
+                            "Stopping optional MOSS-TTS graph capture after OOM "
+                            "on %s for backbone_bucket=%s text_bucket=%s",
+                            self.model.device,
+                            bucket,
+                            width,
+                        )
+                        return
+                    else:
+                        pass
+                    logger.exception(
+                        "Failed to capture MOSS-TTS compacted text-draw graph "
+                        "on %s for backbone_bucket=%s text_bucket=%s",
+                        self.model.device,
+                        bucket,
+                        width,
+                    )
+                else:
+                    self.compacted_graphs.setdefault(bucket, {})[width] = captured_graph
+            if bucket in self.compacted_graphs:
+                logger.info(
+                    "Captured MOSS-TTS compacted text-draw graphs "
+                    f"device={self.model.device} backbone_bucket={bucket} "
+                    f"text_buckets={sorted(self.compacted_graphs[bucket])}"
+                )
+            else:
+                pass
+
+    def compacted_text_width(self, bucket: int, text_count: int) -> int | None:
+        captured = self.compacted_graphs.get(bucket)
+        if not captured:
+            return None
+        else:
+            pass
+        for width in sorted(captured):
+            if width >= int(text_count):
+                return width
+            else:
+                pass
+        return None
+
+    @torch.no_grad()
+    def replay(
+        self,
+        control_logits: torch.Tensor,
+        audio_logits: torch.Tensor,
+        batch: DelayGraphBatch,
+        *,
+        text_rows: torch.Tensor | None = None,
+    ) -> DelaySamplingOutput:
+        batch_size = int(audio_logits.shape[0])
+        key, bucket = self.require_full_graph(batch_size)
+        inputs = self.require_inputs()
+        expected_columns = int(inputs.control_logits.shape[1])
+        if int(control_logits.shape[0]) != batch_size:
+            raise RuntimeError(
+                "MOSS-TTS mixed sampling graph expects full text logits; "
+                f"got {int(control_logits.shape[0])} rows for batch {batch_size}"
+            )
+        else:
+            pass
+        if int(control_logits.shape[1]) != expected_columns:
+            raise RuntimeError(
+                "MOSS-TTS mixed sampling graph control-logits width mismatch: "
+                f"got {int(control_logits.shape[1])}, expected {expected_columns}"
+            )
+        else:
+            pass
+        self.validate_audio_rows(inputs, audio_logits, batch, batch_size)
+
+        if text_rows is not None:
+            text_rows = text_rows.to(torch.long).reshape(-1)
+            text_count = int(text_rows.numel())
+            if text_count < 1 or text_count > batch_size:
+                raise RuntimeError(
+                    "MOSS-TTS mixed sampling graph text_rows must cover "
+                    f"1..{batch_size} rows, got {text_count}"
+                )
+            else:
+                pass
+            width = self.compacted_text_width(bucket, text_count)
+        else:
+            width = None
+
+        self.stage_audio_rows(inputs, audio_logits, batch, batch_size, bucket)
+        if width is None:
+            # Full-width graph: the sampler draws text for every bucket row, so
+            # ``text_rows`` is ignored and only the control logits are staged.
+            inputs.control_logits[:batch_size].copy_(control_logits)
+            if batch_size < bucket:
+                inputs.control_logits[batch_size:bucket].zero_()
+            else:
+                pass
+            captured = self.graphs[key]
+        else:
+            # Compacted graph: gather the live text rows, then repeat the first
+            # one into the padding slots (same state/seed/logits, so the same
+            # token lands on a duplicate index that ``index_copy_`` overwrites).
+            text_count = int(text_rows.numel())
+            torch.index_select(
+                control_logits,
+                0,
+                text_rows,
+                out=inputs.control_logits[:text_count],
+            )
+            inputs.text_rows[:text_count].copy_(text_rows)
+            if text_count < width:
+                pad = width - text_count
+                inputs.control_logits[text_count:width].copy_(
+                    inputs.control_logits[:1].expand(pad, -1)
+                )
+                inputs.text_rows[text_count:width].copy_(text_rows[:1].expand(pad))
+            else:
+                pass
+            captured = self.compacted_graphs[bucket][width]
+
+        captured.graph.replay()
+        return DelaySamplingOutput(
+            rows=captured.rows[:batch_size],
+            next_delay_state=captured.next_delay_state[:batch_size],
         )

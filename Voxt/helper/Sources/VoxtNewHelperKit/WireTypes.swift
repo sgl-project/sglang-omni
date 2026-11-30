@@ -64,16 +64,25 @@ public struct LogParams: Codable, Sendable {
 public enum PermissionName {
     public static let microphone = "microphone"
     public static let accessibility = "accessibility"
+    public static let speechRecognition = "speechRecognition"
+    public static let screenRecording = "screenRecording"
+    public static let systemAudio = "systemAudio"
 }
 
 public struct PermissionsResult: Codable, Sendable {
     /// granted, denied, notDetermined, restricted.
     public var microphone: String
     public var accessibility: Bool
+    /// As microphone; nil from a helper without it (Go's omitempty).
+    public var speechRecognition: String?
+    /// Screen Recording (screen.window); nil while not allowed (Go's omitempty).
+    public var screenRecording: Bool?
 
-    public init(microphone: String, accessibility: Bool) {
+    public init(microphone: String, accessibility: Bool, speechRecognition: String, screenRecording: Bool = false) {
         self.microphone = microphone
         self.accessibility = accessibility
+        self.speechRecognition = speechRecognition
+        self.screenRecording = screenRecording ? true : nil
     }
 }
 
@@ -168,12 +177,17 @@ public struct PCMParams: Codable, Sendable {
     public var offset: Int
     /// Mono PCM16 little endian; base64 on the wire.
     public var data: Data
+    /// When the frame's first sample was in the air (the device's time stamp
+    /// less its latency, or plus it for the system tap), in ms of the host
+    /// clock every capture shares; nil for the test-only file inputs.
+    public var hostMs: Double?
 
-    public init(job: String, seq: Int, offset: Int, data: Data) {
+    public init(job: String, seq: Int, offset: Int, data: Data, hostMs: Double? = nil) {
         self.job = job
         self.seq = seq
         self.offset = offset
         self.data = data
+        self.hostMs = hostMs
     }
 }
 
@@ -182,12 +196,15 @@ public struct RestartedParams: Codable, Sendable {
     public var reason: String
     public var attempt: Int
     public var device: String
+    /// The device's name; nil for capture.system, which never names the output.
+    public var deviceName: String?
 
-    public init(job: String, reason: String, attempt: Int, device: String) {
+    public init(job: String, reason: String, attempt: Int, device: String, deviceName: String? = nil) {
         self.job = job
         self.reason = reason
         self.attempt = attempt
         self.device = device
+        self.deviceName = deviceName
     }
 }
 
@@ -239,6 +256,8 @@ public struct CaptureStopResult: Codable, Sendable {
 public typealias HotkeyBinding = Binding
 
 public struct HotkeyConfigureParams: Codable, Sendable {
+    /// Newer requests supersede older ones, including after a client timeout.
+    public var sequence: UInt64?
     public var bindings: [HotkeyBinding]
     public var doubleTapMs: Double?
     public var longPressMs: Double?
@@ -249,9 +268,15 @@ public struct HotkeyConfigureParams: Codable, Sendable {
     /// behavior a tap). Absent: nothing cancels. Never judged while
     /// inactive, so its keys reach the app in front.
     public var cancel: HotkeyBinding?
+    /// The configuration's number: the app counts up per hotkey.configure.
+    /// The helper applies a configuration only above the one in effect
+    /// (requests can land out of order) and reports it on every
+    /// hotkey.event. Nil: no generation (an old app).
+    public var generation: Int?
 
-    public init(bindings: [HotkeyBinding], doubleTapMs: Double? = nil, longPressMs: Double? = nil, tapMaxMs: Double? = nil,
-                swallowFn: Bool? = nil, active: Bool? = nil, cancel: HotkeyBinding? = nil) {
+    public init(sequence: UInt64? = nil, bindings: [HotkeyBinding], doubleTapMs: Double? = nil, longPressMs: Double? = nil, tapMaxMs: Double? = nil,
+                swallowFn: Bool? = nil, active: Bool? = nil, cancel: HotkeyBinding? = nil, generation: Int? = nil) {
+        self.sequence = sequence
         self.bindings = bindings
         self.doubleTapMs = doubleTapMs
         self.longPressMs = longPressMs
@@ -259,6 +284,7 @@ public struct HotkeyConfigureParams: Codable, Sendable {
         self.swallowFn = swallowFn
         self.active = active
         self.cancel = cancel
+        self.generation = generation
     }
 }
 
@@ -285,6 +311,16 @@ public struct HotkeyStatus: Codable, Sendable {
     }
 }
 
+public struct HotkeyRecordParams: Codable, Sendable {
+    public var timeoutSeconds: Double?
+    public init(timeoutSeconds: Double? = nil) { self.timeoutSeconds = timeoutSeconds }
+}
+
+public struct HotkeyRecordResult: Codable, Sendable {
+    public var keys: String
+    public init(keys: String) { self.keys = keys }
+}
+
 public struct HotkeyEventParams: Codable, Sendable {
     public var binding: String
     public var phase: Phase
@@ -292,15 +328,20 @@ public struct HotkeyEventParams: Codable, Sendable {
     public var heldMs: Double?
     public var t: Double
     public var front: App?
+    /// The configuration (HotkeyConfigureParams.generation) the event was
+    /// decided under; the app drops events of a configuration it has
+    /// since replaced. Nil: no generation (an old helper).
+    public var generation: Int?
 
     /// The recognizer's event, with heldMs to 0.1 ms and t to 1 µs.
-    public init(_ e: HotkeyEvent, front: App?) {
+    public init(_ e: HotkeyEvent, front: App?, generation: Int? = nil) {
         binding = e.binding
         phase = e.phase
         behavior = e.behavior
         heldMs = e.heldMs.map { ($0 * 10).rounded() / 10 }
         t = (e.t * 1000).rounded() / 1000
         self.front = front
+        self.generation = generation
     }
 }
 
@@ -358,6 +399,12 @@ public struct FocusResult: Codable, Sendable {
 public struct SelectionParams: Codable, Sendable {
     public var allowCopy: Bool?
     public var copyTimeoutMs: Int?
+    /// A caret-only reading waits out a settle for a selection made with
+    /// ⌘A in the shortcut's motion (#4467), a reading every caretPollMs.
+    public var caretSettleMs: Int?
+    public var caretPollMs: Int?
+    /// The ⌘C waits this long for the shortcut's held modifiers to lift (#3835).
+    public var modifierWaitMs: Int?
 }
 
 public enum SelectionVia {
@@ -370,12 +417,15 @@ public enum SelectionVia {
 
 public struct SelectionResult: Codable, Sendable {
     public var text: String?
+    /// The JPEG from the image the copy fallback captured before restoring the old clipboard.
+    public var image: Data?
     public var via: String
     public var ms: Double
     public var steps: [String]?
 
-    public init(text: String?, via: String, ms: Double, steps: [String]) {
+    public init(text: String?, image: Data? = nil, via: String, ms: Double, steps: [String]) {
         self.text = text?.isEmpty == true ? nil : text
+        self.image = image
         self.via = via
         self.ms = ms
         self.steps = steps.isEmpty ? nil : steps
@@ -461,6 +511,39 @@ public struct FieldState: Codable, Sendable, Equatable {
         self.selection = selection
         self.marker = marker
     }
+}
+
+/// A range (UTF-16) of the focused element's text in app pid (TextRead).
+public struct ReadParams: Codable, Sendable {
+    public var pid: Int
+    public var range: TextRange
+}
+
+public struct ReadResult: Codable, Sendable, Equatable {
+    public var text: String?
+    /// What text covers, after clamping and widening.
+    public var range: TextRange
+    /// The whole value's UTF-16 units.
+    public var length: Int
+    /// The focused element's identity (CFHash).
+    public var element: Int
+    public var error: String?
+
+    public init(text: String = "", range: TextRange = TextRange(location: 0, length: 0), length: Int = 0, element: Int = 0, error: String? = nil) {
+        self.text = text.isEmpty ? nil : text
+        self.range = range
+        self.length = length
+        self.element = element
+        self.error = error
+    }
+}
+
+/// Why a textio.read read nothing.
+public enum ReadError {
+    public static let notFront = "not front"
+    public static let noFocus = "no focus"
+    public static let secure = "secure"
+    public static let unreadable = "unreadable"
 }
 
 // MARK: browser.url
@@ -575,6 +658,52 @@ public struct AppIcon: Codable, Sendable, Equatable {
     }
 }
 
+// MARK: screen.window
+
+public struct ScreenWindowParams: Codable, Sendable {
+    public var pid: Int
+    /// The picture's longer side in pixels: screenMaxSide when nil or 0, at most screenMaxSide.
+    public var maxSide: Int?
+
+    public init(pid: Int, maxSide: Int? = nil) {
+        self.pid = pid
+        self.maxSide = maxSide
+    }
+}
+
+public struct ScreenWindowResult: Codable, Sendable {
+    /// A JPEG; base64 on the wire. nil: the app has no window on screen.
+    public var jpeg: Data?
+    public init(jpeg: Data? = nil) { self.jpeg = jpeg }
+}
+
+public let screenMaxSide = 1600
+
+/// The longer side screen.window draws for a request's maxSide.
+public func screenSide(_ maxSide: Int?) -> Int {
+    guard let n = maxSide, n > 0 else { return screenMaxSide }
+    return min(n, screenMaxSide)
+}
+
+// MARK: clipboard.image
+
+public struct ClipboardImageParams: Codable, Sendable {
+    /// The picture's longer side in pixels: screenMaxSide when nil or 0, at most screenMaxSide.
+    public var maxSide: Int?
+    public init(maxSide: Int? = nil) { self.maxSide = maxSide }
+}
+
+public struct ClipboardImageResult: Codable, Sendable {
+    /// A JPEG; base64 on the wire. nil: the clipboard holds no picture to send.
+    public var jpeg: Data?
+    /// True only when a source byte or pixel limit rejected the picture.
+    public var tooLarge: Bool?
+    public init(jpeg: Data? = nil, tooLarge: Bool? = nil) {
+        self.jpeg = jpeg
+        self.tooLarge = tooLarge
+    }
+}
+
 // MARK: output.*
 
 /// An output device; uid is its identity (the id may change).
@@ -676,17 +805,27 @@ public enum WireTypes {
         case Method.permissionsRequest: PermissionsRequestParams.self
         case Method.captureStart: CaptureParams.self
         case Method.captureStop: CaptureStopParams.self
+        case Method.captureSystem: SystemParams.self
         case Method.hotkeyConfigure: HotkeyConfigureParams.self
+        case Method.hotkeyRecord: HotkeyRecordParams.self
+        case Method.hotkeyCancelRecord: Empty.self
         case Method.textSelection: SelectionParams.self
         case Method.textPaste: PasteParams.self
+        case Method.textRead: ReadParams.self
         case Method.browserURL: BrowserURLParams.self
         case Method.appList: AppListParams.self
         case Method.appConfigure: AppConfigureParams.self
         case Method.appIcons: AppIconsParams.self
+        case Method.screenWindow: ScreenWindowParams.self
+        case Method.clipboardImage: ClipboardImageParams.self
         case Method.outputWatch: OutputWatchParams.self
         case Method.outputMute: OutputMuteParams.self
         case Method.outputRelease: OutputReleaseParams.self
         case Method.outputRecover: OutputRecoverParams.self
+        case Method.speechRecognize: SpeechParams.self
+        case Method.speechAudio: SpeechAudioParams.self
+        case Method.speechStarted: SpeechStartedParams.self
+        case Method.speechPartial: SpeechPartialParams.self
         case Method.outputChanged: OutputState.self
         case Method.outputReleased: OutputReleasedParams.self
         case Method.captureStarted: CaptureStartedParams.self
@@ -705,24 +844,30 @@ public enum WireTypes {
     public static func result(_ method: String) -> (Codable & Sendable).Type? {
         switch method {
         case Method.hello: HelloResult.self
-        case Method.shutdown, Method.appConfigure: Empty.self
+        case Method.shutdown, Method.appConfigure, Method.speechAudio: Empty.self
         case Method.jobCancel: CancelResult.self
         case Method.permissionsStatus, Method.permissionsRequest: PermissionsResult.self
         case Method.captureDevices: DevicesResult.self
-        case Method.captureStart: CaptureResult.self
+        case Method.captureStart, Method.captureSystem: CaptureResult.self
         case Method.captureStop: CaptureStopResult.self
         case Method.hotkeyConfigure, Method.hotkeyStatus: HotkeyStatus.self
+        case Method.hotkeyRecord: HotkeyRecordResult.self
+        case Method.hotkeyCancelRecord: Empty.self
         case Method.appFrontmost: App.self
         case Method.textFocus: FocusResult.self
         case Method.textSelection: SelectionResult.self
         case Method.textPaste: PasteResult.self
+        case Method.textRead: ReadResult.self
         case Method.browserURL: BrowserURLResult.self
         case Method.appList: AppListResult.self
         case Method.appIcons: AppIconsResult.self
+        case Method.screenWindow: ScreenWindowResult.self
+        case Method.clipboardImage: ClipboardImageResult.self
         case Method.outputWatch: OutputState.self
         case Method.outputMute: OutputMuteResult.self
         case Method.outputRelease: OutputReleaseResult.self
         case Method.outputRecover: OutputRecoverResult.self
+        case Method.speechRecognize: SpeechResult.self
         default: nil
         }
     }
