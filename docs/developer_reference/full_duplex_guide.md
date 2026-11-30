@@ -65,8 +65,9 @@ sgl-omni config resolve --model-path openbmb/MiniCPM-o-4_5 --variant session
 | `batch_sessions` | `true` | Perception and speech handle the ready second of every conversation in one call. `false` gives each conversation's second a call of its own, one call at a time; `max_sessions`, memory and startup stay the same, and the thinker and talker still batch conversations |
 | `reference_audio` | checkpoint default | Voice used when a session sends no reference |
 | `speech_state_bytes_per_session` | 2 GiB | Memory the speech stage may hold per conversation. A conversation that needs more is closed and the others keep running |
-| `speech.dtype` | `float32` | Precision of the voice decoder's flow model: `float32`, `float16` or `bfloat16`; the lower precisions change the voice slightly |
-| `speech.enable_dit_torch_compile` | `false` | Compile the voice decoder's flow model with `torch.compile` while the server starts; CUDA only |
+| `speech.dtype` | `float32` | Precision of the voice decoder's flow model: `float32`, `float16` or `bfloat16`. In one fixed-stream replay of a 5.2 s clip's codec tokens, `float16` and `bfloat16` waveforms stayed within the vocoder's own run-to-run noise (peak-normalized RMSE 0.25–0.27, against 0.23 for a repeated `float32` run) with identical durations; treat the choice as a memory and latency trade and re-check on your own audio |
+| `speech.enable_dit_torch_compile` | `false` | Compile the voice decoder's flow model with `torch.compile` while the server starts; CUDA only. About 11% faster steady chunk decode in that replay |
+| `speech.enable_hift_torch_compile` | `false` | Compile the vocoder's HiFT body with `torch.compile`; CUDA only. The two compile switches can be enabled together; see the note below the table |
 | `speech.n_timesteps` | 5 | Flow-matching steps per audio chunk; fewer steps decode faster at some cost in voice quality |
 | `speech.enable_chunk_cuda_graph` | `true` | Replay the voice decoder's flow from the CUDA graphs described below; `false` decodes every chunk eagerly and skips their capture at startup |
 | `speech.gather_window_ms` | 22.5 | How long an idle speech stage waits for the other conversations' next second so it can decode them together; the wait ends once every open conversation has one. `0` decodes what is ready |
@@ -78,6 +79,8 @@ sgl-omni config resolve --model-path openbmb/MiniCPM-o-4_5 --variant session
 | `window.basic_window_high_tokens` / `window.basic_window_low_tokens` | 8000 / 6000 | History length that starts a drop, and the length the drop goes down to |
 
 While the server starts, the speech stage records the voice decoder as CUDA graphs for up to 8 conversations decoded together, or `max_sessions` if lower; the graphs hold GPU memory and add to startup time, and a voice whose reference audio is longer than the default voice's is decoded without them. `speech.enable_chunk_cuda_graph: false` turns them off.
+
+The two `torch.compile` switches can be enabled together. The compiled DiT blocks feed the streaming chunk shapes to the compiled HiFT body as distinct mel signatures, which exhausts torch's default dynamo cache limit of 8 and hard-fails the first ragged chunk; the speech stage therefore raises the limit to 64 process-wide for this combination, and a fixed-stream replay of the same codec tokens then decodes about 18% faster than eager `float32`, with the waveform within the vocoder's run-to-run noise. The single-compile paths never reach the default limit.
 
 Speech settings also accept dotted CLI flags, such as `--speech.dtype float16 --speech.n_timesteps 10`. Stage settings use `--speech.factory.<field>` or `--speech.process`. The automatic thinker KV budget follows `thinker.engine.dtype` and `thinker.engine.kv_cache_dtype`; block-quantized KV caches require an explicit `thinker.engine.kv_cache_bytes` budget.
 
