@@ -130,7 +130,10 @@ class CoordinatorAdapter(InteractionAdapter):
         assert self.session_identity is not None and self.output_sink is not None
         try:
             async for output in self.client.session_outputs(self.session_identity):
-                if (output.modality, output.format) in self.plugin_outputs:
+                if (
+                    output.kind == "data"
+                    and (output.modality, output.format) in self.plugin_outputs
+                ):
                     # Note (Junnan Li): A node downstream of the input node publishes after the unit's input_done, under the latest input's seq; its chunks are not the unit's reply.
                     await self.output_sink(PluginChunk.from_output(output, None))
                 elif (

@@ -189,18 +189,14 @@ async def test_a_control_edge_delivers_the_event_as_a_control_operation(tmp_path
         received = await collect(outputs, 1)
         assert [item.kind for item in received] == ["input_done"]
         await wait_until(
-            lambda: (
-                ("control", "right", f"{identity.id}:right", "interrupt")
-                in event_log(events)
-            )
+            lambda: ("control", "right", f"{identity.id}:right", "interrupt")
+            in event_log(events)
         )
         event = TimedChunk("control", 0, 0, 0, {"type": "interrupt"}, "session")
         await coordinator.control_session(identity, event)
         await wait_until(
-            lambda: (
-                ("control", "right", f"{identity.id}:right", "interrupt")
-                in event_log(events)
-            )
+            lambda: ("control", "right", f"{identity.id}:right", "interrupt")
+            in event_log(events)
         )
         with pytest.raises(ValueError, match="control edges"):
             await coordinator.control_session(identity, event, stages=["right"])

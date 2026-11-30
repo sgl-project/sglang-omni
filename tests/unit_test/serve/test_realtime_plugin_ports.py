@@ -13,7 +13,9 @@ from sglang_omni.models.minicpm_o.session_adapters import (
 )
 from sglang_omni.proto.session import OutputChunk, SessionIdentity, TimedChunk
 from sglang_omni.proto.streams import (
+    AUDIO,
     IMAGE,
+    PCM16,
     TURN_DONE,
     TURN_INTERRUPTED,
     TURN_STARTED,
@@ -24,18 +26,22 @@ from sglang_omni.serve.realtime.output import (
     PluginChunk,
     ResponseFinished,
     ResponseStarted,
+    TextDelta,
     TextFinished,
 )
+from sglang_omni.serve.realtime.output_buffer import OutputBuffer
 from sglang_omni.serve.realtime.session_bridge import capabilities_of
-from sglang_omni.serve.realtime.types import Capabilities
+from sglang_omni.serve.realtime.types import Capabilities, RuntimeLimits
 from tests.unit_test.fixtures.realtime_fakes import ScriptedAdapter
 from tests.unit_test.fixtures.session_client import PORTS
 from tests.unit_test.serve.test_realtime_coordinator_adapter import (
+    PROCESS_TIMEOUT_S,
     SESSION_CONFIG,
     RecordingSink,
     SessionCoordinator,
     build_request,
     build_unit,
+    convert_output,
 )
 from tests.unit_test.serve.test_realtime_duplex_session import (
     UNIT_BYTES,
@@ -182,6 +188,64 @@ async def test_a_plugin_port_s_chunks_bypass_the_model_converter_as_published_ch
         (PluginChunk(None, "motion", "smplx_motion", 0, 0, None, b"late"), None),
         (PluginChunk(None, "motion", "smplx_motion", 0, 0, None, b"next"), None),
     ]
+
+
+@pytest.mark.asyncio
+async def test_a_unit_s_input_done_completes_it_when_a_plugin_port_shares_its_format():
+    """The adapter matched plugin ports before input_done, so a port of the input's own format took the unit's input_done for a chunk and the unit never completed."""
+    coordinator = SessionCoordinator([])
+    coordinator.auto_done = False
+
+    def answer(chunk: TimedChunk) -> None:
+        coordinator.emit("text", None, b"hi", input_seq=chunk.seq)
+        coordinator.outputs.put_nowait(
+            OutputChunk(
+                coordinator.identity,
+                0,
+                chunk.seq,
+                AUDIO,
+                0,
+                0,
+                None,
+                PCM16,
+                kind="input_done",
+            )
+        )
+
+    coordinator.answer = answer
+    sink = RecordingSink()
+    adapter = CoordinatorAdapter(
+        Client(coordinator),
+        request_builder=build_request,
+        output_converter=convert_output,
+        atomic_consumption=True,
+        plugin_output_ports=(PluginPort(AUDIO, PCM16),),
+    )
+    await adapter.open("sess_1", SESSION_CONFIG, sink)
+    unit = build_unit(0)
+    await asyncio.wait_for(adapter.process(unit), PROCESS_TIMEOUT_S)
+    await adapter.close()
+    assert sink.published == [(TextDelta("resp", "item", "hi"), unit)]
+
+
+def test_a_cancelled_response_drops_its_queued_plugin_chunks() -> None:
+    """A socket slower than the reply still sent a cancelled reply's queued frames after its cancelled response.done; a chunk of no response stays."""
+    buffer = OutputBuffer(RuntimeLimits())
+    idle = PluginChunk(None, "motion", "smplx_motion", 0.0, 80.0, None, b"idle")
+    cancelled = ResponseFinished(
+        "resp_0", "item_0", "", False, "cancelled", "interrupted"
+    )
+    for event in (
+        ResponseStarted("resp_0"),
+        PluginChunk("resp_0", "motion", "smplx_motion", 80.0, 80.0, 1, b"pose"),
+        idle,
+        cancelled,
+    ):
+        buffer.emit(event, None, ("text", "audio"))
+    drained = []
+    while (envelope := buffer.dequeue()) is not None:
+        drained.append(envelope.event)
+    assert drained == [ResponseStarted("resp_0"), idle, cancelled]
 
 
 def test_declared_plugin_ports_are_advertised_in_events_and_capabilities() -> None:

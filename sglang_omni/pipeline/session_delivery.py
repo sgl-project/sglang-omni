@@ -150,27 +150,18 @@ class DeliveryPacer:
         self.released_end_ms = output.t_start_ms + output.duration_ms
         released.append(audio)
 
-    def take_plugin_media(self, released: list[Budgeted], media: Budgeted) -> None:
-        output, _ = media
-        if output.turn != self.released_plugin_turn:
-            self.released_plugin_turn, self.released_plugin_end_ms = output.turn, 0.0
-        else:
-            pass
-        self.released_plugin_end_ms = max(
-            self.released_plugin_end_ms, output.t_start_ms + output.duration_ms
-        )
-        released.append(media)
-
     def release(self, now: float) -> list[Budgeted]:
         self.wake.clear()
         released: list[Budgeted] = []
         held: deque[Budgeted] = deque()
         for output, size in self.items:
             is_reply_audio = output.kind == "data" and output.format in AUDIO_FORMATS
+            # Note (Junnan Li): Plugin media without a turn shows no reply, so it passes and leaves the reply clock alone.
             is_plugin_media = (
                 output.kind == "data"
                 and output.format in self.plugin_formats
                 and output.duration_ms > 0
+                and output.turn is not None
             )
             if held and (
                 is_reply_audio or is_plugin_media or control_type(output) == TURN_DONE
@@ -187,7 +178,16 @@ class DeliveryPacer:
                 if output.t_start_ms >= horizon_ms:
                     held.append((output, size))
                 elif is_plugin_media:
-                    self.take_plugin_media(released, (output, size))
+                    if output.turn != self.released_plugin_turn:
+                        self.released_plugin_turn = output.turn
+                        self.released_plugin_end_ms = 0.0
+                    else:
+                        pass
+                    self.released_plugin_end_ms = max(
+                        self.released_plugin_end_ms,
+                        output.t_start_ms + output.duration_ms,
+                    )
+                    released.append((output, size))
                 elif (
                     output.t_start_ms + output.duration_ms > horizon_ms
                     and output.payload
@@ -211,6 +211,7 @@ class DeliveryPacer:
             elif (
                 control_type(output) == TURN_DONE
                 and not self.is_input_ended
+                and output.turn is not None
                 and output.turn == self.released_plugin_turn
                 and self.horizon_ms(now) - self.lead_ms < self.released_plugin_end_ms
             ):
@@ -254,6 +255,7 @@ class DeliveryPacer:
             output, _ = self.items[0]
             if (
                 control_type(output) == TURN_DONE
+                and output.turn is not None
                 and output.turn == self.released_plugin_turn
             ):
                 audio_end_ms = (
