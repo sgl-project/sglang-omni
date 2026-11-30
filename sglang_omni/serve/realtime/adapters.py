@@ -134,8 +134,11 @@ class CoordinatorAdapter(InteractionAdapter):
                     output.kind == "data"
                     and (output.modality, output.format) in self.plugin_outputs
                 ):
-                    # Note (Junnan Li): A node downstream of the input node publishes after the unit's input_done, under the latest input's seq; its chunks are not the unit's reply.
-                    await self.output_sink(PluginChunk.from_output(output, None))
+                    # Note (Junnan Li): A node downstream of the input node publishes after the unit's input_done, under the latest input's seq; its chunks are not the unit's reply. An empty chunk only ends its stream, which sglang.output_chunk does not carry.
+                    if output.payload:
+                        await self.output_sink(PluginChunk.from_output(output, None))
+                    else:
+                        pass
                 elif (
                     self.active_unit is None
                     or output.input_seq != self.active_unit.index
