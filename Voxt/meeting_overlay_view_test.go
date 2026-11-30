@@ -172,10 +172,16 @@ func TestMeetingOverlayTranslation(t *testing.T) {
 	if want := []string{"Sounds good. / 听起来不错。", "好的。 / "}; strings.Join(got, "|") != strings.Join(want, "|") {
 		t.Fatalf("rows %q\nwant %q", got, want)
 	}
+	withTranslation := meetingOverlayBodyHeight(meetingOverlayRows(s), meetingOvWidths[0])
 	s.Translate = ""
-	for _, r := range meetingOverlayRows(s) {
+	rows := meetingOverlayRows(s)
+	for _, r := range rows {
 		if r.Translation != "" {
 			t.Fatalf("translation off, but %q shows %q", r.Text, r.Translation)
 		}
+	}
+	// The window grows by the translation lines, or they fall outside it.
+	if without := meetingOverlayBodyHeight(rows, meetingOvWidths[0]); withTranslation <= without {
+		t.Fatalf("body %d with translations, %d without: want taller", withTranslation, without)
 	}
 }

@@ -107,6 +107,7 @@ func ParseTranslationLines(batch []Segment, raw string) []string {
 }
 
 // LiveTranslator serializes realtime meeting translation (one batch at a time).
+// Once it runs, Chat, Target and Main change only through SetTarget.
 type LiveTranslator struct {
 	Chat   TranslationChat
 	Target string
@@ -129,9 +130,25 @@ func (t *LiveTranslator) Reset() {
 	t.mu.Unlock()
 }
 
+// SetTarget changes the language mid-meeting; a nil chat keeps the one set.
+func (t *LiveTranslator) SetTarget(target, main string, chat TranslationChat) {
+	t.mu.Lock()
+	t.Target, t.Main = target, main
+	if chat != nil {
+		t.Chat = chat
+	}
+	t.mu.Unlock()
+}
+
 // Enqueue schedules segments when live translation is enabled.
 func (t *LiveTranslator) Enqueue(pending []Segment) {
-	if t == nil || t.Chat == nil || strings.TrimSpace(t.Target) == "" {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	on := t.Chat != nil && strings.TrimSpace(t.Target) != ""
+	t.mu.Unlock()
+	if !on {
 		return
 	}
 	for _, batch := range TranslateBatches(pending) {
@@ -155,12 +172,13 @@ func (t *LiveTranslator) drain() {
 			t.mu.Unlock()
 			return
 		}
+		chat, target, main := t.Chat, t.Target, t.Main
 		t.mu.Unlock()
 		if len(batch) == 0 {
 			continue
 		}
-		for _, group := range t.byTarget(batch) {
-			t.translate(group.target, group.segs)
+		for _, group := range byTarget(batch, target, main) {
+			t.translate(chat, group.target, group.segs)
 		}
 	}
 }
@@ -177,25 +195,25 @@ type targetGroup struct {
 }
 
 // byTarget splits batch by the language each line goes into, in order.
-func (t *LiveTranslator) byTarget(batch []Segment) []targetGroup {
+func byTarget(batch []Segment, target, main string) []targetGroup {
 	var groups []targetGroup
 	for _, seg := range batch {
-		target := t.Target
-		if t.Main != "" {
-			target = session.TranslateInto(t.Target, t.Main, seg.Text)
+		into := target
+		if main != "" {
+			into = session.TranslateInto(target, main, seg.Text)
 		}
-		if n := len(groups); n > 0 && groups[n-1].target == target {
+		if n := len(groups); n > 0 && groups[n-1].target == into {
 			groups[n-1].segs = append(groups[n-1].segs, seg)
 			continue
 		}
-		groups = append(groups, targetGroup{target: target, segs: []Segment{seg}})
+		groups = append(groups, targetGroup{target: into, segs: []Segment{seg}})
 	}
 	return groups
 }
 
-func (t *LiveTranslator) translate(target string, segs []Segment) {
+func (t *LiveTranslator) translate(chat TranslationChat, target string, segs []Segment) {
 	prompt := TranslateBatchPrompt(target, segs)
-	resp, err := t.Chat.Chat(context.Background(), llm.Request{Messages: []llm.Message{{Role: llm.User, Content: prompt}}})
+	resp, err := chat.Chat(context.Background(), llm.Request{Messages: []llm.Message{{Role: llm.User, Content: prompt}}})
 	if err != nil || t.OnDone == nil {
 		return
 	}

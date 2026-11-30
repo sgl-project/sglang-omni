@@ -121,3 +121,29 @@ func TestLiveTranslatorAutomaticFlips(t *testing.T) {
 		})
 	}
 }
+
+// TestLiveTranslatorTargetChanges: the language changes while lines are
+// being translated (run with -race).
+func TestLiveTranslatorTargetChanges(t *testing.T) {
+	const n = 9
+	done := make(chan struct{}, n)
+	tr := &meeting.LiveTranslator{Chat: &langChat{}, Target: "en", OnDone: func(int, string) { done <- struct{}{} }}
+	changed := make(chan struct{})
+	go func() {
+		defer close(changed)
+		for i := range n {
+			tr.SetTarget([]string{"en", "zh-Hans"}[i%2], "", nil)
+		}
+	}()
+	for i := range n {
+		tr.Enqueue([]meeting.Segment{{StoreIdx: i, Text: "Ship it."}})
+	}
+	<-changed
+	for i := range n {
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("%d of %d lines translated", i, n)
+		}
+	}
+}
