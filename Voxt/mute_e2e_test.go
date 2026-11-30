@@ -148,3 +148,35 @@ func TestSessionMuteHelperCrash(t *testing.T) {
 		t.Fatal("the next helper did not unmute")
 	}
 }
+
+// TestSessionPointsToMeetings: Transcribe starting while another app plays
+// sound says in the pill that Meetings records calls; not when none does,
+// and not for Translate.
+func TestSessionPointsToMeetings(t *testing.T) {
+	for _, tc := range []struct {
+		name, opts, binding string
+		want                bool
+	}{
+		{name: "transcribe, another app playing", opts: "out-playing", binding: "transcribe/0", want: true},
+		{name: "transcribe, quiet", binding: "transcribe/0"},
+		{name: "translate, another app playing", opts: "out-playing", binding: "translate/0"},
+		{name: "transcribe, older helper", opts: "out-playing,no-output", binding: "transcribe/0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			set, svc, _ := fileSetup(t, "hello there", &fakeChat{text: "Hello there."})
+			opts := script(t, hotkeyLine(0, tc.binding, proto.PhaseTrigger), hotkeyLine(800, tc.binding, proto.PhaseTrigger))
+			if tc.opts != "" {
+				opts = tc.opts + "," + opts
+			}
+			a := newSessionApp(t, opts, set, svc)
+			seen := false
+			a.pump("the end", func() bool {
+				seen = seen || a.sess.State == session.Recording && a.pillNote.text == meetingsHintText()
+				return a.sess.State.Ended()
+			})
+			if seen != tc.want {
+				t.Fatalf("Meetings hint shown %v, want %v", seen, tc.want)
+			}
+		})
+	}
+}
