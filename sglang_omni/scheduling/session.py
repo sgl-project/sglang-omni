@@ -769,7 +769,9 @@ class SessionScheduler(SimpleScheduler[StagePayload, StagePayload]):
                         with self.append_cancellation(payload.request_id) as cancelled:
                             try:
                                 for chunk in chunks:
-                                    if self.is_aborted(payload.request_id):
+                                    if cancelled.is_set() or self.is_aborted(
+                                        payload.request_id
+                                    ):
                                         break
                                     else:
                                         pass

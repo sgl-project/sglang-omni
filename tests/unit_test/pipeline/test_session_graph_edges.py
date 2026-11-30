@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from sglang_omni.admission import QueueFullError
+from sglang_omni.config.manager import ConfigManager
 from sglang_omni.config.session_audio import REALTIME_MAX_PENDING_CHUNKS
 from sglang_omni.pipeline.coordinator import Coordinator
 from sglang_omni.proto import OmniRequest, StagePayload
@@ -698,39 +699,45 @@ async def test_an_open_waits_for_a_closing_session_to_free_its_stage(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("interrupt", "sink_source", "should_batch_appends", "expected_requests"),
+    ("should_preempt", "use_client_input", "disable_batching", "expected_requests"),
     [
-        pytest.param(False, "src", True, 3, id="same-turn"),
-        pytest.param(True, "src", True, 3, id="interrupted-turn"),
-        pytest.param(False, "input", True, 5, id="client-input"),
-        pytest.param(False, "src", False, 5, id="batching-disabled"),
+        pytest.param(None, False, False, 3, id="same-turn"),
+        pytest.param(True, False, False, 3, id="interrupted-turn"),
+        pytest.param(False, False, False, 3, id="non-preempting-interrupt"),
+        pytest.param(None, True, False, 5, id="client-input"),
+        pytest.param(None, False, True, 5, id="batching-disabled"),
     ],
 )
 async def test_queued_text_reaches_owner_in_order_without_a_round_trip_per_piece(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    interrupt: bool,
-    sink_source: str,
-    should_batch_appends: bool,
+    should_preempt: bool | None,
+    use_client_input: bool,
+    disable_batching: bool,
     expected_requests: int,
 ) -> None:
     """Small text pieces behind a busy speech node delayed the first playable span by one transport round trip apiece."""
+    profile = ConfigManager.from_file(
+        "examples/streaming_cascade/profiles/qwen3-asr-qwen3-tts-base-clone/launch.yaml"
+    ).config
+    tts = profile.session_graph().nodes["tts"]
+    if use_client_input:
+        tts = replace(tts, inputs=("input:text_delta",))
+    if disable_batching:
+        tts = replace(tts, should_batch_appends=False)
+    if should_preempt is False:
+        tts = replace(tts, controls=(ControlEdge("dialog", INTERRUPT),))
     graph = SessionGraph(
         {
-            "front": SessionNode(("front",), ("input:pcm16",)),
-            "src": SessionNode(("src",), ("input:text_delta",)),
-            "sink": SessionNode(
-                ("sink",),
-                (f"{sink_source}:text_delta",),
-                controls=(ControlEdge("front", INTERRUPT, should_preempt=True),),
-                should_batch_appends=should_batch_appends,
-            ),
+            "dialog": SessionNode(("front",), ("input:pcm16",)),
+            "llm": SessionNode(("llm",), ("input:text_delta",)),
+            "tts": tts,
         },
-        {"sink": (TEXT_DELTA,)},
+        {"tts": (TEXT_DELTA,)},
     )
     turns = [1, 1, 1, 2, 2]
     async with open_graph(
-        tmp_path, graph, ("front", "src", "sink"), limits=SessionLimits()
+        tmp_path, graph, ("front", "llm", "tts"), limits=SessionLimits()
     ) as (
         coordinator,
         identity,
@@ -744,17 +751,26 @@ async def test_queued_text_reaches_owner_in_order_without_a_round_trip_per_piece
             assert isinstance(message.data, StagePayload)
             operation = find_session_operation(message.data.request.metadata)
             if (
-                stage == "sink"
+                stage == "tts"
                 and operation is not None
                 and operation.operation == "append"
             ):
                 operations.append(operation)
-                if interrupt and len(operations) == 2:
-                    gates.hold("sink")
+                if should_preempt is not None and len(operations) == 2:
+                    gates.hold("tts")
             await submit(stage, endpoint, message)
+            if (
+                stage == "tts"
+                and operation is not None
+                and operation.operation == "control"
+                and not operation.should_preempt
+            ):
+                gates.release("tts")
+            else:
+                pass
 
         monkeypatch.setattr(coordinator.control_plane, "submit_to_stage", record)
-        gates.hold("sink")
+        gates.hold("tts")
         for seq, turn in enumerate(turns):
             await append(
                 coordinator,
@@ -762,29 +778,30 @@ async def test_queued_text_reaches_owner_in_order_without_a_round_trip_per_piece
                 replace(text_chunk(str(seq), seq, turn), format=TEXT_DELTA),
             )
             if seq == 0:
-                await wait_until(lambda: len(log.of("append", "sink")) == 1)
-        node = coordinator.sessions[coordinator.graphs[identity.id].nodes["sink"].id]
+                await wait_until(lambda: len(log.of("append", "tts")) == 1)
+        node = coordinator.sessions[coordinator.graphs[identity.id].nodes["tts"].id]
         await wait_until(lambda: len(node.pending) == len(turns) - 1)
-        gates.release("sink")
+        gates.release("tts")
         outputs = coordinator.session_outputs(identity)
         try:
             start = 0
-            if interrupt:
+            if should_preempt is not None:
                 first = await next_data(outputs)
-                assert first.turn == 1 and first.payload == {"text": "sink(src(0))"}
-                await wait_until(lambda: len(log.of("append", "sink")) == 2)
+                assert first.turn == 1 and first.payload == {"text": "tts(llm(0))"}
+                await wait_until(lambda: len(log.of("append", "tts")) == 2)
                 await append(coordinator, identity, speech_chunk(len(turns), turn=1))
-                await wait_until(lambda: log.names("control") == ["sink"])
-                gates.release("sink")
+                await wait_until(lambda: log.names("control") == ["tts"])
+                gates.release("tts")
                 start = 3
             for seq in range(start, len(turns)):
                 turn = turns[seq]
                 output = await next_data(outputs)
                 assert output.turn == turn
-                text = str(seq) if sink_source == "input" else f"src({seq})"
-                assert output.payload == {"text": f"sink({text})"}
-            if interrupt:
-                assert f"{TEXT_DELTA}:src(2)" not in log.of("append", "sink")
+                text = str(seq) if use_client_input else f"llm({seq})"
+                assert output.payload == {"text": f"tts({text})"}
+            if should_preempt is not None:
+                ran_last_chunk = f"{TEXT_DELTA}:llm(2)" in log.of("append", "tts")
+                assert ran_last_chunk == (not should_preempt)
             assert len(operations) == expected_requests
             assert all(
                 chunk.turn == operation.chunks[0].turn

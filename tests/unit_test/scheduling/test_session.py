@@ -515,7 +515,7 @@ def control_stage_payload(request_id: str, *, should_preempt: bool) -> StagePayl
         request_id,
         "control",
         SessionIdentity("session"),
-        control_chunk("interrupt", turn=1),
+        control_chunk("interrupt"),
         should_preempt=should_preempt,
     )
 
@@ -536,7 +536,16 @@ def test_control_reaches_the_hooks_in_arrival_order_and_preempt_cancels_the_in_f
     hooks = PreemptibleHooks()
     scheduler = SessionScheduler(hooks, max_concurrency=2)
     compute_registered(scheduler, session_stage_payload("open", "open"))
-    unit = start_compute(scheduler, session_stage_payload("unit", "append"))
+    batch = SessionOperation(
+        "append",
+        SessionIdentity("session"),
+        ("source",),
+        chunks=tuple(
+            TimedChunk("audio", seq, 1, seq, b"x", turn=1) for seq in range(2)
+        ),
+    )
+    request = OmniRequest(None, metadata={SESSION_METADATA_KEY: batch.to_dict()})
+    unit = start_compute(scheduler, StagePayload("unit", request, {}))
     assert hooks.entered.wait(5)
     stop = start_compute(scheduler, control_stage_payload("stop", should_preempt=True))
     for thread in (unit, stop):
