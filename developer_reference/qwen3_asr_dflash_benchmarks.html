@@ -607,6 +607,7 @@
             <nav aria-label="Page">
                 <ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#b-throughput-and-latency">1.7B throughput and latency</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#b-on-h100-at-the-default-launch">0.6B on H100 at the default launch</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#b-on-rtx-3090">0.6B on RTX 3090</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#sampling-and-repetition-penalties">Sampling and repetition penalties</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#async-scheduling">Async scheduling</a></li>
@@ -629,6 +630,155 @@
 <section id="b-throughput-and-latency">
 <span id="17b-throughput-and-latency"></span><h2>1.7B throughput and latency<a class="headerlink" href="#b-throughput-and-latency" title="Link to this heading">#</a></h2>
 <p>On one H200 over SeedTTS clips, with streamed responses and the prefix cache off, the draft on its defaults raised throughput 1.72x at 1 concurrent request, 1.42x at 4 and 1.22x at 16 on English clips and 1.58x, 1.38x and 1.17x on Chinese clips. It lowered p95 latency by 22–51% from 1 to 16 concurrent requests, with the same WER and CER. On one H100 over SeedTTS English clips with synchronous scheduling, the draft raised throughput 1.90x at 1 concurrent request, 1.56x at 4 and 1.39x at 16. It lowered p95 latency by 26–42% and the p95 of the first streamed text by 9–26%, with the same WER. With the clips repeated and the prefix cache on, it raised throughput 1.90x, 1.51x and 1.40x.</p>
+</section>
+<section id="b-on-h100-at-the-default-launch">
+<span id="06b-on-h100-at-the-default-launch"></span><h2>0.6B on H100 at the default launch<a class="headerlink" href="#b-on-h100-at-the-default-launch" title="Link to this heading">#</a></h2>
+<p>One H100 80 GB, SGLang-Omni <code class="docutils literal notranslate"><span class="pre">7ac7e3f2</span></code>, SGLang 0.5.23 and PyTorch 2.14.1+cu130 served <code class="docutils literal notranslate"><span class="pre">Qwen/Qwen3-ASR-0.6B</span></code> with the launch’s default settings, with and without the registry’s draft at <code class="docutils literal notranslate"><span class="pre">fbf0ce97e3b76d8cd9f3da1791a8872c3d4c3a45</span></code> (block 8). Each side ran twice in ABBA order on fresh servers, with one warmup and two measured repeats at every load, unique SeedTTS audio (666 EN clips, 1,010 ZH clips) and streamed responses. Changes are the draft against no draft.</p>
+<p>Prefix cache off:</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd"><th class="head text-right"><p>concurrency</p></th>
+<th class="head text-right"><p>EN throughput gain</p></th>
+<th class="head text-right"><p>EN p95 latency</p></th>
+<th class="head text-right"><p>EN first output p95</p></th>
+<th class="head text-right"><p>ZH throughput gain</p></th>
+<th class="head text-right"><p>ZH p95 latency</p></th>
+<th class="head text-right"><p>ZH first output p95</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td class="text-right"><p>1</p></td>
+<td class="text-right"><p>1.47x</p></td>
+<td class="text-right"><p>-25.4%</p></td>
+<td class="text-right"><p>-1.3%</p></td>
+<td class="text-right"><p>1.35x</p></td>
+<td class="text-right"><p>-21.9%</p></td>
+<td class="text-right"><p>-2.3%</p></td>
+</tr>
+<tr class="row-odd"><td class="text-right"><p>2</p></td>
+<td class="text-right"><p>1.50x</p></td>
+<td class="text-right"><p>-43.0%</p></td>
+<td class="text-right"><p>-41.2%</p></td>
+<td class="text-right"><p>1.50x</p></td>
+<td class="text-right"><p>-48.6%</p></td>
+<td class="text-right"><p>-49.5%</p></td>
+</tr>
+<tr class="row-even"><td class="text-right"><p>4</p></td>
+<td class="text-right"><p>1.40x</p></td>
+<td class="text-right"><p>-36.7%</p></td>
+<td class="text-right"><p>-37.5%</p></td>
+<td class="text-right"><p>1.37x</p></td>
+<td class="text-right"><p>-33.1%</p></td>
+<td class="text-right"><p>-42.9%</p></td>
+</tr>
+<tr class="row-odd"><td class="text-right"><p>8</p></td>
+<td class="text-right"><p>1.30x</p></td>
+<td class="text-right"><p>-28.6%</p></td>
+<td class="text-right"><p>-29.0%</p></td>
+<td class="text-right"><p>1.21x</p></td>
+<td class="text-right"><p>-21.8%</p></td>
+<td class="text-right"><p>-33.4%</p></td>
+</tr>
+<tr class="row-even"><td class="text-right"><p>16</p></td>
+<td class="text-right"><p>1.19x</p></td>
+<td class="text-right"><p>-22.6%</p></td>
+<td class="text-right"><p>-23.5%</p></td>
+<td class="text-right"><p>1.13x</p></td>
+<td class="text-right"><p>-18.4%</p></td>
+<td class="text-right"><p>-25.2%</p></td>
+</tr>
+<tr class="row-odd"><td class="text-right"><p>32</p></td>
+<td class="text-right"><p>1.00x</p></td>
+<td class="text-right"><p>-0.6%</p></td>
+<td class="text-right"><p>+12.6%</p></td>
+<td class="text-right"><p>0.98x</p></td>
+<td class="text-right"><p>+4.9%</p></td>
+<td class="text-right"><p>+15.0%</p></td>
+</tr>
+<tr class="row-even"><td class="text-right"><p>64</p></td>
+<td class="text-right"><p>0.93x</p></td>
+<td class="text-right"><p>+14.3%</p></td>
+<td class="text-right"><p>+44.9%</p></td>
+<td class="text-right"><p>0.91x</p></td>
+<td class="text-right"><p>+21.2%</p></td>
+<td class="text-right"><p>+23.5%</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>Repeated prompts, prefix cache on (94.03% of prompt tokens served from the cache in every leg):</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd"><th class="head text-right"><p>concurrency</p></th>
+<th class="head text-right"><p>EN throughput gain</p></th>
+<th class="head text-right"><p>EN p95 latency</p></th>
+<th class="head text-right"><p>EN first output p95</p></th>
+<th class="head text-right"><p>ZH throughput gain</p></th>
+<th class="head text-right"><p>ZH p95 latency</p></th>
+<th class="head text-right"><p>ZH first output p95</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td class="text-right"><p>1</p></td>
+<td class="text-right"><p>1.47x</p></td>
+<td class="text-right"><p>-26.2%</p></td>
+<td class="text-right"><p>+2.6%</p></td>
+<td class="text-right"><p>1.44x</p></td>
+<td class="text-right"><p>-25.0%</p></td>
+<td class="text-right"><p>+1.8%</p></td>
+</tr>
+<tr class="row-odd"><td class="text-right"><p>2</p></td>
+<td class="text-right"><p>1.58x</p></td>
+<td class="text-right"><p>-45.9%</p></td>
+<td class="text-right"><p>-44.8%</p></td>
+<td class="text-right"><p>1.56x</p></td>
+<td class="text-right"><p>-50.8%</p></td>
+<td class="text-right"><p>-53.5%</p></td>
+</tr>
+<tr class="row-even"><td class="text-right"><p>4</p></td>
+<td class="text-right"><p>1.36x</p></td>
+<td class="text-right"><p>-34.3%</p></td>
+<td class="text-right"><p>-35.5%</p></td>
+<td class="text-right"><p>1.42x</p></td>
+<td class="text-right"><p>-37.9%</p></td>
+<td class="text-right"><p>-47.2%</p></td>
+</tr>
+<tr class="row-odd"><td class="text-right"><p>8</p></td>
+<td class="text-right"><p>1.27x</p></td>
+<td class="text-right"><p>-26.8%</p></td>
+<td class="text-right"><p>-28.8%</p></td>
+<td class="text-right"><p>1.27x</p></td>
+<td class="text-right"><p>-27.1%</p></td>
+<td class="text-right"><p>-38.7%</p></td>
+</tr>
+<tr class="row-even"><td class="text-right"><p>16</p></td>
+<td class="text-right"><p>1.19x</p></td>
+<td class="text-right"><p>-24.2%</p></td>
+<td class="text-right"><p>-22.0%</p></td>
+<td class="text-right"><p>1.16x</p></td>
+<td class="text-right"><p>-22.0%</p></td>
+<td class="text-right"><p>-26.7%</p></td>
+</tr>
+<tr class="row-odd"><td class="text-right"><p>32</p></td>
+<td class="text-right"><p>1.02x</p></td>
+<td class="text-right"><p>+0.6%</p></td>
+<td class="text-right"><p>+20.7%</p></td>
+<td class="text-right"><p>1.06x</p></td>
+<td class="text-right"><p>-4.5%</p></td>
+<td class="text-right"><p>+12.6%</p></td>
+</tr>
+<tr class="row-even"><td class="text-right"><p>64</p></td>
+<td class="text-right"><p>0.99x</p></td>
+<td class="text-right"><p>+3.5%</p></td>
+<td class="text-right"><p>+36.9%</p></td>
+<td class="text-right"><p>1.02x</p></td>
+<td class="text-right"><p>+5.9%</p></td>
+<td class="text-right"><p>+36.9%</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>From 1 to 16 concurrent requests the draft is faster at every load, with p95 latency lower and first output p95 within 2.6% (13 ms or less at 1 request). From 32 it is no faster, and first output p95 is 12–45% later; the 1.7B draft behaves the same way under load (see <a class="reference internal" href="#high-concurrency-regression"><span class="std std-ref">High-concurrency regression</span></a>). No request failed. English WER was 1.58–1.61% without the draft and 1.57–1.62% with it; Chinese CER was 1.00–1.01% and 1.01–1.02%. Mean acceptance length was 5.03 on English and 4.35 on Chinese. The draft took the KV pool from 626,636 to 529,209 tokens and startup from 48 s to 56–58 s. Twenty-six transcription request options, among them sampling, seeds, <code class="docutils literal notranslate"><span class="pre">min_p</span></code>, <code class="docutils literal notranslate"><span class="pre">repetition_penalty</span></code>, streaming, segment timestamps and long audio, returned the same status with and without the draft.</p>
 </section>
 <section id="b-on-rtx-3090">
 <span id="06b-on-rtx-3090"></span><h2>0.6B on RTX 3090<a class="headerlink" href="#b-on-rtx-3090" title="Link to this heading">#</a></h2>
@@ -847,6 +997,7 @@
   <nav id="pst-page-toc-nav" class="page-toc" aria-labelledby="pst-page-navigation-heading-2">
     <ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#b-throughput-and-latency">1.7B throughput and latency</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#b-on-h100-at-the-default-launch">0.6B on H100 at the default launch</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#b-on-rtx-3090">0.6B on RTX 3090</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#sampling-and-repetition-penalties">Sampling and repetition penalties</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#async-scheduling">Async scheduling</a></li>
