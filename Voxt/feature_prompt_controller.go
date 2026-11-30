@@ -139,6 +139,12 @@ func (a *app) setFeatureRewriteCleanup(on bool) {
 	})
 }
 
+func (a *app) setFeatureRewritePolish(on bool) {
+	a.updateSettings(func(settingsValue *settings.Settings) {
+		settingsValue.Features.Rewrite.PolishInstruction = on
+	})
+}
+
 func (a *app) setFeatureShowCard(feature string, on bool) {
 	a.updateSettings(func(settingsValue *settings.Settings) {
 		switch feature {

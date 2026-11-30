@@ -51,9 +51,8 @@ let captureNode = null;
 let micAnalyser = null;
 let playbackContext = null;
 let playbackNode = null;
-// A renderer of a format whose port follows replies calls mediaGate.shown(responseId) once it shows a reply's first frame; ?av_sync=free plays the audio unheld.
+// A renderer of a format whose port follows replies calls mediaGate.shown(responseId) once it shows a reply's first frame.
 const mediaGate = new ReplyMediaGate({
-  policy: new URLSearchParams(location.search).get("av_sync") || "hold",
   now: () => performance.now(),
   post: (message, transfer) => playbackNode.port.postMessage(message, transfer),
 });
@@ -427,6 +426,7 @@ function sessionListeners(activeSession) {
       if (playbackNode) {
         // note (luojiaxuan): turn-based playback never trims, so once the user has taken the turn the previous reply's leftovers are dropped by its id.
         if (open && activeSession.turnBased && lastResponseId !== null) mediaGate.end(lastResponseId, "cancelled");
+        if (open) mediaGate.open(id);
         if (open) playbackNode.port.postMessage({ type: "open" });
         // A cancelled reply stops now; a completed one plays out what is buffered.
         else mediaGate.end(id, status);
@@ -464,7 +464,7 @@ async function connect() {
   renderTranscript();
   warn("");
   if (playbackNode) playbackNode.port.postMessage({ type: "reset", generation: ++playbackGeneration });
-  mediaGate.reset();
+  mediaGate.clear();
   setButtons();
   let activeSocket = null;
   try {
@@ -512,6 +512,7 @@ async function connect() {
       if (CLOSE_MESSAGES[event.code]) warn(CLOSE_MESSAGES[event.code], true);
       if (event.code === 4429) remoteBusy = true;
       if (playbackNode) playbackNode.port.postMessage({ type: "reset", generation: ++playbackGeneration });
+      mediaGate.clear();
       setButtons();
       pollStatus();
     });
@@ -597,6 +598,7 @@ async function closeNow() {
   await stopInput();
   stopCamera();
   if (playbackNode) playbackNode.port.postMessage({ type: "clear" });
+  mediaGate.clear();
   if (session && isOpen()) session.close();
   else if (socket) socket.close();
   setButtons();
@@ -607,6 +609,7 @@ function interrupt() {
   mutedAt = performance.now();
   if (session) session.cancelReply();
   if (playbackNode) playbackNode.port.postMessage({ type: "clear" });
+  mediaGate.clear();
   setButtons();
 }
 
