@@ -31,7 +31,9 @@ type reopenConversation struct {
 
 // currentCardEntries leaves the successful card answers that were not
 // replaced by a successful redo, newest first as History.List returns them.
-func currentCardEntries(entries []store.Entry) []store.Entry {
+// Transcriptions count only with transcribe: a session's saved card may be
+// one (Transcribe's card), the reopen menu lists Rewrite and Translate only.
+func currentCardEntries(entries []store.Entry, transcribe bool) []store.Entry {
 	replaced := map[string]bool{}
 	for _, entry := range entries {
 		if entry.Status == store.StatusDone && entry.Result != "" && entry.Replaces != "" {
@@ -40,7 +42,7 @@ func currentCardEntries(entries []store.Entry) []store.Entry {
 	}
 	out := make([]store.Entry, 0, len(entries))
 	for _, entry := range entries {
-		cardKind := entry.Kind == store.KindRewrite || entry.Kind == store.KindTranslate
+		cardKind := entry.Kind == store.KindRewrite || entry.Kind == store.KindTranslate || transcribe && entry.Kind == store.KindTranscribe
 		if cardKind && entry.Status == store.StatusDone && entry.Result != "" && !replaced[entry.ID] {
 			out = append(out, entry)
 		}
@@ -52,7 +54,7 @@ func currentCardEntries(entries []store.Entry) []store.Entry {
 // translation that later became a Rewrite conversation is its first turn.
 func cardFromHistory(entries []store.Entry, conversation string) (answerCard, bool) {
 	var turns []store.Entry
-	for _, entry := range slices.Backward(currentCardEntries(entries)) {
+	for _, entry := range slices.Backward(currentCardEntries(entries, true)) {
 		if entry.Conversation == conversation {
 			turns = append(turns, entry)
 		}
@@ -65,21 +67,25 @@ func cardFromHistory(entries []store.Entry, conversation string) (answerCard, bo
 	for _, entry := range turns {
 		card.id, card.text, card.title, card.llmID = entry.ID, entry.Result, entry.Title, entry.LLMProvider
 		card.target = proto.App{BundleID: entry.AppBundle, Name: entry.AppName}
-		card.input = session.TextInput{Raw: entry.RawText, Selection: entry.SourceText}
+		card.input = session.TextInput{Raw: entry.RawText, Selection: entry.SourceText, Typed: entry.TypedText}
 		if !hasRewrite {
-			card.lang = entry.TargetLang
+			card.kind, card.lang = entry.Kind, entry.TargetLang
 			continue
 		}
 		card.kind = store.KindRewrite
-		instruction, selection := entry.PromptText, entry.SourceText
+		instruction, selection, typed := entry.PromptText, entry.SourceText, entry.TypedText
 		if entry.Kind == store.KindTranslate {
 			instruction = i18n.T("Translate into %s", uitext.TargetLanguageLabel(entry.TargetLang))
-			selection = cmpOr(entry.SourceText, entry.RawText)
+			selection, typed = cmpOr(entry.SourceText, entry.RawText), ""
 		}
-		card.turns = append(card.turns, compose.Turn{Instruction: instruction, Selection: selection,
+		if selection == "" {
+			selection, typed = typed, ""
+		}
+		card.turns = append(card.turns, compose.Turn{Instruction: instruction, Selection: selection, Typed: typed,
 			Answer: compose.Answer{Title: entry.Title, Content: entry.Result}})
 		card.input.Raw = entry.PromptText
 	}
+	card.previews = answerInputPreviews(session.Snapshot{Kind: card.kind, Selection: card.input.Selection, Typed: card.input.Typed}, nil)
 	card.conversation = len(card.turns) > 1
 	return card, true
 }
@@ -97,7 +103,7 @@ func reopenLabel(card answerCard) string {
 // reopenConversations lists the newest conversations whose current answer
 // was not inserted and is under a day old.
 func reopenConversations(entries []store.Entry, now time.Time) []reopenConversation {
-	entries = currentCardEntries(entries)
+	entries = currentCardEntries(entries, false)
 	seen := map[string]bool{}
 	var out []reopenConversation
 	for _, entry := range entries {

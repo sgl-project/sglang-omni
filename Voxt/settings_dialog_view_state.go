@@ -23,6 +23,7 @@ func buildSettingsSections(translator *i18n.Translator) []settingsSectionCatalog
 		{"appearance", translator.T("Appearance"), "Appearance theme color palette transparency size sidebar"},
 		{"privacy", translator.T("Privacy"), "Privacy history audio logs"},
 		{"storage", translator.T("Storage"), "Storage disk data folder reset"},
+		{"experimental", translator.T("Experimental"), "Experimental sessions session shortcuts history"},
 		// "About" in English: "Diagnostics and about" does not fit the
 		// column in bold; Chinese keeps 诊断与关于, which does.
 		{"about", translator.X("settings section", "About"), "Diagnostics about version bug report"},
@@ -36,22 +37,23 @@ type settingsDialogSectionViewState struct {
 }
 
 type settingsDialogViewState struct {
-	Open        bool                             `json:"open"`
-	Path        string                           `json:"path"`
-	ShownPath   string                           `json:"shown_path"`
-	Sections    []settingsDialogSectionViewState `json:"sections"`
-	General     *settingsGeneralViewState        `json:"general,omitempty"`
-	Models      *settingsModelsViewState         `json:"models,omitempty"`
-	Remote      *remoteViewState                 `json:"language_models,omitempty"`
-	Permissions *permissionsViewState            `json:"permissions,omitempty"`
-	Audio       *settingsAudioViewState          `json:"audio,omitempty"`
-	Overlay     *settingsOverlayViewState        `json:"overlay,omitempty"`
-	Shortcuts   *settingsShortcutsViewState      `json:"shortcuts,omitempty"`
-	Appearance  *settingsAppearanceViewState     `json:"appearance,omitempty"`
-	Privacy     *settingsPrivacyViewState        `json:"privacy,omitempty"`
-	Storage     *settingsStorageViewState        `json:"storage,omitempty"`
-	About       *settingsAboutViewState          `json:"about,omitempty"`
-	Updates     *updatesViewState                `json:"updates,omitempty"`
+	Open         bool                             `json:"open"`
+	Path         string                           `json:"path"`
+	ShownPath    string                           `json:"shown_path"`
+	Sections     []settingsDialogSectionViewState `json:"sections"`
+	General      *settingsGeneralViewState        `json:"general,omitempty"`
+	Models       *settingsModelsViewState         `json:"models,omitempty"`
+	Remote       *remoteViewState                 `json:"language_models,omitempty"`
+	Permissions  *permissionsViewState            `json:"permissions,omitempty"`
+	Audio        *settingsAudioViewState          `json:"audio,omitempty"`
+	Overlay      *settingsOverlayViewState        `json:"overlay,omitempty"`
+	Shortcuts    *settingsShortcutsViewState      `json:"shortcuts,omitempty"`
+	Appearance   *settingsAppearanceViewState     `json:"appearance,omitempty"`
+	Privacy      *settingsPrivacyViewState        `json:"privacy,omitempty"`
+	Storage      *settingsStorageViewState        `json:"storage,omitempty"`
+	Experimental *settingsExperimentalViewState   `json:"experimental,omitempty"`
+	About        *settingsAboutViewState          `json:"about,omitempty"`
+	Updates      *updatesViewState                `json:"updates,omitempty"`
 }
 
 // settingsModelsViewState is Settings → Speech models: the models of
