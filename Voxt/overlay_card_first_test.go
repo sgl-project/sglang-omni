@@ -9,6 +9,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/macx"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
 
@@ -75,6 +76,24 @@ func TestCardFirstOverlay(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestCardFirstUsesSavedCardFrame keeps main's dragged card size on the
+// branch's recording and composing card.
+func TestCardFirstUsesSavedCardFrame(t *testing.T) {
+	a, _, _ := newTestApp(t)
+	kind := store.KindTranscribe
+	want := settings.CardFrame{W: 640, H: 520}
+	a.prefs.Features.CardFrames = map[string]settings.CardFrame{string(kind): want}
+
+	snap(a, session.Snapshot{ID: "card-first", Kind: kind, State: session.Recording, Card: true})
+
+	if got := a.cachedCard().Frame; got != want {
+		t.Errorf("the live card frame is %+v, want %+v", got, want)
+	}
+	if a.ov.w != want.W || a.ov.h != want.H {
+		t.Errorf("the live window is %d×%d, want %d×%d", a.ov.w, a.ov.h, want.W, want.H)
 	}
 }
 
