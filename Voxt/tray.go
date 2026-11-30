@@ -62,8 +62,8 @@ func (a *app) applyTray() {
 		a.loadTrayRecent()
 		return
 	}
-	setDockMenu(nil) // the Dock fallback belongs only to the iconless mode
 	if a.tray != nil {
+		a.buildTrayMenu()
 		return
 	}
 	live := a.trayShowsRecording()
@@ -141,10 +141,19 @@ var setDockMenu = mygo.App.Dock.SetMenu
 // buildTrayMenu builds the icon's menu in the current language, and
 // shows the recording icon while a session runs.
 func (a *app) buildTrayMenu() {
-	if a.hasMenu && !a.prefs.General.MenuBar {
-		items := a.reopenMenu(func(fn func()) func(*mygo.MenuItem, *mygo.Window) {
+	if a.hasMenu {
+		// The Dock icon's menu lists the sessions and the cards to reopen
+		// too, menu bar icon or not (wall 144: people right-click the Dock).
+		act := func(fn func()) func(*mygo.MenuItem, *mygo.Window) {
 			return func(*mygo.MenuItem, *mygo.Window) { a.post(fn) }
-		})
+		}
+		items := a.sessionsMenu(act)
+		if reopen := a.reopenMenu(act); len(reopen) > 0 {
+			if len(items) > 0 {
+				items = append(items, mygo.Separator())
+			}
+			items = append(items, reopen...)
+		}
 		var menu *mygo.Menu
 		if len(items) > 0 {
 			menu = mygo.NewMenu(items)
