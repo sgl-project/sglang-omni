@@ -99,6 +99,40 @@ func TestHiddenRewriteLeavesVoiceHints(t *testing.T) {
 	}
 }
 
+// TestEditedRewriteHotkeyLeavesVoiceHints: removing or changing the Rewrite
+// shortcut refreshes the same open card instead of leaving its old chord up.
+func TestEditedRewriteHotkeyLeavesVoiceHints(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		hotkeys []settings.Hotkey
+		want    string
+	}{
+		{name: "removed", want: ""},
+		{name: "changed", hotkeys: []settings.Hotkey{{Keys: "RightCommand", Trigger: settings.TriggerTap}}, want: "Right ⌘"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			a, w, oldKey := answeredRewriteWindow(t)
+			before := w.invalidations
+
+			a.updateSettings(func(s *settings.Settings) { s.Features.Rewrite.Hotkeys = test.hotkeys })
+
+			card := visibleCard(a)
+			if card == nil || strings.Contains(card.FollowTooltip, oldKey) {
+				t.Errorf("the visible card still draws the old shortcut: %q", visibleCardTooltip(a))
+			}
+			if test.want != "" && (card == nil || !strings.Contains(card.FollowTooltip, test.want)) {
+				t.Errorf("the visible card does not draw the new shortcut %q: %q", test.want, visibleCardTooltip(a))
+			}
+			if w.invalidations <= before {
+				t.Errorf("the visible card was not redrawn after the shortcut edit (%d invalidations, was %d)", w.invalidations, before)
+			}
+			if got := a.boxViewState().SpeakKeys; got != test.want {
+				t.Errorf("the microphone shows %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
 // TestHiddenRewriteWithoutShortcut: a card with no Rewrite shortcut has
 // nothing to advertise, and hiding or showing Rewrite never invents one.
 func TestHiddenRewriteWithoutShortcut(t *testing.T) {

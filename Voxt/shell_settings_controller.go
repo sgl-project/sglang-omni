@@ -119,6 +119,9 @@ func (a *app) settingsChanged(old, new settings.Settings) {
 	if !reflect.DeepEqual(old.Features, new.Features) {
 		a.syncHotkeys()   // session_hotkeys.go
 		a.buildTrayMenu() // the shortcuts it shows
+		if !reflect.DeepEqual(old.Features.Rewrite.Hotkeys, new.Features.Rewrite.Hotkeys) {
+			a.overlaySync() // the open Rewrite card follows the edited shortcut
+		}
 	}
 	if !slices.Equal(old.Audio.Devices, new.Audio.Devices) {
 		a.buildTrayMenu() // the microphone it checks
