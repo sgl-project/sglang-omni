@@ -3,10 +3,20 @@
 
 from __future__ import annotations
 
+import io
 from types import SimpleNamespace
 
 import pytest
 
+from sglang_omni.cli import serve
+from sglang_omni.config import PipelineConfig
+from sglang_omni.config.patch import (
+    ConfigPatch,
+    ConfigPatchSet,
+    ConfigSource,
+    SourceKind,
+)
+from sglang_omni.model_runner import sglang_model_runner as runner
 from sglang_omni.platforms import cpu_numa
 from sglang_omni.platforms.cpu import CPUOmniPlatform
 
@@ -456,7 +466,10 @@ def test_a_stage_owning_child_processes_is_still_placed(monkeypatch, nodes) -> N
     spec = _spawn_spec({})
     spec.stage_specs[0].allow_child_processes = True
 
-    assert stage_workers.get_worker_process_env(spec) == {_BIND: nodes[0]}
+    assert stage_workers.get_worker_process_env(spec) == {
+        _BIND: nodes[0],
+        cpu_numa.NODE_SHARE_ENV: "1.000000",
+    }
 
 
 def test_map_entries_are_lscpu_node_ids_not_list_offsets(monkeypatch) -> None:
@@ -821,7 +834,7 @@ def test_planning_reserves_nodes_a_later_worker_pins_explicitly(
 
     platform.plan_process_placement([_spawn_spec({}), pinned])
 
-    assert _bind(platform, "auto", ["a"], {})[_BIND] == nodes[1]
+    assert _bind(platform, "auto", ["a"], {})[_BIND] == nodes[2]
 
 
 def test_planning_reserves_nodes_another_workers_numa_map_names(
@@ -835,7 +848,7 @@ def test_planning_reserves_nodes_another_workers_numa_map_names(
 
     platform.plan_process_placement([_spawn_spec({}), mapped])
 
-    assert _bind(platform, "auto", ["a"], {})[_BIND] == nodes[1]
+    assert _bind(platform, "auto", ["a"], {})[_BIND] == nodes[3]
 
 
 def test_a_numa_map_beside_an_explicit_bind_reserves_nothing(
@@ -957,3 +970,126 @@ def test_thread_plan_node_budget_respects_the_cpu_quota(monkeypatch) -> None:
     mp_runner.apply_cpu_thread_plan([SimpleNamespace(process_specs=specs)])
 
     assert {spec.cpu_threads for spec in specs} == {4}
+
+
+def test_bound_nodes_cover_the_strict_bind_range(nodes) -> None:
+    assert cpu_numa.bound_nodes({_BIND: nodes[1]}) == [1]
+    # The bind covers nodes 0 and 2; SGLang's membind range also takes node 1.
+    assert cpu_numa.bound_nodes({_BIND: "0-4,20-24"}) == [0, 1, 2]
+    assert cpu_numa.bound_nodes({}) is None
+
+
+def test_process_node_bytes_counts_only_the_bound_nodes(monkeypatch) -> None:
+    numa_maps = (
+        "00400000 default file=/bin/x mapped=2 N0=2 kernelpagesize_kB=4\n"
+        "7f00 default anon=10 dirty=10 N0=4 N1=6 kernelpagesize_kB=4\n"
+        "7f10 default anon=1 N1=1 kernelpagesize_kB=2048\n"
+    )
+    monkeypatch.setattr("builtins.open", lambda *_a, **_k: io.StringIO(numa_maps))
+
+    assert cpu_numa.process_node_bytes([0]) == (2 + 4) * 4 * 1024
+    assert cpu_numa.process_node_bytes([1]) == (6 * 4 + 2048) * 1024
+
+
+def test_planning_gives_each_process_its_node_share(nodes, monkeypatch) -> None:
+    monkeypatch.delenv(_BIND, raising=False)
+    monkeypatch.delenv(_MAP, raising=False)
+    platform = CPUOmniPlatform()
+    specs = [_spawn_spec({_MAP: "a=0,b=0"}) for _ in range(2)]
+    for spec, name in zip(specs, "ab"):
+        spec.process_name = name
+        spec.stage_specs[0].stage_name = name
+    platform.plan_process_placement(specs)
+
+    for spec in specs:
+        env = platform.get_process_placement_env(
+            spec.process_name, spec.stage_specs, env={_MAP: "a=0,b=0"}
+        )
+        assert env[_BIND] == nodes[0]
+        assert float(env[cpu_numa.NODE_SHARE_ENV]) == pytest.approx(0.5)
+
+
+def _numa_budget(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    node_free_gib: int,
+    share: float,
+    declared_fraction: float | None = None,
+    peer_budget_gib: float | None = None,
+) -> float:
+    gib = 1 << 30
+    monkeypatch.setattr(cpu_numa, "bound_nodes", lambda: [3])
+    monkeypatch.setattr(cpu_numa, "bound_node_total_bytes", lambda _n: 250 * gib)
+    monkeypatch.setattr(cpu_numa, "process_node_bytes", lambda _n: 50 * gib)
+    monkeypatch.setattr(cpu_numa, "node_memory_share", lambda: share)
+    monkeypatch.setattr(
+        cpu_numa, "bound_node_free_bytes", lambda _n: node_free_gib * gib
+    )
+    monkeypatch.setattr(
+        runner, "get_schedule", lambda: SimpleNamespace(mem_fraction_static=0.9)
+    )
+    world_size = 1 if peer_budget_gib is None else 2
+    monkeypatch.setattr(
+        runner,
+        "get_parallel",
+        lambda: SimpleNamespace(
+            world_group=SimpleNamespace(world_size=world_size, cpu_group=None)
+        ),
+    )
+
+    if peer_budget_gib is not None:
+
+        def all_reduce_min(tensor, op, group) -> None:
+            tensor.fill_(min(tensor.item(), int(peer_budget_gib * gib)))
+
+        monkeypatch.setattr(runner.torch.distributed, "all_reduce", all_reduce_min)
+    configurator = SimpleNamespace(total_gpu_memory_fraction=declared_fraction)
+    available = runner.OmniKVCacheConfigurator.profile_available_bytes_from_numa_nodes(
+        configurator
+    )
+    return available / gib
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "expected_gib"),
+    [
+        # 250 * 0.9 * 0.5 - 50 = 62.5; the free-memory cap 200 - 25 is looser.
+        ({"node_free_gib": 200, "share": 0.5}, 62.5),
+        # Budget 250 * 0.9 - 50 = 175, but only 100 - 25 of the node is free.
+        ({"node_free_gib": 100, "share": 1.0}, 75),
+        # A declared stage fraction replaces the share: 250 * 0.4 - 50.
+        ({"node_free_gib": 200, "share": 1.0, "declared_fraction": 0.4}, 50),
+        # Tensor-parallel ranks size the pool by the smallest budget among them.
+        ({"node_free_gib": 200, "share": 1.0, "peer_budget_gib": 80}, 80),
+    ],
+    ids=["static_share", "free_cap", "declared_fraction", "tp_minimum"],
+)
+def test_numa_budget(monkeypatch, kwargs, expected_gib) -> None:
+    assert _numa_budget(monkeypatch, **kwargs) == pytest.approx(expected_gib)
+
+
+def test_stage_gpus_become_numa_nodes_without_overriding_the_numa_map() -> None:
+    merged = cpu_numa.numa_map_with_stage_gpus(
+        {"thinker": [0, 1], "talker_ar": 2, "code2wav": 3}, "code2wav=5"
+    )
+
+    assert cpu_numa.parse_numa_map(merged) == {
+        "code2wav": (5,),
+        "thinker": (0, 1),
+        "talker_ar": (2,),
+    }
+
+
+def test_serve_reads_the_stage_gpus_the_command_line_sets() -> None:
+    patches = ConfigPatchSet()
+    for path, value in (("stages.thinker.gpu", [0, 1]), ("stages.talker_ar.gpu", 2)):
+        patches.add(
+            ConfigPatch.create(
+                path,
+                value,
+                ConfigSource(SourceKind.CLI_DOTTED, "extra CLI args"),
+                root=PipelineConfig,
+            )
+        )
+
+    assert serve.explicit_stage_gpus(patches) == {"thinker": [0, 1], "talker_ar": 2}

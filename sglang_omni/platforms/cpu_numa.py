@@ -11,7 +11,7 @@ import os
 import subprocess
 import threading
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 
 import sglang.srt.distributed.bootstrap as sglang_bootstrap
 import torch
@@ -24,6 +24,7 @@ logger = logging.getLogger(__name__)
 
 THREADS_BIND_ENV = "SGLANG_CPU_OMP_THREADS_BIND"
 NUMA_MAP_ENV = "SGLANG_OMNI_CPU_NUMA_MAP"
+NODE_SHARE_ENV = "SGLANG_OMNI_CPU_NODE_MEM_SHARE"
 WIDEN_HOOK_MARKER = "omni_widen_hooked"
 
 node_by_process_name: dict[str, int] = {}
@@ -62,6 +63,20 @@ def parse_numa_map(raw: str | None) -> dict[str, tuple[int, ...]]:
             )
         mapping[name] = nodes
     return mapping
+
+
+def numa_map_with_stage_gpus(
+    stage_gpus: Mapping[str, int | Sequence[int]], raw_map: str | None
+) -> str:
+    """Add each stage's device ids as NUMA nodes to a NUMA map; a stage the map already names keeps its entry."""
+    mapping = parse_numa_map(raw_map)
+    for name, gpus in stage_gpus.items():
+        if name not in mapping:
+            mapping[name] = (gpus,) if isinstance(gpus, int) else tuple(gpus)
+    return ",".join(
+        f"{name}={'+'.join(str(node) for node in nodes)}"
+        for name, nodes in mapping.items()
+    )
 
 
 def read_lscpu() -> list[tuple[int, int, int, int]]:
@@ -269,7 +284,13 @@ def threads_bind_env(
         node,
         len(topology),
     )
-    return {THREADS_BIND_ENV: topology[node]}
+    # Every process is planned before any spawns, so the count on the node is final here.
+    with node_assignment_lock:
+        processes_on_node = max(node_usage[node], 1)
+    return {
+        THREADS_BIND_ENV: topology[node],
+        NODE_SHARE_ENV: f"{1 / processes_on_node:.6f}",
+    }
 
 
 def bound_cpus(env: Mapping[str, str]) -> set[int] | None:
@@ -282,6 +303,109 @@ def bound_cpus(env: Mapping[str, str]) -> set[int] | None:
     except ValueError:
         return None
     return cpus or None
+
+
+def read_node_meminfo_kibibytes(node: int) -> dict[str, int] | None:
+    """Fields of /sys/devices/system/node/node<N>/meminfo in kibibytes."""
+    try:
+        with open(f"/sys/devices/system/node/node{node}/meminfo") as meminfo_file:
+            lines = meminfo_file.read().splitlines()
+    except OSError:
+        return None
+    fields_kibibytes: dict[str, int] = {}
+    for line in lines:
+        parts = line.split()
+        # "Node 0 MemTotal:   123 kB"
+        if len(parts) == 5 and parts[4] == "kB":
+            fields_kibibytes[parts[2].rstrip(":")] = int(parts[3])
+    return fields_kibibytes
+
+
+def bound_nodes(env: Mapping[str, str] | None = None) -> list[int] | None:
+    """Node range this process may allocate from; None when it is unbound or the topology cannot be read.
+
+    SGLang's init_cpu_threads_env strictly binds memory to every node from the node of the first bound CPU to the node of the last one.
+    """
+    cpus = bound_cpus(env if env is not None else os.environ)
+    if not cpus:
+        return None
+    try:
+        node_of_cpu = {cpu: node for cpu, _, _, node in read_lscpu()}
+    except (RuntimeError, OSError) as exc:
+        logger.warning("Could not read the NUMA topology (%s).", exc)
+        return None
+    first_node, last_node = node_of_cpu.get(min(cpus)), node_of_cpu.get(max(cpus))
+    if first_node is None or last_node is None:
+        return None
+    return list(range(first_node, last_node + 1))
+
+
+def bound_node_total_bytes(nodes: list[int]) -> int | None:
+    """Total memory of the nodes, the CPU counterpart of a GPU's total memory; None when a node cannot be read."""
+    total_kibibytes = 0
+    for node in nodes:
+        meminfo = read_node_meminfo_kibibytes(node)
+        if meminfo is None or "MemTotal" not in meminfo:
+            return None
+        total_kibibytes += meminfo["MemTotal"]
+    return total_kibibytes * 1024 if total_kibibytes else None
+
+
+def bound_node_free_bytes(nodes: list[int]) -> int | None:
+    """Memory the nodes can still hand out: MemFree plus inactive file cache, which the kernel reclaims on demand; None when a node cannot be read."""
+    free_kibibytes = 0
+    for node in nodes:
+        meminfo = read_node_meminfo_kibibytes(node)
+        if meminfo is None or "MemFree" not in meminfo:
+            return None
+        free_kibibytes += meminfo["MemFree"] + meminfo.get("Inactive(file)", 0)
+    return free_kibibytes * 1024
+
+
+def process_node_bytes(nodes: list[int]) -> int:
+    """Bytes this process holds on the nodes, from numa_maps; falls back to its RSS."""
+    node_prefixes = tuple(f"N{node}=" for node in nodes)
+    default_page_kibibytes = os.sysconf("SC_PAGE_SIZE") // 1024
+    total_kibibytes = 0
+    try:
+        with open("/proc/self/numa_maps") as numa_maps_file:
+            for line in numa_maps_file:
+                fields = line.split()
+                page_kibibytes = next(
+                    (
+                        int(field.partition("=")[2])
+                        for field in fields
+                        if field.startswith("kernelpagesize_kB=")
+                    ),
+                    default_page_kibibytes,
+                )
+                total_kibibytes += page_kibibytes * sum(
+                    int(field.partition("=")[2])
+                    for field in fields
+                    if field.startswith(node_prefixes)
+                )
+        return total_kibibytes * 1024
+    except (OSError, ValueError):
+        pass
+    with open("/proc/self/status") as status_file:
+        for line in status_file:
+            if line.startswith("VmRSS:"):
+                return int(line.split()[1]) * 1024
+    return 0
+
+
+def node_memory_share(env: Mapping[str, str] | None = None) -> float:
+    """Share of the bound nodes' memory this process may use, 1 / the processes pinned to its node; 1 when the launcher did not set it."""
+    raw = (env if env is not None else os.environ).get(NODE_SHARE_ENV)
+    if raw is None:
+        return 1.0
+    try:
+        value = float(raw)
+    except ValueError as exc:
+        raise ValueError(f"{NODE_SHARE_ENV} must be a number, got {raw!r}") from exc
+    if not 0.0 < value <= 1.0:
+        raise ValueError(f"{NODE_SHARE_ENV} must be in (0, 1], got {raw!r}")
+    return value
 
 
 def apply_bound_affinity() -> None:

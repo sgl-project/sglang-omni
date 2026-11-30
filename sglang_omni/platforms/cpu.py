@@ -71,6 +71,12 @@ class CPUOmniPlatform(CpuDeviceMixin, OmniPlatform):
                 self.get_process_placement_env(
                     spec.process_name, spec.stage_specs, env=env
                 )
+        # Place the rest now too: each process's node memory share is 1 / the processes on its node, which is only known once all are placed.
+        for spec, env in spec_envs:
+            if all(stage_spec.tp_size == 1 for stage_spec in spec.stage_specs):
+                self.get_process_placement_env(
+                    spec.process_name, spec.stage_specs, env=env
+                )
 
     def get_process_thread_budget(self) -> int | None:
         return cpu_numa.node_core_count()
