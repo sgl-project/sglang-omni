@@ -546,8 +546,8 @@ def test_fp8_cutlass_moe_support_matches_sglang_0_5_16_contract(
 
 
 @pytest.fixture
-def backend_globals() -> Iterator[tuple[object, ModuleType]]:
-    from sglang.srt.layers.quantization import fp8_utils
+def backend_globals() -> Iterator[tuple[object, ModuleType, ModuleType]]:
+    from sglang.srt.layers.quantization import fp4_utils, fp8_utils
     from sglang.srt.runtime_context import get_context, get_flags
 
     moe_flags = get_flags().moe
@@ -555,14 +555,19 @@ def backend_globals() -> Iterator[tuple[object, ModuleType]]:
         name: getattr(moe_flags, name) for name in moe_flags.__struct_fields__
     }
     saved_fp8_backend = fp8_utils.FP8_GEMM_RUNNER_BACKEND
+    saved_fp4_backend = fp4_utils.FP4_GEMM_RUNNER_BACKEND
     moe_flags.runner_backend = None
     fp8_utils.FP8_GEMM_RUNNER_BACKEND = None
+    fp4_utils.FP4_GEMM_RUNNER_BACKEND = None
     published = get_context().override_server_args(
-        moe_runner_backend="triton", fp8_gemm_runner_backend="triton"
+        moe_runner_backend="triton",
+        fp8_gemm_runner_backend="triton",
+        fp4_gemm_runner_backend="marlin",
     )
     published.install()
-    yield moe_flags, fp8_utils
+    yield moe_flags, fp8_utils, fp4_utils
     published.restore()
+    fp4_utils.FP4_GEMM_RUNNER_BACKEND = saved_fp4_backend
     fp8_utils.FP8_GEMM_RUNNER_BACKEND = saved_fp8_backend
     for name, value in saved_moe_flags.items():
         setattr(moe_flags, name, value)
@@ -572,7 +577,7 @@ def test_backend_global_initialization_for_fp8_moe_model(backend_globals) -> Non
     from sglang.srt.layers.moe.utils import MoeRunnerBackend
     from sglang.srt.layers.quantization.fp8_utils import Fp8GemmRunnerBackend
 
-    moe_flags, fp8_utils = backend_globals
+    moe_flags, fp8_utils, fp4_utils = backend_globals
 
     model_worker.initialize_model_worker_backend_globals(
         make_model_config(quantization="fp8", native_fp8_block_quant=True),
@@ -581,12 +586,32 @@ def test_backend_global_initialization_for_fp8_moe_model(backend_globals) -> Non
 
     assert moe_flags.runner_backend == MoeRunnerBackend.TRITON
     assert fp8_utils.FP8_GEMM_RUNNER_BACKEND == Fp8GemmRunnerBackend.TRITON
+    assert fp4_utils.FP4_GEMM_RUNNER_BACKEND is None
+
+
+@pytest.mark.parametrize("quantization", ["modelopt_mixed", "modelopt_fp4"])
+def test_backend_global_initialization_for_fp4_moe_model(
+    backend_globals, quantization: str
+) -> None:
+    from sglang.srt.layers.moe.utils import MoeRunnerBackend
+    from sglang.srt.layers.quantization.fp4_utils import Fp4GemmRunnerBackend
+
+    moe_flags, fp8_utils, fp4_utils = backend_globals
+
+    model_worker.initialize_model_worker_backend_globals(
+        make_model_config(quantization=quantization),
+        quantization,
+    )
+
+    assert moe_flags.runner_backend == MoeRunnerBackend.TRITON
+    assert fp8_utils.FP8_GEMM_RUNNER_BACKEND is None
+    assert fp4_utils.FP4_GEMM_RUNNER_BACKEND == Fp4GemmRunnerBackend.MARLIN
 
 
 def test_backend_global_initialization_for_bf16_moe_omits_fp8(backend_globals) -> None:
     from sglang.srt.layers.moe.utils import MoeRunnerBackend
 
-    moe_flags, fp8_utils = backend_globals
+    moe_flags, fp8_utils, fp4_utils = backend_globals
 
     model_worker.initialize_model_worker_backend_globals(
         make_model_config(quantization=None),
@@ -595,6 +620,7 @@ def test_backend_global_initialization_for_bf16_moe_omits_fp8(backend_globals) -
 
     assert moe_flags.runner_backend == MoeRunnerBackend.TRITON
     assert fp8_utils.FP8_GEMM_RUNNER_BACKEND is None
+    assert fp4_utils.FP4_GEMM_RUNNER_BACKEND is None
 
 
 @dataclass(frozen=True)
