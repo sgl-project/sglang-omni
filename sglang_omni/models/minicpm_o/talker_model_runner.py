@@ -135,11 +135,18 @@ class TalkerSlotState:
             self.seeds[rows] = sampling_info.sampling_seed[:count]
         self.temperatures[rows] = sampling_info.temperatures[:count].view(count, 1)
         self.top_ps[rows] = sampling_info.top_ps[:count].to(torch.float32)
-        self.top_ks[rows] = sampling_info.top_ks[:count].to(torch.int32)
+        raw_top_ks = sampling_info.top_ks[:count].to(torch.int32)
+        self.top_ks[rows] = torch.where(
+            (raw_top_ks <= 0) | (raw_top_ks > self.vocab),
+            self.vocab,
+            raw_top_ks,
+        )
         self.min_ps[rows] = sampling_info.min_ps[:count].to(torch.float32)
         self.suppress[rows] = suppress
 
-    def sampling_info(self, rows: torch.Tensor) -> SamplingBatchInfo:
+    def sampling_info(
+        self, rows: torch.Tensor, *, is_unfiltered: bool = False
+    ) -> SamplingBatchInfo:
         return SamplingBatchInfo(
             temperatures=self.temperatures[rows],
             top_ps=self.top_ps[rows],
@@ -147,8 +154,8 @@ class TalkerSlotState:
             min_ps=self.min_ps[rows],
             is_all_greedy=False,
             is_any_greedy=False,
-            need_top_p_sampling=True,
-            need_top_k_sampling=True,
+            need_top_p_sampling=not is_unfiltered,
+            need_top_k_sampling=not is_unfiltered,
             need_min_p_sampling=False,
             vocab_size=self.vocab,
             grammars=[],
@@ -222,37 +229,47 @@ class TalkerSampleGraphs:
             largest_batch_size, dtype=torch.int32, device=device
         )
         self.graphs: dict[int, ReplayableGraph] = {}
+        self.unfiltered_graphs: dict[int, ReplayableGraph] = {}
         device_module = torch.get_device_module(device)
         pool = backend.graph_pool_handle()
         stream = device_module.Stream(device=device)
         # note (0xtoward): largest first on one stream, so smaller graphs reuse its pool.
-        for batch_size in reversed(self.batch_sizes):
-            logits = self.logits[:batch_size]
-            rows = self.rows[:batch_size]
-            positions = self.positions[:batch_size]
-            stream.wait_stream(device_module.current_stream(device))
-            with device_module.stream(stream):
-                # note (0xtoward): warm-ups on the spare slot settle lazy sampler state.
-                for _ in range(2):
-                    self.step(logits, rows, positions)
-            # note (0xtoward): code2wav runs on other threads of this process, so a
-            # capture failure there must not abort this one.
-            with backend.capture(
-                pool=pool, stream=stream, thread_local_errors=True
-            ) as graph:
-                self.next_token_ids[:batch_size].copy_(
-                    self.step(logits, rows, positions)
-                )
-            device_module.current_stream(device).wait_stream(stream)
-            self.graphs[batch_size] = graph
+        for is_unfiltered, graph_map in (
+            (False, self.graphs),
+            (True, self.unfiltered_graphs),
+        ):
+            for batch_size in reversed(self.batch_sizes):
+                logits = self.logits[:batch_size]
+                rows = self.rows[:batch_size]
+                positions = self.positions[:batch_size]
+                stream.wait_stream(device_module.current_stream(device))
+                with device_module.stream(stream):
+                    # note (0xtoward): warm-ups on the spare slot settle lazy sampler state.
+                    for _ in range(2):
+                        self.step(logits, rows, positions, is_unfiltered=is_unfiltered)
+                # note (0xtoward): code2wav runs on other threads of this process, so a
+                # capture failure there must not abort this one.
+                with backend.capture(
+                    pool=pool, stream=stream, thread_local_errors=True
+                ) as graph:
+                    self.next_token_ids[:batch_size].copy_(
+                        self.step(logits, rows, positions, is_unfiltered=is_unfiltered)
+                    )
+                device_module.current_stream(device).wait_stream(stream)
+                graph_map[batch_size] = graph
 
     def step(
-        self, logits: torch.Tensor, rows: torch.Tensor, positions: torch.Tensor
+        self,
+        logits: torch.Tensor,
+        rows: torch.Tensor,
+        positions: torch.Tensor,
+        *,
+        is_unfiltered: bool = False,
     ) -> torch.Tensor:
         self.state.apply(logits, rows)
         next_token_ids = self.sampler(
             LogitsProcessorOutput(next_token_logits=logits, hidden_states=None),
-            self.state.sampling_info(rows),
+            self.state.sampling_info(rows, is_unfiltered=is_unfiltered),
             False,
             [0] * len(rows),
             [[] for _ in range(len(rows))],
@@ -265,7 +282,12 @@ class TalkerSampleGraphs:
         return batch_size <= self.batch_sizes[-1]
 
     def sample(
-        self, logits: torch.Tensor, rows: torch.Tensor, positions: torch.Tensor
+        self,
+        logits: torch.Tensor,
+        rows: torch.Tensor,
+        positions: torch.Tensor,
+        *,
+        is_unfiltered: bool = False,
     ) -> torch.Tensor:
         count = len(rows)
         batch_size = next(size for size in self.batch_sizes if size >= count)
@@ -273,7 +295,10 @@ class TalkerSampleGraphs:
         self.rows[:count].copy_(rows)
         self.rows[count:batch_size].fill_(self.state.spare)
         self.positions[:count].copy_(positions)
-        self.graphs[batch_size].replay()
+        if is_unfiltered:
+            self.unfiltered_graphs[batch_size].replay()
+        else:
+            self.graphs[batch_size].replay()
         return self.next_token_ids[:count].clone()
 
 
@@ -436,8 +461,14 @@ class MiniCPMOTalkerModelRunner(ModelRunner):
                 rows, requests, sampling_info, self.suppress_mask(requests, logits)
             )
         elif self.samples_in_graph(len(requests), sampling_info):
+            is_unfiltered = not (
+                sampling_info.need_top_k_sampling or sampling_info.need_top_p_sampling
+            )
             return self.sample_graphs.sample(
-                logits, rows, forward_batch.positions[: len(requests)]
+                logits,
+                rows,
+                forward_batch.positions[: len(requests)],
+                is_unfiltered=is_unfiltered,
             )
         else:
             pass
@@ -483,13 +514,12 @@ class MiniCPMOTalkerModelRunner(ModelRunner):
     def samples_in_graph(
         self, batch_size: int, sampling_info: SamplingBatchInfo
     ) -> bool:
-        # note (0xtoward): the graph replays SGLang's sorted top-k/top-p draw; greedy and
-        # unfiltered batches take another draw there, so they sample eagerly.
+        # note (0xtoward): greedy batches take argmax eagerly; filtered and unfiltered
+        # batches each replay their own captured graph.
         return (
             self.sample_graphs is not None
             and self.sample_graphs.fits(batch_size)
             and not sampling_info.is_all_greedy
-            and (sampling_info.need_top_k_sampling or sampling_info.need_top_p_sampling)
             and not (
                 sampling_info.need_min_p_sampling
                 or sampling_info.grammars

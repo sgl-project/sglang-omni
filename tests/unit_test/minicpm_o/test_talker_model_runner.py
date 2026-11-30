@@ -409,7 +409,7 @@ def test_a_reused_slot_penalizes_only_its_own_request_window() -> None:
     ("row_sampling", "is_graph_used"),
     [
         ([{"temperature": 0.8, "top_k": 25, "top_p": 0.85}] * 3, True),
-        ([{"temperature": 0.8, "top_k": -1, "top_p": 1.0}] * 3, False),
+        ([{"temperature": 0.8, "top_k": -1, "top_p": 1.0}] * 3, True),
         ([{"temperature": 0.0}] * 3, False),
         (
             [
@@ -674,3 +674,80 @@ def test_device_history_matches_host_boundary_eos_and_penalty() -> None:
     assert held_steps == list(
         range(25, 30)
     ), "the codec EOS is held around the boundary"
+
+
+@pytest.mark.parametrize(
+    ("row_sampling", "expected_unfiltered", "expected_last_top_k"),
+    [
+        ([{"temperature": 0.8, "top_k": -1, "top_p": 1.0}] * 2, True, VOCAB_SIZE),
+        ([{"temperature": 0.8, "top_k": 25, "top_p": 0.85}] * 2, False, 25),
+        (
+            [
+                {"temperature": 0.0},
+                {"temperature": 0.8, "top_k": -1, "top_p": 1.0},
+            ],
+            False,
+            VOCAB_SIZE,
+        ),
+    ],
+    ids=["unfiltered", "filtered", "mixed-greedy-and-unfiltered"],
+)
+def test_sample_next_token_ids_routes_unfiltered_batches_to_unfiltered_graphs(
+    row_sampling: list[dict[str, float]],
+    expected_unfiltered: bool,
+    expected_last_top_k: int,
+) -> None:
+    """Unfiltered non-greedy batches replay the unfiltered graph; filtered and mixed batches keep the filtered graph."""
+    device = torch.device("cpu")
+    sampling_params = []
+    for sampling in row_sampling:
+        params = SamplingParams(max_new_tokens=16, **sampling)
+        params.normalize(None)
+        sampling_params.append(params)
+    requests = [
+        make_talker_request(index, 1.0, params)
+        for index, params in enumerate(sampling_params)
+    ]
+    runner = build_device_sampling_runner(
+        SimpleNamespace(
+            req_to_token_pool=SimpleNamespace(req_to_token=torch.zeros(SLOT_COUNT, 1)),
+            decode_cuda_graph_runner=None,
+            sample=lambda logits_output, forward_batch: (
+                logits_output.next_token_logits.argmax(dim=-1)
+            ),
+        ),
+        device,
+    )
+    sample_graphs = SimpleNamespace(
+        fits=lambda batch_size: batch_size <= 4,
+        sample=Mock(return_value=torch.zeros(len(requests), dtype=torch.int32)),
+    )
+    runner.sample_graphs = sample_graphs
+    sampling_info = build_batch_sampling_info(sampling_params, device)
+    rows = torch.tensor([1, 4])
+    runner.slot_state.reset(
+        rows,
+        requests,
+        sampling_info,
+        torch.zeros(len(requests), VOCAB_SIZE, dtype=torch.bool),
+    )
+    forward_batch = SimpleNamespace(
+        req_pool_indices=rows,
+        positions=torch.tensor([1, 1]),
+        forward_mode=SimpleNamespace(is_extend=lambda: False),
+        sampling_info=sampling_info,
+    )
+
+    runner.sample_next_token_ids(
+        LogitsProcessorOutput(
+            next_token_logits=torch.zeros(len(requests), VOCAB_SIZE),
+            hidden_states=None,
+        ),
+        forward_batch,
+        None,
+        requests,
+    )
+
+    assert runner.samples_in_graph(len(requests), sampling_info) is True
+    assert sample_graphs.sample.call_args.kwargs["is_unfiltered"] is expected_unfiltered
+    assert int(runner.slot_state.top_ks[rows[-1]]) == expected_last_top_k
