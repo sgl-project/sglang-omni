@@ -17,7 +17,8 @@ from sglang_omni.config.patch import (
     SourceKind,
     Specificity,
 )
-from sglang_omni.config.path import ConfigPath, ConfigPathError
+from sglang_omni.config.path import ConfigPathError
+from sglang_omni.config.runtime import apply_engine_writes
 from sglang_omni.config.sources import (
     dump_user_config,
     patches_from_dotted_cli,
@@ -396,21 +397,6 @@ def apply_default_draft_engine_overrides(
     return apply_engine_writes(
         pipeline_config, default_draft_engine_writes(pipeline_config)
     )
-
-
-def apply_engine_writes(
-    pipeline_config: PipelineConfig, writes: dict[str, object]
-) -> PipelineConfig:
-    """Apply derived dotted-path writes through ConfigPath and re-validate."""
-    if not writes:
-        return pipeline_config
-    else:
-        pass
-    config_cls = type(pipeline_config)
-    data = pipeline_config.model_dump()
-    for path_text, value in writes.items():
-        ConfigPath.parse(path_text, config_cls).write(data, value)
-    return config_cls(**data)
 
 
 def parse_stage_offload_components(value: str | None) -> frozenset[str]:
