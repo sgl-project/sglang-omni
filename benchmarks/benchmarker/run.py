@@ -45,6 +45,7 @@ from benchmarks.benchmarker.results import (
     append_request_records,
     write_results,
 )
+from benchmarks.benchmarker.runner import BenchmarkRunner, RunConfig, resolve_warmup
 from benchmarks.benchmarker.utils import managed_omni_server
 from benchmarks.dataset.seedtts import SampleInput
 from benchmarks.eval.asr_profiling import (
@@ -52,12 +53,19 @@ from benchmarks.eval.asr_profiling import (
     event_buffer_capacity_for_samples,
     run_profiled_pass,
 )
+from benchmarks.metrics.performance import compute_speed_metrics
 from benchmarks.runtime_metrics import ResourceMonitor, collect_benchmark_provenance
 from benchmarks.tasks.asr import (
     CHARACTER_ERROR_LANGUAGES,
     QWEN3_ASR_REQUEST_TIMEOUT_S,
     build_asr_eval_results,
     run_asr_transcription,
+)
+from benchmarks.tasks.omni_understanding import (
+    OmniOptions,
+    OmniSample,
+    make_omni_send_fn,
+    score_omni,
 )
 from benchmarks.tasks.transcribe_diarize import (
     Movies800Sample,
@@ -71,9 +79,11 @@ PORT_RELEASE_TIMEOUT_S = 120
 
 
 def evaluation_input_sha256(
-    samples: list[SampleInput] | list[Movies800Sample], *, namespace: str
+    samples: list[SampleInput] | list[Movies800Sample] | list[OmniSample],
+    *,
+    namespace: str,
 ) -> str:
-    """Fingerprint the exact evaluation input: ids, texts, and audio bytes."""
+    """Fingerprint the evaluation input: ids, texts, and audio bytes."""
     digest = hashlib.sha256(f"{namespace}-evaluation-input-v1\0".encode())
     for sample in samples:
         if isinstance(sample, Movies800Sample):
@@ -81,6 +91,9 @@ def evaluation_input_sha256(
                 sample.sample_id,
                 sample.expected_text,
             ), sample.audio_path
+        elif not isinstance(sample, SampleInput):
+            # note (wilsonzheng0327): an omni question is fingerprinted by its id and text; its media, gigabytes of video for some sets, is not read.
+            texts, audio_path = (sample.sample_id, sample.question), None
         else:
             texts, audio_path = (
                 sample.sample_id,
@@ -91,6 +104,10 @@ def evaluation_input_sha256(
             encoded = value.encode()
             digest.update(len(encoded).to_bytes(8, "big"))
             digest.update(encoded)
+        if audio_path is None:
+            continue
+        else:
+            pass
         with open(audio_path, "rb") as audio:
             size = os.fstat(audio.fileno()).st_size
             digest.update(size.to_bytes(8, "big"))
@@ -209,7 +226,7 @@ def server_slots(benchmark: Benchmark, concurrencies: list[int]) -> int | None:
 
 
 async def transcribe(
-    samples: list[SampleInput] | list[Movies800Sample],
+    samples: list[SampleInput] | list[Movies800Sample] | list[OmniSample],
     options: RunOptions,
     *,
     benchmark: Benchmark,
@@ -235,6 +252,36 @@ async def transcribe(
             max_new_tokens=options.max_tokens or benchmark.max_tokens,
             stream=options.stream,
         )
+    elif benchmark.family == "omni":
+        # note (wilsonzheng0327): the runner opens its own connections per pass and warms up on the first samples, as the omni scripts did.
+        runner = BenchmarkRunner(
+            RunConfig(
+                max_concurrency=concurrency,
+                request_rate=options.request_rate or float("inf"),
+                warmup=warmup,
+                disable_tqdm=not options.progress,
+                timeout_s=options.timeout_s or benchmark.timeout_s,
+            )
+        )
+        outputs = await runner.run(
+            samples,
+            make_omni_send_fn(
+                benchmark.dataset.loader,
+                model,
+                f"{options.base_url}/v1/chat/completions",
+                max_tokens=options.max_tokens or benchmark.max_tokens,
+                temperature=(
+                    benchmark.temperature
+                    if options.temperature is None
+                    else options.temperature
+                ),
+                seed=options.seed,
+                stream=options.stream,
+                prompt=options.omni.prompt or benchmark.prompt,
+                options=options.omni,
+            ),
+        )
+        return outputs, runner.wall_clock_s
     else:
         pass
     address = urlsplit(options.base_url)
@@ -302,7 +349,7 @@ async def measure_asr_repeat(
             interval_s=options.monitor_interval_s,
             gpu_process_pids=options.monitor_pids or None,
         ).start()
-        if options.monitor
+        if (benchmark.monitor if options.monitor is None else options.monitor)
         else None
     )
     sampler = None
@@ -352,7 +399,12 @@ async def measure_asr_repeat(
                 )
     else:
         pass
-    score = score_transcribe_diarize if is_transcribe_diarize(benchmark) else score_asr
+    if is_transcribe_diarize(benchmark):
+        score = score_transcribe_diarize
+    elif benchmark.family == "omni":
+        score = score_omni_understanding
+    else:
+        score = score_asr
     return score(
         loaded,
         outputs,
@@ -543,6 +595,74 @@ def score_transcribe_diarize(
     return result, records
 
 
+def score_omni_understanding(
+    loaded: LoadedSamples,
+    outputs: list[RequestResult],
+    wall_clock_s: float,
+    *,
+    benchmark: Benchmark,
+    model: str,
+    concurrency: int,
+    repeat: int,
+    workers: dict[str, int | dict[str, int]],
+    resources: dict[str, JsonValue],
+    utilization: dict[str, JsonValue] | None,
+) -> tuple[RepeatResult, list[dict[str, JsonValue]]]:
+    """Score one pass of an omni understanding benchmark: accuracy over every request sent, an unparseable answer counting as wrong."""
+    summary, per_sample, accuracy = score_omni(
+        benchmark.dataset.loader, loaded.samples, outputs
+    )
+    speed = compute_speed_metrics(outputs, wall_clock_s=wall_clock_s)
+    rejected = sum(output.is_rejected for output in outputs)
+    completed = speed["completed_requests"]
+    result = RepeatResult(
+        repeat=repeat,
+        wall_s=wall_clock_s,
+        requests=len(outputs),
+        failed=speed["failed_requests"] - rejected,
+        rejected=rejected,
+        scored=completed,
+        skipped=0,
+        max_token_hits=speed["max_token_hits"],
+        finish_reason_observed=speed["finish_reason_observed"],
+        speed=Speed(
+            throughput_rps=completed / wall_clock_s if wall_clock_s > 0 else 0.0,
+            latency_s=distribution(speed, "latency", has_values=completed > 0),
+            first_output_s=distribution(speed, "text_ttft"),
+        ),
+        accuracy={
+            "accuracy": accuracy,
+            "unparseable": summary.get(
+                "unparseable", summary.get("unparseable_samples")
+            ),
+        },
+        workers=workers,
+        resources=resources,
+        utilization=utilization,
+        details={"summary": summary, "speed": speed},
+    )
+    records = []
+    for record, output in zip(per_sample, outputs, strict=True):
+        if output.is_rejected:
+            status = "rejected"
+        elif not output.is_success:
+            status = "failed"
+        else:
+            status = "ok"
+        records.append(
+            {
+                "concurrency": concurrency,
+                "repeat": repeat,
+                "id": output.request_id,
+                **record,
+                "status": status,
+                "http_status": output.http_status,
+                "finish_reason": output.finish_reason.value,
+            }
+        )
+    return result, records
+
+
 async def measure_loads(
     benchmark: Benchmark,
     loaded: LoadedSamples,
@@ -559,6 +679,7 @@ async def measure_loads(
     warmup = benchmark.warmup if options.warmup is None else options.warmup
     is_cold = options.cache == "cold"
     for concurrency in concurrencies:
+        load_warmup = resolve_warmup(warmup, concurrency)
         # note (evanderfff123-boop): one HTTP session across the warm pass, the repeats and the profiled pass, so each reuses keep-alive connections instead of handshaking every slot at t0. A cold run restarts the server before each repeat, so it opens connections per pass.
         async with aiohttp.ClientSession(
             timeout=aiohttp.ClientTimeout(
@@ -591,10 +712,10 @@ async def measure_loads(
                     is_active=is_cold,
                     max_running_requests=server_slots(benchmark, [concurrency]),
                 ):
-                    if is_cold and warmup > 0:
+                    if is_cold and load_warmup > 0:
                         # note (wilsonzheng0327): a cold run warms up on an input outside the measured set, so graphs compile while the caches stay empty for what is timed.
                         await transcribe(
-                            [loaded.extra_sample] * warmup,
+                            [loaded.extra_sample] * load_warmup,
                             options,
                             benchmark=benchmark,
                             model=model,
@@ -610,7 +731,7 @@ async def measure_loads(
                         benchmark=benchmark,
                         model=model,
                         concurrency=concurrency,
-                        warmup=0 if is_cold else warmup,
+                        warmup=0 if is_cold else load_warmup,
                         repeat=repeat,
                         session=session,
                         output_dir=output_dir,
@@ -731,8 +852,10 @@ def print_table(loads: list[LoadResult]) -> None:
             )
         else:
             pass
+        # note (wilsonzheng0327): the worst repeat of an error rate, and the mean of an accuracy.
+        primary = mean if error_rate == "accuracy" else peak
         row += (
-            f"| {metric(peak(load, f'accuracy.{error_rate}'), 4)} "
+            f"| {metric(primary(load, f'accuracy.{error_rate}'), 4)} "
             f"| {metric(peak(load, 'accuracy.per_sample_max'), 4)} |"
         )
         print(row)
@@ -748,11 +871,25 @@ def run(benchmark_id: str, options: RunOptions) -> Results:
         )
     elif options.cache == "cold" and options.serve_config is None:
         raise ValueError("--cache cold restarts the server, so it needs --serve-config")
-    elif not is_transcribe_diarize(benchmark) and (
+    elif not (is_transcribe_diarize(benchmark) or benchmark.family == "omni") and (
         options.request_rate is not None or options.max_tokens is not None
     ):
         raise ValueError(
-            f"{benchmark_id} takes no --request-rate or --max-tokens yet; the transcribe-diarize benchmarks do"
+            f"{benchmark_id} takes no --request-rate or --max-tokens yet; the transcribe-diarize and omni benchmarks do"
+        )
+    elif benchmark.family != "omni" and (
+        options.temperature is not None
+        or options.seed is not None
+        or options.omni != OmniOptions()
+    ):
+        raise ValueError(
+            f"{benchmark_id} takes no --temperature, --seed or omni option; the omni benchmarks do"
+        )
+    elif benchmark.family == "omni" and (
+        options.asr.fallback_percentage or options.profile_events
+    ):
+        raise ValueError(
+            f"{benchmark_id} takes no --fallback-percentage or --profile-events"
         )
     elif is_transcribe_diarize(benchmark) and (
         options.inputs is not None or options.asr.fallback_percentage
@@ -762,17 +899,18 @@ def run(benchmark_id: str, options: RunOptions) -> Results:
         )
     else:
         pass
+    # note (wilsonzheng0327): the server is asked for its model before a dataset of several gigabytes loads.
+    model = served_model(options)
     loaded = load_samples(benchmark, options)
     warmup = benchmark.warmup if options.warmup is None else options.warmup
     if not loaded.samples:
         raise RuntimeError(f"No samples loaded for {benchmark_id}")
-    elif options.cache == "cold" and warmup > 0 and loaded.extra_sample is None:
+    elif options.cache == "cold" and warmup != 0 and loaded.extra_sample is None:
         raise ValueError(
             "a cold run warms up on the row after the measured ones: set --max-samples below the dataset size, or --warmup 0"
         )
     else:
         pass
-    model = served_model(options)
     concurrencies = options.concurrency or list(benchmark.concurrency)
     repeat_count = options.repeats or benchmark.repeats
     output_dir = options.output_dir or Path("results") / benchmark_id / time.strftime(
@@ -787,7 +925,12 @@ def run(benchmark_id: str, options: RunOptions) -> Results:
     )
     if counts.unique < counts.sent:
         logger.warning(
-            f"{counts.sent - counts.unique} requests repeat an input already sent; --inputs unique sends each once"
+            f"{counts.sent - counts.unique} requests repeat an input already sent"
+            + (
+                ""
+                if benchmark.family == "omni"
+                else "; --inputs unique sends each once"
+            )
         )
     else:
         pass
@@ -841,10 +984,20 @@ def run(benchmark_id: str, options: RunOptions) -> Results:
             language=loaded.language,
             concurrency=concurrencies,
             repeats=repeat_count,
-            warmup=warmup,
+            # note (wilsonzheng0327): None is one warmup request per concurrent slot, which differs by load.
+            warmup=(
+                resolve_warmup(warmup, concurrencies[0])
+                if len(concurrencies) == 1
+                else warmup
+            ),
             # note (wilsonzheng0327): what a request carried, the benchmark's own default included.
             max_tokens=options.max_tokens or benchmark.max_tokens,
             timeout_s=options.timeout_s or benchmark.timeout_s,
+            temperature=(
+                benchmark.temperature
+                if options.temperature is None
+                else options.temperature
+            ),
             output_dir=None,
         )
         finished = sum(len(load.repeats) for load in loads)

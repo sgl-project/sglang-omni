@@ -14,6 +14,7 @@ from benchmarks.dataset.asr_longform import (
     load_asr_longform_samples,
 )
 from benchmarks.dataset.prepare import (
+    DATASETS,
     SEEDTTS_DATASET_ID,
     SEEDTTS_DATASET_REVISION,
     STT_BENCHMARK_DATASET_ID,
@@ -27,6 +28,13 @@ from benchmarks.dataset.stt_benchmark import (
     load_stt_benchmark_samples,
 )
 from benchmarks.tasks.asr import ASR_LANGUAGES
+from benchmarks.tasks.audio_understanding import DEFAULT_PROMPT as MMSU_PROMPT
+from benchmarks.tasks.omni_understanding import (
+    OmniLoader,
+    OmniSample,
+    check_omni_options,
+    load_omni_samples,
+)
 from benchmarks.tasks.transcribe_diarize import (
     AISHELL4_REPO_ID,
     GOOGLETIME_REPO_ID,
@@ -42,11 +50,16 @@ LIBRISPEECH_DATASET_REVISION = "71cacbfb7e2354c4226d01e70d77d5fca3d04ba1"
 
 AsrLoader = Literal["seedtts", "stt", "longform", "transcribe_diarize"]
 TRANSCRIBE_DIARIZE_SPLIT = "validation"
+OMNI_TIMEOUT_S = 300
+MMAU_MMAR_PROMPT = (
+    "Listen to the audio and answer the multiple-choice question. "
+    "Reply with only the option letter."
+)
 
 
 @dataclass(frozen=True, kw_only=True)
 class DatasetSpec:
-    loader: AsrLoader
+    loader: AsrLoader | OmniLoader
     # note (wilsonzheng0327): a repository id, or for long-form the registered dataset name.
     source: str
     revision: str | None
@@ -61,26 +74,31 @@ class DatasetSpec:
 @dataclass(frozen=True, kw_only=True)
 class Benchmark:
     id: str
-    family: Literal["asr"]
+    family: Literal["asr", "omni"]
     dataset: DatasetSpec
     concurrency: tuple[int, ...] = (1, 2, 4, 8, 16, 32, 64)
     repeats: int = 3
-    warmup: int = 0
+    # note (wilsonzheng0327): None warms up with as many requests as the load's concurrency.
+    warmup: int | None = 0
     # note (wilsonzheng0327): the token budget and timeout a benchmark sends when the run names none; None leaves them to the server and the family.
     max_tokens: int | None = None
     timeout_s: int | None = None
+    temperature: float | None = None
+    prompt: str | None = None
+    # note (wilsonzheng0327): whether a run samples GPU memory unless told otherwise; each family keeps what its scripts did.
+    monitor: bool = True
 
 
 @dataclass(kw_only=True)
 class LoadedSamples:
-    samples: list[SampleInput] | list[Movies800Sample]
+    samples: list[SampleInput] | list[Movies800Sample] | list[OmniSample]
     unique_count: int
     dataset_id: str
     revision: str | None
     # note (wilsonzheng0327): None sends no language, which only the transcribe-diarize benchmarks allow.
     language: str | None
     # note (wilsonzheng0327): one input outside the measured set, for warming a cold server up.
-    extra_sample: SampleInput | Movies800Sample | None
+    extra_sample: SampleInput | Movies800Sample | None = None
 
 
 def stt_benchmark(
@@ -199,6 +217,40 @@ BENCHMARKS: dict[str, Benchmark] = {
                 ("googletime", GOOGLETIME_REPO_ID, 25, LONG_AUDIO_MAX_NEW_TOKENS),
             )
         ),
+        # note (wilsonzheng0327): the omni understanding sets keep their scripts' defaults and are unpinned, as they were.
+        *(
+            Benchmark(
+                id=f"omni/{name}",
+                family="omni",
+                dataset=DatasetSpec(
+                    loader=loader,
+                    source=DATASETS[name].partition(":")[0],
+                    revision=None,
+                    split=split,
+                    fingerprint_namespace=f"omni-{name}",
+                ),
+                concurrency=(concurrency,),
+                repeats=1,
+                warmup=None,
+                max_tokens=max_tokens,
+                timeout_s=OMNI_TIMEOUT_S,
+                temperature=0.0,
+                prompt=prompt,
+                monitor=False,
+            )
+            for name, loader, split, concurrency, max_tokens, prompt in (
+                ("mmsu", "mmsu", None, 32, 32, MMSU_PROMPT),
+                ("mmsu-ci-2000", "mmsu", None, 32, 32, MMSU_PROMPT),
+                # note (wilsonzheng0327): MMAU's full test split has no answers, so the benchmark is its test_mini split.
+                ("mmau", "mmau", "test_mini", 32, 32, MMAU_MMAR_PROMPT),
+                ("mmar", "mmar", "test", 32, 32, MMAU_MMAR_PROMPT),
+                ("mmmu", "mmmu", "validation", 1, 2048, None),
+                ("mmmu-ci-50", "mmmu", "validation", 1, 2048, None),
+                ("videomme", "videomme", "test", 1, 256, None),
+                ("videomme-ci-50", "videomme", "test", 1, 256, None),
+                ("videoamme-ci-50", "videoamme", "test", 1, 256, None),
+            )
+        ),
     )
 }
 
@@ -277,6 +329,44 @@ def load_transcribe_diarize_samples(
     )
 
 
+def load_omni_understanding_samples(
+    benchmark: Benchmark, options: RunOptions
+) -> LoadedSamples:
+    """The questions of one omni understanding set; every row is a distinct input."""
+    spec = benchmark.dataset
+    if (
+        options.revision is not None
+        or options.language is not None
+        or options.inputs is not None
+        or options.cache == "cold"
+    ):
+        raise ValueError(
+            f"{benchmark.id} takes no --revision, --language, --inputs or --cache cold"
+        )
+    elif options.split is not None and spec.loader in ("mmsu", "mmmu"):
+        raise ValueError(f"{benchmark.id} has one split; it takes no --split")
+    else:
+        check_omni_options(spec.loader, options.omni, stream=options.stream)
+    source = options.dataset_source or spec.source
+    samples = load_omni_samples(
+        spec.loader,
+        source=source,
+        split=options.split or spec.split,
+        max_samples=options.max_samples,
+        seed=options.seed,
+        subset=options.subset,
+        prompt=options.omni.prompt,
+    )
+    return LoadedSamples(
+        samples=samples,
+        unique_count=len({sample.sample_id for sample in samples}),
+        # note (wilsonzheng0327): a directory source is MMAR audio; its questions still come from the registered repository.
+        dataset_id=spec.source if os.path.isdir(source) else source,
+        revision=None,
+        language=None,
+    )
+
+
 def load_samples(benchmark: Benchmark, options: RunOptions) -> LoadedSamples:
     """Load the samples a run measures, as the options select them."""
     spec = benchmark.dataset
@@ -284,6 +374,8 @@ def load_samples(benchmark: Benchmark, options: RunOptions) -> LoadedSamples:
     language = options.language or spec.language
     if spec.loader == "transcribe_diarize":
         return load_transcribe_diarize_samples(benchmark, options)
+    elif benchmark.family == "omni":
+        return load_omni_understanding_samples(benchmark, options)
     elif language is None:
         raise ValueError(f"{benchmark.id} needs --language")
     elif language not in ASR_LANGUAGES:

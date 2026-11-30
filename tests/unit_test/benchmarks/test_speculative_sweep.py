@@ -19,6 +19,7 @@ from benchmarks.benchmarker.data import RequestResult
 from benchmarks.benchmarker.options import RunOptions
 from benchmarks.benchmarker.registry import BENCHMARKS, LoadedSamples
 from benchmarks.benchmarker.results import (
+    Distribution,
     InputCounts,
     RepeatResult,
     Results,
@@ -27,13 +28,13 @@ from benchmarks.benchmarker.results import (
     write_results,
 )
 from benchmarks.dataset.seedtts import SampleInput
-from benchmarks.eval import speculative_omni, speculative_sweep, speculative_workloads
+from benchmarks.eval import speculative_sweep, speculative_workloads
 from benchmarks.eval.speculative_sweep import parse_args, write_side_configs
 from benchmarks.eval.speculative_workloads import (
     WORKLOADS,
     LoadSettings,
     measure_asr,
-    measure_transcribe_diarize,
+    measure_each_concurrency,
 )
 from benchmarks.metrics.speculative import (
     AccuracyMetric,
@@ -683,7 +684,7 @@ def test_meeting_sweep_reads_each_load_from_the_new_results(
 
     monkeypatch.setattr(speculative_workloads, "run_client", write_client_files)
 
-    [measurement] = measure_transcribe_diarize(
+    [measurement] = measure_each_concurrency(
         WORKLOADS["aishell4-long"],
         LoadSettings(
             concurrencies=[4],
@@ -798,54 +799,63 @@ def test_the_sweep_refuses_to_start_on_a_bad_setup(
         parse_args(argv)
 
 
-@pytest.mark.parametrize(
-    "workload_name,speed_field",
-    [("omni-mmmu", "speed"), ("omni-mmsu", "speed_metrics")],
-)
 @pytest.mark.parametrize("first_output", [0.02, None])
-def test_omni_sweep_preserves_scoring_denominator_and_missing_first_output(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-    workload_name: str,
-    speed_field: str,
-    first_output: float | None,
+def test_omni_sweep_reads_accuracy_over_every_request_and_flags_missing_first_output(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, first_output: float | None
 ) -> None:
-    """HTTP failures and unparseable answers must stay in the accuracy denominator."""
-    workload = WORKLOADS[workload_name]
+    """HTTP failures and unparseable answers stay in the accuracy denominator, and a load without first-text timing is incomplete."""
 
     def run_client(command: list[str], log_path: Path, *, check: bool) -> None:
-        directory = Path(command[command.index("--output-dir") + 1])
-        directory.mkdir()
+        assert command[:3] == ["benchmarks", "run", "omni/mmmu"]
         assert command[command.index("--model") + 1] == "target-model"
-        assert command[command.index("--port") + 1] == "18700"
-        assert "--stream" in command
-        payload = {
-            "summary": {"total_samples": 4, "correct": 1},
-            "config": {"wall_clock_s": 7.3},
-            speed_field: {
-                "total_requests": 4,
-                "completed_requests": 2,
-                "failed_requests": 2,
-                "throughput_qps": 0.274,
-                "latency_p95_s": 0.2,
-                "text_ttft_p95_s": first_output,
-            },
-        }
-        (directory / workload.results_file).write_text(json.dumps(payload))
+        assert command[command.index("--base-url") + 1] == "http://127.0.0.1:18700"
+        assert command[command.index("--warmup") + 1] == "1"
+        assert "--stream" in command and "--monitor" in command
+        repeat = RepeatResult(
+            repeat=1,
+            wall_s=7.3,
+            requests=4,
+            failed=2,
+            rejected=0,
+            scored=2,
+            skipped=0,
+            max_token_hits=0,
+            finish_reason_observed=2,
+            speed=Speed(
+                throughput_rps=2 / 7.3,
+                latency_s=Distribution(p95=0.2),
+                first_output_s=(
+                    None if first_output is None else Distribution(p95=first_output)
+                ),
+            ),
+            accuracy={"accuracy": 0.25, "unparseable": 0},
+        )
+        write_results(
+            Results(
+                benchmark="omni/mmmu",
+                provenance={},
+                options={},
+                inputs=InputCounts(sent=4, unique=4),
+                loads=[aggregate_repeats(1, [repeat, repeat])],
+            ),
+            Path(command[command.index("--output-dir") + 1]),
+        )
 
-    monkeypatch.setattr(speculative_omni, "run_client", run_client)
+    monkeypatch.setattr(speculative_workloads, "run_client", run_client)
     settings = LoadSettings(
         concurrencies=[1], repeats=2, warmup=True, max_samples=4, client_arguments=[]
     )
-    loads = speculative_omni.measure_omni(
-        workload, settings, port=18700, model_path="target-model", leg_dir=tmp_path
+    [load] = measure_each_concurrency(
+        WORKLOADS["omni-mmmu"],
+        settings,
+        port=18700,
+        model_path="target-model",
+        leg_dir=tmp_path,
     )
-    assert len(loads) == 1
-    assert loads[0].total_requests == 8
-    assert loads[0].failed_requests == 4
-    assert loads[0].throughput_requests_per_s == pytest.approx(2 / 7.3)
-    assert loads[0].accuracy == {"Accuracy": 0.25}
-    assert bool(loads[0].incomplete_reasons) is (first_output is None)
+    assert (load.total_requests, load.failed_requests) == (8, 4)
+    assert load.throughput_requests_per_s == pytest.approx(2 / 7.3)
+    assert load.accuracy == {"Accuracy": 0.25}
+    assert bool(load.incomplete_reasons) is (first_output is None)
 
 
 def test_omni_sweep_keeps_shared_gpu_processes_out_of_cleanup(
@@ -858,7 +868,7 @@ def test_omni_sweep_keeps_shared_gpu_processes_out_of_cleanup(
     )
     with (
         patch.object(speculative_sweep, "managed_omni_server") as server,
-        patch.object(speculative_sweep, "measure_omni", return_value=[]),
+        patch.object(speculative_sweep, "measure_each_concurrency", return_value=[]),
     ):
         server.return_value.__enter__.side_effect = lambda: (
             tmp_path / "draft/server.log"

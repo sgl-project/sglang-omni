@@ -25,7 +25,14 @@ from benchmarks.benchmarker.results import (
     aggregate_repeats,
     read_results,
 )
+from benchmarks.dataset.mmsu import MmsuSample
 from benchmarks.dataset.seedtts import SampleInput
+from benchmarks.tasks import omni_understanding
+from benchmarks.tasks.omni_understanding import (
+    OmniOptions,
+    check_omni_options,
+    parse_subset,
+)
 from benchmarks.tasks.transcribe_diarize import Movies800Sample
 
 
@@ -656,3 +663,205 @@ def test_an_option_the_benchmark_cannot_honor_is_refused_before_loading(
     monkeypatch.setattr(benchmark_run, "load_samples", must_not_load)
     with pytest.raises(ValueError, match="takes no"):
         benchmark_run.run(benchmark_id, options)
+
+
+@pytest.mark.parametrize(
+    ("benchmark_id", "options", "expected"),
+    [
+        ("omni/mmsu", RunOptions(), (32, 0.0, 300, None, "Reply with only A, B, C")),
+        ("omni/mmar", RunOptions(), (32, 0.0, 300, None, "only the option letter")),
+        ("omni/mmmu", RunOptions(), (2048, 0.0, 300, None, None)),
+        (
+            "omni/videomme",
+            RunOptions(max_tokens=64, temperature=0.7, timeout_s=500, warmup=2),
+            (64, 0.7, 500, 2, None),
+        ),
+    ],
+)
+def test_omni_request_carries_the_benchmark_defaults(
+    monkeypatch: pytest.MonkeyPatch,
+    benchmark_id: str,
+    options: RunOptions,
+    expected: tuple[int, float, int, int | None, str | None],
+) -> None:
+    """Each omni set keeps the token budget, temperature, timeout, warmup and instruction its script sent, unless the run names another."""
+    sent: dict[str, object] = {}
+
+    class FakeRunner:
+        wall_clock_s = 1.0
+
+        def __init__(self, config) -> None:
+            sent.update(timeout_s=config.timeout_s, warmup=config.warmup)
+
+        async def run(self, samples, send_fn):
+            return []
+
+    def fake_make_omni_send_fn(loader, model, api_url, **settings):
+        sent.update(settings, api_url=api_url)
+        return None
+
+    monkeypatch.setattr(benchmark_run, "BenchmarkRunner", FakeRunner)
+    monkeypatch.setattr(benchmark_run, "make_omni_send_fn", fake_make_omni_send_fn)
+    benchmark = BENCHMARKS[benchmark_id]
+    asyncio.run(
+        benchmark_run.transcribe(
+            [],
+            options,
+            benchmark=benchmark,
+            model="model",
+            language=None,
+            concurrency=4,
+            warmup=benchmark.warmup if options.warmup is None else options.warmup,
+        )
+    )
+    max_tokens, temperature, timeout_s, warmup, prompt = expected
+    assert (
+        sent["max_tokens"],
+        sent["temperature"],
+        sent["timeout_s"],
+        sent["warmup"],
+    ) == (max_tokens, temperature, timeout_s, warmup)
+    assert sent["api_url"] == "http://127.0.0.1:8000/v1/chat/completions"
+    if prompt is None:
+        assert sent["prompt"] is None
+    else:
+        assert prompt in sent["prompt"]
+
+
+def test_omni_accuracy_is_over_every_request_sent() -> None:
+    """A failed, rejected or unparseable answer counts as wrong, and each request lands under exactly one status."""
+    samples = [
+        MmsuSample(
+            f"q{index}", "clip.wav", "?", ["a", "b", "c", "d"], "a", 0, *[""] * 5
+        )
+        for index in range(4)
+    ]
+    outputs = [
+        RequestResult(request_id="q0", text="A", is_success=True, latency_s=1.0),
+        RequestResult(request_id="q1", text="no idea", is_success=True, latency_s=3.0),
+        RequestResult(request_id="q2", error="500", http_status=500),
+        RequestResult(request_id="q3", error="429", http_status=429, is_rejected=True),
+    ]
+    result, records = benchmark_run.score_omni_understanding(
+        LoadedSamples(
+            samples=samples,
+            unique_count=4,
+            dataset_id="example",
+            revision=None,
+            language=None,
+        ),
+        outputs,
+        4.0,
+        benchmark=BENCHMARKS["omni/mmsu"],
+        model="model",
+        concurrency=2,
+        repeat=1,
+        workers={},
+        resources={},
+        utilization=None,
+    )
+    assert (result.requests, result.scored, result.failed, result.rejected) == (
+        4,
+        2,
+        1,
+        1,
+    )
+    assert result.accuracy == {"accuracy": 0.25, "unparseable": 3}
+    assert result.speed.throughput_rps == pytest.approx(0.5)
+    assert result.details["summary"]["correct"] == 1
+    assert [record["status"] for record in records] == [
+        "ok",
+        "ok",
+        "failed",
+        "rejected",
+    ]
+    assert "corpus_accuracy=0.2500" in benchmark_run.repeat_line(2, result)
+
+
+def test_subset_filters_are_named_fields_of_the_dataset() -> None:
+    assert parse_subset("category=a,category=b,task=c", "mmsu") == {
+        "category": ["a", "b"],
+        "task": ["c"],
+    }
+    assert parse_subset(None, "mmmu") == {}
+    for subset, loader in (
+        ("modality=x", "mmsu"),
+        ("reasoning", "mmar"),
+        ("category=a", "mmmu"),
+    ):
+        with pytest.raises(ValueError, match="--subset"):
+            parse_subset(subset, loader)
+
+
+@pytest.mark.parametrize(
+    ("benchmark_id", "options"),
+    [
+        ("asr/seedtts-en", RunOptions(temperature=0.5)),
+        ("asr/seedtts-en", RunOptions(omni=OmniOptions(prompt="x"))),
+        ("omni/mmsu", RunOptions(profile_events=True)),
+    ],
+)
+def test_an_option_of_another_family_is_refused_before_loading(
+    monkeypatch: pytest.MonkeyPatch, benchmark_id: str, options: RunOptions
+) -> None:
+    def must_not_load(benchmark, options):
+        raise AssertionError("loaded samples before refusing the option")
+
+    monkeypatch.setattr(benchmark_run, "load_samples", must_not_load)
+    with pytest.raises(ValueError, match="takes no"):
+        benchmark_run.run(benchmark_id, options)
+
+
+def test_an_option_the_omni_request_cannot_carry_is_refused() -> None:
+    with pytest.raises(ValueError, match="video benchmarks take no"):
+        check_omni_options("videomme", OmniOptions(), stream=True)
+    with pytest.raises(ValueError, match="only the video benchmarks"):
+        check_omni_options("mmsu", OmniOptions(video_fps=2.0), stream=False)
+    check_omni_options("videoamme", OmniOptions(video_fps=2.0), stream=False)
+
+
+def test_omni_loader_gets_the_source_split_and_filters(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A directory is MMAR audio beside the registered questions, the full MMMU set is its loader's default, and MMAU is the split that has answers."""
+    calls: dict[str, dict[str, object]] = {}
+
+    def record(name: str):
+        def load(*arguments: object, **settings: object) -> list[object]:
+            calls[name] = settings
+            return []
+
+        return load
+
+    for name in ("mmar", "mmmu", "mmau"):
+        monkeypatch.setattr(omni_understanding, f"load_{name}_samples", record(name))
+    registry.load_samples(
+        BENCHMARKS["omni/mmar"],
+        RunOptions(dataset_source=str(tmp_path), subset="modality=speech", seed=3),
+    )
+    assert calls["mmar"]["audio_root"] == str(tmp_path)
+    assert "repo_id" not in calls["mmar"]
+    assert (calls["mmar"]["modalities"], calls["mmar"]["seed"]) == (["speech"], 3)
+    registry.load_samples(BENCHMARKS["omni/mmmu"], RunOptions())
+    assert calls["mmmu"]["repo_id"] is None
+    registry.load_samples(BENCHMARKS["omni/mmmu-ci-50"], RunOptions())
+    assert calls["mmmu"]["repo_id"] == "zhaochenyang20/mmmu-ci-50"
+    loaded = registry.load_samples(BENCHMARKS["omni/mmau"], RunOptions())
+    assert calls["mmau"]["split"] == "test_mini"
+    assert loaded.dataset_id == "lmms-lab/mmau"
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        RunOptions(revision="abc"),
+        RunOptions(language="en"),
+        RunOptions(inputs="unique"),
+        RunOptions(cache="cold"),
+        RunOptions(split="test"),
+        RunOptions(subset="category=x"),
+    ],
+)
+def test_omni_refuses_a_selection_it_cannot_apply(options: RunOptions) -> None:
+    with pytest.raises(ValueError):
+        registry.load_samples(BENCHMARKS["omni/mmmu"], options)
