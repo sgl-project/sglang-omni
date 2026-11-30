@@ -2,6 +2,8 @@ package sqlitestore
 
 import (
 	"context"
+	"slices"
+	"strconv"
 	"testing"
 )
 
@@ -24,5 +26,54 @@ func TestUniqueColumnIgnoresPartialIndex(t *testing.T) {
 	}
 	if ok, err := hasUniqueColumn(ctx, s.db, "p", "id"); err != nil || !ok {
 		t.Fatalf("hasUniqueColumn = %v, %v; a full index must count", ok, err)
+	}
+}
+
+func TestCheckFileAcceptsSchemaDictionaryKeys(t *testing.T) {
+	tests := []struct {
+		version    int
+		primaryKey []string
+	}{
+		{version: 1, primaryKey: []string{"id"}},
+		{version: 10, primaryKey: []string{"id"}},
+		{version: 11, primaryKey: []string{"profile_id", "id"}},
+	}
+	for _, test := range tests {
+		t.Run(strconv.Itoa(test.version), func(t *testing.T) {
+			saved := migrations
+			t.Cleanup(func() { migrations = saved })
+			migrations = slices.Clone(saved[:test.version])
+			s := openTest(t, t.TempDir())
+
+			rows, err := s.db.Query(ctx, `PRAGMA table_info("dictionary_terms")`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			positions := make(map[int]string)
+			for _, row := range rows.Values {
+				if position := int(asInt(row[5])); position > 0 {
+					positions[position] = asString(row[1])
+				}
+			}
+			var primaryKey []string
+			for position := 1; position <= len(positions); position++ {
+				primaryKey = append(primaryKey, positions[position])
+			}
+			if !slices.Equal(primaryKey, test.primaryKey) {
+				t.Fatalf("dictionary_terms primary key = %v, want %v", primaryKey, test.primaryKey)
+			}
+			if err := s.Close(); err != nil {
+				t.Fatal(err)
+			}
+
+			migrations = saved
+			version, err := CheckFile(ctx, s.Path())
+			if err != nil {
+				t.Fatalf("CheckFile rejected schema %d before migration: %v", test.version, err)
+			}
+			if version != test.version {
+				t.Fatalf("CheckFile version = %d, want %d", version, test.version)
+			}
+		})
 	}
 }
