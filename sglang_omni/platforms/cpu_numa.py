@@ -25,12 +25,14 @@ logger = logging.getLogger(__name__)
 THREADS_BIND_ENV = "SGLANG_CPU_OMP_THREADS_BIND"
 NUMA_MAP_ENV = "SGLANG_OMNI_CPU_NUMA_MAP"
 NODE_SHARE_ENV = "SGLANG_OMNI_CPU_NODE_MEM_SHARE"
+WORKER_COUNT_ENV = "SGLANG_OMNI_CPU_WORKER_COUNT"
 WIDEN_HOOK_MARKER = "omni_widen_hooked"
 
 node_by_process_name: dict[str, int] = {}
 node_usage: Counter[int] = Counter()
 tp_group_nodes: dict[str, list[int]] = {}
 mapped_nodes: set[int] = set()
+stage_gpu_nodes: dict[str, tuple[int, ...]] = {}
 node_assignment_lock = threading.Lock()
 
 
@@ -65,18 +67,16 @@ def parse_numa_map(raw: str | None) -> dict[str, tuple[int, ...]]:
     return mapping
 
 
-def numa_map_with_stage_gpus(
-    stage_gpus: Mapping[str, int | Sequence[int]], raw_map: str | None
-) -> str:
-    """Add each stage's device ids as NUMA nodes to a NUMA map; a stage the map already names keeps its entry."""
-    mapping = parse_numa_map(raw_map)
+def set_stage_gpu_nodes(stage_gpus: Mapping[str, int | Sequence[int]]) -> None:
+    """Take the device ids the command line gives stages as their NUMA nodes, beneath any NUMA map a worker's env sets."""
+    stage_gpu_nodes.clear()
     for name, gpus in stage_gpus.items():
-        if name not in mapping:
-            mapping[name] = (gpus,) if isinstance(gpus, int) else tuple(gpus)
-    return ",".join(
-        f"{name}={'+'.join(str(node) for node in nodes)}"
-        for name, nodes in mapping.items()
-    )
+        stage_gpu_nodes[name] = (gpus,) if isinstance(gpus, int) else tuple(gpus)
+
+
+def effective_numa_map(env: Mapping[str, str]) -> dict[str, tuple[int, ...]]:
+    """The NUMA map of one worker: the nodes its env names for a stage win over the command line's device ids."""
+    return {**stage_gpu_nodes, **parse_numa_map(env.get(NUMA_MAP_ENV))}
 
 
 def read_lscpu() -> list[tuple[int, int, int, int]]:
@@ -223,9 +223,7 @@ def reserve_mapped_nodes(env: Mapping[str, str]) -> None:
     """Keep the nodes one worker's NUMA map names away from the automatic placement of the others; a worker with its own bind list ignores the map."""
     if env.get(THREADS_BIND_ENV):
         return
-    nodes = {
-        node for ids in parse_numa_map(env.get(NUMA_MAP_ENV)).values() for node in ids
-    }
+    nodes = {node for ids in effective_numa_map(env).values() for node in ids}
     with node_assignment_lock:
         mapped_nodes.update(nodes)
 
@@ -263,9 +261,9 @@ def threads_bind_env(
         return {}
     if source_env.get(THREADS_BIND_ENV):
         claim_explicit_nodes(process_name, source_env)
-        return {}
+        return explicit_bind_memory_env(source_env)
 
-    user_map = parse_numa_map(source_env.get(NUMA_MAP_ENV))
+    user_map = effective_numa_map(source_env)
     with node_assignment_lock:
         node = node_by_process_name.get(process_name)
         if node is None:
@@ -287,9 +285,25 @@ def threads_bind_env(
     # Every process is planned before any spawns, so the count on the node is final here.
     with node_assignment_lock:
         processes_on_node = max(node_usage[node], 1)
+        worker_count = len(node_by_process_name)
     return {
         THREADS_BIND_ENV: topology[node],
         NODE_SHARE_ENV: f"{1 / processes_on_node:.6f}",
+        WORKER_COUNT_ENV: str(worker_count),
+    }
+
+
+def explicit_bind_memory_env(env: Mapping[str, str]) -> dict[str, str]:
+    """The memory env of a worker with its own bind list: the bind stays as set, and its share is that of the most crowded node of the range SGLang binds its memory to."""
+    nodes = bound_nodes(env)
+    if not nodes:
+        return {}
+    with node_assignment_lock:
+        processes_on_node = max(max(node_usage[node] for node in nodes), 1)
+        worker_count = len(node_by_process_name)
+    return {
+        NODE_SHARE_ENV: f"{1 / processes_on_node:.6f}",
+        WORKER_COUNT_ENV: str(worker_count),
     }
 
 
@@ -324,7 +338,7 @@ def read_node_meminfo_kibibytes(node: int) -> dict[str, int] | None:
 def bound_nodes(env: Mapping[str, str] | None = None) -> list[int] | None:
     """Node range this process may allocate from; None when it is unbound or the topology cannot be read.
 
-    SGLang's init_cpu_threads_env strictly binds memory to every node from the node of the first bound CPU to the node of the last one.
+    SGLang's init_cpu_threads_env strictly binds memory to every node between the nodes of the first and the last bound CPU, whichever has the lower id.
     """
     cpus = bound_cpus(env if env is not None else os.environ)
     if not cpus:
@@ -334,10 +348,13 @@ def bound_nodes(env: Mapping[str, str] | None = None) -> list[int] | None:
     except (RuntimeError, OSError) as exc:
         logger.warning("Could not read the NUMA topology (%s).", exc)
         return None
-    first_node, last_node = node_of_cpu.get(min(cpus)), node_of_cpu.get(max(cpus))
-    if first_node is None or last_node is None:
+    # The topology lists the CPUs the launcher may use, so bind entries outside it are skipped.
+    visible_cpus = cpus & node_of_cpu.keys()
+    if not visible_cpus:
         return None
-    return list(range(first_node, last_node + 1))
+    first_node = node_of_cpu[min(visible_cpus)]
+    last_node = node_of_cpu[max(visible_cpus)]
+    return list(range(min(first_node, last_node), max(first_node, last_node) + 1))
 
 
 def bound_node_total_bytes(nodes: list[int]) -> int | None:

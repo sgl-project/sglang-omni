@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from sglang_omni.utils import cpu as cpu_utils
 from sglang_omni.cli import serve
 from sglang_omni.config import PipelineConfig
 from sglang_omni.config.patch import (
@@ -200,7 +201,7 @@ def test_an_operator_supplied_mask_is_never_second_guessed(nodes) -> None:
     """
     platform = CPUOmniPlatform()
 
-    assert _bind(platform, "p", ["s"], env={_BIND: "0-3"}) == {}
+    assert _BIND not in _bind(platform, "p", ["s"], env={_BIND: "0-3"})
 
 
 def test_each_tp_rank_process_gets_its_own_node(nodes) -> None:
@@ -456,7 +457,7 @@ def test_a_bind_list_configured_on_the_stage_is_not_overwritten(
     monkeypatch.setattr(stage_workers, "current_platform", CPUOmniPlatform())
     spec = _spawn_spec({})
 
-    assert stage_workers.get_worker_process_env(spec, {_BIND: "0-3"}) == {}
+    assert _BIND not in stage_workers.get_worker_process_env(spec, {_BIND: "0-3"})
 
 
 def test_a_stage_owning_child_processes_is_still_placed(monkeypatch, nodes) -> None:
@@ -469,6 +470,7 @@ def test_a_stage_owning_child_processes_is_still_placed(monkeypatch, nodes) -> N
     assert stage_workers.get_worker_process_env(spec) == {
         _BIND: nodes[0],
         cpu_numa.NODE_SHARE_ENV: "1.000000",
+        cpu_numa.WORKER_COUNT_ENV: "1",
     }
 
 
@@ -486,7 +488,7 @@ def test_map_entries_are_lscpu_node_ids_not_list_offsets(monkeypatch) -> None:
 def test_an_explicit_bind_list_counts_against_auto_placement(nodes) -> None:
     platform = CPUOmniPlatform()
 
-    assert _bind(platform, "pinned", ["a"], {_BIND: "0-9"}) == {}
+    assert _BIND not in _bind(platform, "pinned", ["a"], {_BIND: "0-9"})
 
     assert _bind(platform, "auto", ["b"], {})[_BIND] == nodes[1]
 
@@ -1016,6 +1018,8 @@ def _numa_budget(
     share: float,
     declared_fraction: float | None = None,
     peer_budget_gib: float | None = None,
+    cgroup_headroom_gib: float | None = None,
+    worker_count: int = 1,
 ) -> float:
     gib = 1 << 30
     monkeypatch.setattr(cpu_numa, "bound_nodes", lambda: [3])
@@ -1028,6 +1032,9 @@ def _numa_budget(
     monkeypatch.setattr(
         runner, "get_schedule", lambda: SimpleNamespace(mem_fraction_static=0.9)
     )
+    headroom = None if cgroup_headroom_gib is None else int(cgroup_headroom_gib * gib)
+    monkeypatch.setattr(runner, "cgroup_memory_headroom_bytes", lambda: headroom)
+    monkeypatch.setenv(cpu_numa.WORKER_COUNT_ENV, str(worker_count))
     world_size = 1 if peer_budget_gib is None else 2
     monkeypatch.setattr(
         runner,
@@ -1059,25 +1066,93 @@ def _numa_budget(
         ({"node_free_gib": 100, "share": 1.0}, 75),
         # A declared stage fraction replaces the share: 250 * 0.4 - 50.
         ({"node_free_gib": 200, "share": 1.0, "declared_fraction": 0.4}, 50),
+        # A free node leaves 100 GiB, which the declared 0.4 fraction must not shrink by a slack.
+        ({"node_free_gib": 100, "share": 1.0, "declared_fraction": 0.4}, 50),
+        # A container limit of 60 GiB is shared by 3 workers.
+        (
+            {
+                "node_free_gib": 200,
+                "share": 1.0,
+                "cgroup_headroom_gib": 60,
+                "worker_count": 3,
+            },
+            20,
+        ),
         # Tensor-parallel ranks size the pool by the smallest budget among them.
         ({"node_free_gib": 200, "share": 1.0, "peer_budget_gib": 80}, 80),
     ],
-    ids=["static_share", "free_cap", "declared_fraction", "tp_minimum"],
+    ids=[
+        "static_share",
+        "free_cap",
+        "declared_fraction",
+        "declared_fraction_no_slack",
+        "cgroup_cap",
+        "tp_minimum",
+    ],
 )
 def test_numa_budget(monkeypatch, kwargs, expected_gib) -> None:
     assert _numa_budget(monkeypatch, **kwargs) == pytest.approx(expected_gib)
 
 
-def test_stage_gpus_become_numa_nodes_without_overriding_the_numa_map() -> None:
-    merged = cpu_numa.numa_map_with_stage_gpus(
-        {"thinker": [0, 1], "talker_ar": 2, "code2wav": 3}, "code2wav=5"
-    )
+def test_stage_gpus_become_numa_nodes_beneath_the_env_map(monkeypatch) -> None:
+    monkeypatch.setattr(cpu_numa, "stage_gpu_nodes", {})
+    cpu_numa.set_stage_gpu_nodes({"thinker": [0, 1], "talker_ar": 2, "code2wav": 3})
 
-    assert cpu_numa.parse_numa_map(merged) == {
+    assert cpu_numa.effective_numa_map({_MAP: "code2wav=5"}) == {
         "code2wav": (5,),
         "thinker": (0, 1),
         "talker_ar": (2,),
     }
+
+
+def test_explicit_bind_gets_the_share_of_its_node(nodes, monkeypatch) -> None:
+    monkeypatch.delenv(_MAP, raising=False)
+    monkeypatch.setattr(cpu_numa, "nodes_of_cpus", lambda _cpus: {0})
+    monkeypatch.setattr(cpu_numa, "bound_nodes", lambda _env=None: [0])
+    env = {_BIND: "0-3"}
+    for name in ("a", "b"):
+        memory_env = cpu_numa.threads_bind_env(
+            process_name=name, stage_names=[name], env=env
+        )
+
+    assert float(memory_env[cpu_numa.NODE_SHARE_ENV]) == pytest.approx(0.5)
+    assert memory_env[cpu_numa.WORKER_COUNT_ENV] == "2"
+
+
+def test_bound_nodes_skips_cpus_the_topology_hides_and_orders_the_nodes(
+    monkeypatch,
+) -> None:
+    monkeypatch.setenv(_BIND, "0-9")
+    monkeypatch.setattr(
+        cpu_numa, "read_lscpu", lambda: [(4, 0, 0, 2), (5, 0, 0, 2), (7, 0, 0, 1)]
+    )
+
+    assert cpu_numa.bound_nodes() == [1, 2]
+
+    monkeypatch.setenv(_BIND, "20-30")
+
+    assert cpu_numa.bound_nodes() is None
+
+
+def test_cgroup_memory_headroom_is_the_tightest_ancestor(tmp_path) -> None:
+    leaf = tmp_path / "a" / "b"
+    leaf.mkdir(parents=True)
+    for directory, limit, used in (
+        (tmp_path, "max", "0"),
+        (tmp_path / "a", "100", "30"),
+        (leaf, "80", "50"),
+    ):
+        (directory / "memory.max").write_text(limit)
+        (directory / "memory.current").write_text(used)
+    proc = tmp_path / "proc_cgroup"
+    proc.write_text("0::/a/b\n")
+
+    assert (
+        cpu_utils.cgroup_memory_headroom_bytes(
+            cgroup_root=tmp_path, proc_self_cgroup=proc
+        )
+        == 30
+    )
 
 
 def test_serve_reads_the_stage_gpus_the_command_line_sets() -> None:

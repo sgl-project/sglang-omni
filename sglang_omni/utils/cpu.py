@@ -156,6 +156,62 @@ def cgroup_cpu_quota_count(
     return min(quota_counts) if quota_counts else None
 
 
+def read_cgroup_bytes(path: Path) -> int | None:
+    """A cgroup byte counter, or None when the file is missing, unlimited ("max") or beyond any real limit."""
+    try:
+        value = int(path.read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        return None
+    return value if 0 <= value < 1 << 60 else None
+
+
+def cgroup_memory_headroom_bytes(
+    *,
+    cgroup_root: Path = _CGROUP_ROOT,
+    proc_self_cgroup: Path = _PROC_SELF_CGROUP,
+) -> int | None:
+    """Memory the process's cgroup and its ancestors can still hand out, or None if none of them has a limit."""
+    v2_path: str | None = None
+    v1_memory_path: str | None = None
+    try:
+        lines = proc_self_cgroup.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return None
+    for line in lines:
+        parts = line.split(":", 2)
+        if len(parts) != 3:
+            continue
+        else:
+            pass
+        if not parts[1]:
+            v2_path = parts[2]
+        elif "memory" in parts[1].split(","):
+            v1_memory_path = parts[2]
+        else:
+            pass
+
+    headrooms: list[int] = []
+    for relative, controller_root, limit_name, usage_name in (
+        (v2_path, cgroup_root, "memory.max", "memory.current"),
+        (
+            v1_memory_path,
+            cgroup_root / "memory",
+            "memory.limit_in_bytes",
+            "memory.usage_in_bytes",
+        ),
+    ):
+        parts = relative_cgroup_path(relative).parts
+        for part_count in range(len(parts), -1, -1):
+            directory = controller_root.joinpath(*parts[:part_count])
+            limit = read_cgroup_bytes(directory / limit_name)
+            usage = read_cgroup_bytes(directory / usage_name)
+            if limit is not None and usage is not None:
+                headrooms.append(max(limit - usage, 0))
+            else:
+                pass
+    return min(headrooms) if headrooms else None
+
+
 def effective_cpu_count() -> int:
     """Return usable CPU capacity, bounded by affinity and cgroup quota."""
     affinity_count = (

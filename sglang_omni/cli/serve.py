@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import logging
-import os
 from pathlib import Path
 from typing import Annotated, Literal, NoReturn
 
@@ -259,14 +258,8 @@ def explicit_stage_gpus(
 
 
 def apply_cpu_stage_gpus_as_numa_nodes(cli_patches: ConfigPatchSet) -> None:
-    """On CPU, a stage's --<stage>.gpu ids name NUMA nodes unless the NUMA map already places that stage."""
-    stage_gpus = explicit_stage_gpus(cli_patches)
-    if stage_gpus:
-        os.environ[cpu_numa.NUMA_MAP_ENV] = cpu_numa.numa_map_with_stage_gpus(
-            stage_gpus, os.environ.get(cpu_numa.NUMA_MAP_ENV)
-        )
-    else:
-        pass
+    """On CPU, a stage's --<stage>.gpu ids name NUMA nodes unless the worker's NUMA map already places that stage."""
+    cpu_numa.set_stage_gpu_nodes(explicit_stage_gpus(cli_patches))
 
 
 def gate_custom_all_reduce_on_topology(
