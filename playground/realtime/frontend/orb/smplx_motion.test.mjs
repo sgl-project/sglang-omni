@@ -53,3 +53,16 @@ test("frames play on the chunks' media clock from the first chunk's arrival", ()
   assert.equal(view.due(), null);
   assert.equal(view.queue.length, 1);
 });
+
+test("a new session's frames play from their own arrival, not the last session's clock", () => {
+  let nowMs = 1000;
+  const view = new SkeletonView(null, { now: () => nowMs });
+  view.push({ format: "smplx_motion", t_start_ms: 0, duration_ms: 80, payload_b64: payload([restFrame([0, 1, 0]), restFrame([0, 2, 0])]) });
+  view.push({ format: "smplx_motion", t_start_ms: 80, duration_ms: 80, payload_b64: payload([restFrame([0, 3, 0]), restFrame([0, 4, 0])]) });
+  nowMs = 5000;
+  view.reset();
+  view.push({ format: "smplx_motion", t_start_ms: 0, duration_ms: 80, payload_b64: payload([restFrame([0, 5, 0]), restFrame([0, 6, 0])]) });
+  assert.equal(view.due()[266], 5);
+  nowMs = 5045;
+  assert.equal(view.due()[266], 6);
+});

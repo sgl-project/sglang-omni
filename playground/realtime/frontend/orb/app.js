@@ -457,6 +457,7 @@ async function connect() {
   mutedAt = -Infinity;
   stoppedAt = -Infinity;
   session = null;
+  skeleton.reset();
   renderTranscript();
   warn("");
   if (playbackNode) playbackNode.port.postMessage({ type: "reset", generation: ++playbackGeneration });

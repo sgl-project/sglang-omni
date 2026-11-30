@@ -94,11 +94,15 @@ export function jointPositions(frame) {
   return positions;
 }
 
-// Frames queue on the chunks' media clock and play from the first chunk's arrival; draw() paints the frame due now, seen from the front.
+// Frames queue on the chunks' media clock and play from the first chunk's arrival; reset() starts a new session's clock; draw() paints the frame due now, seen from the front.
 export class SkeletonView {
   constructor(canvas, { now = () => performance.now() } = {}) {
     this.canvas = canvas;
     this.now = now;
+    this.reset();
+  }
+
+  reset() {
     this.queue = [];
     this.originMs = null;
   }

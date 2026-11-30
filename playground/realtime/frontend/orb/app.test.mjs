@@ -19,7 +19,7 @@ function createApp({ actualSampleRate, loadModule = async () => {}, sessionOptio
     DuplexSession,
     registerPluginRenderer,
     SMPLX_MOTION: "smplx_motion",
-    SkeletonView: class { push() {} draw() {} },
+    SkeletonView: class { push() {} draw() {} reset() {} },
     window: { DEMO_WS_URL: "ws://localhost/v1/realtime", addEventListener() {} },
     location: { search: "" },
     URLSearchParams,
