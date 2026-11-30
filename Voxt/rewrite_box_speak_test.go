@@ -91,8 +91,8 @@ func TestRewriteCardKeepsOneLayout(t *testing.T) {
 			}
 			*f.at = r
 		}
-		if size, ok := tt.Find("Make the card larger"); !ok || size.Y != p.close.Y || size.X+size.W > p.close.X {
-			t.Fatalf("the size button %+v is not in the header before Close %+v", size, p.close)
+		if _, ok := tt.Find("Make the card larger"); ok {
+			t.Fatal("the header still has a size button: the card resizes from its edges")
 		}
 		for _, gone := range []string{"Enter", "Esc"} {
 			if hasExact(tt, gone) {
