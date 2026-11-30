@@ -738,23 +738,13 @@ class SessionGraphRunner(CoordinatorSessions):
         if output.format in AUDIO_FORMATS:
             start = max(graph.output_end_ms, graph.reply_start_ms)
             graph.output_end_ms = start + output.duration_ms
-        elif output.format in graph.graph.plugin_formats and output.duration_ms > 0:
-            start = max(
-                graph.plugin_end_ms.get(output.format, 0.0), graph.reply_start_ms
-            )
-            graph.plugin_end_ms[output.format] = start + output.duration_ms
         elif event == TURN_STARTED:
-            start = max(
-                graph.output_end_ms, *graph.plugin_end_ms.values(), input_end_ms
-            )
+            start = max(graph.output_end_ms, input_end_ms)
             graph.reply_start_ms = start
         elif event == TURN_DONE:
-            start = max(
-                graph.output_end_ms, *graph.plugin_end_ms.values(), graph.reply_start_ms
-            )
+            start = max(graph.output_end_ms, graph.reply_start_ms)
         elif event == TURN_INTERRUPTED:
             graph.output_end_ms = input_end_ms
-            graph.plugin_end_ms = dict.fromkeys(graph.plugin_end_ms, input_end_ms)
             start = input_end_ms
         elif event in (SPEECH_STARTED, SPEECH_STOPPED):
             return output

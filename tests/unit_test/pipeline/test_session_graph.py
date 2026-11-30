@@ -189,14 +189,18 @@ async def test_a_control_edge_delivers_the_event_as_a_control_operation(tmp_path
         received = await collect(outputs, 1)
         assert [item.kind for item in received] == ["input_done"]
         await wait_until(
-            lambda: ("control", "right", f"{identity.id}:right", "interrupt")
-            in event_log(events)
+            lambda: (
+                ("control", "right", f"{identity.id}:right", "interrupt")
+                in event_log(events)
+            )
         )
         event = TimedChunk("control", 0, 0, 0, {"type": "interrupt"}, "session")
         await coordinator.control_session(identity, event)
         await wait_until(
-            lambda: ("control", "right", f"{identity.id}:right", "interrupt")
-            in event_log(events)
+            lambda: (
+                ("control", "right", f"{identity.id}:right", "interrupt")
+                in event_log(events)
+            )
         )
         with pytest.raises(ValueError, match="control edges"):
             await coordinator.control_session(identity, event, stages=["right"])
@@ -703,7 +707,6 @@ async def test_a_producer_held_on_a_full_edge_drops_a_turn_interrupted_meanwhile
 def timeline_runtime(
     sessions: SessionGraphRunner,
     publish: tuple[str, ...],
-    plugin_formats: frozenset[str],
 ) -> SessionGraphRuntime:
     """The `reply` graph with a shared timeline, publishing `publish`, after 600 ms of input."""
     graph = reply_runtime(sessions)
@@ -711,7 +714,6 @@ def timeline_runtime(
         graph.graph,
         publish={"reply": publish},
         shared_timeline=True,
-        plugin_formats=plugin_formats,
     )
     graph.modality_end_ms[AUDIO] = 600.0
     return graph
@@ -754,7 +756,7 @@ async def test_a_shared_timeline_stamps_replies_after_the_input():
             reply_output("session", {"type": "turn.done"}, 1),
         ]
     )
-    graph = timeline_runtime(sessions, (PCM16, "text_delta", "session"), frozenset())
+    graph = timeline_runtime(sessions, (PCM16, "text_delta", "session"))
     await sessions.route_graph_outputs(graph, "reply")
     assert published_timeline(graph) == [
         ("speech.stopped", 0.0),
@@ -766,64 +768,11 @@ async def test_a_shared_timeline_stamps_replies_after_the_input():
     ]
 
 
-@pytest.mark.asyncio
-async def test_a_shared_timeline_gives_each_plugin_format_a_clock_and_ends_the_turn_after_all():
-    def motion(turn: int) -> OutputChunk:
-        return media_output("motion", "smplx_motion", 80, turn)
-
-    def audio(turn: int) -> OutputChunk:
-        return media_output(AUDIO, PCM16, 100, turn)
-
-    sessions = NodeOutputsRunner(
-        [
-            reply_output("session", {"type": "turn.started"}, 1),
-            audio(1),
-            motion(1),
-            motion(1),
-            motion(1),
-            audio(1),
-            media_output(IMAGE, "image_asset", 0, 1),
-            media_output("video", "video_frame", 500, 1),
-            reply_output("session", {"type": "turn.done"}, 1),
-        ]
-    )
-    graph = timeline_runtime(
-        sessions,
-        (PCM16, "smplx_motion", "image_asset", "video_frame", "session"),
-        frozenset({"smplx_motion", "image_asset"}),
-    )
-    await sessions.route_graph_outputs(graph, "reply")
-    assert published_timeline(graph) == [
-        ("turn.started", 600.0),
-        (PCM16, 600.0),
-        ("smplx_motion", 600.0),
-        ("smplx_motion", 680.0),
-        ("smplx_motion", 760.0),
-        (PCM16, 700.0),
-        ("image_asset", 600.0),
-        ("video_frame", 600.0),
-        ("turn.done", 840.0),
-    ]
-    graph.modality_end_ms[AUDIO] = 1000.0
-    sessions.node_outputs = [
-        reply_output("session", {"type": "turn.started"}, 2),
-        motion(2),
-        reply_output("session", {"type": "turn.interrupted"}, 2),
-        reply_output("session", {"type": "turn.started"}, 3),
-        audio(3),
-        motion(3),
-        reply_output("session", {"type": "turn.done"}, 3),
-    ]
-    await sessions.route_graph_outputs(graph, "reply")
-    assert published_timeline(graph) == [
-        ("turn.started", 1000.0),
-        ("smplx_motion", 1000.0),
-        ("turn.interrupted", 1000.0),
-        ("turn.started", 1000.0),
-        (PCM16, 1000.0),
-        ("smplx_motion", 1000.0),
-        ("turn.done", 1100.0),
-    ]
+def test_a_shared_timeline_refuses_plugin_formats_stamped_on_the_reply_clock():
+    """It gave such formats clocks of their own that no node used, and that cut a stream its node also produces while the user speaks."""
+    graph = reply_runtime(NodeOutputsRunner([])).graph
+    with pytest.raises(ValueError, match="no clock for the plugin formats"):
+        replace(graph, shared_timeline=True, plugin_formats=frozenset({"smplx_motion"}))
 
 
 def report_runtime(sessions: SessionGraphRunner) -> SessionGraphRuntime:
