@@ -541,6 +541,7 @@ def test_the_child_caches_the_topology_under_the_launchers_mask(monkeypatch) -> 
     monkeypatch.setattr(
         cpu_numa, "get_cpu_ids_by_node", lambda: masks.append({-1}) or []
     )
+    monkeypatch.setattr(cpu_numa, "numa_nodes", lambda: {})
     monkeypatch.setenv(_BIND, "4-6")
     monkeypatch.setenv(cpu_numa.LAUNCHER_CPUS_ENV, "0-39")
 
@@ -548,6 +549,23 @@ def test_the_child_caches_the_topology_under_the_launchers_mask(monkeypatch) -> 
 
     assert masks == [set(range(40)), {-1}, {4, 5, 6}]
     assert cpu_numa.LAUNCHER_CPUS_ENV not in os.environ
+
+
+def test_a_node_count_mismatch_with_sglang_is_warned_about(
+    monkeypatch, caplog, nodes
+) -> None:
+    import os
+
+    monkeypatch.setattr(os, "sched_getaffinity", lambda _pid: set(range(40)))
+    monkeypatch.setattr(os, "sched_setaffinity", lambda _pid, _cpus: None)
+    monkeypatch.setattr(cpu_numa, "get_cpu_ids_by_node", lambda: ["0-9", "10-19"])
+    monkeypatch.delenv(cpu_numa.LAUNCHER_CPUS_ENV, raising=False)
+    monkeypatch.setenv(_BIND, "0-9")
+
+    with caplog.at_level("WARNING"):
+        cpu_numa.apply_bound_affinity()
+
+    assert "SGLang sees 2 NUMA nodes but 4 have allowed CPUs" in caplog.text
 
 
 def test_an_unbound_worker_never_reads_the_launcher_affinity(monkeypatch) -> None:

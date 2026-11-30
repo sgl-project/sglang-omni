@@ -277,12 +277,21 @@ def apply_bound_affinity() -> None:
         # SGLang caches the topology intersected with the current affinity, so cache it under the launcher's mask, which the spawn narrowed away.
         if launcher_cpus:
             os.sched_setaffinity(0, allowed_cpus)
-        get_cpu_ids_by_node()
+        sglang_node_count = len(get_cpu_ids_by_node())
+        omni_node_count = len(numa_nodes())
     except (RuntimeError, OSError) as exc:
         logger.warning("Could not cache the NUMA topology (%s).", exc)
         if launcher_cpus:
             os.sched_setaffinity(0, spawned_cpus)
         return
+    if sglang_node_count != omni_node_count:
+        logger.warning(
+            "SGLang sees %d NUMA nodes but %d have allowed CPUs, which happens when only some SMT siblings of a core are allowed; its per-node memory budget may be off.",
+            sglang_node_count,
+            omni_node_count,
+        )
+    else:
+        pass
     target_cpus = cpus & allowed_cpus
     if not target_cpus:
         logger.warning(
