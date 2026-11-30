@@ -129,7 +129,7 @@ def gesture_lm_state(
         if UNUSED_LM_KEYS.fullmatch(key) is None
     }
     for codebook in range(spec.depth_steps):
-        # GestureModel ties these codebooks' temporal tables to the depth path's; the checkpoint's own are dead weights.
+        # Note (Junnan Li): GestureModel ties these codebooks' temporal tables to the depth path's; the checkpoint's own are dead weights.
         state[f"temporal_code_embeddings.{codebook}.weight"] = checkpoint[
             f"depformer_gemb.{codebook}.weight"
         ]

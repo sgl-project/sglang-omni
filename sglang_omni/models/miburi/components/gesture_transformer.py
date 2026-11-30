@@ -149,7 +149,7 @@ class TemporalDecoderLayer(GestureDecoderLayer):
         normed = self.norm1(x)
         x = x + self.self_attn(normed, normed, positions, rings.self_attn, 0)
         audio_query = self.cross_attn_norms[0](x)
-        # The text query normalizes the audio query again, not x.
+        # Note (Junnan Li): The text query normalizes the audio query again, not x, as the checkpoint was trained.
         text_query = self.cross_attn_norms[1](audio_query)
         return self.fuse_and_feed_forward(
             x,

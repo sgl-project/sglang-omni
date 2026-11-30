@@ -177,36 +177,6 @@ def build_report(
     }
 
 
-def write_outputs(
-    out: Path,
-    replies: list[tuple[float, OutputChunkDict]],
-    motions: list[tuple[float, OutputChunkDict]],
-    report: dict[str, object],
-) -> None:
-    out.mkdir(parents=True, exist_ok=True)
-    with wave.open(str(out / "reply.wav"), "wb") as reply_wav:
-        reply_wav.setnchannels(1)
-        reply_wav.setsampwidth(2)
-        reply_wav.setframerate(SAMPLE_RATE)
-        reply_wav.writeframes(b"".join(chunk["payload"]["pcm"] for _, chunk in replies))
-    np.save(
-        out / "motion.npy",
-        (
-            np.concatenate(
-                [
-                    np.frombuffer(chunk["payload"], "<f4").reshape(
-                        -1, FEATURES_PER_FRAME
-                    )
-                    for _, chunk in motions
-                ]
-            )
-            if motions
-            else np.zeros((0, FEATURES_PER_FRAME), "<f4")
-        ),
-    )
-    (out / "report.json").write_text(json.dumps(report, indent=2))
-
-
 def main() -> None:
     args = parse_args()
     params = {
@@ -238,7 +208,28 @@ def main() -> None:
         and chunk["payload"]
     ]
     report = build_report(replies, motions)
-    write_outputs(args.out, replies, motions, report)
+    args.out.mkdir(parents=True, exist_ok=True)
+    with wave.open(str(args.out / "reply.wav"), "wb") as reply_wav:
+        reply_wav.setnchannels(1)
+        reply_wav.setsampwidth(2)
+        reply_wav.setframerate(SAMPLE_RATE)
+        reply_wav.writeframes(b"".join(chunk["payload"]["pcm"] for _, chunk in replies))
+    np.save(
+        args.out / "motion.npy",
+        (
+            np.concatenate(
+                [
+                    np.frombuffer(chunk["payload"], "<f4").reshape(
+                        -1, FEATURES_PER_FRAME
+                    )
+                    for _, chunk in motions
+                ]
+            )
+            if motions
+            else np.zeros((0, FEATURES_PER_FRAME), "<f4")
+        ),
+    )
+    (args.out / "report.json").write_text(json.dumps(report, indent=2))
     print(json.dumps(report, indent=2))
     if not args.no_motion and (
         report["motion_chunks"] != report["reply_frames"]

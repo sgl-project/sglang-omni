@@ -13,11 +13,9 @@ from sglang_omni.models.miburi.architecture import (
     SPEECH_AUDIO_CODEBOOKS,
 )
 from sglang_omni.models.miburi.loading import GestureRuntime
+from sglang_omni.models.personaplex.mimi_decode_graph import GRAPH_WARMUP_STEPS
 from sglang_omni.platforms import current_platform
 from sglang_omni.platforms.device_graph import DeviceGraphBackend, ReplayableGraph
-
-# Eager frames before a batch size's capture, so lazy library handles and workspaces are created outside it.
-GRAPH_WARMUP_STEPS = 2
 
 
 @dataclass(frozen=True)

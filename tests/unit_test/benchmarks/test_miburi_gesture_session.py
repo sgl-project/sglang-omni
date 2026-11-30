@@ -14,7 +14,7 @@ from sglang_omni.proto.session import TimedChunk
 
 @pytest.mark.asyncio
 async def test_caller_unit_timestamps_remain_contiguous() -> None:
-    """The seconds-to-milliseconds conversion used to overlap at unit 36."""
+    """Each unit starts where the one before it ends, through the last unit of a long recording."""
     received: list[TimedChunk] = []
 
     async def receive(socket: ServerConnection) -> None:
