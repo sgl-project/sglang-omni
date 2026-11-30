@@ -1,0 +1,33 @@
+# SPDX-License-Identifier: Apache-2.0
+# MOSS-TTS Local Transformer v1.5, 4 replicas on one 141 GB H200 under native MPS, measured with sglang-omni d36c1c37a: the most audio within a p99 stall-free start of 0.5, 1 and 3 s of the counts that fit.
+# sgl-omni serve --model-path OpenMOSS-Team/MOSS-TTS-Local-Transformer-v1.5 serves this config by default on an H200 (see docs/basic_usage/mps_dp.md).
+
+config_cls: MossTTSLocalPipelineConfig
+model_path: OpenMOSS-Team/MOSS-TTS-Local-Transformer-v1.5
+mps: 'on'
+stages:
+  tts_engine:
+    gpu: 0
+    gpu_memory_fraction: 0.1361
+    engine:
+      mem_fraction_static: 0.1248
+      max_running_requests: 16
+      max_queued_requests: 16
+      cuda_graph_max_bs: 32
+      max_total_tokens: 16384
+      cuda_graph_backend_prefill: full
+      prefill_attention_backend: flashinfer
+  vocoder:
+    gpu: 0
+    gpu_memory_fraction: 0.0794
+    process: vocoder
+  preprocessing:
+    gpu: 0
+    gpu_memory_fraction: 0.0284
+processes:
+  pipeline:
+    num_replicas: 4
+    replica_devices: [0, 0, 0, 0]
+  vocoder:
+    num_replicas: 4
+    replica_devices: [0, 0, 0, 0]
