@@ -6,21 +6,20 @@ Every run uses `python -m benchmarks run tts/seedtts-en` to generate and `python
 
 ## Speculative TTS sweep
 
-The shared speculative sweep accepts `tts-seedtts-en` and `tts-seedtts-zh`. These workloads synthesize SeedTTS target text with its reference audio, then transcribe the saved output using Qwen3-ASR-1.7B. English reports WER; Chinese reports CER through the same character-normalizing scorer used by the TTS client.
+The shared speculative sweep, `python -m benchmarks ab`, accepts `tts/seedtts-en` and `tts/seedtts-zh`. These benchmarks synthesize SeedTTS target text with its reference audio, then transcribe the saved output using Qwen3-ASR-1.7B. English reports WER; Chinese reports CER through the same character-normalizing scorer used by the TTS client.
 
 After installing the model prerequisites below, run Fun-CosyVoice3 with its DSpark draft on one dedicated GPU:
 
 ```bash
-CUDA_VISIBLE_DEVICES=0 python -m benchmarks.eval.speculative_sweep \
+CUDA_VISIBLE_DEVICES=0 python -m benchmarks ab tts/seedtts-zh \
     --draft-config examples/configs/fun_cosyvoice3_dspark.yaml \
-    --workload tts-seedtts-zh \
     --output-dir results/sweep/cosyvoice3_zh \
     -- --stream
 ```
 
-The defaults are concurrency `1,2,4,8,16,32,64`, three measured repeats at each concurrency, warmup and ABBA order. Each leg starts a fresh TTS server. The baseline config sets `disable_speculative_decoding: true` on every stage that the serving loader identifies as running a draft; both sides disable the drafted stage's prefix cache unless `--prefix-cache` is passed. Use a new output directory for every invocation. For a smoke test, add `--concurrencies 1,2 --repeats 1 --order AB --max-samples 8` before the `--` separator. A smoke test does not establish tail latency or full-corpus quality.
+The defaults are concurrency `1,2,4,8,16,32,64`, three measured repeats at each concurrency, warmup and ABBA order. Each leg starts a fresh TTS server. The baseline config sets `disable_speculative_decoding: true` on every stage that the serving loader identifies as running a draft; both sides disable the drafted stage's prefix cache unless `--prefix-cache` is passed. Use a new output directory for every invocation. For a smoke test, add `--concurrency 1,2 --repeats 1 --order AB --max-samples 8` before the `--` separator. A smoke test does not establish tail latency or full-corpus quality.
 
-Every TTS leg first generates and saves every load's audio. After all generation legs finish and the last TTS server releases the GPU, the driver starts one ASR server to score the saved loads from every leg. It uses a separate port, `--port + len(--order)`: 8704 for the default ABBA sweep, or 8702 for an AB smoke test. ASR execution is outside the TTS timing window, and its log is separate from the TTS log. `--asr-model-path` and `--asr-concurrency` before the separator configure this evaluator. Model request flags such as `--stream`, `--seed`, `--ref-format` and `--no-ref-audio` go after the separator. Routing, workload selection, concurrency and execution-phase flags are owned by the driver and cannot be overridden there.
+Every TTS leg first generates and saves every load's audio. After all generation legs finish and the last TTS server releases the GPU, the driver starts one ASR server to score the saved loads from every leg. It uses a separate port, `--port + len(--order)`: 8704 for the default ABBA sweep, or 8702 for an AB smoke test. ASR execution is outside the TTS timing window, and its log is separate from the TTS log. `--asr-model-path` and `--asr-concurrency` before the separator configure this evaluator. Model request flags such as `--stream`, `--seed`, `--ref-format` and `--no-ref-audio` go after the separator. Routing, benchmark selection, concurrency and execution-phase flags are owned by the driver and cannot be overridden there.
 
 Server options cannot be passed after `--`: put `quantization`, `max_running_requests`, `max_queued_requests` and `cuda_graph_max_bs` in the `--draft-config` YAML under `stages.<stage>.engine` (`stages.tts_engine.engine` for Fun-CosyVoice3). Select that file with `--draft-config`, not a client-side `--server-config`. The sweep also rejects client-side `--server-timeout` and `--skip-gpu-cleanup`, because the driver owns server startup and cleanup; these are lifecycle controls, not engine YAML settings.
 

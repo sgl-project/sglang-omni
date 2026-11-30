@@ -14,7 +14,20 @@ import yaml
 from aiohttp import web
 from pydantic import JsonValue
 
+from benchmarks.benchmarker import ab as speculative_sweep
+from benchmarks.benchmarker import ab_loads as speculative_workloads
 from benchmarks.benchmarker import run as benchmark_run
+from benchmarks.benchmarker.ab import parse_args, write_side_configs
+from benchmarks.benchmarker.ab_loads import (
+    AsrWorkload,
+    LoadSettings,
+    OmniWorkload,
+    TranscribeDiarizeWorkload,
+    TtsWorkload,
+    measure_asr,
+    measure_each_concurrency,
+    workload_for,
+)
 from benchmarks.benchmarker.data import RequestResult
 from benchmarks.benchmarker.options import RunOptions
 from benchmarks.benchmarker.registry import BENCHMARKS, LoadedSamples
@@ -28,14 +41,6 @@ from benchmarks.benchmarker.results import (
     write_results,
 )
 from benchmarks.dataset.seedtts import SampleInput
-from benchmarks.eval import speculative_sweep, speculative_workloads
-from benchmarks.eval.speculative_sweep import parse_args, write_side_configs
-from benchmarks.eval.speculative_workloads import (
-    WORKLOADS,
-    LoadSettings,
-    measure_asr,
-    measure_each_concurrency,
-)
 from benchmarks.metrics.speculative import (
     AccuracyMetric,
     DecodeBatchLine,
@@ -601,7 +606,7 @@ async def test_scoring_skips_do_not_fail_a_successful_http_sweep(
 
     monkeypatch.setattr(speculative_workloads, "run_client", write_client_payload)
     [measurement] = measure_asr(
-        WORKLOADS["seedtts-en-unique-clips"],
+        workload_for("asr/seedtts-en", inputs="unique"),
         LoadSettings(
             concurrencies=[1],
             repeats=3,
@@ -685,7 +690,7 @@ def test_meeting_sweep_reads_each_load_from_the_new_results(
     monkeypatch.setattr(speculative_workloads, "run_client", write_client_files)
 
     [measurement] = measure_each_concurrency(
-        WORKLOADS["aishell4-long"],
+        workload_for("asr/aishell4-long"),
         LoadSettings(
             concurrencies=[4],
             repeats=2,
@@ -710,27 +715,21 @@ def test_meeting_sweep_reads_each_load_from_the_new_results(
     assert measurement.accuracy == {"CER": 0.1395, "DER": 0.0999}
 
 
-REQUIRED = [
-    "--draft-config",
-    "d.yaml",
-    "--workload",
-    "seedtts-en-unique-clips",
-    "--output-dir",
-    "out",
-]
+DRAFT_OPTIONS = ["--draft-config", "d.yaml", "--output-dir", "out"]
+REQUIRED = ["asr/seedtts-en", "--inputs", "unique", *DRAFT_OPTIONS]
 
 
 def test_arguments_after_the_separator_go_to_the_client(monkeypatch) -> None:
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "1")
 
-    args = parse_args([*REQUIRED, "--concurrencies", "1,16", "--", "--stream"])
+    args = parse_args([*REQUIRED, "--concurrency", "1,16", "--", "--stream"])
 
     assert args.concurrencies == [1, 16]
     assert args.client_args == ["--stream"]
     assert args.asr_model_path is None and args.asr_concurrency is None
 
 
-@pytest.mark.parametrize("workload", ["seedtts-en-unique-clips", "movies800times"])
+@pytest.mark.parametrize("workload", ["asr/seedtts-en", "asr/movies800times"])
 @pytest.mark.parametrize(
     "option", [["--asr-model-path", "Qwen/Qwen3-ASR-1.7B"], ["--asr-concurrency=32"]]
 )
@@ -742,7 +741,7 @@ def test_only_tts_workloads_accept_evaluator_options(
 ) -> None:
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
     with pytest.raises(SystemExit):
-        parse_args([*REQUIRED, "--workload", workload, *option])
+        parse_args([workload, *DRAFT_OPTIONS, *option])
     assert "apply only to TTS workloads" in capsys.readouterr().err
 
 
@@ -778,13 +777,13 @@ def test_only_tts_workloads_accept_evaluator_options(
             [*REQUIRED, "--", "--base-url=http://127.0.0.1:8000"],
             id="client-base-url-equals",
         ),
-        pytest.param("0", [*REQUIRED, "--concurrencies", "0"], id="zero-concurrency"),
-        pytest.param("0", [*REQUIRED, "--concurrencies", "1,1"], id="duplicate-load"),
+        pytest.param("0", [*REQUIRED, "--concurrency", "0"], id="zero-concurrency"),
+        pytest.param("0", [*REQUIRED, "--concurrency", "1,1"], id="duplicate-load"),
         pytest.param("0", [*REQUIRED, "--repeats", "0"], id="no-measured-pass"),
         pytest.param("0", [*REQUIRED, "--max-samples", "0"], id="no-samples"),
         pytest.param(
             "0",
-            [*REQUIRED, "--workload", "tts-seedtts-en", "--asr-concurrency", "0"],
+            ["tts/seedtts-en", *DRAFT_OPTIONS, "--asr-concurrency", "0"],
             id="no-asr-slots",
         ),
     ],
@@ -846,7 +845,7 @@ def test_omni_sweep_reads_accuracy_over_every_request_and_flags_missing_first_ou
         concurrencies=[1], repeats=2, warmup=True, max_samples=4, client_arguments=[]
     )
     [load] = measure_each_concurrency(
-        WORKLOADS["omni-mmmu"],
+        workload_for("omni/mmmu"),
         settings,
         port=18700,
         model_path="target-model",
@@ -864,7 +863,7 @@ def test_omni_sweep_keeps_shared_gpu_processes_out_of_cleanup(
 ) -> None:
     """The shared-host switch must reach the managed server's cleanup boundary."""
     arguments = Namespace(
-        workload="omni-mmmu", output_dir=tmp_path, skip_gpu_cleanup=True
+        workload=workload_for("omni/mmmu"), output_dir=tmp_path, skip_gpu_cleanup=True
     )
     with (
         patch.object(speculative_sweep, "managed_omni_server") as server,
@@ -917,3 +916,234 @@ def test_first_output_gate_keeps_the_absolute_and_relative_allowances(
         k_gain=1.2,
     )
     assert comparison.worse_concurrencies == ([16] if is_worse else [])
+
+
+@pytest.mark.parametrize(
+    ("benchmark", "inputs", "expected"),
+    [
+        (
+            "asr/seedtts-en",
+            "unique",
+            AsrWorkload(
+                benchmark="asr/seedtts-en",
+                client_arguments=("--inputs", "unique"),
+                error_rate="WER",
+            ),
+        ),
+        (
+            "asr/seedtts-zh",
+            None,
+            AsrWorkload(
+                benchmark="asr/seedtts-zh", client_arguments=(), error_rate="CER"
+            ),
+        ),
+        (
+            "asr/longlibriheavy-30",
+            None,
+            AsrWorkload(
+                benchmark="asr/longlibriheavy-30", client_arguments=(), error_rate="WER"
+            ),
+        ),
+        (
+            "asr/movies800times",
+            None,
+            TranscribeDiarizeWorkload(benchmark="asr/movies800times"),
+        ),
+        ("omni/mmsu", None, OmniWorkload(benchmark="omni/mmsu")),
+        (
+            "tts/seedtts-en",
+            None,
+            TtsWorkload(benchmark="tts/seedtts-en", error_rate="WER"),
+        ),
+        (
+            "tts/seedtts-zh",
+            None,
+            TtsWorkload(benchmark="tts/seedtts-zh", error_rate="CER"),
+        ),
+    ],
+)
+def test_each_benchmark_family_gets_its_workload(
+    benchmark: str,
+    inputs: str | None,
+    expected: AsrWorkload | TranscribeDiarizeWorkload | OmniWorkload | TtsWorkload,
+) -> None:
+    """A registered id runs as its family does, scored by characters where the language is, and unique inputs reach the ASR client."""
+    assert workload_for(benchmark, inputs=inputs) == expected
+
+
+@pytest.mark.parametrize(
+    ("benchmark", "inputs", "refusal"),
+    [
+        ("omni/seedtts-en", None, "has no comparison yet"),
+        ("tts/seedtts-en", "unique", "--inputs applies to the single-speaker ASR"),
+        ("omni/mmmu", "unique", "--inputs applies to the single-speaker ASR"),
+        ("asr/movies800times", "unique", "--inputs applies to the single-speaker ASR"),
+        ("asr/fleurs", None, "needs a language per run"),
+    ],
+)
+def test_benchmarks_a_comparison_cannot_run_are_refused(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    benchmark: str,
+    inputs: str | None,
+    refusal: str,
+) -> None:
+    """The talker benchmarks, unique inputs outside ASR, and an ASR benchmark with no fixed language stop before any server starts."""
+    with pytest.raises(ValueError, match=refusal):
+        workload_for(benchmark, inputs=inputs)
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
+    with pytest.raises(SystemExit):
+        parse_args(
+            [
+                benchmark,
+                *DRAFT_OPTIONS,
+                *(["--inputs", inputs] if inputs is not None else []),
+            ]
+        )
+    assert refusal in capsys.readouterr().err
+
+
+PAIR_OPTIONS = ["--config-a", "a.yaml", "--config-b", "b.yaml", "--output-dir", "out"]
+
+
+def test_two_given_configs_stand_in_for_a_draft_config(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
+
+    args = parse_args(["asr/seedtts-zh", *PAIR_OPTIONS])
+
+    assert args.draft_config is None
+    assert (args.config_a, args.config_b) == (Path("a.yaml"), Path("b.yaml"))
+    assert args.benchmark == "asr/seedtts-zh"
+    assert args.workload == workload_for("asr/seedtts-zh")
+
+
+@pytest.mark.parametrize(
+    ("options", "refusal"),
+    [
+        pytest.param(["--output-dir", "out"], "name either", id="no-config"),
+        pytest.param(
+            [*PAIR_OPTIONS, "--draft-config", "d.yaml"], "name either", id="both-forms"
+        ),
+        pytest.param(
+            ["--config-a", "a.yaml", "--output-dir", "out"], "name either", id="only-a"
+        ),
+        pytest.param(
+            ["--config-b", "b.yaml", "--output-dir", "out"], "name either", id="only-b"
+        ),
+        pytest.param(
+            [*DRAFT_OPTIONS, "--config-a", "a.yaml"], "name either", id="draft-and-a"
+        ),
+        pytest.param(
+            [*PAIR_OPTIONS, "--prefix-cache"],
+            "--prefix-cache applies to --draft-config",
+            id="prefix-cache-with-pair",
+        ),
+    ],
+)
+def test_a_comparison_names_exactly_one_form_of_configs(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    options: list[str],
+    refusal: str,
+) -> None:
+    """Either a draft config whose baseline is derived, or two configs served as they are, which leaves the prefix cache to them."""
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
+    with pytest.raises(SystemExit):
+        parse_args(["asr/seedtts-en", *options])
+    assert refusal in capsys.readouterr().err
+
+
+def test_two_given_configs_are_served_as_they_are(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+) -> None:
+    """No baseline is derived: each file is copied unchanged and its side's legs serve the copy."""
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
+    config_a = tmp_path / "sync.yaml"
+    config_b = tmp_path / "overlap.yaml"
+    config_a.write_text("model_path: test-asr\nstages: {}\n")
+    config_b.write_text("model_path: test-asr\nserver_args: [--overlap]\n")
+    output_dir = tmp_path / "out"
+
+    def served_leg(*, name: str, side: str, **settings: object) -> Leg:
+        return Leg(
+            name=name,
+            side=side,
+            startup_s=1.0,
+            server=read_server_log(""),
+            loads=[load(1, 100.0, 1.0)],
+        )
+
+    with (
+        patch.object(speculative_sweep, "run_leg", side_effect=served_leg) as run_leg,
+        patch.object(speculative_sweep, "write_side_configs") as derive,
+    ):
+        speculative_sweep.main(
+            [
+                "asr/seedtts-zh",
+                "--config-a",
+                str(config_a),
+                "--config-b",
+                str(config_b),
+                "--output-dir",
+                str(output_dir),
+                "--order",
+                "AB",
+                "--concurrency",
+                "1",
+            ]
+        )
+
+    derive.assert_not_called()
+    assert (output_dir / "baseline.yaml").read_text() == config_a.read_text()
+    assert (output_dir / "draft.yaml").read_text() == config_b.read_text()
+    assert [
+        (call.kwargs["name"], call.kwargs["server_config"], call.kwargs["model_path"])
+        for call in run_leg.call_args_list
+    ] == [
+        ("1_baseline", output_dir / "baseline.yaml", "test-asr"),
+        ("2_draft", output_dir / "draft.yaml", "test-asr"),
+    ]
+    summary = (output_dir / "summary.md").read_text()
+    assert "sync (A) and overlap (B) on asr/seedtts-zh: B against A" in summary
+    assert summary in capsys.readouterr().out
+    sweep = json.loads((output_dir / "sweep.json").read_text())
+    assert [served["name"] for served in sweep["legs"]] == ["1_baseline", "2_draft"]
+
+
+def test_a_given_pair_must_serve_one_model(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Every leg launches with one model path, so a pair naming two models would serve B with A's and still call it B."""
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
+    config_a = tmp_path / "a.yaml"
+    config_b = tmp_path / "b.yaml"
+    config_a.write_text("model_path: test-asr\n")
+    config_b.write_text("model_path: other-asr\n")
+    arguments = [
+        "asr/seedtts-en",
+        "--config-a",
+        str(config_a),
+        "--config-b",
+        str(config_b),
+        "--output-dir",
+        str(tmp_path / "out"),
+    ]
+    with pytest.raises(ValueError, match="make them agree or pass --model-path"):
+        speculative_sweep.main(arguments)
+    with pytest.raises(FileNotFoundError, match="is not a file"):
+        speculative_sweep.main(
+            [*arguments[:4], str(tmp_path / "missing.yaml"), *arguments[5:]]
+        )
+    assert not (tmp_path / "out").exists()
+
+
+def test_a_video_set_is_compared_without_streaming() -> None:
+    """The video requests have no streamed form, so their comparison must not ask for one."""
+    assert workload_for("omni/videomme-ci-50") == OmniWorkload(
+        benchmark="omni/videomme-ci-50", stream=False
+    )
+    assert workload_for("omni/mmmu").stream
