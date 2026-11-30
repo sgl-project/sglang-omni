@@ -57,6 +57,11 @@
         "english": "Storage disk data folder reset"
       },
       {
+        "id": "experimental",
+        "title": "实验功能",
+        "english": "Experimental sessions session shortcuts history"
+      },
+      {
         "id": "about",
         "title": "诊断与关于",
         "english": "Diagnostics about version bug report"
@@ -224,6 +229,16 @@
         {
           "id": "app-enhancement",
           "title": "应用增强",
+          "shown": true
+        },
+        {
+          "id": "notes",
+          "title": "笔记",
+          "shown": true
+        },
+        {
+          "id": "meetings",
+          "title": "会议",
           "shown": true
         }
       ]

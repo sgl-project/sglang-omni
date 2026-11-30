@@ -57,6 +57,11 @@
         "english": "Storage disk data folder reset"
       },
       {
+        "id": "experimental",
+        "title": "Experimental",
+        "english": "Experimental sessions session shortcuts history"
+      },
+      {
         "id": "about",
         "title": "About",
         "english": "Diagnostics about version bug report"
@@ -224,6 +229,16 @@
         {
           "id": "app-enhancement",
           "title": "App enhancement",
+          "shown": true
+        },
+        {
+          "id": "notes",
+          "title": "Notes",
+          "shown": true
+        },
+        {
+          "id": "meetings",
+          "title": "Meetings",
           "shown": true
         }
       ]

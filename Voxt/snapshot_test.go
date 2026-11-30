@@ -264,6 +264,7 @@ func snapshotsMain(t *testing.T, out string) {
 		fake := a.upd
 		srv := &ghServer{list: newerReleases}
 		a.upd = newReleaseUpdates(a.settings, srv.start(t), "2.0.3", a.checkReleasesNow)
+		a.connectUpdates()
 		a.updKnown = false
 		a.navigate("/settings/about")
 		scrollToText(tt, i18n.T("Updates"))
@@ -310,6 +311,7 @@ func snapshotsMain(t *testing.T, out string) {
 
 		// The recording overlay, state by state (overlay_test.go).
 		overlayShots(t, a, out, suffix, run.dark)
+		boxShots(t, a, out, suffix, run.dark)
 
 		// Last, as they set services up: the setup guide, step by step
 		// (onboarding_test.go), then Home ready (home_page_test.go).
