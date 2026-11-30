@@ -10,6 +10,8 @@ import threading
 
 import torch
 
+from sglang_omni.models.minicpm_o.components.token2wav.flow import RaggedLayout
+from sglang_omni.models.minicpm_o.components.token2wav.vocoder import Token2Wav
 from sglang_omni.platforms.device_graph import NpuDeviceGraphBackend
 
 logger = logging.getLogger(__name__)
@@ -61,7 +63,7 @@ def tensor_list(value):
     return result
 
 
-def install_flow_npu_graph(model):
+def install_flow_npu_graph(model: Token2Wav) -> None:
     if os.environ.get("SPEECH_FLOW_NPU_GRAPH") != "1":
         return
     else:
@@ -110,15 +112,15 @@ def install_flow_npu_graph(model):
         return original(*values)
 
     def forward_chunk(
-        mu,
-        speaker_embeddings,
-        mel_conditioning,
-        n_timesteps=10,
-        temperature=1.0,
-        convolution_cache=None,
-        attention_window=None,
-        layout=None,
-    ):
+        mu: torch.Tensor,
+        speaker_embeddings: torch.Tensor,
+        mel_conditioning: torch.Tensor,
+        n_timesteps: int = 10,
+        temperature: float = 1.0,
+        convolution_cache: torch.Tensor | None = None,
+        attention_window: torch.Tensor | None = None,
+        layout: RaggedLayout | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         nonlocal disabled, graph_stream
         values = (
             mu,
