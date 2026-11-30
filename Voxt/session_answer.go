@@ -270,7 +270,9 @@ func (a *app) closeAnswer() {
 	}
 	defer a.giveAnswerFrontBack(live) // after the card's window went: VoxtNew in front with no window
 	a.answer, a.followUp, a.emptyCard = answerCard{}, "", false
-	if a.box.open { // the card that showed it
+	// The window goes before the pointer can leave it.
+	a.ov.cardHover, a.ov.resize = false, cardResize{} // nor a resize it cut short
+	if a.box.open {                                   // the card that showed it
 		a.dropBox()
 		a.boxSync()
 	}

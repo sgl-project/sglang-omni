@@ -422,6 +422,8 @@ func TestSessionStreamingCard(t *testing.T) {
 	if !strings.Contains(a.hotkeysSent, `"active":true`) {
 		t.Error("Escape should close the card")
 	}
+	a.cardHovered(true)
+	a.syncHotkeys()
 	if !strings.Contains(a.hotkeysSent, hotkey.CardCopy) || !strings.Contains(a.hotkeysSent, hotkey.CardInsert) {
 		t.Errorf("the open answer lost its c and r shortcuts: %s", a.hotkeysSent)
 	}

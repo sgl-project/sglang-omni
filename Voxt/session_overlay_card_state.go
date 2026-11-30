@@ -49,6 +49,7 @@ type sessionCardViewState struct {
 	Inputs         []sessionCardInput     `json:"inputs,omitempty"`
 	ProblemCode    string                 `json:"problem_code,omitempty"`
 	SizeStep       int                    `json:"size_step"`
+	Frame          settings.CardFrame     `json:"frame,omitzero"` // the size the user dragged it to
 	Levels         [session.Bars]float64  `json:"levels"`
 	Blocks         []sessionCardBlock     `json:"blocks"`
 	Live           [2]sessionCardBlock    `json:"live"`
@@ -134,6 +135,7 @@ type sessionCardProjectionInput struct {
 	ThinkingProvider  settings.Provider
 	Generation        settings.Generation
 	SizeStep          int
+	Frame             settings.CardFrame
 	BoxSessionID      string
 	BoxThumbnailCount int
 	// LiveCard: the session shows in the card from its first snapshot
@@ -170,7 +172,7 @@ func buildSessionCardViewState(translator *i18n.Translator, input sessionCardPro
 		if input.LiveCard {
 			return buildSessionSpeechCardViewState(translator, input, snapshot)
 		}
-		state := sessionCardViewState{SizeStep: input.SizeStep, Sessions: input.Sessions}
+		state := sessionCardViewState{SizeStep: input.SizeStep, Frame: input.Frame, Sessions: input.Sessions}
 		if input.Writing || input.Chat {
 			state.ID, state.Kind = snapshot.ID, string(snapshot.Kind)
 			state.Title = sessionCardTitleFor(translator, snapshot.Kind, snapshot.Title)
@@ -205,7 +207,7 @@ func buildSessionCardViewState(translator *i18n.Translator, input sessionCardPro
 		Sessions: input.Sessions,
 		Message:  card.msg, Why: card.why, TargetName: card.target.Name,
 		Language: lang, LanguageLabel: compose.LanguageName(lang, translator.Locale()),
-		Thinking: sessionThinkingValueOf(think), SizeStep: input.SizeStep,
+		Thinking: sessionThinkingValueOf(think), SizeStep: input.SizeStep, Frame: input.Frame,
 		Busy: input.Own, Conversation: card.conversation || follow || input.Chat, Failed: card.problem != nil,
 		Copied: card.copied, CanCopy: card.text != "",
 		CanInsert:   card.problem == nil && card.text != "" && !input.Own,
@@ -405,6 +407,7 @@ type sessionCardProjectionKey struct {
 	generationThinking, generationEffort  string
 	generationBudget, sizeStep, turnCount int
 	followKeys                            string
+	frame                                 settings.CardFrame
 	own, writing, hideLiveText, chat      bool
 	reveal                                string
 	canFollowUp, copied, conversation     bool
@@ -445,7 +448,7 @@ func sessionCardKeyFor(input sessionCardProjectionInput) sessionCardProjectionKe
 		providerID: input.ThinkingProvider.ID, providerModel: input.ThinkingProvider.Model,
 		thinking: sessionThinkingValueOf(card.think), redoThinking: sessionThinkingValueOf(card.redoThink),
 		generationThinking: input.Generation.Thinking, generationEffort: input.Generation.ThinkingEffort,
-		generationBudget: input.Generation.ThinkingBudget, sizeStep: input.SizeStep,
+		generationBudget: input.Generation.ThinkingBudget, sizeStep: input.SizeStep, frame: input.Frame,
 		turnCount: len(card.turns), followKeys: input.FollowKeys,
 		own: input.Own, writing: input.Writing, hideLiveText: input.HideLiveText,
 		canFollowUp: input.CanFollowUp, copied: card.copied, conversation: card.conversation, problemCode: problemCode,
@@ -474,7 +477,7 @@ func (a *app) sessionCardProjectionInput() sessionCardProjectionInput {
 		Snapshot: snapshot, Answer: a.answer, Sessions: a.sessionChips(), Empty: a.emptyCard, KeepsHistory: a.prefs.Privacy.KeepHistory,
 		Own: a.cardSessionLive(), Writing: a.writingAnswer(),
 		HideLiveText: a.prefs.Overlay.HideLiveText, ShownDraft: a.shownDraft(snapshot),
-		SizeStep: a.prefs.Features.CardSize(string(kind)), BoxSessionID: a.boxSessionID(), BoxThumbnailCount: len(a.box.thumbs), LiveCard: a.liveCard(),
+		SizeStep: a.prefs.Features.CardSize(string(kind)), Frame: a.cardFrame(string(kind)), BoxSessionID: a.boxSessionID(), BoxThumbnailCount: len(a.box.thumbs), LiveCard: a.liveCard(),
 	}
 	if input.LiveCard && a.pillNote.id == snapshot.ID {
 		input.Note = a.pillNote.text

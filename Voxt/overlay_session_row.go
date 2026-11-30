@@ -109,7 +109,6 @@ func sessionChip(context *ui.Context, number int, chip sessionChipViewState, act
 		})
 		switch {
 		case button.DoubleClicked():
-			local.sessionName = ""
 			actions.renameSession(chip.ID)
 		case button.Clicked() && !chip.Current:
 			actions.switchSession(chip.ID)
@@ -141,16 +140,17 @@ func sessionChipButton(context *ui.Context, label string, icon icons.Icon) bool 
 	}).Clicked()
 }
 
-// sessionMarked is the pill's scene text with the session's number
-// before it ("#2 · Mail"); number 0: the scene alone.
+// sessionMarked is the pill's scene text with the session before it
+// ("Session 2 · Mail"); number 0: the scene alone. A bare "#2" read as
+// noise (wall 147).
 func sessionMarked(number int, scene string) string {
 	switch {
 	case number == 0:
 		return scene
 	case scene == "":
-		return "#" + strconv.Itoa(number)
+		return i18n.T("Session %d", number)
 	}
-	return "#" + strconv.Itoa(number) + " · " + scene
+	return i18n.T("Session %d", number) + " · " + scene
 }
 
 func pillSceneLabel(pill *sessionPillViewState) string {
