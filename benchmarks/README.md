@@ -126,40 +126,25 @@ python -m benchmarks.eval.benchmark_omni_seedtts \
     --output-dir results/qwen3_omni_en --model qwen3-omni --port 8000
 
 # 4. Qwen3-Omni — MMSU (audio comprehension)
-python -m benchmarks.eval.benchmark_omni_mmsu \
-    --model qwen3-omni --port 8000 \
-    --modalities text+audio --max-samples 50
+python -m benchmarks run omni/mmsu --model qwen3-omni --max-samples 50
 
-# 5a. Qwen3-Omni — MMAU (audio comprehension)
-python -m benchmarks.eval.benchmark_omni_mmau \
-    --model qwen3-omni --port 8000 --max-samples 50
+# 5a. Qwen3-Omni — MMAU (audio comprehension, test_mini split)
+python -m benchmarks run omni/mmau --model qwen3-omni --max-samples 50
 
-# 5b. Qwen3-Omni — MMAR (audio reasoning)
-python -m benchmarks.eval.benchmark_omni_mmar \
-    --model qwen3-omni --port 8000 --max-samples 50
+# 5b. Qwen3-Omni — MMAR (audio reasoning), one category
+python -m benchmarks run omni/mmar --model qwen3-omni --max-samples 50 \
+    --subset "category=Signal Layer"
 
 # 6. Qwen3-Omni — MMMU (VLM accuracy, image input)
-python -m benchmarks.eval.benchmark_omni_mmmu \
-    --model qwen3-omni --port 8000 --max-samples 50 --max-concurrency 16
+python -m benchmarks run omni/mmmu --model qwen3-omni --max-samples 50 --concurrency 16
 
 # 7. Qwen3-Omni — Video-MME (video understanding)
-python -m benchmarks.eval.benchmark_omni_videomme \
-    --model qwen3-omni --port 8000 --max-samples 50
+python -m benchmarks run omni/videomme --model qwen3-omni --max-samples 50
 
-# 8a. Qwen3-Omni — Video-AMME (video + audio question understanding)
-python -m benchmarks.eval.benchmark_omni_videoamme \
-    --model qwen3-omni --port 8000 \
-    --repo-id zhaochenyang20/Video_AMME_ci \
-    --max-samples 50 --max-concurrency 16 \
+# 8. Qwen3-Omni — Video-AMME (video + audio question understanding)
+python -m benchmarks run omni/videoamme-ci-50 --model qwen3-omni \
+    --max-samples 50 --concurrency 16 \
     --video-fps 2 --video-max-frames 128 --video-max-pixels 401408
-
-# 8b. Qwen3-Omni — Video-AMME Talker (text + audio output)
-python -m benchmarks.eval.benchmark_omni_videoamme \
-    --model qwen3-omni --port 8000 \
-    --repo-id zhaochenyang20/Video_AMME_ci \
-    --max-samples 50 --max-concurrency 16 \
-    --video-fps 2 --video-max-frames 128 --video-max-pixels 401408 \
-    --enable-audio --asr-device cuda:0 --asr-concurrency 32
 
 # 9. SocialOmni — fixed-prefix speaker, turn-entry, and response evaluation
 python -m benchmarks.eval.benchmark_omni_socialomni \
@@ -194,12 +179,9 @@ python -m benchmarks.eval.benchmark_omni_seedtts \
 | `eval/benchmark_tts_seedtts.py` | TTS speed + WER (unified) | e.g. S2-Pro, Voxtral, Higgs TTS | `/v1/audio/speech` |
 | `eval/benchmark_tts_serving.py` | TTS serving contract | OpenAI-compatible TTS models | `/v1/audio/speech`, raw PCM streaming, WebSocket, voice and batch contracts |
 | `eval/benchmark_omni_seedtts.py` | TTS speed + WER (unified) | Qwen3-Omni, MiniCPM-o | `/v1/chat/completions` |
-| `eval/benchmark_omni_mmsu.py` | MMSU (audio comprehension) | Qwen3-Omni | `/v1/chat/completions` |
-| `eval/benchmark_omni_mmau.py` | MMAU (audio comprehension) | Qwen3-Omni | `/v1/chat/completions` |
-| `eval/benchmark_omni_mmar.py` | MMAR (audio reasoning) | Qwen3-Omni | `/v1/chat/completions` |
-| `eval/benchmark_omni_mmmu.py` | MMMU (VLM accuracy + speed) | Qwen3-Omni | `/v1/chat/completions` |
-| `eval/benchmark_omni_videomme.py` | Video-MME (video understanding) | Qwen3-Omni | `/v1/chat/completions` |
-| `eval/benchmark_omni_videoamme.py` | Video-AMME (video + audio question understanding) | Qwen3-Omni | `/v1/chat/completions` |
+| `python -m benchmarks run omni/mmsu`, `omni/mmsu-ci-2000`, `omni/mmau`, `omni/mmar` | Audio comprehension and reasoning, multiple choice | Qwen3-Omni | `/v1/chat/completions` |
+| `python -m benchmarks run omni/mmmu`, `omni/mmmu-ci-50` | MMMU (VLM accuracy + speed) | Qwen3-Omni | `/v1/chat/completions` |
+| `python -m benchmarks run omni/videomme`, `omni/videomme-ci-50`, `omni/videoamme-ci-50` | Video-MME and Video-AMME (video, and video + audio question) | Qwen3-Omni | `/v1/chat/completions` |
 | `eval/benchmark_omni_socialomni.py` | SocialOmni fixed-prefix speaker, turn-entry, and response evaluation | Qwen3-Omni | `/v1/chat/completions` |
 | `python -m benchmarks run asr/seedtts-en`, `asr/seedtts-zh` | ASR concurrency scaling on SeedTTS EN/ZH | Qwen3-ASR, Fun-ASR | `/v1/audio/transcriptions` |
 | `python -m benchmarks run asr/pipecat-stt` (also `asr/librispeech-clean`, `asr/librispeech-other`, `asr/fleurs`) | ASR concurrency scaling on the Pipecat STT benchmark set (EN) | Qwen3-ASR, Fun-ASR | `/v1/audio/transcriptions` |
