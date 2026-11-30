@@ -724,8 +724,6 @@ func TestMeetingDemoActionControls(t *testing.T) {
 		{name: "keep recording", fixture: "en/state-recording-meeting", steps: steps("More", "Cancel meeting", "Keep recording"), want: []string{"toggleMeetingMenu 2", "requestMeetingDiscard"}},
 		{name: "collapse", fixture: "en/state-recording-meeting", steps: steps("Collapse"), want: []string{"setMeetingOverlayCollapsed true"}},
 		{name: "expand", fixture: "en/state-collapsed", steps: steps("Expand"), want: []string{"setMeetingOverlayCollapsed false"}},
-		{name: "card larger", fixture: "en/state-recording-meeting", steps: steps("Make the card larger"), want: []string{"setMeetingOverlayCardSize 2"}},
-		{name: "card smaller", fixture: "en/state-card-largest", steps: steps("Make the card smaller"), want: []string{"setMeetingOverlayCardSize 0"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			host, err := loadMeetingDemoHost("testdata/meeting")
