@@ -282,12 +282,15 @@ def threads_bind_env(
         node,
         len(topology),
     )
-    # Every process is planned before any spawns, so the count on the node is final here.
+    return {THREADS_BIND_ENV: topology[node], **memory_share_env([node])}
+
+
+def memory_share_env(nodes: Sequence[int]) -> dict[str, str]:
+    """The node share and worker count of a process bound to *nodes*. Every process is planned before any spawns, so the counts are final."""
     with node_assignment_lock:
-        processes_on_node = max(node_usage[node], 1)
+        processes_on_node = max(max(node_usage[node] for node in nodes), 1)
         worker_count = len(node_by_process_name)
     return {
-        THREADS_BIND_ENV: topology[node],
         NODE_SHARE_ENV: f"{1 / processes_on_node:.6f}",
         WORKER_COUNT_ENV: str(worker_count),
     }
@@ -296,15 +299,7 @@ def threads_bind_env(
 def explicit_bind_memory_env(env: Mapping[str, str]) -> dict[str, str]:
     """The memory env of a worker with its own bind list: the bind stays as set, and its share is that of the most crowded node of the range SGLang binds its memory to."""
     nodes = bound_nodes(env)
-    if not nodes:
-        return {}
-    with node_assignment_lock:
-        processes_on_node = max(max(node_usage[node] for node in nodes), 1)
-        worker_count = len(node_by_process_name)
-    return {
-        NODE_SHARE_ENV: f"{1 / processes_on_node:.6f}",
-        WORKER_COUNT_ENV: str(worker_count),
-    }
+    return memory_share_env(nodes) if nodes else {}
 
 
 def bound_cpus(env: Mapping[str, str]) -> set[int] | None:

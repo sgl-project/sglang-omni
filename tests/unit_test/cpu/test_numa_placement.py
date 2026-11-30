@@ -187,9 +187,9 @@ def test_a_malformed_map_is_rejected_with_its_own_text(raw: str) -> None:
         cpu_numa.parse_numa_map(raw)
 
 
-def test_an_empty_map_is_not_an_error() -> None:
-    assert cpu_numa.parse_numa_map(None) == {}
-    assert cpu_numa.parse_numa_map("  ") == {}
+@pytest.mark.parametrize("raw", [None, "  "])
+def test_an_empty_map_is_not_an_error(raw) -> None:
+    assert cpu_numa.parse_numa_map(raw) == {}
 
 
 # --- deferrals ----------------------------------------------------------
@@ -368,7 +368,7 @@ def _spawn_spec(env_defaults, written_env=frozenset(), cpu_threads=None):
     )
 
 
-def _spawned_omp_threads(monkeypatch, spec) -> str:
+def _spawned_omp_threads(monkeypatch, spec, bind="0-9", allowed=range(40)) -> str:
     import os
 
     from sglang_omni.pipeline import stage_workers
@@ -376,70 +376,49 @@ def _spawned_omp_threads(monkeypatch, spec) -> str:
     monkeypatch.delenv("OMP_NUM_THREADS", raising=False)
     monkeypatch.setattr(stage_workers, "current_platform", CPUOmniPlatform())
     monkeypatch.setattr(stage_workers, "get_platform_spec", lambda _p: "cpu")
-    monkeypatch.setenv(_BIND, "0-9")
-    monkeypatch.setattr(os, "sched_getaffinity", lambda _pid: set(range(40)))
+    monkeypatch.setenv(_BIND, bind)
+    monkeypatch.setattr(os, "sched_getaffinity", lambda _pid: set(allowed))
     with stage_workers.patched_spawn_env(spec):
         return os.environ["OMP_NUM_THREADS"]
 
 
-def test_host_sized_omp_default_is_capped_to_the_bound_node(monkeypatch) -> None:
-    spec = _spawn_spec({"OMP_NUM_THREADS": "192"})
-
-    assert _spawned_omp_threads(monkeypatch, spec) == "10"
-
-
-def test_written_omp_value_beats_the_node_cap(monkeypatch) -> None:
-    spec = _spawn_spec(
-        {"OMP_NUM_THREADS": "192"}, written_env=frozenset({"OMP_NUM_THREADS"})
-    )
-
-    assert _spawned_omp_threads(monkeypatch, spec) == "192"
-
-
-def test_cpu_plan_fallback_is_capped_to_the_bound_node(monkeypatch) -> None:
-    spec = _spawn_spec({}, cpu_threads=48)
-
-    assert _spawned_omp_threads(monkeypatch, spec) == "10"
-
-
-def test_derived_omp_default_is_capped_to_the_quota_share(monkeypatch) -> None:
-    spec = _spawn_spec({"OMP_NUM_THREADS": "28"}, cpu_threads=4)
-
-    assert _spawned_omp_threads(monkeypatch, spec) == "4"
-
-
-def test_omp_cap_counts_only_the_cpus_the_launcher_allows(monkeypatch) -> None:
-    import os
-
-    spec = _spawn_spec({"OMP_NUM_THREADS": "192"})
-    monkeypatch.setattr(os, "sched_getaffinity", lambda _pid: set(range(8, 40)))
-    monkeypatch.delenv("OMP_NUM_THREADS", raising=False)
-
-    from sglang_omni.pipeline import stage_workers
-
-    monkeypatch.setattr(stage_workers, "current_platform", CPUOmniPlatform())
-    monkeypatch.setattr(stage_workers, "get_platform_spec", lambda _p: "cpu")
-    monkeypatch.setenv(_BIND, "4-11")
-    with stage_workers.patched_spawn_env(spec):
-        assert os.environ["OMP_NUM_THREADS"] == "4"
-
-
-def test_omp_cap_falls_back_to_the_launcher_mask_when_the_bind_is_disallowed(
-    monkeypatch,
+@pytest.mark.parametrize(
+    ("defaults", "spec_kwargs", "bind", "allowed", "expected"),
+    [
+        # A host-sized default is capped to the bound node's 10 cores.
+        ({"OMP_NUM_THREADS": "192"}, {}, "0-9", range(40), "10"),
+        # A value the user wrote wins over the node cap.
+        (
+            {"OMP_NUM_THREADS": "192"},
+            {"written_env": frozenset({"OMP_NUM_THREADS"})},
+            "0-9",
+            range(40),
+            "192",
+        ),
+        # The CPU plan's fallback is capped to the node too.
+        ({}, {"cpu_threads": 48}, "0-9", range(40), "10"),
+        # A derived default is capped to the quota share.
+        ({"OMP_NUM_THREADS": "28"}, {"cpu_threads": 4}, "0-9", range(40), "4"),
+        # Only the bound CPUs the launcher allows count: 4-11 within 8-39.
+        ({"OMP_NUM_THREADS": "192"}, {}, "4-11", range(8, 40), "4"),
+        # A bind the launcher disallows falls back to the launcher's mask.
+        ({"OMP_NUM_THREADS": "192"}, {}, "0-9", range(20, 26), "6"),
+    ],
+    ids=[
+        "host_default_capped_to_node",
+        "written_value_wins",
+        "plan_fallback_capped_to_node",
+        "capped_to_quota_share",
+        "only_allowed_bound_cpus",
+        "disallowed_bind_uses_launcher_mask",
+    ],
+)
+def test_omp_threads_default_is_capped_to_the_cpus_a_worker_may_use(
+    monkeypatch, defaults, spec_kwargs, bind, allowed, expected
 ) -> None:
-    import os
+    spec = _spawn_spec(defaults, **spec_kwargs)
 
-    spec = _spawn_spec({"OMP_NUM_THREADS": "192"})
-    monkeypatch.setattr(os, "sched_getaffinity", lambda _pid: set(range(20, 26)))
-    monkeypatch.delenv("OMP_NUM_THREADS", raising=False)
-
-    from sglang_omni.pipeline import stage_workers
-
-    monkeypatch.setattr(stage_workers, "current_platform", CPUOmniPlatform())
-    monkeypatch.setattr(stage_workers, "get_platform_spec", lambda _p: "cpu")
-    monkeypatch.setenv(_BIND, "0-9")
-    with stage_workers.patched_spawn_env(spec):
-        assert os.environ["OMP_NUM_THREADS"] == "6"
+    assert _spawned_omp_threads(monkeypatch, spec, bind, allowed) == expected
 
 
 def test_node_cap_never_raises_an_affinity_capped_default(monkeypatch) -> None:
