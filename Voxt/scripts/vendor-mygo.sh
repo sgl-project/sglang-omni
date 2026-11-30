@@ -42,7 +42,7 @@ for p in "$PATCHES"/*.patch; do
   (cd "$out" && git apply --whitespace=nowarn --exclude='website/*' --exclude='docs/*' --exclude='examples/*' --exclude='.github/*' "$p") || { echo "patch $(basename "$p") does not apply to mygo $version" >&2; exit 1; }
 done
 # Run the patch regressions before tests leave the tree.
-(cd "$out" && CGO_ENABLED=0 go test ./internal/scene/)
+(cd "$out" && CGO_ENABLED=0 go test ./internal/scene/ ./internal/raster/)
 # Native file-drop regressions need AppKit; Linux CI has no display.
 if [[ "$(go env GOOS)" == darwin && -d "$out/internal/e2e" ]]; then
   (cd "$out" && MYGO_E2E_NO_WARMUP=1 MYGO_E2E=1 CGO_ENABLED=0 go test -run '^(TestContentWindowGenericFileDrop|TestContentWindowFileURLDrop)$' ./internal/e2e)
