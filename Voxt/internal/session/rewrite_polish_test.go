@@ -56,6 +56,7 @@ func TestRewritePolishesTheInstruction(t *testing.T) {
 func TestRewritePolishSendsNoRemovedPicture(t *testing.T) {
 	model := &fakeLLM{texts: []string{"Write a note about GLM.", `{"title":"GLM","content":"A note."}`}}
 	h := newHarness(t, &fakeFile{text: "write a note about gom"}, model, func(c *Config, s *settings.Settings) {
+		c.Select = &fakeSelector{} // the clipboard is read only where a selection can be
 		s.Features.Rewrite.PolishInstruction = true
 		s.Privacy.SendClipboardImage = true
 		c.ClipboardImage = func(context.Context) ([]byte, error) { return []byte{0xff, 0xd8, 'c', 0xff, 0xd9}, nil }
