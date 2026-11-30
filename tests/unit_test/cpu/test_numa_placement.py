@@ -839,6 +839,23 @@ def test_numa_nodes_use_the_node_column_not_cache_blocks(monkeypatch) -> None:
     assert cpu_numa.numa_nodes() == {0: "0,1,2,3", 1: "4,5,6,7"}
 
 
+def test_a_node_stays_visible_when_only_a_second_sibling_is_allowed(
+    monkeypatch,
+) -> None:
+    import os
+    import subprocess
+
+    lscpu = "\n".join(
+        ["# CPU,Core,Socket,Node"]
+        + [f"{cpu},{cpu % 4},0,{cpu % 4 // 2}" for cpu in range(4)]
+        + [f"{cpu + 4},{cpu},0,{cpu // 2}" for cpu in range(4)]
+    )
+    monkeypatch.setattr(subprocess, "check_output", lambda *a, **k: lscpu)
+    monkeypatch.setattr(os, "sched_getaffinity", lambda _pid: {0, 1, 6, 7})
+
+    assert cpu_numa.numa_nodes() == {0: "0,1", 1: "6,7"}
+
+
 def test_planning_gives_tp_groups_nodes_before_single_process_stages(
     monkeypatch, nodes
 ) -> None:

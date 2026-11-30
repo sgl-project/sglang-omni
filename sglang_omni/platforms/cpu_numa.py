@@ -75,6 +75,7 @@ def numa_nodes() -> dict[int, str]:
         )
     except (OSError, subprocess.CalledProcessError) as exc:
         raise RuntimeError(f"Could not run lscpu: {exc}") from exc
+    allowed = os.sched_getaffinity(0)
     first_cpu_of_core: dict[tuple[int, int, int], int] = {}
     for line in output.splitlines():
         if line.startswith("#") or not line.strip():
@@ -86,12 +87,12 @@ def numa_nodes() -> dict[int, str]:
             raise RuntimeError(f"Unexpected lscpu line {line!r}") from exc
         # lscpu leaves the node empty on hosts without NUMA information.
         node = int(parts[3]) if len(parts) > 3 and parts[3].isdigit() else 0
-        first_cpu_of_core.setdefault((node, socket, core), cpu)
-    allowed = os.sched_getaffinity(0)
+        # Filter before picking a sibling, so a core whose first thread is not allowed still counts.
+        if cpu in allowed:
+            first_cpu_of_core.setdefault((node, socket, core), cpu)
     by_node: dict[int, set[int]] = {}
     for (node, _, _), cpu in first_cpu_of_core.items():
-        if cpu in allowed:
-            by_node.setdefault(node, set()).add(cpu)
+        by_node.setdefault(node, set()).add(cpu)
     return {
         node: ",".join(map(str, sorted(cpus))) for node, cpus in sorted(by_node.items())
     }
