@@ -399,27 +399,28 @@ class OmniKVCacheConfigurator(KVCacheConfigurator):
                 pass
         else:
             pass
-        # Node sysfs ignores container limits. Size the container's share like the node's, from
-        # its limit, so a worker that profiles before its peers load still leaves them room.
-        # The remaining headroom is split too, since the workers draw on it at once.
+        # Node sysfs ignores container limits. The container is one pool every worker draws on, so
+        # what the pool has left after everything already loaded is split among the workers.
         cgroup = cgroup_memory_limit_and_usage()
         if cgroup is not None:
             cgroup_limit_bytes, cgroup_usage_bytes = cgroup
             worker_count = max(int(os.environ.get(cpu_numa.WORKER_COUNT_ENV, "1")), 1)
-            cgroup_fraction = (
-                self.total_gpu_memory_fraction
-                if self.total_gpu_memory_fraction is not None
-                else get_schedule().mem_fraction_static / worker_count
-            )
-            cgroup_available_bytes = min(
-                calculate_stage_budget_available_bytes(
-                    total_memory_bytes=cgroup_limit_bytes,
-                    accounted_memory_bytes=process_memory,
-                    memory_fraction=cgroup_fraction,
-                    accounted_memory_label="process_used",
-                ),
-                (cgroup_limit_bytes - cgroup_usage_bytes) // worker_count,
-            )
+            if self.total_gpu_memory_fraction is not None:
+                # A declared fraction is the stage's own share of the limit, as on a GPU.
+                cgroup_available_bytes = min(
+                    calculate_stage_budget_available_bytes(
+                        total_memory_bytes=cgroup_limit_bytes,
+                        accounted_memory_bytes=process_memory,
+                        memory_fraction=self.total_gpu_memory_fraction,
+                        accounted_memory_label="process_used",
+                    ),
+                    (cgroup_limit_bytes - cgroup_usage_bytes) // worker_count,
+                )
+            else:
+                cgroup_available_bytes = (
+                    int(cgroup_limit_bytes * get_schedule().mem_fraction_static)
+                    - cgroup_usage_bytes
+                ) // worker_count
             available_bytes = min(available_bytes, cgroup_available_bytes)
             if available_bytes <= 0:
                 raise RuntimeError(

@@ -1068,21 +1068,23 @@ def _numa_budget(
         ({"node_free_gib": 200, "share": 1.0, "declared_fraction": 0.4}, 50),
         # A free node leaves 100 GiB, which the declared 0.4 fraction must not shrink by a slack.
         ({"node_free_gib": 100, "share": 1.0, "declared_fraction": 0.4}, 50),
-        # A 400 GiB container gives each of 2 workers 400 * 0.9 / 2 = 180, minus 50 used.
+        # A 200 GiB container keeps 200 * 0.9 = 180 GiB; the 80 GiB loaded so far, however
+        # uneven among workers, is taken off before the rest is split between 2 workers.
         (
             {
                 "node_free_gib": 200,
                 "share": 1.0,
-                "cgroup_gib": (400, 100),
+                "cgroup_gib": (200, 80),
                 "worker_count": 2,
             },
-            130,
+            50,
         ),
-        # 20 GiB of container headroom left is split between the 2 workers.
+        # With a declared fraction, 20 GiB of container headroom left is split between 2 workers.
         (
             {
                 "node_free_gib": 200,
                 "share": 1.0,
+                "declared_fraction": 0.4,
                 "cgroup_gib": (400, 380),
                 "worker_count": 2,
             },
@@ -1096,8 +1098,8 @@ def _numa_budget(
         "free_cap",
         "declared_fraction",
         "declared_fraction_no_slack",
-        "cgroup_fraction_per_worker",
-        "cgroup_headroom",
+        "cgroup_remaining_per_worker",
+        "cgroup_declared_headroom",
         "tp_minimum",
     ],
 )

@@ -179,13 +179,13 @@ path sizes it from a colocated GPU: node memory × the stage's static fraction �
 the process's share of the node, minus what the process already holds there.
 The share is 1 / the processes pinned to the node, also for a worker you bind
 yourself. The result is also capped by the node's free memory, since a strict bind fails
-past it. When a cgroup memory limit applies, the container gets the same
-treatment: the limit × the static fraction divided among the workers, minus what
-the process already holds, and never more than the limit's current headroom
-divided among the workers. Reclaimable inactive file cache does not count as used.
-Tensor-parallel ranks use the smallest budget among
-them. A stage `gpu_memory_fraction` or `kv_cache_bytes` replaces the computed
-budget.
+past it. When a cgroup memory limit applies, the container is one pool that every
+worker draws on: the limit × the static fraction, minus everything the container
+already holds (reclaimable inactive file cache excluded), divided among the workers.
+Tensor-parallel ranks use the smallest budget among them. A stage
+`gpu_memory_fraction` replaces the computed budget. Against the limit it is a share
+of the limit, as on a GPU, also capped by the limit's current headroom divided among
+the workers. A stage `kv_cache_bytes` takes priority over all of this.
 
 Passing `--mem-fraction-static` yourself, as on GPU, keeps SGLang's own sizing
 (free memory minus the non-static reserve) instead of this budget, unless the
