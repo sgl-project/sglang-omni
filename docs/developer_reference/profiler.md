@@ -149,6 +149,8 @@ The event boundaries have these meanings:
   PCM, frames, or any other payload boundary.
 - `session_unit_admitted` is emitted after the coordinator accepts an append;
   a rejected `QueueFullError` has no event.
+- `session_unit_batched` links each additional Unit in a batched append to
+  the first Unit's transport request through the `batch_request_id` field.
 - `stage_dispatch` is the existing stage ingress observation used as the queue
   boundary for a non-AR session Unit.
 - `scheduler_queue_enter` and `scheduler_prefill_start` are the existing AR
@@ -156,8 +158,6 @@ The event boundaries have these meanings:
   `session_stage_started` for queue and start timing.
 - `session_stage_started` marks execution after per-session ordering for a
   `SessionScheduler` stage.
-- In a multi-chunk append, `session_unit_batched` links each additional Unit to the first Unit's transport request via `batch_request_id`. All members share the stage dispatch and completion timestamps. Each member that executes has its own `session_stage_started`, so its service interval includes any subsequent chunks before the shared completion.
-- When profiling starts after batch submission, the report matches observed stage events to coordinator Unit events by `(session_id, session_open_index, input_seq)` when that identity has a unique request ID. Missing dispatch or execution boundaries leave the stage timing incomplete.
 - `session_stage_bypassed` is the authoritative AR decision that an input
   Unit completed without generation. Its `reason` metadata identifies the
   bypass path, such as `generation_bypassed` or `finish_input`.
@@ -178,6 +178,15 @@ queue and service durations remain `null`. `handoff_from_previous_ms` ends at
 the current stage's generic `stage_dispatch` boundary. The recorder carries
 the input media clock for later benchmarking, but this slice does not claim
 semantic input-to-output latency, playback underrun, or deadline misses.
+
+Units in a batched append share `stage_dispatch` and `stage_complete`. Each
+Unit that executes has its own `session_stage_started`, so its `service_ms`
+includes time spent on later Units in the same batch.
+
+If recording starts after batch submission, the report matches stage events
+to coordinator events by `(session_id, session_open_index, input_seq)` when
+that identity maps to a single Unit request ID. Missing dispatch or execution
+boundaries leave the stage timing incomplete.
 
 Readiness is observed only while the request event recorder is active. The
 internal observation carries that profiler run ID, and admission emits the
