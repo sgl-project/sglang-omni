@@ -1185,6 +1185,7 @@ def test_cgroup_memory_is_that_of_the_tightest_ancestor(tmp_path) -> None:
     ):
         (directory / "memory.max").write_text(limit)
         (directory / "memory.current").write_text(used)
+    (leaf / "memory.stat").write_text("anon 10\ninactive_file 20\nactive_file 5\n")
     proc = tmp_path / "proc_cgroup"
     proc.write_text("0::/a/b\n")
 
@@ -1192,7 +1193,7 @@ def test_cgroup_memory_is_that_of_the_tightest_ancestor(tmp_path) -> None:
         cpu_utils.cgroup_memory_limit_and_usage(
             cgroup_root=tmp_path, proc_self_cgroup=proc
         )
-        == (80, 50)
+        == (80, 30)
     )
 
 

@@ -182,7 +182,8 @@ yourself. The result is also capped by the node's free memory, since a strict bi
 past it. When a cgroup memory limit applies, the container gets the same
 treatment: the limit × the static fraction divided among the workers, minus what
 the process already holds, and never more than the limit's current headroom
-divided among the workers. Tensor-parallel ranks use the smallest budget among
+divided among the workers. Reclaimable inactive file cache does not count as used.
+Tensor-parallel ranks use the smallest budget among
 them. A stage `gpu_memory_fraction` or `kv_cache_bytes` replaces the computed
 budget.
 

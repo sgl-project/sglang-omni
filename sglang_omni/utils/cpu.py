@@ -165,12 +165,27 @@ def read_cgroup_bytes(path: Path) -> int | None:
     return value if 0 <= value < 1 << 60 else None
 
 
+def read_cgroup_stat(path: Path, key: str) -> int:
+    """A counter from a cgroup memory.stat file, 0 when it is missing."""
+    try:
+        for line in path.read_text(encoding="utf-8").splitlines():
+            name, _, value = line.partition(" ")
+            if name == key:
+                return int(value)
+    except (OSError, ValueError):
+        pass
+    return 0
+
+
 def cgroup_memory_limit_and_usage(
     *,
     cgroup_root: Path = _CGROUP_ROOT,
     proc_self_cgroup: Path = _PROC_SELF_CGROUP,
 ) -> tuple[int, int] | None:
-    """Limit and usage of the process's cgroup or ancestor with the least headroom; None if none has a limit."""
+    """Limit and usage of the process's cgroup or ancestor with the least headroom; None if none has a limit.
+
+    Usage leaves out inactive file cache, which the kernel reclaims before it fails an allocation.
+    """
     v2_path: str | None = None
     v1_memory_path: str | None = None
     try:
@@ -191,13 +206,14 @@ def cgroup_memory_limit_and_usage(
             pass
 
     tightest: tuple[int, int] | None = None
-    for relative, controller_root, limit_name, usage_name in (
-        (v2_path, cgroup_root, "memory.max", "memory.current"),
+    for relative, controller_root, limit_name, usage_name, cache_name in (
+        (v2_path, cgroup_root, "memory.max", "memory.current", "inactive_file"),
         (
             v1_memory_path,
             cgroup_root / "memory",
             "memory.limit_in_bytes",
             "memory.usage_in_bytes",
+            "total_inactive_file",
         ),
     ):
         parts = relative_cgroup_path(relative).parts
@@ -206,6 +222,9 @@ def cgroup_memory_limit_and_usage(
             limit = read_cgroup_bytes(directory / limit_name)
             usage = read_cgroup_bytes(directory / usage_name)
             if limit is not None and usage is not None:
+                usage = max(
+                    usage - read_cgroup_stat(directory / "memory.stat", cache_name), 0
+                )
                 if tightest is None or limit - usage < tightest[0] - tightest[1]:
                     tightest = (limit, usage)
                 else:
