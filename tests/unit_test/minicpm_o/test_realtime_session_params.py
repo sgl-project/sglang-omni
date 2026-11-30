@@ -644,6 +644,25 @@ def test_stage_reference_precedence_is_per_session(
     ] == [b"output", b"input", b"default"]
 
 
+@pytest.mark.parametrize("stream_decode_chunks", [False, True])
+@pytest.mark.parametrize("deliver_partial_audio", [False, True])
+def test_partial_audio_switches_are_independent(
+    stream_decode_chunks: bool, deliver_partial_audio: bool
+) -> None:
+    config = MiniCPMODuplexPipelineConfig(
+        model_path="unused",
+        speech=MiniCPMODuplexSpeech(
+            stream_decode_chunks=stream_decode_chunks,
+            deliver_partial_audio=deliver_partial_audio,
+        ),
+    )
+    deployment = build_realtime_deployment(Client(VoiceCoordinator()), config)
+    assert config.stage_factory_kwargs("speech")["stream_decode_chunks"] is (
+        stream_decode_chunks
+    )
+    assert deployment.adapter_factory().deliver_partial_audio is deliver_partial_audio
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("cancel_before_final_audio", [True, False])
 async def test_partial_audio_cancel_and_truncate_use_complete_units(

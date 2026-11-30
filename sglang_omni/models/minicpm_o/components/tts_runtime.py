@@ -3,8 +3,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from dataclasses import dataclass, field
+from typing import Protocol
 
 import numpy as np
 import torch
@@ -42,6 +43,10 @@ class SynthesisRequest:
     codec_token_ids: list[int]
     is_turn_start: bool
     end_of_turn: bool
+
+
+class AudioChunkEmitter(Protocol):
+    def __call__(self, request_index: int, pcm: bytes, /) -> None: ...
 
 
 @dataclass(kw_only=True)
@@ -124,7 +129,7 @@ class MiniCPMOVocoderRuntime:
         self,
         requests: list[SynthesisRequest],
         *,
-        emit_audio_chunk: Callable[[int, bytes], None] | None = None,
+        emit_audio_chunk: AudioChunkEmitter | None = None,
     ) -> Iterator[tuple[int, np.ndarray | None]]:
         """Synthesize one unit of each of several distinct sessions, round by round.
 
