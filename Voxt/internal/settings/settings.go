@@ -24,7 +24,7 @@ import (
 
 // Version is the schema version Defaults writes. Bump it when a field's
 // meaning changes, and migrate older documents in Migrate.
-const Version = 6
+const Version = 7
 
 // Settings is the whole document.
 type Settings struct {
@@ -302,8 +302,9 @@ type Dictionary struct {
 	NotesOff bool   `json:"notesOff,omitempty"`
 	// Learn watches the field a Transcribe result was pasted into for
 	// 30 s and proposes a term when the user corrects a word of it
-	// (internal/learn). Off by default.
-	Learn bool `json:"learn,omitempty"`
+	// (internal/learn). On for a fresh install; a document older than
+	// version 7 left it out when off, so it stays off there (Migrate).
+	Learn bool `json:"learn"`
 }
 
 // Setup: the first-run guide.
@@ -394,7 +395,7 @@ func Defaults() Settings {
 			ReturnFinishes: true,
 		},
 		AppEnhancement: AppEnhancement{Enabled: true},
-		Dictionary:     Dictionary{Enabled: true, ASRHints: true, Glossary: true},
+		Dictionary:     Dictionary{Enabled: true, ASRHints: true, Glossary: true, Learn: true},
 	}
 }
 
@@ -430,6 +431,17 @@ func Migrate(data []byte) (Settings, error) {
 	if s.Version < 6 {
 		// The old opt-in covered only servers on this Mac, not external APIs.
 		s.Models.LLMSwitch = false
+	}
+	if s.Version < 7 {
+		// Learn was off by default and saved only when on: keep what the
+		// user had, the new default is for fresh installs.
+		var doc struct {
+			Dictionary struct {
+				Learn bool `json:"learn"`
+			} `json:"dictionary"`
+		}
+		_ = json.Unmarshal(data, &doc)
+		s.Dictionary.Learn = doc.Dictionary.Learn
 	}
 	s.Version = Version
 	return normalize(s), nil

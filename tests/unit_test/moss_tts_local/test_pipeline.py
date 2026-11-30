@@ -27,6 +27,7 @@ from sglang_omni.model_runner.prefill_inputs import (
     attach_omni_prefill_inputs,
     get_omni_prefill_inputs,
 )
+from sglang_omni.models.moss_tts import audio_tokenizer as audio_tokenizer_module
 from sglang_omni.models.moss_tts.audio_tokenizer import MossAudioEncoder
 from sglang_omni.models.moss_tts_local.config import (
     MossTTSLocalColocatedPipelineConfig,
@@ -345,7 +346,7 @@ def test_audio_tokenizer_batches_mixed_sample_rates(monkeypatch):
     tokenizer = MossAudioEncoder(model, device="cpu")
     resample_calls = []
 
-    def fake_load(path):
+    def fake_load(path, source_name):
         if path == "ref-16k.wav":
             return torch.full((1, 4), 16.0), 16000
         return torch.full((1, 6), 48.0), 48000
@@ -354,11 +355,11 @@ def test_audio_tokenizer_batches_mixed_sample_rates(monkeypatch):
         resample_calls.append((orig_freq, new_freq))
         return waveform + 1
 
-    monkeypatch.setitem(
-        sys.modules,
+    monkeypatch.setattr(audio_tokenizer_module, "load_with_torchaudio", fake_load)
+    monkeypatch.setattr(
+        audio_tokenizer_module,
         "torchaudio",
         types.SimpleNamespace(
-            load=fake_load,
             functional=types.SimpleNamespace(resample=fake_resample),
         ),
     )
@@ -379,18 +380,18 @@ def test_audio_tokenizer_path_resamples_before_channel_fold(monkeypatch):
     tokenizer = MossAudioEncoder(model, device="cpu")
     observed_resample_shapes = []
 
-    def fake_load(path):
+    def fake_load(path, source_name):
         return torch.ones(1, 4), 16000
 
     def fake_resample(waveform, *, orig_freq, new_freq):
         observed_resample_shapes.append(tuple(waveform.shape))
         return waveform
 
-    monkeypatch.setitem(
-        sys.modules,
+    monkeypatch.setattr(audio_tokenizer_module, "load_with_torchaudio", fake_load)
+    monkeypatch.setattr(
+        audio_tokenizer_module,
         "torchaudio",
         types.SimpleNamespace(
-            load=fake_load,
             functional=types.SimpleNamespace(resample=fake_resample),
         ),
     )
