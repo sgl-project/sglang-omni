@@ -56,6 +56,9 @@ class CPUOmniPlatform(CpuDeviceMixin, OmniPlatform):
         self, process_specs: list[StageWorkerProcessSpec]
     ) -> None:
         cpu_numa.reset_assignment()
+        for spec in process_specs:
+            if any(stage_spec.holds_kv_cache for stage_spec in spec.stage_specs):
+                cpu_numa.kv_process_names.add(spec.process_name)
         spec_envs = []
         for spec in process_specs:
             env = {}

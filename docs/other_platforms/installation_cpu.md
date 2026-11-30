@@ -181,7 +181,7 @@ The share is 1 / the processes pinned to the node, also for a worker you bind
 yourself. The result is also capped by the node's free memory, since a strict bind fails
 past it. When a cgroup memory limit applies, the container is one pool that every
 worker draws on: the limit × the static fraction, minus everything the container
-already holds (reclaimable inactive file cache excluded), divided among the workers.
+already holds (reclaimable inactive file cache excluded), divided among the KV workers (the processes with an SGLang engine).
 Tensor-parallel ranks use the smallest budget among them. A stage
 `gpu_memory_fraction` replaces the computed budget. Against the limit it is a share
 of the limit, as on a GPU, also capped by the limit's current headroom divided among
@@ -189,4 +189,7 @@ the workers. A stage `kv_cache_bytes` takes priority over all of this.
 
 Passing `--mem-fraction-static` yourself, as on GPU, keeps SGLang's own sizing
 (free memory minus the non-static reserve) instead of this budget, unless the
-stage also declares a `gpu_memory_fraction`.
+stage also declares a `gpu_memory_fraction`. SGLang reads the host's free memory,
+not a container limit, so under a cgroup memory limit the limit × the fraction you
+passed, minus what the container already holds and divided among the KV workers,
+only ever lowers that size.

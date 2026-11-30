@@ -106,6 +106,8 @@ class StageLaunchConfig:
     kv_cache_bytes: int | None = None
     total_reserve_bytes: int | None = None
     enforce_total_reserve: bool = True
+    # Whether the stage drives an SGLang engine, so its process holds a KV cache.
+    holds_kv_cache: bool = False
 
     # Routing: static next stage(s)
     next_stages: str | list[str] | None = None

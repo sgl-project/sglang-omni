@@ -290,8 +290,18 @@ class OmniKVCacheConfigurator(KVCacheConfigurator):
         if cpu_budget is not None:
             available_bytes = cpu_budget
         elif self.total_gpu_memory_fraction is None:
-            return KVCacheConfigurator._profile_available_bytes(
+            native_bytes = KVCacheConfigurator._profile_available_bytes(
                 self, pre_model_load_memory
+            )
+            # SGLang reads the host's free memory, not a container limit. On CPU the limit
+            # only ever lowers the size SGLang chose for the fraction the user passed.
+            cgroup_available_bytes = (
+                self.cgroup_budget_bytes() if str(self.device) == "cpu" else None
+            )
+            return (
+                native_bytes
+                if cgroup_available_bytes is None
+                else min(native_bytes, cgroup_available_bytes)
             )
         else:
             process_memory = get_process_gpu_memory_bytes(self.gpu_id)
@@ -347,6 +357,44 @@ class OmniKVCacheConfigurator(KVCacheConfigurator):
     def free_gpu_memory_bytes(self) -> int:
         return free_gpu_memory_bytes(self.device, self.gpu_id)
 
+    def cgroup_budget_bytes(self, process_memory: int = 0) -> int | None:
+        """What a container memory limit leaves for this worker's KV cache; None without a limit.
+
+        Node sysfs ignores container limits. The container is one pool every worker draws on, so
+        what the pool has left after everything already loaded is split among the KV workers.
+        """
+        cgroup = cgroup_memory_limit_and_usage()
+        if cgroup is None:
+            return None
+        cgroup_limit_bytes, cgroup_usage_bytes = cgroup
+        kv_worker_count = max(int(os.environ.get(cpu_numa.KV_WORKER_COUNT_ENV, "1")), 1)
+        if self.total_gpu_memory_fraction is not None:
+            # A declared fraction is the stage's own share of the limit, as on a GPU.
+            available_bytes = min(
+                calculate_stage_budget_available_bytes(
+                    total_memory_bytes=cgroup_limit_bytes,
+                    accounted_memory_bytes=process_memory,
+                    memory_fraction=self.total_gpu_memory_fraction,
+                    accounted_memory_label="process_used",
+                ),
+                (cgroup_limit_bytes - cgroup_usage_bytes) // kv_worker_count,
+            )
+        else:
+            available_bytes = (
+                int(cgroup_limit_bytes * get_schedule().mem_fraction_static)
+                - cgroup_usage_bytes
+            ) // kv_worker_count
+        if available_bytes <= 0:
+            raise RuntimeError(
+                "The cgroup memory limit leaves no KV-cache headroom: "
+                f"limit={format_bytes_gib(cgroup_limit_bytes)}, "
+                f"used={format_bytes_gib(cgroup_usage_bytes)}, "
+                f"kv_workers={kv_worker_count}"
+            )
+        else:
+            pass
+        return available_bytes
+
     def profile_available_bytes_from_numa_nodes(self) -> int | None:
         """CPU counterpart of the colocated GPU budget, over the NUMA nodes the process is bound to.
 
@@ -399,39 +447,9 @@ class OmniKVCacheConfigurator(KVCacheConfigurator):
                 pass
         else:
             pass
-        # Node sysfs ignores container limits. The container is one pool every worker draws on, so
-        # what the pool has left after everything already loaded is split among the workers.
-        cgroup = cgroup_memory_limit_and_usage()
-        if cgroup is not None:
-            cgroup_limit_bytes, cgroup_usage_bytes = cgroup
-            worker_count = max(int(os.environ.get(cpu_numa.WORKER_COUNT_ENV, "1")), 1)
-            if self.total_gpu_memory_fraction is not None:
-                # A declared fraction is the stage's own share of the limit, as on a GPU.
-                cgroup_available_bytes = min(
-                    calculate_stage_budget_available_bytes(
-                        total_memory_bytes=cgroup_limit_bytes,
-                        accounted_memory_bytes=process_memory,
-                        memory_fraction=self.total_gpu_memory_fraction,
-                        accounted_memory_label="process_used",
-                    ),
-                    (cgroup_limit_bytes - cgroup_usage_bytes) // worker_count,
-                )
-            else:
-                cgroup_available_bytes = (
-                    int(cgroup_limit_bytes * get_schedule().mem_fraction_static)
-                    - cgroup_usage_bytes
-                ) // worker_count
+        cgroup_available_bytes = self.cgroup_budget_bytes(process_memory)
+        if cgroup_available_bytes is not None:
             available_bytes = min(available_bytes, cgroup_available_bytes)
-            if available_bytes <= 0:
-                raise RuntimeError(
-                    "The cgroup memory limit leaves no KV-cache headroom: "
-                    f"limit={format_bytes_gib(cgroup_limit_bytes)}, "
-                    f"used={format_bytes_gib(cgroup_usage_bytes)}, workers={worker_count}"
-                )
-            else:
-                pass
-        else:
-            pass
         world_group = get_parallel().world_group
         if world_group.world_size > 1:
             # Each rank sees its own node, but every tensor-parallel rank must size the same pool.

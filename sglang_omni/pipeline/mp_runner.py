@@ -67,6 +67,7 @@ class StageByteBudgets(TypedDict):
     kv_cache_bytes: int | None
     total_reserve_bytes: int | None
     enforce_total_reserve: bool
+    holds_kv_cache: bool
 
 
 def group_gpu_ids(group: StageGroup) -> set[int]:
@@ -409,7 +410,7 @@ def resolve_same_process_targets(
 
 
 def stage_byte_budget_kwargs(stage_cfg: StageConfig) -> StageByteBudgets:
-    """Spec fields carrying the stage's byte budgets to the worker process."""
+    """Spec fields carrying the stage's byte budgets, and whether it holds a KV cache, to the worker process."""
 
     return {
         "kv_cache_bytes": (
@@ -417,6 +418,7 @@ def stage_byte_budget_kwargs(stage_cfg: StageConfig) -> StageByteBudgets:
         ),
         "total_reserve_bytes": stage_cfg.total_reserve_bytes,
         "enforce_total_reserve": stage_cfg.enforce_total_reserve,
+        "holds_kv_cache": stage_cfg.engine_stage,
     }
 
 

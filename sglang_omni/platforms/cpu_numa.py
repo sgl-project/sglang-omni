@@ -25,13 +25,14 @@ logger = logging.getLogger(__name__)
 THREADS_BIND_ENV = "SGLANG_CPU_OMP_THREADS_BIND"
 NUMA_MAP_ENV = "SGLANG_OMNI_CPU_NUMA_MAP"
 NODE_SHARE_ENV = "SGLANG_OMNI_CPU_NODE_MEM_SHARE"
-WORKER_COUNT_ENV = "SGLANG_OMNI_CPU_WORKER_COUNT"
+KV_WORKER_COUNT_ENV = "SGLANG_OMNI_CPU_KV_WORKER_COUNT"
 WIDEN_HOOK_MARKER = "omni_widen_hooked"
 
 node_by_process_name: dict[str, int] = {}
 node_usage: Counter[int] = Counter()
 tp_group_nodes: dict[str, list[int]] = {}
 mapped_nodes: set[int] = set()
+kv_process_names: set[str] = set()
 stage_gpu_nodes: dict[str, tuple[int, ...]] = {}
 node_assignment_lock = threading.Lock()
 
@@ -149,6 +150,7 @@ def reset_assignment() -> None:
         node_usage.clear()
         tp_group_nodes.clear()
         mapped_nodes.clear()
+        kv_process_names.clear()
 
 
 def assign_node(
@@ -286,13 +288,13 @@ def threads_bind_env(
 
 
 def memory_share_env(nodes: Sequence[int]) -> dict[str, str]:
-    """The node share and worker count of a process bound to *nodes*. Every process is planned before any spawns, so the counts are final."""
+    """The node share and KV-worker count of a process bound to *nodes*, all processes when none is marked. Every process is planned before any spawns, so the counts are final."""
     with node_assignment_lock:
         processes_on_node = max(max(node_usage[node] for node in nodes), 1)
-        worker_count = len(node_by_process_name)
+        kv_worker_count = len(kv_process_names) or len(node_by_process_name)
     return {
         NODE_SHARE_ENV: f"{1 / processes_on_node:.6f}",
-        WORKER_COUNT_ENV: str(worker_count),
+        KV_WORKER_COUNT_ENV: str(kv_worker_count),
     }
 
 
