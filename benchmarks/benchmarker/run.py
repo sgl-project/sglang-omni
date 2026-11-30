@@ -42,7 +42,12 @@ from benchmarks.benchmarker.results import (
     append_request_records,
     write_results,
 )
-from benchmarks.benchmarker.task import Benchmark, LoadedSamples
+from benchmarks.benchmarker.runner import resolve_warmup
+from benchmarks.benchmarker.task import (
+    Benchmark,
+    LoadedSamples,
+    refuse_unaccepted_options,
+)
 from benchmarks.benchmarker.utils import managed_omni_server
 from benchmarks.runtime_metrics import ResourceMonitor, collect_benchmark_provenance
 from benchmarks.tasks.asr import QWEN3_ASR_REQUEST_TIMEOUT_S
@@ -171,7 +176,7 @@ async def measure_repeat(
             interval_s=options.monitor_interval_s,
             gpu_process_pids=options.monitor_pids or None,
         ).start()
-        if options.monitor
+        if (benchmark.monitor if options.monitor is None else options.monitor)
         else None
     )
     sampler = None
@@ -252,6 +257,7 @@ async def measure_loads(
     warmup = benchmark.warmup if options.warmup is None else options.warmup
     is_cold = options.cache == "cold"
     for concurrency in concurrencies:
+        load_warmup = resolve_warmup(warmup, concurrency)
         # note (evanderfff123-boop): one HTTP session across the warm pass, the repeats and the profiled pass, so each reuses keep-alive connections instead of handshaking every slot at t0. A cold run restarts the server before each repeat, so it opens connections per pass.
         async with aiohttp.ClientSession(
             timeout=aiohttp.ClientTimeout(
@@ -287,10 +293,10 @@ async def measure_loads(
                     if is_cold
                     else nullcontext()
                 ):
-                    if is_cold and warmup > 0:
+                    if is_cold and load_warmup > 0:
                         # note (wilsonzheng0327): a cold run warms up on an input outside the measured set, so graphs compile while the caches stay empty for what is timed.
                         await benchmark.task.send(
-                            [loaded.extra_sample] * warmup,
+                            [loaded.extra_sample] * load_warmup,
                             loaded,
                             options,
                             benchmark=benchmark,
@@ -307,7 +313,7 @@ async def measure_loads(
                         options,
                         model=model,
                         concurrency=concurrency,
-                        warmup=0 if is_cold else warmup,
+                        warmup=0 if is_cold else load_warmup,
                         repeat=repeat,
                         session=session,
                         output_dir=output_dir,
@@ -432,8 +438,10 @@ def print_table(loads: list[LoadResult]) -> None:
             )
         else:
             pass
+        # note (wilsonzheng0327): the worst repeat of an error rate, and the mean of an accuracy.
+        primary = mean if error_rate == "accuracy" else peak
         row += (
-            f"| {metric(peak(load, f'accuracy.{error_rate}'), 4)} "
+            f"| {metric(primary(load, f'accuracy.{error_rate}'), 4)} "
             f"| {metric(peak(load, 'accuracy.per_sample_max'), 4)} |"
         )
         print(row)
@@ -477,7 +485,17 @@ def summarize(
         language=loaded.language,
         concurrency=concurrencies,
         repeats=repeat_count,
-        warmup=warmup,
+        # note (wilsonzheng0327): None is one warmup request per concurrent slot, which differs by load.
+        warmup=(
+            resolve_warmup(warmup, concurrencies[0])
+            if len(concurrencies) == 1
+            else warmup
+        ),
+        temperature=(
+            benchmark.temperature
+            if options.temperature is None
+            else options.temperature
+        ),
         # note (wilsonzheng0327): what a request carried, the benchmark's own default included.
         max_tokens=options.max_tokens or benchmark.max_tokens,
         timeout_s=options.timeout_s or benchmark.timeout_s,
@@ -506,18 +524,20 @@ def run(benchmark_id: str, options: RunOptions) -> Results:
     elif options.cache == "cold" and options.serve_config is None:
         raise ValueError("--cache cold restarts the server, so it needs --serve-config")
     else:
+        refuse_unaccepted_options(benchmark, options)
         benchmark.task.check(benchmark, options)
+    # note (wilsonzheng0327): the server is asked for its model before a dataset of several gigabytes loads.
+    model = served_model(options)
     loaded = benchmark.task.load(benchmark, options)
     warmup = benchmark.warmup if options.warmup is None else options.warmup
     if not loaded.samples:
         raise RuntimeError(f"No samples loaded for {benchmark_id}")
-    elif options.cache == "cold" and warmup > 0 and loaded.extra_sample is None:
+    elif options.cache == "cold" and warmup != 0 and loaded.extra_sample is None:
         raise ValueError(
             "a cold run warms up on the row after the measured ones: set --max-samples below the dataset size, or --warmup 0"
         )
     else:
         pass
-    model = served_model(options)
     concurrencies = options.concurrency or list(benchmark.concurrency)
     repeat_count = options.repeats or benchmark.repeats
     output_dir = options.output_dir or Path("results") / benchmark_id / time.strftime(
@@ -532,7 +552,12 @@ def run(benchmark_id: str, options: RunOptions) -> Results:
     )
     if counts.unique < counts.sent:
         logger.warning(
-            f"{counts.sent - counts.unique} requests repeat an input already sent; --inputs unique sends each once"
+            f"{counts.sent - counts.unique} requests repeat an input already sent"
+            + (
+                "; --inputs unique sends each once"
+                if "inputs" in benchmark.task.accepts
+                else ""
+            )
         )
     else:
         pass
