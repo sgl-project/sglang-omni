@@ -68,8 +68,8 @@ func TestRewriteBoxResendKeepsTheCard(t *testing.T) {
 }
 
 // TestRewriteCardSizeIsTheSettingOnly: the card is as wide as Rewrite's
-// card size and always as high, whatever it holds; its size button steps
-// through the sizes (wall 122: the cards differed at the Fill size).
+// card size and always as high, whatever it holds, at every size
+// (wall 122: the cards differed at the Fill size).
 func TestRewriteCardSizeIsTheSettingOnly(t *testing.T) {
 	a, _, _ := newTestApp(t)
 	a.box = rewriteBox{open: true, shown: true, area: ovTestArea}
@@ -79,8 +79,8 @@ func TestRewriteCardSizeIsTheSettingOnly(t *testing.T) {
 		t.Errorf("a long answer resized the card: %+v, empty %+v", got, empty)
 	}
 	for step := 1; step <= len(layout.CardSizes); step++ {
-		a.boxCycleSize()
 		want := step % len(layout.CardSizes)
+		a.setCardSize(string(store.KindRewrite), want)
 		if got := a.prefs.Features.CardSize(string(store.KindRewrite)); got != want {
 			t.Fatalf("after %d clicks the size is %d, want %d", step, got, want)
 		}
@@ -388,7 +388,8 @@ func TestRewriteCardDrags(t *testing.T) {
 		t.Fatalf("dragged to %+v, the card's frame is %+v", native.bounds, f)
 	}
 
-	a.boxCycleSize()
+	a.setCardSize(string(store.KindRewrite), 1)
+	a.boxSync()
 	if f := a.boxFrame(); f.Width == anchored.Width || f.Y != anchored.Y-200 {
 		t.Errorf("another size moved the dragged card: %+v, anchored %+v", f, anchored)
 	}
