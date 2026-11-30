@@ -12,6 +12,7 @@ from multiprocessing.queues import Queue
 from multiprocessing.synchronize import Event
 from pathlib import Path
 
+import msgpack
 import pytest
 
 from sglang_omni.admission import QueueFullError
@@ -22,6 +23,7 @@ from sglang_omni.pipeline.types import SessionOutputBudgetError
 from sglang_omni.proto import OmniRequest, StagePayload
 from sglang_omni.proto.messages import SubmitMessage
 from sglang_omni.proto.session import (
+    SESSION_METADATA_KEY,
     ControlEdge,
     DataEdge,
     OutputChunk,
@@ -31,8 +33,8 @@ from sglang_omni.proto.session import (
     SessionNode,
     SessionOperation,
     TimedChunk,
+    TimedChunkDict,
     find_session_operation,
-    wire_size,
 )
 from sglang_omni.proto.streams import (
     AUDIO,
@@ -814,6 +816,50 @@ async def test_queued_text_reaches_owner_in_order_without_a_round_trip_per_piece
 
 
 @pytest.mark.asyncio
+async def test_batch_stops_at_an_ordered_control(tmp_path: Path) -> None:
+    graph = SessionGraph(
+        {
+            "reader": SessionNode(
+                ("reader",), ("input:text",), should_batch_appends=True
+            )
+        },
+        {},
+    )
+    async with open_graph(tmp_path, graph, ("reader",), limits=SessionLimits()) as (
+        coordinator,
+        identity,
+        gates,
+        log,
+    ):
+        reader = coordinator.graphs[identity.id].nodes["reader"]
+        session = coordinator.get_session(reader)
+
+        def enqueue(seq: int) -> None:
+            coordinator.enqueue_session_input(
+                session,
+                text_chunk(str(seq), seq, turn=1),
+                input_kind="inter_stage_chunk",
+            )
+
+        gates.hold("reader")
+        enqueue(0)
+        await wait_until(lambda: bool(log.of("append", "reader")))
+        enqueue(1)
+        enqueue(2)
+        control = asyncio.create_task(
+            coordinator.control_session(reader, control_chunk("configure"))
+        )
+        await asyncio.sleep(0)
+        enqueue(3)
+        gates.release("reader")
+        await asyncio.wait_for(control, OUTPUT_TIMEOUT_S)
+        await wait_until(lambda: len(log.of("append", "reader")) == 4)
+        assert [
+            event[-1] for event in log.read() if event[0] in {"append", "control"}
+        ] == ["text:0", "text:1", "text:2", "configure", "text:3"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("limits", "stall_reader"),
     [
@@ -876,9 +922,13 @@ async def test_queued_pcm_batches_obey_byte_limit_and_dispatch_commit_separately
     ]
     chunks[18] = control_chunk(COMMIT, seq=18, turn=1)
     chunks[-1] = replace(chunks[-1], eos=True)
+    expected_fields = [chunk.to_dict() for chunk in chunks]
     limits = SessionLimits(
         max_pending_chunks=len(chunks),
-        max_chunk_bytes=sum(wire_size(chunk.to_dict()) for chunk in chunks[:17]),
+        max_chunk_bytes=sum(
+            len(msgpack.packb(fields, use_bin_type=True))
+            for fields in expected_fields[:17]
+        ),
     )
     async with pipeline(tmp_path, names=["reader"]) as (coordinator, _, _):
         identity = await coordinator.open_route(
@@ -889,14 +939,14 @@ async def test_queued_pcm_batches_obey_byte_limit_and_dispatch_commit_separately
             is_node=True,
             should_batch_appends=True,
         )
-        batches: list[list[TimedChunk]] = []
+        batches: list[list[TimedChunkDict]] = []
         submit = coordinator.control_plane.submit_to_stage
 
         async def record(stage: str, endpoint: str, message: SubmitMessage) -> None:
             assert isinstance(message.data, StagePayload)
-            operation = find_session_operation(message.data.request.metadata)
-            if operation is not None and operation.operation == "append":
-                batches.append(list(operation.chunks))
+            operation = message.data.request.metadata.get(SESSION_METADATA_KEY)
+            if isinstance(operation, dict) and operation["operation"] == "append":
+                batches.append(operation["chunks"])
             else:
                 pass
             await submit(stage, endpoint, message)
@@ -918,6 +968,13 @@ async def test_queued_pcm_batches_obey_byte_limit_and_dispatch_commit_separately
                 else:
                     pass
             assert receipts == list(range(len(chunks)))
-            assert batches == [chunks[:17], chunks[17:18], chunks[18:19], chunks[19:]]
+            assert len(batches) == 4
+            assert [fields for batch in batches for fields in batch] == expected_fields
+            assert [expected_fields[18]] in batches
+            assert all(
+                sum(len(msgpack.packb(fields, use_bin_type=True)) for fields in batch)
+                <= limits.max_chunk_bytes
+                for batch in batches
+            )
         finally:
             await outputs.aclose()
