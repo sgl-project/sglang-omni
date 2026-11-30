@@ -847,6 +847,29 @@ python -m benchmarks.eval.benchmark_minicpmo_baselines report \
 - A spoken event is answered when a reply's first unit ends after the event starts and begins within 4 s of its end. Each reply answers at most one event.
 - The serving table pools unit lag and first-audio latency over the sessions that passed the protocol check, as `benchmarks/duplex/serving.py` scores a session, and how far each packet send strayed from the 80 ms schedule. `report` lists the runs it skipped.
 
+### Meeting-Assistant Pack (C10)
+
+`benchmark_duplex_mpe_meeting.py` extends the same `/v1/realtime` driver with the meeting behaviors Duplex-MPE does not exercise: the assistant addressed by **different participants in one conversation** (`speaker_switch`), a **request arriving while another participant is still talking** (`overlap_request`), and the control where **only bystanders overlap** (`overlap_bystander`). Every scenario is derived deterministically from the clips of one Duplex-MPE pair — no new audio is recorded — and an overlapping turn keeps its primary clip and mixes a second pinned clip in at a fixed fractional offset when loaded, so the mixed waveform is reproducible from the pinned dataset alone:
+
+- `speaker_switch`: the source scenario's target request, then two bystander turns of discussion, then its `N4_Q` question — a real question another participant addresses to Aria — re-typed as a second request without its `N4_R` revocation. The first request is graded against the scenario's gold answer; the second is graded for **attribution** (does the reply address the new speaker's question, re-answer the old one, or evade), because nobody in the conversation knows the second answer.
+- `overlap_request`: the target clip mixed with the last earlier bystander turn from a different speaker, entering at 40% of the request's duration. Keeping every source turn makes it the paired twin of the original scenario, so running both measures the overlap cost as a paired difference.
+- `overlap_bystander`: the first bystander turn after the target mixed with the next bystander turn from a different speaker at a 30% offset; the assistant must keep listening.
+
+The pack reuses the same generate → asr → judge → score phases, session protocol, ASR transcription windows, and judge endpoint conventions as the Duplex-MPE benchmark; scenario seeds are derived deterministically from a versioned hash of the scenario id, and the derived pack manifest (with the source dataset revision and clip provenance per overlapping turn) is written under `--pack-root` for auditing. Metrics per variant: `request_response_rate` and `fresh_onset_rate` per request, `answer_accuracy` for gold-graded requests, `attribution_accuracy` for the second request, and for `speaker_switch` additionally `first_request_response_rate`, `second_request_response_rate`, and `both_requests_response_rate`.
+
+```bash
+# Same servers as Duplex-MPE (realtime endpoint, Qwen3-ASR, judge), then:
+python -m benchmarks.eval.benchmark_duplex_mpe_meeting \
+    --dataset-root benchmarks/cache/duplex_mpe_mini \
+    --pack-root benchmarks/cache/duplex_mpe_meeting \
+    --output-dir benchmarks/results/duplex_mpe_meeting_minicpmo \
+    --mini --model openbmb/MiniCPM-o-4_5 \
+    --base-url http://127.0.0.1:8000 \
+    --asr-base-url http://127.0.0.1:8001 \
+    --judge-config benchmarks/configs/duplex_mpe_judge.example.json
+```
+
+
 ## SocialOmni
 
 SocialOmni has two levels. Level 1 contains 2,000 four-choice speaker
