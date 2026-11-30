@@ -202,7 +202,12 @@ def measure_asr(
     )
     error_rate = workload.error_rate.lower()
     measurements = []
-    for load in read_results(client_output).loads:
+    results = read_results(client_output)
+    if results.partial:
+        raise RuntimeError(f"{client_output} stopped before every load finished")
+    else:
+        pass
+    for load in results.loads:
         aggregate = load.aggregate
         accuracy = aggregate.get(f"accuracy.{error_rate}")
         latency_p95 = aggregate.get("speed.latency_s.p95")

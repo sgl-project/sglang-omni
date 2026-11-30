@@ -250,7 +250,8 @@ class AsrTask:
             failed=speed["failed_requests"] - rejected,
             rejected=rejected,
             scored=summary["evaluated"],
-            skipped=summary["skipped"],
+            # note (wilsonzheng0327): the WER summary counts every unscored row as skipped, and the failed ones already have their own count.
+            skipped=summary["skipped"] - speed["failed_requests"],
             max_token_hits=sum(
                 output.finish_reason is FinishReason.LENGTH for output in outputs
             ),

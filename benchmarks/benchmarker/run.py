@@ -285,35 +285,36 @@ async def measure_loads(
                 run_id = f"asrbench-c{concurrency}-{int(time.time())}"
 
                 async def profiled_pass() -> dict[str, JsonValue]:
-                    with (
-                        managed_server(options, model, output_dir)
-                        if is_cold
-                        else nullcontext()
-                    ):
-                        result, _ = await measure_repeat(
-                            benchmark,
-                            loaded,
-                            options,
-                            model=model,
-                            concurrency=concurrency,
-                            warmup=0,
-                            repeat=0,
-                            session=session,
-                        )
+                    result, _ = await measure_repeat(
+                        benchmark,
+                        loaded,
+                        options,
+                        model=model,
+                        concurrency=concurrency,
+                        warmup=0,
+                        repeat=0,
+                        session=session,
+                    )
                     return result.model_dump(mode="json")
 
-                load.profile = await run_profiled_pass(
-                    run_id=run_id,
-                    event_dir=os.path.join(options.profile_dir, run_id),
-                    profile_urls=options.profile_urls or [options.base_url],
-                    event_buffer_capacity=(
-                        options.profile_event_buffer_capacity
-                        if options.profile_event_buffer_capacity is not None
-                        else event_buffer_capacity_for_samples(len(loaded.samples))
-                    ),
-                    run_pass=profiled_pass,
-                    log_prefix=f"[conc={concurrency}]",
-                )
+                # note (wilsonzheng0327): under cold the server is down between passes, and profiling is switched on over HTTP, so it must be up before the lifecycle starts.
+                with (
+                    managed_server(options, model, output_dir)
+                    if is_cold
+                    else nullcontext()
+                ):
+                    load.profile = await run_profiled_pass(
+                        run_id=run_id,
+                        event_dir=os.path.join(options.profile_dir, run_id),
+                        profile_urls=options.profile_urls or [options.base_url],
+                        event_buffer_capacity=(
+                            options.profile_event_buffer_capacity
+                            if options.profile_event_buffer_capacity is not None
+                            else event_buffer_capacity_for_samples(len(loaded.samples))
+                        ),
+                        run_pass=profiled_pass,
+                        log_prefix=f"[conc={concurrency}]",
+                    )
             else:
                 pass
 

@@ -579,13 +579,18 @@ async def test_scoring_skips_do_not_fail_a_successful_http_sweep(
             assert repeat.speed.latency_s.p95 > 0
     load = aggregate_repeats(1, repeats)
     assert load.failed == 3 * failed_per_repeat
-    assert load.skipped == (6 if failed_per_repeat or reference == "Mhm." else 3)
+    # note (wilsonzheng0327): a failed request is counted as failed, not also as skipped.
+    unscorable = 6 if reference == "Mhm." else 3
+    assert load.skipped == (0 if failed_per_repeat else unscorable)
+    assert load.scored + load.skipped + load.failed + load.rejected == load.requests
     if reference == "Mhm.":
         assert "accuracy.wer" not in load.aggregate
     elif payload.get("text") == "":
         assert load.aggregate["accuracy.wer"].mean == 1.0
     else:
         pass
+
+    is_partial: list[bool] = []
 
     def write_client_payload(
         command: list[str], log_path: Path, *, check: bool
@@ -596,6 +601,7 @@ async def test_scoring_skips_do_not_fail_a_successful_http_sweep(
                 provenance={},
                 options={},
                 inputs=InputCounts(sent=2, unique=1),
+                partial=bool(is_partial),
                 loads=[load],
                 requests=records,
             ),
@@ -617,6 +623,22 @@ async def test_scoring_skips_do_not_fail_a_successful_http_sweep(
         leg_dir=tmp_path,
     )
     comparison = compare(abba([measurement], [measurement]), k_gain=1.0)
+    # note (wilsonzheng0327): a client that stopped early has no failed request, and must still not be read as a complete load.
+    is_partial.append(True)
+    with pytest.raises(RuntimeError, match="stopped before every load finished"):
+        measure_asr(
+            WORKLOADS["seedtts-en-unique-clips"],
+            LoadSettings(
+                concurrencies=[1],
+                repeats=3,
+                warmup=False,
+                max_samples=None,
+                client_arguments=[],
+            ),
+            port=8800,
+            model_path="test-asr",
+            leg_dir=tmp_path,
+        )
     assert comparison.rows[0].baseline.failed_requests == 6 * failed_per_repeat
     assert comparison.rows[0].is_complete is (failed_per_repeat == 0)
     assert comparison.k == (None if failed_per_repeat else 1)

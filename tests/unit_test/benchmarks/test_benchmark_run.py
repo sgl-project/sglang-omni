@@ -131,6 +131,72 @@ def test_profiled_pass_is_an_extra_repeat_outside_the_aggregate(
     assert loads[0].profile["pass_metrics"]["repeat"] == 0
 
 
+def test_a_cold_profiled_pass_has_a_server_to_switch_profiling_on(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Profiling starts over HTTP, so under cold the server must be up before the lifecycle and through the pass."""
+    events: list[str] = []
+
+    async def fake_measure_repeat(
+        benchmark, loaded, options, *, model, concurrency, warmup, repeat, session=None
+    ):
+        events.append(f"repeat {repeat}")
+        return make_repeat_result(repeat, 0.4), []
+
+    async def fake_run_profiled_pass(**settings):
+        events.append("profile on")
+        await settings["run_pass"]()
+        events.append("profile off")
+        return {}
+
+    @contextmanager
+    def fake_managed_server(options, model, output_dir):
+        events.append("start")
+        yield
+        events.append("stop")
+
+    monkeypatch.setattr(benchmark_run, "measure_repeat", fake_measure_repeat)
+    monkeypatch.setattr(benchmark_run, "run_profiled_pass", fake_run_profiled_pass)
+    monkeypatch.setattr(benchmark_run, "managed_server", fake_managed_server)
+
+    asyncio.run(
+        benchmark_run.measure_loads(
+            BENCHMARKS["asr/seedtts-en"],
+            LoadedSamples(
+                samples=[],
+                unique_count=0,
+                dataset_id="example",
+                revision=None,
+                language="en",
+                extra_sample=None,
+            ),
+            RunOptions(
+                cache="cold",
+                concurrency=[2],
+                repeats=1,
+                warmup=0,
+                profile_events=True,
+                serve_config="server.yaml",
+            ),
+            model="model",
+            output_dir=tmp_path,
+            loads=[],
+            keep_records=lambda records: None,
+        )
+    )
+
+    assert events == [
+        "start",
+        "repeat 1",
+        "stop",
+        "start",
+        "profile on",
+        "repeat 0",
+        "profile off",
+        "stop",
+    ]
+
+
 @pytest.mark.parametrize(
     ("cache", "expected"),
     [
