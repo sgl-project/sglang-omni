@@ -105,9 +105,6 @@ class AsrTask:
         spec = benchmark.dataset
         source = options.dataset_source or spec.source
         language = options.language or spec.language
-        spec = benchmark.dataset
-        source = options.dataset_source or spec.source
-        language = options.language or spec.language
         unique = options.inputs == "unique"
         dataset_id = source
         # note (wilsonzheng0327): a cold run warms up on the row after the measured ones.
