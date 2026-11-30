@@ -887,6 +887,9 @@ def _numa_budget(
     configurator.min_across_tp_ranks = (
         runner.OmniKVCacheConfigurator.min_across_tp_ranks
     )
+    configurator.shared_budget = functools.partial(
+        runner.OmniKVCacheConfigurator.shared_budget, configurator
+    )
     available = runner.OmniKVCacheConfigurator.profile_available_bytes_from_numa_nodes(
         configurator
     )
@@ -1005,7 +1008,7 @@ def test_explicit_static_fraction_keeps_sglang_sizing(
         mem_fraction_static_explicit=explicit,
         profile_available_bytes_from_numa_nodes=lambda: numa_bytes,
         cgroup_budget_bytes=lambda: cgroup_bytes,
-        min_across_tp_ranks=lambda budget: budget,
+        shared_budget=lambda compute: compute(),
     )
     if declared is not None:
         monkeypatch.setattr(runner, "get_process_gpu_memory_bytes", lambda _g: None)
@@ -1042,10 +1045,55 @@ def test_explicit_static_fraction_cgroup_cap_is_shared_by_the_tp_ranks(
         cgroup_budget_bytes=lambda: 40,
         min_across_tp_ranks=runner.OmniKVCacheConfigurator.min_across_tp_ranks,
     )
+    configurator.shared_budget = functools.partial(
+        runner.OmniKVCacheConfigurator.shared_budget, configurator
+    )
 
     result = runner.OmniKVCacheConfigurator._profile_available_bytes(configurator, 0)
 
     assert result == 30
+
+
+def test_explicit_static_fraction_failing_rank_still_joins_the_reduction(
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(
+        runner.KVCacheConfigurator, "_profile_available_bytes", lambda *_a: 100
+    )
+    monkeypatch.setattr(
+        runner,
+        "get_parallel",
+        lambda: SimpleNamespace(
+            world_group=SimpleNamespace(world_size=2, cpu_group=None)
+        ),
+    )
+    reductions = []
+    monkeypatch.setattr(
+        runner.torch.distributed,
+        "all_reduce",
+        lambda tensor, op, group: reductions.append(tensor.item()),
+    )
+
+    def no_headroom() -> int:
+        raise RuntimeError("no headroom")
+
+    configurator = SimpleNamespace(
+        kv_cache_bytes=None,
+        device="cpu",
+        mambaish_config=None,
+        total_gpu_memory_fraction=None,
+        mem_fraction_static_explicit=True,
+        cgroup_budget_bytes=no_headroom,
+        min_across_tp_ranks=runner.OmniKVCacheConfigurator.min_across_tp_ranks,
+    )
+    configurator.shared_budget = functools.partial(
+        runner.OmniKVCacheConfigurator.shared_budget, configurator
+    )
+
+    with pytest.raises(RuntimeError, match="no headroom"):
+        runner.OmniKVCacheConfigurator._profile_available_bytes(configurator, 0)
+
+    assert reductions == [0]
 
 
 def test_stage_gpus_become_numa_nodes_beneath_the_env_map(monkeypatch) -> None:
@@ -1117,6 +1165,24 @@ def test_cgroup_memory_is_that_of_the_tightest_ancestor(tmp_path) -> None:
     assert cpu_utils.cgroup_memory_limit_and_usage(
         cgroup_root=tmp_path, proc_self_cgroup=proc
     ) == (80, 30)
+
+
+def test_cgroup_v1_memory_is_read_from_the_memory_controller(tmp_path) -> None:
+    memory = tmp_path / "memory"
+    leaf = memory / "x"
+    leaf.mkdir(parents=True)
+    # The unlimited root reports a huge limit, which counts as no limit.
+    (memory / "memory.limit_in_bytes").write_text(str(1 << 62))
+    (memory / "memory.usage_in_bytes").write_text("0")
+    (leaf / "memory.limit_in_bytes").write_text("100")
+    (leaf / "memory.usage_in_bytes").write_text("60")
+    (leaf / "memory.stat").write_text("total_inactive_file 20\ntotal_active_file 5\n")
+    proc = tmp_path / "proc_cgroup"
+    proc.write_text("4:cpu,cpuacct:/x\n3:memory:/x\n")
+
+    assert cpu_utils.cgroup_memory_limit_and_usage(
+        cgroup_root=tmp_path, proc_self_cgroup=proc
+    ) == (100, 40)
 
 
 def test_serve_reads_the_stage_gpus_the_command_line_sets() -> None:

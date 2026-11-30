@@ -6,7 +6,7 @@ import dataclasses
 import functools
 import logging
 import os
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from threading import Lock
 
@@ -293,17 +293,22 @@ class OmniKVCacheConfigurator(KVCacheConfigurator):
             native_bytes = KVCacheConfigurator._profile_available_bytes(
                 self, pre_model_load_memory
             )
-            # SGLang reads the host's free memory, not a container limit. On CPU the limit
-            # only ever lowers the size SGLang chose for the fraction the user passed.
-            cgroup_available_bytes = (
-                self.cgroup_budget_bytes() if str(self.device) == "cpu" else None
-            )
-            if cgroup_available_bytes is None:
+            if str(self.device) != "cpu":
                 return native_bytes
             else:
-                return self.min_across_tp_ranks(
-                    min(native_bytes, cgroup_available_bytes)
+                pass
+
+            # SGLang reads the host's free memory, not a container limit. On CPU the limit
+            # only ever lowers the size SGLang chose for the fraction the user passed.
+            def capped_bytes() -> int:
+                cgroup_available_bytes = self.cgroup_budget_bytes()
+                return (
+                    native_bytes
+                    if cgroup_available_bytes is None
+                    else min(native_bytes, cgroup_available_bytes)
                 )
+
+            return self.shared_budget(capped_bytes)
         else:
             process_memory = get_process_gpu_memory_bytes(self.gpu_id)
             device_info = get_gpu_device_info(self.gpu_id)
@@ -357,6 +362,25 @@ class OmniKVCacheConfigurator(KVCacheConfigurator):
 
     def free_gpu_memory_bytes(self) -> int:
         return free_gpu_memory_bytes(self.device, self.gpu_id)
+
+    def shared_budget(self, compute: Callable[[], int]) -> int:
+        """Run one rank's sizing and share the smallest result across the TP ranks.
+
+        A rank whose sizing fails still joins the reduction, or its peers hang in it; every rank then raises.
+        """
+        failure = None
+        try:
+            available_bytes = compute()
+        except Exception as exc:
+            failure = exc
+            available_bytes = 0
+        available_bytes = self.min_across_tp_ranks(available_bytes)
+        if available_bytes <= 0:
+            raise failure or RuntimeError(
+                "A tensor-parallel rank has no KV-cache headroom."
+            )
+        else:
+            return available_bytes
 
     @staticmethod
     def min_across_tp_ranks(available_bytes: int) -> int:
@@ -428,17 +452,18 @@ class OmniKVCacheConfigurator(KVCacheConfigurator):
             return None
         else:
             pass
-        # The static fraction leaves the activation and runtime reserve SGLang sizes for the node.
-        fraction = (
-            self.total_gpu_memory_fraction
-            if self.total_gpu_memory_fraction is not None
-            else cpu_numa.node_memory_share() * get_schedule().mem_fraction_static
-        )
-        process_memory = cpu_numa.process_node_bytes(nodes)
-        node_free_bytes = cpu_numa.bound_node_free_bytes(nodes)
-        # A rank without headroom must still join the all_reduce below, or its peers hang in it.
-        failure = None
-        try:
+        fraction = process_memory = node_free_bytes = None
+
+        def sized_bytes() -> int:
+            nonlocal fraction, process_memory, node_free_bytes
+            # The static fraction leaves the activation and runtime reserve SGLang sizes for the node.
+            fraction = (
+                self.total_gpu_memory_fraction
+                if self.total_gpu_memory_fraction is not None
+                else cpu_numa.node_memory_share() * get_schedule().mem_fraction_static
+            )
+            process_memory = cpu_numa.process_node_bytes(nodes)
+            node_free_bytes = cpu_numa.bound_node_free_bytes(nodes)
             available_bytes = calculate_stage_budget_available_bytes(
                 total_memory_bytes=total_memory,
                 accounted_memory_bytes=process_memory,
@@ -471,16 +496,9 @@ class OmniKVCacheConfigurator(KVCacheConfigurator):
                 available_bytes = min(available_bytes, cgroup_available_bytes)
             else:
                 pass
-        except RuntimeError as exc:
-            failure = exc
-            available_bytes = 0
-        available_bytes = self.min_across_tp_ranks(available_bytes)
-        if available_bytes <= 0:
-            raise failure or RuntimeError(
-                "A tensor-parallel rank has no KV-cache headroom."
-            )
-        else:
-            pass
+            return available_bytes
+
+        available_bytes = self.shared_budget(sized_bytes)
         logger.info(
             f"SGLang AR memory profile: gpu_mem_accounting=numa_process "
             f"nodes={nodes} node_memory_share={fraction:.3f} "
