@@ -99,8 +99,15 @@ class Results(BaseModel):
 
     @property
     def is_complete(self) -> bool:
+        # note (wilsonzheng0327): a soak offers more than the server admits, so its rejections are the measurement and do not fail it.
+        options = self.options
+        is_soak = options.get("duration_s") is not None and not (
+            options.get("tts") or {}
+        ).get("mixture")
         return not self.partial and all(
-            load.failed == 0 and load.scored == load.requests for load in self.loads
+            load.failed == 0
+            and load.scored + (load.rejected if is_soak else 0) == load.requests
+            for load in self.loads
         )
 
 

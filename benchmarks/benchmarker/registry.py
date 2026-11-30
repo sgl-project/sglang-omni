@@ -44,11 +44,14 @@ from benchmarks.tasks.transcribe_diarize import (
     Movies800Sample,
     load_movies800_samples,
 )
+from benchmarks.tasks.tts_seedtts import DEFAULT_TTS_BENCHMARK_CONCURRENCY
 
 LIBRISPEECH_DATASET_ID = "openslr/librispeech_asr"
 LIBRISPEECH_DATASET_REVISION = "71cacbfb7e2354c4226d01e70d77d5fca3d04ba1"
 
 AsrLoader = Literal["seedtts", "stt", "longform", "transcribe_diarize"]
+# note (wilsonzheng0327): SeedTTS as text to speak with a reference clip, loaded by the TTS engine itself.
+TtsLoader = Literal["seedtts_speech"]
 TRANSCRIBE_DIARIZE_SPLIT = "validation"
 OMNI_TIMEOUT_S = 300
 MMAU_MMAR_PROMPT = (
@@ -59,7 +62,7 @@ MMAU_MMAR_PROMPT = (
 
 @dataclass(frozen=True, kw_only=True)
 class DatasetSpec:
-    loader: AsrLoader | OmniLoader
+    loader: AsrLoader | OmniLoader | TtsLoader
     # note (wilsonzheng0327): a repository id, or for long-form the registered dataset name.
     source: str
     revision: str | None
@@ -74,7 +77,7 @@ class DatasetSpec:
 @dataclass(frozen=True, kw_only=True)
 class Benchmark:
     id: str
-    family: Literal["asr", "omni"]
+    family: Literal["asr", "omni", "tts"]
     dataset: DatasetSpec
     concurrency: tuple[int, ...] = (1, 2, 4, 8, 16, 32, 64)
     repeats: int = 3
@@ -216,6 +219,26 @@ BENCHMARKS: dict[str, Benchmark] = {
                 ("aishell4-long", AISHELL4_REPO_ID, 20, LONG_AUDIO_MAX_NEW_TOKENS),
                 ("googletime", GOOGLETIME_REPO_ID, 25, LONG_AUDIO_MAX_NEW_TOKENS),
             )
+        ),
+        # note (wilsonzheng0327): one pass generates and saves audio; `score` rates it afterwards. The rows are the SeedTTS set the ASR benchmarks transcribe, unpinned here as the script left it.
+        *(
+            Benchmark(
+                id=f"tts/seedtts-{language}",
+                family="tts",
+                dataset=DatasetSpec(
+                    loader="seedtts_speech",
+                    source=SEEDTTS_DATASET_ID,
+                    revision=None,
+                    split=language,
+                    language=language,
+                    fingerprint_namespace="tts-seedtts",
+                ),
+                concurrency=(DEFAULT_TTS_BENCHMARK_CONCURRENCY,),
+                repeats=1,
+                warmup=None,
+                monitor=False,
+            )
+            for language in ("en", "zh")
         ),
         # note (wilsonzheng0327): the omni understanding sets keep their scripts' defaults and are unpinned, as they were.
         *(
@@ -376,6 +399,23 @@ def load_samples(benchmark: Benchmark, options: RunOptions) -> LoadedSamples:
         return load_transcribe_diarize_samples(benchmark, options)
     elif benchmark.family == "omni":
         return load_omni_understanding_samples(benchmark, options)
+    elif benchmark.family == "tts":
+        # note (wilsonzheng0327): every row is a text to speak; rows that share a reference clip are still distinct requests.
+        head = (
+            options.sample_offset + options.max_samples
+            if options.max_samples is not None
+            else None
+        )
+        samples = load_seedtts_samples(source, head, split=spec.split)[
+            options.sample_offset :
+        ]
+        return LoadedSamples(
+            samples=samples,
+            unique_count=len({sample.sample_id for sample in samples}),
+            dataset_id=source,
+            revision=None,
+            language=spec.language,
+        )
     elif language is None:
         raise ValueError(f"{benchmark.id} needs --language")
     elif language not in ASR_LANGUAGES:

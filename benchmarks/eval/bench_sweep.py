@@ -13,7 +13,7 @@ disjoint seed-tts-eval EN shards within a stage so shared caches cannot
 inflate multi-client numbers.
 
 Environment:
-    BENCH_MODEL   model name passed to benchmark_tts_seedtts (default higgs)
+    BENCH_MODEL   model name passed to python -m benchmarks run tts/seedtts-en (default higgs)
     BENCH_STREAM  1 (default) records TTFC; 0 drops --stream for models that
                   generate the final waveform only (TTFC percentiles null)
     BENCH_REF     1 (default) sends reference audio; 0 text-only synthesis
@@ -55,19 +55,13 @@ def _spawn_client(out, stage_dir, per_client_rate, samples, offset, i):
     cmd = [
         sys.executable,
         "-m",
-        "benchmarks.eval.benchmark_tts_seedtts",
-        "--generate-only",
-        "--use-existing-server",
-        "--meta",
-        "zhaochenyang20/seed-tts-eval-arrow",
+        "benchmarks",
+        "run",
+        "tts/seedtts-en",
         "--model",
         os.environ.get("BENCH_MODEL", "higgs"),
-        "--host",
-        "127.0.0.1",
-        "--port",
-        str(8801 + i),
-        "--lang",
-        "en",
+        "--base-url",
+        f"http://127.0.0.1:{8801 + i}",
         "--max-samples",
         str(samples),
         "--sample-offset",
@@ -78,7 +72,6 @@ def _spawn_client(out, stage_dir, per_client_rate, samples, offset, i):
         str(per_client_rate),
         "--output-dir",
         cdir,
-        "--disable-tqdm",
     ]
     if os.environ.get("BENCH_STREAM", "1") != "0":
         cmd.append("--stream")
@@ -121,11 +114,18 @@ def _collect_stage(stage_dir, n, rcs):
     result invalidates the WHOLE stage; a partially failed stage must never
     surface formal numbers.
     """
-    if any(rc != 0 for rc in rcs):
+    # note (wilsonzheng0327): the client exits 1 after writing its results when a request failed or was rejected, which a stage at its knee does; that stage is still measured.
+    if any(rc not in (0, 1) for rc in rcs):
         return None, f"client exit codes {rcs}"
     results = []
     for i in range(n):
-        f = os.path.join(stage_dir, f"client{i}", "speed_results.json")
+        try:
+            with open(os.path.join(stage_dir, f"client{i}", "results.json")) as fh:
+                if json.load(fh)["partial"]:
+                    return None, f"client{i} stopped before its load finished"
+        except (OSError, ValueError, KeyError) as exc:
+            return None, f"client{i} wrote no results: {exc!r}"
+        f = os.path.join(stage_dir, f"client{i}", "c0", "speed_results.json")
         try:
             with open(f) as fh:
                 results.append(json.load(fh))
