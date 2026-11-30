@@ -196,6 +196,32 @@ with the same arguments would use (`--show config|diff|provenance`), and
 `sgl-omni config explain PATH` names the source that set a value and what it
 overrode. Both run the same merge as `serve`.
 
+## Metrics
+
+`engine.enable_metrics: true` on an SGLang engine stage makes `sgl-omni serve`
+export that stage's scheduler metrics in Prometheus format at `/metrics`. To
+turn it on for every engine stage:
+
+```yaml
+shared:
+  - select:
+      engine: true
+    engine:
+      enable_metrics: true
+```
+
+or per stage, `--thinker.engine.enable_metrics true`. Each series carries a
+`stage` label with the stage name, besides SGLang's `model_name` and rank
+labels, so two stages of one model stay apart. The launch adds it whether it
+starts from `sgl-omni serve` or `launch_server`, other `extra_metric_labels`
+are kept but cannot replace `stage`, and `sgl-omni config resolve` shows it.
+With a speculative draft, `sglang:spec_accept_length` is the mean number of
+tokens each verify step keeps and `sglang:spec_accept_rate` the share of
+proposed draft tokens accepted. SGLang updates these gauges each time it logs
+decode stats (every 40 decode steps by default), so a falling acceptance
+length shows a draft that has stopped paying off on the traffic it serves.
+Without `enable_metrics` on any stage, `/metrics` is not served.
+
 ## `StageConfig` Reference
 
 | Field | Type | Default | Description |
