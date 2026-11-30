@@ -11,6 +11,7 @@ import (
 const (
 	maxStreamLiveAge  = 10 * time.Minute
 	stalePartialLive  = 30 * time.Second
+	phraseStartHold   = 2 * time.Second
 	defaultLiveRateHz = 16000
 )
 
@@ -85,11 +86,12 @@ func (l *Live) Push(ctx context.Context, pcm []byte) error {
 	l.timeline += pcmDuration(pcm)
 	l.drainEvents()
 	speaking, silence := l.Speech.Push(pcm)
-	if !speaking && l.committer.Live() == "" && !l.Speech.SpokeSince(l.committer.phraseStart) {
-		// Nothing said since the last commit: the next phrase starts after
-		// this silence, not at that commit (11-15: a reply that came 20 s
-		// later sorted before the line it answered). Preserve phraseStart
-		// once speech has already occurred while a slower model's partial is
+	if !speaking && l.committer.Live() == "" && (!l.Speech.SpokeSince(l.committer.phraseStart) || silence >= phraseStartHold) {
+		// Nothing said since the last commit, or a VAD-positive blip (cough,
+		// laugh, click) produced no partial within phraseStartHold: advance
+		// phraseStart past the silence so a later reply keeps its real start
+		// time (11-15) instead of pinning at the blip or triggering an early
+		// 8 s cut. Keep phraseStart briefly while a slower model's partial is
 		// still in flight.
 		l.committer.BeginPhrase(l.timeline)
 	}

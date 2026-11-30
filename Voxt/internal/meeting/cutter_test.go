@@ -133,5 +133,19 @@ func TestCutterRejectsStationaryNoiseAndKeepsQuietSpeech(t *testing.T) {
 		if len(out) != 1 {
 			t.Fatalf("quiet speech produced %d utterances, want 1", len(out))
 		}
+		// Impulsive typing clicks (20 ms bursts every 180 ms in a quiet room) must
+		// not start an utterance when Silero is absent.
+		var typingCutter Cutter
+		var typing []byte
+		for range 25 {
+			typing = append(typing, ampPCM(20, 3000)...)
+			typing = append(typing, ampPCM(160, 100)...)
+		}
+		if out := typingCutter.Push(typing); len(out) != 0 {
+			t.Fatalf("typing clicks emitted %d utterances, want 0", len(out))
+		}
+		if fl := typingCutter.Flush(); len(fl) != 0 {
+			t.Fatalf("typing clicks left %d buffered utterances, want 0", len(fl))
+		}
 	})
 }

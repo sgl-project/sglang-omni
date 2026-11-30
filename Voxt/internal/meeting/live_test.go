@@ -493,3 +493,50 @@ func TestLiveDropsLongHallucinationWhenModelHearsNoSpeech(t *testing.T) {
 		}
 	})
 }
+
+// A VAD-positive blip that yields no partial (a cough, laugh, or click),
+// followed by long silence and then a real phrase, must not pin phraseStart
+// at the blip or force an early 8 s cut.
+func TestLiveBlipDoesNotPinPhraseStart(t *testing.T) {
+	const rate = 16000
+	ctx := context.Background()
+	fs := &liveFakeStreamer{partial: " "}
+	vadStream := &fixedProbModel{prob: 0.9}
+	var got []Segment
+	live := &Live{
+		Clock:    (&tickingClock{t: time.Unix(0, 0)}).Now,
+		Streamer: fs,
+		Req:      asr.StreamRequest{SampleRate: rate},
+		Speech:   NewSpeech(rate, vadStream),
+		OnCommit: func(s Segment) { got = append(got, s) },
+	}
+	if err := live.Open(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := live.Push(ctx, speechPCM(200*time.Millisecond, rate)); err != nil {
+		t.Fatal(err)
+	}
+	vadStream.prob = 0.05
+	for i := 0; i < 20; i++ {
+		if err := live.Push(ctx, silencePCM(time.Second, rate)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	vadStream.prob = 0.9
+	if err := live.Push(ctx, speechPCM(500*time.Millisecond, rate)); err != nil {
+		t.Fatal(err)
+	}
+	fs.streams[0].mu.Lock()
+	fs.streams[0].partial = "The reply"
+	fs.streams[0].mu.Unlock()
+	if err := live.Push(ctx, speechPCM(500*time.Millisecond, rate)); err != nil {
+		t.Fatal(err)
+	}
+	vadStream.prob = 0.05
+	if err := live.Push(ctx, silencePCM(2*time.Second, rate)); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Text != "The reply" || got[0].Start < 19*time.Second {
+		t.Fatalf("phrase start pinned at the blip: %+v", got)
+	}
+}

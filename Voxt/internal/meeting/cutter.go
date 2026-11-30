@@ -180,9 +180,10 @@ func (c *Cutter) frameSpeaking(frame []byte) bool {
 	}
 	if c.energy == nil {
 		// Cutter enforces its own silence cut (450 ms) and minimum utterance
-		// duration (350 ms), so the detector uses minimal onset/hangover while
-		// still tracking the adaptive noise floor and stationary appliance noise.
-		c.energy = vad.NewDetector(cutterRate, vad.Params{FrameMS: 10, OnsetMS: 20, HangoverMS: 20})
+		// duration (350 ms), so the detector uses minimal hangover while
+		// keeping the default 60 ms onset to reject transient clicks/typing
+		// and tracking the adaptive noise floor and stationary appliance noise.
+		c.energy = vad.NewDetector(cutterRate, vad.Params{FrameMS: 10, OnsetMS: 60, HangoverMS: 20})
 	}
 	c.energy.Write(frame)
 	return c.energy.Speaking()

@@ -12,13 +12,14 @@ const (
 	minDB = -120.0 // the level of a silent frame
 	// digitalSilenceDB is under one bit of dither: such frames are "no
 	// signal", not noise, and do not move the noise floor.
-	digitalSilenceDB   = -96.0
-	riseTauMS          = 750.0 // the noise floor's time constant going up
-	fallRate           = 0.5   // and the share of the way down it goes per frame
-	floorPercentile    = 0.10  // Analyze's initial noise floor
-	stationaryMS       = 2500  // window over which flat-level noise adapts the floor
-	stationarySpreadDB = 4.0   // max - min frame spread of stationary noise (dB)
-	stationaryCeilDB   = -24.0 // stationary appliance noise ceiling (dBFS)
+	digitalSilenceDB    = -96.0
+	riseTauMS           = 750.0 // the noise floor's time constant going up
+	fallRate            = 0.5   // and the share of the way down it goes per frame
+	floorPercentile     = 0.10  // Analyze's initial noise floor
+	stationaryOfflineMS = 500   // whole-recording flat-level duration for initialFloor
+	stationaryMS        = 2500  // streaming window over which flat-level noise adapts the floor
+	stationarySpreadDB  = 4.0   // max - min frame spread of stationary noise (dB)
+	stationaryCeilDB    = -24.0 // stationary appliance noise ceiling (dBFS)
 )
 
 // Params tune the detector; a zero field takes its default (Defaults()).
@@ -124,7 +125,8 @@ func Analyze(pcm []byte, rate int, p Params) Analysis {
 	for off := 0; off+d.frame*2 <= len(pcm); off += d.frame * 2 {
 		levels = append(levels, frameDB(pcm[off:off+d.frame*2]))
 	}
-	d.floor = initialFloor(levels, d.p.InitFloorDB)
+	minFlat := max((stationaryOfflineMS+d.p.FrameMS/2)/d.p.FrameMS, 1)
+	d.floor = initialFloor(levels, d.p.InitFloorDB, minFlat)
 	for _, e := range levels {
 		d.step(e)
 	}
@@ -138,8 +140,11 @@ func Analyze(pcm []byte, rate int, p Params) Analysis {
 }
 
 // initialFloor is the floorPercentile level of the frames that carry a
-// signal, never above init (all digital silence: init).
-func initialFloor(levels []float64, init float64) float64 {
+// signal, never above init (all digital silence: init). When the entire
+// recording stays flat for at least minFlat frames (stationaryOfflineMS,
+// shorter than the streaming window because Analyze inspects the whole clip
+// and real speech modulates across syllables/pauses), keep its noise level.
+func initialFloor(levels []float64, init float64, minFlat int) float64 {
 	var s []float64
 	for _, e := range levels {
 		if e > digitalSilenceDB {
@@ -155,7 +160,7 @@ func initialFloor(levels []float64, init float64) float64 {
 	// A recording of flat stationary noise (e.g., an air conditioner or white
 	// noise above InitFloorDB) has no pauses for the floor to track; keep its
 	// own level as the floor instead of clamping down to InitFloorDB.
-	if len(s) >= 25 && p90-p10 <= stationarySpreadDB && p90 <= stationaryCeilDB {
+	if len(s) >= minFlat && p90-p10 <= stationarySpreadDB && p90 <= stationaryCeilDB {
 		return p10
 	}
 	return min(p10, init)
