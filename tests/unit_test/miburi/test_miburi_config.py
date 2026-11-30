@@ -17,6 +17,7 @@ from sglang_omni.config.runtime import (
     resolve_stage_factory_kwargs,
 )
 from sglang_omni.models.miburi.config import (
+    GESTURE_NODE,
     GESTURE_STAGE,
     MIBURI_ARCH,
     MOSHIKO_MODEL_PATH,
@@ -29,6 +30,7 @@ from sglang_omni.models.personaplex.architecture import SAMPLES_PER_FRAME
 from sglang_omni.models.personaplex.config import PersonaPlexSessionPipelineConfig
 from sglang_omni.models.personaplex.realtime import build_session_request
 from sglang_omni.models.personaplex.session_hooks import AGENT_FRAMES, PERSONAPLEX_REPLY
+from sglang_omni.pipeline.session_graph import SessionGraphRunner
 from sglang_omni.proto.request import OmniRequest
 from sglang_omni.proto.session import (
     ChunkPayload,
@@ -83,8 +85,63 @@ def test_both_backbones_build_the_speech_route_and_the_gesture_node(config_cls):
     assert graph.is_published("speech", PERSONAPLEX_REPLY)
     assert graph.is_published("gesture", SMPLX_MOTION)
     assert config.plugin_output_ports() == (SMPLX_MOTION_PORT,)
-    assert graph.plugin_formats == {SMPLX_MOTION}
     assert config.stage_factory_kwargs("code2wav")["relays_agent_frames"]
+
+
+class ScriptedNodes(SessionGraphRunner):
+    """Opens a graph's nodes without stages; each node's outputs are given."""
+
+    def __init__(self, node_outputs: dict[str, list[OutputChunk]]) -> None:
+        super().__init__()
+        self.node_outputs = node_outputs
+
+    async def open_graph_nodes(self, request, graph, limits, session_id):
+        return {name: SessionIdentity(f"{session_id}:{name}") for name in graph.order()}
+
+    def start_graph_tasks(self, graph) -> None:
+        pass
+
+    async def session_outputs(self, session_identity):
+        for output in self.node_outputs[session_identity.id.split(":")[1]]:
+            yield output
+
+
+@pytest.mark.asyncio
+async def test_turnless_motion_leaves_as_the_gesture_node_emits_it_on_its_own_stamps():
+    """Motion carries no turn and leaves with the reply as both are produced, on the reply frames' stamps."""
+    motion = [
+        OutputChunk(
+            SessionIdentity("call:gesture"),
+            0,
+            0,
+            MOTION,
+            80.0 * frame,
+            80.0,
+            b"pose",
+            SMPLX_MOTION,
+        )
+        for frame in range(3)
+    ]
+    sessions = ScriptedNodes({GESTURE_NODE: motion})
+    config = MiburiPipelineConfig(model_path="miburi-checkpoint")
+    identity = await sessions.open_graph(
+        OmniRequest(inputs=None),
+        graph=config.session_graph(),
+        limits=None,
+        session_id="call",
+    )
+    graph = sessions.graphs[identity.id]
+
+    await sessions.route_graph_outputs(graph, GESTURE_NODE)
+
+    published = [graph.outputs.get_nowait()[0] for _ in range(graph.outputs.qsize())]
+    assert [
+        (output.format, output.t_start_ms, output.turn) for output in published
+    ] == [
+        (SMPLX_MOTION, 0.0, None),
+        (SMPLX_MOTION, 80.0, None),
+        (SMPLX_MOTION, 160.0, None),
+    ]
 
 
 @pytest.mark.parametrize(

@@ -38,8 +38,9 @@ _AUK_WEIGHT_MARKERS = ("auk_base.safetensors", "auk_flash.safetensors")
 _PERSONAPLEX_ARCHITECTURE = "PersonaPlexForCausalLM"
 _PERSONAPLEX_LAYOUT_MARKER = "tokenizer_spm_32k_3.model"
 _MIBURI_ARCHITECTURE = "MiburiForGestureGeneration"
+MIBURI_DEFAULT_EXPERIMENT = "demoexp_release_gtdm3_goodspk"
 _MIBURI_LAYOUT_MARKER = (
-    "experiments/demoexp_release_gtdm3_goodspk/speaker_id_to_index.json"
+    f"experiments/{MIBURI_DEFAULT_EXPERIMENT}/speaker_id_to_index.json"
 )
 _MING3_DENSE_TTS_ARCHITECTURE = "Ming3DenseTTSForConditionalGeneration"
 _MING_OMNI_TTS_ARCHITECTURE = "BailingMMNativeForConditionalGeneration"

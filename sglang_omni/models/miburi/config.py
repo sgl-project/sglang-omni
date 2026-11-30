@@ -5,7 +5,6 @@ The speech node is the PersonaPlex session route on the speech backbone's checkp
 """
 
 from collections.abc import Mapping
-from dataclasses import replace
 from typing import ClassVar
 
 from pydantic import Field
@@ -21,8 +20,9 @@ from sglang_omni.models.personaplex.config import (
     personaplex_session_stages_factory,
 )
 from sglang_omni.models.personaplex.session_hooks import AGENT_FRAMES, PERSONAPLEX_REPLY
-from sglang_omni.proto.session import GRAPH_INPUT, SessionGraph
+from sglang_omni.proto.session import GRAPH_INPUT
 from sglang_omni.proto.streams import PluginPort
+from sglang_omni.utils.hf import MIBURI_DEFAULT_EXPERIMENT
 
 MIBURI_ARCH = "MiburiForGestureGeneration"
 # The speech LM the MIBURI demo server runs and the gesture checkpoint was trained on.
@@ -36,7 +36,7 @@ GESTURE_NODE = "gesture"
 class GestureFactoryArgs(FactoryArgs):
     """The gesture LM's experiment, speaker and sampling; the defaults are the released demo's launch values."""
 
-    experiment: str = "demoexp_release_gtdm3_goodspk"
+    experiment: str = MIBURI_DEFAULT_EXPERIMENT
     speaker_id: int = 3
     cfg_coef: float = 1.3
     temporal_temperature: float = Field(default=0.9, ge=0.0)
@@ -103,15 +103,6 @@ class MiburiPipelineConfig(PersonaPlexSessionPipelineConfig):
 
     def plugin_output_ports(self) -> tuple[PluginPort, ...]:
         return (SMPLX_MOTION_PORT,)
-
-    def session_graph(self) -> SessionGraph:
-        """The speech and gesture nodes' graph, with motion as its only plugin format."""
-        return replace(
-            super().session_graph(),
-            plugin_formats=frozenset(
-                port.format for port in self.plugin_output_ports()
-            ),
-        )
 
     def stage_factory_kwargs(self, stage_name: str) -> Mapping[str, object]:
         kwargs = super().stage_factory_kwargs(stage_name)

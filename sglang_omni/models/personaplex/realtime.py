@@ -114,6 +114,17 @@ class PersonaPlexOutputConverter:
 def create_realtime_deployment(
     client: Client, pipeline_config: PersonaPlexSessionPipelineConfig
 ) -> RealtimeDeployment:
+    capabilities = Capabilities(
+        input_sample_rate_hz=SAMPLE_RATE,
+        output_sample_rate_hz=SAMPLE_RATE,
+        output_modalities=("audio", "text"),
+        native_unit_ms=SAMPLES_PER_FRAME * MS_PER_SECOND // SAMPLE_RATE,
+        tail_policy="pad",
+        sampling_parameters=tuple(PersonaPlexSessionSampling.model_fields),
+        voices=packaged_voices(resolve_model_path(pipeline_config.model_path)),
+        plugin_output_ports=pipeline_config.plugin_output_ports(),
+    )
+
     def create_adapter() -> CoordinatorAdapter:
         return CoordinatorAdapter(
             client,
@@ -123,20 +134,11 @@ def create_realtime_deployment(
             output_converter=PersonaPlexOutputConverter(),
             input_sample_rate_hz=SAMPLE_RATE,
             atomic_consumption=True,
-            plugin_output_ports=pipeline_config.plugin_output_ports(),
+            plugin_output_ports=capabilities.plugin_output_ports,
         )
 
     return RealtimeDeployment(
-        capabilities=Capabilities(
-            input_sample_rate_hz=SAMPLE_RATE,
-            output_sample_rate_hz=SAMPLE_RATE,
-            output_modalities=("audio", "text"),
-            native_unit_ms=SAMPLES_PER_FRAME * MS_PER_SECOND // SAMPLE_RATE,
-            tail_policy="pad",
-            sampling_parameters=tuple(PersonaPlexSessionSampling.model_fields),
-            voices=packaged_voices(resolve_model_path(pipeline_config.model_path)),
-            plugin_output_ports=pipeline_config.plugin_output_ports(),
-        ),
+        capabilities=capabilities,
         adapter_factory=create_adapter,
         limits=runtime_limits_for_pipeline(pipeline_config),
         max_connections=pipeline_config.max_sessions,
