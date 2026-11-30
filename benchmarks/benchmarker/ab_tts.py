@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Generate and score TTS workloads for the shared speculative sweep."""
+"""Generate and score a TTS benchmark as one side of an ab comparison."""
 
 from __future__ import annotations
 
@@ -8,13 +8,8 @@ from statistics import mean
 
 from pydantic import BaseModel, Field
 
+from benchmarks.benchmarker.ab_loads import HOST, LoadSettings, TtsWorkload, run_client
 from benchmarks.benchmarker.results import RESULTS_FILE, read_results
-from benchmarks.eval.speculative_workloads import (
-    HOST,
-    LoadSettings,
-    TtsWorkload,
-    run_client,
-)
 from benchmarks.metrics.speculative import LoadMeasurement, mean_or_none
 
 

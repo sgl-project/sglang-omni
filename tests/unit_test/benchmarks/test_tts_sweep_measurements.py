@@ -6,10 +6,10 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from benchmarks.benchmarker import ab_tts as speculative_tts
+from benchmarks.benchmarker.ab_loads import LoadSettings, TtsWorkload, workload_for
 from benchmarks.benchmarker.data import RequestResult
 from benchmarks.dataset.seedtts import SampleInput
-from benchmarks.eval import speculative_tts
-from benchmarks.eval.speculative_workloads import WORKLOADS, LoadSettings, TtsWorkload
 from benchmarks.metrics.speculative import Leg, Side, compare, read_server_log
 from benchmarks.metrics.wer import SampleOutput, calculate_wer_metrics
 from benchmarks.tasks import tts_seedtts as tts
@@ -55,7 +55,7 @@ async def test_k_uses_generation_wall_time_and_peak_uses_only_tts_repeats(
     settings = LoadSettings(
         concurrencies=[1], repeats=2, warmup=False, max_samples=1, client_arguments=[]
     )
-    workload = WORKLOADS["tts-seedtts-en"]
+    workload = workload_for("tts/seedtts-en")
     assert isinstance(workload, TtsWorkload)
     legs = []
     sides: tuple[Side, Side] = ("baseline", "draft")
