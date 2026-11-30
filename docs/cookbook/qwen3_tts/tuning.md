@@ -38,23 +38,21 @@ sgl-omni serve \
   --port 8000
 ```
 
-Stepped `--concurrencies` is a closed-loop client: it never holds more than N in-flight requests, so past-ceiling load is a burst that drains. Keep offered load above `max_running_requests + max_queued_requests` for a duration with open-loop sustained overshoot:
+Stepped `--concurrency` is a closed-loop client: it never holds more than N in-flight requests, so past-ceiling load is a burst that drains. Keep offered load above `max_running_requests + max_queued_requests` for a duration with open-loop sustained overshoot:
 
 ```bash
-python -m benchmarks.eval.benchmark_tts_seedtts \
-  --generate-only --use-existing-server --stream \
+python -m benchmarks run tts/seedtts-en \
+  --stream \
   --model Qwen/Qwen3-TTS-12Hz-0.6B-Base \
-  --port 8000 \
   --max-running-requests 32 \
   --max-queued-requests 16 \
-  --sustained-overshoot \
-  --overshoot-duration-s 10 \
+  --duration 10 \
   --max-samples 64
 ```
 
 Arrivals default to `2 × capacity` (`--request-rate` overrides). Stats are on successes only; artifacts land in `<output-dir>/overshoot/`.
 
-A closed-loop `--concurrencies 16,32,48,64` sweep is still available for comparing healthy vs past-ceiling points, but it does not hold overshoot. Each concurrency writes inspectable artifacts under `<output-dir>/c<N>/`.
+A closed-loop `--concurrency 16,32,48,64` sweep is still available for comparing healthy vs past-ceiling points, but it does not hold overshoot. Each concurrency writes inspectable artifacts under `<output-dir>/c<N>/`.
 
 ## Prefill CUDA graphs
 

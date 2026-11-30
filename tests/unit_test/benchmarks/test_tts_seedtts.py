@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""SeedTTS benchmark entry point: model profiles, server lifecycle, WER filter, CLI configuration, concurrency sweeps, sustained overshoot and mixture loads."""
+"""SeedTTS speech benchmark: model profiles, WER filter, run options, per-point output directories, soak and mixture loads, and scoring of saved audio."""
 
 import argparse
 import asyncio
@@ -12,8 +12,9 @@ import socket
 import sys
 import threading
 import wave
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager, contextmanager
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import BinaryIO
@@ -23,38 +24,62 @@ import numpy as np
 import pytest
 import requests
 from aiohttp import web
+from pydantic import JsonValue
 
+from benchmarks.benchmarker import speech
 from benchmarks.benchmarker.data import FinishReason
+from benchmarks.benchmarker.options import (
+    RunOptions,
+    add_run_arguments,
+    run_options_from_arguments,
+)
+from benchmarks.benchmarker.registry import BENCHMARKS
+from benchmarks.benchmarker.results import (
+    Distribution,
+    InputCounts,
+    LoadResult,
+    Results,
+    Stat,
+    aggregate_repeats,
+    read_results,
+    write_results,
+)
 from benchmarks.benchmarker.runner import BenchmarkRunner, RunConfig
+from benchmarks.benchmarker.speech import score
+from benchmarks.benchmarker.task import (
+    Benchmark,
+    LoadedSamples,
+    refuse_unaccepted_options,
+)
 from benchmarks.dataset.seedtts import SampleInput
 from benchmarks.eval import benchmark_drama3_codec as codec_benchmark
-from benchmarks.eval import benchmark_tts_seedtts as tts
 from benchmarks.eval.benchmark_drama3_codec import frame_partitions, read_codes
-from benchmarks.eval.benchmark_tts_seedtts import (
-    TtsSeedttsBenchmarkConfig,
-    _build_arg_parser,
-    _build_results_config,
-    _config_from_args,
-    _parse_args,
-    _parse_concurrencies,
-    _validate_args,
-    parse_mixture_loads,
-    plan_sustained_overshoot,
-    run_tts_concurrency_sweep,
-    run_tts_mixture_sweep,
-    run_tts_sustained_overshoot,
-)
 from benchmarks.metrics.mixture import MixtureLoad
 from benchmarks.metrics.wer import (
     SampleOutput,
     calculate_asr_speed_metrics,
     calculate_wer_metrics,
 )
-from benchmarks.tasks import asr
+from benchmarks.tasks import asr, tts_benchmark
+from benchmarks.tasks import tts_seedtts as tts
 from benchmarks.tasks.tts import (
     _build_tts_payload,
     make_tts_send_fn,
     stream_outcome_collector,
+)
+from benchmarks.tasks.tts_benchmark import (
+    TTS_SEEDTTS_TASK,
+    speech_points,
+    speech_repeat,
+    tts_config,
+)
+from benchmarks.tasks.tts_seedtts import (
+    TtsSeedttsBenchmarkConfig,
+    _build_results_config,
+    parse_mixture_loads,
+    plan_sustained_overshoot,
+    run_tts_mixture_sweep,
+    run_tts_sustained_overshoot,
 )
 from sglang_omni.admission import QueueFullError
 from tests.utils import QWEN3_ASR_WER_CONCURRENCY, assert_wer_partitioned
@@ -65,6 +90,33 @@ SEEDTTS_SAMPLE = SampleInput(
     ref_audio="ref.wav",
     target_text="hello world",
 )
+SEEDTTS_EN = BENCHMARKS["tts/seedtts-en"]
+
+
+def options_from_cli(*arguments: str) -> RunOptions:
+    parser = argparse.ArgumentParser()
+    add_run_arguments(parser)
+    return run_options_from_arguments(parser.parse_args(list(arguments)))
+
+
+def check_tts_options(benchmark: Benchmark, options: RunOptions) -> None:
+    """What run() refuses before anything loads: the options the task does not accept, then the combinations its engine cannot run."""
+    refuse_unaccepted_options(benchmark, options)
+    benchmark.task.check(benchmark, options)
+
+
+def config_from_cli(*arguments: str) -> TtsSeedttsBenchmarkConfig:
+    """The engine config of a run's first load, built the way the run command builds it."""
+    options = options_from_cli(*arguments)
+    check_tts_options(SEEDTTS_EN, options)
+    model = options.model or "tts"
+    return tts_config(
+        SEEDTTS_EN,
+        options,
+        model=model,
+        concurrency=speech_points(SEEDTTS_EN, options, model=model)[0][0],
+        output_dir=options.output_dir or Path("results"),
+    )
 
 
 @pytest.mark.parametrize(
@@ -77,71 +129,15 @@ SEEDTTS_SAMPLE = SampleInput(
         ("fishaudio/s2-pro", False),
     ],
 )
-def test_cli_defaults_follow_checkpoint_name(monkeypatch, model, is_auk):
-    monkeypatch.setattr(sys, "argv", ["benchmark", "--model", model])
-    args, profile = tts._parse_args(
-        tts._build_arg_parser()
-    )  # noqa: leading-underscore  # production name
-    config = tts._config_from_args(args)  # noqa: leading-underscore  # production name
-    assert profile.forward_sglang_engine is not is_auk
+def test_cli_defaults_follow_checkpoint_name(model: str, is_auk: bool) -> None:
+    config = config_from_cli("--model", model)
     if is_auk:
         assert config.concurrency == config.warmup == 1
         assert config.seed == 1234
-        assert config.output_dir == "results/auk_seedtts"
     else:
-        assert profile.argument_defaults == {}
-
-
-@pytest.mark.parametrize("model", ["tencent/AuK", "fishaudio/s2-pro"])
-def test_evaluation_releases_tts_server_before_starting_asr(monkeypatch, model):
-    events = []
-    servers = []
-
-    @contextmanager
-    def server(**kwargs):
-        servers.append(kwargs)
-        events.append("start")
-        yield
-        events.append("stop")
-
-    async def generate(config):
-        assert config.port == 18280
-        assert config.max_samples == 2
-        assert config.model == model
-        events.append("generate")
-
-    def transcribe(config, **kwargs):
-        assert kwargs["asr_router_port"] == 18280
-        events.append("transcribe")
-
-    monkeypatch.setattr(
-        sys,
-        "argv",
-        [
-            "benchmark",
-            "--model",
-            model,
-            "--port",
-            "18280",
-            "--max-samples",
-            "2",
-        ],
-    )
-    monkeypatch.setattr(tts, "managed_omni_server", server)
-    monkeypatch.setattr(tts, "benchmark", generate)
-    monkeypatch.setattr(tts, "run_tts_seedtts_transcribe", transcribe)
-    tts.main()
-
-    assert events == ["start", "generate", "stop", "start", "transcribe", "stop"]
-    assert servers[0]["model_path"] == model
-    assert servers[1]["model_path"] != model
-    if model == "tencent/AuK":
-        assert "max_running_requests" not in servers[0]
-        assert "cuda_graph_max_bs" not in servers[0]
-        assert servers[0]["server_config"] is None
-    else:
-        assert servers[0]["max_running_requests"] == 64
-        assert servers[0]["cuda_graph_max_bs"] == 64
+        assert config.concurrency == tts.DEFAULT_TTS_BENCHMARK_CONCURRENCY
+        assert config.warmup is None
+        assert config.seed is None
 
 
 def test_filtered_wer_mean_keeps_exactly_50_percent_and_excludes_failures():
@@ -161,33 +157,23 @@ def test_filtered_wer_mean_keeps_exactly_50_percent_and_excludes_failures():
     assert metrics["skipped"] == 1
 
 
-def test_explicit_cli_overrides_model_profile_defaults(monkeypatch):
-    monkeypatch.setattr(
-        sys,
-        "argv",
-        [
-            "benchmark",
-            "--model",
-            "tencent/AuK",
-            "--max-concurrency",
-            "3",
-            "--warmup",
-            "0",
-            "--seed",
-            "7",
-            "--output-dir",
-            "custom-results",
-            "--server-config",
-            "custom.yaml",
-            "--max-new-tokens",
-            "512",
-        ],
+def test_explicit_cli_overrides_model_profile_defaults() -> None:
+    config = config_from_cli(
+        "--model",
+        "tencent/AuK",
+        "--concurrency",
+        "3",
+        "--warmup",
+        "0",
+        "--seed",
+        "7",
+        "--output-dir",
+        "custom-results",
+        "--serve-config",
+        "custom.yaml",
+        "--max-tokens",
+        "512",
     )
-
-    args, _ = tts._parse_args(
-        tts._build_arg_parser()
-    )  # noqa: leading-underscore  # production name
-    config = tts._config_from_args(args)  # noqa: leading-underscore  # production name
     assert config.concurrency == 3
     assert config.warmup == 0
     assert config.seed == 7
@@ -402,18 +388,10 @@ def test_wer_fanout_preserves_all_twenty_samples_at_long_audio_admission_cap(
     assert asr.DEFAULT_ASR_TRANSCRIBE_CONCURRENCY == 32
 
 
-def config_from_cli(*args: str) -> TtsSeedttsBenchmarkConfig:
-    parser = _build_arg_parser()
-    parsed = parser.parse_args(list(args))
-    _validate_args(parser, parsed)
-    return _config_from_args(parsed)
-
-
 def test_seedtts_benchmark_batch_args_default_to_64() -> None:
     config = config_from_cli()
 
     assert config.max_running_requests == 64
-    assert config.cuda_graph_max_bs == 64
     assert config.max_queued_requests is None
 
     results_config = _build_results_config(
@@ -421,7 +399,6 @@ def test_seedtts_benchmark_batch_args_default_to_64() -> None:
         base_url="http://localhost:8000",
     )
     assert results_config["max_running_requests"] == 64
-    assert results_config["cuda_graph_max_bs"] == 64
     assert results_config["max_queued_requests"] is None
 
 
@@ -429,14 +406,11 @@ def test_seedtts_benchmark_batch_args_are_independent() -> None:
     config = config_from_cli(
         "--max-running-requests",
         "32",
-        "--cuda-graph-max-bs",
-        "128",
         "--max-queued-requests",
         "16",
     )
 
     assert config.max_running_requests == 32
-    assert config.cuda_graph_max_bs == 128
     assert config.max_queued_requests == 16
 
     results_config = _build_results_config(
@@ -444,7 +418,6 @@ def test_seedtts_benchmark_batch_args_are_independent() -> None:
         base_url="http://localhost:8000",
     )
     assert results_config["max_running_requests"] == 32
-    assert results_config["cuda_graph_max_bs"] == 128
     assert results_config["max_queued_requests"] == 16
 
 
@@ -463,20 +436,6 @@ def test_outcome_collection_control_is_preserved_in_results(
     config = config_from_cli(*arguments)
     results_config = _build_results_config(config, base_url="http://localhost:8000")
     assert results_config["collect_stream_outcomes"] is expected
-
-
-def test_seedtts_benchmark_records_quantization() -> None:
-    config = config_from_cli("--quantization", "fp8")
-    assert config.quantization == "fp8"
-    results_config = _build_results_config(config, base_url="http://localhost:8000")
-    assert results_config["quantization"] == "fp8"
-
-
-def test_seedtts_benchmark_quantization_defaults_to_none() -> None:
-    config = config_from_cli()
-    assert config.quantization is None
-    results_config = _build_results_config(config, base_url="http://localhost:8000")
-    assert results_config["quantization"] is None
 
 
 def test_results_config_records_sampling_and_omits_fingerprint() -> None:
@@ -524,17 +483,6 @@ def test_results_config_records_the_resolved_max_new_tokens(
     assert results_config["max_new_tokens"] == max_new_tokens
 
 
-def test_results_config_includes_fingerprint_when_set() -> None:
-    config = config_from_cli()
-    config.environment_fingerprint = {"client": {"git": {}}, "server": {"url": "u"}}
-    results_config = _build_results_config(config, base_url="http://localhost:8000")
-    assert results_config["environment_fingerprint"]["server"]["url"] == "u"
-
-
-def test_parse_concurrencies() -> None:
-    assert _parse_concurrencies("16,32,48,64") == [16, 32, 48, 64]
-
-
 def test_plan_sustained_overshoot() -> None:
     plan = plan_sustained_overshoot(
         max_running_requests=32,
@@ -563,133 +511,318 @@ def make_sample(sample_id: str) -> SampleInput:
 
 def stub_seedtts_benchmark(monkeypatch, run_fn, *, samples=None) -> None:
     monkeypatch.setattr(
-        "benchmarks.eval.benchmark_tts_seedtts.run_tts_seedtts_benchmark",
+        "benchmarks.tasks.tts_seedtts.run_tts_seedtts_benchmark",
         run_fn,
     )
     monkeypatch.setattr(
-        "benchmarks.eval.benchmark_tts_seedtts.print_speed_summary",
+        "benchmarks.tasks.tts_seedtts.print_speed_summary",
         lambda *args, **kwargs: None,
     )
     if samples is not None:
         monkeypatch.setattr(
-            "benchmarks.eval.benchmark_tts_seedtts._load_benchmark_samples",
+            "benchmarks.tasks.tts_seedtts._load_benchmark_samples",
             lambda config: samples,
         )
 
 
 @pytest.mark.parametrize(
-    "argv, needle",
+    "arguments, message",
     [
+        (["--duration", "5"], "a soak, which needs --max-queued-requests"),
         (
             [
-                "--generate-only",
-                "--sustained-overshoot",
-                "--max-running-requests",
-                "32",
-            ],
-            "max-queued-requests",
-        ),
-        (
-            [
-                "--generate-only",
-                "--sustained-overshoot",
+                "--duration",
+                "5",
                 "--max-queued-requests",
                 "16",
-                "--concurrencies",
+                "--concurrency",
                 "16,32",
             ],
-            "cannot be combined",
+            "a soak has no --concurrency or --repeats",
         ),
-        (["--repeats", "3"], "require --generate-only"),
-        (["--generate-only", "--repeats", "0"], "must be positive"),
+        (
+            ["--duration", "5", "--max-queued-requests", "16", "--repeats", "3"],
+            "a soak has no --concurrency or --repeats",
+        ),
+        (["--concurrency", "0"], "it needs --request-rate"),
+        (
+            ["--mixture", "48+16", "--concurrency", "8"],
+            "--mixture sets its own clients",
+        ),
+        (["--mixture", "48+16", "--stream"], "--mixture sets its own clients"),
+        (
+            ["--mixture", "48+16", "--request-rate", "4"],
+            "--mixture sets its own clients",
+        ),
+        (
+            ["--mixture", "48+16", "--arrival-seed", "3"],
+            "--mixture sets its own clients",
+        ),
+        (["--mixture", "48+16", "--warmup", "2"], "--mixture sets its own clients"),
+        (["--inputs", "unique"], "takes no --inputs"),
+        (["--fallback-percentage", "5"], "takes no asr options"),
+        (["--cache", "warm"], "takes no --cache"),
+        (["--language", "en"], "the language is the benchmark id"),
+        (["--profile-events"], "takes no --profile-events"),
     ],
 )
-def test_cli_rejects_invalid_overshoot(
-    capsys: pytest.CaptureFixture[str], argv: list[str], needle: str
+def test_cli_rejects_options_the_tts_engine_cannot_run(
+    arguments: list[str], message: str
 ) -> None:
-    parser = _build_arg_parser()
-    args = parser.parse_args(argv)
-    with pytest.raises(SystemExit) as exc:
-        _validate_args(parser, args)
-    assert exc.value.code == 2
-    assert needle in capsys.readouterr().err
+    with pytest.raises(ValueError, match=re.escape(message)):
+        check_tts_options(SEEDTTS_EN, options_from_cli(*arguments))
+
+
+@pytest.mark.parametrize(
+    "arguments, model, expected",
+    [
+        ([], "tts", [(tts.DEFAULT_TTS_BENCHMARK_CONCURRENCY, None)]),
+        (["--concurrency", "4,8"], "tts", [(4, None), (8, None)]),
+        ([], "tencent/AuK-Flash", [(1, None)]),
+        (["--concurrency", "3"], "tencent/AuK", [(3, None)]),
+        (["--concurrency", "0", "--request-rate", "4"], "tts", [(0, None)]),
+        (
+            ["--mixture", "4+2,0+2", "--duration", "30"],
+            "tts",
+            [
+                (6, MixtureLoad(non_streaming_clients=4, streaming_clients=2)),
+                (2, MixtureLoad(non_streaming_clients=0, streaming_clients=2)),
+            ],
+        ),
+    ],
+)
+def test_speech_points_list_each_concurrency_or_mixture_load(
+    arguments: list[str], model: str, expected: list[tuple[int, MixtureLoad | None]]
+) -> None:
+    options = options_from_cli(*arguments)
+    check_tts_options(SEEDTTS_EN, options)
+    points = speech_points(SEEDTTS_EN, options, model=model)
+    assert [(clients, mixture) for clients, name, mixture in points] == expected
+    assert [name for clients, name, mixture in points] == [
+        f"c{clients}" if mixture is None else mixture.name
+        for clients, mixture in expected
+    ]
+
+
+def test_a_soak_is_one_point_with_no_client_cap() -> None:
+    options = options_from_cli("--duration", "5", "--max-queued-requests", "16")
+    check_tts_options(SEEDTTS_EN, options)
+    assert speech_points(SEEDTTS_EN, options, model="tts") == [(0, "overshoot", None)]
 
 
 @pytest.mark.asyncio
-async def test_concurrency_sweep_writes_per_point_output_dirs(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    "repeats, point_names",
+    [(1, ["c16", "c32"]), (2, ["c16_r1", "c16_r2", "c32_r1", "c32_r2"])],
+)
+async def test_concurrency_loads_write_per_point_output_dirs_and_aggregate_repeats(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    repeats: int,
+    point_names: list[str],
 ) -> None:
     seen_output_dirs: list[str] = []
 
-    async def fake_run(config: TtsSeedttsBenchmarkConfig, **_kwargs) -> dict:
+    async def fake_run(
+        config: TtsSeedttsBenchmarkConfig, *, samples: list[SampleInput]
+    ) -> dict[str, JsonValue]:
         seen_output_dirs.append(config.output_dir)
-        Path(config.output_dir).mkdir(parents=True, exist_ok=True)
-        (Path(config.output_dir) / "speed_results.json").write_text(
-            "{}", encoding="utf-8"
+        return {
+            "summary": {
+                "total_requests": 1,
+                "completed_requests": 1,
+                "failed_requests": 0,
+                "wall_clock_s": 0.25,
+                "latency_p95_s": 3.0 if config.output_dir.endswith("_r2") else 1.0,
+            },
+            "per_request": [{"id": samples[0].sample_id, "is_success": True}],
+        }
+
+    monkeypatch.setattr(tts_benchmark, "run_tts_seedtts_benchmark", fake_run)
+    loads: list[LoadResult] = []
+    records: list[dict[str, JsonValue]] = []
+    await TTS_SEEDTTS_TASK.measure_loads(
+        SEEDTTS_EN,
+        LoadedSamples(
+            samples=[make_sample("s0")],
+            unique_count=1,
+            dataset_id="seedtts",
+            revision=None,
+            language="en",
+        ),
+        options_from_cli("--concurrency", "16,32", "--repeats", str(repeats)),
+        model="tts",
+        output_dir=tmp_path,
+        loads=loads,
+        keep_records=records.extend,
+    )
+
+    expected_dirs = [str(tmp_path / name) for name in point_names]
+    assert seen_output_dirs == expected_dirs
+    assert [load.concurrency for load in loads] == [16, 32]
+    assert [
+        repeat.details["output_dir"] for load in loads for repeat in load.repeats
+    ] == point_names
+    assert loads[0].aggregate["speed.latency_s.p95"] == Stat(
+        mean=float(repeats), min=1.0, max=float(2 * repeats - 1), n=repeats
+    )
+    assert loads[0].aggregate["speed.throughput_rps"].mean == 4.0
+    assert "speed.latency_s.mean" not in loads[0].aggregate
+    assert [(record["concurrency"], record["repeat"]) for record in records] == [
+        (concurrency, repeat)
+        for concurrency in (16, 32)
+        for repeat in range(1, repeats + 1)
+    ]
+
+
+def test_speech_repeat_counts_queue_full_replies_as_rejected(tmp_path: Path) -> None:
+    """A queue-full reply is the server holding its limit, so it is counted apart from a failed request."""
+    result, records = speech_repeat(
+        {
+            "summary": {
+                "total_requests": 3,
+                "completed_requests": 1,
+                "failed_requests": 2,
+                "wall_clock_s": 2.0,
+                "latency_mean_s": 0.4,
+                "latency_p95_s": 0.5,
+                "audio_ttfp_p95_s": 0.05,
+                "rtf_mean": 0.2,
+                "rtf_p95": 0.3,
+                "audio_throughput_s_per_s": 6.0,
+                "gpu_memory_peak_mib": 312,
+            },
+            "per_request": [
+                {"id": "ok", "is_success": True, "error": None},
+                {
+                    "id": "full",
+                    "is_success": False,
+                    "error": f"HTTP 503: {QueueFullError.MESSAGE}",
+                },
+                {"id": "boom", "is_success": False, "error": "HTTP 500: boom"},
+            ],
+        },
+        repeat=2,
+        output_dir=tmp_path,
+    )
+    assert (result.requests, result.scored, result.failed, result.rejected) == (
+        3,
+        1,
+        1,
+        1,
+    )
+    assert result.speed.throughput_rps == 0.5
+    assert result.speed.latency_s == Distribution(mean=0.4, p95=0.5)
+    assert result.speed.first_output_s == Distribution(p95=0.05)
+    assert result.speed.inter_chunk_s is None
+    assert result.speed.rtf == Distribution(mean=0.2, p95=0.3)
+    assert result.speed.rtfx == 6.0
+    assert result.resources["gpu_memory_used_mib"] == {"max": 312}
+    assert result.details["output_dir"] == tmp_path.name
+    assert [(record["repeat"], record["status"]) for record in records] == [
+        (2, "ok"),
+        (2, "rejected"),
+        (2, "failed"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "benchmark_id, error_rate, asr_base_url",
+    [
+        ("tts/seedtts-en", "wer", "http://127.0.0.1:9000"),
+        ("tts/seedtts-zh", "cer", None),
+    ],
+)
+def test_score_adds_the_error_rate_to_the_results_of_a_run(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    benchmark_id: str,
+    error_rate: str,
+    asr_base_url: str | None,
+) -> None:
+    """A clip that generated but could not be transcribed is skipped, so the run no longer reads as fully scored."""
+    point_dir = tmp_path / "c2"
+    point_dir.mkdir()
+    saved_pass: dict[str, JsonValue] = {
+        "summary": {
+            "total_requests": 2,
+            "completed_requests": 2,
+            "failed_requests": 0,
+            "wall_clock_s": 1.0,
+        },
+        "per_request": [
+            {"id": "first", "is_success": True},
+            {"id": "second", "is_success": True},
+        ],
+        "config": {"model": "tts", "meta": "unused", "concurrency": 2},
+    }
+    (point_dir / "speed_results.json").write_text(json.dumps(saved_pass))
+    (point_dir / "generated.json").write_text(
+        json.dumps([{"sample_id": "sample-1", "wav_path": "sample-1.wav"}])
+    )
+    generated = speech_repeat(saved_pass, repeat=1, output_dir=point_dir)[0]
+    write_results(
+        Results(
+            benchmark=benchmark_id,
+            provenance={},
+            options={},
+            inputs=InputCounts(sent=2, unique=2),
+            loads=[aggregate_repeats(2, [generated])],
+        ),
+        tmp_path,
+    )
+    assert read_results(tmp_path).is_complete
+    server_ports: list[int] = []
+    transcribed: list[tuple[str, str, str, int]] = []
+
+    @contextmanager
+    def server(*, model_path: str, port: int, **keywords: object) -> Iterator[None]:
+        assert model_path == "test-asr"
+        server_ports.append(port)
+        yield
+
+    def transcribe(
+        config: TtsSeedttsBenchmarkConfig, *, asr_router_port: int
+    ) -> dict[str, JsonValue]:
+        transcribed.append(
+            (config.output_dir, config.lang, config.asr_model_path, asr_router_port)
         )
         return {
-            "summary": {
-                "completed_requests": 1,
-                "failed_requests": 0,
-                "latency_p95_s": 0.1,
-                "audio_ttfp_p95_s": 0.05,
+            "wer_summary": {
+                "wer_corpus": 0.25,
+                "wer_per_sample_max": 0.5,
+                "wer_below_50_corpus": 0.2,
+                "n_above_50_pct_wer": 0,
+                "evaluated": 1,
             }
         }
 
-    stub_seedtts_benchmark(monkeypatch, fake_run)
+    monkeypatch.setattr(speech, "managed_omni_server", server)
+    monkeypatch.setattr(speech, "run_tts_seedtts_transcribe", transcribe)
+    with pytest.raises(ValueError, match="--asr-base-url must be"):
+        score(tmp_path, metrics=["wer"], asr_base_url="http://10.0.0.1:9000")
 
-    config = config_from_cli("--output-dir", str(tmp_path))
-    payload = await run_tts_concurrency_sweep(config, [16, 32])
-    expected = [str(tmp_path / "c16"), str(tmp_path / "c32")]
-    assert seen_output_dirs == expected
-    assert [row["per_repeat"][0]["output_dir"] for row in payload["rows"]] == expected
-    assert [row["repeats"] for row in payload["rows"]] == [1, 1]
-    assert payload["rows"][0]["latency_p95_s"] == {
-        "mean": 0.1,
-        "min": 0.1,
-        "max": 0.1,
-        "n": 1,
-    }
-    assert (tmp_path / "c16" / "speed_results.json").is_file()
-    assert (tmp_path / "c32" / "speed_results.json").is_file()
-    assert payload["repeats"] == 1
+    scored = score(
+        tmp_path, metrics=["wer"], asr_base_url=asr_base_url, asr_model="test-asr"
+    )
 
-
-@pytest.mark.asyncio
-async def test_concurrency_sweep_repeats_aggregate(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    async def fake_run(config: TtsSeedttsBenchmarkConfig, **_kwargs) -> dict:
-        Path(config.output_dir).mkdir(parents=True, exist_ok=True)
-        latency = 3.0 if config.output_dir.endswith("_r2") else 1.0
-        return {
-            "summary": {
-                "completed_requests": 1,
-                "failed_requests": 0,
-                "latency_p95_s": latency,
-                "throughput_qps": 4.0,
-            }
-        }
-
-    stub_seedtts_benchmark(monkeypatch, fake_run)
-    config = config_from_cli("--output-dir", str(tmp_path), "--generate-only")
-    payload = await run_tts_concurrency_sweep(config, [16], repeats=2)
-    row = payload["rows"][0]
-    assert [item["output_dir"] for item in row["per_repeat"]] == [
-        str(tmp_path / "c16_r1"),
-        str(tmp_path / "c16_r2"),
+    expected_port = 9000 if asr_base_url is not None else server_ports[0]
+    assert server_ports == ([] if asr_base_url is not None else [expected_port])
+    assert transcribed == [
+        (str(point_dir), benchmark_id.rsplit("-", 1)[1], "test-asr", expected_port)
     ]
-    assert row["latency_p95_s"] == {"mean": 2.0, "min": 1.0, "max": 3.0, "n": 2}
-    assert row["throughput_qps"] == {"mean": 4.0, "min": 4.0, "max": 4.0, "n": 2}
-    assert row["latency_mean_s"]["n"] == 0
-    assert [item["repeat"] for item in row["per_repeat"]] == [1, 2]
-
-
-@pytest.mark.asyncio
-async def test_concurrency_sweep_rejects_non_positive_repeats(tmp_path: Path) -> None:
-    config = config_from_cli("--output-dir", str(tmp_path))
-    with pytest.raises(ValueError, match="repeats must be positive"):
-        await run_tts_concurrency_sweep(config, [1], repeats=0)
+    assert scored[0].accuracy == {
+        error_rate: 0.25,
+        "per_sample_max": 0.5,
+        "wer_below_50_corpus": 0.2,
+        "n_above_50_pct_wer": 0,
+    }
+    rewritten = read_results(tmp_path)
+    load = rewritten.loads[0]
+    assert (load.scored, load.skipped) == (1, 1)
+    assert load.aggregate[f"accuracy.{error_rate}"].mean == 0.25
+    assert load.repeats[0].accuracy == scored[0].accuracy
+    assert load.repeats[0].details["wer_summary"]["evaluated"] == 1
 
 
 @pytest.mark.asyncio
@@ -739,14 +872,12 @@ async def test_sustained_overshoot_uses_open_loop_and_unique_output_dir(
         config_from_cli(
             "--output-dir",
             str(tmp_path),
-            "--generate-only",
-            "--sustained-overshoot",
+            "--duration",
+            "1",
             "--max-running-requests",
             "32",
             "--max-queued-requests",
             "16",
-            "--overshoot-duration-s",
-            "1",
             "--request-rate",
             "64",
         )
@@ -866,14 +997,11 @@ async def test_native_server_run_inlines_references_and_samples_its_tree(
                 "tencent/AuK-Flash",
                 "--base-url",
                 f"http://127.0.0.1:{listener.getsockname()[1]}",
-                "--use-existing-server",
-                "--generate-only",
                 "--inline-ref-audio",
                 "--server-pid",
                 str(os.getpid()),
                 "--warmup",
                 "0",
-                "--disable-tqdm",
                 "--output-dir",
                 str(tmp_path / "results"),
             )
@@ -948,128 +1076,18 @@ def test_parse_mixture_loads_rejects_malformed_loads(value: str) -> None:
         parse_mixture_loads(value)
 
 
-@pytest.mark.parametrize(
-    "argv, message",
-    [
-        (
-            ["--mixture", "48+16", "--generate-only", "--concurrencies", "16,32"],
-            "--mixture cannot be combined with --concurrencies",
-        ),
-        (
-            ["--mixture", "48+16", "--concurrency", "8"],
-            "--mixture cannot be combined with --concurrency/--max-concurrency",
-        ),
-        (
-            ["--model", "tencent/AuK", "--mixture", "4+2"],
-            "the model profile sets concurrency and warmup",
-        ),
-        (
-            ["--mixture", "48+16", "--stream"],
-            "--mixture cannot be combined with --stream",
-        ),
-        (
-            ["--mixture", "48+16", "--request-rate", "4"],
-            "--mixture cannot be combined with --request-rate",
-        ),
-        (
-            ["--mixture", "48+16", "--arrival-seed", "3"],
-            "--mixture cannot be combined with --arrival-seed",
-        ),
-        (
-            [
-                "--mixture",
-                "48+16",
-                "--generate-only",
-                "--sustained-overshoot",
-                "--max-queued-requests",
-                "16",
-            ],
-            "--mixture cannot be combined with --sustained-overshoot",
-        ),
-        (
-            ["--mixture", "48+16", "--subtalker-dosample-ratio", "0.5"],
-            "--mixture cannot be combined with --subtalker-dosample-ratio",
-        ),
-        (
-            ["--mixture", "48+16", "--warmup", "2"],
-            "--mixture cannot be combined with --warmup other than 0",
-        ),
-        (
-            ["--mixture", "48+16", "--inline-ref-audio"],
-            "--mixture cannot be combined with --inline-ref-audio",
-        ),
-        (
-            ["--mixture", "48+16", "--server-pid", "123"],
-            "--mixture cannot be combined with --server-pid",
-        ),
-        (
-            ["--mixture", "48+16", "--transcribe-only"],
-            "--mixture cannot be combined with --transcribe-only",
-        ),
-        (
-            ["--mixture", "48+16", "--similarity-only"],
-            "--mixture cannot be combined with --similarity-only",
-        ),
-        (
-            ["--mixture", "48+16", "--utmos-only"],
-            "--mixture cannot be combined with --utmos-only",
-        ),
-        (
-            ["--mixture", "48+16,48+0"],
-            "--mixture with more than one load requires --generate-only",
-        ),
-        (
-            [
-                "--mixture",
-                "48+16",
-                "--max-running-requests",
-                "32",
-                "--max-queued-requests",
-                "16",
-            ],
-            "--mixture above --max-running-requests plus --max-queued-requests "
-            "needs --warmup 0",
-        ),
-        (["--mixture-duration-s", "0"], "--mixture-duration-s must be positive"),
-        (["--mixture-settle-s", "-1"], "--mixture-settle-s must be at least 0"),
-    ],
-)
-def test_cli_rejects_invalid_mixture(
-    capsys: pytest.CaptureFixture[str],
-    monkeypatch: pytest.MonkeyPatch,
-    argv: list[str],
-    message: str,
-) -> None:
-    monkeypatch.setattr(sys, "argv", ["benchmark", *argv])
-    parser = _build_arg_parser()
-    args, _ = _parse_args(parser)
-    with pytest.raises(SystemExit) as exc:
-        _validate_args(parser, args)
-    assert exc.value.code == 2
-    assert message in capsys.readouterr().err
-
-
-def test_cli_accepts_a_mixture_above_capacity_without_warmup(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(
-        sys,
-        "argv",
-        [
-            "benchmark",
-            "--mixture",
-            "48+16",
-            "--max-running-requests",
-            "32",
-            "--max-queued-requests",
-            "16",
-            "--warmup",
-            "0",
-        ],
+def test_cli_accepts_a_mixture_above_capacity_without_warmup() -> None:
+    config = config_from_cli(
+        "--mixture",
+        "48+16",
+        "--max-running-requests",
+        "32",
+        "--max-queued-requests",
+        "16",
+        "--warmup",
+        "0",
     )
-    parser = _build_arg_parser()
-    args, _ = _parse_args(parser)
-    _validate_args(parser, args)
+    assert (config.concurrency, config.warmup) == (64, 0)
 
 
 def test_mixture_config_records_the_load_and_keeps_the_legacy_concurrency() -> None:
@@ -1077,9 +1095,10 @@ def test_mixture_config_records_the_load_and_keeps_the_legacy_concurrency() -> N
     assert legacy.concurrency == tts.DEFAULT_TTS_BENCHMARK_CONCURRENCY
     assert _build_results_config(legacy, base_url="http://h")["mixture"] is None
 
-    single = config_from_cli("--mixture", "48+16")
+    load = MixtureLoad(non_streaming_clients=48, streaming_clients=16)
+    # note (wilsonzheng0327): the mixture sweep sets each point's load on the leg config the same way.
+    single = replace(config_from_cli("--mixture", "48+16"), mixture=load)
     results_config = _build_results_config(single, base_url="http://h")
-    assert single.mixture == MixtureLoad(non_streaming_clients=48, streaming_clients=16)
     assert (results_config["concurrency"], results_config["warmup"]) == (64, 64)
     assert results_config["stream"] is None
     assert results_config["collect_stream_outcomes"] is True
@@ -1089,9 +1108,7 @@ def test_mixture_config_records_the_load_and_keeps_the_legacy_concurrency() -> N
         "settle_s": 10.0,
         "duration_s": 120.0,
     }
-    assert config_from_cli("--mixture", "48+16,48+0", "--generate-only").mixture is None
 
-    load = MixtureLoad(non_streaming_clients=48, streaming_clients=16)
     for warmup, expected_warmup in ((None, 64), (0, 0)):
         direct = TtsSeedttsBenchmarkConfig(
             model="tts", meta="unused", mixture=load, warmup=warmup
@@ -1144,12 +1161,11 @@ async def test_mixture_sweep_writes_per_load_output_dirs(
     config = config_from_cli(
         "--output-dir",
         str(tmp_path),
-        "--generate-only",
         "--mixture",
         "48+16,48+0",
-        "--mixture-settle-s",
+        "--mixture-settle",
         "5",
-        "--mixture-duration-s",
+        "--duration",
         "60",
     )
 
@@ -1297,15 +1313,20 @@ async def test_a_mixture_whose_streams_are_rejected_fails_after_saving(
             output_dir=str(tmp_path),
             concurrency=3,
             warmup=0,
-            mixture=MixtureLoad(non_streaming_clients=2, streaming_clients=1),
             mixture_duration_s=0.2,
             mixture_settle_s=0.05,
         )
-        with pytest.raises(RuntimeError, match=re.escape(f"{tmp_path} (1 failed)")):
-            await tts.benchmark(config)
+        with pytest.raises(
+            tts.MixtureFailedError, match=re.escape(f"{tmp_path / 'ns2_s1'} (1 failed)")
+        ):
+            await tts.run_tts_mixture_sweep(
+                config,
+                [MixtureLoad(non_streaming_clients=2, streaming_clients=1)],
+                repeats=1,
+            )
 
     assert stream_flags.count(True) == 1
-    saved = json.loads((tmp_path / "speed_results.json").read_text())
+    saved = json.loads((tmp_path / "ns2_s1" / "speed_results.json").read_text())
     assert [
         entry["error"]
         for entry in saved["per_request"]
@@ -1370,7 +1391,7 @@ def test_a_later_transcribe_keeps_the_generation_mode_of_the_saved_run(
     expected_mode: str,
     expected_concurrency: int,
 ) -> None:
-    """--transcribe-only after a mixture run used to record non streaming at concurrency 16."""
+    """Scoring after a mixture run used to record non streaming at concurrency 16."""
     (tmp_path / "speed_results.json").write_text(
         json.dumps({"summary": {}, "config": saved_config}), encoding="utf-8"
     )
@@ -1380,7 +1401,7 @@ def test_a_later_transcribe_keeps_the_generation_mode_of_the_saved_run(
     )
 
     tts.run_tts_seedtts_transcribe(
-        config_from_cli("--transcribe-only", "--output-dir", str(tmp_path)),
+        config_from_cli("--output-dir", str(tmp_path)),
         asr_router_port=8000,
     )
 
@@ -1390,91 +1411,12 @@ def test_a_later_transcribe_keeps_the_generation_mode_of_the_saved_run(
 
 
 @pytest.mark.parametrize(
-    "argv, expected_events, expected_points, expected_transcribed",
+    ("sample_ids", "max_samples", "expected_ids"),
     [
-        (
-            ["--mixture", "4+2"],
-            ["start", "generate", "stop", "start", "transcribe", "stop"],
-            [(".", "ns4_s2")],
-            ["ns4_s2"],
-        ),
-        (
-            ["--mixture", "4+2", "--repeats", "2", "--generate-only"],
-            ["start", "generate", "generate", "stop"],
-            [("ns4_s2_r1", "ns4_s2"), ("ns4_s2_r2", "ns4_s2")],
-            [],
-        ),
-        (
-            ["--mixture", "4+2,0+2", "--generate-only"],
-            ["start", "generate", "generate", "stop"],
-            [("ns4_s2", "ns4_s2"), ("ns0_s2", "ns0_s2")],
-            [],
-        ),
-    ],
-)
-def test_main_sends_one_mixture_load_to_wer_and_several_to_the_sweep(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    argv: list[str],
-    expected_events: list[str],
-    expected_points: list[tuple[str, str]],
-    expected_transcribed: list[str],
-) -> None:
-    """One load generates and then scores WER after the TTS server stops, while repeats or several loads run the generate only sweep."""
-    events: list[str] = []
-    generated: list[TtsSeedttsBenchmarkConfig] = []
-    transcribed: list[TtsSeedttsBenchmarkConfig] = []
-
-    @contextmanager
-    def server(**kwargs):
-        events.append("start")
-        yield
-        events.append("stop")
-
-    async def generate(config: TtsSeedttsBenchmarkConfig, **kwargs) -> dict:
-        events.append("generate")
-        generated.append(config)
-        classes = list(config.mixture.clients_by_class)
-        return {
-            "summary": {"failed_requests": 0},
-            "summary_by_class": {request_class: {} for request_class in classes},
-            "mixture": {
-                "outside_window_failed_requests": {
-                    request_class: 0 for request_class in classes
-                }
-            },
-        }
-
-    def transcribe(config: TtsSeedttsBenchmarkConfig, **kwargs) -> None:
-        events.append("transcribe")
-        transcribed.append(config)
-
-    monkeypatch.setattr(
-        sys, "argv", ["benchmark", "--output-dir", str(tmp_path), *argv]
-    )
-    monkeypatch.setattr(tts, "managed_omni_server", server)
-    monkeypatch.setattr(tts, "run_tts_seedtts_benchmark", generate)
-    monkeypatch.setattr(tts, "run_tts_seedtts_transcribe", transcribe)
-    monkeypatch.setattr(tts, "print_mixture_summary", lambda *args, **kwargs: None)
-    tts.main()
-
-    points = [
-        (Path(point.output_dir).relative_to(tmp_path).as_posix(), point.mixture.name)
-        for point in generated
-    ]
-    assert events == expected_events
-    assert points == expected_points
-    assert [config.mixture.name for config in transcribed] == expected_transcribed
-    assert (tmp_path / "mixture_sweep.json").is_file() == (not expected_transcribed)
-
-
-@pytest.mark.parametrize(
-    ("sample_ids", "extra_argv", "expected_ids"),
-    [
-        (("row0#n0", "row1#s0", "row0#n2"), (), ("row0#n0", "row1#s0", "row0#n2")),
+        (("row0#n0", "row1#s0", "row0#n2"), None, ("row0#n0", "row1#s0", "row0#n2")),
         (
             ("row2#s0", "row0#n0", "row1#s1", "row0#n3"),
-            ("--max-samples", "2"),
+            2,
             ("row0#n0", "row1#s1", "row0#n3"),
         ),
     ],
@@ -1483,10 +1425,10 @@ def test_similarity_after_a_mixture_run_scores_each_repeat_against_its_row(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     sample_ids: tuple[str, ...],
-    extra_argv: tuple[str, ...],
+    max_samples: int | None,
     expected_ids: tuple[str, ...],
 ) -> None:
-    """--similarity-only on a mixture output used to skip every suffixed id, and --max-samples kept the first completions instead of the selected rows."""
+    """Similarity on a mixture output used to skip every suffixed id, and --max-samples kept the first completions instead of the selected rows."""
     reference_paths = {
         name: tmp_path / f"{name}.ref.wav" for name in ("row0", "row1", "row2")
     }
@@ -1528,19 +1470,36 @@ def test_similarity_after_a_mixture_run_scores_each_repeat_against_its_row(
     monkeypatch.setattr(
         "benchmarks.tasks.tts.WavLMSpeakerSimilarity", FakeSpeakerSimilarity
     )
-    config = config_from_cli(
-        "--similarity-only",
-        "--output-dir",
-        str(tmp_path),
-        "--device",
-        "cpu",
-        *extra_argv,
+    (tmp_path / "speed_results.json").write_text(
+        json.dumps(
+            {
+                "summary": {
+                    "total_requests": len(sample_ids),
+                    "completed_requests": len(sample_ids),
+                    "failed_requests": 0,
+                },
+                "per_request": [],
+                "config": {"model": "tts", "meta": "unused"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="--benchmark"):
+        score(tmp_path, metrics=["similarity"], device="cpu")
+
+    scored = score(
+        tmp_path,
+        metrics=["similarity"],
+        device="cpu",
+        benchmark_id="tts/seedtts-en",
+        max_samples=max_samples,
     )
 
-    result = tts.run_seedtts_similarity(config)
-
-    assert result["summary"]["evaluated"] == len(expected_ids)
-    assert result["summary"]["total_samples"] == len(expected_ids)
+    summary = scored[0].details["similarity_summary"]
+    assert scored[0].accuracy == {"speaker_similarity": 0.5}
+    assert summary["evaluated"] == len(expected_ids)
+    assert summary["total_samples"] == len(expected_ids)
+    assert not (tmp_path / "results.json").exists()
     assert sorted(scored_pairs) == sorted(
         (
             str(reference_paths[sample_id.rsplit("#", 1)[0]]),
@@ -1548,3 +1507,125 @@ def test_similarity_after_a_mixture_run_scores_each_repeat_against_its_row(
         )
         for sample_id in expected_ids
     )
+
+
+def write_saved_pass(
+    directory: Path, *, config: dict[str, JsonValue], extra: dict[str, JsonValue]
+) -> dict[str, JsonValue]:
+    """One generated pass on disk, as the engine leaves it for score."""
+    directory.mkdir()
+    saved_pass: dict[str, JsonValue] = {
+        "summary": {
+            "total_requests": 2,
+            "completed_requests": 2,
+            "failed_requests": 0,
+            "wall_clock_s": 1.0,
+        },
+        "per_request": [
+            {"id": "first", "is_success": True},
+            {"id": "second", "is_success": True},
+        ],
+        "config": {"model": "tts", "meta": "unused", **config},
+        **extra,
+    }
+    (directory / "speed_results.json").write_text(json.dumps(saved_pass))
+    (directory / "generated.json").write_text(
+        json.dumps([{"sample_id": "sample-1", "wav_path": "sample-1.wav"}])
+    )
+    return saved_pass
+
+
+def test_score_rebuilds_the_settings_a_pass_was_generated_with(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """wer_results.json records the generation settings, so score must read them from the pass and not fall back to defaults; a mixture's window counts stay as they were, and nothing transcribed is no error rate."""
+    saved_pass = write_saved_pass(
+        tmp_path / "ns1_s1",
+        config={
+            "concurrency": None,
+            "stream": None,
+            "seed": 7,
+            "max_new_tokens": 512,
+            "voice": "calm",
+            "sample_offset": 100,
+            "max_samples": 50,
+            "response_format": "pcm",
+            "mixture": {"non_streaming_clients": 1, "streaming_clients": 1},
+        },
+        extra={"mixture": {"load": "ns1_s1"}},
+    )
+    generated = speech_repeat(saved_pass, repeat=1, output_dir=tmp_path / "ns1_s1")[0]
+    write_results(
+        Results(
+            benchmark="tts/seedtts-en",
+            provenance={},
+            options={},
+            inputs=InputCounts(sent=2, unique=2),
+            loads=[aggregate_repeats(2, [generated])],
+        ),
+        tmp_path,
+    )
+    seen: list[TtsSeedttsBenchmarkConfig] = []
+
+    def transcribe(
+        config: TtsSeedttsBenchmarkConfig, *, asr_router_port: int
+    ) -> dict[str, JsonValue]:
+        seen.append(config)
+        return {
+            "wer_summary": {
+                "wer_corpus": 0.0,
+                "wer_per_sample_max": 0.0,
+                "wer_below_50_corpus": 0.0,
+                "n_above_50_pct_wer": 0,
+                "evaluated": 0,
+            }
+        }
+
+    monkeypatch.setattr(speech, "run_tts_seedtts_transcribe", transcribe)
+    [repeat] = score(tmp_path, metrics=["wer"], asr_base_url="http://127.0.0.1:9000")
+    [config] = seen
+    assert (config.seed, config.max_new_tokens, config.voice) == (7, 512, "calm")
+    assert (config.response_format, config.sample_offset) == ("pcm", 100)
+    assert (config.max_samples, config.concurrency, config.stream) == (None, 0, False)
+    assert config.output_dir == str(tmp_path / "ns1_s1")
+    assert (repeat.scored, repeat.skipped) == (2, 0)
+    assert repeat.accuracy["wer"] is None
+    assert read_results(tmp_path).loads[0].repeats[0].details["wer_summary"]
+
+
+def test_a_soak_is_complete_when_every_request_was_served_or_rejected() -> None:
+    """A soak offers more than the server admits, so its rejections must not fail the run; anywhere else they do."""
+    rejected = speech_repeat(
+        {
+            "summary": {
+                "total_requests": 2,
+                "completed_requests": 1,
+                "failed_requests": 1,
+                "wall_clock_s": 1.0,
+            },
+            "per_request": [
+                {"id": "first", "is_success": True},
+                {
+                    "id": "second",
+                    "is_success": False,
+                    "error": QueueFullError.MESSAGE,
+                },
+            ],
+            "config": {},
+        },
+        repeat=1,
+        output_dir=Path("overshoot"),
+    )[0]
+    assert (rejected.failed, rejected.rejected) == (0, 1)
+
+    def results(options: dict[str, JsonValue]) -> Results:
+        return Results(
+            benchmark="tts/seedtts-en",
+            provenance={},
+            options=options,
+            inputs=InputCounts(sent=2, unique=2),
+            loads=[aggregate_repeats(0, [rejected])],
+        )
+
+    assert results({"duration_s": 5.0, "tts": {"mixture": None}}).is_complete
+    assert not results({"duration_s": None, "tts": {"mixture": None}}).is_complete

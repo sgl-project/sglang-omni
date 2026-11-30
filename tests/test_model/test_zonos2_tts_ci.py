@@ -25,13 +25,13 @@ import pytest
 
 from benchmarks.benchmarker.utils import managed_omni_server
 from benchmarks.dataset.prepare import DATASETS, download_dataset
-from benchmarks.eval.benchmark_tts_seedtts import (
+from benchmarks.metrics.performance import print_speed_summary
+from benchmarks.metrics.wer import print_wer_summary
+from benchmarks.tasks.tts_seedtts import (
     TtsSeedttsBenchmarkConfig,
     run_tts_seedtts_benchmark,
     run_tts_seedtts_transcribe,
 )
-from benchmarks.metrics.performance import print_speed_summary
-from benchmarks.metrics.wer import print_wer_summary
 from tests.test_model.omni_router_utils import (
     ManagedRouterHandle,
     find_available_port_range,
