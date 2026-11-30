@@ -336,22 +336,21 @@ def patched_spawn_env(
             **worker_process_env,
         }
     )
+    on_cpu = current_platform.is_cpu()
     bound_cpus = (
         current_platform.get_process_cpu_mask(
             {**os.environ, **env_default_updates, **worker_process_env}
         )
-        if current_platform.is_cpu()
+        if on_cpu
         else None
     )
-    on_cpu = current_platform.is_cpu()
     launcher_cpus = os.sched_getaffinity(0) if on_cpu else set()
     caps = []
     for cpus in (spec.cpu_affinity, bound_cpus):
         if cpus:
             # The spawn narrows to the planned CPUs the launcher may use, and starts unbound when none are.
-            caps.append(
-                len(set(cpus) & launcher_cpus or launcher_cpus) if on_cpu else len(cpus)
-            )
+            usable = (set(cpus) & launcher_cpus) or launcher_cpus
+            caps.append(len(usable) if on_cpu else len(cpus))
     if on_cpu and spec.cpu_threads is not None:
         caps.append(spec.cpu_threads)
     thread_cap = min(caps) if caps else None
