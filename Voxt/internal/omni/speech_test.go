@@ -495,6 +495,57 @@ func TestWhisperSpeechOnlyAndPreview(t *testing.T) {
 			t.Fatalf("speech stream events %+v", evs2)
 		}
 	})
+
+	t.Run("KeepSilence bypasses Whisper SpeechOnly gate", func(t *testing.T) {
+		f, a := whisperWithVAD(t, omnitest.Opts{Text: "raw"})
+		res, err := a.Transcribe(context.Background(), asr.FileRequest{
+			Audio: silence(2 * time.Second), Format: "pcm", SampleRate: sampleRate, KeepSilence: true,
+		})
+		if err != nil || res.Text != "raw" || len(f.records("final")) != 1 {
+			t.Fatalf("KeepSilence transcribe: %q, %v, finals %+v", res.Text, err, f.records("final"))
+		}
+		st, err := a.Open(context.Background(), asr.StreamRequest{SampleRate: sampleRate, KeepSilence: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		sendAll(t, st, silence(2*time.Second))
+		if err := st.Finish(); err != nil {
+			t.Fatal(err)
+		}
+		evs := drain(t, st)
+		if last := evs[len(evs)-1]; last.Kind != asr.EventFinal || last.Text != "raw" {
+			t.Fatalf("KeepSilence stream events %+v", evs)
+		}
+	})
+}
+
+func TestSpeechSegmentsFromChunks(t *testing.T) {
+	vt := VADTuning{MinSpeech: 250 * time.Millisecond, MinSilence: 100 * time.Millisecond, SpeechPad: 30 * time.Millisecond, Chunk: 512}
+	// 120 chunks (~3.84 s): short 2-chunk blip (64 ms < MinSpeech), then
+	// 12-chunk speech + 2-chunk gap (64 ms < MinSilence) + 12-chunk speech,
+	// then 20-chunk pause (640 ms) + 12-chunk speech.
+	speech := make([]bool, 120)
+	for i := 2; i < 4; i++ {
+		speech[i] = true
+	}
+	for i := 20; i < 32; i++ {
+		speech[i] = true
+	}
+	for i := 34; i < 46; i++ {
+		speech[i] = true
+	}
+	for i := 66; i < 78; i++ {
+		speech[i] = true
+	}
+	segs := speechSegmentsFromChunks(speech, 512, 0, 120*512, vt)
+	if len(segs) != 2 {
+		t.Fatalf("want 2 segments (blip dropped, short gap merged), got %+v", segs)
+	}
+	// Tail starting at chunk 50 sees only the second speech segment in tail-relative samples.
+	tailSegs := speechSegmentsFromChunks(speech, 512, 50*512, 120*512, vt)
+	if len(tailSegs) != 1 || tailSegs[0].Start >= 16*512 || tailSegs[0].End <= 28*512 {
+		t.Fatalf("tail segments = %+v", tailSegs)
+	}
 }
 
 type fakePauseVAD struct {

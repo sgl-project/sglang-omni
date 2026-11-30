@@ -134,8 +134,23 @@ func (a *ASR) Caps() asr.Caps {
 	return asr.Caps{Stream: true, File: true, Prompt: context, Hints: context}
 }
 
+// withoutSpeechOnly returns a shallow copy with SpeechOnly turned off so a
+// caller that explicitly disabled voice activity gating sends audio whole.
+func (a *ASR) withoutSpeechOnly() *ASR {
+	if !a.spec.ASR.SpeechOnly {
+		return a
+	}
+	c := *a
+	c.spec = a.spec.clone()
+	c.spec.ASR.SpeechOnly = false
+	return &c
+}
+
 // Transcribe is a Final over a whole recording.
 func (a *ASR) Transcribe(ctx context.Context, req asr.FileRequest) (asr.Result, error) {
+	if req.KeepSilence {
+		a = a.withoutSpeechOnly()
+	}
 	pcm, err := filePCM(req)
 	if err != nil {
 		return asr.Result{}, err
@@ -169,7 +184,7 @@ func (a *ASR) Diarize(ctx context.Context, req asr.FileRequest) (asr.Result, err
 	}
 	defer l.release()
 	start := time.Now()
-	if a.noSpeech(ctx, pcm) {
+	if !req.KeepSilence && a.noSpeech(ctx, pcm) {
 		return asr.Result{Duration: asr.Duration(pcm, sampleRate), Model: a.spec.ID, Latency: time.Since(start)}, nil
 	}
 	b := a.spec.ASR.contextBias(req.Hints, req.Prompt)
@@ -359,6 +374,14 @@ func (a *ASR) transcribeWhisperBatch(ctx context.Context, l *lease, req finalReq
 func (a *ASR) Open(ctx context.Context, req asr.StreamRequest) (asr.Stream, error) {
 	if req.SampleRate != 0 && req.SampleRate != sampleRate {
 		return nil, &asr.Error{Kind: asr.KindAudio, Provider: Provider, Detail: fmt.Sprintf("audio must be 16 kHz, not %d Hz", req.SampleRate)}
+	}
+	if req.KeepSilence {
+		a = a.withoutSpeechOnly()
+	}
+	if a.spec.ASR.SpeechOnly && a.vad != nil {
+		// Start Silero in parallel with the ASR server so live gating does not
+		// pay a sequential cold start after the speech model loads.
+		a.vad.Warm()
 	}
 	l, err := a.rt.acquire(ctx, a.spec, a.dir, a.draft)
 	if err != nil {

@@ -149,11 +149,7 @@ func openLive(ctx context.Context, a *ASR, l *lease, req asr.StreamRequest) (*li
 		idle: make(chan struct{}, 1), lastRecv: time.Now()}
 	if conn != nil {
 		if a.spec.ASR.SpeechOnly && a.vad != nil {
-			ms, err := a.vad.Open(sctx)
-			if err != nil {
-				a.rt.logf("warning", "%s: opening voice activity stream for live preview: %v", a.spec.ID, err)
-			}
-			s.cut = newPauseCutWithModel(ms)
+			s.cut = newPauseCut()
 		}
 		go s.write()
 		go s.read()
@@ -288,6 +284,7 @@ func (s *live) write() {
 		}
 		close(s.writeDone)
 	}()
+	vadOpened := false
 	for {
 		select {
 		case msg, ok := <-s.out:
@@ -304,6 +301,16 @@ func (s *live) write() {
 				n = audioBytes(raw)
 				previewed = n
 			} else {
+				if !vadOpened && s.a.vad != nil {
+					vadOpened = true
+					if ms, err := s.a.vad.Open(s.ctx); err != nil {
+						if s.ctx.Err() == nil {
+							s.a.rt.logf("warning", "%s: opening voice activity stream for live preview: %v", s.a.spec.ID, err)
+						}
+					} else {
+						s.cut.setModel(ms)
+					}
+				}
 				n = len(msg.pcm)
 				out, dropped := s.cut.push(msg.pcm)
 				previewed = dropped + len(out)

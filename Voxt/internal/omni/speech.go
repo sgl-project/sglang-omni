@@ -54,18 +54,19 @@ func (a *ASR) speechOnlyTimed(ctx context.Context, requestID uint64, pcm []byte)
 // realtime socket: the server decodes fixed windows, and one without speech
 // comes back as words. With a Silero ModelStream it uses neural speech
 // probabilities (falling back to vad.Detector on error or when nil). It passes
-// the speech, PreRollMS before it and GapKeepMS/2 after it. push is called on
-// one goroutine only; close is safe concurrently.
+// the speech, PreRollMS before it and GapKeepMS/2 after it. push and setModel
+// are called on the writer goroutine only; close is safe concurrently.
 type pauseCut struct {
 	d             *vad.Detector
-	ms            vad.ModelStream // immutable after construction; closed via closeOnce
-	modelBroken   bool            // writer goroutine only
-	modelSpeaking bool            // writer goroutine only
-	closeOnce     sync.Once
-	keep          int    // bytes passed after the speech
-	preRoll       int    // bytes
-	after         int    // bytes passed since the speech
-	held          []byte // the latest pre-roll while it drops
+	mu            sync.Mutex
+	ms            vad.ModelStream
+	closed        bool
+	modelBroken   bool // writer goroutine only
+	modelSpeaking bool // writer goroutine only
+	keep          int  // bytes passed after the speech
+	preRoll       int  // bytes
+	after         int  // bytes passed since the speech
+	held          []byte
 }
 
 func newPauseCut() *pauseCut {
@@ -79,24 +80,44 @@ func newPauseCutWithModel(ms vad.ModelStream) *pauseCut {
 	return &pauseCut{d: vad.NewDetector(sampleRate, p), ms: ms, keep: keep, preRoll: bytesOf(p.PreRollMS), after: keep}
 }
 
+func (c *pauseCut) setModel(ms vad.ModelStream) {
+	if ms == nil {
+		return
+	}
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		ms.Close()
+		return
+	}
+	c.ms = ms
+	c.mu.Unlock()
+}
+
 func (c *pauseCut) close() {
-	c.closeOnce.Do(func() {
-		if c.ms != nil {
-			c.ms.Close()
-		}
-	})
+	c.mu.Lock()
+	c.closed = true
+	ms := c.ms
+	c.ms = nil
+	c.mu.Unlock()
+	if ms != nil {
+		ms.Close()
+	}
 }
 
 func (c *pauseCut) frameSpeaking(frame []byte) bool {
 	c.d.Write(frame)
-	if c.ms != nil && !c.modelBroken {
-		probs, err := c.ms.Feed(frame)
+	c.mu.Lock()
+	ms := c.ms
+	c.mu.Unlock()
+	if ms != nil && !c.modelBroken {
+		probs, err := ms.Feed(frame)
 		if err != nil {
 			c.modelBroken = true
 			c.close()
 		} else {
 			if len(probs) > 0 {
-				thr := c.ms.Threshold()
+				thr := ms.Threshold()
 				c.modelSpeaking = false
 				for _, p := range probs {
 					if p >= thr {
