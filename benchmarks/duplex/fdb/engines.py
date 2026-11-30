@@ -82,7 +82,7 @@ ENGINES: dict[EngineName, Engine] = {
         model_id="penguinfish1688/dialogue-to-duplex",
         model_revision="0237f21b29d2a762750ddee08e37ec4fe8e00473",
         record_profile="qwen3-omni-d2-80ms",
-        launch_config="examples/qwen3_omni_d2/fdb_h200.yaml",
+        launch_config="benchmarks/duplex/fdb/qwen3_omni_d2.yaml",
         # note (cuzmi): the server resolves the release and the Qwen3-Omni
         # revision its manifest pins, so the cache is filled before generate.
         hf_model_ids=(),
