@@ -196,6 +196,25 @@ class MiniCPMOCode2Wav(nn.Module):
                 )
         else:
             pass
+        if enable_dit_torch_compile and enable_hift_torch_compile:
+            # note: with both compile switches on, the compiled DiT blocks feed the
+            # streaming chunk shapes to the compiled HiFT body as distinct mel
+            # signatures - steady 25-token windows, turn-final windows that also
+            # decode the lookahead, and the ragged fills a forced flush produces in
+            # between - and every new frame count costs a dynamo guard entry until
+            # the dimension is promoted to dynamic. The default cache limit of 8 is
+            # exhausted by that promotion sequence, which a fullgraph compile turns
+            # into a hard failure at the first ragged chunk. Eight times the default
+            # leaves headroom over the streaming shapes while still bounding runaway
+            # recompilation in a hard failure. The raise is process-wide and applies
+            # to every compiled function in this process, not only the speech stage;
+            # the single-compile paths never reach the default limit. torch.compile
+            # above has already loaded torch._dynamo.
+            torch._dynamo.config.cache_size_limit = max(
+                torch._dynamo.config.cache_size_limit, 64
+            )
+        else:
+            pass
         if enable_hift_torch_compile:
             hift = self.token2wav.hift
             # note (0xtoward): STFT and iSTFT stay eager; the real-valued body compiles.
