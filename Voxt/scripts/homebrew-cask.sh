@@ -29,8 +29,8 @@ name="${name#\*}"
 [[ "$name" == "$dmg" ]] || fail "$file is for '$name', not $dmg"
 [[ "$sha256" == "$digest" ]] || fail "$file says $sha256 but GitHub has '$digest' for $dmg"
 
-# auto_updates: Voxt installs its own updates (update-darwin-arm64.json), so
-# brew upgrade leaves an installed Voxt alone unless asked with --greedy.
+# auto_updates: Voxt installs its own updates (update-darwin-arm64.json), but
+# brew upgrade still replaces an older app bundle without --greedy.
 # The zap list is Voxt's own data; the speech models in Application
 # Support/SGLang Omni are shared with other apps and stay.
 cat <<CASK

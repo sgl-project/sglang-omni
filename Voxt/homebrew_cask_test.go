@@ -87,6 +87,51 @@ func TestHomebrewCaskRefusesWhatIsNotTheRelease(t *testing.T) {
 	}
 }
 
+func TestHomebrewAutoUpdatesDocumentation(t *testing.T) {
+	for _, test := range []struct {
+		name, path, old, want string
+	}{
+		{
+			name: "English release note",
+			path: "CHANGELOG.md",
+			old:  "`brew upgrade` leaves it alone unless you pass `--greedy`",
+			want: "the installed app bundle is older than the cask, `brew upgrade` upgrades it without `--greedy`",
+		},
+		{
+			name: "Chinese release note",
+			path: "CHANGELOG.md",
+			old:  "`brew upgrade` 不会动它，除非加 `--greedy`",
+			want: "已安装的 App 版本低于 cask 版本时，`brew upgrade` 不加 `--greedy` 也会升级它",
+		},
+		{
+			name: "tap README",
+			path: "release/homebrew-tap/README.md",
+			old:  "`brew upgrade` leaves it alone unless you pass `--greedy`",
+			want: "the installed app bundle is older than the cask, `brew upgrade` upgrades it without `--greedy`",
+		},
+		{
+			name: "cask script comment",
+			path: "scripts/homebrew-cask.sh",
+			old:  "brew upgrade leaves an installed Voxt alone unless asked with --greedy.",
+			want: "brew upgrade still replaces an older app bundle without --greedy.",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			data, err := os.ReadFile(test.path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			text := string(data)
+			if strings.Contains(text, test.old) {
+				t.Errorf("%s still claims non-greedy upgrades never replace Voxt", test.path)
+			}
+			if !strings.Contains(text, test.want) {
+				t.Errorf("%s does not describe the bundle-version-aware upgrade behavior", test.path)
+			}
+		})
+	}
+}
+
 func TestHomebrewTapBumpsToStableReleases(t *testing.T) {
 	data, err := os.ReadFile("release/homebrew-tap/.github/workflows/bump.yml")
 	if err != nil {

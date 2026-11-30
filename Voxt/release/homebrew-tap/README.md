@@ -8,7 +8,7 @@ brew tap zhaochenyang20/voxt https://github.com/zhaochenyang20/voxt && brew inst
 
 `brew tap` comes first because this repository's name has no `homebrew-` prefix. Later `brew upgrade` and `brew update` need nothing more.
 
-Voxt updates itself after it is installed, so `brew upgrade` leaves it alone unless you pass `--greedy`.
+Voxt updates itself after it is installed. If the installed app bundle is older than the cask, `brew upgrade` upgrades it without `--greedy`.
 
 ## How this tap is kept current
 
