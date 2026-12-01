@@ -1965,6 +1965,20 @@ A Session delivers reply audio in real time. For every node of the Session that 
 
 A node's `turn.done` leaves once the wall clock reaches the end of the turn's audio, when the client has played it, and not when its last audio left. When the Session releases a node's `turn.done`, it delivers it to the nodes reading it and returns it to the node itself as a `control`, so a node can keep its reply open, and interruptible, until the client has played the reply's audio: a user who starts speaking during its last `max_output_lead_ms` still interrupts it. A `turn.interrupted` the node publishes, or an `interrupt` control naming a turn, drops what the Session still holds of that turn, its `turn.done` included. Held audio counts against the Session's `max_output_bytes`. A `reply.progress` reaches the client only from a node that publishes `session` and whose `session` no node reads, the end of the route that builds the progress: with an aligner reading the speech node's `session`, the client hears the aligner's progress and not the speech node's, and without one it hears none.
 
+(plugin-formats)=
+
+**Adding a plugin format**
+
+A new kind of output, such as an image asset, motion frames, video frames or robot events, needs no change to the framework: a format is a string constant defined in the model package that produces it, with a one-line comment on its payload, and `sglang_omni/proto/streams.py` keeps only the formats the framework or the realtime projection interprets.
+
+A node declares the formats it publishes beyond its audio as `PluginPort(modality, format, params)` values in the `plugin_output` of its `SessionPorts`, such as `PluginPort("motion", "smplx_motion", {"fps": 25})`; a stage-route node's are those of its `StageGroup.ports`, and a node of a `kind` declares none. The framework does not read `params`: they tell a client how to render the format. The pipeline's `session_ports()` lists, once each, the ports whose format their node publishes; a port its node does not publish reaches neither the graph nor the client.
+
+The node stamps a plugin stream's chunks on the Session input timeline, as such a stream, body motion or avatar video, also runs while the user speaks. A graph lists the published streams as `(node, format)` in `plugin_streams`; a `shared_timeline` graph keeps their `t_start_ms` and moves no clock by them, so a reply's start neither shifts them nor waits for them and `turn.done` never waits for them. A chunk carries the turn of the reply it shows, or none while the node listens; once a turn's interrupt reaches the node on a control edge, the Session drops the turn's chunks the node still publishes.
+
+`/v1/session` forwards every published chunk as it is. `/v1/realtime` projects a chunk of a plugin output port as `{"type": "sglang.output_chunk", "response_id": str | null, "modality", "format", "t_start_ms", "duration_ms", "payload": <JSON>}`, with a bytes payload in `"payload_b64"` instead of `"payload"`; `response_id` is that of the reply of the chunk's turn, and the chunks of a cancelled reply are dropped. A published format with neither a projection nor a port fails the session. A Session with plugin ports lists them as `{"modality", "format", "params"}` under `plugin_output_ports`, in `session.sglang.granted` of `session.updated` and at the top level of the capabilities response; a Session without any sends no such key.
+
+The playground pages draw a format once `registerPluginRenderer(format, render)` in `playground/realtime/frontend/orb/session.js` or `playground/cascade/frontend/orb/session.js` names it; an unregistered format is logged once to the console and dropped. `tests/unit_test/serve/test_realtime_plugin_ports.py` exercises a fake format on CPU.
+
 (session-api)=
 
 **Session API**

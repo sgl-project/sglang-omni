@@ -36,6 +36,12 @@ class AudioFormat(TypedDict):
     rate: int
 
 
+class PluginPortDict(TypedDict):
+    modality: str
+    format: str
+    params: dict[str, object]
+
+
 class ImageFormat(TypedDict):
     types: list[str]
     max_bytes: int
@@ -183,6 +189,7 @@ class GrantedCapabilities(TypedDict, total=False):
     supports_sampling_updates: bool
     skips_screen_blocks: bool
     voices: list[str]
+    plugin_output_ports: list[PluginPortDict]
     limits: dict[str, int | float]
     rejections: list[Rejection]
 
