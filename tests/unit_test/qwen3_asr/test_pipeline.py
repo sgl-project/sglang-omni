@@ -28,6 +28,10 @@ from sglang_omni.models.qwen3_asr.config import Qwen3ASRPipelineConfig
 from sglang_omni.models.qwen3_asr.engine_builder import Qwen3ASREngineBuilder
 from sglang_omni.models.qwen3_asr.stages import create_sglang_qwen3_asr_executor
 from sglang_omni.models.registry import PIPELINE_CONFIG_REGISTRY
+from sglang_omni.platforms.cpu import CPUOmniPlatform
+from sglang_omni.platforms.cuda import CUDAOmniPlatform
+from sglang_omni.platforms.interface import OmniPlatform
+from sglang_omni.platforms.xpu import XPUOmniPlatform
 from sglang_omni.scheduling.bootstrap import InfrastructureOptions
 from sglang_omni.scheduling.generation_batch_policy import (
     CudaGraphBackend,
@@ -114,13 +118,15 @@ def make_engine_builder(
     mm_attention_backend: str | None = None,
     context_length: int = 1636,
     enable_async_decode: bool = True,
+    async_decode_min_batch_size: int | None = 2,
+    prefill_coalesce_after_builds_during_decode: bool | None = True,
 ) -> qwen3_asr_builder.Qwen3ASREngineBuilder:
     builder = qwen3_asr_builder.Qwen3ASREngineBuilder(
         max_running_requests=64,
         max_new_tokens=128,
         enable_async_decode=enable_async_decode,
         enable_plain_fallback=False,
-        async_decode_min_batch_size=2,
+        async_decode_min_batch_size=async_decode_min_batch_size,
         mem_fraction_static=None,
         mm_embedding_cache_size_bytes=0,
         enable_torch_compile=False,
@@ -132,7 +138,7 @@ def make_engine_builder(
         prefill_coalesce_wait_ms=24.0,
         prefill_coalesce_when_idle=True,
         prefill_coalesce_requires_pending_builds=True,
-        prefill_coalesce_after_builds_during_decode=True,
+        prefill_coalesce_after_builds_during_decode=prefill_coalesce_after_builds_during_decode,
         stream_emit_interval_s=0.05,
     )
     builder.context_length = context_length
@@ -464,7 +470,7 @@ def test_qwen3_asr_config_uses_batched_stage_with_64_running_requests() -> None:
     assert stage.factory.prefill_coalesce_wait_ms == 40
     assert stage.factory.prefill_coalesce_when_idle is True
     assert stage.factory.prefill_coalesce_requires_pending_builds is True
-    assert stage.factory.prefill_coalesce_after_builds_during_decode is True
+    assert stage.factory.prefill_coalesce_after_builds_during_decode is None
     assert stage.factory.enable_pre_lm_encoder is True
     assert stage.factory.pre_lm_cache_max_entries == 4096
     assert stage.factory.pre_lm_cache_size_bytes == 2 * 1024**3
@@ -522,6 +528,8 @@ def patch_engine_dependencies(
         "resolve_device_spec",
         lambda device, gpu_id: f"cuda:{gpu_id or 0}",
     )
+    # The scheduler SGLang would build reserves two verify widths of the block-8 test draft.
+    monkeypatch.setattr(qwen3_asr_builder, "get_alloc_reserve_per_decode", lambda: 16)
 
     monkeypatch.setattr(
         qwen3_asr_builder.AutoTokenizer,
@@ -781,7 +789,7 @@ def write_dflash_checkpoint(directory: Path, *, non_causal: bool) -> None:
 def test_qwen3_asr_dflash_build_overlaps_by_default_and_cleans_resources(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, non_causal: bool, platform: str
 ) -> None:
-    """DFlash must run speculative overlap by default and release its temporary checkpoint after both successful and failed builds."""
+    """DFlash must run speculative overlap by default, turn the prefill hold during decode off by default, and release its temporary checkpoint after both successful and failed builds."""
     # note (WilsonZheng0327): Only DFlash tests require the Triton-dependent worker.
     from sglang_omni.speculative.dflash_draft import ReducedVocabularyDFlashWorker
 
@@ -841,6 +849,8 @@ def test_qwen3_asr_dflash_build_overlaps_by_default_and_cleans_resources(
     assert recorded.infra_kwargs[-1]["enable_async_decode"] is True
     assert scheduler.enable_async_decode is True
     assert scheduler.async_prefill is False
+    assert scheduler.prefill_coalesce_after_builds_during_decode is False
+    assert scheduler.async_decode_min_batch_size == 2
     assert recorded.adapter_kwargs["greedy_only"] is (platform == "npu")
     assert recorded.build_kwargs["enable_mixed_chunk"] is False
     assert recorded.build_kwargs["disable_overlap_schedule"] is False
@@ -908,6 +918,186 @@ def test_qwen3_asr_async_decode_false_turns_speculative_overlap_off(
         builder.draft_checkpoint.cleanup()
     else:
         assert builder.infra_kwargs() == {}
+
+
+@pytest.mark.parametrize("with_draft", [False, True])
+@pytest.mark.parametrize(
+    "context_override",
+    [{}, {"context_length": 1000}, {"max_total_tokens": 1000}],
+    ids=["model-context", "context-override", "kv-pool-cap"],
+)
+def test_a_request_that_fits_the_context_without_a_draft_fits_with_its_reserve(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    with_draft: bool,
+    context_override: dict[str, int],
+) -> None:
+    """Under a draft, a transcription whose prompt and max_new_tokens filled the context was refused for the draft's reserve, while the same request served without one."""
+    monkeypatch.setattr(qwen3_asr_builder.current_platform, "is_cuda", lambda: True)
+    monkeypatch.setattr(
+        request_builders, "make_qwen3_asr_scheduler_adapters", lambda **kwargs: kwargs
+    )
+    write_dflash_checkpoint(tmp_path, non_causal=False)
+    builder = make_engine_builder()
+    # note: a KV pool cap below the context limits a request to one token below the cap.
+    request_context_length = min(
+        context_override.get("context_length", 1636),
+        context_override.get("max_total_tokens", 1636),
+    )
+    overrides: dict[str, object] = {"disable_cuda_graph": True, **context_override}
+    if with_draft:
+        overrides["speculative_algorithm"] = "DFLASH"
+        overrides["speculative_draft_model_path"] = str(tmp_path)
+    else:
+        pass
+
+    builder.adjust_overrides(overrides)
+
+    reserve_tokens = 16 if with_draft else 0
+    monkeypatch.setattr(
+        omni_scheduler, "get_alloc_reserve_per_decode", lambda: reserve_tokens
+    )
+    # The scheduler sets max_req_len to one token below the model context.
+    scheduler = SimpleNamespace(
+        draft_worker=object() if with_draft else None,
+        enable_plain_fallback=False,
+        max_req_len=min(
+            builder.context_length,
+            overrides.get("max_total_tokens", builder.context_length),
+        )
+        - 1,
+    )
+    # The request builder admits a prompt plus max_new_tokens up to one token below its context.
+    full_context_request = SimpleNamespace(
+        origin_input_ids=[0] * 600,
+        sampling_params=SimpleNamespace(max_new_tokens=request_context_length - 601),
+    )
+    assert (
+        omni_scheduler.OmniScheduler.request_kv_capacity_error(
+            scheduler, full_context_request
+        )
+        is None
+    )
+    if "max_total_tokens" in context_override:
+        assert overrides["max_total_tokens"] == request_context_length + reserve_tokens
+    else:
+        assert (
+            builder.make_adapters(object())["context_length"] == request_context_length
+        )
+        assert builder.context_length == request_context_length + reserve_tokens
+    if with_draft:
+        builder.draft_checkpoint.cleanup()
+    else:
+        pass
+
+
+def test_the_qwen3_asr_context_reserve_must_match_the_scheduler(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The reserve is sized before the server args resolve; a mismatch with what the scheduler later reserves would refuse full-context requests at runtime instead."""
+    monkeypatch.setattr(qwen3_asr_builder.current_platform, "is_cuda", lambda: True)
+    write_dflash_checkpoint(tmp_path, non_causal=False)
+    builder = make_engine_builder()
+    monkeypatch.setattr(builder, "log_memory_checkpoint", lambda checkpoint: None)
+    builder.adjust_overrides(
+        {
+            "disable_cuda_graph": True,
+            "speculative_algorithm": "DFLASH",
+            "speculative_draft_model_path": str(tmp_path),
+        }
+    )
+    builder.draft_checkpoint.cleanup()
+
+    monkeypatch.setattr(qwen3_asr_builder, "get_alloc_reserve_per_decode", lambda: 16)
+    builder.validate_after_model_setup(object(), object())
+    monkeypatch.setattr(qwen3_asr_builder, "get_alloc_reserve_per_decode", lambda: 24)
+    with pytest.raises(RuntimeError, match="16-token speculative reserve"):
+        builder.validate_after_model_setup(object(), object())
+
+
+@pytest.mark.parametrize("with_draft", [False, True])
+@pytest.mark.parametrize("coalesce_during_decode", [False, True])
+def test_qwen3_asr_explicit_coalesce_during_decode_reaches_scheduler(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    with_draft: bool,
+    coalesce_during_decode: bool,
+) -> None:
+    """An explicit prefill_coalesce_after_builds_during_decode must reach the scheduler unchanged, with or without a draft."""
+    monkeypatch.setattr(qwen3_asr_builder.current_platform, "is_cuda", lambda: True)
+    monkeypatch.setattr(
+        request_builders,
+        "make_qwen3_asr_stream_output_builder",
+        lambda **kwargs: object(),
+    )
+    write_dflash_checkpoint(tmp_path, non_causal=False)
+    builder = make_engine_builder(
+        prefill_coalesce_after_builds_during_decode=coalesce_during_decode
+    )
+    overrides: dict[str, object] = (
+        {
+            "speculative_algorithm": "DFLASH",
+            "speculative_draft_model_path": str(tmp_path),
+            "disable_cuda_graph": True,
+        }
+        if with_draft
+        else {"disable_cuda_graph": True}
+    )
+
+    builder.adjust_overrides(overrides)
+
+    assert (
+        builder.extra_scheduler_kwargs()["prefill_coalesce_after_builds_during_decode"]
+        is coalesce_during_decode
+    )
+    if with_draft:
+        builder.draft_checkpoint.cleanup()
+    else:
+        pass
+
+
+@pytest.mark.parametrize(
+    ("with_draft", "async_decode_min_batch_size", "scheduled_min_batch_size"),
+    [(False, None, 1), (True, None, 2), (True, 1, 1), (False, 3, 3)],
+)
+def test_qwen3_asr_lone_request_decodes_synchronously_only_under_a_draft(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    with_draft: bool,
+    async_decode_min_batch_size: int | None,
+    scheduled_min_batch_size: int,
+) -> None:
+    """Unset, a draft decodes a lone request synchronously and a server without one overlaps every batch; an explicit value reaches the scheduler unchanged."""
+    monkeypatch.setattr(qwen3_asr_builder.current_platform, "is_cuda", lambda: True)
+    monkeypatch.setattr(
+        request_builders,
+        "make_qwen3_asr_stream_output_builder",
+        lambda **kwargs: object(),
+    )
+    write_dflash_checkpoint(tmp_path, non_causal=False)
+    builder = make_engine_builder(
+        async_decode_min_batch_size=async_decode_min_batch_size
+    )
+    overrides: dict[str, object] = (
+        {
+            "speculative_algorithm": "DFLASH",
+            "speculative_draft_model_path": str(tmp_path),
+            "disable_cuda_graph": True,
+        }
+        if with_draft
+        else {"disable_cuda_graph": True}
+    )
+
+    builder.adjust_overrides(overrides)
+
+    assert (
+        builder.extra_scheduler_kwargs()["async_decode_min_batch_size"]
+        == scheduled_min_batch_size
+    )
+    if with_draft:
+        builder.draft_checkpoint.cleanup()
+    else:
+        pass
 
 
 def test_qwen3_asr_cuda_runner_opts_into_speculative_overlap(
@@ -1137,6 +1327,40 @@ def test_qwen3_asr_metadata_graph_is_off_only_on_xpu(
         qwen3_asr_builder.envs.SGLANG_ENABLE_METADATA_GLUE_GRAPH.get()
         is expected_enabled
     )
+
+
+@pytest.mark.parametrize(
+    ("platform_type", "enable_async_decode", "expected_async_prefill"),
+    [
+        (CUDAOmniPlatform, True, True),
+        (CUDAOmniPlatform, False, True),
+        (XPUOmniPlatform, True, True),
+        (XPUOmniPlatform, False, False),
+        (CPUOmniPlatform, True, False),
+    ],
+    ids=[
+        "cuda_async_decode_on",
+        "cuda_async_decode_off",
+        "xpu_async_decode_on",
+        "xpu_async_decode_off",
+        "other_platform",
+    ],
+)
+def test_qwen3_asr_async_prefill_follows_platform_and_async_decode(
+    monkeypatch: pytest.MonkeyPatch,
+    platform_type: type[OmniPlatform],
+    enable_async_decode: bool,
+    expected_async_prefill: bool,
+) -> None:
+    monkeypatch.setattr(qwen3_asr_builder, "current_platform", platform_type())
+    monkeypatch.setattr(
+        request_builders,
+        "make_qwen3_asr_stream_output_builder",
+        lambda tokenizer, min_emit_interval_s: None,
+    )
+    builder = make_engine_builder(enable_async_decode=enable_async_decode)
+
+    assert builder.extra_scheduler_kwargs()["async_prefill"] is expected_async_prefill
 
 
 @pytest.mark.parametrize("decode_backend", ["fa3", "flashinfer"])

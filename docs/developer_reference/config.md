@@ -109,16 +109,27 @@ Every published draft a stage serves has one entry in
 revision, the algorithm and its other `speculative_*` settings, the license
 and whether the model turns it on by default. A draft whose model card states
 no license stays off by default. No two entries share a draft repo. A stage
-that names a registry draft without a `speculative_draft_model_revision` key
+can have several drafts of one algorithm, and at most one of them is on by
+default. A stage that names a registry draft without a `speculative_draft_model_revision` key
 loads the entry's revision. A revision the stage sets wins, and `none` loads
 the repo's default branch. A cookbook command, an example config or a model's
 defaults that serve the draft give that entry's algorithm, draft repo and
 settings. They leave the revision out, and a revision they do give must match
-the entry. A model's defaults turn the draft on only for that entry's model
-path. `sgl-omni config resolve` shows the engine block as written, and the
-pinned revision is added when the stage's server args are built.
+the entry. `sgl-omni serve` adds a default-on entry's draft after every
+source is merged, so the model path and TP size that launch decide it: only
+for that entry's model path, with or without an `@<revision>` pin, or a
+Hugging Face cache snapshot of it, only on CUDA, and only to a stage with
+`tp_size` 1, or at most the entry's `max_default_on_tp_size`, that sets neither `disable_speculative_decoding`,
+`enable_mixed_chunk` nor a `speculative_algorithm` other than the entry's. An entry with
+`max_default_on_running_requests` goes only to a stage whose
+`max_running_requests` is set and at most that. Like the TP derivation, it
+fills only the `speculative_*` keys no source set.
+`sgl-omni config resolve` shows these keys and the engine block as written,
+and the pinned revision is added when the stage's server args are built.
 `tests/unit_test/speculative/test_draft_registry.py` checks these rules, so a
 new draft adds its entry in the same change.
+
+A model measured on one GPU model has an entry in `sglang_omni/mps/replica_profiles.py`: the model path, the GPU's NVML name and total memory, the replica count, the processes it replicates and the per-replica settings. `sgl-omni serve` applies the entry after every source is merged and before the default-on draft, for that entry's model path, with or without an `@<revision>` pin or as a Hugging Face cache snapshot, on a GPU whose NVML name matches and whose total memory is within 2%, where native MPS can start and no earlier run left MPS state a new launch cannot join, when every replicated process has a stage on that GPU and the replicas' reserved memory, fractions and byte reserves alike, is free. It writes the entry's settings, `processes.<name>.num_replicas` and `replica_devices` on the pipeline's GPU, and `mps: on` unless a source set `mps`. A source that writes anything under `processes`, `mps: off`, a stage's `process`, `tp_size`, `gpu_memory_fraction` or `total_reserve_bytes`, an engine's `mem_fraction_static`, `max_total_tokens` or `kv_cache_bytes`, or any setting of the entry keeps its own config, and the launch logs why. `sgl-omni config resolve` makes the same decision on the host it runs on, and `config explain` names the profile as the source of what it wrote. `tests/unit_test/mps/test_mps_replica_profiles.py` checks that every config in `examples/mps_dp/<gpu>/` is its model's entry at the file's replica count, so a new entry adds its measured configs in the same change.
 
 ## Setting Values: YAML and CLI
 
@@ -184,6 +195,32 @@ flag left; a dotted per-stage spelling overrides it without being a conflict.
 with the same arguments would use (`--show config|diff|provenance`), and
 `sgl-omni config explain PATH` names the source that set a value and what it
 overrode. Both run the same merge as `serve`.
+
+## Metrics
+
+`engine.enable_metrics: true` on an SGLang engine stage makes `sgl-omni serve`
+export that stage's scheduler metrics in Prometheus format at `/metrics`. To
+turn it on for every engine stage:
+
+```yaml
+shared:
+  - select:
+      engine: true
+    engine:
+      enable_metrics: true
+```
+
+or per stage, `--thinker.engine.enable_metrics true`. Each series carries a
+`stage` label with the stage name, besides SGLang's `model_name` and rank
+labels, so two stages of one model stay apart. The launch adds it whether it
+starts from `sgl-omni serve` or `launch_server`, other `extra_metric_labels`
+are kept but cannot replace `stage`, and `sgl-omni config resolve` shows it.
+With a speculative draft, `sglang:spec_accept_length` is the mean number of
+tokens each verify step keeps and `sglang:spec_accept_rate` the share of
+proposed draft tokens accepted. SGLang updates these gauges each time it logs
+decode stats (every 40 decode steps by default), so a falling acceptance
+length shows a draft that has stopped paying off on the traffic it serves.
+Without `enable_metrics` on any stage, `/metrics` is not served.
 
 ## `StageConfig` Reference
 

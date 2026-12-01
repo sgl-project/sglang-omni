@@ -14,6 +14,7 @@ import (
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/helpertest"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/meeting"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
@@ -53,7 +54,11 @@ func TestSessionMutesOutput(t *testing.T) {
 			muted := func() bool { return helpertest.LoadOutputSystem(state).Muted(testSpeakers) }
 			var mu sync.Mutex
 			var backAfter []time.Duration // after each request's start; -1: not within releaseBound
-			chat := &fakeChat{text: "Hello there.", onRequest: func() {
+			answer := "Hello there."
+			if tc.name == "translate by voice" {
+				answer = "你好。"
+			}
+			chat := &fakeChat{text: answer, onRequest: func() {
 				t0 := time.Now()
 				d := time.Duration(-1)
 				for time.Since(t0) < releaseBound {
@@ -142,5 +147,41 @@ func TestSessionMuteHelperCrash(t *testing.T) {
 	}
 	if muted() {
 		t.Fatal("the next helper did not unmute")
+	}
+}
+
+// TestSessionPointsToMeetings: Transcribe starting while another app plays
+// sound says in the pill that Meetings records calls; not when none does,
+// not for Translate, and not while Meetings already records.
+func TestSessionPointsToMeetings(t *testing.T) {
+	for _, tc := range []struct {
+		name, opts, binding string
+		meeting, want       bool
+	}{
+		{name: "transcribe, another app playing", opts: "out-playing", binding: "transcribe/0", want: true},
+		{name: "transcribe, quiet", binding: "transcribe/0"},
+		{name: "translate, another app playing", opts: "out-playing", binding: "translate/0"},
+		{name: "transcribe, older helper", opts: "out-playing,no-output", binding: "transcribe/0"},
+		{name: "transcribe, meeting recording", opts: "out-playing", binding: "transcribe/0", meeting: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			set, svc, _ := fileSetup(t, "hello there", &fakeChat{text: "Hello there."})
+			opts := script(t, hotkeyLine(0, tc.binding, proto.PhaseTrigger), hotkeyLine(800, tc.binding, proto.PhaseTrigger))
+			if tc.opts != "" {
+				opts = tc.opts + "," + opts
+			}
+			a := newSessionApp(t, opts, set, svc)
+			if tc.meeting {
+				a.meetSnap.ID, a.meetSnap.State = "m1", meeting.StateRecording
+			}
+			seen := false
+			a.pump("the end", func() bool {
+				seen = seen || a.sess.State == session.Recording && a.pillNote.text == meetingsHintText()
+				return a.sess.State.Ended()
+			})
+			if seen != tc.want {
+				t.Fatalf("Meetings hint shown %v, want %v", seen, tc.want)
+			}
+		})
 	}
 }

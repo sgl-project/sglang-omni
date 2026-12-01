@@ -96,6 +96,12 @@ func TestGenerationThinking(t *testing.T) {
 		{"stepfun", "step-3.5-flash-2603", Thinking{Mode: ThinkEffort, Effort: "high"}, map[string]string{"reasoning_effort": `"high"`}},
 		{"stepfun", "step-2", Thinking{Mode: ThinkEffort, Effort: "high"}, map[string]string{"reasoning_effort": ""}},
 		{"anthropic", "claude-sonnet-4-5", Thinking{Mode: ThinkBudget, Budget: 1024}, map[string]string{"thinking": `{"budget_tokens":1024,"type":"enabled"}`}},
+		{"anthropic", "claude-haiku-5-5", Thinking{}, map[string]string{"thinking": `{"type":"disabled"}`}},
+		{"anthropic", "claude-sonnet-5-5", Thinking{}, map[string]string{"thinking": `{"type":"between_tools"}`}},
+		{"anthropic", "claude-sonnet-5-5", Thinking{Mode: ThinkOff}, map[string]string{"thinking": `{"type":"between_tools"}`}},
+		{"anthropic", "claude-sonnet-5-5", Thinking{Mode: ThinkBudget, Budget: 1024}, map[string]string{"thinking": `{"budget_tokens":1024,"type":"enabled"}`}},
+		{"anthropic", "claude-opus-5-5", Thinking{Mode: ThinkOff}, map[string]string{"thinking": ""}},
+		{"anthropic", "claude-fable-5-2", Thinking{}, map[string]string{"thinking": ""}},
 		{"gemini", "gemini-2.5-flash", Thinking{}, map[string]string{"reasoning_effort": `"none"`}},
 		{"gemini", "gemini-2.5-flash", Thinking{Mode: ThinkBudget, Budget: 800}, map[string]string{"reasoning_effort": "", "extra_body": `{"google":{"thinking_config":{"thinking_budget":800}}}`}},
 		{"ollama", "qwen3", Thinking{Mode: ThinkOff}, map[string]string{"reasoning_effort": `"none"`}},
@@ -162,5 +168,32 @@ func TestRequestThinkingOverrides(t *testing.T) {
 	}
 	if b = bodyFor(t, "deepseek", "deepseek-chat", off, Request{Messages: msgs("hi")}); js(b["thinking"]) != `{"type":"disabled"}` || b["reasoning_effort"] != nil {
 		t.Errorf("no override: %s", js(b))
+	}
+}
+
+// TestThinkOffUnder (#3951): with ThinkOffUnder set, a short input goes
+// out with Voxt's default thinking (off), a long one at the service's
+// level, and the one-input override wins over both.
+func TestThinkOffUnder(t *testing.T) {
+	g := Generation{Thinking: Thinking{Mode: ThinkOn}, ThinkOffUnder: 200}
+	on := &Thinking{Mode: ThinkOn}
+	for _, c := range []struct {
+		name string
+		req  Request
+		want string
+	}{
+		{"short", Request{InputChars: 20}, `{"type":"disabled"}`},
+		{"long", Request{InputChars: 500}, `{"type":"enabled"}`},
+		{"at the limit", Request{InputChars: 200}, `{"type":"enabled"}`},
+		{"unknown length", Request{}, `{"type":"enabled"}`},
+		{"short, a level chosen for it", Request{InputChars: 20, Thinking: on}, `{"type":"enabled"}`},
+	} {
+		c.req.Messages = msgs("hi")
+		if got := js(bodyFor(t, "zhipu", "glm-4.6", g, c.req)["thinking"]); got != c.want {
+			t.Errorf("%s: thinking = %s, want %s", c.name, got, c.want)
+		}
+	}
+	if got := js(bodyFor(t, "zhipu", "glm-4.6", Generation{Thinking: Thinking{Mode: ThinkOn}}, Request{Messages: msgs("hi"), InputChars: 20})["thinking"]); got != `{"type":"enabled"}` {
+		t.Errorf("option off, short input: thinking = %s", got)
 	}
 }
