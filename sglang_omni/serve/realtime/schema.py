@@ -14,7 +14,7 @@ from pydantic import (
     TypeAdapter,
     field_validator,
 )
-from typing_extensions import TypedDict
+from typing_extensions import Required, TypedDict
 
 from sglang_omni.serve.realtime.reference_audio import (
     MAX_REFERENCE_AUDIO_BYTES,
@@ -29,6 +29,7 @@ MAX_EVENT_ID_LENGTH = 256
 Interaction = Literal["native", "turn_based"]
 TailPolicy = Literal["flush", "pad", "reject"]
 PartialStyle = Literal["append_only", "revising"]
+ToolChoice = Literal["auto", "none", "required"]
 
 
 class AudioFormat(TypedDict):
@@ -145,12 +146,21 @@ class SessionExtension(TypedDict, total=False):
     max_slice_nums: Annotated[int, Field(ge=1)]
 
 
+class FunctionTool(TypedDict, total=False):
+    type: Required[Literal["function"]]
+    name: Required[str]
+    description: str
+    parameters: dict[str, object]
+
+
 class SessionConfiguration(TypedDict, total=False):
     type: SessionType
     model: str
     instructions: str
     output_modalities: list[str]
     audio: AudioConfig
+    tools: list[FunctionTool]
+    tool_choice: ToolChoice
     sglang: SessionExtension
 
 

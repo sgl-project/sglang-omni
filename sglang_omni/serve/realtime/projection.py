@@ -38,10 +38,12 @@ from sglang_omni.serve.realtime.output import (
 )
 from sglang_omni.serve.realtime.schema import (
     AudioConfig,
+    FunctionTool,
     GrantedCapabilities,
     SessionExtension,
     SessionType,
     TailPolicy,
+    ToolChoice,
 )
 
 
@@ -84,6 +86,8 @@ class WireSession(TypedDict, total=False):
     instructions: str
     output_modalities: list[str]
     audio: AudioConfig
+    tools: list[FunctionTool]
+    tool_choice: ToolChoice
     sglang: GrantedSessionExtension
 
 

@@ -22,6 +22,7 @@ from sglang_omni.models.minicpm_o.native_config import (
 )
 from sglang_omni.models.minicpm_o.native_stages import PerceptionHooks, SpeechHooks
 from sglang_omni.models.minicpm_o.session_adapters import (
+    DELEGATE_FUNCTION_NAME,
     MAX_CALL_OUTPUT_CHARS,
     build_realtime_deployment,
 )
@@ -632,6 +633,21 @@ def test_the_deployment_grants_the_client_stop() -> None:
         Client(VoiceCoordinator()), MiniCPMODuplexPipelineConfig(model_path="unused")
     )
     assert deployment.capabilities.to_granted_capabilities()["supports_cancel"] is True
+
+
+def test_a_client_may_declare_the_function_the_session_calls() -> None:
+    """The session refused the delegate tool an OpenAI Realtime client declares, so such a client could not configure the session whose calls it answers."""
+    deployment = build_realtime_deployment(
+        Client(VoiceCoordinator()), MiniCPMODuplexPipelineConfig(model_path="unused")
+    )
+    negotiation = SessionNegotiation(
+        model="test", capabilities=deployment.capabilities, limits=deployment.limits
+    )
+    tool: JsonObject = {"type": "function", "name": DELEGATE_FUNCTION_NAME}
+
+    session, _ = negotiation.negotiate({}, "CREATED", {"tools": [tool]})
+
+    assert session["tools"] == [tool]
 
 
 async def open_session_params(

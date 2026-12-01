@@ -106,6 +106,8 @@ By default the client runs the task. The session sends `response.function_call_a
 
 The output must not be blank and holds at most 3000 characters. The model reads it once it is idle, so a reply it is speaking goes on, then speaks it.
 
+A client may declare the function in `session.tools` along with its other settings, as OpenAI Realtime clients do: `{"type": "function", "name": "delegate", "parameters": {"type": "object", "properties": {"task": {"type": "string"}}, "required": ["task"]}}`. The session calls `delegate` whether the client declares it or not, and refuses any other function and any `tool_choice` but `auto`, since the model alone decides when it hands off a task.
+
 To run the tasks on the server instead, add a `delegate` block to the config: an OpenAI-compatible chat endpoint and the tools it may call. The client then gets no function calls and only streams audio. The server completes each task with the chat model and its tools, and hands the model a few spoken sentences to say. [venus_delegate.yaml](../../examples/minicpm_o/venus_delegate.yaml) serves Realtime-Venus-Omni on GPU 0 and Qwen3.8-27B on GPU 1, with weather, Wikipedia and time tools that need no key. Run it from the repository root, where the tools in examples/minicpm_o/tools.py import:
 
 ```bash

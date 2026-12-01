@@ -950,6 +950,7 @@ def build_realtime_deployment(
             supports_truncate=True,
             supports_cancel=True,
             sampling_parameters=tuple(MiniCPMODuplexSampling.model_fields),
+            function_names=(DELEGATE_FUNCTION_NAME,),
         ),
         factory,
         limits=runtime_limits_for_pipeline(config),
