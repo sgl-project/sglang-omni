@@ -80,7 +80,7 @@ logger = logging.getLogger(__name__)
 # note (ruoyu): A client's truncate follows its stop within a unit or two; this many listen units after a reply's last spoken unit, a cut would re-feed more audio than any stop needs, so the reply is no longer cut.
 TRUNCATE_WINDOW_UNITS = 10
 DELEGATE_FUNCTION_NAME = "delegate"
-# note (cuzmi): The official Venus harness bounds every result it hands the model to this many characters.
+# note (cuzmi): The checkpoint's own task runner hands the model no longer result than this.
 MAX_CALL_OUTPUT_CHARS = 3000
 PROTOCOL_TOKENS = (*REQUIRED_SPECIAL_TOKENS, *DELEGATE_SPECIAL_TOKENS)
 
@@ -163,7 +163,7 @@ class ThinkerAdapter(ARSessionAdapter):
                 assert delegate_tokens is not None
                 # note (cuzmi): No text in a result's backend span reads as a special token, so a result can neither open a span nor switch the model between speaking and listening.
                 sanitized = response.response
-                # note (cuzmi): The official harness strips the protocol tokens until none is left, so that one spelled across another is gone too.
+                # note (cuzmi): One pass would join a token spelled across another back together, so the tokens are stripped until none is left.
                 while any(token in sanitized for token in PROTOCOL_TOKENS):
                     for token in PROTOCOL_TOKENS:
                         sanitized = sanitized.replace(token, "")
@@ -309,7 +309,7 @@ class ThinkerAdapter(ARSessionAdapter):
             and not is_listen_forced
             and not hears_user
         ):
-            # note (cuzmi): As in the official harness, a result waits for a unit in which no one speaks and the model is free to answer it; otherwise the answer talks over the user or over the reply still playing, or a forced listen right after it reads as the model passing it over.
+            # note (cuzmi): A result waits for a unit in which no one speaks and the model is free to answer it; otherwise the answer talks over the user or over the reply still playing, or a forced listen right after it reads as the model passing it over.
             backend_token_ids = state.backend_token_ids
             state.backend_token_ids = []
         else:
