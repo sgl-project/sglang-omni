@@ -258,3 +258,44 @@ func TestRewriteCardTypedFollowUpSyncsNativeInputAfterEnter(t *testing.T) {
 		t.Fatalf("%d requests, want 3", n)
 	}
 }
+
+// TestRewriteCardFailedTypedFollowUpKeepsComposer: a failed typed follow-up
+// returns to the composer, where the user can edit it before sending again.
+func TestRewriteCardFailedTypedFollowUpKeepsComposer(t *testing.T) {
+	for _, enter := range []bool{false, true} {
+		name := "Send"
+		if enter {
+			name = "Enter"
+		}
+		t.Run(name, func(t *testing.T) {
+			chat := &fakeChat{texts: []string{"one"}}
+			a, _, _ := rewriteSelecting(t, chat, chatA, "summarize")
+			tt := hudTester(a.boxView, boxWinW, boxWinH)
+			frames(tt)
+			tt.Type("original idea")
+			frames(tt)
+			chat.set("", 401)
+			if enter {
+				tt.Key(0, ui.KeyEnter)
+			} else if err := tt.ClickControl("Send"); err != nil {
+				t.Fatal(err)
+			}
+			a.pump("the failed follow-up", func() bool { return a.sess.State == session.Failed && a.box.err != "" })
+			frames(tt)
+			if got := a.boxViewState().Text; got != "original idea" {
+				t.Fatalf("the failed follow-up left the composer with %q", got)
+			}
+			if got := a.box.ui.text; got != "original idea" {
+				t.Fatalf("the native editor holds %q after the failure", got)
+			}
+
+			chat.set("two", 0)
+			a.boxActions().textChanged("changed my mind")
+			a.boxSend()
+			a.pump("the edited follow-up", func() bool { return a.sess.State.Ended() && a.answer.text == "two" })
+			if got := a.answer.turns[len(a.answer.turns)-1].Instruction; got != "changed my mind" {
+				t.Fatalf("the edited follow-up sent %q", got)
+			}
+		})
+	}
+}
