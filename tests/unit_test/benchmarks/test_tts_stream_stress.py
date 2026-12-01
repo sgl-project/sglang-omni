@@ -679,6 +679,15 @@ class TestCorpusLineOverrides:
         with pytest.raises(ValueError, match="'language' must be a non-empty string"):
             make_config(tmp_path)
 
+    def test_a_line_transcript_without_its_audio_is_rejected(
+        self, tmp_path: Path
+    ) -> None:
+        (tmp_path / "corpus.jsonl").write_text(
+            json.dumps({"text": "hello", "ref_text": "prompt words"}), encoding="utf-8"
+        )
+        with pytest.raises(ValueError, match="'ref_text' without 'ref_audio'"):
+            make_config(tmp_path, "--ref-audio", "/srv/run.wav", "--ref-text", "run")
+
 
 class TestSavedAudio:
     def test_audio_is_kept_only_for_measured_requests_of_a_saving_run(
@@ -915,6 +924,42 @@ class TestSavedAudio:
 
         with wave.open(recorder.finalize(load_start=0.0).wav_path, "rb") as wav_file:
             assert wav_file.readframes(wav_file.getnframes()) == speech
+
+    def test_audio_after_the_done_event_breaks_the_stream_and_is_not_saved(
+        self, tmp_path: Path
+    ) -> None:
+        sender = pytest.importorskip("benchmarks.tts_serving.stream_stress.sender")
+        config = make_config(
+            tmp_path,
+            "--stream-format",
+            "sse",
+            "--min-audio-duration-s",
+            "0",
+            "--save-audio-dir",
+            str(tmp_path / "audio"),
+        )
+        recorder = StreamRecorder(
+            config, sequence=0, request_id="r", sample_id="s", text="t", warmup=False
+        )
+        recorder.start_response(200, {})
+        recorder.mark_sent(0.0)
+        delta = json.dumps(
+            {
+                "type": "speech.audio.delta",
+                "audio": base64.b64encode(pcm(0.1)).decode(),
+            }
+        )
+        done = json.dumps({"type": "speech.audio.done", "finish_reason": "stop"})
+        for arrival_s, event in ((0.1, delta), (0.2, done), (0.3, delta)):
+            sender.handle_sse_frame(recorder, f"data: {event}".encode(), arrival_s)
+        recorder.mark_completed(0.3)
+        recorder.save_audio()
+        record = recorder.finalize(load_start=0.0)
+
+        assert "audio_after_done" in record.broken_reasons
+        assert not record.is_success
+        with wave.open(record.wav_path, "rb") as wav_file:
+            assert wav_file.readframes(wav_file.getnframes()) == pcm(0.1)
 
 
 class TestScoreWer:

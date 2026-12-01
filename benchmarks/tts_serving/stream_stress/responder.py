@@ -359,6 +359,14 @@ class StreamRecorder:
 
     def add_sse_audio(self, encoded: str, frame_bytes: int, observed_at: float) -> None:
         """Decode one base64 audio delta and strip a leading WAV header."""
+        if self.sse_done is not None:
+            # Note (Jiaxin Deng): the done event ends the stream a listener plays, so audio after it is counted as a broken stream and kept out of the saved WAV that score_wer reads.
+            self.health_failures.add("audio_after_done")
+            self.raw_bytes_total += frame_bytes
+            self.append_chunk(frame_bytes, 0, observed_at, kind="sse_delta")
+            return
+        else:
+            pass
         try:
             audio_payload = base64.b64decode(encoded, validate=False)
         except ValueError:
@@ -517,6 +525,7 @@ class StreamRecorder:
             "invalid_base64_audio",
             "sse_error",
             "missing_done_event",
+            "audio_after_done",
             "bad_finish_reason",
             "malformed_sse_frame",
             "unknown_sse_event",

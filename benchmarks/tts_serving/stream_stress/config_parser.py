@@ -787,6 +787,13 @@ def load_corpus(
                         )
                     else:
                         overrides[field_name] = override.strip()
+                if "ref_text" in overrides and "ref_audio" not in overrides:
+                    errors.append(
+                        f"{path}:{line_number} has 'ref_text' without 'ref_audio'; "
+                        "a line's transcript would go out with the run's reference audio"
+                    )
+                else:
+                    pass
                 # Note (Jiaxin Deng): the server cannot read a client file, so a reference that is a local file, relative to the corpus, goes out as a data URI; any other value is a URL, data URI or server path and is sent unchanged.
                 reference_audio = overrides.get("ref_audio", "")
                 reference_path = path.parent / reference_audio
