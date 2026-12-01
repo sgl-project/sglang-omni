@@ -321,6 +321,7 @@ func readSSE(r io.Reader, fn func(data string) bool) error {
 			skipLF = false
 			if data[0] == '\n' {
 				data = data[1:]
+				// The scanner still counts the swallowed LF in the bytes it advances.
 				advance = 1
 			}
 		}

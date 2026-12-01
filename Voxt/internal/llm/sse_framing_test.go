@@ -15,7 +15,7 @@ func TestReadSSELineFraming(t *testing.T) {
 		for _, bom := range []string{"", "\ufeff"} {
 			t.Run(fmt.Sprintf("%s/BOM=%t", name, bom != ""), func(t *testing.T) {
 				raw := bom + "data: first" + ending + "data: second" + ending + ending
-				raw += ": keep-alive" + ending + ending + "data: \ufeffthird" + ending + ending
+				raw += ": keep-alive" + ending + ending + "data: \ufeffthird" + ending
 				for _, reader := range []io.Reader{strings.NewReader(raw), iotest.OneByteReader(strings.NewReader(raw))} {
 					var events []string
 					err := readSSE(reader, func(data string) bool {
