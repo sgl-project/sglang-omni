@@ -9,7 +9,8 @@ import subprocess
 import sys
 from pathlib import Path
 
-CONTENDER_PATTERN = "qwen3_asr_server|silero_vad_server"
+from profile_loop import PGREP_PATTERN, contending_processes
+
 SAMPLE_INTERVAL_SECONDS = 0.1
 
 
@@ -21,6 +22,25 @@ def command_output(arguments: list[str], fallback: str = "") -> str:
     except OSError:
         return fallback
     return completed.stdout.strip() or fallback
+
+
+def descendant_process_ids(root_process_id: int) -> set[int]:
+    parent_by_process_id: dict[int, int] = {}
+    relationships = command_output(["ps", "-axo", "pid=,ppid="])
+    for line in relationships.splitlines():
+        fields = line.split()
+        if len(fields) == 2 and all(field.isdigit() for field in fields):
+            parent_by_process_id[int(fields[0])] = int(fields[1])
+    descendants = {root_process_id}
+    while True:
+        children = {
+            process_id
+            for process_id, parent_process_id in parent_by_process_id.items()
+            if parent_process_id in descendants and process_id not in descendants
+        }
+        if not children:
+            return descendants
+        descendants.update(children)
 
 
 def main(argv: list[str]) -> int:
@@ -37,10 +57,18 @@ def main(argv: list[str]) -> int:
     samples_path.write_text("", encoding="utf-8")
     samples: list[dict[str, str]] = []
 
-    def record(phase: str) -> None:
+    def record(phase: str, monitored_process_id: int | None = None) -> None:
+        pgrep_output = command_output(["pgrep", "-fl", PGREP_PATTERN])
+        excluded_process_ids = (
+            descendant_process_ids(monitored_process_id)
+            if monitored_process_id is not None
+            else set()
+        )
         sample = {
             "phase": phase,
-            "others": command_output(["pgrep", "-fl", CONTENDER_PATTERN]),
+            "others": "\n".join(
+                contending_processes(pgrep_output, excluded_process_ids)
+            ),
             "power": command_output(["pmset", "-g", "ps"]),
             "pressure": command_output(
                 ["sysctl", "-n", "kern.memorystatus_vm_pressure_level"], "0"
@@ -55,13 +83,13 @@ def main(argv: list[str]) -> int:
     with log_path.open("a", encoding="utf-8") as log:
         process = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT)
         while True:
-            record("during")
+            record("during", process.pid)
             try:
                 returncode = process.wait(timeout=SAMPLE_INTERVAL_SECONDS)
                 break
             except subprocess.TimeoutExpired:
                 pass
-    record("after")
+    record("after", process.pid)
 
     reasons = []
     for sample in samples:

@@ -181,6 +181,8 @@ class ShortOpenRunnerTests(unittest.TestCase):
         fail_before_rows=False,
         contender_after=False,
         contender_during=False,
+        contender_command="/tmp/qwen3_asr_server --supervised",
+        self_contender_during=False,
     ):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -204,7 +206,33 @@ class ShortOpenRunnerTests(unittest.TestCase):
             command("pmset", "#!/bin/sh\nprintf \"Now drawing from 'AC Power'\\n\"\n")
             command(
                 "pgrep",
-                "#!/bin/sh\nif [ -f build/fake-contender-active ]; then printf '123 /tmp/qwen3_asr_server --supervised\\n'; exit 0; fi\nif [ -f build/latency.log ] && [ \"${LATENCY_FAKE_CONTENDER_AFTER:-0}\" = 1 ]; then printf '123 /tmp/qwen3_asr_server --supervised\\n'; exit 0; fi\nexit 1\n",
+                """#!/usr/bin/env python3
+import os
+import re
+import sys
+from pathlib import Path
+
+active = Path("build/fake-contender-active").exists() or (
+    Path("build/latency.log").exists()
+    and os.environ.get("LATENCY_FAKE_CONTENDER_AFTER") == "1"
+)
+contender = os.environ["LATENCY_FAKE_CONTENDER_COMMAND"]
+if active and re.search(sys.argv[-1], contender):
+    print(f"123 {contender}")
+    Path("build/fake-contender-sampled").touch()
+    sys.exit(0)
+sys.exit(1)
+""",
+            )
+            command(
+                "ps",
+                """#!/usr/bin/env python3
+from pathlib import Path
+
+go_pid = Path("build/fake-go.pid")
+if go_pid.exists():
+    print(f"123 {go_pid.read_text().strip()}")
+""",
             )
             command(
                 "sysctl",
@@ -227,13 +255,18 @@ rounds = int(os.environ["VOXTNEW_LATENCY_ROUNDS"])
 first_attempt = int(os.environ.get("VOXTNEW_LATENCY_ATTEMPT", "1"))
 rows = []
 for attempt in range(first_attempt, first_attempt + rounds):
-    if os.environ.get("LATENCY_FAKE_CONTENDER_DURING") == "1" and attempt == 2:
+    contender_during = (
+        os.environ.get("LATENCY_FAKE_CONTENDER_DURING") == "1"
+        or os.environ.get("LATENCY_FAKE_SELF_CONTENDER_DURING") == "1"
+    )
+    if contender_during and attempt == 2:
         contender = Path("build/fake-contender-active")
+        if os.environ.get("LATENCY_FAKE_SELF_CONTENDER_DURING") == "1":
+            Path("build/fake-go.pid").write_text(str(os.getpid()), encoding="utf-8")
         contender.touch()
-        samples = Path(f"build/latency-attempt-{attempt}-samples.jsonl")
         deadline = time.monotonic() + 2
         while time.monotonic() < deadline:
-            if samples.exists() and "qwen3_asr_server" in samples.read_text():
+            if Path("build/fake-contender-sampled").exists():
                 break
             time.sleep(0.01)
         contender.unlink()
@@ -273,6 +306,10 @@ print("    mac_e2e_latency_test.go:257: MEASURE latency cold n=3 valid")
             )
             environment["LATENCY_FAKE_CONTENDER_DURING"] = (
                 "1" if contender_during else "0"
+            )
+            environment["LATENCY_FAKE_CONTENDER_COMMAND"] = contender_command
+            environment["LATENCY_FAKE_SELF_CONTENDER_DURING"] = (
+                "1" if self_contender_during else "0"
             )
             arguments = [str(scripts / "mac-latency.sh"), "accurate", "fast"]
             if rounds is not None:
@@ -358,6 +395,33 @@ print("    mac_e2e_latency_test.go:257: MEASURE latency cold n=3 valid")
             ["before", "during"],
         )
         self.assertEqual(environment["samples"][-1]["phase"], "after")
+
+    def test_shell_ignores_a_model_server_descended_from_the_go_command(self):
+        result = self.run_latency_shell(self_contender_during=True)
+        self.assertEqual(
+            result["process"].returncode,
+            0,
+            result["process"].stdout + result["process"].stderr,
+        )
+        self.assertIn("MEASURE latency", result["process"].stdout)
+        observations = json.loads(result["observations"])
+        self.assertTrue(all(observation["kept"] for observation in observations))
+        environment = json.loads(result["environment"])
+        self.assertFalse(any(sample["others"] for sample in environment["samples"]))
+
+    def test_shell_rejects_an_external_server_from_another_supported_family(self):
+        result = self.run_latency_shell(
+            contender_during=True,
+            contender_command="/tmp/moss_transcribe_diarize_server --supervised",
+        )
+        self.assertEqual(result["process"].returncode, 1)
+        self.assertNotIn("MEASURE latency", result["process"].stdout)
+        observations = json.loads(result["observations"])
+        self.assertFalse(observations[1]["kept"])
+        self.assertIn(
+            "contenders present during run",
+            observations[1]["environment_invalid_reason"],
+        )
 
     def test_shell_preserves_empty_evidence_and_log_when_go_fails(self):
         result = self.run_latency_shell(fail_before_rows=True)
