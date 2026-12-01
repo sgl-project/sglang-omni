@@ -191,6 +191,7 @@ func (o *OpenAI) readResponseStream(ctx context.Context, body io.Reader, onDelta
 		e.Retryable = true
 		return Response{}, e
 	}
+	// Treat terminal text as the answer and fall back to accumulated events when it is empty.
 	if out.Text == "" {
 		out.Text = text.String()
 	}

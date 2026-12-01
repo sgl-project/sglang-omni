@@ -13,30 +13,35 @@ func TestResponsesStreamTextPartFallback(t *testing.T) {
 		text                      string
 		deltas                    []string
 		terminalOnly              bool
+		streamOnly                bool
 	}
 	for _, tc := range []struct {
-		name                string
-		parts               []part
-		terminalOmitsOutput bool
+		name     string
+		parts    []part
+		wantText string
 	}{
 		{"done content parts", []part{
 			{text: "Hello "}, {contentIndex: 1, text: "world."},
-		}, false},
+		}, "Hello world."},
 		{"done output items", []part{
 			{text: "Hello "}, {outputIndex: 1, text: "world."},
-		}, false},
+		}, "Hello world."},
 		{"delta then done part", []part{
 			{text: "Hello ", deltas: []string{"Hel", "lo "}}, {contentIndex: 1, text: "world."},
-		}, false},
-		{"done then delta part", []part{
+		}, "Hello world."},
+		{"done-only part then another part with deltas", []part{
 			{text: "Hello "}, {contentIndex: 1, text: "world.", deltas: []string{"wor", "ld."}},
-		}, false},
+		}, "Hello world."},
 		{"terminal response contains another part", []part{
 			{text: "Hello ", deltas: []string{"Hel", "lo "}}, {contentIndex: 1, text: "world.", terminalOnly: true},
-		}, false},
+		}, "Hello world."},
+		{"terminal response omits a streamed part", []part{
+			{text: "Hello "}, {contentIndex: 1, text: "world.", streamOnly: true},
+		}, "Hello "},
 		{"terminal response omits output", []part{
-			{text: "Hello ", deltas: []string{"Hel", "lo "}}, {contentIndex: 1, text: "world."},
-		}, true},
+			{text: "Hello ", deltas: []string{"Hel", "lo "}, streamOnly: true},
+			{contentIndex: 1, text: "world.", streamOnly: true},
+		}, "Hello world."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			stream := &rsStream{}
@@ -60,6 +65,9 @@ func TestResponsesStreamTextPartFallback(t *testing.T) {
 						wantDeltas = append(wantDeltas, p.text)
 					}
 				}
+				if p.streamOnly {
+					continue
+				}
 				if p.outputIndex == len(output) {
 					item := rsMessage(rsTextPart(p.text))
 					item["id"] = itemID
@@ -69,14 +77,11 @@ func TestResponsesStreamTextPartFallback(t *testing.T) {
 					item["content"] = append(item["content"].([]any), rsTextPart(p.text))
 				}
 			}
-			if tc.terminalOmitsOutput {
-				output = nil
-			}
 			rsCompleted(stream, output)
 			f := newFakeServer(t, sse(stream.out...))
 			var deltas []string
 			resp, err := rsChat(t, f, Request{Messages: msgs("hi"), OnDelta: func(s string) { deltas = append(deltas, s) }})
-			if err != nil || resp.Text != "Hello world." || resp.FinishReason != FinishStop {
+			if err != nil || resp.Text != tc.wantText || resp.FinishReason != FinishStop {
 				t.Fatalf("response %+v, error %v", resp, err)
 			}
 			if strings.Join(deltas, "|") != strings.Join(wantDeltas, "|") {
