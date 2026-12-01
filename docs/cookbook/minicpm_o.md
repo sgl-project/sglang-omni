@@ -96,12 +96,11 @@ sgl-omni serve --model-path Realtime-Venus/Realtime-Venus-Omni --variant session
 
 ## Speculative decoding
 
-To enable speculative decoding for the Thinker, use the multimodal [DSpark draft](https://huggingface.co/Qun1023/MiniCPM-o-4_5-thinker-DSpark-mm):
+On one CUDA GPU, the Thinker serves with its multimodal [DSpark draft](https://huggingface.co/Qun1023/MiniCPM-o-4_5-thinker-DSpark-mm) by default, at the revision `sglang_omni/speculative/draft_registry.py` pins, in the text and speech variants launched from `openbmb/MiniCPM-o-4_5`. The full-duplex session variant serves no draft. To serve without it:
 
 ```bash
 sgl-omni serve --model-path openbmb/MiniCPM-o-4_5 --port 8000 \
-  --thinker.engine.speculative_algorithm DSPARK \
-  --thinker.engine.speculative_draft_model_path Qun1023/MiniCPM-o-4_5-thinker-DSpark-mm
+  --thinker.engine.disable_speculative_decoding true
 ```
 
 On one H100, the draft raised speech throughput 1.26–1.46x at 1 to 32 concurrent requests on Seed-TTS English voice cloning, and text throughput 1.13–1.21x at 1 to 4 concurrent requests on MMSU.
