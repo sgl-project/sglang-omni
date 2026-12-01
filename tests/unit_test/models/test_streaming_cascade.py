@@ -2904,7 +2904,18 @@ async def test_openai_transcription_leaves_the_language_out_when_the_service_nam
 
 
 # Each fake speaker holds one sample value and says its word once per 500 ms.
-SPEAKER_WORDS = {1000: "alpha", -1000: "bravo", 2000: "charlie"}
+SPEAKER_WORDS = {
+    1000: "alpha",
+    -1000: "bravo",
+    2000: "charlie",
+    3000: "delta",
+    4000: "echo",
+}
+# delta's voice is 0.9 alike to alpha's and 0.2 to bravo's; echo's is 0.5 to alpha's and -0.5 to bravo's; the other voices are unlike any other.
+SPEAKER_VOICES = {
+    3000: np.array([0.9, 0.2, 0, 0.15**0.5, 0]),
+    4000: np.array([0.5, -0.5, 0, 0, 0.5**0.5]),
+}
 FRAME_MS = 10
 
 
@@ -2955,14 +2966,15 @@ class FakeSpeakerModel:
 
     def embed(self, samples: np.ndarray) -> np.ndarray:
         values = list(SPEAKER_WORDS)
-        return np.eye(len(values))[values.index(round(float(samples[0]) * 32768))]
+        value = round(float(samples[0]) * 32768)
+        return SPEAKER_VOICES.get(value, np.eye(len(values))[values.index(value)])
 
 
 @pytest.fixture
 def fake_speaker_model(monkeypatch):
     monkeypatch.setattr(
         "sglang_omni.models.streaming_cascade.recognizers.load_speaker_embedding_model",
-        lambda model_path: FakeSpeakerModel(),
+        FakeSpeakerModel,
     )
 
 
@@ -3026,6 +3038,17 @@ async def test_speaker_transcription_keeps_the_label_of_a_voice_for_the_session(
         },
     ]
     assert sent_ms == [1000, 500, 500, 500]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("fake_speaker_model")
+async def test_a_voice_below_speaker_similarity_does_not_steer_the_speaker_matching():
+    """delta keeps alpha's label though matching echo to alpha and delta to bravo has the larger total similarity, as delta's 0.2 to bravo is below the threshold."""
+    asr = build({"kind": "speaker_transcription", **HTTP_SERVICE})
+    payloads = await speaker_transcripts(
+        asr, [[(1000, 500), (-1000, 500)], [(3000, 500), (4000, 500)]], []
+    )
+    assert payloads[-1]["text"] == "[S01] delta\n[S03] echo"
 
 
 @pytest.mark.asyncio

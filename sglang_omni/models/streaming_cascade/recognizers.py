@@ -267,8 +267,7 @@ class SpeakerTranscriptionRecognizerConfig(ComponentConfig):
     kind: Literal["speaker_transcription"] = "speaker_transcription"
     base_url: str = Field(pattern=r"^https?://[^/]+")
     model: str
-    speaker_model_path: str = "csukuangfj/speaker-embedding-models"
-    # note (fweilun): the cosine similarity with the lowest speaker error over movies800time clips and AISHELL4 meetings, of 0.2 to 0.5.
+    # note (fweilun): tuned on Movies800Time clips and AISHELL-4 meetings: of 0.2 to 0.5, 0.3 had the lowest summed speaker error.
     speaker_similarity: float = Field(default=0.3, ge=-1, le=1)
     api_key_env: str = "OPENAI_API_KEY"
 
@@ -276,9 +275,9 @@ class SpeakerTranscriptionRecognizerConfig(ComponentConfig):
 async def probe_speaker_transcription(
     config: SpeakerTranscriptionRecognizerConfig,
 ) -> None:
-    """The service answers, and the speaker model is downloaded and checked before the first session."""
+    """The service answers, and the speaker model is downloaded before the first session."""
     await probe_openai_service(config)
-    await asyncio.to_thread(load_speaker_embedding_model, config.speaker_model_path)
+    await asyncio.to_thread(load_speaker_embedding_model)
 
 
 def seconds_ms(seconds: str) -> float:
@@ -321,14 +320,6 @@ def parse_speaker_segments(markup: str, duration_ms: float) -> list[SpeakerSegme
         ]
 
 
-def shifted(segment: SpeakerSegment, delta_ms: float) -> SpeakerSegment:
-    return replace(
-        segment,
-        start_ms=segment.start_ms + delta_ms,
-        end_ms=segment.end_ms + delta_ms,
-    )
-
-
 def speaker_lines(segments: list[SpeakerSegment]) -> str:
     """One "[S01] words" line per run of one speaker's segments."""
     lines: list[tuple[str, list[str]]] = []
@@ -349,7 +340,7 @@ class SpeakerTranscriptionRecognizer(UtteranceRecognizer):
         self.client = httpx.AsyncClient(
             timeout=config.timeout_s, headers=bearer_headers(config.api_key_env)
         )
-        self.speaker_model = load_speaker_embedding_model(config.speaker_model_path)
+        self.speaker_model = load_speaker_embedding_model()
         self.speaker_count = 0
         # Per session label, the sum of its speech's unit embeddings weighted by their seconds.
         self.speaker_embeddings: dict[str, np.ndarray] = {}
@@ -429,7 +420,10 @@ class SpeakerTranscriptionRecognizer(UtteranceRecognizer):
                 np.stack([embeddings[label][0] for label in utterance_labels])
                 @ (voices / np.linalg.norm(voices, axis=1, keepdims=True)).T
             )
-            rows, columns = linear_sum_assignment(similarity, maximize=True)
+            rows, columns = linear_sum_assignment(
+                np.maximum(similarity - self.config.speaker_similarity, 0),
+                maximize=True,
+            )
             labels = {
                 utterance_labels[row]: session_labels[column]
                 for row, column in zip(rows, columns)
@@ -444,18 +438,20 @@ class SpeakerTranscriptionRecognizer(UtteranceRecognizer):
             else:
                 pass
         for label, (embedding, seconds) in embeddings.items():
-            voice = self.speaker_embeddings.get(labels[label])
             self.speaker_embeddings[labels[label]] = (
-                embedding * seconds if voice is None else voice + embedding * seconds
+                self.speaker_embeddings.get(labels[label], 0) + embedding * seconds
             )
+        offset_ms = chunks[0].t_start_ms
         labelled = [
-            replace(segment, speaker=labels[segment.speaker]) for segment in segments
+            replace(
+                segment,
+                speaker=labels[segment.speaker],
+                start_ms=segment.start_ms + offset_ms,
+                end_ms=segment.end_ms + offset_ms,
+            )
+            for segment in segments
         ]
-        yield transcript_chunk(
-            speaker_lines(labelled),
-            True,
-            segments=[shifted(segment, chunks[0].t_start_ms) for segment in labelled],
-        )
+        yield transcript_chunk(speaker_lines(labelled), True, segments=labelled)
 
     async def close(self) -> None:
         await self.client.aclose()

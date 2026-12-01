@@ -2,9 +2,7 @@
 """Speaker embeddings of 16 kHz speech from a 3D-Speaker CAM++ ONNX model."""
 
 import functools
-import hashlib
 from dataclasses import dataclass
-from pathlib import Path
 
 import numpy as np
 import onnxruntime
@@ -13,12 +11,11 @@ import torchaudio.compliance.kaldi as kaldi
 from huggingface_hub import hf_hub_download
 
 SPEAKER_EMBEDDING_SAMPLE_RATE_HZ = 16000
+SPEAKER_EMBEDDING_REPOSITORY = "csukuangfj/speaker-embedding-models"
 SPEAKER_EMBEDDING_FILENAME = (
     "3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx"
 )
-SPEAKER_EMBEDDING_SHA256 = (
-    "aa3cfc16963a10586a9393f5035d6d6b57e98d358b347f80c2a30bf4f00ceba2"
-)
+SPEAKER_EMBEDDING_REVISION = "0743f301363dec56491a490f6d6cbc9d67f9a3bf"
 MEL_BINS = 80
 
 
@@ -43,31 +40,18 @@ class SpeakerEmbeddingModel:
 
 
 @functools.cache
-def load_speaker_embedding_model(model_path: str) -> SpeakerEmbeddingModel:
-    """The model at a local file or directory, or in a Hugging Face repository; one per process."""
-    path = Path(model_path).expanduser()
-    if not path.exists() and model_path.count("/") == 1:
-        path = Path(hf_hub_download(model_path, SPEAKER_EMBEDDING_FILENAME))
-    elif path.is_dir():
-        path = path / SPEAKER_EMBEDDING_FILENAME
-    else:
-        pass
-    if not path.is_file():
-        raise FileNotFoundError(f"speaker embedding model not found at {path}")
-    else:
-        pass
-    digest = hashlib.sha256(path.read_bytes()).hexdigest()
-    if digest != SPEAKER_EMBEDDING_SHA256:
-        raise ValueError(
-            f"speaker embedding checksum mismatch for {path}: expected {SPEAKER_EMBEDDING_SHA256}, got {digest}"
-        )
-    else:
-        pass
+def load_speaker_embedding_model() -> SpeakerEmbeddingModel:
+    """The model from the Hugging Face cache, downloaded on first use; one per process."""
+    path = hf_hub_download(
+        SPEAKER_EMBEDDING_REPOSITORY,
+        SPEAKER_EMBEDDING_FILENAME,
+        revision=SPEAKER_EMBEDDING_REVISION,
+    )
     options = onnxruntime.SessionOptions()
     options.intra_op_num_threads = 1
     options.inter_op_num_threads = 1
     return SpeakerEmbeddingModel(
         onnxruntime.InferenceSession(
-            str(path), sess_options=options, providers=["CPUExecutionProvider"]
+            path, sess_options=options, providers=["CPUExecutionProvider"]
         )
     )
