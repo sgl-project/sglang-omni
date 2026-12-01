@@ -4,35 +4,61 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 
 ## [Unreleased]
 
+### Added
+- **Polish the spoken Rewrite instruction like Transcribe** (Wall 148, Rewrite → Polish the instruction like Transcribe, off by default): what you say to Rewrite first goes through Transcribe's clean-up and your dictionary, so names and terms come out as they do in Transcribe. It costs one more language model request.
+- **Transcribe points to Meetings when another app is playing sound**: if a call or a video is playing as you start Transcribe, the recording bar says for a few seconds that Transcribe hears only your microphone and that Meetings records calls.
+- **Anthropic's Messages API** (#4747, Language models → Anthropic → Advanced → API format): Chat Completions stays the default. With Messages, Prompt caching can keep Voxt's instructions on Anthropic's side for a few minutes, so the requests after the first cost less; it is off unless you turn it on, and what you dictate is not cached.
+
 ### Changed
-- **Experimental settings**: Sessions (experimental), its history notice and the Next session shortcut move from Settings → Shortcuts to Settings → Experimental, and the switch explains what the card's session row does. The page no longer lists the Session 1/2/3 shortcuts, whose numbers shift as sessions come and go, or the switch counts. Existing session settings keep their values.
-- **Qwen3-ASR 1.7B (8bit) is the recommended speech model again**: the setup guide, Home and the feature pages download Qwen3-ASR 1.7B (8bit) with its 726 MB DFlash draft (3.2 GB together), so Faster transcription is on from the start, and Automatic picks it first once it is installed. MOSS-Transcribe-Diarize stays on the Speech models page, and a model you chose for a feature stays as chosen.
-- **Anthropic lists the current Claude models, and they answer without thinking first** (#4697): the Model menu offers Claude Haiku 5.5, Sonnet 5.5, Opus 5.5 and Fable 5.2 instead of Sonnet 4.6, Haiku 4.5 and Opus 4.6, and Claude Haiku 5.5 is the default. Claude's 5.5 models think before every answer unless asked not to, so Voxt now turns thinking off as it does for other services: Sonnet 5.5 with the setting it takes for that, while Opus 5.5 and Fable 5.2 always think. A setup that kept the default model moves to Claude Haiku 5.5; a model you chose stays.
+- **Meetings' live translation writes in your language and shows under each line**: Settings → Meetings → Live translation picks the language. Automatic follows Translate: an English speaker gets Chinese, and a line already in the target language goes into your main language; before, it was always English. The meeting window now shows each translation on its own line under what was said, smaller and dimmer, and the meeting's details mark it with a bar and a Translation label. A line already in that language gets no copy of itself.
+- **Learn from my corrections is on for new installs** (Dictionary → •••): settings from before keep the switch as it was.
+- **Local Qwen3-ASR's result comes even sooner after you stop** (#4747): while you speak, the speech model recognises the recording so far in the background every 8 seconds, and the result after Stop starts from that and from the live preview, picking the preview up again after a word that differs; the GPU stays at speed while you record. On an M4 MacBook Air with the 1.7B model and Faster transcription, 40 dictations of 4 to 50 seconds came in 0.29 s on average instead of 0.53 s, with the same text but for a few punctuation marks.
+- **Long dictations answer sooner too** (#4747): the stretches recognised while you speak (from 20 seconds on) now reuse what the live preview has worked out, with a dictionary of any size (before, more than 30 terms turned them off), and a stretch still being recognised at Stop no longer holds the result up. On 18 dictations of 20 to 50 seconds, the result came in 0.33 s on average instead of 0.47 s, and with a dictionary of 463 terms in 0.42 s instead of 0.53 s without the stretches.
+- **Transcribe, Translate and Rewrite are back in the sidebar**: their shortcuts, models, prompts and Try areas have their own pages again, opened with ⌘3–⌘5, instead of sections of Settings (#4478). Links to the Settings sections open the pages.
+- **With sessions on, each Rewrite shortcut press starts a new session** (#4799): also when the answer card is open in the same app; follow up with the card's microphone or Continue. The Dock menu lists the sessions to switch to.
+- **The recording bar says "Session 2"** instead of "#2".
+- **Resize the answer card by dragging any edge or corner** (#4801): a corner changes both width and height. Each feature keeps the size you drag to, until you pick a size on its page again. The button that cycled through four sizes is gone from the card.
+- **The microphone starts sooner from the second recording on, and stays off in between**: after a recording stops, Voxt keeps its audio engine built and prepared, without opening the microphone, so the next recording on the same input gives its first sound in about 0.28 s instead of 0.4 s. The microphone and its indicator are off between recordings, as before.
 
 ### Fixed
-- **Rewrite lost the selection in Slack, Notion and other apps that only give it by copying**: the Rewrite card took the front before Voxt copied the selection, so the copy went to Voxt and the card opened without the selected text. The card now waits until the selection is read.
+- **No session number on the recording bar for Transcribe or Translate with their card off** (Wall 147, Wall 159): those runs only type into the app, so they no longer show "Session 2" or title the session.
+- **Transcribe in another app leaves the Rewrite card open** (Wall 158): the card closed when it had no answer yet. A session whose card was a transcription also lost its card and title after a restart.
+- **Typing c or r in other apps works while an answer card is open** (#4798): the card's c (copy) and r (replace) keys now work only with the pointer over the card.
+- **The transcription preview stays where you drag it** (#4701): dragged while new words came in, the preview jumped back toward where the drag started, and the screen's edge pulled it back before you let go. It now grows where you have it; dragged past the screen's edge, it returns to the screen once you let go.
+- **Session rename always starts empty** (#4005): opening Rename session again no longer brings back the last submitted or cancelled input, so an empty Return can restore the automatic title.
+- **The empty session card follows Keep a history immediately**: turning the setting off or on updates the open card's explanation of whether sessions survive a restart, without waiting for a resize.
+- **The microphone starts at once again when the chosen input is the default one**: with a microphone chosen in Settings → Audio that is also the system's default input, Voxt bound the recording to it explicitly, and a USB microphone then gave no sound until Voxt rebuilt the recording twice and fell back to the default input: 3.1–3.6 s of "Starting the microphone…" at every start, and the first words lost. Voxt now records such an input as the default input, which gives sound in about 0.35 s, and binds it only once another input becomes the default.
+- **A meeting's microphone and system audio recordings line up**: played back, a meeting no longer echoes. Even after switching to another capture mode (Subtitles, Recording) and back to Meeting, the final transcript has both tracks' speech at the right times.
 
 ### 中文
 
+#### 新增
+- **改写指令可以像转录一样润色**（许愿墙 148，改写 →「像转录一样润色指令」，默认关）：你对改写说的指令先经过转录的润色和词典，名字和术语会和转录里一样。会多一次语言模型请求。
+- **有其他 App 在放声音时，转录提示改用会议**：开始转录时如果正在通话或放视频，录音条会显示几秒“录不到其他 App 的声音，请打开会议模式。”
+- **Anthropic 的 Messages API**（#4747，语言模型 → Anthropic → 高级 → API 格式）：默认仍是 Chat Completions。选 Messages 后可以打开“提示词缓存”，Anthropic 会把 Voxt 的指令保留几分钟，之后的请求费用更低；默认关，你说的内容不会被缓存。
+
 #### 变更
-- **实验功能设置**：“会话（实验功能）”开关、历史提示和“下一个会话”快捷键从“设置 → 快捷键”移到“设置 → 实验功能”，开关说明写清卡片上的会话行能做什么。页面不再列出会话 1/2/3 的快捷键（会话编号会随新建、删除变动）和切换次数统计。已有会话设置保持不变。
-- **推荐的语音识别模型改回 Qwen3-ASR 1.7B (8bit)**：设置引导、首页和功能页下载 Qwen3-ASR 1.7B (8bit) 及其 726 MB 的 DFlash 草稿（共 3.2 GB），转录加速一开始就开着；装好后“自动”先用它。MOSS-Transcribe-Diarize 仍在语音识别模型页，功能里选过的模型不变。
-- **Anthropic 列出当前的 Claude 模型，回答前不再先思考**（#4697）：模型菜单里的 Sonnet 4.6、Haiku 4.5 和 Opus 4.6 换成 Claude Haiku 5.5、Sonnet 5.5、Opus 5.5 和 Fable 5.2，默认用 Claude Haiku 5.5。Claude 的 5.5 系列不明确关掉就会在每次回答前思考，所以 Voxt 现在像对其他服务一样关掉思考：Sonnet 5.5 用它接受的写法关掉，Opus 5.5 和 Fable 5.2 始终会思考。沿用默认模型的设置会改用 Claude Haiku 5.5，自己选过的模型不变。
+- **会议实时翻译译成你的语言，并显示在每句下面**：设置 → 会议 → 实时翻译可以选译成哪种语言。自动时和“翻译”一样：主要语言是英语的译成中文，已经是目标语言的句子译成你的主要语言；以前一律译成英文。会议浮窗在每句原话下面另起一行显示译文，字小一号、颜色淡一些；会议详情里译文前有一条竖线和“翻译”标签。本来就是这种语言的句子不再重复显示一遍。
+- **新安装默认打开「从我的改正中学习」**（词典 → •••）：已有的设置保持原来的开关。
+- **本地 Qwen3-ASR 松键后出结果更快了**（#4747）：你说话时，语音识别模型每 8 秒在后台把已录的部分识别一遍，松键后的结果从这份结果和实时预览接着算，预览中途有字对不上也能接回去；录音期间 GPU 保持在高速状态。M4 MacBook Air 上用 1.7B 模型并开启“转录加速”，40 段 4 到 50 秒的口述平均 0.29 秒出结果，原来 0.53 秒，文字除了个别标点都相同。
+- **长口述也更快出结果**（#4747）：说话时就识别好的分段（20 秒起）现在会复用实时预览算好的部分，词典多大都行（原来超过 30 个词条就不分段），松键时还在识别的那一段也不再拖住结果。18 段 20 到 50 秒的口述平均 0.33 秒出结果，原来 0.47 秒；词典有 463 个词条时 0.42 秒，不分段要 0.53 秒。
+- **转录、翻译、改写回到侧栏**：它们的快捷键、模型、提示词和试用区重新有了自己的页面，⌘3–⌘5 打开，不再是设置里的分区（#4478）。指向设置分区的旧链接会打开这些页面。
+- **打开多会话后，每按一次改写快捷键都开一个新会话**（#4799）：答案卡片开在同一个 App 里时也一样；要追问就用卡片上的麦克风或“继续”。Dock 菜单列出所有会话，可以切换。
+- **录音条显示“Session 2”**，不再是“#2”。
+- **拖答案卡片的任意一条边或一个角就能调整大小**（#4801）：拖角时宽和高一起变。每个功能记住你拖出来的大小，直到在功能页上重新选一次卡片大小。卡片上切换四档大小的按钮去掉了。
+- **从第二次录音起麦克风启动更快，两次录音之间仍然关着**：录音停止后，Voxt 把录音引擎建好、准备好，但不打开麦克风；同一个输入的下一次录音约 0.28 秒出声，以前约 0.4 秒。两次录音之间麦克风和它的指示灯照旧是关的。
 
 #### 修复
-- **在 Slack、Notion 等只能靠复制读取选区的应用里，改写读不到选中的文字**：改写卡片在 Voxt 复制选区之前就切到了前台，复制发给了 Voxt 自己，卡片里没有选中的文字。现在卡片等选区读完再切到前台。
+- **卡片关着的转录、翻译不在录音条上标会话序号**（许愿墙 147、159）：它们只往 App 里打字，不再显示「会话 2」，也不给会话起标题。
+- **在别的 App 里转录不再关掉改写卡片**（许愿墙 158）：之前卡片还没有回答时会被关掉。卡片是转录结果的会话，重启后也不再丢掉卡片和标题。
+- **拖动转录预览时不再跳回去**（#4701）：边说边拖时，每来一批新字，预览会朝拖动开始的位置跳一下；拖到屏幕边缘，还没松手就被拉回来。现在它在拖到的位置上变大；拖出屏幕边缘的，松手后才回到屏幕内。
+- **答案卡片开着时，在别的 App 里也能正常输入 c 和 r**（#4798）：卡片的 c（复制）和 r（替换）现在只在指针停在卡片上时生效。
+- **每次重命名会话都从空输入框开始**（#4005）：再次打开「重命名会话」时，不再残留上次提交或取消的输入，直接按回车即可恢复自动标题。
+- **选中的麦克风就是系统默认输入时，又能一按就开始录了**：在设置 → 音频里选的麦克风如果正好也是系统默认输入，Voxt 会把录音显式绑到它上面，USB 麦克风这时一直没有声音，要等 Voxt 重建两次录音、退回默认输入才出声：每次开始都有 3.1–3.6 秒显示“正在启动麦克风…”，开头的话录不下来。现在这种情况按默认输入来录，约 0.35 秒就有声音；只有别的输入变成默认输入后，才绑定到选中的麦克风。
+- **空会话卡片立即跟随「保存历史」设置更新**：关闭或打开该设置时，已打开的卡片会立即更新会话能否在重启后保留的说明，不再需要调整卡片大小。
+- **会议的麦克风和系统声音录音对齐了**：回放会议不再有回音。即使中间切换到其他采集模式（字幕、录音）再切回会议模式，会后的转录稿里两个音轨的说话时间也正确。
 
-## [Unreleased]
-
-### Changed
-- **Cleaner text from the clean-up** (#4674): the clean-up rules now name the words of thinking aloud to drop ("let me think", "so", "well", 我想想, 就是), say a repeated word or phrase once, drop a correction cue ("no, sorry", 不对) together with what it cancels, put a spelled-out character together from its parts, and write counts, money, dates and times in digits. On 150 AASR-Bench dictations that were not used to write them, Claude Haiku 5.5 scored 80.6 out of 100 instead of 74.7, Chinese and English alike, with no longer wait.
-
-### 中文
-
-#### 变更
-- **整理后的文字更干净**（#4674）：整理规则里写明了要删的边想边说的话（“我想想”“就是”、"so"、"well"），重复说的词只留一次，改口时把“不对”“no, sorry”这类话和被否定的部分一起删掉，按说出的偏旁部件拼出对应的字，数量、金额、日期和时间都用阿拉伯数字。在没有用来写规则的 150 条 AASR-Bench 口述上，Claude Haiku 5.5 的得分从 74.7 提到 80.6（满分 100），中英文都一样，等待时间没有变长。
-
-## [2.1.4] - 2026-11-25
+## [2.1.4] - 2026-11-26
 
 ### Added
 - **Take your library to another Mac** (#4651): Settings → Storage → Another Mac exports your settings, history, meetings, dictionary and snippets as one `.voxtlibrary` file. Import library on the other Mac replaces its library with the file's and restarts; the library it replaces stays in the data folder. Recordings, models and API keys stay on each Mac.
@@ -51,6 +77,10 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 
 ### Changed
 
+- **Experimental settings**: Sessions (experimental), its history notice and the Next session shortcut move from Settings → Shortcuts to Settings → Experimental, and the switch explains what the card's session row does. The page no longer lists the Session 1/2/3 shortcuts, whose numbers shift as sessions come and go, or the switch counts. Existing session settings keep their values.
+- **Qwen3-ASR 1.7B (8bit) is the recommended speech model again**: the setup guide, Home and the feature pages download Qwen3-ASR 1.7B (8bit) with its 726 MB DFlash draft (3.2 GB together), so Faster transcription is on from the start, and Automatic picks it first once it is installed. MOSS-Transcribe-Diarize stays on the Speech models page, and a model you chose for a feature stays as chosen.
+- **Anthropic lists the current Claude models, and they answer without thinking first** (#4697): the Model menu offers Claude Haiku 5.5, Sonnet 5.5, Opus 5.5 and Fable 5.2 instead of Sonnet 4.6, Haiku 4.5 and Opus 4.6, and Claude Haiku 5.5 is the default. Claude's 5.5 models think before every answer unless asked not to, so Voxt now turns thinking off as it does for other services: Sonnet 5.5 with the setting it takes for that, while Opus 5.5 and Fable 5.2 always think. A setup that kept the default model moves to Claude Haiku 5.5; a model you chose stays.
+- **Cleaner text from the clean-up** (#4674): the clean-up rules now name the words of thinking aloud to drop ("let me think", "so", "well", 我想想, 就是), say a repeated word or phrase once, drop a correction cue ("no, sorry", 不对) together with what it cancels, put a spelled-out character together from its parts, and write counts, money, dates and times in digits. On 150 AASR-Bench dictations that were not used to write them, Claude Haiku 5.5 scored 80.6 out of 100 instead of 74.7, Chinese and English alike, with no longer wait.
 - **Short notices leave sooner**: Nothing was heard now fades out after 1.5 seconds and a green check (Added to the dictionary, Already in the dictionary, Saved to Notes) after 2, instead of 5; other notices still stay 5 seconds.
 - **Dictionary controls also share the overflow menu**: Use the dictionary, Speech hints, Glossary for the language model, Learn from my corrections, and Scan history are available beside Import and Export as well as in Dictionary settings. Add term stays in the header, and dictionary learning behaves as before. Adjacent help keeps the Speech hints, Glossary, and correction-learning explanations, including the privacy promise.
 - **Faster meeting proofreading on reasoning models**: each proofreading batch now asks the language model to bound its reasoning (low effort), which keeps the same prompt and output format but avoids long hidden-reasoning waits and empty answers on services that reason at length; a service without that field sees no change, and one that rejects it gets the request again without it.
@@ -70,6 +100,8 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **The first words appear sooner with MOSS-Transcribe-Diarize** (#4497): the first live preview now starts after 0.75 s of speech instead of 1.25 s, so the first text shows up about half a second earlier; the final transcript is unchanged.
 
 ### Fixed
+- **Documentation downloads stay on the latest published release**: preparing the next release no longer makes the six download pages point to a disk image that does not exist yet.
+- **Rewrite lost the selection in Slack, Notion and other apps that only give it by copying**: the Rewrite card took the front before Voxt copied the selection, so the copy went to Voxt and the card opened without the selected text. The card now waits until the selection is read.
 - **A system-audio failure no longer leaves meeting startup stuck** (#4409): if the microphone stop after a system-capture failure goes unanswered, Voxt stops waiting after five seconds and returns the original capture error instead of leaving the meeting In progress. A late Final or queued audio from a replaced track cannot appear in the next meeting's transcript or recording. A microphone lost while its speech-recognition connection hangs (after sleep, or a network loss) reconnects after five seconds instead of recording nothing more. With the final pass turned off, a last line that takes longer than five seconds to transcribe after Stop is not saved.
 - **No flash as the overlay fades out**: when a dictation ends, the overlay, or the dictation pill beside an open answer card, fades with its last words still in it; it no longer flashes the microphone row alone in the empty card first.
 
@@ -104,6 +136,10 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 
 #### 变更
 
+- **实验功能设置**：“会话（实验功能）”开关、历史提示和“下一个会话”快捷键从“设置 → 快捷键”移到“设置 → 实验功能”，开关说明写清卡片上的会话行能做什么。页面不再列出会话 1/2/3 的快捷键（会话编号会随新建、删除变动）和切换次数统计。已有会话设置保持不变。
+- **推荐的语音识别模型改回 Qwen3-ASR 1.7B (8bit)**：设置引导、首页和功能页下载 Qwen3-ASR 1.7B (8bit) 及其 726 MB 的 DFlash 草稿（共 3.2 GB），转录加速一开始就开着；装好后“自动”先用它。MOSS-Transcribe-Diarize 仍在语音识别模型页，功能里选过的模型不变。
+- **Anthropic 列出当前的 Claude 模型，回答前不再先思考**（#4697）：模型菜单里的 Sonnet 4.6、Haiku 4.5 和 Opus 4.6 换成 Claude Haiku 5.5、Sonnet 5.5、Opus 5.5 和 Fable 5.2，默认用 Claude Haiku 5.5。Claude 的 5.5 系列不明确关掉就会在每次回答前思考，所以 Voxt 现在像对其他服务一样关掉思考：Sonnet 5.5 用它接受的写法关掉，Opus 5.5 和 Fable 5.2 始终会思考。沿用默认模型的设置会改用 Claude Haiku 5.5，自己选过的模型不变。
+- **整理后的文字更干净**（#4674）：整理规则里写明了要删的边想边说的话（“我想想”“就是”、"so"、"well"），重复说的词只留一次，改口时把“不对”“no, sorry”这类话和被否定的部分一起删掉，按说出的偏旁部件拼出对应的字，数量、金额、日期和时间都用阿拉伯数字。在没有用来写规则的 150 条 AASR-Bench 口述上，Claude Haiku 5.5 的得分从 74.7 提到 80.6（满分 100），中英文都一样，等待时间没有变长。
 - **简短的提示更快消失**：“没有听到说话”1.5 秒后淡出，绿色对勾的提示（已加入词典、词典里已经有、已保存到笔记）2 秒后淡出，不再停 5 秒；其他提示仍是 5 秒。
 - **词典控件也能从更多操作菜单使用**：“使用词典”“语音识别提示”“语言模型术语表”“从我的改正中学习”和“扫描历史”除了“词典设置”，也能在与导入、导出同一个菜单里使用。“添加词条”仍在页头，词典学习行为不变。菜单旁边的 ⓘ 保留这三项设置的说明，包括读取内容的隐私承诺。
 - **会议更早完成校对**：会议结束后，麦克风轨一完成最终识别就开始校对，不再等两路都识别完。系统轨每完成一个 MTD 分块的最终文字，也会把已经按最终校对的行数和字数边界凑满的一批提前送去校对，后面的分块继续识别；不会为了提前而拆小批。一次只有一个校对请求，最终仍一次保存，行序、时间和说话人不变。一批失败时只保留那批的识别原文，不再让整份校对作废。本机语言模型不提前，避免和识别争用 GPU 和内存。
@@ -121,6 +157,8 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **MOSS-Transcribe-Diarize 出字更早**（#4497）：第一条实时预览在说满 0.75 秒时就开始（原来是 1.25 秒），第一个字约早半秒出现；最终转录稿不变。
 
 #### 修复
+- **文档下载链接保持指向最新已发布的正式版**：准备下一版时，六个下载页面不再提前指向还不存在的安装包。
+- **在 Slack、Notion 等只能靠复制读取选区的应用里，改写读不到选中的文字**：改写卡片在 Voxt 复制选区之前就切到了前台，复制发给了 Voxt 自己，卡片里没有选中的文字。现在卡片等选区读完再切到前台。
 - **系统音频采集失败不再让会议一直停在“进行中”**（#4409）：系统音频采集失败后，如果停止麦克风的请求没有回应，Voxt 最多等待 5 秒，随后显示原来的采集错误，不再让会议启动过程卡住。被替换音轨迟到的最终结果和排队音频也不会写进下一场会议的转录稿或录音。麦克风断开时如果语音识别连接卡住（睡眠唤醒后或断网），5 秒后照样重连，不会之后什么都录不到。关掉最终转写时，停止后超过 5 秒才转写出来的最后一句不会保存。
 - **浮窗淡出时不再闪一下**：听写结束时，浮窗（包括答案卡片旁边的听写小窗）带着最后的文字淡出，不会先闪回只剩麦克风那一行的空卡片。
 

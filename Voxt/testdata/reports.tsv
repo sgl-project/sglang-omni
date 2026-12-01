@@ -48,7 +48,7 @@ report	fix	symptom	level	check
 #4409	#4414	An interrupted final pass lets a timed-out track write its queued PCM and Final into the next meeting	L	TestOldPCMDoesNotEnterNextMeetingAfterFinalFailure
 #4154	#4401	An image-only block selection reaches the language model as the single character U+FFFC with no content	L	testHasText
 #4224	#4326	Hidden Meetings still offer Start meeting in the menu-bar and app menus	L	TestHiddenMeetingsLeaveStartMenus
-#4100	#4341	The answer card can be enlarged only from a small, faint corner icon users do not see	L	TestCardSizeButtonVisible
+#4100	#4341	The answer card can be enlarged only from a small, faint corner icon users do not see	L	TestCardResizesFromItsEdges
 #4416	#4418	MOSS meeting Finals ignore the personal dictionary's hotwords	L	TestMossTranscribeHotwords
 #4067	#4069	A meeting on Automatic opens MOSS-Transcribe-Diarize for a main language it cannot recognise	L	TestMeetingTrackASRLanguageGate
 #4067	#4069	The setup guide offers no download when only the recommended pack's draft is missing, so Faster transcription never starts	L	TestGuidePackDraftLeft
@@ -79,3 +79,9 @@ report	fix	symptom	level	check
 #4605	#4607	A kept answer card on another display pulls the recording pill away from the foreground app	L	TestPillAnchorKeepsFocusedDisplayBesideKeptCard
 #4605	#4607	Without Accessibility, the recording overlay still follows the pointer instead of the window server's front window	L	TestFocusedWindowFrameFallsBackToWindowServer
 #4493	#4514	The preview-drain regression waits on real Final and drain delays instead of a controlled deadline	L	TestLiveFinalFailsWhenTheDrainTimesOut
+#4701	#4745	The transcription preview jumps back toward where the drag started when new words come in while it is dragged	L	TestPreviewDraggedWhileItGrows
+#4005	#4721	Menu rename reopens the last submitted or cancelled input instead of an empty field	L	TestSessionMenuRenameStartsEmpty
+#4550	#4720	The empty session card keeps its old history-off hint after Keep a history changes	L	TestSessionHistoryToggleRefreshesEmptyCard
+#4799	#4800	With sessions on, the Rewrite shortcut in the open card's app follows up the card instead of starting a new session	L	TestRewriteShortcutInTheCardsAppStartsANewSession
+#4801	#4800	The answer card only cycles four fixed sizes; its edges and corners cannot resize it	L	TestCardResizesFromItsEdges
+#4798	#4800	The answer card's c and r keys swallow typing in other apps while the card is open	L	TestAnswerCardKeysOnlyUnderThePointer
