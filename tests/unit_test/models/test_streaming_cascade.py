@@ -3,6 +3,7 @@
 
 import asyncio
 import base64
+import hashlib
 import io
 import json
 import re
@@ -12,12 +13,15 @@ import wave
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, replace
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import httpx
 import numpy as np
+import onnxruntime
 import pytest
 import yaml
 
+import sglang_omni.audio.speaker_embedding as speaker_embedding
 from sglang_omni.admission import QueueFullError
 from sglang_omni.audio.segmentation import UtteranceSegmenter
 from sglang_omni.config.manager import ConfigManager
@@ -2948,6 +2952,49 @@ def fake_moss_transcribe_diarize(requests_ms: list[float]):
         return httpx.Response(200, json={"text": markup})
 
     return answer
+
+
+@pytest.mark.parametrize(
+    "model_path", ["csukuangfj/speaker-embedding-models", "example/qualified-mirror"]
+)
+def test_speaker_model_download_survives_a_changed_repository_head(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, model_path: str
+) -> None:
+    """Keep the qualified model after a provider update, including on a mirror with its own history."""
+    qualified_model = tmp_path / "qualified.onnx"
+    qualified_model.write_bytes(b"qualified speaker model")
+    changed_model = tmp_path / "changed.onnx"
+    changed_model.write_bytes(b"updated speaker model")
+    monkeypatch.setattr(
+        speaker_embedding,
+        "SPEAKER_EMBEDDING_SHA256",
+        hashlib.sha256(qualified_model.read_bytes()).hexdigest(),
+    )
+
+    def download_model(
+        repo_id: str, filename: str, *, revision: str | None = None
+    ) -> str:
+        if repo_id == "example/qualified-mirror":
+            if revision is not None:
+                raise ValueError("The provider's revision does not exist in the mirror")
+            else:
+                return str(qualified_model)
+        elif revision == "0743f301363dec56491a490f6d6cbc9d67f9a3bf":
+            return str(qualified_model)
+        else:
+            return str(changed_model)
+
+    inference_session = MagicMock(spec=onnxruntime.InferenceSession)
+    create_session = MagicMock(return_value=inference_session)
+    monkeypatch.setattr(speaker_embedding, "hf_hub_download", download_model)
+    monkeypatch.setattr(onnxruntime, "InferenceSession", create_session)
+    speaker_embedding.load_speaker_embedding_model.cache_clear()
+    try:
+        loaded = speaker_embedding.load_speaker_embedding_model(model_path)
+        assert loaded.session is inference_session
+        assert create_session.call_args.args[0] == str(qualified_model)
+    finally:
+        speaker_embedding.load_speaker_embedding_model.cache_clear()
 
 
 class FakeSpeakerModel:

@@ -16,6 +16,7 @@ SPEAKER_EMBEDDING_SAMPLE_RATE_HZ = 16000
 SPEAKER_EMBEDDING_FILENAME = (
     "3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx"
 )
+SPEAKER_EMBEDDING_REVISION = "0743f301363dec56491a490f6d6cbc9d67f9a3bf"
 SPEAKER_EMBEDDING_SHA256 = (
     "aa3cfc16963a10586a9393f5035d6d6b57e98d358b347f80c2a30bf4f00ceba2"
 )
@@ -47,7 +48,18 @@ def load_speaker_embedding_model(model_path: str) -> SpeakerEmbeddingModel:
     """The model at a local file or directory, or in a Hugging Face repository; one per process."""
     path = Path(model_path).expanduser()
     if not path.exists() and model_path.count("/") == 1:
-        path = Path(hf_hub_download(model_path, SPEAKER_EMBEDDING_FILENAME))
+        revision = (
+            SPEAKER_EMBEDDING_REVISION
+            if model_path == "csukuangfj/speaker-embedding-models"
+            else None
+        )
+        path = Path(
+            hf_hub_download(
+                model_path,
+                SPEAKER_EMBEDDING_FILENAME,
+                revision=revision,
+            )
+        )
     elif path.is_dir():
         path = path / SPEAKER_EMBEDDING_FILENAME
     else:
