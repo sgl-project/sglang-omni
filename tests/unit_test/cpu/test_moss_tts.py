@@ -7,21 +7,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from sglang_omni import platforms
-
-
-def test_moss_tts_codec_device_resolves_to_cpu(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from sglang_omni.models.moss_tts.stages import _resolve_codec_device
-
-    monkeypatch.setattr(platforms.current_platform, "device_type", "cpu", raising=False)
-
-    assert _resolve_codec_device(None, 0) == "cpu"
-    assert _resolve_codec_device(None, None) == "cpu"
-    assert _resolve_codec_device("cpu", 3) == "cpu"
-
-
 def test_moss_tts_engine_defers_device_to_the_shared_builder(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

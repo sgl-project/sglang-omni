@@ -6,15 +6,21 @@ import asyncio
 import base64
 import logging
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 from fastapi.testclient import TestClient
 
 from sglang_omni.client import ClientError
 from sglang_omni.client.types import SpeechResult
+from sglang_omni.config import CustomVoiceConfig
 from sglang_omni.serve import create_app
-from sglang_omni.serve.openai_api import _create_speech_batch_with_disconnect_watch
+from sglang_omni.serve.openai_api import create_speech_batch_with_disconnect_watch
 from sglang_omni.serve.speech_service import SpeechRequestValidator
+
+CONTEXT_LENGTH_ERROR = (
+    "Requested token count exceeds the model's maximum context length"
+)
 
 
 class RecordingBatchSpeechClient:
@@ -102,6 +108,8 @@ class MixedBatchSpeechClient:
             await asyncio.sleep(0.01)
         if request.prompt == "fail":
             raise ClientError("model failed")
+        if request.prompt == "context":
+            raise RuntimeError(CONTEXT_LENGTH_ERROR)
         return SpeechResult(
             audio_bytes=f"audio:{request.prompt}".encode(),
             mime_type=f"audio/{response_format}",
@@ -114,11 +122,52 @@ class CountingReferenceSpeechRequestValidator(SpeechRequestValidator):
         super().__init__(default_model="tts")
         self.reference_loads: list[str] = []
 
-    def _load_media_reference_descriptor(
+    def load_media_reference_descriptor(
         self, value: str, *, param: str
     ) -> dict[str, str]:
         self.reference_loads.append(value)
         return {"data": "UklGRg==", "media_type": "audio/wav"}
+
+
+def test_custom_voice_batch_validates_each_item_before_io(
+    tmp_path, monkeypatch
+) -> None:
+    monkeypatch.setenv("SPEAKER_SAMPLES_DIR", str(tmp_path))
+    client_impl = RecordingBatchSpeechClient()
+    app = create_app(
+        client_impl,
+        custom_voice_config=CustomVoiceConfig(
+            speakers=("speaker",), task_type="CustomVoice"
+        ),
+    )
+    load = Mock(side_effect=AssertionError("Invalid reference must not be read"))
+    monkeypatch.setattr(
+        app.state.speech_service.reference_connector, "load_resource", load
+    )
+    with TestClient(app) as client:
+        response = client.post(
+            "/v1/audio/speech/batch",
+            json={
+                "voice": "speaker",
+                "items": [
+                    {"input": "valid"},
+                    {"input": "bad voice", "voice": "missing"},
+                    {"input": "bad task", "task_type": "Base"},
+                    {
+                        "input": "bad reference",
+                        "ref_audio": "https://example.com/ref.wav",
+                    },
+                ],
+            },
+        )
+    assert response.status_code == 200
+    body = response.json()
+    assert (body["succeeded"], body["failed"]) == (1, 3)
+    assert [
+        item["error"]["param"] for item in body["results"] if item["status"] == "error"
+    ] == ["items.1.voice", "items.2.task_type", "items.3.ref_audio"]
+    assert [request.prompt for request in client_impl.requests] == ["valid"]
+    load.assert_not_called()
 
 
 def test_batch_speech_preserves_order_and_item_errors() -> None:
@@ -387,7 +436,18 @@ def test_batch_speech_rejects_non_positive_item_duration_fields(
     assert client_impl.requests == []
 
 
-def test_batch_speech_rejects_streaming_items() -> None:
+@pytest.mark.parametrize("response_format", ["wav", "pcm"])
+@pytest.mark.parametrize(
+    ("stream_fields", "error_param"),
+    [
+        ({"stream": True}, "stream"),
+        ({"stream_format": "sse"}, "stream_format"),
+        ({"stream": False, "stream_format": "sse"}, "stream_format"),
+    ],
+)
+def test_batch_speech_rejects_streaming_items(
+    response_format: str, stream_fields: dict[str, str | bool], error_param: str
+) -> None:
     client_impl = RecordingBatchSpeechClient()
     client = TestClient(create_app(client_impl, model_name="tts"))
 
@@ -396,15 +456,42 @@ def test_batch_speech_rejects_streaming_items() -> None:
         json={
             "model": "tts",
             "voice": "default",
-            "items": [{"input": "one", "stream": True}],
+            "response_format": response_format,
+            "items": [
+                {"input": "one", **stream_fields},
+                {"input": "two"},
+            ],
         },
     )
 
     assert response.status_code == 200
-    item = response.json()["results"][0]
+    body = response.json()
+    assert (body["succeeded"], body["failed"]) == (1, 1)
+    item = body["results"][0]
     assert item["status"] == "error"
-    assert item["error"]["param"] == "items.0.stream"
-    assert client_impl.requests == []
+    assert item["error"]["param"] == f"items.0.{error_param}"
+    assert item["error"]["message"] == (
+        "stream is not supported for batch speech requests"
+    )
+    assert body["results"][1]["status"] == "success"
+    assert [request.prompt for request in client_impl.requests] == ["two"]
+    assert client_impl.requests[0].stream is False
+
+
+@pytest.mark.parametrize("stream_format", ["audio", "unknown"])
+def test_batch_speech_ignores_non_sse_item_stream_format(stream_format: str) -> None:
+    client_impl = RecordingBatchSpeechClient()
+    client = TestClient(create_app(client_impl, model_name="tts"))
+
+    response = client.post(
+        "/v1/audio/speech/batch",
+        json={"items": [{"input": "one", "stream_format": stream_format}]},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["succeeded"] == 1
+    assert [request.prompt for request in client_impl.requests] == ["one"]
+    assert client_impl.requests[0].stream is False
 
 
 def test_batch_speech_accepts_item_model_override() -> None:
@@ -462,6 +549,30 @@ def test_batch_speech_isolates_runtime_failures_and_preserves_order() -> None:
     assert set(client_impl.requests) == {"slow", "fail", "fast"}
 
 
+def test_batch_speech_maps_context_rejection_to_bad_request() -> None:
+    client_impl = MixedBatchSpeechClient()
+    client = TestClient(create_app(client_impl, model_name="tts"))
+
+    response = client.post(
+        "/v1/audio/speech/batch",
+        json={
+            "model": "tts",
+            "voice": "default",
+            "items": [{"input": "context"}, {"input": "fast"}],
+        },
+    )
+
+    assert response.status_code == 200
+    result = response.json()["results"][0]
+    assert result["status"] == "error"
+    assert result["error"] == {
+        "message": CONTEXT_LENGTH_ERROR,
+        "type": "BadRequestError",
+        "param": None,
+        "code": 400,
+    }
+
+
 def test_batch_speech_cancellation_aborts_started_items() -> None:
     async def run() -> None:
         service = SpeechRequestValidator(default_model="tts")
@@ -516,7 +627,7 @@ def test_batch_speech_request_disconnect_aborts_started_items() -> None:
         request = DisconnectingBatchRequest(client_impl)
 
         with pytest.raises(asyncio.CancelledError):
-            await _create_speech_batch_with_disconnect_watch(
+            await create_speech_batch_with_disconnect_watch(
                 request,
                 client=client_impl,
                 speech_service=service,

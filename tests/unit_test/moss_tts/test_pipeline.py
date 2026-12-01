@@ -9,6 +9,7 @@ from collections import deque
 from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import numpy as np
 import pytest
@@ -23,8 +24,12 @@ from benchmarks.tasks.tts import (
     estimate_moss_tts_duration_tokens,
 )
 from sglang_omni.config.manager import ConfigManager
+from sglang_omni.config.placement import build_stage_placement_plan
 from sglang_omni.config.runtime import resolve_stage_factory_args
-from sglang_omni.models.moss_tts.config import MossTTSPipelineConfig
+from sglang_omni.models.moss_tts.config import (
+    MossTTSPipelineConfig,
+    MossTTSSingleProcessPipelineConfig,
+)
 from sglang_omni.models.moss_tts.payload_types import MossTTSState
 from sglang_omni.models.moss_tts.request_builders import (
     _INF_DELAY,
@@ -38,6 +43,7 @@ from sglang_omni.models.moss_tts.request_builders import (
 from sglang_omni.models.registry import PIPELINE_CONFIG_REGISTRY
 from sglang_omni.proto import OmniRequest, StagePayload
 from sglang_omni.scheduling.types import RequestOutput
+from tests.unit_test.pipeline.helpers import build_compiled_process_topology
 
 
 def install_fake_sglang(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -102,6 +108,7 @@ def make_payload(
 
 def test_moss_tts_config_and_registry_contracts() -> None:
     config = MossTTSPipelineConfig(model_path="model")
+    assert config.max_speech_input_chars is None
     assert [stage.name for stage in config.stages] == [
         "preprocessing",
         "tts_engine",
@@ -113,7 +120,11 @@ def test_moss_tts_config_and_registry_contracts() -> None:
         "tts_engine": 0,
         "vocoder": 0,
     }
-    assert {stage.process for stage in config.stages} == {"pipeline"}
+    assert [stage.process for stage in config.stages] == [
+        "pipeline",
+        "pipeline",
+        "vocoder",
+    ]
     assert config.supports_uploaded_voice_references() is True
     tts_engine = next(stage for stage in config.stages if stage.name == "tts_engine")
     vocoder = next(stage for stage in config.stages if stage.name == "vocoder")
@@ -169,7 +180,9 @@ def test_moss_tts_production_config_resolves_codec_memory_policy() -> None:
 def test_moss_tts_32gb_config_bounds_runtime_memory() -> None:
     config = ConfigManager.from_file("examples/configs/moss_tts_32gb.yaml").config
 
-    assert isinstance(config, MossTTSPipelineConfig)
+    # The measured budgets in these files describe the single-process layout.
+    assert isinstance(config, MossTTSSingleProcessPipelineConfig)
+    assert {stage.process for stage in config.stages} == {"pipeline"}
     stages = {stage.name: stage for stage in config.stages}
     preprocessing_args = resolve_stage_factory_args(
         stages["preprocessing"], config, gpu_id=0
@@ -195,7 +208,9 @@ def test_moss_tts_32gb_config_bounds_runtime_memory() -> None:
 def test_moss_tts_24gb_config_bounds_runtime_memory() -> None:
     config = ConfigManager.from_file("examples/configs/moss_tts_24gb.yaml").config
 
-    assert isinstance(config, MossTTSPipelineConfig)
+    # The measured budgets in these files describe the single-process layout.
+    assert isinstance(config, MossTTSSingleProcessPipelineConfig)
+    assert {stage.process for stage in config.stages} == {"pipeline"}
     stages = {stage.name: stage for stage in config.stages}
     preprocessing_args = resolve_stage_factory_args(
         stages["preprocessing"], config, gpu_id=0
@@ -224,7 +239,7 @@ def test_moss_tts_codec_runtime_overrides_take_precedence() -> None:
 
     config = ConfigManager(MossTTSPipelineConfig(model_path="model")).merge_config(
         [
-            ("preprocessing.factory.device", "cuda:7"),
+            ("preprocessing.factory.device", "cuda"),
             ("preprocessing.factory.compute_dtype", "bfloat16"),
             ("vocoder.factory.device", "cpu"),
             ("vocoder.factory.dtype", "float32"),
@@ -237,7 +252,7 @@ def test_moss_tts_codec_runtime_overrides_take_precedence() -> None:
     )
     vocoder_args = resolve_stage_factory_args(stages["vocoder"], config, gpu_id=2)
 
-    assert preprocessing_args["device"] == "cuda:7"
+    assert preprocessing_args["device"] == "cuda"
     assert preprocessing_args["compute_dtype"] == "bfloat16"
     assert preprocessing_args["gpu_id"] == 2
     assert vocoder_args["device"] == "cpu"
@@ -300,7 +315,7 @@ def test_moss_tts_config_merge_updates_vocoder_factory_args() -> None:
 def test_moss_tts_resolves_compute_dtype(value, expected) -> None:
     from sglang_omni.models.moss_tts import stages
 
-    assert stages._resolve_compute_dtype(value) is expected
+    assert stages.resolve_compute_dtype(value) is expected
 
 
 @pytest.mark.parametrize(
@@ -310,7 +325,7 @@ def test_moss_tts_rejects_invalid_compute_dtype(value) -> None:
     from sglang_omni.models.moss_tts import stages
 
     with pytest.raises(ValueError, match="compute_dtype"):
-        stages._resolve_compute_dtype(value)
+        stages.resolve_compute_dtype(value)
 
 
 def test_moss_tts_preprocessing_factory_receives_placement_gpu_id() -> None:
@@ -350,15 +365,220 @@ def test_moss_tts_preprocessing_rejects_invalid_reference_cache_settings(
 
     monkeypatch.setattr(
         stages,
-        "_load_moss_processor",
-        lambda *_args, **_kwargs: pytest.fail("validation must precede model loading"),
+        "load_moss_processor",
+        lambda *args, **_kwargs: pytest.fail("validation must precede model loading"),
     )
     with pytest.raises(ValueError, match=match):
         stages.create_preprocessing_executor("model", **kwargs)
 
 
+@pytest.mark.parametrize(
+    ("context_length", "expected_max_prefill_tokens"),
+    [(4096, 4096), (40960, 8192)],
+)
+def test_moss_tts_engine_uses_text_backbone_context(
+    monkeypatch: pytest.MonkeyPatch,
+    context_length: int,
+    expected_max_prefill_tokens: int,
+) -> None:
+    from sglang_omni.models.moss_tts import engine_builder, hf_loading
+
+    monkeypatch.setattr(
+        hf_loading,
+        "get_config",
+        lambda model_path, **kwargs: SimpleNamespace(model_path=model_path),
+    )
+    monkeypatch.setattr(
+        hf_loading,
+        "get_hf_text_config",
+        lambda config: SimpleNamespace(max_position_embeddings=context_length),
+    )
+
+    builder = engine_builder.MossTtsEngineBuilder()
+    builder.context_length = builder.resolve_context_length("model")
+
+    assert builder.context_length == context_length
+    assert (
+        builder.generation_defaults(dtype="bfloat16")["max_prefill_tokens"]
+        == expected_max_prefill_tokens
+    )
+
+
+def test_moss_tts_context_probe_uses_runtime_model_config_inputs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from sglang_omni.models.moss_tts import engine_builder, hf_loading
+
+    captured: dict[str, object] = {}
+
+    def fake_get_config(model_path: str, **kwargs: Any) -> SimpleNamespace:
+        captured["model_path"] = model_path
+        captured["kwargs"] = kwargs
+        return SimpleNamespace(
+            language_config=SimpleNamespace(max_position_embeddings=4096)
+        )
+
+    monkeypatch.setattr(hf_loading, "get_config", fake_get_config)
+    monkeypatch.setattr(
+        hf_loading,
+        "get_hf_text_config",
+        lambda config: config.language_config,
+    )
+
+    context_length = engine_builder.MossTtsEngineBuilder().resolve_context_length(
+        "model",
+        server_args_overrides={
+            "trust_remote_code": False,
+            "model_config_parser": "hf",
+            "json_model_override_args": (
+                '{"language_config": {"max_position_embeddings": 4096}}'
+            ),
+            "decrypted_config_file": "/tmp/override.json",
+        },
+    )
+
+    assert context_length == 4096
+    assert captured == {
+        "model_path": "model",
+        "kwargs": {
+            "trust_remote_code": False,
+            "model_config_parser": "hf",
+            "model_override_args": {
+                "language_config": {"max_position_embeddings": 4096}
+            },
+            "_configuration_file": "/tmp/override.json",
+        },
+    }
+
+
+def test_moss_tts_context_probe_uses_model_default_without_metadata(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from sglang_omni.models.moss_tts import engine_builder, hf_loading
+
+    monkeypatch.setattr(
+        hf_loading,
+        "get_config",
+        lambda model_path, **kwargs: SimpleNamespace(model_path=model_path),
+    )
+    monkeypatch.setattr(
+        hf_loading,
+        "get_hf_text_config",
+        lambda config: SimpleNamespace(),
+    )
+
+    assert (
+        engine_builder.MossTtsEngineBuilder().resolve_context_length("model")
+        == engine_builder.MossTtsEngineBuilder.context_length
+    )
+
+
+@pytest.mark.parametrize("value", [True, 1.5, float("inf"), "4096", 0, -1])
+def test_moss_tts_context_probe_rejects_invalid_metadata(
+    monkeypatch: pytest.MonkeyPatch,
+    value: object,
+) -> None:
+    from sglang_omni.models.moss_tts import engine_builder, hf_loading
+
+    monkeypatch.setattr(
+        hf_loading,
+        "get_config",
+        lambda model_path, **kwargs: SimpleNamespace(model_path=model_path),
+    )
+    monkeypatch.setattr(
+        hf_loading,
+        "get_hf_text_config",
+        lambda config: SimpleNamespace(max_position_embeddings=value),
+    )
+
+    with pytest.raises(ValueError, match="context metadata max_position_embeddings"):
+        engine_builder.MossTtsEngineBuilder().resolve_context_length("model")
+
+
+@pytest.mark.parametrize(
+    ("rope_scaling", "match"),
+    [
+        ({"factor": "2"}, "rope_scaling.factor must be a finite number"),
+        ({"factor": float("inf")}, "rope_scaling.factor must be a finite number"),
+        ({"factor": 1.1}, "rope_scaling.factor must produce an integer"),
+        (
+            {"factor": 0},
+            "rope_scaling.factor must produce a positive context length",
+        ),
+        (
+            {"factor": -1},
+            "rope_scaling.factor must produce a positive context length",
+        ),
+    ],
+)
+def test_moss_tts_context_probe_rejects_invalid_rope_scaling(
+    monkeypatch: pytest.MonkeyPatch,
+    rope_scaling: dict[str, object],
+    match: str,
+) -> None:
+    from sglang_omni.models.moss_tts import engine_builder, hf_loading
+
+    monkeypatch.setattr(
+        hf_loading,
+        "get_config",
+        lambda model_path, **kwargs: SimpleNamespace(model_path=model_path),
+    )
+    monkeypatch.setattr(
+        hf_loading,
+        "get_hf_text_config",
+        lambda config: SimpleNamespace(
+            max_position_embeddings=4096,
+            rope_scaling=rope_scaling,
+        ),
+    )
+
+    with pytest.raises(ValueError, match=match):
+        engine_builder.MossTtsEngineBuilder().resolve_context_length("model")
+
+
+def test_moss_tts_context_probe_accepts_integral_rope_scaling(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from sglang_omni.models.moss_tts import engine_builder, hf_loading
+
+    monkeypatch.setattr(
+        hf_loading,
+        "get_config",
+        lambda model_path, **kwargs: SimpleNamespace(model_path=model_path),
+    )
+    monkeypatch.setattr(
+        hf_loading,
+        "get_hf_text_config",
+        lambda config: SimpleNamespace(
+            max_position_embeddings=4096,
+            rope_scaling={"factor": 1.5},
+        ),
+    )
+
+    assert engine_builder.MossTtsEngineBuilder().resolve_context_length("model") == 6144
+
+
+def test_moss_tts_context_probe_does_not_mutate_cached_config(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from transformers import PretrainedConfig
+
+    from sglang_omni.models.moss_tts import engine_builder, hf_loading
+
+    config = PretrainedConfig()
+    config.architectures = ["MossTTSDelayModel"]
+    config.language_config = {
+        "num_attention_heads": 8,
+        "max_position_embeddings": 4096,
+    }
+    monkeypatch.setattr(hf_loading, "get_config", lambda *args, **kwargs: config)
+
+    assert engine_builder.MossTtsEngineBuilder().resolve_context_length("model") == 4096
+    assert isinstance(config.language_config, dict)
+
+
 def test_moss_tts_engine_uses_auto_mem_fraction_by_default(monkeypatch) -> None:
-    from sglang_omni.models.moss_tts import request_builders, stages
+    from sglang_omni.models.moss_tts import hf_loading, request_builders, stages
     from sglang_omni.scheduling import (
         bootstrap,
         engine_factory,
@@ -366,11 +586,11 @@ def test_moss_tts_engine_uses_auto_mem_fraction_by_default(monkeypatch) -> None:
         sglang_backend,
     )
 
-    captured: dict[str, object] = {"build_kwargs": []}
+    captured: dict[str, object] = {"build_kwargs": [], "context_lengths": []}
 
     def fake_build_sglang_server_args(model_path, context_length, **kwargs):
         captured["model_path"] = model_path
-        captured["context_length"] = context_length
+        captured["context_lengths"].append(context_length)
         captured["build_kwargs"].append(dict(kwargs))
         return SimpleNamespace(
             disable_cuda_graph=kwargs["disable_cuda_graph"],
@@ -395,6 +615,7 @@ def test_moss_tts_engine_uses_auto_mem_fraction_by_default(monkeypatch) -> None:
         *,
         model_arch_override=None,
         defer_cuda_graph_capture=False,
+        before_memory_pool=None,
     ):
         captured["gpu_id"] = gpu_id
         captured["model_arch_override"] = model_arch_override
@@ -423,6 +644,8 @@ def test_moss_tts_engine_uses_auto_mem_fraction_by_default(monkeypatch) -> None:
             model_runner=model_runner,
             enable_prefill_input_embeds=False,
         )
+        if before_memory_pool is not None:
+            before_memory_pool(model_worker)
         return (
             model_worker,
             object(),
@@ -450,6 +673,16 @@ def test_moss_tts_engine_uses_auto_mem_fraction_by_default(monkeypatch) -> None:
 
     monkeypatch.setattr(
         engine_factory, "_resolve_checkpoint", lambda model_path: model_path
+    )
+    monkeypatch.setattr(
+        hf_loading,
+        "get_config",
+        lambda model_path, **kwargs: SimpleNamespace(model_path=model_path),
+    )
+    monkeypatch.setattr(
+        hf_loading,
+        "get_hf_text_config",
+        lambda config: SimpleNamespace(max_position_embeddings=40960),
     )
     monkeypatch.setattr(
         request_builders,
@@ -492,7 +725,7 @@ def test_moss_tts_engine_uses_auto_mem_fraction_by_default(monkeypatch) -> None:
     assert explicit_kwargs["cuda_graph_max_bs"] == 16
     assert explicit_kwargs["enable_torch_compile"] is True
     assert explicit_kwargs["mem_fraction_static"] == 0.61
-    assert captured["context_length"] == 8192
+    assert captured["context_lengths"] == [40960, 40960]
     assert captured["model_arch_override"] == "MossTTSDelaySGLangModel"
     assert captured["defer_cuda_graph_capture"] is True
     assert captured["graph_inits"] == 2
@@ -506,6 +739,16 @@ def test_moss_tts_engine_uses_auto_mem_fraction_by_default(monkeypatch) -> None:
         "backbone",
         "sampling",
     ]
+
+    stages.create_sglang_tts_engine_executor(
+        "OpenMOSS-Team/MOSS-TTS-v1.5",
+        server_args_overrides={
+            "context_length": 4096,
+            "disable_cuda_graph": True,
+        },
+    )
+    assert captured["context_lengths"][-1] == 4096
+    assert captured["build_kwargs"][-1]["max_prefill_tokens"] == 4096
 
 
 def test_moss_tts_talker_torch_compile_dotted_flags_target_tts_engine() -> None:
@@ -544,7 +787,7 @@ def test_moss_tts_vocoder_uses_batch_base_path(monkeypatch: pytest.MonkeyPatch) 
 
     monkeypatch.setattr(
         stages,
-        "_load_moss_processor",
+        "load_moss_processor",
         lambda *args, **kwargs: FakeProcessor(),
     )
     monkeypatch.setattr(
@@ -586,10 +829,10 @@ def test_moss_tts_vocoder_uses_batch_base_path(monkeypatch: pytest.MonkeyPatch) 
         ),
     ).to_dict()
 
-    results = asyncio.run(scheduler._batch_fn([first, second]))
+    results = asyncio.run(scheduler.batch_fn([first, second]))
 
-    assert scheduler._max_batch_size == 2
-    assert scheduler._max_batch_wait_s == pytest.approx(0.004)
+    assert scheduler.max_batch_size == 2
+    assert scheduler.max_batch_wait_s == pytest.approx(0.004)
     assert decoded_segments == [
         [[1, 3], [2, 4]],
         [[5, 7], [6, 8]],
@@ -635,7 +878,7 @@ def test_moss_tts_preprocessing_loads_separate_codec(
         loaded.append((model_path, device, compute_dtype))
         return encoder
 
-    monkeypatch.setattr(stages, "_load_moss_processor", lambda model_path: processor)
+    monkeypatch.setattr(stages, "load_moss_processor", lambda model_path: processor)
     monkeypatch.setattr(stages, "load_moss_audio_encoder", load_encoder)
 
     try:
@@ -645,24 +888,32 @@ def test_moss_tts_preprocessing_loads_separate_codec(
             attention_backend="sdpa",
             ref_audio_cache=False,
         )
-        context = rb._QUEUE.snapshot().context
+        context = (
+            rb._QUEUE.snapshot().context
+        )  # noqa: leading-underscore  # production name
         assert context is not None
         assert context.processor is processor
         assert context.processor.audio_tokenizer is None
-        assert context.reference_encoder._audio_encoder is encoder
-        assert context.reference_encoder._n_vq == 32
-        assert isinstance(context.reference_encoder, stages._BatchedReferenceEncoder)
+        assert context.reference_encoder.audio_encoder is encoder
+        assert context.reference_encoder.n_vq == 32
+        assert isinstance(context.reference_encoder, stages.BatchedReferenceEncoder)
     finally:
         rb.clear_moss_tts_preprocessing_context()
 
     assert loaded == [("codec-from-model-config", "cpu", torch.bfloat16)]
 
 
+@pytest.mark.parametrize(
+    ("platform_device_type", "expected_device"), [("cuda", "cuda:2"), ("cpu", "cpu")]
+)
 def test_moss_tts_preprocessing_uses_placement_gpu_id(
     monkeypatch: pytest.MonkeyPatch,
+    platform_device_type: str,
+    expected_device: str,
 ) -> None:
     from sglang_omni.models.moss_tts import request_builders as rb
     from sglang_omni.models.moss_tts import stages
+    from sglang_omni.platforms import current_platform
 
     processor = SimpleNamespace(
         audio_tokenizer=None,
@@ -673,7 +924,6 @@ def test_moss_tts_preprocessing_uses_placement_gpu_id(
     )
     encoder = SimpleNamespace()
     loaded: list[tuple[str, str, torch.dtype | None]] = []
-    resolved: list[tuple[str | None, int | None]] = []
 
     def load_encoder(
         model_path,
@@ -686,13 +936,9 @@ def test_moss_tts_preprocessing_uses_placement_gpu_id(
         loaded.append((model_path, device, compute_dtype))
         return encoder
 
-    monkeypatch.setattr(stages, "_load_moss_processor", lambda model_path: processor)
+    monkeypatch.setattr(stages, "load_moss_processor", lambda model_path: processor)
     monkeypatch.setattr(stages, "load_moss_audio_encoder", load_encoder)
-    monkeypatch.setattr(
-        stages,
-        "resolve_device_spec",
-        lambda device, gpu_id: resolved.append((device, gpu_id)) or "resolved:2",
-    )
+    monkeypatch.setattr(current_platform, "device_type", platform_device_type)
 
     try:
         stages.create_preprocessing_executor(
@@ -700,14 +946,15 @@ def test_moss_tts_preprocessing_uses_placement_gpu_id(
             gpu_id=2,
             ref_audio_cache=False,
         )
-        context = rb._QUEUE.snapshot().context
+        context = (
+            rb._QUEUE.snapshot().context
+        )  # noqa: leading-underscore  # production name
         assert context is not None
-        assert isinstance(context.reference_encoder, stages._BatchedReferenceEncoder)
+        assert isinstance(context.reference_encoder, stages.BatchedReferenceEncoder)
     finally:
         rb.clear_moss_tts_preprocessing_context()
 
-    assert resolved == [(None, 2)]
-    assert loaded == [("codec", "resolved:2", torch.bfloat16)]
+    assert loaded == [("codec", expected_device, torch.bfloat16)]
 
 
 def test_moss_tts_pathlike_reference_uses_separate_codec() -> None:
@@ -721,7 +968,7 @@ def test_moss_tts_pathlike_reference_uses_separate_codec() -> None:
             encoded_paths.append(path)
             return encoded
 
-    reference = rb._reference_for_processor(
+    reference = rb.reference_for_processor(
         object(),
         Path("voice.wav"),
         FakeReferenceEncoder(),
@@ -746,7 +993,7 @@ def test_moss_tts_preprocessing_reference_cache_toggles(
         ),
     )
     encoder = SimpleNamespace(sample_rate=24000, device="cpu", model=None)
-    monkeypatch.setattr(stages, "_load_moss_processor", lambda model_path: processor)
+    monkeypatch.setattr(stages, "load_moss_processor", lambda model_path: processor)
     monkeypatch.setattr(stages, "load_moss_audio_encoder", lambda *a, **k: encoder)
 
     try:
@@ -756,22 +1003,24 @@ def test_moss_tts_preprocessing_reference_cache_toggles(
             ref_audio_cache=False,
         )
         assert isinstance(
-            rb._QUEUE.snapshot().context.reference_encoder,
-            stages._BatchedReferenceEncoder,
+            rb._QUEUE.snapshot().context.reference_encoder,  # noqa: leading-underscore  # production name
+            stages.BatchedReferenceEncoder,
         )
 
         monkeypatch.setenv("MOSS_REF_AUDIO_CACHE", "0")
         stages.create_preprocessing_executor("model", device="cpu")
         assert isinstance(
-            rb._QUEUE.snapshot().context.reference_encoder,
-            stages._BatchedReferenceEncoder,
+            rb._QUEUE.snapshot().context.reference_encoder,  # noqa: leading-underscore  # production name
+            stages.BatchedReferenceEncoder,
         )
 
         monkeypatch.delenv("MOSS_REF_AUDIO_CACHE")
         stages.create_preprocessing_executor("model", device="cpu")
-        cached = rb._QUEUE.snapshot().context.reference_encoder
-        assert isinstance(cached, stages._MossTTSReferenceEncoder)
-        assert cached._service._cache.max_size == 8192
+        cached = (
+            rb._QUEUE.snapshot().context.reference_encoder
+        )  # noqa: leading-underscore  # production name
+        assert isinstance(cached, stages.MossTTSReferenceEncoder)
+        assert cached.service.cache.max_size == 8192
     finally:
         rb.clear_moss_tts_preprocessing_context()
 
@@ -815,11 +1064,11 @@ def test_moss_tts_processor_load_preserves_codec_metadata(
         lambda *args, **kwargs: tokenizer,
     )
 
-    processor = stages._load_moss_processor("model")
+    processor = stages.load_moss_processor("model")
 
     assert processor.audio_tokenizer is None
     assert (
-        stages._resolve_audio_tokenizer_model_path(processor, None)
+        stages.resolve_audio_tokenizer_model_path(processor, None)
         == "codec-from-processor-config"
     )
 
@@ -837,7 +1086,7 @@ def test_moss_tts_codec_path_uses_default_for_falsey_checkpoint_metadata(
     )
 
     assert (
-        stages._resolve_audio_tokenizer_model_path(processor, None)
+        stages.resolve_audio_tokenizer_model_path(processor, None)
         == stages.DEFAULT_MOSS_TTS_AUDIO_TOKENIZER
     )
 
@@ -866,7 +1115,7 @@ def test_moss_tts_vocoder_honors_explicit_codec_path(
         loaded.append((model_path, device, decoder_dtype, compute_dtype))
         return vocoder
 
-    monkeypatch.setattr(stages, "_load_moss_processor", lambda model_path: processor)
+    monkeypatch.setattr(stages, "load_moss_processor", lambda model_path: processor)
     monkeypatch.setattr(stages, "load_moss_audio_vocoder", load_vocoder)
 
     stages.create_vocoder_executor(
@@ -1154,7 +1403,9 @@ def test_moss_preprocess_and_sglang_request_handoff(
     assert processor.message_kwargs["language"] == "en"
     assert processor.message_kwargs["reference"][0].tolist() == [[7, 8]]
     assert reference_encoder.paths == ["voice.wav"]
-    assert data.req._input_embeds_are_projected is True
+    assert (
+        data.req._input_embeds_are_projected is True
+    )  # noqa: leading-underscore  # production name
     assert data.input_embeds_are_projected is True
     assert data.max_new_tokens == 12
     assert data.prompt_rows.shape == (3, 3)
@@ -1162,7 +1413,7 @@ def test_moss_preprocess_and_sglang_request_handoff(
     assert data.req.sampling_params.stop_token_ids == [151645]
 
 
-def _moss_delay_model() -> SimpleNamespace:
+def moss_delay_model() -> SimpleNamespace:
     return SimpleNamespace(
         config=SimpleNamespace(
             vocab_size_list=[200000, 1025, 1025],
@@ -1175,7 +1426,7 @@ def _moss_delay_model() -> SimpleNamespace:
     )
 
 
-class _ConstantMossProcessor:
+class ConstantMossProcessor:
     def build_user_message(self, **kwargs):
         return {"role": "user", **kwargs}
 
@@ -1195,14 +1446,12 @@ class _ConstantMossProcessor:
         }
 
 
-def _build_moss_sglang_request(*, request_id: str = "req-moss"):
+def build_moss_sglang_request(*, request_id: str = "req-moss"):
     payload = make_payload(inputs="hello", request_id=request_id)
     try:
-        set_moss_tts_preprocessing_context(processor=_ConstantMossProcessor())
+        set_moss_tts_preprocessing_context(processor=ConstantMossProcessor())
         prepared_payload = preprocess_moss_tts_payload(payload)
-        return build_sglang_moss_tts_request(
-            prepared_payload, model=_moss_delay_model()
-        )
+        return build_sglang_moss_tts_request(prepared_payload, model=moss_delay_model())
     finally:
         clear_moss_tts_preprocessing_context()
 
@@ -1213,13 +1462,15 @@ def test_moss_prompt_key_and_tail_guard_order(
     from sglang_omni.scheduling import omni_scheduler as scheduler_module
     from sglang_omni.scheduling.omni_scheduler import OmniScheduler
 
-    first = _build_moss_sglang_request(request_id="shared-moss-id")
-    second = _build_moss_sglang_request(request_id="shared-moss-id")
+    first = build_moss_sglang_request(request_id="shared-moss-id")
+    second = build_moss_sglang_request(request_id="shared-moss-id")
 
     assert first.req.rid == second.req.rid == "shared-moss-id"
     assert list(first.req.origin_input_ids) == list(second.req.origin_input_ids)
     assert first.req.extra_key == second.req.extra_key == "moss_tts:prompt:v1"
-    assert first.req._omni_prompt_cache_key == second.req._omni_prompt_cache_key
+    assert (
+        first.req._omni_prompt_cache_key == second.req._omni_prompt_cache_key
+    )  # noqa: leading-underscore  # production name
 
     seen = []
     emit = iter([False, True, True])
@@ -1233,7 +1484,9 @@ def test_moss_prompt_key_and_tail_guard_order(
                 req.output_ids.append(7)
 
     monkeypatch.setattr(
-        scheduler_module._Upstream, "process_batch_result", process_result
+        scheduler_module._Upstream,
+        "process_batch_result",
+        process_result,  # noqa: leading-underscore  # production name
     )
     scheduler = object.__new__(OmniScheduler)
     plain = SimpleNamespace(output_ids=[])
@@ -1265,14 +1518,14 @@ def test_moss_tail_guard_is_required_for_hidden_rvq() -> None:
 
     from sglang.srt.mem_cache.radix_cache import RadixKey
 
-    delay_slot = int(_moss_delay_model().config.audio_assistant_delay_slot_token_id)
+    delay_slot = int(moss_delay_model().config.audio_assistant_delay_slot_token_id)
     row_a = torch.tensor([delay_slot, 11, 22], dtype=torch.long)
     row_b = torch.tensor([delay_slot, 99, 88], dtype=torch.long)
     assert int(row_a[0]) == int(row_b[0])
     assert not torch.equal(row_a[1:], row_b[1:])
 
-    first = _build_moss_sglang_request(request_id="shared-moss-id")
-    second = _build_moss_sglang_request(request_id="shared-moss-id")
+    first = build_moss_sglang_request(request_id="shared-moss-id")
+    second = build_moss_sglang_request(request_id="shared-moss-id")
     gen_ids = [delay_slot, delay_slot]
     fill_a = array("q", list(first.req.origin_input_ids) + gen_ids)
     fill_b = array("q", list(second.req.origin_input_ids) + gen_ids)
@@ -1284,8 +1537,12 @@ def test_moss_tail_guard_is_required_for_hidden_rvq() -> None:
     assert RadixKey(fill_a, first.req.extra_key).match(
         RadixKey(fill_b, second.req.extra_key)
     ) == len(fill_a)
-    assert first.req._omni_prompt_only_radix
-    assert second.req._omni_prompt_only_radix
+    assert (
+        first.req._omni_prompt_only_radix
+    )  # noqa: leading-underscore  # production name
+    assert (
+        second.req._omni_prompt_only_radix
+    )  # noqa: leading-underscore  # production name
 
 
 def test_moss_delay_runner_samples_audio_and_appends_feedback() -> None:
@@ -1305,7 +1562,7 @@ def test_moss_delay_runner_samples_audio_and_appends_feedback() -> None:
         config=cfg,
         hidden_size=3,
         device=torch.device("cpu"),
-        _prepare_multi_modal_inputs=lambda rows: rows.to(torch.float32)[:, :3],
+        prepare_multi_modal_inputs=lambda rows: rows.to(torch.float32)[:, :3],
     )
     data = SimpleNamespace(
         audio_length=0,
@@ -1329,7 +1586,7 @@ def test_moss_delay_runner_samples_audio_and_appends_feedback() -> None:
     audio0_logits = torch.tensor([[-1.0, 0.0, 5.0, 1.0, -100.0]])
     audio1_logits = torch.tensor([[-1.0, 6.0, 0.0, 1.0, -100.0]])
 
-    rows = runner._sample_rows(
+    rows = runner.sample_rows(
         [text_logits, audio0_logits, audio1_logits],
         [data],
         n_vq=2,
@@ -1345,7 +1602,7 @@ def test_moss_delay_runner_samples_audio_and_appends_feedback() -> None:
     data.generation_steps = 1
     text_logits[0] = -100.0
     text_logits[0, cfg.audio_assistant_gen_slot_token_id] = 10.0
-    rows = runner._sample_rows(
+    rows = runner.sample_rows(
         [text_logits, audio0_logits, audio1_logits],
         [data],
         n_vq=2,
@@ -1393,7 +1650,7 @@ def test_moss_delay_runner_restricts_text_only_while_audio_is_active() -> None:
     audio0_logits = torch.tensor([[-1.0, 0.0, 5.0, 1.0, -100.0]])
     audio1_logits = torch.tensor([[-1.0, 6.0, 0.0, 1.0, -100.0]])
 
-    rows = runner._sample_rows(
+    rows = runner.sample_rows(
         [control_logits, audio0_logits, audio1_logits],
         [data],
         n_vq=2,
@@ -1406,7 +1663,7 @@ def test_moss_delay_runner_restricts_text_only_while_audio_is_active() -> None:
     # inside the two-token sampler.
     data.delay_state = torch.tensor([1, 2, 1])
     data.generation_steps = 3
-    rows = runner._sample_rows(
+    rows = runner.sample_rows(
         [control_logits, audio0_logits, audio1_logits],
         [data],
         n_vq=2,
@@ -1421,7 +1678,7 @@ def test_moss_collect_step_uses_full_text_path_outside_audio() -> None:
     runner = MossTTSModelRunner.__new__(MossTTSModelRunner)
     runner.model = SimpleNamespace(
         device=torch.device("cpu"),
-        _prepare_multi_modal_inputs=lambda rows: rows.to(torch.float32),
+        prepare_multi_modal_inputs=lambda rows: rows.to(torch.float32),
     )
     seen: dict[str, bool] = {}
 
@@ -1435,13 +1692,13 @@ def test_moss_collect_step_uses_full_text_path_outside_audio() -> None:
         seen["sampler"] = is_audio
         return torch.tensor([[0, 4]], dtype=torch.long)
 
-    runner._channel_logits_from_result = channel_logits
-    runner._sample_rows = sample_rows
+    runner.channel_logits_from_result = channel_logits
+    runner.sample_rows = sample_rows
     result = SimpleNamespace(next_token_ids=None)
     schedule_batch = SimpleNamespace(output_ids=None)
     request = SimpleNamespace(data=SimpleNamespace(is_audio=False))
 
-    runner._collect_moss_step(result, object(), schedule_batch, [request])
+    runner.collect_moss_step(result, object(), schedule_batch, [request])
 
     assert seen == {"head": False, "sampler": False}
 
@@ -1462,7 +1719,7 @@ def test_moss_collect_step_mixed_batch_uses_full_text_path() -> None:
     runner.model = SimpleNamespace(
         config=cfg,
         device=torch.device("cpu"),
-        _prepare_multi_modal_inputs=lambda rows: rows.to(torch.float32),
+        prepare_multi_modal_inputs=lambda rows: rows.to(torch.float32),
     )
     seen: dict[str, bool] = {}
     text_logits = torch.full((2, 20), -100.0)
@@ -1483,14 +1740,14 @@ def test_moss_collect_step_mixed_batch_uses_full_text_path() -> None:
         seen["head"] = is_audio
         return [text_logits, audio_logits]
 
-    sample_rows = runner._sample_rows
+    sample_rows = runner.sample_rows
 
     def sample_rows_spy(channel_logits, datas, *, n_vq, is_audio=False):
         seen["sampler"] = is_audio
         return sample_rows(channel_logits, datas, n_vq=n_vq, is_audio=is_audio)
 
-    runner._channel_logits_from_result = channel_logits
-    runner._sample_rows = sample_rows_spy
+    runner.channel_logits_from_result = channel_logits
+    runner.sample_rows = sample_rows_spy
 
     def data(*, is_audio: bool) -> SimpleNamespace:
         return SimpleNamespace(
@@ -1516,10 +1773,10 @@ def test_moss_collect_step_mixed_batch_uses_full_text_path() -> None:
     result = SimpleNamespace(next_token_ids=None)
     schedule_batch = SimpleNamespace(output_ids=None)
 
-    runner._collect_moss_step(result, object(), schedule_batch, requests)
+    runner.collect_moss_step(result, object(), schedule_batch, requests)
 
     assert seen == {"head": False, "sampler": False}
-    assert runner._pending_rows[:, 0].tolist() == [
+    assert runner.pending_rows[:, 0].tolist() == [
         cfg.audio_assistant_gen_slot_token_id,
         5,
     ]
@@ -1532,7 +1789,7 @@ def test_moss_collect_step_requires_is_audio_state() -> None:
     request = SimpleNamespace(data=SimpleNamespace())
 
     with pytest.raises(AttributeError, match="is_audio"):
-        runner._collect_moss_step(object(), object(), object(), [request])
+        runner.collect_moss_step(object(), object(), object(), [request])
 
 
 def test_moss_prefill_forward_uses_prompt_row_embeds() -> None:
@@ -1543,7 +1800,7 @@ def test_moss_prefill_forward_uses_prompt_row_embeds() -> None:
         dtype = torch.float32
         hidden_size = 2
 
-        def _prepare_multi_modal_inputs(self, rows):
+        def prepare_multi_modal_inputs(self, rows):
             return rows.to(torch.float32)[:, :2]
 
     model = FakeModel()
@@ -1583,25 +1840,23 @@ def test_moss_prefill_forward_uses_prompt_row_embeds() -> None:
     )
 
 
-def _retract_runner(hidden_size: int = 2, decode_embedding=None):
+def retract_runner(hidden_size: int = 2, decode_embedding=None):
     # note (Richard Wang): skips __init__ to test _build_prefill_input_embeds
     from sglang_omni.models.moss_tts.model_runner import MossTTSModelRunner
 
     model = SimpleNamespace(
         dtype=torch.float32,
         hidden_size=hidden_size,
-        _prepare_multi_modal_inputs=lambda rows: rows.to(torch.float32)[
-            :, :hidden_size
-        ],
+        prepare_multi_modal_inputs=lambda rows: rows.to(torch.float32)[:, :hidden_size],
     )
     if decode_embedding is not None:
-        model._decode_input_embedding = decode_embedding
+        model.decode_input_embedding = decode_embedding
     runner = MossTTSModelRunner.__new__(MossTTSModelRunner)
     runner.model = model
     return runner
 
 
-def _retract_sched_req(*, prompt_rows, output_rows, extend_len, feedback_queue):
+def retract_sched_req(*, prompt_rows, output_rows, extend_len, feedback_queue):
     return SimpleNamespace(
         data=SimpleNamespace(
             req=SimpleNamespace(
@@ -1625,7 +1880,7 @@ def test_moss_reprefill_after_retract_concatenates_output_rows() -> None:
         torch.tensor([10, 11, 12], dtype=torch.long),
         torch.tensor([13, 14, 15], dtype=torch.long),
     ]
-    sched_req = _retract_sched_req(
+    sched_req = retract_sched_req(
         prompt_rows=prompt_rows,
         output_rows=generated,
         extend_len=5,
@@ -1633,7 +1888,7 @@ def test_moss_reprefill_after_retract_concatenates_output_rows() -> None:
     )
     forward_batch = SimpleNamespace(input_ids=torch.zeros(5, dtype=torch.long))
 
-    embeds = _retract_runner()._build_prefill_input_embeds(forward_batch, [sched_req])
+    embeds = retract_runner().build_prefill_input_embeds(forward_batch, [sched_req])
 
     assert torch.equal(
         embeds,
@@ -1650,7 +1905,7 @@ def test_moss_reprefill_after_retract_concatenates_output_rows() -> None:
 
 
 def test_moss_reprefill_without_generated_rows_fails_loudly() -> None:
-    sched_req = _retract_sched_req(
+    sched_req = retract_sched_req(
         prompt_rows=torch.zeros((3, 3), dtype=torch.long),
         output_rows=[],
         extend_len=5,
@@ -1659,13 +1914,13 @@ def test_moss_reprefill_without_generated_rows_fails_loudly() -> None:
     forward_batch = SimpleNamespace(input_ids=torch.zeros(5, dtype=torch.long))
 
     with pytest.raises(RuntimeError, match="prefill row mismatch"):
-        _retract_runner()._build_prefill_input_embeds(forward_batch, [sched_req])
+        retract_runner().build_prefill_input_embeds(forward_batch, [sched_req])
 
 
 def test_moss_reprefill_mismatch_does_not_clear_feedback_queue() -> None:
     stranded = torch.full((2,), 7.5)
     queue = deque([stranded])
-    sched_req = _retract_sched_req(
+    sched_req = retract_sched_req(
         prompt_rows=torch.tensor([[1, 2, 3]], dtype=torch.long),
         output_rows=[torch.tensor([4, 5, 6], dtype=torch.long)],
         extend_len=3,
@@ -1674,7 +1929,7 @@ def test_moss_reprefill_mismatch_does_not_clear_feedback_queue() -> None:
     forward_batch = SimpleNamespace(input_ids=torch.zeros(3, dtype=torch.long))
 
     with pytest.raises(RuntimeError, match="prefill row mismatch"):
-        _retract_runner()._build_prefill_input_embeds(forward_batch, [sched_req])
+        retract_runner().build_prefill_input_embeds(forward_batch, [sched_req])
 
     assert len(queue) == 1
     assert torch.equal(queue[0], stranded)
@@ -1683,10 +1938,10 @@ def test_moss_reprefill_mismatch_does_not_clear_feedback_queue() -> None:
 def test_moss_reprefill_discards_stranded_feedback() -> None:
     # note (Richard Wang): resume must consume the new frame, not the stale row
     embedding = torch.nn.Embedding(4, 3)
-    runner = _retract_runner(hidden_size=3, decode_embedding=embedding)
+    runner = retract_runner(hidden_size=3, decode_embedding=embedding)
     old_feedback = torch.full((3,), 1.0)
     new_feedback = torch.full((3,), 9.0)
-    sched_req = _retract_sched_req(
+    sched_req = retract_sched_req(
         prompt_rows=torch.tensor([[1, 2, 3], [4, 5, 6]], dtype=torch.long),
         output_rows=[torch.tensor([7, 8, 9], dtype=torch.long)],
         extend_len=3,
@@ -1695,12 +1950,12 @@ def test_moss_reprefill_discards_stranded_feedback() -> None:
     data = sched_req.data
     prefill_batch = SimpleNamespace(input_ids=torch.zeros(3, dtype=torch.long))
 
-    runner._build_prefill_input_embeds(prefill_batch, [sched_req])
+    runner.build_prefill_input_embeds(prefill_batch, [sched_req])
     assert list(data.pending_feedback_queue) == []
 
     data.pending_feedback_queue.append(new_feedback)
     decode_batch = SimpleNamespace(input_ids=torch.tensor([99], dtype=torch.long))
-    runner._write_decode_input_embedding(decode_batch, [sched_req])
+    runner.write_decode_input_embedding(decode_batch, [sched_req])
 
     assert torch.equal(embedding.weight[0].detach(), new_feedback)
     assert list(data.pending_feedback_queue) == []
@@ -1713,7 +1968,7 @@ def test_moss_decode_feedback_uses_row_id_embedding() -> None:
     embedding = torch.nn.Embedding(4, 3)
     runner.model = SimpleNamespace(
         hidden_size=3,
-        _decode_input_embedding=embedding,
+        decode_input_embedding=embedding,
     )
     forward_batch = SimpleNamespace(
         input_ids=torch.full((2,), 99, dtype=torch.long),
@@ -1725,7 +1980,7 @@ def test_moss_decode_feedback_uses_row_id_embedding() -> None:
         ),
     ]
 
-    runner._write_decode_input_embedding(forward_batch, requests)
+    runner.write_decode_input_embedding(forward_batch, requests)
 
     assert forward_batch.input_ids.tolist() == [0, 1]
     assert torch.equal(embedding.weight[0].detach(), torch.ones(3))
@@ -1758,7 +2013,7 @@ def test_moss_channel_logits_fallback_uses_hidden_states() -> None:
         )
     )
 
-    logits = runner._channel_logits_from_result(result, forward_batch)
+    logits = runner.channel_logits_from_result(result, forward_batch)
 
     expected_hidden = hidden[:, -1, :]
     assert torch.equal(runner.model.seen_hidden, expected_hidden)
@@ -1791,8 +2046,8 @@ def test_moss_forward_ignores_graph_mrope_placeholder() -> None:
     model = SimpleNamespace(
         pp_group=SimpleNamespace(is_first_rank=True, is_last_rank=True),
         model=backbone,
-        _prepare_multi_modal_inputs=lambda input_ids: torch.ones(input_ids.shape[0], 3),
-        _select_sample_hidden_states=lambda hidden_states, forward_batch: hidden_states,
+        prepare_multi_modal_inputs=lambda input_ids: torch.ones(input_ids.shape[0], 3),
+        select_sample_hidden_states=lambda hidden_states, forward_batch: hidden_states,
     )
     positions = torch.arange(2, dtype=torch.long)
     forward_batch = SimpleNamespace(
@@ -1863,6 +2118,7 @@ def test_moss_text_control_logits_select_from_full_processor_output() -> None:
     audio_logits = torch.tensor([[1.0, 2.0, 3.0]])
     model = SimpleNamespace(
         _text_control_token_ids=torch.tensor([12, 13], dtype=torch.long),
+        fused_audio_heads_ready=lambda: False,
         compute_channel_outputs=lambda hidden_states, forward_batch: [
             SimpleNamespace(next_token_logits=full_text_logits),
             SimpleNamespace(next_token_logits=audio_logits),
@@ -1891,8 +2147,8 @@ def test_moss_post_process_outputs_skips_im_end() -> None:
             audio_end_token_id=11,
         )
     )
-    runner._pending_rows = torch.tensor([[12, 2, 4], [14, 4, 4]], dtype=torch.long)
-    runner._pending_embeds = torch.ones((2, 3))
+    runner.pending_rows = torch.tensor([[12, 2, 4], [14, 4, 4]], dtype=torch.long)
+    runner.pending_embeds = torch.ones((2, 3))
     requests = [
         SimpleNamespace(
             request_id="active",
@@ -1930,8 +2186,8 @@ def test_moss_post_process_audio_end_restores_full_text_sampling() -> None:
             audio_end_token_id=11,
         )
     )
-    runner._pending_rows = torch.tensor([[11, 4, 4]], dtype=torch.long)
-    runner._pending_embeds = torch.ones((1, 3))
+    runner.pending_rows = torch.tensor([[11, 4, 4]], dtype=torch.long)
+    runner.pending_embeds = torch.ones((1, 3))
     data = SimpleNamespace(
         output_rows=[],
         pending_feedback_queue=[],
@@ -1961,7 +2217,7 @@ def test_moss_audio_end_in_batch_uses_full_text_path_on_next_step() -> None:
     runner.model = SimpleNamespace(
         config=cfg,
         device=torch.device("cpu"),
-        _prepare_multi_modal_inputs=lambda rows: rows.to(torch.float32),
+        prepare_multi_modal_inputs=lambda rows: rows.to(torch.float32),
     )
     requests = [
         SimpleNamespace(
@@ -1981,8 +2237,8 @@ def test_moss_audio_end_in_batch_uses_full_text_path_on_next_step() -> None:
             ),
         ),
     ]
-    runner._pending_rows = torch.tensor([[11, 4], [12, 2]], dtype=torch.long)
-    runner._pending_embeds = torch.ones((2, 2))
+    runner.pending_rows = torch.tensor([[11, 4], [12, 2]], dtype=torch.long)
+    runner.pending_embeds = torch.ones((2, 2))
 
     runner.post_process_outputs(
         object(),
@@ -2008,11 +2264,11 @@ def test_moss_audio_end_in_batch_uses_full_text_path_on_next_step() -> None:
         seen["sampler"] = is_audio
         return torch.tensor([[5, 4], [12, 2]], dtype=torch.long)
 
-    runner._channel_logits_from_result = channel_logits
-    runner._sample_rows = sample_rows
+    runner.channel_logits_from_result = channel_logits
+    runner.sample_rows = sample_rows
     result = SimpleNamespace(next_token_ids=None)
 
-    runner._collect_moss_step(
+    runner.collect_moss_step(
         result,
         object(),
         SimpleNamespace(output_ids=None),
@@ -2041,7 +2297,7 @@ def test_moss_sample_tokens_uses_per_row_top_k() -> None:
     row0_vals: set[int] = set()
     row1_vals: set[int] = set()
     for seed in range(64):
-        out = MossTTSModelRunner._sample_tokens(
+        out = MossTTSModelRunner.sample_tokens(
             logits,
             temperature=temperature,
             top_p=top_p,
@@ -2061,7 +2317,7 @@ def test_moss_compact_candidate_sampler_maps_greedy_indices() -> None:
     from sglang_omni.models.moss_tts.model_runner import MossTTSModelRunner
 
     token_ids = torch.tensor([12, 13], dtype=torch.long)
-    sampled = MossTTSModelRunner._sample_tokens(
+    sampled = MossTTSModelRunner.sample_tokens(
         torch.tensor([[1.0, 3.0], [4.0, 2.0]]),
         temperature=torch.zeros(2),
         top_p=torch.ones(2),
@@ -2097,7 +2353,7 @@ def test_moss_text_control_sampler_preserves_full_vocab_seed_columns() -> None:
     seeds = torch.arange(rows, dtype=torch.long, device=device) + 100
     positions = torch.arange(rows, dtype=torch.long, device=device) * 33
 
-    full = MossTTSModelRunner._sample_tokens(
+    full = MossTTSModelRunner.sample_tokens(
         full_logits,
         temperature=temperature,
         top_p=top_p,
@@ -2105,7 +2361,7 @@ def test_moss_text_control_sampler_preserves_full_vocab_seed_columns() -> None:
         seeds=seeds,
         positions=positions,
     )
-    restricted = MossTTSModelRunner._sample_tokens(
+    restricted = MossTTSModelRunner.sample_tokens(
         selected_logits,
         temperature=temperature,
         top_p=top_p,
@@ -2164,14 +2420,16 @@ def test_moss_preprocess_discards_handoff_after_abort(
             gen_kwargs={},
         )
 
-    monkeypatch.setattr(rb, "_prepare_moss_tts_request", fake_prepare)
+    monkeypatch.setattr(rb, "prepare_moss_tts_request", fake_prepare)
     try:
         rb.set_moss_tts_preprocessing_context(processor=object())
         result = rb.preprocess_moss_tts_payload(payload)
         # note (Yue Yin): dropped handoff must not carry a marker the AR stage would
         # pop as missing state.
-        assert rb._MOSS_TTS_PREPARED_MARKER not in result.data
-        snap = rb._QUEUE.snapshot()
+        assert (
+            rb._MOSS_TTS_PREPARED_MARKER not in result.data
+        )  # noqa: leading-underscore  # production name
+        snap = rb._QUEUE.snapshot()  # noqa: leading-underscore  # production name
         assert "abort-me" not in snap.prepared
         assert not snap.prepared
     finally:
@@ -2188,7 +2446,7 @@ def test_moss_sample_tokens_seeded_is_reproducible() -> None:
     top_k = torch.tensor([50, 25])
 
     def sample(seeds: list[int], positions: list[int]) -> torch.Tensor:
-        return MossTTSModelRunner._sample_tokens(
+        return MossTTSModelRunner.sample_tokens(
             logits,
             temperature=temperature,
             top_p=top_p,
@@ -2239,17 +2497,52 @@ def test_moss_preprocess_pre_start_abort_does_not_block(
             gen_kwargs={},
         )
 
-    monkeypatch.setattr(rb, "_prepare_moss_tts_request", fake_prepare)
+    monkeypatch.setattr(rb, "prepare_moss_tts_request", fake_prepare)
     try:
         rb.set_moss_tts_preprocessing_context(processor=object())
         # Abort for a request that never started preprocessing: no tombstone.
         rb.cleanup_prepared_moss_tts_request("ghost")
-        assert not rb._QUEUE.snapshot().aborted
+        assert (
+            not rb._QUEUE.snapshot().aborted
+        )  # noqa: leading-underscore  # production name
         # The same id can still run a normal preprocess and publish its handoff.
         rb.preprocess_moss_tts_payload(make_payload(inputs="hello", request_id="ghost"))
-        snap = rb._QUEUE.snapshot()
+        snap = rb._QUEUE.snapshot()  # noqa: leading-underscore  # production name
         assert "ghost" in snap.prepared
         assert not snap.aborted
         assert not snap.inflight
     finally:
         rb.clear_moss_tts_preprocessing_context()
+
+
+def test_default_topology_isolates_vocoder_process() -> None:
+    config = MossTTSPipelineConfig(model_path="fake-model")
+    stages = {stage.name: stage for stage in config.stages}
+    assert stages["preprocessing"].process == "pipeline"
+    assert stages["tts_engine"].process == "pipeline"
+    assert stages["vocoder"].process == "vocoder"
+    assert stages["preprocessing"].gpu_memory_fraction == pytest.approx(0.10)
+    assert stages["tts_engine"].gpu_memory_fraction == pytest.approx(0.72)
+    assert stages["vocoder"].gpu_memory_fraction == pytest.approx(0.18)
+    placement = build_stage_placement_plan(config)
+    assert placement.gpus[0].total_gpu_memory_fraction == pytest.approx(1.0)
+    assert placement.gpus[0].missing_fraction_stage_names == ()
+    topology = build_compiled_process_topology(config)
+    assert topology.stage_to_process == {
+        "preprocessing": "pipeline",
+        "tts_engine": "pipeline",
+        "vocoder": "vocoder",
+    }
+    # A declared fraction only reserves the card on paper unless the engine is told.
+    engine_args = resolve_stage_factory_args(stages["tts_engine"], config, gpu_id=0)
+    assert engine_args["total_gpu_memory_fraction"] == pytest.approx(0.72)
+
+
+def test_single_process_variant_keeps_legacy_topology() -> None:
+    config = MossTTSSingleProcessPipelineConfig(model_path="fake-model")
+    assert {stage.process for stage in config.stages} == {"pipeline"}
+    assert all(stage.gpu_memory_fraction is None for stage in config.stages)
+    topology = build_compiled_process_topology(config)
+    assert [(group.name, group.stage_names) for group in topology.groups] == [
+        ("pipeline", ("preprocessing", "tts_engine", "vocoder"))
+    ]

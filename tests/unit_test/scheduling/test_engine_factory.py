@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import importlib
 import inspect
+from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 
@@ -83,16 +85,67 @@ def test_tts_engine_builder_hook_contract_is_narrow() -> None:
     adjust_overrides_signature = inspect.signature(TtsEngineBuilder.adjust_overrides)
     assert list(adjust_overrides_signature.parameters) == ["self", "overrides"]
 
+    resolve_context_length_signature = inspect.signature(
+        TtsEngineBuilder.resolve_context_length
+    )
+    assert list(resolve_context_length_signature.parameters) == [
+        "self",
+        "checkpoint_dir",
+        "server_args_overrides",
+    ]
+
+
+def test_context_length_override_is_capability_gated() -> None:
+    from sglang_omni.models.arkasr.engine_builder import ArkasrEngineBuilder
+    from sglang_omni.models.minicpm_o.engine_builder import MiniCPMOThinkerEngineBuilder
+    from sglang_omni.models.moss_tts.engine_builder import MossTtsEngineBuilder
+    from sglang_omni.models.moss_tts_local.engine_builder import (
+        MossTtsLocalEngineBuilder,
+    )
+    from sglang_omni.scheduling.engine_factory import TtsEngineBuilder
+
+    assert TtsEngineBuilder.supports_context_length_override is False
+    assert ArkasrEngineBuilder.supports_context_length_override is False
+    assert MossTtsEngineBuilder.supports_context_length_override is True
+    assert MossTtsLocalEngineBuilder.supports_context_length_override is True
+    assert MiniCPMOThinkerEngineBuilder.supports_context_length_override is True
+
+
+@pytest.mark.parametrize(
+    "value",
+    [True, False, 1.5, 3.0, float("inf"), float("-inf"), float("nan"), "8192", None],
+)
+def test_normalize_context_length_rejects_non_integral_values(value: Any) -> None:
+    from sglang_omni.scheduling.engine_factory import normalize_context_length
+
+    with pytest.raises(ValueError, match="context length must be a positive integer"):
+        normalize_context_length(value, model_name="MOSS-TTS")
+
+
+@pytest.mark.parametrize("value", [0, -1])
+def test_normalize_context_length_rejects_non_positive_values(value: int) -> None:
+    from sglang_omni.scheduling.engine_factory import normalize_context_length
+
+    with pytest.raises(ValueError, match="resolved an invalid context length"):
+        normalize_context_length(value, model_name="MOSS-TTS")
+
+
+@pytest.mark.parametrize("value", [1, 8192])
+def test_normalize_context_length_preserves_integral_values(value: int) -> None:
+    from sglang_omni.scheduling.engine_factory import normalize_context_length
+
+    assert normalize_context_length(value, model_name="MOSS-TTS") == value
+
 
 def test_tts_engine_builder_phase_order_and_override_contract(monkeypatch) -> None:
     from sglang_omni.scheduling import bootstrap, sglang_backend
-    from sglang_omni.scheduling.engine_factory import TtsEngineBuilder
+    from sglang_omni.scheduling.engine_factory import (
+        GenerationDefaults,
+        TtsEngineBuilder,
+    )
 
     monkeypatch.setattr(
         platforms.current_platform, "device_type", "cuda", raising=False
-    )
-    monkeypatch.setattr(
-        "sglang.srt.utils.get_device", lambda device_id=None: f"cuda:{device_id}"
     )
 
     events: list[str] = []
@@ -151,12 +204,15 @@ def test_tts_engine_builder_phase_order_and_override_contract(monkeypatch) -> No
     ) -> tuple[Any, ...]:
         events.append("infrastructure")
         assert gpu_id == 2
+        before_memory_pool = kwargs.pop("before_memory_pool")
         assert kwargs == {
             "defer_cuda_graph_capture": True,
             "model_arch_override": "TestArch",
         }
+        worker = FakeWorker(server_args)
+        before_memory_pool(worker)
         return (
-            FakeWorker(server_args),
+            worker,
             "tree_cache",
             "req_pool",
             "kv_pool",
@@ -165,9 +221,7 @@ def test_tts_engine_builder_phase_order_and_override_contract(monkeypatch) -> No
 
     def fake_output_processor(**kwargs: Any) -> Any:
         events.append("output_processor")
-        assert kwargs["capture_hidden"] is False
-        assert kwargs["capture_hidden_layers"] is None
-        assert isinstance(kwargs["model"], FakeModel)
+        assert kwargs == {}
         return SimpleNamespace(**kwargs)
 
     monkeypatch.setattr(
@@ -195,11 +249,37 @@ def test_tts_engine_builder_phase_order_and_override_contract(monkeypatch) -> No
             events.append("pre_infra_setup")
             assert checkpoint_dir == "model-resolved"
 
+        def resolve_context_length(
+            self,
+            checkpoint_dir: str,
+            *,
+            server_args_overrides: dict[str, Any] | None = None,
+        ) -> int:
+            events.append("resolve_context_length")
+            assert checkpoint_dir == "model-resolved"
+            assert server_args_overrides == {
+                "cuda_graph_max_bs": 8,
+                "torch_compile_max_bs": 8,
+                "mem_fraction_static": 0.7,
+                "max_total_tokens": TEST_MAX_TOTAL_TOKENS,
+                "max_running_requests": 2,
+                "trust_remote_code": False,
+                "model_config_parser": "hf",
+                "json_model_override_args": (
+                    '{"language_config": {"max_position_embeddings": 4096}}'
+                ),
+                "decrypted_config_file": "/tmp/override.json",
+            }
+            return super().resolve_context_length(
+                checkpoint_dir,
+                server_args_overrides=server_args_overrides,
+            )
+
         def generation_defaults(
             self,
             *,
             dtype: str,
-        ) -> dict[str, Any]:
+        ) -> GenerationDefaults:
             events.append("generation_defaults")
             assert dtype == "bfloat16"
             return {
@@ -219,6 +299,22 @@ def test_tts_engine_builder_phase_order_and_override_contract(monkeypatch) -> No
         def customize_server_args(self, server_args: Any) -> None:
             events.append("customize_server_args")
             assert server_args.context_length == 123
+
+        def before_memory_pool(
+            self,
+            *,
+            model_worker: Any,
+            checkpoint_dir: str,
+            device: str,
+            gpu_id: int,
+            server_args: Any,
+        ) -> None:
+            events.append("before_memory_pool")
+            assert isinstance(model_worker.model_runner.model, FakeModel)
+            assert checkpoint_dir == "model-resolved"
+            assert device == "cuda:2"
+            assert gpu_id == 2
+            assert server_args.disable_cuda_graph is False
 
         def setup_model(
             self,
@@ -295,7 +391,7 @@ def test_tts_engine_builder_phase_order_and_override_contract(monkeypatch) -> No
 
     scheduler = RecordingBuilder().build(
         "model",
-        device="cuda:0",
+        device="cuda",
         gpu_id=2,
         server_args_overrides={
             "cuda_graph_max_bs": 8,
@@ -303,17 +399,25 @@ def test_tts_engine_builder_phase_order_and_override_contract(monkeypatch) -> No
             "mem_fraction_static": 0.7,
             "max_total_tokens": TEST_MAX_TOTAL_TOKENS,
             "max_running_requests": 2,
+            "trust_remote_code": False,
+            "model_config_parser": "hf",
+            "json_model_override_args": (
+                '{"language_config": {"max_position_embeddings": 4096}}'
+            ),
+            "decrypted_config_file": "/tmp/override.json",
         },
     )
 
     assert events == [
         "resolve_checkpoint",
         "pre_infra_setup",
+        "resolve_context_length",
         "generation_defaults",
         "adjust_overrides",
         "build_server_args",
         "customize_server_args",
         "infrastructure",
+        "before_memory_pool",
         "setup_model",
         "get_model_buffer_bs",
         "compile_model",
@@ -331,14 +435,158 @@ def test_tts_engine_builder_phase_order_and_override_contract(monkeypatch) -> No
     assert build_kwargs["torch_compile_max_bs"] == 8
     assert build_kwargs["mem_fraction_static"] == 0.7
     assert build_kwargs["max_total_tokens"] == TEST_MAX_TOTAL_TOKENS
+    assert build_kwargs["trust_remote_code"] is False
+    assert build_kwargs["model_config_parser"] == "hf"
+    assert build_kwargs["json_model_override_args"] == (
+        '{"language_config": {"max_position_embeddings": 4096}}'
+    )
+    assert build_kwargs["decrypted_config_file"] == "/tmp/override.json"
     assert init_graph_calls == [True]
     assert scheduler.kwargs["server_args"].disable_cuda_graph is False
     assert scheduler.kwargs["model_runner"].outbox == "outbox"
 
 
+def build_minimal_tts_builder_harness(monkeypatch):
+    """Fakes for exercising ``build()`` without CUDA graphs or a real engine."""
+    from sglang_omni.scheduling import bootstrap, sglang_backend
+    from sglang_omni.scheduling.engine_factory import (
+        GenerationDefaults,
+        TtsEngineBuilder,
+    )
+    from sglang_omni.scheduling.stage_kv_budget import consume_stage_kv_cache_bytes
+
+    monkeypatch.setattr(
+        platforms.current_platform, "device_type", "cuda", raising=False
+    )
+
+    build_kwargs: dict[str, Any] = {}
+    consumed: list[int | None] = []
+
+    class FakeModel:
+        pass
+
+    class FakeWorker:
+        def __init__(self, server_args: Any) -> None:
+            self.model_runner = SimpleNamespace(
+                model=FakeModel(), server_args=server_args
+            )
+            self.model_config = SimpleNamespace(is_multimodal=False)
+            self.enable_prefill_input_embeds = False
+
+    def fake_build_sglang_server_args(
+        checkpoint_dir: str, *, context_length: int, **kwargs: Any
+    ) -> Any:
+        build_kwargs.update(kwargs)
+        return SimpleNamespace(
+            checkpoint_dir=checkpoint_dir,
+            context_length=context_length,
+            cuda_graph_bs=None,
+            cuda_graph_max_bs=None,
+            cuda_graph_config=SimpleNamespace(
+                decode=SimpleNamespace(max_bs=None, bs=None),
+                prefill=SimpleNamespace(backend="disabled", bs=None, max_bs=None),
+            ),
+            disable_cuda_graph=True,
+            enable_torch_compile=False,
+            max_running_requests=kwargs["max_running_requests"],
+            mem_fraction_static=kwargs.get("mem_fraction_static"),
+            torch_compile_max_bs=None,
+        )
+
+    def fake_create_sglang_infrastructure(
+        server_args: Any, gpu_id: int, **kwargs: Any
+    ) -> tuple[Any, ...]:
+        consumed.append(consume_stage_kv_cache_bytes())
+        return (
+            FakeWorker(server_args),
+            "tree_cache",
+            "req_pool",
+            "kv_pool",
+            "model_config",
+        )
+
+    monkeypatch.setattr(
+        sglang_backend, "build_sglang_server_args", fake_build_sglang_server_args
+    )
+    monkeypatch.setattr(
+        bootstrap, "create_sglang_infrastructure", fake_create_sglang_infrastructure
+    )
+    monkeypatch.setattr(
+        sglang_backend,
+        "SGLangOutputProcessor",
+        lambda **kwargs: SimpleNamespace(**kwargs),
+    )
+
+    class MinimalBuilder(TtsEngineBuilder):
+        model_name = "Test TTS"
+        context_length = 123
+
+        def resolve_checkpoint(self, model_path: str) -> str:
+            return model_path
+
+        def generation_defaults(self, *, dtype: str) -> GenerationDefaults:
+            return {
+                "max_running_requests": 4,
+                "dtype": dtype,
+                "disable_cuda_graph": True,
+                "mem_fraction_static": 0.2,
+            }
+
+        def setup_model(self, **kwargs: Any) -> None:
+            pass
+
+        def make_model_runner(self, model_worker: Any, output_proc: Any) -> Any:
+            return SimpleNamespace(model_worker=model_worker)
+
+        def make_adapters(self, model: Any) -> tuple[Any, Any]:
+            return "request_builder", "result_adapter"
+
+        def make_scheduler(self, **kwargs: Any) -> Any:
+            return SimpleNamespace(outbox="outbox")
+
+    return MinimalBuilder, build_kwargs, consumed
+
+
+def test_byte_budget_clears_builder_default_mem_fraction(monkeypatch, caplog) -> None:
+    """A KV-tuned builder default (e.g. dots 0.20) must not shape ServerArgs when
+    the byte budget owns KV sizing, or post-capture headroom inherits it."""
+    import logging
+
+    from sglang_omni.scheduling import engine_factory
+    from sglang_omni.scheduling.stage_kv_budget import stage_kv_cache_budget
+
+    MinimalBuilder, build_kwargs, consumed = build_minimal_tts_builder_harness(
+        monkeypatch
+    )
+
+    with caplog.at_level(logging.INFO, logger=engine_factory.logger.name):
+        with stage_kv_cache_budget("tts_engine", 2 * 1024**3):
+            MinimalBuilder().build("model", device="cuda", gpu_id=0)
+
+    assert "mem_fraction_static" not in build_kwargs
+    assert consumed == [2 * 1024**3]
+    assert "clearing builder default mem_fraction_static=0.2" in caplog.text
+
+
+def test_without_byte_budget_builder_default_mem_fraction_is_kept(
+    monkeypatch,
+) -> None:
+    MinimalBuilder, build_kwargs, consumed = build_minimal_tts_builder_harness(
+        monkeypatch
+    )
+
+    MinimalBuilder().build("model", device="cuda", gpu_id=0)
+
+    assert build_kwargs["mem_fraction_static"] == 0.2
+    assert consumed == [None]
+
+
 def test_asr_engine_builder_phase_order_and_failure_cleanup(monkeypatch) -> None:
     from sglang_omni.scheduling import bootstrap, engine_factory, sglang_backend
-    from sglang_omni.scheduling.engine_factory import AsrEngineBuilder
+    from sglang_omni.scheduling.engine_factory import (
+        AsrEngineBuilder,
+        GenerationDefaults,
+    )
 
     events: list[str] = []
 
@@ -384,7 +632,7 @@ def test_asr_engine_builder_phase_order_and_failure_cleanup(monkeypatch) -> None
         )
 
     def fake_output_processor(**kwargs: Any) -> Any:
-        assert isinstance(kwargs["model"], FakeModel)
+        assert kwargs == {}
         events.append("output_processor")
         return object()
 
@@ -403,7 +651,7 @@ def test_asr_engine_builder_phase_order_and_failure_cleanup(monkeypatch) -> None
         model_name = "Test ASR"
         context_length = 256
 
-        def generation_defaults(self, *, dtype: str) -> dict[str, Any]:
+        def generation_defaults(self, *, dtype: str) -> GenerationDefaults:
             events.append("generation_defaults")
             return {"max_running_requests": 4, "dtype": dtype}
 
@@ -448,7 +696,7 @@ def test_asr_engine_builder_phase_order_and_failure_cleanup(monkeypatch) -> None
             events.append("extra_scheduler_kwargs")
             return {"stream_output_builder": "stream_builder"}
 
-        def _make_scheduler(self, **kwargs: Any) -> Any:
+        def make_scheduler(self, **kwargs: Any) -> Any:
             assert kwargs["extra_scheduler_kwargs"] == {
                 "stream_output_builder": "stream_builder"
             }
@@ -498,6 +746,9 @@ def test_tts_engine_builder_base_scheduler_preserves_abort_with_extra_kwargs(
     def abort_callback(request_id: str) -> None:
         del request_id
 
+    def shutdown_callback() -> None:
+        pass
+
     class SchedulerKwargsBuilder(TtsEngineBuilder):
         model_name = "Test TTS"
         context_length = 123
@@ -509,7 +760,7 @@ def test_tts_engine_builder_base_scheduler_preserves_abort_with_extra_kwargs(
             self,
             *,
             dtype: str,
-        ) -> dict[str, Any]:
+        ) -> dict[str, object]:
             del dtype
             return {}
 
@@ -535,6 +786,9 @@ def test_tts_engine_builder_base_scheduler_preserves_abort_with_extra_kwargs(
         def make_abort_callback(self) -> Any | None:
             return abort_callback
 
+        def extra_scheduler_callbacks(self) -> dict[str, Callable[[], None]]:
+            return {"shutdown_callback": shutdown_callback}
+
         def extra_scheduler_kwargs(self) -> dict[str, Any]:
             return {
                 "enable_async_decode": True,
@@ -555,8 +809,27 @@ def test_tts_engine_builder_base_scheduler_preserves_abort_with_extra_kwargs(
 
     assert isinstance(scheduler, FakeScheduler)
     assert captured_kwargs["abort_callback"] is abort_callback
+    assert captured_kwargs["shutdown_callback"] is shutdown_callback
     assert captured_kwargs["enable_async_decode"] is True
     assert captured_kwargs["async_decode_min_batch_size"] == 3
     assert captured_kwargs["tp_worker"] == "worker"
     assert captured_kwargs["request_builder"] == "request_builder"
     assert captured_kwargs["result_adapter"] == "result_adapter"
+
+
+def test_builder_forwards_placement_fraction_to_bootstrap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from sglang_omni.scheduling import bootstrap
+
+    MinimalBuilder, _, _ = build_minimal_tts_builder_harness(monkeypatch)
+    with patch.object(
+        bootstrap,
+        "create_sglang_infrastructure_defer_cuda_graph",
+        wraps=bootstrap.create_sglang_infrastructure_defer_cuda_graph,
+    ) as create_infrastructure:
+        MinimalBuilder().build(
+            "model", device="cuda", gpu_id=0, total_gpu_memory_fraction=0.52
+        )
+
+    assert create_infrastructure.call_args.kwargs["total_gpu_memory_fraction"] == 0.52
