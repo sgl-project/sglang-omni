@@ -88,6 +88,13 @@ func rewriteBoxView(context *ui.Context, state rewriteBoxViewState, actions rewr
 	if !hadPaste && local.text != state.Text {
 		local.text = state.Text
 	}
+	send := actions.send
+	actions.send = func() {
+		send()
+		// Send empties the box's text: the frame's last textChanged must
+		// not write the sent words back (they were sent a second time).
+		local.text = actions.viewState().Text
+	}
 	root := ui.Column(context).Fill().Padding(layout.Pad)
 	if context.Shortcut(0, ui.KeyEscape) {
 		if local.addOpen {
@@ -335,8 +342,13 @@ func boxTextEditor(context *ui.Context, index int, text *string, state rewriteBo
 	textArea.OnTextKey(func(key ui.TextKey) bool {
 		switch {
 		case key.Key == ui.KeyEnter && key.Mods == 0 && state.EnterSends:
+			// The native editor can be ahead of the bound value until the next frame.
+			*text = key.Text()
 			changed()
 			actions.send()
+			if index == -1 {
+				key.SetText(actions.viewState().Text)
+			}
 			return true
 		case key.Key == ui.KeyV && key.Mods == ui.Cmd:
 			return actions.paste(context.Services())
