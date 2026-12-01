@@ -19,7 +19,11 @@ from sglang_omni.config.schema import (
     SessionNodeConfig,
     StageConfig,
 )
-from sglang_omni.config.session_audio import AudioSessionPipelineConfig, StageGroup
+from sglang_omni.config.session_audio import (
+    AudioSessionPipelineConfig,
+    StageGroup,
+    validate_fused_endpoint_graph,
+)
 from sglang_omni.models.nemotron3_5_asr.config import (
     Nemotron3_5ASRPipelineConfig,
     Nemotron3_5ASRStageConfig,
@@ -51,6 +55,7 @@ from sglang_omni.proto.streams import (
     REPLY_DELIVERED,
     REPLY_PROGRESS,
     SESSION_CONTROL,
+    SESSION_CONTROL_INTERNAL,
     SESSION_INPUT_SAMPLE_RATE_HZ,
     TEXT_DELTA,
     TOOL_CALL,
@@ -181,7 +186,10 @@ class NodeSettings(BaseModel):
 
     @property
     def consumes(self) -> frozenset[str]:
-        return COMPONENTS.kind(self.component.kind).consumes | {SESSION_CONTROL}
+        return COMPONENTS.kind(self.component.kind).consumes | {
+            SESSION_CONTROL,
+            SESSION_CONTROL_INTERNAL,
+        }
 
     @property
     def required(self) -> frozenset[str]:
@@ -240,6 +248,7 @@ class ComponentGraphConfig(BaseModel):
         self.check_turn_roles()
         self.check_progress()
         self.check_delivery()
+        self.check_languages()
         return self
 
     def check_names(self) -> None:
@@ -281,7 +290,14 @@ class ComponentGraphConfig(BaseModel):
             offered = frozenset().union(
                 *(formats & produced[name] for name, formats in edges.items())
             )
-            missing = node.required - offered - {SESSION_CONTROL}
+            missing = (
+                node.required
+                - offered
+                - {
+                    SESSION_CONTROL,
+                    SESSION_CONTROL_INTERNAL,
+                }
+            )
             if node.name in node.sources:
                 raise ValueError(f"node {node.name!r} reads itself")
             elif unusable:
@@ -473,6 +489,24 @@ class ComponentGraphConfig(BaseModel):
             if AUDIO_FORMATS & set(self.publish.get(other.name, ()))
             and SESSION_CONTROL in node.edges().get(other.name, frozenset())
         ]
+
+    def check_languages(self) -> None:
+        """A dialog's language is one every speech node with language="auto" takes, since that node may send it as a sentence's language tag and a tag its service does not take fails the session."""
+        for dialog in self.nodes:
+            for speaker in self.nodes:
+                if (
+                    isinstance(dialog.component, DialogConfig)
+                    and isinstance(speaker.component, OpenAISpeechSynthesizerConfig)
+                    and speaker.component.language == "auto"
+                    and dialog.component.language
+                    and dialog.component.language
+                    not in speaker.component.supported_languages
+                ):
+                    raise ValueError(
+                        f"language {dialog.component.language!r} of node {dialog.name!r} is not one of the supported_languages of node {speaker.name!r}: {list(speaker.component.supported_languages)}"
+                    )
+                else:
+                    pass
 
     def node(self, name: str) -> NodeSettings:
         return next(node for node in self.nodes if node.name == name)
@@ -679,7 +713,8 @@ class StreamingCascadePipelineConfig(AudioSessionPipelineConfig):
             self.component_graph()
         else:
             pass
-        self.session_graph()
+        graph = self.session_graph()
+        validate_fused_endpoint_graph(graph)
         return self
 
     def session_graph(self) -> SessionGraph:
@@ -688,7 +723,8 @@ class StreamingCascadePipelineConfig(AudioSessionPipelineConfig):
         for name, node in self.session_nodes.items():
             inputs = []
             consumes = (
-                COMPONENTS.kind(node.kind).consumes | {SESSION_CONTROL}
+                COMPONENTS.kind(node.kind).consumes
+                | {SESSION_CONTROL, SESSION_CONTROL_INTERNAL}
                 if node.kind
                 else None
             )
@@ -729,6 +765,9 @@ class StreamingCascadePipelineConfig(AudioSessionPipelineConfig):
             publish={
                 name: tuple(formats) for name, formats in self.session_publish.items()
             },
+            plugin_streams=frozenset(
+                (name, port.format) for name, port in self.published_plugin_ports()
+            ),
         )
 
     def component_graph(self) -> ComponentGraphConfig:

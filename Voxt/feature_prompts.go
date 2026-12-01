@@ -42,6 +42,13 @@ func rewriteSettings(c *ui.Context, state *featurePromptViewState, actions featu
 				actions.setFeatureRewriteCleanup(cleanup)
 			}
 		})
+	polish := state.Polish
+	settingRow(c, "rw-polish", i18n.T("Polish the instruction like Transcribe"),
+		i18n.T("Runs what you say through Transcribe's clean-up and dictionary first, so names and terms come out as they do in Transcribe. One more language model request."), func() {
+			if ui.Switch(c.Key("rw-polish-switch"), &polish).Label(i18n.T("Polish the instruction like Transcribe")).Changed() {
+				actions.setFeatureRewritePolish(polish)
+			}
+		})
 }
 
 func cardSetting(c *ui.Context, prefix, feature string, state *featureCardViewState, actions featureActions) {

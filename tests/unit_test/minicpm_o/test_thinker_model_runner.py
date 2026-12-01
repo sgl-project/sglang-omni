@@ -63,6 +63,7 @@ from sglang_omni.scheduling.sglang_backend.request_data import (
     SGLangARRequestData,
     ThinkerRequest,
 )
+from sglang_omni.speculative.seeded_dspark import SeededDSparkWorker
 
 EOS_TOKEN_IDS = [1, 3]
 VOCAB_SIZE = 128
@@ -574,6 +575,71 @@ def test_thinker_admits_only_static_and_compact_verify_before_model_loading(
 
 
 @pytest.mark.parametrize(
+    "algorithm,supports_seed,expected_worker,ignores_seed",
+    [
+        ("DSPARK", True, SeededDSparkWorker, False),
+        ("DSPARK", False, SeededDSparkWorker, True),
+        ("DFLASH", False, None, True),
+    ],
+)
+def test_bootstrap_advertises_seed_only_for_supported_dspark_worker(
+    monkeypatch: pytest.MonkeyPatch,
+    algorithm: str,
+    supports_seed: bool,
+    expected_worker: type[SeededDSparkWorker] | None,
+    ignores_seed: bool,
+) -> None:
+    server_args = SimpleNamespace(
+        disable_cuda_graph=True, speculative_algorithm=algorithm
+    )
+    worker = SimpleNamespace(
+        speculative_worker=SimpleNamespace(supports_request_seed=supports_seed)
+    )
+    config = SimpleNamespace(model_path="unused", vocab_size=17)
+    infrastructure = Mock(return_value=(worker, None, None, None, config))
+    tokenizer = SimpleNamespace(convert_tokens_to_ids=lambda token: 1)
+    runner = SimpleNamespace(
+        speculative_ignores_request_seed=True, reset_request=Mock()
+    )
+    scheduler = Mock()
+    monkeypatch.setattr(
+        "sglang.srt.arg_groups.model_override_base.resolved_view", lambda value: value
+    )
+    monkeypatch.setattr(
+        "sglang_omni.scheduling.bootstrap.create_sglang_infrastructure", infrastructure
+    )
+    monkeypatch.setattr(
+        "sglang.srt.utils.hf_transformers_utils.get_tokenizer",
+        Mock(return_value=tokenizer),
+    )
+    monkeypatch.setattr(
+        "sglang_omni.models.minicpm_o.thinker_model_runner.MiniCPMOThinkerModelRunner",
+        Mock(return_value=runner),
+    )
+    monkeypatch.setattr(
+        "sglang_omni.models.minicpm_o.request_builders.make_thinker_scheduler_adapters",
+        Mock(return_value=(None, None)),
+    )
+    monkeypatch.setattr(
+        "sglang_omni.scheduling.omni_scheduler.OmniScheduler", scheduler
+    )
+
+    with envs.SGLANG_RAGGED_VERIFY_MODE.override("static"):
+        assert (
+            bootstrap_module.create_thinker_scheduler(server_args)
+            is scheduler.return_value
+        )
+    assert (
+        infrastructure.call_args.kwargs.get("speculative_worker_class")
+        is expected_worker
+    )
+    assert (
+        scheduler.call_args.kwargs["model_runner"].speculative_ignores_request_seed
+        is ignores_seed
+    )
+
+
+@pytest.mark.parametrize(
     ("algorithm", "is_cuda", "penalty_owner"),
     [
         ("DSPARK", True, "verify_logits"),
@@ -696,8 +762,29 @@ def test_the_thinker_stage_checks_the_algorithm_draft_and_mixed_chunk_together(
         )
 
 
-def test_the_thinker_stage_keeps_max_seq_len_within_the_draft_context(
+class ServerArgsBuilt(Exception):
+    pass
+
+
+@pytest.mark.parametrize(
+    ("max_seq_len", "engine_overrides", "context_length", "max_total_tokens"),
+    [
+        # The context grows by the draft's 16-token reserve.
+        (2048, {}, 2064, None),
+        # A pool capped at the context grows by the reserve too.
+        (2048, {"max_total_tokens": 2048}, 2064, 2064),
+        # At the draft's positional limit the context stops there and the stage still starts.
+        (4096, {}, 4096, None),
+        (4097, {}, None, None),
+    ],
+    ids=["context", "kv-pool-cap", "at-draft-limit", "past-draft-limit"],
+)
+def test_the_thinker_stage_sizes_its_context_and_pool_for_the_draft_reserve(
     monkeypatch: pytest.MonkeyPatch,
+    max_seq_len: int,
+    engine_overrides: dict[str, int],
+    context_length: int | None,
+    max_total_tokens: int | None,
 ) -> None:
     monkeypatch.setattr(
         stages_module,
@@ -708,16 +795,43 @@ def test_the_thinker_stage_keeps_max_seq_len_within_the_draft_context(
             )
         ),
     )
+    monkeypatch.setattr(
+        stages_module, "speculative_reserve_tokens", lambda server_args: 16
+    )
+    built: list[dict[str, Any]] = []
 
-    with pytest.raises(ValueError, match="exceeds the draft's"):
+    def record_server_args(model_path: str, **kwargs: Any) -> dict[str, Any]:
+        built.append(kwargs)
+        return kwargs
+
+    def stop_after_build(**kwargs: Any) -> None:
+        raise ServerArgsBuilt
+
+    monkeypatch.setattr(stages_module, "build_sglang_server_args", record_server_args)
+    monkeypatch.setattr(
+        stages_module, "validate_generation_batch_policy", stop_after_build
+    )
+    server_args_overrides = {
+        "speculative_algorithm": "DSPARK",
+        "speculative_draft_model_path": "draft",
+        **engine_overrides,
+    }
+    expected_error = (
+        pytest.raises(ValueError, match="exceeds the draft's 4096-token context")
+        if context_length is None
+        else pytest.raises(ServerArgsBuilt)
+    )
+    with expected_error:
         stages_module.create_sglang_thinker_executor_from_config(
             "dummy",
-            max_seq_len=8192,
-            server_args_overrides={
-                "speculative_algorithm": "DSPARK",
-                "speculative_draft_model_path": "draft",
-            },
+            max_seq_len=max_seq_len,
+            server_args_overrides=server_args_overrides,
         )
+    if context_length is not None:
+        assert built[-1]["context_length"] == context_length
+        assert built[-1].get("max_total_tokens") == max_total_tokens
+    else:
+        pass
 
 
 @pytest.mark.parametrize(

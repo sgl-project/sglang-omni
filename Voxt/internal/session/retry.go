@@ -195,7 +195,7 @@ func (r *run) retry(e store.Entry, pcm []byte, stage func(State)) (store.Entry, 
 	e.Result = text
 	if e.Kind == store.KindTranscribe {
 		if s, ok := snippet.Whole(text, r.snippets); ok { // as a session: the snippet, without the model
-			e.Result = s.Text
+			e.Result = snippet.Alone(s.Text)
 			return e, nil
 		}
 		if !r.transcribeCleanup() || svc.LLM == nil {
@@ -208,7 +208,7 @@ func (r *run) retry(e store.Entry, pcm []byte, stage func(State)) (store.Entry, 
 	var llmErr error
 	if e.Kind == store.KindTranscribe {
 		e.Result, _, llmErr = r.cleanUp(text, nil)
-		if r.useFallback(llmErr) && r.swapFallback(llmErr) {
+		for r.useFallback(llmErr) && r.swapFallback(llmErr) {
 			e.Result, _, llmErr = r.cleanUp(text, nil)
 		}
 		e.Result = r.expandSnippets(text, e.Result)
@@ -221,6 +221,9 @@ func (r *run) retry(e store.Entry, pcm []byte, stage func(State)) (store.Entry, 
 		}
 	} else {
 		var ans compose.Answer
+		if e.Kind == store.KindRewrite {
+			text = r.polishInstruction(text) // as the first run did
+		}
 		ans, _, _, llmErr = r.askOrFallback(r.writeInput(text, e.SourceText)) // nothing is pasted: a cut-off answer only updates the entry
 		e.Result, e.Title = strings.TrimSpace(ans.Content), ans.Title
 		if llmErr == nil && e.Result == "" {

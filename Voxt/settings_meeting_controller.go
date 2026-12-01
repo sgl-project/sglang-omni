@@ -7,6 +7,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/meeting"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
@@ -43,8 +44,10 @@ func (a *app) meetingSettingsModel() settingsMeetingViewState {
 	meeting.HideFromSharing = a.meetingUI.hide
 	readyASR := a.installed(local.ASR)
 	shownASR := slices.DeleteFunc(slices.Clone(readyASR), func(model local.Model) bool { return a.modelHidden(model.ID) })
+	automaticASR, _ := local.Choose(automaticSpeechFor(a.meetingLang(), readyASR), "")
 	return buildSettingsMeetingViewState(i18n.CurrentTranslator(), settingsMeetingStateInput{
-		Meeting: meeting, ReadyASR: readyASR, ShownASR: shownASR, ReadyLLM: a.installed(local.LLM), CorrectionText: a.meetingUI.correction.text,
+		Meeting: meeting, ReadyASR: readyASR, ShownASR: shownASR, AutomaticASR: automaticASR, ReadyLLM: a.installed(local.LLM), CorrectionText: a.meetingUI.correction.text,
+		AutomaticTranslate: session.TranslateTarget(a.prefs, i18n.Locale(), ""),
 	})
 }
 
@@ -71,6 +74,16 @@ func (a *app) setMeetingLanguage(languageCode string) {
 
 func (a *app) setMeetingLLM(languageModelID string) {
 	a.updateSettings(func(current *settings.Settings) { current.Features.Meeting.LLM = languageModelID })
+}
+
+// setMeetingTranslateTarget sets the language live translation writes in
+// ("" = Automatic); a meeting translating now switches to it.
+func (a *app) setMeetingTranslateTarget(languageCode string) {
+	a.updateSettings(func(current *settings.Settings) { current.Features.Meeting.TranslateTarget = languageCode })
+	if a.meetMgr != nil && a.meetSnap.Translate != "" {
+		target, main := a.meetingTranslateTarget()
+		_ = a.meetMgr.SetTranslate(a.meetSnap.ID, target, main)
+	}
 }
 
 func (a *app) autosaveMeetingCorrectionStyle(changed, focused bool) {

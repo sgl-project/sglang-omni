@@ -14,6 +14,7 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Generic, Literal, Protocol, TypeAlias
 
 import torch
+from sglang.srt.beam_search.logits_capture import capture_pre_sample_logits
 from sglang.srt.speculative.ragged_verify import RaggedVerifyLayout
 from sglang.srt.utils.common import async_h2d, is_pin_memory_available
 
@@ -29,6 +30,7 @@ from sglang_omni.sampling.seed import (
     derive_sampling_seed,
     resolve_row_seed,
 )
+from sglang_omni.scheduling.beam_search import OmniBeamCoordinator
 from sglang_omni.scheduling.types import (
     ModelRunnerOutput,
     RequestDataInput,
@@ -190,12 +192,16 @@ class ModelRunner(Generic[RequestDataInput]):
     speculative_verify_takes_logits_hooks: bool = False
     # True when the model's sampled DFlash or DSpark verify draws without the request seed.
     speculative_ignores_request_seed: bool = False
+    # True when the model's sampled DSpark verify filters the target distribution by min_p.
+    speculative_verify_applies_min_p: bool = False
     # An EAGLE draft extends on the embeddings the target prefilled with, which a
     # runner composing multimodal inputs keeps here for one prefill.
     retain_prefill_input_embeds: bool = False
     retained_prefill_input_embeds: torch.Tensor | None = None
     # [request slots, vocab + 1] bool, made on the first request whose repetition_penalty a verify applies.
     committed_token_presence: torch.Tensor | None = None
+    # Bound by the scheduler; selects the next tokens of beam rows after sampling.
+    beam_coordinator: OmniBeamCoordinator | None = None
 
     def __init__(
         self,
@@ -695,6 +701,16 @@ class ModelRunner(Generic[RequestDataInput]):
                 batch_result = self.tp_worker.forward_batch_generation(forward_batch)
             else:
                 pass
+            if (
+                self.beam_coordinator is not None
+                and self.beam_coordinator.has_live_groups
+            ):
+                # Sampling rewrites the logits in place and covers only one row per request.
+                capture_pre_sample_logits(
+                    schedule_batch, forward_batch, batch_result.logits_output
+                )
+            else:
+                pass
 
             if (
                 not schedule_batch.is_prefill_only
@@ -1069,6 +1085,10 @@ class ModelRunner(Generic[RequestDataInput]):
             schedule_batch,
             self.next_input_token_ids(result, forward_batch, requests),
         )
+        if self.beam_coordinator is not None:
+            self.beam_coordinator.maybe_select_and_relay(schedule_batch, result)
+        else:
+            pass
 
     # ------------------------------------------------------------------
     # Hooks — override in subclasses
@@ -1165,6 +1185,7 @@ class ModelRunner(Generic[RequestDataInput]):
                 and sp.presence_penalty == 0.0
                 and sp.min_new_tokens == 0
                 and req.custom_logit_processor is None
+                and req.beam_group is None
             )
 
         return all(_history_free(req) for req in batch.reqs)
@@ -1332,7 +1353,7 @@ class ModelRunner(Generic[RequestDataInput]):
         """
         sampling_info = forward_batch.sampling_info
         if sampling_info.sampling_seed is not None:
-            self.validate_seeded_sampling_supported(sampling_info)
+            self.validate_seeded_batch(sampling_info)
             return
         else:
             pass
@@ -1341,7 +1362,7 @@ class ModelRunner(Generic[RequestDataInput]):
             return
         else:
             pass
-        self.validate_seeded_sampling_supported(sampling_info)
+        self.validate_seeded_batch(sampling_info)
         for sp in sampling_params:
             if sp.sampling_seed is not None and not (
                 0 <= sp.sampling_seed <= SAMPLING_SEED_MASK
@@ -1377,6 +1398,22 @@ class ModelRunner(Generic[RequestDataInput]):
         ).to(sampling_info.device, non_blocking=True)
         self.sampling_seed_batch_key = batch_key
         self.sampling_seed_batch_tensor = sampling_info.sampling_seed
+
+    def validate_seeded_batch(self, sampling_info: SamplingBatchInfo) -> None:
+        """Refuse a seeded min_p batch unless this runner's sampler applies min_p to it."""
+        if sampling_info.need_min_p_sampling:
+            # note (wilsonzheng0327): imported here, as model_worker does, so that runners
+            # without an SGLang model runner, such as the Torch-MPS ones, never load it.
+            from sglang_omni.model_runner.sglang_model_runner import (
+                PyTorchSeededSampler,
+            )
+
+            if isinstance(self.tp_worker.model_runner.sampler, PyTorchSeededSampler):
+                pass
+            else:
+                self.validate_seeded_sampling_supported(sampling_info)
+        else:
+            pass
 
     @staticmethod
     def validate_seeded_sampling_supported(sampling_info: SamplingBatchInfo) -> None:
@@ -1435,12 +1472,31 @@ class ModelRunner(Generic[RequestDataInput]):
             pass
         for row_idx, sched_req in enumerate(requests):
             data = sched_req.data
-            if data.return_logprob:
+            # note (wilsonzheng0327): a middle prefill chunk samples a token the scheduler
+            # never commits, so its logprob would leave one more logprob than tokens.
+            if data.return_logprob and not self.is_chunked_request(sched_req):
                 data.output_token_logprobs.append(
                     [logprobs[row_idx], token_ids[row_idx]]
                 )
             else:
                 pass
+
+    @staticmethod
+    def is_chunked_request(sched_req: SchedulerRequest) -> bool:
+        """Whether this row is a prefill chunk before the request's last one."""
+        try:
+            req = sched_req.data.req
+        except AttributeError:
+            return False
+        if req is None:
+            return False
+        else:
+            pass
+        try:
+            middle_chunks = req.inflight_middle_chunks
+        except AttributeError:
+            return False
+        return int(middle_chunks) > 0
 
     @staticmethod
     def req_is_retracted(req: Req) -> bool:

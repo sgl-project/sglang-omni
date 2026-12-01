@@ -58,7 +58,11 @@ func newSessionAppIn(t *testing.T, dir, opts string, set func(*settings.Settings
 		t.Fatal(err)
 	}
 	t.Cleanup(lib.close)
-	if err := lib.settings.Update(context.Background(), set); err != nil {
+	if err := lib.settings.Update(context.Background(), func(s *settings.Settings) {
+		// One chat request per Rewrite in these scenarios; a test turns the polish pass on in set.
+		s.Features.Rewrite.PolishInstruction = false
+		set(s)
+	}); err != nil {
 		t.Fatal(err)
 	}
 	if svc == nil {
@@ -141,6 +145,10 @@ func (s *sessionApp) drain(d time.Duration) {
 		}
 	}
 }
+
+// speak lets the recording run past MinRecording, as a user saying the
+// instruction does (a shorter one is dropped as too short).
+func (s *sessionApp) speak() { s.drain(session.DefaultMinRecording + 100*time.Millisecond) }
 
 // pasted is what the fake helper pasted.
 func (s *sessionApp) pasted() []proto.PasteParams {
@@ -527,20 +535,18 @@ func TestSessionEscapeAndFailures(t *testing.T) {
 			frames(tt)
 			drain(a)
 			frames(tt)
-			if a.hm.today.count != 50 {
-				t.Fatalf("initial today count %d, want 50", a.hm.today.count)
+			if !a.hm.read {
+				t.Fatal("Home did not finish its initial history read")
 			}
 			genBefore := a.hm.gen
 			a.pump("the end", func() bool { return a.sess.State.Ended() })
-			a.pump("Home post-prune refresh", func() bool { return a.hm.gen > genBefore && a.hm.today.count == 49 })
+			a.pump("Home post-prune refresh", func() bool { return a.hm.gen > genBefore })
 			drain(a)
 			frames(tt)
 			if a.hm.gen <= genBefore {
 				t.Fatalf("Home did not refresh after cancel: gen %d -> %d", genBefore, a.hm.gen)
 			}
-			if a.hm.today.count != 49 {
-				t.Errorf("Home today count after pruning cancel: %d, want 49", a.hm.today.count)
-			}
+
 			if !a.hist.stale {
 				t.Error("History was not marked stale while on Home")
 			}
