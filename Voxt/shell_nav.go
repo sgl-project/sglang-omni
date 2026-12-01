@@ -17,14 +17,6 @@ import (
 // railWidth is the icon rail's width, DIPs at 100 %.
 const railWidth = 52
 
-// railW is the icon rail's width in the window: railWidth, or wider to
-// hold the window controls (the traffic lights) on the rail's colour, as
-// the sidebar does.
-func railW(c *ui.Context) float32 {
-	t := c.Theme()
-	return max(px(t, railWidth), c.TitleBar().Left+px(t, sp3))
-}
-
 // navLocalUI is the sidebar's interface-local state: the choice, the
 // rail's popover, what the view measures, the sections' open state and
 // the drag of the width.
@@ -78,6 +70,7 @@ func sidebarFrame(c *ui.Context, state *navViewState, notices []noticeViewState,
 		opacity := 1 - state.Transparency
 		sidebarBg, background = sidebarBg.Alpha(opacity), background.Alpha(opacity)
 	}
+	headerInset, headerBar = 0, nil
 	w, _ := c.Size()
 	*local.narrow = w < px(t, autoRailWidth)
 	// The layout: the user's choice, else the rail while the window is
@@ -88,11 +81,25 @@ func sidebarFrame(c *ui.Context, state *navViewState, notices []noticeViewState,
 	}
 	local.rail = rail
 	if rail {
+		// The window controls (the traffic lights) reach past the rail:
+		// page titles move over to keep clear of them.
+		headerInset = max(0, c.TitleBar().Left-px(t, railWidth)-px(t, sp6)+px(t, sp3))
+		controls := c.TitleBar().Left > 0
+		if controls {
+			// The traffic lights cross from the rail into the page's title
+			// bar: the bar takes the rail's colour, so they sit on one.
+			headerBar = &sidebarBg
+		}
 		ui.Row(c).Grow(1).MinHeight(0).AlignItems(ui.Stretch).Children(func() {
-			ui.Column(c).Width(railW(c)).Shrink(0).Background(sidebarBg).Children(func() {
+			ui.Column(c).Width(px(t, railWidth)).Shrink(0).Background(sidebarBg).Children(func() {
 				navRail(c, state, notices, update, actions, noticeActs, updateActs, local, sidebarBg)
 			})
-			ui.Box(c).Width(1).Background(k.Line)
+			ui.Column(c).Width(1).Shrink(0).Children(func() {
+				if controls { // the hairline starts under the title bar
+					ui.Box(c).Height(titleBarHeight).Shrink(0).Background(sidebarBg)
+				}
+				ui.Box(c).Grow(1).Background(k.Line)
+			})
 			ui.Column(c).Grow(1).MinWidth(0).Background(background).Children(page)
 		})
 		return

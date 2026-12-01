@@ -770,45 +770,21 @@ func TestCommandIconsMovedPages(t *testing.T) {
 	}
 }
 
-// TestRailPageTitleAlignsWithContent: beside the icon rail the window
-// controls push the page right; History's title keeps its distance from
-// the filters under it, instead of moving alone.
-func TestRailPageTitleAlignsWithContent(t *testing.T) {
-	a, _, tt := newTestApp(t)
-	a.setRail(true)
-	a.navigate("/history")
-	offset := func(bar ui.TitleBar) float32 {
-		tt.SetTitleBar(bar)
-		frames(tt)
-		title, ok := tt.Find("History")
-		filter, ok2 := tt.Find("Transcribe")
-		if !ok || !ok2 {
-			t.Fatalf("no title or filter in %q", firstTexts(tt))
-		}
-		if title.X < bar.Left {
-			t.Errorf("title at %v, under the window controls (to %v)", title.X, bar.Left)
-		}
-		return filter.X - title.X
-	}
-	if plain, controls := offset(ui.TitleBar{}), offset(ui.TitleBar{Height: 38, Left: 80}); plain != controls {
-		t.Errorf("filters %v from the title with the window controls, %v without", controls, plain)
-	}
-}
-
-// TestRailHoldsWindowControls: beside the icon rail the traffic lights
-// sit on the rail's colour, as on the sidebar: the rail reaches past
-// them instead of ending under the zoom button.
-func TestRailHoldsWindowControls(t *testing.T) {
+// TestRailTitleBarHasRailColour: beside the icon rail the window
+// controls cross into the page's title bar, so the bar takes the rail's
+// colour and the lights sit on one colour; the page under it keeps its own.
+func TestRailTitleBarHasRailColour(t *testing.T) {
 	a, _, tt := newTestApp(t)
 	a.setRail(true)
 	a.navigate("/history")
 	tt.SetTitleBar(ui.TitleBar{Height: 38, Left: 80})
 	frames(tt)
 	img := tt.Image()
-	if zoom, rail := img.RGBAAt(78, 10), img.RGBAAt(3, 10); zoom != rail {
-		t.Errorf("under the zoom button %v, the rail %v", zoom, rail)
+	rail := img.RGBAAt(3, 10)
+	if bar := img.RGBAAt(railWidth+40, 10); bar != rail {
+		t.Errorf("title bar %v, rail %v", bar, rail)
 	}
-	if rail, page := img.RGBAAt(3, 10), img.RGBAAt(200, 10); rail == page {
-		t.Errorf("rail and page share the colour %v", rail)
+	if page := img.RGBAAt(railWidth+40, 300); page == rail {
+		t.Errorf("page under the title bar has the rail's colour %v", page)
 	}
 }

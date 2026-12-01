@@ -13,14 +13,42 @@ import (
 // pageHeader is a page's title bar, which drags the window: its title,
 // then on the right what trailing builds (the page's one primary action,
 // icon buttons, moreMenu).
+// headerInset is the room page titles leave on their left for the window
+// controls: set each frame by sidebarFrame, non-zero beside the icon rail.
+var headerInset float32
+
+// headerBar is the colour of the title bar beside the icon rail, with the
+// window controls: the rail's, so the bar and the rail frame the page as
+// one piece (as in VS Code and Slack), over a hairline. Set each frame by
+// sidebarFrame; nil elsewhere, where page titles sit on the page.
+var headerBar *ui.Color
+
+// headerFoot draws the hairline under a page's title bar beside the rail.
+func headerFoot(c *ui.Context) {
+	if headerBar != nil {
+		ui.Box(c).Height(1).Shrink(0).Background(tok(c.Theme()).Line)
+	}
+}
+
+// titleBarRow is the row of a page's title bar: on the rail's colour
+// beside the rail (headerBar).
+func titleBarRow(c *ui.Context) ui.Element {
+	row := ui.Row(c).Height(titleBarHeight).Shrink(0)
+	if headerBar != nil {
+		row.Background(*headerBar)
+	}
+	return row
+}
+
 func pageHeader(c *ui.Context, title string, trailing func()) {
 	t := c.Theme()
-	ui.Row(c).Height(titleBarHeight).Shrink(0).AlignItems(ui.Center).Padding(0, px(t, sp4), 0, px(t, sp6)).Gap(px(t, sp2)).DragWindow().Children(func() {
+	titleBarRow(c).AlignItems(ui.Center).Padding(0, px(t, sp4), 0, px(t, sp6)+headerInset).Gap(px(t, sp2)).DragWindow().Children(func() {
 		ui.Text(c, title).FontSize(px(t, fsTitle)).FontWeight(600).SingleLine().Ellipsis("…").MinWidth(0).Grow(1)
 		if trailing != nil {
 			trailing()
 		}
 	})
+	headerFoot(c)
 }
 
 // pageMaxW is the widest a page of one column (pageColumn) reads: wider,
@@ -63,7 +91,7 @@ func centeredPageHeader(c *ui.Context, maxW float32, title string, trailing func
 // the title, before the space that pushes trailing to the right.
 func centeredPageHeaderBy(c *ui.Context, maxW float32, title string, byTitle, trailing func()) {
 	t := c.Theme()
-	ui.Row(c).Height(titleBarHeight).Shrink(0).AlignItems(ui.Stretch).Justify(ui.Center).DragWindow().Children(func() {
+	titleBarRow(c).AlignItems(ui.Stretch).Justify(ui.Center).Padding(0, 0, 0, headerInset).DragWindow().Children(func() {
 		ui.Row(c).Grow(1).MaxWidth(px(t, maxW)).AlignItems(ui.Center).Padding(0, px(t, sp6)).Gap(px(t, sp2)).Children(func() {
 			titleView := ui.Text(c, title).FontSize(px(t, fsTitle)).FontWeight(600).SingleLine().Ellipsis("…").MinWidth(0)
 			if byTitle == nil {
@@ -77,6 +105,7 @@ func centeredPageHeaderBy(c *ui.Context, maxW float32, title string, byTitle, tr
 			}
 		})
 	})
+	headerFoot(c)
 }
 
 // pageColumn is a page's one column of content, in its scroll view: the

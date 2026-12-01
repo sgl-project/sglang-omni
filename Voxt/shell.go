@@ -151,7 +151,7 @@ func toastsView(c *ui.Context, state *shellViewState, local *shellLocalUI) {
 		w, _ := c.Size()
 		page := w - local.nav.sideW
 		if local.nav.rail {
-			page = w - railW(c)
+			page = w - px(t, railWidth)
 		}
 		vp.AlignItems(ui.Center).Gap(px(t, sp2))
 		if state.SettingsOpen {
