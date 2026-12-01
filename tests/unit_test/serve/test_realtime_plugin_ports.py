@@ -60,16 +60,14 @@ def motion_output(
     )
 
 
-def test_only_declared_plugin_ports_are_advertised_beside_the_granted_formats():
-    assert capabilities_of(PORTS).plugin_ports() == {}
+def test_only_declared_plugin_ports_join_the_granted_capabilities():
+    granted = capabilities_of(PORTS).to_granted_capabilities()
+    assert "plugin_output_ports" not in granted
     pasting = replace(PORTS, plugin_output=(IMAGE_ASSET,))
-    assert capabilities_of(pasting).plugin_ports() == {
-        "plugin_output_ports": [IMAGE_ASSET_DICT]
+    assert capabilities_of(pasting).to_granted_capabilities() == {
+        **granted,
+        "plugin_output_ports": [IMAGE_ASSET_DICT],
     }
-    assert (
-        capabilities_of(pasting).to_granted_capabilities()
-        == capabilities_of(PORTS).to_granted_capabilities()
-    )
 
 
 @pytest.mark.asyncio
@@ -153,28 +151,25 @@ def test_a_cancelled_response_drops_its_queued_plugin_chunks() -> None:
     assert drained == [ResponseStarted("resp_0"), idle, cancelled]
 
 
-def test_declared_plugin_ports_are_advertised_in_events_and_capabilities() -> None:
+def test_declared_plugin_ports_reach_session_updated_and_capabilities() -> None:
     client = build_test_client(ScriptedAdapter(), capabilities=PLUGIN_PORTS)
     with client.websocket_connect("/v1/realtime") as websocket:
-        created = websocket.receive_json()
+        websocket.receive_json()
         send_event(websocket, "session.update", session={})
         updated = websocket.receive_json()
     capabilities = client.get("/v1/realtime/capabilities").json()
-    ports = {"plugin_output_ports": [MOTION_DICT, IMAGE_ASSET_DICT]}
-    assert created["session"]["sglang"] == {"granted": None, **ports}
-    for advertised in (updated["session"]["sglang"], capabilities):
-        assert {key: advertised[key] for key in ports} == ports
+    for advertised in (updated["session"]["sglang"]["granted"], capabilities):
+        assert advertised["plugin_output_ports"] == [MOTION_DICT, IMAGE_ASSET_DICT]
 
 
 def test_a_session_without_plugin_ports_advertises_none() -> None:
     client = build_test_client(ScriptedAdapter())
     with client.websocket_connect("/v1/realtime") as websocket:
-        created = websocket.receive_json()
+        websocket.receive_json()
         send_event(websocket, "session.update", session={})
         updated = websocket.receive_json()
     capabilities = client.get("/v1/realtime/capabilities").json()
-    assert created["session"]["sglang"] == {"granted": None}
-    for advertised in (updated["session"]["sglang"], capabilities):
+    for advertised in (updated["session"]["sglang"]["granted"], capabilities):
         assert "plugin_output_ports" not in advertised
 
 
