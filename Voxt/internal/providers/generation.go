@@ -48,6 +48,9 @@ func Capabilities(id, model string) GenCaps {
 	}
 	c := GenCaps{MaxOutputTokens: true, Temperature: true, TopP: true, Stop: true, ExtraBody: true}
 	var toggle, effort, budget bool
+	if llm.IsCustom(id) {
+		id = llm.Custom // an added custom server's are Custom's
+	}
 	switch id {
 	case "openai", llm.Custom:
 		effort, c.Logprobs, c.ResponseFormat, c.Verbosity = true, true, true, true
