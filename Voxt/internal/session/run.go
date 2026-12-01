@@ -54,6 +54,7 @@ type run struct {
 	cleanupAttempt          uint64
 	cleanupWorkerRunning    bool
 	cleanupCandidate        *cleanupOutput
+	cleanupFallback         *cleanupOutput // delivered at the deadline when no candidate came
 	cleanupOutput           cleanupOutput
 	// think is the level the requests ask with: StartRequest.Thinking,
 	// then Rethink's (guarded by m.mu).

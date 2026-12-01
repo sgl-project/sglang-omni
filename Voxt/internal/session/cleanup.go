@@ -22,6 +22,7 @@ type cleanupOutput struct {
 	err         error
 	completedAt time.Time
 	generation  uint64
+	snippetsIn  bool // text has its snippets in place (fitSnippets)
 }
 
 type cleanupRequest struct {
@@ -87,6 +88,7 @@ func (r *run) ordinaryTranscribe() bool {
 func (r *run) transcribe(text string) {
 	result := text
 	var problem *Problem
+	placed := false // result has its snippets in place
 	cleanupEnabled := r.transcribeCleanup()
 	cleanupRequested := cleanupEnabled && r.svc.LLM != nil
 	readinessOutcome := LLMAvailable
@@ -218,10 +220,14 @@ func (r *run) transcribe(text string) {
 			r.finish(Done, &Problem{Code: ProblemNoSpeech}, "", finishOpts{})
 			return
 		default:
+			placed = output.snippetsIn
 			r.logf("info", "composed %s in %v", r.logText(result), llmTime.Round(time.Millisecond))
 		}
 	}
-	r.finish(Done, problem, r.expandSnippets(text, result), r.transcribeOpts())
+	if !placed {
+		result = r.expandSnippets(text, result)
+	}
+	r.finish(Done, problem, result, r.transcribeOpts())
 }
 
 // transcribeOpts are how a Transcribe result is delivered.
@@ -251,7 +257,7 @@ func (r *run) cleanTranscribe(text string, request cleanupRequest) cleanupOutput
 		}
 		if !r.useFallback(output.err) {
 			if output.err == nil {
-				output.text = r.fitSnippets(text, output.text) // while the clean-up may still go on
+				output = r.fitSnippets(text, output, request) // while the clean-up may still go on
 				if r.rethink.Load() {
 					continue
 				}

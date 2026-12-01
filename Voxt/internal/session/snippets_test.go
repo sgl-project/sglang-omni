@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/snippet"
@@ -192,5 +193,71 @@ func TestSnippetsFittedToTheirSentence(t *testing.T) {
 	h.speak(h.start(), 5)
 	if end := h.rec.wait(t); end.State != Done || end.Result != inline {
 		t.Fatalf("%s: result %q, want %q", end.State, end.Result, inline)
+	}
+}
+
+// Wall 162: a snippet whose text holds its own trigger is in the result
+// once; the second request gets it unmarked.
+func TestSnippetHoldingItsTriggerFittedOnce(t *testing.T) {
+	const result = "Mail it to company address: 1 Main Street, please."
+	address := func(c *Config, _ *settings.Settings) {
+		c.Snippets = func(context.Context) ([]snippet.Snippet, error) {
+			return []snippet.Snippet{{ID: "4", Trigger: "company address", Text: "company address: 1 Main Street"}}, nil
+		}
+	}
+	model := &fakeLLM{texts: []string{"Mail it to ⟦company address⟧, please.", result}}
+	h := newHarness(t, &fakeFile{text: "mail it to company address please"}, model, address)
+	h.speak(h.start(), 5)
+	if end := h.rec.wait(t); end.State != Done || end.Result != result {
+		t.Fatalf("%s: result %q, want %q", end.State, end.Result, result)
+	}
+	reqs := model.requests()
+	if len(reqs) != 2 || strings.Contains(reqs[1].Messages[len(reqs[1].Messages)-1].Content, "⟦") {
+		t.Fatalf("%d requests, second %+v", len(reqs), reqs[len(reqs)-1].Messages)
+	}
+}
+
+// Wall 162: when the clean-up's deadline passes while the snippets are
+// being fitted, the first clean-up is delivered, not the speech as
+// recognised.
+func TestSnippetFitPastTheDeadlineKeepsTheCleanUp(t *testing.T) {
+	clock := newSoftDeadlineClock()
+	model := &fakeLLM{texts: []string{"Send it to ⟦my email address⟧, please."}, hang: true, hangOn: 2}
+	h := newHarness(t, &fakeFile{text: "send it to my email address please"}, model, func(c *Config, s *settings.Settings) {
+		withSnippets(c, s)
+		cleanupLatencyConfig(clock, true)(c, s)
+	})
+	id := h.start()
+	h.speak(id, 5)
+	for deadline := time.Now().Add(5 * time.Second); len(model.requests()) < 2; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d requests, want the second", len(model.requests()))
+		}
+	}
+	clock.Advance(cleanupSoftDeadlineTestDuration)
+	clock.Fire(t, 0)
+	end := h.rec.waitFor(t, "the end", func(s Snapshot) bool { return s.ID == id && s.State.Ended() })
+	if want := "Send it to ruiling@example.com, please."; end.Result != want {
+		t.Fatalf("%s: result %q, want %q", end.State, end.Result, want)
+	}
+}
+
+// snippetPattern lets a line break become a comma and spaces beside
+// Chinese characters change, and nothing else.
+func TestSnippetPattern(t *testing.T) {
+	for _, c := range []struct {
+		snippet, text string
+		kept          bool
+	}{
+		{"北京市海淀区中关村大街 1 号\n邮编 100080", "寄到北京市海淀区中关村大街1号，邮编100080。", true},
+		{"1 Main Street\nZIP 100080", "to 1 Main Street, ZIP 100080, please", true},
+		{"1 Main Street\nZIP 100080", "to 1 Main Street ZIP 100080", true},
+		{"New York", "NewYork", false},
+		{"1,000 units", "1000 units", false},
+		{"ruiling@example.com", "ruiling@example.org", false},
+	} {
+		if got := snippetPattern(c.snippet).MatchString(c.text); got != c.kept {
+			t.Errorf("%q in %q: %v, want %v", c.snippet, c.text, got, c.kept)
+		}
 	}
 }
