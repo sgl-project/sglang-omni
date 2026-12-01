@@ -13,6 +13,7 @@ from sglang_omni.proto.session import (
     DEFAULT_IDLE_TIMEOUT_S,
     DEFAULT_SESSION_UPDATE_TIMEOUT_S,
 )
+from sglang_omni.proto.streams import PluginPort
 from sglang_omni.serve.realtime.constants import (
     CLOSE_REASON_CONTEXT_LIMIT,
     CLOSE_REASON_INTERNAL,
@@ -129,6 +130,8 @@ class Capabilities:
     # note (Junnan Li): Frame cap per unit, indexed by the session's max_slice_nums minus one.
     image_frames_per_unit: tuple[int, ...] = (1,)
     default_max_slice_nums: int = 1
+    # Note (Junnan Li): Only the ports the protocol does not interpret; reply audio is the granted output format above.
+    plugin_output_ports: tuple[PluginPort, ...] = ()
 
     def __post_init__(self) -> None:
         if self.interaction not in get_args(Interaction):
@@ -198,6 +201,12 @@ class Capabilities:
 
         if self.voices:
             granted["voices"] = list(self.voices)
+        else:
+            pass
+        if self.plugin_output_ports:
+            granted["plugin_output_ports"] = [
+                port.to_dict() for port in self.plugin_output_ports
+            ]
         else:
             pass
         if "image" in self.input_modalities:

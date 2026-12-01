@@ -180,9 +180,11 @@ jobs:
           CGO_ENABLED=0 go test -count=1 -v -run '^TestPageSanitizesTranscriptInBrowser$' ./internal/transcriptpreview | tee "$RUNNER_TEMP/browser.txt"
           grep -q -- '--- PASS: TestPageSanitizesTranscriptInBrowser' "$RUNNER_TEMP/browser.txt"
 
-      - name: Vet the update-check build
+      - name: Vet and test the update-check build
         if: matrix.shard == 'rest'
-        run: go vet -tags updatecheck .
+        run: |
+          go vet -tags updatecheck .
+          CGO_ENABLED=0 go test -tags updatecheck -count=1 -run '^TestUpdateCheck' .
 
       # The fixture demo (Voxt/AGENTS.md) is this package with the tag.
       - name: Build and vet the fixture demo
