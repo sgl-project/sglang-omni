@@ -153,3 +153,31 @@ func TestSnippetsChangeNothingElse(t *testing.T) {
 		}
 	}
 }
+
+// TestSnippetsFittedToTheirSentence (wall 162): a snippet placed inside a
+// longer dictation goes through the clean-up once more, its text in place,
+// so the layout around it fits; an answer that changed the snippet is not
+// used.
+func TestSnippetsFittedToTheirSentence(t *testing.T) {
+	for _, c := range []struct{ name, second, result string }{
+		{"fitted", "Send it to ruiling@example.com please.", "Send it to ruiling@example.com please."},
+		{"snippet changed", "Send it to ruiling@example.org please.", "Send it to ruiling@example.com, please."},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			model := &fakeLLM{texts: []string{"Send it to ⟦my email address⟧, please.", c.second}}
+			h := newHarness(t, &fakeFile{text: "send it to my email address please"}, model, withSnippets)
+			h.speak(h.start(), 5)
+			if end := h.rec.wait(t); end.State != Done || end.Result != c.result {
+				t.Fatalf("%s: result %q, want %q", end.State, end.Result, c.result)
+			}
+			reqs := model.requests()
+			if len(reqs) != 2 {
+				t.Fatalf("%d requests, want 2", len(reqs))
+			}
+			msgs := reqs[1].Messages
+			if got := msgs[len(msgs)-1].Content; !strings.Contains(got, "ruiling@example.com") || strings.Contains(got, "⟦") {
+				t.Fatalf("second request %q", got)
+			}
+		})
+	}
+}

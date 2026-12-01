@@ -40,6 +40,30 @@ func (r *run) expandSnippets(text, result string) string {
 	return expanded
 }
 
+// fitSnippets cleans up a result once more after its snippets came in
+// (wall 162): the first clean-up saw only their triggers, so the layout
+// around a snippet (a line break before an address, the punctuation after
+// it) never fitted its text. The second result is kept only when every
+// snippet's text is in it unchanged, apart from spaces and line breaks;
+// otherwise, or when the request fails, the first stays.
+func (r *run) fitSnippets(expanded string) string {
+	fitted, _, err := r.cleanUp(expanded, nil)
+	fitted = r.expandSnippets(expanded, fitted) // a snippet's text may hold another trigger
+	if err != nil || strings.TrimSpace(fitted) == "" {
+		r.logf("warning", "snippets stay as placed: %v", err)
+		return expanded
+	}
+	squash := func(s string) string { return strings.Join(strings.Fields(s), "") }
+	for _, s := range r.snippets {
+		if strings.Contains(squash(expanded), squash(s.Text)) && !strings.Contains(squash(fitted), squash(s.Text)) {
+			r.logf("warning", "snippets stay as placed: the second clean-up changed one")
+			return expanded
+		}
+	}
+	r.logf("info", "snippets fitted to their sentence: %s", r.logText(fitted))
+	return fitted
+}
+
 // draftSnippets is a clean-up streaming in with its marked triggers as
 // their snippets, so the card shows no marks; parts are what the model
 // was given (a draft of text without marks is left as it is).
