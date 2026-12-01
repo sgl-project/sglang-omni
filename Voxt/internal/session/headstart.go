@@ -44,8 +44,9 @@ const (
 type headStart struct {
 	r       *run
 	enabled atomic.Bool
-	service string // the language model's id
-	under   int    // its ThinkingOffUnder
+	service string         // the language model's id
+	under   int            // its ThinkingOffUnder
+	prefix  *prefixPrefill // immutable after enabled: zero-output prefix worker, when supported
 
 	// The session goroutine's.
 	text      string // the text asked about last
@@ -128,11 +129,14 @@ func (r *run) startHead() {
 	}
 	service := r.svc.LLMInfo.ID
 	if r.req.Kind != store.KindTranscribe || r.settings.Features.Transcribe.CleanAfterStop || r.shot != nil || len(r.req.Images) > 0 ||
-		!r.svc.LLMInfo.Remote || r.svc.LLM == nil || !r.transcribeCleanup() || r.m.resting(service) {
+		!r.svc.LLMInfo.Remote || r.svc.LLM == nil || !r.transcribeCleanup() || r.m.resting(service) || r.cleanupMode() == llm.CleanupChunks {
 		return
 	}
 	r.head.service = service
 	r.head.under = r.thinkOffUnder(service)
+	if prefiller, ok := r.svc.LLM.(llm.PrefixPrefiller); ok && prefiller.CanPrefillPrefix() {
+		r.head.prefix = newPrefixPrefill(r, prefiller)
+	}
 	r.head.enabled.Store(true)
 }
 
@@ -182,7 +186,7 @@ func (h *headStart) guess(live string) (string, bool) {
 // ask sends the requests of the text known so far, unless it has. It
 // reports whether it asked anything.
 func (h *headStart) ask(live string) bool {
-	if !h.canAsk() {
+	if !h.canAsk() || h.prefix != nil {
 		return false
 	}
 	heard, cleaned, ok := h.normalize(live)
@@ -233,7 +237,7 @@ func (h *headStart) prepare(cleaned string) (headPlan, bool, bool) {
 }
 
 func (h *headStart) prepareLate(live string) (headPlan, bool) {
-	if !h.lateAllowed() {
+	if h.prefix != nil || !h.lateAllowed() {
 		return headPlan{}, false
 	}
 	heard, cleaned, ok := h.normalize(live)
@@ -360,6 +364,9 @@ func (h *headStart) push(gen []*headCall) {
 
 // drop gives up every call.
 func (h *headStart) drop() {
+	if h.prefix != nil {
+		h.prefix.stop()
+	}
 	before := h.all()
 	h.mu.Lock()
 	h.gens = nil

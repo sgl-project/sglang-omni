@@ -280,6 +280,9 @@ func (r *run) cleanTranscribe(text string, request cleanupRequest) cleanupOutput
 // end of the cleaned text before it (liveContext), after the last sentences
 // of that text that are asked again (redo).
 func (r *run) cleanUpFirstContext(text string, request cleanupRequest) cleanupOutput {
+	if r.head.prefix != nil {
+		r.head.prefix.stop() // authoritative generation never waits for a cache warm-up
+	}
 	if r.head.enabled.Load() && r.earlyCleanup().working() {
 		// The tail does not wait for the stretch under way.
 		r.head.send(text)

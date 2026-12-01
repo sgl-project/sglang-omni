@@ -132,6 +132,9 @@ func (r *run) hearPiece(stable string) {
 		return
 	}
 	r.head.hearFinal(stable)
+	if r.head.enabled.Load() && r.head.prefix != nil {
+		return // the periodic worker prefills cumulative text; no chunk generates early
+	}
 	if r.head.enabled.Load() && asr.Duration(r.pcm.bytes(), asr.SampleRate) < earlyCleanAfter {
 		return // not yet long: the whole text goes in one request, which knows what is said later
 	}
@@ -148,6 +151,11 @@ const earlyCleanAfter = 60 * time.Second
 // once, so a dictionary of any size; a larger glossary only leaves their
 // clean-up to Stop (earlyClean.work).
 func (r *run) earlyPieces() bool {
+	if r.cleanupMode() == llm.CleanupChunks {
+		return r.req.Kind == store.KindTranscribe && !r.settings.Features.Transcribe.CleanAfterStop &&
+			r.svc.LLMInfo.Remote && r.transcribeCleanup() && r.shot == nil && len(r.req.Images) == 0 &&
+			!r.settings.Audio.LiveResult && !r.m.resting(r.svc.LLMInfo.ID)
+	}
 	return r.head.enabled.Load() && r.head.under == 0 && !r.settings.Audio.LiveResult
 }
 

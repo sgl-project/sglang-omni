@@ -5,11 +5,13 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 ## [Unreleased]
 
 ### Added
+- **SGLang prefix-only warm-up**: a remote SGLang language-model setup can evaluate cumulative dictation prefixes every three seconds with zero output tokens. The final answer never waits for a warm-up.
 - **Polish the spoken Rewrite instruction like Transcribe** (Wall 148, Rewrite → Polish the instruction like Transcribe, off by default): what you say to Rewrite first goes through Transcribe's clean-up and your dictionary, so names and terms come out as they do in Transcribe. It costs one more language model request.
 - **Transcribe points to Meetings when another app is playing sound**: if a call or a video is playing as you start Transcribe, the recording bar says for a few seconds that Transcribe hears only your microphone and that Meetings records calls.
 - **Anthropic's Messages API** (#4747, Language models → Anthropic → Advanced → API format): Chat Completions stays the default. With Messages, Prompt caching can keep Voxt's instructions on Anthropic's side for a few minutes, so the requests after the first cost less; it is off unless you turn it on, and what you dictate is not cached.
 
 ### Changed
+- **DeepSeek cleans confirmed dictation chunks** while you speak, sharing the instruction prefix between requests, instead of repeatedly generating answers for provisional whole-text guesses. Cached input tokens are now counted from DeepSeek's usage fields. Actual savings and cross-chunk quality depend on the recording and the service.
 - **Meetings' live translation writes in your language and shows under each line**: Settings → Meetings → Live translation picks the language. Automatic follows Translate: an English speaker gets Chinese, and a line already in the target language goes into your main language; before, it was always English. The meeting window now shows each translation on its own line under what was said, smaller and dimmer, and the meeting's details mark it with a bar and a Translation label. A line already in that language gets no copy of itself.
 - **Learn from my corrections is on for new installs** (Dictionary → •••): settings from before keep the switch as it was.
 - **Local Qwen3-ASR's result comes even sooner after you stop** (#4747): while you speak, the speech model recognises the recording so far in the background every 8 seconds, and the result after Stop starts from that and from the live preview, picking the preview up again after a word that differs; the GPU stays at speed while you record. On an M4 MacBook Air with the 1.7B model and Faster transcription, 40 dictations of 4 to 50 seconds came in 0.29 s on average instead of 0.53 s, with the same text but for a few punctuation marks.
@@ -33,11 +35,13 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 ### 中文
 
 #### 新增
+- **SGLang 只预填充前缀**：远程 SGLang 语言模型可以在录音期间每三秒检查累计文本，以零输出 token 预填充前缀；最终回答不会等待预填充。
 - **改写指令可以像转录一样润色**（许愿墙 148，改写 →「像转录一样润色指令」，默认关）：你对改写说的指令先经过转录的润色和词典，名字和术语会和转录里一样。会多一次语言模型请求。
 - **有其他 App 在放声音时，转录提示改用会议**：开始转录时如果正在通话或放视频，录音条会显示几秒“录不到其他 App 的声音，请打开会议模式。”
 - **Anthropic 的 Messages API**（#4747，语言模型 → Anthropic → 高级 → API 格式）：默认仍是 Chat Completions。选 Messages 后可以打开“提示词缓存”，Anthropic 会把 Voxt 的指令保留几分钟，之后的请求费用更低；默认关，你说的内容不会被缓存。
 
 #### 变更
+- **DeepSeek 在录音期间只整理已确认的分段**，各段共享指令前缀，不再对临时全文反复生成答案；用量现在读取 DeepSeek 返回的缓存命中 token。实际节省和跨段整理质量取决于录音与服务。
 - **会议实时翻译译成你的语言，并显示在每句下面**：设置 → 会议 → 实时翻译可以选译成哪种语言。自动时和“翻译”一样：主要语言是英语的译成中文，已经是目标语言的句子译成你的主要语言；以前一律译成英文。会议浮窗在每句原话下面另起一行显示译文，字小一号、颜色淡一些；会议详情里译文前有一条竖线和“翻译”标签。本来就是这种语言的句子不再重复显示一遍。
 - **新安装默认打开「从我的改正中学习」**（词典 → •••）：已有的设置保持原来的开关。
 - **本地 Qwen3-ASR 松键后出结果更快了**（#4747）：你说话时，语音识别模型每 8 秒在后台把已录的部分识别一遍，松键后的结果从这份结果和实时预览接着算，预览中途有字对不上也能接回去；录音期间 GPU 保持在高速状态。M4 MacBook Air 上用 1.7B 模型并开启“转录加速”，40 段 4 到 50 秒的口述平均 0.29 秒出结果，原来 0.53 秒，文字除了个别标点都相同。

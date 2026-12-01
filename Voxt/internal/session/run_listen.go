@@ -20,6 +20,8 @@ func (r *run) listen() (string, bool) {
 		return "", false
 	}
 	cfg := r.m.cfg
+	prefixTimer := prefillTimer{after: cfg.AfterFunc, events: make(chan struct{}, 1)}
+	defer prefixTimer.close()
 	// The recording, at once: the user is speaking already.
 	capCtx, capCancel := context.WithCancel(r.ctx)
 	defer capCancel()
@@ -89,6 +91,9 @@ func (r *run) listen() (string, bool) {
 		if !connected && remote {
 			connected = true
 			r.warmConnect()
+		}
+		if r.head.enabled.Load() && r.head.prefix != nil && r.sceneReadySignal() == nil {
+			prefixTimer.start()
 		}
 		if r.sceneReadySignal() != nil || prefilled || r.init.split && (!r.init.cleanupReady || !remote && (!openReturned || openDone != nil)) {
 			return
@@ -169,6 +174,11 @@ func (r *run) listen() (string, bool) {
 	}
 	for !recordDone {
 		select {
+		case <-prefixTimer.events:
+			if r.head.enabled.Load() && r.head.prefix != nil && r.sceneReadySignal() == nil {
+				r.head.prefix.offer(said)
+			}
+			prefixTimer.next()
 		case <-r.ctx.Done():
 			r.endCancelled(stream)
 			return "", false

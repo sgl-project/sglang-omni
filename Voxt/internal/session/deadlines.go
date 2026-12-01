@@ -110,6 +110,10 @@ func (r *run) llmChatContext(parent context.Context, req llm.Request) (llm.Respo
 		return llm.Response{}, context.Canceled
 	}
 	resp, err := client.Chat(ctx, req)
+	if usage := resp.Usage; usage.TotalTokens > 0 {
+		r.logf("debug", "language model usage: %d prompt tokens, %d cached, %d completion tokens, estimated %t",
+			usage.PromptTokens, usage.CachedTokens, usage.CompletionTokens, usage.Estimated)
+	}
 	if err == nil && resp.ImagesDropped && hint != "" {
 		// The model answered from the text alone: the card must not
 		// claim a picture went with the request.

@@ -112,6 +112,43 @@ func TestOpenAIChat(t *testing.T) {
 	}
 }
 
+// DeepSeek reports cache reads outside prompt_tokens_details; both response
+// formats must preserve them in the meter rather than charging them as misses.
+func TestDeepSeekCacheUsage(t *testing.T) {
+	for _, stream := range []bool{false, true} {
+		for _, hit := range []int{0, 8} {
+			t.Run(fmt.Sprintf("stream=%v/hit=%d", stream, hit), func(t *testing.T) {
+				reply := oaText("Hello")
+				reply["usage"] = map[string]any{
+					"prompt_tokens": 11, "completion_tokens": 1, "total_tokens": 12,
+					"prompt_cache_hit_tokens": hit, "prompt_cache_miss_tokens": 11 - hit,
+					"prompt_tokens_details": map[string]any{"cached_tokens": 5},
+				}
+				handler := jsonReply(200, reply)
+				if stream {
+					reply["choices"] = []any{map[string]any{"delta": map[string]any{"content": "Hello"}, "finish_reason": "stop"}}
+					encoded, err := json.Marshal(reply)
+					if err != nil {
+						t.Fatal(err)
+					}
+					handler = sse("data: "+string(encoded)+"\n\n", "data: [DONE]\n\n")
+				}
+				server := newFakeServer(t, handler)
+				meter := &Meter{}
+				client := &Client{Backend: NewOpenAI(presetAt(t, "deepseek", server.srv.URL), "test-key", server.srv.Client()), Meter: meter}
+				request := Request{Messages: msgs("hello")}
+				if stream {
+					request.OnDelta = func(string) {}
+				}
+				response, err := client.Chat(context.Background(), request)
+				if err != nil || response.Text != "Hello" || response.Usage.CachedTokens != hit || meter.Total() != response.Usage || response.Usage.TotalTokens != 12 {
+					t.Fatalf("response=%+v meter=%+v error=%v", response, meter.Total(), err)
+				}
+			})
+		}
+	}
+}
+
 // TestOpenAIRelaxesGeneration: a rejected temperature or top_p that came
 // from the setup's settings (or its Extra Body) is dropped too; a rejection
 // naming something the body does not carry is not retried.

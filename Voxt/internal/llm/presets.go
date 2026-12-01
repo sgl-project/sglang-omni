@@ -42,6 +42,9 @@ type Preset struct {
 	// MaxTokensField is the request field for Request.MaxTokens
 	// (OpenAI: "max_completion_tokens"); default "max_tokens".
 	MaxTokensField string `json:"maxTokensField,omitempty"`
+	// PrefixPrefill: this API honours an explicit zero output budget and
+	// retains the evaluated prefix for later requests (SGLang).
+	PrefixPrefill bool `json:"prefixPrefill,omitempty"`
 	// ExtraBody is merged into every request body (top-level keys;
 	// request fields win): how a preset turns a service's thinking off,
 	// which otherwise spends a short answer's time before any text

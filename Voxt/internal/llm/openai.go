@@ -48,6 +48,7 @@ type oaUsage struct {
 	CompletionTokens int           `json:"completion_tokens"`
 	TotalTokens      int           `json:"total_tokens"`
 	PromptDetails    *tokenDetails `json:"prompt_tokens_details"`
+	CacheHitTokens   *int          `json:"prompt_cache_hit_tokens"`
 }
 
 // note (luojiaxuan): tokenDetails is a usage's breakdown of the prompt: the part read from
@@ -67,6 +68,9 @@ func (u *oaUsage) usage() Usage {
 	cached := 0
 	if u.PromptDetails != nil {
 		cached = u.PromptDetails.CachedTokens
+	}
+	if u.CacheHitTokens != nil {
+		cached = *u.CacheHitTokens
 	}
 	return Usage{PromptTokens: u.PromptTokens, CompletionTokens: u.CompletionTokens, TotalTokens: t, CachedTokens: cached}
 }
@@ -152,12 +156,21 @@ func (o *OpenAI) body(req Request, model string, stream, streamUsage, extra bool
 	if o.preset.SignIn {
 		return bareBody(b)
 	}
+	if req.PrefillOnly {
+		// Apply after expert settings: neither a default nor Extra Body may
+		// turn a zero-output request into a billed completion.
+		b["max_tokens"], b["max_completion_tokens"], b["stream"], b["n"] = 0, 0, false, 1
+		delete(b, "stream_options")
+	}
 	return b
 }
 
 // Chat makes one attempt. It streams when the request does (OnDelta) or
 // bounds its progress (FirstTokenTimeout, StallTimeout).
 func (o *OpenAI) Chat(ctx context.Context, req Request) (Response, error) {
+	if req.PrefillOnly && !o.CanPrefillPrefix() {
+		return Response{}, newErr(CodeConfig, "provider", o.preset.ID, "field", "prefix prefill")
+	}
 	out, err := o.chat(ctx, req)
 	return out, o.scrub(err)
 }
@@ -222,6 +235,9 @@ func (o *OpenAI) chat(ctx context.Context, req Request) (Response, error) {
 	// ExtraBody (a model that cannot turn thinking off).
 relax:
 	for range 3 {
+		if req.PrefillOnly {
+			break // an optional prefill never relaxes into another request
+		}
 		var e *Error
 		if !errors.As(err, &e) || e.Code != CodeBadRequest {
 			break

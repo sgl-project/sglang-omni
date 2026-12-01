@@ -63,6 +63,9 @@ type Request struct {
 	Temperature *float64 // nil: the backend's default
 	TopP        *float64
 	MaxTokens   int // 0: the backend's default
+	// PrefillOnly explicitly requests zero output on a supported backend.
+	// MaxTokens == 0 alone continues to mean the ordinary output default.
+	PrefillOnly bool
 	Stop        []string
 	Seed        *int64
 
@@ -185,4 +188,25 @@ type Connector interface {
 // PrefillCapability separates a client wrapper from a backend that can prefill.
 type PrefillCapability interface {
 	CanPrefill() bool
+}
+
+// CleanupMode selects work worth doing before the authoritative ASR result.
+type CleanupMode uint8
+
+const (
+	CleanupSpeculative CleanupMode = iota
+	CleanupChunks                  // generate only for confirmed chunks, reusing the final path's prefix
+	CleanupPrefill                 // evaluate cumulative prefixes without generating output
+)
+
+type CleanupPolicy interface {
+	CleanupMode() CleanupMode
+}
+
+// PrefixPrefiller evaluates all supplied messages, including the last, with
+// zero output. Unsupported providers must advertise false and never fall
+// back to an ordinary completion. Usage reports the input work performed.
+type PrefixPrefiller interface {
+	CanPrefillPrefix() bool
+	PrefillPrefix(ctx context.Context, req Request) (Response, error)
 }
