@@ -1076,6 +1076,52 @@ curl -s -X POST http://localhost:8000/v1/audio/transcriptions \
 
 **Expected result:** The JSON response contains the transcription in `text`.
 
+### Speculative decoding (DFlash and DSpark drafts)
+
+On Intel XPU, `sgl-omni serve` adds a model's published draft by default only where the draft
+was faster than plain decoding on Arc Pro B60 at low concurrency and never more than 4% slower
+up to the stage's default concurrency cap (64 for Qwen3-ASR-1.7B, 32 for Fun-CosyVoice3):
+Qwen3-ASR-1.7B (DFlash) and Fun-CosyVoice3 (DSpark). To serve either without its draft, add
+`--asr.engine.disable_speculative_decoding true` or
+`--tts_engine.engine.disable_speculative_decoding true`.
+
+| Model | Draft | On XPU | Draft over plain decoding, Arc Pro B60 |
+|---|---|---|---|
+| Qwen3-ASR-1.7B | DFlash | default | 1.45-1.53x requests/s at 1 concurrent, 1.14-1.33x at 8, 1.01-1.08x at 32, 0.97x at 64; WER unchanged |
+| Fun-CosyVoice3 | DSpark | default | 13-21% lower latency at 1 concurrent, 0.98-1.13x requests/s at 8, 1.09-1.12x at 16, 1.03-1.04x at 32; WER unchanged |
+| Qwen3-ASR-0.6B | DFlash | opt-in | 0.89-1.02x requests/s at 1 concurrent, 0.97-1.00x at 8, 0.65-0.75x at 32 and 64 |
+| Fun-ASR-Nano | DFlash | opt-in | 1.34-1.36x requests/s at 1 concurrent, 0.99-1.05x at 8, 0.65-0.80x at 32 and 64 |
+| MOSS-Transcribe-Diarize | DFlash | opt-in | 1.49-1.51x requests/s at 1 concurrent, 0.74-0.75x at 8, 0.43-0.51x at 32 and 64 |
+| MiniCPM-o 4.5 thinker | DSpark | opt-in | 1.60-1.67x tokens/s at 1 concurrent, 1.08x at 4, 0.45-0.47x at 16 |
+
+The small-target drafts lose under load because the B60 becomes compute-bound: every request
+verifies a whole block, and the rejected tokens cost more than plain decoding's one token. Opt in
+when a stage serves few concurrent requests, for example:
+
+```bash
+sgl-omni serve --model-path FunAudioLLM/Fun-ASR-Nano-2512-hf \
+  --asr.engine.speculative_algorithm DFLASH \
+  --asr.engine.speculative_draft_model_path wilsonzheng0327/Fun-ASR-Nano-dflash \
+  --host 0.0.0.0 --port 8000
+```
+
+Under a draft on XPU:
+
+- The draft decodes synchronously. Speculative overlap, the default on CUDA, served Qwen3-ASR-1.7B
+  12% slower at 32 concurrent requests on B60.
+- DFlash, EAGLE-family, STANDALONE and NGRAM drafts verify greedily on XPU, so a request that
+  samples (`temperature` above 0 with `top_k` other than 1) under one of them returns HTTP 400
+  naming `temperature` rather than decoding greedily. Serve without the draft to sample. DSpark
+  samples as on CUDA.
+- `repetition_penalty` is applied in the DFlash verify, as on CUDA.
+
+The table lists every draft run on XPU. Whisper's STANDALONE draft is refused there, and
+Ming-3.0-ASR-Tiny's DSpark draft does not fit a 24 GB card beside the model. The other registered
+drafts, the Qwen3-Omni thinker's DFlash and EAGLE3 drafts, the MiniCPM-o talker's DSpark draft and
+the NEXTN drafts, have not been run on XPU; the Qwen3-Omni thinker in request mode and the
+MiniCPM-o talker still request speculative overlap under a draft and stop at startup with
+`Speculative async decode requires CUDA`.
+
 Health check for any of the above: `curl http://localhost:8000/v1/models`.
 
 > **Expected on XPU:** `Failed to import mooncake` / `Failed to import nixl` warnings are harmless

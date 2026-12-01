@@ -157,11 +157,19 @@ def test_registry_pins_each_draft_and_turns_on_at_most_one_per_stage() -> None:
         if draft.is_default_on
     )
     assert all(count == 1 for count in default_on.values()), default_on
+    default_on_xpu = Counter(
+        (draft.model_path, draft.stage)
+        for draft in DRAFT_REGISTRY
+        if draft.is_default_on_xpu
+    )
+    assert all(count == 1 for count in default_on_xpu.values()), default_on_xpu
 
 
 def test_only_a_licensed_draft_is_on_by_default() -> None:
     for draft in DRAFT_REGISTRY:
-        assert draft.license is not None or not draft.is_default_on, draft
+        assert draft.license is not None or not (
+            draft.is_default_on or draft.is_default_on_xpu
+        ), draft
 
 
 def test_every_draft_flag_in_the_docs_names_one_stage_engine_key() -> None:
@@ -269,12 +277,13 @@ def test_every_draft_off_by_default_is_served_in_a_doc_or_example_config() -> No
     } <= served_drafts
 
 
-@pytest.mark.parametrize("is_cuda", [True, False])
-def test_each_model_launches_exactly_its_default_on_drafts_and_only_on_cuda(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, is_cuda: bool
+@pytest.mark.parametrize("platform", ["cuda", "xpu", "cpu"])
+def test_each_model_launches_exactly_its_default_on_drafts_for_the_platform(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, platform: str
 ) -> None:
-    """Check CUDA draft defaults without fetching checkpoint metadata."""
-    monkeypatch.setattr(current_platform, "is_cuda", lambda: is_cuda)
+    """Check CUDA and XPU draft defaults without fetching checkpoint metadata."""
+    monkeypatch.setattr(current_platform, "is_cuda", lambda: platform == "cuda")
+    monkeypatch.setattr(current_platform, "is_xpu", lambda: platform == "xpu")
     monkeypatch.setattr(
         serve,
         "get_gpu_device_info",
@@ -328,7 +337,8 @@ def test_each_model_launches_exactly_its_default_on_drafts_and_only_on_cuda(
     assert default_drafts == {
         (draft.model_path, draft.stage, frozenset(registered_keys(draft).items()))
         for draft in DRAFT_REGISTRY
-        if draft.is_default_on and is_cuda
+        if (platform == "cuda" and draft.is_default_on)
+        or (platform == "xpu" and draft.is_default_on_xpu)
     }
 
 
