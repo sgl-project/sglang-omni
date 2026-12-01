@@ -237,9 +237,11 @@ def test_round_inputs_reach_proposal_acceptance_and_bonus(changed_input: str) ->
 
 @pytest.mark.parametrize("device", DEVICES)
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+@pytest.mark.parametrize("compiled", [False, True], ids=["eager", "compiled"])
 def test_proposals_sample_the_returned_markov_distribution(
-    device: str, dtype: torch.dtype
+    device: str, dtype: torch.dtype, compiled: bool
 ) -> None:
+    sample_block = compiled_sample_draft_block if compiled else sample_draft_block
     samples = 40000
     generator = torch.Generator(device=device).manual_seed(42)
     base = (
@@ -254,7 +256,7 @@ def test_proposals_sample_the_returned_markov_distribution(
         dtype=dtype,
         device=device,
     )
-    drafts, corrected = sample_draft_block(
+    drafts, corrected = sample_block(
         base,
         torch.zeros(samples, dtype=torch.long, device=device),
         embedding,
@@ -275,9 +277,13 @@ def test_proposals_sample_the_returned_markov_distribution(
 
 
 @pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("compiled", [False, True], ids=["eager", "compiled"])
 def test_rejection_preserves_target_distribution_and_acceptance_mass(
     device: str,
+    compiled: bool,
 ) -> None:
+    sample_block = compiled_sample_draft_block if compiled else sample_draft_block
+    verify_block = compiled_verify_draft_block if compiled else verify_draft_block
     samples = 40000
     generator = torch.Generator(device=device).manual_seed(42)
     target_row = torch.tensor([0.1, 0.4, 0.3, 0.2, 0.0], device=device)
@@ -294,7 +300,7 @@ def test_rejection_preserves_target_distribution_and_acceptance_mass(
         proposals = torch.empty(logits.shape).exponential_(generator=generator)
         uniforms = torch.rand((samples, 2), generator=generator)
         residuals = torch.empty((samples, 5)).exponential_(generator=generator)
-    drafts, corrected = sample_draft_block(
+    drafts, corrected = sample_block(
         logits,
         torch.zeros(samples, dtype=torch.long, device=device),
         torch.zeros(5, 1, device=device),
@@ -302,7 +308,7 @@ def test_rejection_preserves_target_distribution_and_acceptance_mass(
         temperatures,
         proposals,
     )
-    accepted, bonus = verify_draft_block(
+    accepted, bonus = verify_block(
         target,
         corrected,
         drafts,
@@ -319,15 +325,19 @@ def test_rejection_preserves_target_distribution_and_acceptance_mass(
 
 
 @pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("compiled", [False, True], ids=["eager", "compiled"])
 def test_equal_distributions_accept_every_draft_and_sample_the_bonus(
     device: str,
+    compiled: bool,
 ) -> None:
+    sample_block = compiled_sample_draft_block if compiled else sample_draft_block
+    verify_block = compiled_verify_draft_block if compiled else verify_draft_block
     samples = 20000
     generator = torch.Generator(device=device).manual_seed(42)
     probabilities = torch.tensor([0.25, 0.75], device=device)
     logits = probabilities.log().expand(samples, 2, 2)
     temperatures = torch.ones(samples, device=device)
-    drafts, corrected = sample_draft_block(
+    drafts, corrected = sample_block(
         logits,
         torch.zeros(samples, dtype=torch.long, device=device),
         torch.zeros(2, 1, device=device),
@@ -338,7 +348,7 @@ def test_equal_distributions_accept_every_draft_and_sample_the_bonus(
     target = torch.cat(
         [torch.softmax(corrected, -1), probabilities.expand(samples, 1, 2)], 1
     )
-    accepted, bonus = verify_draft_block(
+    accepted, bonus = verify_block(
         target,
         corrected,
         drafts,
