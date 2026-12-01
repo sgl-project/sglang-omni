@@ -405,8 +405,8 @@ func (a *app) boxEnded(s session.Snapshot) {
 		if s.Selection != "" {
 			a.box.selection = s.Selection
 		}
-		if a.box.typedFollowUp && a.boxTextContent() == "" {
-			a.box.text, a.box.instruction = a.box.instruction, "" // Retry the visible draft, not a hidden instruction.
+		if a.box.typedFollowUp {
+			a.box.text, a.box.textSegments, a.box.instruction = a.box.instruction+a.boxTextContent(), nil, "" // Retry the visible draft, not a hidden instruction.
 		}
 		a.box.shown = true
 	default: // cancelled: as Esc always did; a follow-up's leaves the answer

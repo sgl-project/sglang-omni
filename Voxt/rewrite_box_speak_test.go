@@ -2,6 +2,7 @@ package main
 
 import (
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
@@ -297,5 +298,29 @@ func TestRewriteCardFailedTypedFollowUpKeepsComposer(t *testing.T) {
 				t.Fatalf("the edited follow-up sent %q", got)
 			}
 		})
+	}
+}
+
+// TestRewriteCardFailedTypedFollowUpSendsVisibleDraft: text typed while a
+// follow-up runs must not hide the failed instruction behind the next Send.
+func TestRewriteCardFailedTypedFollowUpSendsVisibleDraft(t *testing.T) {
+	chat := &fakeChat{texts: []string{"one"}, delay: 800 * time.Millisecond}
+	a, _, _ := rewriteSelecting(t, chat, chatA, "summarize")
+	first := a.sess.ID
+	chat.set("", 401)
+	a.boxActions().textChanged("original idea")
+	a.boxSend()
+	a.pump("the follow-up request", func() bool {
+		return len(chat.requests()) == 2 && a.sess.ID != first && a.sess.State.Live()
+	})
+	a.boxActions().textChanged("extra")
+	a.pump("the failed follow-up", func() bool { return a.sess.ID != first && a.sess.State == session.Failed })
+
+	chat.set("two", 0)
+	a.boxActions().textChanged("changed my mind")
+	a.boxSend()
+	a.pump("the edited follow-up", func() bool { return a.sess.State.Ended() && a.answer.text == "two" })
+	if got := a.answer.turns[len(a.answer.turns)-1].Instruction; got != "changed my mind" {
+		t.Fatalf("the edited follow-up sent %q instead of the visible draft", got)
 	}
 }

@@ -30,7 +30,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **The microphone starts at once again when the chosen input is the default one**: with a microphone chosen in Settings → Audio that is also the system's default input, Voxt bound the recording to it explicitly, and a USB microphone then gave no sound until Voxt rebuilt the recording twice and fell back to the default input: 3.1–3.6 s of "Starting the microphone…" at every start, and the first words lost. Voxt now records such an input as the default input, which gives sound in about 0.35 s, and binds it only once another input becomes the default.
 - **A meeting's microphone and system audio recordings line up**: played back, a meeting no longer echoes. Even after switching to another capture mode (Subtitles, Recording) and back to Meeting, the final transcript has both tracks' speech at the right times.
 - **The Rewrite card's Speak stayed on while another answer streamed in the background**, and pressing it did nothing. Speak and Send now wait for that answer.
-- **A follow-up typed into the Rewrite card stayed in the input after Send**, with Send still on, so a second press sent the same turn again. The input is empty once the turn is sent. Text typed immediately before or after Enter now reaches the right request instead of being dropped or sent with the previous turn again. If the request fails, its instruction returns to the input for editing instead of staying hidden behind Send.
+- **A follow-up typed into the Rewrite card stayed in the input after Send**, with Send still on, so a second press sent the same turn again. The input is empty once the turn is sent. Text typed immediately before or after Enter now reaches the right request instead of being dropped or sent with the previous turn again. If the request fails, its instruction and anything typed while it was running return to the input for editing instead of staying hidden behind Send.
 
 ### 中文
 
@@ -60,7 +60,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **空会话卡片立即跟随「保存历史」设置更新**：关闭或打开该设置时，已打开的卡片会立即更新会话能否在重启后保留的说明，不再需要调整卡片大小。
 - **会议的麦克风和系统声音录音对齐了**：回放会议不再有回音。即使中间切换到其他采集模式（字幕、录音）再切回会议模式，会后的转录稿里两个音轨的说话时间也正确。
 - **后台还有回答在输出时，改写卡片的“说话”按钮仍可点击，点了没反应**：现在“说话”和“发送”会等那条回答结束。
-- **在改写卡片里打字追问，发送后文字还留在输入框里**，发送键也还亮着，再点一次会把同一轮再发一遍。现在发送后输入框会清空。在按回车前后紧接着输入的文字也会进入正确的请求，不会丢失，也不会随上一轮重复发送。请求失败时，指令会回到输入框供你修改，不再藏在仍可点击的发送键后面。
+- **在改写卡片里打字追问，发送后文字还留在输入框里**，发送键也还亮着，再点一次会把同一轮再发一遍。现在发送后输入框会清空。在按回车前后紧接着输入的文字也会进入正确的请求，不会丢失，也不会随上一轮重复发送。请求失败时，指令和请求进行中输入的文字都会回到输入框供你修改，不再藏在仍可点击的发送键后面。
 
 ## [2.1.4] - 2026-11-26
 

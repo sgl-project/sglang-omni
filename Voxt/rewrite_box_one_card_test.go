@@ -296,8 +296,8 @@ func TestRewriteTypedFollowUpRetryKeepsClearOnEnd(t *testing.T) {
 			})
 			a.boxActions().textChanged("typed while waiting")
 			a.pump("the failed follow-up", func() bool { return a.sess.ID != first && a.sess.State == session.Failed })
-			if got := a.boxTextContent(); got != "typed while waiting" {
-				t.Fatalf("the failure lost the editor setup: %q", got)
+			if got := a.boxTextContent(); got != "first follow-uptyped while waiting" {
+				t.Fatalf("the failure did not keep both drafts: %q", got)
 			}
 
 			failed := a.sess.ID
