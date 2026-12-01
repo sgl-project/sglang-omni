@@ -21,6 +21,12 @@ final class SelectionReadTests: XCTestCase {
         XCTAssertTrue(SelectionRead.hasText("图"))
     }
 
+    func testReadsTheSessionTarget() {
+        XCTAssertEqual(SelectionRead.app(asked: 22800, front: 501), 22800, "the card took the front: read the target")
+        XCTAssertEqual(SelectionRead.app(asked: nil, front: 812), 812, "an older app: the app in front")
+        XCTAssertEqual(SelectionRead.app(asked: 0, front: 812), 812)
+    }
+
     func testReadsFrontAppPastOwnCard() {
         let own: [Int32] = [501, 500]
         // A Rewrite card still open holds the focus; Notes (812) is in front.
