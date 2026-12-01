@@ -405,7 +405,7 @@ public struct SelectionParams: Codable, Sendable {
     public var caretPollMs: Int?
     /// The ⌘C waits this long for the shortcut's held modifiers to lift (#3835).
     public var modifierWaitMs: Int?
-    /// The app to read, the session's target; nil or 0: the app in front.
+    /// The app to read, usually the session's target; nil or 0: the app in front.
     public var pid: Int?
 }
 

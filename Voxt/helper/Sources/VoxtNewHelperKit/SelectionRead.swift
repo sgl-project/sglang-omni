@@ -36,9 +36,9 @@ public enum SelectionRead {
     /// keeps the keyboard focus after the user goes back to Notes and
     /// selects text there; its empty composer read as a caret, and the
     /// Rewrite started with no selection.
-    /// The app textio.selection reads: the session's target when it
-    /// names one. The Rewrite card takes the front as it opens, so the app
-    /// in front at the read can be Voxt itself, its empty input focused.
+    /// The app textio.selection reads: Go's selection source when it names
+    /// one. The Rewrite card takes the front as it opens, so the app in front
+    /// at the read can be Voxt itself, its empty input focused.
     public static func app(asked: Int?, front: Int) -> Int {
         if let asked, asked > 0 { return asked }
         return front

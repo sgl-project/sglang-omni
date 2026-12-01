@@ -380,6 +380,9 @@ type StartRequest struct {
 	// Target is the app in front (hotkey.event's front, else the last
 	// app.activated).
 	Target proto.App
+	// SelectionSource is the app whose selection Rewrite reads when it
+	// differs from Target, such as Continue in another app. Zero uses Target.
+	SelectionSource proto.App
 	// HoldBinding: a long press of this binding started it.
 	HoldBinding string
 	// Try: from a page's Try area; nothing is inserted and nothing kept

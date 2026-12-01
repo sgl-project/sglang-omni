@@ -186,7 +186,7 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 		// In the Rewrite card holding an answer, the dictation shortcuts
 		// speak the next instruction too, as the Rewrite shortcut does:
 		// they used to dictate into its input, which then waited for Enter.
-		if (d.Feature == hotkey.Transcribe || d.Feature == hotkey.Note) && isSelf(target) && a.boxAnswered() && a.followUpAnswer(hold) {
+		if (d.Feature == hotkey.Transcribe || d.Feature == hotkey.Note) && isSelf(target) && a.boxAnswered() && a.followUpWith(hold, "", target) {
 			return
 		}
 		// In another app than the card's, the Rewrite shortcut begins a new
@@ -196,7 +196,7 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 		// 157), one in another app is a new session that reads that app's
 		// selection (wall 163), and with no card on screen it is a new
 		// session (wall 144).
-		if d.Feature == hotkey.Rewrite && a.inCardApp(target) && a.followUpAnswer(hold) {
+		if d.Feature == hotkey.Rewrite && a.inCardApp(target) && a.followUpWith(hold, "", target) {
 			return
 		}
 		kind := store.KindTranscribe

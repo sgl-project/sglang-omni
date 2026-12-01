@@ -23,7 +23,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 ### Fixed
 - **A session whose card you closed shows its conversation again** (Wall 164): after Esc or Insert, switching back to the session, or restarting Voxt, showed only its title.
 - **Snippets fit the sentence they land in** (Wall 162): a two-line address said inside a sentence came out with its line break in the middle. Transcribe now cleans the text up once more with the snippet in place; the snippet's words stay as saved.
-- **Rewrite reads your selection while an earlier Rewrite card is still open**: after you went back to Notes and selected text, Rewrite often started with no selection, because it read the open card's empty input box instead. It also read that box when the card came to the front before the read: Rewrite now reads the app where you pressed the shortcut.
+- **Rewrite reads your selection while an earlier Rewrite card is still open**: after you went back to Notes and selected text, Rewrite often started with no selection, because it read the open card's empty input box instead. It also read that box when the card came to the front before the read: Rewrite now reads the app where you pressed the shortcut. Continue in another app reads that app's selection too, without moving the answer card there.
 - **No session number on the recording bar for Transcribe or Translate with their card off** (Wall 147, Wall 159): those runs only type into the app, so they no longer show "Session 2" or title the session.
 - **Transcribe in another app leaves the Rewrite card open** (Wall 158): the card closed when it had no answer yet. A session whose card was a transcription also lost its card and title after a restart.
 - **Typing c or r in other apps works while an answer card is open** (#4798): the card's c (copy) and r (replace) keys now work only with the pointer over the card.
@@ -54,6 +54,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 #### 修复
 - **关掉卡片的会话切回来又能看到对话**（许愿墙 164）：按 Esc 或插入后，切回这个会话或重启 Voxt，只剩标题。
 - **片段和所在的句子衔接好**（许愿墙 162）：在一句话里说出两行的地址，换行会留在句子中间。现在转录会带着片段再整理一次，片段里的字不变。
+- **之前的改写卡片还开着时，也能读到当前 App 的选区**：回到 Notes 选中文字后，改写常因读到卡片里的空输入框而没有选区；现在改写读取按下快捷键的 App。在别的 App 点“继续”也会读那个 App 的选区，不再读卡片原 App 的选区，回答卡仍保留在原 App 的会话里。
 - **卡片关着的转录、翻译不在录音条上标会话序号**（许愿墙 147、159）：它们只往 App 里打字，不再显示「会话 2」，也不给会话起标题。
 - **在别的 App 里转录不再关掉改写卡片**（许愿墙 158）：之前卡片还没有回答时会被关掉。卡片是转录结果的会话，重启后也不再丢掉卡片和标题。
 - **拖动转录预览时不再跳回去**（#4701）：边说边拖时，每来一批新字，预览会朝拖动开始的位置跳一下；拖到屏幕边缘，还没松手就被拉回来。现在它在拖到的位置上变大；拖出屏幕边缘的，松手后才回到屏幕内。
