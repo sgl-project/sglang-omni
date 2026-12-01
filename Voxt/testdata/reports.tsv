@@ -85,3 +85,4 @@ report	fix	symptom	level	check
 #4799	#4800	With sessions on, the Rewrite shortcut in the open card's app follows up the card instead of starting a new session	L	TestRewriteShortcutInTheCardsAppStartsANewSession
 #4801	#4800	The answer card only cycles four fixed sizes; its edges and corners cannot resize it	L	TestCardResizesFromItsEdges
 #4798	#4800	The answer card's c and r keys swallow typing in other apps while the card is open	L	TestAnswerCardKeysOnlyUnderThePointer
+#4825	#4722	After a failed live clean-up, a long dictation waits silently while the fallback uses the default 300-word pieces	L	TestFallbackCleansInSmallerPieces
