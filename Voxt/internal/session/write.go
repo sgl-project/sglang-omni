@@ -306,6 +306,7 @@ func (r *run) useFallback(err error) bool {
 	if err == nil || r.ctx.Err() != nil || r.skipped.Load() || r.stopped.Load() || r.rethink.Load() || llm.Code(err) == llm.CodeUsageLimit {
 		return false
 	}
+	r.openNextFallback()
 	r.m.mu.Lock()
 	canFallback := r.cleanupDecisionOpenLocked() && r.svc.Fallback != nil
 	r.m.mu.Unlock()
@@ -331,17 +332,19 @@ func (r *run) swapFallback(err error) bool {
 	})
 	if swapped {
 		r.logf("warning", "language model %s (model %s) failed: %v: asking the fallback %s (model %s)", failed.ID, failed.Model, err, fallback.ID, fallback.Model)
-		r.openNextFallback()
 	}
 	return swapped
 }
 
-// openNextFallback opens the model after the one just swapped in, so a
-// failure of that one goes on down the list. Opening may start a model
-// server, so it runs outside the lock.
+// openNextFallback opens the next model on the list when there is no
+// fallback to swap in: only once a model failed, since opening one may
+// start a model server. It runs outside the lock.
 func (r *run) openNextFallback() {
 	r.m.mu.Lock()
 	next := r.svc.NextFallback
+	if r.svc.Fallback != nil {
+		next = nil
+	}
 	r.m.mu.Unlock()
 	if next == nil {
 		return
@@ -349,7 +352,9 @@ func (r *run) openNextFallback() {
 	llm, info := next()
 	r.m.mu.Lock()
 	defer r.m.mu.Unlock()
-	if llm != nil && r.svc.Fallback == nil {
+	if llm == nil {
+		r.svc.NextFallback = nil // the list is used up
+	} else if r.svc.Fallback == nil {
 		r.svc.Fallback, r.svc.FallbackInfo = llm, info
 	}
 }

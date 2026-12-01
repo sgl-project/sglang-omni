@@ -372,17 +372,14 @@ func TestDragFallbackOrder(t *testing.T) {
 	a.navigate(remotePath)
 	frames(tt)
 	scrollSettingsToText(tt, "Order to try, from first to last. Drag a model, or use its arrows:")
-	row := func(prefix string) ui.Rect {
-		for _, s := range tt.Texts() {
-			if strings.HasPrefix(s, prefix) {
-				r, _ := tt.Find(s)
-				return r
-			}
+	row := func(model string) ui.Rect { // a row's model line
+		r, ok := tt.Find(model)
+		if !ok {
+			t.Fatalf("no row of %q in %q", model, tt.Texts())
 		}
-		t.Fatalf("no row %q in %q", prefix, tt.Texts())
-		return ui.Rect{}
+		return r
 	}
-	from, to := row("3. "), row("1. ")
+	from, to := row("m3"), row("m1")
 	x, y := from.X+from.W/2, from.Y+from.H/2
 	tt.Press(x, y)
 	for step := float32(1); step <= 8; step++ {

@@ -62,10 +62,11 @@ type remoteViewState struct {
 // remoteOrderRow is a language model in the order Switch models when one
 // fails tries them, and whether it can move up or down.
 type remoteOrderRow struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
-	Up   bool   `json:"up,omitempty"`
-	Down bool   `json:"down,omitempty"`
+	ID    string `json:"id"`
+	Name  string `json:"name"`
+	Model string `json:"model,omitempty"` // the service's model, on its own line
+	Up    bool   `json:"up,omitempty"`
+	Down  bool   `json:"down,omitempty"`
 }
 
 type remotePageStateInput struct {
@@ -149,7 +150,8 @@ func buildRemotePageViewState(translator *i18n.Translator, input remotePageState
 	}
 	if models := orderedModels(input.Models, input.Order); input.Switch && len(models) > 1 {
 		for i, m := range models {
-			state.Order = append(state.Order, remoteOrderRow{ID: m.ID, Name: m.Name, Up: i > 0, Down: i < len(models)-1})
+			name, model, _ := strings.Cut(m.Name, " · ") // remote services are named "service · model"
+			state.Order = append(state.Order, remoteOrderRow{ID: m.ID, Name: name, Model: model, Up: i > 0, Down: i < len(models)-1})
 		}
 	}
 	if input.Dialog != nil {

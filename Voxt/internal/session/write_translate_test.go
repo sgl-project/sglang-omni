@@ -121,13 +121,15 @@ func TestTranslateDirection(t *testing.T) {
 // TestTranslateBack: the prompt tells the model to write in the main
 // language when all of the text is already in the target, for languages
 // that share a script, which TranslateInto cannot tell apart (#4024). A
-// language picked on the card stays.
+// language picked on the card stays. English text with Spanish as the
+// main language TranslateInto tells apart by its common words: it goes
+// into Spanish with no switch line.
 func TestTranslateBack(t *testing.T) {
 	for _, tc := range []struct {
 		name, main, override string
 		want                 bool
 	}{
-		{"Spanish main, English text", "es", "", true},
+		{"Spanish main, English text", "es", "", false},
 		{"picked on the card", "es", "en", false},
 		{"main is the target", "en", "zh-Hans", false},
 	} {
@@ -147,6 +149,9 @@ func TestTranslateBack(t *testing.T) {
 			}
 			if got := strings.Contains(reqs[0].Messages[0].Content, "translate it into Spanish instead"); got != tc.want {
 				t.Errorf("switch line %v, want %v:\n%s", got, tc.want, reqs[0].Messages[0].Content)
+			}
+			if es := h.hist.all(); tc.main == "es" && tc.override == "" && (len(es) != 1 || es[0].TargetLang != "es") {
+				t.Errorf("entries %+v, want the target Spanish", es)
 			}
 		})
 	}
@@ -236,5 +241,34 @@ func TestFallbackChain(t *testing.T) {
 	}
 	if a, b, c := len(main.requests()), len(fallback.requests()), len(third.requests()); a != 1 || b != 1 || c != 1 {
 		t.Errorf("requests %d, %d, %d; want 1 each", a, b, c)
+	}
+	if opened != 1 {
+		t.Errorf("opened %d models after the fallback, want 1: the third, once the fallback failed", opened)
+	}
+}
+
+// TestFallbackAnswersOpensNoMore: the fallback answers, so the model
+// after it is never opened (opening one may start a model server).
+func TestFallbackAnswersOpensNoMore(t *testing.T) {
+	main, fallback := &fakeLLM{err: errors.New("503 overloaded")}, &fakeLLM{text: "早安"}
+	opened := 0
+	h := newHarness(t, &fakeFile{text: "x"}, main, func(c *Config, _ *settings.Settings) {
+		c.Select = &fakeSelector{text: "Good morning"}
+		resolve := c.Resolve
+		c.Resolve = func(ctx context.Context, kind Kind, s settings.Settings, speech bool) (Services, error) {
+			svc, err := resolve(ctx, kind, s, speech)
+			svc.NextFallback = func() (LLM, Model) { opened++; return &fakeLLM{text: "x"}, Model{ID: "lmstudio"} }
+			return svc, err
+		}
+	})
+	h.fallback = fallback
+	if _, err := h.m.Start(StartRequest{Kind: store.KindTranslate, Target: slack}); err != nil {
+		t.Fatal(err)
+	}
+	if end := h.rec.wait(t); end.State != Done || end.Result != "早安" {
+		t.Errorf("end %s %q", end.State, end.Result)
+	}
+	if opened != 0 {
+		t.Errorf("opened %d more models while the fallback answered", opened)
 	}
 }

@@ -6,10 +6,10 @@ package main
 // actions, local widget state and the UI kit.
 
 import (
-	"fmt"
 	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/icons"
+	"strconv"
 )
 
 // remoteSettingsView is the Language models section in Settings
@@ -203,6 +203,17 @@ func remoteTestStatus(c *ui.Context, state remoteTestViewState, long bool) {
 
 // llmOrderList lists the language models in the order Switch models when
 // one fails tries them, each with buttons to move it up or down.
+// orderArrow is an up or down button of the order list, or an empty box
+// of its size at the end where the model cannot move that way.
+func orderArrow(c *ui.Context, on bool, key string, ic icons.Icon, tip string, move func()) {
+	t := c.Theme()
+	if !on {
+		ui.Box(c).Size(px(t, 24), px(t, 24)).Shrink(0)
+	} else if iconButtonSized(c.Key(key), ic, tip, 24, 14).Shrink(0).Clicked() {
+		move()
+	}
+}
+
 func llmOrderList(c *ui.Context, rows []remoteOrderRow, actions remoteWaitActions, list *ui.ListState) {
 	if len(rows) == 0 {
 		return
@@ -217,19 +228,30 @@ func llmOrderList(c *ui.Context, rows []remoteOrderRow, actions remoteWaitAction
 			actions.moveLLM(rows[i].ID, to-i-min(1, max(0, to-i)))
 		}
 	}
-	rowH := px(t, 30)
-	ui.List(c.Key("llm-order"), list, len(rows)).Height(rowH * float32(len(rows))).
-		ItemKey(func(i int) any { return rows[i].ID }).Rows(func(r ui.ListRow) {
-		i, row := r.Index, rows[r.Index]
-		ui.Row(c.Key("llm-order-" + row.ID)).Height(rowH).Gap(px(t, sp2)).AlignItems(ui.Center).Children(func() {
-			ui.Icon(c, icons.SortVertical.Linear).Size(px(t, 14), px(t, 14)).TextColor(tok(t).Text3).Shrink(0)
-			ui.Text(c, fmt.Sprintf("%d. %s", i+1, row.Name)).SingleLine().Ellipsis("…").MinWidth(0).Grow(1).Tooltip(row.Name)
-			if row.Up && iconButton(c.Key("llm-order-up-"+row.ID), icons.AltArrowUp, i18n.T("Move %s up", row.Name)).Clicked() {
-				actions.moveLLM(row.ID, -1)
-			}
-			if row.Down && iconButton(c.Key("llm-order-down-"+row.ID), icons.AltArrowDown, i18n.T("Move %s down", row.Name)).Clicked() {
-				actions.moveLLM(row.ID, 1)
-			}
+	k := tok(t)
+	rowH := px(t, 44)
+	// A hairline card; rows split by hairlines; the arrows keep their column when one is missing.
+	ui.Column(c.Key("llm-order-card")).Radius(px(t, radiusCard)).Border(1, k.Line).Clip().Children(func() {
+		ui.List(c.Key("llm-order"), list, len(rows)).Height(rowH * float32(len(rows))).
+			ItemKey(func(i int) any { return rows[i].ID }).Rows(func(r ui.ListRow) {
+			i, row := r.Index, rows[r.Index]
+			ui.Column(c.Key("llm-order-" + row.ID)).Height(rowH).Children(func() {
+				if i > 0 {
+					ui.Box(c).Height(1).Background(k.Line).Shrink(0)
+				}
+				ui.Row(c).Grow(1).Padding(0, px(t, sp2), 0, px(t, sp3)).Gap(px(t, sp2)).AlignItems(ui.Center).Children(func() {
+					ui.Icon(c, icons.SortVertical.Linear).Size(px(t, 14), px(t, 14)).TextColor(k.Text3).Shrink(0)
+					ui.Text(c, strconv.Itoa(i+1)).FontSize(px(t, fsCaption)).TextColor(k.Text3).Width(px(t, 14)).Shrink(0)
+					ui.Column(c).Grow(1).MinWidth(0).Children(func() {
+						ui.Text(c, row.Name).SingleLine().Ellipsis("…").MinWidth(0).Tooltip(row.Name)
+						if row.Model != "" {
+							truncText(c, row.Model).FontSize(px(t, fsCaption)).TextColor(k.Text3)
+						}
+					})
+					orderArrow(c, row.Up, "llm-order-up-"+row.ID, icons.AltArrowUp, i18n.T("Move %s up", row.Name), func() { actions.moveLLM(row.ID, -1) })
+					orderArrow(c, row.Down, "llm-order-down-"+row.ID, icons.AltArrowDown, i18n.T("Move %s down", row.Name), func() { actions.moveLLM(row.ID, 1) })
+				})
+			})
 		})
 	})
 }
