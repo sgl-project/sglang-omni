@@ -597,3 +597,41 @@ func TestRewriteShortcutThatCannotStartKeepsTheSession(t *testing.T) {
 		t.Fatalf("sessions %d, current %d, card open %v %q", len(a.slots), a.slot, a.answer.open, a.answer.text)
 	}
 }
+
+// The Rewrite shortcut opens a new session whose card records the
+// instruction; a click on the earlier session cancels that recording and
+// shows the earlier conversation in the Rewrite card. The earlier session
+// came back as an empty card waiting for an instruction.
+func TestSwitchBackFromARecordingRewriteShowsTheConversation(t *testing.T) {
+	for _, followedUp := range []bool{false, true} {
+		t.Run("followedUp="+strconv.FormatBool(followedUp), func(t *testing.T) {
+			chat := &fakeChat{texts: []string{"one", "two"}}
+			a, tr, _ := rewriteSelecting(t, chat, chatA, "summarize")
+			sessionsOn(a)
+			want := "one"
+			if followedUp { // the card's microphone, as in TestRewriteCardSpeakButton
+				tr.setText("shorter")
+				a.boxActions().speak()
+				a.pump("recording", func() bool { return a.sess.State == session.Recording && a.followUp == a.answer.id })
+				a.pump("audio", func() bool { return len(a.sess.Levels) >= 5 })
+				a.boxActions().send()
+				a.pump("the answer", func() bool { return a.sess.State.Ended() && a.answer.text == "two" })
+				want = "two"
+			}
+			first, turns := a.slot, len(a.answer.turns)
+			startSaying(a, tr, "rewrite/0", textEditApp, "write a haiku")
+			recording := a.sess.ID
+			if len(a.slots) != 2 || a.slot == first || !a.box.open || a.box.session != recording {
+				t.Fatalf("new session: sessions %d, current %d, box open %v session %q", len(a.slots), a.slot, a.box.open, a.box.session)
+			}
+			a.switchSession(first)
+			a.pump("the cancel", func() bool { return a.sess.ID == recording && a.sess.State.Ended() })
+			if c := a.answer; a.slot != first || !c.open || c.text != want || len(c.turns) != turns {
+				t.Fatalf("back in session 1: current %d, card open %v text %q turns %d", a.slot, c.open, c.text, len(c.turns))
+			}
+			if !a.boxHoldsCard(ovAnswer) || a.boxIdle() {
+				t.Fatalf("back in session 1: the Rewrite card holds the answer %v, idle %v", a.boxHoldsCard(ovAnswer), a.boxIdle())
+			}
+		})
+	}
+}
