@@ -2,6 +2,7 @@
 #include "qwen3_asr/qwen3_asr_transcriber.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cmath>
 #include <cstdint>
@@ -493,6 +494,10 @@ bool Qwen3ASRTranscriber::ExtendFinalPrefill(
 TranscriptionResult Qwen3ASRTranscriber::Transcribe(
     const std::vector<float> &samples, const TranscriptionOptions &options,
     const std::atomic<bool> &cancel, RefreshReuse *reuse) const {
+  if (cancel.load()) {
+    throw GenerationCancelled();
+  } else {
+  }
   if (samples.size() <= kMaxChunkSamples || reuse != nullptr ||
       !options.prefix_token_ids.empty()) {
     return TranscribeChunk(samples, options, cancel, reuse);
@@ -842,28 +847,6 @@ Qwen3ASRTranscriber::SplitOutput(const std::vector<int> &output_ids,
   } else {
   }
   return {text, language};
-}
-
-omni_server::BatchRunner BatchableTranscriptionRunner() {
-  return {[](const omni_server::Transcription &transcription) {
-            return transcription.target<BatchableTranscription>() != nullptr;
-          },
-          [](const std::vector<omni_server::BatchItem> &items,
-             const omni_server::BatchCompletion &finish) {
-            std::vector<BatchRequest> requests;
-            const Qwen3ASRTranscriber *transcriber = nullptr;
-            for (const omni_server::BatchItem &item : items) {
-              const auto *batchable =
-                  item.transcription->target<BatchableTranscription>();
-              transcriber = batchable->transcriber;
-              requests.push_back(
-                  {&batchable->samples, &batchable->options, item.cancel});
-            }
-            transcriber->TranscribeBatch(
-                requests, [&](size_t i, BatchOutcome outcome) {
-                  finish(i, std::move(outcome.result), outcome.error);
-                });
-          }};
 }
 
 } // namespace qwen3_asr

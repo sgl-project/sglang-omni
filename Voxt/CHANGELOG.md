@@ -5,6 +5,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 ## [Unreleased]
 
 ### Added
+- **Qwen realtime profiling separates queueing from decoding**: setting `VOXTNEW_REALTIME_PROFILE=1` logs content-free submission, execution-start and finish timestamps for preview and Final decodes, with session and segment ids and sample counts. It is off by default and records no audio, prompt or transcript.
 - **Polish the spoken Rewrite instruction like Transcribe** (Wall 148, Rewrite → Polish the instruction like Transcribe, off by default): what you say to Rewrite first goes through Transcribe's clean-up and your dictionary, so names and terms come out as they do in Transcribe. It costs one more language model request.
 - **Transcribe points to Meetings when another app is playing sound**: if a call or a video is playing as you start Transcribe, the recording bar says for a few seconds that Transcribe hears only your microphone and that Meetings records calls.
 - **Anthropic's Messages API** (#4747, Language models → Anthropic → Advanced → API format): Chat Completions stays the default. With Messages, Prompt caching can keep Voxt's instructions on Anthropic's side for a few minutes, so the requests after the first cost less; it is off unless you turn it on, and what you dictate is not cached.
@@ -33,6 +34,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 ### 中文
 
 #### 新增
+- **Qwen 实时识别计时区分排队和解码**：设置 `VOXTNEW_REALTIME_PROFILE=1` 后，预览和最终解码会记录提交、开始执行和结束的时间戳，以及会话号、段号和样本数；不含音频、提示词或转写文本。默认关闭。
 - **改写指令可以像转录一样润色**（许愿墙 148，改写 →「像转录一样润色指令」，默认关）：你对改写说的指令先经过转录的润色和词典，名字和术语会和转录里一样。会多一次语言模型请求。
 - **有其他 App 在放声音时，转录提示改用会议**：开始转录时如果正在通话或放视频，录音条会显示几秒“录不到其他 App 的声音，请打开会议模式。”
 - **Anthropic 的 Messages API**（#4747，语言模型 → Anthropic → 高级 → API 格式）：默认仍是 Chat Completions。选 Messages 后可以打开“提示词缓存”，Anthropic 会把 Voxt 的指令保留几分钟，之后的请求费用更低；默认关，你说的内容不会被缓存。

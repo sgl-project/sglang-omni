@@ -18,6 +18,7 @@
 #include "common/transcription.h"
 #include "common/worker.h"
 #include "qwen3_asr/qwen3_asr_model.h"
+#include "qwen3_asr/timing.h"
 
 namespace qwen3_asr {
 
@@ -228,10 +229,13 @@ struct BatchableTranscription {
   const Qwen3ASRTranscriber *transcriber;
   std::vector<float> samples;
   TranscriptionOptions options;
+  std::shared_ptr<RealtimeDecodeTiming> timing;
 
   omni_common::TranscriptionResult
   operator()(const std::atomic<bool> &cancel) const {
-    return transcriber->Transcribe(samples, options, cancel);
+    return RunRealtimeDecodeTiming(timing, [&] {
+      return transcriber->Transcribe(samples, options, cancel);
+    });
   }
 };
 
