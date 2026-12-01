@@ -153,7 +153,7 @@ test("a reply's audio waits for its first frame of a drawn port that follows rep
   const pushes = (app) => app.posted.filter((message) => message.type === "push").map((message) => message.responseId);
   const app = createApp({ instructions: "", outputModalities: ["audio"], extension: {}, turnDetection: null });
   const { socket } = await firstSessionUpdate(app);
-  socket.receive({ type: "session.updated", session: { sglang: { granted: { input_audio_format: { rate: 16000 }, output_audio_format: { rate: 24000 } }, plugin_output_ports: [port] } } });
+  socket.receive({ type: "session.updated", session: { sglang: { granted: { input_audio_format: { rate: 16000 }, output_audio_format: { rate: 24000 }, plugin_output_ports: [port] } } } });
   socket.receive({ type: "response.created", response: { id: "resp_1" } });
   socket.receive({ type: "response.output_audio.delta", response_id: "resp_1", item_id: "item_1", delta: Buffer.alloc(480).toString("base64") });
   await app.settled();

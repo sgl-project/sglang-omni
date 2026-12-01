@@ -1404,12 +1404,14 @@ def test_qwen_thinker_cuda_graph_capture_lifecycle(
         speech_enabled=speech_enabled,
         execution_mode=execution_mode,
         enable_async_decode=False,
+        prefill_drain_below_batch_size=3,
     )
 
     is_capturing = speech_enabled and execution_mode == "request"
     assert infrastructure_saw_graph_disabled == [False]
     assert infrastructure_kwargs[0]["enable_async_decode"] is False
     assert scheduler.enable_async_decode is False
+    assert scheduler.prefill_drain_below_batch_size == 3
     assert infrastructure_kwargs[0]["defer_cuda_graph_capture"] is is_capturing
     assert infrastructure_saw_return_hidden == [is_capturing]
     assert graph_init_workers == (
@@ -3386,23 +3388,28 @@ def test_server_warmup_request_carries_an_image_and_a_second_of_audio(
 
 
 @pytest.mark.parametrize(
-    ("algorithm", "is_cuda", "penalty_owner"),
+    ("algorithm", "eagle_topk", "is_cuda", "penalty_owner"),
     [
-        ("DFLASH", True, "verify_logits"),
-        ("EAGLE3", True, None),
-        ("DFLASH", False, None),
-        (None, True, None),
+        ("DFLASH", 1, True, "verify_logits"),
+        ("EAGLE3", 1, True, "verify_logits"),
+        ("EAGLE3", 4, True, None),
+        ("DFLASH", 1, False, None),
+        (None, None, True, None),
     ],
+    ids=["dflash", "eagle3-chain", "eagle3-tree", "dflash-off-cuda", "no-draft"],
 )
-def test_a_dflash_thinker_applies_repetition_penalty_in_verify_on_cuda(
+def test_a_linear_block_thinker_applies_repetition_penalty_in_verify_on_cuda(
     monkeypatch: pytest.MonkeyPatch,
     algorithm: str | None,
+    eagle_topk: int | None,
     is_cuda: bool,
     penalty_owner: str | None,
 ) -> None:
-    """DFlash verifies one linear block per request; an EAGLE3 tree does not."""
+    """DFlash and a topk-1 EAGLE3 chain verify one linear block per request; a wider EAGLE3 tree does not."""
     server_args = SimpleNamespace(
-        disable_cuda_graph=True, speculative_algorithm=algorithm
+        disable_cuda_graph=True,
+        speculative_algorithm=algorithm,
+        speculative_eagle_topk=eagle_topk,
     )
     model_config = SimpleNamespace(
         model_path="model", vocab_size=8, hf_config=SimpleNamespace(thinker_config=None)

@@ -98,7 +98,6 @@ class PluginChunk:
     format: str
     t_start_ms: float
     duration_ms: float
-    turn: int | None
     payload: ChunkPayload
 
     @classmethod
@@ -109,7 +108,6 @@ class PluginChunk:
             format=output.format,
             t_start_ms=output.t_start_ms,
             duration_ms=output.duration_ms,
-            turn=output.turn,
             payload=output.payload,
         )
 
