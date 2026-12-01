@@ -10,7 +10,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
 )
 
-// The card's menu: "Snooze for 2 minutes" hides it and asks again while
+// The card's menu: "Ask again in 2 minutes" hides it and asks again while
 // the app still records; "Start recording automatically" starts this
 // meeting and the next ones without a card.
 func TestMeetingAskMenu(t *testing.T) {
@@ -119,10 +119,10 @@ func TestMeetingAskDemoControls(t *testing.T) {
 	}{
 		{"start", "en/ask-normal", []string{"Start recording"}, []string{"startDetectedMeeting"}},
 		{"start zh", "zh-Hans/ask-normal", []string{"开始记录"}, []string{"startDetectedMeeting"}},
-		{"later", "en/ask-normal", []string{"More options", "Snooze for 2 minutes"}, []string{"toggleMeetingAskMenu", "chooseMeetingAskMenu snooze"}},
+		{"later", "en/ask-normal", []string{"More options", "Ask again in 2 minutes"}, []string{"toggleMeetingAskMenu", "chooseMeetingAskMenu snooze"}},
 		{"automatic", "en/ask-menu", []string{"Start recording automatically"}, []string{"chooseMeetingAskMenu auto"}},
-		{"disable", "en/ask-menu", []string{"Stop detecting meetings"}, []string{"chooseMeetingAskMenu disable"}},
-		{"disable zh", "zh-Hans/ask-menu", []string{"不再弹出会议检测"}, []string{"chooseMeetingAskMenu disable"}},
+		{"disable", "en/ask-menu", []string{"Don't remind me again"}, []string{"chooseMeetingAskMenu disable"}},
+		{"disable zh", "zh-Hans/ask-menu", []string{"不再提醒"}, []string{"chooseMeetingAskMenu disable"}},
 		{"settings", "zh-Hans/ask-menu", []string{"检测设置"}, []string{"chooseMeetingAskMenu settings"}},
 		{"close menu", "en/ask-menu", []string{"More options"}, []string{"toggleMeetingAskMenu"}},
 		{"dismiss", "en/ask-menu", []string{"Dismiss"}, []string{"dismissMeetingAsk"}},

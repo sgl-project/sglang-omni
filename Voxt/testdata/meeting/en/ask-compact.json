@@ -13,7 +13,7 @@
     "menu": [
       {
         "id": "snooze",
-        "label": "Snooze for 2 minutes",
+        "label": "Ask again in 2 minutes",
         "rule": true
       },
       {
@@ -22,7 +22,7 @@
       },
       {
         "id": "disable",
-        "label": "Stop detecting meetings"
+        "label": "Don't remind me again"
       },
       {
         "id": "settings",

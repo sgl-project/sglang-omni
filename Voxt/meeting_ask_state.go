@@ -59,12 +59,12 @@ func buildMeetingAskViewState(translator *i18n.Translator, input meetingAskInput
 	if input.App == "" {
 		return meetingAskViewState{Menu: []meetingAskMenuItem{}}
 	}
-	menu := []meetingAskMenuItem{{ID: meetingAskSnooze, Label: translator.T("Snooze for 2 minutes"), Rule: true}}
+	menu := []meetingAskMenuItem{{ID: meetingAskSnooze, Label: translator.T("Ask again in 2 minutes"), Rule: true}}
 	if !meetdetect.IsChat(input.App) {
 		menu = append(menu, meetingAskMenuItem{ID: meetingAskAuto, Label: translator.T("Start recording automatically")})
 	}
 	menu = append(menu,
-		meetingAskMenuItem{ID: meetingAskDisable, Label: translator.T("Stop detecting meetings")},
+		meetingAskMenuItem{ID: meetingAskDisable, Label: translator.T("Don't remind me again")},
 		meetingAskMenuItem{ID: meetingAskSettings, Label: translator.T("Detection settings")},
 	)
 	return meetingAskViewState{

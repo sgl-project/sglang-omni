@@ -13,12 +13,12 @@
     "menu": [
       {
         "id": "snooze",
-        "label": "2 分钟内不再提醒",
+        "label": "2 分钟后再提醒",
         "rule": true
       },
       {
         "id": "disable",
-        "label": "不再弹出会议检测"
+        "label": "不再提醒"
       },
       {
         "id": "settings",

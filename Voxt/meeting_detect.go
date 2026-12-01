@@ -26,7 +26,7 @@ import (
 )
 
 // The card's times: it turns compact after meetingAskRest without the
-// pointer over it, and "Snooze for 2 minutes" is meetingAskLater.
+// pointer over it, and "Ask again in 2 minutes" is meetingAskLater.
 const (
 	meetingAskRest  = 8 * time.Second
 	meetingAskLater = 2 * time.Minute
@@ -67,7 +67,7 @@ type meetingAsk struct {
 	end   bool
 	seq   int
 	armed time.Time
-	// snoozed is the app to ask about again when "Snooze for 2 minutes"
+	// snoozed is the app to ask about again when "Ask again in 2 minutes"
 	// is up ("": none, or Voxt recorded it meanwhile).
 	snoozed string
 	// startAfter is the app whose meeting starts when the dictation that

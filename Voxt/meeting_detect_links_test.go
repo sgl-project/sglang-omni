@@ -69,7 +69,7 @@ func TestMeetingAskFollowsLanguage(t *testing.T) {
 		t.Fatalf("in English: %+v", got)
 	}
 	i18n.SetLocale("zh-Hans")
-	if got := a.meetingAskViewNow(); got.Title != "检测到会议" || got.App != "腾讯会议" || got.StartLabel != "开始记录" || len(got.Menu) != 4 || got.Menu[0].Label != "2 分钟内不再提醒" || got.Menu[2].ID != meetingAskDisable || got.Menu[2].Label != "不再弹出会议检测" {
+	if got := a.meetingAskViewNow(); got.Title != "检测到会议" || got.App != "腾讯会议" || got.StartLabel != "开始记录" || len(got.Menu) != 4 || got.Menu[0].Label != "2 分钟后再提醒" || got.Menu[2].ID != meetingAskDisable || got.Menu[2].Label != "不再提醒" {
 		t.Fatalf("in Chinese: %+v", got)
 	}
 }
@@ -153,7 +153,7 @@ func TestMeetingDetectHoldsBeforeAsking(t *testing.T) {
 	}
 }
 
-// "Snooze for 2 minutes" asks nothing when Voxt recorded the meeting
+// "Ask again in 2 minutes" asks nothing when Voxt recorded the meeting
 // meanwhile.
 func TestMeetingAskLaterAfterRecording(t *testing.T) {
 	a, _, _ := newTestApp(t)
