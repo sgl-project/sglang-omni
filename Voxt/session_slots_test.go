@@ -1,12 +1,15 @@
 package main
 
 import (
+	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/core"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
@@ -654,7 +657,7 @@ func TestSwitchBackToAShortcutSessionShowsTheConversation(t *testing.T) {
 	a.pump("the follow-up", func() bool { return a.sess.State.Ended() && a.answer.text == "three" })
 	turns := len(a.answer.turns)
 	startSaying(a, tr, "rewrite/0", textEditApp, "translate it")
-	recording := a.sess.ID
+	recording, third := a.sess.ID, a.slot
 	if len(a.slots) != 3 || a.slot == second || a.box.session != recording {
 		t.Fatalf("new session: sessions %d, current %d, box session %q", len(a.slots), a.slot, a.box.session)
 	}
@@ -665,5 +668,10 @@ func TestSwitchBackToAShortcutSessionShowsTheConversation(t *testing.T) {
 	}
 	if !a.boxHoldsCard(ovAnswer) || a.boxIdle() {
 		t.Fatalf("back in session 2: the Rewrite card holds the answer %v, idle %v", a.boxHoldsCard(ovAnswer), a.boxIdle())
+	}
+	// The log says what each side of the switch held.
+	want := fmt.Sprintf("session %d → %d: left no card, shows a rewrite card of %d turns, Rewrite card open true idle false", third, second, turns)
+	if !slices.ContainsFunc(a.logs.Tail(50, sessionSource), func(e core.LogEntry) bool { return e.Message == want }) {
+		t.Fatalf("no log line %q", want)
 	}
 }
