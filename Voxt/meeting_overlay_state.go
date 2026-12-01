@@ -8,6 +8,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/compose"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/meeting"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
 type meetingModeOptionState struct {
@@ -54,6 +55,7 @@ type meetingOverlayViewState struct {
 	Modes            []meetingModeOptionState      `json:"modes"`
 	MoreItems        []meetingMoreOptionState      `json:"more_items"`
 	CardSize         int                           `json:"card_size"`
+	Frame            settings.CardFrame            `json:"-"` // the size the user dragged the card to
 }
 
 func buildMeetingOverlayViewState(translator *i18n.Translator, snapshot meeting.Snapshot, collapsed bool, cardSize int) meetingOverlayViewState {
@@ -158,13 +160,16 @@ func formatMeetingOverlayElapsed(duration time.Duration) string {
 
 // meetingOverlayTranscriptRow is one display row. Key is stable across snapshots.
 type meetingOverlayTranscriptRow struct {
-	Key    string `json:"key"`
-	Who    string `json:"who"`
-	Text   string `json:"text"`
-	Me     bool   `json:"me"`
-	Live   bool   `json:"live"`
-	First  bool   `json:"first"`
-	Source string `json:"source"`
+	Key  string `json:"key"`
+	Who  string `json:"who"`
+	Text string `json:"text"`
+	// Translation is live translation's line under Text ("" while it is
+	// off or the line has none yet).
+	Translation string `json:"translation,omitempty"`
+	Me          bool   `json:"me"`
+	Live        bool   `json:"live"`
+	First       bool   `json:"first"`
+	Source      string `json:"source"`
 }
 
 const meetingOverlayJoinGap = 2 * time.Second
@@ -178,6 +183,7 @@ func meetingOverlayTranscriptRows(translator *i18n.Translator, snapshot meeting.
 			if previous.Who == row.Who {
 				if joinable && !previous.Live && !meetingOverlayEndsSentence(previous.Text) && start-lastEnd <= meetingOverlayJoinGap {
 					previous.Text = joinMeetingOverlayText(previous.Text, row.Text)
+					previous.Translation = joinMeetingOverlayText(previous.Translation, row.Translation)
 					return
 				}
 				row.First = false
@@ -193,9 +199,13 @@ func meetingOverlayTranscriptRows(translator *i18n.Translator, snapshot meeting.
 			continue
 		}
 		me := segment.Speaker == "me" || segment.Speaker == "" && segment.Source == meeting.SourceMic
+		translation := ""
+		if snapshot.Translate != "" {
+			translation = strings.TrimSpace(segment.Translation)
+		}
 		add(meetingOverlayTranscriptRow{
 			Key: segment.ID, Who: meetingOverlaySpeaker(translator, segment.Speaker, segment.Source), Text: segment.Text,
-			Me: me, Source: string(segment.Source),
+			Translation: translation, Me: me, Source: string(segment.Source),
 		}, segment.Start, true)
 		lastEnd = segment.End
 	}
