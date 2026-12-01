@@ -237,6 +237,21 @@ func TestSnippetFitPastTheDeadlineKeepsTheCleanUp(t *testing.T) {
 	}
 }
 
+// Wall 162: Skip while the snippets are being fitted delivers the first
+// clean-up, not the speech as recognised.
+func TestSnippetFitSkippedKeepsTheCleanUp(t *testing.T) {
+	model := &fakeLLM{texts: []string{"Send it to ⟦my email address⟧, please."}, hang: true, hangOn: 2, hangDelta: "second pass"}
+	h := newHarness(t, &fakeFile{text: "send it to my email address please"}, model, withSnippets)
+	id := h.start()
+	h.speak(id, 5)
+	h.rec.waitFor(t, "the second request streaming", func(s Snapshot) bool { return s.ID == id && strings.Contains(s.Draft, "second pass") })
+	h.m.SkipLLM(id)
+	end := h.rec.waitFor(t, "the end", func(s Snapshot) bool { return s.ID == id && s.State.Ended() })
+	if want := "Send it to ruiling@example.com, please."; end.Result != want {
+		t.Fatalf("%s: result %q, want %q", end.State, end.Result, want)
+	}
+}
+
 // snippetPattern lets a line break become a comma and spaces beside
 // Chinese characters change, and nothing else.
 func TestSnippetPattern(t *testing.T) {

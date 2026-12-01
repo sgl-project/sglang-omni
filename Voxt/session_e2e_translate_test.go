@@ -282,3 +282,27 @@ func TestTranslateContinue(t *testing.T) {
 		t.Errorf("pasted %+v", p)
 	}
 }
+
+// TestTranslateCardMainLanguageKeepsTarget: picking the main language on
+// a translation card does not make it Translate's target; as the target
+// it would leave text in the main language untranslated (Wall 101).
+func TestTranslateCardMainLanguageKeepsTarget(t *testing.T) {
+	const src = "Good morning, team."
+	chat := &fakeChat{texts: []string{"早上好，团队。"}}
+	set, keys, _ := fileSetup(t, "unused", chat)
+	ev := script(t, hotkeyLine(0, "translate/0", proto.PhaseTrigger))
+	a := newSessionApp(t, helpertest.Opt("selection", src)+","+ev, func(s *settings.Settings) {
+		set(s)
+		s.Features.Translate.ShowCard = true
+		s.General.MainLanguage = "zh"
+	}, keys)
+	a.pump("the end", func() bool { return a.sess.State.Ended() })
+	if !a.answer.open || a.answer.lang != "zh-Hans" {
+		t.Fatalf("end %+v, card %+v", a.sess, a.answer)
+	}
+	before := a.prefs.Features.Translate.Target
+	a.chooseLanguage("zh-Hans")
+	if got := a.prefs.Features.Translate.Target; got != before {
+		t.Errorf("picking the main language made it Translate's target: %q, was %q", got, before)
+	}
+}

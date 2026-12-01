@@ -323,8 +323,8 @@ type Services struct {
 	Fallback     LLM
 	FallbackInfo Model
 	// NextFallback opens the model after Fallback, for when Fallback fails
-	// too; a nil LLM: none is left. nil: Fallback is the last.
-	NextFallback func() (LLM, Model)
+	// too; a nil LLM: none is left, or ctx ended. nil: Fallback is the last.
+	NextFallback func(ctx context.Context) (LLM, Model)
 	// VAD is the voice activity model (Silero) that finds the speech in
 	// the recording; nil: the energy detector of internal/vad does, as it
 	// does when the model fails (vad_model.go).

@@ -44,8 +44,8 @@ func (m *Manager) publishCleanupCandidate(r *run, output cleanupOutput, generati
 	m.mu.Unlock()
 }
 
-// offerCleanupFallback keeps output for a deadline that passes before
-// the worker's candidate: the first clean-up, while its snippets are
+// offerCleanupFallback keeps output for a deadline that passes, or a
+// Skip, before the worker's candidate: the first clean-up, while its snippets are
 // fitted to their sentence by a second request.
 func (m *Manager) offerCleanupFallback(r *run, output cleanupOutput, generation uint64) {
 	m.mu.Lock()
@@ -81,6 +81,10 @@ func (m *Manager) chooseCleanup(r *run) (cleanupChoice, cleanupOutput) {
 	switch {
 	case r.skipped.Load():
 		choice, outcome = cleanupRaw, cleanupOutcomeManualSkip
+		// Skipped while snippets were being fitted: the first clean-up is done.
+		if f := r.cleanupFallback; f != nil && f.generation == r.cleanupGeneration {
+			choice, output, outcome = cleanupComplete, *f, cleanupOutcomeCleaned
+		}
 	case r.cleanupCandidate != nil && r.cleanupCandidate.generation == r.cleanupGeneration:
 		choice = cleanupComplete
 		output = *r.cleanupCandidate

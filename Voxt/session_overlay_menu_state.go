@@ -5,6 +5,7 @@ import (
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/compose"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/lang"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/llm"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/providers"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
@@ -250,10 +251,12 @@ func (a *app) closeLangMenu() {
 
 // chooseLanguage translates the card's text into code, and keeps code as
 // Translate's target, so the next translation goes between it and the
-// main language (Wall 101).
+// main language (Wall 101). The main language itself stays out: as the
+// target it would leave nothing to translate text in it into.
 func (a *app) chooseLanguage(code string) {
 	a.closeLangMenu()
-	if a.answer.kind == store.KindTranslate && a.prefs.Features.Translate.Target != code {
+	main := session.MainLanguage(a.prefs, i18n.Locale())
+	if a.answer.kind == store.KindTranslate && a.prefs.Features.Translate.Target != code && lang.Canonical(code) != lang.Canonical(main) {
 		a.updateSettings(func(s *settings.Settings) { s.Features.Translate.Target = code })
 	}
 	current := a.answer.lang

@@ -68,16 +68,15 @@ func sessionResolvers(lm local.Services) (session.Resolver, session.ASRResolver,
 		// Fallbacks open one at a time, when the one before has failed:
 		// each may start a model server.
 		candidates := fallbackCandidates(kind, s, ready, model.ID)
-		openCtx := context.WithoutCancel(ctx)
 		var mu sync.Mutex
 		var openErr error
-		next := func() (session.LLM, session.Model) {
+		next := func(ctx context.Context) (session.LLM, session.Model) {
 			mu.Lock()
 			defer mu.Unlock()
 			for len(candidates) > 0 {
 				id := candidates[0]
 				candidates = candidates[1:]
-				client, opened, err := lm.LLM(openCtx, id)
+				client, opened, err := lm.LLM(ctx, id)
 				if err == nil && opened.ID == id {
 					return client, sessionModel(opened)
 				}
@@ -88,9 +87,9 @@ func sessionResolvers(lm local.Services) (session.Resolver, session.ASRResolver,
 			return nil, session.Model{}
 		}
 		if result.LLM == nil {
-			result.LLM, result.LLMInfo = next()
+			result.LLM, result.LLMInfo = next(ctx)
 		} else {
-			result.Fallback, result.FallbackInfo = next()
+			result.Fallback, result.FallbackInfo = next(ctx)
 		}
 		if result.LLM != nil {
 			result.NextFallback = next

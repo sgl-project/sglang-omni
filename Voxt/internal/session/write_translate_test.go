@@ -221,7 +221,10 @@ func TestFallbackChain(t *testing.T) {
 		resolve := c.Resolve
 		c.Resolve = func(ctx context.Context, kind Kind, s settings.Settings, speech bool) (Services, error) {
 			svc, err := resolve(ctx, kind, s, speech)
-			svc.NextFallback = func() (LLM, Model) {
+			svc.NextFallback = func(ctx context.Context) (LLM, Model) {
+				if ctx.Done() == nil {
+					t.Error("the next fallback opens with a context the session cannot cancel")
+				}
 				opened++
 				if opened > 1 {
 					return nil, Model{}
@@ -257,7 +260,7 @@ func TestFallbackAnswersOpensNoMore(t *testing.T) {
 		resolve := c.Resolve
 		c.Resolve = func(ctx context.Context, kind Kind, s settings.Settings, speech bool) (Services, error) {
 			svc, err := resolve(ctx, kind, s, speech)
-			svc.NextFallback = func() (LLM, Model) { opened++; return &fakeLLM{text: "x"}, Model{ID: "lmstudio"} }
+			svc.NextFallback = func(context.Context) (LLM, Model) { opened++; return &fakeLLM{text: "x"}, Model{ID: "lmstudio"} }
 			return svc, err
 		}
 	})

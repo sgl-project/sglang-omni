@@ -400,6 +400,35 @@ func TestReturnFinishPlanScope(t *testing.T) {
 	}
 }
 
+// TestResolverFallbackStopsWhenCancelled: the next model on the order
+// opens with the caller's context, so a cancelled session opens none.
+func TestResolverFallbackStopsWhenCancelled(t *testing.T) {
+	models := []local.Model{{Kind: local.LLM, ID: "deepseek"}, {Kind: local.LLM, ID: "openai"}, {Kind: local.LLM, ID: "lmstudio"}}
+	s := settings.Defaults()
+	s.Models.LLMSwitch = true
+	s.Features.Rewrite.LLM = "deepseek"
+	svc, err := resolver(ctxShelf{llmShelf{models: models}})(context.Background(), store.KindRewrite, s, false)
+	if err != nil || svc.NextFallback == nil {
+		t.Fatalf("resolve: %v, next fallback %v", err, svc.NextFallback != nil)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if llm, info := svc.NextFallback(ctx); llm != nil {
+		t.Errorf("opened %s after the session was cancelled", info.ID)
+	}
+}
+
+// ctxShelf fails to open a model once the context has ended, as a model
+// server start does.
+type ctxShelf struct{ llmShelf }
+
+func (f ctxShelf) LLM(ctx context.Context, id string) (local.Chat, local.Model, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, local.Model{}, err
+	}
+	return f.llmShelf.LLM(ctx, id)
+}
+
 // TestResolverSwitchOrder: Switch models when one fails tries the models
 // in Models.LLMOrder first, then the rest in their own order, and opens
 // each only when the one before it has failed.
@@ -415,7 +444,7 @@ func TestResolverSwitchOrder(t *testing.T) {
 	}
 	got := []string{svc.LLMInfo.ID, svc.FallbackInfo.ID}
 	for svc.NextFallback != nil {
-		llm, info := svc.NextFallback()
+		llm, info := svc.NextFallback(context.Background())
 		if llm == nil {
 			break
 		}

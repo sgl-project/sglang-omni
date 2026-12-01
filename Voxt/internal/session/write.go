@@ -349,7 +349,7 @@ func (r *run) openNextFallback() {
 	if next == nil {
 		return
 	}
-	llm, info := next()
+	llm, info := next(r.ctx) // cancelling the session stops the open
 	r.m.mu.Lock()
 	defer r.m.mu.Unlock()
 	if llm == nil {
