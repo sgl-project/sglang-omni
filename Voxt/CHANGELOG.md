@@ -23,6 +23,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **The microphone starts sooner from the second recording on, and stays off in between**: after a recording stops, Voxt keeps its audio engine built and prepared, without opening the microphone, so the next recording on the same input gives its first sound in about 0.28 s instead of 0.4 s. The microphone and its indicator are off between recordings, as before.
 
 ### Fixed
+- **Rewrite distinguishes description questions from template requests** (#4358): asking Voxt to describe or explain an instruction template no longer leaves `<instruction>` tags around a real answer. Requested templates still keep their tags, and an earlier turn cannot authorize one.
 - **Translate goes both ways between two languages with the same alphabet** (Wall 101): with English as your main language and French as the target, a French selection now goes into English. Before, Voxt only told scripts apart (Chinese and English), so it asked for French again and left the switch to the language model; Meetings' live translation had no such fallback. Text whose words do not show the language keeps the target.
 - **Switch models when one fails tries every other model, in an order you set** (Wall 132, Wall 120): when the first fallback model failed too, Voxt gave up and inserted the recognised text. It now goes on down the list until a model answers. With the switch on, the Language models page lists the models in the order Voxt tries them: drag a model to another place, or move it with its up and down buttons.
 - **A session whose card you closed shows its conversation again** (Wall 164): after Esc or Insert, switching back to the session, or restarting Voxt, showed only its title.
@@ -59,6 +60,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **从第二次录音起麦克风启动更快，两次录音之间仍然关着**：录音停止后，Voxt 把录音引擎建好、准备好，但不打开麦克风；同一个输入的下一次录音约 0.28 秒出声，以前约 0.4 秒。两次录音之间麦克风和它的指示灯照旧是关的。
 
 #### 修复
+- **改写区分模板请求和描述类问题**（#4358）：让 Voxt 描述或解释 instruction 模板时，真实回答外不再保留 `<instruction>` 标签；明确请求的模板仍保留标签，先前轮次不会让本轮回答误留模板标签。
 - **同一种字母的两种语言也能互译**（许愿墙 101）：主语言是英语、目标是法语时，选中一段法语现在会翻成英语。以前 Voxt 只分得清不同文字（比如中文和英文），遇到法语仍要求翻成法语，靠语言模型自己改方向；会议实时翻译连这一层也没有。从用词看不出语言的文字仍翻成目标语言。
 - **模型出错时依次换用其他模型，顺序可以自己排**（许愿墙 132、许愿墙 120）：以前第一个备用模型也出错时，Voxt 就放弃，直接插入识别出的文字；现在会沿着列表一直换，直到有模型回应。打开这个开关后，语言模型页会按尝试顺序列出模型，可以拖动模型换位置，也可以用每行的上移、下移按钮。
 - **关掉卡片的会话切回来又能看到对话**（许愿墙 164）：按 Esc 或插入后，切回这个会话或重启 Voxt，只剩标题。
@@ -131,6 +133,8 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **Reprocess transcript no longer deletes other meetings' recordings**: a finished meeting's recording is deleted once it is transcribed (unless Save each recording is on, or the meeting was in Recording mode). Choosing Reprocess transcript on such a meeting removed the whole folder of meeting recordings: those of Recording-mode meetings, of meetings waiting for Continue processing, and of a meeting being recorded. The menu item now shows only while the meeting still has its recording, and Continue processing on a meeting without one deletes nothing.
 - **Cancel meeting stops the recording first**: cancelling while recording deleted the meeting but left the microphone and system audio captures open, and the overlay went on showing a recording of a meeting that was gone. The captures now stop before the meeting goes, and the overlay closes.
 - **Changing a meeting's mode keeps it recording**: switching from Meeting to Recording or Subtitles while recording stopped every track, so the meeting went on with nothing recorded; switching to Meeting stopped the track the meeting already had. The tracks both modes have now carry on without a gap, and when the new one cannot start (system audio not allowed, say) the meeting stays in its mode.
+- **A Rewrite answer keeps a requested input-tag template**: whole `<instruction>`, `<selected_text>` and `<typed_text>` pairs stay only when your current request names the tag and asks for a template. Cleanup still removes echoed wrappers around a real answer, including an unclosed selection tag and a whole instruction pair that does not repeat your instruction.
+- **Rewrite understands template requests in context**: polite requests to use an instruction template keep the requested pair; negated requirements and questions that ask for an explanation still drop echoed wrappers.
 - **Transcribe inserts only the cleaned text, also when the model ignores the output contract** (#4604): with the language-model clean-up on, a model that thinks out loud — explaining how it read a doubtful word or removed a stutter before or after the final text — had its deliberation inserted along with the cleaned sentence whenever it did not wrap the text in the contract's tags. A tag-less answer to the built-in clean-up now keeps only the cleaned text's sentences, before or after; and while the answer streams, a finished deliberation sentence never shows in the draft. With your own clean-up prompt, the answer is yours: a heading, an expansion or a translation shows and stays whole.
 
 ### 中文
@@ -187,6 +191,8 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **「重新整理」不再删除其他会议的录音**：会议整理完后，录音会被删除（开了「保存每段录音」或用的是录音模式除外）。对这样的会议选「重新整理」，整个会议录音文件夹都会被删掉：录音模式会议的录音、等待「继续整理」的录音、正在录的会议都在里面。现在只有还留着录音的会议才显示这一项；对没有录音的会议点「继续整理」也不会删任何文件。
 - **取消会议会先停止录音**：录音中取消会议，会议被删掉，麦克风和系统音频却还在采集，浮窗也还显示在录一个已经不存在的会议。现在先停止采集，再删除会议并关闭浮窗。
 - **会议中切换模式不再停录**：录音时从「会议」切到「录音」或「字幕」，所有音轨都会停下，会议继续计时却什么都没录；切到「会议」时，原有的音轨也会停下。现在两种模式都有的音轨不中断；新音轨启动不了（比如未允许系统音频）时，会议保持原来的模式继续录。
+- **改写回答保留需要的输入标签模板**：只有当前请求写出标签名并要求生成模板时，整段 `<instruction>`、`<selected_text>` 和 `<typed_text>` 标签对才会保留。清理仍会去掉真实回答外回显的标签，包括未闭合的选区标签，以及内容并非重复你所发指令的整段指令标签。
+- **改写能分清模板请求的语境**：礼貌地要求使用 instruction 模板时保留请求的标签对；否定需求或只询问模板含义时，仍去掉回显的标签。
 - **转录只插入整理后的文字，模型不遵守输出约定时也一样**（#4604）：开着语言模型整理时，有的模型会先「想出声」——在最终文字之前或之后解释它怎么判断拿不准的词、怎么去掉结巴；如果它没用约定的标签包住最终文字，这些解释会连同整理后的句子一起被插进去。现在内置整理的无标签回答只保留属于整理结果的句子，前后的解释都不会被插入；答案流式返回时，已经写完的解释句不会出现在草稿里。如果你自己写了整理提示词，回答就按你的提示词来：标题、扩写、翻译都原样显示和保留。
 
 ## [2.1.3] - 2026-11-22
