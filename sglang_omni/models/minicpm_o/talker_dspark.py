@@ -13,7 +13,9 @@ from __future__ import annotations
 import json
 import os
 from collections.abc import Callable, Iterable
+from functools import partial
 from tempfile import TemporaryDirectory
+from typing import Protocol
 
 import torch
 from huggingface_hub import hf_hub_download, snapshot_download
@@ -64,6 +66,7 @@ from sglang_omni.models.minicpm_o.components.sglang_talker import (
 )
 from sglang_omni.models.minicpm_o.talker_dspark_sampling import (
     TalkerSamplingState,
+    TalkerSeededRows,
     exact_accept,
     sample_draft_block,
 )
@@ -78,6 +81,7 @@ from sglang_omni.models.minicpm_o.talker_slot_kernels import (
 )
 from sglang_omni.platforms import current_platform
 from sglang_omni.platforms.device_graph import DeviceGraphBackend, ReplayableGraph
+from sglang_omni.sampling.seed import resolve_row_seed
 from sglang_omni.speculative.target_worker import SpeculativeTargetWorker
 
 DRAFT_ARCHITECTURE = "MiniCPMOTalkerDSparkDraftModel"
@@ -195,21 +199,54 @@ BlockAccept = Callable[
 ]
 
 
+class BlockDrawKernel(Protocol):
+    def __call__(
+        self,
+        base_logits: torch.Tensor,
+        previous_tokens: torch.Tensor,
+        markov_embedding: torch.Tensor,
+        markov_projection: torch.Tensor,
+        state: TalkerSamplingState,
+        exponential_noise: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor]: ...
+
+
+class BlockAcceptKernel(Protocol):
+    def __call__(
+        self,
+        target_logits: torch.Tensor,
+        shaped_draft_logits: torch.Tensor,
+        draft_tokens: torch.Tensor,
+        state: TalkerSamplingState,
+        uniform_noise: torch.Tensor,
+        exponential_noise: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor]: ...
+
+
 def draw_block(
     base_logits: torch.Tensor,
     previous_tokens: torch.Tensor,
     markov_embedding: torch.Tensor,
     markov_projection: torch.Tensor,
     state: TalkerSamplingState,
+    *,
+    kernel: BlockDrawKernel = sample_draft_block,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """sample_draft_block with its Exp(1) noise drawn here."""
-    return sample_draft_block(
+    """Draw one talker-shaped proposal block per request."""
+    exponential_noise = torch.empty_like(
+        base_logits, dtype=torch.float32
+    ).exponential_()
+    if state.seeded_rows is not None:
+        state.seeded_rows.write_noise(state.generated, exponential_noise)
+    else:
+        pass
+    return kernel(
         base_logits,
         previous_tokens,
         markov_embedding,
         markov_projection,
         state,
-        torch.empty_like(base_logits, dtype=torch.float32).exponential_(),
+        exponential_noise,
     )
 
 
@@ -218,17 +255,29 @@ def accept_block(
     shaped_draft_logits: torch.Tensor,
     draft_tokens: torch.Tensor,
     state: TalkerSamplingState,
+    *,
+    kernel: BlockAcceptKernel = exact_accept,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """exact_accept with its uniform and Exp(1) noise drawn here."""
-    return exact_accept(
+    """Verify the proposed block and draw the replacement or bonus token."""
+    uniform_noise = torch.rand(
+        draft_tokens.shape, dtype=torch.float32, device=draft_tokens.device
+    )
+    exponential_noise = torch.empty(
+        (draft_tokens.shape[0], target_logits.shape[1]),
+        dtype=torch.float32,
+        device=draft_tokens.device,
+    ).exponential_()
+    if state.seeded_rows is not None:
+        state.seeded_rows.write_noise(state.generated, exponential_noise, uniform_noise)
+    else:
+        pass
+    return kernel(
         target_logits,
         shaped_draft_logits,
         draft_tokens,
         state,
-        torch.rand(draft_tokens.shape, device=draft_tokens.device),
-        torch.empty(
-            (draft_tokens.shape[0], target_logits.shape[1]), device=draft_tokens.device
-        ).exponential_(),
+        uniform_noise,
+        exponential_noise,
     )
 
 
@@ -279,6 +328,7 @@ class StaticSamplingRows:
             max_top_k=state.max_top_k,
             need_top_filtering=state.need_top_filtering,
             eos_id=state.eos_id,
+            seeded_rows=state.seeded_rows,
         )
 
     def load(self, state: TalkerSamplingState) -> None:
@@ -303,6 +353,7 @@ class StaticSamplingRows:
         self.state.is_all_greedy.copy_(state.is_all_greedy)
         self.state.max_top_k = state.max_top_k
         self.state.need_top_filtering = state.need_top_filtering
+        self.state.seeded_rows = state.seeded_rows
         self.loaded_count = count
 
     def gather(
@@ -313,6 +364,7 @@ class StaticSamplingRows:
         is_all_greedy: bool,
         max_top_k: int | None,
         need_top_filtering: bool,
+        seeded_rows: TalkerSeededRows | None = None,
     ) -> TalkerSamplingState | None:
         """Load the rows' state straight from the runner's slots in one launch; None past capacity."""
         count = int(rows.shape[0])
@@ -323,6 +375,7 @@ class StaticSamplingRows:
             self.state.is_all_greedy.fill_(is_all_greedy)
             self.state.max_top_k = max_top_k
             self.state.need_top_filtering = need_top_filtering
+            self.state.seeded_rows = seeded_rows
             gather_slot_rows(slots, rows, self.state)
             self.loaded_count = count
             return self.rows(count)
@@ -346,7 +399,7 @@ class FoldedTalkerDraw:
         max_bs: int,
         device: torch.device,
         rows: StaticSamplingRows,
-        draw_kernel: Callable[..., tuple[torch.Tensor, torch.Tensor]],
+        draw_kernel: BlockDrawKernel,
     ) -> None:
         self.model = model
         self.gamma = gamma
@@ -357,6 +410,9 @@ class FoldedTalkerDraw:
         self.corrected_out = torch.empty(
             (max_bs * gamma, vocab), dtype=torch.float32, device=device
         )
+        self.exponential_noise = torch.empty(
+            (max_bs, gamma, vocab), dtype=torch.float32, device=device
+        ).exponential_()
         self.sampling_rows = rows
         self.draw_kernel = draw_kernel
 
@@ -383,10 +439,12 @@ class FoldedTalkerDraw:
             markov_head.markov_w1.weight,
             markov_head.markov_w2.weight,
             self.sampling_rows.rows(bs),
-            torch.empty_like(base_logits, dtype=torch.float32).exponential_(),
+            self.exponential_noise[:bs],
         )
         self.out[: bs * self.gamma].copy_(tokens.reshape(-1))
         self.corrected_out[: bs * self.gamma].copy_(shaped.reshape(bs * self.gamma, -1))
+        # note (LUOseu): refill after consumption so the next replay can replace just its seeded rows.
+        self.exponential_noise[:bs].exponential_()
 
 
 class ExactAcceptGraphs:
@@ -428,6 +486,12 @@ class ExactAcceptGraphs:
         vocab = int(shaped_draft_logits.shape[-1])
         self.draft_tokens = draft_tokens
         self.shaped_draft_logits = shaped_draft_logits
+        self.uniform_noise = torch.rand(
+            (largest, gamma), dtype=torch.float32, device=device
+        )
+        self.exponential_noise = torch.empty(
+            (largest, vocab), dtype=torch.float32, device=device
+        ).exponential_()
         self.target_logits = torch.zeros(
             (largest * self.rows_per_request, vocab),
             dtype=target_logits_dtype,
@@ -469,11 +533,11 @@ class ExactAcceptGraphs:
             self.shaped_draft_logits[: size * self.gamma].view(size, self.gamma, -1),
             draft_tokens,
             self.sampling_rows.rows(size),
-            torch.rand(draft_tokens.shape, device=draft_tokens.device),
-            torch.empty(
-                (size, target_logits.shape[1]), device=draft_tokens.device
-            ).exponential_(),
+            self.uniform_noise[:size],
+            self.exponential_noise[:size],
         )
+        self.uniform_noise[:size].uniform_()
+        self.exponential_noise[:size].exponential_()
         self.accepted_count[:size].copy_(accepted_count)
         self.next_tokens[:size].copy_(next_tokens)
         finalized = finalize_accept_lens(
@@ -521,6 +585,15 @@ class ExactAcceptGraphs:
         else:
             pass
         self.target_logits[: count * self.rows_per_request].copy_(target_logits)
+        state = self.sampling_rows.state
+        if state.seeded_rows is not None:
+            state.seeded_rows.write_noise(
+                state.generated,
+                self.exponential_noise,
+                self.uniform_noise,
+            )
+        else:
+            pass
         self.graphs[size].replay()
 
     def accept_and_finalize(
@@ -670,6 +743,44 @@ class TalkerDraftProposer(DraftBlockProposer):
 
     sampling_state: TalkerSamplingState | None = None
     block_sampler: BlockDraw = staticmethod(draw_block)
+    seeded_block_sampler: BlockDraw = staticmethod(draw_block)
+
+    def draw(
+        self,
+        base_logits: torch.Tensor,
+        anchor_tokens: torch.Tensor,
+        state: TalkerSamplingState,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        sampler = (
+            self.block_sampler
+            if state.seeded_rows is None
+            else self.seeded_block_sampler
+        )
+        markov_head = self.draft_model.markov_head
+        return sampler(
+            base_logits,
+            anchor_tokens,
+            markov_head.markov_w1.weight,
+            markov_head.markov_w2.weight,
+            state,
+        )
+
+    def _stage_sampling_params(  # noqa: leading-underscore  # upstream graph replay hook
+        self,
+        draft_sampler: FoldedTalkerDraw,
+        *,
+        bs: int,
+        sampling_info: SamplingBatchInfo,
+    ) -> None:
+        # note (LUOseu): the committed length advances even when the parent's cached temperatures are unchanged.
+        state = self.sampling_state
+        assert state is not None
+        if state.seeded_rows is not None:
+            state.seeded_rows.write_noise(
+                state.generated, draft_sampler.exponential_noise
+            )
+        else:
+            pass
 
     def propose(
         self,
@@ -714,12 +825,9 @@ class TalkerDraftProposer(DraftBlockProposer):
             base_logits, _ = self.draft_model.compute_base_logits(
                 draft_forward.raw_hidden
             )
-            markov_head = self.draft_model.markov_head
-            draft_tokens, shaped_logits = self.block_sampler(
+            draft_tokens, shaped_logits = self.draw(
                 base_logits.view(bs, self.gamma, -1),
                 draft_block_ids[:, 0],
-                markov_head.markov_w1.weight,
-                markov_head.markov_w2.weight,
                 state,
             )
         return DraftProposal(
@@ -895,9 +1003,29 @@ class ExactVerifyExecutor(TargetVerifyExecutor):
 
     sampling_state: TalkerSamplingState | None = None
     accept_function: BlockAccept = staticmethod(accept_block)
+    seeded_accept_function: BlockAccept = staticmethod(accept_block)
     accept_graphs: ExactAcceptGraphs | None = None
     kv_graphs: DraftKvInjectionGraphs | None = None
     target_logits_dtype: torch.dtype = torch.float32
+
+    def accept(
+        self,
+        target_logits: torch.Tensor,
+        shaped_draft_logits: torch.Tensor,
+        draft_tokens: torch.Tensor,
+        state: TalkerSamplingState,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        verify = (
+            self.accept_function
+            if state.seeded_rows is None
+            else self.seeded_accept_function
+        )
+        return verify(
+            target_logits.to(self.target_logits_dtype),
+            shaped_draft_logits,
+            draft_tokens,
+            state,
+        )
 
     def accept_and_finalize(
         self,
@@ -929,8 +1057,8 @@ class ExactVerifyExecutor(TargetVerifyExecutor):
                 pass
         else:
             pass
-        accepted_count, next_tokens = self.accept_function(
-            target_logits.to(self.target_logits_dtype),
+        accepted_count, next_tokens = self.accept(
+            target_logits,
             draft_block.corrected_logits,
             draft_tokens,
             state,
@@ -1004,6 +1132,9 @@ class MiniCPMOTalkerDSparkWorker(DSparkWorkerV2):
     sampling_rows: StaticSamplingRows | None = None
     folded_draw: FoldedTalkerDraw | None = None
     accept_graphs: ExactAcceptGraphs | None = None
+    seed_batch_top_ks: torch.Tensor | None = None
+    seed_batch_native_seeds: torch.Tensor | None = None
+    seeded_rows: TalkerSeededRows | None = None
 
     def __init__(
         self,
@@ -1074,12 +1205,22 @@ class MiniCPMOTalkerDSparkWorker(DSparkWorkerV2):
         )  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
         # note (0xtoward): batches the graphs do not cover draw and verify compiled; eager,
         # each is about a hundred small kernels per step.
-        self.compiled_draw = torch.compile(draw_block, dynamic=True)
-        self.compiled_accept = torch.compile(
+        self.draw_kernel = torch.compile(
+            sample_draft_block, dynamic=True, options={"emulate_precision_casts": True}
+        )
+        self.talker_proposer.block_sampler = torch.compile(draw_block, dynamic=True)
+        self.exact_verify_executor.accept_function = torch.compile(
             accept_block, dynamic=True, options={"emulate_precision_casts": True}
         )
-        self.talker_proposer.block_sampler = self.compiled_draw
-        self.exact_verify_executor.accept_function = self.compiled_accept
+        self.exact_verify_executor.seeded_accept_function = partial(
+            accept_block,
+            kernel=torch.compile(
+                exact_accept, dynamic=True, options={"emulate_precision_casts": True}
+            ),
+        )
+        self.talker_proposer.seeded_block_sampler = partial(
+            draw_block, kernel=self.draw_kernel
+        )
         self.warm_up_compiled_sampling()
 
     def init_cuda_graphs(self) -> None:
@@ -1099,11 +1240,10 @@ class MiniCPMOTalkerDSparkWorker(DSparkWorkerV2):
             draft_tokens=self.folded_draw.out,
             shaped_draft_logits=self.folded_draw.corrected_out,
             target_logits_dtype=self.exact_verify_executor.target_logits_dtype,
-            fallback=self.compiled_accept,
+            fallback=self.exact_verify_executor.accept,
             backend=backend,
             device=device,
         )
-        self.exact_verify_executor.accept_function = self.accept_graphs.accept
         self.exact_verify_executor.accept_graphs = self.accept_graphs
         # note (0xtoward): the unified SWA KV ring addresses rows by request slot, which
         # the KV graphs leave out.
@@ -1129,55 +1269,42 @@ class MiniCPMOTalkerDSparkWorker(DSparkWorkerV2):
         Dynamic shapes still specialize a single running request, so both one and two
         requests are traced here instead of on the serving thread.
         """
-        markov_head = self.draft_model.markov_head
         vocab = int(self.draft_model.lm_head.weight.shape[0])
         for batch_size in (1, 2):
-            zeros = torch.zeros(batch_size, dtype=torch.long, device=self.device)
-            ones = torch.ones(batch_size, dtype=torch.float32, device=self.device)
-            state = TalkerSamplingState(
-                recent_tokens=torch.full(
-                    (batch_size, REP_PENALTY_WINDOW),
-                    vocab,
-                    dtype=torch.long,
-                    device=self.device,
-                ),
-                generated=zeros,
-                min_new_tokens=zeros,
-                penalties=ones,
-                suppress=torch.zeros(
-                    (batch_size, vocab), dtype=torch.bool, device=self.device
-                ),
-                temperatures=ones,
-                top_ks=torch.full(
-                    (batch_size,), vocab, dtype=torch.int32, device=self.device
-                ),
-                top_ps=ones,
-                greedy=torch.zeros(batch_size, dtype=torch.bool, device=self.device),
-                is_all_greedy=torch.zeros((), dtype=torch.bool, device=self.device),
-                max_top_k=None,
-                need_top_filtering=True,
+            state = StaticSamplingRows(
+                capacity=batch_size,
+                vocab=vocab,
                 eos_id=self.eos_id,
-            )
+                device=torch.device(self.device),
+            ).state
+            anchor_tokens = torch.zeros(
+                (batch_size, self.talker_proposer.query_token_num),
+                dtype=torch.long,
+                device=self.device,
+            )[:, 0]
             base_logits = torch.zeros(
                 (batch_size, self.gamma, vocab), device=self.device
             )
-            draft_tokens, shaped_logits = self.talker_proposer.block_sampler(
-                base_logits,
-                zeros,
-                markov_head.markov_w1.weight,
-                markov_head.markov_w2.weight,
-                state,
+            target_logits = torch.zeros(
+                (batch_size * (self.gamma + 1), vocab),
+                device=self.device,
+                dtype=self.exact_verify_executor.target_logits_dtype,
             )
-            self.exact_verify_executor.accept_function(
-                torch.zeros(
-                    (batch_size * (self.gamma + 1), vocab),
-                    device=self.device,
-                    dtype=self.exact_verify_executor.target_logits_dtype,
-                ),
-                shaped_logits,
-                draft_tokens,
-                state,
-            )
+            for seeded in (False, True):
+                if seeded:
+                    indices = torch.arange(batch_size, device=self.device)
+                    state.seeded_rows = TalkerSeededRows(indices=indices, seeds=indices)
+                    state.need_top_filtering = False
+                else:
+                    pass
+                draft_tokens, shaped_logits = self.talker_proposer.draw(
+                    base_logits,
+                    anchor_tokens,
+                    state,
+                )
+                self.exact_verify_executor.accept(
+                    target_logits, shaped_logits, draft_tokens, state
+                )
 
     def _maybe_build_draft_sampler(  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
         self,
@@ -1193,26 +1320,26 @@ class MiniCPMOTalkerDSparkWorker(DSparkWorkerV2):
         self.sampling_rows = StaticSamplingRows(
             capacity=max_bs, vocab=vocab, eos_id=self.eos_id, device=device
         )
-        draw_kernel = torch.compile(sample_draft_block, dynamic=True)
         self.folded_draw = FoldedTalkerDraw(
             model=self.draft_model,
             gamma=self.gamma,
             max_bs=max_bs,
             device=device,
             rows=self.sampling_rows,
-            draw_kernel=draw_kernel,
+            draw_kernel=self.draw_kernel,
         )
-        self.warm_up_folded_draw(draw_kernel)
+        self.warm_up_folded_draw(self.draw_kernel)
         return self.folded_draw
 
     # note (0xtoward): compiled graphs guard on grad mode, so the warm-up runs under the
     # scheduler loop's mode.
     @DynamicGradMode()
-    def warm_up_folded_draw(
-        self, draw_kernel: Callable[..., tuple[torch.Tensor, torch.Tensor]]
-    ) -> None:
+    def warm_up_folded_draw(self, draw_kernel: BlockDrawKernel) -> None:
         """Compile the folded draw for one and several requests before the draft graphs capture it."""
         markov_head = self.draft_model.markov_head
+        query_tokens = (
+            self.gamma if self.draft_model.sample_from_anchor else self.gamma + 1
+        )
         batch_sizes = (1,) if self.sampling_rows.capacity == 1 else (1, 2)
         for batch_size in batch_sizes:
             base_logits = torch.zeros(
@@ -1221,12 +1348,53 @@ class MiniCPMOTalkerDSparkWorker(DSparkWorkerV2):
             )
             draw_kernel(
                 base_logits,
-                torch.zeros(batch_size, dtype=torch.long, device=self.device),
+                torch.zeros(
+                    (batch_size, query_tokens),
+                    dtype=torch.long,
+                    device=self.device,
+                )[:, 0],
                 markov_head.markov_w1.weight,
                 markov_head.markov_w2.weight,
                 self.sampling_rows.rows(batch_size),
                 torch.empty_like(base_logits).exponential_(),
             )
+
+    def request_seeded_rows(self, batch: ScheduleBatch) -> TalkerSeededRows | None:
+        """Restage compact seed metadata when SGLang filters or merges the batch."""
+        sampling_info = batch.sampling_info
+        if sampling_info.is_all_greedy:
+            return None
+        elif (
+            self.seed_batch_top_ks is sampling_info.top_ks
+            and self.seed_batch_native_seeds is sampling_info.sampling_seed
+        ):
+            return self.seeded_rows
+        else:
+            pass
+        native_seeds = sampling_info.sampling_seed
+        device = sampling_info.top_ks.device
+        if native_seeds is not None:
+            self.seeded_rows = TalkerSeededRows(
+                indices=torch.arange(len(batch.reqs), device=device), seeds=native_seeds
+            )
+        else:
+            seeded = [
+                (row, resolve_row_seed(request.sampling_params.sampling_seed))
+                for row, request in enumerate(batch.reqs)
+                if request.sampling_params.sampling_seed is not None
+            ]
+            if seeded:
+                indices, seeds = (
+                    torch.tensor(list(zip(*seeded)), pin_memory=device.type == "cuda")
+                    .to(device, non_blocking=True)
+                    .unbind()
+                )
+                self.seeded_rows = TalkerSeededRows(indices=indices, seeds=seeds)
+            else:
+                self.seeded_rows = None
+        self.seed_batch_top_ks = sampling_info.top_ks
+        self.seed_batch_native_seeds = native_seeds
+        return self.seeded_rows
 
     def forward_batch_generation(
         self,
@@ -1244,6 +1412,7 @@ class MiniCPMOTalkerDSparkWorker(DSparkWorkerV2):
         slots = None
         if is_decode:
             sampling_info = batch.sampling_info
+            seeded_rows = self.request_seeded_rows(batch)
             # The talker's request builder sets none of these, and the exact verify has
             # no term for them.
             assert not (
@@ -1262,6 +1431,7 @@ class MiniCPMOTalkerDSparkWorker(DSparkWorkerV2):
                 sampling_info.is_all_greedy
                 or uses_sampling_graph
                 or sampling_info.sampling_seed is not None
+                or seeded_rows is not None
                 or max_top_k is None
                 or max_top_k >= sampling_info.vocab_size
             ):
@@ -1285,6 +1455,7 @@ class MiniCPMOTalkerDSparkWorker(DSparkWorkerV2):
                     is_all_greedy=sampling_info.is_all_greedy,
                     max_top_k=max_top_k,
                     need_top_filtering=need_top_filtering,
+                    seeded_rows=seeded_rows,
                 )
             else:
                 pass
@@ -1308,6 +1479,7 @@ class MiniCPMOTalkerDSparkWorker(DSparkWorkerV2):
                         need_top_filtering=need_top_filtering,
                     )
                 )
+                state.seeded_rows = seeded_rows
                 if self.sampling_rows is not None:
                     self.sampling_rows.load(state)
                 else:

@@ -4,18 +4,28 @@
 from __future__ import annotations
 
 import json
+import struct
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 import torch
 from safetensors.torch import save_file
 from sglang.kernels.ops.speculative.dspark.dspark_accept import finalize_accept_lens
 from sglang.kernels.ops.speculative.dspark.dspark_verify_window import build_out_tokens
+from sglang.srt.layers import sampler as native_sampler
 from sglang.srt.layers.logits_processor import LogitsProcessorOutput
 from sglang.srt.layers.sampler import Sampler
+from sglang.srt.managers.schedule_batch import Req, ScheduleBatch
+from sglang.srt.managers.utils import GenerationBatchResult
+from sglang.srt.model_executor.forward_batch_info import ForwardMode
 from sglang.srt.models.dspark import VanillaMarkov
 from sglang.srt.runtime_context import get_context, get_parallel
+from sglang.srt.sampling.sampling_batch_info import SamplingBatchInfo
+from sglang.srt.sampling.sampling_params import SamplingParams
+from sglang.srt.speculative.dspark_components.dspark_worker_v2 import DSparkWorkerV2
+from sklearn.utils import murmurhash3_32
 from torch import nn
 
 from sglang_omni.models.minicpm_o import talker_dspark
@@ -25,6 +35,7 @@ from sglang_omni.models.minicpm_o.talker_dspark import (
     FoldedTalkerDraw,
     MiniCPMOTalkerDSparkWorker,
     StaticSamplingRows,
+    TalkerDraftProposer,
     accept_block,
     commit_to_slots,
     draw_block,
@@ -33,6 +44,7 @@ from sglang_omni.models.minicpm_o.talker_dspark import (
 )
 from sglang_omni.models.minicpm_o.talker_dspark_sampling import (
     TalkerSamplingState,
+    TalkerSeededRows,
     exact_accept,
     nucleus,
     sample_draft_block,
@@ -42,10 +54,13 @@ from sglang_omni.models.minicpm_o.talker_dspark_sampling import (
 )
 from sglang_omni.models.minicpm_o.talker_model_runner import (
     REP_PENALTY_WINDOW,
+    MiniCPMOTalkerModelRunner,
     TalkerSlotState,
 )
 from sglang_omni.models.minicpm_o.talker_slot_kernels import commit_slot_rows
 from sglang_omni.platforms import current_platform
+from sglang_omni.sampling import speculative_noise
+from sglang_omni.scheduling.types import SchedulerRequest
 from tests.unit_test.fixtures.accelerator import require_cuda
 
 VOCAB_SIZE = 12
@@ -592,6 +607,241 @@ def test_greedy_rows_commit_the_talker_argmax() -> None:
         outputs.append(int(expected))
 
 
+# A scalar MurmurHash3 reference drew three uniform proposals with target weights 3:1 across the vocabulary halves. Each row ends with its accepted count and bonus.
+SEEDED_CODEC_ROUNDS = {
+    (0, 1): [5, 5, 5, 3, 4],
+    (0, 2): [1, 2, 9, 3, 4],
+    (18, 1): [10, 1, 9, 0, 0],
+    (35, 1): [8, 11, 9, 1, 3],
+    (10, 1): [1, 5, 8, 2, 4],
+    (24, 1): [5, 7, 0, 3, 11],
+}
+
+
+def codec_round_state(
+    requests: list[tuple[int | None, int]],
+    device: torch.device,
+    *,
+    greedy_rows: tuple[int, ...] = (),
+) -> TalkerSamplingState:
+    count = len(requests)
+    greedy = torch.zeros(count, dtype=torch.bool)
+    greedy[list(greedy_rows)] = True
+    state = make_state(
+        [[4] * generated for _, generated in requests],
+        device=device,
+        min_new_tokens=torch.zeros(count, dtype=torch.long),
+        penalties=torch.ones(count),
+        temperatures=torch.ones(count),
+        top_ks=torch.where(greedy, 1, VOCAB_SIZE),
+        top_ps=torch.ones(count),
+        greedy=greedy,
+    )
+    selected = [
+        (row, seed) for row, (seed, _) in enumerate(requests) if seed is not None
+    ]
+    if selected:
+        state.seeded_rows = TalkerSeededRows(
+            indices=torch.tensor([row for row, _ in selected], device=device),
+            seeds=torch.tensor([seed for _, seed in selected], device=device),
+        )
+    else:
+        pass
+    return state
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16, torch.float16])
+def test_seeded_codec_rounds_preserve_the_native_unseeded_rows(
+    dtype: torch.dtype,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Seeded requests once drew proposals and verify noise from the process RNG."""
+    if not hasattr(torch.ops.sgl_kernel, "murmur_hash32_cpu"):
+        # note (LUOseu): the CUDA wheels used on hosted CPU runners omit the native CPU hash operator.
+        def cpu_hashes(
+            seeds: torch.Tensor, positions: torch.Tensor, columns: torch.Tensor
+        ) -> torch.Tensor:
+            return torch.tensor(
+                [
+                    [
+                        murmurhash3_32(
+                            struct.pack("<QII", seed, position, column), positive=True
+                        )
+                        for column in columns.tolist()
+                    ]
+                    for seed, position in zip(
+                        seeds.tolist(), positions.tolist(), strict=True
+                    )
+                ],
+                dtype=torch.uint32,
+            )
+
+        monkeypatch.setattr(speculative_noise, "murmur_hash32", cpu_hashes)
+    else:
+        pass
+    device = torch.device("cpu")
+    requests = [*SEEDED_CODEC_ROUNDS, (None, 1), (None, 2)]
+    for order, global_seed in (([7, 3, 1, 6, 5, 4, 2, 0], 73), (list(range(8)), 13)):
+        ordered = [requests[index] for index in order]
+        state = codec_round_state(ordered, device, greedy_rows=(order.index(7),))
+        seeded_rows = state.seeded_rows
+        state.seeded_rows = None
+        count = len(ordered)
+        proposal_logits = torch.zeros(count, 3, VOCAB_SIZE, dtype=dtype)
+        previous = torch.full((count,), 4, dtype=torch.long)
+        weights = torch.zeros(VOCAB_SIZE, 2, dtype=dtype)
+        target = torch.zeros(count * 4, VOCAB_SIZE, dtype=dtype)
+        target[:, VOCAB_SIZE // 2 :] = -torch.tensor(3.0).log()
+        torch.manual_seed(global_seed)
+        native_tokens, native_logits = draw_block(
+            proposal_logits, previous, weights, weights, state
+        )
+        native_counts, native_bonus = accept_block(
+            target, native_logits, native_tokens, state
+        )
+
+        state.seeded_rows = seeded_rows
+        torch.manual_seed(global_seed)
+        tokens, shaped = draw_block(proposal_logits, previous, weights, weights, state)
+        accepted, bonus = accept_block(target, shaped, tokens, state)
+
+        results = torch.cat((tokens, accepted[:, None], bonus[:, None]), dim=1)
+        for row, (seed, generated) in enumerate(ordered):
+            if seed is not None:
+                assert results[row].tolist() == SEEDED_CODEC_ROUNDS[seed, generated]
+            else:
+                pass
+        native_rows = [order.index(6), order.index(7)]
+        assert torch.equal(tokens[native_rows], native_tokens[native_rows])
+        assert torch.equal(accepted[native_rows], native_counts[native_rows])
+        assert torch.equal(bonus[native_rows], native_bonus[native_rows])
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_unfiltered_seeded_verify_uses_native_log_weights(
+    dtype: torch.dtype, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state = codec_round_state([(17, 3)], torch.device("cpu"))
+    state.need_top_filtering = False
+    logits = torch.linspace(-4, 2, VOCAB_SIZE).to(dtype).view(1, -1)
+    race = Mock(return_value=torch.tensor([[0]]))
+    monkeypatch.setattr(native_sampler, "multinomial_with_seed", race)
+    native_sampler.sampling_from_probs_torch(
+        logits.softmax(dim=-1), state.seeded_rows.seeds, state.generated
+    )
+    expected = race.call_args.args[0].double().softmax(dim=-1).float()
+    actual = target_probabilities(logits, torch.empty(1, 0, dtype=torch.long), state)
+    torch.testing.assert_close(actual[:, 0], expected)
+
+
+def test_worker_follows_seeded_requests_through_filter_merge_and_slot_reuse(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The survivor keeps its committed count when a newly admitted request takes a cancelled slot."""
+    device = torch.device("cpu")
+    runner = object.__new__(MiniCPMOTalkerModelRunner)
+    runner.slot_state = slots = TalkerSlotState.allocate(
+        3, VOCAB_SIZE, CODEC_EOS_ID, device
+    )
+    worker = object.__new__(MiniCPMOTalkerDSparkWorker)
+    worker._target_worker = SimpleNamespace(
+        omni_runner=runner
+    )  # noqa: leading-underscore  # SGLang exposes target_worker read-only
+    worker.talker_proposer = SimpleNamespace()
+    worker.exact_verify_executor = SimpleNamespace()
+    worker.gamma = 2
+
+    def admit(
+        requests: list[tuple[str, int, int | None, int]], *, deterministic: bool = False
+    ) -> ScheduleBatch:
+        rows = torch.tensor([slot for _, slot, _, _ in requests])
+        prompt_lengths = torch.full_like(rows, 12)
+        with get_context().override_server_args(
+            enable_deterministic_inference=deterministic
+        ):
+            batch = ScheduleBatch(
+                reqs=[
+                    Req(
+                        name,
+                        "",
+                        [1] * 12,
+                        SamplingParams(top_k=top_k, sampling_seed=seed),
+                    )
+                    for name, _, seed, top_k in requests
+                ],
+                device="cpu",
+                model_config=SimpleNamespace(is_encoder_decoder=False),
+                forward_mode=ForwardMode.DECODE,
+                req_pool_indices=rows,
+                req_pool_indices_cpu=rows,
+                seq_lens=prompt_lengths,
+                orig_seq_lens=prompt_lengths,
+            )
+            batch.sampling_info = SamplingBatchInfo.from_schedule_batch(
+                batch, VOCAB_SIZE
+            )
+        pending = [
+            SchedulerRequest(
+                request_id=request.rid,
+                data=SimpleNamespace(req=request, talker_model_inputs={}),
+            )
+            for request in batch.reqs
+        ]
+        slots.reset(
+            rows,
+            pending,
+            batch.sampling_info,
+            torch.zeros(len(rows), VOCAB_SIZE, dtype=torch.bool),
+        )
+        slots.append(rows, torch.full_like(rows, 4))
+        return batch
+
+    def decode(batch: ScheduleBatch, counts: list[int]) -> TalkerSamplingState:
+        result = GenerationBatchResult(
+            next_token_ids=torch.full((len(counts) * 3,), 4),
+            accept_lens=torch.tensor(counts, dtype=torch.int32),
+        )
+        monkeypatch.setattr(
+            DSparkWorkerV2, "forward_batch_generation", lambda *args, **kwargs: result
+        )
+        worker.forward_batch_generation(batch)
+        assert (
+            worker.talker_proposer.sampling_state
+            is worker.exact_verify_executor.sampling_state
+        )
+        return worker.talker_proposer.sampling_state
+
+    batch = admit(
+        [("cancelled", 2, 0, 4), ("survivor", 0, None, 4), ("greedy", 1, 91, 1)]
+    )
+    state = decode(batch, [3, 2, 1])
+    metadata = state.seeded_rows
+    assert metadata.seeds[metadata.indices == 0].tolist() == [0]
+    assert 1 not in metadata.indices.tolist()
+    assert state.generated.tolist() == [1, 1, 1]
+    assert worker.request_seeded_rows(batch) is metadata
+
+    batch.filter_batch(reqs_to_exclude=batch.reqs[0])
+    state = decode(batch, [1, 1])
+    assert state.generated.tolist() == [3, 2]
+    assert state.max_top_k is None
+    batch.merge_batch(admit([("replacement", 2, 35, 4)]))
+    state = decode(batch, [2, 1, 1])
+    assert state.generated.tolist() == [4, 3, 1]
+    assert state.seeded_rows.seeds[state.seeded_rows.indices == 2].tolist() == [35]
+    assert slots.generated.tolist()[:3] == [6, 4, 2]
+
+    batch.filter_batch(keep_indices=[0])
+    assert decode(batch, [1]).seeded_rows is None
+    assert worker.request_seeded_rows(admit([("only greedy", 1, 0, 1)])) is None
+    deterministic = admit(
+        [("default", 0, None, 4), ("explicit", 2, 0, 4)], deterministic=True
+    )
+    metadata = worker.request_seeded_rows(deterministic)
+    assert metadata.indices.tolist() == [0, 1]
+    assert metadata.seeds.tolist() == [42, 0]
+
+
 class TinyDraft(nn.Module):
     """The draft model surface the folded draw reads: head, Markov head, block layout."""
 
@@ -668,11 +918,9 @@ def test_folded_draw_hook_draws_the_talker_shaped_block() -> None:
     hidden_states = torch.randn(3 * (gamma + 1), hidden)
     input_ids = torch.tensor([[3, 0, 0, 0], [1, 0, 0, 0], [2, 0, 0, 0]]).view(-1)
 
-    torch.manual_seed(6)
+    native_noise = hook.exponential_noise[:3].clone()
     with torch.no_grad():
         hook(hidden_states, input_ids)
-    torch.manual_seed(6)
-    with torch.no_grad():
         base_logits = model.compute_base_logits(
             hidden_states.view(3, gamma + 1, hidden)[:, 1:].reshape(-1, hidden)
         )[0].view(3, gamma, -1)
@@ -682,12 +930,111 @@ def test_folded_draw_hook_draws_the_talker_shaped_block() -> None:
             model.markov_head.markov_w1.weight,
             model.markov_head.markov_w2.weight,
             state,
-            torch.empty_like(base_logits).exponential_(),
+            native_noise,
         )
     assert torch.equal(hook.out[: 3 * gamma].view(3, gamma), expected_tokens)
     torch.testing.assert_close(
         hook.corrected_out[: 3 * gamma].view(3, gamma, -1), expected_shaped
     )
+
+
+@pytest.mark.accelerator
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16, torch.float16])
+@torch.no_grad()
+def test_seeded_padded_replays_follow_the_current_requests(dtype: torch.dtype) -> None:
+    """A seeded lane can move, become padding or be reused by an unseeded request."""
+    require_cuda()
+    device = torch.device("cuda")
+    capacity, gamma, hidden_width = 4, 3, 4
+    model = TinyDraft(hidden_width).to(device=device, dtype=dtype)
+    for weight in model.parameters():
+        weight.zero_()
+    rows = StaticSamplingRows(
+        capacity=capacity, vocab=VOCAB_SIZE, eos_id=CODEC_EOS_ID, device=device
+    )
+    hook = FoldedTalkerDraw(
+        model=model,
+        gamma=gamma,
+        max_bs=capacity,
+        device=device,
+        rows=rows,
+        draw_kernel=torch.compile(
+            sample_draft_block, dynamic=True, options={"emulate_precision_casts": True}
+        ),
+    )
+    proposer = object.__new__(TalkerDraftProposer)
+    sampling_info = TalkerSlotState.allocate(
+        capacity, VOCAB_SIZE, CODEC_EOS_ID, device
+    ).sampling_info(torch.arange(capacity, device=device))
+    hidden = torch.zeros(
+        capacity * (gamma + 1), hidden_width, device=device, dtype=dtype
+    )
+    inputs = torch.zeros(capacity * (gamma + 1), device=device, dtype=torch.long)
+    stream = torch.cuda.Stream()
+    stream.wait_stream(torch.cuda.current_stream())
+    with torch.cuda.stream(stream):
+        hook(hidden, inputs)
+    torch.cuda.current_stream().wait_stream(stream)
+    proposal_graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(proposal_graph, stream=stream):
+        hook(hidden, inputs)
+
+    graphs = ExactAcceptGraphs(
+        batch_sizes=[capacity],
+        gamma=gamma,
+        rows=rows,
+        draft_tokens=hook.out,
+        shaped_draft_logits=hook.corrected_out,
+        target_logits_dtype=dtype,
+        fallback=accept_block,
+        backend=current_platform.get_device_graph_backend(device),
+        device=device,
+    )
+    target = torch.zeros(capacity * (gamma + 1), VOCAB_SIZE, dtype=dtype, device=device)
+    target[:, VOCAB_SIZE // 2 :] = -torch.tensor(3.0).log()
+    prefix_lengths = torch.arange(capacity, device=device) + 12
+
+    def replay(requests: list[tuple[int | None, int]]) -> torch.Tensor:
+        count = len(requests)
+        state = codec_round_state(requests, device)
+        rows.load(state)
+        proposer.sampling_state = state
+        proposer._stage_sampling_params(
+            hook, bs=count, sampling_info=sampling_info
+        )  # noqa: leading-underscore  # SGLang's pre-replay hook
+        proposal_graph.replay()
+        tokens = hook.out[: count * gamma].view(count, gamma)
+        shaped = hook.corrected_out[: count * gamma].view(count, gamma, -1)
+        result = graphs.accept_and_finalize(
+            target[: count * (gamma + 1)], shaped, tokens, prefix_lengths[:count]
+        )
+        assert result is not None
+        assert torch.equal(result.commit_lens, result.correct_len + 1)
+        return torch.cat(
+            (tokens, result.correct_len[:, None], result.bonus[:, None]), dim=1
+        ).cpu()
+
+    batches = [
+        [(0, 1), (None, 1), (35, 1)],
+        [(None, 2), (24, 1)],
+        [(18, 1), (None, 4), (0, 2)],
+        [(18, 1), (None, 5), (0, 1)],
+        [(None, 5), (None, 8), (None, 1)],
+    ]
+    torch.cuda.manual_seed(83)
+    replay([(None, 1)] * capacity)
+    native = [
+        replay([(None, generated) for _, generated in batch]) for batch in batches
+    ]
+    torch.cuda.manual_seed(83)
+    replay([(None, 1)] * capacity)
+    for batch, control in zip(batches, native, strict=True):
+        actual = replay(batch)
+        for row, (seed, generated) in enumerate(batch):
+            if seed is None:
+                assert torch.equal(actual[row], control[row])
+            else:
+                assert actual[row].tolist() == SEEDED_CODEC_ROUNDS[seed, generated]
 
 
 @pytest.mark.accelerator
