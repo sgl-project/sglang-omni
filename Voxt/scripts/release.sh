@@ -178,7 +178,7 @@ if [[ -n "$RUNTIMES" ]]; then
   cp -Rc "$RUNTIMES/omni" "$RES/omni"
 else
   echo "== Omni runtime"
-  scripts/build-omni.sh --clean
+  env -u GH_TOKEN -u GITHUB_TOKEN scripts/build-omni.sh --clean
 fi
 [[ -x "$RES/omni/bin/qwen3_asr_server" ]] || { echo "no Omni runtime in $RES/omni" >&2; exit 1; }
 # A runtime built before silero_vad_server (Silero VAD's copy of
