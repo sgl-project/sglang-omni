@@ -304,12 +304,18 @@ def test_load_audio_fast_path_handles_float32_wav() -> None:
     samples[0] = 0
 
 
-@pytest.mark.parametrize("header_offset,width", [(22, 2), (24, 4)])
+@pytest.mark.parametrize(
+    "field_offset,field_bytes", [(2, 2), (4, 4)], ids=["channels", "sample_rate"]
+)
 def test_load_audio_rejects_invalid_wav_format_fields(
-    monkeypatch, header_offset: int, width: int
+    monkeypatch, field_offset: int, field_bytes: int
 ) -> None:
     data = wav_bytes()
-    malformed = data[:header_offset] + bytes(width) + data[header_offset + width :]
+    format_payload_offset = data.index(b"fmt ", 12) + 8
+    header_offset = format_payload_offset + field_offset
+    malformed = (
+        data[:header_offset] + bytes(field_bytes) + data[header_offset + field_bytes :]
+    )
     monkeypatch.setattr(audio, "check_torchcodec_ready", lambda: False)
 
     with pytest.raises(AudioDecodeError, match="Could not decode Test audio input"):

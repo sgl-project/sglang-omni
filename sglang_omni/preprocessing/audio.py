@@ -177,11 +177,11 @@ def parse_wav_bytes(
     else:
         pass
     if not channels:
-        raise ValueError(f"Invalid WAV channel count: {source}")
+        raise ValueError(f"Invalid WAV channel count ({channels}): {source}")
     else:
         pass
     if sample_rate == 0:
-        raise ValueError(f"Invalid WAV sample rate: {source}")
+        raise ValueError(f"Invalid WAV sample rate ({sample_rate}): {source}")
     else:
         pass
 
