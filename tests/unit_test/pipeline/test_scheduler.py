@@ -2766,6 +2766,69 @@ def test_speculative_admission_refuses_sampling_the_draft_cannot_reproduce(
 
 
 @pytest.mark.parametrize(
+    ("draft_algorithm", "is_xpu", "dflash_verify_samples", "top_k", "refused"),
+    [
+        (SpeculativeAlgorithm.DFLASH, False, False, -1, True),
+        (SpeculativeAlgorithm.DFLASH, False, False, 1, False),
+        (SpeculativeAlgorithm.DFLASH, False, True, -1, False),
+        (SpeculativeAlgorithm.EAGLE3, True, True, -1, True),
+        (SpeculativeAlgorithm.STANDALONE, True, True, -1, True),
+        (SpeculativeAlgorithm.EAGLE3, True, True, 1, False),
+        (SpeculativeAlgorithm.EAGLE3, False, True, -1, False),
+        (SpeculativeAlgorithm.DSPARK, True, False, -1, False),
+    ],
+)
+def test_a_verify_that_cannot_sample_refuses_a_sampled_request(
+    monkeypatch: pytest.MonkeyPatch,
+    draft_algorithm: SpeculativeAlgorithm,
+    is_xpu: bool,
+    dflash_verify_samples: bool,
+    top_k: int,
+    refused: bool,
+) -> None:
+    """DFlash verify without its sampling kernel, and EAGLE-family verify on XPU, commit argmax, so a sampled request would silently decode greedily."""
+    monkeypatch.setattr(
+        omni_scheduler_module,
+        "is_dflash_sampling_verify_available",
+        lambda: dflash_verify_samples,
+    )
+    monkeypatch.setattr(
+        omni_scheduler_module.current_platform, "is_xpu", lambda: is_xpu
+    )
+    scheduler = object.__new__(OmniScheduler)
+    scheduler.draft_worker = SimpleNamespace()
+    scheduler.draft_algorithm = draft_algorithm
+    scheduler.model_runner = SimpleNamespace(
+        speculative_repetition_penalty_owner=None,
+        speculative_ignores_request_seed=False,
+        speculative_verify_applies_min_p=False,
+        speculative_verify_masks_min_p=False,
+    )
+    request = SimpleNamespace(
+        sampling_params=SimpleNamespace(
+            min_p=0.0,
+            top_p=1.0,
+            frequency_penalty=0.0,
+            presence_penalty=0.0,
+            repetition_penalty=1.0,
+            sampling_seed=None,
+            top_k=top_k,
+            max_new_tokens=2,
+        ),
+        return_hidden_states=False,
+    )
+    request_data = SimpleNamespace(return_logprob=False)
+
+    error = scheduler.speculative_request_error(request, request_data)
+
+    if refused:
+        assert "temperature" in error
+        assert_refusal_is_a_caller_error(error)
+    else:
+        assert error is None
+
+
+@pytest.mark.parametrize(
     ("applies_min_p", "masks_min_p", "top_p", "return_logprob", "is_admitted"),
     [
         (True, False, 0.9, False, True),
@@ -2777,6 +2840,7 @@ def test_speculative_admission_refuses_sampling_the_draft_cannot_reproduce(
     ids=["filters", "masks", "masks-under-top-p", "masks-with-logprobs", "neither"],
 )
 def test_a_verify_that_applies_min_p_admits_a_sampled_min_p(
+    monkeypatch: pytest.MonkeyPatch,
     applies_min_p: bool,
     masks_min_p: bool,
     top_p: float,
@@ -2784,6 +2848,7 @@ def test_a_verify_that_applies_min_p_admits_a_sampled_min_p(
     is_admitted: bool,
 ) -> None:
     """A logit mask matches plain min_p only without top_p, and it would renormalize the logprobs read from the same logits."""
+    monkeypatch.setattr(omni_scheduler_module.current_platform, "is_xpu", lambda: False)
     scheduler = object.__new__(OmniScheduler)
     scheduler.draft_worker = SimpleNamespace()
     scheduler.draft_algorithm = SpeculativeAlgorithm.EAGLE3
@@ -2852,8 +2917,14 @@ def test_a_verify_that_masks_min_p_gets_its_requests(
     ],
 )
 def test_speculative_admission_takes_logprobs_only_from_drafts_whose_verify_scores_them(
-    draft_algorithm: SpeculativeAlgorithm, is_refused: bool
+    monkeypatch: pytest.MonkeyPatch,
+    draft_algorithm: SpeculativeAlgorithm,
+    is_refused: bool,
 ) -> None:
+    monkeypatch.setattr(
+        omni_scheduler_module, "is_dflash_sampling_verify_available", lambda: True
+    )
+    monkeypatch.setattr(omni_scheduler_module.current_platform, "is_xpu", lambda: False)
     scheduler = object.__new__(OmniScheduler)
     scheduler.draft_worker = SimpleNamespace()
     scheduler.draft_algorithm = draft_algorithm
@@ -2958,6 +3029,9 @@ def test_plain_fallback_admission_preserves_sampling_contract(
     scheduler.max_req_len = 100
     monkeypatch.setattr(
         omni_scheduler_module, "get_alloc_reserve_per_decode", lambda: 16
+    )
+    monkeypatch.setattr(
+        omni_scheduler_module, "is_dflash_sampling_verify_available", lambda: True
     )
     scheduler.draft_worker = SimpleNamespace()
     scheduler.draft_algorithm = SpeculativeAlgorithm.DFLASH

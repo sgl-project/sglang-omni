@@ -603,21 +603,30 @@ def write_speculators_config(
         ),
     ],
 )
-@pytest.mark.parametrize("enable_plain_fallback", [False, True])
+@pytest.mark.parametrize(
+    ("platform", "enable_plain_fallback"),
+    [("cuda", False), ("cuda", True), ("xpu", False)],
+)
 def test_factory_overlaps_a_draft_unless_plain_fallback_is_on(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     enable_plain_fallback: bool,
+    platform: str,
     draft_fields: dict[str, str | int] | None,
     draft_architecture: str,
     worker_class: type[DFlashWorkerV2],
 ) -> None:
-    """Unset, async decode under a draft means speculative overlap, on unless plain fallback needs the synchronous verify loop.
+    """Unset, async decode under a draft means speculative overlap, on unless plain fallback needs the synchronous verify loop or the platform is XPU, whose scheduler refuses it at startup.
 
     SGLang cannot read the speculators config, so the worker class and the flat copy must both reach the build, and the copy must not outlive it.
     """
     calls = stub_factory_env(monkeypatch, want_cuda_graph=False)
-    monkeypatch.setattr(engine_builder.current_platform, "is_cuda", lambda: True)
+    monkeypatch.setattr(
+        engine_builder.current_platform, "is_cuda", lambda: platform == "cuda"
+    )
+    monkeypatch.setattr(
+        engine_builder.current_platform, "is_xpu", lambda: platform == "xpu"
+    )
     monkeypatch.setattr(engine_builder, "get_alloc_reserve_per_decode", lambda: 16)
     monkeypatch.setattr(
         engine_factory,
@@ -679,15 +688,16 @@ def test_factory_overlaps_a_draft_unless_plain_fallback_is_on(
     assert infrastructure_kwargs["supports_speculative_decoding"] is True
     assert infrastructure_kwargs["speculative_worker_class"] is worker_class
     assert server_args_kwargs["enable_torch_compile"] is False
-    assert infrastructure_kwargs["enable_async_decode"] is not enable_plain_fallback
-    assert server_args_kwargs["disable_overlap_schedule"] is enable_plain_fallback
+    overlaps = not enable_plain_fallback and platform == "cuda"
+    assert infrastructure_kwargs["enable_async_decode"] is overlaps
+    assert server_args_kwargs["disable_overlap_schedule"] is not overlaps
     assert adapter_kwargs["speculative_reserve_tokens"] == (
         0 if enable_plain_fallback else 16
     )
     scheduler_kwargs = calls["scheduler_kwargs"][0]
-    assert scheduler_kwargs["enable_async_decode"] is not enable_plain_fallback
+    assert scheduler_kwargs["enable_async_decode"] is overlaps
     assert scheduler_kwargs["prefill_drain_below_batch_size"] == (
-        None if enable_plain_fallback else sys.maxsize
+        sys.maxsize if overlaps else None
     )
     assert scheduler_kwargs["async_prefill"] is False
     assert scheduler_kwargs["model_runner"].speculative_ignores_request_seed is True
@@ -764,6 +774,7 @@ def test_unservable_speculative_settings_are_refused_before_the_engine_starts(
 ) -> None:
     """Each of these otherwise fails deep in startup or silently serves no draft."""
     monkeypatch.setattr(engine_builder.current_platform, "is_cuda", lambda: is_cuda)
+    monkeypatch.setattr(engine_builder.current_platform, "is_xpu", lambda: False)
 
     with pytest.raises(ValueError, match=message):
         make_moss_engine_builder().adjust_overrides(dict(overrides))
@@ -894,6 +905,7 @@ def test_speculative_overlap_is_on_by_default(
 ) -> None:
     """Async decode is on by default, with or without a draft; under a draft it means speculative overlap, and an explicit false turns it off."""
     monkeypatch.setattr(engine_builder.current_platform, "is_cuda", lambda: True)
+    monkeypatch.setattr(engine_builder.current_platform, "is_xpu", lambda: False)
     monkeypatch.setattr(
         engine_builder.request_builders,
         "make_moss_transcribe_diarize_stream_output_builder",
@@ -951,6 +963,7 @@ def test_overlap_drains_every_prefill_by_default(
 ) -> None:
     """Under speculative overlap an unset drain drains every prefill; an explicit value, the synchronous loop and a server without a draft keep the given value."""
     monkeypatch.setattr(engine_builder.current_platform, "is_cuda", lambda: True)
+    monkeypatch.setattr(engine_builder.current_platform, "is_xpu", lambda: False)
     monkeypatch.setattr(
         engine_builder.request_builders,
         "make_moss_transcribe_diarize_stream_output_builder",

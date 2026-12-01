@@ -70,6 +70,7 @@ from sglang.srt.runtime_context import get_model, get_parallel, get_serving, get
 from sglang.srt.server_args import ServerArgs
 from sglang.srt.session.session_controller import SessionController
 from sglang.srt.speculative.base_spec_worker import BaseSpecWorker
+from sglang.srt.speculative.dflash_utils import is_dflash_sampling_verify_available
 from sglang.srt.speculative.ragged_verify import ragged_verify_compact_enabled
 from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
 from sglang.srt.utils import DynamicGradMode, broadcast_pyobj
@@ -2596,6 +2597,27 @@ class OmniScheduler(Generic[RequestDataT]):
                     and self.draft_algorithm
                     in (SpeculativeAlgorithm.DFLASH, SpeculativeAlgorithm.DSPARK)
                     and self.model_runner.speculative_ignores_request_seed,
+                ),
+                (
+                    "temperature",
+                    sampling_params.top_k != 1
+                    and (
+                        (
+                            self.draft_algorithm == SpeculativeAlgorithm.DFLASH
+                            and not is_dflash_sampling_verify_available()
+                        )
+                        or (
+                            current_platform.is_xpu()
+                            and self.draft_algorithm
+                            in (
+                                SpeculativeAlgorithm.EAGLE,
+                                SpeculativeAlgorithm.EAGLE3,
+                                SpeculativeAlgorithm.FROZEN_KV_MTP,
+                                SpeculativeAlgorithm.STANDALONE,
+                                SpeculativeAlgorithm.NGRAM,
+                            )
+                        )
+                    ),
                 ),
                 ("frequency_penalty", sampling_params.frequency_penalty != 0.0),
                 ("presence_penalty", sampling_params.presence_penalty != 0.0),

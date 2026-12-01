@@ -268,8 +268,8 @@ class MossTranscribeDiarizeEngineBuilder(
             raise ValueError(
                 "speculative_algorithm=DFLASH needs speculative_draft_model_path"
             )
-        elif not current_platform.is_cuda():
-            raise ValueError(f"{self.model_name} DFLASH needs a CUDA GPU")
+        elif not (current_platform.is_cuda() or current_platform.is_xpu()):
+            raise ValueError(f"{self.model_name} DFLASH needs a CUDA GPU or Intel XPU")
         else:
             # note (wilsonzheng0327): hosts without a draft never load its kernels.
             from sglang_omni.speculative.dflash_draft import (
@@ -287,9 +287,11 @@ class MossTranscribeDiarizeEngineBuilder(
             self.speculative_worker_class = draft_worker_class(
                 self.draft_checkpoint.name
             )
-            # note (Zhenning Guo): async decode under a draft means speculative overlap, which is on by default; plain fallback needs the synchronous verify loop, so it keeps overlap off.
+            # note (Zhenning Guo, siju-samuel): async decode under a draft means speculative overlap, which is on by default; plain fallback needs the synchronous verify loop and XPU refuses overlap, so either keeps it off.
             if self.enable_async_decode is None:
-                self.enable_async_decode = not self.enable_plain_fallback
+                self.enable_async_decode = not (
+                    self.enable_plain_fallback or current_platform.is_xpu()
+                )
             else:
                 pass
             # note (Zhenning Guo): under overlap a prefill's first token otherwise waits for the verify round launched after it, so by default every prefill is drained, whatever the batch size.
@@ -324,9 +326,11 @@ class MossTranscribeDiarizeEngineBuilder(
     ) -> ModelRunner[MossTranscribeDiarizeRequestData]:
         model_runner = MossTranscribeDiarizeModelRunner(model_worker, output_proc)
         model_runner.speculative_ignores_request_seed = True
-        # note (wilsonzheng0327): the shared verify penalty is validated on CUDA only, where MOSS-TD's draft runs.
+        # note (wilsonzheng0327, siju-samuel): the shared verify penalty is validated on CUDA and Intel XPU, where MOSS-TD's draft runs.
         model_runner.speculative_repetition_penalty_owner = (
-            "verify_logits" if current_platform.is_cuda() else None
+            "verify_logits"
+            if current_platform.is_cuda() or current_platform.is_xpu()
+            else None
         )
         return model_runner
 
