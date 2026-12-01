@@ -439,6 +439,8 @@ func TestMovedOrder(t *testing.T) {
 		{nil, "a", -1, nil},
 		{nil, "c", 1, nil},
 		{nil, "gone", 1, nil},
+		{nil, "c", -2, []string{"c", "a", "b"}}, // a drag past two rows
+		{nil, "a", 2, []string{"b", "c", "a"}},
 	} {
 		if got := movedOrder(models, tc.order, tc.id, tc.by); !slices.Equal(got, tc.want) {
 			t.Errorf("move %s by %d in %v: %v, want %v", tc.id, tc.by, tc.order, got, tc.want)

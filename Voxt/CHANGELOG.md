@@ -24,7 +24,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 
 ### Fixed
 - **Translate goes both ways between two languages with the same alphabet** (Wall 101): with English as your main language and French as the target, a French selection now goes into English. Before, Voxt only told scripts apart (Chinese and English), so it asked for French again and left the switch to the language model; Meetings' live translation had no such fallback. Text whose words do not show the language keeps the target.
-- **Switch models when one fails tries every other model, in an order you set** (Wall 132, Wall 120): when the first fallback model failed too, Voxt gave up and inserted the recognised text. It now goes on down the list until a model answers. With the switch on, the Language models page lists the models in the order Voxt tries them, with buttons to move each up or down.
+- **Switch models when one fails tries every other model, in an order you set** (Wall 132, Wall 120): when the first fallback model failed too, Voxt gave up and inserted the recognised text. It now goes on down the list until a model answers. With the switch on, the Language models page lists the models in the order Voxt tries them: drag a model to another place, or move it with its up and down buttons.
 - **A session whose card you closed shows its conversation again** (Wall 164): after Esc or Insert, switching back to the session, or restarting Voxt, showed only its title.
 - **Snippets fit the sentence they land in** (Wall 162): a two-line address said inside a sentence came out with its line break in the middle. Transcribe now cleans the text up once more with the snippet in place; the snippet's words stay as saved.
 - **Rewrite reads your selection while an earlier Rewrite card is still open**: after you went back to Notes and selected text, Rewrite often started with no selection, because it read the open card's empty input box instead. It also read that box when the card came to the front before the read: Rewrite now reads the app where you pressed the shortcut. Continue in another app reads that app's selection too, without moving the answer card there.
@@ -59,7 +59,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 
 #### 修复
 - **同一种字母的两种语言也能互译**（许愿墙 101）：主语言是英语、目标是法语时，选中一段法语现在会翻成英语。以前 Voxt 只分得清不同文字（比如中文和英文），遇到法语仍要求翻成法语，靠语言模型自己改方向；会议实时翻译连这一层也没有。从用词看不出语言的文字仍翻成目标语言。
-- **模型出错时依次换用其他模型，顺序可以自己排**（许愿墙 132、许愿墙 120）：以前第一个备用模型也出错时，Voxt 就放弃，直接插入识别出的文字；现在会沿着列表一直换，直到有模型回应。打开这个开关后，语言模型页会按尝试顺序列出模型，每个都有上移、下移按钮。
+- **模型出错时依次换用其他模型，顺序可以自己排**（许愿墙 132、许愿墙 120）：以前第一个备用模型也出错时，Voxt 就放弃，直接插入识别出的文字；现在会沿着列表一直换，直到有模型回应。打开这个开关后，语言模型页会按尝试顺序列出模型，可以拖动模型换位置，也可以用每行的上移、下移按钮。
 - **关掉卡片的会话切回来又能看到对话**（许愿墙 164）：按 Esc 或插入后，切回这个会话或重启 Voxt，只剩标题。
 - **片段和所在的句子衔接好**（许愿墙 162）：在一句话里说出两行的地址，换行会留在句子中间。现在转录会带着片段再整理一次，片段里的字不变。
 - **之前的改写卡片还开着时，也能读到当前 App 的选区**：回到 Notes 选中文字后，改写常因读到卡片里的空输入框而没有选区；现在改写读取按下快捷键的 App。在别的 App 点“继续”也会读那个 App 的选区，不再读卡片原 App 的选区，回答卡仍保留在原 App 的会话里。

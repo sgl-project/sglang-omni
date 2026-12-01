@@ -14,6 +14,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/helpertest"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
@@ -350,5 +351,47 @@ func TestAddCustomServer(t *testing.T) {
 	}
 	if a.addCustomProvider(); a.provDlg.id != "custom-3" {
 		t.Errorf("next custom %q", a.provDlg.id)
+	}
+}
+
+// TestDragFallbackOrder (Wall 132): dragging the last row of Switch
+// models' order above the first puts that model first, past the row
+// between them, as the arrows move a model one place.
+func TestDragFallbackOrder(t *testing.T) {
+	useKeys(t, &memKeys{m: map[string]string{"llm.custom": "k1", "llm.custom-2": "k2", "llm.custom-3": "k3"}})
+	a, _, tt := newTestApp(t)
+	a.updateSettings(func(s *settings.Settings) {
+		s.Models.LLMSwitch = true
+		s.Providers.LLM = []settings.Provider{
+			{ID: llm.Custom, Endpoint: "https://a.example/v1", Model: "m1"},
+			{ID: "custom-2", Endpoint: "https://b.example/v1", Model: "m2"},
+			{ID: "custom-3", Endpoint: "https://c.example/v1", Model: "m3"},
+		}
+	})
+	a.syncRemote()
+	a.navigate(remotePath)
+	frames(tt)
+	scrollSettingsToText(tt, "Order to try, from first to last. Drag a model, or use its arrows:")
+	row := func(prefix string) ui.Rect {
+		for _, s := range tt.Texts() {
+			if strings.HasPrefix(s, prefix) {
+				r, _ := tt.Find(s)
+				return r
+			}
+		}
+		t.Fatalf("no row %q in %q", prefix, tt.Texts())
+		return ui.Rect{}
+	}
+	from, to := row("3. "), row("1. ")
+	x, y := from.X+from.W/2, from.Y+from.H/2
+	tt.Press(x, y)
+	for step := float32(1); step <= 8; step++ {
+		tt.Move(x, y+(to.Y+2-y)*step/8)
+		frames(tt)
+	}
+	tt.Release(x, to.Y+2)
+	frames(tt)
+	if got := a.lib.settings.Get().Models.LLMOrder; !slices.Equal(got, []string{"custom-3", llm.Custom, "custom-2"}) {
+		t.Fatalf("order after the drag %q", got)
 	}
 }

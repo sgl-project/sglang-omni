@@ -98,7 +98,7 @@ func (a *app) moveLLM(id string, by int) {
 }
 
 // movedOrder is the ids of models in order's order, with id moved by
-// places; unchanged when it cannot move.
+// places (an arrow: 1, a drag: any); unchanged when it cannot move.
 func movedOrder(models []local.Model, order []string, id string, by int) []string {
 	ids := make([]string, 0, len(models))
 	for _, m := range orderedModels(models, order) {
@@ -108,8 +108,7 @@ func movedOrder(models []local.Model, order []string, id string, by int) []strin
 	if i < 0 || i+by < 0 || i+by >= len(ids) {
 		return order
 	}
-	ids[i], ids[i+by] = ids[i+by], ids[i]
-	return ids
+	return slices.Insert(slices.Delete(ids, i, i+1), i+by, id)
 }
 
 // addCustomProvider opens the dialog of another custom server, saved

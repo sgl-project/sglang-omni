@@ -31,7 +31,7 @@ func remoteSettingsView(c *ui.Context, state *remoteViewState, actions remoteAct
 			actions.setLLMSwitch(on)
 		}
 	})
-	llmOrderList(c, state.Order, actions)
+	llmOrderList(c, state.Order, actions, &local.wait.order)
 	remoteProviderCards(c, &state.Cards, actions, width)
 	if ui.Button(c.Key("remote-debug"), i18n.T("Try prompts on a model…")).AlignSelf(ui.Start).Clicked() {
 		actions.openLLMDebug()
@@ -203,23 +203,33 @@ func remoteTestStatus(c *ui.Context, state remoteTestViewState, long bool) {
 
 // llmOrderList lists the language models in the order Switch models when
 // one fails tries them, each with buttons to move it up or down.
-func llmOrderList(c *ui.Context, rows []remoteOrderRow, actions remoteWaitActions) {
+func llmOrderList(c *ui.Context, rows []remoteOrderRow, actions remoteWaitActions, list *ui.ListState) {
 	if len(rows) == 0 {
 		return
 	}
 	t := c.Theme()
-	caption(c, i18n.T("Order to try, from first to last:"))
-	ui.Column(c.Key("llm-order")).Gap(px(t, sp1)).Children(func() {
-		for i, row := range rows {
-			ui.Row(c.Key("llm-order-" + row.ID)).Gap(px(t, sp2)).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, fmt.Sprintf("%d. %s", i+1, row.Name)).Grow(1)
-				if row.Up && iconButton(c.Key("llm-order-up-"+row.ID), icons.AltArrowUp, i18n.T("Move %s up", row.Name)).Clicked() {
-					actions.moveLLM(row.ID, -1)
-				}
-				if row.Down && iconButton(c.Key("llm-order-down-"+row.ID), icons.AltArrowDown, i18n.T("Move %s down", row.Name)).Clicked() {
-					actions.moveLLM(row.ID, 1)
-				}
-			})
+	caption(c, i18n.T("Order to try, from first to last. Drag a model, or use its arrows:"))
+	list.Label = func(i int) string { return rows[i].Name }
+	// A dragged row goes before row to (len(rows): the end), so from i it lands at to, or to-1 below it.
+	list.Reorder = func(dragged []int, to int) {
+		if len(dragged) == 1 {
+			i := dragged[0]
+			actions.moveLLM(rows[i].ID, to-i-min(1, max(0, to-i)))
 		}
+	}
+	rowH := px(t, 30)
+	ui.List(c.Key("llm-order"), list, len(rows)).Height(rowH * float32(len(rows))).
+		ItemKey(func(i int) any { return rows[i].ID }).Rows(func(r ui.ListRow) {
+		i, row := r.Index, rows[r.Index]
+		ui.Row(c.Key("llm-order-" + row.ID)).Height(rowH).Gap(px(t, sp2)).AlignItems(ui.Center).Children(func() {
+			ui.Icon(c, icons.SortVertical.Linear).Size(px(t, 14), px(t, 14)).TextColor(tok(t).Text3).Shrink(0)
+			ui.Text(c, fmt.Sprintf("%d. %s", i+1, row.Name)).SingleLine().Ellipsis("…").MinWidth(0).Grow(1).Tooltip(row.Name)
+			if row.Up && iconButton(c.Key("llm-order-up-"+row.ID), icons.AltArrowUp, i18n.T("Move %s up", row.Name)).Clicked() {
+				actions.moveLLM(row.ID, -1)
+			}
+			if row.Down && iconButton(c.Key("llm-order-down-"+row.ID), icons.AltArrowDown, i18n.T("Move %s down", row.Name)).Clicked() {
+				actions.moveLLM(row.ID, 1)
+			}
+		})
 	})
 }
