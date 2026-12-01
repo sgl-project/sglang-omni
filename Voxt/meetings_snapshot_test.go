@@ -37,7 +37,7 @@ func snapshotsMeetings(t *testing.T, out string) {
 			if run.lang != "en" {
 				a.updateSettings(func(s *settings.Settings) { s.General.Language = run.lang })
 			}
-			tt.SetDark(run.dark)
+			setSnapshotMode(a, tt, run.dark)
 			tt.SetScale(2)
 			a.version = "0.1.0"
 			a.clearNotices()
@@ -85,10 +85,11 @@ func snapshotsMeetings(t *testing.T, out string) {
 			a.local = readyLocal()
 			a.openMeetingDetail("m-0")
 			save("meetings-detail-llm")
-			a.mv.delID = "m-0"
+			a.mvUI.delID = "m-0"
 			save("meetings-delete")
-			a.mv.delID, a.mv.detail = "", nil
-			a.mv.setOpen = true
+			a.mvUI.delID = ""
+			a.closeMeetingDetail()
+			a.mvUI.setOpen = true
 			save("meetings-settings")
 		}
 	}
@@ -129,7 +130,12 @@ func snapshotsMeetingOverlay(t *testing.T, out string) {
 			suffix = "dark-" + run.lang
 			desk, line = ui.RGB(30, 31, 36), ui.RGB(120, 128, 140)
 		}
-		paused, problem, asking, finishing := rec, rec, rec, rec
+		paused, problem, asking, finishing, translating := rec, rec, rec, rec, rec
+		translating.Translate = "zh-Hans"
+		translating.Segments = []meeting.Segment{
+			{ID: "s1", Source: meeting.SourceSystem, Speaker: "s1", Text: segs[0].Text, Translation: "邮件和语音备忘录按天分组，每行显示两行。", Final: true},
+			{ID: "s2", Source: meeting.SourceMic, Speaker: "me", Text: segs[1].Text, Translation: "好的。我先发列表，再发详情面板。", Final: true},
+		}
 		paused.State = meeting.StatePaused
 		problem.Problem = &meeting.Problem{Key: meeting.ProblemKeyDiskLow}
 		asking.State = meeting.StateAsking
@@ -142,6 +148,7 @@ func snapshotsMeetingOverlay(t *testing.T, out string) {
 		}{
 			{"meeting-overlay-starting", meeting.Snapshot{ID: "ov", Mode: meeting.ModeMeeting, State: meeting.StateStarting, Started: now}, false, meetingMenuNone},
 			{"meeting-overlay-recording", rec, false, meetingMenuNone},
+			{"meeting-overlay-translating", translating, false, meetingMenuNone},
 			{"meeting-overlay-paused", paused, false, meetingMenuNone},
 			{"meeting-overlay-problem", problem, false, meetingMenuNone},
 			{"meeting-overlay-pill", rec, true, meetingMenuNone},
@@ -151,7 +158,7 @@ func snapshotsMeetingOverlay(t *testing.T, out string) {
 			{"meeting-overlay-menu-mode", rec, false, meetingMenuMode},
 			{"meeting-overlay-menu-more", paused, false, meetingMenuMore},
 		} {
-			a.meetSnap, a.meetOvCollapsed, a.meetOvMenu = st.s, st.collapsed, st.menu
+			a.meetSnap, a.meetOvUI.collapsed, a.meetOvUI.menu = st.s, st.collapsed, st.menu
 			model := overlayModel(st.s, st.collapsed, 0, st.menu)
 			mode, faceH := meetingOverlayFace(model)
 			radius := faceRadius(a.prefs.Overlay, mode, faceH)

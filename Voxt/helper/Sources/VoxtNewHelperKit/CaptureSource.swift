@@ -98,6 +98,78 @@ public func restartOrder(devices: [String], current: String?, gone: Bool, toDefa
     return order + [nil]
 }
 
+/// Whether an engine on the chosen input (Core Audio device id) is bound
+/// to it with CurrentDevice. Not when it is the default input: an unbound
+/// engine records from it already, and binding it made a USB input report
+/// a configuration change and give no audio, so every start waited for
+/// two watchdog rebuilds and the default input (3.1–3.6 s to the first
+/// audio instead of about 0.35 s).
+public func bindsChosenInput(_ device: UInt32, defaultInput: UInt32) -> Bool {
+    device != defaultInput
+}
+
+/// The engine kept ready (built and prepared, not started) for the next
+/// recording: a new AVAudioEngine takes 370–450 ms to its first buffer, a
+/// prepared one about 275 ms. A prepared engine does not open the input,
+/// so the microphone is not in use and its indicator stays off until a
+/// recording starts. It is taken only for the same input bound the same
+/// way; a configuration change drops it.
+public struct ParkedInput: Equatable, Sendable {
+    public var device: UInt32
+    public var bound: Bool
+
+    public init(device: UInt32, bound: Bool) {
+        self.device = device
+        self.bound = bound
+    }
+
+    /// Whether a new recording on device (bound or not) takes it.
+    public func serves(device: UInt32, bound: Bool) -> Bool {
+        device == self.device && bound == self.bound
+    }
+}
+
+/// Whether a recording that ended this way keeps its engine ready for the
+/// next one: a stop or a cancel by the user, not an input that failed.
+public func parksInput(after reason: String) -> Bool {
+    reason == CaptureReason.stopped || reason == CaptureReason.maxSeconds
+}
+
+/// Counts the engines of one recording that delivered no audio: the
+/// watchdog's silent engine and any engine rebuilt (a configuration
+/// change, a lost input) before its first buffer count the same, so an
+/// input that keeps reconfiguring itself without a sound cannot loop
+/// forever. The second silent engine starts on the default input, a
+/// third ends the job; an engine that delivers audio resets the count.
+public struct NoAudioEscalation: Sendable {
+    /// What the next engine start does after a silent one.
+    public enum Step: Sendable {
+        /// Try the inputs of restartOrder again.
+        case order
+        /// Go straight to the default input.
+        case `default`
+        /// Give up: no input is delivering audio.
+        case end
+    }
+
+    /// The engines in a row that delivered no audio.
+    public private(set) var silentEngines = 0
+
+    public init() {}
+
+    /// The engine being replaced delivered no audio.
+    public mutating func silentEngine() -> Step {
+        silentEngines += 1
+        return silentEngines > 2 ? .end : silentEngines == 2 ? .default : .order
+    }
+
+    /// The running engine delivered audio: the next silence counts from
+    /// one again.
+    public mutating func engineHeard() {
+        silentEngines = 0
+    }
+}
+
 // MARK: The test-only file input
 
 /// VOXTNEW_HELPER_CAPTURE_FILE (tests only): capture.start records this

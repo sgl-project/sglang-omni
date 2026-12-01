@@ -34,6 +34,7 @@ from sglang_omni.modules.ming_audio.thinker import (
     Ming3AudioMTP,
     Ming3AudioThinker,
 )
+from sglang_omni.platforms import current_platform
 from sglang_omni.proto.request import StagePayload
 from sglang_omni.scheduling.bootstrap import create_sglang_infrastructure
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
@@ -171,6 +172,25 @@ def prepare_draft_checkpoint(
     draft_checkpoint = materialize_draft_checkpoint(
         draft_model_path, None if revision is None else str(revision)
     )
+    # note (evanderfff123-boop): fold accepted KDA inputs from a power-of-two ring covering twice the draft block instead of keeping per-draft-token state snapshots.
+    if overrides.setdefault("enable_linear_replayssm_spec", True):
+        dflash_block_size = overrides.get("speculative_dflash_block_size")
+        num_draft_tokens = overrides.get("speculative_num_draft_tokens")
+        # note (evanderfff123-boop): SGLang verifies speculative_dflash_block_size tokens per step, else speculative_num_draft_tokens, else the draft's block size.
+        if dflash_block_size is not None:
+            draft_width = int(dflash_block_size)
+        elif num_draft_tokens is not None:
+            draft_width = int(num_draft_tokens)
+        else:
+            draft_config = json.loads(
+                (Path(draft_checkpoint.name) / "config.json").read_text()
+            )
+            draft_width = int(draft_config["dflash_config"]["block_size"])
+        overrides.setdefault(
+            "linear_replayssm_cache_len", 2 ** (2 * draft_width - 1).bit_length()
+        )
+    else:
+        pass
     overrides.update(
         speculative_draft_model_path=draft_checkpoint.name,
         speculative_draft_model_revision=None,
@@ -185,6 +205,7 @@ def create_thinker_executor(
     *,
     max_seq_len: int,
     enable_async_decode: bool,
+    async_decode_min_batch_size: int = 1,
     device: str | None = None,
     gpu_id: int | None = None,
     tp_rank: int = 0,
@@ -349,6 +370,15 @@ def create_thinker_executor(
         return payload
 
     processor = SGLangOutputProcessor()
+    model_runner = Ming3AudioModelRunner(worker, processor)
+    if (
+        speculative_algorithm == SpeculativeAlgorithm.EAGLE
+        and current_platform.is_cuda()
+    ):
+        # note (wilsonzheng0327): MTP verifies one topk-1 chain per request, a linear block the shared verify penalty applies exactly.
+        model_runner.speculative_repetition_penalty_owner = "verify_logits"
+    else:
+        pass
     return OmniScheduler(
         tp_worker=worker,
         tree_cache=tree_cache,
@@ -356,8 +386,9 @@ def create_thinker_executor(
         token_to_kv_pool_allocator=token_pool,
         server_args=server_args,
         model_config=model_config,
-        model_runner=Ming3AudioModelRunner(worker, processor),
+        model_runner=model_runner,
         request_builder=build_request,
         result_adapter=build_result,
         enable_async_decode=enable_async_decode,
+        async_decode_min_batch_size=async_decode_min_batch_size,
     )
