@@ -53,10 +53,7 @@ let micAnalyser = null;
 let playbackContext = null;
 let playbackNode = null;
 // A renderer of a format whose port follows replies calls mediaGate.shown(responseId) once it shows a reply's first frame.
-const mediaGate = new ReplyMediaGate({
-  now: () => performance.now(),
-  post: (message, transfer) => playbackNode.port.postMessage(message, transfer),
-});
+const mediaGate = new ReplyMediaGate({ post: (message, transfer) => playbackNode.port.postMessage(message, transfer) });
 const videoView = new VideoFrameView(ui.avatarView, { now: () => performance.now(), onReplyShown: (responseId) => mediaGate.shown(responseId) });
 registerPluginRenderer(JPEG_FRAME, jpegFrameRenderer(videoView));
 let playbackAnalyser = null;
@@ -184,7 +181,6 @@ function render(now) {
   videoView.draw();
   // The avatar's picture takes the orb's place once it shows.
   if (!ui.avatarView.hidden && !ui.orb.hidden) ui.orb.hidden = true;
-  mediaGate.tick();
   if (ui.statusLine.textContent !== state.line) ui.statusLine.textContent = state.line;
   ui.caption.dataset.fade = String(!(session && session.responseOpen) && now - lastSpokeAt > CAPTION_FADE_MS);
   requestAnimationFrame(render);
