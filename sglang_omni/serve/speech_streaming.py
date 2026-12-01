@@ -26,6 +26,7 @@ from sglang_omni.client.types import GenerateChunk
 from sglang_omni.serve.protocol import SpeechStreamOutcome
 from sglang_omni.serve.speech_errors import speech_generation_error
 from sglang_omni.serve.streaming import ClosableStreamingResponse
+from sglang_omni.serve.usage import openai_usage
 
 logger = logging.getLogger(__name__)
 PCM_SAMPLE_WIDTH_BYTES = 2
@@ -163,31 +164,7 @@ def create_speech_sse_response(
                     emitted_audio = True
                     yield sse_frame(delta["type"], json.dumps(delta))
 
-            final_usage = stream_outcome.usage
-            usage: dict[str, int | None] | None
-            if final_usage is None:
-                usage = None
-            else:
-                input_tokens = (
-                    final_usage.speech_input_tokens
-                    if final_usage.speech_input_tokens is not None
-                    else final_usage.prompt_tokens
-                )
-                output_tokens = (
-                    final_usage.speech_output_tokens
-                    if final_usage.speech_output_tokens is not None
-                    else final_usage.completion_tokens
-                )
-                total_tokens = (
-                    input_tokens + output_tokens
-                    if input_tokens is not None and output_tokens is not None
-                    else final_usage.total_tokens
-                )
-                usage = {
-                    "input_tokens": input_tokens,
-                    "output_tokens": output_tokens,
-                    "total_tokens": total_tokens,
-                }
+            usage = openai_usage(stream_outcome.usage)
             done = {
                 "type": "speech.audio.done",
                 "duration": round(duration_seconds, 3),
