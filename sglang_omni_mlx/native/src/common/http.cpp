@@ -3,6 +3,7 @@
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
+#include <strings.h>
 #include <sys/socket.h>
 
 #include <array>
@@ -19,6 +20,15 @@ namespace {
 // The most one disconnect check reads of what a client sent after its request,
 // so a client that keeps sending cannot hold the check.
 constexpr size_t kMaxUnreadBytesPerCheck = 64 * 1024;
+
+// Note (Felix Jing): civetweb's mg_read never answers Expect: 100-continue.
+void AcceptBody(mg_connection *connection) {
+  const char *expect = mg_get_header(connection, "Expect");
+  if (expect != nullptr && strcasecmp(expect, "100-continue") == 0) {
+    mg_printf(connection, "HTTP/1.1 100 Continue\r\n\r\n");
+  } else {
+  }
+}
 
 } // namespace
 
@@ -44,6 +54,7 @@ int BadRequest(mg_connection *connection, const std::string &detail) {
 }
 
 std::string ReadBody(mg_connection *connection) {
+  AcceptBody(connection);
   std::string body;
   char buffer[65536];
   int read = 0;
@@ -70,6 +81,7 @@ std::optional<std::string> ReadBody(mg_connection *connection,
     return too_large();
   } else {
   }
+  AcceptBody(connection);
   std::string body;
   char buffer[65536];
   int read = 0;
