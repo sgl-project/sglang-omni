@@ -124,6 +124,20 @@ final class Output: @unchecked Sendable {
     }
 }
 
+/// output.playing: whether a process other than ownPIDs (the helper, and
+/// VoxtNew with its cues) plays sound now, on any output device. Core
+/// Audio counts a process that keeps its output running in silence too
+/// (a paused player for a few seconds).
+func othersPlaying(ownPIDs: [Int32]) -> Bool {
+    objectList(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyProcessObjectList, scope: kAudioObjectPropertyScopeGlobal)
+        .contains { process in
+            var running: UInt32 = 0
+            var pid: pid_t = 0
+            return property(process, kAudioProcessPropertyIsRunningOutput, &running) && running != 0
+                && property(process, kAudioProcessPropertyPID, &pid) && !ownPIDs.contains(pid)
+        }
+}
+
 /// Core Audio's output devices, found by UID: an id may be reused by
 /// another device after one is unplugged, and changes when one is
 /// reconnected.

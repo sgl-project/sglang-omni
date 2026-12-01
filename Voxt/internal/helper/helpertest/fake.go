@@ -551,7 +551,7 @@ func (f *fake) serve(m proto.Message) {
 		default:
 			f.speechAudio(m)
 		}
-	case proto.MethodOutputWatch, proto.MethodOutputMute, proto.MethodOutputRelease, proto.MethodOutputRecover:
+	case proto.MethodOutputWatch, proto.MethodOutputMute, proto.MethodOutputRelease, proto.MethodOutputRecover, proto.MethodOutputPlaying:
 		if f.has("no-output") {
 			f.fail(m.ID, proto.CodeMethodNotFound, "Unknown method %s", m.Method)
 			return

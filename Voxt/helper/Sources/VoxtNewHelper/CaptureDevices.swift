@@ -49,7 +49,7 @@ func ioLatencyMs(_ device: AudioObjectID, input: Bool) -> Double {
 /// Past this a reported latency is a driver's mistake (AirPlay's is about 2 s).
 private let maxIOLatencyMs = 5000.0
 
-private func objectList(_ object: AudioObjectID, _ selector: AudioObjectPropertySelector, scope: AudioObjectPropertyScope) -> [AudioObjectID] {
+func objectList(_ object: AudioObjectID, _ selector: AudioObjectPropertySelector, scope: AudioObjectPropertyScope) -> [AudioObjectID] {
     var address = AudioObjectPropertyAddress(mSelector: selector, mScope: scope, mElement: kAudioObjectPropertyElementMain)
     var size: UInt32 = 0
     guard AudioObjectGetPropertyDataSize(object, &address, 0, nil, &size) == noErr else { return [] }
