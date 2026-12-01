@@ -183,6 +183,7 @@ class ShortOpenRunnerTests(unittest.TestCase):
         contender_during=False,
         contender_command="/tmp/qwen3_asr_server --supervised",
         self_contender_during=False,
+        stock_macos_python=False,
     ):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -203,6 +204,8 @@ class ShortOpenRunnerTests(unittest.TestCase):
                 path.chmod(0o755)
 
             command("uname", "#!/bin/sh\nprintf 'Darwin\\n'\n")
+            if stock_macos_python:
+                command("python3", '#!/bin/sh\nexec /usr/bin/python3 "$@"\n')
             command("pmset", "#!/bin/sh\nprintf \"Now drawing from 'AC Power'\\n\"\n")
             command(
                 "pgrep",
@@ -336,6 +339,19 @@ print("    mac_e2e_latency_test.go:257: MEASURE latency cold n=3 valid")
                     else None
                 ),
             }
+
+    @unittest.skipUnless(
+        sys.platform == "darwin" and Path("/usr/bin/python3").exists(),
+        "requires stock macOS Python",
+    )
+    def test_shell_emits_go_summary_with_stock_macos_python(self):
+        result = self.run_latency_shell(stock_macos_python=True)
+        self.assertEqual(
+            result["process"].returncode,
+            0,
+            result["process"].stdout + result["process"].stderr,
+        )
+        self.assertIn("MEASURE latency", result["process"].stdout)
 
     def test_shell_emits_go_summary_and_attempt_evidence_for_complete_group(self):
         result = self.run_latency_shell()

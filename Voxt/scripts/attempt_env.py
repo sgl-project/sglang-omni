@@ -4,6 +4,8 @@
 Before, during, and after samples keep a contender or pressure spike that
 starts and ends inside the Go command visible to the kept-attempt gate.
 """
+from __future__ import annotations
+
 import json
 import subprocess
 import sys
