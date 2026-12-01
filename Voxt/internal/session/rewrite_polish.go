@@ -12,8 +12,7 @@ func (r *run) polishInstruction(text string) string {
 	if !r.settings.Features.Rewrite.PolishInstruction || r.svc.LLM == nil || strings.TrimSpace(text) == "" {
 		return text
 	}
-	// Text only: the box's picture choices apply later, in write, and a
-	// picture the user removed must not go out with this request.
+	// Text only: the pictures go with the rewrite request alone.
 	clip, shot, images := r.clip, r.shot, r.req.Images
 	r.clip, r.shot, r.req.Images = nil, nil, nil
 	cleaned, _, err := r.cleanUp(text, nil)
