@@ -44,6 +44,9 @@ type parkedSlot struct {
 	titled        string
 	answer, under answerCard
 	followUp      string
+	// conv is the conversation of the card it last closed: switching
+	// back, or a restart, rebuilds that card from History (wall 164).
+	conv string
 }
 
 // sessions is the session list; there is always one.
@@ -113,6 +116,9 @@ func (a *app) switchSlot(id int) {
 	if wasBox && !a.answer.open && !a.bgVisible() {
 		a.boxIn(boxTarget) // a new session goes on in the Rewrite card
 	}
+	if !a.answer.open && !a.bgVisible() {
+		a.restoreAnswer(to.conv) // its card was closed: History still has it
+	}
 	// What each side of the switch held: a session that came back
 	// without its card left nothing else to go on.
 	a.logs.Append(core.LogEntry{Time: time.Now(), Level: core.SeverityDebug, Source: sessionSource, Message: fmt.Sprintf(
@@ -170,7 +176,7 @@ func (a *app) freshSession() (undo func()) {
 	if !a.prefs.Features.SessionsOn || n < 0 {
 		return nil
 	}
-	if p := a.slots[n]; p.title == "" && p.name == "" && !a.answer.open {
+	if p := a.slots[n]; p.title == "" && p.name == "" && p.conv == "" && !a.answer.open {
 		return nil // still new: the conversation starts here
 	}
 	prev := a.slot

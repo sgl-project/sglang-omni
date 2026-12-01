@@ -257,6 +257,9 @@ func (a *app) closeAnswer() {
 	if a.cardSessionLive() || a.writingAnswer() || a.bgVisible() && a.bgSess.State.Live() {
 		a.cancelCardSession()
 	}
+	if i := a.slotIndex(a.slot); i >= 0 && a.answer.conv != "" {
+		a.slots[i].conv = a.answer.conv
+	}
 	target := a.answer.target.PID
 	defer a.giveFrontBack(target) // after the card's window went: VoxtNew in front with no window
 	a.answer, a.followUp, a.emptyCard = answerCard{}, "", false
