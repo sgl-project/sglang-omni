@@ -19,6 +19,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"os"
 	"slices"
 	"time"
@@ -56,7 +57,27 @@ type updateCheckReport struct {
 	HelperPID    int    `json:"helperPID"`
 }
 
+type githubAPIAuth struct {
+	token string
+	next  http.RoundTripper
+}
+
+func (g githubAPIAuth) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.URL.Host == "api.github.com" {
+		r = r.Clone(r.Context())
+		r.Header.Set("Authorization", "Bearer "+g.token)
+	}
+	return g.next.RoundTrip(r)
+}
+
+func installGitHubAPIAuth() {
+	if token := os.Getenv("GH_TOKEN"); token != "" {
+		http.DefaultTransport = githubAPIAuth{token: token, next: http.DefaultTransport}
+	}
+}
+
 func runUpdateCheck(out string) {
+	installGitHubAPIAuth()
 	rep := updateCheckReport{Running: mygo.App.Version(), Enabled: mygo.Updater.Enabled()}
 	var beta settings.Updates
 	if v := argAfter("--update-beta"); v != "" {
