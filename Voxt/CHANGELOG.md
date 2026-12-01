@@ -6,7 +6,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 
 ### Added
 - **Transcribe points to Meetings when another app is playing sound**: if a call or a video is playing as you start Transcribe, the recording bar says for a few seconds that Transcribe hears only your microphone and that Meetings records calls.
-- **Polish the spoken Rewrite instruction like Transcribe** (Wall 148, Rewrite → Polish the instruction like Transcribe, off by default): what you say to Rewrite first goes through Transcribe's clean-up and your dictionary, so names and terms come out as they do in Transcribe. It costs one more language model request. The polish request carries no picture, and retries (from the card or History) follow the polished instruction.
+- **Polish the spoken Rewrite instruction like Transcribe** (Wall 148, Wall 162, Rewrite → Polish the instruction like Transcribe, on by default, also for settings from before): what you say to Rewrite first goes through Transcribe's clean-up and your dictionary, so names and terms come out as they do in Transcribe. It costs one more language model request; turn it off on the Rewrite page and it stays off. The polish request carries no picture and waits until you approve the window picture, and retries (from the card or History) follow the polished instruction.
 - **Anthropic's Messages API** (#4747, Language models → Anthropic → Advanced → API format): Chat Completions stays the default. With Messages, Prompt caching can keep Voxt's instructions on Anthropic's side for a few minutes, so the requests after the first cost less; it is off unless you turn it on, and what you dictate is not cached.
 - **Several custom servers at once** (Wall 132, Language models → Add another custom service): after the first Custom (OpenAI-compatible) server, you can add more, each with its own address, model and API key. They show as Custom 2, Custom 3 and so on, can be chosen for features, and take part in Switch models when one fails.
 
@@ -42,7 +42,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 
 #### 新增
 - **有其他 App 在放声音时，转录提示改用会议**：开始转录时如果正在通话或放视频，录音条会显示几秒“录不到其他 App 的声音，请打开会议模式。”
-- **改写指令可以像转录一样润色**（许愿墙 148，改写 →「像转录一样润色指令」，默认关）：你对改写说的指令先经过转录的润色和词典，名字和术语会和转录里一样。会多一次语言模型请求。润色请求不带图片；从卡片或历史记录重试时，也用润色后的指令。
+- **改写指令可以像转录一样润色**（许愿墙 148、162，改写 →「像转录一样润色指令」，默认开，以前的设置也会打开）：你对改写说的指令先经过转录的润色和词典，名字和术语会和转录里一样。会多一次语言模型请求；在改写页关掉后会一直保持关。润色请求不带图片，要等你确认窗口截图后才发；从卡片或历史记录重试时，也用润色后的指令。
 - **Anthropic 的 Messages API**（#4747，语言模型 → Anthropic → 高级 → API 格式）：默认仍是 Chat Completions。选 Messages 后可以打开“提示词缓存”，Anthropic 会把 Voxt 的指令保留几分钟，之后的请求费用更低；默认关，你说的内容不会被缓存。
 - **可以同时配置多个自定义服务**（许愿墙 132，语言模型 →「再添加一个自定义服务」）：配好第一个自定义（OpenAI 兼容）服务后，可以再加，每个有自己的地址、模型和 API Key。它们显示为「自定义 2」「自定义 3」等，可以给功能选用，也会参与「模型出错时依次换用其他模型」。
 

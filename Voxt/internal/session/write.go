@@ -153,6 +153,12 @@ func (r *run) write(raw, selection string) {
 			}
 		}
 	}
+	if kind == store.KindRewrite && r.req.Text == nil {
+		// A spoken instruction, after the window's review: a user who
+		// cancels there has sent nothing. A send again carries the
+		// instruction the first run polished.
+		raw = r.polishInstruction(raw)
+	}
 	if kind == store.KindRewrite && raw == "" && r.typed != "" {
 		// Nothing said: the typed text is the instruction, in the request,
 		// the card's conversation and the history.
