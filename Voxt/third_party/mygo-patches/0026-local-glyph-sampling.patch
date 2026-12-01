@@ -1,0 +1,122 @@
+diff --git a/internal/raster/transform.go b/internal/raster/transform.go
+--- a/internal/raster/transform.go
++++ b/internal/raster/transform.go
+@@ -238,7 +238,7 @@
+ 					continue
+ 				}
+ 				lx, ly := inv.Point(wx, wy)
+-				a := atlasSample(atlas, float32(g.U)+lx-box.X, float32(g.V)+ly-box.Y, int(g.U), int(g.V), int(g.UW), int(g.VH))
++				a := atlasSample(atlas, lx-box.X, ly-box.Y, int(g.U), int(g.V), int(g.UW), int(g.VH))
+ 				tint := g.Color.Premul(1)
+ 				if pt != nil {
+ 					tint = pt.at(lx, ly)
+@@ -267,13 +267,14 @@
+ }
+ 
+ func atlasSample(a *scene.Atlas, u, v float32, ax, ay, w, h int) [4]float32 {
++	// Keep interpolation local: a large atlas offset can round away its fraction.
+ 	u, v = u-0.5, v-0.5
+ 	x, y := int(math.Floor(float64(u))), int(math.Floor(float64(v)))
+ 	tx, ty := u-float32(x), v-float32(y)
+ 	var c [4]float32
+ 	for j := range 2 {
+ 		for i := range 2 {
+-			sx, sy := min(max(x+i, ax), ax+w-1), min(max(y+j, ay), ay+h-1)
++			sx, sy := ax+min(max(x+i, 0), w-1), ay+min(max(y+j, 0), h-1)
+ 			weight := (1 - tx) * (1 - ty)
+ 			if i == 1 {
+ 				weight = tx * (1 - ty)
+diff --git a/internal/raster/effect.go b/internal/raster/effect.go
+--- a/internal/raster/effect.go
++++ b/internal/raster/effect.go
+@@ -298,7 +298,7 @@
+ 					continue
+ 				}
+ 				lx, ly := inv.Point(wx, wy)
+-				s := atlasSample(atlas, float32(g.U)+lx-box.X, float32(g.V)+ly-box.Y, int(g.U), int(g.V), int(g.UW), int(g.VH))
++				s := atlasSample(atlas, lx-box.X, ly-box.Y, int(g.U), int(g.V), int(g.UW), int(g.VH))
+ 				c := px.Color(lx, ly, nil)
+ 				a := scene.TextCoverage(s[0], unpremul(c), text.Contrast, boost, text.GammaRatios)
+ 				blend(r.dst.Pix[y*r.dst.Stride+4*x:][:4], c, cov*a)
+diff --git a/internal/raster/atlas_placement_test.go b/internal/raster/atlas_placement_test.go
+new file mode 100644
+--- /dev/null
++++ b/internal/raster/atlas_placement_test.go
+@@ -0,0 +1,77 @@
++package raster
++
++import (
++	"bytes"
++	"fmt"
++	"testing"
++
++	"github.com/egoist/mygo/internal/scene"
++)
++
++func TestTransformedGlyphAtlasPlacement(t *testing.T) {
++	for _, axis := range []string{"x", "y"} {
++		for _, shift := range []float32{0, 0.1, 0.3, 0.4999, 17.412994, -1.0003052} {
++			for _, format := range []string{"mask", "color", "subpixel", "effect"} {
++				t.Run(fmt.Sprintf("%s/%s/%g", axis, format, shift), func(t *testing.T) {
++					draw := func(origin int) []byte {
++						bpp := 1
++						if format == "color" || format == "subpixel" {
++							bpp = 4
++						}
++						atlasW, atlasH, ax, ay := 4096, 16, origin, 2
++						if axis == "y" {
++							atlasW, atlasH, ax, ay = 16, 4096, 2, origin
++						}
++						a := scene.NewAtlas(bpp, atlasW, atlasH)
++						pixels := make([]byte, 7*9*bpp)
++						for y := 0; y < 9; y++ {
++							for x := 0; x < 7; x++ {
++								for c := 0; c < bpp; c++ {
++									value := byte((37*x + 19*y + 31*c + 70) % 256)
++									if c == 3 {
++										value = 255
++									}
++									pixels[(y*7+x)*bpp+c] = value
++								}
++							}
++						}
++						a.Put(ax, ay, 7, 9, pixels, 7*bpp)
++						g := scene.Glyph{X: 10, Y: 10, W: 7, H: 9, U: uint16(ax), V: uint16(ay), UW: 7, VH: 9, Color: scene.Color{R: 235, G: 235, B: 245, A: 158}, Colored: format == "color", Subpixel: format == "subpixel"}
++						transform := scene.Translation(shift, 0.12345)
++						if axis == "y" {
++							transform = scene.Translation(0.12345, shift)
++						}
++						s := scene.Scene{Width: 64, Height: 32, Clear: scene.Color{R: 48, G: 49, B: 53, A: 255}, Glyphs: []scene.Glyph{g}, Ops: []scene.Op{{Kind: scene.OpGlyphs, Start: 0, End: 1, Transform: transform}}}
++						if format == "effect" {
++							s.Ops[0] = scene.Op{Kind: scene.OpEffect, Rect: scene.Rect{X: 10, Y: 10, W: 7, H: 9}, Transform: transform}
++							s.Effects = []scene.EffectOp{{Effect: tintEffect, Glyphs: [2]int32{0, 1}, Params: [5][4]float32{1: {0.9, 0.8, 0.7, 0.6}}}}
++						}
++						if bpp == 1 {
++							s.MaskAtlas = a
++						} else {
++							s.ColorAtlas = a
++						}
++						var r Renderer
++						r.Render(&s)
++						out := r.Image.RGBA()
++						r.Release()
++						return out
++					}
++					want := draw(0)
++					for _, origin := range []int{1, 511, 1031, 3000} {
++						got := draw(origin)
++						if !bytes.Equal(got, want) {
++							changed := 0
++							for i := range got {
++								if got[i] != want[i] {
++									changed++
++								}
++							}
++							t.Errorf("same glyph at atlas offset=%d changed %d output channels", origin, changed)
++						}
++					}
++				})
++			}
++		}
++	}
++}
