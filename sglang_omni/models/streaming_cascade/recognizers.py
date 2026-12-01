@@ -5,8 +5,11 @@ import asyncio
 import base64
 import json
 import re
+from collections import defaultdict
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, replace
+from itertools import groupby
+from operator import attrgetter
 from typing import ClassVar, Literal
 from urllib.parse import urlencode
 
@@ -292,8 +295,7 @@ def parse_speaker_segments(markup: str, duration_ms: float) -> list[SpeakerSegme
     """The segments of a MOSS-Transcribe-Diarize transcript; words without time markers are one segment over the whole audio, of the first speaker they name."""
     segments: list[SpeakerSegment] = []
     for start, speaker, text, end in SPEAKER_SEGMENT.findall(markup):
-        words = spoken_words(text)
-        if words:
+        if words := spoken_words(text):
             start_ms = seconds_ms(start)
             segments.append(
                 SpeakerSegment(
@@ -312,7 +314,7 @@ def parse_speaker_segments(markup: str, duration_ms: float) -> list[SpeakerSegme
         named = SPEAKER_TAG.search(markup)
         return [
             SpeakerSegment(
-                speaker="" if named is None else named.group(1),
+                speaker=named.group(1) if named else "",
                 start_ms=0,
                 end_ms=duration_ms,
                 text=words,
@@ -322,13 +324,10 @@ def parse_speaker_segments(markup: str, duration_ms: float) -> list[SpeakerSegme
 
 def speaker_lines(segments: list[SpeakerSegment]) -> str:
     """One "[S01] words" line per run of one speaker's segments."""
-    lines: list[tuple[str, list[str]]] = []
-    for segment in segments:
-        if lines and lines[-1][0] == segment.speaker:
-            lines[-1][1].append(segment.text)
-        else:
-            lines.append((segment.speaker, [segment.text]))
-    return "\n".join(f"[{speaker}] {' '.join(words)}" for speaker, words in lines)
+    return "\n".join(
+        f"[{speaker}] {' '.join(segment.text for segment in run)}"
+        for speaker, run in groupby(segments, key=attrgetter("speaker"))
+    )
 
 
 class SpeakerTranscriptionRecognizer(UtteranceRecognizer):
@@ -363,18 +362,17 @@ class SpeakerTranscriptionRecognizer(UtteranceRecognizer):
         samples = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768
         samples_per_ms = SESSION_INPUT_SAMPLE_RATE_HZ / 1000
         embeddings: dict[str, tuple[np.ndarray, float]] = {}
-        for label in dict.fromkeys(segment.speaker for segment in segments):
-            speech = np.concatenate(
-                [
-                    samples[
-                        int(segment.start_ms * samples_per_ms) : int(
-                            segment.end_ms * samples_per_ms
-                        )
-                    ]
-                    for segment in segments
-                    if segment.speaker == label
+        parts: dict[str, list[np.ndarray]] = defaultdict(list)
+        for segment in segments:
+            parts[segment.speaker].append(
+                samples[
+                    int(segment.start_ms * samples_per_ms) : int(
+                        segment.end_ms * samples_per_ms
+                    )
                 ]
             )
+        for label, chunks in parts.items():
+            speech = np.concatenate(chunks)
             if speech.size >= MIN_EMBEDDING_SAMPLES:
                 embeddings[label] = (
                     self.speaker_model.embed(speech),

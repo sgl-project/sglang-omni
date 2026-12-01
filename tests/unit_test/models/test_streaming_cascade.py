@@ -109,7 +109,6 @@ from tests.unit_test.fixtures.session_pipeline import (
 
 PROFILES = Path("examples/streaming_cascade/profiles")
 PROFILE_NAMES = (
-    "moss-td-qwen3-tts-vivian",
     "nemotron-qwen3-tts",
     "nemotron-stage-qwen3-tts",
     "qwen3-asr-qwen3-tts-vivian",
@@ -3243,15 +3242,41 @@ async def test_a_voice_below_speaker_similarity_does_not_steer_the_speaker_match
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("fake_speaker_model")
-async def test_a_replacement_speaker_transcription_keeps_the_session_labels():
+async def test_speech_too_short_to_embed_takes_a_new_label():
+    """A known voice's speech shorter than 0.1 s has no embedding to match, so its speaker takes a new label."""
+    asr = build({"kind": "speaker_transcription", **HTTP_SERVICE})
+    payloads = await speaker_transcripts(
+        asr, [[(1000, 500), (-1000, 500)], [(1000, 500), (-1000, 90)]], []
+    )
+    assert payloads[-1]["text"] == "[S01] alpha\n[S03] bravo"
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("fake_speaker_model")
+async def test_speaker_transcription_answers_an_utterance_without_audio_without_a_request():
     sent_ms: list[float] = []
+    asr = build({"kind": "speaker_transcription", **HTTP_SERVICE})
+    asr.client = httpx.AsyncClient(
+        transport=httpx.MockTransport(fake_moss_transcribe_diarize(sent_ms))
+    )
+    outputs = await drain(
+        asr,
+        [control_chunk(SPEECH_STARTED, t_ms=0), control_chunk(SPEECH_STOPPED)],
+    )
+    assert [output.payload for output in outputs] == [{"text": "", "is_final": True}]
+    assert sent_ms == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("fake_speaker_model")
+async def test_a_replacement_speaker_transcription_keeps_the_session_labels():
     spec = {"kind": "speaker_transcription", **HTTP_SERVICE}
     first = build(spec)
-    await speaker_transcripts(first, [[(1000, 500)]], sent_ms)
+    await speaker_transcripts(first, [[(1000, 500)]], [])
     replacement = build({**spec, "timeout_s": 30})
     replacement.adopt(first)
     payloads = await speaker_transcripts(
-        replacement, [[(-1000, 500)], [(1000, 500)]], sent_ms
+        replacement, [[(-1000, 500)], [(1000, 500)]], []
     )
     assert [payload["text"] for payload in payloads] == ["[S02] bravo", "[S01] alpha"]
 

@@ -225,7 +225,6 @@ The cascade composes independent speech recognition, language model and speech s
 | `qwen3-asr-qwen3-tts-vivian` | Qwen3-ASR-1.7B on 8002 | Qwen3.8-27B on 8000, thinking off | Qwen3-TTS-12Hz-1.7B-Base on 8005, cloning `voices/vivian.wav` with its transcript | 2, as above | Alignment worker on 8010 |
 | `qwen3-asr-qwen3-tts-vivian-dflash` | Qwen3-ASR-1.7B on 8002 | Qwen3.8-27B with DFlash on 8000, thinking off | As above | 2, as above | Alignment worker on 8010 |
 | `qwen3-asr-streaming-qwen3-tts-vivian` | Qwen3-ASR-1.7B on 8002 with `--enable-realtime`, a partial transcript every 1000 ms of speech | Qwen3.8-27B on 8000, thinking off | As above | 2, as above | Alignment worker on 8010 |
-| `moss-td-qwen3-tts-vivian` | MOSS-Transcribe-Diarize on 8002, a final transcript with speaker labels per utterance | Qwen3.8-27B on 8000, thinking off, told what the labels mean | As above | 2, as above | Alignment worker on 8010 |
 | `nemotron-qwen3-tts` | Nemotron 3.5 streaming ASR on 8001 | Qwen3-4B-Instruct-2507 on 8000 | Qwen3-TTS-12Hz-0.6B-Base on 8004, cloning `reference.wav` | 1 | Alignment worker on 8010; a recording at `reference.wav`, with `reference_text` set to its transcript |
 | `nemotron-stage-qwen3-tts` | Nemotron 3.5 ASR as the in-server `asr` stage on GPU 0 | Qwen3-4B-Instruct-2507 on 8000 | As above | 1 | As above |
 
@@ -1606,6 +1605,18 @@ Sends each finished utterance as a 16 kHz WAV to `<base_url>/audio/transcription
 | `speaker_similarity` | number from -1 to 1 | `0.3` | The lowest cosine similarity at which a voice takes a known label. Lower merges different speakers into one label; higher splits one speaker into several. |
 | `api_key_env` | string | `OPENAI_API_KEY` | As above. |
 | `timeout_s` | number > 0 | `120` | The timeout of each request. |
+
+To use it, replace the `asr` node of a profile and tell the language model what the labels mean in the `dialog` node's `system_prompt`. With `method: forced`, leave the aligner's `heard_asr_url` unset or point it at a recognizer without labels, since the words of this service's transcripts come after a label.
+
+```yaml
+  asr:
+    kind: speaker_transcription
+    inputs: [input, "vad:session"]
+    base_url: "http://127.0.0.1:8002/v1"
+    model: OpenMOSS-Team/MOSS-Transcribe-Diarize
+  dialog:
+    system_prompt: You are a helpful voice assistant talking with one or more people. Each line of a user message starts with the label of the person who said it, such as [S01], and a label names the same person for the whole conversation. Answer the person who spoke to you in one spoken sentence of at most 25 words, in the language they speak. Do not say the labels, and do not use markdown or emoji.
+```
 
 (running_transcript)=
 
