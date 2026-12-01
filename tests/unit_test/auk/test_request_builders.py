@@ -139,11 +139,13 @@ def test_reference_speech_requires_duration_or_transcript(context, reference):
         )
 
 
-def test_generate_preserves_raw_editing_instruction(context, reference):
+@pytest.mark.parametrize("name", ["AuK", "AuK-Flash"])
+def test_generate_preserves_raw_editing_instruction(context, reference, name):
     from sglang_omni.client.client import Client
     from sglang_omni.serve.openai_api import build_rollout_generate_request
     from sglang_omni.serve.protocol import RolloutGenerateRequest
 
+    context.name = name
     request = RolloutGenerateRequest(
         prompt="Remove the background noise.",
         metadata={"tts_params": {"ref_audio": reference}},

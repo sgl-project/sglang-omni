@@ -6,6 +6,7 @@ import pytest
 import torch
 import torch.nn.functional as F
 
+from sglang_omni.models.auk import constants as C
 from sglang_omni.models.auk.flow_matching import fuse_hidden_states, integrate
 
 
@@ -151,7 +152,24 @@ class ShapePadding:
 
 
 @pytest.mark.parametrize("count", [1, 3])
-def test_shape_padding_does_not_change_the_sampled_latents(monkeypatch, count):
+@pytest.mark.parametrize(
+    "sampling",
+    [
+        pytest.param(dict(steps=3, cfg_strength=2.0), id="base"),
+        pytest.param(
+            dict(
+                steps=C.FLASH_NFE,
+                cfg_strength=C.FLASH_CFG_STRENGTH,
+                sway_sampling_coef=None,
+                t_grid=C.FLASH_T_GRID,
+            ),
+            id="flash",
+        ),
+    ],
+)
+def test_shape_padding_does_not_change_the_sampled_latents(
+    monkeypatch, count, sampling
+):
     """Padded rows must reach the backbone and contribute nothing.
 
     The masks carry the real lengths and the rope positions are built from them,
@@ -200,7 +218,6 @@ def test_shape_padding_does_not_change_the_sampled_latents(monkeypatch, count):
 
     monkeypatch.setattr(type(flow.transformer), "forward", forward)
 
-    sampling = dict(steps=3, cfg_strength=2.0)
     expected = flow.sample_batch(items, **sampling)
     assert set(allow_npu_fused_attention) == {True}
     unpadded = set(widths)
