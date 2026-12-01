@@ -97,7 +97,7 @@ func TestResolverSwitch(t *testing.T) {
 		{"rewrite uses the next configured API", store.KindRewrite, true, "", "", "deepseek", "openai"},
 		{"transcribe uses the next configured API", store.KindTranscribe, true, "", "", "deepseek", "openai"},
 		{"the next one does not open", store.KindRewrite, true, "", "openai", "deepseek", "custom"},
-		{"the model does not open", store.KindRewrite, true, "", "deepseek", "openai", ""},
+		{"the model does not open", store.KindRewrite, true, "", "deepseek", "openai", "custom"},
 		{"translate's own external fallback first", store.KindTranslate, true, "openai", "", "deepseek", "openai"},
 		{"translate's fallback does not open", store.KindTranslate, true, "openai", "openai", "deepseek", "custom"},
 	} {

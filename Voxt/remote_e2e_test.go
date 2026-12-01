@@ -381,12 +381,13 @@ func TestDragFallbackOrder(t *testing.T) {
 	}
 	from, to := row("m3"), row("m1")
 	x, y := from.X+from.W/2, from.Y+from.H/2
+	top := to.Y - (from.Y-to.Y)/4 // the top half of the first row: its model line is the row's lower half
 	tt.Press(x, y)
 	for step := float32(1); step <= 8; step++ {
-		tt.Move(x, y+(to.Y+2-y)*step/8)
+		tt.Move(x, y+(top-y)*step/8)
 		frames(tt)
 	}
-	tt.Release(x, to.Y+2)
+	tt.Release(x, top)
 	frames(tt)
 	if got := a.lib.settings.Get().Models.LLMOrder; !slices.Equal(got, []string{"custom-3", llm.Custom, "custom-2"}) {
 		t.Fatalf("order after the drag %q", got)
