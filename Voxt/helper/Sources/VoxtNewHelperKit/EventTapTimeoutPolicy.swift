@@ -51,7 +51,8 @@ public struct EventTapTimeoutPolicy: Sendable {
         if !byTimeout {
             return .reenableNow
         }
-        if windowStartMs == 0 || nowMs - windowStartMs > windowMs {
+        // Zero is a valid nowMs, so the count, not windowStartMs, says a window started.
+        if consecutiveTimeouts == 0 || nowMs - windowStartMs > windowMs {
             windowStartMs = nowMs
             consecutiveTimeouts = 0
         }

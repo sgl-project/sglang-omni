@@ -252,26 +252,33 @@ final class HotkeyTap: @unchecked Sendable {
     /// Creates the real event tap; tests replace it to run without one.
     var installTap: (() -> Void)?
 
+    /// The tap callback's disable branch, split out so tests drive it.
+    @discardableResult
+    func handleTapDisabled(_ type: CGEventType, nowMs: Double) -> EventTapTimeoutAction {
+        let byTimeout = type == .tapDisabledByTimeout
+        let action: EventTapTimeoutAction = lock.withLock {
+            disabledByTimeout += 1
+            recognizer.reset()
+            return timeoutPolicy.decide(nowMs: nowMs, byTimeout: byTimeout)
+        }
+        switch action {
+        case .reenableNow:
+            lock.withLock { if let tap { CGEvent.tapEnable(tap: tap, enable: true) } }
+            log("event tap was disabled (\(type.rawValue)); enabled again")
+        case .reenableAfter(let ms):
+            scheduleReenable(afterMs: ms)
+            log("event tap was disabled (\(type.rawValue)); enabling again in \(Int(ms)) ms")
+        case .giveUp:
+            giveUpAfterTimeouts()
+        }
+        return action
+    }
+
     /// The tap callback: true swallows the event.
     private func handle(_ type: CGEventType, _ event: CGEvent) -> Bool {
         let start = monotonicMs()
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-            let byTimeout = type == .tapDisabledByTimeout
-            let action: EventTapTimeoutAction = lock.withLock {
-                disabledByTimeout += 1
-                recognizer.reset()
-                return timeoutPolicy.decide(nowMs: start, byTimeout: byTimeout)
-            }
-            switch action {
-            case .reenableNow:
-                lock.withLock { if let tap { CGEvent.tapEnable(tap: tap, enable: true) } }
-                log("event tap was disabled (\(type.rawValue)); enabled again")
-            case .reenableAfter(let ms):
-                scheduleReenable(afterMs: ms)
-                log("event tap was disabled (\(type.rawValue)); enabling again in \(Int(ms)) ms")
-            case .giveUp:
-                giveUpAfterTimeouts()
-            }
+            handleTapDisabled(type, nowMs: start)
             return false
         }
         let injected = InjectedEvent.isOurs(event.getIntegerValueField(.eventSourceUserData))
