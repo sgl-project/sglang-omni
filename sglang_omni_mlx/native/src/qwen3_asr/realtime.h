@@ -61,14 +61,20 @@ struct FinalReuse {
   std::optional<FinalPreviewGuess> shadow_guess = std::nullopt;
   // Set for a piece of the recording, whose reuse is taken later.
   std::optional<RecordingPiece> piece = std::nullopt;
+  // Set when pieces moved the Final's start and a shadow ran from there: the
+  // session's preview of the whole recording, which goes on after the
+  // shadow's text.
+  std::optional<FinalPreviewGuess> recording_preview = std::nullopt;
 };
 
 // The guesses of a Final from a shadow Final's tokens and a preview's: the
 // shadow's but its last few, which the audio after it may change, then the
 // preview's after where those end; the shadow's alone when the preview has
-// no such place.
+// no such place. A preview that starts before the shadow, as pieces moved
+// its start, goes on only after it.
 std::vector<int> MergedGuesses(const std::vector<int> &shadow_ids,
-                               const std::vector<int> &preview_ids);
+                               const std::vector<int> &preview_ids,
+                               bool preview_starts_before);
 
 // A request came: shadow Finals neither start nor queue for a while, so none
 // runs ahead of it on the worker.
@@ -136,6 +142,9 @@ private:
     return buffer_start_sample_ + static_cast<long>(samples_.size());
   }
   long LockedEndSample();
+  // The committed segments' texts and the open one's, joined (mutex_ held,
+  // with a segment open).
+  std::string PreviewText() const;
   std::vector<float> SegmentSamples(const Segment &segment,
                                     long end_sample) const;
   // note (chenye): Builds refresh or final options through end_sample and
