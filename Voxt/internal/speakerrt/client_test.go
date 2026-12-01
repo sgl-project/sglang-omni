@@ -98,3 +98,20 @@ func TestClientFramesAndCancellation(t *testing.T) {
 		})
 	}
 }
+
+// One slow answer must not end the labels while the meeting's queue still
+// holds its audio (30 s, internal/meeting's speakerQueueBytes).
+func TestClientDefaultRequestTimeout(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream, err := (Model{Binary: exe, Dir: "test-peer:normal"}).Open(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { stream.Close() })
+	if got := stream.(*client).timeout; got != requestTimeout || got < 5*time.Second || got >= 30*time.Second {
+		t.Fatalf("default request timeout %v", got)
+	}
+}

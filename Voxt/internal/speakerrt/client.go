@@ -16,6 +16,11 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/speaker"
 )
 
+// requestTimeout finds a stuck process. A failed request ends the meeting's
+// labels, so it is well over a busy Mac's slowest answer (about 0.6 s
+// measured) and under the 30 seconds of audio the meeting queues meanwhile.
+const requestTimeout = 10 * time.Second
+
 // Model is a verified model directory and the packaged inference executable.
 type Model struct {
 	Binary, Dir                  string
@@ -64,7 +69,7 @@ func (m Model) Open(ctx context.Context) (speaker.Stream, error) {
 	}
 	c := &client{cmd: cmd, in: in, reader: bufio.NewScanner(out), done: make(chan struct{}), timeout: m.RequestTimeout}
 	if c.timeout <= 0 {
-		c.timeout = 2 * time.Second
+		c.timeout = requestTimeout
 	}
 	c.reader.Buffer(make([]byte, 4096), 128*1024)
 	go func() {
