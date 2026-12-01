@@ -32,6 +32,11 @@ sgl-omni serve \
   --port 8000
 ```
 
+On CUDA, `tts_generation` launches each decode step before it finishes the host work of the previous one (one-step decode lookahead).
+To run synchronous decode instead, add `--tts_generation.factory.enable_async_decode false`.
+`--tts_generation.factory.async_prefill true` also overlaps prefill steps; it is off by default because it measured within noise of decode lookahead alone.
+On other devices decode stays synchronous unless `enable_async_decode` is set to `true`.
+
 ## Synthesizing Speech
 
 ### Preset Voice
