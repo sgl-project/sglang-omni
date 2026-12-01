@@ -135,7 +135,8 @@ update() {
   check "the bundle on disk says $want" test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")" = "$want"
   check "the old app sees the update" test "$(jq -r '"\(.diskVersion) \(.stale)"' "$r")" = "$want true"
   check "its signature verifies (deep, strict)" codesign --verify --deep --strict "$app"
-  check "nothing left next to the app" test -z "$(find "$WORK/inst-$channel" -maxdepth 1 -name '.Voxt.app.*' -print)"
+  # The old app's bundle stays until its next launch (MyGo patch 0024); a beta from before the patch keeps none.
+  check "nothing left next to the app but its old bundle" test -z "$(find "$WORK/inst-$channel" -maxdepth 1 -name '.Voxt.app.*' ! -name '.Voxt.app.old-*' -print)"
 }
 [[ -n "$FROM" ]] || update stable off
 update beta on
