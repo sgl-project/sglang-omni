@@ -563,7 +563,7 @@ func TestMacHelperCaptureFile(t *testing.T) {
 		p := params
 		p.MaxSeconds = 1
 		c := record(t, h, "mt-max", p, 0, 0)
-		if c.err != nil || c.result.Reason != proto.CaptureMaxSeconds || math.Abs(c.result.Seconds-1) > 0.15 {
+		if c.err != nil || c.result.Reason != proto.CaptureMaxSeconds || c.result.Samples != 16000 || c.result.Seconds != 1 {
 			t.Errorf("maxSeconds: %+v %v", c.result, c.err)
 		}
 		c.checkFrames(t)
