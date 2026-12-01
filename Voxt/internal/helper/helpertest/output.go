@@ -9,7 +9,7 @@ package helpertest
 // the journals of helpers that are gone. Tests use both in process
 // (internal/outmute), and the fake helper process serves them, with the
 // system kept in a file (out=PATH) so that it outlives a crash.
-// output.playing answers that another app plays sound with the option
+// output.playing answers that another app is in a call with the option
 // out-playing, else that none does.
 
 import (

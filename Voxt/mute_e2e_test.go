@@ -150,22 +150,27 @@ func TestSessionMuteHelperCrash(t *testing.T) {
 	}
 }
 
-// TestSessionPointsToMeetings: Transcribe starting while another app plays
-// sound says in the pill that Meetings records calls; not when none does,
-// not for Translate, and not while Meetings already records.
+// TestSessionPointsToMeetings: Transcribe starting while another app is in
+// a call says in the pill that Meetings records calls; not when none is,
+// not for Translate, not while Meetings already records, and not when
+// Meetings is hidden.
 func TestSessionPointsToMeetings(t *testing.T) {
 	for _, tc := range []struct {
-		name, opts, binding string
-		meeting, want       bool
+		name, opts, binding   string
+		meeting, hidden, want bool
 	}{
 		{name: "transcribe, another app playing", opts: "out-playing", binding: "transcribe/0", want: true},
 		{name: "transcribe, quiet", binding: "transcribe/0"},
 		{name: "translate, another app playing", opts: "out-playing", binding: "translate/0"},
 		{name: "transcribe, older helper", opts: "out-playing,no-output", binding: "transcribe/0"},
 		{name: "transcribe, meeting recording", opts: "out-playing", binding: "transcribe/0", meeting: true},
+		{name: "transcribe, Meetings hidden", opts: "out-playing", binding: "transcribe/0", hidden: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			set, svc, _ := fileSetup(t, "hello there", &fakeChat{text: "Hello there."})
+			if tc.hidden {
+				set = func(s *settings.Settings) { s.Features.Hidden = []string{settings.HideMeetings} }
+			}
 			opts := script(t, hotkeyLine(0, tc.binding, proto.PhaseTrigger), hotkeyLine(800, tc.binding, proto.PhaseTrigger))
 			if tc.opts != "" {
 				opts = tc.opts + "," + opts
