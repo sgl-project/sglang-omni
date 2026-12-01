@@ -20,6 +20,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **The microphone starts sooner from the second recording on, and stays off in between**: after a recording stops, Voxt keeps its audio engine built and prepared, without opening the microphone, so the next recording on the same input gives its first sound in about 0.28 s instead of 0.4 s. The microphone and its indicator are off between recordings, as before.
 
 ### Fixed
+- **VoiceOver can tell the answer card's resize handles apart** (#4801): each edge and corner now has its own direction-specific accessibility label.
 - **No session number on the recording bar for Transcribe or Translate with their card off** (Wall 147, Wall 159): those runs only type into the app, so they no longer show "Session 2" or title the session.
 - **Transcribe in another app leaves the Rewrite card open** (Wall 158): the card closed when it had no answer yet. A session whose card was a transcription also lost its card and title after a restart.
 - **Typing c or r in other apps works while an answer card is open** (#4798): the card's c (copy) and r (replace) keys now work only with the pointer over the card.
@@ -47,6 +48,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **从第二次录音起麦克风启动更快，两次录音之间仍然关着**：录音停止后，Voxt 把录音引擎建好、准备好，但不打开麦克风；同一个输入的下一次录音约 0.28 秒出声，以前约 0.4 秒。两次录音之间麦克风和它的指示灯照旧是关的。
 
 #### 修复
+- **VoiceOver 可以区分答案卡片的八个调整大小控制**（#4801）：四条边和四个角各有带方向的辅助功能标签。
 - **卡片关着的转录、翻译不在录音条上标会话序号**（许愿墙 147、159）：它们只往 App 里打字，不再显示「会话 2」，也不给会话起标题。
 - **在别的 App 里转录不再关掉改写卡片**（许愿墙 158）：之前卡片还没有回答时会被关掉。卡片是转录结果的会话，重启后也不再丢掉卡片和标题。
 - **拖动转录预览时不再跳回去**（#4701）：边说边拖时，每来一批新字，预览会朝拖动开始的位置跳一下；拖到屏幕边缘，还没松手就被拉回来。现在它在拖到的位置上变大；拖出屏幕边缘的，松手后才回到屏幕内。

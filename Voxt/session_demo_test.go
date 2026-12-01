@@ -201,7 +201,22 @@ func sessionDemoActionCases() []sessionDemoActionCase {
 			}
 		}},
 		{name: "resize from an edge", fixture: "en/card-short", methods: []string{"resizeCard", "endCardResize"}, check: func(t *testing.T, host *meetingDemoHost, tester *ui.Tester) {
-			edge, ok := tester.Find("Resize the card")
+			labels := []string{
+				"Resize the card from the left edge",
+				"Resize the card from the right edge",
+				"Resize the card from the top edge",
+				"Resize the card from the bottom edge",
+				"Resize the card from the top-left corner",
+				"Resize the card from the bottom-right corner",
+				"Resize the card from the top-right corner",
+				"Resize the card from the bottom-left corner",
+			}
+			for _, label := range labels {
+				if _, ok := tester.Find(label); !ok {
+					t.Fatalf("no %q resize handle in %q", label, tester.AccessLabels())
+				}
+			}
+			edge, ok := tester.Find(labels[0])
 			if !ok {
 				t.Fatalf("no resize handle in %q", tester.AccessLabels())
 			}

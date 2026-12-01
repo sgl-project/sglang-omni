@@ -60,9 +60,19 @@ var cardResizeHandles = [...]struct {
 }
 
 func cardResizeEdges(context *ui.Context, resize func(edges uint8, dx, dy float32), end func(), resizing *bool) {
+	labels := [...]string{
+		i18n.T("Resize the card from the left edge"),
+		i18n.T("Resize the card from the right edge"),
+		i18n.T("Resize the card from the top edge"),
+		i18n.T("Resize the card from the bottom edge"),
+		i18n.T("Resize the card from the top-left corner"),
+		i18n.T("Resize the card from the bottom-right corner"),
+		i18n.T("Resize the card from the top-right corner"),
+		i18n.T("Resize the card from the bottom-left corner"),
+	}
 	held := false
 	for index, handle := range cardResizeHandles {
-		box := ui.Box(context.Key("ov-card-resize").Key(index)).Absolute().Cursor(handle.cursor).Label(i18n.T("Resize the card"))
+		box := ui.Box(context.Key("ov-card-resize").Key(index)).Absolute().Cursor(handle.cursor).Label(labels[index])
 		horizontal, vertical := handle.edges&(cardEdgeLeft|cardEdgeRight) != 0, handle.edges&(cardEdgeTop|cardEdgeBottom) != 0
 		switch {
 		case horizontal && vertical:
