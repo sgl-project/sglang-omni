@@ -173,7 +173,7 @@ test("with a jpeg_frame port, a reply's audio waits for the reply's first frame 
   const video = { modality: "video", format: "jpeg_frame", params: { fps: 25, follows_replies: true, reply_media_wait_ms: 1000, width: 512, height: 512 } };
   const app = createApp({ instructions: "", outputModalities: ["audio"], extension: {}, turnDetection: null });
   const { socket } = await firstSessionUpdate(app);
-  socket.receive({ type: "session.updated", session: { sglang: { granted: { input_audio_format: { rate: 16000 }, output_audio_format: { rate: 24000 } }, plugin_output_ports: [video] } } });
+  socket.receive({ type: "session.updated", session: { sglang: { granted: { input_audio_format: { rate: 16000 }, output_audio_format: { rate: 24000 }, plugin_output_ports: [video] } } } });
   socket.receive({ type: "response.created", response: { id: "resp_1" } });
   socket.receive({ type: "response.output_audio.delta", response_id: "resp_1", item_id: "item_1", delta: Buffer.alloc(480).toString("base64") });
   const jpeg = Buffer.from("jpeg").toString("base64");

@@ -309,7 +309,7 @@ async def realtime(url: str, stream, record: Record, settle_s: float) -> None:
                     ]["rate"]
                     ports = [
                         port
-                        for port in event["session"]["sglang"].get(
+                        for port in event["session"]["sglang"]["granted"].get(
                             "plugin_output_ports", []
                         )
                         if port["format"] == JPEG_FRAME
