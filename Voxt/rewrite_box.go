@@ -68,8 +68,7 @@ type rewriteBox struct {
 	// session is the recording session's id ("" when it ended); sending
 	// a resend's after a failure.
 	session, sending string
-	// typedFollowUp marks a session that cleared the editor when its
-	// typed follow-up started, so boxKeep keeps only edits after that.
+	// typedFollowUp keeps only edits made after a typed follow-up starts.
 	typedFollowUp bool
 	// selection is the text selected when the shortcut fired (the
 	// session reads it; the box shows it).
@@ -393,9 +392,8 @@ func (a *app) boxEnded(s session.Snapshot) {
 			a.dropBox() // inserted, or nothing to show
 		}
 	case session.Failed:
-		// Nothing of the box's is dropped: it comes back with the
-		// error, the text and the pictures kept, the instruction ready
-		// for Enter. A model failure replaces an informational skip notice.
+		// A failed send keeps the card's content for a retry. A model failure
+		// replaces an informational skip notice.
 		if a.box.err == "" || s.Problem != nil && s.Problem.Code == session.ProblemLLM {
 			a.box.err, _, _ = sessionProblemText(s.Problem)
 		}
@@ -406,6 +404,9 @@ func (a *app) boxEnded(s session.Snapshot) {
 		}
 		if s.Selection != "" {
 			a.box.selection = s.Selection
+		}
+		if a.box.typedFollowUp {
+			a.box.text, a.box.textSegments, a.box.instruction = a.box.instruction+a.boxTextContent(), nil, "" // Retry the visible draft, not a hidden instruction.
 		}
 		a.box.shown = true
 	default: // cancelled: as Esc always did; a follow-up's leaves the answer
