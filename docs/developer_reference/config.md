@@ -119,8 +119,10 @@ the entry. `sgl-omni serve` adds a default-on entry's draft after every
 source is merged, so the model path and TP size that launch decide it: only
 for that entry's model path, with or without an `@<revision>` pin, or a
 Hugging Face cache snapshot of it, only on CUDA, and only to a stage with
-`tp_size` 1 that sets neither `disable_speculative_decoding` nor a
-`speculative_algorithm` other than the entry's. Like the TP derivation, it
+`tp_size` 1, or at most the entry's `max_default_on_tp_size`, that sets neither `disable_speculative_decoding`,
+`enable_mixed_chunk` nor a `speculative_algorithm` other than the entry's. An entry with
+`max_default_on_running_requests` goes only to a stage whose
+`max_running_requests` is set and at most that. Like the TP derivation, it
 fills only the `speculative_*` keys no source set.
 `sgl-omni config resolve` shows these keys and the engine block as written,
 and the pinned revision is added when the stage's server args are built.
@@ -193,6 +195,32 @@ flag left; a dotted per-stage spelling overrides it without being a conflict.
 with the same arguments would use (`--show config|diff|provenance`), and
 `sgl-omni config explain PATH` names the source that set a value and what it
 overrode. Both run the same merge as `serve`.
+
+## Metrics
+
+`engine.enable_metrics: true` on an SGLang engine stage makes `sgl-omni serve`
+export that stage's scheduler metrics in Prometheus format at `/metrics`. To
+turn it on for every engine stage:
+
+```yaml
+shared:
+  - select:
+      engine: true
+    engine:
+      enable_metrics: true
+```
+
+or per stage, `--thinker.engine.enable_metrics true`. Each series carries a
+`stage` label with the stage name, besides SGLang's `model_name` and rank
+labels, so two stages of one model stay apart. The launch adds it whether it
+starts from `sgl-omni serve` or `launch_server`, other `extra_metric_labels`
+are kept but cannot replace `stage`, and `sgl-omni config resolve` shows it.
+With a speculative draft, `sglang:spec_accept_length` is the mean number of
+tokens each verify step keeps and `sglang:spec_accept_rate` the share of
+proposed draft tokens accepted. SGLang updates these gauges each time it logs
+decode stats (every 40 decode steps by default), so a falling acceptance
+length shows a draft that has stopped paying off on the traffic it serves.
+Without `enable_metrics` on any stage, `/metrics` is not served.
 
 ## `StageConfig` Reference
 
