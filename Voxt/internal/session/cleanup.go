@@ -87,7 +87,6 @@ func (r *run) ordinaryTranscribe() bool {
 func (r *run) transcribe(text string) {
 	result := text
 	var problem *Problem
-	composed := false // the language model's text is the result
 	cleanupEnabled := r.transcribeCleanup()
 	cleanupRequested := cleanupEnabled && r.svc.LLM != nil
 	readinessOutcome := LLMAvailable
@@ -219,15 +218,10 @@ func (r *run) transcribe(text string) {
 			r.finish(Done, &Problem{Code: ProblemNoSpeech}, "", finishOpts{})
 			return
 		default:
-			composed = true
 			r.logf("info", "composed %s in %v", r.logText(result), llmTime.Round(time.Millisecond))
 		}
 	}
-	expanded := r.expandSnippets(text, result)
-	if composed && expanded != result {
-		expanded = r.fitSnippets(expanded)
-	}
-	r.finish(Done, problem, expanded, r.transcribeOpts())
+	r.finish(Done, problem, r.expandSnippets(text, result), r.transcribeOpts())
 }
 
 // transcribeOpts are how a Transcribe result is delivered.
@@ -256,6 +250,12 @@ func (r *run) cleanTranscribe(text string, request cleanupRequest) cleanupOutput
 			return cleanupOutput{text: text, completedAt: r.now(), generation: request.generation}
 		}
 		if !r.useFallback(output.err) {
+			if output.err == nil {
+				output.text = r.fitSnippets(text, output.text) // while the clean-up may still go on
+				if r.rethink.Load() {
+					continue
+				}
+			}
 			output.generation = request.generation
 			return output
 		}

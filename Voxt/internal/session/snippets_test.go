@@ -157,7 +157,7 @@ func TestSnippetsChangeNothingElse(t *testing.T) {
 // TestSnippetsFittedToTheirSentence (wall 162): a snippet placed inside a
 // longer dictation goes through the clean-up once more, its text in place,
 // so the layout around it fits; an answer that changed the snippet is not
-// used.
+// used, one that only made its line break a comma is.
 func TestSnippetsFittedToTheirSentence(t *testing.T) {
 	for _, c := range []struct{ name, second, result string }{
 		{"fitted", "Send it to ruiling@example.com please.", "Send it to ruiling@example.com please."},
@@ -179,5 +179,18 @@ func TestSnippetsFittedToTheirSentence(t *testing.T) {
 				t.Fatalf("second request %q", got)
 			}
 		})
+	}
+	// An address on two lines goes inline, its line break a comma.
+	address := func(c *Config, _ *settings.Settings) {
+		c.Snippets = func(context.Context) ([]snippet.Snippet, error) {
+			return []snippet.Snippet{{ID: "3", Trigger: "my address", Text: "1 Main Street\nZIP 100080"}}, nil
+		}
+	}
+	const inline = "Mail it to 1 Main Street, ZIP 100080, please."
+	model := &fakeLLM{texts: []string{"Mail it to ⟦my address⟧, please.", inline}}
+	h := newHarness(t, &fakeFile{text: "mail it to my address please"}, model, address)
+	h.speak(h.start(), 5)
+	if end := h.rec.wait(t); end.State != Done || end.Result != inline {
+		t.Fatalf("%s: result %q, want %q", end.State, end.Result, inline)
 	}
 }

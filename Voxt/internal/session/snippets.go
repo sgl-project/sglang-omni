@@ -2,6 +2,7 @@ package session
 
 import (
 	"strings"
+	"unicode"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/compose"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/snippet"
@@ -40,23 +41,37 @@ func (r *run) expandSnippets(text, result string) string {
 	return expanded
 }
 
-// fitSnippets cleans up a result once more after its snippets came in
+// fitSnippets is a Transcribe's clean-up (result, of text) with its
+// snippets in, cleaned up once more when one came in inside longer text
 // (wall 162): the first clean-up saw only their triggers, so the layout
 // around a snippet (a line break before an address, the punctuation after
 // it) never fitted its text. The second result is kept only when every
-// snippet's text is in it unchanged, apart from spaces and line breaks;
-// otherwise, or when the request fails, the first stays.
-func (r *run) fitSnippets(expanded string) string {
+// snippet's text is in it unchanged, apart from spaces, line breaks and
+// the commas or semicolons they became;
+// otherwise, or when the request fails, the first stays. It runs in the
+// clean-up worker, under the clean-up's deadlines and Skip.
+func (r *run) fitSnippets(text, result string) string {
+	expanded := r.expandSnippets(text, result)
+	if expanded == result {
+		return result
+	}
 	fitted, _, err := r.cleanUp(expanded, nil)
 	fitted = r.expandSnippets(expanded, fitted) // a snippet's text may hold another trigger
 	if err != nil || strings.TrimSpace(fitted) == "" {
 		r.logf("warning", "snippets stay as placed: %v", err)
 		return expanded
 	}
-	squash := func(s string) string { return strings.Join(strings.Fields(s), "") }
+	squash := func(s string) string { // a line break in the sentence may become a comma
+		return strings.Map(func(c rune) rune {
+			if unicode.IsSpace(c) || strings.ContainsRune(",，;；、", c) {
+				return -1
+			}
+			return c
+		}, s)
+	}
 	for _, s := range r.snippets {
 		if strings.Contains(squash(expanded), squash(s.Text)) && !strings.Contains(squash(fitted), squash(s.Text)) {
-			r.logf("warning", "snippets stay as placed: the second clean-up changed one")
+			r.logf("warning", "snippets stay as placed: the second clean-up changed one: %s", r.logText(fitted))
 			return expanded
 		}
 	}
