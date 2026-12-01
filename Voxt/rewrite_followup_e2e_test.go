@@ -34,7 +34,7 @@ func rewriteSelecting(t *testing.T, chat *fakeChat, first, said string) (*sessio
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "selection")
 	selectNow(t, path, first)
-	a, tr := rewriteOnce(t, helpertest.Opt("selection-file", path)+",", chat, said)
+	a, tr := rewriteOnce(t, helpertest.Opt("selection-file", path)+","+helpertest.Opt("selection-log", path+".log")+",", chat, said)
 	if !a.answer.open || a.answer.input.Selection != first {
 		t.Fatalf("end %+v card %+v", a.sess, a.answer)
 	}

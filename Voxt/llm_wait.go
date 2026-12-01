@@ -12,6 +12,7 @@ import (
 // compatible with the existing modelsState embedding and tests.
 type llmWaitLocalUI struct {
 	llmWaitSel, llmWaitFor string
+	order                  ui.ListState // the fallback order's rows, dragged to reorder
 }
 
 func remoteOptionTitles(options []remoteOptionViewState) []string {

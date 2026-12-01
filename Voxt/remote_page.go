@@ -9,6 +9,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/icons"
+	"strconv"
 )
 
 // remoteSettingsView is the Language models section in Settings
@@ -25,11 +26,12 @@ func remoteSettingsView(c *ui.Context, state *remoteViewState, actions remoteAct
 	caption(c, i18n.T("Voxt sends the language model the recognised or selected text, never your audio."))
 	llmWaitView(c, &state.Wait, actions, local.wait)
 	on := state.Switch
-	settingRow(c, "llm-switch", i18n.T("Switch models when one fails"), i18n.T("When a feature's language model does not answer, Voxt asks the next language model you set up in this page's order, once, even one you chose for another feature. Translate asks its own fallback model first. The fallback provider, including an external API, receives the same request. A used-up plan does not switch."), func() {
+	settingRow(c, "llm-switch", i18n.T("Switch models when one fails"), i18n.T("When a feature's language model fails or does not answer, Voxt asks the other language models in the order below, one after another, until one answers. Translate asks its own fallback model first. Each model asked, an external API too, receives the same request. A used-up plan does not switch."), func() {
 		if ui.Switch(c.Key("llm-switch-switch"), &on).Label(i18n.T("Switch models when one fails")).Changed() {
 			actions.setLLMSwitch(on)
 		}
 	})
+	llmOrderList(c, state.Order, actions, &local.wait.order)
 	remoteProviderCards(c, &state.Cards, actions, width)
 	if ui.Button(c.Key("remote-debug"), i18n.T("Try prompts on a model…")).AlignSelf(ui.Start).Clicked() {
 		actions.openLLMDebug()
@@ -63,6 +65,10 @@ func remoteProviderCards(c *ui.Context, state *remoteCardsViewState, actions rem
 				remoteProviderCard(c, card, actions, cardWidth)
 			}
 		})
+	}
+	if state.AddCustom && ui.Button(c.Key("remote-add-custom"), i18n.T("Add another custom service")).AlignSelf(ui.Start).
+		Tooltip(i18n.T("Another OpenAI-compatible server, with its own address, model and key")).Clicked() {
+		actions.addCustomProvider()
 	}
 }
 
@@ -193,4 +199,59 @@ func remoteTestStatus(c *ui.Context, state remoteTestViewState, long bool) {
 		statusMark(c, icons.CloseCircle, colors.Danger, text).Shrink(1).Tooltip(tooltip)
 		infoTip(c, tooltip).Shrink(0)
 	}
+}
+
+// llmOrderList lists the language models in the order Switch models when
+// one fails tries them, each with buttons to move it up or down.
+// orderArrow is an up or down button of the order list, or an empty box
+// of its size at the end where the model cannot move that way.
+func orderArrow(c *ui.Context, on bool, key string, ic icons.Icon, tip string, move func()) {
+	t := c.Theme()
+	if !on {
+		ui.Box(c).Size(px(t, 24), px(t, 24)).Shrink(0)
+	} else if iconButtonSized(c.Key(key), ic, tip, 24, 14).Shrink(0).Clicked() {
+		move()
+	}
+}
+
+func llmOrderList(c *ui.Context, rows []remoteOrderRow, actions remoteWaitActions, list *ui.ListState) {
+	if len(rows) == 0 {
+		return
+	}
+	t := c.Theme()
+	caption(c, i18n.T("Order to try, from first to last. Drag a model, or use its arrows:"))
+	list.Label = func(i int) string { return rows[i].Name }
+	// A dragged row goes before row to (len(rows): the end), so from i it lands at to, or to-1 below it.
+	list.Reorder = func(dragged []int, to int) {
+		if len(dragged) == 1 {
+			i := dragged[0]
+			actions.moveLLM(rows[i].ID, to-i-min(1, max(0, to-i)))
+		}
+	}
+	k := tok(t)
+	rowH := px(t, 44)
+	// A hairline card; rows split by hairlines; the arrows keep their column when one is missing.
+	ui.Column(c.Key("llm-order-card")).Radius(px(t, radiusCard)).Border(1, k.Line).Clip().Children(func() {
+		ui.List(c.Key("llm-order"), list, len(rows)).Height(rowH * float32(len(rows))).
+			ItemKey(func(i int) any { return rows[i].ID }).Rows(func(r ui.ListRow) {
+			i, row := r.Index, rows[r.Index]
+			ui.Column(c.Key("llm-order-" + row.ID)).Height(rowH).Children(func() {
+				if i > 0 {
+					ui.Box(c).Height(1).Background(k.Line).Shrink(0)
+				}
+				ui.Row(c).Grow(1).Padding(0, px(t, sp2), 0, px(t, sp3)).Gap(px(t, sp2)).AlignItems(ui.Center).Children(func() {
+					ui.Icon(c, icons.SortVertical.Linear).Size(px(t, 14), px(t, 14)).TextColor(k.Text3).Shrink(0)
+					ui.Text(c, strconv.Itoa(i+1)).FontSize(px(t, fsCaption)).TextColor(k.Text3).Width(px(t, 14)).Shrink(0)
+					ui.Column(c).Grow(1).MinWidth(0).Children(func() {
+						ui.Text(c, row.Name).SingleLine().Ellipsis("…").MinWidth(0).Tooltip(row.Name)
+						if row.Model != "" {
+							truncText(c, row.Model).FontSize(px(t, fsCaption)).TextColor(k.Text3)
+						}
+					})
+					orderArrow(c, row.Up, "llm-order-up-"+row.ID, icons.AltArrowUp, i18n.T("Move %s up", row.Name), func() { actions.moveLLM(row.ID, -1) })
+					orderArrow(c, row.Down, "llm-order-down-"+row.ID, icons.AltArrowDown, i18n.T("Move %s down", row.Name), func() { actions.moveLLM(row.ID, 1) })
+				})
+			})
+		})
+	})
 }

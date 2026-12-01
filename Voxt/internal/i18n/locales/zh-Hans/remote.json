@@ -57,8 +57,9 @@
   "The saved key is removed when you save.": "保存时会移除已保存的密钥。",
   "Voxt sends the language model the recognised or selected text, never your audio.": "Voxt 只把识别出的文字或选中的文字发给语言模型，不发送音频。",
   "Wait for the language model": "等待语言模型",
-  "Switch models when one fails": "模型出错时换一个",
-  "When a feature's language model does not answer, Voxt asks the next language model you set up in this page's order, once, even one you chose for another feature. Translate asks its own fallback model first. The fallback provider, including an external API, receives the same request. A used-up plan does not switch.": "功能所用的语言模型没有回应时，Voxt 按本页顺序改问你设置的下一个语言模型，只换一次，即使它是你给别的功能选的。翻译先问自己设的备用模型。备用服务（包括外部 API）会收到同一份请求。套餐额度用完时不换。",
+  "Switch models when one fails": "模型出错时依次换用其他模型",
+  "When a feature's language model fails or does not answer, Voxt asks the other language models in the order below, one after another, until one answers. Translate asks its own fallback model first. Each model asked, an external API too, receives the same request. A used-up plan does not switch.": "功能用的语言模型出错或没有回应时，Voxt 按下面的顺序依次换用其他语言模型，直到有一个回应。翻译会先用它自己的备用模型。换到的每个模型都会收到同样的请求，外部 API 也一样。套餐用完时不会换。",
+  "Order to try, from first to last. Drag a model, or use its arrows:": "依次尝试的顺序（拖动模型，或用箭头调整）：",
   "Your recordings are sent to %s to be recognised.": "你的录音会发给 %s 识别。",
   "%s is not a number.": "%s 只能填数字。",
   "Budget tokens": "预算 Token 数",
@@ -150,5 +151,7 @@
   "%d minutes": "%d 分钟",
   "Optional. Added after the speech context in Settings → Speech models. You can use {{USER_MAIN_LANGUAGE}}, {{USER_OTHER_LANGUAGES}} and {{DICTIONARY_TERMS}}.": "可选，接在“设置 → 语音识别模型”里的“识别上下文”后面。可以用 {{USER_MAIN_LANGUAGE}}、{{USER_OTHER_LANGUAGES}}、{{DICTIONARY_TERMS}}。",
   "%d minute": "%d 分钟",
-  "60 minutes": "60 分钟"
+  "60 minutes": "60 分钟",
+  "Add another custom service": "再添加一个自定义服务",
+  "Another OpenAI-compatible server, with its own address, model and key": "另一个 OpenAI 兼容服务，有自己的地址、模型和 API Key"
 }

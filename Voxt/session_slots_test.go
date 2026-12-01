@@ -1,12 +1,15 @@
 package main
 
 import (
+	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/core"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
@@ -548,20 +551,22 @@ func TestSessionTitleOfAnswer(t *testing.T) {
 	}
 }
 
-// TestRewriteShortcutStartsANewSession (wall 144): with sessions on, a
-// Rewrite shortcut press in another app, not a follow-up, starts a new
-// session titled after its own instruction; the last one keeps its card.
-// It is no switch of the user's.
+// TestRewriteShortcutStartsANewSession (wall 144): with sessions on and
+// no card on screen, a Rewrite shortcut press starts a new session titled
+// after its own instruction; the last one keeps its conversation (wall
+// 164). It is no switch of the user's.
 func TestRewriteShortcutStartsANewSession(t *testing.T) {
 	chat := &fakeChat{texts: []string{"one", "two", "Haiku"}}
 	a, tr, _ := rewriteSelecting(t, chat, chatA, "summarize")
 	sessionsOn(a)
+	conv := a.answer.conv
+	a.closeAnswer()
 	rewriteSaid(t, a, tr, textEditApp, "write a haiku", "two")
 	if len(a.slots) != 2 || a.slot != a.slots[1].id || a.under.open {
 		t.Fatalf("sessions %d, current %d, card under %v", len(a.slots), a.slot, a.under.open)
 	}
-	if p := a.slots[0]; !p.answer.open || p.answer.text != "one" {
-		t.Fatalf("session 1 kept %+v", p.answer)
+	if p := a.slots[0]; conv == "" || p.conv != conv {
+		t.Fatalf("session 1 kept conversation %q, want %q", p.conv, conv)
 	}
 	a.pump("session 2's own title", func() bool { return a.slots[1].title == "Haiku" })
 	if s := a.prefs.Setup; s.SessionSwitchTotal != 0 {
@@ -569,19 +574,45 @@ func TestRewriteShortcutStartsANewSession(t *testing.T) {
 	}
 }
 
-// Wall 144 in the card's own app: with sessions on, the Rewrite shortcut
-// there starts a new session too; it used to follow the card up (#4013,
-// which still holds with sessions off).
-func TestRewriteShortcutInTheCardsAppStartsANewSession(t *testing.T) {
+// Wall 157: with sessions on, the Rewrite shortcut pressed again in the
+// app of the session's card goes on in that session; pressed in another
+// app it is a new session there, with that app's selection (wall 163).
+func TestRewriteShortcutWhileTheCardShows(t *testing.T) {
+	for _, inCardsApp := range []bool{true, false} {
+		t.Run("inCardsApp="+strconv.FormatBool(inCardsApp), func(t *testing.T) {
+			chat := &fakeChat{texts: []string{"one", "two"}}
+			a, tr, _ := rewriteSelecting(t, chat, chatA, "summarize")
+			sessionsOn(a)
+			first, app := a.slot, textEditApp
+			if inCardsApp {
+				app = a.answer.target
+			}
+			rewriteSaid(t, a, tr, app, "shorter", "two")
+			followedUp := len(a.slots) == 1 && a.slot == first && len(a.answer.turns) == 2
+			newSession := len(a.slots) == 2 && a.slot != first && len(a.answer.turns) == 1
+			if inCardsApp && !followedUp || !inCardsApp && !newSession {
+				t.Fatalf("sessions %d, current %d (was %d), turns %d", len(a.slots), a.slot, first, len(a.answer.turns))
+			}
+		})
+	}
+}
+
+// Wall 164: a session whose card was closed (Esc, Insert) still holds its
+// conversation: switching back shows it again from History.
+func TestSwitchBackToASessionWhoseCardWasClosed(t *testing.T) {
 	chat := &fakeChat{texts: []string{"one", "two", "Haiku"}}
 	a, tr, _ := rewriteSelecting(t, chat, chatA, "summarize")
 	sessionsOn(a)
-	rewriteSaid(t, a, tr, a.answer.target, "write a haiku", "two")
-	if len(a.slots) != 2 || a.slot != a.slots[1].id || len(a.answer.turns) != 1 {
-		t.Fatalf("sessions %d, current %d, turns %d", len(a.slots), a.slot, len(a.answer.turns))
+	first, conv := a.slot, a.answer.conv
+	a.closeAnswer()
+	rewriteSaid(t, a, tr, textEditApp, "write a haiku", "two")
+	if len(a.slots) != 2 || a.slot == first {
+		t.Fatalf("sessions %d, current %d", len(a.slots), a.slot)
 	}
-	if p := a.slots[0]; !p.answer.open || p.answer.text != "one" {
-		t.Fatalf("session 1 kept %+v", p.answer)
+	a.switchSession(first)
+	a.pump("session 1's card", func() bool { return a.answer.open && a.answer.text == "one" })
+	if a.answer.conv != conv || a.emptyCard || !a.boxHoldsCard(ovAnswer) {
+		t.Fatalf("back in session 1: conversation %q (want %q), empty card %v, in the Rewrite card %v", a.answer.conv, conv, a.emptyCard, a.boxHoldsCard(ovAnswer))
 	}
 }
 
@@ -595,5 +626,83 @@ func TestRewriteShortcutThatCannotStartKeepsTheSession(t *testing.T) {
 	tap(a, "rewrite/0", textEditApp)
 	if len(a.slots) != 1 || a.slot != a.slots[0].id || !a.answer.open || a.answer.text != "one" {
 		t.Fatalf("sessions %d, current %d, card open %v %q", len(a.slots), a.slot, a.answer.open, a.answer.text)
+	}
+}
+
+// The Rewrite shortcut opens a new session whose card records the
+// instruction; a click on the earlier session cancels that recording and
+// shows the earlier conversation in the Rewrite card. The earlier session
+// came back as an empty card waiting for an instruction.
+func TestSwitchBackFromARecordingRewriteShowsTheConversation(t *testing.T) {
+	for _, followedUp := range []bool{false, true} {
+		t.Run("followedUp="+strconv.FormatBool(followedUp), func(t *testing.T) {
+			chat := &fakeChat{texts: []string{"one", "two"}}
+			a, tr, _ := rewriteSelecting(t, chat, chatA, "summarize")
+			sessionsOn(a)
+			want := "one"
+			if followedUp { // the card's microphone, as in TestRewriteCardSpeakButton
+				tr.setText("shorter")
+				a.boxActions().speak()
+				a.pump("recording", func() bool { return a.sess.State == session.Recording && a.followUp == a.answer.id })
+				a.pump("audio", func() bool { return len(a.sess.Levels) >= 5 })
+				a.boxActions().send()
+				a.pump("the answer", func() bool { return a.sess.State.Ended() && a.answer.text == "two" })
+				want = "two"
+			}
+			first, turns := a.slot, len(a.answer.turns)
+			a.newSession()
+			startSaying(a, tr, "rewrite/0", textEditApp, "write a haiku")
+			recording := a.sess.ID
+			if len(a.slots) != 2 || a.slot == first || !a.box.open || a.box.session != recording {
+				t.Fatalf("new session: sessions %d, current %d, box open %v session %q", len(a.slots), a.slot, a.box.open, a.box.session)
+			}
+			a.switchSession(first)
+			a.pump("the cancel", func() bool { return a.sess.ID == recording && a.sess.State.Ended() })
+			if c := a.answer; a.slot != first || !c.open || c.text != want || len(c.turns) != turns {
+				t.Fatalf("back in session 1: current %d, card open %v text %q turns %d", a.slot, c.open, c.text, len(c.turns))
+			}
+			if !a.boxHoldsCard(ovAnswer) || a.boxIdle() {
+				t.Fatalf("back in session 1: the Rewrite card holds the answer %v, idle %v", a.boxHoldsCard(ovAnswer), a.boxIdle())
+			}
+		})
+	}
+}
+
+// The same in the user's order: the session switched back to was itself
+// opened by the Rewrite shortcut with sessions on, and followed up by the
+// dictation shortcut in the card.
+func TestSwitchBackToAShortcutSessionShowsTheConversation(t *testing.T) {
+	chat := &fakeChat{texts: []string{"one", "two", "three"}}
+	a, tr, _ := rewriteSelecting(t, chat, chatA, "summarize")
+	sessionsOn(a)
+	a.newSession()
+	rewriteSaid(t, a, tr, textEditApp, "write a haiku", "two")
+	second := a.slot
+	self := proto.App{Name: "VoxtNew", BundleID: selfBundleID}
+	startSaying(a, tr, "transcribe/0", self, "shorter")
+	if a.followUp != a.answer.id {
+		t.Fatalf("the dictation shortcut in the card did not follow up: followUp %q, card %q", a.followUp, a.answer.id)
+	}
+	tap(a, "transcribe/0", self)
+	a.pump("the follow-up", func() bool { return a.sess.State.Ended() && a.answer.text == "three" })
+	turns := len(a.answer.turns)
+	a.newSession()
+	startSaying(a, tr, "rewrite/0", textEditApp, "translate it")
+	recording, third := a.sess.ID, a.slot
+	if len(a.slots) != 3 || a.slot == second || a.box.session != recording {
+		t.Fatalf("new session: sessions %d, current %d, box session %q", len(a.slots), a.slot, a.box.session)
+	}
+	a.switchSession(second)
+	a.pump("the cancel", func() bool { return a.sess.ID == recording && a.sess.State.Ended() })
+	if c := a.answer; a.slot != second || !c.open || c.text != "three" || len(c.turns) != turns {
+		t.Fatalf("back in session 2: current %d, card open %v text %q turns %d", a.slot, c.open, c.text, len(c.turns))
+	}
+	if !a.boxHoldsCard(ovAnswer) || a.boxIdle() {
+		t.Fatalf("back in session 2: the Rewrite card holds the answer %v, idle %v", a.boxHoldsCard(ovAnswer), a.boxIdle())
+	}
+	// The log says what each side of the switch held.
+	want := fmt.Sprintf("session %d → %d: left no card, shows a rewrite card of %d turns, Rewrite card open true idle false", third, second, turns)
+	if !slices.ContainsFunc(a.logs.Tail(50, sessionSource), func(e core.LogEntry) bool { return e.Message == want }) {
+		t.Fatalf("no log line %q", want)
 	}
 }

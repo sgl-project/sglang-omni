@@ -10,6 +10,7 @@ package main
 // An answer that was still being written is not resumed.
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"slices"
@@ -56,7 +57,7 @@ func (a *app) keepSessions() {
 			if p.id == a.slot && (a.answer.open || !answer.open) {
 				answer, under = a.answer, a.under
 			}
-			saved.Sessions = append(saved.Sessions, savedSession{ID: p.id, Title: p.title, Name: p.name, Card: answer.conv, Under: under.conv})
+			saved.Sessions = append(saved.Sessions, savedSession{ID: p.id, Title: p.title, Name: p.name, Card: cmp.Or(answer.conv, p.conv), Under: under.conv})
 		}
 		data, _ := json.Marshal(saved)
 		doc = string(data)

@@ -52,8 +52,9 @@ type service struct {
 	speech providers.Speech
 }
 
-// services are kind's remote services, in the page's order.
-func services(kind local.Kind) []service {
+// services are kind's remote services, in the page's order; s adds the
+// custom servers saved beside "custom".
+func services(kind local.Kind, s settings.Settings) []service {
 	var out []service
 	if kind == local.ASR {
 		for _, p := range providers.SpeechPresets() {
@@ -62,16 +63,19 @@ func services(kind local.Kind) []service {
 		}
 		return out
 	}
-	for _, p := range llm.Presets() {
-		out = append(out, service{kind: kind, id: p.ID, name: uitext.PresetName(p.ID), endpoint: p.BaseURL, model: p.DefaultModel,
-			models: p.Models, keyOptional: p.KeyOptional, keyURL: p.KeyURL, signIn: p.SignIn})
+	for _, id := range providers.IDs(s) {
+		out = append(out, lookupService(kind, id))
 	}
 	return out
 }
 
 // lookupService is kind's service id (its id alone when unknown).
 func lookupService(kind local.Kind, id string) service {
-	for _, sv := range services(kind) {
+	if p, ok := llm.LookupPreset(id); ok && kind == local.LLM {
+		return service{kind: kind, id: p.ID, name: uitext.PresetName(p.ID), endpoint: p.BaseURL, model: p.DefaultModel,
+			models: p.Models, keyOptional: p.KeyOptional, keyURL: p.KeyURL, signIn: p.SignIn}
+	}
+	for _, sv := range services(kind, settings.Settings{}) {
 		if sv.id == id {
 			return sv
 		}

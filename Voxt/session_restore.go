@@ -154,7 +154,7 @@ func (a *app) restoreAnswer(conversation string) {
 		return
 	}
 	a.restoreSeq++
-	seq := a.restoreSeq
+	seq, slot := a.restoreSeq, a.slot
 	history := a.lib.store.History()
 	a.async(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -169,7 +169,7 @@ func (a *app) restoreAnswer(conversation string) {
 				return
 			}
 			helperCall(a, proto.MethodAppList, proto.AppListParams{}, 5*time.Second, func(result proto.AppListResult, _ error) {
-				if seq != a.restoreSeq || !a.prefs.Privacy.KeepHistory || a.sess.State.Live() {
+				if seq != a.restoreSeq || slot != a.slot || !a.prefs.Privacy.KeepHistory || a.sess.State.Live() {
 					return
 				}
 				for _, running := range result.Apps {
@@ -180,6 +180,10 @@ func (a *app) restoreAnswer(conversation string) {
 				}
 				a.setAside(false)
 				a.answer, a.followUp, a.notice = card, "", nil
+				if a.prefs.Features.SessionsOn {
+					a.emptyCard = false
+					a.boxForAnswer()
+				}
 				a.buildTrayMenu()
 				a.syncHotkeys()
 				a.overlaySync()
