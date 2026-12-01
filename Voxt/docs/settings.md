@@ -289,7 +289,7 @@ A provider is an object. Set the key on the page; an entry without one fails its
 
 | Field | Type | Default | Meaning |
 |---|---|---|---|
-| `id` | string | required | The service (`openai`, `codex`, `ollama`, `omlx`, `doubao`, …), one entry per `id` |
+| `id` | string | required | The service (`openai`, `codex`, `ollama`, `omlx`, `doubao`, …), one entry per `id`. More custom servers beside `custom` are `custom-2`, `custom-3`, …, each with its own address, model and key (Keychain account `llm.custom-2`, …) |
 | `endpoint` | string | the service's | API root (`https://…/v1`, or `http://localhost:…` for a server on this Mac); for a speech service its URL |
 | `model` | string | the service's | Model name |
 | `apiFormat` | string | `""` | `""` chat completions, `responses` the Responses API (OpenAI and custom only), `messages` the Messages API (Anthropic only) |

@@ -278,3 +278,77 @@ func TestDialogTestWithoutKey(t *testing.T) {
 		t.Errorf("the ⓘ says %q", info)
 	}
 }
+
+// TestTwoCustomServers (Wall 132): a second custom server keeps its own
+// address, model and key. Translate set to it asks only its server, with
+// its key; the first server gets nothing.
+func TestTwoCustomServers(t *testing.T) {
+	first, firstRequests := mockOpenAI(t, "不该用到。")
+	second, secondRequests := mockOpenAI(t, "早上好，团队。")
+	useKeys(t, &memKeys{m: map[string]string{"llm.custom": "sk-first-1", "llm.custom-2": "sk-second-2"}})
+	ev := script(t, hotkeyLine(0, "translate/0", proto.PhaseTrigger))
+	a := newSessionApp(t, helpertest.Opt("selection", "Good morning, team.")+","+ev, func(s *settings.Settings) {
+		s.Features.Translate.Target = "zh-Hans"
+		s.Features.Translate.LLM = "custom-2"
+		s.Providers.LLM = []settings.Provider{
+			{ID: llm.Custom, Endpoint: first.URL + "/v1", Model: "model-a"},
+			{ID: "custom-2", Endpoint: second.URL + "/v1", Model: "model-b"},
+		}
+	}, local.NotInstalled{})
+	a.pump("the end", func() bool { return a.sess.State.Ended() })
+	if end := a.sess; end.State != session.Done || end.Result != "早上好，团队。" {
+		t.Fatalf("end %+v", end)
+	}
+	got := secondRequests()
+	if len(got) != 1 || !strings.HasPrefix(got[0], "/v1/chat/completions Bearer sk-second-2 ") || !strings.Contains(got[0], `"model":"model-b"`) {
+		t.Fatalf("second server's requests %q", got)
+	}
+	if got := firstRequests(); len(got) != 0 {
+		t.Fatalf("the first server was asked %q", got)
+	}
+}
+
+// TestAddCustomServer (Wall 132): with the custom server set up, the page
+// offers another; its dialog saves a second setup under "custom-2" with
+// its own Keychain account, and its card is named apart from the first.
+func TestAddCustomServer(t *testing.T) {
+	keys := &memKeys{m: map[string]string{"llm.custom": "sk-first-0123456789"}}
+	useKeys(t, keys)
+	a, _, tt := newTestApp(t)
+	a.updateSettings(func(s *settings.Settings) {
+		s.Providers.LLM = []settings.Provider{{ID: llm.Custom, Endpoint: "https://a.example/v1", Model: "model-a"}}
+	})
+	a.syncRemote()
+	a.navigate(remotePath)
+	frames(tt)
+	scrollSettingsToText(tt, "Add another custom service")
+	click(t, tt, "Add another custom service")
+	frames(tt)
+	if d := a.provDlg; !d.open || d.id != "custom-2" {
+		t.Fatalf("dialog %q open %v", d.id, d.open)
+	}
+	a.provDlg.endpoint, a.provDlg.model, a.provDlg.customModel = "https://b.example/v1", otherModel(), "model-b"
+	a.provDlg.key = "sk-second-0123456789"
+	click(t, tt, "Save")
+	frames(tt)
+	if keys.m["llm.custom"] != "sk-first-0123456789" || keys.m["llm.custom-2"] != "sk-second-0123456789" {
+		t.Fatalf("keys %v", keys.m)
+	}
+	p := a.lib.settings.Get().Providers.LLM
+	if len(p) != 2 || p[1].ID != "custom-2" || p[1].Endpoint != "https://b.example/v1" || p[1].Model != "model-b" || p[0].Model != "model-a" {
+		t.Fatalf("setups %+v", p)
+	}
+	if !has(tt, "Custom 2 (OpenAI-compatible)") {
+		t.Errorf("no card of the second server: %q", tt.Texts())
+	}
+	var ids []string
+	for _, m := range a.installed(local.LLM) {
+		ids = append(ids, m.ID)
+	}
+	if !slices.Contains(ids, llm.Custom) || !slices.Contains(ids, "custom-2") {
+		t.Errorf("language models %q", ids)
+	}
+	if a.addCustomProvider(); a.provDlg.id != "custom-3" {
+		t.Errorf("next custom %q", a.provDlg.id)
+	}
+}

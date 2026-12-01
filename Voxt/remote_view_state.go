@@ -81,6 +81,8 @@ type remotePageStateInput struct {
 type remoteCardsViewState struct {
 	Kind   string                    `json:"kind"`
 	Groups []remoteServiceGroupState `json:"groups"`
+	// AddCustom: the custom server is set up, so another can be added.
+	AddCustom bool `json:"addCustom,omitempty"`
 }
 
 type remoteServiceGroupState struct {
@@ -200,6 +202,9 @@ func buildRemoteCardsViewState(translator *i18n.Translator, input remoteCardsSta
 			state.Groups = append(state.Groups, remoteServiceGroupState{Key: "remote-asr-online", Title: translator.T("Online services"), Caption: translator.T("A service gets your recordings only for the features you choose it for."), Cards: rest})
 		}
 		return state
+	}
+	for _, sv := range input.Services {
+		state.AddCustom = state.AddCustom || sv.Configured && sv.Service.id == llm.Custom
 	}
 	// Under "On this Mac" and "Online services" the heading already says where a service runs.
 	for i := range here {

@@ -153,5 +153,7 @@
   "%d minutes": "%d 分钟",
   "Optional. Added after the speech context in Settings → Speech models. You can use {{USER_MAIN_LANGUAGE}}, {{USER_OTHER_LANGUAGES}} and {{DICTIONARY_TERMS}}.": "可选，接在“设置 → 语音识别模型”里的“识别上下文”后面。可以用 {{USER_MAIN_LANGUAGE}}、{{USER_OTHER_LANGUAGES}}、{{DICTIONARY_TERMS}}。",
   "%d minute": "%d 分钟",
-  "60 minutes": "60 分钟"
+  "60 minutes": "60 分钟",
+  "Add another custom service": "再添加一个自定义服务",
+  "Another OpenAI-compatible server, with its own address, model and key": "另一个 OpenAI 兼容服务，有自己的地址、模型和 API Key"
 }

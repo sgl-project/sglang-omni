@@ -13,7 +13,7 @@ import (
 
 func (a *app) remoteCardsStateInput(kind local.Kind) remoteCardsStateInput {
 	input := remoteCardsStateInput{Kind: kind}
-	for _, sv := range services(kind) {
+	for _, sv := range services(kind, a.prefs) {
 		setup, configured := a.setupOf(kind, sv.id)
 		account := providers.Account(kind, sv.id)
 		mask, read := a.keyMasks[account]
@@ -111,6 +111,10 @@ func movedOrder(models []local.Model, order []string, id string, by int) []strin
 	ids[i], ids[i+by] = ids[i+by], ids[i]
 	return ids
 }
+
+// addCustomProvider opens the dialog of another custom server, saved
+// beside the first with its own address, model and key.
+func (a *app) addCustomProvider() { a.openProviderDialog(local.LLM, providers.NextCustom(a.prefs)) }
 
 func (a *app) openLLMDebug() { a.navigate(llmDebugPath) }
 

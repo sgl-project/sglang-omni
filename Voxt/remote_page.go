@@ -66,6 +66,10 @@ func remoteProviderCards(c *ui.Context, state *remoteCardsViewState, actions rem
 			}
 		})
 	}
+	if state.AddCustom && ui.Button(c.Key("remote-add-custom"), i18n.T("Add another custom service")).AlignSelf(ui.Start).
+		Tooltip(i18n.T("Another OpenAI-compatible server, with its own address, model and key")).Clicked() {
+		actions.addCustomProvider()
+	}
 }
 
 func remoteDotColor(c *ui.Context, status string) ui.Color {
