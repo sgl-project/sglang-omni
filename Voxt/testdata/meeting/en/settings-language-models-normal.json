@@ -144,6 +144,20 @@
               },
               {
                 "kind": "llm",
+                "id": "sglang",
+                "account": "llm.sglang",
+                "name": "SGLang",
+                "model": "Model not chosen",
+                "where": "",
+                "configured": false,
+                "missing": "model",
+                "status": "neutral",
+                "status_text": "Not set up",
+                "key_text": "…",
+                "key_status": "neutral"
+              },
+              {
+                "kind": "llm",
                 "id": "lmstudio",
                 "account": "llm.lmstudio",
                 "name": "LM Studio",

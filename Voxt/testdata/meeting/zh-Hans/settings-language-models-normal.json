@@ -144,6 +144,20 @@
               },
               {
                 "kind": "llm",
+                "id": "sglang",
+                "account": "llm.sglang",
+                "name": "SGLang",
+                "model": "未选择模型",
+                "where": "",
+                "configured": false,
+                "missing": "model",
+                "status": "neutral",
+                "status_text": "未设置",
+                "key_text": "…",
+                "key_status": "neutral"
+              },
+              {
+                "kind": "llm",
                 "id": "lmstudio",
                 "account": "llm.lmstudio",
                 "name": "LM Studio",
