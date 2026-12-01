@@ -15,7 +15,16 @@ from pathlib import Path
 from typing import Any
 
 DEFAULT_OUTPUT = "stress_results.jsonl"
+DEFAULT_CLIENT_SEED = 20261118
 SAMPLE_ID_FIELDS: tuple[str, ...] = ("id", "key", "sample_id", "sample_key", "uid")
+REQUEST_MODES = ("tts", "few-shot")
+DEFAULT_SEEDTTS_SOURCE = "zhaochenyang20/seed-tts-eval-arrow"
+DEFAULT_SEEDTTS_SPLIT = "en"
+SEEDTTS_SOURCE_ALIASES = {
+    "seedtts": DEFAULT_SEEDTTS_SOURCE,
+    "seedtts-mini": "zhaochenyang20/seed-tts-eval-mini-arrow",
+    "seedtts-50": "zhaochenyang20/seed-tts-eval-50-arrow",
+}
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -45,6 +54,13 @@ class StressConfig:
     language_field: str | None
     text_id_field: str | None
     text_repeat: str
+
+    mode: str
+    few_shot_reference_pool: tuple[dict[str, str], ...]
+    seedtts_source: str
+    seedtts_split: str
+    seedtts_revision: str | None
+    seedtts_pool_limit: int
 
     qpm: float
     total_requests: int
@@ -101,14 +117,31 @@ class StressConfig:
         """Build one request body, keeping text and language from the same entry.
 
         A per-row language overrides --language / --extra-body; rows without a
-        language keep the template's default.
+        language keep the template's default. In few-shot mode each request gets
+        its own deterministic random sample from the SeedTTS reference pool.
         """
         payload = dict(self.payload_template)
+        if self.mode == "few-shot":
+            payload["references"] = self.references_for(index)
+        else:
+            references = payload.get("references")
+            if isinstance(references, list):
+                payload["references"] = [
+                    dict(reference) if isinstance(reference, dict) else reference
+                    for reference in references
+                ]
         chosen = entry if entry is not None else self.entry_for(index)
         payload["input"] = text if text is not None else chosen.text
         if chosen.language is not None:
             payload["language"] = chosen.language
         return payload
+
+    def references_for(self, index: int) -> list[dict[str, str]]:
+        """Deterministically sample one SeedTTS reference for one request index."""
+        if self.mode != "few-shot":
+            return []
+        generator = random.Random(self.arrival_seed + index)
+        return [dict(generator.choice(self.few_shot_reference_pool))]
 
     def snapshot(self) -> dict[str, Any]:
         """Return the reproducible configuration recorded as the first jsonl row."""
@@ -116,6 +149,7 @@ class StressConfig:
             "run_id": self.run_id,
             "created_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
             "labels": self.labels,
+            "mode": self.mode,
             "target": {
                 "base_url": self.base_url,
                 "endpoint": self.endpoint,
@@ -126,6 +160,26 @@ class StressConfig:
                 "stream_format": self.stream_format,
                 "response_format": self.response_format,
             },
+            "few_shot": (
+                {
+                    "source": self.seedtts_source,
+                    "split": self.seedtts_split,
+                    "revision": self.seedtts_revision,
+                    "pool_limit": self.seedtts_pool_limit,
+                    "pool_size": len(self.few_shot_reference_pool),
+                    "seed": self.arrival_seed,
+                    "reference_pool_preview": redact_payload(
+                        {
+                            "references": [
+                                dict(reference)
+                                for reference in self.few_shot_reference_pool[:5]
+                            ]
+                        }
+                    )["references"],
+                }
+                if self.mode == "few-shot"
+                else {}
+            ),
             "corpus": {
                 "text_jsonl": str(self.corpus_path),
                 "text_field": self.text_field,
@@ -184,6 +238,20 @@ def redact_payload(payload: dict[str, Any]) -> dict[str, Any]:
     for field_name in ("ref_audio", "ref_text"):
         if isinstance(cleaned.get(field_name), str) and len(cleaned[field_name]) > 128:
             cleaned[field_name] = "<redacted>"
+    references = cleaned.get("references")
+    if isinstance(references, list):
+        redacted_references = []
+        for reference in references:
+            if isinstance(reference, dict):
+                item = dict(reference)
+                for field_name in ("audio_path", "ref_audio", "audio", "data", "text"):
+                    value = item.get(field_name)
+                    if isinstance(value, str) and len(value) > 128:
+                        item[field_name] = "<redacted>"
+                redacted_references.append(item)
+            else:
+                redacted_references.append(reference)
+        cleaned["references"] = redacted_references
     return cleaned
 
 
@@ -239,6 +307,42 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="timeout for the stream outcome lookup",
     )
 
+    modes = parser.add_argument_group("request mode")
+    modes.add_argument(
+        "--mode",
+        choices=REQUEST_MODES,
+        default="tts",
+        help=(
+            "tts keeps the current plain-text payload; few-shot randomly samples "
+            "one SeedTTS reference from a pool for every request"
+        ),
+    )
+    modes.add_argument(
+        "--seedtts-source",
+        default="seedtts",
+        metavar="SOURCE",
+        help=(
+            "SeedTTS source for few-shot: seedtts/seedtts-mini/seedtts-50, "
+            "a HuggingFace dataset repo id, or a local meta.lst"
+        ),
+    )
+    modes.add_argument(
+        "--seedtts-split",
+        default=DEFAULT_SEEDTTS_SPLIT,
+        help="SeedTTS split for HuggingFace sources",
+    )
+    modes.add_argument(
+        "--seedtts-revision",
+        default=None,
+        help="SeedTTS dataset revision; defaults to the pinned revision for seedtts",
+    )
+    modes.add_argument(
+        "--seedtts-pool-size",
+        type=int,
+        default=0,
+        help="maximum SeedTTS references loaded into the pool; 0 means all available refs",
+    )
+
     request = parser.add_argument_group("request body")
     request.add_argument(
         "--model", default=None, help="model name; omit to use the server default"
@@ -270,15 +374,14 @@ def build_arg_parser() -> argparse.ArgumentParser:
     request.add_argument("--task-type", default=None)
     request.add_argument("--instructions", default=None)
     request.add_argument(
-        "--ref-audio", default=None, help="reference audio, server path or data URI"
-    )
-    request.add_argument("--ref-text", default=None)
-    request.add_argument(
         "--reference",
         action="append",
         default=[],
         metavar="JSON",
-        help="one references entry, repeatable",
+        help=(
+            "one structured references entry, repeatable; use this instead of "
+            "flat ref_audio/ref_text flags"
+        ),
     )
     request.add_argument("--initial-codec-chunk-frames", type=int, default=None)
     request.add_argument("--max-new-tokens", type=int, default=None)
@@ -287,7 +390,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
     request.add_argument("--top-k", type=int, default=None)
     request.add_argument("--repetition-penalty", type=float, default=None)
     request.add_argument(
-        "--seed", type=int, default=None, help="generation sampling seed"
+        "--seed",
+        type=int,
+        default=None,
+        help=(
+            "seed for generation sampling, arrival sequence and few-shot reference "
+            "selection; omit to use the default client seed and no server seed"
+        ),
     )
     request.add_argument(
         "--extra-body",
@@ -373,12 +482,6 @@ def build_arg_parser() -> argparse.ArgumentParser:
         choices=("uniform", "poisson", "burst"),
         default="uniform",
         help="uniform keeps QPM steady, poisson samples arrivals, burst sends everything at once",
-    )
-    load.add_argument(
-        "--arrival-seed",
-        type=int,
-        default=20261118,
-        help="seed for the arrival sequence",
     )
     load.add_argument(
         "--ramp-up-s",
@@ -599,6 +702,14 @@ def resolve_options(options: argparse.Namespace) -> StressConfig:
         except json.JSONDecodeError as exc:
             errors.append(f"--reference is not valid JSON: {exc}")
 
+    seedtts_source = resolve_seedtts_source(options.seedtts_source)
+    seedtts_pool_limit = options.seedtts_pool_size
+    client_seed = options.seed if options.seed is not None else DEFAULT_CLIENT_SEED
+    validate_few_shot_options(options, file_template, extra_body, references, errors)
+    few_shot_reference_pool = load_few_shot_reference_pool(
+        options, seedtts_source, seedtts_pool_limit, errors
+    )
+
     corpus = load_corpus(options, errors)
     if (
         corpus
@@ -621,7 +732,7 @@ def resolve_options(options: argparse.Namespace) -> StressConfig:
         duration_s=options.duration_s,
         qpm=qpm,
         mode=options.arrival_mode,
-        seed=options.arrival_seed,
+        seed=client_seed,
         ramp_up_s=options.ramp_up_s,
         ramp_start_fraction=options.ramp_start_fraction,
     )
@@ -655,13 +766,19 @@ def resolve_options(options: argparse.Namespace) -> StressConfig:
         language_field=options.language_field or None,
         text_id_field=options.text_id_field,
         text_repeat=options.text_repeat,
+        mode=options.mode,
+        few_shot_reference_pool=few_shot_reference_pool,
+        seedtts_source=seedtts_source,
+        seedtts_split=options.seedtts_split,
+        seedtts_revision=options.seedtts_revision,
+        seedtts_pool_limit=seedtts_pool_limit,
         qpm=qpm,
         total_requests=total_requests,
         duration_s=options.duration_s,
         warmup_requests=options.warmup,
         max_concurrency=options.max_concurrency,
         arrival_mode=options.arrival_mode,
-        arrival_seed=options.arrival_seed,
+        arrival_seed=client_seed,
         ramp_up_s=options.ramp_up_s,
         ramp_start_fraction=options.ramp_start_fraction,
         arrival_offsets=offsets,
@@ -697,6 +814,148 @@ def raise_if(errors: list[str]) -> None:
         raise ValueError("invalid arguments:\n  - " + "\n  - ".join(errors))
     else:
         pass
+
+
+@dataclass(frozen=True)
+class SeedTTSReference:
+    """One reference row parsed from a local SeedTTS meta.lst."""
+
+    sample_id: str
+    ref_text: str
+    ref_audio: str
+
+
+def resolve_seedtts_source(source: str) -> str:
+    return SEEDTTS_SOURCE_ALIASES.get(source, source)
+
+
+def load_seedtts_samples(
+    source: str,
+    max_samples: int | None = None,
+    *,
+    split: str = DEFAULT_SEEDTTS_SPLIT,
+    revision: str | None = None,
+    unique_audio: bool = False,
+) -> list[Any]:
+    """Load SeedTTS rows from a local meta.lst or the standard HF dataset loader."""
+    if os.path.isfile(source) or source.endswith(".lst"):
+        return _load_seedtts_meta_lst(source, max_samples, unique_audio)
+    from benchmarks.dataset.seedtts import load_seedtts_samples as dataset_loader
+
+    return dataset_loader(
+        source,
+        max_samples,
+        split=split,
+        revision=revision,
+        unique_audio=unique_audio,
+    )
+
+
+def _load_seedtts_meta_lst(
+    path: str, max_samples: int | None, unique_audio: bool
+) -> list[SeedTTSReference]:
+    if max_samples is not None and max_samples <= 0:
+        return []
+    references: list[SeedTTSReference] = []
+    seen_audio: set[str] = set()
+    base_dir = Path(path).parent
+    with open(path, encoding="utf-8") as handle:
+        for line in handle:
+            stripped = line.strip()
+            if not stripped:
+                continue
+            parts = stripped.split("|")
+            if len(parts) < 4:
+                continue
+            ref_audio = str(base_dir / parts[2])
+            if unique_audio and ref_audio in seen_audio:
+                continue
+            seen_audio.add(ref_audio)
+            references.append(
+                SeedTTSReference(
+                    sample_id=parts[0],
+                    ref_text=parts[1],
+                    ref_audio=ref_audio,
+                )
+            )
+            if max_samples is not None and len(references) >= max_samples:
+                break
+    return references
+
+
+def validate_few_shot_options(
+    options: argparse.Namespace,
+    file_template: dict[str, Any],
+    extra_body: dict[str, Any],
+    references: list[Any],
+    errors: list[str],
+) -> None:
+    if options.mode != "few-shot":
+        return
+    if references:
+        errors.append(
+            "few-shot mode selects references from SeedTTS; do not combine it "
+            "with --reference"
+        )
+    reference_fields = ("references", "ref_audio", "ref_text")
+    for label, template in (
+        ("--request-file", file_template),
+        ("--extra-body", extra_body),
+    ):
+        present = [field for field in reference_fields if field in template]
+        if present:
+            errors.append(
+                f"few-shot mode selects references from SeedTTS; {label} must not "
+                f"set {', '.join(present)}"
+            )
+
+
+def load_few_shot_reference_pool(
+    options: argparse.Namespace,
+    seedtts_source: str,
+    seedtts_pool_limit: int,
+    errors: list[str],
+) -> tuple[dict[str, str], ...]:
+    """Load SeedTTS rows as the pool sampled by each few-shot request."""
+    if options.mode != "few-shot":
+        return ()
+    if seedtts_pool_limit < 0:
+        errors.append("--seedtts-pool-size must be non-negative")
+    if errors:
+        return ()
+    try:
+        samples = load_seedtts_samples(
+            seedtts_source,
+            max_samples=seedtts_pool_limit or None,
+            split=options.seedtts_split,
+            revision=options.seedtts_revision,
+            unique_audio=True,
+        )
+    except ImportError as exc:
+        errors.append(f"few-shot mode requires SeedTTS dataset dependencies: {exc}")
+        return ()
+    except (OSError, ValueError) as exc:
+        errors.append(f"cannot load SeedTTS references: {exc}")
+        return ()
+    references: list[dict[str, str]] = []
+    for sample in samples:
+        ref_audio = getattr(sample, "ref_audio", None)
+        ref_text = getattr(sample, "ref_text", None)
+        if (
+            not isinstance(ref_audio, str)
+            or not ref_audio.strip()
+            or not isinstance(ref_text, str)
+            or not ref_text.strip()
+        ):
+            errors.append("SeedTTS reference has empty ref_audio or ref_text")
+            continue
+        references.append({"audio_path": ref_audio.strip(), "text": ref_text.strip()})
+    if errors:
+        return ()
+    if not references:
+        errors.append("SeedTTS source produced no references")
+        return ()
+    return tuple(references)
 
 
 def load_json_object(raw: str | None, label: str, errors: list[str]) -> dict[str, Any]:
@@ -810,8 +1069,6 @@ def build_payload(
         "language": options.language,
         "task_type": options.task_type,
         "instructions": options.instructions,
-        "ref_audio": options.ref_audio,
-        "ref_text": options.ref_text,
         "initial_codec_chunk_frames": options.initial_codec_chunk_frames,
         "max_new_tokens": options.max_new_tokens,
         "temperature": options.temperature,
@@ -945,6 +1202,14 @@ def describe_plan(config: StressConfig) -> str:
         f"run_id           : {config.run_id}",
         f"target           : POST {config.url}",
         f"stream protocol  : stream_format={config.stream_format}, response_format={config.response_format}",
+        f"request mode     : {config.mode}"
+        + (
+            f", pool={len(config.few_shot_reference_pool)}, "
+            f"limit={config.seedtts_pool_limit or 'all'}, "
+            f"source={config.seedtts_source}, split={config.seedtts_split}"
+            if config.mode == "few-shot"
+            else ""
+        ),
         f"QPM              : {config.qpm}",
         f"arrival          : mode={config.arrival_mode}, ramp_up_s={config.ramp_up_s}, seed={config.arrival_seed}",
         f"requests         : {config.total_requests} + warmup {config.warmup_requests}, concurrency={config.max_concurrency or 'unlimited'}",

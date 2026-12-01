@@ -6,14 +6,17 @@ import base64
 import json
 import random
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from benchmarks.tts_serving.stream_stress import config_parser as stress_config_parser
 from benchmarks.tts_serving.stream_stress.config_parser import (
     StressConfig,
     arrival_offsets,
     describe_plan,
     parse_config,
+    redact_payload,
 )
 from benchmarks.tts_serving.stream_stress.responder import (
     ChunkRecord,
@@ -800,3 +803,266 @@ class TestSampleCorpus:
             for index in range(len(config.corpus))
         }
         assert payload_languages <= aliases
+
+
+class TestRequestModes:
+    @staticmethod
+    def fake_loader(captured: dict[str, object]):
+        def load(
+            source: str,
+            max_samples: int | None = None,
+            *,
+            split: str = "en",
+            revision: str | None = None,
+            unique_audio: bool = False,
+        ):
+            captured.update(
+                source=source,
+                max_samples=max_samples,
+                split=split,
+                revision=revision,
+                unique_audio=unique_audio,
+            )
+            count = max_samples if max_samples is not None else 4
+            return [
+                SimpleNamespace(
+                    sample_id=f"sample-{index}",
+                    ref_text=f"reference {index}",
+                    ref_audio=f"/tmp/reference-{index}.wav",
+                    target_text=f"target {index}",
+                )
+                for index in range(count)
+            ]
+
+        return load
+
+    def test_tts_mode_keeps_current_payload(self, tmp_path: Path, monkeypatch) -> None:
+        monkeypatch.setattr(
+            stress_config_parser,
+            "load_seedtts_samples",
+            lambda *args, **kwargs: pytest.fail("tts mode must not load SeedTTS"),
+        )
+        config = make_config(tmp_path)
+
+        assert config.mode == "tts"
+        assert config.few_shot_reference_pool == ()
+        assert config.arrival_seed == stress_config_parser.DEFAULT_CLIENT_SEED
+        assert "references" not in config.payload_for(0)
+        assert config.snapshot()["few_shot"] == {}
+        assert "request mode     : tts" in describe_plan(config)
+
+    def test_tts_mode_accepts_explicit_references(self, tmp_path: Path) -> None:
+        config = make_config(
+            tmp_path,
+            "--reference",
+            '{"audio_path": "ref.wav", "text": "reference"}',
+        )
+
+        assert config.payload_for(0)["references"] == [
+            {"audio_path": "ref.wav", "text": "reference"}
+        ]
+
+    def test_few_shot_samples_one_reference_per_request_from_full_pool(
+        self, tmp_path: Path, monkeypatch
+    ) -> None:
+        captured: dict[str, object] = {}
+        monkeypatch.setattr(
+            stress_config_parser, "load_seedtts_samples", self.fake_loader(captured)
+        )
+        args = ("--mode", "few-shot", "--seed", "7")
+        config = make_config(tmp_path, *args)
+
+        assert config.mode == "few-shot"
+        assert config.arrival_seed == 7
+        assert config.seedtts_pool_limit == 0
+        assert config.payload_for(0)["seed"] == 7
+        assert captured["source"] == stress_config_parser.DEFAULT_SEEDTTS_SOURCE
+        assert captured["max_samples"] is None
+        assert captured["split"] == "en"
+        assert captured["revision"] is None
+        assert captured["unique_audio"] is True
+        assert len(config.few_shot_reference_pool) == 4
+        expected_pool = [
+            dict(reference) for reference in config.few_shot_reference_pool
+        ]
+
+        payload_references = [
+            config.payload_for(index)["references"] for index in range(20)
+        ]
+        assert all(len(references) == 1 for references in payload_references)
+        assert all(references[0] in expected_pool for references in payload_references)
+        assert (
+            len({references[0]["audio_path"] for references in payload_references}) > 1
+        )
+        assert all(
+            config.payload_for(index)["input"] == config.entry_for(index).text
+            for index in range(20)
+        )
+        assert config.payload_for(0)["references"] == payload_references[0]
+        assert "limit=all" in describe_plan(config)
+
+        repeated = make_config(tmp_path, *args)
+        assert [
+            repeated.payload_for(index)["references"] for index in range(20)
+        ] == payload_references
+
+    def test_seed_controls_reference_selection_and_payload_seed(
+        self, tmp_path: Path, monkeypatch
+    ) -> None:
+        monkeypatch.setattr(
+            stress_config_parser, "load_seedtts_samples", self.fake_loader({})
+        )
+        first = make_config(tmp_path, "--mode", "few-shot", "--seed", "7")
+        second = make_config(tmp_path, "--mode", "few-shot", "--seed", "8")
+
+        assert first.arrival_seed == 7
+        assert second.arrival_seed == 8
+        assert first.payload_for(0)["seed"] == 7
+        assert second.payload_for(0)["seed"] == 8
+        first_refs = [
+            first.payload_for(index)["references"][0]["audio_path"]
+            for index in range(20)
+        ]
+        second_refs = [
+            second.payload_for(index)["references"][0]["audio_path"]
+            for index in range(20)
+        ]
+        assert first_refs != second_refs
+
+    def test_few_shot_local_meta_lst(self, tmp_path: Path) -> None:
+        (tmp_path / "ref1.wav").write_bytes(b"RIFF")
+        (tmp_path / "ref2.wav").write_bytes(b"RIFF")
+        meta = tmp_path / "meta.lst"
+        meta.write_text(
+            "s1|ref one|ref1.wav|target one\ns2|ref two|ref2.wav|target two\n",
+            encoding="utf-8",
+        )
+        config = make_config(
+            tmp_path,
+            "--mode",
+            "few-shot",
+            "--seedtts-source",
+            str(meta),
+            "--seed",
+            "0",
+        )
+
+        pool = {
+            item["audio_path"]: item["text"] for item in config.few_shot_reference_pool
+        }
+        assert pool == {
+            str(tmp_path / "ref1.wav"): "ref one",
+            str(tmp_path / "ref2.wav"): "ref two",
+        }
+        expected_pool = [
+            dict(reference) for reference in config.few_shot_reference_pool
+        ]
+        payload_references = [
+            config.payload_for(index)["references"] for index in range(20)
+        ]
+        assert all(len(references) == 1 for references in payload_references)
+        assert all(references[0] in expected_pool for references in payload_references)
+        assert (
+            len({references[0]["audio_path"] for references in payload_references}) == 2
+        )
+
+    def test_few_shot_rejects_manual_reference_options(
+        self, tmp_path: Path, monkeypatch
+    ) -> None:
+        monkeypatch.setattr(
+            stress_config_parser,
+            "load_seedtts_samples",
+            self.fake_loader({}),
+        )
+        request_file = tmp_path / "request.json"
+        request_file.write_text('{"ref_audio": "ref.wav"}', encoding="utf-8")
+        with pytest.raises(ValueError, match="few-shot mode"):
+            make_config(
+                tmp_path,
+                "--mode",
+                "few-shot",
+                "--reference",
+                '{"audio_path": "ref.wav"}',
+            )
+        with pytest.raises(ValueError, match="few-shot mode"):
+            make_config(
+                tmp_path,
+                "--mode",
+                "few-shot",
+                "--extra-body",
+                '{"references": []}',
+            )
+        with pytest.raises(ValueError, match="few-shot mode"):
+            make_config(
+                tmp_path,
+                "--mode",
+                "few-shot",
+                "--request-file",
+                str(request_file),
+            )
+
+    def test_few_shot_validates_pool_size(self, tmp_path: Path, monkeypatch) -> None:
+        monkeypatch.setattr(
+            stress_config_parser,
+            "load_seedtts_samples",
+            self.fake_loader({}),
+        )
+        with pytest.raises(ValueError, match="--seedtts-pool-size"):
+            make_config(tmp_path, "--mode", "few-shot", "--seedtts-pool-size", "-1")
+
+    def test_few_shot_rejects_empty_reference_pool(
+        self, tmp_path: Path, monkeypatch
+    ) -> None:
+        monkeypatch.setattr(
+            stress_config_parser,
+            "load_seedtts_samples",
+            lambda *args, **kwargs: [],
+        )
+        with pytest.raises(ValueError, match="SeedTTS source produced no references"):
+            make_config(tmp_path, "--mode", "few-shot")
+
+    def test_few_shot_missing_dependencies_is_reported(
+        self, tmp_path: Path, monkeypatch
+    ) -> None:
+        def missing(*args, **kwargs):
+            raise ImportError("No module named 'huggingface_hub'")
+
+        monkeypatch.setattr(stress_config_parser, "load_seedtts_samples", missing)
+        with pytest.raises(ValueError, match="SeedTTS dataset dependencies"):
+            make_config(tmp_path, "--mode", "few-shot")
+
+    def test_snapshot_and_plan_include_few_shot_mode(
+        self, tmp_path: Path, monkeypatch
+    ) -> None:
+        monkeypatch.setattr(
+            stress_config_parser, "load_seedtts_samples", self.fake_loader({})
+        )
+        config = make_config(
+            tmp_path,
+            "--mode",
+            "few-shot",
+            "--seedtts-pool-size",
+            "4",
+            "--seed",
+            "7",
+        )
+
+        snapshot = config.snapshot()
+        assert snapshot["mode"] == "few-shot"
+        assert snapshot["few_shot"]["pool_limit"] == 4
+        assert snapshot["few_shot"]["pool_size"] == 4
+        assert snapshot["few_shot"]["seed"] == 7
+        assert len(snapshot["few_shot"]["reference_pool_preview"]) == 4
+        plan = describe_plan(config)
+        assert "request mode     : few-shot" in plan
+        assert "pool=4, limit=4" in plan
+        assert "seed=7" in plan
+
+    def test_redact_payload_hides_long_structured_reference_data(self) -> None:
+        payload = {
+            "references": [{"data": "x" * 200, "text": "short"}],
+        }
+
+        cleaned = redact_payload(payload)
+        assert cleaned["references"][0]["data"] == "<redacted>"
+        assert cleaned["references"][0]["text"] == "short"
