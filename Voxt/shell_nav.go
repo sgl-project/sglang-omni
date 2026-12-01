@@ -84,11 +84,25 @@ func sidebarFrame(c *ui.Context, state *navViewState, notices []noticeViewState,
 		// the whole page moves over, so its title keeps clear of them and
 		// still lines up with the content under it.
 		inset := max(0, c.TitleBar().Left-px(t, railWidth)-px(t, sp6)+px(t, sp3))
+		// The title bar runs across the window in the page's colour, so the
+		// traffic lights do not straddle the rail's edge; the rail starts
+		// under it.
+		topStrip := func() {
+			if c.TitleBar().Left > 0 {
+				ui.Box(c).Height(titleBarHeight).Shrink(0).Background(background).DragWindow()
+			}
+		}
 		ui.Row(c).Grow(1).MinHeight(0).AlignItems(ui.Stretch).Children(func() {
-			ui.Column(c).Width(px(t, railWidth)).Shrink(0).Background(sidebarBg).Children(func() {
-				navRail(c, state, notices, update, actions, noticeActs, updateActs, local, sidebarBg)
+			ui.Column(c).Width(px(t, railWidth)).Shrink(0).Children(func() {
+				topStrip()
+				ui.Column(c).Grow(1).MinHeight(0).Background(sidebarBg).Children(func() {
+					navRail(c, state, notices, update, actions, noticeActs, updateActs, local, sidebarBg)
+				})
 			})
-			ui.Box(c).Width(1).Background(k.Line)
+			ui.Column(c).Width(1).Shrink(0).Children(func() {
+				topStrip()
+				ui.Box(c).Grow(1).Background(k.Line)
+			})
 			ui.Column(c).Grow(1).MinWidth(0).Padding(0, 0, 0, inset).Background(background).Children(page)
 		})
 		return
@@ -128,10 +142,9 @@ func navRail(c *ui.Context, state *navViewState, notices []noticeViewState, upda
 	t := c.Theme()
 	k := tok(t)
 	if bar := c.TitleBar(); bar.Left > 0 {
-		// The traffic lights sit at the top of the rail: the button goes
-		// under them, in a row of its own.
-		ui.Box(c).Height(titleBarHeight).Shrink(0).DragWindow()
-		ui.Row(c).Shrink(0).Justify(ui.Center).Children(func() {
+		// The traffic lights sit in the title bar above the rail
+		// (sidebarFrame): the button heads the rail, in a row of its own.
+		ui.Row(c).Shrink(0).Justify(ui.Center).Padding(px(t, sp1), 0, 0, 0).Children(func() {
 			if iconButton(c.Key("rail-off"), icons.SidebarMinimalistic, i18n.T("Show sidebar")).Clicked() {
 				actions.setRail(false)
 			}
