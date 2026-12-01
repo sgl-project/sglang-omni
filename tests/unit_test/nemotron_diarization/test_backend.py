@@ -147,6 +147,33 @@ def test_reused_attention_masks_preserve_each_valid_length() -> None:
         torch.testing.assert_close(actual, positions < valid_length)
 
 
+@pytest.mark.skipif(
+    not hasattr(torch, "npu") or not torch.npu.is_available(), reason="requires an NPU"
+)
+def test_npu_compiled_attention_excludes_padded_keys() -> None:
+    # The offline profile can include a 340-frame chunk and 40 frames of lookahead.
+    with torch.device("meta"):
+        encoder = TransformerEncoder(max_frames=380)
+    encoder.final_norm.to_empty(device="npu")
+    generator = torch.Generator().manual_seed(13)
+    # More distinct tails than Dynamo's default eight compilations per function.
+    for frame_count in range(372, 381):
+        valid_length = frame_count - 3
+        mask = encoder.attention_mask(frame_count, valid_length)
+        query, key, value = (
+            torch.randn(1, frame_count, 3, 8, 64, generator=generator)
+            .permute(2, 0, 3, 1, 4)
+            .unbind()
+        )
+        expected = torch.nn.functional.scaled_dot_product_attention(
+            query, key[:, :, :valid_length], value[:, :, :valid_length]
+        )
+        actual = model.compiled_npu_attention(
+            query.to("npu"), key.to("npu"), value.to("npu"), attn_mask=mask
+        )
+        torch.testing.assert_close(actual.cpu(), expected, rtol=1e-5, atol=2e-6)
+
+
 @pytest.mark.parametrize("deterministic", [False, True])
 def test_model_compiler_policy_leaves_other_models_unchanged(
     deterministic: bool,

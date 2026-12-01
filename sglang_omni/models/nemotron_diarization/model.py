@@ -21,7 +21,7 @@ from torch import nn
 from torch.nn.attention.flex_attention import BlockMask, flex_attention
 
 from sglang_omni.models.nemotron_diarization.speaker_cache import SpeakerCache
-from sglang_omni.utils.device import device_guard, supports_device_streams
+from sglang_omni.utils.device import device_guard, has_device_streams
 
 # note (Richard Wang): Use deterministic compiler reductions without changing other models.
 compiled_flex_attention = torch.compile(
@@ -30,6 +30,19 @@ compiled_flex_attention = torch.compile(
     options={"deterministic": True, "triton.autotune_pointwise": False},
 )
 MASK_BLOCK_FRAMES = 128
+
+
+@torch.compile(dynamic=True, fullgraph=True)
+def compiled_npu_attention(
+    query: torch.Tensor,
+    key: torch.Tensor,
+    value: torch.Tensor,
+    attn_mask: torch.Tensor,
+) -> torch.Tensor:
+    # Ascend's fused SDPA specializes on window length, including each distinct tail.
+    scores = torch.matmul(query, key.transpose(-2, -1)) * (query.shape[-1] ** -0.5)
+    weights = scores.masked_fill(~attn_mask, float("-inf")).softmax(dim=-1)
+    return torch.matmul(weights, value)
 
 
 class Featurizer(nn.Module):
@@ -179,7 +192,10 @@ class Attention(nn.Module):
         self.out_proj = nn.Linear(512, 512)
 
     def forward(
-        self, hidden_states: torch.Tensor, rotary: RotaryEmbedding, mask: BlockMask
+        self,
+        hidden_states: torch.Tensor,
+        rotary: RotaryEmbedding,
+        mask: BlockMask | torch.Tensor,
     ) -> torch.Tensor:
         qkv = (
             self.w_qkv(hidden_states)
@@ -188,11 +204,14 @@ class Attention(nn.Module):
         )
         q, k, v = qkv.unbind(0)
         q, k = rotary(q, k)
-        # note (Richard Wang): Tile by window length only and keep the 64-row FP32 summation order.
-        block_rows = 16 if hidden_states.shape[1] < MASK_BLOCK_FRAMES else 64
-        attention_output = compiled_flex_attention(
-            q, k, v, block_mask=mask, kernel_options={"BLOCK_M": block_rows}
-        )
+        if isinstance(mask, torch.Tensor):
+            attention_output = compiled_npu_attention(q, k, v, attn_mask=mask)
+        else:
+            # note (Richard Wang): Tile by window length only and keep the 64-row FP32 summation order.
+            block_rows = 16 if hidden_states.shape[1] < MASK_BLOCK_FRAMES else 64
+            attention_output = compiled_flex_attention(
+                q, k, v, block_mask=mask, kernel_options={"BLOCK_M": block_rows}
+            )
         return self.out_proj(
             attention_output.transpose(1, 2)
             .contiguous()
@@ -221,7 +240,10 @@ class TransformerBlock(nn.Module):
         self.ffn = FeedForward()
 
     def forward(
-        self, hidden_states: torch.Tensor, rotary: RotaryEmbedding, mask: BlockMask
+        self,
+        hidden_states: torch.Tensor,
+        rotary: RotaryEmbedding,
+        mask: BlockMask | torch.Tensor,
     ) -> torch.Tensor:
         hidden_states = hidden_states + self.attn(
             self.norm1(hidden_states), rotary, mask
@@ -250,8 +272,18 @@ class TransformerEncoder(nn.Module):
         # note (Richard Wang): Per-thread masks stay on that worker thread's stream.
         self.thread_masks = local()
 
-    def attention_mask(self, frame_count: int, valid_length: int) -> BlockMask:
-        masks = getattr(self.thread_masks, "masks", None)
+    def attention_mask(
+        self, frame_count: int, valid_length: int
+    ) -> BlockMask | torch.Tensor:
+        device = self.final_norm.weight.device
+        if device.type == "npu":
+            # Ascend FlexAttention has no compilable tile for long FP32 windows.
+            # The dense attention broadcasts this mask over heads and queries.
+            return (torch.arange(frame_count, device=device) < valid_length).view(
+                1, 1, 1, frame_count
+            )
+        else:
+            masks = getattr(self.thread_masks, "masks", None)
         if masks is None:
             masks = self.thread_masks.masks = OrderedDict()
         else:
@@ -262,7 +294,6 @@ class TransformerEncoder(nn.Module):
             return masks[mask_key]
         else:
             pass
-        device = self.final_norm.weight.device
         valid_lengths = torch.tensor([valid_length], device=device)
 
         def padding_mask(
@@ -366,7 +397,7 @@ class NemotronDiarizationModel(nn.Module):
         else:
             pass
         for start_frame in range(0, frame_count, chunk_size * 8):
-            if supports_device_streams(features.device):
+            if has_device_streams(features.device):
                 # note (Richard Wang): The next window may run on another worker stream.
                 stream = torch.get_device_module(features.device).current_stream(
                     features.device
