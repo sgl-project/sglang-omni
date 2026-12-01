@@ -42,12 +42,6 @@ class PluginPortDict(TypedDict):
     params: dict[str, object]
 
 
-class PluginPorts(TypedDict, total=False):
-    """The Session's output ports the protocol does not interpret, present when it declares any; a client renders the formats it knows."""
-
-    plugin_output_ports: list[PluginPortDict]
-
-
 class ImageFormat(TypedDict):
     types: list[str]
     max_bytes: int
@@ -195,11 +189,12 @@ class GrantedCapabilities(TypedDict, total=False):
     supports_sampling_updates: bool
     skips_screen_blocks: bool
     voices: list[str]
+    plugin_output_ports: list[PluginPortDict]
     limits: dict[str, int | float]
     rejections: list[Rejection]
 
 
-class CapabilityResponse(GrantedCapabilities, PluginPorts):
+class CapabilityResponse(GrantedCapabilities):
     model: str
 
 
