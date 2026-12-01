@@ -1348,44 +1348,9 @@ def _collect_chat_streaming_audio(
         content = delta.get("content")
         audio = delta.get("audio")
         has_audio_field = isinstance(audio, dict) and bool(audio.get("data"))
-        content_is_audio = False
-        encoded_audio = audio["data"] if has_audio_field else None
-        if (
-            encoded_audio is None
-            and isinstance(content, str)
-            and content.startswith("UklGR")
-        ):
-            encoded_audio = content
-        try:
-            if encoded_audio is not None:
-                chunk_bytes = base64.b64decode(
-                    encoded_audio, validate=not has_audio_field
-                )
-                if chunk_bytes[:4] != b"RIFF" or chunk_bytes[8:12] != b"WAVE":
-                    raise wave.Error("Expected a RIFF/WAVE audio chunk")
-                with io.BytesIO(chunk_bytes) as buf:
-                    with wave.open(buf, "rb") as wf:
-                        decoded_format = (
-                            wf.getframerate(),
-                            wf.getnchannels(),
-                            wf.getsampwidth(),
-                        )
-                        frame_count = wf.getnframes()
-                        pcm_bytes = wf.readframes(frame_count)
-                        if (
-                            len(pcm_bytes)
-                            != frame_count * decoded_format[1] * decoded_format[2]
-                        ):
-                            raise wave.Error("Incomplete WAV audio frames")
-                content_is_audio = not has_audio_field
-                if pcm_bytes:
-                    pcm_chunks.append(pcm_bytes)
-                    if chunk_times_out is not None:
-                        chunk_times_out.append(received_at_s)
-                    if pcm_format is None:
-                        pcm_format = decoded_format
-        except (binascii.Error, ValueError, wave.Error, EOFError) as exc:
-            logger.debug(f"Skipping malformed chat streaming audio chunk: {exc}")
+        content_is_audio = event.get("modality") == "audio" or isinstance(
+            choice.get("audio_metadata"), dict
+        )
         if (
             text_first_time_holder is not None
             and not text_first_time_holder
@@ -1394,6 +1359,30 @@ def _collect_chat_streaming_audio(
             and not content_is_audio
         ):
             text_first_time_holder.append(received_at_s)
+        if has_audio_field:
+            encoded_audio = audio["data"]
+        elif content_is_audio and isinstance(content, str) and content:
+            encoded_audio = content
+        else:
+            continue
+        try:
+            chunk_bytes = base64.b64decode(encoded_audio, validate=not has_audio_field)
+            with io.BytesIO(chunk_bytes) as buf:
+                with wave.open(buf, "rb") as wf:
+                    pcm_bytes = wf.readframes(wf.getnframes())
+                    if not pcm_bytes:
+                        continue
+                    pcm_chunks.append(pcm_bytes)
+                    if chunk_times_out is not None:
+                        chunk_times_out.append(received_at_s)
+                    if pcm_format is None:
+                        pcm_format = (
+                            wf.getframerate(),
+                            wf.getnchannels(),
+                            wf.getsampwidth(),
+                        )
+        except (binascii.Error, ValueError, wave.Error, EOFError) as exc:
+            logger.debug(f"Skipping malformed chat streaming audio chunk: {exc}")
     return pcm_format
 
 

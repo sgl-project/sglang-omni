@@ -55,22 +55,42 @@ def wav():
     return output.getvalue()
 
 
+@pytest.mark.parametrize("unknown_wav_length", [False, True])
 @pytest.mark.parametrize("audio_field", ["audio", "content"])
-def test_chat_stream_audio_formats_decode_once(monkeypatch, audio_field):
-    """Complete WAV content deltas must produce audio without becoming text."""
+def test_chat_stream_audio_formats_decode_once(
+    monkeypatch: pytest.MonkeyPatch, audio_field: str, unknown_wav_length: bool
+) -> None:
     wav_bytes = wav()
+    if unknown_wav_length:
+        wav_bytes = (
+            wav_bytes[:4] + b"\xff" * 4 + wav_bytes[8:40] + b"\xff" * 4 + wav_bytes[44:]
+        )
+    else:
+        pass
     encoded_audio = base64.b64encode(wav_bytes).decode("ascii")
-    delta = (
-        {"audio": {"data": encoded_audio}}
-        if audio_field == "audio"
-        else {"content": encoded_audio}
-    )
+    if audio_field == "audio":
+        event = {"choices": [{"delta": {"audio": {"data": encoded_audio}}}]}
+    else:
+        event = {
+            "modality": "audio",
+            "choices": [
+                {
+                    "delta": {"content": encoded_audio},
+                    "audio_metadata": {
+                        "format": "wav",
+                        "sample_rate_hz": 16000,
+                        "frame_count": 160,
+                        "channels": 1,
+                    },
+                }
+            ],
+        }
     decode = Mock(wraps=base64.b64decode)
     monkeypatch.setattr(tts_tasks.base64, "b64decode", decode)
     monkeypatch.setattr(tts_tasks.time, "perf_counter", lambda: 12.5)
     pcm_chunks, chunk_times, text_times = [], [], []
     audio_format = tts_tasks._collect_chat_streaming_audio(  # noqa: leading-underscore  # Exercise the existing stream parser directly.
-        "data: " + json.dumps({"choices": [{"delta": delta}]}),
+        "data: " + json.dumps(event),
         pcm_chunks,
         None,
         {},
@@ -88,14 +108,15 @@ def test_chat_stream_audio_formats_decode_once(monkeypatch, audio_field):
     "content",
     [
         "Hello, world!",
+        base64.b64encode(wav()).decode("ascii"),
         "UklGR!invalid-base64",
-        base64.b64encode(b"ordinary non-WAV bytes").decode("ascii"),
-        base64.b64encode(b"RIFF\x00\x00\x00\x00not WAV").decode("ascii"),
-        base64.b64encode(b"RIFF\x04\x00\x00\x00WAVE").decode("ascii"),
     ],
 )
-def test_chat_stream_non_audio_content_stays_text(monkeypatch, content):
-    """Text and invalid WAV candidates must not generate audio observations."""
+def test_chat_stream_untagged_content_stays_text(
+    monkeypatch: pytest.MonkeyPatch, content: str
+) -> None:
+    decode = Mock(wraps=base64.b64decode)
+    monkeypatch.setattr(tts_tasks.base64, "b64decode", decode)
     monkeypatch.setattr(tts_tasks.time, "perf_counter", lambda: 12.5)
     pcm_chunks, chunk_times, text_times = [], [], []
     audio_format = tts_tasks._collect_chat_streaming_audio(  # noqa: leading-underscore  # Exercise the existing stream parser directly.
@@ -109,6 +130,64 @@ def test_chat_stream_non_audio_content_stays_text(monkeypatch, content):
     assert audio_format is None
     assert pcm_chunks == chunk_times == []
     assert text_times == [12.5]
+    decode.assert_not_called()
+
+
+@pytest.mark.parametrize("audio_marker", ["modality", "metadata"])
+@pytest.mark.parametrize(
+    "content",
+    [
+        "!invalid-base64",
+        base64.b64encode(b"ordinary non-WAV bytes").decode("ascii"),
+        base64.b64encode(b"RIFF\x04\x00\x00\x00WAVE").decode("ascii"),
+    ],
+)
+def test_chat_stream_malformed_audio_is_not_text(
+    monkeypatch: pytest.MonkeyPatch, audio_marker: str, content: str
+) -> None:
+    if audio_marker == "modality":
+        event = {"modality": "audio", "choices": [{"delta": {"content": content}}]}
+    else:
+        event = {
+            "choices": [
+                {"delta": {"content": content}, "audio_metadata": {"format": "wav"}}
+            ]
+        }
+    monkeypatch.setattr(tts_tasks.time, "perf_counter", Mock(side_effect=[12.5, 13.0]))
+    pcm_chunks, chunk_times, text_times = [], [], []
+    audio_format = tts_tasks._collect_chat_streaming_audio(  # noqa: leading-underscore  # Exercise the existing stream parser directly.
+        "data: " + json.dumps(event), pcm_chunks, None, {}, chunk_times, text_times
+    )
+    assert audio_format is None
+    assert pcm_chunks == chunk_times == text_times == []
+
+    tts_tasks._collect_chat_streaming_audio(  # noqa: leading-underscore  # Exercise the existing stream parser directly.
+        'data: {"modality":"text","choices":[{"delta":{"content":"hello"}}]}',
+        pcm_chunks,
+        audio_format,
+        {},
+        chunk_times,
+        text_times,
+    )
+    assert text_times == [13.0]
+    assert pcm_chunks == chunk_times == []
+
+
+def test_chat_stream_legacy_audio_and_text_share_event(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    encoded_audio = base64.b64encode(wav()).decode("ascii")
+    event = {
+        "choices": [{"delta": {"content": "hello", "audio": {"data": encoded_audio}}}]
+    }
+    monkeypatch.setattr(tts_tasks.time, "perf_counter", lambda: 12.5)
+    pcm_chunks, chunk_times, text_times = [], [], []
+    audio_format = tts_tasks._collect_chat_streaming_audio(  # noqa: leading-underscore  # Exercise the existing stream parser directly.
+        "data: " + json.dumps(event), pcm_chunks, None, {}, chunk_times, text_times
+    )
+    assert audio_format == (16000, 1, 2)
+    assert pcm_chunks == [b"\x01\x00" * 160]
+    assert chunk_times == text_times == [12.5]
 
 
 @pytest.mark.asyncio
