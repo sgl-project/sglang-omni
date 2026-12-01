@@ -24,22 +24,24 @@ type Manager struct {
 	// there).
 	modeStarted func()
 
-	mu            sync.Mutex
-	id            string
-	seq           int64
-	mode          Mode
-	state         State
-	snap          Snapshot
-	timeline      *Timeline
-	archive       *Archive
-	cancel        context.CancelFunc
-	runCtx        context.Context
-	tracks        map[Source]*track
-	trackFails    map[Source]int
-	jobGen        int
-	segIdx        int
-	segWrites     sync.WaitGroup // segments on their way to the store
-	translator    *LiveTranslator
+	mu         sync.Mutex
+	id         string
+	seq        int64
+	mode       Mode
+	state      State
+	snap       Snapshot
+	timeline   *Timeline
+	archive    *Archive
+	cancel     context.CancelFunc
+	runCtx     context.Context
+	tracks     map[Source]*track
+	trackFails map[Source]int
+	jobGen     int
+	segIdx     int
+	segWrites  sync.WaitGroup // segments on their way to the store
+	translator *LiveTranslator
+	// translateMain is SetTranslate's main ("" for a target the user picked).
+	translateMain string
 	subs          []func(Snapshot)
 	releaseModels func()
 	problems      problemState
@@ -195,7 +197,9 @@ func (m *Manager) Pause(_ context.Context, id string) error {
 	if m.state != StateRecording {
 		return fmt.Errorf("meeting: not recording")
 	}
-	m.stopAllTracksLocked()
+	// Dropped, not only stopped: a track whose stop timed out must not write
+	// its audio from before the pause into the period Resume starts.
+	m.dropTracksLocked(m.openSourcesLocked())
 	m.timeline.NotePause()
 	// A pause is not evidence that the system track stayed silent.
 	m.problems.systemQuietSince = time.Time{}
@@ -217,6 +221,12 @@ func (m *Manager) Resume(ctx context.Context, id string) error {
 		return fmt.Errorf("meeting: not paused")
 	}
 	m.timeline.NoteResume()
+	if m.archive != nil {
+		// The tracks from before the pause have stopped: the files line up again here.
+		if err := m.archive.NewPeriod(); err != nil && m.cfg.Warn != nil {
+			m.cfg.Warn("meeting: aligning the recordings after a pause: " + err.Error())
+		}
+	}
 	m.state = StateRecording
 	m.snap.State = StateRecording
 	sources := m.mode.Sources()
@@ -442,14 +452,17 @@ func (m *Manager) nextJob(src Source) string {
 	return fmt.Sprintf("%s/%s/%d", m.id, src, m.jobGen)
 }
 
-// SetTranslate toggles live translation target language.
-func (m *Manager) SetTranslate(id, target string) error {
+// SetTranslate toggles live translation: target is the language ("" =
+// off); main is the user's main language when target is Automatic, so a
+// line already in target goes into main (LiveTranslator.Main).
+func (m *Manager) SetTranslate(id, target, main string) error {
 	m.mu.Lock()
 	if err := m.requireID(id); err != nil {
 		m.mu.Unlock()
 		return err
 	}
 	m.snap.Translate = target
+	m.translateMain = main
 	m.refreshTranslatorTarget()
 	s := m.snap
 	m.mu.Unlock()
@@ -506,11 +519,15 @@ func (m *Manager) stopAllTracks() {
 }
 
 func (m *Manager) stopAllTracksLocked() {
+	m.stopTracksLocked(m.openSourcesLocked())
+}
+
+func (m *Manager) openSourcesLocked() []Source {
 	sources := make([]Source, 0, len(m.tracks))
 	for src := range m.tracks {
 		sources = append(sources, src)
 	}
-	m.stopTracksLocked(sources)
+	return sources
 }
 
 // stopTracksLocked stops the tracks of sources that are open. It lets go
