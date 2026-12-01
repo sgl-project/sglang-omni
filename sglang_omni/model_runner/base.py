@@ -284,7 +284,8 @@ class ModelRunner(Generic[RequestDataInput]):
         else:
             pass
         if need_alloc:
-            pin_memory = is_pin_memory_available(self.device)
+            device = getattr(self, "device", torch.device("cpu"))
+            pin_memory = is_pin_memory_available(device)
             bufs = [
                 torch.empty(
                     shape,
