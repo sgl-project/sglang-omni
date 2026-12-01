@@ -185,6 +185,11 @@ func TestPublishingChecksTheFeed(t *testing.T) {
 			t.Errorf("Voxt Release lacks %q", want)
 		}
 	}
+	_, build, _ := strings.Cut(release, "- name: Build, sign, notarize and check")
+	build, _, _ = strings.Cut(build, "\n      - name: ")
+	if !strings.Contains(build, "GH_TOKEN: ${{ github.token }}") {
+		t.Error("Voxt Release must build with GH_TOKEN, or it publishes betas without delta updates")
+	}
 	published := read("voxt-update-feed-check.yaml")
 	for _, want := range []string{
 		"release:\n    types: [published]",
