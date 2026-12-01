@@ -635,3 +635,35 @@ func TestSwitchBackFromARecordingRewriteShowsTheConversation(t *testing.T) {
 		})
 	}
 }
+
+// The same in the user's order: the session switched back to was itself
+// opened by the Rewrite shortcut with sessions on, and followed up by the
+// dictation shortcut in the card.
+func TestSwitchBackToAShortcutSessionShowsTheConversation(t *testing.T) {
+	chat := &fakeChat{texts: []string{"one", "two", "three"}}
+	a, tr, _ := rewriteSelecting(t, chat, chatA, "summarize")
+	sessionsOn(a)
+	rewriteSaid(t, a, tr, textEditApp, "write a haiku", "two")
+	second := a.slot
+	self := proto.App{Name: "VoxtNew", BundleID: selfBundleID}
+	startSaying(a, tr, "transcribe/0", self, "shorter")
+	if a.followUp != a.answer.id {
+		t.Fatalf("the dictation shortcut in the card did not follow up: followUp %q, card %q", a.followUp, a.answer.id)
+	}
+	tap(a, "transcribe/0", self)
+	a.pump("the follow-up", func() bool { return a.sess.State.Ended() && a.answer.text == "three" })
+	turns := len(a.answer.turns)
+	startSaying(a, tr, "rewrite/0", textEditApp, "translate it")
+	recording := a.sess.ID
+	if len(a.slots) != 3 || a.slot == second || a.box.session != recording {
+		t.Fatalf("new session: sessions %d, current %d, box session %q", len(a.slots), a.slot, a.box.session)
+	}
+	a.switchSession(second)
+	a.pump("the cancel", func() bool { return a.sess.ID == recording && a.sess.State.Ended() })
+	if c := a.answer; a.slot != second || !c.open || c.text != "three" || len(c.turns) != turns {
+		t.Fatalf("back in session 2: current %d, card open %v text %q turns %d", a.slot, c.open, c.text, len(c.turns))
+	}
+	if !a.boxHoldsCard(ovAnswer) || a.boxIdle() {
+		t.Fatalf("back in session 2: the Rewrite card holds the answer %v, idle %v", a.boxHoldsCard(ovAnswer), a.boxIdle())
+	}
+}
