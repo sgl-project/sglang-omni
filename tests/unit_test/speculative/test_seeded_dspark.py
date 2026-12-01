@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -12,9 +13,13 @@ from sglang.srt.managers.utils import GenerationBatchResult
 from sglang.srt.model_executor.forward_batch_info import ForwardMode
 from sglang.srt.models.dspark import VanillaMarkov
 from sglang.srt.server_args import ServerArgs
+from sglang.srt.speculative.dflash_info_v2 import DFlashDraftInputV2
 from sglang.srt.speculative.dspark_components.dspark_draft import DraftBlockProposer
 from sglang.srt.speculative.dspark_components.dspark_verify import TargetVerifyExecutor
 from sglang.srt.speculative.dspark_components.dspark_worker_v2 import DSparkWorkerV2
+from sglang.srt.speculative.spec_tp_sync import SpecTpSync
+from sglang.srt.utils import DynamicGradMode
+from torch._dynamo.testing import CompileCounter
 
 from sglang_omni.speculative import seeded_dspark
 from sglang_omni.speculative.seeded_dspark import (
@@ -392,3 +397,120 @@ def test_a_greedy_min_p_row_keeps_its_sampled_neighbor_on_the_native_round(
     monkeypatch.setattr(seeded_dspark, "prepare_seeded_batch", forbidden_seed_staging)
     monkeypatch.setattr(DSparkWorkerV2, "forward_batch_generation", forward)
     assert worker.forward_batch_generation(batch) is result
+
+
+@pytest.mark.parametrize(
+    "device",
+    [
+        "cpu",
+        pytest.param(
+            "cuda",
+            marks=[
+                pytest.mark.accelerator,
+                pytest.mark.skipif(
+                    not torch.cuda.is_available(), reason="CUDA required"
+                ),
+            ],
+        ),
+    ],
+)
+def test_prewarm_covers_single_and_changing_decode_batches(
+    monkeypatch: pytest.MonkeyPatch, device: str
+) -> None:
+    worker, _ = worker_and_batch(42)
+    worker.device = torch.device(device)
+    worker.gamma, worker.verify_num_draft_tokens = 7, 8
+    head = VanillaMarkov(vocab_size=31, markov_rank=4).to(device)
+    worker.draft_model = SimpleNamespace(
+        markov_head=head,
+        compute_base_logits=lambda hidden: (hidden[:, :31], hidden),
+        confidence_head=None,
+    )
+    worker.draft_model_runner = SimpleNamespace(
+        dtype=torch.float32, model_config=SimpleNamespace(hidden_size=64)
+    )
+    proposer, verifier = worker.seeded_proposer, worker.seeded_verifier
+    proposer.query_token_num = proposer.gamma = verifier.gamma = worker.gamma
+    verifier.verify_num_draft_tokens = worker.verify_num_draft_tokens
+    verifier._tp_sync = SpecTpSync(
+        SimpleNamespace(world_size=1)
+    )  # noqa: leading-underscore  # upstream spelling
+    proposer.draft_model = worker.draft_model
+    proposer.sample_from_anchor = True
+    proposer.attach_draft_sampler(None)
+    monkeypatch.setattr(proposer, "_base_logits_context", nullcontext)
+    monkeypatch.setattr(seeded_dspark.current_platform, "is_cuda", lambda: True)
+    parent = Mock()
+    monkeypatch.setattr(DSparkWorkerV2, "prewarm_sampling", parent)
+    if device == "cpu":
+
+        def noise(
+            seeds: torch.Tensor,
+            positions: torch.Tensor,
+            *,
+            salt: int,
+            column_count: int,
+        ) -> torch.Tensor:
+            return torch.full((seeds.numel(), column_count), 0.5)
+
+        monkeypatch.setattr(seeded_dspark, "seeded_exponential_noise", noise)
+        monkeypatch.setattr(seeded_dspark, "seeded_uniform_noise", noise)
+    counter = CompileCounter()
+    proposer.sample_block = torch.compile(
+        seeded_dspark.sample_draft_block, dynamic=True, fullgraph=True, backend=counter
+    )
+    verifier.verify_block = torch.compile(
+        seeded_dspark.verify_draft_block, dynamic=True, fullgraph=True, backend=counter
+    )
+    with DynamicGradMode():
+        assert worker.prewarm_sampling() is parent.return_value
+        warmed = counter.frame_count
+        assert warmed >= 4
+        token_buffer = torch.ones(8, 7, device=device, dtype=torch.long)
+        draft_input = DFlashDraftInputV2.create_idle_input(device=worker.device)
+        draft_input.max_top_k = 4
+        for batch in (1, 3):
+            proposer.step_state = verifier.step_state = (
+                torch.arange(batch, device=device),
+                torch.ones(batch, device=device, dtype=torch.long),
+            )
+            forward = SimpleNamespace(
+                raw_hidden=torch.randn(batch * 7, 64, device=device),
+                draft_block_ids=token_buffer[:batch],
+            )
+            monkeypatch.setattr(proposer, "_run_forward", Mock(return_value=forward))
+            info = SimpleNamespace(
+                temperatures=torch.ones(batch, 1, device=device),
+                top_ks=torch.full((batch,), 4, dtype=torch.int32, device=device),
+                top_ps=torch.full((batch,), 0.9, device=device),
+                min_ps=torch.full((batch,), 0.1, device=device),
+                is_any_greedy=False,
+            )
+            proposal = proposer.propose(
+                batch=None,
+                draft_input=draft_input,
+                verify_window=None,
+                bs=batch,
+                device=device,
+                target_model=Mock(),
+                sampling_info=info,
+            )
+            for filtered, min_p in ((False, False), (True, False), (True, True)):
+                info.need_top_k_sampling = info.need_top_p_sampling = filtered
+                info.need_min_p_sampling = min_p
+                verifier.accept_and_finalize(
+                    folded_accept=False,
+                    bs=batch,
+                    verify_ids_2d=torch.cat(
+                        [token_buffer[:batch, :1], proposal.draft_block.draft_tokens],
+                        dim=1,
+                    ),
+                    target_logits=torch.randn(batch * 8, 31, device=device),
+                    draft_block=proposal.draft_block,
+                    sampling_info=info,
+                    draft_input=draft_input,
+                    layout=None,
+                    prefix_lens=torch.ones(batch, device=device, dtype=torch.int32),
+                    draft_tokens=proposal.draft_block.draft_tokens,
+                )
+    assert counter.frame_count == warmed
