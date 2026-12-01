@@ -50,6 +50,38 @@ For native generation without interleaving, change `config_cls` to `Cosmos3Pipel
 
 The Policy-DROID checkpoint uses `raw_action_dim=8` in the joint position action space, as NVIDIA's reference policy server does. Match observation layout, units and normalization to the checkpoint.
 
+## Ascend NPU
+
+Use the configurations below to run standalone understanding, standalone generation, or both stages on one Ascend NPU. They reuse the existing NPU platform and native generation support. The three entries were exercised with Omni revision `a176249d7` on one Ascend910_9362 with 64 GiB HBM, using CANN 9.1.0, PyTorch 2.10.0, torch_npu 2.10.0.post6 and native SGLang 0.5.23.
+
+Follow the [NPU installer](../../scripts/npu/install_npu.sh) in a compatible CANN environment. Set `COSMOS_MODEL_PATH` to the complete local Nano checkpoint. Each command below starts a separate service; stop the previous service before starting another on the same device and port.
+
+```bash
+# Standalone understanding: text, image and video chat.
+sgl-omni serve --model-path "$COSMOS_MODEL_PATH" --text-only \
+  --reasoner.gpu 0 --model-name cosmos3 --host 127.0.0.1 --port 8000
+
+# Standalone image, video, audiovisual and action generation.
+sgl-omni serve --config examples/configs/cosmos3_npu_generation.yaml \
+  --model-path "$COSMOS_MODEL_PATH" \
+  --model-name cosmos3 --host 127.0.0.1 --port 8000
+
+# Understanding and generation on the same visible NPU.
+sgl-omni serve --config examples/configs/cosmos3_npu_umm.yaml \
+  --model-path "$COSMOS_MODEL_PATH" \
+  --model-name cosmos3 --host 127.0.0.1 --port 8000
+```
+
+Device `0` means the visible logical device. The measured container exposed one NPU and used `ASCEND_RT_VISIBLE_DEVICES=0`; verify the container-to-host mapping for your deployment. Add `--allowed-local-media-path` for the input directory when requests use local image or video paths.
+
+The single-device UMM configuration streams all 72 DiT layers from pinned host memory and keeps both stages' computation on the NPU. Its zero prefetch fraction selects native's minimum of one prefetched layer per group; zero resident fraction keeps no layers permanently resident. Leave approximately 26 GiB of pinned host memory available in addition to the other host allocations. The Reasoner fraction reserves its weights and KV-cache budget. The generation fraction declares a placement budget and is not a hard allocator limit. Different HBM capacity or concurrency requires new validation.
+
+Reasoner decode graphs remained enabled, with all 12 configured batch sizes captured. Generation used native `torch_sdpa`, with compilation and native generation graph capture disabled by their defaults. For strict generation requests, set `quality: "exact"` in the native request options, or in `stage_params.generation` for UMM; the YAML warmup setting affects warmup only.
+
+Functional checks covered text/image/video understanding, image/video/audiovisual generation, forward/inverse dynamics, and UMM image/video readback, concurrent request isolation, cancellation and recovery after a generation error. Three generated image samples passed manual visual inspection. Human acceptance of video, audio and action-related outputs remains pending, as do standard Reasoner accuracy benchmarks. Two image/video checks against historical H100 references fell below their consistency thresholds; initial noise was not aligned across devices, so those scores alone do not establish an NPU numerical regression or cross-platform quality parity.
+
+The standalone configuration uses native whole-component offload for the DiT and text encoder, with VAE offload disabled. At concurrency one, with one warmup followed by five measured requests per case and native default request quality `lossless`, image generation at 640x640 and 35 steps averaged 5.090 s; video generation at 480x480, 17 frames and 35 steps averaged 11.062 s. Sampled host-reported device-memory peaks were 34.498 GiB and 35.064 GiB. These client timings include request/response recording and video job polling; the actual memory sampling interval averaged 1.92 s. They are small-sample measurements for standalone generation, not UMM latency or a comparison against CUDA.
+
 ## Intel XPU
 
 On Intel GPUs, first follow the [Intel XPU installation instructions](../other_platforms/installation_xpu.md). The configurations above need no other change: both stages take an XPU memory default, because the resident placement this checkpoint asks for needs more device memory than the Intel cards serving it today hold. The generation stage streams the DiT layer by layer, which native SGLang selects on CUDA only; on a card large enough to hold the DiT resident, `layerwise_offload_components: null` under `stages.generation.factory.server_args_overrides` in the config file clears the selection. The Reasoner stage carries a `gpu_memory_fraction` of 0.80, because native's own automatic fraction of 0.591 leaves no room for the KV cache once the 16.33 GiB understanding tower has loaded. Set `stages.reasoner.gpu_memory_fraction` to another budget, or to `null` for native's automatic fraction; an `engine.mem_fraction_static` entry wins over the budget as on every engine stage.
