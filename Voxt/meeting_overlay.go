@@ -261,6 +261,10 @@ func meetingOverlayLine(c *ui.Context, row meetingOverlayTranscriptRow) {
 			color = ovLiveColor
 		}
 		ui.Text(c, row.Text).FontSize(layout.CardTextSize).FontWeight(layout.CardTextWeight).TextColor(color)
+		if row.Translation != "" {
+			// Its own line, smaller and dimmer: read apart from what was said.
+			ui.Text(c, row.Translation).FontSize(layout.CardTextSize - 1).TextColor(ovText2)
+		}
 	})
 }
 
