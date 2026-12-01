@@ -7,4 +7,3 @@ from tests.unit_test.fixtures.cascade_backends import (  # noqa: F401
     realtime_transcription_server,
     transcription_session_server,
 )
-from tests.unit_test.fixtures.chat_endpoint import chat_endpoint  # noqa: F401

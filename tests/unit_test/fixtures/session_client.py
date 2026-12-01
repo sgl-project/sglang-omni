@@ -44,7 +44,6 @@ class FakeSessionClient:
         self.opened: list[tuple[OmniRequest, SessionLimits | None, str | None]] = []
         self.appended: list[TimedChunk] = []
         self.controlled: list[tuple[TimedChunk, list[str] | None, bool]] = []
-        self.control_arrivals: asyncio.Queue[TimedChunk] = asyncio.Queue()
         self.outputs: asyncio.Queue[OutputChunk | Exception | None] = asyncio.Queue()
         self.loop: asyncio.AbstractEventLoop | None = None
         self.closed = threading.Event()
@@ -86,7 +85,6 @@ class FakeSessionClient:
     ) -> None:
         assert session_identity == self.identity
         self.controlled.append((event, stages, should_preempt))
-        self.control_arrivals.put_nowait(event)
 
     async def session_outputs(
         self, session_identity: SessionIdentity

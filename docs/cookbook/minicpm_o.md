@@ -98,7 +98,7 @@ sgl-omni serve --model-path Realtime-Venus/Realtime-Venus-Omni --variant session
 
 Realtime-Venus hands off what it cannot answer by itself, such as today's weather, as a task: it says a short holding line, keeps listening, and speaks the result once it arrives. Each task leaves the model as a `delegate` function call.
 
-By default the client runs the task. The session sends `response.function_call_arguments.done` with the name `delegate` and the arguments `{"task": "..."}`, and the client answers with the result:
+The client runs the task. The session sends `response.function_call_arguments.done` with the name `delegate` and the arguments `{"task": "..."}`, and the client answers with the result:
 
 ```json
 {"type": "conversation.item.create", "item": {"type": "function_call_output", "call_id": "<call_id>", "output": "It is sunny and 15 degrees in Shanghai."}}
@@ -107,19 +107,6 @@ By default the client runs the task. The session sends `response.function_call_a
 The output must not be blank and holds at most 3000 characters. The model reads it once it is idle, so a reply it is speaking goes on, then speaks it.
 
 A client may declare the function in `session.tools` along with its other settings, as OpenAI Realtime clients do: `{"type": "function", "name": "delegate", "parameters": {"type": "object", "properties": {"task": {"type": "string"}}, "required": ["task"]}}`. The session calls `delegate` whether the client declares it or not, and refuses any other function and any `tool_choice` but `auto`, since the model alone decides when it hands off a task.
-
-To run the tasks on the server instead, add a `delegate` block to the config: an OpenAI-compatible chat endpoint and the tools it may call. The client then gets no function calls and only streams audio. The server completes each task with the chat model and its tools, and hands the model a few spoken sentences to say. [venus_delegate.yaml](../../examples/minicpm_o/venus_delegate.yaml) serves Realtime-Venus-Omni on GPU 0 and Qwen3.8-27B on GPU 1, with weather, Wikipedia and time tools that need no key. Run it from the repository root, where the tools in examples/minicpm_o/tools.py import:
-
-```bash
-PYTHONPATH=. sgl-omni serve --config examples/minicpm_o/venus_delegate.yaml --model-path Realtime-Venus/Realtime-Venus-Omni --enable-realtime --port 8000
-```
-
-The chat service starts before the pipeline, and one already answering on its port is reused.
-
-- Each entry under `delegate.tools` is an OpenAI function definition and the dotted path of a Python function, sync or async, that takes the arguments and returns a JSON-serializable result. An exception reaches the chat model as an error.
-- Any OpenAI-compatible endpoint works: set `base_url` and `model`, and `api_key_env` to the environment variable that holds its key.
-- `chat_template_kwargs` goes to the chat template of the rounds that may call tools. With thinking off, as in the example, Qwen3.8-27B picked the right tool, or none, on all 8 test tasks on an H100, and a weather task took 3 to 5 s; thinking took 2 to 3 s longer per task for the same answers.
-- `max_tool_rounds` (4) bounds the rounds of tool calls, and `request_timeout_s` (60) each request. A task the endpoint fails or leaves unanswered is answered with a short apology in the task's language.
 
 ## Speculative decoding
 
