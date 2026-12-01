@@ -153,7 +153,8 @@ jobs:
 
       # This keeps the objects of the runtime's own C and C++ and of its FetchContent dependencies.
       - name: Restore the compiler cache
-        uses: actions/cache@v4
+        id: ccache
+        uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/ccache
           key: voxt-native-ccache-${{ env.DEVELOPER_DIR }}-${{ github.run_id }}
@@ -161,12 +162,13 @@ jobs:
 
       # build_runtime.sh builds MLX from the commit and patches it pins, Metal kernels included, which ccache does not keep: this keeps the installed build.
       - name: Restore the MLX build
-        uses: actions/cache@v4
+        id: mlx-cache
+        uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/runtime-build/mlx
           key: voxt-native-mlx-${{ env.DEVELOPER_DIR }}-${{ hashFiles('sglang_omni_mlx/native/scripts/build_runtime.sh', 'sglang_omni_mlx/native/scripts/mlx-patches/**') }}
 
-      - name: Build the runtime and checkpoint-free tests
+      - name: Build the runtime
         env:
           CCACHE_DIR: ${{ runner.temp }}/ccache
           CMAKE_C_COMPILER_LAUNCHER: ccache
@@ -174,12 +176,36 @@ jobs:
         run: |
           ccache --zero-stats > /dev/null
           sglang_omni_mlx/native/scripts/build_runtime.sh "$RUNNER_TEMP/runtime" "$RUNNER_TEMP/runtime-build"
+
+      # Saved as soon as they are built: a failing test, of a pull request or of the nightly that fills main's cache, must not throw the build away.
+      - name: Save the MLX build
+        if: steps.mlx-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/runtime-build/mlx
+          key: ${{ steps.mlx-cache.outputs.cache-primary-key }}
+
+      - name: Build the checkpoint-free tests
+        env:
+          CCACHE_DIR: ${{ runner.temp }}/ccache
+          CMAKE_C_COMPILER_LAUNCHER: ccache
+          CMAKE_CXX_COMPILER_LAUNCHER: ccache
+        run: |
           "$RUNNER_TEMP/runtime-build/venv/bin/cmake" --build "$RUNNER_TEMP/runtime-build/cmake" --target stub_server audio_chunk_test ming3_mtp_probe arkasr_probe tokenizer_preference_test moss_model_test moss_realtime_test
+          ccache --show-stats
+
+      - name: Save the compiler cache
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: ${{ steps.ccache.outputs.cache-primary-key }}
+
+      - name: Run the checkpoint-free tests
+        run: |
           "$RUNNER_TEMP/runtime-build/cmake/audio_chunk_test"
           "$RUNNER_TEMP/runtime-build/cmake/tokenizer_preference_test"
           "$RUNNER_TEMP/runtime-build/cmake/moss_model_test"
           "$RUNNER_TEMP/runtime-build/cmake/moss_realtime_test"
-          ccache --show-stats
 
       - name: Set up the test Python
         run: |
