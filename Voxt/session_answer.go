@@ -191,7 +191,7 @@ func (a *app) followUpAnswer(hold string) bool {
 
 // followUpTyped asks the follow-up typed into the card: no recording.
 func (a *app) followUpTyped(typed string) bool {
-	return a.followUpWith("", typed, a.front)
+	return a.followUpWith("", typed, proto.App{})
 }
 
 func (a *app) followUpWith(hold, typed string, selectionSource proto.App) bool {
