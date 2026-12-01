@@ -1,5 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Dtype handling of the talker sparse MoE block with and without the AMX packed linear."""
+"""Dtype handling of the talker sparse MoE block with and without the AMX packed linear.
+
+Kept in the CPU folder so the Intel CPU CI runs the real packed-kernel cases on Xeon.
+"""
 import pytest
 import torch
 from sglang.srt.utils import cpu_has_amx_support

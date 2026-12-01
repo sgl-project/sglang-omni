@@ -981,6 +981,7 @@ def test_lookahead_compacted_graph_uses_committed_countdown_history(
         disable_padding=False,
     )
     runner = MossTTSModelRunner.__new__(MossTTSModelRunner)
+    runner.device = device
     runner.model = model
     model.prepare_multi_modal_inputs = lambda rows: rows.float()
     runner.next_host_staging = lambda shape, dtype: torch.empty(
