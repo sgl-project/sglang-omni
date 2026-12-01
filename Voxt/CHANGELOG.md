@@ -29,6 +29,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **The empty session card follows Keep a history immediately**: turning the setting off or on updates the open card's explanation of whether sessions survive a restart, without waiting for a resize.
 - **The microphone starts at once again when the chosen input is the default one**: with a microphone chosen in Settings → Audio that is also the system's default input, Voxt bound the recording to it explicitly, and a USB microphone then gave no sound until Voxt rebuilt the recording twice and fell back to the default input: 3.1–3.6 s of "Starting the microphone…" at every start, and the first words lost. Voxt now records such an input as the default input, which gives sound in about 0.35 s, and binds it only once another input becomes the default.
 - **A meeting's microphone and system audio recordings line up**: played back, a meeting no longer echoes. Even after switching to another capture mode (Subtitles, Recording) and back to Meeting, the final transcript has both tracks' speech at the right times.
+- **Recording keeps working after an update installs while Voxt runs** (Wall 168, #4882): the update removed the old Voxt at once, and macOS then refused the microphone to the Voxt still running, so every recording said Voxt had no microphone access until a restart, though System Settings showed it allowed. The old version now stays until Voxt next starts.
 
 ### 中文
 
@@ -57,6 +58,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **选中的麦克风就是系统默认输入时，又能一按就开始录了**：在设置 → 音频里选的麦克风如果正好也是系统默认输入，Voxt 会把录音显式绑到它上面，USB 麦克风这时一直没有声音，要等 Voxt 重建两次录音、退回默认输入才出声：每次开始都有 3.1–3.6 秒显示“正在启动麦克风…”，开头的话录不下来。现在这种情况按默认输入来录，约 0.35 秒就有声音；只有别的输入变成默认输入后，才绑定到选中的麦克风。
 - **空会话卡片立即跟随「保存历史」设置更新**：关闭或打开该设置时，已打开的卡片会立即更新会话能否在重启后保留的说明，不再需要调整卡片大小。
 - **会议的麦克风和系统声音录音对齐了**：回放会议不再有回音。即使中间切换到其他采集模式（字幕、录音）再切回会议模式，会后的转录稿里两个音轨的说话时间也正确。
+- **Voxt 开着时装了更新，录音不再失去麦克风权限**（许愿墙 168，#4882）：更新会马上删掉旧版 Voxt，macOS 随后拒绝仍在运行的 Voxt 使用麦克风，重启前每次录音都提示没有麦克风权限，系统设置里却显示已允许。现在旧版会留到下次启动 Voxt 时再删。
 
 ## [2.1.4] - 2026-11-26
 
