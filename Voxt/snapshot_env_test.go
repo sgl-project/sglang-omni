@@ -39,6 +39,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"syscall"
 	"testing"
 	"testing/synctest"
@@ -103,16 +104,26 @@ func runSnapshots(t *testing.T, env string, body func(t *testing.T, out string))
 	})
 }
 
+// snapRoot is the directory under which a snapshot test makes its data
+// directories: /tmp, not os.TempDir(). TestMain points TMPDIR at a new
+// random short directory for every run (testutil_test.go, runIsolated), and
+// Settings → Storage and History settings show these paths, so a root under
+// TMPDIR made their captures differ from run to run (#4252). /tmp is also
+// short enough for the sockets some data directories hold on macOS.
+func snapRoot() string {
+	user := os.Getenv("USER")
+	if user == "" {
+		user = fmt.Sprint(os.Getuid())
+	}
+	return filepath.Join("/tmp", "voxtnew-snapshots-"+user)
+}
+
 // lockSnapRoot empties and returns the directory under which the snapshot
 // test makes its data directories, waiting for another snapshot run of the
 // same user to finish with it.
 func lockSnapRoot(t *testing.T) string {
 	t.Helper()
-	user := os.Getenv("USER")
-	if user == "" {
-		user = fmt.Sprint(os.Getuid())
-	}
-	root := filepath.Join(os.TempDir(), "voxtnew-snapshots-"+user)
+	root := snapRoot()
 	lock, err := os.OpenFile(root+".lock", os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		t.Fatal(err)
@@ -181,6 +192,27 @@ func pinStorage(a *app) {
 		}
 		if c.id != "logs" {
 			r.data += r.cats[i].bytes
+		}
+	}
+}
+
+// TestSnapRootIgnoresTMPDIR: the snapshot data root is the same from one
+// run to the next though TestMain points TMPDIR at a new random short
+// directory each time (#4252). Settings → Storage and History settings show
+// it, so a root under TMPDIR changed their captures on every run.
+func TestSnapRootIgnoresTMPDIR(t *testing.T) {
+	first := t.TempDir()
+	t.Setenv("TMPDIR", first)
+	a := snapRoot()
+	second := t.TempDir()
+	t.Setenv("TMPDIR", second)
+	b := snapRoot()
+	if a != b {
+		t.Fatalf("snapshot root moved with TMPDIR: %q, then %q", a, b)
+	}
+	for _, dir := range []string{first, second} {
+		if strings.HasPrefix(a, dir) {
+			t.Fatalf("snapshot root %q is under TMPDIR %q", a, dir)
 		}
 	}
 }
