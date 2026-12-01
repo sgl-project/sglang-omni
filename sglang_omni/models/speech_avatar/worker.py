@@ -11,11 +11,12 @@ import numpy as np
 
 from sglang_omni.models.speech_avatar.node import (
     DEFAULT_CHUNK_MS,
+    DEFAULT_LOOKAHEAD_MS,
     DEFAULT_VIDEO_FPS,
     DEFAULT_VIDEO_SIZE,
+    render_lead_or_chunk_ms,
 )
 from sglang_omni.models.speech_avatar.session import (
-    REPLY_QUIET_MS,
     ChunkGeometry,
     SpeechVideoHooks,
     WorkerUnavailable,
@@ -27,7 +28,7 @@ from sglang_omni.serve.services import POLL_INTERVAL_S, READY_TIMEOUT_S
 
 RENDER_PATH = "/render"
 HEALTH_PATH = "/health"
-# A worker renders one chunk at a time.
+# Note (Junnan Li): a worker renders one chunk at a time, and its chunk time was measured with one Session; more Sessions per worker are not measured.
 DEFAULT_SESSIONS_PER_WORKER = 1
 STATE_LENGTH = struct.Struct("<I")
 
@@ -137,10 +138,9 @@ def create_scheduler(
     width: int = DEFAULT_VIDEO_SIZE,
     height: int = DEFAULT_VIDEO_SIZE,
     chunk_ms: float = DEFAULT_CHUNK_MS,
-    lookahead_ms: float = 0.0,
+    lookahead_ms: float = DEFAULT_LOOKAHEAD_MS,
     render_lead_ms: float | None = None,
     tail_ms: float = 0.0,
-    reply_quiet_ms: float = REPLY_QUIET_MS,
     input_sample_rate_hz: int = SESSION_INPUT_SAMPLE_RATE_HZ,
     sessions_per_worker: int = DEFAULT_SESSIONS_PER_WORKER,
 ) -> SessionScheduler:
@@ -165,9 +165,8 @@ def create_scheduler(
             geometry,
             speech_sample_rate_hz,
             idle_picture=workers[0].idle_picture(),
-            render_lead_ms=chunk_ms if render_lead_ms is None else render_lead_ms,
+            render_lead_ms=render_lead_or_chunk_ms(chunk_ms, render_lead_ms),
             tail_ms=tail_ms,
-            reply_quiet_ms=reply_quiet_ms,
             input_sample_rate_hz=input_sample_rate_hz,
         ),
         max_open_sessions=len(workers) * sessions_per_worker,

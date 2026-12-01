@@ -430,15 +430,22 @@ def test_a_failed_worker_holds_the_chunk_and_the_next_one_renders_on_another_fro
         stop(session.hooks, workers)
 
 
-def test_with_one_worker_a_failed_chunk_fails_the_session(video):
+def test_with_one_worker_a_failed_chunk_holds_the_picture_and_the_session_renders_on_once_the_worker_serves(
+    video,
+):
     worker, session, _ = video
     worker.error = WorkerUnavailable("down")
     worker.healthy.clear()
     session.user(0)
     session.speech(500, turn=1)
-    session.wait_for(lambda: session.errors)
-    assert isinstance(session.errors[0], WorkerUnavailable)
-    assert [chunk.payload for chunk in session.outputs[5:10]] == [b""] * 5
+    session.wait_outputs(5)
+    assert [chunk.payload for chunk in session.outputs[:5]] == [IDLE] + [b""] * 4
+    worker.healthy.set()
+    session.user(200)
+    session.wait_for(
+        lambda: any(chunk.payload.startswith(b"w") for chunk in session.outputs)
+    )
+    assert session.errors == []
 
 
 def test_a_session_whose_output_fails_while_its_picture_is_held_fails_alone_and_the_worker_serves_on():

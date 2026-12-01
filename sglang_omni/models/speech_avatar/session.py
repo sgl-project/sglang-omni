@@ -10,6 +10,7 @@ worker of the pool renders any Session's next chunk.
 
 from __future__ import annotations
 
+import logging
 import math
 import threading
 import time
@@ -39,8 +40,7 @@ from sglang_omni.proto.streams import (
 from sglang_omni.scheduling.session import ChunkEmitter, SessionContext, SessionHooks
 from sglang_omni.serve.services import POLL_INTERVAL_S
 
-# A reply whose audio has not grown for this long is placed even when shorter than a chunk: the speech node marks a turn done only once its audio played out.
-REPLY_QUIET_MS = 150.0
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -104,8 +104,6 @@ class SpeechSession:
     state: bytes = b""
     # A worker renders one of the Session's chunks; the next waits for its state, and nothing else is published meanwhile, so the Session's output stays in timeline order.
     is_rendering: bool = False
-    # Chunks in a row whose worker failed; as many as there are workers fail the Session.
-    failed_chunks: int = 0
     # The timeline sample after the user's latest audio, the Session's clock, and whether that audio ended.
     user_end: int = 0
     user_ended: bool = False
@@ -138,8 +136,9 @@ class SpeechVideoHooks(SessionHooks):
     Session's first frame carrying the worker's idle picture. A reply starts
     on the first frame at or after `render_lead` past the frame the node has
     reached and the previous reply's end, once a chunk of it (plus the
-    look-ahead) arrived, its turn ended, or its audio stopped arriving for
-    `reply_quiet`: the lead is the render's time budget, so its first frame
+    look-ahead) arrived, its turn ended, or its audio stopped arriving for a
+    chunk's time, as the speech node ends a turn only once its audio played
+    out: the lead is the render's time budget, so its first frame
     comes on time. Chunks render from there, back to back, each once the
     audio its window reads is in or, at the latest, once the user's audio
     comes within `render_lead` of its start, until a chunk starts `tail`
@@ -157,7 +156,6 @@ class SpeechVideoHooks(SessionHooks):
         idle_picture: bytes,
         render_lead_ms: float,
         tail_ms: float = 0.0,
-        reply_quiet_ms: float = REPLY_QUIET_MS,
         input_sample_rate_hz: int = SESSION_INPUT_SAMPLE_RATE_HZ,
         recovery_probe_s: float = POLL_INTERVAL_S,
         clock: Callable[[], float] = time.monotonic,
@@ -175,7 +173,6 @@ class SpeechVideoHooks(SessionHooks):
         self.idle_picture = idle_picture
         self.render_lead = timeline_sample(render_lead_ms)
         self.tail = timeline_sample(tail_ms)
-        self.reply_quiet_s = reply_quiet_ms / 1000
         self.clock = clock
         self.sessions: dict[SessionIdentity, SpeechSession] = {}
         self.lock = threading.Lock()
@@ -278,7 +275,7 @@ class SpeechVideoHooks(SessionHooks):
             pass
 
     def place(self, session: SpeechSession) -> None:
-        """Start each unplaced reply, in arrival order, at the first frame at or after the render lead past the cursor and the previous reply's end, once a chunk (and the look-ahead) of it arrived, it is done, or its audio went quiet."""
+        """Start each unplaced reply, in arrival order, at the first frame at or after the render lead past the cursor and the previous reply's end, once a chunk (and the look-ahead) of it arrived, it is done, or its audio went quiet for a chunk's time."""
         assert session.cursor is not None
         replies = session.replies
         now = self.clock()
@@ -291,7 +288,7 @@ class SpeechVideoHooks(SessionHooks):
             elif (
                 length >= min_length
                 or reply.is_done
-                or now - reply.arrived_at >= self.reply_quiet_s
+                or now - reply.arrived_at >= self.geometry.chunk_ms / 1000
             ):
                 reply.start = math.ceil(end / self.frame_samples) * self.frame_samples
                 end = reply.start + length
@@ -532,7 +529,7 @@ class SpeechVideoHooks(SessionHooks):
         work.session.fail(error)
 
     def render_sessions(self, index: int) -> None:
-        """The thread of one worker; it stops once the stage has no open Session. A chunk's failure fails only its Session."""
+        """The thread of one worker; it stops once the stage has no open Session. A chunk whose worker failed holds the Session's picture and the Session goes on; any other error fails only its Session."""
         worker = self.workers[index]
         while (work := self.take_work(index)) is not None:
             try:
@@ -543,7 +540,6 @@ class SpeechVideoHooks(SessionHooks):
                     else:
                         pass
                     work.session.state = state
-                    work.session.failed_chunks = 0
                     work.session.is_rendering = False
                     if self.is_open(work):
                         self.advance(work.session)
@@ -551,9 +547,10 @@ class SpeechVideoHooks(SessionHooks):
                         pass
                     self.wake.notify_all()
             except WorkerUnavailable as error:
+                logger.warning("speech_video holds the picture of a chunk: %s", error)
                 try:
                     with self.lock:
-                        # A chunk whose worker failed holds the last picture.
+                        # A chunk whose worker failed holds the last picture; the next chunk renders from the Session's last state.
                         for frame, turn in enumerate(
                             work.turns if self.is_open(work) else ()
                         ):
@@ -564,16 +561,13 @@ class SpeechVideoHooks(SessionHooks):
                                 b"",
                             )
                         work.session.is_rendering = False
-                        work.session.failed_chunks += 1
-                        if work.session.failed_chunks >= len(self.workers):
-                            raise error
-                        elif self.is_open(work):
+                        if self.is_open(work):
                             self.advance(work.session)
                         else:
                             pass
                         self.wake.notify_all()
-                except Exception as held_error:
-                    self.fail_session(work, held_error)
+                except Exception as emit_error:
+                    self.fail_session(work, emit_error)
                 if not self.recover(index):
                     return
                 else:

@@ -20,6 +20,12 @@ SPEECH_VIDEO_STAGE = "speech_video"
 DEFAULT_VIDEO_FPS = 25
 DEFAULT_VIDEO_SIZE = 512
 DEFAULT_CHUNK_MS = 200.0
+DEFAULT_LOOKAHEAD_MS = 0.0
+
+
+def render_lead_or_chunk_ms(chunk_ms: float, render_lead_ms: float | None) -> float:
+    """The render lead the stage uses: one chunk unless configured."""
+    return chunk_ms if render_lead_ms is None else render_lead_ms
 
 
 class SpeechVideoFactoryArgs(FactoryArgs):
@@ -42,8 +48,6 @@ class SpeechVideoFactoryArgs(FactoryArgs):
     "How far past the frame the node has reached a reply starts: the time its first chunk has to render before that frame plays. One chunk by default, which a worker that keeps real time always renders within; the workers' chunk time on their GPU starts replies sooner."
     tail_ms: float | None = Field(default=None, ge=0)
     "Chunks keep rendering this long past a reply, so the mouth settles before the picture holds."
-    reply_quiet_ms: float | None = Field(default=None, ge=0)
-    "A reply shorter than a chunk starts once its audio stopped arriving for this long (its turn.done comes only after it played out)."
     sessions_per_worker: int | None = Field(default=None, ge=1)
     "Sessions one worker keeps at real time; the stage holds this many per worker."
 
@@ -65,11 +69,9 @@ class SpeechVideoStageConfig(StageConfig):
                     width=factory.width or DEFAULT_VIDEO_SIZE,
                     height=factory.height or DEFAULT_VIDEO_SIZE,
                     chunk_ms=chunk_ms,
-                    lookahead_ms=factory.lookahead_ms or 0.0,
-                    render_lead_ms=(
-                        chunk_ms
-                        if factory.render_lead_ms is None
-                        else factory.render_lead_ms
+                    lookahead_ms=factory.lookahead_ms or DEFAULT_LOOKAHEAD_MS,
+                    render_lead_ms=render_lead_or_chunk_ms(
+                        chunk_ms, factory.render_lead_ms
                     ),
                 ),
             ),

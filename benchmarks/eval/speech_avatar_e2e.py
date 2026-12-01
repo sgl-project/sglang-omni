@@ -11,11 +11,12 @@ spoken again that long after the first reply audio arrives: the interrupted
 reply's frames must stop within two chunks of the interrupt reaching the
 client.
 
-It reports the first frame's latency from the first input packet and, under
-the playground's hold policy, how long each reply's audio waits for its first
-picture (frames play on t_start_ms from the first frame's arrival, at most
-reply_media_wait_ms), how late later frames are for it, and under free how
-far the picture trails the voice. A chunk renders once its reply audio
+It reports the first frame's latency from the first input packet and, when
+the page holds a reply's audio as the cascade playground does, how long each
+reply's audio waits for its first picture (frames play on t_start_ms from the
+first frame's arrival, at most reply_media_wait_ms) and how late later frames
+are for it, and when audio plays on arrival, how far the picture trails the
+voice. A chunk renders once its reply audio
 reached the node, which the client cannot see, so the render time is read
 from the worker's log.
 
@@ -125,7 +126,7 @@ class Record:
         origin = media[0][0] - media[0][2] / 1000 if media else 0.0
         shown = [max(m[0], origin + m[2] / 1000) for m in media]
         replies = {}
-        held_ms, late_hold, behind_free = [], [], []
+        held_ms, late_held, behind_on_arrival = [], [], []
         replies_past_wait = 0
         for reply, audio in self.audio.items():
             own = [(m, shown[i]) for i, m in enumerate(media) if m[1] == reply]
@@ -146,8 +147,8 @@ class Record:
             held_ms.append((start - first_audio) * 1000)
             for (arrived, _, t_ms, _, _), at in own:
                 offset = (t_ms - own[0][0][2]) / 1000
-                late_hold.append((arrived - (start + offset)) * 1000)
-                behind_free.append((at - (first_audio + offset)) * 1000)
+                late_held.append((arrived - (start + offset)) * 1000)
+                behind_on_arrival.append((at - (first_audio + offset)) * 1000)
         ordered = sorted(media, key=lambda m: m[2])
         gaps = [
             (later[2] - earlier[2] - earlier[3], earlier[1])
@@ -225,12 +226,12 @@ class Record:
             "first_media_latency_s": first_media,
             "replies": replies,
             "media_pairs": len(gaps),
-            "hold": {
+            "audio_held": {
                 "reply_audio_held_ms": stats(held_ms),
                 "replies_past_reply_media_wait": replies_past_wait,
-                "media_late_for_audio_ms": stats(late_hold),
+                "media_late_for_audio_ms": stats(late_held),
             },
-            "free": {"picture_behind_voice_ms": stats(behind_free)},
+            "audio_on_arrival": {"picture_behind_voice_ms": stats(behind_on_arrival)},
             "errors": self.errors,
             "barge_in": barge_in,
             "raw": {

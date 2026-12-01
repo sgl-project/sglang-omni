@@ -8,8 +8,8 @@ repository, whose code loads its models by relative path:
 
 The avatar directory is what MuseTalk's realtime mode prepares
 (scripts/realtime_inference.py, preparation: True): full_imgs/, mask/,
-coords.pkl, mask_coords.pkl and latents.pt. Each chunk follows the realtime
-mode's inference: Whisper-tiny encoder features of the speech window (the
+coords.pkl, mask_coords.pkl and latents.pt. Each chunk takes the steps of the
+realtime mode's inference: Whisper-tiny encoder features of the speech window (the
 chunk, --context-ms before it and 80 ms after it, since a frame's features
 reach two frames to each side), one UNet step per frame on the avatar
 frame's latent, the VAE decoder, and the face blended back into the avatar
