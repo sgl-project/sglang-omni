@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Token usage that RealtimeSession reports on response.done."""
+"""Token usage that RealtimeSession reports on response.done, and the mapping behind it."""
 
 from __future__ import annotations
 
@@ -142,3 +142,45 @@ async def test_response_done_reports_usage_in_the_realtime_schema(
         event for event in websocket.events if event["type"] == "response.done"
     )
     assert response_done["response"]["usage"] == expected_usage
+
+
+@pytest.mark.parametrize(
+    ("usage", "expected_usage"),
+    [
+        pytest.param(
+            ENGINE_USAGE,
+            REALTIME_USAGE,
+            id="chat_counts",
+        ),
+        pytest.param(
+            SPEECH_USAGE,
+            {"input_tokens": 5, "output_tokens": 3, "total_tokens": 8},
+            id="speech_counts_win",
+        ),
+        pytest.param(
+            UsageInfo(
+                prompt_tokens=11,
+                completion_tokens=7,
+                total_tokens=18,
+                speech_output_tokens=3,
+            ),
+            {"input_tokens": 11, "output_tokens": 3, "total_tokens": 14},
+            id="speech_output_only",
+        ),
+        pytest.param(
+            UsageInfo(completion_tokens=7, total_tokens=18),
+            {"input_tokens": None, "output_tokens": 7, "total_tokens": 18},
+            id="missing_side_keeps_engine_total",
+        ),
+        pytest.param(
+            UsageInfo(),
+            {"input_tokens": None, "output_tokens": None, "total_tokens": None},
+            id="all_none",
+        ),
+    ],
+)
+def test_to_response_usage_maps_engine_counts(
+    usage: UsageInfo, expected_usage: dict[str, int | None]
+) -> None:
+    """The mapping must prefer speech counts per side and only recompute the total when both sides are known."""
+    assert usage.to_response_usage() == expected_usage
