@@ -295,6 +295,8 @@ final class Server: @unchecked Sendable {
             return output.claims.release(try msg.decodeParams(OutputReleaseParams.self))
         case Method.outputRecover:
             return output.claims.recover(try msg.decodeParams(OutputRecoverParams.self))
+        case Method.outputPlaying:
+            return OutputPlayingResult(others: othersPlaying(ownPIDs: [getpid(), getppid()]))
         default:
             throw RPCError(Code.methodNotFound, "Unknown method \(method)")
         }

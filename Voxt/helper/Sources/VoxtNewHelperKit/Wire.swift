@@ -49,6 +49,7 @@ public enum Method {
     public static let outputMute = "output.mute"
     public static let outputRelease = "output.release"
     public static let outputRecover = "output.recover"
+    public static let outputPlaying = "output.playing"
     public static let speechRecognize = "speech.recognize"
     public static let speechAudio = "speech.audio"
     // Notifications, helper → app.
@@ -70,7 +71,8 @@ public enum Method {
         hello, shutdown, jobCancel, permissionsStatus, permissionsRequest,
         captureDevices, captureStart, captureStop, captureSystem, hotkeyConfigure, hotkeyStatus, hotkeyRecord, hotkeyCancelRecord,
         appFrontmost, appList, appConfigure, appIcons, textFocus, textSelection, textPaste, textRead,
-        meetingWindow, browserURL, screenWindow, clipboardImage, outputWatch, outputMute, outputRelease, outputRecover, speechRecognize, speechAudio,
+        meetingWindow, browserURL, screenWindow, clipboardImage, outputWatch, outputMute, outputRelease, outputRecover, outputPlaying,
+        speechRecognize, speechAudio,
     ]
     public static let notifications = [
         captureStarted, captureLevel, capturePCM, captureRestarted, hotkeyEvent, hotkeyState, appActivated,

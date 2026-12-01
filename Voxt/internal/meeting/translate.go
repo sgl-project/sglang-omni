@@ -7,7 +7,9 @@ import (
 	"sync"
 	"unicode/utf8"
 
+	"github.com/sgl-project/sglang-omni/Voxt/internal/compose"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/llm"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 )
 
 const (
@@ -15,14 +17,6 @@ const (
 	maxTranslateBatchRunes     = 240
 	maxTranslateScheduledBatch = 9
 )
-
-// TranslateTargetLanguage returns the code used for live translation ("" = en).
-func TranslateTargetLanguage(settingsTarget string) string {
-	if strings.TrimSpace(settingsTarget) == "" {
-		return "en"
-	}
-	return strings.TrimSpace(settingsTarget)
-}
 
 // TranslateBatches groups pending segments into LLM batches (Voxt 1.x limits).
 func TranslateBatches(pending []Segment) [][]Segment {
@@ -90,7 +84,8 @@ type TranslationChat interface {
 // TranslateBatchPrompt builds the user message for a translation batch.
 func TranslateBatchPrompt(targetLang string, batch []Segment) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "Translate each line into %s. Reply with one translated line per input line, same order, no numbering.\n\n", targetLang)
+	name := compose.LanguageName(targetLang, compose.English)
+	fmt.Fprintf(&b, "Translate each line into %s. Reply with one translated line per input line, same order, no numbering. Repeat a line already in %s unchanged.\n\n", name, name)
 	for _, seg := range batch {
 		fmt.Fprintln(&b, strings.TrimSpace(seg.Text))
 	}
@@ -112,9 +107,14 @@ func ParseTranslationLines(batch []Segment, raw string) []string {
 }
 
 // LiveTranslator serializes realtime meeting translation (one batch at a time).
+// Once it runs, Chat, Target and Main change only through SetTarget.
 type LiveTranslator struct {
 	Chat   TranslationChat
 	Target string
+	// Main is the user's main language when Target is Automatic (Translate's
+	// rule, session.TranslateInto): a line already in Target goes into Main
+	// instead. "" when the user picked Target: every line goes into it.
+	Main   string
 	OnDone func(segIdx int, translation string)
 
 	mu    sync.Mutex
@@ -130,9 +130,25 @@ func (t *LiveTranslator) Reset() {
 	t.mu.Unlock()
 }
 
+// SetTarget changes the language mid-meeting; a nil chat keeps the one set.
+func (t *LiveTranslator) SetTarget(target, main string, chat TranslationChat) {
+	t.mu.Lock()
+	t.Target, t.Main = target, main
+	if chat != nil {
+		t.Chat = chat
+	}
+	t.mu.Unlock()
+}
+
 // Enqueue schedules segments when live translation is enabled.
 func (t *LiveTranslator) Enqueue(pending []Segment) {
-	if t == nil || t.Chat == nil || strings.TrimSpace(t.Target) == "" {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	on := t.Chat != nil && strings.TrimSpace(t.Target) != ""
+	t.mu.Unlock()
+	if !on {
 		return
 	}
 	for _, batch := range TranslateBatches(pending) {
@@ -156,24 +172,55 @@ func (t *LiveTranslator) drain() {
 			t.mu.Unlock()
 			return
 		}
+		chat, target, main := t.Chat, t.Target, t.Main
 		t.mu.Unlock()
 		if len(batch) == 0 {
 			continue
 		}
-		ctx := context.Background()
-		prompt := TranslateBatchPrompt(t.Target, batch)
-		resp, err := t.Chat.Chat(ctx, llm.Request{Messages: []llm.Message{{Role: llm.User, Content: prompt}}})
-		if err != nil {
+		for _, group := range byTarget(batch, target, main) {
+			t.translate(chat, group.target, group.segs)
+		}
+	}
+}
+
+// sameText: a "translation" that only repeats the line (it was already in
+// the target language) is not shown under it.
+func sameText(translation, original string) bool {
+	return strings.EqualFold(strings.Join(strings.Fields(translation), " "), strings.Join(strings.Fields(original), " "))
+}
+
+type targetGroup struct {
+	target string
+	segs   []Segment
+}
+
+// byTarget splits batch by the language each line goes into, in order.
+func byTarget(batch []Segment, target, main string) []targetGroup {
+	var groups []targetGroup
+	for _, seg := range batch {
+		into := target
+		if main != "" {
+			into = session.TranslateInto(target, main, seg.Text)
+		}
+		if n := len(groups); n > 0 && groups[n-1].target == into {
+			groups[n-1].segs = append(groups[n-1].segs, seg)
 			continue
 		}
-		lines := ParseTranslationLines(batch, resp.Text)
-		if t.OnDone == nil {
-			continue
-		}
-		for i, seg := range batch {
-			if i < len(lines) && lines[i] != "" {
-				t.OnDone(seg.StoreIdx, lines[i])
-			}
+		groups = append(groups, targetGroup{target: into, segs: []Segment{seg}})
+	}
+	return groups
+}
+
+func (t *LiveTranslator) translate(chat TranslationChat, target string, segs []Segment) {
+	prompt := TranslateBatchPrompt(target, segs)
+	resp, err := chat.Chat(context.Background(), llm.Request{Messages: []llm.Message{{Role: llm.User, Content: prompt}}})
+	if err != nil || t.OnDone == nil {
+		return
+	}
+	lines := ParseTranslationLines(segs, resp.Text)
+	for i, seg := range segs {
+		if i < len(lines) && lines[i] != "" && !sameText(lines[i], seg.Text) {
+			t.OnDone(seg.StoreIdx, lines[i])
 		}
 	}
 }

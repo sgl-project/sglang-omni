@@ -117,23 +117,6 @@ func TestMeetingOverlayGrowsWithText(t *testing.T) {
 	}
 }
 
-func TestMeetingOverlaySizeButtonClampsSavedStep(t *testing.T) {
-	for _, step := range []int{3, 9} {
-		var next int
-		tester := ui.NewTester(func(context *ui.Context) {
-			next, _ = meetingOverlaySizeButton(context, step)
-		}, 800, 200)
-		frames(tester)
-		if err := tester.ClickControl("Make the card smaller"); err != nil {
-			t.Errorf("step %d: %v (controls %q)", step, err, tester.AccessLabels())
-			continue
-		}
-		if next != 0 {
-			t.Errorf("step %d: next %d, want 0", step, next)
-		}
-	}
-}
-
 // Rows: the speaker's name on the first of their lines only; a sentence
 // the recogniser split is one row; the sentence still heard follows.
 func TestMeetingOverlayRows(t *testing.T) {
@@ -167,5 +150,38 @@ func TestFormatMeetingElapsed(t *testing.T) {
 		if got := formatMeetingElapsed(d); got != want {
 			t.Errorf("%v: %q, want %q", d, got, want)
 		}
+	}
+}
+
+// TestMeetingOverlayTranslation: with live translation on, each line has
+// its translation under it (joined like the lines); off, none shows.
+func TestMeetingOverlayTranslation(t *testing.T) {
+	sec := func(n float64) time.Duration { return time.Duration(n * float64(time.Second)) }
+	s := meeting.Snapshot{
+		Translate: "zh-Hans",
+		Segments: []meeting.Segment{
+			{ID: "a", Source: meeting.SourceSystem, Start: sec(0), End: sec(1), Text: "Sounds", Translation: "听起来"},
+			{ID: "b", Source: meeting.SourceSystem, Start: sec(1.4), End: sec(4), Text: "good.", Translation: "不错。"},
+			{ID: "c", Source: meeting.SourceMic, Speaker: "me", Start: sec(5), End: sec(6), Text: "好的。"},
+		},
+	}
+	var got []string
+	for _, r := range meetingOverlayRows(s) {
+		got = append(got, r.Text+" / "+r.Translation)
+	}
+	if want := []string{"Sounds good. / 听起来不错。", "好的。 / "}; strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Fatalf("rows %q\nwant %q", got, want)
+	}
+	withTranslation := meetingOverlayBodyHeight(meetingOverlayRows(s), meetingOvWidths[0])
+	s.Translate = ""
+	rows := meetingOverlayRows(s)
+	for _, r := range rows {
+		if r.Translation != "" {
+			t.Fatalf("translation off, but %q shows %q", r.Text, r.Translation)
+		}
+	}
+	// The window grows by the translation lines, or they fall outside it.
+	if without := meetingOverlayBodyHeight(rows, meetingOvWidths[0]); withTranslation <= without {
+		t.Fatalf("body %d with translations, %d without: want taller", withTranslation, without)
 	}
 }

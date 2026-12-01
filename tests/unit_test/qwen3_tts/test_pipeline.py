@@ -5586,6 +5586,7 @@ def qwen3_tts_stream_item(
     *,
     chunk_id: int,
     ref_code_len: int | None = None,
+    initial_codec_chunk_frames: int | None = None,
 ) -> StreamItem:
     metadata: dict[str, object] = {
         "modality": "audio_codes",
@@ -5594,6 +5595,10 @@ def qwen3_tts_stream_item(
     }
     if ref_code_len is not None:
         metadata["ref_code_len"] = ref_code_len
+    if initial_codec_chunk_frames is not None:
+        metadata["initial_codec_chunk_frames"] = initial_codec_chunk_frames
+    else:
+        pass
     return StreamItem(
         chunk_id=chunk_id,
         data=codes,
@@ -5614,18 +5619,41 @@ def test_qwen3_tts_initial_chunk_override_is_message_order_independent() -> None
     )
     payload.request_id = "payload-first"
     scheduler.handle_streaming_new_request(payload.request_id, payload)
-
-    chunk = qwen3_tts_stream_item(
-        torch.ones((1, 2), dtype=torch.long),
-        chunk_id=0,
-        ref_code_len=0,
-    )
-    assert chunk.metadata is not None
-    chunk.metadata["initial_codec_chunk_frames"] = 32
-    scheduler.handle_stream_chunk("chunk-first", chunk)
+    for request_id in ("payload-first", "chunk-first"):
+        scheduler.handle_stream_chunk(
+            request_id,
+            qwen3_tts_stream_item(
+                torch.ones((1, 2), dtype=torch.long),
+                chunk_id=0,
+                ref_code_len=0,
+                initial_codec_chunk_frames=32,
+            ),
+        )
 
     assert scheduler.stream_states["payload-first"].initial_chunk_frames == 16
     assert scheduler.stream_states["chunk-first"].initial_chunk_frames == 16
+
+
+def test_qwen3_tts_configured_initial_chunk_is_message_order_independent() -> None:
+    """A payload landing before the first chunk clamped the configured first chunk width to the stride, while a stream whose chunk landed first kept the configured width, so the first chunk size depended on message order."""
+    scheduler = Qwen3TTSStreamingVocoderScheduler(
+        FakeQwen3TTSSpeechTokenizer(),
+        device="cpu",
+        initial_chunk_frames=6,
+        stream_stride=4,
+    )
+    payload = make_payload(inputs="target", params={"stream": True})
+    payload.request_id = "payload-first"
+    scheduler.handle_streaming_new_request(payload.request_id, payload)
+    scheduler.handle_stream_chunk(
+        "chunk-first",
+        qwen3_tts_stream_item(
+            torch.ones((1, 2), dtype=torch.long), chunk_id=0, ref_code_len=0
+        ),
+    )
+
+    assert scheduler.stream_states["payload-first"].initial_chunk_frames == 6
+    assert scheduler.stream_states["chunk-first"].initial_chunk_frames == 6
 
 
 def test_qwen3_tts_streaming_vocoder_keeps_codec_chunks_on_source_device() -> None:
@@ -6810,6 +6838,7 @@ def test_qwen3_tts_streaming_vocoder_request_override_resizes_only_first_chunk()
                 torch.ones((frames, 2), dtype=torch.long),
                 chunk_id=chunk_id,
                 ref_code_len=0 if chunk_id == 0 else None,
+                initial_codec_chunk_frames=1 if chunk_id == 0 else None,
             ),
         )
         while not scheduler.outbox.empty():
@@ -6840,6 +6869,7 @@ def test_qwen3_tts_streaming_vocoder_zero_override_with_ramp() -> None:
                 torch.ones((frames, 2), dtype=torch.long),
                 chunk_id=chunk_id,
                 ref_code_len=0 if chunk_id == 0 else None,
+                initial_codec_chunk_frames=0 if chunk_id == 0 else None,
             ),
         )
         while not scheduler.outbox.empty():
@@ -6976,6 +7006,7 @@ def test_qwen3_tts_streaming_vocoder_zero_initial_chunk_uses_steady_stride() -> 
             torch.ones((15, 2), dtype=torch.long),
             chunk_id=0,
             ref_code_len=0,
+            initial_codec_chunk_frames=0,
         ),
     )
     assert scheduler.outbox.qsize() == 0
@@ -7320,6 +7351,50 @@ def test_qwen3_tts_bootstrap_suppression_skips_at_high_concurrency() -> None:
         over.initial_chunk_frames
         == scheduler.create_stream_state("probe").initial_chunk_frames
     )
+
+
+def test_qwen3_tts_bootstrap_suppression_keeps_the_extra_frame_when_the_payload_lands_before_the_first_decode(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A payload landing after the first chunk and before the first decode reset the first chunk to the requested width, which dropped the trim's extra frame, so the first message came out one frame short."""
+    scheduler, _ = stateful_qwen3_tts_scheduler(monkeypatch)
+    scheduler.initial_worker = object()
+    scheduler.followup_worker = object()
+    payload = make_payload(
+        inputs="target", params={"stream": True, "initial_codec_chunk_frames": 4}
+    )
+    payload.request_id = "request"
+    _, _, stream_output_builder = (
+        qwen3_request_builders.make_qwen3_tts_scheduler_adapters(
+            model=None,
+            wrapper=None,
+        )
+    )
+    data = Qwen3TTSSGLangRequestData(
+        stream_codec_output=True,
+        suppress_bootstrap_silence=True,
+        stage_payload=payload,
+    )
+    for chunk_id, code in enumerate((0, 10, 11, 12, 13)):
+        data.latest_stream_code_chunk = torch.tensor([code, 1])
+        (message,) = stream_output_builder("request", data, None)
+        scheduler.handle_stream_chunk(
+            "request",
+            StreamItem(
+                chunk_id=chunk_id,
+                data=message.data,
+                from_stage="tts_engine",
+                metadata=message.metadata,
+            ),
+        )
+    scheduler.handle_stream_done("request")
+    scheduler.handle_streaming_new_request("request", payload)
+
+    scheduler.run_initial_batch([scheduler.initial_queue.get_nowait()])
+
+    first = scheduler.outbox.get_nowait()
+    assert first.type == "stream"
+    assert chunk_samples(first) == [10.0] * 4 + [11.0] * 4 + [12.0] * 4 + [13.0] * 4
 
 
 def test_qwen3_tts_bootstrap_suppression_trims_one_silent_frame_once() -> None:

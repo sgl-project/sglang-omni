@@ -18,7 +18,8 @@ type Meeting struct {
 	// Speakers identifies system-audio voices with an independent local model.
 	// Window screenshots and OCR stay local and only run while recording.
 	Speakers bool `json:"speakers,omitempty"`
-	// TranslateTarget is the language code for live translation ("" = en).
+	// TranslateTarget is the language live translation writes in (a
+	// Translate target code); "" = the main language.
 	TranslateTarget string `json:"translateTarget,omitempty"`
 	// Collapsed keeps the meeting overlay in its compact layout.
 	Collapsed bool `json:"collapsed,omitempty"`

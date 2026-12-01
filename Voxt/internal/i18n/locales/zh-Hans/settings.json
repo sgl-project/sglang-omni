@@ -302,5 +302,6 @@
   "Downloading speaker model… %d%%": "正在下载分人模型… %d%%",
   "Download speaker model (199 MB)": "下载分人模型（199 MB）",
   "Retry speaker model download": "重新下载分人模型",
-  "The language the speech model listens for. Live audio labels are preserved after the meeting; text correction and summaries still run.": "语音识别模型听取的语言。实时声音编号会保留到会后，文字校对和摘要仍会进行。"
+  "The language the speech model listens for. Live audio labels are preserved after the meeting; text correction and summaries still run.": "语音识别模型听取的语言。实时声音编号会保留到会后，文字校对和摘要仍会进行。",
+  "The language live translation (the meeting window's ⋯ menu) writes in. Automatic follows Translate.": "实时翻译（会议浮窗的 ⋯ 菜单）译成的语言。自动时和“翻译”一样。"
 }
