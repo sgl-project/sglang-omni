@@ -689,7 +689,8 @@ def create_sglang_thinker_executor_from_config(
         tp_rank=tp_rank,
         nccl_port=nccl_port,
         total_gpu_memory_fraction=total_gpu_memory_fraction,
-        enable_async_decode=enable_async_decode,
+        enable_async_decode=enable_async_decode
+        and not (speculative_algorithm.is_some() and current_platform.is_xpu()),
         async_decode_min_batch_size=async_decode_min_batch_size,
         speech_enabled=speech_enabled,
     )

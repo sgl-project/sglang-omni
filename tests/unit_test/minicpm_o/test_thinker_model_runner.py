@@ -835,6 +835,66 @@ def test_the_thinker_stage_sizes_its_context_and_pool_for_the_draft_reserve(
 
 
 @pytest.mark.parametrize(
+    ("algorithm", "is_xpu", "expected_async_decode"),
+    [("DSPARK", True, False), ("DSPARK", False, True), (None, True, True)],
+)
+def test_the_thinker_decodes_a_draft_synchronously_on_xpu(
+    monkeypatch: pytest.MonkeyPatch,
+    algorithm: str | None,
+    is_xpu: bool,
+    expected_async_decode: bool,
+) -> None:
+    """XPU's scheduler refuses speculative async decode, so a default draft there must not crash the thinker's startup."""
+    monkeypatch.setattr(
+        stages_module,
+        "AutoConfig",
+        SimpleNamespace(
+            from_pretrained=lambda *args, **kwargs: SimpleNamespace(
+                max_position_embeddings=65536
+            )
+        ),
+    )
+    monkeypatch.setattr(
+        stages_module, "speculative_reserve_tokens", lambda server_args: 16
+    )
+    monkeypatch.setattr(
+        stages_module, "build_sglang_server_args", lambda model_path, **kwargs: kwargs
+    )
+    monkeypatch.setattr(
+        stages_module, "validate_generation_batch_policy", lambda **kwargs: None
+    )
+    monkeypatch.setattr(
+        stages_module,
+        "resolved_view",
+        lambda server_args: SimpleNamespace(mem_fraction_static=0.8),
+    )
+    monkeypatch.setattr(stages_module, "avail_gpu_mem", lambda gpu_id: 0)
+    monkeypatch.setattr(stages_module.current_platform, "is_xpu", lambda: is_xpu)
+    scheduler_kwargs: list[dict[str, Any]] = []
+
+    def stop_at_scheduler(*args: Any, **kwargs: Any) -> None:
+        scheduler_kwargs.append(kwargs)
+        raise ServerArgsBuilt
+
+    monkeypatch.setattr(stages_module, "create_thinker_scheduler", stop_at_scheduler)
+    server_args_overrides = (
+        {}
+        if algorithm is None
+        else {
+            "speculative_algorithm": algorithm,
+            "speculative_draft_model_path": "draft",
+        }
+    )
+    with pytest.raises(ServerArgsBuilt):
+        stages_module.create_sglang_thinker_executor_from_config(
+            "dummy",
+            enable_async_decode=True,
+            server_args_overrides=server_args_overrides,
+        )
+    assert scheduler_kwargs[-1]["enable_async_decode"] is expected_async_decode
+
+
+@pytest.mark.parametrize(
     ("running_requests", "maximum_draft_tokens", "error", "message"),
     [
         (8192, 1, MemoryError, "capture reached"),
