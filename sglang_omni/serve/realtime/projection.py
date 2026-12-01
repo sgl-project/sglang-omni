@@ -38,7 +38,6 @@ from sglang_omni.serve.realtime.output import (
 from sglang_omni.serve.realtime.schema import (
     AudioConfig,
     GrantedCapabilities,
-    PluginPorts,
     SessionExtension,
     SessionType,
     TailPolicy,
@@ -72,7 +71,7 @@ class WireResponse(TypedDict, total=False):
     usage: dict[str, int | float | None] | None
 
 
-class GrantedSessionExtension(SessionExtension, PluginPorts, total=False):
+class GrantedSessionExtension(SessionExtension, total=False):
     granted: GrantedCapabilities | None
 
 
@@ -139,7 +138,6 @@ class ServerEvent(TypedDict, total=False):
     format: str
     t_start_ms: float
     duration_ms: float
-    turn: int | None
     payload: dict[str, object] | None
     payload_b64: str
 
@@ -260,7 +258,6 @@ def project_output(
             format=event.format,
             t_start_ms=event.t_start_ms,
             duration_ms=event.duration_ms,
-            turn=event.turn,
         )
         if isinstance(event.payload, bytes):
             server_event["payload_b64"] = base64.b64encode(event.payload).decode(
@@ -298,7 +295,7 @@ def project_control(event: ControlEvent) -> ServerEvent:
                 object="realtime.session",
                 type=event.session_type,
                 model=event.model,
-                sglang=dict(granted=None, **event.plugin_ports),
+                sglang=dict(granted=None),
             ),
         )
     elif isinstance(event, Updated):
@@ -314,7 +311,6 @@ def project_control(event: ControlEvent) -> ServerEvent:
                 "sglang": {
                     **(event.config or {}).get("sglang", {}),
                     "granted": event.granted,
-                    **event.plugin_ports,
                 },
             },
         )

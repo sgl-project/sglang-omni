@@ -27,7 +27,6 @@ from sglang_omni.serve.realtime.schema import (
     GrantedCapabilities,
     Interaction,
     PartialStyle,
-    PluginPorts,
     SessionConfiguration,
     TailPolicy,
 )
@@ -171,17 +170,6 @@ class Capabilities:
     def input_duration_ms(self, sample_count: int) -> float:
         return samples_to_ms(sample_count, self.input_sample_rate_hz)
 
-    def plugin_ports(self) -> PluginPorts:
-        """The plugin ports a session's events and the capabilities response list; none for a Session that declares none."""
-        if self.plugin_output_ports:
-            return {
-                "plugin_output_ports": [
-                    port.to_dict() for port in self.plugin_output_ports
-                ]
-            }
-        else:
-            return {}
-
     def to_granted_capabilities(self) -> GrantedCapabilities:
         granted: GrantedCapabilities = dict(
             interaction=self.interaction,
@@ -213,6 +201,12 @@ class Capabilities:
 
         if self.voices:
             granted["voices"] = list(self.voices)
+        else:
+            pass
+        if self.plugin_output_ports:
+            granted["plugin_output_ports"] = [
+                port.to_dict() for port in self.plugin_output_ports
+            ]
         else:
             pass
         if "image" in self.input_modalities:

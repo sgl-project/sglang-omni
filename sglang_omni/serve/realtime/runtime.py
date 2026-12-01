@@ -165,14 +165,7 @@ class SessionRuntime:
         self.admission_deadline_seconds = (
             time.monotonic() + self.limits.session_update_timeout_s
         )
-        self.notify(
-            Created(
-                self.session_id,
-                self.model,
-                "realtime",
-                plugin_ports=self.capabilities.plugin_ports(),
-            )
-        )
+        self.notify(Created(self.session_id, self.model, "realtime"))
         self.watchdog_task = asyncio.create_task(self.watch_activity())
 
     def expire_admission_if_due(self) -> bool:
@@ -284,7 +277,6 @@ class SessionRuntime:
                     granted,
                     event_id,
                     copy.deepcopy(public_config),
-                    plugin_ports=self.capabilities.plugin_ports(),
                 )
             )
 

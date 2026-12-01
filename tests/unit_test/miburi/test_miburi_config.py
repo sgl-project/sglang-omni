@@ -304,11 +304,11 @@ def test_a_realtime_session_advertises_motion_and_streams_it_beside_the_reply(
         ),
     )
     with TestClient(app).websocket_connect("/v1/realtime") as websocket:
-        created = websocket.receive_json()
+        websocket.receive_json()
         websocket.send_json(
             {"event_id": "update", "type": "session.update", "session": {}}
         )
-        while websocket.receive_json()["type"] != "session.updated":
+        while (updated := websocket.receive_json())["type"] != "session.updated":
             pass
         for seq in range(2):
             websocket.send_json(
@@ -324,7 +324,7 @@ def test_a_realtime_session_advertises_motion_and_streams_it_beside_the_reply(
         while events[-1]["type"] != "response.done":
             events.append(websocket.receive_json())
 
-    assert created["session"]["sglang"]["plugin_output_ports"] == [
+    assert updated["session"]["sglang"]["granted"]["plugin_output_ports"] == [
         {"modality": MOTION, "format": SMPLX_MOTION, "params": {"fps": 25}}
     ]
     motion = [event for event in events if event["type"] == "sglang.output_chunk"]
