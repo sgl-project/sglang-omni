@@ -748,6 +748,9 @@ class StreamingCascadePipelineConfig(AudioSessionPipelineConfig):
             publish={
                 name: tuple(formats) for name, formats in self.session_publish.items()
             },
+            plugin_streams=frozenset(
+                (name, port.format) for name, port in self.published_plugin_ports()
+            ),
         )
 
     def component_graph(self) -> ComponentGraphConfig:

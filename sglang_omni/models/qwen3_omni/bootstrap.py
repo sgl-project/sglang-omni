@@ -158,13 +158,17 @@ def create_thinker_scheduler(
             output_proc,
             capture_prompt_hidden_states=capture_prompt_hidden_states,
         )
-    if (
-        SpeculativeAlgorithm.from_string(
-            resolved_server_args.speculative_algorithm
-        ).is_dflash()
-        and current_platform.is_cuda()
+    speculative_algorithm = SpeculativeAlgorithm.from_string(
+        resolved_server_args.speculative_algorithm
+    )
+    if current_platform.is_cuda() and (
+        speculative_algorithm.is_dflash()
+        or (
+            speculative_algorithm.is_eagle3()
+            and resolved_server_args.speculative_eagle_topk == 1
+        )
     ):
-        # note (wilsonzheng0327): SGLang's DFlash verify never applies repetition_penalty; each request verifies one linear block, so the shared verify rows apply it exactly. EAGLE3 keeps refusing it, since its verify rows can form a tree.
+        # note (wilsonzheng0327): SGLang's DFlash verify never applies repetition_penalty, and its EAGLE3 verify applies it once per block; each request verifies one linear block, a DFlash block or a topk-1 EAGLE3 chain, so the shared verify rows apply it exactly. A wider EAGLE3 tree keeps refusing it.
         model_runner.speculative_repetition_penalty_owner = "verify_logits"
     else:
         pass
