@@ -115,7 +115,11 @@ func settingsDialog(c *ui.Context, state settingsDialogViewState, actions settin
 	t := c.Theme()
 	k := tok(t)
 	w, h := c.Size()
-	dw, dh := settingsDialogSize(t, w, h)
+	top := float32(0)
+	if c.TitleBar().Left > 0 { // the window controls show
+		top = px(t, windowControlsBottom)
+	}
+	dw, dh := settingsDialogSize(t, w, h, top)
 	ui.DialogBase(c.Key("settings-dialog"), local.Open, func(backdrop, panel ui.Element) {
 		backdrop.Background(ui.RGBA(0, 0, 0, 0.32))
 		panel.Width(dw).Height(dh).Radius(px(t, radiusCard)).Background(k.Bg).Clip().
@@ -219,18 +223,22 @@ func settingsDialog(c *ui.Context, state settingsDialogViewState, actions settin
 // The settings dialog's size: settingsMaxW × settingsMaxH at most, and
 // at least a margin of 5% of the window (6% of its height), sp6 at the
 // least, around it: 720×458 in the 800×520 window, 612×387 in the
-// smallest. Its column of sections is settingsColumnW wide, its content
+// smallest. Above and below, the margin is at least top: with the window
+// controls shown, windowControlsBottom, so the dialog leaves them uncovered. Its column of sections is settingsColumnW wide, its content
 // settingsContentMaxW at most (it is narrower in the default window).
 const (
 	settingsMaxW        = 760
 	settingsMaxH        = 600
 	settingsColumnW     = 176
 	settingsContentMaxW = 600
+	// windowControlsBottom is the bottom edge of the traffic lights of a
+	// window with a hidden title bar, in DIPs from the window's top.
+	windowControlsBottom = 36
 )
 
-func settingsDialogSize(t *ui.Theme, w, h float32) (dw, dh float32) {
+func settingsDialogSize(t *ui.Theme, w, h, top float32) (dw, dh float32) {
 	mx := max(px(t, sp6), w*0.05)
-	my := max(px(t, sp6), h*0.06)
+	my := max(px(t, sp6), h*0.06, top)
 	return min(w-2*mx, px(t, settingsMaxW)), min(h-2*my, px(t, settingsMaxH))
 }
 

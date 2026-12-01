@@ -301,10 +301,20 @@ func TestSettingsDialogSize(t *testing.T) {
 		{windowMinWidth, windowMinHeight, 612, 387.2},
 		{1600, 1000, settingsMaxW, settingsMaxH},
 	} {
-		dw, dh := settingsDialogSize(th, c.w, c.h)
+		dw, dh := settingsDialogSize(th, c.w, c.h, 0)
 		if math.Abs(float64(dw-c.dw)) > 0.5 || math.Abs(float64(dh-c.dh)) > 0.5 {
 			t.Errorf("%v×%v: %v×%v, want %v×%v", c.w, c.h, dw, dh, c.dw, c.dh)
 		}
+	}
+}
+
+// TestSettingsDialogClearsWindowControls: in the default window the
+// dialog's top edge sits below the traffic lights, so it does not cover
+// them.
+func TestSettingsDialogClearsWindowControls(t *testing.T) {
+	_, dh := settingsDialogSize(ui.LightTheme(), windowWidth, windowHeight, windowControlsBottom)
+	if top := (windowHeight - dh) / 2; top < windowControlsBottom {
+		t.Errorf("dialog top %v, over the window controls (to %v)", top, windowControlsBottom)
 	}
 }
 

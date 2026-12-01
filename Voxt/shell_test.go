@@ -769,3 +769,22 @@ func TestCommandIconsMovedPages(t *testing.T) {
 		t.Error("go/history lost the page icon")
 	}
 }
+
+// TestRailTitleBarHasRailColour: beside the icon rail the window
+// controls cross into the page's title bar, so the bar takes the rail's
+// colour and the lights sit on one colour; the page under it keeps its own.
+func TestRailTitleBarHasRailColour(t *testing.T) {
+	a, _, tt := newTestApp(t)
+	a.setRail(true)
+	a.navigate("/history")
+	tt.SetTitleBar(ui.TitleBar{Height: 38, Left: 80})
+	frames(tt)
+	img := tt.Image()
+	rail := img.RGBAAt(3, 10)
+	if bar := img.RGBAAt(railWidth+40, 10); bar != rail {
+		t.Errorf("title bar %v, rail %v", bar, rail)
+	}
+	if page := img.RGBAAt(railWidth+40, 300); page == rail {
+		t.Errorf("page under the title bar has the rail's colour %v", page)
+	}
+}

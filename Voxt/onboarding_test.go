@@ -390,7 +390,7 @@ func TestOnboardingDialogSize(t *testing.T) {
 		if math.Abs(float64(dw-c.dw)) > 0.5 || math.Abs(float64(dh-c.dh)) > 0.5 {
 			t.Errorf("%v×%v: %v×%v, want %v×%v", c.w, c.h, dw, dh, c.dw, c.dh)
 		}
-		sw, sh := settingsDialogSize(th, c.w, c.h)
+		sw, sh := settingsDialogSize(th, c.w, c.h, 0)
 		if dw > sw || dh > sh {
 			t.Errorf("%v×%v: %v×%v, larger than the settings dialog's %v×%v", c.w, c.h, dw, dh, sw, sh)
 		}

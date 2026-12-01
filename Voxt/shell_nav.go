@@ -70,7 +70,7 @@ func sidebarFrame(c *ui.Context, state *navViewState, notices []noticeViewState,
 		opacity := 1 - state.Transparency
 		sidebarBg, background = sidebarBg.Alpha(opacity), background.Alpha(opacity)
 	}
-	headerInset = 0
+	headerInset, headerBar = 0, nil
 	w, _ := c.Size()
 	*local.narrow = w < px(t, autoRailWidth)
 	// The layout: the user's choice, else the rail while the window is
@@ -84,11 +84,22 @@ func sidebarFrame(c *ui.Context, state *navViewState, notices []noticeViewState,
 		// The window controls (the traffic lights) reach past the rail:
 		// page titles move over to keep clear of them.
 		headerInset = max(0, c.TitleBar().Left-px(t, railWidth)-px(t, sp6)+px(t, sp3))
+		controls := c.TitleBar().Left > 0
+		if controls {
+			// The traffic lights cross from the rail into the page's title
+			// bar: the bar takes the rail's colour, so they sit on one.
+			headerBar = &sidebarBg
+		}
 		ui.Row(c).Grow(1).MinHeight(0).AlignItems(ui.Stretch).Children(func() {
 			ui.Column(c).Width(px(t, railWidth)).Shrink(0).Background(sidebarBg).Children(func() {
 				navRail(c, state, notices, update, actions, noticeActs, updateActs, local, sidebarBg)
 			})
-			ui.Box(c).Width(1).Background(k.Line)
+			ui.Column(c).Width(1).Shrink(0).Children(func() {
+				if controls { // the hairline starts under the title bar
+					ui.Box(c).Height(titleBarHeight).Shrink(0).Background(sidebarBg)
+				}
+				ui.Box(c).Grow(1).Background(k.Line)
+			})
 			ui.Column(c).Grow(1).MinWidth(0).Background(background).Children(page)
 		})
 		return
