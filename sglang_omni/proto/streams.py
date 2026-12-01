@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 
 from sglang_omni.proto.session import OutputChunk, TimedChunk
 
@@ -145,6 +145,23 @@ class ImagePort:
 
 
 @dataclass(frozen=True)
+class PluginPort:
+    """A stream of a format neither the framework nor the realtime protocol interprets, such as PluginPort("motion", "smplx_motion", {"fps": 25}); its node stamps the chunks on the Session input timeline, and a client renders the formats it knows by their `params`."""
+
+    modality: str
+    format: str
+    # Note (Junnan Li): params hold any JSON value, lists included, so they stay out of the hash; equal ports still have equal params.
+    params: dict[str, object] = field(default_factory=dict, hash=False)
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "modality": self.modality,
+            "format": self.format,
+            "params": dict(self.params),
+        }
+
+
+@dataclass(frozen=True)
 class SessionPorts:
     """What a pipeline's Session accepts and produces; `input` is one audio port and the image ports of the nodes that see; hot_settings are the realtime session fields a CONFIGURE control may change while it is open; turn_detection_types are the `turn_detection.type` values its nodes implement; skips_screen_blocks says its reply audio never speaks what a reply writes between <screen> and </screen>."""
 
@@ -156,6 +173,8 @@ class SessionPorts:
     sampling_parameters: tuple[str, ...] = ()
     turn_detection_types: tuple[str, ...] = ()
     skips_screen_blocks: bool = False
+    # Note (Junnan Li): Ports of the formats a model package defines and publishes, which the realtime protocol forwards as they are beside its audio.
+    plugin_output: tuple[PluginPort, ...] = ()
 
     def __post_init__(self) -> None:
         audio_ports = [port for port in self.input if isinstance(port, AudioPort)]
