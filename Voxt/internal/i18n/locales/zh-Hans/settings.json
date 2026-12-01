@@ -296,5 +296,6 @@
   "Voxt library": "Voxt 资料库",
   "Exported the library to %s": "资料库已导出到 %s",
   "Experimental": "实验功能",
-  "Sessions (experimental)": "会话（实验功能）"
+  "Sessions (experimental)": "会话（实验功能）",
+  "The language live translation (the meeting window's ⋯ menu) writes in. Automatic follows Translate.": "实时翻译（会议浮窗的 ⋯ 菜单）译成的语言。自动时和“翻译”一样。"
 }
