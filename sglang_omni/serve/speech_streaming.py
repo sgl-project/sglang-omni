@@ -163,31 +163,11 @@ def create_speech_sse_response(
                     emitted_audio = True
                     yield sse_frame(delta["type"], json.dumps(delta))
 
-            final_usage = stream_outcome.usage
-            usage: dict[str, int | None] | None
-            if final_usage is None:
-                usage = None
-            else:
-                input_tokens = (
-                    final_usage.speech_input_tokens
-                    if final_usage.speech_input_tokens is not None
-                    else final_usage.prompt_tokens
-                )
-                output_tokens = (
-                    final_usage.speech_output_tokens
-                    if final_usage.speech_output_tokens is not None
-                    else final_usage.completion_tokens
-                )
-                total_tokens = (
-                    input_tokens + output_tokens
-                    if input_tokens is not None and output_tokens is not None
-                    else final_usage.total_tokens
-                )
-                usage = {
-                    "input_tokens": input_tokens,
-                    "output_tokens": output_tokens,
-                    "total_tokens": total_tokens,
-                }
+            usage = (
+                stream_outcome.usage.to_response_usage()
+                if stream_outcome.usage is not None
+                else None
+            )
             done = {
                 "type": "speech.audio.done",
                 "duration": round(duration_seconds, 3),
