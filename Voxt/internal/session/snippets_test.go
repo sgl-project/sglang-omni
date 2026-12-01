@@ -4,7 +4,6 @@ import (
 	"context"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/snippet"
@@ -222,18 +221,14 @@ func TestSnippetHoldingItsTriggerFittedOnce(t *testing.T) {
 // recognised.
 func TestSnippetFitPastTheDeadlineKeepsTheCleanUp(t *testing.T) {
 	clock := newSoftDeadlineClock()
-	model := &fakeLLM{texts: []string{"Send it to ⟦my email address⟧, please."}, hang: true, hangOn: 2}
+	model := &fakeLLM{texts: []string{"Send it to ⟦my email address⟧, please."}, hang: true, hangOn: 2, hangDelta: "second pass"}
 	h := newHarness(t, &fakeFile{text: "send it to my email address please"}, model, func(c *Config, s *settings.Settings) {
 		withSnippets(c, s)
 		cleanupLatencyConfig(clock, true)(c, s)
 	})
 	id := h.start()
 	h.speak(id, 5)
-	for deadline := time.Now().Add(5 * time.Second); len(model.requests()) < 2; time.Sleep(time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatalf("%d requests, want the second", len(model.requests()))
-		}
-	}
+	h.rec.waitFor(t, "the second request streaming", func(s Snapshot) bool { return s.ID == id && strings.Contains(s.Draft, "second pass") })
 	clock.Advance(cleanupSoftDeadlineTestDuration)
 	clock.Fire(t, 0)
 	end := h.rec.waitFor(t, "the end", func(s Snapshot) bool { return s.ID == id && s.State.Ended() })
