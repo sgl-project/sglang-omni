@@ -13,12 +13,16 @@
     "menu": [
       {
         "id": "snooze",
-        "label": "Ask again in 2 minutes",
+        "label": "Snooze for 2 minutes",
         "rule": true
       },
       {
         "id": "auto",
         "label": "Start recording automatically"
+      },
+      {
+        "id": "disable",
+        "label": "Stop detecting meetings"
       },
       {
         "id": "settings",

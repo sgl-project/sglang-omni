@@ -76,6 +76,7 @@ func (a *app) setMeetingDetect(detect bool) {
 	a.meetingUI.detect = detect
 	a.updateSettings(func(current *settings.Settings) { current.Features.Meeting.NoDetect = !detect })
 	if !detect {
+		a.ask.snoozed = ""
 		a.closeMeetingAsk()
 	}
 	a.syncMicWatch()

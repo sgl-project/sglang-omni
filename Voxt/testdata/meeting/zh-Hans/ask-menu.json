@@ -13,12 +13,16 @@
     "menu": [
       {
         "id": "snooze",
-        "label": "2 分钟后再问",
+        "label": "2 分钟内不再提醒",
         "rule": true
       },
       {
         "id": "auto",
         "label": "自动开始记录"
+      },
+      {
+        "id": "disable",
+        "label": "不再弹出会议检测"
       },
       {
         "id": "settings",

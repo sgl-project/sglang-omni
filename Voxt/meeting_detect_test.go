@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"slices"
 	"sync"
 	"testing"
@@ -11,6 +12,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/meetdetect"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/meeting"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
 // detectClock gives a fake timers and their clock, once: the tests move
@@ -168,14 +170,18 @@ func TestMeetingDetectedInBrowser(t *testing.T) {
 	}
 }
 
-// Settings → Meetings → Detect meetings off: the watch stops, the card
-// goes, and nothing asks.
+// Stop detecting meetings in the card: the watch stops, the card goes,
+// and the choice survives reloading the saved settings. Settings can enable it again.
 func TestMeetingDetectOff(t *testing.T) {
 	a, fs, _ := newTestApp(t)
 	micUsers(t, a, "us.zoom.xos")
-	a.setMeetingDetect(false)
-	if a.ask.view.Visible || !a.prefs.Features.Meeting.NoDetect {
+	a.chooseMeetingAskMenu(meetingAskDisable)
+	if a.ask.view.Visible || !a.prefs.Features.Meeting.NoDetect || !a.settings.Get().Features.Meeting.NoDetect {
 		t.Fatalf("off: card %+v, setting %+v", a.ask.view, a.prefs.Features.Meeting)
+	}
+	reloaded, err := settings.Open(context.Background(), a.lib.store.Documents(), nil)
+	if err != nil || !reloaded.Get().Features.Meeting.NoDetect {
+		t.Fatalf("reloaded settings lost the choice: %v", err)
 	}
 	fs.mu.Lock()
 	last := fs.calls[len(fs.calls)-1]
@@ -187,6 +193,15 @@ func TestMeetingDetectOff(t *testing.T) {
 	micUsers(t, a, "com.microsoft.teams2")
 	if a.ask.view.Visible {
 		t.Fatal("asked with the detection off")
+	}
+	detectClock(t, a).advance(time.Hour)
+	if a.ask.view.Visible || a.micWatch {
+		t.Fatal("a timer restarted detection after it was disabled")
+	}
+	a.setMeetingDetect(true)
+	micUsers(t, a, "com.tencent.meeting")
+	if !a.micWatch || !a.ask.view.Visible || a.settings.Get().Features.Meeting.NoDetect {
+		t.Fatal("detection could not be enabled again in settings")
 	}
 	state := buildSettingsMeetingViewState(i18n.NewTranslator("en"), settingsMeetingStateInput{})
 	if !state.DetectMeetings || state.AutoStart {
