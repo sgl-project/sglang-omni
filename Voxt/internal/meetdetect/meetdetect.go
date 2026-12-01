@@ -200,8 +200,10 @@ type Detector struct {
 	// settled has an app's key while it records (the zero time), and for
 	// Quiet after it stopped (when it stopped).
 	settled map[string]time.Time
-	// since is when each app that records now started.
-	since   map[string]time.Time
+	// since keeps a chat call's first use across mute gaps shorter than Quiet.
+	since map[string]time.Time
+	// left is when a chat app stopped recording for its current mute gap.
+	left    map[string]time.Time
 	present []string
 }
 
@@ -225,8 +227,26 @@ func (d *Detector) Update(users []User, browsers []string, now time.Time) (found
 	}
 	if d.since == nil {
 		d.since = map[string]time.Time{}
+		d.left = map[string]time.Time{}
 	}
-	maps.DeleteFunc(d.since, func(key string, _ time.Time) bool { return !slices.Contains(d.present, key) })
+	maps.DeleteFunc(d.since, func(key string, _ time.Time) bool {
+		left, absent := d.left[key]
+		if slices.Contains(d.present, key) {
+			delete(d.left, key)
+			return absent && now.Sub(left) >= Quiet
+		}
+		candidate, _ := classify(key, nil)
+		if !IsChat(candidate.App) {
+			return true
+		}
+		if !absent {
+			d.left[key] = now
+		} else if now.Sub(left) >= Quiet {
+			delete(d.left, key)
+			return true
+		}
+		return false
+	})
 	for _, key := range d.present {
 		if _, recording := d.since[key]; !recording {
 			d.since[key] = now
@@ -284,7 +304,7 @@ func (d *Detector) Forget(key string) { delete(d.settled, key) }
 // Update (false: it does not record).
 func (d *Detector) Since(key string) (time.Time, bool) {
 	at, ok := d.since[key]
-	return at, ok
+	return at, ok && d.Recording(key)
 }
 
 // Recording reports whether the app with key records now (as of the last

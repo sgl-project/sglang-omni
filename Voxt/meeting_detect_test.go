@@ -270,7 +270,11 @@ func TestMeetingChatClipsRequireConfirmation(t *testing.T) {
 			if a.ask.view.Visible || a.meetingActive() || len(a.toasts) != 0 {
 				t.Fatal("a short voice message prompted or started a meeting")
 			}
-			timers.advance(meetdetect.ChatHold - 2*time.Second)
+			timers.advance(28 * time.Second)
+			micSays(t, a)
+			timers.advance(30 * time.Second)
+			micSays(t, a, id)
+			timers.advance(meetdetect.ChatHold - time.Minute)
 			if !a.ask.view.Visible || a.meetingActive() || len(a.toasts) != 0 {
 				t.Fatal("a long chat recording must ask even with automatic recording enabled")
 			}

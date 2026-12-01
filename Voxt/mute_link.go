@@ -233,7 +233,7 @@ func (a *app) inputSwitched(was, s session.Snapshot) {
 // meeting already records.
 func (a *app) meetingsHint(was, s session.Snapshot) {
 	if s.State != session.Recording || was.State == session.Recording && was.ID == s.ID || s.Kind != store.KindTranscribe || s.Try ||
-		a.meetingActive() || !a.hstatus.Has(proto.MethodOutputPlaying) {
+		a.meetingActive() || a.ask.key != "" || !a.hstatus.Has(proto.MethodOutputPlaying) {
 		return
 	}
 	id := s.ID
@@ -243,7 +243,7 @@ func (a *app) meetingsHint(was, s session.Snapshot) {
 			return
 		}
 		a.logs.Append(core.LogEntry{Time: time.Now(), Level: core.SeverityDebug, Source: muteSource, Message: fmt.Sprintf("session %s: another app playing: %v", id, res.Others)})
-		if res.Others {
+		if res.Others && a.ask.key == "" && !a.meetingActive() {
 			a.showPillNoteFor(id, meetingsHintText(), meetingsHintTime)
 		}
 	})

@@ -1424,7 +1424,7 @@ Developer ID 签名、公证、发布和更新的测试见 [release.md](release.
 
 Before release, verify on the exact built head and record the result:
 
-- In Feishu/Lark, DingTalk, WeCom, Slack and Discord, a two-second voice message must show no card. With automatic recording enabled, a microphone use lasting at least two minutes may show a card but must wait for Start recording. A long voice message can still show the card.
+- In Feishu/Lark, DingTalk, WeCom, Slack and Discord, a two-second voice message must show no card. With automatic recording enabled, a microphone use lasting at least two minutes may show a card but must wait for Start recording. A long voice message can still show the card. In a call, mute after 30 seconds, unmute 30 seconds later, and check that the card comes two minutes after the first microphone use, without restarting the wait. If the app releases the microphone while muted, no card should appear until unmuting; staying off it for two minutes starts a new wait. Note whether the real app keeps its microphone active while muted.
 - While Chrome records on a non-meeting page, tab retries back off to five seconds; foregrounding Chrome immediately re-reads it. With app enhancement off, stop using its microphone and verify that an enhanced accessibility attribute previously off is restored. Repeat a meeting to confirm reactivation. Also try with VoiceOver and the user's window manager; an already enabled or unreadable attribute is deliberately preserved.
 - Press End from the overlay, menu and detected-end card while tracks stop and while the final pass runs. There must be one final pass, and a pending Keep/Discard question must stay open.
 

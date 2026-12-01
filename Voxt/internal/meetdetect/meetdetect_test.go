@@ -106,6 +106,42 @@ func TestChatHoldSkipsShortVoiceMessages(t *testing.T) {
 	}
 }
 
+// Short mute gaps used to reset the chat hold, so a mostly listening
+// participant could go through a whole call without an offer to record.
+func TestChatHoldSurvivesMute(t *testing.T) {
+	for _, app := range native {
+		if !IsChat(app.app) {
+			continue
+		}
+		t.Run(app.bundle, func(t *testing.T) {
+			var d Detector
+			users := []User{{PID: 1, BundleID: app.bundle}}
+			start := time.Unix(1000, 0)
+			d.Update(users, nil, start)
+			d.Update(nil, nil, start.Add(30*time.Second))
+			if _, ok := d.Since(app.bundle); ok || d.Recording(app.bundle) {
+				t.Fatal("a muted app is reported as recording")
+			}
+			if got, wait := d.Update(users, nil, start.Add(time.Minute)); len(got) != 0 || wait != ChatHold-time.Minute {
+				t.Fatalf("first unmute: candidates %v, wait %v", got, wait)
+			}
+			d.Update(nil, nil, start.Add(90*time.Second))
+			if got, wait := d.Update(nil, nil, start.Add(ChatHold)); len(got) != 0 || wait != 0 {
+				t.Fatalf("a muted app prompted: %v, wait %v", got, wait)
+			}
+			if got, wait := d.Update(users, nil, start.Add(ChatHold+time.Second)); len(got) != 1 || wait != 0 {
+				t.Fatalf("the call never prompted after unmuting: %v, wait %v", got, wait)
+			}
+			stopped := start.Add(ChatHold + 10*time.Second)
+			d.Update(nil, nil, stopped)
+			d.Update(nil, nil, stopped.Add(Quiet-time.Second))
+			if got, wait := d.Update(users, nil, stopped.Add(Quiet)); len(got) != 0 || wait != ChatHold {
+				t.Fatalf("a later call inherited the previous hold: %v, wait %v", got, wait)
+			}
+		})
+	}
+}
+
 // An app the user was asked about is not asked about again while it
 // records, nor at an unmute soon after; a later meeting asks again, also
 // when nothing else changed in between.
