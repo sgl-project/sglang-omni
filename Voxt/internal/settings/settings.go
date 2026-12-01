@@ -387,7 +387,7 @@ func Defaults() Settings {
 		Features: Features{
 			Transcribe:     Transcribe{Feature: Feature{Hotkeys: []Hotkey{{Keys: DefaultTranscribe, Trigger: TriggerTap}}}, Enhance: true, Cleanup: true, RecleanSentences: DefaultRecleanSentences},
 			Translate:      Translate{Feature: Feature{Hotkeys: []Hotkey{{Keys: DefaultTranslate, Trigger: TriggerTap}}}, Cleanup: true},
-			Rewrite:        Rewrite{Feature: Feature{Hotkeys: []Hotkey{{Keys: DefaultRewrite, Trigger: TriggerTap}}}, Cleanup: true, ShowCard: true},
+			Rewrite:        Rewrite{Feature: Feature{Hotkeys: []Hotkey{{Keys: DefaultRewrite, Trigger: TriggerTap}}}, Cleanup: true, PolishInstruction: true, ShowCard: true},
 			PasteLast:      Hotkey{Keys: DefaultPasteLast, Trigger: TriggerTap},
 			Cancel:         Hotkey{Keys: DefaultCancel, Trigger: TriggerTap},
 			Note:           Hotkey{Keys: DefaultNote, Trigger: TriggerTap},

@@ -54,6 +54,8 @@ func newHarness(t testing.TB, prov asr.Provider, model LLM, cfgFn func(*Config, 
 	}
 	s := settings.Defaults()
 	s.Dictionary.Enabled = true
+	// One request per Rewrite in most tests; the polish pass's own tests turn it on.
+	s.Features.Rewrite.PolishInstruction = false
 	cfg := Config{
 		Audio: h.audio, Text: h.text, History: h.hist,
 		Resolve: func(ctx context.Context, kind Kind, _ settings.Settings, speech bool) (Services, error) {

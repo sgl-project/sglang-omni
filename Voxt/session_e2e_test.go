@@ -58,7 +58,11 @@ func newSessionAppIn(t *testing.T, dir, opts string, set func(*settings.Settings
 		t.Fatal(err)
 	}
 	t.Cleanup(lib.close)
-	if err := lib.settings.Update(context.Background(), set); err != nil {
+	if err := lib.settings.Update(context.Background(), func(s *settings.Settings) {
+		// One chat request per Rewrite in these scenarios; a test turns the polish pass on in set.
+		s.Features.Rewrite.PolishInstruction = false
+		set(s)
+	}); err != nil {
 		t.Fatal(err)
 	}
 	if svc == nil {
