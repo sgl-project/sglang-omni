@@ -183,9 +183,6 @@ func (a *app) newOverlayWin(frame mygo.Rectangle, panel bool) *mygo.Window {
 	opts := sessionOverlayWindowOptions(frame, hudContent(content))
 	opts.Panel = panel
 	win := mygo.NewWindow(opts)
-	if !panel {
-		win.SetVisibleOnAllWorkspaces(true)
-	}
 	win.OnMove(func() { a.post(a.overlayDragged) })
 	return win
 }
@@ -203,9 +200,6 @@ func (a *app) overlayOnSpace(frame mygo.Rectangle) bool {
 	})
 	if show == a.ov.win {
 		return false
-	}
-	if keep != nil {
-		keep.Hide()
 	}
 	a.closeOverlayPreviews() // they are the hidden window's
 	a.overlayTranscript, a.bubbleTranscripts = transcriptPreview{}, nil
@@ -343,10 +337,10 @@ func (a *app) overlaySync() {
 		a.ov.win.SetContentBounds(frame)
 	}
 	a.syncOverlayMaterial()
+	a.ov.win.Invalidate()
 	if !was {
 		showFloating(a.ov.win, frame.X, frame.Y)
 	}
-	a.ov.win.Invalidate()
 	a.ov.front.sync(a.ov.win, mode == ovAnswer, !was, a.answer.id, func() cardMay { return a.cardMayTake(a.answer.target.PID) })
 }
 

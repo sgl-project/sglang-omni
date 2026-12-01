@@ -92,10 +92,10 @@ func (a *app) pillOverlaySync(main overlayMode) {
 		a.pill.win.SetContentBounds(frame)
 	}
 	a.syncPillOverlayMaterial()
+	a.pill.win.Invalidate()
 	if !was {
 		showFloating(a.pill.win, frame.X, frame.Y)
 	}
-	a.pill.win.Invalidate()
 }
 
 // pillWindowOptions are the pill window's: a floating window that never

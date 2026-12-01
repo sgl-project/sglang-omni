@@ -98,6 +98,20 @@ func TestOverlayRevealFallbackSurvivesSubsequentSync(t *testing.T) {
 	if a.ov.reveal {
 		t.Fatal("ovRevealMax fallback did not clear ov.reveal after subsequent sync")
 	}
+	// Re-showing during an in-flight fade-out still bumps ov.fade and cancels the hide.
+	snap(a, session.Snapshot{ID: "s1", State: session.Done, Result: "Hello.", Inserted: true})
+	if a.ov.shown || !a.ov.visible {
+		t.Fatalf("fade-out did not start: shown=%v visible=%v", a.ov.shown, a.ov.visible)
+	}
+	fadeDuringHide := a.ov.fade
+	snap(a, session.Snapshot{ID: "s2", State: session.Recording})
+	if a.ov.fade <= fadeDuringHide {
+		t.Fatalf("hidden -> shown did not bump ov.fade: got %d, was %d", a.ov.fade, fadeDuringHide)
+	}
+	ft.advance(2 * layout.FadeStep)
+	if !a.ov.visible {
+		t.Fatal("stale fade-out hid the re-shown overlay")
+	}
 }
 
 // TestPillRevealFallbackSurvivesSubsequentSync: the pill's own window must
