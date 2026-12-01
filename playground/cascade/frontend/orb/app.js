@@ -52,10 +52,7 @@ let micAnalyser = null;
 let playbackContext = null;
 let playbackNode = null;
 // A renderer of a format whose port follows replies calls mediaGate.shown(responseId) once it shows a reply's first frame.
-const mediaGate = new ReplyMediaGate({
-  now: () => performance.now(),
-  post: (message, transfer) => playbackNode.port.postMessage(message, transfer),
-});
+const mediaGate = new ReplyMediaGate({ post: (message, transfer) => playbackNode.port.postMessage(message, transfer) });
 let playbackAnalyser = null;
 let playbackRate = 24000;
 let eventChain = Promise.resolve();
@@ -178,7 +175,6 @@ function render(now) {
   const state = mood(micLevel, modelLevel, now);
   if (state.mood === "speaking") lastSpokeAt = now;
   orb.frame(now, state.level, state.mood);
-  mediaGate.tick();
   if (ui.statusLine.textContent !== state.line) ui.statusLine.textContent = state.line;
   ui.caption.dataset.fade = String(!(session && session.responseOpen) && now - lastSpokeAt > CAPTION_FADE_MS);
   requestAnimationFrame(render);

@@ -1,0 +1,112 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { ReplyMediaGate } from "./reply_media_gate.js";
+
+const WAIT_MS = 600;
+const FOLLOWING = { modality: "motion", format: "test_motion", params: { fps: 30, follows_replies: true, reply_media_wait_ms: WAIT_MS } };
+
+// t.mock.timers stands in for setTimeout, so the test moves the gate's clock with t.mock.timers.tick(ms).
+function gate(t, ports = [FOLLOWING], draws = () => true) {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const posted = [];
+  const mediaGate = new ReplyMediaGate({ post: (message) => posted.push([message.type, message.responseId]) });
+  mediaGate.follow(ports, draws);
+  return { posted, mediaGate };
+}
+
+test("a reply's audio waits until its first frame shows, then plays and plays out once the reply ended", (t) => {
+  const { posted, mediaGate } = gate(t);
+  mediaGate.open("resp_1");
+  mediaGate.audio(new Float32Array(4), "resp_1");
+  mediaGate.audio(new Float32Array(4), "resp_1");
+  mediaGate.end("resp_1", "completed");
+  assert.deepEqual(posted, []);
+  mediaGate.shown("resp_1");
+  assert.deepEqual(posted, [["push", "resp_1"], ["push", "resp_1"], ["flush", "resp_1"]]);
+  t.mock.timers.tick(WAIT_MS);
+  assert.deepEqual(posted, [["push", "resp_1"], ["push", "resp_1"], ["flush", "resp_1"]]);
+});
+
+test("a cancelled reply drops its held audio, and one whose frame never shows plays after its port's wait from its first audio", (t) => {
+  const { posted, mediaGate } = gate(t);
+  mediaGate.open("resp_1");
+  mediaGate.audio(new Float32Array(4), "resp_1");
+  mediaGate.end("resp_1", "cancelled");
+  t.mock.timers.tick(WAIT_MS);
+  mediaGate.shown("resp_1");
+  assert.deepEqual(posted, [["cancel", "resp_1"]]);
+  mediaGate.open("resp_2");
+  t.mock.timers.tick(WAIT_MS);
+  mediaGate.audio(new Float32Array(4), "resp_2");
+  t.mock.timers.tick(WAIT_MS - 1);
+  assert.deepEqual(posted, [["cancel", "resp_1"]]);
+  t.mock.timers.tick(1);
+  assert.deepEqual(posted, [["cancel", "resp_1"], ["push", "resp_2"]]);
+});
+
+test("a held reply plays after its wait with no animation frame, as on a hidden page, and plays out if it ended meanwhile", (t) => {
+  const { posted, mediaGate } = gate(t);
+  mediaGate.open("resp_1");
+  mediaGate.audio(new Float32Array(4), "resp_1");
+  mediaGate.end("resp_1", "completed");
+  t.mock.timers.tick(WAIT_MS);
+  assert.deepEqual(posted, [["push", "resp_1"], ["flush", "resp_1"]]);
+});
+
+test("a reply that ends holding no audio plays out at its end", (t) => {
+  const { posted, mediaGate } = gate(t);
+  mediaGate.open("resp_1");
+  mediaGate.end("resp_1", "completed");
+  assert.deepEqual(posted, [["flush", "resp_1"]]);
+  mediaGate.open("resp_2");
+  mediaGate.audio(new Float32Array(4), "resp_2");
+  assert.deepEqual(posted, [["flush", "resp_1"]]);
+});
+
+test("no audio waits without a drawn port that follows replies, nor audio outside an open reply", (t) => {
+  const unfollowed = { ...FOLLOWING, params: { fps: 30 } };
+  for (const [ports, draws, responseId] of [[[unfollowed], () => true, "resp_1"], [[FOLLOWING], () => false, "resp_1"], [[FOLLOWING], () => true, null]]) {
+    const { posted, mediaGate } = gate(t, ports, draws);
+    mediaGate.open("resp_1");
+    mediaGate.audio(new Float32Array(4), responseId);
+    assert.deepEqual(posted, [["push", responseId]]);
+    t.mock.timers.reset();
+  }
+});
+
+test("with several ports that follow replies a reply waits for the longest of their waits", (t) => {
+  const port = (format, wait) => ({ ...FOLLOWING, format, params: { ...FOLLOWING.params, reply_media_wait_ms: wait } });
+  const { posted, mediaGate } = gate(t, [port("test_motion", 1000), port("test_video", 800)]);
+  mediaGate.open("resp_1");
+  mediaGate.audio(new Float32Array(4), "resp_1");
+  t.mock.timers.tick(999);
+  assert.deepEqual(posted, []);
+  t.mock.timers.tick(1);
+  assert.deepEqual(posted, [["push", "resp_1"]]);
+});
+
+test("a hang-up or an interrupt drops the held audio, which never plays after it", (t) => {
+  const { posted, mediaGate } = gate(t);
+  mediaGate.open("resp_1");
+  mediaGate.audio(new Float32Array(4), "resp_1");
+  mediaGate.clear();
+  t.mock.timers.tick(WAIT_MS);
+  mediaGate.shown("resp_1");
+  assert.deepEqual(posted, []);
+});
+
+test("an ended reply released after a newer reply opened does not close the newer one, and a shown reply is forgotten at its end", (t) => {
+  const { posted, mediaGate } = gate(t);
+  mediaGate.open("resp_1");
+  mediaGate.audio(new Float32Array(4), "resp_1");
+  mediaGate.end("resp_1", "completed");
+  mediaGate.open("resp_2");
+  mediaGate.shown("resp_1");
+  assert.deepEqual(posted, [["push", "resp_1"]]);
+  mediaGate.shown("resp_2");
+  mediaGate.audio(new Float32Array(4), "resp_2");
+  mediaGate.end("resp_2", "completed");
+  assert.deepEqual(posted, [["push", "resp_1"], ["push", "resp_2"], ["flush", "resp_2"]]);
+  assert.equal(mediaGate.replies.size, 0);
+});
