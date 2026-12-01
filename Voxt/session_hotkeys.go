@@ -192,9 +192,9 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 		// In another app than the card's, the Rewrite shortcut begins a new
 		// conversation (the card waits under it, setAside); the card's
 		// Continue still follows up from any app (#4013). With sessions on,
-		// every press is a new session (wall 144): the card's microphone
-		// and Continue follow up.
-		if d.Feature == hotkey.Rewrite && !a.prefs.Features.SessionsOn && a.inCardApp(target) && a.followUpAnswer(hold) {
+		// a press while the session's card shows goes on in it from any app
+		// (wall 157); with no card on screen it is a new session (wall 144).
+		if d.Feature == hotkey.Rewrite && (a.prefs.Features.SessionsOn || a.inCardApp(target)) && a.followUpAnswer(hold) {
 			return
 		}
 		kind := store.KindTranscribe
