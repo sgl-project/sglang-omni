@@ -23,6 +23,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **The microphone starts sooner from the second recording on, and stays off in between**: after a recording stops, Voxt keeps its audio engine built and prepared, without opening the microphone, so the next recording on the same input gives its first sound in about 0.28 s instead of 0.4 s. The microphone and its indicator are off between recordings, as before.
 
 ### Fixed
+- **The Speech context note said no speech model takes it while a meeting's speech model did**: with Transcribe, Translate and Rewrite on a local model that takes no context, the note ignored the meeting's speech model, so it showed while a meeting used Qwen3-ASR. It also ignored the automatic meeting diarizer: with every feature on such a model but MOSS-Transcribe-Diarize installed, an English or Chinese meeting's final pass still read the context. And it trusted a meeting's saved selection after that model was deleted, while the meeting itself fell back to an installed one. The note now stays hidden while any of the four speech models, or the diarizer that would run, takes the context.
 - **Translate goes both ways between two languages with the same alphabet** (Wall 101): with English as your main language and French as the target, a French selection now goes into English. Before, Voxt only told scripts apart (Chinese and English), so it asked for French again and left the switch to the language model; Meetings' live translation had no such fallback. Text whose words do not show the language keeps the target.
 - **Switch models when one fails tries every other model, in an order you set** (Wall 132, Wall 120): when the first fallback model failed too, Voxt gave up and inserted the recognised text. It now goes on down the list until a model answers. With the switch on, the Language models page lists the models in the order Voxt tries them: drag a model to another place, or move it with its up and down buttons.
 - **A session whose card you closed shows its conversation again** (Wall 164): after Esc or Insert, switching back to the session, or restarting Voxt, showed only its title.
@@ -59,6 +60,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **从第二次录音起麦克风启动更快，两次录音之间仍然关着**：录音停止后，Voxt 把录音引擎建好、准备好，但不打开麦克风；同一个输入的下一次录音约 0.28 秒出声，以前约 0.4 秒。两次录音之间麦克风和它的指示灯照旧是关的。
 
 #### 修复
+- **会议用的语音识别模型会读识别上下文时，“识别上下文”下的说明仍然出现**：转录、翻译、改写都换成不吃上下文的本地模型后，说明没有算上会议用的模型，会议用 Qwen3-ASR 时也照常显示；它也没算上自动的会议说话人分离：所有功能都用这类模型但已安装 MOSS-Transcribe-Diarize 时，中文或英语会议的会后整理仍会读识别上下文；会议保存的模型被删后它还按那个选择算，而会议实际会回退到已装的模型。现在四个语音识别模型里有一个会读识别上下文，或者会跑的说话人分离会读，说明就不出现。
 - **同一种字母的两种语言也能互译**（许愿墙 101）：主语言是英语、目标是法语时，选中一段法语现在会翻成英语。以前 Voxt 只分得清不同文字（比如中文和英文），遇到法语仍要求翻成法语，靠语言模型自己改方向；会议实时翻译连这一层也没有。从用词看不出语言的文字仍翻成目标语言。
 - **模型出错时依次换用其他模型，顺序可以自己排**（许愿墙 132、许愿墙 120）：以前第一个备用模型也出错时，Voxt 就放弃，直接插入识别出的文字；现在会沿着列表一直换，直到有模型回应。打开这个开关后，语言模型页会按尝试顺序列出模型，可以拖动模型换位置，也可以用每行的上移、下移按钮。
 - **关掉卡片的会话切回来又能看到对话**（许愿墙 164）：按 Esc 或插入后，切回这个会话或重启 Voxt，只剩标题。
