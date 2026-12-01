@@ -340,7 +340,7 @@ export class DuplexSession {
       }
       case "session.updated": {
         this.granted = event.session.sglang.granted;
-        this.pluginOutputPorts = event.session.sglang.plugin_output_ports || [];
+        this.pluginOutputPorts = this.granted.plugin_output_ports || [];
         for (const rejection of this.granted.rejections || []) {
           this.emit("warning", `setting ${rejection.field} not applied: ${rejection.reason}`);
         }

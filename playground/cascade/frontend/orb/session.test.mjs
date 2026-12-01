@@ -69,8 +69,8 @@ test("a registered renderer draws sglang.output_chunk of its format and other fo
   const { session } = openSession();
   const drawn = [];
   registerPluginRenderer("image_asset", (event, owner) => drawn.push([event.payload.url, owner === session]));
-  session.handle({ type: "sglang.output_chunk", response_id: "resp_0", modality: "image", format: "image_asset", t_start_ms: 0, duration_ms: 0, turn: 1, payload: { url: "a.png" } });
-  session.handle({ type: "sglang.output_chunk", response_id: "resp_0", modality: "motion", format: "smplx_motion", t_start_ms: 0, duration_ms: 80, turn: 1, payload_b64: "cG9zZQ==" });
+  session.handle({ type: "sglang.output_chunk", response_id: "resp_0", modality: "image", format: "image_asset", t_start_ms: 0, duration_ms: 0, payload: { url: "a.png" } });
+  session.handle({ type: "sglang.output_chunk", response_id: "resp_0", modality: "motion", format: "smplx_motion", t_start_ms: 0, duration_ms: 80, payload_b64: "cG9zZQ==" });
   assert.deepEqual(drawn, [["a.png", true]]);
   assert.equal(session.state, "ready");
 });
