@@ -8,6 +8,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **Polish the spoken Rewrite instruction like Transcribe** (Wall 148, Rewrite → Polish the instruction like Transcribe, off by default): what you say to Rewrite first goes through Transcribe's clean-up and your dictionary, so names and terms come out as they do in Transcribe. It costs one more language model request.
 - **Transcribe points to Meetings when another app is playing sound**: if a call or a video is playing as you start Transcribe, the recording bar says for a few seconds that Transcribe hears only your microphone and that Meetings records calls.
 - **Anthropic's Messages API** (#4747, Language models → Anthropic → Advanced → API format): Chat Completions stays the default. With Messages, Prompt caching can keep Voxt's instructions on Anthropic's side for a few minutes, so the requests after the first cost less; it is off unless you turn it on, and what you dictate is not cached.
+- **Import a meeting recording**: the Meetings page can turn an audio file, or the sound of a video, into a meeting. MOSS-Transcribe-Diarize transcribes the mixed track in two-minute requests and labels every voice Speaker 1–N, then the usual correction and summary run. The import keeps the file's name, date and duration, reports progress, and leaves an interrupted meeting with its audio for Continue processing if it is cancelled.
 
 ### Changed
 - **Meetings' live translation writes in your language and shows under each line**: Settings → Meetings → Live translation picks the language. Automatic follows Translate: an English speaker gets Chinese, and a line already in the target language goes into your main language; before, it was always English. The meeting window now shows each translation on its own line under what was said, smaller and dimmer, and the meeting's details mark it with a bar and a Translation label. A line already in that language gets no copy of itself.
@@ -29,6 +30,12 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **The empty session card follows Keep a history immediately**: turning the setting off or on updates the open card's explanation of whether sessions survive a restart, without waiting for a resize.
 - **The microphone starts at once again when the chosen input is the default one**: with a microphone chosen in Settings → Audio that is also the system's default input, Voxt bound the recording to it explicitly, and a USB microphone then gave no sound until Voxt rebuilt the recording twice and fell back to the default input: 3.1–3.6 s of "Starting the microphone…" at every start, and the first words lost. Voxt now records such an input as the default input, which gives sound in about 0.35 s, and binds it only once another input becomes the default.
 - **A meeting's microphone and system audio recordings line up**: played back, a meeting no longer echoes. Even after switching to another capture mode (Subtitles, Recording) and back to Meeting, the final transcript has both tracks' speech at the right times.
+- **Closing a meeting's details no longer crashes**: with a language model set up, opening a completed meeting and clicking Close could panic while the page still drew the follow-up question field.
+- **Long meeting imports use bounded memory and time**: a one-hour import sends MTD and voice-activity requests in bounded batches without making a whole-track WAV copy or reading the new WAV back, and import processing stops after 30 minutes. Cancelling decoding or processing keeps an interrupted meeting and its decoded audio for Continue processing. An import and a live meeting cannot run at the same time, and preview databases with dictionary profiles migrate and reopen correctly.
+- **Import-preview libraries upgrade after later database migrations**: Voxt adds a missing note source-app column without rerunning those later migrations, so notes and imported meetings stay readable after upgrading and restarting.
+- **Continue processing refuses an import without usable decoded audio**: a missing, truncated, unreadable, or zero-sample WAV no longer lets Continue processing finish an empty meeting; it stays interrupted and reports the recording error.
+- **Continue processing refreshes an open meeting's details when it finishes**: after Continue processing an interrupted import, the details kept showing Continue processing until Voxt restarted, so clicking it again repeated the model pass. The open details now reload when the import reaches done.
+- **Cancelling an import after a correction failure keeps its recording**: if transcript correction failed and the summary was then cancelled, Voxt returned only the correction error, marked the import done and deleted its WAV. It now reports the cancellation too and leaves the import interrupted for Continue processing.
 
 ### 中文
 
@@ -36,6 +43,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **改写指令可以像转录一样润色**（许愿墙 148，改写 →「像转录一样润色指令」，默认关）：你对改写说的指令先经过转录的润色和词典，名字和术语会和转录里一样。会多一次语言模型请求。
 - **有其他 App 在放声音时，转录提示改用会议**：开始转录时如果正在通话或放视频，录音条会显示几秒“录不到其他 App 的声音，请打开会议模式。”
 - **Anthropic 的 Messages API**（#4747，语言模型 → Anthropic → 高级 → API 格式）：默认仍是 Chat Completions。选 Messages 后可以打开“提示词缓存”，Anthropic 会把 Voxt 的指令保留几分钟，之后的请求费用更低；默认关，你说的内容不会被缓存。
+- **导入会议录音**：会议页可以把音频文件或视频中的声音导入成会议。MOSS-Transcribe-Diarize 按两分钟一段转写混合音轨，并把每个声音标为说话人 1–N，然后照常校对和生成摘要。导入保留文件名、日期和时长，显示处理进度；取消后会议和音频保留为已中断，可以继续整理。
 
 #### 变更
 - **会议实时翻译译成你的语言，并显示在每句下面**：设置 → 会议 → 实时翻译可以选译成哪种语言。自动时和“翻译”一样：主要语言是英语的译成中文，已经是目标语言的句子译成你的主要语言；以前一律译成英文。会议浮窗在每句原话下面另起一行显示译文，字小一号、颜色淡一些；会议详情里译文前有一条竖线和“翻译”标签。本来就是这种语言的句子不再重复显示一遍。
@@ -57,6 +65,12 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **选中的麦克风就是系统默认输入时，又能一按就开始录了**：在设置 → 音频里选的麦克风如果正好也是系统默认输入，Voxt 会把录音显式绑到它上面，USB 麦克风这时一直没有声音，要等 Voxt 重建两次录音、退回默认输入才出声：每次开始都有 3.1–3.6 秒显示“正在启动麦克风…”，开头的话录不下来。现在这种情况按默认输入来录，约 0.35 秒就有声音；只有别的输入变成默认输入后，才绑定到选中的麦克风。
 - **空会话卡片立即跟随「保存历史」设置更新**：关闭或打开该设置时，已打开的卡片会立即更新会话能否在重启后保留的说明，不再需要调整卡片大小。
 - **会议的麦克风和系统声音录音对齐了**：回放会议不再有回音。即使中间切换到其他采集模式（字幕、录音）再切回会议模式，会后的转录稿里两个音轨的说话时间也正确。
+- **关闭会议详情不再崩溃**：设置语言模型后，打开已完成的会议并点击「关闭」时，页面绘制追问输入框可能崩溃。
+- **长会议导入限制内存和等待时间**：导入一小时录音时，MTD 和人声检测请求都分批处理，不再复制整段 WAV 或重新读回新 WAV；导入处理最多等待 30 分钟。解码或处理中途取消会保留已中断的会议和已解码音频，可以继续整理。导入和现场会议不能同时进行；带词典配置的旧预览数据库也能正确迁移和重新打开。
+- **旧导入预览数据库经过后续迁移后仍能打开**：Voxt 会补上缺失的笔记来源 App 列，不重复执行后续迁移；升级和重启后，笔记与导入的会议仍可读取。
+- **没有可用解码音频的导入不会完成**：WAV 缺失、截断、不可读或没有任何音频样本时，「继续整理」会报告录音错误并保持已中断，不再把空会议标为完成。
+- **继续整理完成后刷新打开的会议详情**：中断的导入点「继续整理」完成后，详情一直显示「继续整理」直到重启 Voxt，再点一次会重复跑模型。现在导入完成后，打开的详情会自动刷新。
+- **校对失败后取消摘要仍保留导入录音**：转录稿校对失败、随后取消摘要时，Voxt 之前只返回校对错误，把导入标为完成并删除 WAV。现在也会报告取消，让导入保持已中断，可以继续整理。
 
 ## [2.1.4] - 2026-11-26
 
