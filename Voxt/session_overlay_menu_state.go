@@ -248,8 +248,14 @@ func (a *app) closeLangMenu() {
 	}
 }
 
+// chooseLanguage translates the card's text into code, and keeps code as
+// Translate's target, so the next translation goes between it and the
+// main language (Wall 101).
 func (a *app) chooseLanguage(code string) {
 	a.closeLangMenu()
+	if a.answer.kind == store.KindTranslate && a.prefs.Features.Translate.Target != code {
+		a.updateSettings(func(s *settings.Settings) { s.Features.Translate.Target = code })
+	}
 	current := a.answer.lang
 	if a.answer.redo != "" {
 		current = a.answer.redoLang

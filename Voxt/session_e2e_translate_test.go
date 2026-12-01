@@ -262,8 +262,11 @@ func TestTranslateContinue(t *testing.T) {
 	if v := a.cachedCard(); !v.CanFollowUp || !v.CanLanguage {
 		t.Errorf("the card offers no Continue: %+v", v)
 	}
-	a.retryAnswer("ja")
+	a.chooseLanguage("ja")
 	a.pump("Japanese", func() bool { return a.answer.redo == "" && a.answer.lang == "ja" })
+	if got := a.prefs.Features.Translate.Target; got != "ja" {
+		t.Errorf("the language picked on the card is not kept as Translate's target: %q", got)
+	}
 	a.recordFollowUp(t, tr, "make it shorter")
 	msgs := chatMessages(chat.requests()[2])
 	if len(msgs) != 4 || !strings.Contains(msgs[1][1], "Japanese") || !strings.Contains(msgs[1][1], "<selected_text>\n"+src+"\n</selected_text>") ||
