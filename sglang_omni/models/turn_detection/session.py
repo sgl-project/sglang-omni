@@ -8,6 +8,11 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from typing import Literal
 
+from sglang_omni.audio.p99_mini import (
+    P99_MINI_END_OF_TURN_THRESHOLD,
+    P99MiniModel,
+    P99MiniStream,
+)
 from sglang_omni.audio.semantic_vad import (
     SemanticEOUModel,
     SemanticVADConfig,
@@ -100,6 +105,7 @@ class TurnSession:
     audio_received_sample_count: int = 0
     audio_history: deque[TimedChunk] = field(default_factory=deque)
     segmentation_mode_announced: bool = False
+    mini_stream: P99MiniStream | None = None
 
     def clear_pause(self) -> None:
         self.pause_start_ms = None
@@ -110,12 +116,18 @@ class TurnSession:
 class TurnDetectionHooks(SessionHooks):
     def __init__(
         self,
-        eou_model: SemanticEOUModel,
+        eou_model: SemanticEOUModel | None,
         eagerness: str,
         vad_config: VADConfig | None = None,
         new_detector: DetectorFactory | None = None,
+        mini_model: P99MiniModel | None = None,
     ) -> None:
-        self.eou_model = eou_model
+        if (eou_model is None) == (mini_model is None):
+            raise ValueError("select exactly one semantic EOU backend")
+        else:
+            pass
+        self.eou_model: SemanticEOUModel | None = eou_model
+        self.mini_model: P99MiniModel | None = mini_model
         self.eagerness = eagerness
         self.vad_config = vad_config or VADConfig()
         self.new_detector = new_detector or SileroSpeechDetector
@@ -266,9 +278,13 @@ class TurnDetectionHooks(SessionHooks):
                     turn=chunk.turn,
                 )
                 self.append_audio_history(session, audio_slice)
+                frame_completed = (
+                    session.detector_session.detector.samples_consumed > consumed_before
+                )
+                self.push_mini_audio_slice(session, audio_slice, frame_completed)
                 pending_audio.append(audio_slice)
                 byte_offset = end_byte
-                if session.detector_session.detector.samples_consumed > consumed_before:
+                if frame_completed:
                     for started, boundary_time_ms in boundaries:
                         boundary = self.append_boundary(
                             session, started, boundary_time_ms
@@ -286,20 +302,31 @@ class TurnDetectionHooks(SessionHooks):
                     ):
                         origin_ms = session.detector_session.origin_ms
                         assert origin_ms is not None
-                        completed_frame_end_sample = (
-                            timeline_sample_at_time_ms(origin_ms, origin_ms)
-                            + session.detector_session.detector.samples_consumed
+                        completed_frame_end_sample = self.completed_frame_end_sample(
+                            session
                         )
                         pause_start_sample = timeline_sample_at_time_ms(
                             session.pause_start_ms,
                             origin_ms,
                         )
-                        deadline_sample = pause_start_sample + (
+                        deadline_sample_index = pause_start_sample + (
                             session.required_silence_ms
                             * SESSION_INPUT_SAMPLE_RATE_HZ
                             // 1000
                         )
-                        if completed_frame_end_sample >= deadline_sample:
+                        mini_fast_end = (
+                            session.mode == SEMANTIC_VAD
+                            and self.mini_model is not None
+                            and self.mini_score_qualifies(
+                                session,
+                                pause_start_sample,
+                                completed_frame_end_sample,
+                            )
+                        )
+                        if (
+                            completed_frame_end_sample >= deadline_sample_index
+                            or mini_fast_end
+                        ):
                             self.emit_audio_span(pending_audio, context)
                             pending_audio.clear()
                             context.emit(self.end_turn(session))
@@ -425,6 +452,10 @@ class TurnDetectionHooks(SessionHooks):
                 session.is_open = True
                 session.turn_start_ms = t_ms
                 session.clear_pause()
+                if self.mini_model is not None and session.mode == SEMANTIC_VAD:
+                    self.initialize_mini_stream(session)
+                else:
+                    pass
                 return boundary_chunk(True, t_ms)
             else:
                 session.clear_pause()
@@ -436,14 +467,19 @@ class TurnDetectionHooks(SessionHooks):
         elif session.mode == SEMANTIC_VAD and session.is_open:
             session.pause_start_ms = t_ms
             assert session.policy is not None
-            session.pause_probability = end_of_turn_probability(
-                self.eou_model,
-                self.utterance_pcm_at_frame_end(session),
-                session.policy.max_utterance_seconds,
-            )
-            session.required_silence_ms = session.policy.required_silence_ms(
-                session.pause_probability
-            )
+            if self.mini_model is not None:
+                session.pause_probability = None
+                session.required_silence_ms = session.policy.max_pause_ms
+            else:
+                assert self.eou_model is not None
+                session.pause_probability = end_of_turn_probability(
+                    self.eou_model,
+                    self.utterance_pcm_at_frame_end(session),
+                    session.policy.max_utterance_seconds,
+                )
+                session.required_silence_ms = session.policy.required_silence_ms(
+                    session.pause_probability
+                )
             return None
         else:
             return None
@@ -453,6 +489,7 @@ class TurnDetectionHooks(SessionHooks):
             return
         else:
             pass
+        previous_mode = session.mode
         mode, policy = turn_detection_policy(
             session.mode,
             session.policy,
@@ -472,18 +509,27 @@ class TurnDetectionHooks(SessionHooks):
             session.audio_received_sample_count = 0
             session.mode = None
             session.policy = None
+            session.mini_stream = None
             session.clear_pause()
         else:
             session.detector_session.detector.config = detector_config
             session.mode = mode
             session.policy = policy
+            if mode != SEMANTIC_VAD or previous_mode != SEMANTIC_VAD:
+                session.mini_stream = None
+            else:
+                pass
             if session.pause_start_ms is None:
                 session.clear_pause()
             elif mode == SEMANTIC_VAD:
                 assert policy is not None
-                session.required_silence_ms = policy.required_silence_ms(
-                    session.pause_probability
-                )
+                if self.mini_model is not None:
+                    session.pause_probability = None
+                    session.required_silence_ms = policy.max_pause_ms
+                else:
+                    session.required_silence_ms = policy.required_silence_ms(
+                        session.pause_probability
+                    )
             elif mode == SERVER_VAD:
                 session.required_silence_ms = detector_config.silence_duration_ms
             else:
@@ -496,6 +542,7 @@ class TurnDetectionHooks(SessionHooks):
         session.is_open = False
         session.clear_pause()
         session.audio_history.clear()
+        session.mini_stream = None
 
     def end_turn(self, session: TurnSession) -> TimedChunk:
         boundary_time_ms = (
@@ -505,12 +552,128 @@ class TurnDetectionHooks(SessionHooks):
         )
         session.is_open = False
         session.clear_pause()
+        session.mini_stream = None
         return boundary_chunk(False, boundary_time_ms)
+
+    def push_mini_audio_slice(
+        self,
+        session: TurnSession,
+        audio_slice: TimedChunk,
+        frame_completed: bool,
+    ) -> None:
+        if (
+            self.mini_model is None
+            or session.mode != SEMANTIC_VAD
+            or not session.is_open
+        ):
+            return
+        else:
+            pass
+        assert isinstance(audio_slice.payload, bytes)
+        if session.mini_stream is not None:
+            origin_ms = session.detector_session.origin_ms
+            assert origin_ms is not None
+            session.mini_stream.push(
+                timeline_sample_at_time_ms(audio_slice.t_start_ms, origin_ms),
+                audio_slice.payload,
+            )
+        elif frame_completed:
+            self.initialize_mini_stream(session)
+        else:
+            pass
+
+    def initialize_mini_stream(self, session: TurnSession) -> None:
+        assert self.mini_model is not None
+        assert session.mode == SEMANTIC_VAD
+        frame_end_sample_index = self.completed_frame_end_sample(session)
+        stream_start_sample_index, initial_pcm = self.mini_pcm_suffix_at_frame_end(
+            session, frame_end_sample_index
+        )
+        session.mini_stream = P99MiniStream(self.mini_model, stream_start_sample_index)
+        session.mini_stream.push(stream_start_sample_index, initial_pcm)
+
+    def mini_pcm_suffix_at_frame_end(
+        self, session: TurnSession, frame_end_sample_index: int
+    ) -> tuple[int, bytes]:
+        origin_ms = session.detector_session.origin_ms
+        assert origin_ms is not None
+        window_start_sample_index = max(
+            timeline_sample_at_time_ms(session.turn_start_ms, origin_ms),
+            frame_end_sample_index
+            - SemanticVADConfig.max_utterance_seconds * SESSION_INPUT_SAMPLE_RATE_HZ,
+        )
+        suffix_start_sample_index = frame_end_sample_index
+        pcm_fragments: list[bytes] = []
+        for audio_chunk in reversed(session.audio_history):
+            assert isinstance(audio_chunk.payload, bytes)
+            chunk_start_sample_index = timeline_sample_at_time_ms(
+                audio_chunk.t_start_ms, origin_ms
+            )
+            chunk_end_sample_index = (
+                chunk_start_sample_index + len(audio_chunk.payload) // 2
+            )
+            if chunk_start_sample_index >= suffix_start_sample_index:
+                continue
+            elif chunk_end_sample_index < suffix_start_sample_index:
+                break
+            else:
+                fragment_start_sample_index = max(
+                    window_start_sample_index, chunk_start_sample_index
+                )
+                if fragment_start_sample_index < suffix_start_sample_index:
+                    start_byte = (
+                        fragment_start_sample_index - chunk_start_sample_index
+                    ) * 2
+                    end_byte = (
+                        suffix_start_sample_index - chunk_start_sample_index
+                    ) * 2
+                    pcm_fragments.append(audio_chunk.payload[start_byte:end_byte])
+                    suffix_start_sample_index = fragment_start_sample_index
+                else:
+                    pass
+            if suffix_start_sample_index == window_start_sample_index:
+                break
+            else:
+                pass
+        return suffix_start_sample_index, b"".join(reversed(pcm_fragments))
+
+    def completed_frame_end_sample(self, session: TurnSession) -> int:
+        origin_ms = session.detector_session.origin_ms
+        assert origin_ms is not None
+        return (
+            timeline_sample_at_time_ms(origin_ms, origin_ms)
+            + session.detector_session.detector.samples_consumed
+        )
+
+    def mini_score_qualifies(
+        self,
+        session: TurnSession,
+        pause_start_sample_index: int,
+        completed_frame_end_sample_index: int,
+    ) -> bool:
+        assert session.policy is not None
+        stream = session.mini_stream
+        if stream is None or stream.score is None or stream.score_sample_index is None:
+            return False
+        else:
+            pass
+        fast_wait_sample_count = (
+            session.policy.immediate_silence_ms * SESSION_INPUT_SAMPLE_RATE_HZ // 1000
+        )
+        return (
+            stream.score >= P99_MINI_END_OF_TURN_THRESHOLD
+            and pause_start_sample_index
+            < stream.score_sample_index
+            <= completed_frame_end_sample_index
+            and completed_frame_end_sample_index - pause_start_sample_index
+            >= fast_wait_sample_count
+        )
 
 
 def create_scheduler(
     *,
-    model_path: str = SMART_TURN_MODEL_REPO,
+    eou_backend: Literal["smart_turn", "p99_mini"] = "smart_turn",
+    model_path: str | None = None,
     eagerness: str = "medium",
     threshold: float = VADConfig.threshold,
     prefix_padding_ms: int = VADConfig.prefix_padding_ms,
@@ -525,8 +688,16 @@ def create_scheduler(
         silence_duration_ms=silence_duration_ms,
         background_margin_db=background_margin_db,
     )
+    if eou_backend == "smart_turn":
+        eou_model = SmartTurnEOU.load(model_path or SMART_TURN_MODEL_REPO)
+        mini_model = None
+    elif eou_backend == "p99_mini":
+        eou_model = None
+        mini_model = P99MiniModel.load(model_path)
+    else:
+        raise ValueError(f"Unsupported semantic EOU backend: {eou_backend}")
     return SessionScheduler(
-        TurnDetectionHooks(SmartTurnEOU.load(model_path), eagerness, vad_config),
+        TurnDetectionHooks(eou_model, eagerness, vad_config, mini_model=mini_model),
         max_open_sessions=max_open_sessions,
         max_concurrency=max_concurrency,
     )
