@@ -61,9 +61,15 @@ func floatingVibrancyStyle(radius float32) mygo.VibrancyStyle {
 		Radius: float64(radius), Dark: true}
 }
 
+type floatingWindow interface {
+	SetVisibleOnAllWorkspaces(bool)
+	SetPosition(int, int)
+	ShowInactive()
+}
+
 // showFloating shows a floating window at x, y (screen DIPs) on every
 // Space, without activating VoxtNew. Main thread.
-func showFloating(w *mygo.Window, x, y int) {
+func showFloating(w floatingWindow, x, y int) {
 	w.SetVisibleOnAllWorkspaces(true)
 	w.SetPosition(x, y)
 	w.ShowInactive()
@@ -72,7 +78,7 @@ func showFloating(w *mygo.Window, x, y int) {
 // activateTarget brings the app with pid back to the front (at most
 // 600 ms), for a paste after a click on an ordinary VoxtNew window.
 // Call it from a goroutine: it waits.
-func activateTarget(pid int) (bool, time.Duration) {
+var activateTarget = func(pid int) (bool, time.Duration) {
 	return macx.Activate(pid, 600*time.Millisecond, mygo.RunOnMain)
 }
 
@@ -83,6 +89,26 @@ type cardWindow interface {
 	ShowInactive()
 	Focus()
 	IsOnActiveSpace() bool
+}
+
+// sessionOverlayWindow is the session overlay's native window. Tests drive
+// the same lifecycle with a fake instead of starting the app's main loop.
+type sessionOverlayWindow interface {
+	floatingWindow
+	cardWindow
+	Bounds() mygo.Rectangle
+	ContentBounds() mygo.Rectangle
+	Destroy()
+	Hide()
+	Invalidate()
+	IsVisible() bool
+	NativeHandle() uintptr
+	OnMove(func()) func()
+	SetContentBounds(mygo.Rectangle)
+	SetIgnoreMouseEvents(bool)
+	SetOpacity(float64)
+	SetVibrancyStyle(mygo.VibrancyStyle)
+	Update(func())
 }
 
 // cardMay says whether a card the user acted on may take the front now.
@@ -223,7 +249,7 @@ func (a *app) cardMayTake(target int) cardMay {
 // leaves VoxtNew in front with no window of its own open, as closing a
 // launcher's window does. Main thread.
 func (a *app) giveFrontBack(target int) {
-	if !a.overlayNative() || target == 0 || target == os.Getpid() || frontmostPID() != os.Getpid() || a.win != nil && a.win.IsVisible() {
+	if target == 0 || target == os.Getpid() || frontmostPID() != os.Getpid() || a.win != nil && a.win.IsVisible() {
 		return
 	}
 	go func() { _, _ = activateTarget(target) }() // it waits: the card is gone, nothing to report

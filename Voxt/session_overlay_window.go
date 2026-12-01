@@ -14,19 +14,20 @@ type overlayState struct {
 	overlayTranscript transcriptPreview
 	bubbleTranscripts []*transcriptPreview
 	ov                struct {
-		win *mygo.Window
+		win sessionOverlayWindow
 		// other is the window kept hidden: the ordinary one while win is
 		// the panel shown over another app's full screen, or that panel
 		// (overlayOnSpace); otherFront is its overlayFront.
-		other      *mygo.Window
-		otherFront overlayFront
-		panel      bool // win is the panel
-		shown      bool
-		visible    bool
-		mode       overlayMode
-		w, h       int
-		frame      mygo.Rectangle
-		live       struct {
+		other         sessionOverlayWindow
+		otherFront    overlayFront
+		panel         bool // win is the panel
+		nonActivating bool // the window's activation behavior, fixed at creation
+		shown         bool
+		visible       bool
+		mode          overlayMode
+		w, h          int
+		frame         mygo.Rectangle
+		live          struct {
 			id string
 			w  int
 		}
@@ -114,7 +115,7 @@ func (a *app) overlayModeNow() overlayMode {
 		return ovNotice
 	case card && a.answer.inserting:
 		return ovHidden
-	case card, live && (a.writingAnswer() || a.boxWriting()): // the Rewrite card draws the sent turn
+	case card, live && (a.writingAnswer() || a.boxWriting()), a.liveCard(): // the Rewrite card draws the sent turn
 		return ovAnswer
 	case live && snapshot.State == session.Delivering:
 		return ovHidden
@@ -138,7 +139,7 @@ func (a *app) overlayModeNow() overlayMode {
 // answer, whatever its kind) already shows in the card, never here.
 func (a *app) pillModeNow(main overlayMode) overlayMode {
 	snapshot := a.sess
-	if live := snapshot.State.Live() && !snapshot.Try; live && main != ovRecording && main != ovWorking && snapshot.Kind == store.KindTranscribe {
+	if live := snapshot.State.Live() && !snapshot.Try; live && !a.liveCard() && main != ovRecording && main != ovWorking && snapshot.Kind == store.KindTranscribe {
 		switch {
 		case snapshot.State == session.Delivering:
 			return ovHidden
@@ -156,16 +157,21 @@ func (a *app) pillModeNow(main overlayMode) overlayMode {
 
 // sessionOverlayWindowOptions leaves StateKey empty because the pill and
 // card share this window; restored bounds would move the next mode.
-func sessionOverlayWindowOptions(frame mygo.Rectangle, content mygo.Content) mygo.WindowOptions {
+func sessionOverlayWindowOptions(frame mygo.Rectangle, content mygo.Content, nonActivating bool) mygo.WindowOptions {
 	opts := cardWindowOptions("Voxt", frame.Width, frame.Height, content)
+	opts.NonActivating = nonActivating
 	opts.Vibrancy = mygo.VibrancyHUD
 	opts.X, opts.Y = frame.X, frame.Y
 	return opts
 }
 
+var newSessionOverlayWindow = func(options mygo.WindowOptions) sessionOverlayWindow {
+	return mygo.NewWindow(options)
+}
+
 // newOverlayWin creates the overlay window at frame: an ordinary one, or
 // a panel (overlayOnSpace).
-func (a *app) newOverlayWin(frame mygo.Rectangle, panel bool) *mygo.Window {
+func (a *app) newOverlayWin(frame mygo.Rectangle, panel bool) sessionOverlayWindow {
 	content := sessionOverlayContent(
 		func() *sessionOverlayViewState {
 			a.refreshSessionOverlay(time.Now())
@@ -180,11 +186,17 @@ func (a *app) newOverlayWin(frame mygo.Rectangle, panel bool) *mygo.Window {
 		a.postSessionOverlayMeasurements,
 		func() { a.ov.reveal = false; a.post(a.revealOverlay) },
 	)
-	opts := sessionOverlayWindowOptions(frame, hudContent(content))
+	nonActivating := a.liveCard()
+	opts := sessionOverlayWindowOptions(frame, hudContent(content), nonActivating)
 	opts.Panel = panel
-	win := mygo.NewWindow(opts)
+	win := newSessionOverlayWindow(opts)
+	a.ov.nonActivating = nonActivating
 	win.OnMove(func() { a.post(a.overlayDragged) })
 	return win
+}
+
+func (a *app) overlayWindowNeedsRecreate() bool {
+	return a.ov.win != nil && a.ov.nonActivating != a.liveCard()
 }
 
 // overlayOnSpace makes the overlay window, about to show, one that shows
@@ -193,7 +205,7 @@ func (a *app) newOverlayWin(frame mygo.Rectangle, panel bool) *mygo.Window {
 // the Rewrite card's (boxPanel). It reports whether it changed windows.
 // Main thread.
 func (a *app) overlayOnSpace(frame mygo.Rectangle) bool {
-	show, keep, panel := spaceSwap(a.ov.win, a.ov.other, a.ov.panel, func() *mygo.Window {
+	show, keep, panel := spaceSwap(a.ov.win, a.ov.other, a.ov.panel, func() sessionOverlayWindow {
 		win := a.newOverlayWin(frame, true)
 		win.SetIgnoreMouseEvents(a.ov.passThrough)
 		return win
@@ -243,6 +255,10 @@ func (a *app) saveCardDrag() {
 	a.ov.cardDraggedSet = true
 }
 
+func (a *app) syncOverlayFront(win cardWindow, mode overlayMode, opened bool) {
+	a.ov.front.sync(win, mode == ovAnswer && !a.liveCard(), opened, a.answer.id, func() cardMay { return a.cardMayTake(a.answer.target.PID) })
+}
+
 func (a *app) overlaySync() {
 	defer a.syncHotkeys()
 	a.keepSessions() // session_keep.go: every change of the sessions ends here
@@ -253,6 +269,10 @@ func (a *app) overlaySync() {
 	a.refreshSessionOverlay(time.Now())
 	mode := a.overlayModeNow()
 	defer a.pillOverlaySync(mode) // the session pill's own window (wall 116)
+	if a.overlayWindowNeedsRecreate() {
+		// Native activation is fixed at creation; the real answer uses an ordinary window again.
+		a.closeOverlay()
+	}
 	was := a.ov.shown
 	if mode == ovAnswer && a.ov.mode != ovAnswer && a.ov.cardDraggedSet {
 		a.ov.dragged = a.ov.cardDragged
@@ -337,7 +357,7 @@ func (a *app) overlaySync() {
 	if !was {
 		showFloating(a.ov.win, frame.X, frame.Y)
 	}
-	a.ov.front.sync(a.ov.win, mode == ovAnswer, !was, a.answer.id, func() cardMay { return a.cardMayTake(a.answer.target.PID) })
+	a.syncOverlayFront(a.ov.win, mode, !was)
 }
 
 func (a *app) currentSessionOverlayLayout() sessionOverlayLayout {
@@ -520,7 +540,10 @@ func (a *app) overlayRestyle() {
 
 // invalidatePaletteOverlays redraws the overlay windows in a new palette.
 func (a *app) invalidatePaletteOverlays() {
-	for _, window := range []*mygo.Window{a.ov.win, a.ov.lang.win, a.meetOvWin, a.pill.win} {
+	if a.ov.win != nil {
+		a.ov.win.Invalidate()
+	}
+	for _, window := range []*mygo.Window{a.ov.lang.win, a.meetOvWin, a.pill.win} {
 		if window != nil {
 			window.Invalidate()
 		}

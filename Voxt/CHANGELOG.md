@@ -14,6 +14,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **Learn from my corrections is on for new installs** (Dictionary → •••): settings from before keep the switch as it was.
 - **Local Qwen3-ASR's result comes even sooner after you stop** (#4747): while you speak, the speech model recognises the recording so far in the background every 8 seconds, and the result after Stop starts from that and from the live preview, picking the preview up again after a word that differs; the GPU stays at speed while you record. On an M4 MacBook Air with the 1.7B model and Faster transcription, 40 dictations of 4 to 50 seconds came in 0.29 s on average instead of 0.53 s, with the same text but for a few punctuation marks.
 - **Long dictations answer sooner too** (#4747): the stretches recognised while you speak (from 20 seconds on) now reuse what the live preview has worked out, with a dictionary of any size (before, more than 30 terms turned them off), and a stretch still being recognised at Stop no longer holds the result up. On 18 dictations of 20 to 50 seconds, the result came in 0.33 s on average instead of 0.47 s, and with a dictionary of 463 terms in 0.42 s instead of 0.53 s without the stretches.
+- **Transcribe and Translate open in the answer card from the start** (#4167): with Show the result in a card on, the card opens when recording starts and shows the waveform, the selected text and the recognised text, then the result, instead of the pill handing over to a card at the end. The card never takes the keyboard, so clicking or dragging it leaves the text where you were typing. The live card floats without taking the front, Close returns it to the target app, and the finished answer card resumes the usual front behavior. A failed recording still shows Retry, and closing the card while it records cancels the session.
 - **Transcribe, Translate and Rewrite are back in the sidebar**: their shortcuts, models, prompts and Try areas have their own pages again, opened with ⌘3–⌘5, instead of sections of Settings (#4478). Links to the Settings sections open the pages.
 - **With sessions on, each Rewrite shortcut press starts a new session** (#4799): also when the answer card is open in the same app; follow up with the card's microphone or Continue. The Dock menu lists the sessions to switch to.
 - **The recording bar says "Session 2"** instead of "#2".
@@ -21,6 +22,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **The microphone starts sooner from the second recording on, and stays off in between**: after a recording stops, Voxt keeps its audio engine built and prepared, without opening the microphone, so the next recording on the same input gives its first sound in about 0.28 s instead of 0.4 s. The microphone and its indicator are off between recordings, as before.
 
 ### Fixed
+- **VoiceOver can tell the answer card's resize handles apart** (#4801): each edge and corner now has its own direction-specific accessibility label.
 - **No session number on the recording bar for Transcribe or Translate with their card off** (Wall 147, Wall 159): those runs only type into the app, so they no longer show "Session 2" or title the session.
 - **Transcribe in another app leaves the Rewrite card open** (Wall 158): the card closed when it had no answer yet. A session whose card was a transcription also lost its card and title after a restart.
 - **Typing c or r in other apps works while an answer card is open** (#4798): the card's c (copy) and r (replace) keys now work only with the pointer over the card.
@@ -42,6 +44,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **新安装默认打开「从我的改正中学习」**（词典 → •••）：已有的设置保持原来的开关。
 - **本地 Qwen3-ASR 松键后出结果更快了**（#4747）：你说话时，语音识别模型每 8 秒在后台把已录的部分识别一遍，松键后的结果从这份结果和实时预览接着算，预览中途有字对不上也能接回去；录音期间 GPU 保持在高速状态。M4 MacBook Air 上用 1.7B 模型并开启“转录加速”，40 段 4 到 50 秒的口述平均 0.29 秒出结果，原来 0.53 秒，文字除了个别标点都相同。
 - **长口述也更快出结果**（#4747）：说话时就识别好的分段（20 秒起）现在会复用实时预览算好的部分，词典多大都行（原来超过 30 个词条就不分段），松键时还在识别的那一段也不再拖住结果。18 段 20 到 50 秒的口述平均 0.33 秒出结果，原来 0.47 秒；词典有 463 个词条时 0.42 秒，不分段要 0.53 秒。
+- **转录和翻译从录音开始就显示在答案卡片里**（#4167）：开启“在卡片中显示结果”后，卡片在开始录音时就出现，依次显示波形、选中的文字、识别中的文字和结果，不再先用浮窗录音、结束时再切到卡片。卡片不会抢键盘焦点，点击或拖动它后文字仍输入到原来的位置。录音卡片只悬浮在原 App 上方，不抢前台；关闭后回到原 App，结果出来后的答案卡片恢复原有的前台行为。录音失败时仍可重试；录音中关闭卡片会取消本次会话。
 - **转录、翻译、改写回到侧栏**：它们的快捷键、模型、提示词和试用区重新有了自己的页面，⌘3–⌘5 打开，不再是设置里的分区（#4478）。指向设置分区的旧链接会打开这些页面。
 - **打开多会话后，每按一次改写快捷键都开一个新会话**（#4799）：答案卡片开在同一个 App 里时也一样；要追问就用卡片上的麦克风或“继续”。Dock 菜单列出所有会话，可以切换。
 - **录音条显示“Session 2”**，不再是“#2”。
@@ -49,6 +52,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **从第二次录音起麦克风启动更快，两次录音之间仍然关着**：录音停止后，Voxt 把录音引擎建好、准备好，但不打开麦克风；同一个输入的下一次录音约 0.28 秒出声，以前约 0.4 秒。两次录音之间麦克风和它的指示灯照旧是关的。
 
 #### 修复
+- **VoiceOver 可以区分答案卡片的八个调整大小控制**（#4801）：四条边和四个角各有带方向的辅助功能标签。
 - **卡片关着的转录、翻译不在录音条上标会话序号**（许愿墙 147、159）：它们只往 App 里打字，不再显示「会话 2」，也不给会话起标题。
 - **在别的 App 里转录不再关掉改写卡片**（许愿墙 158）：之前卡片还没有回答时会被关掉。卡片是转录结果的会话，重启后也不再丢掉卡片和标题。
 - **拖动转录预览时不再跳回去**（#4701）：边说边拖时，每来一批新字，预览会朝拖动开始的位置跳一下；拖到屏幕边缘，还没松手就被拉回来。现在它在拖到的位置上变大；拖出屏幕边缘的，松手后才回到屏幕内。

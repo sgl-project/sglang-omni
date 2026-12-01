@@ -69,7 +69,7 @@ func (a *app) cardHotkeyGeneration() uint64 {
 	mode := a.overlayModeNow()
 	// The pointer over the card: bound whenever it showed, c and r were
 	// taken from the app the user types in (wall 146).
-	if mode == ovAnswer && a.ov.cardHover && !a.renaming && (a.answer.open || !a.emptyCard) && !a.boxHoldsCard(mode) {
+	if mode == ovAnswer && a.ov.cardHover && !a.liveCard() && !a.renaming && (a.answer.open || !a.emptyCard) && !a.boxHoldsCard(mode) {
 		identity = a.sess.ID + "/draft"
 		if a.answer.open {
 			identity = a.answer.id + "/open"

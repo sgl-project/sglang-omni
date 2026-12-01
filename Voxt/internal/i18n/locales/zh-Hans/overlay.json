@@ -12,5 +12,12 @@
   "Session %d, the current one. Double-click to rename.": "会话 %d，当前会话。双击可改名。",
   "Session title": "会话标题",
   "Delete session %d": "删除会话 %d",
-  "Resize the card": "调整卡片大小"
+  "Resize the card from the left edge": "从卡片左边缘调整大小",
+  "Resize the card from the right edge": "从卡片右边缘调整大小",
+  "Resize the card from the top edge": "从卡片上边缘调整大小",
+  "Resize the card from the bottom edge": "从卡片下边缘调整大小",
+  "Resize the card from the top-left corner": "从卡片左上角调整大小",
+  "Resize the card from the bottom-right corner": "从卡片右下角调整大小",
+  "Resize the card from the top-right corner": "从卡片右上角调整大小",
+  "Resize the card from the bottom-left corner": "从卡片左下角调整大小"
 }
