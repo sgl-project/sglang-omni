@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 
 import torch
 from safetensors import safe_open
@@ -28,6 +29,19 @@ CHECKPOINT_INDEX_FILE_NAME = "model.safetensors.index.json"
 # Denoising 2048x2048 with guidance peaked 1.4 GiB above the weights on an Arc
 # Pro B60, so an eighth of a device covers activations at the supported sizes.
 DEVICE_ACTIVATION_RESERVE_FRACTION = 0.125
+PLATFORM_SPEC_ENV = "SGLANG_OMNI_PLATFORM_SPEC"
+NATIVE_GPUS_NARROWED_ENV = "SGLANG_OMNI_NATIVE_GPUS_NARROWED"
+
+
+def stage_owns_visible_devices() -> bool:
+    """Return whether every visible device belongs to this process."""
+    if os.environ.get(PLATFORM_SPEC_ENV) is None:
+        return True
+    else:
+        # Omni narrows a stage to its own devices on some platforms only, and a
+        # stage it leaves sharing them cannot tell a free card from one that a
+        # later stage owns but has not loaded into yet.
+        return os.environ.get(NATIVE_GPUS_NARROWED_ENV) == "true"
 
 
 def read_shard_dtype(
@@ -98,6 +112,15 @@ def build_spanning_device_map(
             "SenseNova-U1 sizes a span from the dense backbone's uniform layers, "
             "and the MoE backbone mixes dense and sparse ones. Serve it on a "
             "device that holds the whole checkpoint."
+        )
+    else:
+        pass
+    if not stage_owns_visible_devices():
+        raise RuntimeError(
+            f"SenseNova-U1 weights need {resident_bytes / 2**30:.1f} GiB, more than "
+            f"{first_device} holds, and this stage shares its visible devices with "
+            "other stages. Reserve the stage's devices for its own process before "
+            "spanning them."
         )
     else:
         pass

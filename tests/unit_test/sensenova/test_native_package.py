@@ -477,6 +477,48 @@ def test_spanning_is_refused_for_the_moe_backbone(
         )
 
 
+@pytest.mark.parametrize("narrowed", [None, "false", "true"])
+def test_spanning_needs_the_stage_to_own_its_visible_devices(
+    narrowed: str | None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    checkpoint = tmp_path / "checkpoint"
+    checkpoint.mkdir()
+    (checkpoint / loader.CHECKPOINT_INDEX_FILE_NAME).write_text(
+        json.dumps({"metadata": {"total_size": 33 * 2**30}, "weight_map": {}})
+    )
+    monkeypatch.setattr(
+        loader.torch,
+        "get_device_module",
+        lambda device: SimpleNamespace(
+            device_count=lambda: 4,
+            mem_get_info=lambda device_index: (24 * 2**30, 0),
+        ),
+    )
+    monkeypatch.setenv(
+        loader.PLATFORM_SPEC_ENV, "sglang_omni.platforms.xpu.XpuPlatform"
+    )
+    if narrowed is None:
+        monkeypatch.delenv(loader.NATIVE_GPUS_NARROWED_ENV, raising=False)
+    else:
+        monkeypatch.setenv(loader.NATIVE_GPUS_NARROWED_ENV, narrowed)
+
+    def build() -> dict[str, torch.device] | None:
+        return loader.build_spanning_device_map(
+            str(checkpoint),
+            SimpleNamespace(num_hidden_layers=42, vocab_size=151936, hidden_size=4096),
+            torch.bfloat16,
+            torch.bfloat16,
+            torch.device("xpu", 0),
+            None,
+        )
+
+    if narrowed == "true":
+        assert {device.index for device in build().values()} == {0, 1}
+    else:
+        with pytest.raises(RuntimeError, match="shares its visible devices"):
+            build()
+
+
 def build_small_dense_model() -> tuple[NEOChatModel, PreTrainedTokenizerFast]:
     torch.manual_seed(0)
     config = NEOChatConfig(
