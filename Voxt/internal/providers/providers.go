@@ -117,6 +117,17 @@ func overNetwork(p settings.Provider) bool {
 		!slices.ContainsFunc(localNames, func(end string) bool { return strings.HasSuffix(host, end) })
 }
 
+// OnThisMac says a setup's server is this Mac (a loopback address), where
+// its requests share the GPU with the speech model.
+func OnThisMac(p settings.Provider) bool {
+	pr, err := Config(p).Resolve()
+	if err != nil {
+		return false
+	}
+	u, err := url.Parse(pr.BaseURL)
+	return err == nil && core.IsLoopback(u.Hostname())
+}
+
 // What a setup can lack (Missing).
 const (
 	MissingKey      = "key"
@@ -271,6 +282,21 @@ func Test(ctx context.Context, p settings.Provider, key string, client *http.Cli
 	}
 	res.Err = err
 	return res
+}
+
+// CheckPrefill checks whether a setup's server reads a prompt without
+// answering (llm.CheckPrefill), for Transcribe's Prefill while you speak.
+// Only the chat completions API can: another API is not ok without a
+// request. An error: the check could not tell.
+func CheckPrefill(ctx context.Context, p settings.Provider, key string, client *http.Client) (bool, error) {
+	b, err := NewLLM(p, key, client)
+	if err != nil {
+		return false, err
+	}
+	if !b.CanPrefillPrompt() {
+		return false, nil
+	}
+	return llm.CheckPrefill(ctx, b)
 }
 
 // Models lists the models a setup's server has (llm.OpenAI.Models).

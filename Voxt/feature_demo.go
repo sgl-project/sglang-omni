@@ -116,6 +116,9 @@ func (host *meetingDemoHost) setFeatureStructure(on bool) {
 func (host *meetingDemoHost) setFeatureCleanWhileSpeaking(on bool) {
 	host.record("setFeatureCleanWhileSpeaking %t", on)
 }
+func (host *meetingDemoHost) setFeaturePrefillWhileSpeaking(on bool) {
+	host.record("setFeaturePrefillWhileSpeaking %t", on)
+}
 func (host *meetingDemoHost) selectFeatureTarget(code string) {
 	host.record("selectFeatureTarget %q", code)
 }

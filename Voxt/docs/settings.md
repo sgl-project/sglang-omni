@@ -227,6 +227,7 @@ And their own fields:
 | `features.transcribe.cleanup` | bool | `true` | | Basic clean-up |
 | `features.transcribe.structure` | bool | `false` | | Structure |
 | `features.transcribe.cleanAfterStop` | bool | `false` | | Clean up while you speak, inverted: `true` sends nothing to the language model until Stop. With it `false`, a dictation costs more requests and input tokens (a block goes again each time it gains a sentence); a language model on this Mac, or a clean-up that sends a picture, waits for Stop all the same |
+| `features.transcribe.prefillWhileSpeaking` | bool | `false` | | Prefill while you speak (shown only when the language model's server passed its prefill check, `prefill` below): with `cleanAfterStop`, the text so far goes to the language model at most every 5 s while you speak, to be read without an answer (`max_tokens` 0), so the clean-up after Stop finds most of its prompt in the server's cache. Stops for the rest of the recording when a request fails |
 | `features.transcribe.recleanSentences` | integer | `2` | `0` or more: how many sentences of the text cleaned while you speak go back to the language model with the text left at Stop | none (settings file only) |
 | `features.endWord` | string | `""` | a word that ends the recording; `""` = off (streaming speech models only) | Transcribe → End with a word |
 | `features.translate.target` | string | `""` | a language code; `""` = English, or Chinese when the main language is English | Target language |
@@ -293,6 +294,8 @@ A provider is an object. Set the key on the page; an entry without one fails its
 | `endpoint` | string | the service's | API root (`https://…/v1`, or `http://localhost:…` for a server on this Mac); for a speech service its URL |
 | `model` | string | the service's | Model name |
 | `apiFormat` | string | `""` | `""` chat completions, `responses` the Responses API (OpenAI and custom only), `messages` the Messages API (Anthropic only) |
+| `prefill` | string | `""` | Set by Voxt: what the last check of a language model's server found about prefill-only requests (`max_tokens` 0, chat completions only): `yes` it reads the prompt without answering, `no` it answers anyway or refuses; `""` unchecked |
+| `prefillFor` | string | `""` | Set by Voxt: the `endpoint`, `model` and `apiFormat` that `prefill` was found for, a line each; another setup is checked again |
 | `appID` | string | `""` | Doubao's App ID (speech, older console) |
 | `recognitionPrompt` | string | `""` | A speech service's recognition hint, with `{{USER_MAIN_LANGUAGE}}`, `{{USER_OTHER_LANGUAGES}}`, `{{DICTIONARY_TERMS}}` |
 | `generation` | object | absent | A language model's request settings, below |

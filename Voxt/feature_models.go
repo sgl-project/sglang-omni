@@ -77,12 +77,21 @@ func trEnhance(c *ui.Context, state *featureCleanupViewState, actions featureAct
 			}
 		})
 	settingRow(c, "tr-while-speaking", i18n.T("Clean up while you speak"),
-		i18n.T("Sends each finished sentence to the language model as you speak, so the text is ready sooner after you stop, at the cost of more requests. Not with a language model on this Mac. When off, nothing is sent until you stop."), func() {
+		i18n.T("Sends each finished sentence to the language model as you speak, so the text is ready sooner after you stop, at the cost of more requests. Not with a language model on this Mac. When off, the clean-up waits until you stop."), func() {
 			// note (luojiaxuan): editable with the clean-up off too: an app's group can turn the clean-up on for it.
 			if ui.Switch(c.Key("tr-while-speaking-switch"), &whileSpeaking).Label(i18n.T("Clean up while you speak")).Changed() {
 				actions.setFeatureCleanWhileSpeaking(whileSpeaking)
 			}
 		})
+	if state.PrefillShown {
+		// Offered only when the language model's server passed its prefill check (remote_prefill.go).
+		prefill := state.Prefill
+		settingRow(c, "tr-prefill", i18n.T("Prefill while you speak"), i18n.T("Every few seconds, sends what you have said so far for the language model to read without answering. The clean-up runs once you stop, with less left to read. Turns off Clean up while you speak."), func() {
+			if ui.Switch(c.Key("tr-prefill-switch"), &prefill).Label(i18n.T("Prefill while you speak")).Changed() {
+				actions.setFeaturePrefillWhileSpeaking(prefill)
+			}
+		})
+	}
 }
 
 func featureModelNoticeAction(actions featureActions, action string) {

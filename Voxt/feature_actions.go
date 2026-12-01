@@ -29,6 +29,7 @@ type featureActions interface {
 	setFeatureCleanup(on bool)
 	setFeatureStructure(on bool)
 	setFeatureCleanWhileSpeaking(on bool)
+	setFeaturePrefillWhileSpeaking(on bool)
 	selectFeatureTarget(code string)
 	setFeatureTranslateCleanup(on bool)
 	setFeatureRewriteCleanup(on bool)

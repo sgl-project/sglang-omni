@@ -37,6 +37,11 @@ type featureCleanupViewState struct {
 	Cleanup       bool `json:"cleanup"`
 	Structure     bool `json:"structure"`
 	WhileSpeaking bool `json:"while_speaking"`
+	// PrefillShown: the Transcribe language model's server passed its
+	// prefill check, so Prefill while you speak is offered; Prefill is
+	// that switch.
+	PrefillShown bool `json:"prefill_shown,omitempty"`
+	Prefill      bool `json:"prefill,omitempty"`
 }
 
 type featureModelsViewState struct {
@@ -100,6 +105,9 @@ type featureModelsStateInput struct {
 	// model whose deletion is being weighed.
 	ASRStatus, LLMStatus featureModelStatusInput
 	ModelDeciding        string
+	// CanPrefill: the Transcribe language model's server passed its
+	// prefill check (settings.Provider.CanPrefill).
+	CanPrefill bool
 }
 
 func buildFeatureModelsViewState(translator *i18n.Translator, input featureModelsStateInput) featureModelsViewState {
@@ -116,6 +124,9 @@ func buildFeatureModelsViewState(translator *i18n.Translator, input featureModel
 			Enhance: input.Settings.Features.Transcribe.Enhance, Cleanup: input.Settings.Features.Transcribe.Cleanup,
 			Structure:     input.Settings.Features.Transcribe.Structure,
 			WhileSpeaking: !input.Settings.Features.Transcribe.CleanAfterStop,
+			PrefillShown:  feature == hotkey.Transcribe && input.CanPrefill,
+			Prefill: feature == hotkey.Transcribe && input.CanPrefill && input.Settings.Features.Transcribe.CleanAfterStop &&
+				input.Settings.Features.Transcribe.PrefillWhileSpeaking,
 		},
 	}
 	state.ASRStatus = buildFeatureModelStatus(translator, state.Prefix+"-asr", input.ASRStatus, input.ModelDeciding)

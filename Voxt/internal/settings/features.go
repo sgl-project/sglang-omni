@@ -133,6 +133,13 @@ type Transcribe struct {
 	// session's live and early clean-ups), the Transcribe page's "Clean up
 	// while you speak".
 	CleanAfterStop bool `json:"cleanAfterStop,omitempty"`
+	// PrefillWhileSpeaking, with CleanAfterStop, sends the text so far to
+	// the language model every few seconds while the user speaks, to be
+	// read without an answer (a prefill-only request, max_tokens 0): the
+	// clean-up after Stop then finds most of its prompt in the server's
+	// cache. Only for a service whose check found it can
+	// (Provider.Prefill); the Transcribe page's "Prefill while you speak".
+	PrefillWhileSpeaking bool `json:"prefillWhileSpeaking,omitempty"`
 	// note (luojiaxuan): RecleanSentences is how many sentences of the text
 	// the live clean-up cleaned go back to the model with the text left at
 	// Stop, so that what was said last can correct them; 0: only the text

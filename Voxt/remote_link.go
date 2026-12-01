@@ -158,9 +158,12 @@ type remoteState struct {
 	keySpaced map[string]bool
 	// provTests are the last connection tests, by account.
 	provTests map[string]providerTest
-	provDlg   providerDialog
-	chatgpt   *codexauth.Session // remote_chatgpt.go
-	chatLogin chatgptLogin
+	// prefillChecks are the setups whose prefill check ran this time
+	// (remote_prefill.go), by id and server.
+	prefillChecks map[string]bool
+	provDlg       providerDialog
+	chatgpt       *codexauth.Session // remote_chatgpt.go
+	chatLogin     chatgptLogin
 	// Input-keyed display caches keep repeated build passes from cloning
 	// provider catalogs and reconstructing every DTO.
 	pageCache  remoteViewCacheEntry
@@ -396,6 +399,9 @@ func (a *app) testProvider(kind local.Kind, p settings.Provider, key func() (str
 				a.provDlg.test = tr
 			}
 		})
+		if kind == local.LLM && !signedIn && res.Err == nil {
+			a.checkPrefillWith(p, k, client, logs)
+		}
 	})
 }
 

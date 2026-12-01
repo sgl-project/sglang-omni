@@ -23,6 +23,9 @@ func (a *app) featureModelsModel(feature string) featureModelsViewState {
 		ASRStatus: a.featureModelStatus(local.ASR, feature, f.ASR), LLMStatus: a.featureModelStatus(local.LLM, feature, f.LLM),
 		ModelDeciding: a.modelDeciding,
 	}
+	if feature == hotkey.Transcribe {
+		input.CanPrefill = a.transcribePrefill()
+	}
 	a.syncFeatureModelControls(input)
 	return buildFeatureModelsViewState(i18n.CurrentTranslator(), input)
 }
@@ -182,7 +185,23 @@ func (a *app) setFeatureStructure(on bool) {
 }
 
 func (a *app) setFeatureCleanWhileSpeaking(on bool) {
-	a.updateSettings(func(settings *settings.Settings) { settings.Features.Transcribe.CleanAfterStop = !on })
+	a.updateSettings(func(settings *settings.Settings) {
+		settings.Features.Transcribe.CleanAfterStop = !on
+		if on {
+			settings.Features.Transcribe.PrefillWhileSpeaking = false
+		}
+	})
+}
+
+// setFeaturePrefillWhileSpeaking turns Prefill while you speak on or off;
+// on, the clean-up waits for Stop (Clean up while you speak off).
+func (a *app) setFeaturePrefillWhileSpeaking(on bool) {
+	a.updateSettings(func(settings *settings.Settings) {
+		settings.Features.Transcribe.PrefillWhileSpeaking = on
+		if on {
+			settings.Features.Transcribe.CleanAfterStop = true
+		}
+	})
 }
 
 func (a *app) setFeatureEndWord(word string) {

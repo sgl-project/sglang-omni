@@ -42,6 +42,37 @@ type Provider struct {
 	// custom services only): "" chat completions, "responses" the Responses
 	// API, "messages" Anthropic's Messages API.
 	APIFormat string `json:"apiFormat,omitempty"`
+	// Prefill is what the last check of a language model's server found
+	// (internal/providers.CheckPrefill): PrefillYes when it reads a prompt
+	// without answering (max_tokens 0), PrefillNo when it answers anyway or
+	// refuses; "" unchecked. PrefillFor is the setup checked
+	// (PrefillServer): a check of another address or model does not count.
+	Prefill    string `json:"prefill,omitempty"`
+	PrefillFor string `json:"prefillFor,omitempty"`
+}
+
+// Values of Provider.Prefill.
+const (
+	PrefillYes = "yes"
+	PrefillNo  = "no"
+)
+
+// PrefillServer is what a prefill check of p is about: its address, model
+// and API ("" fields are its preset's).
+func (p Provider) PrefillServer() string {
+	return p.Endpoint + "\n" + p.Model + "\n" + p.APIFormat
+}
+
+// CanPrefill reports whether the last check of p's server, as set up now,
+// found that it reads a prompt without answering.
+func (p Provider) CanPrefill() bool {
+	return p.Prefill == PrefillYes && p.PrefillFor == p.PrefillServer()
+}
+
+// PrefillUnchecked reports whether p's server, as set up now, has not
+// been checked.
+func (p Provider) PrefillUnchecked() bool {
+	return p.Prefill == "" || p.PrefillFor != p.PrefillServer()
 }
 
 // Generation is a language model setup's request settings, the fields of

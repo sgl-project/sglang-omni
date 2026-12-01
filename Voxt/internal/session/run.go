@@ -136,7 +136,8 @@ type run struct {
 	// (headstart.go); silent tells the recording loop of the user's pauses.
 	head       headStart
 	silent     chan bool
-	pauseWatch *pauseWatch // written before feed workers start; read by the owner
+	prefill    prefillState // the stream reader goroutine's (prefill.go)
+	pauseWatch *pauseWatch  // written before feed workers start; read by the owner
 }
 
 type capResult struct {

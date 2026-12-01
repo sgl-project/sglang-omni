@@ -264,6 +264,9 @@ func (r *run) feed(st asr.Stream) chan streamEnd {
 				noteStop()
 				text := r.inScript(ev.Text, "")
 				r.hearPartial(text)
+				if !stopped {
+					r.hearPrefill(text)
+				}
 				if cleanupReady == nil {
 					if !stopped && !r.liveOff {
 						r.hearLive(text)
