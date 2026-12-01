@@ -341,10 +341,11 @@ func (a *app) syncHotkeys() {
 			baseBindings = append(baseBindings, b)
 		}
 	}
-	baseRaw, _ := json.Marshal(struct {
+	base := struct {
 		Paused   bool                  `json:"p"`
 		Bindings []proto.HotkeyBinding `json:"b"`
-	}{Paused: paused, Bindings: baseBindings})
+	}{Paused: paused, Bindings: baseBindings}
+	baseRaw, _ := json.Marshal(base) // plain data: cannot fail
 	if baseKey := string(baseRaw); baseKey != a.hotkeyBindingsKey {
 		a.hotkeyBindingsKey = baseKey
 		a.hotkeyBindingsGen = generation
