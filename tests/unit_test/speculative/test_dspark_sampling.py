@@ -7,6 +7,7 @@ import math
 
 import pytest
 import torch
+from torch._dynamo import mark_static
 
 from sglang_omni.sampling.speculative_noise import (
     ACCEPTANCE_NOISE_SEED_SALT,
@@ -308,6 +309,9 @@ def test_rejection_preserves_target_distribution_and_acceptance_mass(
         temperatures,
         proposals,
     )
+    # note (IcyDesert): specialize the small vocabulary dimension to shorten cold compilation of the CUDA verifier.
+    mark_static(target, target.ndim - 1)
+
     accepted, bonus = verify_block(
         target,
         corrected,
@@ -348,6 +352,9 @@ def test_equal_distributions_accept_every_draft_and_sample_the_bonus(
     target = torch.cat(
         [torch.softmax(corrected, -1), probabilities.expand(samples, 1, 2)], 1
     )
+    # note (IcyDesert): specialize the small vocabulary dimension to shorten cold compilation of the CUDA verifier.
+    mark_static(target, target.ndim - 1)
+
     accepted, bonus = verify_block(
         target,
         corrected,
