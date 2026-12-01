@@ -30,7 +30,7 @@ from sglang_omni.models.minimax_music3.config import MiniMaxMusic3PipelineConfig
 from sglang_omni.mps.control import SubprocessMpsControlClient
 from sglang_omni.mps.devices import NvmlDeviceInfo
 from sglang_omni.mps.replica_profiles import decide_replica_profile
-from sglang_omni.platforms import current_platform
+from sglang_omni.platforms import cpu_numa, current_platform
 from sglang_omni.preprocessing.resource_connector import (
     resolve_allowed_local_media_path,
 )
@@ -239,6 +239,28 @@ def stage_tp_gpu_ids(stage) -> list[int]:
     else:
         pass
     return [int(g) for g in gpu]
+
+
+def explicit_stage_gpus(
+    cli_patches: ConfigPatchSet,
+) -> dict[str, int | list[int]]:
+    """Stage device ids the command line sets, such as --talker_ar.gpu 2."""
+    stage_gpus: dict[str, int | list[int]] = {}
+    for key, patch in cli_patches.winners().items():
+        parts = key.split(".")
+        if (
+            len(parts) == 3
+            and parts[0] == "stages"
+            and parts[2] == "gpu"
+            and patch.value is not None
+        ):
+            stage_gpus[parts[1]] = patch.value
+    return stage_gpus
+
+
+def apply_cpu_stage_gpus_as_numa_nodes(cli_patches: ConfigPatchSet) -> None:
+    """On CPU, a stage's --<stage>.gpu ids name NUMA nodes unless the worker's NUMA map already places that stage."""
+    cpu_numa.set_stage_gpu_nodes(explicit_stage_gpus(cli_patches))
 
 
 def gate_custom_all_reduce_on_topology(
@@ -701,6 +723,8 @@ def serve(
         # carries a message written to be read; a traceback would bury it
         # under the merge internals.
         raise typer.BadParameter(str(exc)) from exc
+    if current_platform.is_cpu():
+        apply_cpu_stage_gpus_as_numa_nodes(cli_patches)
     if colocate:
         validate_colocate_config(merged_config)
     else:

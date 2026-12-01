@@ -128,3 +128,72 @@ SGLANG_USE_CPU_ENGINE=1 sgl-omni serve \
 To explicitly select PyTorch native attention, including on AMX-capable Xeon CPUs, append `--asr.engine.attention_backend torch_native` to the server command.
 
 See the [Whisper cookbook](../cookbook/whisper_asr.md) for request parameters, supported response formats, and the SeedTTS WER benchmark.
+
+<a id="numa"></a>
+
+## NUMA placement
+
+Each stage worker process is bound to one NUMA node. By default the launcher
+picks the least-used node for each process, and every tensor-parallel rank gets
+its own node. Tensor-parallel groups choose their nodes first, before the other
+stages, so start order does not decide who shares. A warning is logged when
+there are more processes than nodes and two workers end up on the same node.
+
+`SGLANG_OMNI_CPU_NUMA_MAP` pins stages to nodes, using the node ids `lscpu`
+reports:
+
+```bash
+# one node per stage
+SGLANG_OMNI_CPU_NUMA_MAP="thinker=0,talker=2" \
+SGLANG_USE_CPU_ENGINE=1 sgl-omni serve --model-path <model> --port 8000
+
+# a stage with tp_size=2 takes two nodes joined by '+', one per tensor-parallel rank
+SGLANG_OMNI_CPU_NUMA_MAP="thinker=0+1,talker=2"
+```
+
+Nodes named in the map are reserved, so other workers avoid them while free
+nodes remain, including nodes named in the `env` of any stage. A replica such as
+`talker@r0` uses its own map entry if it has one, otherwise the entry of its
+stage `talker`. A stage must list either one node or `tp_size` nodes, and an
+unknown node id is rejected at startup.
+
+A `--<stage>.gpu` flag on the command line also names NUMA nodes on CPU, so
+`--thinker.tp_size 2 --thinker.gpu "[0, 1]" --talker_ar.gpu 2` binds the thinker
+ranks to nodes 0 and 1 and the talker to node 2. A stage that
+`SGLANG_OMNI_CPU_NUMA_MAP` names, in the environment or a stage `env`, keeps the
+map's entry. Preset and YAML `gpu` values are not read this way, so the
+automatic placement still applies to them.
+
+Setting `SGLANG_CPU_OMP_THREADS_BIND` yourself overrides the placement for that
+worker, which still shares its nodes' memory with the other workers bound there.
+The OMP thread count of each worker is capped to the size of its bound CPU set,
+restricted to the CPUs the launcher may use, and to its share of the container
+CPU quota. A bind list that spans several nodes is applied whole, so
+its thread count is the length of the list rather than the OMP cap.
+
+## KV cache memory
+
+Without `--mem-fraction-static`, each AR stage (for example the thinker and the
+talker) sizes its KV cache from the NUMA nodes it is bound to, the way the GPU
+path sizes it from a colocated GPU: node memory × the stage's static fraction ×
+the process's share of the node, minus what the process already holds there.
+The share is 1 / the processes pinned to the node. For a worker you bind
+yourself, it is 1 / the most crowded node of the range SGLang binds its memory
+to (every node between the first and the last bound CPU), and that whole range
+counts as used when other workers are placed. The result is also capped by the
+node's free memory, since a strict bind fails past it. When a cgroup memory limit applies, the container is one pool that every
+worker draws on: the limit × the static fraction, minus everything the container
+already holds (reclaimable inactive file cache excluded), divided among the KV workers (the processes with an SGLang engine).
+Tensor-parallel ranks use the smallest budget among them. A stage
+`gpu_memory_fraction` replaces the static fraction × share term; the node free memory,
+container and tensor-parallel caps still apply. Against the limit it is a share of the
+limit, as on a GPU, also capped by the limit's current headroom divided among the KV
+workers. A stage `kv_cache_bytes` takes priority over all of this.
+
+Passing `--mem-fraction-static` yourself, as on GPU, keeps SGLang's own sizing
+(free memory minus the non-static reserve) instead of this budget, unless the
+stage also declares a `gpu_memory_fraction`. A process that is not bound to NUMA
+nodes keeps SGLang's own sizing too. SGLang reads the host's free memory,
+not a container limit, so under a cgroup memory limit the limit × the fraction you
+passed, minus what the container already holds and divided among the KV workers,
+only ever lowers that size. Tensor-parallel ranks still use the smallest result.
