@@ -71,7 +71,11 @@ print({after_pressure!r} if Path({str(marker)!r}).exists() else {before_pressure
 
     def test_field_mapping_keeps_each_argument_in_place(self):
         env = self.run_env(
-            "12345 qwen3_asr_server", AC, "1", "67890 silero_vad_server", "2"
+            "12345 /opt/voxt/qwen3_asr_server --port 1",
+            AC,
+            "1",
+            "67890 /opt/voxt/silero_vad_server --vad",
+            "2",
         )
         self.assertIn("qwen3_asr_server", env["samples"][0]["others"])
         self.assertIn("silero_vad_server", env["samples"][-1]["others"])
@@ -88,7 +92,9 @@ print({after_pressure!r} if Path({str(marker)!r}).exists() else {before_pressure
         self.assertIn("not on AC power after run", env["environment_reasons"])
 
     def test_after_contender_is_a_reason(self):
-        env = self.run_env("", AC, "1", "999 moss_transcribe_diarize_server", "1")
+        env = self.run_env(
+            "", AC, "1", "999 /opt/voxt/moss_transcribe_diarize_server --serve", "1"
+        )
         self.assertIn("moss_transcribe", env["samples"][-1]["others"])
         self.assertIn("contenders present after run", env["environment_reasons"])
 
