@@ -744,6 +744,7 @@ def test_fish_async_snapshots_survive_next_launch_and_skip_inactive_rows(
     expected_codes = code_rows.cpu().clone()
     runner = object.__new__(FishS2ProModelRunner)
     runner.model = SimpleNamespace(output_codes=code_rows, rep_history_len=4)
+    runner.device = torch.device(device)
     runner.im_end_token_id = IM_END_TOKEN_ID
     runner.staging_slot = 0
     runner.host_staging_buffers = []
@@ -823,6 +824,7 @@ def make_fish_async_runner(
     device: str, *, enabled: bool
 ) -> tuple[FishS2ProModelRunner, list[SchedulerRequest]]:
     runner = object.__new__(FishS2ProModelRunner)
+    runner.device = torch.device(device)
     runner.model = SimpleNamespace(
         vocab_size=640,
         embed_tokens=SimpleNamespace(weight=torch.empty(1, device=device)),

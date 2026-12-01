@@ -14,6 +14,7 @@ import pytest
 import torch
 from sglang.srt.layers.sampler import multinomial_with_seed
 
+import sglang_omni.model_runner.thinker_model_runner as thinker_module
 from sglang_omni.model_runner.base import rank_shared_unseeded_sampling_seed
 from sglang_omni.model_runner.thinker_model_runner import ThinkerModelRunner
 
@@ -145,6 +146,29 @@ def sample_lookahead_seeds(
     logits_output = types.SimpleNamespace(next_token_logits=None)
     thinker_runner.sample_lookahead(logits_output, forward_batch, requests)
     return forward_batch.sampling_info.sampling_seed
+
+
+@pytest.mark.parametrize("pin_available", [True, False])
+def test_async_host_buf_pins_only_when_the_platform_supports_it(
+    monkeypatch: pytest.MonkeyPatch, pin_available: bool
+) -> None:
+    pin_flags = []
+    real_empty = torch.empty
+
+    def recording_empty(*args, **kwargs):
+        pin_flags.append(kwargs["pin_memory"])
+        return real_empty(*args, **{**kwargs, "pin_memory": False})
+
+    monkeypatch.setattr(
+        thinker_module, "is_pin_memory_available", lambda device: pin_available
+    )
+    monkeypatch.setattr(thinker_module.torch, "empty", recording_empty)
+    thinker_runner = runner()
+    thinker_runner.th_host_bufs = None
+
+    thinker_runner.async_host_buf(torch.zeros(3, dtype=torch.long), 3)
+
+    assert pin_flags == [pin_available, pin_available]
 
 
 def test_sample_lookahead_installs_request_seeds() -> None:

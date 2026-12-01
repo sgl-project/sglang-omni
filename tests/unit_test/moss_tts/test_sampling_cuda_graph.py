@@ -656,6 +656,7 @@ def test_mixed_sampling_graph_matches_eager_at_text_audio_boundaries(
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is required")
 def test_sampling_metadata_upload_owns_values_across_growth_and_reuse() -> None:
     runner = MossTTSModelRunner.__new__(MossTTSModelRunner)
+    runner.device = torch.device("cuda")
     runner.sampling_metadata_host_bufs = []
     runner.sampling_metadata_slot = 0
     runner.sampling_metadata_events = [None, None]

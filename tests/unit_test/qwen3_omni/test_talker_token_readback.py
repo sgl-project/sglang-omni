@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
+import sglang_omni.model_runner.base as base_module
 from sglang_omni.model_runner.base import ModelRunner
 
 
@@ -150,6 +151,27 @@ def test_pingpong_alternates_slots_and_reuses_backing_buffer():
 
     assert first is not second
     assert third is first
+
+
+@pytest.mark.parametrize("pin_available", [True, False])
+def test_pingpong_pins_host_buffers_only_when_the_platform_supports_it(
+    monkeypatch: pytest.MonkeyPatch, pin_available: bool
+):
+    pin_flags = []
+    real_empty = torch.empty
+
+    def recording_empty(*args, **kwargs):
+        pin_flags.append(kwargs["pin_memory"])
+        return real_empty(*args, **{**kwargs, "pin_memory": False})
+
+    monkeypatch.setattr(
+        base_module, "is_pin_memory_available", lambda device: pin_available
+    )
+    monkeypatch.setattr(base_module.torch, "empty", recording_empty)
+
+    bare_runner().next_token_id_host_buf(torch.zeros(3, dtype=torch.long), 3)
+
+    assert pin_flags == [pin_available, pin_available]
 
 
 @pytest.mark.accelerator

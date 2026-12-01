@@ -44,19 +44,25 @@ def test_a_destroyed_store_leaves_its_rows_free_to_register_again() -> None:
     assert int(cudart.cudaHostUnregister(rows.data_ptr())) == 0
 
 
-def test_a_cpu_store_reads_back_the_rows_it_staged() -> None:
+def test_a_cpu_store_writes_staged_rows_straight_into_its_slots(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     req_to_token = torch.zeros((1, 4), dtype=torch.int32)
-    store = PromptHiddenStore(
-        slot_count=8,
-        hidden_size=2,
-        dtype=torch.float32,
-        req_to_token_pool=SimpleNamespace(req_to_token=req_to_token),
-        device="cpu",
-    )
+    with caplog.at_level("INFO"):
+        store = PromptHiddenStore(
+            slot_count=8,
+            hidden_size=2,
+            dtype=torch.float32,
+            req_to_token_pool=SimpleNamespace(req_to_token=req_to_token),
+            device="cpu",
+        )
     rows = torch.arange(4.0).view(2, 2)
     store.stage(torch.tensor([3, 5]), rows)
-    store.store_copied(wait=True)
+    rows.zero_()
     req_to_token[0, :2] = torch.tensor([3, 5], dtype=torch.int32)
 
-    assert torch.equal(store.read(0, torch.tensor([0, 1])), rows)
+    assert not store.staged
+    assert store.read(0, torch.tensor([0, 1])).tolist() == [[0.0, 1.0], [2.0, 3.0]]
+    assert "pageable" in caplog.text
+    assert "pinned" not in caplog.text
     store.destroy()
