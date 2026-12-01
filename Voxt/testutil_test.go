@@ -165,6 +165,8 @@ type fakeSupervisor struct {
 	handlers map[string]func(json.RawMessage) (any, error)
 	// asked are the permissions permissions.request asked for, in turn.
 	asked []string
+	// stops counts Stop calls (an in-place update must stop the helper, #4836).
+	stops int
 	// out answers output.*: pretend speakers (the default) and AirPods,
 	// with the Swift helper's rules (helpertest.OutputHelper).
 	out *helpertest.OutputHelper
@@ -257,7 +259,18 @@ func (f *fakeSupervisor) Status() helper.Status {
 
 func (f *fakeSupervisor) Restart() error { return f.Start(context.Background()) }
 
-func (f *fakeSupervisor) Stop() { f.set(helper.Status{State: helper.Stopped}) }
+func (f *fakeSupervisor) Stop() {
+	f.mu.Lock()
+	f.stops++
+	f.mu.Unlock()
+	f.set(helper.Status{State: helper.Stopped})
+}
+
+func (f *fakeSupervisor) stopCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.stops
+}
 
 // methods are the methods called so far.
 func (f *fakeSupervisor) methods() []string {

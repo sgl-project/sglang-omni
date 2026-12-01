@@ -30,6 +30,9 @@ private final class RecordTap: KeyRecordTap, @unchecked Sendable {
     private var port: CFMachPort?
     private var loop: CFRunLoop?
     private var stopped = false
+    private var timeoutPolicy = EventTapTimeoutPolicy(maxConsecutive: 3, windowMs: 15_000, baseBackoffMs: 100, maxBackoffMs: 1_000)
+    private var reenableWork: DispatchWorkItem?
+    private let reenableQueue = DispatchQueue(label: "voxtnew.hotkey.record.reenable")
 
     private init(handler: @escaping @Sendable (KeyRecordInput) -> Bool) {
         self.handler = handler
@@ -84,11 +87,17 @@ private final class RecordTap: KeyRecordTap, @unchecked Sendable {
     }
 
     func stop() {
-        let (p, l) = lock.withLock {
+        let (p, l, pending) = lock.withLock {
             stopped = true
-            defer { port = nil; loop = nil }
-            return (port, loop)
+            defer {
+                port = nil
+                loop = nil
+                reenableWork = nil
+                timeoutPolicy.reset()
+            }
+            return (port, loop, reenableWork)
         }
+        pending?.cancel()
         if let p {
             CGEvent.tapEnable(tap: p, enable: false)
             CFMachPortInvalidate(p)
@@ -96,10 +105,37 @@ private final class RecordTap: KeyRecordTap, @unchecked Sendable {
         if let l { CFRunLoopStop(l) }
     }
 
+    private func scheduleReenable(afterMs: Double) {
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.lock.withLock {
+                self.reenableWork = nil
+                if let p = self.port { CGEvent.tapEnable(tap: p, enable: true) }
+            }
+        }
+        lock.withLock {
+            reenableWork?.cancel()
+            reenableWork = work
+        }
+        reenableQueue.asyncAfter(deadline: .now() + afterMs / 1000, execute: work)
+    }
+
     private func handle(_ type: CGEventType, _ event: CGEvent) -> Unmanaged<CGEvent>? {
         let pass = Unmanaged.passUnretained(event)
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-            if let p = lock.withLock({ port }) { CGEvent.tapEnable(tap: p, enable: true) }
+            let byTimeout = type == .tapDisabledByTimeout
+            let action = lock.withLock {
+                timeoutPolicy.decide(nowMs: Date().timeIntervalSince1970 * 1000, byTimeout: byTimeout)
+            }
+            switch action {
+            case .reenableNow:
+                if let p = lock.withLock({ port }) { CGEvent.tapEnable(tap: p, enable: true) }
+            case .reenableAfter(let ms):
+                scheduleReenable(afterMs: ms)
+            case .giveUp:
+                // End the recording instead of freezing input (#4836).
+                stop()
+            }
             return pass
         }
         let flags = event.flags.rawValue

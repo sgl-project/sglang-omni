@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"slices"
 	"sync"
 	"testing"
@@ -311,23 +312,50 @@ func TestAppUpdated(t *testing.T) {
 // Restart to update control once the app sees it; after the restart it is gone.
 func TestBundleWatch(t *testing.T) {
 	dir := t.TempDir()
-	a, _, tt := newTestAppIn(t, dir)
+	a, fs, tt := newTestAppIn(t, dir)
 	stale := false
 	a.bundleStale = func() bool { return stale }
 	a.checkBundle()
 	if a.bundleUpdated || has(tt, "Restart to update") {
 		t.Fatal("updated before the update")
 	}
+	stopsBefore := fs.stopCount()
 	stale = true
 	a.upd.(*fakeUpdates).change(func(p *updatePrefs) { p.LastCheck = time.Now() }) // a check, then the install
 	if !a.bundleUpdated || !has(tt, "Restart to update") {
 		t.Fatalf("not seen: %q", firstTexts(tt))
+	}
+	// The old helper's CGEventTap must not survive the in-place replace (#4836).
+	if fs.stopCount() <= stopsBefore {
+		t.Fatalf("appUpdated did not stop the helper: stops %d → %d", stopsBefore, fs.stopCount())
+	}
+	if fs.Status().State != helper.Stopped {
+		t.Fatalf("helper after update: %+v", fs.Status())
 	}
 	a.quit()
 	a.lib.close()
 	b, _, tt2 := newTestAppIn(t, dir)
 	if slices.ContainsFunc(b.notices, func(n core.Notification) bool { return n.ID == problemUpdate }) || has(tt2, "Restart to update") {
 		t.Errorf("update state outlived the restart: %+v", b.notices)
+	}
+}
+
+// TestAppUpdatedStopsHelperOnce: detecting a replaced bundle stops the
+// helper and is idempotent (#4836).
+func TestAppUpdatedStopsHelperOnce(t *testing.T) {
+	a, fs, tt := newTestApp(t)
+	if err := fs.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	frames(tt)
+	stopsBefore := fs.stopCount()
+	a.appUpdated()
+	a.appUpdated()
+	if fs.stopCount() != stopsBefore+1 {
+		t.Fatalf("Stop called %d times, want once", fs.stopCount()-stopsBefore)
+	}
+	if !a.bundleUpdated || fs.Status().State != helper.Stopped {
+		t.Fatalf("bundleUpdated=%v status=%+v", a.bundleUpdated, fs.Status())
 	}
 }
 

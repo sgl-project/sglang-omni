@@ -18,6 +18,10 @@ import Foundation
 // (no restart needed after the user grants it). Accessibility taken away
 // removes the tap, and it retries again.
 //
+// kCGEventTapDisabledByTimeout is paced by EventTapTimeoutPolicy (#4836):
+// immediate re-enable on the first timeout, then backoff, then give up and
+// retry install instead of freezing WindowServer in a tight re-enable loop.
+//
 // Events VoxtNew posts itself (⌘V, ⌘C, Return) carry InjectedEvent.marker
 // ("VOXT") in eventSourceUserData and pass untouched; other apps' posted
 // events (Auralink's "AURA") are judged as typing.
@@ -36,8 +40,12 @@ final class HotkeyTap: @unchecked Sendable {
     private var disabledByTimeout = 0
     private var maxCallbackMicros: Double = 0
     private var lastError: String?
+    /// Spaces and eventually refuses re-enables after kCGEventTapDisabledByTimeout (#4836).
+    private var timeoutPolicy = EventTapTimeoutPolicy()
+    private var reenableWork: DispatchWorkItem?
     /// hotkey.event goes out in order, off the tap's thread.
     private let sendQueue = DispatchQueue(label: "voxtnew.hotkey.send", qos: .userInteractive)
+    private let reenableQueue = DispatchQueue(label: "voxtnew.hotkey.reenable")
 
     init(out: Writer, front: FrontApps) {
         self.out = out
@@ -188,21 +196,52 @@ final class HotkeyTap: @unchecked Sendable {
     }
 
     private func uninstall() {
-        let (port, loop, r): (CFMachPort?, CFRunLoop?, DispatchSourceTimer?) = lock.withLock {
+        let (port, loop, r, pending): (CFMachPort?, CFRunLoop?, DispatchSourceTimer?, DispatchWorkItem?) = lock.withLock {
             defer {
                 tap = nil
                 runLoop = nil
                 retry = nil
+                reenableWork = nil
+                timeoutPolicy.reset()
                 recognizer.reset()
             }
-            return (tap, runLoop, retry)
+            return (tap, runLoop, retry, reenableWork)
         }
+        pending?.cancel()
         r?.cancel()
         if let port {
             CGEvent.tapEnable(tap: port, enable: false)
             CFMachPortInvalidate(port)
         }
         if let loop { CFRunLoopStop(loop) }
+    }
+
+    /// Re-enable after a timeout backoff, if this tap is still the installed one.
+    private func scheduleReenable(afterMs: Double) {
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.lock.withLock {
+                self.reenableWork = nil
+                if let tap = self.tap { CGEvent.tapEnable(tap: tap, enable: true) }
+            }
+        }
+        lock.withLock {
+            reenableWork?.cancel()
+            reenableWork = work
+        }
+        reenableQueue.asyncAfter(deadline: .now() + afterMs / 1000, execute: work)
+    }
+
+    /// Too many timeouts in a short window: drop the tap and retry install later
+    /// instead of freezing WindowServer by flipping it back on (#4836).
+    private func giveUpAfterTimeouts() {
+        lock.withLock {
+            lastError = "The event tap timed out repeatedly; leaving it disabled and retrying every 2 s"
+        }
+        log("event tap timed out repeatedly; leaving it disabled and retrying")
+        uninstall()
+        out.notify(Method.hotkeyState, status())
+        scheduleRetry()
     }
 
     /// Runs between a decision and its send: a test lands a configure
@@ -217,12 +256,22 @@ final class HotkeyTap: @unchecked Sendable {
     private func handle(_ type: CGEventType, _ event: CGEvent) -> Bool {
         let start = monotonicMs()
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-            lock.withLock {
+            let byTimeout = type == .tapDisabledByTimeout
+            let action: EventTapTimeoutAction = lock.withLock {
                 disabledByTimeout += 1
                 recognizer.reset()
-                if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
+                return timeoutPolicy.decide(nowMs: start, byTimeout: byTimeout)
             }
-            log("event tap was disabled (\(type.rawValue)); enabled again")
+            switch action {
+            case .reenableNow:
+                lock.withLock { if let tap { CGEvent.tapEnable(tap: tap, enable: true) } }
+                log("event tap was disabled (\(type.rawValue)); enabled again")
+            case .reenableAfter(let ms):
+                scheduleReenable(afterMs: ms)
+                log("event tap was disabled (\(type.rawValue)); enabling again in \(Int(ms)) ms")
+            case .giveUp:
+                giveUpAfterTimeouts()
+            }
             return false
         }
         let injected = InjectedEvent.isOurs(event.getIntegerValueField(.eventSourceUserData))

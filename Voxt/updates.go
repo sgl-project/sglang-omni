@@ -14,7 +14,9 @@ package main
 // not start it (helper.FailUpdated), and appUpdated marks the running
 // copy as updated so the sidebar footer control, the tray menu,
 // Settings → About and Home offer to restart (checkBundle,
-// appbundle.Updated).
+// appbundle.Updated). appUpdated also stops the still-running helper so
+// its CGEventTap cannot keep timing out and freezing system input while
+// the user waits to relaunch (#4836).
 //
 // Beta updates (Settings → About): betas are in the feed's beta channel
 // (https://actnow.dev/updates/voxtnew/beta, whose manifest is the newer
@@ -289,9 +291,14 @@ func (a *app) checkBundle() {
 
 // appUpdated marks the running copy as updated on disk so the sidebar
 // footer control, the tray menu, Settings → About and Home offer to
-// restart.
+// restart, and stops the old helper so its event tap is torn down before
+// relaunch (#4836).
 func (a *app) appUpdated() {
+	if a.bundleUpdated {
+		return
+	}
 	a.bundleUpdated = true
+	a.stopHelper()
 	a.buildTrayMenu()
 }
 
