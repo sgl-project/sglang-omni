@@ -17,8 +17,10 @@ from benchmarks.benchmarker.registry import BENCHMARKS
 from benchmarks.benchmarker.results import (
     REQUESTS_FILE,
     Distribution,
+    InputCounts,
     LoadResult,
     RepeatResult,
+    Results,
     Speed,
     aggregate_repeats,
     read_results,
@@ -436,6 +438,31 @@ def test_every_request_has_exactly_one_status(
 ) -> None:
     record = {"is_transcribed": is_transcribed, "is_success": is_success}
     assert request_status(record, result) == expected
+
+
+@pytest.mark.parametrize(
+    ("counts", "expected"),
+    [
+        pytest.param({"scored": 9, "skipped": 1}, True, id="unscorable-reference"),
+        pytest.param({"scored": 9, "failed": 1}, False, id="failed"),
+        pytest.param({"scored": 9, "rejected": 1}, False, id="rejected"),
+    ],
+)
+def test_a_reference_that_cannot_be_scored_does_not_fail_the_run(
+    counts: dict[str, int], expected: bool
+) -> None:
+    """A dataset with one such row (asr/pipecat-stt has one) could otherwise never exit 0."""
+    repeat = make_repeat_result(1, 0.4).model_copy(
+        update={"requests": 10, "failed": 0, "rejected": 0, "skipped": 0, **counts}
+    )
+    results = Results(
+        benchmark="asr/pipecat-stt",
+        provenance={},
+        options={},
+        inputs=InputCounts(sent=10, unique=10),
+        loads=[aggregate_repeats(1, [repeat])],
+    )
+    assert results.is_complete is expected
 
 
 def test_a_load_sums_its_counts_over_repeats() -> None:

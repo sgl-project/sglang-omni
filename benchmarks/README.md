@@ -296,7 +296,8 @@ balance per concurrency level. They report evaluation coverage and RTFx
 RTF. Use them to measure how ASR concurrency affects capacity, latency, and WER
 for a given workload. Each run writes `results.json` and `requests.jsonl` (one
 record per request) to `--output-dir`, and exits 1 when a measured request
-failed, was rejected at capacity or could not be scored.
+failed or was rejected at capacity. A row whose reference cannot be scored is
+counted as `skipped` and does not change the exit code.
 
 Add `--stream` to exercise the transcription SSE path and report text TTFT and
 inter-chunk latency while retaining the terminal transcript for WER:

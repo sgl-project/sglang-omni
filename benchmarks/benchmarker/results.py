@@ -114,8 +114,9 @@ class Results(BaseModel):
 
     @property
     def is_complete(self) -> bool:
+        # note (wilsonzheng0327): a skipped request was answered and has a reference that cannot be scored (it normalizes to nothing), which no server can change, so it does not fail the run.
         return not self.partial and all(
-            load.failed == 0 and load.scored == load.requests for load in self.loads
+            load.failed == 0 and load.rejected == 0 for load in self.loads
         )
 
 

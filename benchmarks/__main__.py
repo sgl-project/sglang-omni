@@ -8,7 +8,7 @@ Usage:
     python -m benchmarks run asr/seedtts-en --base-url http://127.0.0.1:8000 \\
         --concurrency 1,2,4,8,16,32,64 --repeats 3
 
-run measures a running server, or with --serve-config one it starts itself, and writes results.json and requests.jsonl to --output-dir. It exits 1 when a measured request failed, was rejected at capacity or could not be scored. Results are saved as each repeat finishes: a run stopped with Ctrl-C keeps them, marked partial, and exits 130.
+run measures a running server, or with --serve-config one it starts itself, and writes results.json and requests.jsonl to --output-dir. It exits 1 when a measured request failed or was rejected at capacity. Results are saved as each repeat finishes: a run stopped with Ctrl-C keeps them, marked partial, and exits 130.
 
     # Each distinct clip once, after one untimed pass that fills the server's caches:
     python -m benchmarks run asr/seedtts-zh --inputs unique --cache warm --stream
