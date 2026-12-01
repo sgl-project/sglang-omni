@@ -51,6 +51,7 @@ const (
 	MethodOutputMute    = "output.mute"    // request: mute a device and claim it (not when it was muted already)
 	MethodOutputRelease = "output.release" // request: give a claim back (unmuting it, unless the user did)
 	MethodOutputRecover = "output.recover" // request: undo the claims a helper that is gone left in the journal
+	MethodOutputPlaying = "output.playing" // request: does another app play sound now (not the helper's or the app's own)?
 
 	MethodMicWatch = "mic.watch" // request: the apps recording from an input; mic.changed while on
 
@@ -127,7 +128,7 @@ func ParamsFor(method string) any {
 	switch method {
 	case MethodHello:
 		return new(HelloParams)
-	case MethodShutdown, MethodCaptureDevices, MethodPermissionsStatus, MethodHotkeyStatus, MethodAppFrontmost, MethodTextFocus:
+	case MethodShutdown, MethodCaptureDevices, MethodPermissionsStatus, MethodHotkeyStatus, MethodAppFrontmost, MethodTextFocus, MethodOutputPlaying:
 		return new(Empty)
 	case MethodJobCancel:
 		return new(CancelParams)
@@ -260,6 +261,8 @@ func ResultFor(method string) any {
 		return new(OutputRecoverResult)
 	case MethodMicWatch:
 		return new(MicUsers)
+	case MethodOutputPlaying:
+		return new(OutputPlayingResult)
 	case MethodSpeechRecognize:
 		return new(SpeechResult)
 	}
@@ -277,7 +280,7 @@ var (
 		MethodAppFrontmost, MethodAppList, MethodAppConfigure, MethodAppIcons,
 		MethodTextFocus, MethodTextSelection, MethodTextPaste, MethodTextRead,
 		MethodBrowserURL, MethodScreenWindow, MethodClipboardImage,
-		MethodOutputWatch, MethodOutputMute, MethodOutputRelease, MethodOutputRecover,
+		MethodOutputWatch, MethodOutputMute, MethodOutputRelease, MethodOutputRecover, MethodOutputPlaying,
 		MethodSpeechRecognize, MethodSpeechAudio, MethodMicWatch,
 	}
 	Notifications = []string{

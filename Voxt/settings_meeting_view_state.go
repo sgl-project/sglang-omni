@@ -3,6 +3,7 @@ package main
 import (
 	"strings"
 
+	"github.com/sgl-project/sglang-omni/Voxt/internal/compose"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/meeting"
@@ -22,6 +23,8 @@ type settingsMeetingViewState struct {
 	SpokenLanguageSelected       string                      `json:"spoken_language_selected"`
 	LLMOptions                   []settingsLanguageViewState `json:"llm_options"`
 	LLMSelected                  string                      `json:"llm_selected"`
+	TranslateOptions             []settingsLanguageViewState `json:"translate_options"`
+	TranslateSelected            string                      `json:"translate_selected"`
 	NoLLM                        bool                        `json:"no_llm"`
 	CorrectionStyle              string                      `json:"correction_style"`
 	CorrectionStyleResetDisabled bool                        `json:"correction_style_reset_disabled"`
@@ -37,6 +40,9 @@ type settingsMeetingStateInput struct {
 	AutomaticASR   local.Model
 	ReadyLLM       []local.Model
 	CorrectionText string
+	// AutomaticTranslate is the language live translation's Automatic
+	// writes in: Translate's (session.TranslateTarget).
+	AutomaticTranslate string
 }
 
 func buildSettingsMeetingViewState(translator *i18n.Translator, input settingsMeetingStateInput) settingsMeetingViewState {
@@ -95,6 +101,20 @@ func buildSettingsMeetingViewState(translator *i18n.Translator, input settingsMe
 	}
 	if model, ok := local.Choose(input.ReadyLLM, input.Meeting.LLM); ok {
 		state.LLMSelected = model.Name
+	}
+
+	automaticTarget := translator.T("Automatic")
+	if input.AutomaticTranslate != "" {
+		automaticTarget = translator.T("Automatic (now: %s)", compose.LanguageName(input.AutomaticTranslate, translator.Locale()))
+	}
+	state.TranslateSelected = automaticTarget
+	state.TranslateOptions = append(state.TranslateOptions, settingsLanguageViewState{Label: automaticTarget})
+	for _, code := range compose.TargetLanguages {
+		option := settingsLanguageViewState{Code: code, Label: compose.LanguageName(code, translator.Locale())}
+		state.TranslateOptions = append(state.TranslateOptions, option)
+		if code == input.Meeting.TranslateTarget {
+			state.TranslateSelected = option.Label
+		}
 	}
 	return state
 }

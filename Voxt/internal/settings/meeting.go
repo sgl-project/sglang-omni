@@ -17,7 +17,8 @@ type Meeting struct {
 	CorrectionStyle string `json:"correctionStyle,omitempty"`
 	// Speakers turns on speaker diarisation on the system track (C1-3b).
 	Speakers bool `json:"speakers,omitempty"`
-	// TranslateTarget is the language code for live translation ("" = en).
+	// TranslateTarget is the language live translation writes in (a
+	// Translate target code); "" = the main language.
 	TranslateTarget string `json:"translateTarget,omitempty"`
 	// Collapsed keeps the meeting overlay in its compact layout.
 	Collapsed bool `json:"collapsed,omitempty"`

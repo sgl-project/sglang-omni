@@ -44,6 +44,7 @@ type settingsMeetingActions interface {
 	setMeetingASR(speechModelID string)
 	setMeetingLanguage(languageCode string)
 	setMeetingLLM(languageModelID string)
+	setMeetingTranslateTarget(languageCode string)
 	autosaveMeetingCorrectionStyle(changed, focused bool)
 	resetMeetingCorrectionStyle()
 }

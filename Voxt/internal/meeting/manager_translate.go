@@ -29,13 +29,13 @@ func (m *Manager) refreshTranslatorTarget() {
 		m.translator.Reset()
 		return
 	}
-	m.translator.Target = target
+	var chat TranslationChat
 	if m.cfg.LLM != nil {
-		chat, err := m.cfg.LLM(context.Background(), m.cfg.Settings().LLM)
-		if err == nil {
-			m.translator.Chat = chat
+		if c, err := m.cfg.LLM(context.Background(), m.cfg.Settings().LLM); err == nil {
+			chat = c
 		}
 	}
+	m.translator.SetTarget(target, m.translateMain, chat)
 }
 
 func (m *Manager) applyTranslation(segIdx int, text string) {

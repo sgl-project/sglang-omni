@@ -297,6 +297,8 @@ final class Server: @unchecked Sendable {
             return output.claims.recover(try msg.decodeParams(OutputRecoverParams.self))
         case Method.micWatch:
             return mic.watch(try msg.decodeParams(MicWatchParams.self))
+        case Method.outputPlaying:
+            return OutputPlayingResult(others: othersPlaying(ownPIDs: [getpid(), getppid()]))
         default:
             throw RPCError(Code.methodNotFound, "Unknown method \(method)")
         }

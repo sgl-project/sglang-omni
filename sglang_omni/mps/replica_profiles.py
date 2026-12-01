@@ -7,7 +7,6 @@ import os
 import shutil
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from pathlib import Path
 
 from sglang_omni.config.patch import ConfigPatch
 from sglang_omni.config.path import ConfigPath
@@ -20,6 +19,7 @@ from sglang_omni.mps.runtime import (
 )
 from sglang_omni.mps.state import MpsGpuPaths
 from sglang_omni.platforms import current_platform
+from sglang_omni.utils.checkpoint import names_hub_repo
 
 ProfileValue = int | float | str | list[int]
 
@@ -234,7 +234,7 @@ REPLICA_PROFILES: tuple[ReplicaProfile, ...] = (
             "stages.asr.env.OPENBLAS_NUM_THREADS": "4",
         },
     ),
-    # note (Yuanfan Chen): searched with sglang-omni 8848e500 and measured again on c9e8e34e6, each against the model's own config. Where the B200 caps of 16 running and 16 queued requests lost to it, each replica keeps the engine's own limits and the replicas split the GPU's memory.
+    # note (Yuanfan Chen): searched with sglang-omni 8848e500 and measured again on c9e8e34e6, each against the model's own config.
     ReplicaProfile(
         config_cls="Ming3TTSPipelineConfig",
         model_path="inclusionAI/Ming-3.0-tts-0.5B",
@@ -249,18 +249,6 @@ REPLICA_PROFILES: tuple[ReplicaProfile, ...] = (
             "stages.tts_engine.engine.max_queued_requests": 16,
             "stages.tts_engine.engine.max_total_tokens": 32768,
             "stages.vocoder.gpu_memory_fraction": 0.04,
-        },
-    ),
-    ReplicaProfile(
-        config_cls="MossTranscribeDiarizePipelineConfig",
-        model_path="OpenMOSS-Team/MOSS-Transcribe-Diarize",
-        gpu=H100,
-        num_replicas=2,
-        replicated_processes=("asr",),
-        settings={
-            "stages.asr.gpu_memory_fraction": 0.46,
-            "stages.asr.engine.mem_fraction_static": 0.94,
-            "stages.asr.engine.max_total_tokens": 89402,
         },
     ),
     ReplicaProfile(
@@ -337,6 +325,56 @@ REPLICA_PROFILES: tuple[ReplicaProfile, ...] = (
             "stages.asr.engine.max_total_tokens": 157670,
         },
     ),
+    # note (Yuanfan Chen): measured with sglang-omni d36c1c37a against the model's own config. MOSS-TTS Local and Nemotron keep each stage's B200 budget in GB and the B200 limits; Qwen3-TTS CustomVoice keeps the engine's own request limits, which beat 6 replicas at the B200 limits, and its 3 replicas split the GPU's memory.
+    ReplicaProfile(
+        config_cls="MossTTSLocalPipelineConfig",
+        model_path="OpenMOSS-Team/MOSS-TTS-Local-Transformer-v1.5",
+        gpu=H200,
+        num_replicas=4,
+        replicated_processes=("pipeline", "vocoder"),
+        settings={
+            "stages.preprocessing.gpu_memory_fraction": 0.0284,
+            "stages.tts_engine.gpu_memory_fraction": 0.1361,
+            "stages.tts_engine.engine.mem_fraction_static": 0.1248,
+            "stages.tts_engine.engine.max_running_requests": 16,
+            "stages.tts_engine.engine.max_queued_requests": 16,
+            "stages.tts_engine.engine.cuda_graph_max_bs": 32,
+            "stages.tts_engine.engine.max_total_tokens": 16384,
+            # note (Yuanfan Chen): the B200 profile's prefill backend and graph, which this measurement kept.
+            "stages.tts_engine.engine.prefill_attention_backend": "flashinfer",
+            "stages.tts_engine.engine.cuda_graph_backend_prefill": "full",
+            "stages.vocoder.gpu_memory_fraction": 0.0794,
+        },
+    ),
+    ReplicaProfile(
+        config_cls="Nemotron3_5ASRPipelineConfig",
+        model_path="nvidia/nemotron-3.5-asr-streaming-0.6b",
+        gpu=H200,
+        num_replicas=6,
+        replicated_processes=("asr",),
+        settings={
+            "stages.asr.gpu_memory_fraction": 0.0794,
+            "stages.asr.factory.max_batch_size": 16,
+            "stages.asr.factory.session_max_concurrency": 16,
+            "stages.asr.env.OMP_NUM_THREADS": "4",
+            "stages.asr.env.MKL_NUM_THREADS": "4",
+            "stages.asr.env.OPENBLAS_NUM_THREADS": "4",
+        },
+    ),
+    ReplicaProfile(
+        config_cls="Qwen3TTSPipelineConfig",
+        model_path="Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice",
+        gpu=H200,
+        num_replicas=3,
+        replicated_processes=("pipeline", "vocoder"),
+        settings={
+            "stages.tts_engine.gpu_memory_fraction": 0.2421,
+            "stages.tts_engine.engine.mem_fraction_static": 0.8865,
+            "stages.tts_engine.engine.max_total_tokens": 93217,
+            "stages.vocoder.gpu_memory_fraction": 0.0646,
+            "stages.vocoder.process": "vocoder",
+        },
+    ),
 )
 
 
@@ -371,15 +409,11 @@ def decide_replica_profile(
 
     It applies when no source sizes or places the replicas, the pipeline sits on one idle GPU of the measured model, and MPS can start there: no state left by an earlier run blocks a new launch from joining the GPU's daemon.
     """
-    model_path_parts = Path(config.model_path).parts
     candidates = [
         profile
         for profile in REPLICA_PROFILES
         if profile.config_cls == type(config).__name__
-        and (
-            profile.model_path == config.model_path.partition("@")[0]
-            or "models--" + profile.model_path.replace("/", "--") in model_path_parts
-        )
+        and names_hub_repo(config.model_path, profile.model_path)
     ]
     if not candidates:
         return ReplicaProfileDecision(profile=None, writes={}, message=None)

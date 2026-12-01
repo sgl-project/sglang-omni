@@ -776,6 +776,16 @@ public struct OutputRecoverResult: Codable, Sendable, Equatable {
     public var restored: [OutputDevice]?
 }
 
+/// output.playing: whether a process other than the helper and the app
+/// (its cues) plays sound now.
+public struct OutputPlayingResult: Codable, Sendable, Equatable {
+    public var others: Bool
+
+    public init(others: Bool) {
+        self.others = others
+    }
+}
+
 /// output.released: the helper gave its claims back itself.
 public struct OutputReleasedParams: Codable, Sendable {
     public var devices: [OutputDevice]?
@@ -799,7 +809,7 @@ public enum WireTypes {
     public static func params(_ method: String) -> (Codable & Sendable).Type? {
         switch method {
         case Method.hello: HelloParams.self
-        case Method.shutdown, Method.captureDevices, Method.permissionsStatus, Method.hotkeyStatus, Method.appFrontmost, Method.textFocus:
+        case Method.shutdown, Method.captureDevices, Method.permissionsStatus, Method.hotkeyStatus, Method.appFrontmost, Method.textFocus, Method.outputPlaying:
             Empty.self
         case Method.jobCancel: CancelParams.self
         case Method.permissionsRequest: PermissionsRequestParams.self
@@ -870,6 +880,7 @@ public enum WireTypes {
         case Method.outputRelease: OutputReleaseResult.self
         case Method.outputRecover: OutputRecoverResult.self
         case Method.micWatch: MicUsers.self
+        case Method.outputPlaying: OutputPlayingResult.self
         case Method.speechRecognize: SpeechResult.self
         default: nil
         }

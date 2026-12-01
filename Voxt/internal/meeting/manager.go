@@ -24,23 +24,25 @@ type Manager struct {
 	// there).
 	modeStarted func()
 
-	mu            sync.Mutex
-	id            string
-	seq           int64
-	mode          Mode
-	state         State
-	snap          Snapshot
-	timeline      *Timeline
-	heard         time.Duration // the timeline's time at the last sound (Snapshot.Quiet)
-	archive       *Archive
-	cancel        context.CancelFunc
-	runCtx        context.Context
-	tracks        map[Source]*track
-	trackFails    map[Source]int
-	jobGen        int
-	segIdx        int
-	segWrites     sync.WaitGroup // segments on their way to the store
-	translator    *LiveTranslator
+	mu         sync.Mutex
+	id         string
+	seq        int64
+	mode       Mode
+	state      State
+	snap       Snapshot
+	timeline   *Timeline
+	heard      time.Duration // the timeline's time at the last sound (Snapshot.Quiet)
+	archive    *Archive
+	cancel     context.CancelFunc
+	runCtx     context.Context
+	tracks     map[Source]*track
+	trackFails map[Source]int
+	jobGen     int
+	segIdx     int
+	segWrites  sync.WaitGroup // segments on their way to the store
+	translator *LiveTranslator
+	// translateMain is SetTranslate's main ("" for a target the user picked).
+	translateMain string
 	subs          []func(Snapshot)
 	releaseModels func()
 	problems      problemState
@@ -410,14 +412,17 @@ func (m *Manager) nextJob(src Source) string {
 	return fmt.Sprintf("%s/%s/%d", m.id, src, m.jobGen)
 }
 
-// SetTranslate toggles live translation target language.
-func (m *Manager) SetTranslate(id, target string) error {
+// SetTranslate toggles live translation: target is the language ("" =
+// off); main is the user's main language when target is Automatic, so a
+// line already in target goes into main (LiveTranslator.Main).
+func (m *Manager) SetTranslate(id, target, main string) error {
 	m.mu.Lock()
 	if err := m.requireID(id); err != nil {
 		m.mu.Unlock()
 		return err
 	}
 	m.snap.Translate = target
+	m.translateMain = main
 	m.refreshTranslatorTarget()
 	s := m.snap
 	m.mu.Unlock()
