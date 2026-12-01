@@ -114,7 +114,6 @@ final class Server: @unchecked Sendable {
     let speech: SpeechJobs
     private let lock = NSLock()
     private var ready = false
-    private var debug = false
 
     /// Requests slower than this are logged on stderr with where they waited.
     static let slowMs = 250.0
@@ -294,6 +293,8 @@ final class Server: @unchecked Sendable {
             return output.claims.release(try msg.decodeParams(OutputReleaseParams.self))
         case Method.outputRecover:
             return output.claims.recover(try msg.decodeParams(OutputRecoverParams.self))
+        case Method.outputPlaying:
+            return OutputPlayingResult(others: othersPlaying(ownPIDs: [getpid(), getppid()]))
         default:
             throw RPCError(Code.methodNotFound, "Unknown method \(method)")
         }
@@ -310,10 +311,7 @@ final class Server: @unchecked Sendable {
             return out.fail(id, RPCError(Code.protocolMismatch, "This helper speaks protocol \(protocolVersion)",
                                          data: .object(["supported": .array([.int(Int64(protocolVersion))])])))
         }
-        lock.withLock {
-            ready = true
-            debug = p.logLevel == "debug"
-        }
+        lock.withLock { ready = true }
         front.start()
         output.start(exiting: { [self] why in exiting(why) })
         let version = helperVersion()

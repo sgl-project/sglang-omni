@@ -7,6 +7,7 @@ import (
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/meeting"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
@@ -20,7 +21,10 @@ func TestMeetingSettingsViewState(t *testing.T) {
 		},
 		ReadyASR: readyASR,
 		ShownASR: readyASR[1:],
-		ReadyLLM: []local.Model{{ID: "llm-first", Name: "First LLM"}, {ID: "llm-second", Name: "Second LLM"}},
+		// The app side picks the Automatic model (meetingSettingsModel);
+		// the builder only names it.
+		AutomaticASR: readyASR[0],
+		ReadyLLM:     []local.Model{{ID: "llm-first", Name: "First LLM"}, {ID: "llm-second", Name: "Second LLM"}},
 	}
 	state := buildSettingsMeetingViewState(translator, input)
 	if code := settingsLanguageCode(state.CaptureModeSelected, state.CaptureModeOptions); code != "subtitles" {
@@ -56,5 +60,14 @@ func TestMeetingSettingsViewState(t *testing.T) {
 	}
 	if empty.SpokenLanguageSelected != "Same as the main language" {
 		t.Fatalf("default spoken language %q", empty.SpokenLanguageSelected)
+	}
+	input.CorrectionText = meeting.DefaultCorrectionStyle
+	input.Meeting.CorrectionStyle = ""
+	if !buildSettingsMeetingViewState(translator, input).CorrectionStyleResetDisabled {
+		t.Fatal("the default correction style should disable Reset")
+	}
+	input.CorrectionText = "Keep the original tone."
+	if buildSettingsMeetingViewState(translator, input).CorrectionStyleResetDisabled {
+		t.Fatal("an edited correction style should enable Reset")
 	}
 }

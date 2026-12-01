@@ -9,9 +9,12 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/dictation"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/lang"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/models"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/omni"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/providers"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/uitext"
 )
@@ -28,6 +31,7 @@ type modelsLocalUI struct {
 	modelKeepFor    string
 	modelHiddenOpen bool
 	speechContext   speechContextState
+	assign          modelAssignmentLocalUI
 }
 
 // modelsState is the local models and the state of Settings → Speech models.
@@ -140,8 +144,72 @@ func chooseFeatureModel(prefs settings.Settings, installed []local.Model, kind l
 	if kind == local.LLM {
 		want = f.LLM
 	}
-	return local.Choose(local.ForFeature(installed, feature), want)
+	want = strings.TrimSpace(want)
+	ready := local.ForFeature(installed, feature)
+	if kind == local.ASR && want == "" {
+		ready = automaticSpeech(prefs, ready)
+	}
+	selected, ok := local.Choose(ready, want)
+	if kind != local.LLM || !ok || want == "" || selected.ID == want {
+		return selected, ok
+	}
+	if kind == local.LLM && feature == hotkey.Translate {
+		fallback := strings.TrimSpace(prefs.Features.Translate.Fallback)
+		selected, ok = local.Choose(ready, fallback)
+		if fallback != "" && ok && selected.ID == fallback {
+			return selected, true
+		}
+	}
+	return local.Model{}, false
 }
+
+// automaticSpeech is installed's speech models for a feature left on
+// Automatic: automaticSpeechFor the main language.
+func automaticSpeech(prefs settings.Settings, installed []local.Model) []local.Model {
+	return automaticSpeechFor(session.MainLanguage(prefs, i18n.Locale()), installed)
+}
+
+// automaticSpeechFor is installed's speech models for a feature left on
+// Automatic and spoken to in main: a model whose catalogue spec knows
+// languages main is not among goes, so Automatic never lands on a model
+// that cannot recognise it (MOSS-Transcribe-Diarize knows Chinese and
+// English only, #4067). A model without language data stays, an empty
+// main keeps everything, and an explicit choice never comes here. A
+// remote speech service goes too while any on-device model is installed:
+// Automatic uses one only when the user chose it or no local model is
+// installed (providers.Services' contract), and the gate does not change
+// that by removing the local entries.
+func automaticSpeechFor(main string, installed []local.Model) []local.Model {
+	if main == "" {
+		return installed
+	}
+	out := make([]local.Model, 0, len(installed))
+	for _, m := range installed {
+		spec, ok := omni.Lookup(m.ID)
+		if !ok || len(spec.Languages) == 0 {
+			out = append(out, m)
+			continue
+		}
+		if _, fit := lang.Match(spec.Languages, main); fit {
+			out = append(out, m)
+		}
+	}
+	if slices.ContainsFunc(installed, onDeviceSpeech) {
+		out = slices.DeleteFunc(out, isRemoteSpeech)
+	}
+	return out
+}
+
+// isRemoteSpeech says whether m is a remote speech service; System
+// dictation and the local models are not.
+func isRemoteSpeech(m local.Model) bool {
+	_, remote := providers.LookupSpeech(m.ID)
+	return remote
+}
+
+// onDeviceSpeech says whether m is an on-device speech model (System
+// dictation included), for the remote-services contract.
+func onDeviceSpeech(m local.Model) bool { return !isRemoteSpeech(m) }
 
 // usedBy says which features use model id of kind now, as Voxt 1.x's
 // model list did ("Used by Transcribe · Rewrite"), "" for none. A
@@ -150,31 +218,31 @@ func (a *app) usedBy(kind local.Kind, id string) string {
 	return modelsUsedBy(i18n.CurrentTranslator(), a.prefs, a.installed(local.ASR), a.installed(local.LLM), kind, id)
 }
 
-// featureOf is a feature's part of the settings (hotkey.Transcribe…).
-func featureOf(s settings.Settings, feature string) settings.Feature {
+// featurePart is a feature's part of the settings (hotkey.Transcribe…),
+// the one place that maps a feature to it.
+func featurePart(s *settings.Settings, feature string) *settings.Feature {
 	switch feature {
 	case hotkey.Translate:
-		return s.Features.Translate.Feature
+		return &s.Features.Translate.Feature
 	case hotkey.Rewrite:
-		return s.Features.Rewrite.Feature
+		return &s.Features.Rewrite.Feature
+	case hotkey.Meeting:
+		return &s.Features.Meeting.Feature
 	}
-	return s.Features.Transcribe.Feature
+	return &s.Features.Transcribe.Feature
+}
+
+func featureOf(s settings.Settings, feature string) settings.Feature {
+	return *featurePart(&s, feature)
 }
 
 // setFeatureModel sets the model of kind a feature uses ("": the first
 // installed).
 func setFeatureModel(s *settings.Settings, kind local.Kind, feature, id string) {
-	f := &s.Features.Transcribe.Feature
-	switch feature {
-	case hotkey.Translate:
-		f = &s.Features.Translate.Feature
-	case hotkey.Rewrite:
-		f = &s.Features.Rewrite.Feature
-	}
 	if kind == local.ASR {
-		f.ASR = id
+		featurePart(s, feature).ASR = id
 	} else {
-		f.LLM = id
+		featurePart(s, feature).LLM = id
 	}
 }
 
@@ -240,10 +308,6 @@ func (a *app) applyKeepLoaded(m settings.Models) {
 	})
 }
 
-func keepLabels() []string {
-	return keepLabelsFor(i18n.CurrentTranslator())
-}
-
 func keepLabel(value string) string {
 	return keepLabelFor(i18n.CurrentTranslator(), value)
 }
@@ -274,6 +338,38 @@ func (a *app) modelsViewStateInput() modelsViewStateInput {
 		ModelAsk: a.modelAsk, ModelAskFree: a.modelAskFree, ModelShared: a.modelShared, ModelDeciding: a.modelDeciding,
 		NetworkOpen: a.netOpen, NetworkForm: a.netForm, FamilyOthers: familyOthers, FamilyReadOnly: readOnly,
 		AdvancedOpen: a.modelAdvanced, HiddenOpen: a.modelHiddenOpen,
+		Assignment: a.assignmentStateInput(), SpeechContextUnused: a.speechContextUnused(),
+	}
+}
+
+// speechContextUnused says that Transcribe, Translate and Rewrite all use
+// a local speech model that takes no context (MOSS-Transcribe-Diarize,
+// Whisper…), so a speech context would reach none of them (#4067).
+func (a *app) speechContextUnused() bool {
+	for _, f := range []string{hotkey.Transcribe, hotkey.Translate, hotkey.Rewrite} {
+		m, ok := a.featureModel(local.ASR, f)
+		if !ok {
+			return false
+		}
+		spec, curated := omni.Lookup(m.ID)
+		if !curated || spec.ASR == nil || spec.ASR.ContextTerms > 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// assignmentStateInput is the Apply to dialog's state, nil while it is
+// closed.
+func (a *app) assignmentStateInput() *modelAssignmentStateInput {
+	assign := a.modelsLocalUI.assign
+	if !assign.open {
+		return nil
+	}
+	_, remote := a.setupOf(assign.kind, assign.id)
+	return &modelAssignmentStateInput{
+		Kind: assign.kind, ID: assign.id, Installed: a.installed(assign.kind), Settings: a.prefs,
+		Selected: assign.selected, Remote: remote,
 	}
 }
 
@@ -292,17 +388,6 @@ func (a *app) saveSpeechContext() {
 	if v != a.prefs.Dictionary.SpeechContext {
 		a.updateSettings(func(s *settings.Settings) { s.Dictionary.SpeechContext = v })
 	}
-}
-
-type autosaveField interface {
-	Changed() bool
-	Focused() bool
-}
-
-// autosave runs save promptSaveDelay after the last change to field in,
-// whose typing st tracks, or when it loses the focus.
-func (a *app) autosave(in autosaveField, st *speechContextState, save func()) {
-	a.autosaveState(in.Changed(), in.Focused(), st, save)
 }
 
 func (a *app) autosaveState(changed, focused bool, st *speechContextState, save func()) {

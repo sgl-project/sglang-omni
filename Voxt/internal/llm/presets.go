@@ -53,8 +53,8 @@ type Preset struct {
 	// Generation is the user's request settings (ProviderConfig), not
 	// the preset's.
 	Generation Generation `json:"-"`
-	// API is the API format: "" chat completions, APIResponses; the
-	// user's ProviderConfig.API replaces it.
+	// API is the API format: "" chat completions, APIResponses or
+	// APIMessages; the user's ProviderConfig.API replaces it.
 	API string `json:"api,omitempty"`
 }
 
@@ -100,11 +100,11 @@ type ProviderConfig struct {
 	API        string // Preset.API
 }
 
-// Resolve merges cfg over its preset and checks the address: keys go
-// over https only, plain http only to this Mac (a local server), and
-// never with a user or password in the URL. A full chat completions or
-// Responses URL is taken for its API root; a host on this Mac with no
-// path gets the preset's.
+// Resolve merges cfg over its preset and checks the address: HTTP is
+// allowed for API-key services, while sign-in tokens require HTTPS off
+// this Mac. URLs cannot contain a user or password. A full chat
+// completions, Responses or Messages URL is taken for its API root; a host
+// on this Mac with no path gets the preset's.
 func (cfg ProviderConfig) Resolve() (Preset, error) {
 	p, ok := LookupPreset(cfg.ID)
 	if !ok {
@@ -121,12 +121,15 @@ func (cfg ProviderConfig) Resolve() (Preset, error) {
 	if cfg.API != "" {
 		p.API = cfg.API
 	}
-	p.BaseURL = strings.TrimSuffix(strings.TrimSuffix(strings.TrimRight(p.BaseURL, "/"), "/chat/completions"), "/responses")
+	p.BaseURL = strings.TrimRight(p.BaseURL, "/")
+	for _, endpoint := range []string{"/chat/completions", "/responses", "/messages"} {
+		p.BaseURL = strings.TrimSuffix(p.BaseURL, endpoint)
+	}
 	if p.BaseURL == "" {
 		return Preset{}, newErr(CodeConfig, "provider", p.ID, "field", "baseURL")
 	}
 	u, err := url.Parse(p.BaseURL)
-	if err != nil || u.Host == "" || u.User != nil || (u.Scheme != "https" && !(u.Scheme == "http" && core.IsLoopback(u.Hostname()))) {
+	if err != nil || u.Host == "" || u.User != nil || (u.Scheme != "https" && (u.Scheme != "http" || p.SignIn && !core.IsLoopback(u.Hostname()))) {
 		return Preset{}, newErr(CodeConfig, "provider", p.ID, "field", "baseURL")
 	}
 	// A bare host on this Mac (the root Ollama prints, "http://localhost:11434")

@@ -28,6 +28,8 @@ func meetingDemoView(c *ui.Context, host *meetingDemoHost) {
 			caption(c, fixture.name)
 		})
 		ui.Box(c).Grow(1).Children(func() {
+			// Back or Continue above may have switched the fixture in this frame.
+			fixture := host.current()
 			switch fixture.state.Kind {
 			case "page":
 				meetingsPage(c, fixture.state.Page, host, &host.pageUI, 800)
@@ -68,8 +70,9 @@ func meetingDemoView(c *ui.Context, host *meetingDemoHost) {
 			case "updates-release":
 				releaseDialog(c, *fixture.state.UpdatesRelease, host, &host.updatesUI)
 			case "home":
-				homePage(c, fixture.state.Home, host, &host.historyUI, nil)
-				historyDeleteDialog(c, &host.historyUI, host)
+				state := *fixture.state.Home
+				state.InsightsClosed = host.insightsClosed
+				homePage(c, &state, host)
 			case "onboarding":
 				onboardingView(c, *fixture.state.Onboarding, host, &host.onboardingUI)
 			case "appenhance":
@@ -79,6 +82,8 @@ func meetingDemoView(c *ui.Context, host *meetingDemoHost) {
 				dictionaryPage(c, fixture.state.Dictionary, host, &host.dictionaryUI)
 			case "notes":
 				notesPage(c, fixture.state.Notes, host, &host.notesUI)
+			case "snippets":
+				snippetsPage(c, fixture.state.Snippets, host, &host.snipUI)
 			case "remote":
 				local := remoteLocalUI{wait: &host.remoteWaitUI, dialog: &host.remoteDialogUI}
 				ui.Scroll(c.Key("demo-remote")).Grow(1).Children(func() {
@@ -110,6 +115,7 @@ func meetingDemoView(c *ui.Context, host *meetingDemoHost) {
 				// The app draws these over Settings (shell_controller.go).
 				modelDeleteDialogs(c, &state.Delete, host, &host.modelsUI)
 				networkDialog(c, &state.Network, host, &host.modelsUI)
+				modelAssignmentDialog(c, state.Assignment, host, &host.modelsUI.assign)
 			case "feature":
 				state := host.featureViewState(fixture.state.Feature)
 				featurePage(c, &state, host, &host.feature.local, host)
@@ -121,6 +127,7 @@ func meetingDemoView(c *ui.Context, host *meetingDemoHost) {
 					meetingCaptureSettings(c, state, host, &host.settingsMeetingUI)
 					meetingASRSettings(c, state, host)
 					meetingLLMSettings(c, state, host)
+					meetingCorrectionStyleSettings(c, state, host, &host.settingsMeetingUI)
 					meetingConsent(c)
 				}, func() {
 					ui.Spacer(c)
@@ -141,7 +148,7 @@ func meetingDemoView(c *ui.Context, host *meetingDemoHost) {
 					announcementDialog(c, fixture.state.Announcement, &host.announcementOpen)
 				})
 			case "shell-nav":
-				sidebarFrame(c, fixture.state.Nav, fixture.state.Notices, host, host, &host.navUI, func() {
+				sidebarFrame(c, fixture.state.Nav, fixture.state.Notices, nil, host, host, host, &host.navUI, func() {
 					ui.Column(c).Grow(1).Center().Children(func() { ui.Text(c, fixture.name) })
 				})
 			case "shell-notices":

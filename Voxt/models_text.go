@@ -28,7 +28,7 @@ func modelShown(m models.Model, status models.Status) bool {
 
 func modelsUsedBy(translator *i18n.Translator, prefs settings.Settings, installedASR, installedLLM []local.Model, kind local.Kind, id string) string {
 	var names []string
-	for _, feature := range []string{hotkey.Transcribe, hotkey.Translate, hotkey.Rewrite} {
+	for _, feature := range []string{hotkey.Transcribe, hotkey.Translate, hotkey.Rewrite, hotkey.Meeting} {
 		if kind == local.LLM && feature == hotkey.Transcribe && !prefs.Features.Transcribe.Enhance {
 			continue
 		}
@@ -69,11 +69,7 @@ func percent(done, total int64) int {
 	return int(done * 100 / total)
 }
 
-// modelFamilyText is what the family says of a model ("" nothing).
-func modelFamilyText(m models.Model, status models.Status) string {
-	return modelFamilyTextFor(i18n.CurrentTranslator(), m, status)
-}
-
+// modelFamilyTextFor is what the family says of a model ("" nothing).
 func modelFamilyTextFor(translator *i18n.Translator, m models.Model, status models.Status) string {
 	switch {
 	case (m.Borrowed || status.OnDisk) && !status.Installed:
@@ -104,14 +100,6 @@ func ownerNameFor(translator *i18n.Translator, bundleID string) string {
 		return translator.T("another app")
 	}
 	return actnow.AppName(bundleID)
-}
-
-// modelMemTextFor says a loaded model's memory use (0: not measured).
-func modelMemTextFor(translator *i18n.Translator, bytes int64) string {
-	if bytes <= 0 {
-		return translator.T("Loaded")
-	}
-	return translator.T("Loaded · %s in memory", uitext.MemoryBytes(bytes))
 }
 
 // keepLabelsFor returns the choices' labels, in settings.KeepChoices' order.

@@ -53,18 +53,6 @@ func (a *app) previewInput(feature string) compose.Input {
 	return previewInputFor(a.prefs, feature, a.fui(feature).prompt, i18n.CurrentTranslator())
 }
 
-func trySample() string {
-	return trySampleFor(i18n.CurrentTranslator())
-}
-
-func rewriteSample() (instruction, selection string) {
-	return rewriteSampleFor(i18n.CurrentTranslator())
-}
-
-func variableInfo(name string) string {
-	return variableInfoFor(i18n.CurrentTranslator(), name)
-}
-
 func featureVariables(feature string) []string {
 	if feature == hotkey.Translate {
 		return compose.VariableNames
@@ -120,6 +108,7 @@ func (a *app) savePrompt(feature string) {
 
 func (a *app) setCardSize(feature string, step int) {
 	a.updateSettings(func(settingsValue *settings.Settings) {
+		delete(settingsValue.Features.CardFrames, feature) // the page's size wins over a dragged one
 		if step == 0 {
 			delete(settingsValue.Features.CardSizes, feature)
 			return
@@ -147,6 +136,12 @@ func (a *app) setFeatureTranslateCleanup(on bool) {
 func (a *app) setFeatureRewriteCleanup(on bool) {
 	a.updateSettings(func(settingsValue *settings.Settings) {
 		settingsValue.Features.Rewrite.Cleanup = on
+	})
+}
+
+func (a *app) setFeatureRewritePolish(on bool) {
+	a.updateSettings(func(settingsValue *settings.Settings) {
+		settingsValue.Features.Rewrite.PolishInstruction = on
 	})
 }
 

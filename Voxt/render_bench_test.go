@@ -100,7 +100,7 @@ func BenchmarkW0Pages(b *testing.B) {
 			sentinel := map[string]string{
 				"general": "Languages", "permissions": "Microphone", "audio": "Recognition",
 				"overlay": "Preview", "shortcuts": "Transcribe", "appearance": "Sidebar",
-				"privacy": "What leaves this Mac", "storage": "Data folder", "about": "Self-check",
+				"privacy": "What leaves this Mac", "storage": "Data folder", "experimental": "Sessions (experimental)", "about": "Self-check",
 			}[section.id]
 			benchmarkRenderFrames(b, tt, sentinel)
 		})
@@ -121,6 +121,7 @@ func benchmarkFirstFrame(b *testing.B, a *app, sentinel string) {
 	b.Helper()
 	fresh := func() *app {
 		fresh := &app{lib: a.lib, shellState: newShellState(), helperLink: helperLink{host: a.host}}
+		fresh.now = a.now
 		fresh.router = ui.NewRouter(a.shownPath())
 		fresh.settings, fresh.prefs = a.settings, a.prefs
 		fresh.notes, fresh.notices, fresh.logs = a.notes, a.notices, a.logs
