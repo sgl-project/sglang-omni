@@ -574,10 +574,10 @@ func TestRewriteShortcutStartsANewSession(t *testing.T) {
 	}
 }
 
-// Wall 157: with sessions on, the Rewrite shortcut pressed again while the
-// session's card shows goes on in that session, from the card's app or
-// another one; it no longer opens a new session each press.
-func TestRewriteShortcutWhileTheCardShowsFollowsItUp(t *testing.T) {
+// Wall 157: with sessions on, the Rewrite shortcut pressed again in the
+// app of the session's card goes on in that session; pressed in another
+// app it is a new session there, with that app's selection (wall 163).
+func TestRewriteShortcutWhileTheCardShows(t *testing.T) {
 	for _, inCardsApp := range []bool{true, false} {
 		t.Run("inCardsApp="+strconv.FormatBool(inCardsApp), func(t *testing.T) {
 			chat := &fakeChat{texts: []string{"one", "two"}}
@@ -588,7 +588,9 @@ func TestRewriteShortcutWhileTheCardShowsFollowsItUp(t *testing.T) {
 				app = a.answer.target
 			}
 			rewriteSaid(t, a, tr, app, "shorter", "two")
-			if len(a.slots) != 1 || a.slot != first || len(a.answer.turns) != 2 {
+			followedUp := len(a.slots) == 1 && a.slot == first && len(a.answer.turns) == 2
+			newSession := len(a.slots) == 2 && a.slot != first && len(a.answer.turns) == 1
+			if inCardsApp && !followedUp || !inCardsApp && !newSession {
 				t.Fatalf("sessions %d, current %d (was %d), turns %d", len(a.slots), a.slot, first, len(a.answer.turns))
 			}
 		})
