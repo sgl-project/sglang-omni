@@ -10,6 +10,7 @@ from typing import ClassVar
 
 import torch
 from pydantic import JsonValue
+from sglang.srt.arg_groups.model_override_base import resolved_view
 from sglang.srt.managers.schedule_batch import Req
 from sglang.srt.models.registry import ModelRegistry
 from sglang.srt.sampling.sampling_params import SamplingParams
@@ -38,8 +39,11 @@ from sglang_omni.modules.ming_audio.thinker import (
     Ming3AudioMTP,
     Ming3AudioThinker,
 )
+from sglang_omni.platforms import current_platform
+from sglang_omni.platforms.npu import validate_npu_graph_environment
 from sglang_omni.proto.request import StagePayload
 from sglang_omni.scheduling.bootstrap import create_sglang_infrastructure
+from sglang_omni.scheduling.generation_batch_policy import CudaGraphBackend
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
 from sglang_omni.scheduling.sglang_backend.server_args_builder import (
@@ -118,6 +122,12 @@ def create_thinker_executor(
     else:
         pass
     overrides = dict(server_args_overrides or {})
+    if current_platform.is_npu():
+        # torch.compile queries the triton driver while dynamo traces the
+        # fused QKV path, which aborts decode graph capture on NPU.
+        overrides["enable_torch_compile"] = False
+    else:
+        pass
     speculative_algorithm = SpeculativeAlgorithm.from_string(
         overrides.get("speculative_algorithm")
     )
@@ -220,6 +230,14 @@ def create_thinker_executor(
         server_args = build_sglang_server_args(
             model_path, context_length=max_seq_len, **overrides
         )
+        if (
+            current_platform.is_npu()
+            and resolved_view(server_args).cuda_graph_config.decode.backend
+            != CudaGraphBackend.DISABLED
+        ):
+            validate_npu_graph_environment("Ming 3 ASR")
+        else:
+            pass
         worker, tree_cache, request_pool, token_pool, model_config = (
             create_sglang_infrastructure(
                 server_args,

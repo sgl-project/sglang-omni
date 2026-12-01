@@ -274,6 +274,9 @@ def mock_thinker_runtime(monkeypatch: pytest.MonkeyPatch) -> None:
     ):
         monkeypatch.setattr(stages, name, MagicMock())
     monkeypatch.setattr(stages.ModelRegistry, "models", {})
+    # These tests exercise the CUDA eager factory path. Keep the NPU-only
+    # startup validation out of it so the suite behaves the same on any host.
+    monkeypatch.setattr(stages.current_platform, "is_npu", lambda: False)
     infrastructure = MagicMock(return_value=tuple(MagicMock() for _ in range(5)))
     infrastructure.return_value[-1].vocab_size = 16
     monkeypatch.setattr(stages, "create_sglang_infrastructure", infrastructure)
@@ -540,3 +543,84 @@ def test_asr_mtp_rejects_unused_local_weights(
     )
     with pytest.raises(ValueError, match="model.layers.24.extra.weight"):
         draft.load_weights([(projection, torch.zeros(1))])
+
+
+@pytest.mark.parametrize(
+    ("is_npu", "configured_env_defaults", "expected_env_defaults"),
+    [
+        (True, {}, {"PER_STREAM_QUEUE": "1"}),
+        (False, {}, {}),
+        (True, {"PER_STREAM_QUEUE": "0"}, {"PER_STREAM_QUEUE": "0"}),
+    ],
+)
+def test_per_stream_queue_env_default_is_npu_only(
+    monkeypatch: pytest.MonkeyPatch,
+    is_npu: bool,
+    configured_env_defaults: dict[str, str],
+    expected_env_defaults: dict[str, str],
+) -> None:
+    """torch_npu caches the Host queue mode at process start, so default it on NPU."""
+    from sglang_omni.models.ming3_asr import config as config_module
+
+    monkeypatch.setattr(config_module.current_platform, "is_npu", lambda: is_npu)
+    config = Ming3ASRPipelineConfig(
+        model_path="test", env_defaults=configured_env_defaults
+    )
+    assert config.resolved_env_defaults() == expected_env_defaults
+    assert config.env_defaults == configured_env_defaults
+    stage_env = config.resolved_stage_env_defaults("thinker")
+    assert stage_env.get("PER_STREAM_QUEUE") == expected_env_defaults.get(
+        "PER_STREAM_QUEUE"
+    )
+
+
+@pytest.mark.usefixtures("mock_thinker_runtime")
+@pytest.mark.parametrize("decode_graph_enabled", [True, False])
+def test_thinker_npu_turns_compile_off_and_checks_graph_environment(
+    monkeypatch: pytest.MonkeyPatch, decode_graph_enabled: bool
+) -> None:
+    """Compile aborts NPU graph capture, and graph replay needs the queue mode."""
+    validator = MagicMock()
+    monkeypatch.setattr(stages, "validate_npu_graph_environment", validator)
+    monkeypatch.setattr(stages.current_platform, "is_npu", lambda: True)
+    backend = (
+        stages.CudaGraphBackend.FULL
+        if decode_graph_enabled
+        else stages.CudaGraphBackend.DISABLED
+    )
+    monkeypatch.setattr(
+        stages,
+        "resolved_view",
+        lambda server_args: SimpleNamespace(
+            cuda_graph_config=SimpleNamespace(
+                decode=SimpleNamespace(backend=backend),
+            )
+        ),
+    )
+    pipeline = Ming3ASRPipelineConfig(model_path="target-checkpoint")
+    arguments = resolve_stage_factory_args(pipeline.stage_named("thinker"), pipeline)
+    arguments.update(device="cpu")
+
+    create_thinker_executor(**arguments)
+
+    assert (
+        stages.build_sglang_server_args.call_args.kwargs["enable_torch_compile"]
+        is False
+    )
+    if decode_graph_enabled:
+        validator.assert_called_once_with("Ming 3 ASR")
+    else:
+        validator.assert_not_called()
+
+
+def test_npu_example_config_pins_npu_backends() -> None:
+    config_path = Path(__file__).parents[3] / "examples/configs/ming3_asr_npu.yaml"
+    config = ConfigManager.from_file(str(config_path)).config
+    engine = config.stage_named("thinker").engine
+
+    assert engine.attention_backend == "ascend"
+    assert engine.sampling_backend == "pytorch"
+    assert engine.enable_torch_compile is False
+    assert engine.disable_cuda_graph is False
+    assert engine.mem_fraction_static == 0.75
+    assert engine.cuda_graph_max_bs == 64
