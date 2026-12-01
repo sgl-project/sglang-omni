@@ -779,7 +779,7 @@ public struct OutputRecoverResult: Codable, Sendable, Equatable {
 }
 
 /// output.playing: whether a process other than the helper and the app
-/// (its cues) plays sound now.
+/// (its cues) is in a call, with input and output running.
 public struct OutputPlayingResult: Codable, Sendable, Equatable {
     public var others: Bool
 
