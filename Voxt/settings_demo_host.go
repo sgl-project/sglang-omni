@@ -234,6 +234,9 @@ func (host *meetingDemoHost) setMeetingLanguage(languageCode string) {
 func (host *meetingDemoHost) setMeetingLLM(languageModelID string) {
 	host.record("setMeetingLLM %s", languageModelID)
 }
+func (host *meetingDemoHost) setMeetingTranslateTarget(languageCode string) {
+	host.record("setMeetingTranslateTarget %s", languageCode)
+}
 func (host *meetingDemoHost) autosaveMeetingCorrectionStyle(changed, focused bool) {
 	correction := &host.settingsMeetingUI.correction
 	if changed {

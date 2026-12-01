@@ -53,7 +53,14 @@ func meetingSegment(c *ui.Context, row meetingSegmentViewState, highlight int, m
 			}
 			ui.Text(c, row.Text)
 			if row.Translation != "" {
-				ui.Text(c, row.Translation).TextColor(colors.Text2).FontSize(px(t, fsCaption))
+				// Apart from what was said: a bar, a label, then the text.
+				ui.Row(c).Gap(px(t, 8)).Margin(px(t, 2), 0, 0, 0).AlignItems(ui.Stretch).Children(func() {
+					ui.Box(c).Width(px(t, 2)).Radius(1).Background(colors.AccentSoft).Shrink(0)
+					ui.Column(c).Grow(1).MinWidth(0).Gap(px(t, 1)).Children(func() {
+						ui.Text(c, i18n.T("Translation")).FontSize(px(t, fsCaption)).FontWeight(600).TextColor(colors.Text3)
+						ui.Text(c, row.Translation).TextColor(colors.Text2)
+					})
+				})
 			}
 		})
 	})

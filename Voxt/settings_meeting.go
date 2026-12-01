@@ -65,6 +65,13 @@ func meetingLLMSettings(c *ui.Context, state settingsMeetingViewState, actions s
 					FontSize(px(t, fsCaption)).TextColor(t.TextMuted)
 			}
 		})
+	target := state.TranslateSelected
+	settingRow(c, "mt-translate", i18n.T("Live translation"),
+		i18n.T("The language live translation (the meeting window's ⋯ menu) writes in. Automatic follows Translate."), func() {
+			if ui.Select(c.Key("mt-translate-sel"), &target, settingsLanguageLabels(state.TranslateOptions)).Label(i18n.T("Translate into")).Width(px(t, 260)).Shrink(1).MinWidth(px(t, 160)).Changed() {
+				actions.setMeetingTranslateTarget(settingsLanguageCode(target, state.TranslateOptions))
+			}
+		})
 }
 
 func meetingCorrectionStyleSettings(c *ui.Context, state settingsMeetingViewState, actions settingsMeetingActions, local *meetingSettingsUI) {

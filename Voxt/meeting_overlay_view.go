@@ -90,6 +90,10 @@ func meetingOverlayBodyHeight(rows []meetingOverlayTranscriptRow, textWidth int)
 		}
 		_, textHeight := guessText(ovSized{row.Text, layout.CardTextSize, layout.CardTextWeight, float32(textWidth), ""})
 		height += int(math.Ceil(float64(textHeight)))
+		if row.Translation != "" {
+			_, translationHeight := guessText(ovSized{row.Translation, layout.CardTextSize - 1, 0, float32(textWidth), ""})
+			height += 2 + int(math.Ceil(float64(translationHeight)))
+		}
 	}
 	return height
 }
