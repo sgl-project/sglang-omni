@@ -81,8 +81,6 @@
   "Model folder": "模型文件夹",
   "Models can be downloaded again, so Time Machine leaves them out.": "模型可以重新下载，所以 Time Machine 不备份它们。",
   "Models can be downloaded again, so Time Machine leaves them out. Applies to all apps that use this model library.": "模型可以重新下载，所以 Time Machine 不备份它们。对使用这个模型库的所有 App 生效。",
-  "Move %s down": "下移 %s",
-  "Move %s up": "上移 %s",
   "Move the data folder to…": "把数据文件夹移到…",
   "Move…": "移动…",
   "Moving the data folder": "正在移动数据文件夹",
@@ -296,5 +294,6 @@
   "Voxt library": "Voxt 资料库",
   "Exported the library to %s": "资料库已导出到 %s",
   "Experimental": "实验功能",
-  "Sessions (experimental)": "会话（实验功能）"
+  "Sessions (experimental)": "会话（实验功能）",
+  "The language live translation (the meeting window's ⋯ menu) writes in. Automatic follows Translate.": "实时翻译（会议浮窗的 ⋯ 菜单）译成的语言。自动时和“翻译”一样。"
 }

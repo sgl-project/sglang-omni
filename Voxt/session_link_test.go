@@ -9,6 +9,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/llm"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
@@ -396,5 +397,89 @@ func TestReturnFinishPlanScope(t *testing.T) {
 				t.Errorf("paste last on Return stops %v, want %v: %+v", stopped, tc.want, d)
 			}
 		})
+	}
+}
+
+// TestResolverFallbackStopsWhenCancelled: the next model on the order
+// opens with the caller's context, so a cancelled session opens none.
+func TestResolverFallbackStopsWhenCancelled(t *testing.T) {
+	models := []local.Model{{Kind: local.LLM, ID: "deepseek"}, {Kind: local.LLM, ID: "openai"}, {Kind: local.LLM, ID: "lmstudio"}}
+	s := settings.Defaults()
+	s.Models.LLMSwitch = true
+	s.Features.Rewrite.LLM = "deepseek"
+	svc, err := resolver(ctxShelf{llmShelf{models: models}})(context.Background(), store.KindRewrite, s, false)
+	if err != nil || svc.NextFallback == nil {
+		t.Fatalf("resolve: %v, next fallback %v", err, svc.NextFallback != nil)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if llm, info := svc.NextFallback(ctx); llm != nil {
+		t.Errorf("opened %s after the session was cancelled", info.ID)
+	}
+}
+
+// ctxShelf fails to open a model once the context has ended, as a model
+// server start does.
+type ctxShelf struct{ llmShelf }
+
+func (f ctxShelf) LLM(ctx context.Context, id string) (local.Chat, local.Model, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, local.Model{}, err
+	}
+	return f.llmShelf.LLM(ctx, id)
+}
+
+// TestResolverSwitchOrder: Switch models when one fails tries the models
+// in Models.LLMOrder first, then the rest in their own order, and opens
+// each only when the one before it has failed.
+func TestResolverSwitchOrder(t *testing.T) {
+	models := []local.Model{{Kind: local.LLM, ID: "deepseek"}, {Kind: local.LLM, ID: "openai"}, {Kind: local.LLM, ID: "ollama"}, {Kind: local.LLM, ID: "lmstudio"}}
+	s := settings.Defaults()
+	s.Models.LLMSwitch = true
+	s.Models.LLMOrder = []string{"lmstudio", "ollama"}
+	s.Features.Rewrite.LLM = "deepseek"
+	svc, err := resolver(llmShelf{models: models, broken: "ollama"})(context.Background(), store.KindRewrite, s, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := []string{svc.LLMInfo.ID, svc.FallbackInfo.ID}
+	for svc.NextFallback != nil {
+		llm, info := svc.NextFallback(context.Background())
+		if llm == nil {
+			break
+		}
+		got = append(got, info.ID)
+	}
+	if want := []string{"deepseek", "lmstudio", "openai"}; !slices.Equal(got, want) {
+		t.Errorf("tried %v, want %v (ollama does not open)", got, want)
+	}
+}
+
+func TestMovedOrder(t *testing.T) {
+	models := []local.Model{{ID: "a"}, {ID: "b"}, {ID: "c"}}
+	for _, tc := range []struct {
+		order []string
+		id    string
+		by    int
+		want  []string
+	}{
+		{nil, "c", -1, []string{"a", "c", "b"}},
+		{[]string{"c"}, "a", 1, []string{"c", "b", "a"}},
+		{nil, "a", -1, nil},
+		{nil, "c", 1, nil},
+		{nil, "gone", 1, nil},
+		{nil, "c", -2, []string{"c", "a", "b"}}, // a drag past two rows
+		{nil, "a", 2, []string{"b", "c", "a"}},
+	} {
+		if got := movedOrder(models, tc.order, tc.id, tc.by); !slices.Equal(got, tc.want) {
+			t.Errorf("move %s by %d in %v: %v, want %v", tc.id, tc.by, tc.order, got, tc.want)
+		}
+	}
+	state := buildRemotePageViewState(i18n.NewTranslator("en"), remotePageStateInput{Switch: true, Models: models, Order: []string{"b"}})
+	if len(state.Order) != 3 || state.Order[0].ID != "b" || state.Order[0].Up || !state.Order[0].Down || state.Order[2].Down {
+		t.Errorf("order rows %+v", state.Order)
+	}
+	if off := buildRemotePageViewState(i18n.NewTranslator("en"), remotePageStateInput{Models: models}); off.Order != nil {
+		t.Errorf("rows with the switch off: %+v", off.Order)
 	}
 }
