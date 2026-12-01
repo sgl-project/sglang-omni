@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 from typing import Literal
 
+from sglang_omni.client.types import ResponseUsageDict
 from sglang_omni.proto.session import ChunkPayload, OutputChunk
 
 ResponseStatus = Literal["completed", "cancelled", "failed", "incomplete"]
@@ -65,7 +66,7 @@ class ResponseFinished(ResponseEvent):
     has_audio: bool
     status: ResponseStatus
     reason: str
-    usage: dict[str, int | float | None] | None = None
+    usage: ResponseUsageDict | None = None
 
 
 @dataclass(frozen=True)
