@@ -151,11 +151,6 @@ const earlyCleanAfter = 60 * time.Second
 // once, so a dictionary of any size; a larger glossary only leaves their
 // clean-up to Stop (earlyClean.work).
 func (r *run) earlyPieces() bool {
-	if r.cleanupMode() == llm.CleanupChunks {
-		return r.req.Kind == store.KindTranscribe && !r.settings.Features.Transcribe.CleanAfterStop &&
-			r.svc.LLMInfo.Remote && r.transcribeCleanup() && r.shot == nil && len(r.req.Images) == 0 &&
-			!r.settings.Audio.LiveResult && !r.m.resting(r.svc.LLMInfo.ID)
-	}
 	return r.head.enabled.Load() && r.head.under == 0 && !r.settings.Audio.LiveResult
 }
 

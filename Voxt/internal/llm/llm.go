@@ -195,7 +195,6 @@ type CleanupMode uint8
 
 const (
 	CleanupSpeculative CleanupMode = iota
-	CleanupChunks                  // generate only for confirmed chunks, reusing the final path's prefix
 	CleanupPrefill                 // evaluate cumulative prefixes without generating output
 )
 

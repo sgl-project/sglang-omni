@@ -46,7 +46,7 @@ func TestPrefixPrefillRejectsUnsupportedProvidersWithoutSending(t *testing.T) {
 		preset := presetAt(t, "deepseek", server.srv.URL)
 		preset.API = api
 		client := &Client{Backend: NewOpenAI(preset, "test-key", server.srv.Client())}
-		if client.CanPrefillPrefix() || client.CleanupMode() != CleanupChunks {
+		if client.CanPrefillPrefix() || client.CleanupMode() != CleanupSpeculative {
 			t.Fatalf("DeepSeek API %q advertised unsupported zero-output prefill", api)
 		}
 		_, err := client.PrefillPrefix(context.Background(), Request{Messages: msgs("text")})

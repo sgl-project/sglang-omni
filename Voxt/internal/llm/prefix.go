@@ -16,9 +16,6 @@ func (o *OpenAI) CleanupMode() CleanupMode {
 	if o.CanPrefillPrefix() {
 		return CleanupPrefill
 	}
-	if o.preset.ID == "deepseek" {
-		return CleanupChunks
-	}
 	return CleanupSpeculative
 }
 

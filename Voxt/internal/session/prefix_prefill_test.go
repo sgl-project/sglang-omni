@@ -6,7 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sgl-project/sglang-omni/Voxt/internal/compose"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/llm"
 )
 
@@ -53,40 +52,6 @@ func waitPrefixCall(t *testing.T, model *prefixLLM) *prefixCall {
 	case <-time.After(3 * time.Second):
 		t.Fatal("no prefix-only request")
 		return nil
-	}
-}
-
-// Confirmed chunks each generate once. Pause guesses never generate, and
-// Final reuses the three completed chunks and asks only for its tail.
-func TestConfirmedChunksAvoidSpeculativeGenerations(t *testing.T) {
-	fixture := newEarlyFixture(t)
-	model := &cleanupPolicyLLM{fakeLLM: &fakeLLM{texts: []string{"整理一。", "整理二。", "整理三。", "整理四。"}}, mode: llm.CleanupChunks}
-	provider := &fakeStreamer{final: fixture.full, pieces: fixture.stable, partials: []string{"a provisional guess"}}
-	provider.supportsEarlyPieces = true
-	h := newHeadSession(t, provider, model, nil)
-	h.id = h.start()
-	waitEarly(t, model.fakeLLM, 3)
-	run := sessionRun(t, h.harness)
-	if run.head.enabled.Load() || newLivePolish(run) != nil {
-		t.Fatal("chunk-only backend started speculative cleanup")
-	}
-	provider.mu.Lock()
-	early := provider.earlyPieces
-	provider.mu.Unlock()
-	if !early {
-		t.Fatal("confirmed chunks were not requested at ASR Open")
-	}
-	h.sent(10)
-	h.m.Stop(h.id)
-	end := h.rec.wait(t)
-	requests := model.requests()
-	if end.State != Done || end.Result != "整理一。整理二。整理三。整理四。" || len(requests) != 4 {
-		t.Fatalf("end=%+v requests=%d", end, len(requests))
-	}
-	for index, request := range requests {
-		if request.Messages[len(request.Messages)-1].Content != compose.UserMessage(fixture.segs[index]) || request.Messages[0] != requests[0].Messages[0] {
-			t.Fatalf("chunk %d lost its input or shared system prefix", index)
-		}
 	}
 }
 

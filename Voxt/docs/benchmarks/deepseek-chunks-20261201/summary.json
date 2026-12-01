@@ -1,0 +1,115 @@
+{
+  "source_commits": {
+    "baseline_sha": "f1b67b297e08d879fd94cfb753bc95df3b677d95",
+    "candidate_sha": "0922e61e2a06f8310c8b2d2bfdc05bdca288da15",
+    "design": "4 cases x ABBA, two paired comparisons per case; all valid runs retained",
+    "api": "https://api.deepseek.com/v1/chat/completions",
+    "model": "deepseek-flash",
+    "thinking": "disabled",
+    "output_limit": 512,
+    "temperature": "provider default, identical on both arms",
+    "fixed_asr_final_delay_ms": 800,
+    "real_audio_asr_gpu": false,
+    "fixture_sha256": "270cd7931324bc72a34ce395c0fd6f3887ddf53b19330e9bb6e7a33d195ab800",
+    "harness_sha256": "2f43e721ed728f6cb2d4689b35d63cf0faa1414f5d1c848b99cd940fadf29398",
+    "binaries": {
+      "baseline": "b4e0881b11c712a82e2519d69a02aa1fdafda73b1db52c57683acdec3ef92a3b",
+      "candidate": "ac466b0623c50145cbe0363993d3de2f750ee21732ee73d509aea99dba611410"
+    },
+    "hardware": "macOS-26.6.2-arm64-arm-64bit-Mach-O",
+    "go": "go version go1.27.4 darwin/arm64",
+    "order": [
+      "short_zh-1-baseline",
+      "short_zh-2-candidate",
+      "short_zh-3-candidate",
+      "short_zh-4-baseline",
+      "short_en-1-baseline",
+      "short_en-2-candidate",
+      "short_en-3-candidate",
+      "short_en-4-baseline",
+      "long_technical-1-baseline",
+      "long_technical-2-candidate",
+      "long_technical-3-candidate",
+      "long_technical-4-baseline",
+      "cross_chunk_correction-1-baseline",
+      "cross_chunk_correction-2-candidate",
+      "cross_chunk_correction-3-candidate",
+      "cross_chunk_correction-4-baseline"
+    ]
+  },
+  "pricing_source": "https://api-docs.deepseek.com/quick_start/pricing/",
+  "cost_unit": "USD list-price estimate from provider-reported usage; not account invoice",
+  "case_summary": [
+    {
+      "case": "short_zh",
+      "pairs": 2,
+      "baseline_median_stop_ms": 802.587896,
+      "candidate_median_stop_ms": 1763.032396,
+      "baseline_mean_cost_usd": 0.000124962,
+      "candidate_mean_cost_usd": 4.4454e-05,
+      "baseline_requests": 6,
+      "candidate_requests": 2,
+      "unreported_usage_calls": 0
+    },
+    {
+      "case": "short_en",
+      "pairs": 2,
+      "baseline_median_stop_ms": 802.246396,
+      "candidate_median_stop_ms": 1634.224042,
+      "baseline_mean_cost_usd": 6.565799999999999e-05,
+      "candidate_mean_cost_usd": 3.365399999999999e-05,
+      "baseline_requests": 4,
+      "candidate_requests": 2,
+      "unreported_usage_calls": 0
+    },
+    {
+      "case": "long_technical",
+      "pairs": 2,
+      "baseline_median_stop_ms": 802.6427085,
+      "candidate_median_stop_ms": 1691.2678335,
+      "baseline_mean_cost_usd": 0.000384438,
+      "candidate_mean_cost_usd": 0.000196062,
+      "baseline_requests": 10,
+      "candidate_requests": 6,
+      "unreported_usage_calls": 0
+    },
+    {
+      "case": "cross_chunk_correction",
+      "pairs": 2,
+      "baseline_median_stop_ms": 803.333979,
+      "candidate_median_stop_ms": 1521.6773125,
+      "baseline_mean_cost_usd": 0.00034588800000000003,
+      "candidate_mean_cost_usd": 0.000181062,
+      "baseline_requests": 10,
+      "candidate_requests": 6,
+      "unreported_usage_calls": 0
+    }
+  ],
+  "aggregate": {
+    "baseline": {
+      "sessions": 8,
+      "median_stop_to_result_ms": 802.587896,
+      "request_count": 30,
+      "prompt_tokens": 29758,
+      "cached_tokens": 24064,
+      "miss_tokens": 5694,
+      "output_tokens": 1526,
+      "unreported_usage_calls": 0,
+      "length_finishes": 0,
+      "reported_cost_usd": 0.001841892
+    },
+    "candidate": {
+      "sessions": 8,
+      "median_stop_to_result_ms": 1671.296167,
+      "request_count": 16,
+      "prompt_tokens": 15628,
+      "cached_tokens": 12288,
+      "miss_tokens": 3340,
+      "output_tokens": 621,
+      "unreported_usage_calls": 0,
+      "length_finishes": 0,
+      "reported_cost_usd": 0.000910464
+    }
+  },
+  "evidence_sha256": "555503fe52c2b9f8b33366100090c24a2578440fb26cff93c36866a5e39247d8"
+}

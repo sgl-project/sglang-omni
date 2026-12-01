@@ -6,7 +6,7 @@ keep their existing request paths.
 
 | Setup | Work during recording | Work after authoritative ASR |
 | --- | --- | --- |
-| DeepSeek | Generate cleanup only for confirmed ASR chunks. Each request uses the same instruction prefix. | Reuse compatible chunk answers and clean the remaining tail. |
+| DeepSeek | Existing speculative cleanup and confirmed-chunk policy. | Existing answer adoption and fallback. |
 | Remote SGLang | Every three seconds, consider the cumulative text for zero-output prefill. | Cancel optional prefill and generate from authoritative text. |
 | Other services | Existing speculative cleanup policy. | Existing answer adoption and fallback. |
 
@@ -21,9 +21,14 @@ tokens. At most 20 requests are attempted per recording, each bounded to ten
 seconds. A rejection stops warming without retrying or generating a fallback.
 Normal generation settings and expert JSON cannot overwrite the zero budget.
 
+The proposed DeepSeek switch to confirmed chunks was withdrawn after a
+[real-API pilot](benchmarks/deepseek-chunks-20261201/README.md): token fees fell
+but stop-to-result latency increased in all eight paired comparisons. This
+change therefore preserves DeepSeek's existing cleanup behavior.
+
 ## What the APIs support
 
-As checked on November 30, 2026, DeepSeek's public
+As checked on December 1, 2026, DeepSeek's public
 [Chat Completions API](https://api-docs.deepseek.com/api/create-chat-completion/)
 requires `max_tokens >= 1`. Its [automatic context
 cache](https://api-docs.deepseek.com/guides/kv_cache/) is best effort and can
@@ -67,5 +72,7 @@ cross-chunk corrections, a large glossary, short dictation, mixed languages
 and cancelled sessions. Compare prefill intervals such as two, three and five
 seconds; three seconds is an initial scheduling choice, not a measured optimum.
 Chunk-only cleanup can lose later context and can be slower for short inputs
-than a speculative answer that happens to match. No real-endpoint cost,
-latency or semantic-quality improvement has been established by this change.
+than a speculative answer that happens to match. The DeepSeek pilot uses real
+LLM calls with controlled ASR replay, not microphone, ASR/GPU or native insertion
+performance. No deployed SGLang
+cache-retention or speed improvement has been established by this change.

@@ -129,7 +129,7 @@ func (r *run) startHead() {
 	}
 	service := r.svc.LLMInfo.ID
 	if r.req.Kind != store.KindTranscribe || r.settings.Features.Transcribe.CleanAfterStop || r.shot != nil || len(r.req.Images) > 0 ||
-		!r.svc.LLMInfo.Remote || r.svc.LLM == nil || !r.transcribeCleanup() || r.m.resting(service) || r.cleanupMode() == llm.CleanupChunks {
+		!r.svc.LLMInfo.Remote || r.svc.LLM == nil || !r.transcribeCleanup() || r.m.resting(service) {
 		return
 	}
 	r.head.service = service
