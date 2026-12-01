@@ -78,11 +78,19 @@ def test_prefill_graphs_resolve_the_talker_decoder():
 
 
 @pytest.mark.parametrize(
-    ("server_args_overrides", "is_cuda", "backend", "operator_selected"),
+    (
+        "server_args_overrides",
+        "is_cuda",
+        "session_mode",
+        "backend",
+        "operator_selected",
+    ),
     [
-        ({}, True, "breakable", False),
-        ({"cuda_graph_backend_prefill": "disabled"}, True, "disabled", True),
-        ({}, False, "disabled", False),
+        ({}, True, False, "breakable", False),
+        ({}, True, True, "breakable", False),
+        ({"cuda_graph_backend_prefill": "disabled"}, True, False, "disabled", True),
+        ({"cuda_graph_backend_prefill": "disabled"}, True, True, "disabled", True),
+        ({}, False, False, "disabled", False),
     ],
 )
 @pytest.mark.parametrize("async_override", [None, False, True])
@@ -90,6 +98,7 @@ def test_talker_stage_defaults_breakable_prefill_graphs_on_nvidia(
     monkeypatch: pytest.MonkeyPatch,
     server_args_overrides: dict[str, object],
     is_cuda: bool,
+    session_mode: bool,
     backend: str,
     operator_selected: bool,
     async_override: bool | None,
@@ -124,14 +133,21 @@ def test_talker_stage_defaults_breakable_prefill_graphs_on_nvidia(
     stages.create_sglang_talker_executor_from_config(
         "model",
         server_args_overrides=server_args_overrides,
+        session_mode=session_mode,
         **({} if async_override is None else {"enable_async_decode": async_override}),
     )
 
     assert built["cuda_graph_backend_prefill"] == backend
-    assert (
-        max(built["cuda_graph_bs_prefill"])
-        == stages.TALKER_PREFILL_CUDA_GRAPH_MAX_TOKENS
-    )
+    if session_mode:
+        assert (
+            max(built["cuda_graph_bs_prefill"])
+            == stages.DUPLEX_PREFILL_CUDA_GRAPH_MAX_TOKENS
+        )
+    else:
+        assert (
+            max(built["cuda_graph_bs_prefill"])
+            == stages.TALKER_PREFILL_CUDA_GRAPH_MAX_TOKENS
+        )
     assert built["scheduler"]["operator_selected_prefill_backend"] is operator_selected
     assert built["scheduler"]["enable_async_decode"] is (
         True if async_override is None else async_override
