@@ -21,6 +21,17 @@ final class SelectionReadTests: XCTestCase {
         XCTAssertTrue(SelectionRead.hasText("图"))
     }
 
+    func testReadsFrontAppPastOwnCard() {
+        let own: [Int32] = [501, 500]
+        // A Rewrite card still open holds the focus; Notes (812) is in front.
+        XCTAssertTrue(SelectionRead.readsFrontApp(focusOwner: 501, front: 812, own: own))
+        XCTAssertTrue(SelectionRead.readsFrontApp(focusOwner: 500, front: 812, own: own), "the helper's own process counts too")
+        XCTAssertFalse(SelectionRead.readsFrontApp(focusOwner: 812, front: 812, own: own), "the app in front has the focus: read it")
+        XCTAssertFalse(SelectionRead.readsFrontApp(focusOwner: 930, front: 812, own: own), "another app's panel (Raycast) keeps its focus")
+        XCTAssertFalse(SelectionRead.readsFrontApp(focusOwner: 501, front: 501, own: own), "Voxt itself in front: its own field is the target")
+        XCTAssertFalse(SelectionRead.readsFrontApp(focusOwner: 501, front: 0, own: own), "no app in front: nothing else to read")
+    }
+
     func testEndsAtCaret() {
         let caret = TextRange(location: 12, length: 0)
         XCTAssertTrue(SelectionRead.endsAtCaret(range: caret, editable: true, blankSelection: false), "a caret in a text field: nothing selected")
