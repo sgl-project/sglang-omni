@@ -99,7 +99,7 @@ final class TextIO: @unchecked Sendable {
 
     func selection(_ p: SelectionParams) async throws -> SelectionResult {
         try requireTrust()
-        let pid = await front.current().pid
+        let pid = SelectionRead.app(asked: p.pid, front: await front.current().pid)
         let world = SelectionWorld(
             read: { await self.readSelectionOnce(pid: pid) },
             now: { monotonicMs() },

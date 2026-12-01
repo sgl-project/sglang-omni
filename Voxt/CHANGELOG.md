@@ -21,7 +21,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **The microphone starts sooner from the second recording on, and stays off in between**: after a recording stops, Voxt keeps its audio engine built and prepared, without opening the microphone, so the next recording on the same input gives its first sound in about 0.28 s instead of 0.4 s. The microphone and its indicator are off between recordings, as before.
 
 ### Fixed
-- **Rewrite reads your selection while an earlier Rewrite card is still open**: after you went back to Notes and selected text, Rewrite often started with no selection, because it read the open card's empty input box instead.
+- **Rewrite reads your selection while an earlier Rewrite card is still open**: after you went back to Notes and selected text, Rewrite often started with no selection, because it read the open card's empty input box instead. It also read that box when the card came to the front before the read: Rewrite now reads the app where you pressed the shortcut.
 - **No session number on the recording bar for Transcribe or Translate with their card off** (Wall 147, Wall 159): those runs only type into the app, so they no longer show "Session 2" or title the session.
 - **Transcribe in another app leaves the Rewrite card open** (Wall 158): the card closed when it had no answer yet. A session whose card was a transcription also lost its card and title after a restart.
 - **Typing c or r in other apps works while an answer card is open** (#4798): the card's c (copy) and r (replace) keys now work only with the pointer over the card.

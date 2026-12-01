@@ -42,6 +42,7 @@ func (r *run) readSelection(listened <-chan struct{}) string {
 		CaretSettleMS:  intp(selectionSettleMS),
 		CaretPollMS:    intp(selectionPollMS),
 		ModifierWaitMS: intp(selectionModifierWaitMS),
+		PID:            r.req.Target.PID,
 	}
 	if r.req.Kind == store.KindRewrite {
 		timeout, params.CopyTimeoutMS = cfg.RewriteReadTimeout, rewriteCopyMS
