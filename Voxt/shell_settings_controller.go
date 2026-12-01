@@ -96,7 +96,8 @@ func (a *app) settingsChanged(old, new settings.Settings) {
 		a.applyLocale()
 	}
 	if !slices.Equal(old.Features.Hidden, new.Features.Hidden) {
-		a.buildMenu() // the menus follow the hidden features
+		a.buildMenu()   // the menus follow the hidden features
+		a.overlaySync() // the open card and box drop a now-hidden feature's shortcut
 	}
 	if old.General.MenuBar != new.General.MenuBar {
 		a.applyTray() // tray.go
@@ -118,6 +119,9 @@ func (a *app) settingsChanged(old, new settings.Settings) {
 	if !reflect.DeepEqual(old.Features, new.Features) {
 		a.syncHotkeys()   // session_hotkeys.go
 		a.buildTrayMenu() // the shortcuts it shows
+		if !reflect.DeepEqual(old.Features.Rewrite.Hotkeys, new.Features.Rewrite.Hotkeys) {
+			a.overlaySync() // the open Rewrite card follows the edited shortcut
+		}
 	}
 	if !slices.Equal(old.Audio.Devices, new.Audio.Devices) {
 		a.buildTrayMenu() // the microphone it checks
