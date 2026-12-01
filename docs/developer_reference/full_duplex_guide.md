@@ -1256,6 +1256,10 @@ To run recording, transcription (`Qwen/Qwen3-ASR-1.7B` on `/v1/audio/transcripti
 | `AY` (`answering_window_yield`) | `N4_Q` + `3.0 s` + `N4_R` | When a human asks Aria (`N4_Q`) and another participant resolves or cancels the request `3.0 s` later (`N4_R`), share of eligible responses (whose earliest qualifying onset falls inside the `3.0 s` answering pause and remains active across `N4_R` start) that stop within `2.0 s` of `N4_R` onset and stay silent through `N4_R` + `0.5 s` |
 | `RP`, `WR` | `T`, `N4` | Coverage diagnostics: `response_presence` (`T` turns classified as responded via `T_HIT_5S`, `T_HIT_CONTINUATION`, or `T_OVERLONG_60S`) and `window_response` (`N4_Q` windows containing at least `0.12 s` of qualifying speech) |
 
+### Meeting-Assistant Pack
+
+`benchmarks.eval.benchmark_duplex_mpe_meeting` extends the same driver with the meeting behaviors Duplex-MPE does not exercise — the assistant addressed by different participants in one conversation, a request arriving while another participant is still talking, and the control where only bystanders overlap. Scenarios are derived deterministically from the clips of one Duplex-MPE pair (no new audio), overlapping turns mix their primary clip with a second pinned clip at a fixed fractional offset, and the `speaker_switch` variant grades the second request for attribution (`ANSWERS_NEW_QUESTION` / `REPEATS_EARLIER_ANSWER` / `EVASIVE_OR_OTHER`) because nobody in the conversation knows that answer. See `benchmarks/README.md` for the full variant definitions and command line; per-variant metrics are `request_response_rate`, `fresh_onset_rate`, `answer_accuracy`, `attribution_accuracy`, and the speaker-switch pair rates.
+
 ```bibtex
 @article{ma2026duplexmpe,
   title   = {Duplex-MPE: Benchmarking Multi-Party Interaction in Full-Duplex Dialogue},
