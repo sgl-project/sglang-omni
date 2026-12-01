@@ -21,6 +21,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **The microphone starts sooner from the second recording on, and stays off in between**: after a recording stops, Voxt keeps its audio engine built and prepared, without opening the microphone, so the next recording on the same input gives its first sound in about 0.28 s instead of 0.4 s. The microphone and its indicator are off between recordings, as before.
 
 ### Fixed
+- **Switch models when one fails tries every other model, in an order you set** (Wall 132, Wall 120): when the first fallback model failed too, Voxt gave up and inserted the recognised text. It now goes on down the list until a model answers. With the switch on, the Language models page lists the models in the order Voxt tries them, with buttons to move each up or down.
 - **A session whose card you closed shows its conversation again** (Wall 164): after Esc or Insert, switching back to the session, or restarting Voxt, showed only its title.
 - **Snippets fit the sentence they land in** (Wall 162): a two-line address said inside a sentence came out with its line break in the middle. Transcribe now cleans the text up once more with the snippet in place; the snippet's words stay as saved.
 - **Rewrite reads your selection while an earlier Rewrite card is still open**: after you went back to Notes and selected text, Rewrite often started with no selection, because it read the open card's empty input box instead. It also read that box when the card came to the front before the read: Rewrite now reads the app where you pressed the shortcut. Continue in another app reads that app's selection too, without moving the answer card there.
@@ -52,6 +53,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **从第二次录音起麦克风启动更快，两次录音之间仍然关着**：录音停止后，Voxt 把录音引擎建好、准备好，但不打开麦克风；同一个输入的下一次录音约 0.28 秒出声，以前约 0.4 秒。两次录音之间麦克风和它的指示灯照旧是关的。
 
 #### 修复
+- **模型出错时依次换用其他模型，顺序可以自己排**（许愿墙 132、许愿墙 120）：以前第一个备用模型也出错时，Voxt 就放弃，直接插入识别出的文字；现在会沿着列表一直换，直到有模型回应。打开这个开关后，语言模型页会按尝试顺序列出模型，每个都有上移、下移按钮。
 - **关掉卡片的会话切回来又能看到对话**（许愿墙 164）：按 Esc 或插入后，切回这个会话或重启 Voxt，只剩标题。
 - **片段和所在的句子衔接好**（许愿墙 162）：在一句话里说出两行的地址，换行会留在句子中间。现在转录会带着片段再整理一次，片段里的字不变。
 - **之前的改写卡片还开着时，也能读到当前 App 的选区**：回到 Notes 选中文字后，改写常因读到卡片里的空输入框而没有选区；现在改写读取按下快捷键的 App。在别的 App 点“继续”也会读那个 App 的选区，不再读卡片原 App 的选区，回答卡仍保留在原 App 的会话里。

@@ -200,3 +200,37 @@ func TestRewriteKeepsTagsTheTypedTextNames(t *testing.T) {
 		t.Fatalf("end %s %q %+v", end.State, end.Result, end.Problem)
 	}
 }
+
+// TestFallbackChain: when the fallback fails too, the session asks the
+// next model NextFallback opens, until one answers (#4862).
+func TestFallbackChain(t *testing.T) {
+	boom := errors.New("503 overloaded")
+	main, fallback, third := &fakeLLM{err: boom}, &fakeLLM{err: boom}, &fakeLLM{text: "早安"}
+	opened := 0
+	h := newHarness(t, &fakeFile{text: "x"}, main, func(c *Config, _ *settings.Settings) {
+		c.Select = &fakeSelector{text: "Good morning"}
+		resolve := c.Resolve
+		c.Resolve = func(ctx context.Context, kind Kind, s settings.Settings, speech bool) (Services, error) {
+			svc, err := resolve(ctx, kind, s, speech)
+			svc.NextFallback = func() (LLM, Model) {
+				opened++
+				if opened > 1 {
+					return nil, Model{}
+				}
+				return third, Model{ID: "lmstudio", Name: "LM Studio", Model: "qwen3"}
+			}
+			return svc, err
+		}
+	})
+	h.fallback = fallback
+	if _, err := h.m.Start(StartRequest{Kind: store.KindTranslate, Target: slack}); err != nil {
+		t.Fatal(err)
+	}
+	end := h.rec.wait(t)
+	if end.State != Done || end.Result != "早安" || end.LLM.ID != "lmstudio" {
+		t.Errorf("end %s %q by %q, want Done %q by lmstudio (problem %+v)", end.State, end.Result, end.LLM.ID, "早安", end.Problem)
+	}
+	if a, b, c := len(main.requests()), len(fallback.requests()), len(third.requests()); a != 1 || b != 1 || c != 1 {
+		t.Errorf("requests %d, %d, %d; want 1 each", a, b, c)
+	}
+}

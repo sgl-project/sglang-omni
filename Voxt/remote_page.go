@@ -6,6 +6,7 @@ package main
 // actions, local widget state and the UI kit.
 
 import (
+	"fmt"
 	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/icons"
@@ -25,11 +26,12 @@ func remoteSettingsView(c *ui.Context, state *remoteViewState, actions remoteAct
 	caption(c, i18n.T("Voxt sends the language model the recognised or selected text, never your audio."))
 	llmWaitView(c, &state.Wait, actions, local.wait)
 	on := state.Switch
-	settingRow(c, "llm-switch", i18n.T("Switch models when one fails"), i18n.T("When a feature's language model does not answer, Voxt asks the next language model you set up in this page's order, once, even one you chose for another feature. Translate asks its own fallback model first. The fallback provider, including an external API, receives the same request. A used-up plan does not switch."), func() {
+	settingRow(c, "llm-switch", i18n.T("Switch models when one fails"), i18n.T("When a feature's language model fails or does not answer, Voxt asks the other language models in the order below, one after another, until one answers. Translate asks its own fallback model first. Each model asked, an external API too, receives the same request. A used-up plan does not switch."), func() {
 		if ui.Switch(c.Key("llm-switch-switch"), &on).Label(i18n.T("Switch models when one fails")).Changed() {
 			actions.setLLMSwitch(on)
 		}
 	})
+	llmOrderList(c, state.Order, actions)
 	remoteProviderCards(c, &state.Cards, actions, width)
 	if ui.Button(c.Key("remote-debug"), i18n.T("Try prompts on a model…")).AlignSelf(ui.Start).Clicked() {
 		actions.openLLMDebug()
@@ -193,4 +195,27 @@ func remoteTestStatus(c *ui.Context, state remoteTestViewState, long bool) {
 		statusMark(c, icons.CloseCircle, colors.Danger, text).Shrink(1).Tooltip(tooltip)
 		infoTip(c, tooltip).Shrink(0)
 	}
+}
+
+// llmOrderList lists the language models in the order Switch models when
+// one fails tries them, each with buttons to move it up or down.
+func llmOrderList(c *ui.Context, rows []remoteOrderRow, actions remoteWaitActions) {
+	if len(rows) == 0 {
+		return
+	}
+	t := c.Theme()
+	caption(c, i18n.T("Order to try, from first to last:"))
+	ui.Column(c.Key("llm-order")).Gap(px(t, sp1)).Children(func() {
+		for i, row := range rows {
+			ui.Row(c.Key("llm-order-" + row.ID)).Gap(px(t, sp2)).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, fmt.Sprintf("%d. %s", i+1, row.Name)).Grow(1)
+				if row.Up && iconButton(c.Key("llm-order-up-"+row.ID), icons.AltArrowUp, i18n.T("Move %s up", row.Name)).Clicked() {
+					actions.moveLLM(row.ID, -1)
+				}
+				if row.Down && iconButton(c.Key("llm-order-down-"+row.ID), icons.AltArrowDown, i18n.T("Move %s down", row.Name)).Clicked() {
+					actions.moveLLM(row.ID, 1)
+				}
+			})
+		}
+	})
 }

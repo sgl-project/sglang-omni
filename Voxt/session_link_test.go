@@ -9,6 +9,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/llm"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
@@ -396,5 +397,58 @@ func TestReturnFinishPlanScope(t *testing.T) {
 				t.Errorf("paste last on Return stops %v, want %v: %+v", stopped, tc.want, d)
 			}
 		})
+	}
+}
+
+// TestResolverSwitchOrder: Switch models when one fails tries the models
+// in Models.LLMOrder first, then the rest in their own order, and opens
+// each only when the one before it has failed.
+func TestResolverSwitchOrder(t *testing.T) {
+	models := []local.Model{{Kind: local.LLM, ID: "deepseek"}, {Kind: local.LLM, ID: "openai"}, {Kind: local.LLM, ID: "ollama"}, {Kind: local.LLM, ID: "lmstudio"}}
+	s := settings.Defaults()
+	s.Models.LLMSwitch = true
+	s.Models.LLMOrder = []string{"lmstudio", "ollama"}
+	s.Features.Rewrite.LLM = "deepseek"
+	svc, err := resolver(llmShelf{models: models, broken: "ollama"})(context.Background(), store.KindRewrite, s, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := []string{svc.LLMInfo.ID, svc.FallbackInfo.ID}
+	for svc.NextFallback != nil {
+		llm, info := svc.NextFallback()
+		if llm == nil {
+			break
+		}
+		got = append(got, info.ID)
+	}
+	if want := []string{"deepseek", "lmstudio", "openai"}; !slices.Equal(got, want) {
+		t.Errorf("tried %v, want %v (ollama does not open)", got, want)
+	}
+}
+
+func TestMovedOrder(t *testing.T) {
+	models := []local.Model{{ID: "a"}, {ID: "b"}, {ID: "c"}}
+	for _, tc := range []struct {
+		order []string
+		id    string
+		by    int
+		want  []string
+	}{
+		{nil, "c", -1, []string{"a", "c", "b"}},
+		{[]string{"c"}, "a", 1, []string{"c", "b", "a"}},
+		{nil, "a", -1, nil},
+		{nil, "c", 1, nil},
+		{nil, "gone", 1, nil},
+	} {
+		if got := movedOrder(models, tc.order, tc.id, tc.by); !slices.Equal(got, tc.want) {
+			t.Errorf("move %s by %d in %v: %v, want %v", tc.id, tc.by, tc.order, got, tc.want)
+		}
+	}
+	state := buildRemotePageViewState(i18n.NewTranslator("en"), remotePageStateInput{Switch: true, Models: models, Order: []string{"b"}})
+	if len(state.Order) != 3 || state.Order[0].ID != "b" || state.Order[0].Up || !state.Order[0].Down || state.Order[2].Down {
+		t.Errorf("order rows %+v", state.Order)
+	}
+	if off := buildRemotePageViewState(i18n.NewTranslator("en"), remotePageStateInput{Models: models}); off.Order != nil {
+		t.Errorf("rows with the switch off: %+v", off.Order)
 	}
 }

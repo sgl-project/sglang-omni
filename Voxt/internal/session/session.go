@@ -318,10 +318,13 @@ type Services struct {
 	LLM     LLM
 	LLMInfo Model
 	// Fallback is Translate's fallback model, or with the Language models
-	// page's switch another language model, asked once when LLM fails;
-	// nil: none.
+	// page's switch another language model, asked when LLM fails; nil:
+	// none.
 	Fallback     LLM
 	FallbackInfo Model
+	// NextFallback opens the model after Fallback, for when Fallback fails
+	// too; a nil LLM: none is left. nil: Fallback is the last.
+	NextFallback func() (LLM, Model)
 	// VAD is the voice activity model (Silero) that finds the speech in
 	// the recording; nil: the energy detector of internal/vad does, as it
 	// does when the model fails (vad_model.go).

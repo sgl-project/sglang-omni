@@ -54,14 +54,26 @@ type remoteViewState struct {
 	BackBar *remoteBackBarViewState `json:"back_bar,omitempty"`
 	Wait    remoteWaitViewState     `json:"wait"`
 	Switch  bool                    `json:"switch,omitempty"`
+	Order   []remoteOrderRow        `json:"order,omitempty"`
 	Cards   remoteCardsViewState    `json:"cards"`
 	Dialog  *remoteDialogViewState  `json:"dialog,omitempty"`
+}
+
+// remoteOrderRow is a language model in the order Switch models when one
+// fails tries them, and whether it can move up or down.
+type remoteOrderRow struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	Up   bool   `json:"up,omitempty"`
+	Down bool   `json:"down,omitempty"`
 }
 
 type remotePageStateInput struct {
 	BackBarText string
 	Wait        remoteWaitStateInput
 	Switch      bool
+	Models      []local.Model // the language models set up, for Order
+	Order       []string      // settings' Models.LLMOrder
 	Cards       remoteCardsStateInput
 	Dialog      *remoteDialogStateInput
 }
@@ -132,6 +144,11 @@ func buildRemotePageViewState(translator *i18n.Translator, input remotePageState
 	}
 	if input.BackBarText != "" {
 		state.BackBar = &remoteBackBarViewState{Text: input.BackBarText}
+	}
+	if models := orderedModels(input.Models, input.Order); input.Switch && len(models) > 1 {
+		for i, m := range models {
+			state.Order = append(state.Order, remoteOrderRow{ID: m.ID, Name: m.Name, Up: i > 0, Down: i < len(models)-1})
+		}
 	}
 	if input.Dialog != nil {
 		dialog := buildRemoteDialogViewState(translator, *input.Dialog)

@@ -10,6 +10,7 @@ type remoteCardsActions interface {
 type remoteWaitActions interface {
 	chooseLLMWait(value string)
 	setLLMSwitch(on bool)
+	moveLLM(id string, by int)
 }
 
 type remoteDialogActions interface {
