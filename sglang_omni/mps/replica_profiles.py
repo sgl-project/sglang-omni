@@ -14,16 +14,11 @@ from pydantic import ValidationError
 from sglang_omni.config.patch import ConfigPatch
 from sglang_omni.config.path import ConfigPath
 from sglang_omni.config.placement import build_stage_placement_plan
-from sglang_omni.config.runtime import (
-    resolve_stage_factory_kwargs,
-    resolve_stage_typed_kwargs,
-)
 from sglang_omni.config.schema import PipelineConfig, StageConfig, stage_process_name
 from sglang_omni.config.topology import (
     build_process_topology_plan,
     compile_logical_processes,
 )
-from sglang_omni.mps.decision import explicit_cuda_gpu_ids
 from sglang_omni.mps.manager import MpsControlClient, MpsManager
 from sglang_omni.mps.runtime import (
     UNSUPPORTED_PROCESS_ENV,
@@ -554,27 +549,6 @@ def decide_replica_profile(
         )
     else:
         pass
-    explicit_cuda_ordinals = sorted(
-        {
-            ordinal
-            for stage in profiled.stages
-            if stage_process_name(stage) in gpu_process_names
-            for stage_kwargs in (
-                resolve_stage_factory_kwargs(stage, profiled),
-                resolve_stage_typed_kwargs(stage),
-            )
-            for ordinal in explicit_cuda_gpu_ids(stage_kwargs)
-        }
-        - {0}
-    )
-    if explicit_cuda_ordinals:
-        return not_applied(
-            config,
-            f"a process on GPU {gpu_id} names CUDA ordinal(s) {explicit_cuda_ordinals}, "
-            "and under MPS each process sees its GPU as cuda:0",
-        )
-    else:
-        pass
     # note (Yuanfan Chen): a serve killed with SIGKILL leaves owner leases no join accepts; probe the state the same way the launch would join it.
     state_paths = MpsGpuPaths(
         state_root=default_state_root([device.gpu_uuid]), gpu_uuid=device.gpu_uuid
@@ -640,7 +614,6 @@ def decide_replica_profile(
         placement_plan = build_stage_placement_plan(
             launch_config,
             stages_cfg=launch_stages,
-            apply_policy=False,
             replica_instances=replica_topology.replicas,
         )
         build_process_topology_plan(

@@ -14,7 +14,7 @@ from sglang_omni.cli.config import resolve_sources
 from sglang_omni.cli.serve import apply_engine_writes, patches_from_broadcast_flags
 from sglang_omni.config.manager import ConfigManager
 from sglang_omni.config.patch import ConfigPatch
-from sglang_omni.config.placement import build_stage_placement_plan
+from sglang_omni.config.placement import StagePlacementPlan, build_stage_placement_plan
 from sglang_omni.config.resolver import diff_configs
 from sglang_omni.config.schema import PipelineConfig
 from sglang_omni.config.sources import patches_from_dotted_cli
@@ -46,6 +46,23 @@ MIB = 1 << 20
 WHISPER = "openai/whisper-large-v3"
 MOSS_TD = "OpenMOSS-Team/MOSS-Transcribe-Diarize"
 NEMOTRON = "nvidia/nemotron-3.5-asr-streaming-0.6b"
+
+
+class OneInstancePerStage:
+    """A placement policy that places each stage once and refuses replica instances."""
+
+    def validate(self, config: PipelineConfig, plan: StagePlacementPlan) -> None:
+        replicated = sorted(
+            name
+            for name, instances in plan.replica_instances.items()
+            if len(instances) > 1
+        )
+        if replicated:
+            raise ValueError(
+                f"this policy places each stage once, not replicas of {replicated}"
+            )
+        else:
+            pass
 
 
 class FakeMpsClient:
@@ -535,12 +552,6 @@ def test_byte_reserves_count_toward_the_memory_the_replicas_need(mps_host) -> No
     [
         (
             WHISPER,
-            ["--asr.gpu", "1", "--asr.factory.device", "cuda:1"],
-            "a process on GPU 1 names CUDA ordinal(s) [1], "
-            "and under MPS each process sees its GPU as cuda:0",
-        ),
-        (
-            WHISPER,
             ["--placement.max_total_gpu_memory_fraction_per_gpu", "0.4"],
             "the launch would refuse the profiled config: "
             "GPU 0 total_gpu_memory_fraction=0.481 exceeds placement limit 0.400",
@@ -557,16 +568,22 @@ def test_byte_reserves_count_toward_the_memory_the_replicas_need(mps_host) -> No
             "stateful_decode requires a dedicated TP1 vocoder process, "
             "single replicas, and fixed routing",
         ),
+        (
+            WHISPER,
+            ["--placement_policy", f"{__name__}.OneInstancePerStage"],
+            "the launch would refuse the profiled config: "
+            "this policy places each stage once, not replicas of ['asr']",
+        ),
     ],
 )
 def test_config_the_launch_would_refuse_with_the_profile_keeps_serving_as_it_is(
     mps_host, model_path, argv, reason
 ) -> None:
-    """Each of these configs launches as it is, and fails MPS planning, the placement limit or Drama 3's validation once replicated."""
+    """Each of these configs launches as it is, and fails the placement limit, Drama 3's validation or the placement policy once replicated."""
     manager = ConfigManager(model_default(profile_for(model_path)))
     config = manager.merge_config(manager.parse_extra_args(argv))
     _, stages = compile_logical_processes(config)
-    build_stage_placement_plan(config, stages_cfg=stages, apply_policy=False)
+    build_stage_placement_plan(config, stages_cfg=stages)
 
     decision = decide_replica_profile(
         config,
