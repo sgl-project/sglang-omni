@@ -5,6 +5,8 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 ## [Unreleased]
 
 ### Added
+- **Profile long recordings on a Mac**: an opt-in test harness measures meeting import or plain subtitles with local speech models, optional transcript correction and summaries, per-stage and per-request timings, draft acceptance counters, text accuracy hashes, process and system resources, Go profiles, native logs and Instruments signposts. A loop copies the input, hard-links models, runs three isolated processes per configuration and keeps the raw results and median without touching Voxt's data. A separate overlap experiment compares one-shot, serial, and recording-overlapped scheduling for dictation and meetings with real ASR and an explicitly simulated, deterministic language model. The matrix also has a dedicated `diarize_chunk_seconds` knob for MTD request caps, independent of mic ASR chunks and the production default.
+- **Import a recording as a meeting**: Import recording… on the Meetings page turns an audio file, or the sound of a video (m4a, mp3, wav, aiff, caf, mp4, mov), into a meeting. MOSS-Transcribe-Diarize transcribes the whole file and labels every voice Speaker 1, 2, 3 and so on: the file is one mixed track, so there is no You/Others split. Then the same transcript clean-up and summary as a recorded meeting's run. The meeting keeps the file's name, date and length until the summary names it, the page shows progress with Cancel for long files, and an interrupted import can be finished with Continue processing. Importing needs MOSS-Transcribe-Diarize: without it Voxt says so and opens Speech models, instead of transcribing without speaker labels.
 - **Transcribe points to Meetings when another app is playing sound**: if a call or a video is playing as you start Transcribe, the recording bar says for a few seconds that Transcribe hears only your microphone and that Meetings records calls.
 - **Polish the spoken Rewrite instruction like Transcribe** (Wall 148, Wall 162, Rewrite → Polish the instruction like Transcribe, on by default, also for settings from before): what you say to Rewrite first goes through Transcribe's clean-up and your dictionary, so names and terms come out as they do in Transcribe. It costs one more language model request; turn it off on the Rewrite page and it stays off. The polish request carries no picture and waits until you approve the window picture, and retries (from the card or History) follow the polished instruction.
 - **Anthropic's Messages API** (#4747, Language models → Anthropic → Advanced → API format): Chat Completions stays the default. With Messages, Prompt caching can keep Voxt's instructions on Anthropic's side for a few minutes, so the requests after the first cost less; it is off unless you turn it on, and what you dictate is not cached.
@@ -23,6 +25,9 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **The microphone starts sooner from the second recording on, and stays off in between**: after a recording stops, Voxt keeps its audio engine built and prepared, without opening the microphone, so the next recording on the same input gives its first sound in about 0.28 s instead of 0.4 s. The microphone and its indicator are off between recordings, as before.
 
 ### Fixed
+- **Rewrite lost the selection in Slack, Notion and other apps that only give it by copying**: the Rewrite card took the front before Voxt copied the selection, so the copy went to Voxt and the card opened without the selected text. The card now waits until the selection is read.
+- **Continue processing finishes an interrupted import**: with the after-meeting pass turned off, Continue processing on an interrupted import ran nothing and the meeting stayed finishing forever, and a failed transcript clean-up or summary looked like a success. Continue processing now runs the pass as the import itself does, the meeting ends done, and a clean-up or summary failure is reported.
+- **MTD-only recording imports keep recognition metadata**: if the selected ordinary speech model cannot open, the MTD fallback still receives the meeting language, dictionary hints and Speech context instead of empty values.
 - **Translate goes both ways between two languages with the same alphabet** (Wall 101): with English as your main language and French as the target, a French selection now goes into English. Before, Voxt only told scripts apart (Chinese and English), so it asked for French again and left the switch to the language model; Meetings' live translation had no such fallback. Text whose words do not show the language keeps the target.
 - **Switch models when one fails tries every other model, in an order you set** (Wall 132, Wall 120): when the first fallback model failed too, Voxt gave up and inserted the recognised text. It now goes on down the list until a model answers. With the switch on, the Language models page lists the models in the order Voxt tries them: drag a model to another place, or move it with its up and down buttons.
 - **A session whose card you closed shows its conversation again** (Wall 164): after Esc or Insert, switching back to the session, or restarting Voxt, showed only its title.
@@ -41,6 +46,8 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 ### 中文
 
 #### 新增
+- **在 Mac 上测量长录音**：新增显式启用的测试 harness，可测量会议导入或普通字幕的本地语音识别、可选转录稿校对和总结，记录各阶段与每请求耗时、draft acceptance 计数、文本准确率和 hash、进程与系统资源、Go profile、native 日志和 Instruments signpost。配套循环会复制输入、硬链接模型，每个配置用三个独立进程运行并保留原始结果与中位数，不接触 Voxt 的真实数据。另有独立的 overlap 实验，以真实 ASR 和明确标注的 deterministic 模拟语言模型比较听写与会议的整段、停止后串行、录音期重叠调度。矩阵另有专门的 `diarize_chunk_seconds` 旋钮控制 MTD 请求块长，独立于 mic ASR 切块和生产默认值。
+- **把录音导入成会议**：会议页新增“导入录音…”，把音频文件或视频的声音（m4a、mp3、wav、aiff、caf、mp4、mov）变成一场会议。MOSS-Transcribe-Diarize 整段转录，把所有人的声音标为说话人 1、2、3……文件只有一条混合音轨，所以不分“我/对方”；之后照常校对转录稿和写总结。会议先保留文件的名字、日期和时长，总结写完后再改名；导入长文件时页面显示进度并可取消，中断的导入可以用“继续处理”完成。导入需要 MOSS-Transcribe-Diarize，未安装时 Voxt 会说明并打开语音识别模型页，不会不区分说话人就直接转录。
 - **有其他 App 在放声音时，转录提示改用会议**：开始转录时如果正在通话或放视频，录音条会显示几秒“录不到其他 App 的声音，请打开会议模式。”
 - **改写指令可以像转录一样润色**（许愿墙 148、162，改写 →「像转录一样润色指令」，默认开，以前的设置也会打开）：你对改写说的指令先经过转录的润色和词典，名字和术语会和转录里一样。会多一次语言模型请求；在改写页关掉后会一直保持关。润色请求不带图片，要等你确认窗口截图后才发；从卡片或历史记录重试时，也用润色后的指令。
 - **Anthropic 的 Messages API**（#4747，语言模型 → Anthropic → 高级 → API 格式）：默认仍是 Chat Completions。选 Messages 后可以打开“提示词缓存”，Anthropic 会把 Voxt 的指令保留几分钟，之后的请求费用更低；默认关，你说的内容不会被缓存。
@@ -59,6 +66,9 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **从第二次录音起麦克风启动更快，两次录音之间仍然关着**：录音停止后，Voxt 把录音引擎建好、准备好，但不打开麦克风；同一个输入的下一次录音约 0.28 秒出声，以前约 0.4 秒。两次录音之间麦克风和它的指示灯照旧是关的。
 
 #### 修复
+- **在 Slack、Notion 等只能靠复制读取选区的应用里，改写读不到选中的文字**：改写卡片在 Voxt 复制选区之前就切到了前台，复制发给了 Voxt 自己，卡片里没有选中的文字。现在卡片等选区读完再切到前台。
+- **“继续整理”能把中断的导入跑完**：关掉会后重新整理时，对中断的导入点“继续整理”什么都不跑，会议一直停在收尾状态，转录稿校对或总结失败也被当成成功。现在“继续整理”和导入本身一样会跑整理，会议正常完成，校对或总结失败会提示失败。
+- **仅由 MTD 转录导入录音时保留识别元数据**：所选的普通语音识别模型无法打开时，MTD 回退仍会收到会议语言、词典热词和识别上下文，不再收到空值。
 - **同一种字母的两种语言也能互译**（许愿墙 101）：主语言是英语、目标是法语时，选中一段法语现在会翻成英语。以前 Voxt 只分得清不同文字（比如中文和英文），遇到法语仍要求翻成法语，靠语言模型自己改方向；会议实时翻译连这一层也没有。从用词看不出语言的文字仍翻成目标语言。
 - **模型出错时依次换用其他模型，顺序可以自己排**（许愿墙 132、许愿墙 120）：以前第一个备用模型也出错时，Voxt 就放弃，直接插入识别出的文字；现在会沿着列表一直换，直到有模型回应。打开这个开关后，语言模型页会按尝试顺序列出模型，可以拖动模型换位置，也可以用每行的上移、下移按钮。
 - **关掉卡片的会话切回来又能看到对话**（许愿墙 164）：按 Esc 或插入后，切回这个会话或重启 Voxt，只剩标题。
