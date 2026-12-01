@@ -180,9 +180,7 @@ async def test_adjacent_turn_retains_suffix_and_second_commit():
 @pytest.fixture
 def deterministic_vad_frames(monkeypatch: pytest.MonkeyPatch) -> None:
     """Keep real frame accounting and boundaries; do not classify synthetic tones."""
-    monkeypatch.setattr(
-        StreamingVAD, "infer", lambda self, frame: float(np.any(frame))
-    )
+    monkeypatch.setattr(StreamingVAD, "infer", lambda self, frame: float(np.any(frame)))
 
 
 @pytest.mark.asyncio
