@@ -143,6 +143,24 @@ func TestSessionsSurviveRestart(t *testing.T) {
 	}
 }
 
+// Wall 164 across a restart: session 1's card was closed, and the saved
+// sessions still name its conversation, so its card comes back.
+func TestClosedCardSurvivesRestart(t *testing.T) {
+	dir := t.TempDir()
+	t.Run("before restart", func(t *testing.T) {
+		a := twoSessions(t, dir)
+		conv := a.answer.conv
+		a.closeAnswer()
+		a.pump("the closed card's conversation on disk", func() bool {
+			return conv != "" && strings.Contains(savedDoc(t, a), conv)
+		})
+	})
+	a, _ := keptApp(t, dir, "", &fakeChat{texts: []string{"three"}}, "shorter", true)
+	if len(a.slots) != 2 || a.slots[0].answer.text != "one" {
+		t.Fatalf("restored: %+v", a.slots)
+	}
+}
+
 // TestSessionsEndWithHistoryOff: with Keep a history off nothing is
 // restored and the saved sessions are deleted, at start and at once
 // when the switch goes off; the empty card says so.
