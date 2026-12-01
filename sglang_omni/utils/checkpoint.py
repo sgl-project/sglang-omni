@@ -20,16 +20,27 @@ def names_hub_repo(model_path: str, repo_id: str) -> bool:
         not os.path.isdir(model_path) and model_path.partition("@")[0] == repo_id
     )
 
+import huggingface_hub
+from huggingface_hub import constants
 
-def resolve_checkpoint(checkpoint: str) -> str:
+
+def resolve_checkpoint(
+    checkpoint: str, *, allow_patterns: list[str] | None = None
+) -> str:
     if os.path.isdir(checkpoint):
         return checkpoint
     else:
         pass
-    from huggingface_hub import snapshot_download
-
     # note (db-ol): a checkpoint spec may pin a snapshot as
     # <repo-id>@<revision>, the format .github/scripts/ensure_hf_models.sh
     # uses. Without the @ the latest revision is resolved.
     repo_id, _, revision = checkpoint.partition("@")
-    return snapshot_download(repo_id, revision=revision or None)
+    if allow_patterns is None:
+        return huggingface_hub.snapshot_download(repo_id, revision=revision or None)
+    else:
+        return huggingface_hub.snapshot_download(
+            repo_id,
+            revision=revision or None,
+            allow_patterns=allow_patterns,
+            local_files_only=constants.HF_HUB_OFFLINE,
+        )

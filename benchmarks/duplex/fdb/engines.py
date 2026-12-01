@@ -11,7 +11,7 @@ from benchmarks.duplex.profiles import PROFILES, ProfileName
 from benchmarks.duplex.reference_capture import PROTOCOL_FORMAT, TraceFormat
 from sglang_omni.scheduling.session import NODE_STAGE_MAX_OPEN_SESSIONS
 
-EngineName = Literal["minicpmo", "qwen3-omni", "cascade"]
+EngineName = Literal["minicpmo", "qwen3-omni", "qwen3-omni-d2", "cascade"]
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -79,6 +79,20 @@ ENGINES: dict[EngineName, Engine] = {
         sets_max_sessions=False,
         needs_aligner=False,
         needs_inkling_venv=False,
+    ),
+    "qwen3-omni-d2": Engine(
+        name="qwen3-omni-d2",
+        model_id="penguinfish1688/dialogue-to-duplex",
+        model_revision="0237f21b29d2a762750ddee08e37ec4fe8e00473",
+        record_profile="qwen3-omni-d2-80ms",
+        launch_config="benchmarks/duplex/fdb/qwen3_omni_d2.yaml",
+        # note (cuzmi): the server resolves the release and the Qwen3-Omni
+        # revision its manifest pins, so the cache is filled before generate.
+        hf_model_ids=(),
+        server_gpu_count=1,
+        max_sessions=1,
+        sets_max_sessions=False,
+        needs_aligner=False,
     ),
     "cascade": Engine(
         name="cascade",
