@@ -13,11 +13,10 @@ import (
 
 // pageWidth is the width of the page beside the sidebar (or the rail).
 func (a *app) pageWidth(c *ui.Context) float32 {
-	t := c.Theme()
 	w, _ := c.Size()
 	side := a.navUI.sideW
 	if a.railMode() {
-		side = px(t, railWidth)
+		side = railW(c)
 	}
 	return w - side
 }

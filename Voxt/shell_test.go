@@ -795,21 +795,20 @@ func TestRailPageTitleAlignsWithContent(t *testing.T) {
 	}
 }
 
-// TestRailTitleBarSpansWindow: beside the icon rail the title bar is
-// one colour across the window, so the traffic lights do not sit half on
-// the rail and half on the page; under it the rail keeps its own colour.
-func TestRailTitleBarSpansWindow(t *testing.T) {
+// TestRailHoldsWindowControls: beside the icon rail the traffic lights
+// sit on the rail's colour, as on the sidebar: the rail reaches past
+// them instead of ending under the zoom button.
+func TestRailHoldsWindowControls(t *testing.T) {
 	a, _, tt := newTestApp(t)
 	a.setRail(true)
 	a.navigate("/history")
 	tt.SetTitleBar(ui.TitleBar{Height: 38, Left: 80})
 	frames(tt)
 	img := tt.Image()
-	rail, page := img.RGBAAt(3, 10), img.RGBAAt(railWidth+40, 10)
-	if rail != page {
-		t.Errorf("title bar over the rail %v, over the page %v", rail, page)
+	if zoom, rail := img.RGBAAt(78, 10), img.RGBAAt(3, 10); zoom != rail {
+		t.Errorf("under the zoom button %v, the rail %v", zoom, rail)
 	}
-	if below := img.RGBAAt(3, 300); below == page {
-		t.Errorf("rail under the title bar has the page's colour %v", below)
+	if rail, page := img.RGBAAt(3, 10), img.RGBAAt(200, 10); rail == page {
+		t.Errorf("rail and page share the colour %v", rail)
 	}
 }
