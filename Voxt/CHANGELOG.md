@@ -21,7 +21,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **The microphone starts sooner from the second recording on, and stays off in between**: after a recording stops, Voxt keeps its audio engine built and prepared, without opening the microphone, so the next recording on the same input gives its first sound in about 0.28 s instead of 0.4 s. The microphone and its indicator are off between recordings, as before.
 
 ### Fixed
-- **Page titles line up with the page beside the icon rail, and Settings no longer covers the window buttons**: with the narrow icon sidebar, a page's title sat to the right of the content under it; now the whole page moves clear of the window buttons together. The Settings dialog kept so little room at the top that its corner covered the green zoom button.
+- **Page titles line up with the page beside the icon rail, and Settings no longer covers the window buttons**: with the narrow icon sidebar, a page's title sat to the right of the content under it, and the window buttons sat half on the sidebar's grey; now the whole page moves clear of the buttons together, and the title bar runs across the window in one colour. The Settings dialog kept so little room at the top that its corner covered the green zoom button.
 - **No session number on the recording bar for Transcribe or Translate with their card off** (Wall 147, Wall 159): those runs only type into the app, so they no longer show "Session 2" or title the session.
 - **Transcribe in another app leaves the Rewrite card open** (Wall 158): the card closed when it had no answer yet. A session whose card was a transcription also lost its card and title after a restart.
 - **Typing c or r in other apps works while an answer card is open** (#4798): the card's c (copy) and r (replace) keys now work only with the pointer over the card.
@@ -51,7 +51,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **从第二次录音起麦克风启动更快，两次录音之间仍然关着**：录音停止后，Voxt 把录音引擎建好、准备好，但不打开麦克风；同一个输入的下一次录音约 0.28 秒出声，以前约 0.4 秒。两次录音之间麦克风和它的指示灯照旧是关的。
 
 #### 修复
-- **窄图标侧栏下页面标题与内容对齐，Settings 不再盖住窗口按钮**：使用窄图标侧栏时，页面标题比下面的内容靠右；现在整页一起让开窗口按钮。Settings 对话框上方留的空间太少，左上角会盖住绿色的缩放按钮。
+- **窄图标侧栏下页面标题与内容对齐，Settings 不再盖住窗口按钮**：使用窄图标侧栏时，页面标题比下面的内容靠右；窗口按钮一半压在侧栏的灰色上；现在整页一起让开窗口按钮，标题栏整条同一种底色。Settings 对话框上方留的空间太少，左上角会盖住绿色的缩放按钮。
 - **卡片关着的转录、翻译不在录音条上标会话序号**（许愿墙 147、159）：它们只往 App 里打字，不再显示「会话 2」，也不给会话起标题。
 - **在别的 App 里转录不再关掉改写卡片**（许愿墙 158）：之前卡片还没有回答时会被关掉。卡片是转录结果的会话，重启后也不再丢掉卡片和标题。
 - **拖动转录预览时不再跳回去**（#4701）：边说边拖时，每来一批新字，预览会朝拖动开始的位置跳一下；拖到屏幕边缘，还没松手就被拉回来。现在它在拖到的位置上变大；拖出屏幕边缘的，松手后才回到屏幕内。
