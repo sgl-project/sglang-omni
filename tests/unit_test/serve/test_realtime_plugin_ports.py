@@ -84,11 +84,11 @@ async def test_plugin_outputs_are_published_as_they_are_within_their_turn():
     await settle()
     assert h.published == [
         ResponseStarted("resp_0"),
-        PluginChunk("resp_0", "motion", "smplx_motion", 600.0, 80.0, 1, b"pose"),
-        PluginChunk("resp_0", IMAGE, "image_asset", 0, 0, 1, {"url": "a.png"}),
+        PluginChunk("resp_0", "motion", "smplx_motion", 600.0, 80.0, b"pose"),
+        PluginChunk("resp_0", IMAGE, "image_asset", 0, 0, {"url": "a.png"}),
         TextFinished("resp_0", "item_0", ""),
         ResponseFinished("resp_0", "item_0", "", False, "completed", "stop"),
-        PluginChunk(None, IMAGE, "image_asset", 0, 0, None, {"url": "b.png"}),
+        PluginChunk(None, IMAGE, "image_asset", 0, 0, {"url": "b.png"}),
     ]
     await h.bridge.close()
 
@@ -106,12 +106,7 @@ async def test_a_plugin_chunk_carries_its_own_turn_s_response_and_opens_none():
         h.client.outputs.put_nowait(motion_output(h.client.identity, 0, turn))
     await settle()
     chunks = [e for e in h.published if isinstance(e, PluginChunk)]
-    assert [(c.turn, c.response_id) for c in chunks] == [
-        (1, "resp_0"),
-        (1, "resp_0"),
-        (3, None),
-        (2, "resp_1"),
-    ]
+    assert [c.response_id for c in chunks] == ["resp_0", "resp_0", None, "resp_1"]
     assert [e.response_id for e in h.published if isinstance(e, ResponseStarted)] == [
         "resp_0",
         "resp_1",
@@ -141,13 +136,13 @@ async def test_a_cancelled_reply_s_plugin_chunks_that_arrive_after_it_are_droppe
 def test_a_cancelled_response_drops_its_queued_plugin_chunks() -> None:
     """A cancelled response.done drops the reply's plugin chunks still queued for a slow socket and keeps a chunk of no response."""
     buffer = OutputBuffer(RuntimeLimits())
-    idle = PluginChunk(None, "motion", "smplx_motion", 0.0, 80.0, None, b"idle")
+    idle = PluginChunk(None, "motion", "smplx_motion", 0.0, 80.0, b"idle")
     cancelled = ResponseFinished(
         "resp_0", "item_0", "", False, "cancelled", "interrupted"
     )
     for event in (
         ResponseStarted("resp_0"),
-        PluginChunk("resp_0", "motion", "smplx_motion", 80.0, 80.0, 1, b"pose"),
+        PluginChunk("resp_0", "motion", "smplx_motion", 80.0, 80.0, b"pose"),
         idle,
         cancelled,
     ):
@@ -186,8 +181,8 @@ def test_a_session_without_plugin_ports_advertises_none() -> None:
 def test_plugin_output_chunks_go_out_as_output_chunk_events() -> None:
     adapter = ScriptedAdapter(
         reply=[
-            PluginChunk("resp_0", "motion", "smplx_motion", 600.0, 80.0, 1, b"pose"),
-            PluginChunk(None, "image", "image_asset", 0.0, 0.0, None, {"url": "a"}),
+            PluginChunk("resp_0", "motion", "smplx_motion", 600.0, 80.0, b"pose"),
+            PluginChunk(None, "image", "image_asset", 0.0, 0.0, {"url": "a"}),
         ]
     )
     with build_test_client(adapter, capabilities=PLUGIN_PORTS).websocket_connect(
@@ -212,7 +207,6 @@ def test_plugin_output_chunks_go_out_as_output_chunk_events() -> None:
             "format": "smplx_motion",
             "t_start_ms": 600.0,
             "duration_ms": 80.0,
-            "turn": 1,
             "payload_b64": base64.b64encode(b"pose").decode(),
         },
         {
@@ -222,7 +216,6 @@ def test_plugin_output_chunks_go_out_as_output_chunk_events() -> None:
             "format": "image_asset",
             "t_start_ms": 0.0,
             "duration_ms": 0.0,
-            "turn": None,
             "payload": {"url": "a"},
         },
     ]

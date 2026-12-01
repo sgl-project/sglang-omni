@@ -139,7 +139,6 @@ class ServerEvent(TypedDict, total=False):
     format: str
     t_start_ms: float
     duration_ms: float
-    turn: int | None
     payload: dict[str, object] | None
     payload_b64: str
 
@@ -260,7 +259,6 @@ def project_output(
             format=event.format,
             t_start_ms=event.t_start_ms,
             duration_ms=event.duration_ms,
-            turn=event.turn,
         )
         if isinstance(event.payload, bytes):
             server_event["payload_b64"] = base64.b64encode(event.payload).decode(
