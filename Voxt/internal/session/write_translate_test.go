@@ -87,6 +87,10 @@ func TestTranslateDirection(t *testing.T) {
 		{"English main, English into Chinese", "en", "", "", "Good morning", "zh-Hans"},
 		{"Japanese target, Japanese text", "zh", "ja", "", "おはようございます", "zh-Hans"},
 		{"French target, English text", "en", "fr", "", "Good morning", "fr"},
+		{"French target, French text", "en", "fr", "", "Bonjour, je suis en retard ce matin.", "en"},
+		{"Spanish main, English into Spanish", "es", "en", "", "Where is the meeting this afternoon?", "es"},
+		{"Spanish main, Spanish into English", "es", "en", "", "Hola, gracias por el trabajo.", "en"},
+		{"Latin words that tell nothing apart", "en", "fr", "", "Voxt", "fr"},
 		{"picked on the card", "zh", "", "en", "Good morning", "en"},
 		{"digits only", "zh", "", "", "2026-11-12 10:00", "en"},
 	} {
