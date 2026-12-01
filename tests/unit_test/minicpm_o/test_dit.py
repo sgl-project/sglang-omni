@@ -280,3 +280,66 @@ def test_fused_streaming_qkv_preserves_attention_and_cache(
 
     torch.testing.assert_close(actual, expected)
     torch.testing.assert_close(fused_window, separate_window)
+
+
+@pytest.mark.parametrize("qkv_bias", [False, True])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+def test_fused_streaming_qkv_shares_storage_and_reload(
+    qkv_bias: bool, dtype: torch.dtype
+) -> None:
+    attention = Attention(dim=64, num_heads=2, head_dim=32, qkv_bias=qkv_bias)
+    attention = attention.to(dtype=dtype).eval()
+    checkpoint_keys = attention.state_dict().keys()
+    with torch.inference_mode():
+        attention.enable_fused_qkv()
+    packed_weight = attention.fused_qkv_weight
+    packed_bias = attention.fused_qkv_bias
+    assert packed_weight is not None
+    projections = (attention.to_q, attention.to_k, attention.to_v)
+    for index, projection in enumerate(projections):
+        assert projection.weight.untyped_storage().data_ptr() == (
+            packed_weight.untyped_storage().data_ptr()
+        )
+        assert projection.weight.storage_offset() == index * projection.weight.numel()
+        if qkv_bias:
+            assert packed_bias is not None and projection.bias is not None
+            assert projection.bias.untyped_storage().data_ptr() == (
+                packed_bias.untyped_storage().data_ptr()
+            )
+            assert projection.bias.storage_offset() == index * projection.bias.numel()
+        else:
+            assert packed_bias is None and projection.bias is None
+    assert attention.state_dict().keys() == checkpoint_keys
+
+    replacement = Attention(dim=64, num_heads=2, head_dim=32, qkv_bias=qkv_bias)
+    replacement = replacement.to(dtype=dtype).eval()
+    attention.load_state_dict(replacement.state_dict(), strict=True)
+    expected_weight = torch.cat(
+        [
+            projection.weight
+            for projection in (replacement.to_q, replacement.to_k, replacement.to_v)
+        ]
+    )
+    torch.testing.assert_close(packed_weight, expected_weight, rtol=0, atol=0)
+    if qkv_bias:
+        expected_bias = torch.cat(
+            [
+                projection.bias
+                for projection in (replacement.to_q, replacement.to_k, replacement.to_v)
+            ]
+        )
+        torch.testing.assert_close(packed_bias, expected_bias, rtol=0, atol=0)
+    else:
+        pass
+
+    attention.enable_fused_qkv()
+    assert attention.fused_qkv_weight is packed_weight
+    assert attention.fused_qkv_bias is packed_bias
+    assert attention.state_dict().keys() == replacement.state_dict().keys()
+    prompt = torch.randn(1, 5, 64, dtype=dtype)
+    with torch.inference_mode():
+        expected, expected_state = replacement(prompt, None, state=AttentionState())
+        actual, actual_state = attention(prompt, None, state=AttentionState())
+    assert actual_state is not None and expected_state is not None
+    torch.testing.assert_close(actual, expected)
+    torch.testing.assert_close(actual_state.history, expected_state.history)

@@ -98,16 +98,29 @@ class Attention(torch.nn.Module):
         self.proj_drop = nn.Dropout(proj_drop)
         self.proj = nn.Linear(self.inner_dim, dim)
 
+    @torch.inference_mode(False)
     def enable_fused_qkv(self) -> None:
-        """Pack the loaded projections for streaming inference."""
+        """Pack projections on their final device and share the backing storage."""
+        if self.fused_qkv_weight is not None:
+            return
+        else:
+            pass
         projections = (self.to_q, self.to_k, self.to_v)
         self.fused_qkv_weight = torch.cat(
             [projection.weight.detach() for projection in projections], dim=0
         )
+        for projection, weight in zip(
+            projections, self.fused_qkv_weight.split(self.inner_dim), strict=True
+        ):
+            projection.weight = nn.Parameter(weight, requires_grad=False)
         if self.to_q.bias is not None:
             self.fused_qkv_bias = torch.cat(
                 [projection.bias.detach() for projection in projections], dim=0
             )
+            for projection, bias in zip(
+                projections, self.fused_qkv_bias.split(self.inner_dim), strict=True
+            ):
+                projection.bias = nn.Parameter(bias, requires_grad=False)
         else:
             pass
 
@@ -126,11 +139,8 @@ class Attention(torch.nn.Module):
     ) -> tuple[torch.Tensor, AttentionState | None]:
         """A window holds keys and values over [new frames, history] with the history already written; the new keys and values are written into its leading frames in place."""
         b, t, c = x.shape
-        if (
-            self.fused_qkv_weight is not None
-            and not self.training
-            and not torch.is_grad_enabled()
-            and (window is not None or state is not None)
+        if self.fused_qkv_weight is not None and (
+            window is not None or state is not None
         ):
             q, k, v = F.linear(x, self.fused_qkv_weight, self.fused_qkv_bias).split(
                 self.inner_dim, dim=-1

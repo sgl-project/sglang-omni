@@ -483,8 +483,9 @@ def test_variant_session_requires_enable_realtime(
 
 
 @pytest.mark.parametrize("use_cli", [False, True])
+@pytest.mark.parametrize("enable_fused_qkv", [False, True])
 def test_duplex_speech_settings_reach_the_vocoder(
-    tmp_path: Path, stub_stage_models: None, use_cli: bool
+    tmp_path: Path, stub_stage_models: None, use_cli: bool, enable_fused_qkv: bool
 ) -> None:
     reference_path = tmp_path / "reference.wav"
     reference_path.write_bytes(b"reference")
@@ -493,6 +494,7 @@ def test_duplex_speech_settings_reach_the_vocoder(
         "config_cls: MiniCPMODuplexPipelineConfig\nmodel_path: unused\n"
         "speech:\n  dtype: float16\n  enable_dit_torch_compile: true\n"
         "  enable_hift_torch_compile: true\n  n_timesteps: 6\n"
+        f"  enable_fused_qkv: {str(enable_fused_qkv).lower()}\n"
     )
     manager = ConfigManager.from_file(str(config_path))
     if use_cli:
@@ -503,11 +505,21 @@ def test_duplex_speech_settings_reach_the_vocoder(
                 "speech.enable_dit_torch_compile": "true",
                 "speech.enable_hift_torch_compile": "true",
                 "speech.n_timesteps": "6",
+                "speech.enable_fused_qkv": str(enable_fused_qkv).lower(),
             }
         )
     else:
         config = manager.config
-    native_stages.MiniCPMOCode2Wav.return_value.default_prompt_wav = str(reference_path)
+    codec = native_stages.MiniCPMOCode2Wav.return_value
+    codec.default_prompt_wav = str(reference_path)
+    blocks = [Mock(), Mock()]
+    codec.token2wav.flow.decoder.estimator.blocks = blocks
+    calls = Mock()
+    for index, block in enumerate(blocks):
+        calls.attach_mock(block.attn.enable_fused_qkv, f"fuse_block_{index}")
+    calls.attach_mock(
+        native_stages.MiniCPMOVocoderRuntime.return_value.warm_up, "warm_up"
+    )
     native_stages.create_speech_scheduler(
         config.model_path, device="cpu", **config.stage_factory_kwargs("speech")
     )
@@ -518,6 +530,14 @@ def test_duplex_speech_settings_reach_the_vocoder(
     assert codec_kwargs["n_timesteps"] == 6
     native_stages.MiniCPMOVocoderRuntime.return_value.warm_up.assert_called_once_with(
         b"reference", capture_chunk_graphs=True
+    )
+    for block in blocks:
+        if enable_fused_qkv:
+            block.attn.enable_fused_qkv.assert_called_once_with()
+        else:
+            block.attn.enable_fused_qkv.assert_not_called()
+    assert [mock_call[0] for mock_call in calls.mock_calls] == (
+        ["fuse_block_0", "fuse_block_1", "warm_up"] if enable_fused_qkv else ["warm_up"]
     )
     runtime_kwargs = native_stages.MiniCPMOVocoderRuntime.call_args.kwargs
     assert runtime_kwargs["max_open_sessions"] == config.max_sessions
