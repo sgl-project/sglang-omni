@@ -1,0 +1,60 @@
+name: Prune Actions Caches
+
+# The repository's Actions caches share 10 GB, and past that GitHub evicts the least recently used, so entries that no run will read push out the ones in use. This deletes those entries:
+# - a closed pull request's caches, which only that pull request's runs could read;
+# - CodeQL Code Quality's dependency caches on pull requests: its runs on main may only read the cache, so each pull request saves its own 230 MB copy of the same Go modules, which spares its next analysis a few seconds;
+# - each compiler cache but the newest of its workflow and ref: a run saves ccache under a new key and restores only the newest.
+
+on:
+  pull_request_target:
+    types: [closed]
+  schedule:
+    - cron: "41 */2 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: prune-actions-caches-${{ github.event.pull_request.number || 'sweep' }}
+
+permissions:
+  actions: write
+  pull-requests: read
+
+jobs:
+  prune:
+    if: github.repository == 'sgl-project/sglang-omni'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      # Nothing from the pull request is checked out or run.
+      - name: Delete the closed pull request's caches
+        if: github.event_name == 'pull_request_target'
+        env:
+          PULL_REQUEST: ${{ github.event.pull_request.number }}
+        run: |
+          gh cache delete --all --succeed-on-no-caches --ref "refs/pull/$PULL_REQUEST/merge"
+          gh cache delete --all --succeed-on-no-caches --ref "refs/pull/$PULL_REQUEST/head"
+
+      - name: Delete the caches no run will read
+        if: github.event_name != 'pull_request_target'
+        run: |
+          set -euo pipefail
+          gh pr list --state open --limit 10000 --json number --jq '[.[].number]' > "$RUNNER_TEMP/open-pull-requests.json"
+          gh api --paginate "repos/$GH_REPO/actions/caches?per_page=100" --jq '.actions_caches[]' |
+            jq -rs --slurpfile open "$RUNNER_TEMP/open-pull-requests.json" '
+              (map(select(.key | test("-ccache-.+-[0-9]+$")))
+                | group_by([.ref, (.key | sub("-[0-9]+$"; ""))])
+                | map(sort_by(.created_at) | .[:-1][] | .id)) as $superseded
+              | .[]
+              | ((.ref | capture("^refs/pull/(?<number>[0-9]+)/").number | tonumber) // null) as $pull_request
+              | (if $pull_request != null and ($pull_request | IN($open[0][]) | not) then "closed pull request"
+                 elif $pull_request != null and (.key | startswith("codeql-dependencies-")) then "CodeQL dependencies"
+                 elif (.id | IN($superseded[])) then "superseded compiler cache"
+                 else empty end) as $reason
+              | [.id, (.size_in_bytes / 1048576 | floor), $reason, .ref, .key] | @tsv' |
+            while IFS=$'\t' read -r id megabytes reason ref key; do
+              echo "$reason, $megabytes MB: $key ($ref)"
+              gh cache delete "$id" < /dev/null || echo "::warning::$key ($ref) was not deleted"
+            done
