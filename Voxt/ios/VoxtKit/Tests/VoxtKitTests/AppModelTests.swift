@@ -1,12 +1,15 @@
 import Foundation
 import Testing
+import VoxtBridge
 @testable import VoxtKit
 @testable import VoxtUI
 
 @MainActor
 @Suite struct AppModelTests {
-    func model(_ dir: URL, core: FakeCore = FakeCore(), keys: KeyStore = MemoryKeyStore(), saveDelay: Duration = .zero) -> AppModel {
-        AppModel(core: core, keys: keys, recorder: FakeRecorder(), directory: dir, saveDelay: saveDelay, microphoneAllowed: { true })
+    func model(_ dir: URL, core: FakeCore = FakeCore(), keys: KeyStore = MemoryKeyStore(), saveDelay: Duration = .zero,
+               recorder: FakeRecorder = FakeRecorder(), channel: DictationChannel? = nil) -> AppModel {
+        AppModel(core: core, keys: keys, recorder: recorder, directory: dir, saveDelay: saveDelay, channel: channel,
+                 microphoneAllowed: { true })
     }
 
     @Test func settingsAreSavedOnceTypingPausesAndReadBack() async {
@@ -24,6 +27,32 @@ import Testing
         let again = model(dir)
         #expect(again.settings.languageModel.preset == "deepseek")
         #expect(again.session.feature == .rewrite, "the voice screen opens with the last feature")
+    }
+
+    @Test func openingTheAppReadiesTheKeyboard() async throws {
+        let recorder = FakeRecorder()
+        let channel = testChannel()
+        let m = model(scratchDirectory(), recorder: recorder, channel: channel)
+        let host = try #require(m.dictation)
+        m.settings.keyboard.ready = false
+        await m.readyKeyboard()
+        #expect(!host.active && recorder.heldCount == 0)
+        m.settings.keyboard.ready = true
+        await m.readyKeyboard()
+        #expect(host.active && channel.state()?.phase == .ready)
+        #expect(model(scratchDirectory()).dictation == nil, "no App Group, no keyboard")
+    }
+
+    @Test func theKeyboardHasASessionOfItsOwn() async throws {
+        let channel = testChannel()
+        let m = model(scratchDirectory(), channel: channel)
+        m.session.feature = .rewrite
+        await m.readyKeyboard()
+        try channel.send(DictationCommand(id: 1, action: .start))
+        m.dictation?.handleCommand()
+        await waitUntil { channel.state()?.phase == .recording }
+        #expect(channel.state()?.phase == .recording)
+        #expect(m.session.state == .idle && m.session.feature == .rewrite, "the Voice screen's session is left alone")
     }
 
     @Test func aRefusedKeyReportsTheKeychainStatus() {

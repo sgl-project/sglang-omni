@@ -71,6 +71,15 @@ public struct AppSettings: Codable, Equatable, Sendable {
         public var model = ""
     }
 
+    /// The Voxt keyboard (iOS only).
+    public struct Keyboard: Codable, Equatable, Sendable {
+        public init() {}
+
+        /// Opening the app turns the keyboard's session on, so that the
+        /// keyboard works in other apps without coming back here.
+        public var ready = true
+    }
+
     public struct Dictionary: Codable, Equatable, Sendable {
         public init() {}
 
@@ -89,6 +98,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var speech = Speech()
     public var dictionary = Dictionary()
     public var snippets: [Snippet] = []
+    public var keyboard = Keyboard()
     /// The feature the voice screen opens with.
     public var lastFeature = Feature.transcribe
 

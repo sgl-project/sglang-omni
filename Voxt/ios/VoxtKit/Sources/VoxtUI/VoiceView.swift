@@ -183,9 +183,8 @@ struct ResultCard: View {
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityIdentifier("voice.result")
-                if !session.warning.isEmpty || !session.warningField.isEmpty {
-                    let detail = session.warningField.isEmpty ? session.warning : SessionProblem.missing(session.warningField).message
-                    Label(L("Kept as recognised: %@", detail), systemImage: "info.circle")
+                if let problem = session.warningProblem {
+                    Label(L("Kept as recognised: %@", problem.message), systemImage: "info.circle")
                         .font(.footnote)
                         .foregroundStyle(.orange)
                 }

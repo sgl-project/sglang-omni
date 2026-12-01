@@ -31,6 +31,10 @@ struct SettingsView: View {
                 NavigationLink(L("Dictionary")) { DictionarySettings(model: model) }
                 NavigationLink(L("Snippets")) { SnippetSettings(model: model) }
             }
+            Section(L("Keyboard")) {
+                NavigationLink(L("Voxt keyboard")) { KeyboardSettings(model: model) }
+                    .accessibilityIdentifier("settings.keyboard")
+            }
             Section {
                 Text(L("Your speech is recognised on this iPhone unless you choose a remote speech model. Text goes only to the language model you set up; API keys stay in this iPhone's Keychain."))
                     .font(.footnote)

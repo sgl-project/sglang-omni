@@ -1,0 +1,556 @@
+import Foundation
+import Testing
+@testable import VoxtBridge
+@testable import VoxtKeyboard
+@testable import VoxtKit
+
+@Suite struct DictationChannelTests {
+    @Test func theStartLink() throws {
+        #expect(DictationChannel.startURL.absoluteString == "voxt://dictation")
+        #expect(DictationChannel.isStart(DictationChannel.startURL))
+        #expect(DictationChannel.isStart(URL(string: "voxt://dictation?from=keyboard")!))
+        #expect(!DictationChannel.isStart(URL(string: "voxt://settings")!))
+        #expect(!DictationChannel.isStart(URL(string: "https://dictation")!))
+    }
+
+    @Test func commandsAndStatesGoThroughFiles() throws {
+        let channel = testChannel()
+        #expect(channel.command() == nil && channel.state() == nil)
+        try channel.send(DictationCommand(id: 3, action: .stop, feature: .translate))
+        #expect(channel.command() == DictationCommand(id: 3, action: .stop, feature: .translate))
+        let state = DictationState(phase: .done, feature: .translate, result: "hi", resultID: 2, message: "m", command: 3,
+                                   aliveUntil: Date(timeIntervalSince1970: 100))
+        try channel.publish(state)
+        #expect(channel.state() == state)
+        // The other side reads the same directory.
+        let other = DictationChannel(directory: channel.directory, name: channel.name)
+        #expect(other.state() == state && other.command()?.id == 3)
+    }
+
+    @Test func aBrokenFileReadsAsNone() throws {
+        let channel = testChannel()
+        try channel.publish(DictationState(phase: .ready))
+        try Data("{".utf8).write(to: channel.directory.appendingPathComponent("state.json"))
+        #expect(channel.state() == nil)
+    }
+
+    @Test func aStateIsAliveUntilItsHeartbeatRunsOut() {
+        let now = Date()
+        #expect(DictationState(phase: .ready, aliveUntil: now.addingTimeInterval(1)).isAlive(at: now))
+        #expect(!DictationState(phase: .ready, aliveUntil: now.addingTimeInterval(-1)).isAlive(at: now))
+        #expect(!DictationState(phase: .off, aliveUntil: now.addingTimeInterval(1)).isAlive(at: now))
+    }
+
+    @Test func noGroupNoChannel() {
+        #expect(DictationChannel.shared(group: nil) == nil)
+        #expect(DictationChannel.appGroup == nil) // the test runner names none
+        let channel = testChannel()
+        #expect(channel.notificationName(.command) != channel.notificationName(.state))
+        #expect(channel.notificationName(.state).hasPrefix(channel.name))
+    }
+
+    @MainActor @Test func theOtherSideHearsAPost() async throws {
+        let channel = testChannel()
+        final class Count: @unchecked Sendable { var value = 0 }
+        let count = Count()
+        let observation = channel.observe(.state) { count.value += 1 }
+        try channel.publish(DictationState(phase: .ready))
+        await waitUntil(seconds: 2) { count.value > 0 }
+        #expect(count.value == 1)
+        withExtendedLifetime(observation) {}
+    }
+}
+
+@MainActor
+@Suite struct DictationHostTests {
+    @MainActor
+    struct Setup {
+        let harness: Harness
+        let session: VoiceSession
+        let channel: DictationChannel
+        let host: DictationHost
+
+        init(speech: String = "hello there", allowed: Bool = true, channel: DictationChannel = testChannel()) {
+            var harness = Harness(speech: speech)
+            harness.allowed = allowed
+            self.harness = harness
+            session = harness.session(.transcribe)
+            self.channel = channel
+            host = DictationHost(channel: channel, session: session, microphone: harness.recorder,
+                                 microphoneAllowed: { allowed }, describe: { "problem: \($0)" })
+        }
+
+        func command(_ id: Int, _ action: DictationCommand.Action, _ feature: DictationFeature? = nil) throws {
+            try channel.send(DictationCommand(id: id, action: action, feature: feature))
+            host.handleCommand()
+        }
+
+        /// A press, then the tap that finishes for feature, once the app recorded.
+        func dictate(_ start: Int, _ feature: DictationFeature) async throws {
+            try command(start, .start)
+            await waitUntil { session.state == .recording }
+            try command(start + 1, .stop, feature)
+            await session.settled()
+        }
+
+        var state: DictationState { channel.state()! }
+    }
+
+    @Test func eachDictationRunsTheFeatureItsStopNames() async throws {
+        let s = Setup()
+        #expect(s.state.phase == .off)
+        #expect(await s.host.open(URL(string: "voxt://dictation")!))
+        #expect(s.host.active && s.harness.recorder.isHeld && s.session.state == .idle)
+        #expect(s.state.phase == .ready && s.state.isAlive(at: Date()))
+
+        try s.command(1, .start)
+        await waitUntil { s.session.state == .recording }
+        #expect(s.state.phase == .recording)
+        try s.command(2, .stop, .translate)
+        await s.session.settled()
+        #expect(s.state.phase == .done && s.state.result == "done" && s.state.resultID == 1 && s.state.command == 2)
+        #expect(s.state.feature == .translate && s.harness.core.requests.last?.task == "translate")
+
+        try await s.dictate(3, .transcribe)
+        #expect(s.state.resultID == 2 && s.harness.core.requests.last?.task == "transcribe")
+        s.host.handleCommand() // the same command again is not run again
+        #expect(s.harness.core.requests.count == 2)
+
+        s.host.end()
+        #expect(!s.host.active && s.harness.recorder.releases == 1 && s.state.phase == .off && !s.state.isAlive(at: Date()))
+        try s.command(5, .start) // off: ignored
+        await waitUntil { s.session.isBusy }
+        #expect(!s.session.isBusy && s.state.command == 5)
+    }
+
+    @Test func aStopBeforeTheRecordingRunsStopsItOnceItDoes() async throws {
+        let s = Setup()
+        s.harness.recorder.holds = true // the microphone takes a while
+        await s.host.activate()
+        try s.command(1, .start)
+        await waitUntil { s.harness.recorder.isHolding }
+        try s.command(2, .stop, .translate)
+        #expect(s.session.state == .starting)
+        s.harness.recorder.finishStart()
+        await waitUntil { s.state.phase == .done }
+        #expect(s.state.phase == .done && s.harness.core.requests.last?.task == "translate")
+    }
+
+    @Test func aFailureIsTheAppsMessage() async throws {
+        let s = Setup()
+        s.harness.speech.error = SpeechError.noSpeech
+        await s.host.activate()
+        try await s.dictate(1, .transcribe)
+        #expect(s.state.phase == .failed && s.state.message == "problem: noSpeech")
+        try s.command(3, .start)
+        await waitUntil { s.session.state == .recording }
+        #expect(s.state.phase == .recording && s.state.message == "")
+    }
+
+    @Test func aWarningGoesWithTheAnswer() async throws {
+        let s = Setup()
+        s.harness.core.answer = ProcessResult(text: "hello there", degraded: true, warning: "no key", warningField: "key", latencyMillis: 1)
+        await s.host.activate()
+        try await s.dictate(1, .transcribe)
+        #expect(s.state.phase == .done && s.state.result == "hello there" && s.state.message == "problem: missing(\"key\")")
+    }
+
+    @Test func cancelDropsTheAnswerInProgress() async throws {
+        let s = Setup()
+        s.harness.core.hang = true
+        await s.host.activate()
+        try s.command(1, .start)
+        await waitUntil { s.session.state == .recording }
+        try s.command(2, .stop)
+        await waitUntil { s.session.state == .composing }
+        #expect(s.state.phase == .processing)
+        try s.command(3, .cancel)
+        await waitUntil { s.state.phase == .ready }
+        #expect(s.state.phase == .ready && s.state.resultID == 0 && s.session.state == .idle)
+        try s.command(4, .stop) // nothing recording
+        #expect(s.session.state == .idle)
+    }
+
+    @Test func aStartWhileBusyIsLeftAlone() async throws {
+        let s = Setup()
+        s.harness.core.hang = true
+        await s.host.activate()
+        try s.command(1, .start)
+        await waitUntil { s.session.state == .recording }
+        try s.command(2, .stop)
+        await waitUntil { s.session.state == .composing }
+        try s.command(3, .start)
+        #expect(s.session.state == .composing && s.harness.recorder.started == 1 && s.state.command == 3)
+    }
+
+    @Test func turningItOffCancelsTheKeyboardsRecording() async throws {
+        let s = Setup()
+        await s.host.activate()
+        try s.command(1, .start)
+        await waitUntil { s.session.state == .recording }
+        s.host.end()
+        #expect(s.session.state == .idle && s.harness.recorder.cancelled == 1 && s.state.phase == .off)
+        s.host.end() // already off
+        #expect(s.harness.recorder.releases == 1)
+    }
+
+    @Test func noMicrophoneNoSession() async throws {
+        let denied = Setup(allowed: false)
+        await denied.host.activate()
+        #expect(!denied.host.active && denied.state.phase == .off && denied.state.message == "problem: microphoneDenied")
+
+        let broken = Setup()
+        broken.harness.recorder.holdError = RecorderError.noInput
+        await broken.host.activate()
+        #expect(!broken.host.active && broken.state.message.hasPrefix("problem: other"))
+        broken.harness.recorder.holdError = RecorderError.microphoneDenied
+        await broken.host.activate()
+        #expect(broken.state.message == "problem: microphoneDenied")
+        #expect(await !broken.host.open(URL(string: "voxt://other")!))
+    }
+
+    @Test func aStartIsPublishedAsRecordingAtOnce() async throws {
+        let s = Setup()
+        await s.host.activate()
+        try await s.dictate(1, .transcribe)
+        #expect(s.state.phase == .done)
+        try s.channel.send(DictationCommand(id: 3, action: .start))
+        s.host.handleCommand()
+        #expect(s.state.command == 3 && s.state.phase == .recording, "not the last answer's done beside the new id")
+    }
+
+    @Test func turningOffForgetsTheLastFailure() async throws {
+        let s = Setup()
+        s.harness.speech.error = SpeechError.noSpeech
+        await s.host.activate()
+        try await s.dictate(1, .transcribe)
+        #expect(s.state.message != "")
+        s.host.end()
+        #expect(s.state.phase == .off && s.state.message == "")
+    }
+
+    @Test func losingTheMicrophoneEndsIt() async throws {
+        let s = Setup()
+        await s.host.activate()
+        s.harness.recorder.loseMicrophone()
+        await waitUntil { !s.host.active }
+        #expect(!s.host.active && s.state.phase == .off)
+    }
+
+    @Test func itStaysOnAndBeatsUntilTurnedOff() async throws {
+        let s = Setup()
+        s.host.beat = .milliseconds(10)
+        await s.host.activate()
+        let first = s.state.aliveUntil
+        await waitUntil(seconds: 2) { s.state.aliveUntil > first }
+        #expect(s.state.aliveUntil > first && s.host.active && s.state.phase == .ready)
+        s.host.end()
+        let last = s.state.aliveUntil
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(s.state.aliveUntil == last && !s.state.isAlive(at: Date()))
+    }
+
+    @Test func theAppOpeningAndTheLinkTurnItOnOnce() async throws {
+        let s = Setup()
+        async let opening: Void = s.host.activate()
+        async let link = s.host.open(DictationChannel.startURL)
+        _ = await (opening, link)
+        #expect(s.harness.recorder.heldCount == 1 && s.host.active && s.session.state == .idle)
+    }
+
+    @Test func theLevelIsPassedOn() async throws {
+        let s = Setup()
+        await s.host.activate()
+        try s.command(1, .start)
+        await waitUntil { s.state.level > 0 }
+        #expect(s.state.level == 0.5)
+    }
+
+    @Test func aRelaunchNeitherRunsOldCommandsNorReusesAnswerNumbers() async throws {
+        let channel = testChannel()
+        try channel.send(DictationCommand(id: 7, action: .start))
+        try channel.publish(DictationState(phase: .done, result: "old", resultID: 4, command: 7))
+        let s = Setup(channel: channel)
+        await s.host.activate()
+        s.host.handleCommand()
+        #expect(s.session.state == .idle && s.state.resultID == 4 && s.state.command == 7)
+        try await s.dictate(8, .transcribe)
+        #expect(s.state.resultID == 5 && s.state.result == "done")
+    }
+}
+
+@MainActor
+@Suite struct VoiceSessionStopTests {
+    @Test func aStopWhileStartingStopsOnceRecording() async {
+        let h = Harness()
+        h.recorder.holds = true
+        let session = h.session(.transcribe)
+        let starting = Task { await session.start() }
+        await waitUntil { h.recorder.isHolding }
+        session.stop()
+        #expect(session.state == .starting)
+        h.recorder.finishStart()
+        await starting.value
+        await session.settled()
+        #expect(session.state == .done && h.core.requests.count == 1)
+    }
+
+    @Test func cancelForgetsAStopWhileStarting() async {
+        let h = Harness()
+        h.recorder.holds = true
+        let session = h.session(.transcribe)
+        let starting = Task { await session.start() }
+        await waitUntil { h.recorder.isHolding }
+        session.stop()
+        session.cancel()
+        h.recorder.finishStart()
+        await starting.value
+        #expect(session.state == .idle && h.core.requests.isEmpty)
+    }
+
+    @Test func theWarningIsAProblem() async {
+        let h = Harness()
+        let session = h.session(.transcribe)
+        #expect(session.warningProblem == nil)
+        h.core.answer = ProcessResult(text: "x", degraded: true, warning: "slow", latencyMillis: 1)
+        await session.start()
+        session.stop()
+        await session.settled()
+        #expect(session.warningProblem == .other("slow"))
+        h.core.answer = ProcessResult(text: "x", degraded: true, warningField: "model", latencyMillis: 1)
+        await session.start()
+        session.stop()
+        await session.settled()
+        #expect(session.warningProblem == .missing("model"))
+    }
+}
+
+@MainActor
+final class FakeInput: TextInput {
+    var typed: [String] = []
+    var deleted = 0
+
+    func insertText(_ text: String) { typed.append(text) }
+    func deleteBackward() { deleted += 1 }
+}
+
+@MainActor
+@Suite struct KeyboardModelTests {
+    @MainActor
+    struct Setup {
+        let channel: DictationChannel?
+        let input = FakeInput()
+        let opened = Opened()
+        let model: KeyboardModel
+
+        final class Opened { var urls: [URL] = [] }
+
+        init(channel: DictationChannel? = testChannel(), state: DictationState? = nil) {
+            self.channel = channel
+            if let state {
+                try! channel?.publish(state)
+            }
+            let opened = self.opened
+            model = KeyboardModel(channel: channel, input: input, openApp: { opened.urls.append($0) })
+        }
+
+        func publish(_ state: DictationState) {
+            try! channel!.publish(state)
+            model.refresh()
+        }
+
+        /// The app handled the keyboard's last command.
+        func handled(_ phase: DictationState.Phase, feature: DictationFeature = .transcribe, level: Float = 0) {
+            publish(KeyboardModelTests.alive(phase, feature: feature, level: level, command: channel!.command()?.id ?? 0))
+        }
+
+        /// A press, a slide to choice, and the finger lifting.
+        func record(_ choice: DictationFeature = .transcribe) {
+            model.press()
+            model.choice = choice
+            model.release()
+        }
+    }
+
+    static func alive(_ phase: DictationState.Phase, feature: DictationFeature = .transcribe, resultID: Int = 0, result: String = "",
+                      message: String = "", level: Float = 0, command: Int = 0) -> DictationState {
+        DictationState(phase: phase, feature: feature, level: level, result: result, resultID: resultID, message: message,
+                       command: command, aliveUntil: Date().addingTimeInterval(3600))
+    }
+
+    @Test func withoutFullAccessItSaysSo() {
+        let s = Setup(channel: nil)
+        #expect(s.model.status == .needsFullAccess)
+        s.record()
+        s.model.release()
+        s.model.cancel()
+        s.model.appear()
+        #expect(s.model.status == .needsFullAccess && s.opened.urls.isEmpty && !s.model.isRecording)
+    }
+
+    @Test func withoutASessionAPressOpensTheApp() {
+        let s = Setup()
+        #expect(s.model.status == .off)
+        s.model.press()
+        #expect(s.opened.urls == [DictationChannel.startURL] && !s.model.isRecording)
+        // A session whose heartbeat ran out is gone too.
+        s.publish(DictationState(phase: .ready, aliveUntil: Date().addingTimeInterval(-1)))
+        #expect(s.model.status == .off)
+        s.model.press()
+        #expect(s.opened.urls.count == 2 && s.channel!.command() == nil)
+    }
+
+    @Test func pressChooseLetGoThenTapToFinish() throws {
+        let s = Setup(state: Self.alive(.ready, command: 4))
+        #expect(s.model.status == .ready)
+        s.model.press()
+        #expect(s.model.stage == .choosing && s.model.status == .recording(0) && s.model.startedAt != nil)
+        #expect(s.channel!.command() == DictationCommand(id: 5, action: .start))
+        s.model.refresh() // the app has not started yet: still shown as recording
+        #expect(s.model.status == .recording(0))
+        s.handled(.recording, level: 0.4)
+        s.handled(.recording, level: 0.6)
+        #expect(s.model.status == .recording(0.6) && s.model.levels == [0.4, 0.6])
+        s.model.press() // a second finger while choosing: nothing
+        #expect(s.channel!.command()?.id == 5)
+
+        s.model.choice = .translate
+        s.model.release()
+        #expect(s.model.stage == .listening && s.model.choice == .translate)
+        #expect(s.channel!.command()?.id == 5, "letting go does not stop the recording")
+        s.handled(.recording, level: 0.2)
+        #expect(s.model.status == .recording(0.2))
+
+        s.model.press() // the tap that finishes: on lifting
+        #expect(s.model.stage == .listening && s.channel!.command()?.id == 5)
+        s.model.release()
+        #expect(!s.model.isRecording)
+        #expect(s.channel!.command() == DictationCommand(id: 6, action: .stop, feature: .translate))
+        #expect(s.model.status == .processing(translating: true))
+        s.publish(Self.alive(.recording, command: 5)) // not handled yet: still writing
+        #expect(s.model.status == .processing(translating: true))
+        s.handled(.processing, feature: .translate)
+        #expect(s.model.status == .processing(translating: true))
+        s.handled(.ready)
+        #expect(s.model.status == .ready)
+        s.model.release() // no touch: nothing
+        #expect(s.channel!.command()?.id == 6)
+    }
+
+    @Test func aTapWithoutSlidingTranscribes() {
+        let s = Setup(state: Self.alive(.ready))
+        s.record()
+        s.model.release()
+        #expect(s.channel!.command() == DictationCommand(id: 2, action: .stop, feature: .transcribe))
+    }
+
+    @Test func cancelDropsTheRecording() {
+        let s = Setup(state: Self.alive(.ready))
+        s.record(.translate)
+        s.model.cancel()
+        #expect(s.channel!.command()?.action == .cancel && !s.model.isRecording && s.model.status == .ready)
+        s.model.cancel() // nothing to cancel
+        #expect(s.channel!.command()?.id == 2)
+    }
+
+    @Test func aPressWhileWritingCancelsIt() {
+        let s = Setup(state: Self.alive(.processing, feature: .translate))
+        #expect(s.model.status == .processing(translating: true))
+        s.model.press()
+        #expect(s.channel!.command() == DictationCommand(id: 1, action: .cancel) && !s.model.isRecording)
+    }
+
+    @Test func aPressWhileTheAppRecordsForAnotherDoesNothing() {
+        let s = Setup(state: Self.alive(.recording))
+        s.model.press()
+        #expect(s.channel!.command() == nil && !s.model.isRecording)
+    }
+
+    @Test func leavingTheScreenWhileRecordingCancels() {
+        let s = Setup(state: Self.alive(.ready))
+        s.model.appear()
+        s.record()
+        s.model.disappear()
+        #expect(!s.model.isRecording && s.channel!.command()?.action == .cancel)
+    }
+
+    @Test func theAppEndingTheRecordingEndsItHereToo() {
+        let s = Setup(state: Self.alive(.ready))
+        s.record()
+        s.handled(.recording)
+        s.handled(.processing) // a call interrupted it: the app goes on with what it has
+        #expect(!s.model.isRecording && s.model.status == .processing(translating: false))
+        s.record()
+        s.publish(DictationState(phase: .ready, aliveUntil: Date().addingTimeInterval(-1)))
+        #expect(!s.model.isRecording && s.model.status == .off)
+    }
+
+    @Test func eachAnswerIsTypedOnce() {
+        let s = Setup(state: Self.alive(.done, resultID: 3, result: "old"))
+        #expect(s.input.typed == []) // typed before this keyboard showed
+        s.publish(Self.alive(.done, resultID: 4, result: "Hello.", message: "Add the key"))
+        s.publish(Self.alive(.done, resultID: 4, result: "Hello.", message: "Add the key"))
+        #expect(s.input.typed == ["Hello."] && s.model.status == .ready && s.model.note == "Add the key")
+        s.model.press()
+        #expect(s.model.note == "" && s.input.typed.count == 1)
+        s.model.cancel()
+        // The app's state started over: its numbers count from there.
+        s.publish(Self.alive(.done, resultID: 1, result: "Again."))
+        #expect(s.input.typed == ["Hello."])
+        s.publish(Self.alive(.done, resultID: 2, result: "Again."))
+        #expect(s.input.typed == ["Hello.", "Again."])
+        s.publish(Self.alive(.done, resultID: 3, result: ""))
+        #expect(s.input.typed.count == 2)
+    }
+
+    @Test func failuresShowTheAppsMessage() {
+        let s = Setup()
+        s.publish(Self.alive(.failed, message: "No speech was heard."))
+        #expect(s.model.status == .failed("No speech was heard."))
+        s.publish(DictationState(phase: .off, message: "No microphone."))
+        #expect(s.model.status == .failed("No microphone."))
+        s.publish(DictationState(phase: .off))
+        #expect(s.model.status == .off)
+        s.publish(Self.alive(.off))
+        #expect(s.model.status == .off)
+    }
+
+    @Test func keysTypeIntoTheField() {
+        let s = Setup()
+        s.model.type(" ")
+        s.model.deleteBackward()
+        #expect(s.input.typed == [" "] && s.input.deleted == 1)
+    }
+
+    @Test func theSideFollowsTheFinger() {
+        #expect(KeyboardView.choice(for: .zero) == .transcribe)
+        #expect(KeyboardView.choice(for: CGSize(width: -80, height: 0)) == .transcribe)
+        #expect(KeyboardView.choice(for: CGSize(width: 30, height: 0)) == .transcribe)
+        #expect(KeyboardView.choice(for: CGSize(width: 60, height: -90)) == .translate)
+    }
+
+    @Test func anAnswerFinishedOffScreenIsNotTypedOnReturn() {
+        let s = Setup(state: Self.alive(.ready))
+        s.model.appear()
+        s.record()
+        s.model.release()
+        s.model.disappear()
+        try! s.channel!.publish(Self.alive(.done, resultID: 1, result: "For the other field.")) // off screen: no refresh
+        s.model.appear()
+        #expect(s.input.typed == [] && s.model.status == .ready)
+    }
+
+    @Test func onScreenItFollowsTheApp() async {
+        let s = Setup(state: Self.alive(.ready))
+        s.model.poll = .milliseconds(10)
+        s.model.appear()
+        s.model.appear() // once
+        try! s.channel!.publish(Self.alive(.done, resultID: 1, result: "Typed."))
+        await waitUntil(seconds: 2) { !s.input.typed.isEmpty }
+        #expect(s.input.typed == ["Typed."])
+        s.model.disappear()
+        try! s.channel!.publish(Self.alive(.done, resultID: 2, result: "Not now."))
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(s.input.typed == ["Typed."])
+    }
+}

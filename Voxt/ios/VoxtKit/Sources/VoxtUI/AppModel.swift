@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import VoxtBridge
 import VoxtKit
 
 /// The app's state the screens share: the settings (saved as they
@@ -18,6 +19,8 @@ public final class AppModel: ObservableObject {
     @Published public private(set) var history: [HistoryEntry] = []
 
     public let session: VoiceSession
+    /// The keyboard's session, when the app has its App Group.
+    public let dictation: DictationHost?
     let core: CoreService
     let keys: KeyStore
     private let settingsStore: SettingsStore
@@ -25,8 +28,9 @@ public final class AppModel: ObservableObject {
     private var pendingSave: Task<Void, Never>?
     private let saveDelay: Duration
 
-    public init(core: CoreService, keys: KeyStore, recorder: AudioRecorder, directory: URL,
-                saveDelay: Duration = .milliseconds(500), microphoneAllowed: @escaping @Sendable () async -> Bool) {
+    public init(core: CoreService, keys: KeyStore, recorder: AudioRecorder & MicrophoneHolder, directory: URL,
+                saveDelay: Duration = .milliseconds(500), channel: DictationChannel? = nil,
+                microphoneAllowed: @escaping @Sendable () async -> Bool) {
         self.saveDelay = saveDelay
         self.core = core
         self.keys = keys
@@ -40,7 +44,14 @@ public final class AppModel: ObservableObject {
                                      microphoneAllowed: microphoneAllowed)
         session = VoiceSession(environment: env, feature: loaded.lastFeature, settings: { loaded })
         history = historyStore.entries()
+        // The keyboard has a session of its own: the Voice screen's stays as the user left it.
+        let keyboard = VoiceSession(environment: env, settings: { loaded })
+        dictation = channel.map {
+            DictationHost(channel: $0, session: keyboard, microphone: recorder, microphoneAllowed: microphoneAllowed,
+                          describe: { $0.message })
+        }
         session.settings = { [weak self] in self?.settings ?? loaded }
+        keyboard.settings = session.settings
     }
 
     /// The app on this device: the Go core, the Keychain, the microphone
@@ -49,7 +60,14 @@ public final class AppModel: ObservableObject {
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Voxt", isDirectory: true)
         return AppModel(core: VoxtCore(), keys: KeychainStore(), recorder: MicRecorder(), directory: support,
-                        microphoneAllowed: { await MicRecorder.requestPermission() })
+                        channel: DictationChannel.shared(), microphoneAllowed: { await MicRecorder.requestPermission() })
+    }
+
+    /// The app came to the screen: turns the keyboard's session on, unless
+    /// the user turned that off in Settings → Voxt keyboard.
+    public func readyKeyboard() async {
+        guard settings.keyboard.ready else { return }
+        await dictation?.activate()
     }
 
     /// Writes the settings now (the app leaving the screen) instead of

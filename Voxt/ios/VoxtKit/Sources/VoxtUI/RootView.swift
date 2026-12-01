@@ -18,6 +18,11 @@ public struct RootView: View {
             NavigationStack { SettingsView(model: model) }
                 .tabItem { Label(L("Settings"), systemImage: "gearshape") }
         }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if let dictation = model.dictation {
+                KeyboardBanner(host: dictation)
+            }
+        }
         .task { await model.loadCatalogues() }
     }
 }
