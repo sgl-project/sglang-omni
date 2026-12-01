@@ -41,7 +41,7 @@ func remoteSettingsView(c *ui.Context, state *remoteViewState, actions remoteAct
 func settingsSectionWidth(c *ui.Context) float32 {
 	t := c.Theme()
 	w, h := c.Size()
-	dw, _ := settingsDialogSize(t, w, h)
+	dw, _ := settingsDialogSize(t, w, h, 0) // the width only: the title bar changes the height
 	return dw - px(t, settingsColumnW)
 }
 

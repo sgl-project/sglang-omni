@@ -70,7 +70,6 @@ func sidebarFrame(c *ui.Context, state *navViewState, notices []noticeViewState,
 		opacity := 1 - state.Transparency
 		sidebarBg, background = sidebarBg.Alpha(opacity), background.Alpha(opacity)
 	}
-	headerInset = 0
 	w, _ := c.Size()
 	*local.narrow = w < px(t, autoRailWidth)
 	// The layout: the user's choice, else the rail while the window is
@@ -82,14 +81,15 @@ func sidebarFrame(c *ui.Context, state *navViewState, notices []noticeViewState,
 	local.rail = rail
 	if rail {
 		// The window controls (the traffic lights) reach past the rail:
-		// page titles move over to keep clear of them.
-		headerInset = max(0, c.TitleBar().Left-px(t, railWidth)-px(t, sp6)+px(t, sp3))
+		// the whole page moves over, so its title keeps clear of them and
+		// still lines up with the content under it.
+		inset := max(0, c.TitleBar().Left-px(t, railWidth)-px(t, sp6)+px(t, sp3))
 		ui.Row(c).Grow(1).MinHeight(0).AlignItems(ui.Stretch).Children(func() {
 			ui.Column(c).Width(px(t, railWidth)).Shrink(0).Background(sidebarBg).Children(func() {
 				navRail(c, state, notices, update, actions, noticeActs, updateActs, local, sidebarBg)
 			})
 			ui.Box(c).Width(1).Background(k.Line)
-			ui.Column(c).Grow(1).MinWidth(0).Background(background).Children(page)
+			ui.Column(c).Grow(1).MinWidth(0).Padding(0, 0, 0, inset).Background(background).Children(page)
 		})
 		return
 	}

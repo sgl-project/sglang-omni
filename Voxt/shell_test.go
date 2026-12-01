@@ -769,3 +769,28 @@ func TestCommandIconsMovedPages(t *testing.T) {
 		t.Error("go/history lost the page icon")
 	}
 }
+
+// TestRailPageTitleAlignsWithContent: beside the icon rail the window
+// controls push the page right; History's title keeps its distance from
+// the filters under it, instead of moving alone.
+func TestRailPageTitleAlignsWithContent(t *testing.T) {
+	a, _, tt := newTestApp(t)
+	a.setRail(true)
+	a.navigate("/history")
+	offset := func(bar ui.TitleBar) float32 {
+		tt.SetTitleBar(bar)
+		frames(tt)
+		title, ok := tt.Find("History")
+		filter, ok2 := tt.Find("Transcribe")
+		if !ok || !ok2 {
+			t.Fatalf("no title or filter in %q", firstTexts(tt))
+		}
+		if title.X < bar.Left {
+			t.Errorf("title at %v, under the window controls (to %v)", title.X, bar.Left)
+		}
+		return filter.X - title.X
+	}
+	if plain, controls := offset(ui.TitleBar{}), offset(ui.TitleBar{Height: 38, Left: 80}); plain != controls {
+		t.Errorf("filters %v from the title with the window controls, %v without", controls, plain)
+	}
+}
