@@ -89,5 +89,9 @@
   "Could not record system audio. Try again, or record the microphone only.": "没能录制系统音频。请重试，或只录制麦克风。",
   "Download MOSS-Transcribe-Diarize on the Speech models page to label the other side as Speaker 1–4.": "在语音识别模型页下载 MOSS-Transcribe-Diarize，把对方的话按说话人 1–4 分开。",
   "Could not record the microphone. Check your input device and try again.": "没能录制麦克风。请检查输入设备后重试。",
-  "You": "你"
+  "You": "你",
+  "Name speakers": "给说话人命名",
+  "Name each voice; the whole transcript uses the names.": "给每个声音起名，整份转录稿都会用上。",
+  "Type a name": "输入名字",
+  "Save names": "保存名字"
 }

@@ -354,6 +354,9 @@ func (host *meetingDemoHost) toggleMeetingPlayback(id string) {
 func (host *meetingDemoHost) seekMeetingPlayback(id string, ms int64) {
 	host.record("seekMeetingPlayback %s %d", id, ms)
 }
+func (host *meetingDemoHost) renameMeetingSpeakers(id string, names map[string]string) {
+	host.record("renameMeetingSpeakers %s %v", id, names)
+}
 func (host *meetingDemoHost) askMeetingFollowUp(id, question string) {
 	host.record("askMeetingFollowUp %s %q", id, question)
 }
