@@ -24,7 +24,7 @@ from sglang_omni.models.nemotron3_5_asr.config import (
     Nemotron3_5ASRPipelineConfig,
     Nemotron3_5ASRStageConfig,
 )
-from sglang_omni.models.speech_avatar.node import (
+from sglang_omni.models.musetalk.node import (
     SPEECH_VIDEO_STAGE,
     SpeechVideoStageConfig,
     speech_video_stage,

@@ -1,12 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""A speech-driven talking head on the Session input timeline: a pool of chunk workers renders the agent's reply audio into pictures.
-
-The model behind the node hears only the agent's speech. A worker renders a
-chunk of `chunk_frames` from a window of that speech, `context_samples` before
-the chunk and `lookahead_samples` after it, and a state that carries the
-Session from one chunk to the next; the state goes with every chunk, so any
-worker of the pool renders any Session's next chunk.
-"""
+"""A speech-driven talking head on the Session input timeline: the renderer draws the agent's reply audio into pictures a chunk at a time."""
 
 from __future__ import annotations
 
@@ -20,8 +13,8 @@ from typing import Protocol
 
 import numpy as np
 
-from sglang_omni.models.speech_avatar.formats import JPEG_FRAME, VIDEO
-from sglang_omni.models.speech_avatar.timeline import (
+from sglang_omni.models.musetalk.formats import JPEG_FRAME, VIDEO
+from sglang_omni.models.musetalk.timeline import (
     TIMELINE_RATE_HZ,
     ReplyTrack,
     timeline_sample,
@@ -38,14 +31,13 @@ from sglang_omni.proto.streams import (
     control_type,
 )
 from sglang_omni.scheduling.session import ChunkEmitter, SessionContext, SessionHooks
-from sglang_omni.serve.services import POLL_INTERVAL_S
 
 logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
 class ChunkGeometry:
-    """What a worker renders per request, in frames at its rate and in timeline samples."""
+    """What the renderer draws per chunk, in frames at its rate and in timeline samples."""
 
     fps: int
     chunk_frames: int
@@ -81,18 +73,12 @@ class ChunkGeometry:
         return self.lookahead_samples * 1000 / TIMELINE_RATE_HZ
 
 
-class WorkerUnavailable(Exception):
-    """A worker could not render a chunk: it is down, restarting or overloaded, not the chunk's fault."""
+class ChunkRenderer(Protocol):
+    geometry: ChunkGeometry
+    idle_picture: bytes
 
-
-class ChunkWorker(Protocol):
-    """One worker of a talking-head model; it renders one chunk at a time, of any Session, since each chunk carries its Session's state."""
-
-    def render(self, state: bytes, speech: np.ndarray) -> tuple[bytes, list[bytes]]:
-        """Render one chunk from a float32 window of the geometry's window_samples at 16 kHz starting context_samples before the chunk; returns the Session's next state and the chunk's JPEGs. An empty state starts a Session. Raises WorkerUnavailable when the worker failed."""
-
-    def is_healthy(self) -> bool:
-        """Whether the worker serves again after a failure."""
+    def render(self, first_frame: int, speech: np.ndarray) -> list[bytes]:
+        """The JPEGs of one chunk whose first frame is the Session's `first_frame`, from a float32 window of window_samples at 16 kHz starting context_samples before the chunk."""
 
 
 @dataclass(kw_only=True)
@@ -100,9 +86,9 @@ class SpeechSession:
     replies: ReplyTrack
     emit: ChunkEmitter | None = None
     fail: Callable[[BaseException], None] | None = None
-    # The worker's state after the Session's last rendered chunk.
-    state: bytes = b""
-    # A worker renders one of the Session's chunks; the next waits for its state, and nothing else is published meanwhile, so the Session's output stays in timeline order.
+    # The Session's frame the next chunk starts at, which picks the avatar's frames.
+    frame: int = 0
+    # The renderer draws one of the Session's chunks; the next waits for it, and nothing else is published meanwhile, so the Session's output stays in timeline order.
     is_rendering: bool = False
     # The timeline sample after the user's latest audio, the Session's clock, and whether that audio ended.
     user_end: int = 0
@@ -112,8 +98,8 @@ class SpeechSession:
     error: BaseException | None = None
     # Whether a picture went out, so the next held frame may be empty.
     shown: bool = False
-    # The start of each chunk rendered ahead and the state it rendered from, so an interrupt can take back the chunks it cut.
-    history: list[tuple[int, bytes]] = field(default_factory=list)
+    # The start of each chunk rendered ahead and the frame it rendered from, so an interrupt can take back the chunks it cut.
+    history: list[tuple[int, int]] = field(default_factory=list)
     # Interrupts that came while a chunk rendered, applied once it is published.
     pending_interrupts: list[int | None] = field(default_factory=list)
 
@@ -123,6 +109,7 @@ class ChunkWork:
     session_identity: SessionIdentity
     session: SpeechSession
     start: int
+    frame: int
     # The turn of the reply audio each frame shows; None while listening.
     turns: list[int | None]
     speech: np.ndarray
@@ -133,7 +120,7 @@ class SpeechVideoHooks(SessionHooks):
 
     The node publishes an empty frame, which keeps the picture, for each
     frame the user's audio reaches while no reply plays there, the
-    Session's first frame carrying the worker's idle picture. A reply starts
+    Session's first frame carrying the renderer's idle picture. A reply starts
     on the first frame at or after `render_lead` past the frame the node has
     reached and the previous reply's end, once a chunk of it (plus the
     look-ahead) arrived, its turn ended, or its audio stopped arriving for a
@@ -143,58 +130,46 @@ class SpeechVideoHooks(SessionHooks):
     audio its window reads is in or, at the latest, once the user's audio
     comes within `render_lead` of its start, until a chunk starts `tail`
     past every reply; the frames of a chunk the reply does not reach show
-    the model's silence. One thread per worker takes the next ready chunk of
-    any Session.
+    the model's silence. One thread takes the next ready chunk of any
+    Session.
     """
 
     def __init__(
         self,
-        workers: list[ChunkWorker],
-        geometry: ChunkGeometry,
+        renderer: ChunkRenderer,
         speech_sample_rate_hz: int,
         *,
-        idle_picture: bytes,
         render_lead_ms: float,
         tail_ms: float = 0.0,
         input_sample_rate_hz: int = SESSION_INPUT_SAMPLE_RATE_HZ,
-        recovery_probe_s: float = POLL_INTERVAL_S,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
-        if not workers:
-            raise ValueError("a speech_video stage needs at least one worker")
-        else:
-            pass
-        self.workers = workers
-        self.geometry = geometry
+        self.renderer = renderer
+        self.geometry = renderer.geometry
         self.speech_sample_rate_hz = speech_sample_rate_hz
         self.input_sample_rate_hz = input_sample_rate_hz
-        self.recovery_probe_s = recovery_probe_s
-        self.frame_samples = geometry.frame_samples
-        self.idle_picture = idle_picture
+        self.frame_samples = self.geometry.frame_samples
+        self.idle_picture = renderer.idle_picture
         self.render_lead = timeline_sample(render_lead_ms)
         self.tail = timeline_sample(tail_ms)
         self.clock = clock
         self.sessions: dict[SessionIdentity, SpeechSession] = {}
         self.lock = threading.Lock()
         self.wake = threading.Condition(self.lock)
-        self.threads: list[threading.Thread | None] = [None] * len(workers)
+        self.thread: threading.Thread | None = None
 
     def open(self, session_identity: SessionIdentity, request: OmniRequest) -> None:
         with self.lock:
             self.sessions[session_identity] = SpeechSession(
                 replies=ReplyTrack.at_rate(self.speech_sample_rate_hz)
             )
-            for index, thread in enumerate(self.threads):
-                if thread is None:
-                    self.threads[index] = threading.Thread(
-                        target=self.render_sessions,
-                        args=(index,),
-                        name=f"speech-video-{index}",
-                        daemon=True,
-                    )
-                    self.threads[index].start()
-                else:
-                    pass
+            if self.thread is None:
+                self.thread = threading.Thread(
+                    target=self.render_sessions, name="speech-video", daemon=True
+                )
+                self.thread.start()
+            else:
+                pass
 
     def attach_output_stream(
         self, session_identity: SessionIdentity, emit: ChunkEmitter
@@ -216,7 +191,7 @@ class SpeechVideoHooks(SessionHooks):
     def usage(self, session_identity: SessionIdentity) -> ResourceUsage:
         with self.lock:
             session = self.sessions[session_identity]
-            return ResourceUsage(bytes=len(session.state) + session.replies.nbytes)
+            return ResourceUsage(bytes=session.replies.nbytes)
 
     def append(
         self, chunk: TimedChunk, payload: StagePayload, context: SessionContext
@@ -308,7 +283,7 @@ class SpeechVideoHooks(SessionHooks):
         reply's start on carries its turn), so the node moves its cursor back
         to the first chunk it rendered from at or after the reply's start and
         `render_lead` past the user's audio, renders on from that chunk's
-        state, and the next reply starts there instead of after the cut one.
+        frame, and the next reply starts there instead of after the cut one.
         It does not when a reply of another turn played in the chunks it
         would take back.
         """
@@ -330,12 +305,12 @@ class SpeechVideoHooks(SessionHooks):
             floor, min((reply.start for reply in cut), default=session.cursor)
         )
         back = [
-            (start, state)
-            for start, state in session.history
+            (start, frame)
+            for start, frame in session.history
             if earliest <= start < session.cursor
         ]
         if back:
-            start, state = min(back)
+            start, frame = min(back)
             kept = [
                 reply
                 for reply in replies.replies
@@ -345,10 +320,10 @@ class SpeechVideoHooks(SessionHooks):
                 and replies.end(reply) > start
             ]
         else:
-            start, state, kept = session.cursor, session.state, []
+            start, frame, kept = session.cursor, session.frame, []
         if not kept:
             session.cursor = start
-            session.state = state
+            session.frame = frame
             session.history = [h for h in session.history if h[0] < start]
         else:
             pass
@@ -364,7 +339,7 @@ class SpeechVideoHooks(SessionHooks):
         )
 
     def advance(self, session: SpeechSession) -> None:
-        """Place replies and publish the listening frames, which need no worker; called with the lock held after anything changed."""
+        """Place replies and publish the listening frames, which need no rendering; called with the lock held after anything changed."""
         if session.cursor is None:
             return
         else:
@@ -438,14 +413,15 @@ class SpeechVideoHooks(SessionHooks):
             turn = turn if playing is None else playing
             turns.append(turn)
         session.history = [
-            (old, state)
-            for old, state in session.history
+            (old, frame)
+            for old, frame in session.history
             if old + geometry.chunk_samples > session.user_end
-        ] + [(start, session.state)]
+        ] + [(start, session.frame)]
         work = ChunkWork(
             session_identity=session_identity,
             session=session,
             start=start,
+            frame=session.frame,
             turns=turns,
             speech=replies.window(
                 start - geometry.context_samples, geometry.window_samples
@@ -454,21 +430,6 @@ class SpeechVideoHooks(SessionHooks):
         session.cursor = start + geometry.chunk_samples
         replies.drop_finished(session.cursor - geometry.context_samples)
         return work
-
-    def publish_rendered(self, work: ChunkWork, payloads: list[bytes]) -> None:
-        """Publish a rendered chunk; raises WorkerUnavailable, publishing nothing, when the payloads do not make one. Called with the lock held while the Session is open."""
-        if len(payloads) != self.geometry.chunk_frames or not all(payloads):
-            raise WorkerUnavailable(
-                f"the worker sent {len(payloads)} pictures for a {self.geometry.chunk_frames}-frame chunk"
-            )
-        else:
-            for index, jpeg in enumerate(payloads):
-                self.emit_frame(
-                    work.session,
-                    work.start + index * self.frame_samples,
-                    work.turns[index],
-                    jpeg,
-                )
 
     def is_open(self, work: ChunkWork) -> bool:
         return self.sessions.get(work.session_identity) is work.session
@@ -492,33 +453,18 @@ class SpeechVideoHooks(SessionHooks):
                 return work
         return None
 
-    def take_work(self, index: int) -> ChunkWork | None:
-        """The worker's next chunk, waiting for one; None once the stage has no open Session, when the worker's thread stops."""
+    def take_work(self) -> ChunkWork | None:
+        """The next chunk, waiting for one; None once the stage has no open Session, when the render thread stops."""
         with self.lock:
             work = self.next_work()
             while work is None:
                 if not self.sessions:
-                    self.threads[index] = None
+                    self.thread = None
                     return None
                 else:
                     self.wake.wait()
                     work = self.next_work()
             return work
-
-    def recover(self, index: int) -> bool:
-        """Wait until the worker serves again; False once the stage has no open Session, when the worker's thread stops."""
-        while True:
-            with self.lock:
-                if not self.sessions:
-                    self.threads[index] = None
-                    return False
-                else:
-                    pass
-            time.sleep(self.recovery_probe_s)
-            if self.workers[index].is_healthy():
-                return True
-            else:
-                pass
 
     def fail_session(self, work: ChunkWork, error: BaseException) -> None:
         with self.lock:
@@ -528,57 +474,42 @@ class SpeechVideoHooks(SessionHooks):
         assert work.session.fail is not None
         work.session.fail(error)
 
-    def render_sessions(self, index: int) -> None:
-        """The thread of one worker; it stops once the stage has no open Session. A chunk whose worker failed holds the Session's picture and the Session goes on; any other error fails only its Session."""
-        worker = self.workers[index]
-        while (work := self.take_work(index)) is not None:
+    def render_sessions(self) -> None:
+        """A chunk the renderer fails holds the Session's picture and the next renders from the same frame, so the voice goes on; an error publishing fails only its Session."""
+        while (work := self.take_work()) is not None:
             try:
-                state, payloads = worker.render(work.session.state, work.speech)
+                jpegs = self.renderer.render(work.frame, work.speech)
+            except Exception:
+                logger.exception("speech_video holds the picture of a chunk")
+                jpegs = None
+            try:
                 with self.lock:
                     if self.is_open(work):
-                        self.publish_rendered(work, payloads)
+                        for index, turn in enumerate(work.turns):
+                            self.emit_frame(
+                                work.session,
+                                work.start + index * self.frame_samples,
+                                turn,
+                                b"" if jpegs is None else jpegs[index],
+                            )
                     else:
                         pass
-                    work.session.state = state
+                    if jpegs is not None:
+                        work.session.frame = work.frame + self.geometry.chunk_frames
+                    else:
+                        pass
                     work.session.is_rendering = False
                     if self.is_open(work):
                         self.advance(work.session)
                     else:
                         pass
                     self.wake.notify_all()
-            except WorkerUnavailable as error:
-                logger.warning("speech_video holds the picture of a chunk: %s", error)
-                try:
-                    with self.lock:
-                        # A chunk whose worker failed holds the last picture; the next chunk renders from the Session's last state.
-                        for frame, turn in enumerate(
-                            work.turns if self.is_open(work) else ()
-                        ):
-                            self.emit_frame(
-                                work.session,
-                                work.start + frame * self.frame_samples,
-                                turn,
-                                b"",
-                            )
-                        work.session.is_rendering = False
-                        if self.is_open(work):
-                            self.advance(work.session)
-                        else:
-                            pass
-                        self.wake.notify_all()
-                except Exception as emit_error:
-                    self.fail_session(work, emit_error)
-                if not self.recover(index):
-                    return
-                else:
-                    pass
             except Exception as error:
                 self.fail_session(work, error)
 
 
 __all__ = [
     "ChunkGeometry",
-    "ChunkWorker",
+    "ChunkRenderer",
     "SpeechVideoHooks",
-    "WorkerUnavailable",
 ]

@@ -6,7 +6,7 @@ from __future__ import annotations
 from pydantic import Field
 
 from sglang_omni.config.schema import FactoryArgs, StageConfig
-from sglang_omni.models.speech_avatar.formats import jpeg_frame_port
+from sglang_omni.models.musetalk.formats import jpeg_frame_port
 from sglang_omni.proto.streams import (
     PCM16,
     SESSION_INPUT_SAMPLE_RATE_HZ,
@@ -16,47 +16,40 @@ from sglang_omni.proto.streams import (
 )
 
 SPEECH_VIDEO_STAGE = "speech_video"
-# The defaults describe a worker of 512x512 frames at 25 fps, five frames a chunk; the stage checks them against its workers' /info.
-DEFAULT_VIDEO_FPS = 25
+FPS = 25
+# Note (Junnan Li): a frame's audio prompt reads the Whisper features of two frames past it, so a chunk's window reads that much speech past its end.
+LOOKAHEAD_FRAMES = 2
+LOOKAHEAD_MS = LOOKAHEAD_FRAMES * 1000 / FPS
 DEFAULT_VIDEO_SIZE = 512
 DEFAULT_CHUNK_MS = 200.0
-DEFAULT_LOOKAHEAD_MS = 0.0
 
 
 def render_lead_or_chunk_ms(chunk_ms: float, render_lead_ms: float | None) -> float:
-    """The render lead the stage uses: one chunk unless configured."""
     return chunk_ms if render_lead_ms is None else render_lead_ms
 
 
 class SpeechVideoFactoryArgs(FactoryArgs):
-    """A talking-head model's workers and the frames they encode."""
-
-    worker_urls: list[str] | None = Field(default=None, min_length=1)
-    "The model's worker services, one http://host:port each (examples/speech_avatar_workers); each renders one chunk at a time, of any Session."
+    avatar_dir: str | None = None
+    "An avatar prepared by MuseTalk's realtime mode (scripts/realtime_inference.py, preparation: True)."
     speech_sample_rate_hz: int | None = Field(default=None, gt=0)
     "The rate of the speech node's pcm_f32le reply audio."
     input_sample_rate_hz: int | None = Field(default=None, gt=0)
     "The rate of the Session input's pcm16 audio, 16 kHz unless the speech node takes another."
-    fps: int | None = Field(default=None, gt=0)
     width: int | None = Field(default=None, ge=16)
     height: int | None = Field(default=None, ge=16)
     chunk_ms: float | None = Field(default=None, gt=0)
-    "How long the workers' chunk lasts; the stage checks it against their /info and announces it to clients."
-    lookahead_ms: float | None = Field(default=None, ge=0)
-    "How much of the agent's speech past a chunk its window reads."
+    "A whole number of 40 ms frames."
     render_lead_ms: float | None = Field(default=None, ge=0)
-    "How far past the frame the node has reached a reply starts: the time its first chunk has to render before that frame plays. One chunk by default, which a worker that keeps real time always renders within; the workers' chunk time on their GPU starts replies sooner."
+    "How far past the frame the node has reached a reply starts: the time its first chunk has to render before that frame plays. One chunk by default."
     tail_ms: float | None = Field(default=None, ge=0)
     "Chunks keep rendering this long past a reply, so the mouth settles before the picture holds."
-    sessions_per_worker: int | None = Field(default=None, ge=1)
-    "Sessions one worker keeps at real time; the stage holds this many per worker."
+    max_open_sessions: int | None = Field(default=None, ge=1)
 
 
 class SpeechVideoStageConfig(StageConfig):
     factory: SpeechVideoFactoryArgs = Field(default_factory=SpeechVideoFactoryArgs)
 
     def session_ports(self) -> SessionPorts:
-        """The node reads the Session input's audio as its clock and publishes one jpeg_frame port of its configured frames."""
         factory = self.factory
         chunk_ms = factory.chunk_ms or DEFAULT_CHUNK_MS
         return SessionPorts(
@@ -65,11 +58,11 @@ class SpeechVideoStageConfig(StageConfig):
             unit_ms=SESSION_UNIT_MS,
             plugin_output=(
                 jpeg_frame_port(
-                    fps=factory.fps or DEFAULT_VIDEO_FPS,
+                    fps=FPS,
                     width=factory.width or DEFAULT_VIDEO_SIZE,
                     height=factory.height or DEFAULT_VIDEO_SIZE,
                     chunk_ms=chunk_ms,
-                    lookahead_ms=factory.lookahead_ms or DEFAULT_LOOKAHEAD_MS,
+                    lookahead_ms=LOOKAHEAD_MS,
                     render_lead_ms=render_lead_or_chunk_ms(
                         chunk_ms, factory.render_lead_ms
                     ),
@@ -82,8 +75,9 @@ def speech_video_stage() -> SpeechVideoStageConfig:
     return SpeechVideoStageConfig(
         name=SPEECH_VIDEO_STAGE,
         process=SPEECH_VIDEO_STAGE,
+        gpu=0,
         terminal=True,
-        factory_path="sglang_omni.models.speech_avatar.worker.create_scheduler",
+        factory_path="sglang_omni.models.musetalk.renderer.create_scheduler",
     )
 
 

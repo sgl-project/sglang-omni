@@ -1,21 +1,18 @@
 # Qwen3-ASR transcribes each utterance through its transcription endpoint, Inkling-2-Mini speaks by calling tts_start, with DSpark speculative decoding and its reasoning kept out of the speech, and Qwen3-TTS Base reads each call in the voice of one Vivian recording, cloned with its transcript, each a service of its own, with the VAD node beside the cascade.
-# A MuseTalk 1.5 talking head shows the agent: a speech_video node redraws the mouth of a prepared portrait from the tts node's reply audio, 5 JPEG frames per 0.2 s chunk published as jpeg_frame, the picture held while the agent is silent; the frames come from a MuseTalk worker started beforehand on port 8032 and GPU 1, beside the speech models (CUDA_VISIBLE_DEVICES=1 python examples/speech_avatar_workers/musetalk_worker.py --repo <MuseTalk> --avatar-dir <prepared avatar> --port 8032, in MuseTalk's own environment). With its one worker the profile serves one Session at a time.
+# A MuseTalk 1.5 talking head shows the agent: a speech_video node on GPU 1, beside the speech models, redraws the mouth of a portrait prepared by MuseTalk's realtime mode from the tts node's reply audio, 5 JPEG frames per 0.2 s chunk published as jpeg_frame, the picture held while the agent is silent. Name the prepared avatar with --speech_video.factory.avatar_dir <dir>. The profile serves one Session at a time.
 config_cls: StreamingCascadePipelineConfig
 model_path: examples/streaming_cascade/profiles/qwen3-asr-inkling-2-mini-vivian-tts-tool-musetalk
 
 stages:
   speech_video:
+    gpu: 1
     factory:
-      worker_urls: ["http://127.0.0.1:8032"]
       # The rate of the tts node's openai_speech audio.
       speech_sample_rate_hz: 24000
-      fps: 25
       width: 512
       height: 512
-      # Five frames at 25 fps; Whisper features of a frame reach two frames past it, so a chunk's window reads 80 ms of speech past its end.
       chunk_ms: 200
-      lookahead_ms: 80
-      # A chunk's render time on the worker's GPU, shared with the speech models.
+      # A chunk's render time on GPU 1, shared with the speech models.
       render_lead_ms: 130
       # Chunks render this long past a reply, so the mouth closes before the picture holds.
       tail_ms: 200
