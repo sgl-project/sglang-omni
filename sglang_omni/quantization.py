@@ -37,10 +37,13 @@ _STAGE_PREFIX_BY_ARCH: dict[str, str] = {
 
 # A stage whose checkpoint prefix names modules it loads under a different
 # runtime root maps that root here, so quant configs written against
-# checkpoint names keep excluding them. The MiniCPM-o talker loads its
-# checkpoint's tts.* weights into a llama tree.
+# checkpoint names keep excluding them. The MiniCPM-o talker's loader strips
+# the checkpoint's tts. prefix and feeds the decoder weights to a Llama tree
+# (tts.model.* -> model.*), and SGLang's layer stack registers the decoder
+# layers under that stripped model. root, so the exclusion must name "model"
+# for the dispatch to skip the talker's bf16 decoder.
 _STAGE_RUNTIME_ROOT_BY_ARCH: dict[str, str] = {
-    "MiniCPMOTalkerForCausalLM": "llama",
+    "MiniCPMOTalkerForCausalLM": "model",
 }
 
 __all__ = [

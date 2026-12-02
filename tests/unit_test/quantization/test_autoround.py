@@ -245,7 +245,7 @@ class TestObjectShapedConfig:
 class TestStageModuleExclusions:
     """Tests for rewriting `modules_to_not_convert` against runtime names."""
 
-    def test_minicpmo_talker_tts_exclusion_becomes_llama(self) -> None:
+    def test_minicpmo_talker_tts_exclusion_becomes_model(self) -> None:
         from sglang_omni.quantization import rewrite_stage_module_exclusions
 
         quant_config = {
@@ -258,7 +258,7 @@ class TestStageModuleExclusions:
         assert quant_config["modules_to_not_convert"] == [
             "vpm",
             "apm",
-            "llama",
+            "model",
             "lm_head",
         ]
 
@@ -284,8 +284,8 @@ class TestStageModuleExclusions:
             "modules_to_not_convert": ["tts.", "lm_head"],
         }
 
-        assert normalize_stage_module_exclusions(quant_config, "tts.", "llama") is True
-        assert quant_config["modules_to_not_convert"] == ["llama", "lm_head"]
+        assert normalize_stage_module_exclusions(quant_config, "tts.", "model") is True
+        assert quant_config["modules_to_not_convert"] == ["model", "lm_head"]
 
     def test_rewrite_deduplicates_repeated_entries(self) -> None:
         from sglang_omni.quantization import (
@@ -294,37 +294,53 @@ class TestStageModuleExclusions:
 
         quant_config = {
             "quant_method": "awq",
-            "modules_to_not_convert": ["tts", "llama", "lm_head"],
+            "modules_to_not_convert": ["tts", "model", "lm_head"],
         }
 
-        assert normalize_stage_module_exclusions(quant_config, "tts.", "llama") is True
-        assert quant_config["modules_to_not_convert"] == ["llama", "lm_head"]
+        assert normalize_stage_module_exclusions(quant_config, "tts.", "model") is True
+        assert quant_config["modules_to_not_convert"] == ["model", "lm_head"]
 
-    def test_talker_decoder_attribute_matches_mapped_runtime_root(self) -> None:
-        """The rewrite maps tts -> llama; fail if the talker's decoder moves.
+    def test_talker_runtime_root_matches_decoder_weight_names(self) -> None:
+        """The rewrite maps tts -> the talker decoder's runtime root; pin it.
 
-        `_STAGE_RUNTIME_ROOT_BY_ARCH` names the attribute the MiniCPM-o talker
-        mounts its decoder under (`self.llama`, quant-config-aware). If the
-        attribute is renamed upstream, the rewrite silently becomes a no-op and
-        the original all-AWQ talker bug returns, so this test pins the mapping
-        to the source that defines it.
+        `_STAGE_RUNTIME_ROOT_BY_ARCH` names the root the MiniCPM-o talker's
+        decoder layers answer to at quant-dispatch time. The talker's loader
+        strips the checkpoint's ``tts.`` prefix and feeds ``model.*`` weights
+        to its Llama decoder, and the Llama layer stack registers the decoder
+        layers under that stripped ``model.`` root, so the exclusion must name
+        it for the dispatch to skip the talker's bf16 decoder. If either the
+        loader's strip rule or the layer stack's registration root changes, the
+        rewrite silently stops matching and the original all-AWQ talker bug
+        returns, so this test pins the mapping to the sources that define it.
         """
         import inspect
         import re
 
-        from sglang_omni.models.minicpm_o.components.sglang_talker import (
-            MiniCPMOTalkerForCausalLM,
-        )
+        from sglang_omni.models.minicpm_o.components import sglang_talker
         from sglang_omni.quantization import _STAGE_RUNTIME_ROOT_BY_ARCH
 
         runtime_root = _STAGE_RUNTIME_ROOT_BY_ARCH["MiniCPMOTalkerForCausalLM"]
-        source = inspect.getsource(MiniCPMOTalkerForCausalLM)
-        pattern = re.compile(
-            rf"self\.{re.escape(runtime_root)}\s*=\s*LlamaForCausalLM\("
+        loader_source = inspect.getsource(sglang_talker.MiniCPMOTalkerForCausalLM)
+        strip_pattern = re.compile(
+            r"stripped\.startswith\(f?[\"']{runtime_root}\.[\"']\)".replace(
+                "{runtime_root}", runtime_root
+            )
         )
-        assert pattern.search(source) is not None, (
-            f"MiniCPMOTalkerForCausalLM no longer assigns its decoder to "
-            f"self.{runtime_root}; update _STAGE_RUNTIME_ROOT_BY_ARCH"
+        assert strip_pattern.search(loader_source) is not None, (
+            f"the talker loader no longer routes stripped "
+            f"'{runtime_root}.*' weights into its decoder; update "
+            f"_STAGE_RUNTIME_ROOT_BY_ARCH"
+        )
+
+        import sglang.srt.models.llama as sglang_llama
+
+        stack_source = inspect.getsource(sglang_llama.LlamaModel)
+        layers_pattern = re.compile(
+            rf"prefix=[\"']{re.escape(runtime_root)}\.layers[\"']"
+        )
+        assert layers_pattern.search(stack_source) is not None, (
+            f"the Llama layer stack no longer registers its decoder layers "
+            f"under '{runtime_root}.layers'; update _STAGE_RUNTIME_ROOT_BY_ARCH"
         )
 
     def test_list_without_stage_entry_is_unchanged(self) -> None:
@@ -337,5 +353,5 @@ class TestStageModuleExclusions:
             "modules_to_not_convert": ["vpm", "lm_head"],
         }
 
-        assert normalize_stage_module_exclusions(quant_config, "tts.", "llama") is False
+        assert normalize_stage_module_exclusions(quant_config, "tts.", "model") is False
         assert quant_config["modules_to_not_convert"] == ["vpm", "lm_head"]
