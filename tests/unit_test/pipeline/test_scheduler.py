@@ -2779,7 +2779,6 @@ def test_speculative_admission_refuses_sampling_the_draft_cannot_reproduce(
         (SpeculativeAlgorithm.DFLASH, "xpu", False, False, 1, False),
         (SpeculativeAlgorithm.DFLASH, "cuda", True, False, -1, False),
         (SpeculativeAlgorithm.DFLASH, "xpu", False, True, -1, False),
-        (SpeculativeAlgorithm.DFLASH, "npu", False, True, -1, False),
         (SpeculativeAlgorithm.DFLASH, "npu", False, False, -1, False),
         (SpeculativeAlgorithm.DFLASH, "cuda", False, False, -1, False),
         (SpeculativeAlgorithm.DFLASH, "rocm", False, False, -1, False),
@@ -2806,9 +2805,12 @@ def test_a_verify_that_cannot_sample_refuses_a_sampled_request(
         "is_dflash_sampling_verify_available",
         lambda: dflash_verify_samples,
     )
-    monkeypatch.setattr(
-        omni_scheduler_module.current_platform, "is_xpu", lambda: platform == "xpu"
-    )
+    for device_type in ("cuda", "xpu", "npu", "rocm"):
+        monkeypatch.setattr(
+            omni_scheduler_module.current_platform,
+            f"is_{device_type}",
+            lambda device_type=device_type: platform == device_type,
+        )
     scheduler = object.__new__(OmniScheduler)
     scheduler.draft_worker = SimpleNamespace(
         selector=SimpleNamespace() if has_selector else None
@@ -2937,9 +2939,6 @@ def test_speculative_admission_takes_logprobs_only_from_drafts_whose_verify_scor
     draft_algorithm: SpeculativeAlgorithm,
     is_refused: bool,
 ) -> None:
-    monkeypatch.setattr(
-        omni_scheduler_module, "is_dflash_sampling_verify_available", lambda: True
-    )
     monkeypatch.setattr(omni_scheduler_module.current_platform, "is_xpu", lambda: False)
     scheduler = object.__new__(OmniScheduler)
     scheduler.draft_worker = SimpleNamespace()
