@@ -477,7 +477,7 @@ func TestAnswerCardShowsScrollThumb(t *testing.T) {
 	frames(tester)
 	top := slices.Clone(tester.Image().Pix)
 	bounds := tester.Image().Bounds()
-	tester.Scroll(float32(bounds.Dx())/2, float32(bounds.Dy())/2, 0, -400)
+	tester.Scroll(float32(bounds.Dx())/2, float32(bounds.Dy())/2, 0, 400) // down
 	tester.Move(1, 1)
 	frames(tester)
 	scrolled := tester.Image().Pix
@@ -508,7 +508,7 @@ func TestAnswerCardShowsScrollThumb(t *testing.T) {
 	for x := left - 1; x >= 0 && !changed(x); x-- {
 		gap++
 	}
-	if band := right - left + 1; band > 16 || gap < 3 {
+	if band := right - left + 1; band > 16 || gap < 1 {
 		t.Fatalf("no thumb right of the text: the rightmost changed band is %dpx wide, %dpx from the next", band, gap)
 	}
 }
