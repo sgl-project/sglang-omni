@@ -277,7 +277,9 @@ async def realtime(url: str, stream, record: Record, settle_s: float) -> None:
                     output_rate = event["session"]["sglang"]["granted"][
                         "output_audio_format"
                     ]["rate"]
-                    ports = event["session"]["sglang"].get("plugin_output_ports", [])
+                    ports = event["session"]["sglang"]["granted"].get(
+                        "plugin_output_ports", []
+                    )
                     if SMPLH_FLAME_MOTION_PORT.to_dict() not in ports:
                         record.errors.append(
                             f"session advertises {ports}, not {SMPLH_FLAME_MOTION_PORT.to_dict()}"

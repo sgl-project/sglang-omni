@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """The motion format the ELLSA 2 node publishes; its layout needs no model code, so configs and clients import it alone."""
 
-from sglang_omni.proto.streams import INPUT_TIMELINE, TIMELINE, PluginPort
+from sglang_omni.proto.streams import PluginPort
 
 MOTION = "motion"
 # bytes, float32 little-endian [frames, 264] per chunk: SMPL-H axis-angle pose in SMPL-H joint order (156; global_orient 0:3, body 3:66, left hand 66:111, right hand 111:156), then the FLAME motion code (108; expression 0:100, head rotation 100:103, jaw 103, eye pose 104:108)
@@ -20,7 +20,6 @@ SMPLH_FLAME_MOTION_PORT = PluginPort(
     SMPLH_FLAME_MOTION,
     {
         "fps": MOTION_FPS,
-        TIMELINE: INPUT_TIMELINE,
         "follows_replies": True,
         "reply_media_wait_ms": REPLY_MEDIA_WAIT_MS,
     },
