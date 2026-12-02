@@ -119,6 +119,10 @@ class XPUOmniPlatform(XpuDeviceMixin, OmniPlatform):
         # the Mimi encoder's mask helper does.
         return False
 
+    def supports_graph_replay_after_memory_remap(self) -> bool:
+        # Note (siju): Level Zero faults appending a graph whose pages were remapped.
+        return False
+
     def apply_model_worker_backend_policy(
         self,
         server_args: ServerArgs,

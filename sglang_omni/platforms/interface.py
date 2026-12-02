@@ -304,6 +304,10 @@ class OmniPlatform(DeviceMixin):
         """Whether a capture tolerates a body that reads a tensor on the host."""
         return True
 
+    def supports_graph_replay_after_memory_remap(self) -> bool:
+        """Whether a graph still replays once stage offload swapped the pages it reads."""
+        return True
+
     def get_graph_capture_sdpa_backends(self) -> tuple["SDPBackend", ...]:
         """Empty leaves dispatch alone."""
         return ()
