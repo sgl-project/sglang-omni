@@ -13,8 +13,14 @@ import (
 // display name. Transcript text stays neutral; labels remain readable without
 // color; larger meetings extend the categorical palette with extra hues.
 func speakerColor(id string, dark bool) ui.Color {
-	light := []string{"#2459a6", "#7842a0", "#166951", "#9a4318", "#9a305e", "#436516", "#145e7a", "#6551a1"}
-	night := []string{"#92baff", "#d5a6f5", "#7dd4b3", "#f5b58a", "#f3a0c3", "#bddc87", "#85cce7", "#b9b0ff"}
+	// Index 0 is the local microphone; the eight remote voices the model
+	// tells apart come next, most distinct first (a ~8+ OKLab ΔE apart).
+	// blue, deep green, orange, orchid, teal, wine, leaf green, purple,
+	// bronze, then rose, navy, violet for any further label.
+	light := []string{"#3463a6", "#0e653f", "#a95e25", "#9e5598", "#1a8279", "#84253e", "#43792f", "#623482", "#744c0e", "#a64355", "#374a7e", "#6f53a6"}
+	// sky, green, coral, lilac, gold, lake blue, pink, light green, apricot,
+	// then pale pink, aquamarine, pale cyan; readable on the overlay's grey.
+	night := []string{"#96c0fe", "#70c696", "#fd9e84", "#d79df0", "#d0b74a", "#4fc8d8", "#fd9ac8", "#b0eb9c", "#fdce95", "#fcc2f1", "#57e3c1", "#a9e6f7"}
 	index := 0
 	if id != "me" {
 		if id == "" {
