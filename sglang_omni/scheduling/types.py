@@ -129,6 +129,8 @@ class BeamSearchSettings:
     logit_rules: BeamLogitRules | None
     # "parent": TensorRT-LLM's beam kernel, rate * the parent beam's index. "rank": rate * (rank within parent % beam_width), the rule #4331 gave.
     diversity_mode: DiversityMode = "parent"
+    length_penalty: float = 1.0
+    early_stopping: bool | Literal["never"] = False
 
 
 @dataclass(frozen=True, kw_only=True)

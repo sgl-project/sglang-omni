@@ -561,6 +561,22 @@ def test_request_builder_pre_lm_cache_hit_skips_mel(monkeypatch) -> None:
             {"beam_width": 5, "beam_search_diversity_mode": 1},
             'beam_search_diversity_mode must be "parent" or "rank", got 1',
         ),
+        (
+            {"beam_width": 5, "beam_search_length_penalty": "long"},
+            "beam_search_length_penalty must be a number, got 'long'",
+        ),
+        (
+            {"beam_width": 5, "beam_search_length_penalty": True},
+            "beam_search_length_penalty must be a number, got True",
+        ),
+        (
+            {"beam_width": 5, "beam_search_early_stopping": "sometimes"},
+            "beam_search_early_stopping must be true, false or \"never\", got 'sometimes'",
+        ),
+        (
+            {"beam_width": 5, "beam_search_early_stopping": 1},
+            'beam_search_early_stopping must be true, false or "never", got 1',
+        ),
         ({"beam_width": 5, "temperature": 0.7}, "needs temperature 0"),
         ({"beam_width": 5, "detect_language": True}, "detect_language"),
         ({"beam_width": 5, "stream": True}, "final transcripts only"),
@@ -599,6 +615,35 @@ def test_beam_request_takes_a_diversity_mode(
     assert data.beam_search.diversity_mode == expected
 
 
+@pytest.mark.parametrize(
+    "length_penalty,early_stopping,expected",
+    [
+        (0, True, (0.0, True)),
+        (0.5, "never", (0.5, "never")),
+        # The transcription form sends both as strings.
+        (2, "TRUE", (2.0, True)),
+        (1.0, " false ", (1.0, False)),
+        (1.0, "never", (1.0, "never")),
+    ],
+)
+def test_beam_request_takes_a_length_penalty_and_early_stopping(
+    monkeypatch, length_penalty: float, early_stopping: object, expected: tuple
+) -> None:
+    data = build(
+        monkeypatch,
+        {
+            "beam_width": 5,
+            "beam_search_length_penalty": length_penalty,
+            "beam_search_early_stopping": early_stopping,
+        },
+    )
+
+    assert (
+        data.beam_search.length_penalty,
+        data.beam_search.early_stopping,
+    ) == expected
+
+
 def test_beam_request_carries_whisper_rules_for_its_beams(monkeypatch) -> None:
     """Beams are scored with the suppress, begin-suppress and timestamp rules that the greedy path applies through sampling."""
     monkeypatch.setattr(
@@ -635,6 +680,9 @@ def test_beam_request_carries_whisper_rules_for_its_beams(monkeypatch) -> None:
     assert greedy.beam_search is None
     assert data.beam_search.beam_width == 5
     assert data.beam_search.diversity_rate == 0.3
+    # Hugging Face's defaults.
+    assert data.beam_search.length_penalty == 1.0
+    assert data.beam_search.early_stopping is False
     rules = data.beam_search.logit_rules
     assert rules.suppress_token_ids == [7, 9]
     assert rules.begin_suppress_token_ids == [220, FakeTokenizer.eos_token_id]
