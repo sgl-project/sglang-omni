@@ -477,7 +477,9 @@ func TestAnswerCardShowsScrollThumb(t *testing.T) {
 	frames(tester)
 	top := slices.Clone(tester.Image().Pix)
 	bounds := tester.Image().Bounds()
-	tester.Scroll(float32(bounds.Dx())/2, float32(bounds.Dy())/2, 0, 400) // down
+	// The card's middle: the tester is wider than the card.
+	card := host.sessionDemoPlacement().overlay
+	tester.Scroll(float32(card.X+card.Width/2), float32(card.Y+card.Height/2), 0, 400) // down
 	tester.Move(1, 1)
 	frames(tester)
 	scrolled := tester.Image().Pix
