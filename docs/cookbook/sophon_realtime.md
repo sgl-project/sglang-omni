@@ -35,7 +35,7 @@ curl -s localhost:8000/v1/chat/completions -H 'Content-Type: application/json' -
   "modalities": ["text", "audio"],
   "temperature": 0.7,
   "top_p": 0.9,
-  "stage_params": {"tts_engine": {"voice": "chelsie", "language": "en"}}
+  "stage_params": {"talker": {"voice": "chelsie", "language": "en"}}
 }'
 ```
 
@@ -43,7 +43,7 @@ The `text` variant serves the thinker alone (speech in, text out), for transcrip
 
 ## Request parameters
 
-Options without a request field of their own go under `stage_params.thinker` or `stage_params.tts_engine`.
+Options without a request field of their own go under `stage_params.thinker` or `stage_params.talker`. The request's own `temperature` and `top_p` sample the reply text; the talker samples speech with its own settings.
 
 | Parameter | Stage | Effect |
 |---|---|---|
@@ -53,8 +53,8 @@ Options without a request field of their own go under `stage_params.thinker` or 
 | `assistant_prefix` | thinker | Words the assistant already said; the reply continues after them. |
 | `say` | thinker | The reply is exactly this text, spoken in the session's voice. |
 | `turn_question`, `language`, `assistant_said` | thinker | Ask the turn question instead of replying. The reply text is JSON with the answer letter and the probabilities of finished, not finished, back-channel and hesitating. |
-| `voice` | tts_engine | A voice in `voices/`: `chelsie` and `brand` (x-vectors for zh and en) or a 1–15 s reference clip placed there. Default `chelsie`. |
-| `language` | tts_engine | Speech language, two letters; default from the checkpoint config. |
-| `temperature`, `top_k`, `top_p`, `repetition_penalty`, `seed` | tts_engine | Talker sampling; defaults from `talker/generation_config.json`. |
+| `voice` | talker | A voice in `voices/`: `chelsie` and `brand` (x-vectors for zh and en) or a 1–15 s reference clip placed there. Default `chelsie`. |
+| `language` | talker | Speech language, two letters; default from the checkpoint config. |
+| `temperature`, `top_k`, `top_p`, `repetition_penalty`, `seed` | talker | Talker sampling; defaults from `talker/generation_config.json`. |
 
 Sound tags in the reply are kept for the talker, while markdown, bracketed asides and `<tool_call>` blocks are never spoken.

@@ -102,8 +102,13 @@ class SpokenTokens:
 
 
 def talker_params(payload: StagePayload) -> dict[str, object]:
-    params = dict(payload.request.params)
-    stage_params = params.get("stage_params")
+    """The talker's stage parameters; of the request's own fields only the voice applies, since its sampling is the reply text's."""
+    params: dict[str, object] = {
+        name: payload.request.params[name]
+        for name in ("voice", "speaker")
+        if name in payload.request.params
+    }
+    stage_params = payload.request.params.get("stage_params")
     if isinstance(stage_params, dict) and isinstance(stage_params.get("talker"), dict):
         params.update(stage_params["talker"])
     else:
