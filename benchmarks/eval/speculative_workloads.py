@@ -11,6 +11,7 @@ from typing import Literal
 
 from pydantic import BaseModel
 
+from benchmarks.benchmarker.results import read_results
 from benchmarks.eval.benchmark_asr_transcribe_diarize import (
     RESULTS_FILE,
     SPEED_RESULTS_FILE,
@@ -24,9 +25,9 @@ TRANSCRIBE_DIARIZE_CLIENT = "benchmarks.eval.benchmark_asr_transcribe_diarize"
 
 @dataclass(frozen=True, kw_only=True)
 class AsrWorkload:
-    """A client built on the benchmark_asr_seedtts sweep, which runs every concurrency and repeat in one call."""
+    """A registered ASR benchmark; one run covers every concurrency and repeat."""
 
-    client: str
+    benchmark: str
     client_arguments: tuple[str, ...]
     error_rate: Literal["WER", "CER"]
 
@@ -79,32 +80,32 @@ WORKLOADS: dict[
     ),
     # note (wilsonzheng0327): two copies of one clip sent together are prefilled as one batch, which hides the wait of a request that arrives alone. The names keep these runs apart from earlier ones over every SeedTTS row.
     "seedtts-en-unique-clips": AsrWorkload(
-        client="benchmarks.eval.benchmark_asr_seedtts",
-        client_arguments=("--lang", "en", "--unique-audio"),
+        benchmark="asr/seedtts-en",
+        client_arguments=("--inputs", "unique"),
         error_rate="WER",
     ),
     "seedtts-zh-unique-clips": AsrWorkload(
-        client="benchmarks.eval.benchmark_asr_seedtts",
-        client_arguments=("--lang", "zh", "--unique-audio"),
+        benchmark="asr/seedtts-zh",
+        client_arguments=("--inputs", "unique"),
         error_rate="CER",
     ),
     "longlibriheavy-30": AsrWorkload(
-        client="benchmarks.eval.benchmark_asr_longform",
-        client_arguments=("--dataset", "longlibriheavy-30"),
+        benchmark="asr/longlibriheavy-30",
+        client_arguments=(),
         error_rate="WER",
     ),
     "longlibriheavy-60": AsrWorkload(
-        client="benchmarks.eval.benchmark_asr_longform",
-        client_arguments=("--dataset", "longlibriheavy-60"),
+        benchmark="asr/longlibriheavy-60",
+        client_arguments=(),
         error_rate="WER",
     ),
     "meanwhile": AsrWorkload(
-        client="benchmarks.eval.benchmark_asr_longform",
-        client_arguments=("--dataset", "meanwhile"),
+        benchmark="asr/meanwhile",
+        client_arguments=(),
         error_rate="WER",
     ),
     "pipecat-stt": AsrWorkload(
-        client="benchmarks.eval.benchmark_asr_stt_benchmark",
+        benchmark="asr/pipecat-stt",
         client_arguments=(),
         error_rate="WER",
     ),
@@ -123,35 +124,6 @@ class LoadSettings:
     warmup: bool
     max_samples: int | None
     client_arguments: list[str]
-
-
-class MetricMean(BaseModel):
-    mean: float | None
-
-
-class MetricPeak(BaseModel):
-    max: float
-
-
-class AsrClientResources(BaseModel):
-    gpu_memory_used_peak_mib: MetricPeak | None = None
-
-
-class AsrClientResult(BaseModel):
-    """One concurrency as the benchmark_asr_seedtts sweep writes it."""
-
-    concurrency: int
-    total: int
-    failed: int
-    throughput_samples_per_s: MetricMean
-    latency_p95_s: MetricMean
-    text_ttft_p95_s: MetricMean | None = None
-    corpus_wer: MetricMean
-    resources: AsrClientResources
-
-
-class AsrClientPayload(BaseModel):
-    results: list[AsrClientResult]
 
 
 class TranscribeDiarizeSpeed(BaseModel):
@@ -199,23 +171,24 @@ def measure_asr(
     model_path: str,
     leg_dir: Path,
 ) -> list[LoadMeasurement]:
-    client_output = leg_dir / "client.json"
+    client_output = leg_dir / "client"
+    # note (wilsonzheng0327): the run exits 1 when a request failed, and the comparison must still see that load.
     run_client(
         [
-            workload.client,
-            "--host",
-            HOST,
-            "--port",
-            str(port),
-            "--model-path",
+            "benchmarks",
+            "run",
+            workload.benchmark,
+            "--base-url",
+            f"http://{HOST}:{port}",
+            "--model",
             model_path,
-            "--output",
+            "--output-dir",
             str(client_output),
-            "--concurrencies",
+            "--concurrency",
             ",".join(str(concurrency) for concurrency in settings.concurrencies),
             "--repeats",
             str(settings.repeats),
-            *(["--warmup"] if settings.warmup else []),
+            *(["--cache", "warm"] if settings.warmup else []),
             *(
                 ["--max-samples", str(settings.max_samples)]
                 if settings.max_samples is not None
@@ -225,35 +198,41 @@ def measure_asr(
             *settings.client_arguments,
         ],
         leg_dir / "client.log",
-        check=True,
+        check=False,
     )
-    return [
-        LoadMeasurement(
-            concurrency=result.concurrency,
-            total_requests=result.total,
-            failed_requests=result.failed,
-            throughput_requests_per_s=result.throughput_samples_per_s.mean,
-            latency_p95_s=result.latency_p95_s.mean,
-            first_output_latency_p95_s=(
-                result.text_ttft_p95_s.mean
-                if result.text_ttft_p95_s is not None
-                else None
-            ),
-            accuracy=(
-                {workload.error_rate: result.corpus_wer.mean}
-                if result.corpus_wer.mean is not None
-                else {}
-            ),
-            gpu_memory_peak_mib=(
-                result.resources.gpu_memory_used_peak_mib.max
-                if result.resources.gpu_memory_used_peak_mib is not None
-                else None
-            ),
+    error_rate = workload.error_rate.lower()
+    measurements = []
+    results = read_results(client_output)
+    if results.partial:
+        raise RuntimeError(f"{client_output} stopped before every load finished")
+    else:
+        pass
+    for load in results.loads:
+        aggregate = load.aggregate
+        accuracy = aggregate.get(f"accuracy.{error_rate}")
+        latency_p95 = aggregate.get("speed.latency_s.p95")
+        first_output_p95 = aggregate.get("speed.first_output_s.p95")
+        gpu_memory_peak = aggregate.get("resources.gpu_memory_used_mib.max")
+        measurements.append(
+            LoadMeasurement(
+                concurrency=load.concurrency,
+                total_requests=load.requests,
+                # note (wilsonzheng0327): a load that shed requests is as incomplete as one that failed them.
+                failed_requests=load.failed + load.rejected,
+                throughput_requests_per_s=aggregate["speed.throughput_rps"].mean,
+                latency_p95_s=latency_p95.mean if latency_p95 is not None else None,
+                first_output_latency_p95_s=(
+                    first_output_p95.mean if first_output_p95 is not None else None
+                ),
+                accuracy=(
+                    {workload.error_rate: accuracy.mean} if accuracy is not None else {}
+                ),
+                gpu_memory_peak_mib=(
+                    gpu_memory_peak.max if gpu_memory_peak is not None else None
+                ),
+            )
         )
-        for result in AsrClientPayload.model_validate_json(
-            client_output.read_text()
-        ).results
-    ]
+    return measurements
 
 
 def measure_transcribe_diarize(

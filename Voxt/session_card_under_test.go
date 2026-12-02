@@ -1,6 +1,8 @@
 package main
 
 import (
+	"encoding/json"
+	"os"
 	"strings"
 	"testing"
 
@@ -190,8 +192,24 @@ func TestContinueElsewhereFollowsUp(t *testing.T) {
 	a.recordFollowUp(t, tr, "shorter")
 	a.pump("the end", func() bool { return a.sess.State.Ended() && a.answer.text == "two" })
 	msgs := chatMessages(chat.requests()[1])
-	if len(msgs) != 4 || len(a.answer.turns) != 2 || a.answer.target.Name != "Slack" || a.answer.turns[1].Selection != chatB {
+	newSelection := "<selected_text>\n" + chatB + "\n</selected_text>\n\n<instruction>\nshorter\n</instruction>"
+	if len(msgs) != 4 || msgs[3][1] != newSelection || len(a.answer.turns) != 2 || a.answer.target.Name != "Slack" || a.answer.turns[1].Selection != chatB {
 		t.Fatalf("%d messages, turns=%d target=%s, turn 2 selection %q", len(msgs), len(a.answer.turns), a.answer.target.Name, a.answer.turns[1].Selection)
+	}
+	data, err := os.ReadFile(path + ".log")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reads []proto.SelectionParams
+	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		var read proto.SelectionParams
+		if err := json.Unmarshal([]byte(line), &read); err != nil {
+			t.Fatal(err)
+		}
+		reads = append(reads, read)
+	}
+	if len(reads) != 2 || reads[1].PID != textEditApp.PID {
+		t.Fatalf("Continue in TextEdit (pid %d) made selection reads %+v", textEditApp.PID, reads)
 	}
 }
 
