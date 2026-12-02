@@ -20,14 +20,14 @@ from sglang_omni.config.schema import (
     StageConfig,
 )
 from sglang_omni.config.session_audio import AudioSessionPipelineConfig, StageGroup
-from sglang_omni.models.nemotron3_5_asr.config import (
-    Nemotron3_5ASRPipelineConfig,
-    Nemotron3_5ASRStageConfig,
-)
 from sglang_omni.models.musetalk.node import (
     SPEECH_VIDEO_STAGE,
     SpeechVideoStageConfig,
     speech_video_stage,
+)
+from sglang_omni.models.nemotron3_5_asr.config import (
+    Nemotron3_5ASRPipelineConfig,
+    Nemotron3_5ASRStageConfig,
 )
 from sglang_omni.models.streaming_cascade.base import ComponentConfig
 from sglang_omni.models.streaming_cascade.components import COMPONENTS
@@ -806,7 +806,6 @@ class StreamingCascadePipelineConfig(AudioSessionPipelineConfig):
         if node.kind is not None:
             return self.component_graph().ports(self.unit_ms)
         elif node.stages[0] == SPEECH_VIDEO_STAGE:
-            # Note (Junnan Li): the video port carries the frame size and chunk the stage is configured with.
             return self.stage_named(SPEECH_VIDEO_STAGE).session_ports()
         else:
             return super().node_ports(name, node)

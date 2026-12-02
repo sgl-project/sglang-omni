@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0 AND MIT
 # Inference recipe adapted from TMElyralab/MuseTalk, Copyright (c) 2024 Tencent Music Entertainment Group.
 # See LICENSE for the upstream MIT permission notice.
-"""An avatar prepared by MuseTalk's realtime mode: full_imgs/, mask/, coords.pkl, mask_coords.pkl and latents.pt."""
 
 from __future__ import annotations
 
@@ -24,7 +23,6 @@ class PreparedAvatar:
 
     @classmethod
     def load(cls, directory: str | Path, width: int) -> PreparedAvatar:
-        """Load the avatar scaled to `width`, keeping its aspect ratio."""
         directory = Path(directory)
         names = sorted(
             (path.name for path in (directory / "full_imgs").iterdir()),
@@ -79,7 +77,6 @@ class PreparedAvatar:
         return len(self.frames)
 
     def blend(self, index: int, face: np.ndarray) -> Image.Image:
-        """Avatar frame `index` with `face`, an RGB array of its face box's size, pasted through its mask."""
         x1, y1, x2, y2 = self.face_boxes[index]
         crop = self.crop_boxes[index]
         body = self.frames[index].copy()

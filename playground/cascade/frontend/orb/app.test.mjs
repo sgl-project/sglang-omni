@@ -13,7 +13,7 @@ const settingsSource = readFileSync(new URL("../../../realtime/frontend/orb/sett
 const pageSource = readFileSync(new URL("./index.html", import.meta.url), "utf8");
 
 // The page with a settings panel that answers the given session options; locks records what the page asked the panel to lock
-// and panelOptions what it constructed the panel with; posted is every message the page sent the playback worklet.
+// and panelOptions what it constructed the panel with.
 function createApp(sessionOptions) {
   const sockets = [];
   const posted = [];
@@ -177,10 +177,9 @@ test("with a jpeg_frame port, a reply's audio waits for the reply's first frame 
   socket.receive({ type: "response.created", response: { id: "resp_1" } });
   socket.receive({ type: "response.output_audio.delta", response_id: "resp_1", item_id: "item_1", delta: Buffer.alloc(480).toString("base64") });
   const jpeg = Buffer.from("jpeg").toString("base64");
-  // A listening frame, then the reply's first two frames.
-  socket.receive({ type: "sglang.output_chunk", response_id: null, turn: null, modality: "video", format: "jpeg_frame", t_start_ms: 0, duration_ms: 40, payload_b64: jpeg });
-  socket.receive({ type: "sglang.output_chunk", response_id: "resp_1", turn: 1, modality: "video", format: "jpeg_frame", t_start_ms: 40, duration_ms: 40, payload_b64: jpeg });
-  socket.receive({ type: "sglang.output_chunk", response_id: "resp_1", turn: 1, modality: "video", format: "jpeg_frame", t_start_ms: 80, duration_ms: 40, payload_b64: jpeg });
+  socket.receive({ type: "sglang.output_chunk", response_id: null, modality: "video", format: "jpeg_frame", t_start_ms: 0, duration_ms: 40, payload_b64: jpeg });
+  socket.receive({ type: "sglang.output_chunk", response_id: "resp_1", modality: "video", format: "jpeg_frame", t_start_ms: 40, duration_ms: 40, payload_b64: jpeg });
+  socket.receive({ type: "sglang.output_chunk", response_id: "resp_1", modality: "video", format: "jpeg_frame", t_start_ms: 80, duration_ms: 40, payload_b64: jpeg });
   await app.settled();
   const pushes = () => app.posted.filter((message) => message.type === "push" && message.responseId === "resp_1");
   app.run("videoView.due()");

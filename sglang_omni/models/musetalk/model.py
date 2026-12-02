@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0 AND MIT
 # Inference recipe adapted from TMElyralab/MuseTalk, Copyright (c) 2024 Tencent Music Entertainment Group.
 # See LICENSE for the upstream MIT permission notice.
-"""MuseTalk 1.5's networks: Whisper-tiny audio features, the one-step UNet and the SD VAE decoder."""
 
 from __future__ import annotations
 
@@ -27,9 +26,7 @@ AUDIO_DIM = 384
 
 def positional_encoding(length: int, dim: int = AUDIO_DIM) -> torch.Tensor:
     position = torch.arange(0, length, dtype=torch.float).unsqueeze(1)
-    div_term = torch.exp(
-        torch.arange(0, dim, 2).float() * (-math.log(10000.0) / dim)
-    )
+    div_term = torch.exp(torch.arange(0, dim, 2).float() * (-math.log(10000.0) / dim))
     encoding = torch.zeros(length, dim)
     encoding[:, 0::2] = torch.sin(position * div_term)
     encoding[:, 1::2] = torch.cos(position * div_term)
@@ -39,14 +36,15 @@ def positional_encoding(length: int, dim: int = AUDIO_DIM) -> torch.Tensor:
 def frame_audio_features(
     hidden_states: tuple[torch.Tensor, ...], first_feature: int, frames: int
 ) -> torch.Tensor:
-    """The audio prompt of each of `frames` frames from Whisper feature `first_feature` on: every encoder layer's features of the frame and `LOOKAHEAD_FRAMES` frames to each side."""
     features = torch.stack(hidden_states, dim=2)[0]
     reach = LOOKAHEAD_FRAMES * FEATURES_PER_FRAME
     windows = torch.stack(
         [
             features[center - reach : center + reach + FEATURES_PER_FRAME]
             for center in range(
-                first_feature, first_feature + frames * FEATURES_PER_FRAME, FEATURES_PER_FRAME
+                first_feature,
+                first_feature + frames * FEATURES_PER_FRAME,
+                FEATURES_PER_FRAME,
             )
         ]
     )
@@ -66,7 +64,9 @@ class MuseTalkModel:
             .eval()
         )
         config = json.loads(
-            Path(hf_hub_download(MUSETALK_REPO, "musetalkV15/musetalk.json")).read_text()
+            Path(
+                hf_hub_download(MUSETALK_REPO, "musetalkV15/musetalk.json")
+            ).read_text()
         )
         with torch.device(device):
             self.unet = UNet2DConditionModel(**config)
@@ -78,7 +78,11 @@ class MuseTalkModel:
             )
         )
         self.unet.to(dtype=dtype).eval()
-        self.vae = AutoencoderKL.from_pretrained(VAE_REPO).to(device=device, dtype=dtype).eval()
+        self.vae = (
+            AutoencoderKL.from_pretrained(VAE_REPO)
+            .to(device=device, dtype=dtype)
+            .eval()
+        )
         self.timesteps = torch.tensor([0], device=device)
         self.unet_forward = self.unet
         self.vae_decode = self.vae.decode
@@ -116,7 +120,6 @@ class MuseTalkModel:
 
     @torch.inference_mode()
     def decode(self, latents: torch.Tensor) -> torch.Tensor:
-        """RGB uint8 faces, (N, 3, 256, 256), from predicted latents."""
         image = self.vae_decode(latents / self.vae.config.scaling_factor).sample
         image = (image / 2 + 0.5).clamp(0, 1)
         return (image.float() * 255).round().to(torch.uint8)
