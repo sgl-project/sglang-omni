@@ -55,13 +55,17 @@ def validate_cfg(server_args: ServerArgs) -> None:
     else:
         pass
     register_llada2_uni_cfg(cfg.device)
+    supported_attention_backends = (
+        (CFG_CPU_ATTENTION_BACKEND,)
+        if cfg.device == "cpu"
+        else (CFG_ATTENTION_BACKEND, CFG_CPU_ATTENTION_BACKEND)
+    )
     if any(
-        backend not in (CFG_ATTENTION_BACKEND, CFG_CPU_ATTENTION_BACKEND)
+        backend not in supported_attention_backends
         for backend in attention_backends_of(cfg)
     ):
         raise ValueError(
-            f"LowConfidenceCFG requires {CFG_ATTENTION_BACKEND} or "
-            f"{CFG_CPU_ATTENTION_BACKEND}"
+            f"LowConfidenceCFG requires {' or '.join(supported_attention_backends)}"
         )
     else:
         pass
