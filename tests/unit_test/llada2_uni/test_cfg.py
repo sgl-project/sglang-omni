@@ -33,6 +33,9 @@ from sglang.srt.sampling.sampling_params import SamplingParams
 import sglang_omni.models.llada2_uni.cfg_attention_backend as cfg_attention_backend
 from sglang_omni.model_runner.sglang_model_runner import CFGCudaGraphRunner
 from sglang_omni.models.llada2_uni.bootstrap import validate_cfg
+from sglang_omni.models.llada2_uni.cfg_attention_backend_cpu import (
+    LLaDA2CFGTorchNativeAttnBackend,
+)
 from sglang_omni.models.llada2_uni.low_confidence_cfg import LowConfidenceCFG
 from sglang_omni.models.llada2_uni.request_builders import LLaDA2UniRequest
 from sglang_omni.scheduling.dllm_scheduler import DllmForwardBatch, DllmScheduler
@@ -391,6 +394,102 @@ def make_attention_backend(
     updater.prefill_wrapper_ragged = backend.prefill_wrapper_ragged
     backend.indices_updater_prefill = updater
     return backend, req_pool
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+@pytest.mark.parametrize("initial_prefix", [0, 3])
+def test_cpu_attention_matches_dense_across_padding_boundary(
+    dtype: torch.dtype, initial_prefix: int
+) -> None:
+    class Cache:
+        def __init__(self) -> None:
+            self.keys = torch.zeros(32, 1, 8, dtype=dtype)
+            self.values = torch.zeros_like(self.keys)
+
+        def set_kv_buffer(self, layer, location, keys, values) -> None:
+            self.keys[location.loc] = keys.view(-1, 1, 8)
+            self.values[location.loc] = values.view(-1, 1, 8)
+
+        def get_key_buffer(self, layer_id):
+            return self.keys
+
+        def get_value_buffer(self, layer_id):
+            return self.values
+
+    cache = Cache()
+    request_slots = torch.arange(24).reshape(2, 12)
+    runner = NS(
+        device="cpu",
+        token_to_kv_pool=cache,
+        req_to_token_pool=NS(req_to_token=request_slots),
+    )
+    backend = LLaDA2CFGTorchNativeAttnBackend(runner)
+    layer = RadixAttention(2, 8, 8**-0.5, 1, 0, attn_type=AttentionType.ENCODER_ONLY)
+    generator = torch.Generator().manual_seed(42)
+    keys = torch.randn(2, 12, 1, 8, generator=generator, dtype=dtype)
+    values = torch.randn(2, 12, 1, 8, generator=generator, dtype=dtype)
+    cache.keys[request_slots[:, :initial_prefix]] = keys[:, :initial_prefix]
+    cache.values[request_slots[:, :initial_prefix]] = values[:, :initial_prefix]
+    padding_lengths = (0, initial_prefix + 2)
+
+    for prefix_length in (initial_prefix, initial_prefix + 4):
+        batch = NS(
+            dllm_left_pad_lens_cpu=padding_lengths,
+            extend_prefix_lens_cpu=[prefix_length] * 2,
+            extend_seq_lens_cpu=[4] * 2,
+            forward_mode=ForwardMode.DLLM_EXTEND,
+            req_pool_indices=torch.arange(2),
+            out_cache_loc=request_slots[:, prefix_length : prefix_length + 4].flatten(),
+        )
+        queries = torch.randn(2, 4, 2, 8, generator=generator, dtype=dtype)
+        backend.init_forward_metadata(batch)
+        actual = backend.forward_extend(
+            queries.flatten(0, 1),
+            keys[:, prefix_length : prefix_length + 4].reshape(-1, 1, 8),
+            values[:, prefix_length : prefix_length + 4].reshape(-1, 1, 8),
+            layer,
+            batch,
+        ).view_as(queries)
+        for row, padding in enumerate(padding_lengths):
+            mask = torch.arange(prefix_length + 4).expand(4, -1) >= padding
+            mask = mask.clone()
+            for query_index in range(max(padding - prefix_length, 0)):
+                mask[query_index, prefix_length + query_index] = True
+            scores = (
+                torch.einsum(
+                    "qhd,khd->hqk",
+                    queries[row].float(),
+                    keys[row, : prefix_length + 4].float().expand(-1, 2, -1),
+                )
+                * layer.scaling
+            )
+            expected = torch.einsum(
+                "hqk,khd->qhd",
+                scores.masked_fill(~mask, -torch.inf).softmax(-1),
+                values[row, : prefix_length + 4].float().expand(-1, 2, -1),
+            ).to(dtype)
+            torch.testing.assert_close(actual[row], expected, atol=0.016, rtol=0.016)
+
+
+def test_cpu_attention_preserves_causal_non_dllm_extend(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    backend = object.__new__(LLaDA2CFGTorchNativeAttnBackend)
+    expected = torch.ones(1)
+    parent_forward = create_autospec(
+        LLaDA2CFGTorchNativeAttnBackend.__mro__[1].forward_extend,
+        return_value=expected,
+    )
+    monkeypatch.setattr(
+        LLaDA2CFGTorchNativeAttnBackend.__mro__[1], "forward_extend", parent_forward
+    )
+    batch = NS(forward_mode=ForwardMode.EXTEND)
+    layer = NS()
+    result = backend.forward_extend(expected, expected, expected, layer, batch, False)
+    assert result is expected
+    parent_forward.assert_called_once_with(
+        backend, expected, expected, expected, layer, batch, save_kv_cache=False
+    )
 
 
 @pytest.mark.accelerator

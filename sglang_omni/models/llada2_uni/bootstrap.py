@@ -19,6 +19,10 @@ from sglang_omni.models.llada2_uni.cfg_attention_backend import (
     CFG_ATTENTION_BACKEND,
     register_llada2_cfg_flashinfer_backend,
 )
+from sglang_omni.models.llada2_uni.cfg_attention_backend_cpu import (
+    CFG_CPU_ATTENTION_BACKEND,
+    register_llada2_cfg_torch_native_backend,
+)
 from sglang_omni.models.llada2_uni.low_confidence_cfg import LowConfidenceCFG
 from sglang_omni.models.llada2_uni.offload_scheduler import SerialOffloadDllmScheduler
 from sglang_omni.models.llada2_uni.request_builders import (
@@ -36,6 +40,7 @@ def register_llada2_uni_cfg() -> None:
     """
     algo_name_to_cls["LowConfidenceCFG"] = LowConfidenceCFG
     register_llada2_cfg_flashinfer_backend()
+    register_llada2_cfg_torch_native_backend()
 
 
 def validate_cfg(server_args: ServerArgs) -> None:
@@ -45,8 +50,14 @@ def validate_cfg(server_args: ServerArgs) -> None:
     else:
         pass
     register_llada2_uni_cfg()
-    if any(backend != CFG_ATTENTION_BACKEND for backend in attention_backends_of(cfg)):
-        raise ValueError("LowConfidenceCFG requires llada2_uni_cfg_flashinfer")
+    if any(
+        backend not in (CFG_ATTENTION_BACKEND, CFG_CPU_ATTENTION_BACKEND)
+        for backend in attention_backends_of(cfg)
+    ):
+        raise ValueError(
+            f"LowConfidenceCFG requires {CFG_ATTENTION_BACKEND} or "
+            f"{CFG_CPU_ATTENTION_BACKEND}"
+        )
     else:
         pass
     if cfg.dllm_fdfo:

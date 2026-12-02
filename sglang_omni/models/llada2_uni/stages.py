@@ -19,6 +19,9 @@ from sglang_omni.models.llada2_uni.bootstrap import (
     register_llada2_uni_cfg,
 )
 from sglang_omni.models.llada2_uni.cfg_attention_backend import CFG_ATTENTION_BACKEND
+from sglang_omni.models.llada2_uni.cfg_attention_backend_cpu import (
+    CFG_CPU_ATTENTION_BACKEND,
+)
 from sglang_omni.models.llada2_uni.components.common import load_llada2_tokenizer
 from sglang_omni.models.llada2_uni.components.decoder_runtime import (
     initialize_decoder_runtime,
@@ -173,7 +176,11 @@ def create_sglang_dllm_thinker_executor_from_config(
     }
     if dllm_algorithm == "LowConfidenceCFG":
         register_llada2_uni_cfg()
-        overrides["attention_backend"] = CFG_ATTENTION_BACKEND
+        overrides["attention_backend"] = (
+            CFG_CPU_ATTENTION_BACKEND
+            if concrete_device.type == "cpu"
+            else CFG_ATTENTION_BACKEND
+        )
         overrides["dllm_fdfo"] = False
     else:
         pass

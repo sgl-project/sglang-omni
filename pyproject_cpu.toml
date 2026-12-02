@@ -72,6 +72,8 @@ dependencies = [
     # Ming-Omni
     "diffusers==0.37.0",      # audio VAE (AutoencoderOobleck)
     "x-transformers",         # talker rotary embeddings
+    # LLaDA2-Uni
+    "torchdiffeq>=0.2.4",     # image decoder sampling
 ]
 
 [project.optional-dependencies]
