@@ -6,6 +6,7 @@ export const DEFAULT_INPUT_RATE = 16000;
 export const PACKET_MS = 80;
 const MAX_UNITS_SHOWN = 200;
 const MAX_REPLIES_KEPT = 20;
+const MAX_USER_ITEMS_KEPT = 20;
 
 export function bytesToBase64(bytes) {
   let binary = "";
@@ -82,6 +83,19 @@ export function playingTextEnd(text, progress, playedMs) {
   return end;
 }
 
+// How many UTF-16 code units two hypotheses of one utterance share from their start, counted in whole code points.
+export function sharedPrefixEnd(previous, next) {
+  let end = 0;
+  for (const char of next) {
+    if (!previous.startsWith(char, end)) break;
+    end += char.length;
+  }
+  return end;
+}
+
+// The recognizer ends every hypothesis as if the utterance ended there; the next one takes that punctuation back.
+const HYPOTHESIS_END = /[\s.,;:!?。，、；：！？…]+$/u;
+
 export class DuplexSession {
   // transport(event) sends one JSON-serialisable client event; now() returns ms.
   constructor({ transport, now, outputModalities = ["audio"], instructions = "", extension = null, turnDetection = null, listeners = {} }) {
@@ -110,6 +124,12 @@ export class DuplexSession {
     // Turn-based servers report the user's speech from their VAD.
     this.userSpeaking = false;
     this.transcript = "";
+    // Per user item: its transcript so far, how much of it the latest hypothesis kept from the one before, whether it is final,
+    // when the client sent the utterance's first audio and how long after that its first words arrived.
+    this.userItems = new Map();
+    // The conversation in the order its lines began: one line per user utterance with words and one per reply with text.
+    this.lines = [];
+    this.lastFirstTextMs = null;
     this.lastLatencyMs = null;
     this.errors = [];
     this.drained = null;
@@ -181,6 +201,51 @@ export class DuplexSession {
       if (blocks.length) return blocks.join("\n\n");
     }
     return "";
+  }
+
+  userItem(itemId) {
+    if (!this.userItems.has(itemId)) {
+      this.userItems.set(itemId, { text: "", stableEnd: 0, final: false, speechSentMs: null, firstTextMs: null });
+      if (this.userItems.size > MAX_USER_ITEMS_KEPT) this.userItems.delete(this.userItems.keys().next().value);
+    }
+    return this.userItems.get(itemId);
+  }
+
+  // The words of a user utterance, partial or final. A partial carries the whole hypothesis so far and replaces the one before it,
+  // since the recognizer rewrites its tail; the part both share is the stable one. A partial is shown without the punctuation
+  // at its end, which only the final transcript settles. An utterance without words has no line.
+  setUserText(itemId, transcript, final) {
+    const item = this.userItem(itemId);
+    if (item.final) return;
+    const text = final ? transcript : transcript.replace(HYPOTHESIS_END, "");
+    item.stableEnd = final ? text.length : sharedPrefixEnd(item.text, text);
+    item.text = text;
+    item.final = final;
+    const index = this.lines.findIndex((line) => line.role === "user" && line.id === itemId);
+    if (!text.trim()) {
+      if (index >= 0) this.lines.splice(index, 1);
+    } else if (index >= 0) {
+      this.lines[index].text = text;
+    } else {
+      if (item.speechSentMs !== null && item.firstTextMs === null) {
+        // The wait for the first words, on the trace row of the event that carried them.
+        item.firstTextMs = this.now() - item.speechSentMs;
+        this.lastFirstTextMs = item.firstTextMs;
+        this.trace[this.trace.length - 1].first_text_ms = item.firstTextMs;
+      }
+      this.lines.push({ role: "user", id: itemId, text });
+    }
+    this.emit("userText", itemId);
+  }
+
+  // What the caption shows of the user's words: the latest utterance, until a reply's text follows it.
+  // The tail is the part the latest hypothesis changed, which the next one may change again.
+  get userCaption() {
+    const line = this.lines.at(-1);
+    if (!line || line.role !== "user") return null;
+    const item = this.userItems.get(line.id);
+    if (!item) return null;
+    return { id: line.id, stable: item.text.slice(0, item.stableEnd), tail: item.text.slice(item.stableEnd), final: item.final };
   }
 
   // The player's count of a reply's audio; a cut reply tells the server how much was heard.
@@ -356,9 +421,21 @@ export class DuplexSession {
         }
         break;
       }
-      case "input_audio_buffer.speech_started":
+      case "input_audio_buffer.speech_started": {
+        this.userSpeaking = true;
+        // The packet that carried the utterance's first audio: its send time is where the wait for the first words starts.
+        const packet = Number.isFinite(event.audio_start_ms) ? this.lastPacketBefore(event.audio_start_ms + 1e-3) : null;
+        if (event.item_id && packet) this.userItem(event.item_id).speechSentMs = packet.sendMs;
+        break;
+      }
       case "input_audio_buffer.speech_stopped":
-        this.userSpeaking = event.type === "input_audio_buffer.speech_started";
+        this.userSpeaking = false;
+        break;
+      case "conversation.item.input_audio_transcription.delta":
+        if (event.item_id) this.setUserText(event.item_id, event.delta || "", false);
+        break;
+      case "conversation.item.input_audio_transcription.completed":
+        if (event.item_id) this.setUserText(event.item_id, event.transcript || "", true);
         break;
       case "response.created":
         this.responseOpen = true;
@@ -381,6 +458,12 @@ export class DuplexSession {
       case "response.output_audio_transcript.delta":
         this.transcript += event.delta || "";
         if (this.reply(event.response_id)) this.reply(event.response_id).text += event.delta || "";
+        if (event.delta) {
+          const id = event.response_id || this.responseId;
+          const line = this.lines.findLast((candidate) => candidate.role === "assistant" && candidate.id === id);
+          if (line) line.text += event.delta;
+          else this.lines.push({ role: "assistant", id, text: event.delta });
+        }
         this.emit("text", event.delta || "");
         break;
       case "sglang.response.progress": {

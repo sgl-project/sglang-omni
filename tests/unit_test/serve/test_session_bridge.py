@@ -253,6 +253,35 @@ async def test_every_vocabulary_item_projects_through_the_table():
 
 
 @pytest.mark.asyncio
+async def test_a_final_transcript_stays_on_its_utterance_when_the_next_one_has_started():
+    """The next utterance's speech.started can overtake the previous one's final transcript; each transcript still lands on its own item."""
+    h = Harness()
+    await h.open()
+    h.client.control(SPEECH_STARTED, t_ms=10.0)
+    h.client.emit(TRANSCRIPT, TRANSCRIPT_FORMAT, {"text": "one", "is_final": False})
+    h.client.control(SPEECH_STOPPED, t_ms=900.0)
+    h.client.control(SPEECH_STARTED, t_ms=1500.0)
+    h.client.emit(TRANSCRIPT, TRANSCRIPT_FORMAT, {"text": "one.", "is_final": True})
+    h.client.emit(TRANSCRIPT, TRANSCRIPT_FORMAT, {"text": "two", "is_final": False})
+    h.client.control(SPEECH_STOPPED, t_ms=2400.0)
+    h.client.emit(TRANSCRIPT, TRANSCRIPT_FORMAT, {"text": "two.", "is_final": True})
+    h.client.emit(TRANSCRIPT, TRANSCRIPT_FORMAT, {"text": "", "is_final": True})
+    await settle()
+    assert h.published == [
+        SpeechStarted("item_user_0", 10.0),
+        InputTranscription("item_user_0", "one", False),
+        SpeechStopped("item_user_0", 900.0),
+        SpeechStarted("item_user_1", 1500.0),
+        InputTranscription("item_user_0", "one.", True),
+        InputTranscription("item_user_1", "two", False),
+        SpeechStopped("item_user_1", 2400.0),
+        InputTranscription("item_user_1", "two.", True),
+        InputTranscription("item_user_2", "", True),
+    ]
+    await h.bridge.close()
+
+
+@pytest.mark.asyncio
 async def test_a_reply_the_talker_cut_at_its_token_budget_ends_incomplete():
     """Reaching the talker's token budget ends the response as incomplete instead of reporting a completed one."""
     h = Harness()
