@@ -274,9 +274,19 @@ class FireRedReferenceHook(
 
     def encode_batch(
         self, items: list[ReferenceAudioInput]
-    ) -> list[ReferenceConditioning | Exception]:
+    ) -> list[ReferenceConditioning]:
+        """Return artifacts only; a failed clip raises, as in the base hook."""
         assert all(item.normalized_audio is not None for item in items)
-        return self.bundle.encode_batch([item.normalized_audio for item in items])
+        artifacts: list[ReferenceConditioning] = []
+        for outcome in self.bundle.encode_batch(
+            [item.normalized_audio for item in items]
+        ):
+            if isinstance(outcome, Exception):
+                # note (yucheng): The service then encodes each item alone.
+                raise outcome
+            else:
+                artifacts.append(outcome)
+        return artifacts
 
     @staticmethod
     def store_artifact(artifact: ReferenceConditioning) -> ReferenceConditioning:

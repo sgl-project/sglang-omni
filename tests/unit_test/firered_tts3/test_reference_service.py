@@ -69,7 +69,6 @@ class ScriptedReferenceHook(FireRedReferenceHook):
         # One group per item in name order; "held" waits for held_gate.
         self.group_per_item = False
         self.held_gate = threading.Event()
-        self.fail_slots: set[str] = set()
         self.fail_groups_with: set[str] = set()
         self.group_error: type[BaseException] = RuntimeError
         self.prepared: list[tuple[str, str]] = []
@@ -126,7 +125,7 @@ class ScriptedReferenceHook(FireRedReferenceHook):
 
     def encode_batch(
         self, items: list[ReferenceAudioInput]
-    ) -> list[ReferenceConditioning | Exception]:
+    ) -> list[ReferenceConditioning]:
         assert all(item.normalized_audio is not None for item in items)
         names = [item.audio_path for item in items]
         self.batch_entered.set()
@@ -145,15 +144,7 @@ class ScriptedReferenceHook(FireRedReferenceHook):
         with self.batch_done:
             self.batch_sizes.append(len(items))
             self.batch_done.notify_all()
-        # A slot that holds an Exception fails only its own request.
-        return [
-            (
-                ValueError(f"bad reference: {name}")
-                if name in self.fail_slots
-                else artifact_for(name)
-            )
-            for name in names
-        ]
+        return [artifact_for(name) for name in names]
 
 
 def make_service(
@@ -430,9 +421,11 @@ def test_failed_encodes_leave_the_service_idle_for_the_next_lone_request() -> No
         service.close()
 
 
-def test_an_exception_in_a_batch_slot_fails_only_that_request() -> None:
+def test_a_failed_request_fails_alone_and_its_group_mates_encode_alone() -> None:
+    """As in the base service, a failed group is retried one item at a time."""
     hook = ScriptedReferenceHook()
-    hook.fail_slots = {"bad"}
+    hook.fail_groups_with = {"bad"}
+    hook.fail_items = {"bad"}
     service = without_solo_thread(
         make_service(hook, max_batch_size=3, max_batch_wait_ms=5000.0)
     )
@@ -446,9 +439,8 @@ def test_an_exception_in_a_batch_slot_fails_only_that_request() -> None:
             assert codes(futures["other"].result(timeout=10)) == (5, ord("r"))
             with pytest.raises(ValueError, match="bad reference"):
                 futures["bad"].result(timeout=10)
-        # The batch-mates were not re-encoded one by one.
-        assert hook.batch_sizes == [3]
-        assert hook.single_calls == []
+        assert hook.batch_sizes == []
+        assert sorted(hook.single_calls) == ["bad", "good", "other"]
     finally:
         service.close()
 

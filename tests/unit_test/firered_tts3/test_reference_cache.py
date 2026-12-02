@@ -321,7 +321,9 @@ MIXED_REFERENCES = [
 def encode_prepared_batch(
     hook: FireRedReferenceHook, references: list[ReferenceAudioInput]
 ) -> list[ReferenceConditioning | Exception]:
-    return hook.encode_batch([hook.prepare_batch_input(item) for item in references])
+    """The bundle's per-clip outcomes, which the hook turns into a raise."""
+    prepared = [hook.prepare_batch_input(item) for item in references]
+    return hook.bundle.encode_batch([item.normalized_audio for item in prepared])
 
 
 def assert_matches_per_clip(
@@ -427,6 +429,9 @@ def test_failed_forward_fails_only_its_own_group(
         assert_matches_per_clip(
             outcomes[index], hook.encode_one(MIXED_REFERENCES[index])
         )
+    # Like the base hook, the hook raises, and the service retries per item.
+    with pytest.raises(RuntimeError, match="out of memory"):
+        hook.encode_batch([hook.prepare_batch_input(item) for item in MIXED_REFERENCES])
 
 
 @pytest.mark.usefixtures("fp32_encoder", "decoded_audio")
