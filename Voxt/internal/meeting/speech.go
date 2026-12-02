@@ -11,14 +11,16 @@ const speechFrame = 10 * time.Millisecond
 // Speech reports whether anyone is talking and how long it has been quiet (C1-2).
 // With a Silero ModelStream it uses speech probability vs Threshold(); otherwise energy VAD.
 type Speech struct {
-	rate       int
-	frameBytes int
-	model      vad.ModelStream
-	energy     *vad.Detector
-	pending    []byte
-	pos        time.Duration
-	lastSpeech time.Duration
-	hasSpeech  bool
+	rate          int
+	frameBytes    int
+	model         vad.ModelStream
+	modelSpeaking bool
+	modelBroken   bool
+	energy        *vad.Detector
+	pending       []byte
+	pos           time.Duration
+	lastSpeech    time.Duration
+	hasSpeech     bool
 }
 
 // NewSpeech builds a tracker for PCM16 mono at rate Hz (0 → 16 kHz).
@@ -29,24 +31,14 @@ func NewSpeech(rate int, model vad.ModelStream) *Speech {
 	fb := rate * int(speechFrame/time.Millisecond) / 1000 * 2
 	s := &Speech{rate: rate, frameBytes: fb, model: model}
 	if model == nil {
-		s.energy = vad.NewDetector(rate, meetingVAD())
+		s.energy = vad.NewDetector(rate, vad.Defaults())
 	}
 	return s
 }
 
-// meetingVAD is the energy detector's tuning for a meeting: its floor
-// rises to a room's steady noise within seconds even while it hears
-// "speech" (vad.Params.SpeechRiseMS). With dictation's, -35 dBFS of steady
-// noise read as speech for good (11-25: a MacBook microphone idles at -32
-// to -42 dBFS), so Whisper's words for that noise ("ご視聴ありがとう
-// ございました", "Thank you") were never taken for silence.
-func meetingVAD() vad.Params {
-	p := vad.Defaults()
-	p.SpeechRiseMS = meetingSpeechRiseMS
-	return p
-}
-
-const meetingSpeechRiseMS = 1500
+// HasModel reports whether speech detection is backed by an active neural VAD
+// stream rather than the energy fallback.
+func (s *Speech) HasModel() bool { return s.model != nil && !s.modelBroken }
 
 // SpokeSince says whether a frame after t (on the pushed audio's
 // timeline) was speech.
@@ -82,24 +74,29 @@ func (s *Speech) Push(pcm []byte) (speaking bool, silence time.Duration) {
 }
 
 func (s *Speech) frameSpeaking(pcm []byte) bool {
-	if s.model != nil {
+	if s.model != nil && !s.modelBroken {
 		probs, err := s.model.Feed(pcm)
 		if err != nil {
+			s.modelBroken = true
 			if s.energy == nil {
-				s.energy = vad.NewDetector(s.rate, meetingVAD())
+				s.energy = vad.NewDetector(s.rate, vad.Defaults())
 			}
 		} else {
-			thr := s.model.Threshold()
-			for _, p := range probs {
-				if p >= thr {
-					return true
+			if len(probs) > 0 {
+				thr := s.model.Threshold()
+				s.modelSpeaking = false
+				for _, p := range probs {
+					if p >= thr {
+						s.modelSpeaking = true
+						break
+					}
 				}
 			}
-			return false
+			return s.modelSpeaking
 		}
 	}
 	if s.energy == nil {
-		s.energy = vad.NewDetector(s.rate, meetingVAD())
+		s.energy = vad.NewDetector(s.rate, vad.Defaults())
 	}
 	s.energy.Write(pcm)
 	return s.energy.Speaking()

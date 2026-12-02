@@ -12,10 +12,14 @@ const (
 	minDB = -120.0 // the level of a silent frame
 	// digitalSilenceDB is under one bit of dither: such frames are "no
 	// signal", not noise, and do not move the noise floor.
-	digitalSilenceDB = -96.0
-	riseTauMS        = 750.0 // the noise floor's time constant going up
-	fallRate         = 0.5   // and the share of the way down it goes per frame
-	floorPercentile  = 0.10  // Analyze's initial noise floor
+	digitalSilenceDB    = -96.0
+	riseTauMS           = 750.0 // the noise floor's time constant going up
+	fallRate            = 0.5   // and the share of the way down it goes per frame
+	floorPercentile     = 0.10  // Analyze's initial noise floor
+	stationaryOfflineMS = 500   // whole-recording flat-level duration for initialFloor
+	stationaryMS        = 2500  // streaming window over which flat-level noise adapts the floor
+	stationarySpreadDB  = 4.0   // max - min frame spread of stationary noise (dB)
+	stationaryCeilDB    = -24.0 // stationary appliance noise ceiling (dBFS)
 )
 
 // Params tune the detector; a zero field takes its default (Defaults()).
@@ -34,12 +38,6 @@ type Params struct {
 	PreRollMS   int     // streaming gate: audio sent from before the onset: 300
 	MaxHoldMS   int     // streaming gate: opens anyway after this much leading audio: 5000
 	InitFloorDB float64 // the noise floor before any frame: -50
-	// SpeechRiseMS is the noise floor's time constant going up during
-	// speech; 0 (the default) keeps it still then, so a noise that grows
-	// suddenly is kept as speech, the safe way to be wrong for a
-	// dictation. A meeting, hours long in a room, sets it: a steady noise
-	// becomes its floor in seconds instead of reading as speech for good.
-	SpeechRiseMS int
 }
 
 // Defaults are the tuned parameters.
@@ -127,7 +125,8 @@ func Analyze(pcm []byte, rate int, p Params) Analysis {
 	for off := 0; off+d.frame*2 <= len(pcm); off += d.frame * 2 {
 		levels = append(levels, frameDB(pcm[off:off+d.frame*2]))
 	}
-	d.floor = initialFloor(levels, d.p.InitFloorDB)
+	minFlat := max((stationaryOfflineMS+d.p.FrameMS/2)/d.p.FrameMS, 1)
+	d.floor = initialFloor(levels, d.p.InitFloorDB, minFlat)
 	for _, e := range levels {
 		d.step(e)
 	}
@@ -141,8 +140,11 @@ func Analyze(pcm []byte, rate int, p Params) Analysis {
 }
 
 // initialFloor is the floorPercentile level of the frames that carry a
-// signal, never above init (all digital silence: init).
-func initialFloor(levels []float64, init float64) float64 {
+// signal, never above init (all digital silence: init). When the entire
+// recording stays flat for at least minFlat frames (stationaryOfflineMS,
+// shorter than the streaming window because Analyze inspects the whole clip
+// and real speech modulates across syllables/pauses), keep its noise level.
+func initialFloor(levels []float64, init float64, minFlat int) float64 {
 	var s []float64
 	for _, e := range levels {
 		if e > digitalSilenceDB {
@@ -153,7 +155,15 @@ func initialFloor(levels []float64, init float64) float64 {
 		return init
 	}
 	slices.Sort(s)
-	return min(s[int(float64(len(s)-1)*floorPercentile)], init)
+	p10 := s[int(float64(len(s)-1)*floorPercentile)]
+	p90 := s[int(float64(len(s)-1)*0.90)]
+	// A recording of flat stationary noise (e.g., an air conditioner or white
+	// noise above InitFloorDB) has no pauses for the floor to track; keep its
+	// own level as the floor instead of clamping down to InitFloorDB.
+	if len(s) >= minFlat && p90-p10 <= stationarySpreadDB && p90 <= stationaryCeilDB {
+		return p10
+	}
+	return min(p10, init)
 }
 
 // frameDB is the level of a frame of PCM16 (an even number of bytes) in
@@ -184,21 +194,22 @@ type Detector struct {
 	onsetN    int // frames above the onset threshold that start speech
 	hangN     int // frames below the offset threshold that end it
 	riseAlpha float64
-	// speechRise is riseAlpha during speech (0: the floor stays).
-	speechRise float64
 
-	floor    float64
-	peak     float64
-	pos      int // samples consumed in whole frames
-	rem      []byte
-	speaking bool
-	run      int // consecutive frames above onset while not speaking
-	runStart int // the sample where that run began
-	segStart int
-	lastEnd  int // the end of the last frame at or above the offset threshold
-	hang     int
-	segs     []Segment
-	first    int // the start of the first segment; -1 before any
+	floor     float64
+	peak      float64
+	pos       int // samples consumed in whole frames
+	rem       []byte
+	recent    []float64 // circular window of frame levels for stationary-noise floor tracking
+	recentPos int
+	recentN   int
+	speaking  bool
+	run       int // consecutive frames above onset while not speaking
+	runStart  int // the sample where that run began
+	segStart  int
+	lastEnd   int // the end of the last frame at or above the offset threshold
+	hang      int
+	segs      []Segment
+	first     int // the start of the first segment; -1 before any
 }
 
 // NewDetector is a detector for PCM16 mono at rate Hz (rate <= 0:
@@ -211,24 +222,17 @@ func NewDetector(rate int, p Params) *Detector {
 	frame := max(rate*p.FrameMS/1000, 1)
 	frames := func(ms int) int { return max((ms+p.FrameMS/2)/p.FrameMS, 1) }
 	return &Detector{
-		p:          p,
-		rate:       rate,
-		frame:      frame,
-		onsetN:     frames(p.OnsetMS),
-		hangN:      frames(p.HangoverMS),
-		riseAlpha:  1 - math.Exp(-float64(p.FrameMS)/riseTauMS),
-		speechRise: speechRise(p),
-		floor:      p.InitFloorDB,
-		peak:       minDB,
-		first:      -1,
+		p:         p,
+		rate:      rate,
+		frame:     frame,
+		onsetN:    frames(p.OnsetMS),
+		hangN:     frames(p.HangoverMS),
+		riseAlpha: 1 - math.Exp(-float64(p.FrameMS)/riseTauMS),
+		floor:     p.InitFloorDB,
+		peak:      minDB,
+		recent:    make([]float64, frames(stationaryMS)),
+		first:     -1,
 	}
-}
-
-func speechRise(p Params) float64 {
-	if p.SpeechRiseMS <= 0 {
-		return 0
-	}
-	return 1 - math.Exp(-float64(p.FrameMS)/float64(p.SpeechRiseMS))
 }
 
 // Write feeds PCM; whole frames are analysed and an incomplete one
@@ -257,20 +261,25 @@ func (d *Detector) step(e float64) {
 	start, end := d.pos, d.pos+d.frame
 	d.pos = end
 	d.peak = max(d.peak, e)
+	if len(d.recent) > 0 {
+		d.recent[d.recentPos] = e
+		d.recentPos = (d.recentPos + 1) % len(d.recent)
+		if d.recentN < len(d.recent) {
+			d.recentN++
+		}
+	}
 	if d.speaking {
+		if winMin, ok := d.stationaryFloor(); ok && winMin > d.floor {
+			d.floor = winMin
+		}
 		if e >= d.floor+d.p.OffsetDB && e > d.p.MinLevelDB {
 			d.lastEnd, d.hang = end, 0
 		} else if d.hang++; d.hang >= d.hangN {
 			d.segs = append(d.segs, Segment{d.segStart, d.lastEnd})
 			d.speaking, d.run = false, 0
 		}
-		switch {
-		case e <= digitalSilenceDB:
-			d.silenceFloor()
-		case e < d.floor:
+		if e < d.floor && e > digitalSilenceDB {
 			d.floor += (e - d.floor) * fallRate
-		default:
-			d.floor += (e - d.floor) * d.speechRise
 		}
 		return
 	}
@@ -291,22 +300,10 @@ func (d *Detector) step(e float64) {
 	d.run = 0
 	switch {
 	case e <= digitalSilenceDB:
-		d.silenceFloor()
 	case e < d.floor:
 		d.floor += (e - d.floor) * fallRate
 	default:
 		d.floor += (e - d.floor) * d.riseAlpha
-	}
-}
-
-// silenceFloor takes a frame of digital silence. It leaves the floor
-// alone (a microphone's first zeros must not pull it to -120 dB), except
-// that a floor risen during speech (SpeechRiseMS) falls back towards
-// InitFloorDB: else, with silence between voices (a system track), each
-// voice would raise it until the next went unheard.
-func (d *Detector) silenceFloor() {
-	if d.speechRise > 0 && d.floor > d.p.InitFloorDB {
-		d.floor += (d.p.InitFloorDB - d.floor) * fallRate
 	}
 }
 
@@ -328,6 +325,28 @@ func (d *Detector) Segments() []Segment {
 
 // FloorDB is the noise floor estimate now.
 func (d *Detector) FloorDB() float64 { return d.floor }
+
+// stationaryFloor returns the minimum level of the recent frame window when
+// every frame in the full window sits in a narrow stationary band below
+// stationaryCeilDB (such as steady appliance or fan noise).
+func (d *Detector) stationaryFloor() (float64, bool) {
+	if len(d.recent) == 0 || d.recentN < len(d.recent) {
+		return 0, false
+	}
+	lo, hi := d.recent[0], d.recent[0]
+	for _, v := range d.recent[1:] {
+		if v < lo {
+			lo = v
+		}
+		if v > hi {
+			hi = v
+		}
+	}
+	if lo <= digitalSilenceDB || hi > stationaryCeilDB || hi-lo > stationarySpreadDB {
+		return 0, false
+	}
+	return lo, true
+}
 
 // LevelDB is the level of PCM16 (an even number of bytes) in dBFS, as the
 // detector measures a frame: 10·log10(mean(x²)) with x in [-1, 1], at

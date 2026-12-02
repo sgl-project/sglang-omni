@@ -15,6 +15,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/models"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/vad"
 )
 
 type meetingDiarizerFake struct{ fakeTranscriptions }
@@ -273,4 +274,45 @@ func TestMeetingTrackASRLanguageGate(t *testing.T) {
 			t.Errorf("opened %s, want System dictation", l.opened)
 		}
 	})
+}
+
+type fakeTrackVADModel struct {
+	opens, closes int
+}
+
+func (m *fakeTrackVADModel) Speech(context.Context, []byte, int) ([]vad.Segment, error) {
+	return nil, nil
+}
+func (m *fakeTrackVADModel) Open(context.Context) (vad.ModelStream, error) {
+	m.opens++
+	return &fakeTrackVADStream{m: m}, nil
+}
+
+type fakeTrackVADStream struct{ m *fakeTrackVADModel }
+
+func (s *fakeTrackVADStream) Feed([]byte) ([]float64, error) { return []float64{0.05}, nil }
+func (s *fakeTrackVADStream) Chunk() int                     { return 512 }
+func (s *fakeTrackVADStream) Threshold() float64             { return 0.5 }
+func (s *fakeTrackVADStream) Close()                         { s.m.closes++ }
+
+type fakeVADASR struct {
+	fakeTranscriptions
+	model vad.Model
+}
+
+func (f *fakeVADASR) VAD() vad.Model { return f.model }
+
+// #4683: meetingTrackASR passes the speech model's vad.Model (Silero) into
+// TrackASR.VADModel instead of failing a type assertion to vad.ModelStream.
+func TestMeetingTrackASRWiresVADModel(t *testing.T) {
+	a, _, _ := newTestApp(t)
+	model := &fakeTrackVADModel{}
+	a.local = &fakeLocal{ASRP: &fakeVADASR{model: model}}
+	ta, err := a.meetingTrackASR(context.Background(), meeting.SourceMic)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ta.VADModel != model {
+		t.Fatalf("TrackASR.VADModel = %v, want %v", ta.VADModel, model)
+	}
 }

@@ -2,6 +2,7 @@ package meeting
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
@@ -10,6 +11,7 @@ import (
 const (
 	maxStreamLiveAge  = 10 * time.Minute
 	stalePartialLive  = 30 * time.Second
+	phraseStartHold   = 2 * time.Second
 	defaultLiveRateHz = 16000
 )
 
@@ -29,6 +31,7 @@ type Live struct {
 	lastPartial time.Time
 	gotPartial  bool
 	rotateDue   bool
+	wasSpeaking bool
 	// lang is the language the last Final heard, for the next stream when
 	// Req has no hint: its live text then stays in the meeting's language (#3981).
 	lang string
@@ -81,15 +84,26 @@ func (l *Live) Push(ctx context.Context, pcm []byte) error {
 	if err := l.stream.Send(pcm); err != nil {
 		return err
 	}
+	prevTimeline := l.timeline
 	l.timeline += pcmDuration(pcm)
 	l.drainEvents()
 	speaking, silence := l.Speech.Push(pcm)
-	if !speaking && l.committer.Live() == "" {
-		// Nothing said since the last commit: the next phrase starts after
-		// this silence, not at that commit (11-15: a reply that came 20 s
-		// later sorted before the line it answered).
-		l.committer.BeginPhrase(l.timeline)
+	if l.committer.Live() == "" {
+		if speaking && !l.wasSpeaking {
+			// Follow the onset of the latest speech run so repeated no-text
+			// VAD blips (typing, music) do not pin phraseStart at the first one.
+			l.committer.BeginPhrase(max(prevTimeline, l.committer.phraseStart))
+		} else if !speaking && (!l.Speech.SpokeSince(l.committer.phraseStart) || silence >= phraseStartHold) {
+			// Nothing said since the last commit, or a VAD-positive blip (cough,
+			// laugh, click) produced no partial within phraseStartHold: advance
+			// phraseStart past the silence so a later reply keeps its real start
+			// time (11-15) instead of pinning at the blip or triggering an early
+			// 8 s cut. Keep phraseStart briefly while a slower model's partial is
+			// still in flight.
+			l.committer.BeginPhrase(l.timeline)
+		}
 	}
+	l.wasSpeaking = speaking
 	if tail := l.committer.Live(); collapseLoops(tail) != tail {
 		// The model loops (#3981): commit the text once and restart it, so the
 		// loop does not run on into the next segments.
@@ -204,28 +218,21 @@ func (l *Live) stalePartial(speaking bool) bool {
 	return true
 }
 
+// silenceWordsMax is the longest text taken for the model's words for silence.
+const silenceWordsMax = 12
+
 func (l *Live) emit(seg Segment) {
-	if l.Speech != nil && !l.Speech.SpokeSince(seg.Start) {
-		// The model's words for silence or a room's noise ("在" on a quiet
-		// system track, 11-15; "ご視聴ありがとうございました" and long
-		// runs of "Thank you" over a MacBook's -35 dBFS, 11-25): no speech
-		// since the phrase began, nothing was said. The detector follows a
-		// steady noise (meetingVAD); a line it drops by mistake is only the
-		// live one, as the final pass transcribes the recording again.
+	if l.Speech != nil && !l.Speech.SpokeSince(seg.Start) && (l.Speech.HasModel() || len([]rune(strings.TrimSpace(seg.Text))) <= silenceWordsMax) {
+		// The model's words for silence ("在" on a quiet system track,
+		// 11-15, or fabricated credits/gibberish on noise, #4683): no speech
+		// since the phrase began, nothing was said. With energy-only fallback,
+		// longer text stays so a missed quiet speaker is not dropped.
 		return
 	}
 	seg.Source = l.Source
 	if l.OnCommit != nil {
 		l.OnCommit(seg)
 	}
-}
-
-// spoke is when its speech detector last heard speech (-1: never).
-func (l *Live) spoke() time.Duration {
-	if l.Speech == nil || !l.Speech.hasSpeech {
-		return -1
-	}
-	return l.Speech.lastSpeech
 }
 
 func (l *Live) LiveText() string {
@@ -237,4 +244,12 @@ func (l *Live) sampleRate() int {
 		return l.Req.SampleRate
 	}
 	return defaultLiveRateHz
+}
+
+// spoke is when its speech detector last heard speech (-1: never).
+func (l *Live) spoke() time.Duration {
+	if l.Speech == nil || !l.Speech.hasSpeech {
+		return -1
+	}
+	return l.Speech.lastSpeech
 }

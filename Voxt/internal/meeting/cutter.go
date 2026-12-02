@@ -17,33 +17,32 @@ const (
 	cutterPreRoll      = 300 * time.Millisecond
 	cutterQuietSearch  = time.Second
 	cutterQuietWindow  = 100 * time.Millisecond
-	cutterSpeechRMS    = 800.0
 )
 
 // Cutter splits a PCM16 mono stream into utterances for file-mode ASR (Voxt 1.x quality tier).
 type Cutter struct {
-	pos        time.Duration
-	pending    []byte
-	ring       []byte
-	buf        []byte
-	utterStart time.Duration
-	speechAt   int // byte offset where voiced audio starts in buf
-	voicedDur  time.Duration
-	inUtter    bool
-	silence    time.Duration
-	// voice follows the meeting's speech detector (meetingVAD), whose floor
-	// rises to a steady noise; voiceAt is the end of the last frame it took
-	// for speech (voiced: it took one). A piece with no such frame is the
-	// room's noise, not sent to the model, which writes words for noise
-	// (Whisper: "Thank you", 11-25).
-	voice   *vad.Detector
-	voiceAt time.Duration
-	voiced  bool
+	model         vad.ModelStream
+	modelSpeaking bool
+	modelBroken   bool
+	energy        *vad.Detector
+	pos           time.Duration
+	pending       []byte
+	ring          []byte
+	buf           []byte
+	utterStart    time.Duration
+	speechAt      int // byte offset where voiced audio starts in buf
+	voicedDur     time.Duration
+	inUtter       bool
+	silence       time.Duration
 }
 
-// heard reports whether the meeting's detector took a frame of the piece
-// that starts at from for speech.
-func (c *Cutter) heard(from time.Duration) bool { return c.voiced && c.voiceAt > from }
+// SetModel attaches an optional Silero VAD stream so Cutter classifies speech
+// by neural probabilities rather than the energy fallback.
+func (c *Cutter) SetModel(model vad.ModelStream) {
+	c.model = model
+	c.modelSpeaking = false
+	c.modelBroken = false
+}
 
 // Push ingests PCM16 mono at 16 kHz and returns any completed utterances.
 func (c *Cutter) Push(pcm []byte) []Utterance {
@@ -64,14 +63,7 @@ func (c *Cutter) Push(pcm []byte) []Utterance {
 
 func (c *Cutter) pushFrame(frame []byte) []Utterance {
 	c.appendRing(frame)
-	if c.voice == nil {
-		c.voice = vad.NewDetector(cutterRate, meetingVAD())
-	}
-	c.voice.Write(frame)
-	if c.voice.Speaking() {
-		c.voiceAt, c.voiced = c.pos+cutterFrame, true
-	}
-	speech := frameRMS(frame) >= cutterSpeechRMS
+	speech := c.frameSpeaking(frame)
 	var out []Utterance
 	if !c.inUtter {
 		if !speech {
@@ -104,8 +96,7 @@ func (c *Cutter) pushFrame(frame []byte) []Utterance {
 
 // Flush returns a partial utterance still buffered (pause/end).
 func (c *Cutter) Flush() []Utterance {
-	if !c.inUtter || len(c.buf) == 0 || !c.heard(c.utterStart) {
-		c.resetUtter()
+	if !c.inUtter || len(c.buf) == 0 {
 		return nil
 	}
 	end := c.pos
@@ -139,7 +130,7 @@ func (c *Cutter) appendRing(frame []byte) {
 }
 
 func (c *Cutter) finalize(end time.Duration, minLen bool) (Utterance, bool) {
-	if minLen && c.voicedDur < cutterMinUtterance || !c.heard(c.utterStart) {
+	if minLen && c.voicedDur < cutterMinUtterance {
 		return Utterance{}, false
 	}
 	return Utterance{
@@ -160,13 +151,42 @@ func (c *Cutter) cutAtQuietest(end time.Duration) (Utterance, bool) {
 		End:   c.utterStart + pcmDuration(first),
 		PCM:   append([]byte(nil), first...),
 	}
-	heard := c.heard(c.utterStart)
 	c.buf = c.buf[cut:]
 	c.utterStart = u.End
 	c.speechAt = 0
 	c.voicedDur = 0
 	c.silence = 0
-	return u, heard // a piece of the room's noise is dropped
+	return u, true
+}
+
+func (c *Cutter) frameSpeaking(frame []byte) bool {
+	if c.model != nil && !c.modelBroken {
+		probs, err := c.model.Feed(frame)
+		if err != nil {
+			c.modelBroken = true
+		} else {
+			if len(probs) > 0 {
+				thr := c.model.Threshold()
+				c.modelSpeaking = false
+				for _, p := range probs {
+					if p >= thr {
+						c.modelSpeaking = true
+						break
+					}
+				}
+			}
+			return c.modelSpeaking
+		}
+	}
+	if c.energy == nil {
+		// Cutter enforces its own silence cut (450 ms) and minimum utterance
+		// duration (350 ms), so the detector uses minimal hangover while
+		// keeping the default 60 ms onset to reject transient clicks/typing
+		// and tracking the adaptive noise floor and stationary appliance noise.
+		c.energy = vad.NewDetector(cutterRate, vad.Params{FrameMS: 10, OnsetMS: 60, HangoverMS: 20})
+	}
+	c.energy.Write(frame)
+	return c.energy.Speaking()
 }
 
 func (c *Cutter) resetUtter() {

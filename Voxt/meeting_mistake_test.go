@@ -2,12 +2,6 @@ package main
 
 import (
 	"context"
-	"os"
-	"path/filepath"
-	"slices"
-	"testing"
-	"time"
-
 	"github.com/hehehai/actnowkit/sounds"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/helpertest"
@@ -16,6 +10,12 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/vad"
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+	"time"
 )
 
 // The overlay's question says why it asks: a meeting that ended with
@@ -59,12 +59,30 @@ func meetingOfWords(t *testing.T, text string, more ...func(*settings.Settings))
 // (opts: its audio, for one).
 func meetingOfWordsWith(t *testing.T, text, opts string, more ...func(*settings.Settings)) *sessionApp {
 	t.Helper()
+	return meetingOfModel(t, fakeStreamer{final: text, partial: text}, opts, more...)
+}
+
+// quietRoomASR is a speech model that writes its words whatever it is
+// sent, with a Silero that hears nobody: a quiet room.
+type quietRoomASR struct {
+	fakeStreamer
+	silero fakeTrackVADModel
+}
+
+func (q *quietRoomASR) VAD() vad.Model { return &q.silero }
+
+func quietRoom(words, partial string) *quietRoomASR {
+	return &quietRoomASR{fakeStreamer: fakeStreamer{final: words, partial: partial}}
+}
+
+func meetingOfModel(t *testing.T, model asr.Provider, opts string, more ...func(*settings.Settings)) *sessionApp {
+	t.Helper()
 	s := newSessionApp(t, opts, func(st *settings.Settings) {
 		st.Features.Meeting.NoFinalPass, st.Features.Meeting.NoAutoSummary = true, true
 		for _, f := range more {
 			f(st)
 		}
-	}, &fakeLocal{ASRP: fakeStreamer{final: text, partial: text}})
+	}, &fakeLocal{ASRP: model})
 	// A meeting plays no cue; were one played, it would be silent.
 	useTestSounds(t, s.app)
 	s.playSound = func(sounds.Target) {}
@@ -190,15 +208,15 @@ func TestMeetingMistakeDemoControls(t *testing.T) {
 // A quiet room where the speech model writes words for nothing (11-25 on a
 // Mac: Whisper Turbo wrote "Продолжение следует...", "you", "Gracias" on
 // both tracks, 7 lines in a 58 s empty meeting, so it was filed without the
-// question). Lines with no speech under them are dropped, so a short quiet
-// meeting still asks "Started by mistake?".
+// question). Silero hears nobody there, so those lines are dropped and a
+// short quiet meeting still asks "Started by mistake?".
 func TestMeetingMistakeOverMadeUpWords(t *testing.T) {
 	quiet := filepath.Join(t.TempDir(), "quiet.pcm")
 	if err := os.WriteFile(quiet, make([]byte, 2), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	made := "Продолжение следует you Gracias thank you for watching"
-	s := meetingOfWordsWith(t, made, helpertest.Opt("pcm", quiet)+","+helpertest.Opt("system", quiet))
+	s := meetingOfModel(t, quietRoom(made, made), helpertest.Opt("pcm", quiet)+","+helpertest.Opt("system", quiet))
 	s.startMeeting()
 	s.pump("the meeting", func() bool { return s.meetSnap.State == meeting.StateRecording })
 	s.drain(time.Second) // the model writes; nobody speaks

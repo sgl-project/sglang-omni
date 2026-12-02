@@ -197,7 +197,7 @@ func TestMeetingDetectEndedEndToEnd(t *testing.T) {
 	if err := os.WriteFile(quiet, make([]byte, 2), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	s := detectApp(t, script(t, micLine(1500))+","+helpertest.Opt("pcm", quiet)+","+helpertest.Opt("system", quiet), nil, hearsMeeting())
+	s := detectApp(t, script(t, micLine(1500))+","+helpertest.Opt("pcm", quiet)+","+helpertest.Opt("system", quiet), nil, &fakeLocal{ASRP: quietRoom("let us begin the weekly meeting now", "let us begin")})
 	s.recorded.quietAsk = 300 * time.Millisecond
 	s.pump("the card", func() bool { return s.ask.view.Visible })
 	s.startDetectedMeeting()

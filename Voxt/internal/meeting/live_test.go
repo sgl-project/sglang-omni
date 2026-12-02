@@ -2,10 +2,6 @@ package meeting
 
 import (
 	"context"
-	"encoding/binary"
-	"math"
-	"math/rand/v2"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -18,14 +14,12 @@ type liveFakeStreamer struct {
 	mu      sync.Mutex
 	streams []*liveFakeStream
 	partial string // partial text each Send reports; "" means "line"
-	after   int    // bytes of audio, over all its streams, before the first partial
-	sent    int    // bytes sent so far, over all its streams
 }
 
 func (f *liveFakeStreamer) Caps() asr.Caps { return asr.Caps{Stream: true} }
 
 func (f *liveFakeStreamer) Open(context.Context, asr.StreamRequest) (asr.Stream, error) {
-	s := &liveFakeStream{events: make(chan asr.Event, 8), partial: f.partial, after: f.after, sent: &f.sent}
+	s := &liveFakeStream{events: make(chan asr.Event, 8), partial: f.partial}
 	if s.partial == "" {
 		s.partial = "line"
 	}
@@ -42,8 +36,6 @@ type liveFakeStream struct {
 	done    bool
 	events  chan asr.Event
 	partial string
-	after   int
-	sent    *int // the streamer's
 }
 
 func (s *liveFakeStream) Send(pcm []byte) error {
@@ -53,12 +45,6 @@ func (s *liveFakeStream) Send(pcm []byte) error {
 		return &asr.Error{Kind: asr.KindProtocol, Detail: "ended"}
 	}
 	s.data = append(s.data, pcm...)
-	if s.sent != nil {
-		*s.sent += len(pcm)
-		if *s.sent < s.after {
-			return nil
-		}
-	}
 	select {
 	case s.events <- asr.Event{Kind: asr.EventPartial, Text: s.partial}:
 	default:
@@ -432,66 +418,174 @@ func TestLiveDropsWordsForSilence(t *testing.T) {
 	}
 }
 
-// Long words for a room's steady noise are no line either, once the
-// detector has taken the noise for its floor (in under 2 s); speech over
-// the noise is one (11-25: "ご視聴ありがとうございました" and runs of
-// "Thank you" over a MacBook microphone's -35 dBFS, with nobody speaking).
-func TestLiveDropsWordsForNoise(t *testing.T) {
+type fixedProbModel struct{ prob float64 }
+
+func (m *fixedProbModel) Feed([]byte) ([]float64, error) { return []float64{m.prob}, nil }
+func (m *fixedProbModel) Chunk() int                     { return 160 }
+func (m *fixedProbModel) Threshold() float64             { return 0.5 }
+func (m *fixedProbModel) Close()                         {}
+
+// #4683: with neural VAD active, long fabricated text (songwriter credits or
+// gibberish > 12 runes) during silence or noise is dropped, while real speech
+// whose partial arrives after the speaker paused is still committed.
+func TestLiveDropsLongHallucinationWhenModelHearsNoSpeech(t *testing.T) {
 	const rate = 16000
-	for _, tc := range []struct {
-		name  string
-		audio []byte
-		step  int // bytes a Push takes: the recorder's 100 ms, or all at once
-		after int // when the model's words start
-		want  int
-	}{
-		{"noise", noisePCM(20*time.Second, rate, -35), rate / 10 * 2, 5 * rate * 2, 0},
-		{"said over it", mixPCM(noisePCM(3*time.Second, rate, -35), speechPCM(3*time.Second, rate)), 3 * rate * 2, 0, 1},
-	} {
-		ctx := context.Background()
+	ctx := context.Background()
+
+	t.Run("long hallucination on noise is dropped", func(t *testing.T) {
+		fs := &liveFakeStreamer{partial: "Subtitles by the Amara.org community"}
 		var got []Segment
 		live := &Live{
 			Clock:    (&tickingClock{t: time.Unix(0, 0)}).Now,
-			Streamer: &liveFakeStreamer{partial: "ご視聴ありがとうございました", after: tc.after},
+			Streamer: fs,
 			Req:      asr.StreamRequest{SampleRate: rate},
-			Speech:   NewSpeech(rate, nil), // the energy detector: no Silero
+			Speech:   NewSpeech(rate, &fixedProbModel{prob: 0.05}),
 			OnCommit: func(s Segment) { got = append(got, s) },
 		}
 		if err := live.Open(ctx); err != nil {
 			t.Fatal(err)
 		}
-		for off := 0; off < len(tc.audio); off += tc.step {
-			if err := live.Push(ctx, tc.audio[off:min(off+tc.step, len(tc.audio))]); err != nil {
-				t.Fatal(err)
-			}
+		if err := live.Push(ctx, speechPCM(3*time.Second, rate)); err != nil {
+			t.Fatal(err)
 		}
 		if err := live.Finish(ctx); err != nil {
 			t.Fatal(err)
 		}
-		if len(got) != tc.want {
-			t.Errorf("%s: %d lines %+v, want %d", tc.name, len(got), got, tc.want)
+		if len(got) != 0 {
+			t.Fatalf("hallucination committed despite Silero silence: %+v", got)
+		}
+	})
+
+	t.Run("delayed partial after real speech is kept", func(t *testing.T) {
+		fs := &liveFakeStreamer{partial: " "}
+		vadStream := &fixedProbModel{prob: 0.9}
+		var got []Segment
+		live := &Live{
+			Clock:    (&tickingClock{t: time.Unix(0, 0)}).Now,
+			Streamer: fs,
+			Req:      asr.StreamRequest{SampleRate: rate},
+			Speech:   NewSpeech(rate, vadStream),
+			OnCommit: func(s Segment) { got = append(got, s) },
+		}
+		if err := live.Open(ctx); err != nil {
+			t.Fatal(err)
+		}
+		// User speaks for 1 s while ASR has not emitted a partial yet.
+		if err := live.Push(ctx, speechPCM(time.Second, rate)); err != nil {
+			t.Fatal(err)
+		}
+		// User stops; 300 ms later the slower model delivers the partial.
+		vadStream.prob = 0.05
+		if err := live.Push(ctx, silencePCM(300*time.Millisecond, rate)); err != nil {
+			t.Fatal(err)
+		}
+		fs.streams[0].mu.Lock()
+		fs.streams[0].partial = "Quiet speech that arrived after the pause."
+		fs.streams[0].mu.Unlock()
+		if err := live.Push(ctx, silencePCM(time.Second, rate)); err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != 1 || got[0].Text != "Quiet speech that arrived after the pause." {
+			t.Fatalf("delayed speech partial dropped: %+v", got)
+		}
+		if got[0].Start > 100*time.Millisecond {
+			t.Fatalf("phrase start %v shifted past the real speech", got[0].Start)
+		}
+	})
+}
+
+// A VAD-positive blip that yields no partial (a cough, laugh, or click),
+// followed by long silence and then a real phrase, must not pin phraseStart
+// at the blip or force an early 8 s cut.
+func TestLiveBlipDoesNotPinPhraseStart(t *testing.T) {
+	const rate = 16000
+	ctx := context.Background()
+	fs := &liveFakeStreamer{partial: " "}
+	vadStream := &fixedProbModel{prob: 0.9}
+	var got []Segment
+	live := &Live{
+		Clock:    (&tickingClock{t: time.Unix(0, 0)}).Now,
+		Streamer: fs,
+		Req:      asr.StreamRequest{SampleRate: rate},
+		Speech:   NewSpeech(rate, vadStream),
+		OnCommit: func(s Segment) { got = append(got, s) },
+	}
+	if err := live.Open(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := live.Push(ctx, speechPCM(200*time.Millisecond, rate)); err != nil {
+		t.Fatal(err)
+	}
+	vadStream.prob = 0.05
+	for i := 0; i < 20; i++ {
+		if err := live.Push(ctx, silencePCM(time.Second, rate)); err != nil {
+			t.Fatal(err)
 		}
 	}
+	vadStream.prob = 0.9
+	if err := live.Push(ctx, speechPCM(500*time.Millisecond, rate)); err != nil {
+		t.Fatal(err)
+	}
+	fs.streams[0].mu.Lock()
+	fs.streams[0].partial = "The reply"
+	fs.streams[0].mu.Unlock()
+	if err := live.Push(ctx, speechPCM(500*time.Millisecond, rate)); err != nil {
+		t.Fatal(err)
+	}
+	vadStream.prob = 0.05
+	if err := live.Push(ctx, silencePCM(2*time.Second, rate)); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Text != "The reply" || got[0].Start < 19*time.Second {
+		t.Fatalf("phrase start pinned at the blip: %+v", got)
+	}
 }
 
-// noisePCM is a steady noise of about db dBFS (seeded, the same each run).
-func noisePCM(d time.Duration, rate int, db float64) []byte {
-	rng := rand.New(rand.NewPCG(1, 2))
-	amp := math.Pow(10, db/20) * math.Sqrt(3) // a uniform noise of that RMS
-	n := int(d.Seconds() * float64(rate))
-	out := make([]byte, n*2)
-	for i := range n {
-		binary.LittleEndian.PutUint16(out[i*2:], uint16(int16((rng.Float64()*2-1)*amp*32767)))
+// VAD-positive blips with no text every 1.5 s (typing, background music), then
+// a real phrase, must follow the latest speech onset instead of pinning at 0 s.
+func TestRepeatedBlipsDoNotPinPhraseStart(t *testing.T) {
+	const rate = 16000
+	ctx := context.Background()
+	fs := &liveFakeStreamer{partial: " "}
+	vadStream := &fixedProbModel{prob: 0.05}
+	var got []Segment
+	live := &Live{
+		Clock:    (&tickingClock{t: time.Unix(0, 0)}).Now,
+		Streamer: fs,
+		Req:      asr.StreamRequest{SampleRate: rate},
+		Speech:   NewSpeech(rate, vadStream),
+		OnCommit: func(s Segment) { got = append(got, s) },
 	}
-	return out
-}
-
-// mixPCM adds b to a, sample by sample.
-func mixPCM(a, b []byte) []byte {
-	out := slices.Clone(a)
-	for i := 0; i+1 < len(out) && i+1 < len(b); i += 2 {
-		v := int32(int16(binary.LittleEndian.Uint16(out[i:]))) + int32(int16(binary.LittleEndian.Uint16(b[i:])))
-		binary.LittleEndian.PutUint16(out[i:], uint16(int16(max(-32768, min(32767, v)))))
+	if err := live.Open(ctx); err != nil {
+		t.Fatal(err)
 	}
-	return out
+	for i := 0; i < 14; i++ { // 14 x 1.5 s = 21 s
+		vadStream.prob = 0.9
+		if err := live.Push(ctx, speechPCM(200*time.Millisecond, rate)); err != nil {
+			t.Fatal(err)
+		}
+		vadStream.prob = 0.05
+		for j := 0; j < 13; j++ {
+			if err := live.Push(ctx, silencePCM(100*time.Millisecond, rate)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	vadStream.prob = 0.9
+	if err := live.Push(ctx, speechPCM(500*time.Millisecond, rate)); err != nil {
+		t.Fatal(err)
+	}
+	fs.streams[0].mu.Lock()
+	fs.streams[0].partial = "The reply"
+	fs.streams[0].mu.Unlock()
+	if err := live.Push(ctx, speechPCM(500*time.Millisecond, rate)); err != nil {
+		t.Fatal(err)
+	}
+	vadStream.prob = 0.05
+	if err := live.Push(ctx, silencePCM(2*time.Second, rate)); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Text != "The reply" || got[0].Start < 19*time.Second {
+		t.Fatalf("phrase start pinned at the first blip: %+v", got)
+	}
 }
