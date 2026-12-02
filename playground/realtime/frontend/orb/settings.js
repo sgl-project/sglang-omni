@@ -109,7 +109,7 @@ export class Settings {
   }
 
   defaults() {
-    return { presetId: "", prompt: this.defaultInstructions, voice: { source: "default" }, voiceName: "", output: "audio", mic: "", sampling: {}, sliceNums: "", turn: { type: "", silenceMs: "", eagerness: "" } };
+    return { presetId: "", prompt: this.defaultInstructions, voice: { source: "default" }, voiceName: "", output: "audio", mic: "", sampling: {}, sliceNums: "", stackFrames: "", turn: { type: "", silenceMs: "", eagerness: "" } };
   }
 
   save() {
@@ -242,6 +242,7 @@ export class Settings {
     if (voice) extension.reference_audio = referenceWav(decodeFloat32(voice.data));
     const image = this.capabilities && this.capabilities.input_image_format;
     if (image && this.state.sliceNums) extension.max_slice_nums = Math.min(parseInt(this.state.sliceNums, 10), image.max_slice_nums || 1);
+    if (image && this.state.stackFrames && image.max_stack_frames > 1) extension.stack_frames = Math.min(parseInt(this.state.stackFrames, 10), image.max_stack_frames);
     const textOnly = this.offersTextOnly && this.state.output === "text" && this.capabilities && (this.capabilities.output_modalities || []).includes("text");
     return {
       instructions: this.editableInstructions ? (this.state.prompt || "").trim() : "",
@@ -310,6 +311,21 @@ export class Settings {
       ui.setSlices.replaceChildren(new Option("Server default", ""), ...Array.from({ length: image.max_slice_nums || 1 }, (_, index) => new Option(index === 0 ? "1 (fastest)" : String(index + 1), String(index + 1))));
       ui.setSlices.value = this.state.sliceNums || "";
     }
+    // High refresh: N frames per second, the first seen as is and the rest as one stacked frame.
+    ui.stackRow.hidden = !image || !(image.max_stack_frames > 1);
+    // The server takes high refresh only up to camera detail max_stack_slice_nums, so each control greys out the other's choices that cannot go with it.
+    // Server default stands for the deployment's default_max_slice_nums, which can be above that limit too.
+    const stackSliceLimit = (image && image.max_stack_slice_nums) || 1;
+    if (image) {
+      ui.setStack.replaceChildren(new Option("1 (off)", ""), ...Array.from({ length: Math.max((image.max_stack_frames || 1) - 1, 0) }, (_, index) => new Option(String(index + 2), String(index + 2))));
+      ui.setStack.value = this.state.stackFrames || "";
+      const stackingChosen = !ui.stackRow.hidden && Boolean(this.state.stackFrames);
+      const sliceCount = (value) => (value ? Math.min(parseInt(value, 10), image.max_slice_nums || 1) : image.default_max_slice_nums || 1);
+      for (const option of ui.setSlices.options) option.disabled = stackingChosen && sliceCount(option.value) > stackSliceLimit;
+      for (const option of ui.setStack.options) option.disabled = sliceCount(this.state.sliceNums) > stackSliceLimit && option.value !== "";
+    }
+    ui.stackHint.hidden = ui.stackRow.hidden || ui.sliceRow.hidden || stackSliceLimit >= image.max_slice_nums;
+    ui.stackHint.textContent = `More than 1 camera frame per second needs camera detail ${stackSliceLimit} or lower.`;
     ui.greedyRow.hidden = !this.samplingKeys.includes("greedy");
     ui.setGreedy.checked = Boolean(this.state.sampling.greedy);
     ui.samplingFields.replaceChildren(...this.samplingFields.map((field) => {
@@ -321,7 +337,7 @@ export class Settings {
       label.append(Object.assign(document.createElement("span"), { textContent: field.label }), input);
       return label;
     }));
-    ui.advanced.hidden = !this.samplingKeys.length && ui.sliceRow.hidden;
+    ui.advanced.hidden = !this.samplingKeys.length && ui.sliceRow.hidden && ui.stackRow.hidden;
     this.refreshDevices().catch(() => {});
     this.lock(this.locked);
   }
@@ -382,7 +398,8 @@ export class Settings {
     });
     ui.setSilence.addEventListener("input", () => { this.state.turn.silenceMs = ui.setSilence.value; this.save(); });
     ui.setEagerness.addEventListener("change", () => { this.state.turn.eagerness = ui.setEagerness.value; this.save(); });
-    ui.setSlices.addEventListener("change", () => { this.state.sliceNums = ui.setSlices.value; this.save(); });
+    ui.setSlices.addEventListener("change", () => { this.state.sliceNums = ui.setSlices.value; this.save(); this.render(); });
+    ui.setStack.addEventListener("change", () => { this.state.stackFrames = ui.setStack.value; this.save(); this.render(); });
     ui.setGreedy.addEventListener("change", () => { this.state.sampling.greedy = ui.setGreedy.checked; this.save(); });
     ui.samplingFields.addEventListener("input", (event) => {
       if (!event.target.name) return;

@@ -104,6 +104,8 @@ class MiniCPMODuplexVision(BaseModel):
     max_tiles_per_unit: int = Field(default=10, ge=1)
     max_slice_nums: int = Field(default=1, ge=1)
     max_slice_nums_limit: int = Field(default=9, ge=1, le=9)
+    # note (CuzMi): The checkpoint was fine-tuned on 1 to 5 frames per second.
+    stack_frames_limit: int = Field(default=5, ge=1)
 
     @model_validator(mode="after")
     def check_limits(self) -> "MiniCPMODuplexVision":
