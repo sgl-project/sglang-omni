@@ -28,7 +28,9 @@ import Foundation
 // - echoCancel: while a capture.system runs, each frame goes through
 //   WebRTC's echo canceller (EchoCanceller, EchoFeed) with the system's
 //   sound as the reference (EchoReference, by host time); with echoRaw,
-//   capture.pcm also carries the frame as heard in raw.
+//   capture.pcm also carries the frame as heard in raw. Every frame of
+//   such a recording goes through the canceller and comes out its latency
+//   (8 ms) later, its hostMs moved back to match.
 // - Tests only: VOXTNEW_HELPER_CAPTURE_FILE names an audio file that
 //   stands in for the microphone (CaptureFileConfig): the same conversion,
 //   framing, notifications and endings, at a microphone's pace, without
@@ -184,7 +186,7 @@ final class CaptureRun: @unchecked Sendable {
     /// The microphone's echo canceller (echoCancel) and where its
     /// reference is read. On the queue.
     private let canceller: EchoCanceller?
-    private var feed = EchoFeed()
+    private var feed: EchoFeed
     /// echoRaw: each cancelled frame also goes out as heard.
     private let echoRaw: Bool
     let onEnd: (CaptureRun) -> Void
@@ -251,6 +253,7 @@ final class CaptureRun: @unchecked Sendable {
         self.echo = echo
         canceller = !system && params.echoCancel == true ? EchoCanceller(sampleRate: rate) : nil
         echoRaw = params.echoRaw == true
+        feed = EchoFeed(latency: canceller?.latency ?? 0)
         if let m = params.maxSeconds, m > 0 { maxSamples = Int(m * Double(rate)) } else { maxSamples = nil }
     }
 
@@ -635,13 +638,15 @@ final class CaptureRun: @unchecked Sendable {
             if firstFrameMs == nil { firstFrameMs = ((monotonicMs() - t0) * 10).rounded() / 10 }
             frames += 1
             let hostMs = host.ms(at: f.offset)
-            var data = f.pcm
+            var data = f.pcm, stamp = hostMs
             var raw: Data?
-            if let canceller, let hostMs,
-               let cancelled = feed.cancel(f.pcm, hostMs: hostMs, sampleRate: rate, reference: echo, process: canceller.process) {
-                (data, raw) = (cancelled, echoRaw ? f.pcm : nil)
+            if let canceller, let hostMs {
+                // Every frame goes through the canceller, which holds it back by its latency (EchoFeed).
+                let o = feed.cancel(f.pcm, hostMs: hostMs, sampleRate: rate, reference: echo, process: canceller.process)
+                (data, stamp) = (o.data, o.hostMs)
+                if o.cancelled && echoRaw { raw = o.heard }
             }
-            out.notify(Method.capturePCM, PCMParams(job: job, seq: f.seq, offset: f.offset, data: data, hostMs: hostMs, raw: raw))
+            out.notify(Method.capturePCM, PCMParams(job: job, seq: f.seq, offset: f.offset, data: data, hostMs: stamp, raw: raw))
         }
     }
 

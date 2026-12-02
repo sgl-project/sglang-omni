@@ -99,44 +99,81 @@ public final class EchoReference: @unchecked Sendable {
 /// would undo, so each block goes with the system's sound from leadMs
 /// ahead of it, and AEC3 finds the rest of the delay itself. That sound is
 /// there already: capture.system has it before the speakers play it.
+///
+/// The canceller's output is its input from latency samples before (AEC3
+/// works in blocks of its own), so every frame goes through it, with
+/// silence for a reference where there is none, and goes out that much
+/// later in time: a frame with no reference as heard, held back as much.
+/// The microphone's recording stays in line with the system's.
 public struct EchoFeed {
     public static let leadMs = 20.0
 
+    /// How late the canceller's output is, in samples.
+    public let latency: Int
     /// The reference index of the next microphone sample.
     private var next: Int?
+    /// The microphone's last latency samples, and where the next frame
+    /// starts when it follows on (a frame that does not starts on silence).
+    private var held: [Int16]
+    private var heldUntilMs: Double?
 
-    public init() {}
+    public init(latency: Int = 0) {
+        self.latency = max(0, latency)
+        held = Array(repeating: 0, count: self.latency)
+    }
 
-    /// The frame (PCM16 LE, its first sample in the air at hostMs) with
-    /// the echo cancelled, or nil when there is no reference (no
-    /// capture.system running): the frame goes out as it is. process
-    /// takes a block's reference and cancels its echo in the block.
+    /// A frame out of the canceller: data, the frame as heard (both from
+    /// latency samples before the frame in), their first sample's time,
+    /// and whether data has the echo cancelled (there was a reference).
+    public struct Frame {
+        public var data: Data
+        public var heard: Data
+        public var hostMs: Double
+        public var cancelled: Bool
+    }
+
+    /// The frame (PCM16 LE, its first sample in the air at hostMs) through
+    /// the canceller: process takes a block's reference and cancels its
+    /// echo in the block.
     public mutating func cancel(_ pcm: Data, hostMs: Double, sampleRate: Int, reference: EchoReference,
-                                process: (UnsafePointer<Float>, UnsafeMutablePointer<Float>) -> Void) -> Data? {
+                                process: (UnsafePointer<Float>, UnsafeMutablePointer<Float>) -> Void) -> Frame {
         let block = sampleRate / 100
         let count = pcm.count / 2
         let blocks = (count + block - 1) / block
-        let start = EchoReference.follow(next, EchoReference.index(hostMs + Self.leadMs, sampleRate), sampleRate)
-        guard count > 0, var ref = reference.read(from: start, count: blocks * block, sampleRate: sampleRate) else {
-            next = nil
-            return nil
+        let outMs = hostMs - Double(latency) * 1000 / Double(sampleRate)
+        guard count > 0 else { return Frame(data: pcm, heard: pcm, hostMs: outMs, cancelled: false) }
+        var input = [Int16](repeating: 0, count: count)
+        pcm.withUnsafeBytes { raw in
+            for i in 0..<count { input[i] = Int16(littleEndian: raw.loadUnaligned(fromByteOffset: 2 * i, as: Int16.self)) }
         }
-        next = start + count
+        if let until = heldUntilMs, abs(hostMs - until) > HostAnchor.breakMs {
+            held = Array(repeating: 0, count: latency) // after a break: not the end of the audio before it
+        }
+        let joined = held + input
+        held = Array(joined.suffix(latency))
+        heldUntilMs = hostMs + Double(count) * 1000 / Double(sampleRate)
+
+        let start = EchoReference.follow(next, EchoReference.index(hostMs + Self.leadMs, sampleRate), sampleRate)
+        let found = reference.read(from: start, count: blocks * block, sampleRate: sampleRate)
+        next = found == nil ? nil : start + count
+        var ref = found ?? [Float](repeating: 0, count: blocks * block)
         // A frame cut short (at a stop, before a break) ends in a padded block.
         var mic = [Float](repeating: 0, count: blocks * block)
-        pcm.withUnsafeBytes { raw in
-            for i in 0..<count { mic[i] = Float(Int16(littleEndian: raw.loadUnaligned(fromByteOffset: 2 * i, as: Int16.self))) / 32767 }
-        }
+        for i in 0..<count { mic[i] = Float(input[i]) / 32767 }
         ref.withUnsafeMutableBufferPointer { r in
             mic.withUnsafeMutableBufferPointer { m in
                 for b in 0..<blocks { process(r.baseAddress! + b * block, m.baseAddress! + b * block) }
             }
         }
-        var out = Data(count: 2 * count)
+        let heard = Self.pcm(joined[..<count])
+        guard found != nil else { return Frame(data: heard, heard: heard, hostMs: outMs, cancelled: false) }
+        return Frame(data: Self.pcm(mic[..<count].map { Int16((max(-1, min(1, $0)) * 32767).rounded()) }), heard: heard, hostMs: outMs, cancelled: true)
+    }
+
+    private static func pcm<S: Collection>(_ samples: S) -> Data where S.Element == Int16 {
+        var out = Data(count: 2 * samples.count)
         out.withUnsafeMutableBytes { raw in
-            for i in 0..<count {
-                raw.storeBytes(of: Int16(max(-1, min(1, mic[i])) * 32767).littleEndian, toByteOffset: 2 * i, as: Int16.self)
-            }
+            for (i, v) in samples.enumerated() { raw.storeBytes(of: v.littleEndian, toByteOffset: 2 * i, as: Int16.self) }
         }
         return out
     }

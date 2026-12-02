@@ -24,6 +24,10 @@ int voxt_aec_process(VoxtAEC *aec, const float *reference, float *capture);
 /// before it found one.
 int voxt_aec_delay_ms(VoxtAEC *aec);
 
+/// How late its output is: the microphone's sample from this many samples
+/// before (AEC3 works in blocks of its own; 128 at 16 kHz).
+int voxt_aec_latency(VoxtAEC *aec);
+
 #ifdef __cplusplus
 }
 #endif
