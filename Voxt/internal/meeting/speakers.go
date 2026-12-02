@@ -17,6 +17,9 @@ type speakerTracker struct {
 	seen      []speakerSeen
 	names     map[string]string
 	ambiguous map[string]bool
+	// typed voices have a name the user gave (RenameSpeakers); the
+	// meeting window never renames them.
+	typed map[string]bool
 }
 
 // ObserveSpeakers accepts UI evidence only for the recording it was requested
@@ -95,6 +98,9 @@ func speakerNamesJSON(names map[string]string) string {
 }
 
 func (s *speakerTracker) nameSegment(segment *Segment) {
+	if s.typed[segment.Speaker] {
+		return
+	}
 	name := s.forRange(segment.Start, segment.End)
 	if name == "" || segment.Speaker == "" {
 		return

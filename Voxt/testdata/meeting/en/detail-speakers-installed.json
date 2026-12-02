@@ -195,7 +195,15 @@
         "playing": false,
         "position_text": "",
         "highlight": -1
-      }
+      },
+      "voices": [
+        {
+          "id": "s1",
+          "label": "Speaker 1",
+          "name": "Alice",
+          "sample": "System text"
+        }
+      ]
     }
   }
 }

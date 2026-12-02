@@ -2,6 +2,8 @@ package main
 
 import (
 	"encoding/json"
+	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -83,6 +85,16 @@ type meetingDetailViewState struct {
 	Chat           []meetingChatViewState    `json:"chat"`
 	Segments       []meetingSegmentViewState `json:"segments"`
 	Playback       meetingPlaybackViewState  `json:"playback"`
+	// Voices are the numbered voices of the other side, for naming them.
+	Voices []meetingVoiceViewState `json:"voices,omitempty"`
+}
+
+// meetingVoiceViewState is one voice in the naming panel.
+type meetingVoiceViewState struct {
+	ID     string `json:"id"`
+	Label  string `json:"label"`
+	Name   string `json:"name"`
+	Sample string `json:"sample"`
 }
 
 type meetingsViewState struct {
@@ -210,7 +222,33 @@ func buildMeetingDetailViewState(translator *i18n.Translator, input meetingDetai
 	for _, segment := range input.Segments {
 		state.Segments = append(state.Segments, meetingSegmentViewStateFromStore(translator, segment, names))
 	}
+	state.Voices = meetingVoices(translator, input.Segments, names)
 	return state
+}
+
+// meetingVoices lists the numbered voices (s1, s2…) in order, each with the
+// first thing it said, so the user can tell who is who.
+func meetingVoices(translator *i18n.Translator, segments []store.MeetingSegment, names map[string]string) []meetingVoiceViewState {
+	var voices []meetingVoiceViewState
+	seen := map[string]bool{}
+	for _, segment := range segments {
+		id := segment.Speaker
+		if seen[id] || len(id) < 2 || id[0] != 's' || strings.TrimLeft(id[1:], "0123456789") != "" {
+			continue
+		}
+		seen[id] = true
+		sample := []rune(strings.TrimSpace(segment.Text))
+		if len(sample) > 60 {
+			sample = append(sample[:60], '…')
+		}
+		voices = append(voices, meetingVoiceViewState{ID: id, Label: translator.T("Speaker %s", id[1:]), Name: names[id], Sample: string(sample)})
+	}
+	sort.SliceStable(voices, func(i, j int) bool {
+		a, _ := strconv.Atoi(voices[i].ID[1:])
+		b, _ := strconv.Atoi(voices[j].ID[1:])
+		return a < b
+	})
+	return voices
 }
 
 func meetingSegmentViewStateFromStore(translator *i18n.Translator, segment store.MeetingSegment, names map[string]string) meetingSegmentViewState {

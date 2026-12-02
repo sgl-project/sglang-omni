@@ -195,7 +195,15 @@
         "playing": true,
         "position_text": "01:05",
         "highlight": 1
-      }
+      },
+      "voices": [
+        {
+          "id": "s1",
+          "label": "说话人 1",
+          "name": "Alice",
+          "sample": "System text"
+        }
+      ]
     }
   }
 }

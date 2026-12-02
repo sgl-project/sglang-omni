@@ -105,6 +105,10 @@ Sidebar update control (bar and icon-rail button) and menu bar tray update actio
 Live meeting speaker labels	L	TestManagerSpeakersWhileRecording	none
 Live meeting speaker labels	E	TestEvalMeetingLiveSpeakers	Short similar female voices can merge; more real meetings needed
 Meeting speaker colors	L	TestMeetingSpeakerIdentitySurvivesNaming	none
+Meeting speaker colors	L	TestMeetingSpeakerColorsDistinct	none
+Meeting speaker numbers skip short replies	L	TestShortRepliesTakeNoSpeakerNumber	An overlap where the model splits one voice still adds a number
+Meeting speaker names by hand	L	TestRenameSpeakersDuringAndAfter	none
+Meeting speaker names by hand	L	TestMeetingDemoActionControls	Not yet tried in a real meeting
 Meeting live previews require speech evidence	L	TestTrackOpensSpeechDetectorAndGuardsPreview	none
 Meeting file utterances require speech evidence	L	TestFileTrackRejectsNoiseBeforeRecognition	none
 Meeting neural speech detector wiring	L	TestMeetingTrackASRPassesVADFactory	none
