@@ -73,6 +73,9 @@ type FileRequest struct {
 	// caps each upload instead (Settings → Audio, #3840): a longer PCM
 	// recording goes in smaller pieces (TranscribeInPieces).
 	MaxBytes int
+	// KeepSilence asks model-side silence gating (SpeechOnly) to pass the
+	// recording whole when the user turned off Settings → Audio → Skip silence.
+	KeepSilence bool
 }
 
 // SpeakerSegment is one timed part of a diarized transcription.
@@ -120,6 +123,9 @@ type StreamRequest struct {
 	// model's policy gives it: the session works on the stretches while the
 	// recording goes on. A model that finalises none ignores it.
 	EarlyPieces bool
+	// KeepSilence asks model-side silence gating (SpeechOnly) to pass audio
+	// whole when the user turned off Settings → Audio → Skip silence.
+	KeepSilence bool
 }
 
 // Streamer opens recognition streams.
