@@ -20,14 +20,14 @@ from sglang_omni.config.schema import (
     StageConfig,
 )
 from sglang_omni.config.session_audio import AudioSessionPipelineConfig, StageGroup
-from sglang_omni.models.nemotron3_5_asr.config import (
-    Nemotron3_5ASRPipelineConfig,
-    Nemotron3_5ASRStageConfig,
-)
 from sglang_omni.models.musetalk.node import (
     SPEECH_VIDEO_STAGE,
     SpeechVideoStageConfig,
     speech_video_stage,
+)
+from sglang_omni.models.nemotron3_5_asr.config import (
+    Nemotron3_5ASRPipelineConfig,
+    Nemotron3_5ASRStageConfig,
 )
 from sglang_omni.models.streaming_cascade.base import ComponentConfig
 from sglang_omni.models.streaming_cascade.components import COMPONENTS
