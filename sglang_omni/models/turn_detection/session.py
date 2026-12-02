@@ -693,7 +693,7 @@ def create_scheduler(
         mini_model = None
     elif eou_backend == "p99_mini":
         eou_model = None
-        mini_model = P99MiniModel.load(model_path)
+        mini_model = P99MiniModel.load(model_path or None)
     else:
         raise ValueError(f"Unsupported semantic EOU backend: {eou_backend}")
     return SessionScheduler(
