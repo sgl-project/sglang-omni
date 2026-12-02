@@ -1,0 +1,93 @@
+MyGo patch 0025 (VoxtNew, MIT): allow repeated updates before restart.
+
+Patch 0024 kept the old bundle under a fixed name, so a second update
+from the same process collided with it (#4882). Choose the first unused
+numbered name and keep cleanup at the next launch. TestSwapBundleTwice.
+diff --git a/updater.go b/updater.go
+index 5420604..764c281 100644
+--- a/updater.go
++++ b/updater.go
+@@ -344,7 +344,17 @@ func swapBundle(dir, target string) error {
+ 	if len(entries) != 1 || !strings.HasSuffix(entries[0].Name(), ".app") {
+ 		return errors.New("the update holds no app bundle")
+ 	}
+-	old := filepath.Join(filepath.Dir(target), "."+filepath.Base(target)+".old-"+strconv.Itoa(os.Getpid()))
++	// Another update in this process may already have left a bundle here.
++	prefix := filepath.Join(filepath.Dir(target), "."+filepath.Base(target)+".old-"+strconv.Itoa(os.Getpid())+"-")
++	var old string
++	for n := 1; ; n++ {
++		old = prefix + strconv.Itoa(n)
++		if _, err := os.Lstat(old); errors.Is(err, os.ErrNotExist) {
++			break
++		} else if err != nil {
++			return err
++		}
++	}
+ 	if err := os.Rename(target, old); err != nil {
+ 		return err
+ 	}
+diff --git a/updater_test.go b/updater_test.go
+index 3363063..397b7e0 100644
+--- a/updater_test.go
++++ b/updater_test.go
+@@ -167,7 +167,7 @@ func TestUpdater(t *testing.T) {
+ 	}
+ 	if runtime.GOOS == "darwin" {
+ 		// The running app keeps its old bundle until the next launch removes it.
+-		old := filepath.Join(filepath.Dir(target), "."+filepath.Base(target)+".old-"+strconv.Itoa(os.Getpid()))
++		old := filepath.Join(filepath.Dir(target), "."+filepath.Base(target)+".old-"+strconv.Itoa(os.Getpid())+"-1")
+ 		if b, _ := os.ReadFile(filepath.Join(old, "main")); string(b) != "v1" {
+ 			t.Errorf("the old bundle's main = %q", b)
+ 		}
+@@ -202,6 +202,51 @@ func TestUpdater(t *testing.T) {
+ 	}
+ }
+ 
++func TestSwapBundleTwice(t *testing.T) {
++	parent := t.TempDir()
++	const name = "My App.app"
++	writeBundle := func(bundle, version string) {
++		t.Helper()
++		if err := os.Mkdir(bundle, 0o755); err != nil {
++			t.Fatal(err)
++		}
++		if err := os.WriteFile(filepath.Join(bundle, "main"), []byte(version), 0o644); err != nil {
++			t.Fatal(err)
++		}
++	}
++	target := filepath.Join(parent, name)
++	writeBundle(target, "v1")
++	for _, version := range []string{"v2", "v3"} {
++		dir := t.TempDir()
++		writeBundle(filepath.Join(dir, name), version)
++		if err := swapBundle(dir, target); err != nil {
++			t.Fatalf("swap to %s: %v", version, err)
++		}
++	}
++
++	old := filepath.Join(parent, "."+name+".old-"+strconv.Itoa(os.Getpid()))
++	for i, bundle := range []string{old + "-1", old + "-2", target} {
++		want := "v" + strconv.Itoa(i+1)
++		b, err := os.ReadFile(filepath.Join(bundle, "main"))
++		if err != nil || string(b) != want {
++			t.Errorf("%s holds %q, %v; want %q", bundle, b, err, want)
++		}
++	}
++
++	exe := startExe
++	t.Cleanup(func() { startExe = exe })
++	startExe = filepath.Join(parent, "main")
++	if runtime.GOOS == "darwin" {
++		startExe = filepath.Join(target, "Contents", "MacOS", "main")
++	}
++	cleanUpdateLeftovers()
++	for _, bundle := range []string{old + "-1", old + "-2"} {
++		if _, err := os.Lstat(bundle); !os.IsNotExist(err) {
++			t.Errorf("cleanup of %s: want not-exist error, got %v", bundle, err)
++		}
++	}
++}
++
+ func TestUpdaterDelta(t *testing.T) {
+ 	ctx := context.Background()
+ 	srv, key, m, requests := updateServer(t, "1.2.0", "v2, a bigger version", "1.1.9")

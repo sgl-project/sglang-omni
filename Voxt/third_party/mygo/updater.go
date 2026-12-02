@@ -344,7 +344,17 @@ func swapBundle(dir, target string) error {
 	if len(entries) != 1 || !strings.HasSuffix(entries[0].Name(), ".app") {
 		return errors.New("the update holds no app bundle")
 	}
-	old := filepath.Join(filepath.Dir(target), "."+filepath.Base(target)+".old-"+strconv.Itoa(os.Getpid()))
+	// Another update in this process may already have left a bundle here.
+	prefix := filepath.Join(filepath.Dir(target), "."+filepath.Base(target)+".old-"+strconv.Itoa(os.Getpid())+"-")
+	var old string
+	for n := 1; ; n++ {
+		old = prefix + strconv.Itoa(n)
+		if _, err := os.Lstat(old); errors.Is(err, os.ErrNotExist) {
+			break
+		} else if err != nil {
+			return err
+		}
+	}
 	if err := os.Rename(target, old); err != nil {
 		return err
 	}
