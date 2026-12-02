@@ -20,14 +20,14 @@ export class ReplyMediaGate {
   }
 
   open(responseId) {
-    this.replies.set(responseId, { isShown: !this.isGating, timer: null, samples: [], isEnded: false });
+    this.replies.set(responseId, { isHeld: this.isGating, timer: null, samples: [], isEnded: false });
     this.latestReply = responseId;
   }
 
   // Note (Junnan Li): The wait runs on a timer because a hidden page gets no animation frames.
   audio(samples, responseId) {
     const reply = this.replies.get(responseId);
-    if (reply && !reply.isShown) {
+    if (reply && reply.isHeld) {
       reply.timer ??= setTimeout(() => this.shown(responseId), this.waitMs);
       reply.samples.push(samples);
     } else this.post({ type: "push", samples, responseId }, [samples.buffer]);
@@ -39,7 +39,7 @@ export class ReplyMediaGate {
       clearTimeout(reply?.timer);
       this.replies.delete(responseId);
       this.post({ type: "cancel", responseId });
-    } else if (reply && !reply.isShown && reply.samples.length > 0) reply.isEnded = true;
+    } else if (reply && reply.isHeld && reply.samples.length > 0) reply.isEnded = true;
     else {
       this.replies.delete(responseId);
       this.post({ type: "flush", responseId });
@@ -48,9 +48,9 @@ export class ReplyMediaGate {
 
   shown(responseId) {
     const reply = this.replies.get(responseId);
-    if (!reply || reply.isShown) return;
+    if (!reply || !reply.isHeld) return;
     clearTimeout(reply.timer);
-    reply.isShown = true;
+    reply.isHeld = false;
     for (const samples of reply.samples) this.post({ type: "push", samples, responseId }, [samples.buffer]);
     reply.samples = [];
     if (reply.isEnded) {
