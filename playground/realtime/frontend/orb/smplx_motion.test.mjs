@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { mock } from "node:test";
 
 import { bytesToBase64 } from "./session.js";
 import {
@@ -42,13 +43,15 @@ test("a bent elbow swings the wrist about the elbow and leaves the shoulder chai
   assert.ok(Math.abs(swung[0] + forearm[1]) < 1e-6 && Math.abs(swung[1] - forearm[0]) < 1e-6);
 });
 
+const missingBody = async () => ({ ok: false, text: async () => "no SMPL-X model" });
+
 function chunk(tStartMs, roots) {
   return { format: "smplx_motion", t_start_ms: tStartMs, duration_ms: 40 * roots.length, payload_b64: payload(roots.map((y) => restFrame([0, y, 0]))) };
 }
 
 test("frames wait for the voice and then play on its media clock, not from their arrival", () => {
   let nowMs = 1000;
-  const view = new SkeletonView(null, { now: () => nowMs });
+  const view = new SkeletonView(null, { now: () => nowMs, fetchBody: missingBody });
   view.push(chunk(0, [1, 2]));
   view.push(chunk(80, [3, 4]));
   assert.equal(view.due(), null);
@@ -63,7 +66,7 @@ test("frames wait for the voice and then play on its media clock, not from their
 
 test("while the voice stalls the motion holds, and frames that arrive late show the frame the voice has reached", () => {
   let nowMs = 0;
-  const view = new SkeletonView(null, { now: () => nowMs });
+  const view = new SkeletonView(null, { now: () => nowMs, fetchBody: missingBody });
   view.push(chunk(0, [1, 2]));
   view.voiceAt(0, true);
   assert.equal(view.due()[266], 1);
@@ -81,7 +84,7 @@ test("while the voice stalls the motion holds, and frames that arrive late show 
 
 test("a new session's frames wait for its own voice, not the last session's clock", () => {
   let nowMs = 1000;
-  const view = new SkeletonView(null, { now: () => nowMs });
+  const view = new SkeletonView(null, { now: () => nowMs, fetchBody: missingBody });
   view.push(chunk(0, [1, 2]));
   view.voiceAt(0, true);
   nowMs = 5000;
@@ -93,3 +96,44 @@ test("a new session's frames wait for its own voice, not the last session's cloc
   nowMs = 5045;
   assert.equal(view.due()[266], 6);
 });
+
+function emptyBody() {
+  const names = ["template", "pose_dirs", "pose_dirs_scale", "expression_dirs", "expression_dirs_scale"];
+  const json = JSON.stringify(Object.fromEntries(names.map((name) => [name, { dtype: "float32", shape: [0], offset: 0 }])));
+  const header = new TextEncoder().encode(json.padEnd(Math.ceil(json.length / 4) * 4));
+  const buffer = new ArrayBuffer(4 + header.length);
+  new DataView(buffer).setUint32(0, header.length, true);
+  new Uint8Array(buffer, 4).set(header);
+  return buffer;
+}
+
+function recordingCanvas() {
+  const strokes = [];
+  return {
+    strokes,
+    width: 640,
+    height: 640,
+    hidden: true,
+    getContext: (kind) => (kind === "2d" ? { clearRect() {}, beginPath() {}, moveTo() {}, lineTo() {}, stroke: () => strokes.push(kind) } : null),
+  };
+}
+
+for (const [name, fetchBody, reason] of [
+  ["without the SMPL-X model", missingBody, "no SMPL-X model"],
+  ["without WebGL2", async () => ({ ok: true, arrayBuffer: async () => emptyBody() }), "this browser has no WebGL2"],
+]) {
+  test(`${name} the motion is drawn as a skeleton, and the console says why once`, async () => {
+    const info = mock.method(console, "info", () => {});
+    const canvas = recordingCanvas();
+    const view = new SkeletonView(canvas, { now: () => 0, fetchBody });
+    view.push(chunk(0, [1]));
+    view.push(chunk(40, [2]));
+    await view.renderer;
+    view.voiceAt(40, true);
+    view.draw();
+    info.mock.restore();
+    assert.equal(canvas.hidden, false);
+    assert.deepEqual(canvas.strokes, ["2d"]);
+    assert.deepEqual(info.mock.calls.map((call) => call.arguments[0]), [`SMPL-X motion is drawn as a skeleton: ${reason}`]);
+  });
+}

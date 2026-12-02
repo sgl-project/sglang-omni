@@ -207,6 +207,7 @@ function render(now) {
   if (state.mood === "speaking") lastSpokeAt = now;
   orb.frame(now, state.level, state.mood);
   skeleton.draw();
+  if (!ui.skeletonView.hidden && !ui.orb.hidden) ui.orb.hidden = true;
   if (ui.statusLine.textContent !== state.line) ui.statusLine.textContent = state.line;
   ui.caption.dataset.fade = String(!(session && session.responseOpen) && now - lastSpokeAt > CAPTION_FADE_MS);
   requestAnimationFrame(render);
@@ -463,6 +464,8 @@ async function connect() {
   stoppedAt = -Infinity;
   session = null;
   skeleton.reset();
+  ui.skeletonView.hidden = true;
+  ui.orb.hidden = false;
   renderTranscript();
   warn("");
   if (playbackNode) playbackNode.port.postMessage({ type: "reset", generation: ++playbackGeneration });
