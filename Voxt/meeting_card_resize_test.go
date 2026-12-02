@@ -28,6 +28,17 @@ func TestMeetingCardResizesFromItsEdges(t *testing.T) {
 	if l := a.meetingOverlayModel().Layout; l != resized {
 		t.Errorf("let go: %+v, dragged to %+v", l, resized)
 	}
+	a.requestMeetingFinish()
+	a.resizeMeetingCard(cardEdgeRight|cardEdgeBottom, 20, 30)
+	a.endMeetingCardResize()
+	asked := a.meetingOverlayModel()
+	if !asked.EndAsk || !asked.ShowExpanded {
+		t.Fatalf("resizing hid the End question: %+v", asked)
+	}
+	a.keepMeetingRecording()
+	if l := a.meetingOverlayModel().Layout; l.Width != resized.Width+20 || l.Height != resized.Height+30 {
+		t.Errorf("End's bubble changed the saved face size: %+v, from %+v", l, resized)
+	}
 	a.resizeMeetingCard(cardEdgeLeft|cardEdgeTop, 5000, 5000)
 	if l := a.meetingOverlayModel().Layout; l.Width != meetingOvWidths[0]+2*layout.Pad || l.Height != meetingOvChrome+cardResizeBodyMin+2*layout.Pad {
 		t.Errorf("dragged past the smallest: %+v", l)
