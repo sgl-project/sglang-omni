@@ -287,6 +287,46 @@ class TestStageModuleExclusions:
         assert normalize_stage_module_exclusions(quant_config, "tts.", "llama") is True
         assert quant_config["modules_to_not_convert"] == ["llama", "lm_head"]
 
+    def test_rewrite_deduplicates_repeated_entries(self) -> None:
+        from sglang_omni.quantization import (
+            normalize_stage_module_exclusions,
+        )
+
+        quant_config = {
+            "quant_method": "awq",
+            "modules_to_not_convert": ["tts", "llama", "lm_head"],
+        }
+
+        assert normalize_stage_module_exclusions(quant_config, "tts.", "llama") is True
+        assert quant_config["modules_to_not_convert"] == ["llama", "lm_head"]
+
+    def test_talker_decoder_attribute_matches_mapped_runtime_root(self) -> None:
+        """The rewrite maps tts -> llama; fail if the talker's decoder moves.
+
+        `_STAGE_RUNTIME_ROOT_BY_ARCH` names the attribute the MiniCPM-o talker
+        mounts its decoder under (`self.llama`, quant-config-aware). If the
+        attribute is renamed upstream, the rewrite silently becomes a no-op and
+        the original all-AWQ talker bug returns, so this test pins the mapping
+        to the source that defines it.
+        """
+        import inspect
+        import re
+
+        from sglang_omni.models.minicpm_o.components.sglang_talker import (
+            MiniCPMOTalkerForCausalLM,
+        )
+        from sglang_omni.quantization import _STAGE_RUNTIME_ROOT_BY_ARCH
+
+        runtime_root = _STAGE_RUNTIME_ROOT_BY_ARCH["MiniCPMOTalkerForCausalLM"]
+        source = inspect.getsource(MiniCPMOTalkerForCausalLM)
+        pattern = re.compile(
+            rf"self\.{re.escape(runtime_root)}\s*=\s*LlamaForCausalLM\("
+        )
+        assert pattern.search(source) is not None, (
+            f"MiniCPMOTalkerForCausalLM no longer assigns its decoder to "
+            f"self.{runtime_root}; update _STAGE_RUNTIME_ROOT_BY_ARCH"
+        )
+
     def test_list_without_stage_entry_is_unchanged(self) -> None:
         from sglang_omni.quantization import (
             normalize_stage_module_exclusions,
