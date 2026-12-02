@@ -146,13 +146,10 @@ class BatchQueueEntry(Generic[InputT, ArtifactT]):
     queued_input: InputT | None
     future: concurrent.futures.Future[ArtifactT]
 
-    def abandon(self) -> bool:
-        """Cancel if no group has claimed the request, then drop its input."""
-        if self.future.cancel():
-            self.queued_input = None
-            return True
-        else:
-            return False
+    def abandon(self) -> None:
+        """Cancel unless the worker drained it, and drop the queued input."""
+        self.future.cancel()
+        self.queued_input = None
 
 
 class ReferenceEncodeService(Generic[InputT, ArtifactT, StoredT, RawInputT]):
@@ -259,7 +256,7 @@ class ReferenceEncodeService(Generic[InputT, ArtifactT, StoredT, RawInputT]):
             if entry is None:
                 return ([], True)
             else:
-                first = self.live_request(entry)
+                first = self.claim_request(entry)
         batch = [first]
         deadline = time.monotonic() + self.max_batch_wait_s
         while len(batch) < self.max_batch_size:
@@ -277,20 +274,20 @@ class ReferenceEncodeService(Generic[InputT, ArtifactT, StoredT, RawInputT]):
                     break
             if entry is None:
                 return (batch, True)
-            elif (request := self.live_request(entry)) is not None:
+            elif (request := self.claim_request(entry)) is not None:
                 batch.append(request)
             else:
                 pass
         return (batch, False)
 
     @staticmethod
-    def live_request(
+    def claim_request(
         entry: BatchQueueEntry[InputT, ArtifactT],
     ) -> tuple[InputT, concurrent.futures.Future[ArtifactT]] | None:
-        """The entry's input and future, or None if its caller gave up."""
+        """Claim the entry for the worker; None if its caller gave up."""
         # note (yucheng): Read once; abandon() may clear it at any time.
         queued_input = entry.queued_input
-        if queued_input is None or entry.future.cancelled():
+        if queued_input is None or not entry.future.set_running_or_notify_cancel():
             return None
         else:
             return (queued_input, entry.future)
@@ -322,24 +319,14 @@ class ReferenceEncodeService(Generic[InputT, ArtifactT, StoredT, RawInputT]):
                     )
                     groups = [list(range(len(items)))]
                 for group in groups:
-                    # note (yucheng): Late claim lets timed-out callers cancel.
-                    claimed_indices = [
-                        index
-                        for index in group
-                        if batch[index][1].set_running_or_notify_cancel()
-                    ]
-                    if not claimed_indices:
-                        continue
-                    else:
-                        pass
                     try:
                         results: list[ArtifactT | BaseException] = self.encode_batch(
-                            [items[index] for index in claimed_indices]
+                            [items[index] for index in group]
                         )
                     except BaseException as exc:
                         logger.exception("reference encode batch worker: encode failed")
-                        results = [exc] * len(claimed_indices)
-                    for index, outcome in zip(claimed_indices, results):
+                        results = [exc] * len(group)
+                    for index, outcome in zip(group, results):
                         future = batch[index][1]
                         if isinstance(outcome, BaseException):
                             future.set_exception(fresh_exception(outcome))

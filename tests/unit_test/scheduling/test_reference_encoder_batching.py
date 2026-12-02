@@ -352,8 +352,8 @@ def test_a_bad_batch_split_falls_back_to_one_group(hook_type: type[BatchHook]) -
         service.close()
 
 
-def test_a_cancelled_entry_inside_a_drained_batch_is_skipped() -> None:
-    """Given-up entries between live ones are skipped and take no slot."""
+def test_given_up_entries_are_skipped_and_take_no_slot() -> None:
+    """Given-up entries at the head or between live ones take no slot."""
     hook = BatchHook()
     hook.gate = threading.Event()
     service = make_service(hook, max_batch_size=2, max_batch_wait_ms=0.0)
@@ -361,27 +361,30 @@ def test_a_cancelled_entry_inside_a_drained_batch_is_skipped() -> None:
         with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
             running = pool.submit(service.get_or_encode, "a")
             assert hook.batch_entered.wait(timeout=5)
-            # Timeouts jitter, so given-up entries can sit between live ones.
+            # Given-up entries sit at the queue head and between live ones.
             entries: list[BatchQueueEntry[str, torch.Tensor]] = [
                 BatchQueueEntry(queued_input=name, future=concurrent.futures.Future())
-                for name in ("bb", "ccc", "dddd", "eeeee")
+                for name in ("z", "bb", "ccc", "dddd", "eeeee")
             ]
-            assert entries[1].future.cancel()
-            assert entries[2].abandon()
-            assert entries[2].queued_input is None
+            entries[0].abandon()
+            assert entries[2].future.cancel()
+            entries[3].abandon()
+            for given_up in (entries[0], entries[3]):
+                assert given_up.future.cancelled()
+                assert given_up.queued_input is None
             for entry in entries:
                 service.batch_queue.put(entry)
             hook.gate.set()
             assert tuple(running.result(timeout=5).tolist()) == (1, ord("a"))
-        assert tuple(entries[0].future.result(timeout=5).tolist()) == (2, ord("b"))
-        assert tuple(entries[3].future.result(timeout=5).tolist()) == (5, ord("e"))
+        assert tuple(entries[1].future.result(timeout=5).tolist()) == (2, ord("b"))
+        assert tuple(entries[4].future.result(timeout=5).tolist()) == (5, ord("e"))
         assert hook.batch_sizes == [1, 2]
     finally:
         service.close()
 
 
-def test_a_request_cancelled_while_an_earlier_group_runs_is_not_encoded() -> None:
-    """A drained request whose caller gives up before its group is skipped."""
+def test_a_caller_that_gives_up_after_the_drain_is_still_encoded() -> None:
+    """Giving up after the worker drained a request does not cancel it."""
     hook = ItemGroupsHook()
     service = make_service(hook, max_batch_size=2, max_batch_wait_ms=5000.0)
     try:
@@ -394,13 +397,16 @@ def test_a_request_cancelled_while_an_earlier_group_runs_is_not_encoded() -> Non
         service.batch_queue.put(held)
         service.batch_queue.put(late)
         assert hook.held_entered.wait(timeout=5)
-        # The caller of "late" times out here, while "held" is still encoding.
-        assert late.abandon()
+        # The caller of "late" times out here, after the worker drained it.
+        late.abandon()
+        assert not late.future.cancelled()
+        assert late.queued_input is None
         hook.held_gate.set()
         assert tuple(held.future.result(timeout=5).tolist()) == (4, ord("d"))
+        assert tuple(late.future.result(timeout=5).tolist()) == (4, ord("e"))
     finally:
         service.close()
-    assert hook.batch_sizes == [1]
+    assert hook.batch_sizes == [1, 1]
 
 
 def test_a_failed_group_does_not_fail_the_other_groups() -> None:
