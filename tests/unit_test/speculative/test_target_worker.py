@@ -68,10 +68,12 @@ class VerifyRunner:
         model_worker: SimpleNamespace,
         takes_logits_hooks: bool,
         repetition_penalty_owner: Literal["draft_worker", "verify_logits"] | None,
+        masks_min_p: bool = False,
     ) -> None:
         self.tp_worker = model_worker
         self.speculative_verify_takes_logits_hooks = takes_logits_hooks
         self.speculative_repetition_penalty_owner = repetition_penalty_owner
+        self.speculative_verify_masks_min_p = masks_min_p
         self.applied_hooks: list[str] = []
 
     def apply_speculative_verify_logits(
@@ -89,6 +91,11 @@ class VerifyRunner:
         requests: list[SimpleNamespace],
     ) -> None:
         self.applied_hooks.append(f"repetition penalty on {tuple(verify_logits.shape)}")
+
+    def apply_speculative_min_p(
+        self, verify_logits: torch.Tensor, requests: list[SimpleNamespace]
+    ) -> None:
+        self.applied_hooks.append(f"min_p mask on {tuple(verify_logits.shape)}")
 
 
 @pytest.mark.parametrize(
@@ -187,3 +194,38 @@ def test_an_eagle_verify_leaves_repetition_penalty_to_the_exact_one(
         assert verify_batch.sampling_info.acc_scaling_penalties is relaxed_penalty
     else:
         assert verify_batch.sampling_info.acc_scaling_penalties is None
+
+
+def test_a_verify_masks_min_p_after_the_penalty_it_scales_by() -> None:
+    """Plain sampling applies min_p to the penalized distribution, so the mask comes last."""
+    verify_output = SimpleNamespace(
+        logits_output=SimpleNamespace(next_token_logits=torch.zeros(6, 5)),
+        can_run_graph=False,
+        expert_distribution_metrics=None,
+        routed_experts_output=None,
+        indexer_topk_output=None,
+    )
+    model_worker = SimpleNamespace(
+        model_runner=SimpleNamespace(forward=lambda forward_batch: verify_output),
+        model_config=None,
+        device="cpu",
+        random_seed=0,
+    )
+    target_worker = SpeculativeTargetWorker(model_worker, SpeculativeAlgorithm.EAGLE3)
+    runner = VerifyRunner(model_worker, True, "verify_logits", masks_min_p=True)
+    target_worker.attach_runner(runner)
+    target_worker.verify_requests = [SimpleNamespace(), SimpleNamespace()]
+    verify_batch = SimpleNamespace(
+        apply_deprecated_skip_attn_backend_init=lambda skip_attn_backend_init: None,
+        kv_loc_plan=None,
+        spec_info=SimpleNamespace(ragged_verify_layout=None),
+        sampling_info=SimpleNamespace(acc_scaling_penalties=None),
+    )
+
+    target_worker.forward_batch_generation(None, verify_batch, is_verify=True)
+
+    assert runner.applied_hooks == [
+        "logits hooks, 3 rows per request",
+        "repetition penalty on (2, 3, 5)",
+        "min_p mask on (2, 3, 5)",
+    ]
