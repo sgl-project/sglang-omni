@@ -1,6 +1,4 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The speech_video stage and what its node of a Session graph accepts and publishes."""
-
 from __future__ import annotations
 
 from pydantic import Field
@@ -25,24 +23,19 @@ DEFAULT_CHUNK_MS = 200.0
 
 
 def render_lead_or_chunk_ms(chunk_ms: float, render_lead_ms: float | None) -> float:
+    # Note (Junnan Li): A renderer that keeps real time renders a chunk within one chunk's time.
     return chunk_ms if render_lead_ms is None else render_lead_ms
 
 
 class SpeechVideoFactoryArgs(FactoryArgs):
     avatar_dir: str | None = None
-    "An avatar prepared by MuseTalk's realtime mode (scripts/realtime_inference.py, preparation: True)."
     speech_sample_rate_hz: int | None = Field(default=None, gt=0)
-    "The rate of the speech node's pcm_f32le reply audio."
     input_sample_rate_hz: int | None = Field(default=None, gt=0)
-    "The rate of the Session input's pcm16 audio, 16 kHz unless the speech node takes another."
     width: int | None = Field(default=None, ge=16)
     height: int | None = Field(default=None, ge=16)
     chunk_ms: float | None = Field(default=None, gt=0)
-    "A whole number of 40 ms frames."
     render_lead_ms: float | None = Field(default=None, ge=0)
-    "How far past the frame the node has reached a reply starts: the time its first chunk has to render before that frame plays. One chunk by default."
     tail_ms: float | None = Field(default=None, ge=0)
-    "Chunks keep rendering this long past a reply, so the mouth settles before the picture holds."
     max_open_sessions: int | None = Field(default=None, ge=1)
 
 

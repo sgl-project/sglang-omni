@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: Apache-2.0
-"""MuseTalk's audio windows, prepared avatar and renderer against the official realtime steps, on small fixtures."""
 
 import io
 import math
@@ -134,8 +133,6 @@ def test_an_avatar_missing_a_frames_latents_is_refused(tmp_path):
 
 
 class StubModel:
-    """The renderer's view of MuseTalkModel on the CPU: faces whose brightness follows the speech."""
-
     device = torch.device("cpu")
     dtype = torch.float32
 

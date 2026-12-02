@@ -6,7 +6,6 @@ import { ReplyMediaGate } from "./reply_media_gate.js";
 const WAIT_MS = 600;
 const FOLLOWING = { modality: "motion", format: "test_motion", params: { fps: 30, follows_replies: true, reply_media_wait_ms: WAIT_MS } };
 
-// t.mock.timers stands in for setTimeout, so the test moves the gate's clock with t.mock.timers.tick(ms).
 function gate(t, ports = [FOLLOWING], draws = () => true) {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const posted = [];

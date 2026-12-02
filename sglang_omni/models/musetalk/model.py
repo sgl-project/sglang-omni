@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0 AND MIT
 # Inference recipe adapted from TMElyralab/MuseTalk, Copyright (c) 2024 Tencent Music Entertainment Group.
 # See LICENSE for the upstream MIT permission notice.
-"""MuseTalk 1.5's networks: Whisper-tiny audio features, the one-step UNet and the SD VAE decoder."""
 
 from __future__ import annotations
 
@@ -37,7 +36,6 @@ def positional_encoding(length: int, dim: int = AUDIO_DIM) -> torch.Tensor:
 def frame_audio_features(
     hidden_states: tuple[torch.Tensor, ...], first_feature: int, frames: int
 ) -> torch.Tensor:
-    """The audio prompt of each of `frames` frames from Whisper feature `first_feature` on: every encoder layer's features of the frame and `LOOKAHEAD_FRAMES` frames to each side."""
     features = torch.stack(hidden_states, dim=2)[0]
     reach = LOOKAHEAD_FRAMES * FEATURES_PER_FRAME
     windows = torch.stack(
@@ -122,7 +120,6 @@ class MuseTalkModel:
 
     @torch.inference_mode()
     def decode(self, latents: torch.Tensor) -> torch.Tensor:
-        """RGB uint8 faces, (N, 3, 256, 256), from predicted latents."""
         image = self.vae_decode(latents / self.vae.config.scaling_factor).sample
         image = (image / 2 + 0.5).clamp(0, 1)
         return (image.float() * 255).round().to(torch.uint8)

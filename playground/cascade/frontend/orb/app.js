@@ -52,7 +52,6 @@ let captureNode = null;
 let micAnalyser = null;
 let playbackContext = null;
 let playbackNode = null;
-// A renderer of a format whose port follows replies calls mediaGate.shown(responseId) once it shows a reply's first frame.
 const mediaGate = new ReplyMediaGate({ post: (message, transfer) => playbackNode.port.postMessage(message, transfer) });
 const videoView = new VideoFrameView(ui.avatarView, { now: () => performance.now(), onReplyShown: (responseId) => mediaGate.shown(responseId) });
 registerPluginRenderer(JPEG_FRAME, jpegFrameRenderer(videoView));
@@ -179,7 +178,6 @@ function render(now) {
   if (state.mood === "speaking") lastSpokeAt = now;
   orb.frame(now, state.level, state.mood);
   videoView.draw();
-  // The avatar's picture takes the orb's place once it shows.
   if (!ui.avatarView.hidden && !ui.orb.hidden) ui.orb.hidden = true;
   if (ui.statusLine.textContent !== state.line) ui.statusLine.textContent = state.line;
   ui.caption.dataset.fade = String(!(session && session.responseOpen) && now - lastSpokeAt > CAPTION_FADE_MS);
@@ -359,7 +357,7 @@ function sessionListeners() {
     },
     granted: async () => {
       sessionStart = performance.now();
-      // Before the await: a reply's audio may arrive while the playback starts.
+      // Note (Junnan Li): Follow before the await, as a reply's audio may arrive while the playback starts.
       mediaGate.follow(session.pluginOutputPorts, drawsPluginFormat);
       await ensurePlayback(session.outputRate);
       setButtons();
@@ -388,7 +386,6 @@ function sessionListeners() {
       setButtons();
       // A cancelled reply stops now; a completed one plays out what is buffered.
       if (playbackNode && !open) mediaGate.end(id, status);
-      // An interrupted reply's picture stops where it was cut: its frames not yet shown go and the last picture stays.
       if (!open && status === "cancelled") videoView.drop(id);
       renderTranscript();
     },
