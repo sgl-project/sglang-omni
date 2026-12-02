@@ -233,7 +233,7 @@ And their own fields:
 | `features.translate.cleanup` | bool | `true` | | Basic clean-up |
 | `features.translate.fallback` | string | `""` | a language model id; `""` = none | Fallback model |
 | `features.rewrite.cleanup` | bool | `true` | | Clean up the instruction |
-| `features.rewrite.polishInstruction` | bool | `false` | | Polish the instruction like Transcribe |
+| `features.rewrite.polishInstruction` | bool | `true` | | Polish the instruction like Transcribe |
 | `features.cardSizes` | object, string → integer | `{}` | `transcribe`/`translate`/`rewrite` → `0` small, `1` medium, `2` large, `3` fill (the available work-area width) | The feature page's card size; the Rewrite box's size button |
 | `features.cardFrames` | object, string → `{w, h}` | `{}` | `transcribe`/`translate`/`rewrite` → the answer card's width and height in points, as its edges were dragged; picking a size on the feature's page clears it | Dragging the answer card's edges or corners |
 
@@ -246,6 +246,8 @@ And their own fields:
 | `features.meeting.mode` | string | `""` | `""` (meeting), `subtitles`, `recording` | Capture mode |
 | `features.meeting.lang` | string | `""` | a language code; `""` = the main language | Spoken language |
 | `features.meeting.correctionStyle` | string | `""` | correction rules for the language model; `""` = the built-in rules | Transcript correction |
+| `features.meeting.noDetect` | bool | `false` | | Detect meetings (the switch is on while this is `false`). The detected-meeting card’s “Don't remind me again” saves `true`; enable this switch again to restore detection |
+| `features.meeting.autoStart` | bool | `false` | | Start recording automatically (shown while Detect meetings is on; also set by the card's menu). Feishu/Lark, DingTalk, WeCom, Slack and Discord always require confirmation after two minutes of microphone use because they can also record voice messages |
 | `features.meeting.hideFromSharing` | bool | `false` | | Hide from screen sharing |
 | `features.meeting.collapsed` | bool | `false` | | The overlay's compact layout |
 | `features.meeting.translateTarget` | string | `""` (= `en`) | a language code | (no settings row) |
@@ -281,6 +283,7 @@ And their own fields:
 | `models.faster` | object, string → bool | `{}` | speech model id → on; absent = on while the draft is installed, except the 6bit (its draft came with the 8bit's download, so it stays off until switched on) | Speech models → Speed-up model |
 | `models.llmWait` | string | `""` | `""` (Automatic: 20 s to a minute, longer for long text), `1m`, `2m`, `5m`, `10m`, `30m`, `60m`, `none` (no limit); another `<n>m` for 1–60 also works; after it the recognised text is inserted | Language models → Wait for the language model |
 | `models.llmSwitch` | bool | `false` | | Language models → Switch models when one fails |
+| `models.llmOrder` | array of strings | `[]` | language model ids; models not in it follow in the page's order | Language models → order list under Switch models when one fails |
 | `providers.llm` | array of providers | `[]` | one entry per language model service | Language models (one card per service set up) |
 | `providers.asr` | array of providers | `[]` | one entry per speech service | Speech models → online services |
 
@@ -288,7 +291,7 @@ A provider is an object. Set the key on the page; an entry without one fails its
 
 | Field | Type | Default | Meaning |
 |---|---|---|---|
-| `id` | string | required | The service (`openai`, `codex`, `ollama`, `omlx`, `doubao`, …), one entry per `id` |
+| `id` | string | required | The service (`openai`, `codex`, `ollama`, `omlx`, `doubao`, …), one entry per `id`. More custom servers beside `custom` are `custom-2`, `custom-3`, …, each with its own address, model and key (Keychain account `llm.custom-2`, …) |
 | `endpoint` | string | the service's | API root (`https://…/v1`, or `http://localhost:…` for a server on this Mac); for a speech service its URL |
 | `model` | string | the service's | Model name |
 | `apiFormat` | string | `""` | `""` chat completions, `responses` the Responses API (OpenAI and custom only), `messages` the Messages API (Anthropic only) |

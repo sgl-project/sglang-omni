@@ -405,6 +405,8 @@ public struct SelectionParams: Codable, Sendable {
     public var caretPollMs: Int?
     /// The ⌘C waits this long for the shortcut's held modifiers to lift (#3835).
     public var modifierWaitMs: Int?
+    /// The app to read, usually the session's target; nil or 0: the app in front.
+    public var pid: Int?
 }
 
 public enum SelectionVia {
@@ -583,7 +585,7 @@ public struct BrowserURLResult: Codable, Sendable {
 // MARK: app.configure
 
 public struct AppConfigureParams: Codable, Sendable {
-    /// Bundle ids that get AXManualAccessibility as they come to the front
+    /// Bundle ids that get accessibility activation as they come to the front
     /// (the app's Chromium browsers), besides Electron apps; replaces the
     /// last list.
     public var manualAccessibility: [String]?
@@ -776,6 +778,16 @@ public struct OutputRecoverResult: Codable, Sendable, Equatable {
     public var restored: [OutputDevice]?
 }
 
+/// output.playing: whether a process other than the helper and the app
+/// (its cues) is in a call, with input and output running.
+public struct OutputPlayingResult: Codable, Sendable, Equatable {
+    public var others: Bool
+
+    public init(others: Bool) {
+        self.others = others
+    }
+}
+
 /// output.released: the helper gave its claims back itself.
 public struct OutputReleasedParams: Codable, Sendable {
     public var devices: [OutputDevice]?
@@ -799,7 +811,7 @@ public enum WireTypes {
     public static func params(_ method: String) -> (Codable & Sendable).Type? {
         switch method {
         case Method.hello: HelloParams.self
-        case Method.shutdown, Method.captureDevices, Method.permissionsStatus, Method.hotkeyStatus, Method.appFrontmost, Method.textFocus:
+        case Method.shutdown, Method.captureDevices, Method.permissionsStatus, Method.hotkeyStatus, Method.appFrontmost, Method.textFocus, Method.outputPlaying:
             Empty.self
         case Method.jobCancel: CancelParams.self
         case Method.permissionsRequest: PermissionsRequestParams.self
@@ -828,6 +840,8 @@ public enum WireTypes {
         case Method.speechPartial: SpeechPartialParams.self
         case Method.outputChanged: OutputState.self
         case Method.outputReleased: OutputReleasedParams.self
+        case Method.micWatch: MicWatchParams.self
+        case Method.micChanged: MicUsers.self
         case Method.captureStarted: CaptureStartedParams.self
         case Method.captureLevel: LevelParams.self
         case Method.capturePCM: PCMParams.self
@@ -867,6 +881,8 @@ public enum WireTypes {
         case Method.outputMute: OutputMuteResult.self
         case Method.outputRelease: OutputReleaseResult.self
         case Method.outputRecover: OutputRecoverResult.self
+        case Method.micWatch: MicUsers.self
+        case Method.outputPlaying: OutputPlayingResult.self
         case Method.speechRecognize: SpeechResult.self
         default: nil
         }
