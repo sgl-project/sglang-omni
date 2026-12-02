@@ -134,8 +134,24 @@ func (a *ASR) Caps() asr.Caps {
 	return asr.Caps{Stream: true, File: true, Prompt: context, Hints: context}
 }
 
+// withoutSpeechOnly returns a shallow copy with Whisper's SpeechOnly gate
+// turned off when the caller explicitly disabled voice activity gating.
+// MOSS keeps its built-in SpeechOnly gate regardless, matching main.
+func (a *ASR) withoutSpeechOnly() *ASR {
+	if a.spec.Kind != kindWhisper || !a.spec.ASR.SpeechOnly {
+		return a
+	}
+	c := *a
+	c.spec = a.spec.clone()
+	c.spec.ASR.SpeechOnly = false
+	return &c
+}
+
 // Transcribe is a Final over a whole recording.
 func (a *ASR) Transcribe(ctx context.Context, req asr.FileRequest) (asr.Result, error) {
+	if req.KeepSilence {
+		a = a.withoutSpeechOnly()
+	}
 	pcm, err := filePCM(req)
 	if err != nil {
 		return asr.Result{}, err
@@ -239,6 +255,18 @@ func (a *ASR) final(ctx context.Context, l *lease, pcm []byte, language string, 
 	if a.spec.Kind == kindWhisper {
 		chunks = trimWhisperSilenceTail(chunks)
 	}
+	speechFiltered := false
+	if batchWhisper && a.spec.ASR.SpeechOnly && a.vad != nil {
+		var err error
+		chunks, err = a.filterSpeechChunks(ctx, chunks)
+		if err != nil {
+			return "", "", err
+		}
+		if len(chunks) == 0 {
+			return "", language, nil
+		}
+		speechFiltered = true
+	}
 	if len(chunks) > 1 {
 		known.text = "" // the text is of all the chunks: none of them is all of it
 		known.guessAutoLanguage = false
@@ -274,11 +302,15 @@ func (a *ASR) final(ctx context.Context, l *lease, pcm []byte, language string, 
 		start := known
 		known = prior{}
 		requestID := nextOfflineRequestID()
-		pcm, ok := a.speechOnlyTimed(ctx, requestID, c.pcm)
-		if !ok {
-			continue
+		chunkPCM := c.pcm
+		if !speechFiltered {
+			var ok bool
+			chunkPCM, ok = a.speechOnlyTimed(ctx, requestID, c.pcm)
+			if !ok {
+				continue
+			}
 		}
-		req := finalRequest{pcm: pcm, language: language, context: b.context, maxTokens: budget, layout: t.AudioLayout, known: start}
+		req := finalRequest{pcm: chunkPCM, language: language, context: b.context, maxTokens: budget, layout: t.AudioLayout, known: start}
 		r, err := transcribeTimed(ctx, l, req, a.rt.cfg.StallTimeout, requestID)
 		if err != nil {
 			return "", "", err
@@ -293,6 +325,25 @@ func (a *ASR) final(ctx context.Context, l *lease, pcm []byte, language string, 
 		parts = append(parts, r.text)
 	}
 	return joinParts(parts), language, nil
+}
+
+// filterSpeechChunks runs Silero speech gating on each chunk before Whisper
+// batching packs them, dropping non-speech chunks and compacting long pauses.
+func (a *ASR) filterSpeechChunks(ctx context.Context, chunks []chunk) ([]chunk, error) {
+	out := make([]chunk, 0, len(chunks))
+	for _, c := range chunks {
+		if err := ctx.Err(); err != nil {
+			return nil, asr.NetError(ctx, Provider, err)
+		}
+		requestID := nextOfflineRequestID()
+		pcm, ok := a.speechOnlyTimed(ctx, requestID, c.pcm)
+		if !ok {
+			continue
+		}
+		c.pcm = pcm
+		out = append(out, c)
+	}
+	return out, nil
 }
 
 // transcribeWhisperBatch reassembles each quiet-cut chunk before joinParts
@@ -324,6 +375,14 @@ func (a *ASR) transcribeWhisperBatch(ctx context.Context, l *lease, req finalReq
 func (a *ASR) Open(ctx context.Context, req asr.StreamRequest) (asr.Stream, error) {
 	if req.SampleRate != 0 && req.SampleRate != sampleRate {
 		return nil, &asr.Error{Kind: asr.KindAudio, Provider: Provider, Detail: fmt.Sprintf("audio must be 16 kHz, not %d Hz", req.SampleRate)}
+	}
+	if req.KeepSilence {
+		a = a.withoutSpeechOnly()
+	}
+	if a.spec.ASR.SpeechOnly && a.vad != nil {
+		// Start Silero in parallel with the ASR server so live gating does not
+		// pay a sequential cold start after the speech model loads.
+		a.vad.Warm()
 	}
 	l, err := a.rt.acquire(ctx, a.spec, a.dir, a.draft)
 	if err != nil {
