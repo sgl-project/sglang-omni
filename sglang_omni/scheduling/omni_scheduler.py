@@ -2600,26 +2600,21 @@ class OmniScheduler(Generic[RequestDataT]):
                 ),
                 (
                     "temperature",
-                    sampling_params.top_k != 1
+                    current_platform.is_xpu()
+                    and sampling_params.top_k != 1
                     and (
                         (
                             self.draft_algorithm == SpeculativeAlgorithm.DFLASH
                             and not is_dflash_sampling_verify_available()
-                            and (
-                                self.draft_worker.selector is None
-                                or current_platform.is_npu()
-                            )
+                            and self.draft_worker.selector is None
                         )
-                        or (
-                            current_platform.is_xpu()
-                            and self.draft_algorithm
-                            in (
-                                SpeculativeAlgorithm.EAGLE,
-                                SpeculativeAlgorithm.EAGLE3,
-                                SpeculativeAlgorithm.FROZEN_KV_MTP,
-                                SpeculativeAlgorithm.STANDALONE,
-                                SpeculativeAlgorithm.NGRAM,
-                            )
+                        or self.draft_algorithm
+                        in (
+                            SpeculativeAlgorithm.EAGLE,
+                            SpeculativeAlgorithm.EAGLE3,
+                            SpeculativeAlgorithm.FROZEN_KV_MTP,
+                            SpeculativeAlgorithm.STANDALONE,
+                            SpeculativeAlgorithm.NGRAM,
                         )
                     ),
                 ),
