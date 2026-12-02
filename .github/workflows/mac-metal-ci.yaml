@@ -15,7 +15,7 @@ run-name: >-
 # directory ($MLX_CI_CACHE_ROOT, defaulting to $HOME/.cache/sglang-omni-mlx-ci).
 
 on:
-  pull_request:
+  pull_request_target:
     types: [opened, labeled, synchronize, reopened, ready_for_review]
     paths:
       - "sglang_omni_mlx/**"
