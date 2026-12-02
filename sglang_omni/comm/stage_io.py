@@ -61,6 +61,7 @@ _TORCH_DTYPES: dict[str, torch.dtype] = {
 _DIRECT_CUDA_IPC_STREAM_CHUNK_TYPE = "TorchCudaIpcStreamChunk"
 _DIRECT_CUDA_IPC_PAYLOAD_TYPE = "TorchCudaIpcPayload"
 _DIRECT_CUDA_IPC_STREAM_INLINE_BYTES_LIMIT = 64 * 1024
+INLINE_HOST_PAYLOAD_BYTES_LIMIT = 64 * 1024
 
 
 def relay_device(relay: Relay) -> str:
@@ -491,6 +492,173 @@ def deserialize_direct_cuda_ipc_stream_chunk(
     else:
         pass
     return data, metadata
+
+
+def pack_cpu_tensor_bytes(
+    tensors: dict[str, torch.Tensor],
+    *,
+    max_bytes: int,
+) -> tuple[bytes, list[TensorMeta]] | None:
+    entries: list[TensorMeta] = []
+    parts: list[bytes] = []
+    offset = 0
+    for path, tensor in tensors.items():
+        if tensor.device.type != "cpu":
+            return None
+        else:
+            pass
+        byte_count = int(tensor.numel()) * int(tensor.element_size())
+        padding = pad_offset(offset, dtype_alignment(tensor.dtype))
+        if offset + padding + byte_count > max_bytes:
+            return None
+        else:
+            pass
+        if padding:
+            parts.append(b"\x00" * padding)
+            offset += padding
+        else:
+            pass
+        if byte_count > 0:
+            flat = tensor.contiguous().reshape(-1)
+            if flat.stride(0) != 1 or flat.is_conj() or flat.is_neg():
+                flat = flat.clone(memory_format=torch.contiguous_format)
+            else:
+                pass
+            parts.append(flat.view(torch.uint8).numpy().tobytes())
+        else:
+            pass
+        entries.append(
+            TensorMeta(
+                path=path,
+                shape=tuple(int(dim) for dim in tensor.shape),
+                dtype=str(tensor.dtype),
+                device=str(tensor.device),
+                offset=offset,
+                size=byte_count,
+            )
+        )
+        offset += byte_count
+    return b"".join(parts), entries
+
+
+def try_pack_inline_host_payload(
+    request_id: str,
+    payload: StagePayload,
+    *,
+    from_stage: str | None = None,
+    to_stage: str | None = None,
+    max_bytes: int = INLINE_HOST_PAYLOAD_BYTES_LIMIT,
+) -> DataRef | None:
+    """Pack a small host-only StagePayload into an inline DataRef, or None if ineligible."""
+    if max_bytes <= 0 or contains_cuda_tensor(payload):
+        return None
+    else:
+        pass
+    if contains_cpu_tensor(payload.request):
+        return None
+    else:
+        pass
+    data_without_tensors, tensors = extract_tensors(payload.data)
+    packed = pack_cpu_tensor_bytes(tensors, max_bytes=max_bytes)
+    if packed is None:
+        return None
+    else:
+        inline_bytes, entries = packed
+    header = StagePayload(
+        request_id=payload.request_id,
+        request=payload.request,
+        data=data_without_tensors,
+    )
+    header_bytes = pickle.dumps(header)
+    if len(header_bytes) + len(inline_bytes) > max_bytes:
+        return None
+    else:
+        pass
+    return DataRef(
+        version=1,
+        object_id=f"{request_id}:payload:{from_stage or ''}:{to_stage or ''}",
+        kind=DataKind.STAGE_PAYLOAD,
+        transport=TransportKind.SHM,
+        layout=DataLayout.INLINE_BYTES,
+        buffer=BackendRef(
+            transport=TransportKind.SHM,
+            info={"inline_bytes": inline_bytes},
+            length=len(inline_bytes),
+        ),
+        header=header_bytes,
+        tensors=tuple(entries),
+    )
+
+
+def is_inline_host_payload_ref(value: object) -> bool:
+    return (
+        isinstance(value, dict)
+        and value.get("_type") == "DataRef"
+        and value.get("kind") == DataKind.STAGE_PAYLOAD.value
+        and value.get("layout") == DataLayout.INLINE_BYTES.value
+    )
+
+
+def deserialize_inline_host_payload(
+    raw_ref: dict[str, object] | DataRef,
+    local_device: str | None = None,
+) -> StagePayload:
+    data_ref = raw_ref if isinstance(raw_ref, DataRef) else DataRef.from_dict(raw_ref)
+    if data_ref.kind is not DataKind.STAGE_PAYLOAD:
+        raise ValueError(f"expected stage_payload, got {data_ref.kind.value}")
+    elif data_ref.layout is not DataLayout.INLINE_BYTES:
+        raise ValueError(f"expected inline_bytes layout, got {data_ref.layout.value}")
+    elif data_ref.header is None:
+        raise ValueError("stage_payload data_ref is missing header")
+    else:
+        pass
+    inline_bytes = data_ref.buffer.info.get("inline_bytes")
+    if type(inline_bytes) is not bytes:
+        raise TypeError(
+            "inline_bytes payload buffer must carry bytes, got "
+            f"{type(inline_bytes).__name__}"
+        )
+    elif len(inline_bytes) != data_ref.buffer.length:
+        raise ValueError(
+            f"inline_bytes length {len(inline_bytes)} != buffer.length {data_ref.buffer.length}"
+        )
+    else:
+        pass
+    header = pickle.loads(data_ref.header)
+    if not isinstance(header, StagePayload):
+        raise TypeError(
+            "inline_bytes payload header must decode to StagePayload, got "
+            f"{type(header).__name__}"
+        )
+    else:
+        pass
+    tensors: dict[str, torch.Tensor] = {}
+    for entry in data_ref.tensors:
+        dtype = torch_dtype(entry.dtype)
+        if (
+            entry.offset < 0
+            or entry.size < 0
+            or entry.offset + entry.size > len(inline_bytes)
+        ):
+            raise ValueError(
+                f"inline tensor {entry.path!r} slice [{entry.offset}:{entry.offset + entry.size}] "
+                f"out of bounds for length {len(inline_bytes)}"
+            )
+        elif entry.size == 0:
+            restored = torch.empty(entry.shape, dtype=dtype)
+        else:
+            raw_slice = inline_bytes[entry.offset : entry.offset + entry.size]
+            restored = torch.frombuffer(bytearray(raw_slice), dtype=dtype).reshape(
+                entry.shape
+            )
+        tensors[entry.path] = restore_tensor_device(
+            restored, entry.device, local_device
+        )
+    return StagePayload(
+        request_id=header.request_id,
+        request=header.request,
+        data=restore_tensors(header.data, tensors),
+    )
 
 
 async def write_payload(
