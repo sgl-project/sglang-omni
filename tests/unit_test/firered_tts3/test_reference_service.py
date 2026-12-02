@@ -52,7 +52,7 @@ class ScriptedReferenceHook(FireRedReferenceHook):
         self.record_lock = threading.Lock()
         self.prepared_changed = threading.Condition(self.record_lock)
         self.single_calls: list[str] = []
-        self.single_threads: list[str] = []
+        self.single_threads: list[threading.Thread] = []
         self.single_entered = threading.Event()
         self.single_gate: threading.Event | None = None
         self.batch_sizes: list[int] = []
@@ -60,6 +60,7 @@ class ScriptedReferenceHook(FireRedReferenceHook):
         self.batch_gate: threading.Event | None = None
         self.prepared: list[tuple[str, str]] = []
         self.payloads: list[weakref.ref[torch.Tensor]] = []
+        self.failed_activations: list[weakref.ref[torch.Tensor]] = []
         self.fail_items: set[str] = set()
         self.fail_prepare: set[str] = set()
 
@@ -77,8 +78,11 @@ class ScriptedReferenceHook(FireRedReferenceHook):
             pass
         with self.record_lock:
             self.single_calls.append(item.audio_path)
-            self.single_threads.append(threading.current_thread().name)
+            self.single_threads.append(threading.current_thread())
         if item.audio_path in self.fail_items:
+            # The failing frame holds a tensor, like a CUDA OOM.
+            activation = torch.zeros(4)
+            self.failed_activations.append(weakref.ref(activation))
             raise ValueError(f"bad reference: {item.audio_path}")
         else:
             return artifact_for(item.audio_path)
@@ -113,19 +117,6 @@ class ScriptedReferenceHook(FireRedReferenceHook):
         with self.record_lock:
             self.batch_sizes.append(len(items))
         return [artifact_for(item.audio_path) for item in items]
-
-
-class FrameHoldingReferenceHook(ScriptedReferenceHook):
-    """A solo encode that fails holding a tensor, like a CUDA OOM."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.frame_tensors: list[weakref.ref[torch.Tensor]] = []
-
-    def encode_one(self, item: ReferenceAudioInput) -> ReferenceConditioning:
-        activation = torch.zeros(4)
-        self.frame_tensors.append(weakref.ref(activation))
-        raise RuntimeError("out of memory")
 
 
 def make_service(
@@ -167,7 +158,7 @@ def test_prepare_is_skipped_when_batching_is_disabled() -> None:
     try:
         result = service.get_or_encode(request("a"))
         assert hook.prepared == []
-        assert hook.single_threads == [threading.current_thread().name]
+        assert hook.single_threads == [threading.current_thread()]
         assert codes(result) == (1, ord("a"))
     finally:
         service.close()
@@ -191,13 +182,13 @@ def test_lone_requests_from_different_threads_encode_on_one_solo_thread() -> Non
             )
             caller.start()
             caller.join(timeout=10)
-            caller_threads.append(caller.name)
+            caller_threads.append(caller)
         assert codes(results["a"]) == (1, ord("a"))
         assert hook.single_calls == items
         assert len(set(hook.single_threads)) == 1
         assert hook.single_threads[0] not in caller_threads
         assert service.batch_thread is not None
-        assert hook.single_threads[0] != service.batch_thread.name
+        assert hook.single_threads[0] is not service.batch_thread
         assert hook.batch_sizes == []
         # The solo path gets the raw item, so prepare must not run.
         assert hook.prepared == []
@@ -211,15 +202,10 @@ def test_close_stops_the_solo_thread() -> None:
     hook = ScriptedReferenceHook()
     service = make_service(hook)
     service.get_or_encode(request("a"))
-    solo_threads = [
-        thread
-        for thread in threading.enumerate()
-        if thread.name == hook.single_threads[0]
-    ]
+    [solo_thread] = hook.single_threads
     service.close()
-    assert len(solo_threads) == 1
-    solo_threads[0].join(timeout=5)
-    assert not solo_threads[0].is_alive()
+    solo_thread.join(timeout=5)
+    assert not solo_thread.is_alive()
 
 
 def test_close_lets_a_running_solo_encode_finish_before_the_hook_closes() -> None:
@@ -417,14 +403,15 @@ def test_a_request_that_times_out_in_the_queue_is_not_encoded() -> None:
 
 def test_a_failed_solo_encode_releases_its_frames() -> None:
     """After the caller gets the error, its traceback is not kept alive."""
-    hook = FrameHoldingReferenceHook()
+    hook = ScriptedReferenceHook()
+    hook.fail_items = {"a"}
     service = make_service(hook)
     try:
-        with contextlib.suppress(RuntimeError):
+        with contextlib.suppress(ValueError):
             service.get_or_encode(request("a"))
         gc.collect()
-        assert len(hook.frame_tensors) == 1
-        assert hook.frame_tensors[0]() is None
+        assert len(hook.failed_activations) == 1
+        assert hook.failed_activations[0]() is None
     finally:
         service.close()
 

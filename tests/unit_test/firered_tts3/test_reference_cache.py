@@ -336,53 +336,41 @@ def assert_matches_per_clip(
 
 
 @pytest.mark.usefixtures("fp32_encoder", "decoded_audio")
+@pytest.mark.parametrize(
+    ("budget", "expected_groups"),
+    [(None, [[1, 3, 0, 2]]), (640, [[1, 3], [0], [2]])],
+    ids=["default_budget_one_forward", "small_budget_three_forwards"],
+)
 def test_batched_reference_encode_matches_per_clip(
     reference_bundle: FireRedReferenceBundle,
+    budget: int | None,
+    expected_groups: list[list[int]],
 ) -> None:
-    """One padded forward gives each clip its own encode, in input order."""
-    hook = FireRedReferenceHook(reference_bundle, model_id="stub", cache_enabled=False)
-    batched = encode_prepared_batch(hook, MIXED_REFERENCES)
-    assert len(batched) == len(MIXED_REFERENCES)
-    for batched_artifact, reference in zip(batched, MIXED_REFERENCES):
-        assert_matches_per_clip(batched_artifact, hook.encode_one(reference))
-
-
-@pytest.mark.usefixtures("fp32_encoder", "decoded_audio")
-def test_batched_reference_encode_bounds_padded_samples_per_forward(
-    reference_bundle: FireRedReferenceBundle,
-) -> None:
-    """A drained batch splits into forwards within the padded budget."""
-    budget = 640
-    reference_bundle.batch_sample_budget = budget
+    """Padded forwards within the budget give each clip its own encode."""
+    if budget is not None:
+        reference_bundle.batch_sample_budget = budget
+    else:
+        pass
     forward_shapes: list[tuple[int, ...]] = []
     reference_bundle.encoder.register_forward_pre_hook(
         lambda module, args: forward_shapes.append(tuple(args[0].shape))
     )
     hook = FireRedReferenceHook(reference_bundle, model_id="stub", cache_enabled=False)
-    batched = encode_prepared_batch(hook, MIXED_REFERENCES)
-    assert sum(rows for rows, _ in forward_shapes) == len(MIXED_REFERENCES)
-    assert (
-        max(rows for rows, _ in forward_shapes) > 1
-    ), "clips must still share forwards"
+    prepared = [hook.prepare_batch_input(item) for item in MIXED_REFERENCES]
+    # The hook's groups must be the forwards encode_batch runs.
+    assert hook.batch_groups(prepared) == expected_groups
+    batched = hook.encode_batch(prepared)
+    assert [rows for rows, _ in forward_shapes] == [
+        len(group) for group in expected_groups
+    ]
     # A clip over the budget can only run as a group of one.
     assert all(
-        rows == 1 or rows * samples <= budget for rows, samples in forward_shapes
+        rows == 1 or rows * samples <= reference_bundle.batch_sample_budget
+        for rows, samples in forward_shapes
     )
-    assert len(forward_shapes) > 1
+    assert len(batched) == len(MIXED_REFERENCES)
     for batched_artifact, reference in zip(batched, MIXED_REFERENCES):
         assert_matches_per_clip(batched_artifact, hook.encode_one(reference))
-
-
-@pytest.mark.usefixtures("decoded_audio")
-def test_reference_hook_splits_a_drained_batch_by_the_padded_sample_budget(
-    reference_bundle: FireRedReferenceBundle,
-) -> None:
-    """The hook's groups must be the forwards encode_batch runs."""
-    # Groups: [short, mid] (24 patches), [long] (40), [capped] (48).
-    reference_bundle.batch_sample_budget = 640
-    hook = FireRedReferenceHook(reference_bundle, model_id="stub", cache_enabled=False)
-    prepared = [hook.prepare_batch_input(item) for item in MIXED_REFERENCES]
-    assert hook.batch_groups(prepared) == [[1, 3], [0], [2]]
 
 
 @pytest.mark.parametrize(
@@ -469,43 +457,67 @@ def test_a_group_that_fails_together_retries_its_clips_alone(
         assert_matches_per_clip(outcome, hook.encode_one(reference))
 
 
-@pytest.mark.usefixtures("fp32_encoder")
-def test_bad_reference_fails_alone_without_re_encoding_its_batch_mates(
-    reference_bundle: FireRedReferenceBundle, decoded_audio: list[tuple[str, str]]
+@pytest.mark.usefixtures("fp32_encoder", "decoded_audio")
+def test_batched_payloads_keep_their_own_reference_and_bad_ones_fail_alone(
+    reference_bundle: FireRedReferenceBundle,
 ) -> None:
-    """An undecodable or empty clip must not serialize its batch-mates."""
+    """Good clips share one forward; a bad clip fails before it joins one."""
+    tokenizer = make_speaker_tokenizer()
+    good_names = ("long", "short", "mid")
+    payloads = {}
+    for name in (*good_names, "broken", "empty"):
+        payload = make_preprocessing_payload(
+            inputs={
+                "text": "hello",
+                "references": [{"audio_path": name, "text": "source text"}],
+            }
+        )
+        preprocess_payload(payload, config=reference_bundle.config, tokenizer=tokenizer)
+        payloads[name] = payload
     reference_encoder = FireRedReferenceEncoder(
         reference_bundle,
         model_id="stub",
-        max_batch_size=2,
+        max_batch_size=len(good_names),
+        # The forward starts once the good clips are queued, not after this.
         max_batch_wait_ms=5000.0,
         cache_enabled=False,
     )
+    without_solo_thread(reference_encoder.service)
     try:
-        service = without_solo_thread(reference_encoder.service)
-        names = ("long", "broken", "short", "empty")
         with patch.object(
             reference_bundle, "encode", wraps=reference_bundle.encode
         ) as per_clip_encode:
-            with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+            with concurrent.futures.ThreadPoolExecutor(
+                max_workers=len(payloads)
+            ) as pool:
                 futures = {
-                    name: pool.submit(
-                        service.get_or_encode, ReferenceAudioInput(name, None)
-                    )
-                    for name in names
+                    name: pool.submit(reference_encoder.encode_payload, payload)
+                    for name, payload in payloads.items()
                 }
                 with pytest.raises(ValueError, match="undecodable"):
                     futures["broken"].result(timeout=10)
                 with pytest.raises(ValueError, match="no samples"):
                     futures["empty"].result(timeout=10)
-                encoded = {
-                    name: futures[name].result(timeout=10) for name in ("long", "short")
+                states = {
+                    name: load_firered_tts3_state(futures[name].result(timeout=10))
+                    for name in good_names
                 }
+            # The bad clips did not make their batch-mates rerun one by one.
             assert per_clip_encode.call_count == 0
-        stats = service.stats()
-        assert (stats["batches"], stats["batched_items"], stats["failed"]) == (1, 2, 2)
-        for name, artifact in encoded.items():
-            assert_matches_per_clip(artifact, reference_bundle.encode(name))
+        stats = reference_encoder.service.stats()
+        assert (stats["batches"], stats["batched_items"], stats["failed"]) == (1, 3, 2)
+        for name, state in states.items():
+            per_clip = reference_bundle.encode(name)
+            assert state.prompt_latents is not None
+            assert state.speaker_embedding is not None
+            assert_matches_per_clip(
+                {
+                    "prompt_latents": state.prompt_latents,
+                    "speaker_embedding": state.speaker_embedding,
+                },
+                per_clip,
+            )
+            assert state.left_context_size == per_clip["prompt_latents"].shape[1]
     finally:
         reference_encoder.close()
 
@@ -540,62 +552,6 @@ def test_normalize_runs_in_caller_threads_and_never_for_cache_hits(
         assert stats["batched_items"] == 3
         assert len(decoded_audio) == 3
         assert all(thread.startswith("caller") for _, thread in decoded_audio)
-    finally:
-        reference_encoder.close()
-
-
-@pytest.mark.usefixtures("fp32_encoder", "decoded_audio")
-def test_payloads_encoded_in_one_forward_keep_their_own_reference(
-    reference_bundle: FireRedReferenceBundle,
-) -> None:
-    """Each payload of one batched forward keeps its own conditioning."""
-    tokenizer = make_speaker_tokenizer()
-    names = ("long", "short", "mid")
-    payloads = []
-    for name in names:
-        payload = make_preprocessing_payload(
-            inputs={
-                "text": "hello",
-                "references": [{"audio_path": name, "text": "source text"}],
-            }
-        )
-        preprocess_payload(payload, config=reference_bundle.config, tokenizer=tokenizer)
-        payloads.append(payload)
-    reference_encoder = FireRedReferenceEncoder(
-        reference_bundle,
-        model_id="stub",
-        max_batch_size=len(names),
-        # The forward starts once all three are queued, not after this wait.
-        max_batch_wait_ms=5000.0,
-        cache_enabled=False,
-    )
-    without_solo_thread(reference_encoder.service)
-    try:
-        with patch.object(
-            reference_bundle, "encode", wraps=reference_bundle.encode
-        ) as per_clip_encode:
-            with concurrent.futures.ThreadPoolExecutor(max_workers=len(names)) as pool:
-                states = [
-                    load_firered_tts3_state(encoded_payload)
-                    for encoded_payload in pool.map(
-                        reference_encoder.encode_payload, payloads
-                    )
-                ]
-            assert per_clip_encode.call_count == 0
-        stats = reference_encoder.service.stats()
-        assert (stats["batches"], stats["batched_items"]) == (1, len(names))
-        for name, state in zip(names, states):
-            per_clip = reference_bundle.encode(name)
-            assert state.prompt_latents is not None
-            assert state.speaker_embedding is not None
-            assert_matches_per_clip(
-                {
-                    "prompt_latents": state.prompt_latents,
-                    "speaker_embedding": state.speaker_embedding,
-                },
-                per_clip,
-            )
-            assert state.left_context_size == per_clip["prompt_latents"].shape[1]
     finally:
         reference_encoder.close()
 

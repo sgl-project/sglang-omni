@@ -34,6 +34,7 @@ class BatchHook(TensorReferenceEncodeHook[str]):
         self.lock = threading.Lock()
         self.fail_batch = False
         self.fail_items: set[str] = set()
+        self.fail_slots: set[str] = set()
         self.gate: threading.Event | None = None
         self.batch_entered = threading.Event()
 
@@ -56,7 +57,7 @@ class BatchHook(TensorReferenceEncodeHook[str]):
             raise ValueError(f"bad reference: {item}")
         return self.encode(item)
 
-    def encode_batch(self, items: list[str]) -> list[torch.Tensor]:
+    def encode_batch(self, items: list[str]) -> list[torch.Tensor | Exception]:
         self.batch_entered.set()
         if self.gate is not None:
             self.gate.wait(timeout=5)
@@ -64,46 +65,34 @@ class BatchHook(TensorReferenceEncodeHook[str]):
             self.batch_sizes.append(len(items))
         if self.fail_batch:
             raise RuntimeError("batch encode exploded")
-        return [self.encode(item) for item in items]
+        # A slot that holds an Exception fails only its own item.
+        return [
+            (
+                ValueError(f"bad reference: {item}")
+                if item in self.fail_slots
+                else self.encode(item)
+            )
+            for item in items
+        ]
 
 
-class GroupingHook(BatchHook):
-    """One group per item, "slow" last and held until its gate opens."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.slow_gate = threading.Event()
-
-    def batch_groups(self, items: list[str]) -> list[list[int]]:
-        return sorted(
-            ([index] for index in range(len(items))),
-            key=lambda group: items[group[0]] == "slow",
-        )
-
-    def encode_batch(self, items: list[str]) -> list[torch.Tensor]:
-        if items == ["slow"]:
-            self.slow_gate.wait(timeout=10)
-        else:
-            pass
-        return super().encode_batch(items)
-
-
-class SlowFirstGroupingHook(GroupingHook):
-    """Like GroupingHook, but the held "slow" group runs first."""
+class ItemGroupsHook(BatchHook):
+    """One group per item, in name order; "held" waits and "bad" fails."""
 
     def __init__(self) -> None:
         super().__init__()
-        self.slow_entered = threading.Event()
+        self.held_entered = threading.Event()
+        self.held_gate = threading.Event()
 
     def batch_groups(self, items: list[str]) -> list[list[int]]:
-        return sorted(
-            ([index] for index in range(len(items))),
-            key=lambda group: items[group[0]] != "slow",
-        )
+        return [[index] for index in sorted(range(len(items)), key=items.__getitem__)]
 
-    def encode_batch(self, items: list[str]) -> list[torch.Tensor]:
-        if items == ["slow"]:
-            self.slow_entered.set()
+    def encode_batch(self, items: list[str]) -> list[torch.Tensor | Exception]:
+        if items == ["held"]:
+            self.held_entered.set()
+            self.held_gate.wait(timeout=10)
+        elif items == ["bad"]:
+            raise RuntimeError("group forward exploded")
         else:
             pass
         return super().encode_batch(items)
@@ -121,38 +110,6 @@ class DroppingGroupingHook(BatchHook):
 
     def batch_groups(self, items: list[str]) -> list[list[int]]:
         return [[0]]
-
-
-class IsolatedGroupsHook(BatchHook):
-    """One group per item, "bad" first; the "bad" group forward fails."""
-
-    def batch_groups(self, items: list[str]) -> list[list[int]]:
-        return sorted(
-            ([index] for index in range(len(items))),
-            key=lambda group: items[group[0]] != "bad",
-        )
-
-    def encode_batch(self, items: list[str]) -> list[torch.Tensor]:
-        if items == ["bad"]:
-            raise RuntimeError("group forward exploded")
-        else:
-            return super().encode_batch(items)
-
-
-class SlotFailureHook(BatchHook):
-    """Fails single items inside an otherwise successful batch."""
-
-    def encode_batch(self, items: list[str]) -> list[torch.Tensor | Exception]:
-        with self.lock:
-            self.batch_sizes.append(len(items))
-        return [
-            (
-                ValueError(f"bad reference: {item}")
-                if item in self.fail_items
-                else self.encode(item)
-            )
-            for item in items
-        ]
 
 
 def make_service(
@@ -339,8 +296,8 @@ def test_invalid_batch_settings_are_rejected() -> None:
 
 
 def test_exception_in_a_batch_slot_fails_only_that_item() -> None:
-    hook = SlotFailureHook()
-    hook.fail_items = {"bad"}
+    hook = BatchHook()
+    hook.fail_slots = {"bad"}
     service = make_service(hook, max_batch_size=3, max_batch_wait_ms=5000.0)
     try:
         with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
@@ -360,16 +317,16 @@ def test_exception_in_a_batch_slot_fails_only_that_item() -> None:
 
 def test_each_batch_group_is_delivered_as_soon_as_it_finishes() -> None:
     """A finished group does not wait for a slower group of its batch."""
-    hook = GroupingHook()
+    hook = ItemGroupsHook()
     service = make_service(hook, max_batch_size=2, max_batch_wait_ms=5000.0)
     try:
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-            slow = pool.submit(service.get_or_encode, "slow")
+            held = pool.submit(service.get_or_encode, "held")
             fast = pool.submit(service.get_or_encode, "fast")
             assert tuple(fast.result(timeout=2).tolist()) == (4, ord("t"))
-            assert not slow.done()
-            hook.slow_gate.set()
-            assert tuple(slow.result(timeout=5).tolist()) == (4, ord("w"))
+            assert not held.done()
+            hook.held_gate.set()
+            assert tuple(held.result(timeout=5).tolist()) == (4, ord("d"))
         assert hook.batch_sizes == [1, 1]
     finally:
         service.close()
@@ -425,22 +382,22 @@ def test_a_cancelled_entry_inside_a_drained_batch_is_skipped() -> None:
 
 def test_a_request_cancelled_while_an_earlier_group_runs_is_not_encoded() -> None:
     """A drained request whose caller gives up before its group is skipped."""
-    hook = SlowFirstGroupingHook()
+    hook = ItemGroupsHook()
     service = make_service(hook, max_batch_size=2, max_batch_wait_ms=5000.0)
     try:
-        slow: BatchQueueEntry[str, torch.Tensor] = BatchQueueEntry(
-            queued_input="slow", future=concurrent.futures.Future()
+        held: BatchQueueEntry[str, torch.Tensor] = BatchQueueEntry(
+            queued_input="held", future=concurrent.futures.Future()
         )
         late: BatchQueueEntry[str, torch.Tensor] = BatchQueueEntry(
             queued_input="late", future=concurrent.futures.Future()
         )
-        service.batch_queue.put(slow)
+        service.batch_queue.put(held)
         service.batch_queue.put(late)
-        assert hook.slow_entered.wait(timeout=5)
-        # The caller of "late" times out here, while "slow" is still encoding.
+        assert hook.held_entered.wait(timeout=5)
+        # The caller of "late" times out here, while "held" is still encoding.
         assert late.abandon()
-        hook.slow_gate.set()
-        assert tuple(slow.future.result(timeout=5).tolist()) == (4, ord("w"))
+        hook.held_gate.set()
+        assert tuple(held.future.result(timeout=5).tolist()) == (4, ord("d"))
     finally:
         service.close()
     assert hook.batch_sizes == [1]
@@ -448,7 +405,7 @@ def test_a_request_cancelled_while_an_earlier_group_runs_is_not_encoded() -> Non
 
 def test_a_failed_group_does_not_fail_the_other_groups() -> None:
     """A failing group retries per item; later groups are untouched."""
-    hook = IsolatedGroupsHook()
+    hook = ItemGroupsHook()
     hook.fail_items = {"bad"}
     service = make_service(hook, max_batch_size=2, max_batch_wait_ms=5000.0)
     try:
