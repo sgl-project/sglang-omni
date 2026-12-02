@@ -132,6 +132,13 @@ def test_an_avatar_missing_a_frames_latents_is_refused(tmp_path):
         PreparedAvatar.load(tmp_path, 64)
 
 
+def test_a_file_beside_an_avatars_frames_is_not_read_as_a_frame(tmp_path):
+    """A file that a file browser left beside the frames stopped the avatar from loading."""
+    write_avatar(tmp_path)
+    (tmp_path / "full_imgs" / ".DS_Store").write_bytes(b"")
+    assert len(PreparedAvatar.load(tmp_path, 64)) == 2
+
+
 class RunsOnLoad:
     def __init__(self, marker: Path) -> None:
         self.marker = marker
