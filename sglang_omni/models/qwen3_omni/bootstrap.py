@@ -172,6 +172,17 @@ def create_thinker_scheduler(
         model_runner.speculative_repetition_penalty_owner = "verify_logits"
     else:
         pass
+    if (
+        SpeculativeAlgorithm.from_string(
+            resolved_server_args.speculative_algorithm
+        ).is_eagle3()
+        and current_platform.is_cuda()
+    ):
+        # note (wilsonzheng0327): SGLang 0.5.23's EAGLE verify ignores min_p; its main applies it
+        # since sgl-project/sglang#52184, so drop this mask when the pin moves past it.
+        model_runner.speculative_verify_masks_min_p = True
+    else:
+        pass
 
     tokenizer = get_tokenizer(
         model_config.model_path,
