@@ -225,6 +225,12 @@ func (a *app) cardAction(n core.Notification) {
 // snapshot or the language changed.
 func (a *app) noticesModel() []noticeViewState {
 	key := noticesCacheKey{gen: a.noticesGen, locale: i18n.Locale()}
+	if key.locale != a.noticesViewKey.locale {
+		// The problems' cards hold text translated when they were posted:
+		// post them again in the language shown now.
+		a.checkModels()
+		a.checkHelper()
+	}
 	if key != a.noticesViewKey {
 		a.noticesView = buildNoticesViewState(i18n.CurrentTranslator(), a.notices)
 		a.noticesViewKey = key
