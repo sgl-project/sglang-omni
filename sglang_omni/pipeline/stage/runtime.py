@@ -33,7 +33,7 @@ from typing import (
 import torch
 
 from sglang_omni.comm import stage_io
-from sglang_omni.comm.data_ref import DataKind, DataRef
+from sglang_omni.comm.data_ref import DataKind, DataLayout, DataRef
 from sglang_omni.comm.engine import CommEngine, KVTransferCancelled, KVTransferRejected
 from sglang_omni.comm.kv_transfer import KVPageTransfer
 from sglang_omni.comm.router import CommRouter
@@ -827,6 +827,29 @@ class Stage:
         else:
             pass
 
+        if stage_io.is_inline_host_payload_ref(msg.data_ref):
+            try:
+                payload = stage_io.deserialize_inline_host_payload(
+                    msg.data_ref,
+                    local_device=self.comm.local_payload_device,
+                )
+            except Exception as exc:
+                logger.exception(
+                    "Stage %s: inline host payload deserialize failed for %s",
+                    self.name,
+                    request_id,
+                )
+                await self.wait_for_receive_predecessor(predecessor)
+                await self.send_failure(
+                    request_id, f"inline host payload deserialize failed: {exc}"
+                )
+                return
+            await self.wait_for_receive_predecessor(predecessor)
+            await self.receive_payload_from_stage(request_id, msg.from_stage, payload)
+            return
+        else:
+            pass
+
         if stage_io.is_direct_cuda_ipc_payload_ref(msg.data_ref):
             try:
                 payload = stage_io.deserialize_direct_cuda_ipc_payload(msg.data_ref)
@@ -1159,6 +1182,10 @@ class Stage:
         )
 
     async def discard_data(self, msg: DataReadyMessage) -> None:
+        if stage_io.is_inline_host_payload_ref(msg.data_ref):
+            return
+        else:
+            pass
         if stage_io.is_direct_cuda_ipc_payload_ref(msg.data_ref):
             imported = stage_io.deserialize_direct_cuda_ipc_payload(msg.data_ref)
             del imported
@@ -2131,7 +2158,7 @@ class Stage:
         transport_kind, relay = self.comm.router.relay_for_payload(
             target, projected_payload
         )
-        await self.comm.send_payload(
+        data_ref = await self.comm.send_payload(
             relay=relay,
             control_plane=self.control_plane,
             request_id=request_id,
@@ -2142,11 +2169,17 @@ class Stage:
             target_endpoint=endpoint,
             replica_bindings=self.replica_bindings.get(request_id),
         )
+        hop_transport = (
+            "shm_inline"
+            if isinstance(data_ref, DataRef)
+            and data_ref.layout is DataLayout.INLINE_BYTES
+            else transport_kind.value
+        )
         _emit_event(
             request_id=request_id,
             stage=self.name,
             event_name="stage_hop_sent",
-            metadata={"to_stage": target, "transport": transport_kind.value},
+            metadata={"to_stage": target, "transport": hop_transport},
         )
 
     @staticmethod
