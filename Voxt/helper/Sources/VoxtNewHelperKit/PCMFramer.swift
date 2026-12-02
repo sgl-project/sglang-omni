@@ -10,10 +10,7 @@ public struct PCMFramer: Sendable {
     private var pending: [Int16] = []
     private var seq = 0
     private var total = 0
-    // Meter.
-    private var meterN = 0
-    private var meterSum: Double = 0
-    private var meterPeak: Float = 0
+    private var meter: LevelMeter
 
     public struct Frame: Sendable, Equatable {
         public var seq: Int
@@ -34,6 +31,7 @@ public struct PCMFramer: Sendable {
         self.sampleRate = sampleRate
         frameSamples = max(1, sampleRate * frameMs / 1000)
         levelSamples = max(1, sampleRate / max(1, levelHz))
+        meter = LevelMeter(sampleRate: sampleRate, windowSamples: levelSamples)
         pending.reserveCapacity(frameSamples * 2)
     }
 
@@ -44,18 +42,8 @@ public struct PCMFramer: Sendable {
         for v in samples {
             let c = max(-1, min(1, v))
             pending.append(Int16(c * 32767))
-            let a = abs(c)
-            meterSum += Double(c * c)
-            if a > meterPeak { meterPeak = a }
-            meterN += 1
             total += 1
-            if meterN >= levelSamples {
-                levels.append(Level(seconds: Double(total) / Double(sampleRate),
-                                    rms: Self.db(sqrt(meterSum / Double(meterN))), peak: Self.db(Double(meterPeak))))
-                meterN = 0
-                meterSum = 0
-                meterPeak = 0
-            }
+            if let l = meter.add(c) { levels.append(l) }
             if pending.count >= frameSamples {
                 frames.append(makeFrame(count: frameSamples))
             }
@@ -89,5 +77,43 @@ public struct PCMFramer: Sendable {
 
     static func db(_ x: Double) -> Double {
         x <= 1e-6 ? -120 : max(-120, (20 * log10(x) * 10).rounded() / 10)
+    }
+}
+
+/// capture.level's meter: RMS and peak over every windowSamples samples.
+public struct LevelMeter: Sendable {
+    public let sampleRate: Int
+    public let windowSamples: Int
+    private var n = 0
+    private var sum: Double = 0
+    private var peak: Float = 0
+    private var total = 0
+
+    public init(sampleRate: Int, windowSamples: Int) {
+        self.sampleRate = sampleRate
+        self.windowSamples = max(1, windowSamples)
+    }
+
+    /// One sample in [-1, 1]; the level of the window it completes.
+    public mutating func add(_ c: Float) -> PCMFramer.Level? {
+        sum += Double(c * c)
+        peak = max(peak, abs(c))
+        n += 1
+        total += 1
+        guard n >= windowSamples else { return nil }
+        defer { (n, sum, peak) = (0, 0, 0) }
+        return PCMFramer.Level(seconds: Double(total) / Double(sampleRate),
+                               rms: PCMFramer.db(sqrt(sum / Double(n))), peak: PCMFramer.db(Double(peak)))
+    }
+
+    /// The levels of PCM16 LE samples.
+    public mutating func add(pcm: Data) -> [PCMFramer.Level] {
+        var out: [PCMFramer.Level] = []
+        pcm.withUnsafeBytes { raw in
+            for i in 0..<(raw.count / 2) {
+                if let l = add(Float(Int16(littleEndian: raw.loadUnaligned(fromByteOffset: 2 * i, as: Int16.self))) / 32767) { out.append(l) }
+            }
+        }
+        return out
     }
 }

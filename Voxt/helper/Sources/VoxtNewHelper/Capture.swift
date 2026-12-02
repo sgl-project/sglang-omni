@@ -183,10 +183,15 @@ final class CaptureRun: @unchecked Sendable {
     /// capture.system writes its sound here; a microphone with echoCancel
     /// reads it back (canceller).
     let echo: EchoReference
-    /// The microphone's echo canceller (echoCancel) and where its
-    /// reference is read. On the queue.
-    private let canceller: EchoCanceller?
+    /// The microphone's echo canceller (echoCancel), a new one for each
+    /// microphone (its echo's way is another), and where its reference is
+    /// read. On the queue.
+    private var canceller: EchoCanceller?
+    private var cancellerDevice: String?
     private var feed: EchoFeed
+    /// With a canceller, capture.level meters the frames out of it (the
+    /// microphone without the echo), two windows a frame.
+    private var cleanMeter: LevelMeter?
     /// echoRaw: each cancelled frame also goes out as heard.
     private let echoRaw: Bool
     let onEnd: (CaptureRun) -> Void
@@ -251,9 +256,11 @@ final class CaptureRun: @unchecked Sendable {
         framer = PCMFramer(sampleRate: rate, frameMs: params.frameMs ?? 100, levelHz: params.levelHz ?? 20)
         host = HostAnchor(sampleRate: rate)
         self.echo = echo
-        canceller = !system && params.echoCancel == true ? EchoCanceller(sampleRate: rate) : nil
+        // Not for the test-only file input: its frames have no time.
+        canceller = !system && file == nil && params.echoCancel == true ? EchoCanceller(sampleRate: rate) : nil
         echoRaw = params.echoRaw == true
         feed = EchoFeed(latency: canceller?.latency ?? 0)
+        cleanMeter = canceller == nil ? nil : LevelMeter(sampleRate: rate, windowSamples: framer.levelSamples)
         if let m = params.maxSeconds, m > 0 { maxSamples = Int(m * Double(rate)) } else { maxSamples = nil }
     }
 
@@ -631,8 +638,8 @@ final class CaptureRun: @unchecked Sendable {
 
     private func emit(_ fs: [PCMFramer.Frame], _ levels: [PCMFramer.Level]) {
         for l in levels {
-            peak = max(peak, l.peak)
-            out.notify(Method.captureLevel, LevelParams(job: job, seconds: l.seconds, rms: l.rms, peak: l.peak))
+            peak = max(peak, l.peak) // the input's, echo or not
+            if cleanMeter == nil { notifyLevel(l) }
         }
         for f in fs {
             if firstFrameMs == nil { firstFrameMs = ((monotonicMs() - t0) * 10).rounded() / 10 }
@@ -640,14 +647,31 @@ final class CaptureRun: @unchecked Sendable {
             let hostMs = host.ms(at: f.offset)
             var data = f.pcm, stamp = hostMs
             var raw: Data?
-            if let canceller, let hostMs {
+            if let canceller = currentCanceller(), let hostMs {
                 // Every frame goes through the canceller, which holds it back by its latency (EchoFeed).
                 let o = feed.cancel(f.pcm, hostMs: hostMs, sampleRate: rate, reference: echo, process: canceller.process)
                 (data, stamp) = (o.data, o.hostMs)
                 if o.cancelled && echoRaw { raw = o.heard }
             }
             out.notify(Method.capturePCM, PCMParams(job: job, seq: f.seq, offset: f.offset, data: data, hostMs: stamp, raw: raw))
+            if cleanMeter != nil, let levels = cleanMeter?.add(pcm: data) { levels.forEach(notifyLevel) }
         }
+    }
+
+    private func notifyLevel(_ l: PCMFramer.Level) {
+        out.notify(Method.captureLevel, LevelParams(job: job, seconds: l.seconds, rms: l.rms, peak: l.peak))
+    }
+
+    /// The canceller for the microphone now recording: a new one, going on
+    /// from the audio before, when the recording moved to another.
+    private func currentCanceller() -> EchoCanceller? {
+        guard let old = canceller else { return nil }
+        let device = lock.withLock { deviceUID }
+        defer { cancellerDevice = device }
+        guard let was = cancellerDevice, was != device, let new = EchoCanceller(sampleRate: rate) else { return old }
+        feed.prime(new.process, sampleRate: rate)
+        canceller = new
+        return new
     }
 
     private func markEnded() -> Bool {
@@ -701,7 +725,8 @@ final class CaptureRun: @unchecked Sendable {
                 emit([last], [])
             }
             if let canceller {
-                out.logLine("info", "capture: echo cancellation, delay \(canceller.delayMs.map { "\($0) ms" } ?? "not found")", job: job)
+                out.logLine("info", "capture: echo cancellation, delay \(canceller.delayMs.map { "\($0) ms" } ?? "not found"), "
+                            + "\(feed.lateFrames) of \(frames) frames with the reference late, \(feed.breaks) breaks", job: job)
             }
             return CaptureResult(device: lock.withLock { deviceUID }, reason: reason, frames: frames, samples: framer.samplesSeen,
                                  seconds: Double(framer.samplesSeen) / Double(rate), restarts: lock.withLock { restarts }, peak: peak,

@@ -94,4 +94,43 @@ final class EchoFeedTests: XCTestCase {
         XCTAssertEqual(Array(samples(out.heard).prefix(latency)), [Int16](repeating: 0, count: latency))
         XCTAssertEqual(Array(samples(out.heard).dropFirst(latency)), Array(frame(9).dropLast(latency)))
     }
+
+    /// After a break with the system's capture on, the cancelled audio does
+    /// not start with the canceller's last 8 ms from before it (the audio
+    /// from before the break came out after it); and a canceller for another
+    /// microphone goes on from the audio before, not from 8 ms of silence.
+    func testABreakAndANewCancellerGoOnFromTheRightAudio() {
+        let rate = 16000, block = rate / 100, latency = 128
+        let ref = EchoReference()
+        ref.open(sampleRate: rate)
+        Data(count: 4 * 3 * rate).withUnsafeBytes { raw in
+            ref.write(raw.bindMemory(to: Float.self), hostMs: 900)
+        }
+        final class Delay { // a canceller that only delays, as AEC3 does with no echo
+            var line: [Float]
+            init(_ n: Int) { line = [Float](repeating: 0, count: n) }
+            func process(_: UnsafePointer<Float>, _ m: UnsafeMutablePointer<Float>) {
+                let all = line + Array(UnsafeBufferPointer(start: m, count: 160))
+                for i in 0..<160 { m[i] = all[i] }
+                line = Array(all.suffix(line.count))
+            }
+        }
+        var canceller = Delay(latency)
+        var feed = EchoFeed(latency: latency)
+        func frame(_ f: Int) -> [Int16] { (0..<(10 * block)).map { Int16(f * 10 * block + $0 + 1) } }
+        func pcm(_ s: [Int16]) -> Data { s.withUnsafeBytes { Data($0) } }
+        func samples(_ d: Data) -> [Int16] { d.withUnsafeBytes { Array($0.bindMemory(to: Int16.self)) } }
+        for f in 0..<2 { _ = feed.cancel(pcm(frame(f)), hostMs: 1000 + Double(f) * 100, sampleRate: rate, reference: ref, process: canceller.process) }
+        // Another microphone: a new canceller.
+        canceller = Delay(latency)
+        feed.prime(canceller.process, sampleRate: rate)
+        var out = feed.cancel(pcm(frame(2)), hostMs: 1200, sampleRate: rate, reference: ref, process: canceller.process)
+        XCTAssertTrue(out.cancelled)
+        XCTAssertEqual(samples(out.data), Array((frame(1).suffix(latency) + frame(2)).prefix(10 * block)))
+        // 300 ms on: a break.
+        out = feed.cancel(pcm(frame(6)), hostMs: 1600, sampleRate: rate, reference: ref, process: canceller.process)
+        XCTAssertTrue(out.cancelled)
+        XCTAssertEqual(samples(out.data), [Int16](repeating: 0, count: latency) + frame(6).dropLast(latency))
+        XCTAssertEqual(feed.breaks, 1)
+    }
 }

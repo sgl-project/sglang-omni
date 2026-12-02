@@ -4,10 +4,11 @@
 
 #include <webrtc/modules/audio_processing/include/audio_processing.h>
 
+#include <mutex>
+
 struct VoxtAEC {
     rtc::scoped_refptr<webrtc::AudioProcessing> apm;
     webrtc::StreamConfig stream;
-    int samples;
     int latency;
 };
 
@@ -50,11 +51,21 @@ static int measure_latency(int sample_rate) {
     return best;
 }
 
+// The same for every canceller at a rate: measured once.
+static int latency_at(int sample_rate) {
+    static std::mutex lock;
+    static int known[4] = {-1, -1, -1, -1};
+    const int i = sample_rate == 8000 ? 0 : sample_rate == 16000 ? 1 : sample_rate == 32000 ? 2 : 3;
+    std::lock_guard<std::mutex> hold(lock);
+    if (known[i] < 0) known[i] = measure_latency(sample_rate);
+    return known[i];
+}
+
 VoxtAEC *voxt_aec_new(int sample_rate) {
     if (sample_rate != 8000 && sample_rate != 16000 && sample_rate != 32000 && sample_rate != 48000) return nullptr;
     rtc::scoped_refptr<webrtc::AudioProcessing> apm = make_apm();
     if (!apm) return nullptr;
-    return new VoxtAEC{apm, webrtc::StreamConfig(sample_rate, 1), sample_rate / 100, measure_latency(sample_rate)};
+    return new VoxtAEC{apm, webrtc::StreamConfig(sample_rate, 1), latency_at(sample_rate)};
 }
 
 void voxt_aec_free(VoxtAEC *aec) { delete aec; }
