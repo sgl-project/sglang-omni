@@ -1,0 +1,232 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Native full-duplex Sophon-Realtime sessions without a server: the model's per-unit turn judgement, replies, barge-in, cancel and truncate."""
+
+import asyncio
+from collections import deque
+from collections.abc import AsyncIterator
+
+import numpy as np
+
+from sglang_omni.models.sophon_realtime.duplex import SophonDuplexAdapter
+from sglang_omni.models.sophon_realtime.duplex_backend import ReplyPiece, ReplyRequest
+from sglang_omni.models.sophon_realtime.duplex_config import (
+    SophonDuplexOptions,
+    TurnEvidence,
+)
+from sglang_omni.models.sophon_realtime.history import CUT_MARK
+from sglang_omni.models.sophon_realtime.session_audio import SPEECH_SAMPLE_RATE_HZ
+from sglang_omni.serve.realtime.output import (
+    AudioDelta,
+    ResponseFinished,
+    ResponseStarted,
+    TextDelta,
+)
+from sglang_omni.serve.realtime.types import Unit
+
+UNIT_SAMPLES = 3200
+WAITING = [0.05, 0.9, 0.05, 0.0]
+FINISHED = [0.95, 0.03, 0.02, 0.0]
+REPLY_TEXT = "Hello there, how are you doing today?"
+REPLY_SECONDS = 2.0
+
+
+class FakeBackend:
+    """Scripted turn-question answers; each reply streams its text, then 2 s of audio in 0.2 s pieces."""
+
+    def __init__(
+        self,
+        answers: list[list[float]],
+        hold: asyncio.Event | None = None,
+        hold_at: int = 2,
+        reply_seconds: float = REPLY_SECONDS,
+    ) -> None:
+        self.answers = deque(answers)
+        self.hold = hold
+        self.hold_at = hold_at
+        self.reply_seconds = reply_seconds
+        self.requests: list[ReplyRequest] = []
+        self.aborted: list[str] = []
+        self.asked_seconds: list[float] = []
+
+    async def turn_probabilities(
+        self, samples: np.ndarray, language: str, assistant_said: str
+    ) -> list[float]:
+        self.asked_seconds.append(samples.size / 16000)
+        return self.answers.popleft() if self.answers else WAITING
+
+    async def speak(
+        self, request: ReplyRequest, request_id: str
+    ) -> AsyncIterator[ReplyPiece]:
+        self.requests.append(request)
+        yield ReplyPiece(text=REPLY_TEXT)
+        piece = int(0.2 * SPEECH_SAMPLE_RATE_HZ)
+        for index in range(round(self.reply_seconds / 0.2)):
+            if self.hold is not None and index == self.hold_at:
+                await self.hold.wait()
+            else:
+                pass
+            yield ReplyPiece(audio=np.full(piece, 0.1, np.float32))
+
+    async def abort(self, request_id: str) -> None:
+        self.aborted.append(request_id)
+
+
+class Session:
+    def __init__(self, backend: FakeBackend, **options: object) -> None:
+        self.adapter = SophonDuplexAdapter(backend, SophonDuplexOptions(**options))
+        self.events: list[object] = []
+        self.index = 0
+
+        async def emit(event: object, unit: Unit | None = None) -> None:
+            self.events.append(event)
+
+        self.emit = emit
+
+    async def open(self, **config: object) -> None:
+        await self.adapter.open("s1", config, self.emit)
+
+    async def feed(self, seconds: float, voiced: bool) -> None:
+        for _ in range(round(seconds / 0.2)):
+            level = 0.2 if voiced else 0.0
+            t = np.arange(UNIT_SAMPLES) / 16000
+            pcm = (level * np.sin(2 * np.pi * 220 * t) * 32767).astype("<i2")
+            unit = Unit(
+                self.index, self.index * UNIT_SAMPLES, pcm.tobytes(), UNIT_SAMPLES
+            )
+            self.index += 1
+            assert await self.adapter.process(unit) == UNIT_SAMPLES
+            for _ in range(5):
+                await asyncio.sleep(0)
+
+    def of(self, kind: type) -> list:
+        return [event for event in self.events if isinstance(event, kind)]
+
+
+def test_evidence_accumulates_over_units() -> None:
+    evidence = TurnEvidence(decay=0.8, bound=2.0)
+    assert [evidence.update(0.9) for _ in range(3)] == [False, False, True]
+    evidence.reset()
+    assert not any(evidence.update(0.3) for _ in range(50))
+
+
+def test_the_model_decides_when_to_speak() -> None:
+    async def scenario() -> None:
+        backend = FakeBackend([WAITING] * 8 + [FINISHED] * 3)
+        session = Session(backend, language="en")
+        await session.open()
+        await session.feed(1.6, voiced=True)
+        assert session.of(ResponseStarted) == []
+        await session.feed(0.6, voiced=False)
+        assert len(session.of(ResponseStarted)) == 1
+        assert backend.asked_seconds[-1] == 2.0
+        request = backend.requests[0]
+        assert request.messages[-1]["role"] == "user"
+        assert request.language == "en"
+        assert "".join(event.text for event in session.of(TextDelta)) == REPLY_TEXT
+        audio_bytes = sum(len(event.pcm) for event in session.of(AudioDelta))
+        assert audio_bytes == int(REPLY_SECONDS * SPEECH_SAMPLE_RATE_HZ) * 2
+        assert session.of(ResponseFinished)[0].status == "completed"
+        # The model does not judge again until the reply has played out.
+        asked = len(backend.asked_seconds)
+        await session.feed(1.6, voiced=False)
+        assert len(backend.asked_seconds) == asked
+        await session.feed(0.6, voiced=False)
+        assert len(backend.asked_seconds) > asked
+        assert session.adapter.history[-1].text == REPLY_TEXT
+        assert session.adapter.history[-1].audio is not None
+
+    asyncio.run(scenario())
+
+
+def test_speech_over_a_reply_stops_it_and_keeps_what_was_played() -> None:
+    async def scenario() -> None:
+        hold = asyncio.Event()
+        backend = FakeBackend([FINISHED] * 3, hold=hold, hold_at=15, reply_seconds=6.0)
+        session = Session(backend, language="en")
+        await session.open()
+        await session.feed(0.6, voiced=False)
+        assert len(session.of(ResponseStarted)) == 1
+        # Past the merge window, the user talks over the reply.
+        await session.feed(2.0, voiced=False)
+        await session.feed(0.4, voiced=True)
+        finished = session.of(ResponseFinished)
+        assert [(event.status, event.reason) for event in finished] == [
+            ("cancelled", "turn_detected")
+        ]
+        assert len(backend.aborted) == 1
+        kept = session.adapter.history[-1]
+        assert kept.text == "Hello there, how are you" + CUT_MARK
+        # The voice that stopped the reply opens the next utterance.
+        assert session.adapter.listened.size > 0
+
+    asyncio.run(scenario())
+
+
+def test_speech_right_after_a_reply_starts_merges_the_utterances() -> None:
+    async def scenario() -> None:
+        hold = asyncio.Event()
+        backend = FakeBackend([WAITING] * 5 + [FINISHED] * 6, hold=hold)
+        session = Session(backend, language="en")
+        await session.open()
+        await session.feed(1.0, voiced=True)
+        await session.feed(0.6, voiced=False)
+        first_user = backend.requests[0].messages[-1]
+        await session.feed(0.4, voiced=True)
+        assert session.of(ResponseFinished)[-1].reason == "turn_detected"
+        assert session.adapter.history == []
+        backend.hold = None
+        await session.feed(0.6, voiced=False)
+        assert len(backend.requests) == 2
+        merged_user = backend.requests[1].messages[-1]
+        assert len(merged_user["content"][0]["input_audio"]["data"]) > len(
+            first_user["content"][0]["input_audio"]["data"]
+        )
+        assert [message["role"] for message in backend.requests[1].messages] == [
+            "system",
+            "user",
+        ]
+
+    asyncio.run(scenario())
+
+
+def test_client_cancel_and_truncate() -> None:
+    async def scenario() -> None:
+        hold = asyncio.Event()
+        backend = FakeBackend([FINISHED] * 3, hold=hold)
+        session = Session(backend, language="en")
+        await session.open()
+        await session.feed(0.6, voiced=False)
+        await session.adapter.cancel()
+        assert session.of(ResponseFinished)[-1].reason == "client_cancelled"
+
+        backend.hold = None
+        backend.answers.extend([FINISHED] * 3)
+        await session.feed(0.6, voiced=False)
+        await session.feed(2.4, voiced=False)
+        finished = session.of(ResponseFinished)[-1]
+        assert finished.status == "completed"
+        assert session.adapter.history[-1].text == REPLY_TEXT
+        await session.adapter.truncate(finished.item_id, REPLY_SECONDS * 1000 / 4)
+        assert session.adapter.history[-1].text == "Hello" + CUT_MARK
+        assert session.adapter.history[-1].audio is None
+        assert session.adapter.last_said == "Hello"
+
+    asyncio.run(scenario())
+
+
+def test_session_instructions_and_sampling() -> None:
+    async def scenario() -> None:
+        backend = FakeBackend([FINISHED] * 3)
+        session = Session(backend, language="zh")
+        await session.open(
+            instructions="Be brief.",
+            sglang={"sampling": {"temperature": 0.3}, "voice": "brand"},
+        )
+        await session.feed(0.6, voiced=False)
+        request = backend.requests[0]
+        assert request.messages[0] == {"role": "system", "content": "Be brief."}
+        assert request.temperature == 0.3
+        assert request.voice == "brand"
+        assert request.language == "zh"
+
+    asyncio.run(scenario())

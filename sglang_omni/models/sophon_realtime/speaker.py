@@ -18,6 +18,7 @@ from pydantic import Field
 from sglang_omni.models.sophon_realtime.session_audio import (
     SPEECH_SAMPLE_RATE_HZ,
     speech_to_input_rate,
+    trim_lead,
 )
 from sglang_omni.models.sophon_realtime.spoken_text import speakable_text
 from sglang_omni.models.streaming_cascade.base import (
@@ -45,8 +46,6 @@ logger = logging.getLogger(__name__)
 # Policy to speaker: speak the held draft of this turn
 RELEASE = "sophon.release"
 DEFAULT_MAX_TOKENS = 120
-SILENT_SAMPLE_LEVEL = 1e-3
-LEAD_MARGIN_SECONDS = 0.02
 
 
 @dataclass(kw_only=True)
@@ -206,8 +205,10 @@ class SophonReply(Replier):
                         pcm = np.frombuffer(base64.b64decode(data), dtype="<i2")
                         samples = pcm.astype(np.float32) / 32768.0
                         if not is_started:
-                            samples, trimmed_samples = self.trim_lead(
-                                samples, trimmed_samples
+                            samples, trimmed_samples = trim_lead(
+                                samples,
+                                trimmed_samples,
+                                int(self.config.lead_trim_s * SPEECH_SAMPLE_RATE_HZ),
                             )
                             is_started = samples.size > 0
                             if is_started:
@@ -253,21 +254,3 @@ class SophonReply(Replier):
             f"reply of turn {turn} generated: {audio_ms / 1000:.1f} s of audio, "
             f"{shown_characters} characters, {elapsed_ms:.0f} ms"
         )
-
-    def trim_lead(
-        self, samples: np.ndarray, trimmed_samples: int
-    ) -> tuple[np.ndarray, int]:
-        """Drop the talker's leading silence, up to lead_trim_s in all."""
-        limit_samples = int(self.config.lead_trim_s * SPEECH_SAMPLE_RATE_HZ)
-        voiced = np.flatnonzero(np.abs(samples) > SILENT_SAMPLE_LEVEL)
-        if voiced.size == 0 and trimmed_samples + samples.size <= limit_samples:
-            return samples[:0], trimmed_samples + samples.size
-        elif voiced.size == 0:
-            return samples, trimmed_samples
-        else:
-            margin = int(LEAD_MARGIN_SECONDS * SPEECH_SAMPLE_RATE_HZ)
-            drop = min(
-                max(0, int(voiced[0]) - margin),
-                max(0, limit_samples - trimmed_samples),
-            )
-            return samples[drop:], trimmed_samples + drop

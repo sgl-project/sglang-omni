@@ -21,6 +21,8 @@ NOISE_FLOOR_FACTOR = 3.5
 INITIAL_NOISE_RMS = 0.003
 NOISE_TRACKING_FRAMES = 100
 MAX_NOISE_UPDATE_RMS = 0.05
+SILENT_SAMPLE_LEVEL = 1e-3
+LEAD_MARGIN_SECONDS = 0.02
 
 
 def wav_base64(samples: np.ndarray) -> str:
@@ -47,6 +49,24 @@ def speech_to_input_rate(samples: np.ndarray) -> np.ndarray:
     return soxr.resample(samples, SPEECH_SAMPLE_RATE_HZ, INPUT_SAMPLE_RATE_HZ).astype(
         np.float32
     )
+
+
+def trim_lead(
+    samples: np.ndarray, trimmed_samples: int, limit_samples: int
+) -> tuple[np.ndarray, int]:
+    """Drop the talker's leading silence from 24 kHz reply audio, up to limit_samples in all; returns the rest and the samples dropped so far."""
+    voiced = np.flatnonzero(np.abs(samples) > SILENT_SAMPLE_LEVEL)
+    if voiced.size == 0 and trimmed_samples + samples.size <= limit_samples:
+        return samples[:0], trimmed_samples + samples.size
+    elif voiced.size == 0:
+        return samples, trimmed_samples
+    else:
+        margin = int(LEAD_MARGIN_SECONDS * SPEECH_SAMPLE_RATE_HZ)
+        drop = min(
+            max(0, int(voiced[0]) - margin),
+            max(0, limit_samples - trimmed_samples),
+        )
+        return samples[drop:], trimmed_samples + drop
 
 
 @dataclass(kw_only=True)

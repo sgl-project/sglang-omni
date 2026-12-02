@@ -10,6 +10,8 @@ import json
 from pathlib import Path
 from typing import ClassVar
 
+from pydantic import Field
+
 from sglang_omni.config.schema import (
     EngineArgs,
     EngineStageConfig,
@@ -21,6 +23,7 @@ from sglang_omni.models.qwen3_tts.config import (
     Qwen3TTSPipelineConfig,
     Qwen3TTSStageFactoryKwargs,
 )
+from sglang_omni.models.sophon_realtime.duplex_config import SophonDuplexOptions
 from sglang_omni.models.sophon_realtime.routing import DECODE, TALKER, THINKER, VOCODER
 from sglang_omni.utils.checkpoint import resolve_checkpoint
 
@@ -93,16 +96,20 @@ class SophonRealtimeThinkerPipelineConfig(PipelineConfig):
 
 
 class SophonRealtimeSpeechPipelineConfig(Qwen3TTSPipelineConfig):
-    """Speech in, reply text and speech out, with the Flash talker on Qwen3-TTS."""
+    """Speech in, reply text and speech out, with the Flash talker on Qwen3-TTS; with --enable-realtime, also native full duplex on /v1/realtime."""
 
     architecture: ClassVar[str] = ARCHITECTURE
     requires_model_capabilities: ClassVar[bool] = False
     server_warmup_request_factory: ClassVar[str | None] = None
+    realtime_deployment_factory: ClassVar[str | None] = (
+        f"{PACKAGE}.duplex_deployment.build_realtime_deployment"
+    )
     stage_config_types: ClassVar[dict[str, type[StageConfig]]] = {
         THINKER: EngineStageConfig,
         TALKER: EngineStageConfig,
     }
     model_path: str
+    duplex: SophonDuplexOptions = Field(default_factory=SophonDuplexOptions)
     entry_stage: str = PREPROCESSING
     terminal_stages_fn: str | None = f"{PACKAGE}.routing.terminal_stages"
     stages: list[StageConfig] = [
