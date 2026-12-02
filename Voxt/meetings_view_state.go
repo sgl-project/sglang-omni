@@ -241,7 +241,8 @@ func meetingDisplayTitle(translator *i18n.Translator, stored store.Meeting) stri
 	if stored.Title != "" {
 		return stored.Title
 	}
-	return translator.T("Untitled meeting")
+	// Named by its start until the summary names it: never "Untitled".
+	return translator.T("Meeting at %s", stored.CreatedAt.Format("15:04"))
 }
 
 func meetingStatusLabel(translator *i18n.Translator, status store.MeetingStatus) string {
