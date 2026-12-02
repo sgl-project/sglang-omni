@@ -20,7 +20,6 @@ def jpeg_frame_port(
         JPEG_FRAME,
         {
             "fps": fps,
-            "follows_replies": True,
             # Note (Junnan Li): A reply's first frame is due a chunk and the look-ahead of its audio plus the render lead after its first audio.
             "reply_media_wait_ms": round(chunk_ms + lookahead_ms + render_lead_ms),
             "chunk_ms": chunk_ms,

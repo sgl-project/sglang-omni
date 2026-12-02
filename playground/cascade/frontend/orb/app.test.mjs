@@ -202,7 +202,7 @@ test("a held reply plays when the page becomes hidden, and a reply that opens on
 });
 
 test("with a jpeg_frame port, a reply's audio waits for the reply's first frame, and an interrupt drops the reply's frames", async () => {
-  const video = { modality: "video", format: "jpeg_frame", params: { fps: 25, follows_replies: true, reply_media_wait_ms: 1000, width: 512, height: 512 } };
+  const video = { modality: "video", format: "jpeg_frame", params: { fps: 25, reply_media_wait_ms: 1000, width: 512, height: 512 } };
   const app = createApp({ instructions: "", outputModalities: ["audio"], extension: {}, turnDetection: null });
   const { socket } = await firstSessionUpdate(app);
   socket.receive({ type: "session.updated", session: { sglang: { granted: { input_audio_format: { rate: 16000 }, output_audio_format: { rate: 24000 }, plugin_output_ports: [video] } } } });

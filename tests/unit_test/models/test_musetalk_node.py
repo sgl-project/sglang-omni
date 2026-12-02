@@ -86,7 +86,6 @@ def test_a_cascade_feeds_the_agents_speech_to_the_node_and_publishes_an_input_ti
     assert graph.plugin_streams == frozenset({("speech_video", JPEG_FRAME)})
     (port,) = config.session_ports().plugin_output
     assert (port.modality, port.format) == (VIDEO, JPEG_FRAME)
-    assert port.params["follows_replies"]
     assert (port.params["fps"], port.params["width"], port.params["height"]) == (
         25,
         512,
