@@ -55,6 +55,7 @@ from sglang_omni.admission import (
     QueueFullError,
     SessionCapacityExhaustedError,
 )
+from sglang_omni.model_runner.base import ModelRunner
 from sglang_omni.model_runner.thinker_model_runner import ThinkerModelRunner
 from sglang_omni.proto import OmniRequest, StagePayload
 from sglang_omni.proto.session import (
@@ -2668,6 +2669,8 @@ def test_speculative_step_lengths_survive_the_next_verify_replay() -> None:
         after_speculative_step=lambda *args, **kwargs: None,
         record_speculative_output=lambda *args, **kwargs: None,
         speculative_penalized_rows=lambda requests: [],
+        speculative_verify_masks_min_p=False,
+        speculative_masks_min_p_of=lambda requests: False,
         speculative_repetition_penalty_owner=None,
     )
     batch = ScheduleBatch(
@@ -2727,9 +2730,11 @@ def test_speculative_admission_refuses_sampling_the_draft_cannot_reproduce(
         speculative_repetition_penalty_owner=repetition_penalty_owner,
         speculative_ignores_request_seed=True,
         speculative_verify_applies_min_p=False,
+        speculative_verify_masks_min_p=False,
     )
     sampling_params = {
         "min_p": 0.0,
+        "top_p": 1.0,
         "frequency_penalty": 0.0,
         "presence_penalty": 0.0,
         "repetition_penalty": 1.0,
@@ -2760,19 +2765,39 @@ def test_speculative_admission_refuses_sampling_the_draft_cannot_reproduce(
         assert scheduler.speculative_request_error(request, request_data) is None
 
 
-def test_a_verify_that_filters_by_min_p_admits_a_sampled_min_p() -> None:
+@pytest.mark.parametrize(
+    ("applies_min_p", "masks_min_p", "top_p", "return_logprob", "is_admitted"),
+    [
+        (True, False, 0.9, False, True),
+        (False, True, 1.0, False, True),
+        (False, True, 0.9, False, False),
+        (False, True, 1.0, True, False),
+        (False, False, 1.0, False, False),
+    ],
+    ids=["filters", "masks", "masks-under-top-p", "masks-with-logprobs", "neither"],
+)
+def test_a_verify_that_applies_min_p_admits_a_sampled_min_p(
+    applies_min_p: bool,
+    masks_min_p: bool,
+    top_p: float,
+    return_logprob: bool,
+    is_admitted: bool,
+) -> None:
+    """A logit mask matches plain min_p only without top_p, and it would renormalize the logprobs read from the same logits."""
     scheduler = object.__new__(OmniScheduler)
     scheduler.draft_worker = SimpleNamespace()
-    scheduler.draft_algorithm = SpeculativeAlgorithm.DSPARK
+    scheduler.draft_algorithm = SpeculativeAlgorithm.EAGLE3
     scheduler.model_runner = SimpleNamespace(
         speculative_repetition_penalty_owner=None,
         speculative_ignores_request_seed=False,
-        speculative_verify_applies_min_p=True,
+        speculative_verify_applies_min_p=applies_min_p,
+        speculative_verify_masks_min_p=masks_min_p,
     )
     request = SimpleNamespace(
         rid="request",
         sampling_params=SimpleNamespace(
             min_p=0.05,
+            top_p=top_p,
             frequency_penalty=0.0,
             presence_penalty=0.0,
             repetition_penalty=1.0,
@@ -2782,11 +2807,40 @@ def test_a_verify_that_filters_by_min_p_admits_a_sampled_min_p() -> None:
         ),
         return_hidden_states=False,
     )
-    request_data = SimpleNamespace(return_logprob=False)
+    request_data = SimpleNamespace(return_logprob=return_logprob)
 
-    assert scheduler.speculative_request_error(request, request_data) is None
-    scheduler.model_runner.speculative_verify_applies_min_p = False
-    assert "min_p" in scheduler.speculative_request_error(request, request_data)
+    error = scheduler.speculative_request_error(request, request_data)
+    assert (error is None) is is_admitted, error
+    if not is_admitted:
+        assert "min_p" in error
+    else:
+        pass
+
+
+@pytest.mark.parametrize(("min_p", "is_published"), [(0.1, True), (0.0, False)])
+def test_a_verify_that_masks_min_p_gets_its_requests(
+    min_p: float, is_published: bool
+) -> None:
+    """The mask reads each row's min_p from the requests, and a stale list would mask the wrong rows."""
+    runner = object.__new__(ModelRunner)
+    runner.speculative_verify_takes_logits_hooks = False
+    runner.speculative_repetition_penalty_owner = None
+    runner.speculative_verify_masks_min_p = True
+    scheduler = object.__new__(OmniScheduler)
+    scheduler.model_runner = runner
+    target_worker = SimpleNamespace(verify_requests=["an earlier step's request"])
+    scheduler.tp_worker = SimpleNamespace(speculative_target_worker=target_worker)
+    request = SimpleNamespace(
+        rid="request",
+        omni_data=SimpleNamespace(),
+        sampling_params=SimpleNamespace(min_p=min_p, top_k=-1, repetition_penalty=1.0),
+    )
+
+    scheduler.publish_verify_requests(SimpleNamespace(reqs=[request]))
+
+    assert [
+        verify_request.request_id for verify_request in target_worker.verify_requests
+    ] == (["request"] if is_published else [])
 
 
 @pytest.mark.parametrize(
@@ -5705,6 +5759,8 @@ def test_run_speculative_batch_overlap_runs_hooks_and_step_callback_in_forward_s
         speculative_verify_takes_logits_hooks=takes_logits_hooks,
         speculative_repetition_penalty_owner=repetition_penalty_owner,
         speculative_penalized_rows=lambda requests: penalized_rows,
+        speculative_verify_masks_min_p=False,
+        speculative_masks_min_p_of=lambda requests: False,
         restore_output_penalty_history=lambda step_batch: None,
         after_speculative_step=after_speculative_step,
         record_speculative_output=record_speculative_output,

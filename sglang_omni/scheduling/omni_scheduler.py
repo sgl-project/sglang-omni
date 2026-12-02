@@ -2579,7 +2579,15 @@ class OmniScheduler(Generic[RequestDataT]):
                     "min_p",
                     sampling_params.min_p > 0.0
                     and sampling_params.top_k != 1
-                    and not self.model_runner.speculative_verify_applies_min_p,
+                    and not self.model_runner.speculative_verify_applies_min_p
+                    # note (wilsonzheng0327): the mask writes -inf into the verify logits the
+                    # spec logprobs read, so masked rows would report logprobs renormalized
+                    # over the tokens min_p keeps instead of the full softmax.
+                    and not (
+                        self.model_runner.speculative_verify_masks_min_p
+                        and sampling_params.top_p >= 1.0
+                        and not request_data.return_logprob
+                    ),
                 ),
                 (
                     "seed",
@@ -3275,16 +3283,20 @@ class OmniScheduler(Generic[RequestDataT]):
         return result
 
     def publish_verify_requests(self, batch: ScheduleBatch) -> None:
-        """Hand this step's verify its requests in row order, when the runner hooks or penalizes verify rows."""
+        """Hand this step's verify its requests in row order, when the runner hooks, penalizes or masks verify rows."""
         if (
             self.model_runner.speculative_verify_takes_logits_hooks
             or self.model_runner.speculative_penalized_rows(batch.reqs)
+            or self.model_runner.speculative_masks_min_p_of(batch.reqs)
         ):
             self.tp_worker.speculative_target_worker.verify_requests = (
                 self.build_sched_output(batch).requests
             )
-        elif self.model_runner.speculative_repetition_penalty_owner == "verify_logits":
-            # An earlier step's list would penalize this step's rows.
+        elif (
+            self.model_runner.speculative_repetition_penalty_owner == "verify_logits"
+            or self.model_runner.speculative_verify_masks_min_p
+        ):
+            # An earlier step's list would penalize or mask this step's rows.
             self.tp_worker.speculative_target_worker.verify_requests = []
         else:
             pass
