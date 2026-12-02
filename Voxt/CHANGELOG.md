@@ -23,6 +23,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **The microphone starts sooner from the second recording on, and stays off in between**: after a recording stops, Voxt keeps its audio engine built and prepared, without opening the microphone, so the next recording on the same input gives its first sound in about 0.28 s instead of 0.4 s. The microphone and its indicator are off between recordings, as before.
 
 ### Fixed
+- **A long answer on the card shows its scroll bar** (#4930): a long translation scrolled inside the card, but its scroll bar showed only while you scrolled, so the text looked cut off. The card now shows a scroll thumb while its text is longer than the card.
 - **Notification cards follow the app's language however it changes**: a card such as "No language model" keeps the text of the language it was posted in, and only a language change in Settings wrote it again. Voxt now writes the cards again whenever the language it shows changes.
 - **A speech model brought from the previous Voxt gets its voice detection** (#4609): a model that came over from Voxt 1.x arrived without Silero VAD, so a long dictation found no pauses to cut at (on Whisper Large v3 Turbo, a 38 s dictation left 21–24 s to recognise after Stop) and nothing held its silence back. Voxt now downloads Silero (1.2 MB) the first time such a model is used; the recordings after that one use it.
 - **Translate goes both ways between two languages with the same alphabet** (Wall 101): with English as your main language and French as the target, a French selection now goes into English. Before, Voxt only told scripts apart (Chinese and English), so it asked for French again and left the switch to the language model; Meetings' live translation had no such fallback. Text whose words do not show the language keeps the target.
@@ -61,6 +62,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **从第二次录音起麦克风启动更快，两次录音之间仍然关着**：录音停止后，Voxt 把录音引擎建好、准备好，但不打开麦克风；同一个输入的下一次录音约 0.28 秒出声，以前约 0.4 秒。两次录音之间麦克风和它的指示灯照旧是关的。
 
 #### 修复
+- **卡片上的长回答显示滚动条**（#4930）：很长的翻译在卡片里可以滚动，但滚动条只在滚动时出现，看起来像文字被截断。现在文字比卡片长时，卡片一直显示滚动条。
 - **通知卡片总跟着界面语言变化**：像「没有语言模型」这样的卡片保存的是发出时那种语言的文字，以前只有在设置里改语言才会重新生成。现在只要 Voxt 显示的语言变了，卡片就重新生成。
 - **同一种字母的两种语言也能互译**（许愿墙 101）：主语言是英语、目标是法语时，选中一段法语现在会翻成英语。以前 Voxt 只分得清不同文字（比如中文和英文），遇到法语仍要求翻成法语，靠语言模型自己改方向；会议实时翻译连这一层也没有。从用词看不出语言的文字仍翻成目标语言。
 - **模型出错时依次换用其他模型，顺序可以自己排**（许愿墙 132、许愿墙 120）：以前第一个备用模型也出错时，Voxt 就放弃，直接插入识别出的文字；现在会沿着列表一直换，直到有模型回应。打开这个开关后，语言模型页会按尝试顺序列出模型，可以拖动模型换位置，也可以用每行的上移、下移按钮。

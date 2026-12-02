@@ -458,3 +458,56 @@ func TestSessionDemoActionCoverage(t *testing.T) {
 		}
 	}
 }
+
+// TestAnswerCardShowsScrollThumb: a body longer than the card shows a
+// thumb with the pointer away from it, which moves as the body scrolls.
+// MyGo draws its scroll bar only under the pointer, so a long translation
+// looked cut off (#4930).
+func TestAnswerCardShowsScrollThumb(t *testing.T) {
+	host, err := loadMeetingDemoHost("testdata/meeting")
+	if err != nil {
+		t.Fatal(err)
+	}
+	selectMeetingDemoFixture(t, host, "en/overlay-translate-card-long")
+	block := &host.sessionState.Card.Blocks[0]
+	block.Text = strings.Repeat(block.Text+"\n", 20)
+	tester := newSessionDemoActionTester(t, host)
+	tester.Move(1, 1) // off the card: MyGo's own bar hides
+	frames(tester)
+	top := slices.Clone(tester.Image().Pix)
+	bounds := tester.Image().Bounds()
+	tester.Scroll(float32(bounds.Dx())/2, float32(bounds.Dy())/2, 0, -400)
+	tester.Move(1, 1)
+	frames(tester)
+	scrolled := tester.Image().Pix
+	// The columns the scroll changed, from the right: the thumb is a narrow
+	// band right of the text, apart from it.
+	stride, width := tester.Image().Stride, bounds.Dx()
+	changed := func(x int) bool {
+		for y := range bounds.Dy() {
+			at := y*stride + x*4
+			if !slices.Equal(top[at:at+4], scrolled[at:at+4]) {
+				return true
+			}
+		}
+		return false
+	}
+	right := width - 1
+	for right >= 0 && !changed(right) {
+		right--
+	}
+	if right < 0 {
+		t.Fatal("the scroll changed nothing: the body did not scroll")
+	}
+	left := right
+	for left > 0 && changed(left-1) {
+		left--
+	}
+	gap := 0
+	for x := left - 1; x >= 0 && !changed(x); x-- {
+		gap++
+	}
+	if band := right - left + 1; band > 16 || gap < 3 {
+		t.Fatalf("no thumb right of the text: the rightmost changed band is %dpx wide, %dpx from the next", band, gap)
+	}
+}
