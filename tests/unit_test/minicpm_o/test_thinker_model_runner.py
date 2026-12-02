@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import logging
 import math
 import wave
 from pathlib import Path
@@ -840,6 +841,7 @@ def test_the_thinker_stage_sizes_its_context_and_pool_for_the_draft_reserve(
 )
 def test_the_thinker_decodes_a_draft_synchronously_on_xpu(
     monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
     algorithm: str | None,
     is_xpu: bool,
     expected_async_decode: bool,
@@ -885,13 +887,19 @@ def test_the_thinker_decodes_a_draft_synchronously_on_xpu(
             "speculative_draft_model_path": "draft",
         }
     )
-    with pytest.raises(ServerArgsBuilt):
+    with (
+        caplog.at_level(logging.INFO, logger=stages_module.__name__),
+        pytest.raises(ServerArgsBuilt),
+    ):
         stages_module.create_sglang_thinker_executor_from_config(
             "dummy",
             enable_async_decode=True,
             server_args_overrides=server_args_overrides,
         )
     assert scheduler_kwargs[-1]["enable_async_decode"] is expected_async_decode
+    assert (
+        "decodes its draft synchronously" in caplog.text
+    ) is not expected_async_decode
 
 
 @pytest.mark.parametrize(
