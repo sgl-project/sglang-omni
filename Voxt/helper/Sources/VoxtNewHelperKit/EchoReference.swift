@@ -90,13 +90,15 @@ public final class EchoReference: @unchecked Sendable {
 }
 
 /// Runs a microphone recording's frames through an echo canceller, 10 ms
-/// at a time, each block after the reference from leadMs before it, the
-/// reference read on from where the last frame's ended (as EchoReference
-/// writes it). The reference must come before its echo (AEC3 finds a
-/// later echo, not an earlier one); the tracks are aligned to within the
-/// speakers-to-microphone lag (1.7 ms on a MacBook Pro), which a device's
-/// latency reported a little high would undo, so the reference leads by a
-/// margin and AEC3 finds the rest of the delay itself.
+/// at a time, each block after the reference from leadMs later than it,
+/// the reference read on from where the last frame's ended (as
+/// EchoReference writes it). The canceller must have the sound before its
+/// echo (AEC3 finds an echo later than its reference, not an earlier one):
+/// the tracks are aligned to within the speakers-to-microphone lag (1.7 ms
+/// on a MacBook Pro), which a device's latency reported a little high
+/// would undo, so each block goes with the system's sound from leadMs
+/// ahead of it, and AEC3 finds the rest of the delay itself. That sound is
+/// there already: capture.system has it before the speakers play it.
 public struct EchoFeed {
     public static let leadMs = 20.0
 
@@ -114,7 +116,7 @@ public struct EchoFeed {
         let block = sampleRate / 100
         let count = pcm.count / 2
         let blocks = (count + block - 1) / block
-        let start = EchoReference.follow(next, EchoReference.index(hostMs - Self.leadMs, sampleRate), sampleRate)
+        let start = EchoReference.follow(next, EchoReference.index(hostMs + Self.leadMs, sampleRate), sampleRate)
         guard count > 0, var ref = reference.read(from: start, count: blocks * block, sampleRate: sampleRate) else {
             next = nil
             return nil

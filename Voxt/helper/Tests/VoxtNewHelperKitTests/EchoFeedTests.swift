@@ -3,8 +3,9 @@ import VoxtNewHelperKit
 import XCTest
 
 final class EchoFeedTests: XCTestCase {
-    /// The canceller gets the system's sound from leadMs before each block,
-    /// sample for sample, although every buffer's and frame's time stamp is
+    /// The canceller gets the system's sound from leadMs after each block
+    /// (ahead of its echo: a reference later than its echo, 18 ms on a Mac,
+    /// left the echo at -30 dB against -59 dB), sample for sample, although every buffer's and frame's time stamp is
     /// off by up to half a millisecond (a reference missing or doubling a
     /// few samples every 10 ms is one AEC3 cannot follow: on a Mac, 26% of
     /// the microphone's energy echo became 10%, against 0.8% offline). A
@@ -25,7 +26,7 @@ final class EchoFeedTests: XCTestCase {
         var got: [Float] = []
         func micFrame(_ f: Int, shiftMs: Double = 0) {
             let pcm = Data(count: 2 * 10 * block) // 100 ms
-            let out = feed.cancel(pcm, hostMs: 1000 + shiftMs + EchoFeed.leadMs + Double(f) * 100 + jitter[f % jitter.count], sampleRate: rate,
+            let out = feed.cancel(pcm, hostMs: 1000 + shiftMs - EchoFeed.leadMs + Double(f) * 100 + jitter[f % jitter.count], sampleRate: rate,
                                   reference: ref) { r, _ in got.append(contentsOf: UnsafeBufferPointer(start: r, count: block)) }
             XCTAssertNotNil(out)
         }
