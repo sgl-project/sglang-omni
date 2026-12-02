@@ -1,10 +1,4 @@
-// Holds a reply's audio until a renderer shows the reply's first frame of a plugin output port that follows replies
-// (params.follows_replies), so the voice never leads the picture, or until the port's params.reply_media_wait_ms passes
-// without one. An interrupted reply drops its held audio with its frames, by response id.
-// No DOM, no audio: app.js hands it the playback worklet's postMessage; the Node tests drive its timers with a mock clock.
-
 export class ReplyMediaGate {
-  // post(message, transfer): the playback worklet's postMessage.
   constructor({ post }) {
     this.post = post;
     this.isGating = false;
@@ -13,16 +7,12 @@ export class ReplyMediaGate {
     this.clear();
   }
 
-  // Forgets every open reply and drops its held audio, as a hang-up or a local interrupt stops all playback.
   clear() {
     for (const reply of this.replies.values()) clearTimeout(reply.timer);
-    // responseId -> { isShown, timer, samples, isEnded }, from the reply's response.created to its end.
     this.replies = new Map();
     this.latestReply = null;
   }
 
-  // The plugin output ports session.updated advertised; draws(format) says whether the page renders a format. With several
-  // such ports a reply waits for the longest of their waits.
   follow(ports, draws) {
     const waits = ports.filter((port) => port.params.follows_replies && draws(port.format)).map((port) => port.params.reply_media_wait_ms);
     this.isGating = waits.length > 0;
@@ -34,7 +24,7 @@ export class ReplyMediaGate {
     this.latestReply = responseId;
   }
 
-  // The wait runs on a timer from the reply's first audio, not on animation frames, which a hidden page does not get.
+  // Note (Junnan Li): The wait runs on a timer because a hidden page gets no animation frames.
   audio(samples, responseId) {
     const reply = this.replies.get(responseId);
     if (reply && !reply.isShown) {
@@ -43,8 +33,6 @@ export class ReplyMediaGate {
     } else this.post({ type: "push", samples, responseId }, [samples.buffer]);
   }
 
-  // The reply ended: a cancelled one stops with its held audio, a completed one plays out once released; one that holds no
-  // audio has nothing to wait for.
   end(responseId, status) {
     const reply = this.replies.get(responseId);
     if (status === "cancelled") {
@@ -58,7 +46,6 @@ export class ReplyMediaGate {
     }
   }
 
-  // A renderer showed the reply's first frame, or the reply's wait passed.
   shown(responseId) {
     const reply = this.replies.get(responseId);
     if (!reply || reply.isShown) return;
@@ -68,7 +55,7 @@ export class ReplyMediaGate {
     reply.samples = [];
     if (reply.isEnded) {
       this.replies.delete(responseId);
-      // A newer reply has opened the playback since; flushing now would close that reply's.
+      // Note (Junnan Li): A newer reply has opened the playback since, and flushing now would close it.
       if (this.latestReply === responseId) this.post({ type: "flush", responseId });
     }
   }
