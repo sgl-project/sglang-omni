@@ -235,8 +235,8 @@ def test_masked_candidates_never_become_hypotheses(max_new_tokens: int) -> None:
         ), seed
 
 
-def test_diversity_rate_reorders_candidates_but_returns_raw_logprobs() -> None:
-    """rate * (rank_within_parent % beam_width) only ranks candidates; the cumulative log-probs stay raw."""
+def test_diversity_rate_ranks_by_parent_beam_index_and_returns_raw_logprobs() -> None:
+    """Diversity ranks a candidate by its parent beam's index; a bonus by rank within the parent picked other survivors. The cumulative log-probs stay raw."""
     candidate_logprobs = torch.tensor(
         [[-0.10, -0.20, -3.0, -4.0], [-0.15, -0.25, -3.0, -4.0]]
     )
@@ -260,9 +260,9 @@ def test_diversity_rate_reorders_candidates_but_returns_raw_logprobs() -> None:
     )
 
     assert without_bonus.next_tokens.tolist() == [10, 20]
-    assert with_bonus.next_tokens.tolist() == [11, 21]
-    assert with_bonus.parent_idx.tolist() == [0, 1]
-    assert with_bonus.new_cum_logprobs.tolist() == pytest.approx([-0.20, -0.25])
+    assert with_bonus.next_tokens.tolist() == [20, 21]
+    assert with_bonus.parent_idx.tolist() == [1, 1]
+    assert with_bonus.new_cum_logprobs.tolist() == pytest.approx([-0.15, -0.25])
 
 
 def test_only_stops_in_the_top_beam_width_ranks_finish() -> None:

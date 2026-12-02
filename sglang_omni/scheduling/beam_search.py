@@ -41,22 +41,21 @@ def rank_beam_candidates(
     cumulative_logprobs: torch.Tensor,
     candidate_logprobs: torch.Tensor,
     candidate_token_ids: torch.Tensor,
-    beam_width: int,
     diversity_rate: float,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Rank the frontier's candidates and keep the best 2 * beam_width.
 
-    candidate_logprobs and candidate_token_ids hold each frontier row's top 2 * beam_width tokens, best first. The ranking adds diversity_rate * (rank within parent % beam_width); the returned cumulative log-probs do not.
+    candidate_logprobs and candidate_token_ids hold each frontier row's top 2 * beam_width tokens, best first. The ranking adds diversity_rate * the index of the candidate's parent row, which is the parent beam's rank since frontier rows follow the previous step's ranking; the returned cumulative log-probs do not.
 
     Returns:
         Token ids, parent rows, and raw cumulative log-probs, in ranking order.
     """
     candidates_per_row = candidate_logprobs.shape[1]
-    rank_within_parent = torch.arange(
-        candidates_per_row, device=candidate_logprobs.device
+    frontier_row_indices = torch.arange(
+        cumulative_logprobs.shape[0], device=candidate_logprobs.device
     )
     cumulative = cumulative_logprobs[:, None] + candidate_logprobs
-    ranking_scores = cumulative + diversity_rate * (rank_within_parent % beam_width)
+    ranking_scores = cumulative + diversity_rate * frontier_row_indices[:, None]
     order = ranking_scores.reshape(-1).topk(candidates_per_row).indices
     return (
         candidate_token_ids.reshape(-1)[order],
@@ -81,7 +80,6 @@ def select_beam_candidates(
         cumulative_logprobs,
         candidate_logprobs,
         candidate_token_ids,
-        beam_width,
         diversity_rate,
     )
     is_allowed = cumulative > -math.inf
@@ -129,7 +127,6 @@ def select_final_beam_candidates(
         cumulative_logprobs,
         candidate_logprobs,
         candidate_token_ids,
-        beam_width,
         diversity_rate,
     )
     return FinalSelect(
