@@ -119,10 +119,6 @@ func finalizeTrack(ctx context.Context, cfg Config, dir string, src Source, diar
 		}
 		return nil, err
 	}
-	speech, err := speechRegions(ctx, pcm, rate, cfg.VAD)
-	if err != nil {
-		return nil, err
-	}
 	total := len(pcm) / 2
 	if total == 0 {
 		return nil, nil
@@ -131,6 +127,14 @@ func finalizeTrack(ctx context.Context, cfg Config, dir string, src Source, diar
 	chunkP.Rate = rate
 	if cfg.ASR != nil {
 		ta, err := cfg.ASR(ctx, src)
+		if err != nil {
+			return nil, err
+		}
+		vadModel := cfg.VAD
+		if vadModel == nil {
+			vadModel = ta.VADModel
+		}
+		speech, err := speechRegions(ctx, pcm, rate, vadModel)
 		if err != nil {
 			return nil, err
 		}
@@ -409,9 +413,11 @@ func speechRegions(ctx context.Context, pcm []byte, rate int, model vad.Model) (
 	if rate <= 0 {
 		rate = asr.SampleRate
 	}
-	if model != nil {
+	samples := len(pcm) / 2
+	win := int(vadWindowBatch.Seconds() * float64(rate))
+	if model != nil && samples <= win {
 		segs, err := model.Speech(ctx, pcm, rate)
-		if err == nil && len(segs) > 0 {
+		if err == nil {
 			return segs, nil
 		}
 	}
@@ -427,13 +433,17 @@ func batchedSpeechRegions(ctx context.Context, pcm []byte, rate int, model vad.M
 		end := min(start+win, samples)
 		chunk := pcm[start*2 : end*2]
 		var part vad.Analysis
+		usedModel := false
 		if model != nil {
-			if segs, err := model.Speech(ctx, chunk, rate); err == nil && len(segs) > 0 {
-				energy := vad.Analyze(chunk, rate, vad.Defaults())
-				part = vad.FromSegments(segs, end-start, energy)
+			if segs, err := model.Speech(ctx, chunk, rate); err == nil {
+				usedModel = true
+				if len(segs) > 0 {
+					energy := vad.Analyze(chunk, rate, vad.Defaults())
+					part = vad.FromSegments(segs, end-start, energy)
+				}
 			}
 		}
-		if len(part.Segments) == 0 {
+		if !usedModel {
 			part = vad.Analyze(chunk, rate, vad.Defaults())
 		}
 		for i := range part.Segments {

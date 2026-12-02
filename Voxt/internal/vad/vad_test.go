@@ -554,3 +554,46 @@ func TestGateHear(t *testing.T) {
 		t.Errorf("open %v heard %v dropped %v", g.Open(), g.Heard(), dur(g.Dropped()/2))
 	}
 }
+
+// TestStationaryApplianceNoiseAndQuietSpeech replays #4683 on the energy VAD:
+// stationary appliance noise above InitFloorDB + OnsetDB (-40 dBFS) does not
+// stay stuck as ongoing speech, while quiet human speech remains detectable.
+func TestStationaryApplianceNoiseAndQuietSpeech(t *testing.T) {
+	acNoise := noiseSpec{name: "ac -35 dBFS", whiteDB: -38, humDB: -38}
+	white35 := noiseSpec{name: "white -35 dBFS", whiteDB: -35}
+	for k, ns := range []noiseSpec{acNoise, white35} {
+		pcm := toPCM(ns.noise(sec(4), uint64(60+k)))
+		a := Analyze(pcm, rate, Params{})
+		if a.Speech {
+			t.Errorf("%s: Analyze reported speech %v (floor %.1f dBFS)", ns.name, a.Segments, a.FloorDB)
+		}
+		d := NewDetector(rate, Params{})
+		d.Write(pcm)
+		if d.Speaking() {
+			t.Errorf("%s: Detector stayed speaking after 4 s (floor %.1f dBFS)", ns.name, d.FloorDB())
+		}
+	}
+
+	// Speech followed by louder stationary appliance noise stops looking like speech.
+	s := loadSample(t)
+	bg := acNoise.noise(sec(4), 70)
+	afterSpeech := append(samplesPCM(s[:sec(2)]), toPCM(bg)...)
+	d := NewDetector(rate, Params{})
+	d.Write(afterSpeech)
+	if !d.Heard() || d.Speaking() {
+		t.Errorf("speech then AC noise: heard %v speaking %v (floor %.1f dBFS)", d.Heard(), d.Speaking(), d.FloorDB())
+	}
+
+	// Quiet human speech (-20 dB and -26 dB) stays recognizable.
+	for _, attenDB := range []float64{-20, -26} {
+		scale := math.Pow(10, attenDB/20)
+		quietSpeech := make([]float64, len(s))
+		for i, v := range s {
+			quietSpeech[i] = float64(v) * scale
+		}
+		a := Analyze(toPCM(quietSpeech), rate, Params{})
+		if !a.Speech || len(a.Segments) == 0 {
+			t.Errorf("quiet speech %+.0f dB: lost by Analyze (floor %.1f, peak %.1f)", attenDB, a.FloorDB, a.PeakDB)
+		}
+	}
+}
