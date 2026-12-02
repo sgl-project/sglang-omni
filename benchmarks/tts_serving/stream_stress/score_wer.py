@@ -20,9 +20,7 @@ from benchmarks.tasks.asr import (
     QWEN3_ASR_MODEL_PATH,
 )
 from benchmarks.tasks.tts import run_seedtts_transcribe
-
-# Note (Jiaxin Deng): a request's language is whatever its model accepts, e.g. English for Qwen3-TTS, so both spellings map to the scorer's code.
-SCORED_LANGUAGES = {"en": "en", "english": "en", "zh": "zh", "chinese": "zh"}
+from benchmarks.tts_serving.stream_stress.config_parser import LANGUAGE_CODES
 
 
 @dataclass(kw_only=True)
@@ -94,13 +92,13 @@ def split_by_language(audio_dir: Path, default_language: str) -> dict[str, Path]
             language = default_language
         else:
             pass
-        if language not in SCORED_LANGUAGES:
+        if language not in LANGUAGE_CODES:
             raise ValueError(
                 f"request {entry['sample_id']} has language {language!r}; "
-                f"only {', '.join(SCORED_LANGUAGES)} can be scored"
+                f"only {', '.join(LANGUAGE_CODES)} can be scored"
             )
         else:
-            entries_by_language.setdefault(SCORED_LANGUAGES[language], []).append(entry)
+            entries_by_language.setdefault(LANGUAGE_CODES[language], []).append(entry)
         if entry["wav_path"] is not None:
             # Note (Jiaxin Deng): the wav sits beside the manifest, so a directory moved to another job or host still scores.
             entry["wav_path"] = str(
