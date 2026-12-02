@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import copy
 import math
+from unittest.mock import Mock
 
 import pytest
 import torch
@@ -253,6 +254,7 @@ def test_fused_streaming_qkv_preserves_attention_and_cache(
     separate.eval()
     fused = copy.deepcopy(separate)
     fused.enable_fused_qkv()
+    fused.to_q.forward = Mock(wraps=fused.to_q.forward)
     assert fused.state_dict().keys() == separate.state_dict().keys()
     prompt = torch.randn(batch_rows, 7, 64)
     chunk = torch.randn(batch_rows, 5, 64)
@@ -260,6 +262,7 @@ def test_fused_streaming_qkv_preserves_attention_and_cache(
     with torch.inference_mode():
         expected_prompt, separate_state = separate(prompt, None, state=AttentionState())
         actual_prompt, fused_state = fused(prompt, None, state=AttentionState())
+        fused.to_q.forward.assert_not_called()
         torch.testing.assert_close(actual_prompt, expected_prompt)
         assert separate_state is not None and fused_state is not None
         assert separate_state.history is not None and fused_state.history is not None
@@ -277,6 +280,7 @@ def test_fused_streaming_qkv_preserves_attention_and_cache(
         mask[0, :, -2:] = False
         expected, _ = separate(chunk, mask, window=separate_window)
         actual, _ = fused(chunk, mask, window=fused_window)
+        fused.to_q.forward.assert_not_called()
 
     torch.testing.assert_close(actual, expected)
     torch.testing.assert_close(fused_window, separate_window)
