@@ -80,14 +80,14 @@ class S3FD(nn.Module):
         h = x
         features = []
         for block in (
-            ("1_1", "1_2"),
-            ("2_1", "2_2"),
-            ("3_1", "3_2", "3_3"),
-            ("4_1", "4_2", "4_3"),
-            ("5_1", "5_2", "5_3"),
+            (self.conv1_1, self.conv1_2),
+            (self.conv2_1, self.conv2_2),
+            (self.conv3_1, self.conv3_2, self.conv3_3),
+            (self.conv4_1, self.conv4_2, self.conv4_3),
+            (self.conv5_1, self.conv5_2, self.conv5_3),
         ):
-            for name in block:
-                h = F.relu(getattr(self, f"conv{name}")(h))
+            for layer in block:
+                h = F.relu(layer(h))
             features.append(h)
             h = F.max_pool2d(h, 2, 2)
         h = F.relu(self.fc7(F.relu(self.fc6(h))))

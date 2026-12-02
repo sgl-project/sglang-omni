@@ -123,33 +123,23 @@ class CSPNeXt(nn.Module):
         self.stem = nn.Sequential(
             ConvModule(3, 32, 3, stride=2), ConvModule(32, 32, 3), ConvModule(32, 64, 3)
         )
-        for index, (
-            in_channels,
-            out_channels,
-            num_blocks,
-            add_identity,
-            use_spp,
-        ) in enumerate(
-            (
-                (64, 128, 3, True, False),
-                (128, 256, 6, True, False),
-                (256, 512, 6, True, False),
-                (512, 1024, 3, False, True),
-            )
-        ):
-            layers = [ConvModule(in_channels, out_channels, 3, stride=2)]
-            if use_spp:
-                layers.append(SPPBottleneck(out_channels))
-            else:
-                pass
-            layers.append(CSPLayer(out_channels, num_blocks, add_identity))
-            self.add_module(f"stage{index + 1}", nn.Sequential(*layers))
+        self.stage1 = nn.Sequential(
+            ConvModule(64, 128, 3, stride=2), CSPLayer(128, 3, True)
+        )
+        self.stage2 = nn.Sequential(
+            ConvModule(128, 256, 3, stride=2), CSPLayer(256, 6, True)
+        )
+        self.stage3 = nn.Sequential(
+            ConvModule(256, 512, 3, stride=2), CSPLayer(512, 6, True)
+        )
+        self.stage4 = nn.Sequential(
+            ConvModule(512, 1024, 3, stride=2),
+            SPPBottleneck(1024),
+            CSPLayer(1024, 3, False),
+        )
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        x = self.stem(x)
-        for index in range(1, 5):
-            x = getattr(self, f"stage{index}")(x)
-        return x
+        return self.stage4(self.stage3(self.stage2(self.stage1(self.stem(x)))))
 
 
 class ScaleNorm(nn.Module):
