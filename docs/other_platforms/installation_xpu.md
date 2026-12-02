@@ -983,14 +983,14 @@ in a graph.
 
 ### Ming-3.0-audio-tiny (transcription, audio chat and speech, two XPUs)
 
-The two-device layout of the [Ming-3.0-audio cookbook](../cookbook/ming3_audio.md) resolves unchanged: audio encoder on GPU 0, thinker tensor-parallel across both cards, speech decoder on GPU 1. `ZE_AFFINITY_MASK` must expose both cards. Lower the thinker's memory fraction to 0.80, because at the default the first request runs out of device memory on a 24 GB card.
+The two-device layout of the [Ming-3.0-audio cookbook](../cookbook/ming3_audio.md) resolves unchanged: audio encoder on GPU 0, thinker tensor-parallel across both cards, speech decoder on GPU 1. Lower the thinker's memory fraction to 0.80, because at the default the first request runs out of device memory on a 24 GB card.
 
 Ming-3.0-audio-flash is untested on XPU: its 238.8 GiB thinker needs more device memory than the cards this was measured on hold.
 
 **Launch**
 
 ```bash
-ZE_AFFINITY_MASK=0,1 sgl-omni serve \
+sgl-omni serve \
   --model-path inclusionAI/Ming-3.0-audio-tiny \
   --thinker.tp_size 2 \
   --thinker.engine.mem_fraction_static 0.80 \
