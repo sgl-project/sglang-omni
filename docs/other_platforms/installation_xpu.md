@@ -1068,6 +1068,7 @@ without its draft, add `--asr.engine.disable_speculative_decoding true` or
 | Qwen3-ASR-0.6B | DFlash | opt-in | 0.89-1.02x requests/s at 1 concurrent, 0.97-1.00x at 8, 0.65-0.75x at 32 and 64 |
 | Fun-ASR-Nano | DFlash | opt-in | 1.34-1.36x requests/s at 1 concurrent, 0.99-1.05x at 8, 0.65-0.80x at 32 and 64 |
 | MOSS-Transcribe-Diarize | DFlash | opt-in | 1.49-1.51x requests/s at 1 concurrent, 0.74-0.75x at 8, 0.43-0.51x at 32 and 64 |
+| MOSS-Transcribe-Diarize, `-dflash2` draft | DFlash | opt-in | 1.39-1.50x requests/s at 1 concurrent, 0.76-0.77x at 8, 0.53-0.55x at 32; WER unchanged |
 | MiniCPM-o 4.5 thinker | DSpark | opt-in | 1.60-1.67x tokens/s at 1 concurrent, 1.08x at 4, 0.45-0.47x at 16 |
 
 The small-target drafts lose under load because the B60 becomes compute-bound: every request
@@ -1085,17 +1086,20 @@ Under a draft on XPU:
 
 - The draft decodes synchronously. Speculative overlap, the default on CUDA, served Qwen3-ASR-1.7B
   12% slower at 32 concurrent requests on B60.
-- DFlash, EAGLE-family, STANDALONE and NGRAM drafts verify greedily on XPU, so a request that
-  samples (`temperature` above 0 with `top_k` other than 1) under one of them returns HTTP 400
-  naming `temperature` rather than decoding greedily. Serve without the draft to sample. DSpark
-  samples as on CUDA.
+- DFlash drafts without a candidate selector, and EAGLE-family, STANDALONE and NGRAM drafts,
+  verify greedily on XPU, so a request that samples (`temperature` above 0 with `top_k` other
+  than 1) under one of them returns HTTP 400 naming `temperature` rather than decoding greedily.
+  Serve without the draft to sample. DSpark drafts, and DFlash drafts with a candidate selector
+  such as MOSS-Transcribe-Diarize's `-dflash2`, sample as on CUDA.
 - `repetition_penalty` is applied in the DFlash verify, as on CUDA.
 
-The table lists every draft run on XPU. Whisper's STANDALONE draft is refused there, and
-Ming-3.0-ASR-Tiny's DSpark draft does not fit a 24 GB card beside the model. The other registered
-drafts, the Qwen3-Omni thinker's DFlash and EAGLE3 drafts, the MiniCPM-o talker's DSpark draft and
-the NEXTN drafts, have not been run on XPU; the Qwen3-Omni thinker in request mode and the
-MiniCPM-o talker still request speculative overlap under a draft and stop at startup with
+The table lists every draft run on XPU. Two drafts are refused there: Whisper's STANDALONE draft
+and ARK-ASR-3B's DFlash draft, which still requires CUDA. Ming-3.0-ASR-Tiny's DSpark draft does
+not fit a 24 GB card beside the model. The other registered drafts have not been run on XPU: the
+Qwen3-Omni thinker's DFlash and EAGLE3 drafts, the MiniCPM-o talker's DSpark draft,
+Ming-3.0-audio-flash's DFlash draft, the older `yuekai/cosyvoice3_llm_dspark` Fun-CosyVoice3
+draft and the NEXTN drafts. The Qwen3-Omni thinker in request mode and the MiniCPM-o talker
+still request speculative overlap under a draft and stop at startup with
 `Speculative async decode requires CUDA`.
 
 Health check for any of the above: `curl http://localhost:8000/v1/models`.
