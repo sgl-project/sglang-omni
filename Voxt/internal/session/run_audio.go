@@ -73,12 +73,11 @@ func (r *run) onAudio(ev AudioEvent) {
 	switch {
 	case ev.PCM != nil:
 		r.pcm.append(ev.PCM.Data)
+		r.noteStart(ev.PCM.Data)
 	case ev.Started != nil:
-		st, at := ev.Started, r.now()
-		r.m.update(r, func(s *Snapshot) {
-			s.HeardAt, s.Device, s.FellBack = at, st.DeviceName, st.FellBack
-			s.Waiting = r.waitOf(s)
-		})
+		st := ev.Started
+		r.m.update(r, func(s *Snapshot) { s.Device, s.FellBack = st.DeviceName, st.FellBack })
+		r.noteStarted()
 		if st.FellBack {
 			r.logf("warning", "recording from %s: %s", st.DeviceName, st.FallbackReason)
 		}

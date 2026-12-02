@@ -19,6 +19,9 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
 
+// fakeFrame is the length of one of the fake microphone's frames.
+const fakeFrame = 100 * time.Millisecond
+
 // frame is 100 ms of a 16 kHz recording of a voice (a 220 Hz tone at
 // -20 dBFS, which the voice activity detection takes for speech);
 // quietFrame 100 ms of a quiet room.
@@ -55,6 +58,12 @@ type fakeAudio struct {
 	voice []byte
 	// startWait: the microphone gives its first audio this late.
 	startWait time.Duration
+	// silentLead: the first frames are digital silence, as a Bluetooth
+	// headset's while it changes to its call mode.
+	silentLead int
+	// soundFirst: that many frames of sound come before silentLead's
+	// silence (the headset's buffer from before the change).
+	soundFirst int
 	// file plays a fixed recording instead of the tone: its bytes go out
 	// in 100 ms frames (the last one may be short), drained closes once
 	// the last frame was delivered, and the recording then waits for
@@ -158,6 +167,9 @@ func (f *fakeAudio) Record(ctx context.Context, id string, p proto.CaptureParams
 			}
 			if f.quiet || f.speaks != nil && !f.speaks(n) {
 				data = quietFrame
+			}
+			if n >= f.soundFirst && n < f.soundFirst+f.silentLead {
+				data = make([]byte, len(frame))
 			}
 			f.firstPCMOnce.Do(func() { close(f.firstPCM) })
 			fn(AudioEvent{PCM: &proto.PCMParams{Job: id, Seq: n, Data: data}})
