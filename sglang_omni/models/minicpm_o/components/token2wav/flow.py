@@ -51,6 +51,131 @@ from sglang_omni.models.minicpm_o.components.token2wav.packed_dit_cuda_graph imp
 ESTIMATOR_GUIDANCE_AXIS = 2
 
 
+def pack_conformer_attention_cache(
+    stream_attention: torch.Tensor,
+    prompt_frames: int | None,
+    tail_frames: int,
+) -> torch.Tensor:
+    if (
+        prompt_frames is None
+        or stream_attention.shape[3] <= prompt_frames + tail_frames
+    ):
+        return stream_attention.clone()
+    elif tail_frames > 0:
+        return torch.cat(
+            (
+                stream_attention[:, :, :, :prompt_frames, :],
+                stream_attention[:, :, :, -tail_frames:, :],
+            ),
+            dim=3,
+        )
+    else:
+        return stream_attention[:, :, :, :prompt_frames, :].clone()
+
+
+def extract_estimator_attention_cache(
+    attention_window: torch.Tensor,
+    *,
+    row: int,
+    window_streams: int,
+    frame_count: int,
+    history_count: int,
+    padded_frames: int,
+    prompt_frames: int | None,
+    tail_frames: int,
+) -> torch.Tensor:
+    total_frames = frame_count + history_count
+    if prompt_frames is None or total_frames <= prompt_frames + tail_frames:
+        attention_cache = attention_window.new_empty(
+            attention_window.shape[0],
+            attention_window.shape[1],
+            2,
+            attention_window.shape[3],
+            total_frames,
+            attention_window.shape[5],
+        )
+        for guidance_row, window_row in enumerate((row, window_streams + row)):
+            attention_cache[:, :, guidance_row, :, :frame_count] = attention_window[
+                :, :, window_row, :, :frame_count
+            ]
+            attention_cache[:, :, guidance_row, :, frame_count:] = attention_window[
+                :,
+                :,
+                window_row,
+                :,
+                padded_frames : padded_frames + history_count,
+            ]
+        return attention_cache
+    else:
+        kept_frames = prompt_frames + tail_frames
+        attention_cache = attention_window.new_empty(
+            attention_window.shape[0],
+            attention_window.shape[1],
+            2,
+            attention_window.shape[3],
+            kept_frames,
+            attention_window.shape[5],
+        )
+        head_from_new = min(prompt_frames, frame_count)
+        head_from_history = prompt_frames - head_from_new
+        for guidance_row, window_row in enumerate((row, window_streams + row)):
+            if head_from_new > 0:
+                attention_cache[:, :, guidance_row, :, :head_from_new] = (
+                    attention_window[:, :, window_row, :, :head_from_new]
+                )
+            else:
+                pass
+            if head_from_history > 0:
+                attention_cache[
+                    :, :, guidance_row, :, head_from_new:prompt_frames
+                ] = attention_window[
+                    :,
+                    :,
+                    window_row,
+                    :,
+                    padded_frames : padded_frames + head_from_history,
+                ]
+            else:
+                pass
+            if tail_frames <= 0:
+                pass
+            elif history_count >= tail_frames:
+                attention_cache[:, :, guidance_row, :, prompt_frames:] = (
+                    attention_window[
+                        :,
+                        :,
+                        window_row,
+                        :,
+                        padded_frames + history_count - tail_frames : padded_frames
+                        + history_count,
+                    ]
+                )
+            else:
+                tail_from_new = tail_frames - history_count
+                attention_cache[
+                    :,
+                    :,
+                    guidance_row,
+                    :,
+                    prompt_frames : prompt_frames + tail_from_new,
+                ] = attention_window[
+                    :, :, window_row, :, frame_count - tail_from_new : frame_count
+                ]
+                if history_count > 0:
+                    attention_cache[
+                        :, :, guidance_row, :, prompt_frames + tail_from_new :
+                    ] = attention_window[
+                        :,
+                        :,
+                        window_row,
+                        :,
+                        padded_frames : padded_frames + history_count,
+                    ]
+                else:
+                    pass
+        return attention_cache
+
+
 @dataclass(frozen=True, kw_only=True)
 class RaggedLayout:
     """Each row's real new frames and history frames, right-padded to padded_frames and padded_history."""
@@ -474,7 +599,7 @@ class CausalConditionalCFM(torch.nn.Module):
         convolution_cache: torch.Tensor,
         layout: RaggedLayout,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Return copies of the mel and the next convolution caches of a graph whose attention window holds the histories.
+        """Return a copy of the mel and the graph's next convolution cache for a window holding the histories.
 
         Inputs and layout cover the graph's padded rows.
         """
@@ -489,7 +614,7 @@ class CausalConditionalCFM(torch.nn.Module):
             torch.tensor(layout.frame_counts, device=mu.device).repeat(2)
         )
         graph.graph.replay()
-        return graph.mel.clone(), graph.next_convolution_cache.clone()
+        return graph.mel.clone(), graph.next_convolution_cache
 
     @torch.inference_mode()
     def forward_chunk(
@@ -733,6 +858,90 @@ class CausalMaskedDiffWithXvec(torch.nn.Module):
             "estimator_attention_cache": estimator_attention_cache,
         }
 
+    def encode_chunks(
+        self,
+        token_ids: list[torch.Tensor],
+        caches: list[dict[str, torch.Tensor]],
+        is_last_chunk: list[bool],
+        *,
+        prompt_mel_frames: list[int] | None = None,
+        tail_frames: int = 0,
+    ) -> tuple[list[torch.Tensor], list[tuple[torch.Tensor, torch.Tensor]]]:
+        """Encode one streaming chunk of every stream in a single Conformer pass."""
+        token_counts = [stream_tokens.shape[1] for stream_tokens in token_ids]
+        encoder_frame_counts = [
+            count if last else count - self.pre_lookahead_len
+            for count, last in zip(token_counts, is_last_chunk, strict=True)
+        ]
+        stride = self.encoder.up_layer.stride
+        conformer_state, encoder_layout = ConformerState.from_packed_batch(
+            [cache["conformer_convolution_cache"] for cache in caches],
+            [cache["conformer_attention_cache"] for cache in caches],
+            frame_counts=encoder_frame_counts,
+            num_blocks=len(self.encoder.encoders),
+            stride=stride,
+        )
+        if len(set(token_counts)) == 1 and len(set(is_last_chunk)) == 1:
+            padded_tokens = torch.cat(token_ids, dim=0)
+        else:
+            padded_width = max(encoder_frame_counts) + self.pre_lookahead_len
+            padded_tokens = token_ids[0].new_zeros((len(token_ids), padded_width))
+            for row, (stream_tokens, token_count) in enumerate(
+                zip(token_ids, token_counts, strict=True)
+            ):
+                padded_tokens[row, :token_count] = stream_tokens[0]
+        hidden_states, next_conformer_state = self.encoder.forward_chunks(
+            xs=self.input_embedding(padded_tokens),
+            token_counts=token_counts,
+            is_last_chunk=is_last_chunk,
+            state=conformer_state,
+            layout=encoder_layout,
+        )
+        hidden_states = self.encoder_proj(hidden_states)
+        if encoder_layout is None:
+            group_convolution, group_attention = next_conformer_state.to_packed(stride)
+            conformer_caches = [
+                (
+                    group_convolution[row : row + 1].clone(),
+                    pack_conformer_attention_cache(
+                        group_attention[:, row : row + 1],
+                        None if prompt_mel_frames is None else prompt_mel_frames[row],
+                        tail_frames,
+                    ),
+                )
+                for row in range(len(caches))
+            ]
+        else:
+            raw_conformer_caches = next_conformer_state.to_packed_batch(
+                stride, encoder_layout
+            )
+            if prompt_mel_frames is None:
+                conformer_caches = raw_conformer_caches
+            else:
+                conformer_caches = [
+                    (
+                        convolution_cache,
+                        (
+                            pack_conformer_attention_cache(
+                                attention_cache,
+                                prompt_mel_frames[row],
+                                tail_frames,
+                            )
+                            if attention_cache.shape[3]
+                            > prompt_mel_frames[row] + tail_frames
+                            else attention_cache
+                        ),
+                    )
+                    for row, (convolution_cache, attention_cache) in enumerate(
+                        raw_conformer_caches
+                    )
+                ]
+        hidden_states_by_stream = [
+            hidden_states[row : row + 1, : frame_count * stride]
+            for row, frame_count in enumerate(encoder_frame_counts)
+        ]
+        return hidden_states_by_stream, conformer_caches
+
     @torch.inference_mode()
     def inference_chunks(
         self,
@@ -741,54 +950,29 @@ class CausalMaskedDiffWithXvec(torch.nn.Module):
         caches: list[dict[str, torch.Tensor]],
         is_last_chunk: list[bool],
         n_timesteps: int = 10,
+        *,
+        prompt_mel_frames: list[int] | None = None,
+        tail_frames: int = 0,
     ) -> list[tuple[torch.Tensor, dict[str, torch.Tensor]]]:
         """Decode one streaming chunk of each of several streams with one estimator pass or chunk graph replay.
 
         Pops each stream's estimator attention cache; the returned caches replace it.
         """
+        if prompt_mel_frames is not None and len(prompt_mel_frames) != len(caches):
+            raise ValueError(
+                f"prompt_mel_frames length ({len(prompt_mel_frames)}) must match caches ({len(caches)})"
+            )
+        else:
+            pass
         speaker_embeddings = F.normalize(speaker_embeddings, dim=1)
         speaker_embeddings = self.speaker_embedding_projection(speaker_embeddings)
-        encoder_groups: dict[tuple[int, bool, int], list[int]] = defaultdict(list)
-        for row, (stream_token_ids, cache, stream_is_last_chunk) in enumerate(
-            zip(token_ids, caches, is_last_chunk, strict=True)
-        ):
-            encoder_groups[
-                (
-                    stream_token_ids.shape[1],
-                    stream_is_last_chunk,
-                    cache["conformer_attention_cache"].shape[3],
-                )
-            ].append(row)
-        hidden_states_by_row: dict[int, torch.Tensor] = {}
-        conformer_caches: dict[int, tuple[torch.Tensor, torch.Tensor]] = {}
-        for (_, group_is_last_chunk, _), rows in encoder_groups.items():
-            conformer_state = ConformerState.from_packed(
-                torch.cat([caches[row]["conformer_convolution_cache"] for row in rows]),
-                torch.cat(
-                    [caches[row]["conformer_attention_cache"] for row in rows], dim=1
-                ),
-                len(self.encoder.encoders),
-                self.encoder.up_layer.stride,
-            )
-            hidden_states, conformer_state = self.encoder.forward_chunk(
-                xs=self.input_embedding(torch.cat([token_ids[row] for row in rows])),
-                is_last_chunk=group_is_last_chunk,
-                state=conformer_state,
-            )
-            group_convolution_cache, group_attention_cache = conformer_state.to_packed(
-                self.encoder.up_layer.stride
-            )
-            hidden_states = self.encoder_proj(hidden_states)
-            for position, row in enumerate(rows):
-                hidden_states_by_row[row] = hidden_states[position : position + 1]
-                # note (Junnan Li): Clones keep each stream's caches at their own size and free the group tensors.
-                conformer_caches[row] = (
-                    group_convolution_cache[position : position + 1].clone(),
-                    group_attention_cache[:, position : position + 1].clone(),
-                )
-        hidden_states_by_stream = [
-            hidden_states_by_row[row] for row in range(len(caches))
-        ]
+        hidden_states_by_stream, conformer_caches = self.encode_chunks(
+            token_ids,
+            caches,
+            is_last_chunk,
+            prompt_mel_frames=prompt_mel_frames,
+            tail_frames=tail_frames,
+        )
         frame_counts = [
             hidden_states.shape[1] for hidden_states in hidden_states_by_stream
         ]
@@ -872,10 +1056,13 @@ class CausalMaskedDiffWithXvec(torch.nn.Module):
                 attention_window[
                     :, :, window_row, :, padded_frames : padded_frames + history_count
                 ] = history[:, :, guidance_row]
-                # note (Junnan Li): Masked keys still multiply their values, so padding must be finite.
-                attention_window[
-                    :, :, window_row, :, padded_frames + history_count :
-                ].zero_()
+                if history_count < padded_history:
+                    # note (Junnan Li): Masked keys still multiply their values, so padding must be finite.
+                    attention_window[
+                        :, :, window_row, :, padded_frames + history_count :
+                    ].zero_()
+                else:
+                    pass
         if graph is None:
             predicted_mel, estimator_convolution_cache, attention_window = (
                 self.decoder.forward_chunk(
@@ -901,25 +1088,18 @@ class CausalMaskedDiffWithXvec(torch.nn.Module):
         for row, (frame_count, history_count) in enumerate(
             zip(frame_counts, history_counts, strict=True)
         ):
-            attention_cache = attention_window.new_empty(
-                attention_window.shape[0],
-                attention_window.shape[1],
-                2,
-                attention_window.shape[3],
-                frame_count + history_count,
-                attention_window.shape[5],
+            attention_cache = extract_estimator_attention_cache(
+                attention_window,
+                row=row,
+                window_streams=window_streams,
+                frame_count=frame_count,
+                history_count=history_count,
+                padded_frames=padded_frames,
+                prompt_frames=(
+                    None if prompt_mel_frames is None else prompt_mel_frames[row]
+                ),
+                tail_frames=tail_frames,
             )
-            for guidance_row, window_row in enumerate((row, window_streams + row)):
-                attention_cache[:, :, guidance_row, :, :frame_count] = attention_window[
-                    :, :, window_row, :, :frame_count
-                ]
-                attention_cache[:, :, guidance_row, :, frame_count:] = attention_window[
-                    :,
-                    :,
-                    window_row,
-                    :,
-                    padded_frames : padded_frames + history_count,
-                ]
             results.append(
                 (
                     predicted_mel[row : row + 1, :, :frame_count],

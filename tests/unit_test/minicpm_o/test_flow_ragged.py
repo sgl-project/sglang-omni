@@ -400,3 +400,348 @@ def test_sessions_decoded_together_match_each_session_alone() -> None:
         together.sessions["2"].caches[0]["estimator_attention_cache"].shape[4]
         == PROMPT_TOKENS * UP_RATE + FLOW_CACHE_TAIL_FRAMES
     )
+
+
+def reference_trim_flow_cache(
+    flow_cache: dict[str, torch.Tensor], prompt_frames: int, tail_frames: int
+) -> dict[str, torch.Tensor]:
+    trimmed = dict(flow_cache)
+    max_frames = prompt_frames + tail_frames
+    if trimmed["estimator_attention_cache"].shape[4] > max_frames:
+        if tail_frames > 0:
+            trimmed["estimator_attention_cache"] = torch.cat(
+                [
+                    trimmed["estimator_attention_cache"][:, :, :, :, :prompt_frames],
+                    trimmed["estimator_attention_cache"][:, :, :, :, -tail_frames:],
+                ],
+                dim=4,
+            )
+        else:
+            trimmed["estimator_attention_cache"] = trimmed["estimator_attention_cache"][
+                :, :, :, :, :prompt_frames
+            ].clone()
+    else:
+        pass
+    if trimmed["conformer_attention_cache"].shape[3] > max_frames:
+        if tail_frames > 0:
+            trimmed["conformer_attention_cache"] = torch.cat(
+                [
+                    trimmed["conformer_attention_cache"][:, :, :, :prompt_frames, :],
+                    trimmed["conformer_attention_cache"][:, :, :, -tail_frames:, :],
+                ],
+                dim=3,
+            )
+        else:
+            trimmed["conformer_attention_cache"] = trimmed["conformer_attention_cache"][
+                :, :, :, :prompt_frames, :
+            ].clone()
+    else:
+        pass
+    return trimmed
+
+
+@pytest.mark.parametrize(
+    "device", ["cpu", pytest.param("cuda", marks=pytest.mark.accelerator)]
+)
+@pytest.mark.parametrize(
+    ("prompt_token_counts", "tail_frames", "rounds"),
+    [
+        # Single stream crossing the trim boundary across 5 rounds (below cap -> exact cap -> trimmed -> short last).
+        (
+            (PROMPT_TOKENS,),
+            FLOW_CACHE_TAIL_FRAMES,
+            [
+                ((WINDOW_TOKENS,), [False]),
+                ((WINDOW_TOKENS,), [False]),
+                ((WINDOW_TOKENS,), [False]),
+                ((WINDOW_TOKENS,), [False]),
+                ((12,), [True]),
+            ],
+        ),
+        # Multi-stream equal lengths crossing the trim boundary together.
+        (
+            (PROMPT_TOKENS, PROMPT_TOKENS, PROMPT_TOKENS),
+            FLOW_CACHE_TAIL_FRAMES,
+            [
+                ((WINDOW_TOKENS, WINDOW_TOKENS, WINDOW_TOKENS), [False, False, False]),
+                ((WINDOW_TOKENS, WINDOW_TOKENS, WINDOW_TOKENS), [False, False, False]),
+                ((WINDOW_TOKENS, WINDOW_TOKENS, WINDOW_TOKENS), [False, False, False]),
+                ((WINDOW_TOKENS, WINDOW_TOKENS, WINDOW_TOKENS), [False, True, False]),
+            ],
+        ),
+        # Multi-stream ragged lengths + heterogeneous prompt sizes (both < frame_count and > frame_count) + short tail.
+        (
+            (6, 30, 8, 20),
+            40,
+            [
+                ((28, 14, 28, 19), [False, False, False, False]),
+                ((15, 28, 28, 28), [False, False, False, False]),
+                ((28, 20, 11, 28), [False, False, True, False]),
+                ((12, 28, 28, 9), [True, False, False, True]),
+            ],
+        ),
+    ],
+)
+def test_direct_window_trim_matches_post_trim_cat_bitwise(
+    device: str,
+    prompt_token_counts: tuple[int, ...],
+    tail_frames: int,
+    rounds: list[tuple[tuple[int, ...], list[bool]]],
+) -> None:
+    if device == "cuda":
+        require_cuda()
+    else:
+        pass
+    flow = tiny_flow().to(device)
+    with torch.inference_mode():
+        speakers: list[torch.Tensor] = []
+        initial_caches: list[dict[str, torch.Tensor]] = []
+        prompt_mel_frames: list[int] = []
+        for stream, prompt_tokens in enumerate(prompt_token_counts):
+            speaker = speaker_embedding(stream).to(device)
+            mel = torch.randn(
+                1,
+                prompt_tokens * UP_RATE,
+                MEL_CHANNELS,
+                generator=torch.Generator().manual_seed(stream),
+            ).to(device)
+            cache = flow.setup_cache(
+                random_token_ids(prompt_tokens + flow.pre_lookahead_len, stream).to(
+                    device
+                ),
+                mel,
+                speaker,
+                n_timesteps=N_TIMESTEPS,
+            )
+            speakers.append(speaker)
+            initial_caches.append(cache)
+            prompt_mel_frames.append(mel.shape[1])
+
+        if device == "cuda":
+            flow.decoder.capture_chunk_graphs(
+                stream_counts=(1, 2, 4),
+                frame_counts=(
+                    (WINDOW_TOKENS - flow.pre_lookahead_len) * UP_RATE,
+                    (WINDOW_TOKENS - 1) * UP_RATE,
+                ),
+                history_capacity=max(prompt_mel_frames) + tail_frames,
+                convolution_cache=initial_caches[0]["estimator_convolution_cache"],
+                attention_cache=initial_caches[0]["estimator_attention_cache"],
+            )
+        else:
+            pass
+
+        ref_caches = [clone(cache) for cache in initial_caches]
+        opt_caches = [clone(cache) for cache in initial_caches]
+        batched_speakers = torch.cat(speakers)
+        saw_trimmed_round = False
+
+        for round_index, (lengths, is_last_chunk) in enumerate(rounds):
+            tokens = [
+                random_token_ids(length, 500 + 10 * round_index + row).to(device)
+                for row, length in enumerate(lengths)
+            ]
+            pre_histories = [
+                cache["estimator_attention_cache"].shape[4] for cache in ref_caches
+            ]
+            torch.manual_seed(100 + round_index)
+            ref_decoded = flow.inference_chunks(
+                tokens,
+                batched_speakers,
+                ref_caches,
+                is_last_chunk=is_last_chunk,
+                n_timesteps=N_TIMESTEPS,
+            )
+            ref_caches = [
+                reference_trim_flow_cache(
+                    flow_cache, prompt_mel_frames[row], tail_frames
+                )
+                for row, (_, flow_cache) in enumerate(ref_decoded)
+            ]
+
+            torch.manual_seed(100 + round_index)
+            opt_decoded = flow.inference_chunks(
+                tokens,
+                batched_speakers,
+                opt_caches,
+                is_last_chunk=is_last_chunk,
+                n_timesteps=N_TIMESTEPS,
+                prompt_mel_frames=prompt_mel_frames,
+                tail_frames=tail_frames,
+            )
+            opt_caches = [flow_cache for _, flow_cache in opt_decoded]
+
+            for row in range(len(lengths)):
+                ref_mel = ref_decoded[row][0]
+                opt_mel = opt_decoded[row][0]
+                if (
+                    pre_histories[row] + ref_mel.shape[2]
+                    > prompt_mel_frames[row] + tail_frames
+                ):
+                    saw_trimmed_round = True
+                else:
+                    pass
+                torch.testing.assert_close(opt_mel, ref_mel, rtol=0, atol=0)
+                assert opt_caches[row].keys() == ref_caches[row].keys()
+                for key in ref_caches[row]:
+                    torch.testing.assert_close(
+                        opt_caches[row][key], ref_caches[row][key], rtol=0, atol=0
+                    )
+
+        assert saw_trimmed_round
+
+
+@pytest.mark.parametrize(
+    "device", ["cpu", pytest.param("cuda", marks=pytest.mark.accelerator)]
+)
+def test_single_group_ragged_encoder_matches_each_stream_alone_across_rounds(
+    monkeypatch: pytest.MonkeyPatch,
+    cublas_flags: CublasFlagSetter,
+    device: str,
+) -> None:
+    if device == "cuda":
+        require_cuda()
+    else:
+        pass
+    monkeypatch.setattr(torch.backends.cudnn, "allow_tf32", False)
+    cublas_flags("allow_tf32", False)
+    flow = tiny_flow().to(device)
+
+    prompt_tokens_by_stream = (6, 8, 10, 12, 8, 14)
+    warmup_chunks_by_stream = (0, 1, 2, 0, 3, 1)
+    rounds = (
+        (
+            (WINDOW_TOKENS, WINDOW_TOKENS, WINDOW_TOKENS, 15, WINDOW_TOKENS, 19),
+            [False, False, False, False, False, False],
+        ),
+        (
+            (WINDOW_TOKENS, 14, WINDOW_TOKENS, WINDOW_TOKENS, 12, WINDOW_TOKENS),
+            [False, False, False, False, True, False],
+        ),
+        (
+            (11, WINDOW_TOKENS, 9, WINDOW_TOKENS, WINDOW_TOKENS, 16),
+            [True, False, True, False, False, False],
+        ),
+    )
+
+    with torch.inference_mode():
+        speakers: list[torch.Tensor] = []
+        initial_caches: list[dict[str, torch.Tensor]] = []
+        for stream, (prompt_tokens, warmup_count) in enumerate(
+            zip(prompt_tokens_by_stream, warmup_chunks_by_stream, strict=True)
+        ):
+            speaker = speaker_embedding(stream).to(device)
+            mel = torch.randn(
+                1,
+                prompt_tokens * UP_RATE,
+                MEL_CHANNELS,
+                generator=torch.Generator().manual_seed(stream),
+            ).to(device)
+            cache = flow.setup_cache(
+                random_token_ids(prompt_tokens + flow.pre_lookahead_len, stream).to(
+                    device
+                ),
+                mel,
+                speaker,
+                n_timesteps=N_TIMESTEPS,
+            )
+            for step in range(warmup_count):
+                ((_, cache),) = flow.inference_chunks(
+                    [random_token_ids(WINDOW_TOKENS, 200 * stream + step).to(device)],
+                    speaker,
+                    [cache],
+                    is_last_chunk=[False],
+                    n_timesteps=N_TIMESTEPS,
+                )
+            speakers.append(speaker)
+            initial_caches.append(cache)
+
+        history_lengths = [
+            cache["conformer_attention_cache"].shape[3] for cache in initial_caches
+        ]
+        assert len(set(history_lengths)) == len(initial_caches)
+
+        batched_caches = [clone(cache) for cache in initial_caches]
+        alone_caches = [clone(cache) for cache in initial_caches]
+        batched_speakers = torch.cat(speakers)
+
+        run_stages_calls = 0
+        original_run_stages = flow.encoder.run_stages
+
+        def counting_run_stages(
+            *args: object, **kwargs: object
+        ) -> tuple[torch.Tensor, torch.Tensor, object]:
+            nonlocal run_stages_calls
+            run_stages_calls += 1
+            return original_run_stages(*args, **kwargs)
+
+        monkeypatch.setattr(flow.encoder, "run_stages", counting_run_stages)
+
+        for round_index, (lengths, is_last_chunk) in enumerate(rounds):
+            tokens = [
+                random_token_ids(length, 2_000 + 20 * round_index + row).to(device)
+                for row, length in enumerate(lengths)
+            ]
+
+            before_calls = run_stages_calls
+            batched_hidden, batched_conformer = flow.encode_chunks(
+                tokens, batched_caches, is_last_chunk
+            )
+            assert run_stages_calls - before_calls == 1
+
+            for row in range(len(lengths)):
+                (alone_hidden,), (alone_conformer,) = flow.encode_chunks(
+                    [tokens[row]], [alone_caches[row]], [is_last_chunk[row]]
+                )
+                torch.testing.assert_close(
+                    batched_hidden[row], alone_hidden, rtol=1e-4, atol=1e-4
+                )
+                torch.testing.assert_close(
+                    batched_conformer[row][0],
+                    alone_conformer[0],
+                    rtol=1e-4,
+                    atol=1e-4,
+                )
+                torch.testing.assert_close(
+                    batched_conformer[row][1],
+                    alone_conformer[1],
+                    rtol=1e-4,
+                    atol=1e-4,
+                )
+
+            before_calls = run_stages_calls
+            together = flow.inference_chunks(
+                tokens,
+                batched_speakers,
+                batched_caches,
+                is_last_chunk=is_last_chunk,
+                n_timesteps=N_TIMESTEPS,
+            )
+            assert run_stages_calls - before_calls == 1
+            batched_caches = [flow_cache for _, flow_cache in together]
+
+            next_alone_caches: list[dict[str, torch.Tensor]] = []
+            for row in range(len(lengths)):
+                ((alone_mel, alone_cache),) = flow.inference_chunks(
+                    [tokens[row]],
+                    speakers[row],
+                    [alone_caches[row]],
+                    is_last_chunk=[is_last_chunk[row]],
+                    n_timesteps=N_TIMESTEPS,
+                )
+                next_alone_caches.append(alone_cache)
+                batched_mel, batched_cache = together[row]
+                torch.testing.assert_close(
+                    batched_mel, alone_mel, rtol=1e-4, atol=1e-4
+                )
+                for key in (
+                    "conformer_convolution_cache",
+                    "conformer_attention_cache",
+                    "estimator_convolution_cache",
+                    "estimator_attention_cache",
+                ):
+                    torch.testing.assert_close(
+                        batched_cache[key], alone_cache[key], rtol=1e-4, atol=1e-4
+                    )
+            alone_caches = next_alone_caches
+

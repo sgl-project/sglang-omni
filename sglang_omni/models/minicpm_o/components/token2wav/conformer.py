@@ -53,6 +53,7 @@ from sglang_omni.models.minicpm_o.components.token2wav.conformer_layers import (
 )
 from sglang_omni.models.minicpm_o.components.token2wav.conformer_state import (
     AttentionState,
+    ConformerRaggedLayout,
     ConformerState,
 )
 
@@ -231,13 +232,18 @@ class UpsampleConformerEncoderV2(torch.nn.Module):
         xs_lens: torch.Tensor,
         state: ConformerState | None,
         is_last_chunk: bool,
+        *,
+        layout: ConformerRaggedLayout | None = None,
+        valid_token_counts: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, ConformerState | None]:
         attention = state.attention if state is not None else ()
-        history_length = (
-            attention[0].history.shape[2]
-            if attention and attention[0].history is not None
-            else 0
-        )
+        stage_layout = layout
+        if stage_layout is not None:
+            history_length = stage_layout.padded_history
+        elif attention and attention[0].history is not None:
+            history_length = attention[0].history.shape[2]
+        else:
+            history_length = 0
         lookahead_state = state.lookahead if state is not None else None
         upsample_state = state.upsample if state is not None else None
         attention_states: list[AttentionState] = []
@@ -252,6 +258,12 @@ class UpsampleConformerEncoderV2(torch.nn.Module):
             xs, positions, masks = embedding(xs, masks)
             if state is None:
                 xs = xs * masks.transpose(1, 2).to(xs)
+            elif stage == 0 and valid_token_counts is not None:
+                token_positions = torch.arange(xs.size(1), device=xs.device)[None, :]
+                xs = xs.masked_fill(
+                    (token_positions >= valid_token_counts[:, None]).unsqueeze(-1),
+                    0.0,
+                )
             else:
                 pass
             if stage == 0:
@@ -266,6 +278,10 @@ class UpsampleConformerEncoderV2(torch.nn.Module):
                 pass
             if state is not None:
                 positions = embedding.pos_enc.position_embedding(xs, history_length)
+                if stage_layout is not None:
+                    masks = stage_layout.attention_mask(xs.device)
+                else:
+                    pass
             else:
                 pass
             previous_states = (
@@ -303,6 +319,10 @@ class UpsampleConformerEncoderV2(torch.nn.Module):
                 else:
                     pass
                 history_length *= self.up_layer.stride
+                if stage_layout is not None:
+                    stage_layout = stage_layout.scale(self.up_layer.stride)
+                else:
+                    pass
             else:
                 pass
         if self.normalize_before:
@@ -330,6 +350,48 @@ class UpsampleConformerEncoderV2(torch.nn.Module):
         state = ConformerState() if state is None else state
         lengths = torch.full((xs.shape[0],), xs.shape[1], device=xs.device)
         xs, _, next_state = self.run_stages(xs, lengths, state, is_last_chunk)
+        assert next_state is not None
+        return xs, next_state
+
+    def forward_chunks(
+        self,
+        xs: torch.Tensor,
+        token_counts: list[int],
+        is_last_chunk: list[bool],
+        state: ConformerState,
+        layout: ConformerRaggedLayout | None = None,
+    ) -> tuple[torch.Tensor, ConformerState]:
+        """Run one streaming Conformer pass across streams with ragged histories, lengths or chunk-ends."""
+        if len(set(token_counts)) == 1 and len(set(is_last_chunk)) == 1:
+            lengths = torch.full((xs.shape[0],), xs.shape[1], device=xs.device)
+            xs, _, next_state = self.run_stages(
+                xs,
+                lengths,
+                state,
+                is_last_chunk[0],
+                layout=layout,
+            )
+        else:
+            valid_tokens = torch.tensor(token_counts, device=xs.device)
+            lengths = torch.tensor(
+                [
+                    (
+                        count
+                        if last
+                        else count - self.pre_lookahead_layer.pre_lookahead_len
+                    )
+                    for count, last in zip(token_counts, is_last_chunk, strict=True)
+                ],
+                device=xs.device,
+            )
+            xs, _, next_state = self.run_stages(
+                xs,
+                lengths,
+                state,
+                False,
+                layout=layout,
+                valid_token_counts=valid_tokens,
+            )
         assert next_state is not None
         return xs, next_state
 

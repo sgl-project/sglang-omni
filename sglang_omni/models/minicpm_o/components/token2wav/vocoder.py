@@ -376,6 +376,7 @@ class Token2Wav(torch.nn.Module):
         self, chunks: list[StreamChunk]
     ) -> list[tuple[bytes, StreamCaches]]:
         """Decode one token chunk of each of several streams; each caller owns its caches and receives new ones."""
+        prompt_mel_frames = [chunk.prompt.prompt_mel.shape[1] for chunk in chunks]
         with torch.amp.autocast(
             "cuda", dtype=self.dtype, enabled=self.dtype != torch.float32
         ):
@@ -392,46 +393,20 @@ class Token2Wav(torch.nn.Module):
                 caches=[chunk.caches[0] for chunk in chunks],
                 is_last_chunk=[chunk.is_last_chunk for chunk in chunks],
                 n_timesteps=self.n_timesteps,
+                prompt_mel_frames=prompt_mel_frames,
+                tail_frames=FLOW_CACHE_TAIL_FRAMES,
             )
         groups: dict[HiftBatchKey, list[int]] = defaultdict(list)
         for index, (chunk, (predicted_mel, flow_cache)) in enumerate(
             zip(chunks, decoded, strict=True)
         ):
-            prompt_mel_frames = chunk.prompt.prompt_mel.shape[1]
-            if (
-                flow_cache["estimator_attention_cache"].shape[4]
-                > prompt_mel_frames + FLOW_CACHE_TAIL_FRAMES
-            ):
-                flow_cache["estimator_attention_cache"] = torch.cat(
-                    [
-                        flow_cache["estimator_attention_cache"][
-                            :, :, :, :, :prompt_mel_frames
-                        ],
-                        flow_cache["estimator_attention_cache"][
-                            :, :, :, :, -FLOW_CACHE_TAIL_FRAMES:
-                        ],
-                    ],
-                    dim=4,
-                )
-            else:
-                pass
-            if (
-                flow_cache["conformer_attention_cache"].shape[3]
-                > prompt_mel_frames + FLOW_CACHE_TAIL_FRAMES
-            ):
-                flow_cache["conformer_attention_cache"] = torch.cat(
-                    [
-                        flow_cache["conformer_attention_cache"][
-                            :, :, :, :prompt_mel_frames, :
-                        ],
-                        flow_cache["conformer_attention_cache"][
-                            :, :, :, -FLOW_CACHE_TAIL_FRAMES:, :
-                        ],
-                    ],
-                    dim=3,
-                )
-            else:
-                pass
+            max_history_frames = prompt_mel_frames[index] + FLOW_CACHE_TAIL_FRAMES
+            assert (
+                flow_cache["estimator_attention_cache"].shape[4] <= max_history_frames
+            )
+            assert (
+                flow_cache["conformer_attention_cache"].shape[3] <= max_history_frames
+            )
             hift_cache = chunk.caches[1]
             groups[
                 (
