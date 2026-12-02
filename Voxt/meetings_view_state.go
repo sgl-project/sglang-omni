@@ -2,10 +2,12 @@ package main
 
 import (
 	"encoding/json"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/meeting"
@@ -35,6 +37,17 @@ type meetingSummaryViewState struct {
 	Title   string   `json:"title"`
 	Body    string   `json:"body"`
 	Todos   []string `json:"todos"`
+	// BodyParts and TodoParts split the text where a named speaker is
+	// mentioned, so the name shows in that speaker's colour; nil when no
+	// name appears.
+	BodyParts []meetingTextPart   `json:"body_parts,omitempty"`
+	TodoParts [][]meetingTextPart `json:"todo_parts,omitempty"`
+}
+
+// meetingTextPart is a run of summary text; Speaker is set on a name.
+type meetingTextPart struct {
+	Text    string `json:"text"`
+	Speaker string `json:"speaker,omitempty"`
 }
 
 type meetingChatViewState struct {
@@ -218,6 +231,15 @@ func buildMeetingDetailViewState(translator *i18n.Translator, input meetingDetai
 		state.Chat = append(state.Chat, meetingChatViewState{User: message.Role == "user", Text: message.Content})
 	}
 	names := meetingViewSpeakerNameMap(stored.Speakers)
+	if state.Summary.Present {
+		state.Summary.BodyParts = meetingNameParts(state.Summary.Body, names)
+		for _, todo := range state.Summary.Todos {
+			state.Summary.TodoParts = append(state.Summary.TodoParts, meetingNameParts(todo, names))
+		}
+		if !slices.ContainsFunc(state.Summary.TodoParts, func(parts []meetingTextPart) bool { return parts != nil }) {
+			state.Summary.TodoParts = nil
+		}
+	}
 	state.Segments = make([]meetingSegmentViewState, 0, len(input.Segments)+meetingLiveSegmentCap)
 	for _, segment := range input.Segments {
 		state.Segments = append(state.Segments, meetingSegmentViewStateFromStore(translator, segment, names))
@@ -377,4 +399,46 @@ func meetingHasNumberedSpeaker(segments []store.MeetingSegment) bool {
 		}
 	}
 	return false
+}
+
+// meetingNameParts splits text at the names of numbered voices (two runes
+// or more, longest first); nil when none appears.
+func meetingNameParts(text string, names map[string]string) []meetingTextPart {
+	type known struct{ name, id string }
+	var list []known
+	for id, name := range names {
+		if id != "me" && utf8.RuneCountInString(strings.TrimSpace(name)) >= 2 {
+			list = append(list, known{strings.TrimSpace(name), id})
+		}
+	}
+	sort.Slice(list, func(i, j int) bool {
+		if len(list[i].name) != len(list[j].name) {
+			return len(list[i].name) > len(list[j].name)
+		}
+		return list[i].id < list[j].id
+	})
+	var parts []meetingTextPart
+	found := false
+	for rest := text; rest != ""; {
+		at, hit := -1, known{}
+		for _, k := range list {
+			if i := strings.Index(rest, k.name); i >= 0 && (at < 0 || i < at) {
+				at, hit = i, k
+			}
+		}
+		if at < 0 {
+			parts = append(parts, meetingTextPart{Text: rest})
+			break
+		}
+		found = true
+		if at > 0 {
+			parts = append(parts, meetingTextPart{Text: rest[:at]})
+		}
+		parts = append(parts, meetingTextPart{Text: hit.name, Speaker: hit.id})
+		rest = rest[at+len(hit.name):]
+	}
+	if !found {
+		return nil
+	}
+	return parts
 }

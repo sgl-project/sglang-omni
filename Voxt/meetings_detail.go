@@ -103,12 +103,16 @@ func meetingDetailTop(c *ui.Context, state meetingDetailViewState, actions meeti
 					ui.Text(c, state.Summary.Title).FontWeight(600).Selectable()
 				}
 				if state.Summary.Body != "" {
-					ui.Text(c, state.Summary.Body).TextColor(colors.Text2).Selectable()
+					meetingSummaryText(c, state.Summary.Body, state.Summary.BodyParts).TextColor(colors.Text2).Selectable()
 				}
 				for index, todo := range state.Summary.Todos {
+					var parts []meetingTextPart
+					if index < len(state.Summary.TodoParts) {
+						parts = state.Summary.TodoParts[index]
+					}
 					ui.Row(c.Key(fmt.Sprintf("mt-todo-%d", index))).Gap(px(t, sp2)).Children(func() {
 						ui.Text(c, "•").TextColor(colors.Text3)
-						ui.Text(c, todo).Grow(1).MinWidth(0).Selectable()
+						meetingSummaryText(c, todo, parts).Grow(1).MinWidth(0).Selectable()
 					})
 				}
 			case state.CanUseLLM:
@@ -255,4 +259,22 @@ func meetingNamingPanel(c *ui.Context, state meetingDetailViewState, actions mee
 			}
 		})
 	})
+}
+
+// meetingSummaryText shows summary text with each mentioned speaker's name in
+// that speaker's colour.
+func meetingSummaryText(c *ui.Context, text string, parts []meetingTextPart) ui.Element {
+	if len(parts) == 0 {
+		return ui.Text(c, text)
+	}
+	t := c.Theme()
+	spans := make([]ui.Span, 0, len(parts))
+	for _, part := range parts {
+		span := ui.Span{Text: part.Text}
+		if part.Speaker != "" {
+			span.Color, span.Weight = speakerColor(part.Speaker, t.Dark), 600
+		}
+		spans = append(spans, span)
+	}
+	return ui.RichText(c, spans...).Label(text)
 }
