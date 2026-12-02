@@ -14,9 +14,19 @@ export class VideoFrameView {
 
   push(event) {
     if (event.response_id && this.dropped.has(event.response_id)) return;
-    if (this.originMs === null) this.originMs = this.now() - event.t_start_ms;
+    const responseId = event.response_id || null;
+    // note (ratish): A reply's frames are timed from the start of its voice, which its first frame releases unless the wait did, so a late first frame of the Session delays no later reply.
+    if (this.originMs === null || (responseId && !this.timed.has(responseId))) {
+      this.originMs = ((responseId && this.voiceStartedAtMs.get(responseId)) ?? this.now()) - event.t_start_ms;
+      for (const entry of this.queue) entry.atMs = this.originMs + entry.startMs;
+      this.timed.add(responseId);
+    }
     const bytes = event.payload_b64 ? base64ToBytes(event.payload_b64) : new Uint8Array(0);
-    this.queue.push({ atMs: this.originMs + event.t_start_ms, bytes, responseId: event.response_id || null });
+    this.queue.push({ atMs: this.originMs + event.t_start_ms, startMs: event.t_start_ms, bytes, responseId });
+  }
+
+  voiceStarted(responseId) {
+    if (!this.voiceStartedAtMs.has(responseId)) this.voiceStartedAtMs.set(responseId, this.now());
   }
 
   due() {
@@ -43,6 +53,8 @@ export class VideoFrameView {
   reset() {
     this.queue = [];
     this.originMs = null;
+    this.timed = new Set();
+    this.voiceStartedAtMs = new Map();
     this.shown = new Set();
     this.dropped = new Set();
     // Note (Junnan Li): The newest decode wins; an older one finishing later is not drawn.
