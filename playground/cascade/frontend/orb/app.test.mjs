@@ -149,7 +149,7 @@ test("the page sends only output_modalities while the panel is empty and the cho
 
 test("a reply's audio waits for its first frame of a drawn port that follows replies", async () => {
   registerPluginRenderer("test_frame", () => {});
-  const port = { modality: "video", format: "test_frame", params: { fps: 25, follows_replies: true, reply_media_wait_ms: 600 } };
+  const port = { modality: "video", format: "test_frame", params: { fps: 25, reply_media_wait_ms: 600 } };
   const pushes = (app) => app.posted.filter((message) => message.type === "push").map((message) => message.responseId);
   const app = createApp({ instructions: "", outputModalities: ["audio"], extension: {}, turnDetection: null });
   const { socket } = await firstSessionUpdate(app);

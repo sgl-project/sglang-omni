@@ -4,7 +4,7 @@ import test from "node:test";
 import { ReplyMediaGate } from "./reply_media_gate.js";
 
 const WAIT_MS = 600;
-const FOLLOWING = { modality: "motion", format: "test_motion", params: { fps: 30, follows_replies: true, reply_media_wait_ms: WAIT_MS } };
+const FOLLOWING = { modality: "motion", format: "test_motion", params: { fps: 30, reply_media_wait_ms: WAIT_MS } };
 
 function gate(t, ports = [FOLLOWING], draws = () => true) {
   t.mock.timers.enable({ apis: ["setTimeout"] });

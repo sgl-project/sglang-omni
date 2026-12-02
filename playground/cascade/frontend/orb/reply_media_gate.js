@@ -14,7 +14,7 @@ export class ReplyMediaGate {
   }
 
   follow(ports, draws) {
-    const waits = ports.filter((port) => port.params.follows_replies && draws(port.format)).map((port) => port.params.reply_media_wait_ms);
+    const waits = ports.filter((port) => "reply_media_wait_ms" in port.params && draws(port.format)).map((port) => port.params.reply_media_wait_ms);
     this.isGating = waits.length > 0;
     this.waitMs = Math.max(0, ...waits);
   }
