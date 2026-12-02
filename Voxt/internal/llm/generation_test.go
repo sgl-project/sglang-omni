@@ -185,6 +185,8 @@ func TestRequestThinkingCap(t *testing.T) {
 		{"DeepSeek, thinking off", "deepseek", "deepseek-flash", Generation{Thinking: Thinking{Mode: ThinkOff}}, `{"type":"disabled"}`, ""},
 		{"DeepSeek, thinking on", "deepseek", "deepseek-flash", Generation{Thinking: Thinking{Mode: ThinkOn}}, "null", "low"},
 		{"OpenAI, Voxt's default", "openai", "gpt-5", Generation{}, "null", "low"},
+		{"Gemini, Voxt's default", "gemini", "gemini-2.5-flash", Generation{}, "null", "none"},
+		{"DashScope, Voxt's default", "dashscope", "qwen-plus", Generation{}, "null", ""},
 	} {
 		b := bodyFor(t, c.preset, c.model, c.g, Request{Messages: msgs("hi"), Thinking: low})
 		effort, _ := b["reasoning_effort"].(string)

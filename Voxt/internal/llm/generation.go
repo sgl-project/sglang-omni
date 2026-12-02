@@ -67,6 +67,9 @@ func thinksOff(p Preset) bool {
 		if t, _ := p.ExtraBody["thinking"].(map[string]any); t["type"] == "disabled" {
 			return true
 		}
+		if p.ExtraBody["reasoning_effort"] == "none" { // Gemini's
+			return true
+		}
 		on, ok := p.ExtraBody["enable_thinking"].(bool)
 		return ok && !on
 	}
