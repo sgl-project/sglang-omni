@@ -1098,9 +1098,9 @@ and ARK-ASR-3B's DFlash draft, which still requires CUDA. Ming-3.0-ASR-Tiny's DS
 not fit a 24 GB card beside the model. The other registered drafts have not been run on XPU: the
 Qwen3-Omni thinker's DFlash and EAGLE3 drafts, the MiniCPM-o talker's DSpark draft,
 Ming-3.0-audio-flash's DFlash draft, the older `yuekai/cosyvoice3_llm_dspark` Fun-CosyVoice3
-draft and the NEXTN drafts. The Qwen3-Omni thinker in request mode and the MiniCPM-o talker
-still request speculative overlap under a draft and stop at startup with
-`Speculative async decode requires CUDA`.
+draft and the NEXTN drafts. The Qwen3-Omni thinker in request mode under its DFlash draft and
+the MiniCPM-o talker under its DSpark draft still request speculative overlap and stop at
+startup with `Speculative async decode requires CUDA`.
 
 Health check for any of the above: `curl http://localhost:8000/v1/models`.
 
