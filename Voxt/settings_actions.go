@@ -42,6 +42,7 @@ type settingsMeetingActions interface {
 	setMeetingASR(speechModelID string)
 	setMeetingLanguage(languageCode string)
 	setMeetingLLM(languageModelID string)
+	setMeetingTranslateTarget(languageCode string)
 	autosaveMeetingCorrectionStyle(changed, focused bool)
 	resetMeetingCorrectionStyle()
 }
@@ -79,6 +80,11 @@ type settingsShortcutsActions interface {
 	openShortcutFeature(path string)
 	setStrictShortcuts(on bool)
 	setReturnFinishes(on bool)
+}
+
+type settingsExperimentalActions interface {
+	keyRecorderActions
+	openShortcutFeature(path string)
 	setSessionKeys(slot int, keys string)
 	setSessionsOn(on bool)
 }

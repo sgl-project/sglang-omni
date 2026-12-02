@@ -201,9 +201,9 @@ python -m benchmarks.eval.benchmark_omni_seedtts \
 | `eval/benchmark_omni_videomme.py` | Video-MME (video understanding) | Qwen3-Omni | `/v1/chat/completions` |
 | `eval/benchmark_omni_videoamme.py` | Video-AMME (video + audio question understanding) | Qwen3-Omni | `/v1/chat/completions` |
 | `eval/benchmark_omni_socialomni.py` | SocialOmni fixed-prefix speaker, turn-entry, and response evaluation | Qwen3-Omni | `/v1/chat/completions` |
-| `eval/benchmark_asr_seedtts.py` | ASR concurrency scaling on SeedTTS EN/ZH | Qwen3-ASR, Fun-ASR | `/v1/audio/transcriptions` |
-| `eval/benchmark_asr_stt_benchmark.py` | ASR concurrency scaling on the Pipecat STT benchmark set (EN) | Qwen3-ASR, Fun-ASR | `/v1/audio/transcriptions` |
-| `eval/benchmark_asr_longform.py` | ASR concurrency scaling on LongLibriHeavy 30/60 s and Meanwhile (EN) | Qwen3-ASR, Fun-ASR | `/v1/audio/transcriptions` |
+| `python -m benchmarks run asr/seedtts-en`, `asr/seedtts-zh` | ASR concurrency scaling on SeedTTS EN/ZH | Qwen3-ASR, Fun-ASR | `/v1/audio/transcriptions` |
+| `python -m benchmarks run asr/pipecat-stt` (also `asr/librispeech-clean`, `asr/librispeech-other`, `asr/fleurs`) | ASR concurrency scaling on the Pipecat STT benchmark set (EN) | Qwen3-ASR, Fun-ASR | `/v1/audio/transcriptions` |
+| `python -m benchmarks run asr/longlibriheavy-30`, `asr/longlibriheavy-60`, `asr/meanwhile` | ASR concurrency scaling on LongLibriHeavy 30/60 s and Meanwhile (EN) | Qwen3-ASR, Fun-ASR | `/v1/audio/transcriptions` |
 | `eval/benchmark_asr_realtime.py` | Realtime ASR streaming latency, protocol invariants, and WER on SeedTTS EN | Qwen3-ASR | `/v1/realtime?intent=transcription` |
 | `eval/benchmark_duplex.py` | Native full-duplex VoiceChat continuous protocol case | Nemotron VoiceChat | `/v1/realtime` (native) |
 | `eval/benchmark_duplex_v15.py` | Full-Duplex-Bench v1.5 paired overlap sessions, event timing and judged behavior | Nemotron VoiceChat | `/v1/realtime` (native) |
@@ -211,6 +211,10 @@ python -m benchmarks.eval.benchmark_omni_seedtts \
 
 See [tts_serving/README.md](tts_serving/README.md) for the TTS serving
 benchmark design, harness contract, scenario matrix, and Docker usage.
+
+See [duplex/lifecycle_stress/README.md](duplex/lifecycle_stress/README.md) for
+the realtime session lifecycle stress benchmark: session cleanup and capacity
+recovery under bulk open, close, drop, cancel, idle, reconnect and interrupt.
 
 The two `*_seedtts.py` scripts merge the previous `benchmark_*_tts_speed.py`
 and `voice_clone_*_wer.py` pairs into a single two-phase pipeline: phase 1
@@ -287,31 +291,37 @@ measured samples; below that p99 interpolates the two slowest requests and the
 benchmark logs a warning. Without `--warmup-meta` the warmup replays the first
 measured sample, so its server caches are warm when it is timed.
 
-`benchmark_asr_seedtts.py` is a standalone ASR fan-out sweep (issue #646): it
-transcribes the SeedTTS *reference* clips directly against a running Qwen3-ASR
-or Fun-ASR router and reports WER + speed + per-worker routing balance per
-concurrency level. It reports evaluation coverage and RTFx (successful
-input-audio seconds per wall-clock second) alongside the existing RTF. Use it
-to measure how ASR concurrency affects capacity, latency, and WER for a given
-workload.
+`python -m benchmarks run <benchmark-id>` runs the ASR fan-out sweeps (issue
+#646); `python -m benchmarks list` shows the ids. `asr/seedtts-en` and
+`asr/seedtts-zh` transcribe the SeedTTS *reference* clips directly against a
+running Qwen3-ASR or Fun-ASR router and report WER + speed + per-worker routing
+balance per concurrency level. They report evaluation coverage and RTFx
+(successful input-audio seconds per wall-clock second) alongside the existing
+RTF. Use them to measure how ASR concurrency affects capacity, latency, and WER
+for a given workload. Each run writes `results.json` and `requests.jsonl` (one
+record per request) to `--output-dir`, and exits 1 when a measured request
+failed or was rejected at capacity. A row whose reference cannot be scored is
+counted as `skipped` and does not change the exit code.
 
 Add `--stream` to exercise the transcription SSE path and report text TTFT and
 inter-chunk latency while retaining the terminal transcript for WER:
 
 ```bash
-python -m benchmarks.eval.benchmark_asr_seedtts \
-  --model-path FunAudioLLM/Fun-ASR-Nano-2512-hf --port 8000 \
-  --max-samples 20 --concurrencies 2 --repeats 1 --stream
+python -m benchmarks run asr/seedtts-en \
+  --model FunAudioLLM/Fun-ASR-Nano-2512-hf --base-url http://127.0.0.1:8000 \
+  --max-samples 20 --concurrency 2 --repeats 1 --stream
 ```
 
-`benchmark_asr_stt_benchmark.py` runs the same sweep on
+`asr/pipecat-stt` runs the same sweep on
 [`pipecat-ai/stt-benchmark-data`](https://huggingface.co/datasets/pipecat-ai/stt-benchmark-data):
 1000 English utterances, 1 to 16 s each (9.6 s mean), with punctuated, cased
 transcripts. Where SeedTTS measures short clean prompts, this set measures
-the longer conversational turns a voice agent sees. The script imports the
-sweep loop, table, and common arguments from `benchmark_asr_seedtts.py`, so
-both result JSONs share one `config`/`results` layout and differ only in the
-dataset fields (`repo_id`/`split` instead of `meta`).
+the longer conversational turns a voice agent sees. It shares the sweep loop,
+table, and options with the SeedTTS ids, so both `results.json` files have one
+layout and differ only in the `benchmark` id and the dataset fields under
+`provenance`. `asr/librispeech-clean`, `asr/librispeech-other`, and `asr/fleurs`
+(which needs `--subset <folder> --language <lang>`, e.g.
+`--subset ja_jp --language ja`) use the same loader on other repositories.
 
 This only reuses Pipecat's dataset, not their metric definitions. The upstream
 [pipecat-ai/stt-benchmark](https://github.com/pipecat-ai/stt-benchmark)
@@ -322,39 +332,39 @@ numbers are not comparable to the Pipecat leaderboard.
 
 ```bash
 python -m benchmarks.dataset.prepare --dataset stt-benchmark
-python -m benchmarks.eval.benchmark_asr_stt_benchmark \
-  --port 8000 --concurrencies 1,8,32 --repeats 3 --warmup
+python -m benchmarks run asr/pipecat-stt \
+  --base-url http://127.0.0.1:8000 --concurrency 1,8,32 --repeats 3 --cache warm
 ```
 
-`benchmark_asr_longform.py` registers three canonical long-form English
-workloads: the complete LongLibriHeavy `llh_test_30` (1203 samples) and
+`asr/longlibriheavy-30`, `asr/longlibriheavy-60`, and `asr/meanwhile` are
+three canonical long-form English workloads: the complete LongLibriHeavy `llh_test_30` (1203 samples) and
 `llh_test_60` (591 samples) splits, plus all 64 samples in the Meanwhile `test`
 split. The LongLibriHeavy names refer to the published splits; the loader does
 not apply another duration filter. Likewise, Meanwhile's `begin` and `end`
 metadata are not used to crop the already segmented `audio` field.
 
 The loader decodes each source clip and stages it as mono 16 kHz PCM WAV before
-the timed sweep. The result JSON uses the same schema and metrics as the
-SeedTTS and Pipecat ASR sweeps, and records the dataset alias, repository,
-split, pinned revision, expected sample count, and exact input fingerprint.
+the timed sweep. `results.json` uses the same schema and metrics as the
+SeedTTS and Pipecat ASR sweeps, and records the benchmark id, repository,
+pinned revision, request count, and exact input fingerprint.
 `--stream` uploads each complete file rather than simulating real-time audio
 arrival.
 
 ```bash
 python -m benchmarks.dataset.prepare --dataset longlibriheavy-30
-python -m benchmarks.eval.benchmark_asr_longform \
-  --dataset longlibriheavy-30 --port 8000 \
-  --concurrencies 1,8,32 --repeats 3 --warmup
+python -m benchmarks run asr/longlibriheavy-30 \
+  --base-url http://127.0.0.1:8000 \
+  --concurrency 1,8,32 --repeats 3 --cache warm
 
 python -m benchmarks.dataset.prepare --dataset longlibriheavy-60
-python -m benchmarks.eval.benchmark_asr_longform \
-  --dataset longlibriheavy-60 --port 8000 \
-  --concurrencies 1,8,32 --repeats 3 --warmup
+python -m benchmarks run asr/longlibriheavy-60 \
+  --base-url http://127.0.0.1:8000 \
+  --concurrency 1,8,32 --repeats 3 --cache warm
 
 python -m benchmarks.dataset.prepare --dataset meanwhile
-python -m benchmarks.eval.benchmark_asr_longform \
-  --dataset meanwhile --port 8000 \
-  --concurrencies 1,8,32 --repeats 3 --warmup
+python -m benchmarks run asr/meanwhile \
+  --base-url http://127.0.0.1:8000 \
+  --concurrency 1,8,32 --repeats 3 --cache warm
 ```
 
 `benchmark_asr_realtime.py` streams SeedTTS reference clips through the

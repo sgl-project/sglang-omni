@@ -185,6 +185,18 @@ func TestPublishingChecksTheFeed(t *testing.T) {
 			t.Errorf("Voxt Release lacks %q", want)
 		}
 	}
+	_, build, _ := strings.Cut(release, "- name: Build, sign, notarize and check")
+	build, _, _ = strings.Cut(build, "\n      - name: ")
+	if !strings.Contains(build, "GH_TOKEN: ${{ (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/voxt-v')) && github.token || '' }}") {
+		t.Error("Voxt Release must build with GH_TOKEN on main and on a release tag only: without it betas have no delta updates, and on a pull request the branch's scripts would run with a token that writes to the repository")
+	}
+	script, err := os.ReadFile("scripts/release.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(script), "env -u GH_TOKEN -u GITHUB_TOKEN scripts/build-omni.sh --clean") {
+		t.Error("scripts/release.sh must build the Omni runtime without the token: that build runs third-party build code")
+	}
 	published := read("voxt-update-feed-check.yaml")
 	for _, want := range []string{
 		"release:\n    types: [published]",

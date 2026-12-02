@@ -31,9 +31,8 @@ func overlayCard(context *ui.Context, state *sessionOverlayViewState, layoutStat
 		}
 		cardAttachView(context, card, local)
 		cardBody(context, state.SessionID, card, bodyHeight, layoutState.Width, layoutState.CardScrolls, layoutState.Alpha, actions, local, onMeasured)
-		cardSizeButton(context, card, actions)
 		if card.Message != "" {
-			ui.Row(context).Height(layout.CardMsgH).Shrink(0).Margin(layout.CardMsgGap, 0, 0, 0).Padding(0, layout.CardSizeBtn+layout.CardSizeBtnInset-layout.CardPadX+layout.CardHeadGap, 0, 0).Gap(6).AlignItems(ui.Center).Children(func() {
+			ui.Row(context).Height(layout.CardMsgH).Shrink(0).Margin(layout.CardMsgGap, 0, 0, 0).Gap(6).AlignItems(ui.Center).Children(func() {
 				icon, color := icons.InfoCircle, ovText2
 				if card.Failed {
 					icon, color = icons.DangerCircle, tok(context.Theme()).Danger
@@ -42,13 +41,58 @@ func overlayCard(context *ui.Context, state *sessionOverlayViewState, layoutStat
 				ui.Text(context, card.Message).FontSize(12).TextColor(ovText2).SingleLine().Ellipsis("…").MinWidth(0).Shrink(1).Tooltip(card.Message)
 			})
 		}
+		cardResizeEdges(context, actions.resizeCard, actions.endCardResize, &local.Overlay.cardResizing)
 	})
 }
 
-func cardSizeButton(context *ui.Context, card *sessionCardViewState, actions sessionOverlayActions) {
-	if sizeStepButton(context.Key("ov-card-size"), card.SizeStep) {
-		actions.cycleOverlayCardSize()
+// The card's resize handles: an edge's band, and a corner's square
+// holding two edges (wall 145). A drag anywhere else moves the card.
+const cardEdgeBand, cardCornerSide = 6, 14
+
+var cardResizeHandles = [...]struct {
+	edges  uint8
+	cursor ui.Cursor
+}{
+	{cardEdgeLeft, ui.CursorResizeEW}, {cardEdgeRight, ui.CursorResizeEW},
+	{cardEdgeTop, ui.CursorResizeNS}, {cardEdgeBottom, ui.CursorResizeNS},
+	{cardEdgeLeft | cardEdgeTop, ui.CursorResizeNWSE}, {cardEdgeRight | cardEdgeBottom, ui.CursorResizeNWSE},
+	{cardEdgeRight | cardEdgeTop, ui.CursorResizeNESW}, {cardEdgeLeft | cardEdgeBottom, ui.CursorResizeNESW},
+}
+
+func cardResizeEdges(context *ui.Context, resize func(edges uint8, dx, dy float32), end func(), resizing *bool) {
+	held := false
+	for index, handle := range cardResizeHandles {
+		box := ui.Box(context.Key("ov-card-resize").Key(index)).Absolute().Cursor(handle.cursor).Label(i18n.T("Resize the card"))
+		horizontal, vertical := handle.edges&(cardEdgeLeft|cardEdgeRight) != 0, handle.edges&(cardEdgeTop|cardEdgeBottom) != 0
+		switch {
+		case horizontal && vertical:
+			box = box.Size(cardCornerSide, cardCornerSide)
+		case horizontal:
+			box = box.Width(cardEdgeBand).Top(cardCornerSide).Bottom(cardCornerSide)
+		default:
+			box = box.Height(cardEdgeBand).Left(cardCornerSide).Right(cardCornerSide)
+		}
+		if handle.edges&cardEdgeLeft != 0 {
+			box = box.Left(-layout.Border)
+		}
+		if handle.edges&cardEdgeRight != 0 {
+			box = box.Right(-layout.Border)
+		}
+		if handle.edges&cardEdgeTop != 0 {
+			box = box.Top(-layout.Border)
+		}
+		if handle.edges&cardEdgeBottom != 0 {
+			box = box.Bottom(-layout.Border)
+		}
+		if dx, dy, pressed := box.Dragged(); pressed {
+			held = true
+			resize(handle.edges, dx, dy)
+		}
 	}
+	if *resizing && !held {
+		end()
+	}
+	*resizing = held
 }
 
 // cardAttachView says which picture went to the language model.
@@ -83,22 +127,6 @@ func cardAttachView(context *ui.Context, card *sessionCardViewState, local sessi
 		ui.Icon(context, icon.Linear).Size(14, 14).TextColor(ovText2).Shrink(0)
 		ui.Text(context, label).FontSize(12).TextColor(ovText2).SingleLine().Shrink(0)
 	})
-}
-
-func sizeStepButton(context *ui.Context, step int) bool {
-	label, icon := i18n.T("Make the card larger"), icons.MaximizeSquareMinimalistic
-	if step+1 == len(layout.CardSizes) {
-		label, icon = i18n.T("Make the card smaller"), icons.MinimizeSquareMinimalistic
-	}
-	button := ui.ButtonBase(context).Absolute().Right(layout.CardSizeBtnInset).Bottom(layout.CardSizeBtnInset).
-		Size(layout.CardSizeBtn, layout.CardSizeBtn).Center().Label(label).Tooltip(label)
-	alpha := float32(0.6)
-	if button.Hovered() {
-		alpha = 0.95
-	}
-	return button.Children(func() {
-		ui.Icon(context, icon.Linear).Size(layout.CardSizeBtnIcon, layout.CardSizeBtnIcon).TextColor(ui.RGBA(255, 255, 255, alpha))
-	}).Clicked()
 }
 
 func cardHeader(context *ui.Context, card *sessionCardViewState, top bool, actions sessionOverlayActions, local sessionOverlayLocal, animation sessionOverlayAnimation) {
@@ -417,6 +445,10 @@ func cardBubbleView(context *ui.Context, sessionID string, card *sessionCardView
 		quoteWidth, _ := context.MeasureText(0, quote.span())
 		text.wrap = layout.BubbleTextWidth(textWidth, titleWidth, quoteWidth, text.wrap)
 	}
+	if block.User && len(block.Images) > 0 {
+		bubbleImages(context, block.Images, local, gap)
+		gap = bubbleImageGap
+	}
 	row := ui.Row(context).Justify(justify).AlignItems(ui.Start).Gap(bubbleCopyGap).Margin(gap, 0, 0, 0)
 	// The whole row, so the pointer can move from the answer to its Copy.
 	hover := !block.User && !block.Live && row.Hovered()
@@ -454,6 +486,21 @@ func cardBubbleView(context *ui.Context, sessionID string, card *sessionCardView
 		}
 	})
 }
+
+// bubbleImages are the pictures a turn sent, over its bubble, as a chat
+// shows them: the user sees what went before the answer comes.
+func bubbleImages(context *ui.Context, images []int, local sessionOverlayLocal, gap float32) {
+	ui.Row(context.Key("bubble-images")).Justify(ui.End).Gap(bubbleImageGap).Margin(gap, 0, 0, 0).Children(func() {
+		for _, index := range images {
+			if index < len(local.Overlay.cardPreviews) {
+				preview := local.Overlay.cardPreviews[index]
+				ui.Image(context.Key(index), preview.Image).Size(bubbleImageSize, bubbleImageSize).Fit(ui.Cover).Radius(6).Shrink(0).Label(preview.Label)
+			}
+		}
+	})
+}
+
+const bubbleImageSize, bubbleImageGap = 56, 6
 
 // bubbleCopyGap is the room between an answer bubble and its Copy icon.
 const bubbleCopyGap = 6

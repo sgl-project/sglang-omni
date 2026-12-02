@@ -232,6 +232,7 @@ func (host *meetingDemoHost) selectMeetingFixture(delta int) {
 			host.snipUI.open(snippetEdit{id: local.ID, trigger: local.Trigger, text: local.Text})
 			host.snipUI.err = local.Error
 		}
+		host.snipUI.importOpen, host.snipUI.importExample, host.snipUI.importErr = local.ImportOpen, local.ImportExample, local.ImportError
 	}
 	host.remoteWaitUI = llmWaitLocalUI{}
 	host.remoteDialogUI = providerDialogLocalUI{}
@@ -374,8 +375,12 @@ func (host *meetingDemoHost) copyLiveMeetingTranscript() {
 	host.overlayUI.menu = meetingMenuNone
 	host.record("copyLiveMeetingTranscript")
 }
-func (host *meetingDemoHost) setMeetingOverlayCardSize(size int) {
-	host.record("setMeetingOverlayCardSize %d", size)
+func (host *meetingDemoHost) resizeMeetingCard(edges uint8, dx, dy float32) {
+	host.record("resizeMeetingCard %d", edges)
+}
+
+func (host *meetingDemoHost) endMeetingCardResize() {
+	host.record("endMeetingCardResize")
 }
 func (host *meetingDemoHost) toggleMeetingMenu(menu meetingMenu) {
 	if host.overlayUI.menu == menu {

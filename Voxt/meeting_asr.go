@@ -18,6 +18,9 @@ import (
 )
 
 func (a *app) meetingVAD() vad.Model {
+	if a.models == nil || a.models.Dir(models.VADSilero) == "" {
+		return nil
+	}
 	a.omniMu.Lock()
 	defer a.omniMu.Unlock()
 	rt, err := a.omniRuntime()
@@ -116,9 +119,10 @@ func (a *app) meetingTrackASR(ctx context.Context, src meeting.Source) (meeting.
 		ta.Streamer = st
 	}
 	if va, ok := p.(local.VoiceActivity); ok {
-		if ms, ok := va.VAD().(vad.ModelStream); ok {
-			ta.VAD = ms
-		}
+		ta.VADModel = va.VAD()
+	}
+	if ta.VADModel == nil {
+		ta.VADModel = a.meetingVAD()
 	}
 	return ta, nil
 }

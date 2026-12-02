@@ -14,9 +14,6 @@ func (host *meetingDemoHost) resetSettingsDemo(fixture meetingDemoFixture) {
 	if state := fixture.state.Settings; state != nil {
 		host.settingsOpen = state.Open
 		host.settingsRouter = ui.NewRouter(state.Path)
-		if state.Feature != nil {
-			host.selectFeatureFixture(state.Feature)
-		}
 		if general := state.General; general != nil {
 			host.settingsForm.settingsGeneralLocalUI = settingsGeneralLocalUI{
 				language: general.Language, mainLanguage: general.MainLanguage, copyResult: general.CopyResult,
@@ -48,7 +45,9 @@ func (host *meetingDemoHost) resetSettingsDemo(fixture meetingDemoFixture) {
 		}
 		if shortcuts := state.Shortcuts; shortcuts != nil {
 			host.settingsForm.strictShortcuts, host.settingsForm.returnFinishes = shortcuts.StrictShortcuts, shortcuts.ReturnFinishes
-			host.settingsForm.sessionsOn = shortcuts.SessionsOn
+		}
+		if experimental := state.Experimental; experimental != nil {
+			host.settingsForm.sessionsOn = experimental.SessionsOn
 		}
 		if overlay := state.Overlay; overlay != nil {
 			host.settingsForm.ovStyle = overlayForm{
@@ -75,9 +74,6 @@ func (host *meetingDemoHost) resetSettingsDemo(fixture meetingDemoFixture) {
 		Open: &host.settingsOpen, Router: host.settingsRouter, Form: &host.settingsForm,
 		HistoryAccess: &host.historyAccessUI, Storage: &host.settingsStorageUI, Updates: &host.updatesUI,
 		Models: &host.modelsUI, Remote: remoteLocalUI{wait: &host.remoteWaitUI, dialog: &host.remoteDialogUI},
-	}
-	if fixture.state.Settings != nil && fixture.state.Settings.Feature != nil {
-		host.settingsDialogUI.Feature = &host.feature.local
 	}
 }
 
@@ -237,6 +233,9 @@ func (host *meetingDemoHost) setMeetingLanguage(languageCode string) {
 }
 func (host *meetingDemoHost) setMeetingLLM(languageModelID string) {
 	host.record("setMeetingLLM %s", languageModelID)
+}
+func (host *meetingDemoHost) setMeetingTranslateTarget(languageCode string) {
+	host.record("setMeetingTranslateTarget %s", languageCode)
 }
 func (host *meetingDemoHost) autosaveMeetingCorrectionStyle(changed, focused bool) {
 	correction := &host.settingsMeetingUI.correction

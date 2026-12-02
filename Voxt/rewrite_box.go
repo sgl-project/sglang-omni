@@ -74,7 +74,6 @@ type rewriteBox struct {
 	// selection is the text selected when the shortcut fired (the
 	// session reads it; the box shows it).
 	selection         string
-	selectionVia      string
 	text              string
 	textSegments      []boxTextSegment
 	nextTextID        int
@@ -110,6 +109,7 @@ type rewriteBox struct {
 	panel     bool // win is a panel, over another app's full screen (boxPanel)
 	style     mygo.VibrancyStyle
 	ui        rewriteBoxLocalUI
+	resize    cardResize // a resize from the card's edges in progress
 }
 
 // rewriteBoxViewState is the input box's display state.
@@ -122,7 +122,6 @@ type rewriteBoxViewState struct {
 	Sessions          []sessionChipViewState // the session row (#4005)
 	CardSessionID     string
 	CardWidth         int
-	SizeStep          int
 	SelectionBlock    boxTextSegment
 	Text              string
 	TextSegments      []boxTextSegment
@@ -134,7 +133,9 @@ type rewriteBoxViewState struct {
 	Subtitle          string
 	SubtitleError     bool
 	CanSend           bool
-	EnterSends        bool // Enter sends: not while it records with Settings → Shortcuts' Return switch off
+	EnterSends        bool   // Enter sends: not while it records with Settings → Shortcuts' Return switch off
+	CanSpeak          bool   // Speak records the next instruction: an answer, nothing running
+	SpeakKeys         string // the Rewrite shortcut, which does the same
 	Limit             bool
 	FocusText         bool
 	ShowTip           bool
@@ -157,8 +158,10 @@ type rewriteBoxActions struct {
 	card            sessionOverlayActions // the answer card's, for the blocks drawn here
 	cardLocal       func() sessionOverlayLocal
 	cardMeasured    func([]sessionOverlayMeasurement)
-	cycleSize       func()
+	resize          func(edges uint8, dx, dy float32)
+	endResize       func()
 	send            func()
+	speak           func()
 	drop            func([]string)
 	chooseImages    func()
 	chooseFile      func()
@@ -196,16 +199,17 @@ type boxWindow interface {
 // Rewrite shortcut): the card shows what the session reads and hears,
 // the typed text and the pictures going with it when the recording is
 // stopped. A box that stayed open (a send failed) keeps its content.
-func (a *app) openBox(target proto.App, req session.StartRequest) {
+func (a *app) openBox(target proto.App, req session.StartRequest) bool {
 	req.Box = true
 	if !a.sess.State.Live() {
 		a.boxShare.clearReview()
 	}
 	id, n := a.startSessionID(req)
 	if n != nil || id == "" {
-		return // the notice says what is missing
+		return false // the notice says what is missing
 	}
 	a.showBox(target, id)
+	return true
 }
 
 // showBox shows the box for its session id.
@@ -222,7 +226,7 @@ func (a *app) showBox(target proto.App, id string) {
 	}
 	a.box.open, a.box.shown, a.box.err, a.box.raise = true, true, "", true
 	a.box.target, a.box.session = target, id
-	a.box.sending, a.box.instruction, a.box.selection, a.box.selectionVia = "", "", "", ""
+	a.box.sending, a.box.instruction, a.box.selection = "", "", ""
 	a.box.selectionSuppressed, a.box.automaticImageSuppressed = false, false
 	a.box.typedFollowUp = false
 	a.box.focusText = true
@@ -402,7 +406,6 @@ func (a *app) boxEnded(s session.Snapshot) {
 		}
 		if s.Selection != "" {
 			a.box.selection = s.Selection
-			a.box.selectionVia = s.SelectionVia
 		}
 		a.box.shown = true
 	default: // cancelled: as Esc always did; a follow-up's leaves the answer

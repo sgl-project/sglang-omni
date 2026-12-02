@@ -56,6 +56,10 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from benchmarks.benchmarker.asr_profiling import (
+    event_buffer_capacity_for_samples,
+    run_profiled_pass,
+)
 from benchmarks.benchmarker.data import FinishReason, RequestResult
 from benchmarks.benchmarker.runner import BenchmarkRunner, RunConfig, SendFn
 from benchmarks.benchmarker.utils import (
@@ -63,7 +67,6 @@ from benchmarks.benchmarker.utils import (
     save_json_results,
     wait_for_service,
 )
-from benchmarks.eval.asr_profiling import run_profiled_pass
 from benchmarks.metrics._format import SPEED_LABEL_WIDTH, SPEED_LINE_WIDTH
 from benchmarks.metrics.performance import compute_speed_metrics
 from benchmarks.tasks.transcribe_diarize import (
@@ -740,6 +743,7 @@ async def _run_profiled_pass(
         run_pass=run_pass,
         log_prefix=f"[conc={args.concurrency}]",
         error_stream=sys.stderr,
+        event_buffer_capacity=event_buffer_capacity_for_samples(len(samples)),
     )
 
 
