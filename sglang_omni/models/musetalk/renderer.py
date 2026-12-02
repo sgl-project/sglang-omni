@@ -52,6 +52,8 @@ class MuseTalkRenderer:
             geometry.context_samples * FPS // SAMPLE_RATE_HZ * FEATURES_PER_FRAME
         )
         self.pool = ThreadPoolExecutor(max_workers=geometry.chunk_frames)
+        # Note (Junnan Li): A thread's first chunk on the GPU pays hundreds of ms of setup, so every chunk runs on the one thread the warm-up primed.
+        self.device_thread = ThreadPoolExecutor(max_workers=1)
         self.idle_frame = self.frames(
             0, np.zeros(geometry.window_samples, dtype=np.float32)
         )[0]
@@ -81,7 +83,7 @@ class MuseTalkRenderer:
                     (first_frame + k) % len(self.avatar), face
                 ),
                 range(self.geometry.chunk_frames),
-                self.faces(first_frame, speech),
+                self.device_thread.submit(self.faces, first_frame, speech).result(),
             )
         )
 
