@@ -2779,11 +2779,15 @@ def test_speculative_admission_refuses_sampling_the_draft_cannot_reproduce(
         (SpeculativeAlgorithm.DFLASH, "xpu", False, False, 1, False),
         (SpeculativeAlgorithm.DFLASH, "cuda", True, False, -1, False),
         (SpeculativeAlgorithm.DFLASH, "xpu", False, True, -1, False),
-        (SpeculativeAlgorithm.DFLASH, "npu", False, True, -1, True),
+        (SpeculativeAlgorithm.DFLASH, "npu", False, True, -1, False),
+        (SpeculativeAlgorithm.DFLASH, "npu", False, False, -1, False),
+        (SpeculativeAlgorithm.DFLASH, "cuda", False, False, -1, False),
+        (SpeculativeAlgorithm.DFLASH, "rocm", False, False, -1, False),
         (SpeculativeAlgorithm.EAGLE3, "xpu", False, False, -1, True),
         (SpeculativeAlgorithm.STANDALONE, "xpu", False, False, -1, True),
         (SpeculativeAlgorithm.EAGLE3, "xpu", False, False, 1, False),
         (SpeculativeAlgorithm.EAGLE3, "cuda", True, False, -1, False),
+        (SpeculativeAlgorithm.EAGLE3, "npu", False, False, -1, False),
         (SpeculativeAlgorithm.DSPARK, "xpu", False, False, -1, False),
     ],
 )
@@ -2796,7 +2800,7 @@ def test_a_verify_that_cannot_sample_refuses_a_sampled_request(
     top_k: int,
     refused: bool,
 ) -> None:
-    """DFlash verify without its sampling kernel or a sampling candidate selector, and EAGLE-family verify on XPU, commit argmax, so a sampled request would silently decode greedily."""
+    """On XPU, DFlash verify without its sampling kernel or a sampling candidate selector, and EAGLE-family verify, commit argmax, so a sampled request would silently decode greedily; other platforms keep admitting it."""
     monkeypatch.setattr(
         omni_scheduler_module,
         "is_dflash_sampling_verify_available",
@@ -2804,9 +2808,6 @@ def test_a_verify_that_cannot_sample_refuses_a_sampled_request(
     )
     monkeypatch.setattr(
         omni_scheduler_module.current_platform, "is_xpu", lambda: platform == "xpu"
-    )
-    monkeypatch.setattr(
-        omni_scheduler_module.current_platform, "is_npu", lambda: platform == "npu"
     )
     scheduler = object.__new__(OmniScheduler)
     scheduler.draft_worker = SimpleNamespace(
