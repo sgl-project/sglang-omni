@@ -595,7 +595,7 @@ def test_factory_resolution_preserves_omitted_and_null_defaults(
         config.stage_named(TURN_DETECTION_STAGE), config
     )
     assert arguments["eou_backend"] == "smart_turn"
-    assert arguments["model_path"] is None
+    assert arguments["model_path"] == ""
     scheduler = create_turn_scheduler(**arguments)
     assert scheduler.session_hooks.vad_config.background_margin_db == expected_margin_db
     assert scheduler.session_hooks.vad_config.silence_duration_ms == expected_silence_ms
@@ -613,7 +613,6 @@ def test_factory_loads_only_selected_backend_and_keeps_smart_turn_path(
     smart_turn_model_path = "models/custom-smart-turn.onnx"
     smart_turn_scheduler = create_turn_scheduler(model_path=smart_turn_model_path)
     stage_document = turn_detection_stage().model_dump()
-    stage_document["factory"]["eou_backend"] = "p99_mini"
     config = AudioSessionPipelineConfig(
         model_path="unused",
         stages=[stage_document],
@@ -625,19 +624,40 @@ def test_factory_loads_only_selected_backend_and_keeps_smart_turn_path(
         },
         session_publish={"turn_detection": ["session"]},
     )
+    config_manager = ConfigManager(config)
+    config = config_manager.merge_config(
+        config_manager.parse_extra_args(
+            ["--stages.turn_detection.factory.eou_backend", "p99_mini"]
+        )
+    )
     arguments = resolve_stage_factory_args(
         config.stage_named(TURN_DETECTION_STAGE), config
     )
     mini_scheduler = create_turn_scheduler(**arguments)
 
     assert arguments["eou_backend"] == "p99_mini"
-    assert arguments["model_path"] is None
+    assert arguments["model_path"] == ""
     load_smart_turn.assert_called_once_with(SmartTurnEOU, smart_turn_model_path)
     load_mini.assert_called_once_with(P99MiniModel, None)
     assert smart_turn_scheduler.session_hooks.eou_model is smart_turn_model
     assert smart_turn_scheduler.session_hooks.mini_model is None
     assert mini_scheduler.session_hooks.eou_model is None
     assert mini_scheduler.session_hooks.mini_model is mini_model
+
+    mini_path_manager = ConfigManager(config)
+    config_with_mini_path = mini_path_manager.merge_config(
+        mini_path_manager.parse_extra_args(
+            [
+                "--stages.turn_detection.factory.model_path",
+                "models/custom-mini.onnx",
+            ]
+        )
+    )
+    mini_path_arguments = resolve_stage_factory_args(
+        config_with_mini_path.stage_named(TURN_DETECTION_STAGE),
+        config_with_mini_path,
+    )
+    assert mini_path_arguments["model_path"] == "models/custom-mini.onnx"
 
 
 @pytest.mark.parametrize(
@@ -789,10 +809,14 @@ def test_mini_stream_resets_on_commit_eos_and_session_close() -> None:
     node.control(COMMIT)
     assert node.session.mini_stream is None
 
-    node.audio(1000, pcm_samples(True, VAD_FRAME_SAMPLES), eos=True)
+    node.frames(1000, [True])
+    assert node.session.mini_stream is not None
+    node.audio(1032, pcm_samples(True, VAD_FRAME_SAMPLES), eos=True)
     assert node.session.mini_stream is None
 
-    node.frames(2000, [True])
+    node.hooks.close(node.identity)
+    node, _ = mini_node()
+    node.frames(0, [True])
     assert node.session.mini_stream is not None
     node.hooks.close(node.identity)
     assert node.identity not in node.hooks.sessions
