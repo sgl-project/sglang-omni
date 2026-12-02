@@ -13,8 +13,8 @@
 # when helper/Vendor/stamp matches this script and the C face.
 set -euo pipefail
 
-if [[ "$(uname -s)" != "Darwin" ]]; then
-  echo "the helper's echo canceller builds on macOS" >&2
+if [[ "$(uname -s)" != "Darwin" || "$(uname -m)" != "arm64" ]]; then
+  echo "the helper's echo canceller builds on a Mac with Apple silicon (arm64), as the helper" >&2
   exit 1
 fi
 VERSION=2.1
@@ -53,9 +53,11 @@ absl=("$src"/subprojects/abseil-cpp-*/)
 c++ -std=c++17 -O2 -arch arm64 -mmacosx-version-min=15.0 -DNDEBUG -DWEBRTC_POSIX -DWEBRTC_MAC \
   -I"$HEADER_DIR" -I"$src" -I"$src/webrtc" -I"${absl[0]}" \
   -c "$SHIM" -o "$work/voxt_aec.o"
+# One archive: our face, the module and the parts of Abseil it uses; it
+# replaces the old one only once it is whole.
+mkdir -p "$work/vendor/lib"
+find "$work/build" -name '*.a' -print0 | xargs -0 libtool -static -no_warning_for_no_symbols -o "$work/vendor/lib/libvoxtaec.a" "$work/voxt_aec.o"
+echo "$stamp" >"$work/vendor/stamp"
 rm -rf "$VENDOR"
-mkdir -p "$VENDOR/lib"
-# One archive: our face, the module and the parts of Abseil it uses.
-find "$work/build" -name '*.a' -print0 | xargs -0 libtool -static -no_warning_for_no_symbols -o "$VENDOR/lib/libvoxtaec.a" "$work/voxt_aec.o"
-echo "$stamp" >"$VENDOR/stamp"
+mv "$work/vendor" "$VENDOR"
 echo "built $VENDOR/lib/libvoxtaec.a ($(du -h "$VENDOR/lib/libvoxtaec.a" | cut -f1))" >&2

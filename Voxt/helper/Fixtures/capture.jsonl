@@ -47,3 +47,12 @@
 {"to":"helper","msg":{"id":"c6","method":"capture.stop","params":{"job":"01JB0C4000000000000000000A"}}}
 {"to":"app","msg":{"id":"01JB0C4000000000000000000A","result":{"device":"BuiltInMicrophoneDevice","reason":"stopped","frames":1,"samples":8,"seconds":0.0005,"restarts":0,"peak":-12.5,"firstFrameMs":215,"cpuSeconds":0.02}}}
 {"to":"app","msg":{"id":"c6","result":{"stopped":true}}}
+{"to":"helper","msg":{"id":"01JB0C8000000000000000000A","method":"capture.start","params":{"frameMs":100,"levelHz":20,"echoCancel":true,"echoRaw":true}}}
+{"to":"app","msg":{"method":"capture.started","params":{"job":"01JB0C8000000000000000000A","device":"BuiltInMicrophoneDevice","deviceName":"MacBook Air Microphone","fellBack":false,"deviceSampleRate":48000,"deviceChannels":1,"sampleRate":16000,"startMs":290.4}}}
+{"to":"app","msg":{"method":"capture.pcm","params":{"job":"01JB0C8000000000000000000A","seq":0,"offset":0,"data":"AAAAAAAAAAAAAAAAAAAAAA==","hostMs":523460000.5}}}
+{"to":"app","msg":{"method":"capture.level","params":{"job":"01JB0C8000000000000000000A","seconds":0.05,"rms":-120,"peak":-120}}}
+{"to":"app","msg":{"method":"capture.pcm","params":{"job":"01JB0C8000000000000000000A","seq":1,"offset":8,"data":"AQAAAP//AAABAAAA//8AAA==","hostMs":523460000.995,"raw":"AgAOAAIADgACAA4AAgAOAA=="}}}
+{"to":"app","msg":{"method":"log","params":{"level":"info","message":"capture: echo cancellation, delay 16 ms, 0 of 2 frames with the reference late, 0 breaks","job":"01JB0C8000000000000000000A"}}}
+{"to":"helper","msg":{"id":"c8","method":"capture.stop","params":{"job":"01JB0C8000000000000000000A"}}}
+{"to":"app","msg":{"id":"01JB0C8000000000000000000A","result":{"device":"BuiltInMicrophoneDevice","reason":"stopped","frames":2,"samples":16,"seconds":0.001,"restarts":0,"peak":-40.2,"firstFrameMs":290.4,"cpuSeconds":0.02}}}
+{"to":"app","msg":{"id":"c8","result":{"stopped":true}}}

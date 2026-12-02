@@ -212,6 +212,19 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - uses: astral-sh/setup-uv@v6
+
+      # The helper links libvoxtaec.a (WebRTC's echo canceller), which is not in git:
+      # scripts/build-webrtc-apm.sh builds it again only when its inputs change.
+      - name: Restore the echo canceller library
+        uses: actions/cache@v4
+        with:
+          path: Voxt/helper/Vendor
+          key: voxt-webrtc-apm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Voxt/scripts/build-webrtc-apm.sh', 'Voxt/helper/WebRTC/**', 'Voxt/helper/Sources/CWebRTCAEC/**') }}
+
+      - name: Build the echo canceller library
+        run: Voxt/scripts/build-webrtc-apm.sh
+
       # -warnings-as-errors leaves Swift 6 concurrency warnings as warnings, so the log is searched instead.
       - name: Helper builds without warnings
         run: |

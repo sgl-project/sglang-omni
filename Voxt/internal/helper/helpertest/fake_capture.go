@@ -187,7 +187,11 @@ func (f *fake) capture(id string, p proto.CaptureParams, system bool, stop chan 
 		peak = math.Max(peak, pk)
 		seconds := float64(total+samples) / float64(rate)
 		f.notify(proto.MethodCaptureLevel, proto.LevelParams{Job: id, Seconds: seconds, RMS: rms, Peak: pk})
-		f.notify(proto.MethodCapturePCM, proto.PCMParams{Job: id, Seq: seq, Offset: total, Data: frame})
+		pcm := proto.PCMParams{Job: id, Seq: seq, Offset: total, Data: frame}
+		if p.EchoCancel && p.EchoRaw && !system {
+			pcm.Raw = frame // the fake cancels no echo: the frame as heard is the frame
+		}
+		f.notify(proto.MethodCapturePCM, pcm)
 		if seq == 0 {
 			first = float64(time.Since(t0).Microseconds())/1000 + 1
 		}

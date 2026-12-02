@@ -20,11 +20,12 @@ macOS checks the helper's permissions against Voxt.app, its responsible process:
 
 ```
 helper/
-  Package.swift              Swift 6, macOS 15, no third-party dependencies
+  Package.swift              Swift 6, macOS 15; one third-party library, WebRTC's echo canceller (Vendor/, below)
   Sources/VoxtNewHelperKit/ pure logic, tested without permissions:
     Wire.swift, WireTypes.swift   the protocol (mirror of internal/helper/proto)
     HotkeyRecognizer.swift        chords, taps, double taps, long presses, swallowing
-    PCMFramer.swift               PCM16 frames and levels
+    PCMFramer.swift               PCM16 frames and levels (LevelMeter)
+    EchoReference.swift           the system's sound for the echo canceller; EchoFeed runs the microphone's frames through it
     CaptureSource.swift           downmix and resampling; the test-only file input
     Apps.swift                    app.list's merge; app.icons' sizes; the web area around the focus
     ManualAccessibility.swift     which apps get AXManualAccessibility, once per process
@@ -32,6 +33,8 @@ helper/
   Sources/VoxtNewHelper/    the executable:
     main.swift, Server.swift      stdin/stdout, hello, routing, the capture job, slow-request lines
     Capture.swift                 AVAudioEngine, devices, watchdog
+    EchoCanceller.swift           WebRTC's echo canceller (AEC3) through CWebRTCAEC
+  Sources/CWebRTCAEC/       its C face (voxt_aec.h; WebRTC/voxt_aec.cpp is the C++ behind it)
     Hotkey.swift                  the event tap
     FrontApps.swift               the app in front, AXManualAccessibility (Electron apps, app.configure's browsers)
     TextIO.swift                  focus, selection, paste
@@ -44,6 +47,7 @@ helper/
   Tests/VoxtNewHelperKitTests/  FixtureTests (helper/Fixtures), the recognizer, the framer, the file input, ManualAccessibility, OutputMute
   Fixtures/                  golden transcripts, shared with Go; audio/ for the file input's tests
   Support/                   Info.plist (linked into the binary), helper.entitlements
+  Vendor/                    lib/libvoxtaec.a, built by scripts/build-webrtc-apm.sh (not in git)
 ```
 
 ## Build and test
@@ -53,8 +57,11 @@ On a Mac with Xcode (from Linux through `scripts/mac.sh`):
 ```sh
 scripts/build-helper.sh                  # release build, signed, into resources/darwin-arm64/helper/
 scripts/build-helper.sh --out DIR        # elsewhere: a helper outside the app (VOXTNEW_HELPER)
+scripts/build-webrtc-apm.sh              # Vendor/lib/libvoxtaec.a, which build-helper.sh builds first; before swift build or swift test
 cd helper && swift test                  # the Kit: fixtures, recognizer, framer
 ```
+
+The echo canceller is webrtc-audio-processing 2.1 (freedesktop.org's release of WebRTC's audio processing module, BSD-3-Clause, with Abseil, Apache-2.0: NOTICE, LICENSES/helper/), pinned by version and sha256, built static with meson and ninja from PyPI through uv (about 40 s, again only when the script or the C face change).
 
 `go tool mygo build` ships `resources/darwin-arm64/helper/voxtnew-helper` as `Voxt.app/Contents/Resources/helper/voxtnew-helper`, signed with `Support/helper.entitlements` (mygo.json `macos.helperEntitlements`: the microphone under the hardened runtime). The version in `Support/Info.plist` follows mygo.json's (the build script checks).
 

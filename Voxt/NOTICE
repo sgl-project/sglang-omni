@@ -19,7 +19,8 @@ CC BY 4.0 (for the icons, which are artwork rather than code) ask for
 their notices to be kept, which this file and LICENSES/ do. Full licence
 texts: LICENSES/Apache-2.0.txt, LICENSES/Unicode-3.0.txt,
 third_party/mygo/LICENSE, LICENSES/go/ (the Go modules' own files,
-copied unchanged) and LICENSES/omni/ (the speech runtime's libraries).
+copied unchanged), LICENSES/omni/ (the speech runtime's libraries) and
+LICENSES/helper/ (the helper's echo canceller).
 
 KaTeX
   internal/transcriptpreview/katex.min.js contains KaTeX 0.19.1
@@ -152,6 +153,27 @@ The Omni native runtime (VoxtNew.app/Contents/Resources/omni)
   The models it runs are downloaded by the user, not shipped:
   Qwen3-ASR (Qwen, Apache License 2.0) in the MLX conversions of
   mlx-community, and Silero VAD (MIT).
+
+The helper's echo canceller (voxtnew-helper)
+  The helper links WebRTC's audio processing module as freedesktop.org
+  releases it on its own, webrtc-audio-processing 2.1
+  (https://gitlab.freedesktop.org/pulseaudio/webrtc-audio-processing),
+  built by scripts/build-webrtc-apm.sh with only its echo canceller used:
+  - webrtc-audio-processing, Copyright 2011 Google Inc. and the WebRTC
+    project authors, BSD-3-Clause
+    (LICENSES/helper/webrtc-audio-processing.COPYING.txt,
+    LICENSES/helper/webrtc.LICENSE.txt), with WebRTC's additional patent
+    grant (LICENSES/helper/webrtc.PATENTS.txt)
+  - the parts it carries: rnnoise, Copyright 2017 Mozilla, 2007-2017
+    Jean-Marc Valin, 2005-2017 Xiph.Org Foundation, 2003-2004 Mark
+    Borgerding, BSD-3-Clause (LICENSES/helper/rnnoise.COPYING.txt);
+    PFFFT, Copyright 2013 Julien Pommier, from FFTPACK
+    (LICENSES/helper/pffft.LICENSE.txt); the FFT of Mark Olesen, Copyright
+    1995, 1997 (LICENSES/helper/fft.LICENSE.txt); Takuya Ooura's FFT,
+    Copyright 1996-2001 (LICENSES/helper/ooura.LICENSE.txt); and Wilco
+    Dijkstra's square root (LICENSES/helper/spl_sqrt_floor.LICENSE.txt)
+  - Abseil 20240722.0 (https://abseil.io), Copyright The Abseil Authors,
+    Apache License 2.0 (LICENSES/helper/abseil.LICENSE.txt)
 
 React Bits Sound Lab (the recording's cues, in official builds only)
   VoxtNew's official builds (from actnow.dev) carry sounds from React Bits

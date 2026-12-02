@@ -87,6 +87,11 @@ jobs:
 
       - uses: astral-sh/setup-uv@v6
 
+      # The helper links libvoxtaec.a (WebRTC's echo canceller), built from its pinned source;
+      # not from a cache, as it goes into the release.
+      - name: Build the echo canceller library
+        run: scripts/build-webrtc-apm.sh
+
       - name: Stable behavior regression tests
         if: env.IS_RELEASE == 'true' || github.event_name == 'pull_request'
         env:
