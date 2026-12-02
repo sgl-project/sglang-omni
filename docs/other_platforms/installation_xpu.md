@@ -1059,7 +1059,9 @@ served by its Hugging Face id, such as `Qwen/Qwen3-ASR-1.7B`, or a Hugging Face 
 of it. A checkpoint in a local directory, as in the Qwen3-ASR launch above, serves plain
 decoding unless the draft is named, as in the opt-in example below. To serve either model
 without its draft, add `--asr.engine.disable_speculative_decoding true` or
-`--tts_engine.engine.disable_speculative_decoding true`.
+`--tts_engine.engine.disable_speculative_decoding true`. On a 24 GB card the Qwen3-ASR-1.7B
+draft takes 21% of the KV pool (79,997 tokens against 101,272) plus a 1.5 GB draft pool;
+Fun-CosyVoice3 sizes its pool by its 32-request cap, so its draft costs no KV capacity.
 
 | Model | Draft | On XPU | Draft over plain decoding, Arc Pro B60 |
 |---|---|---|---|
