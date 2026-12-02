@@ -50,7 +50,7 @@ from sglang_omni.serve.realtime.types import InteractionAdapter, OutputSink, Uni
 logger = logging.getLogger(__name__)
 
 # The user's audio a reply hears at most
-MAX_UTTERANCE_SECONDS = 30.0
+MAX_UTTERANCE_SECONDS = 15.0
 LEAD_TRIM_SECONDS = 1.0
 # Voiced input this long over a playing reply stops it
 ONSET_MS = 100.0
@@ -269,9 +269,18 @@ class SophonDuplexAdapter(InteractionAdapter):
                     self.playback_end_ms = self.first_audio_ms + audio_ms
                 else:
                     pass
+        except (RuntimeError, ValueError) as error:
+            # A failed reply ends its response; the session goes on listening.
+            logger.warning(f"reply of turn {reply.turn} failed: {error!r}")
+            is_failed = True
+        else:
+            is_failed = False
         finally:
             self.link.generated.add(reply.turn)
-        await self.finish(reply, "completed", "stop")
+        if is_failed:
+            await self.finish(reply, "failed", "error")
+        else:
+            await self.finish(reply, "completed", "stop")
 
     async def finish(
         self, reply: OpenReply, status: ResponseStatus, reason: str
@@ -345,11 +354,22 @@ class SophonDuplexAdapter(InteractionAdapter):
         self.link.forget(reply.turn)
         while len(self.history) > self.options.history_turns or (
             len(self.history) > 1
-            and sum(e.user.size for e in self.history if e.user is not None)
+            and self.history_samples()
             > self.options.history_seconds * INPUT_SAMPLE_RATE_HZ
         ):
             self.history.pop(0)
         self.evidence.reset()
+
+    def history_samples(self) -> int:
+        """The history's audio, the user's and the replies' kept as audio, at 16 kHz."""
+        return sum(
+            sum(
+                part.size
+                for part in (exchange.user, exchange.audio)
+                if part is not None
+            )
+            for exchange in self.history
+        )
 
     async def cancel(self) -> None:
         if self.reply is not None and self.is_playing():

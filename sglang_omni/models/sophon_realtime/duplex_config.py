@@ -30,7 +30,8 @@ class SophonDuplexOptions(BaseModel):
     # What stops a reply that is playing; "energy" is the onset of the user's voice.
     barge_in: Literal["energy"] = "energy"
     history_turns: int = Field(default=8, ge=0)
-    history_seconds: float = Field(default=120.0, ge=0)
+    # Audio the history keeps, the user's and the replies', so a reply's prompt fits the thinker's context
+    history_seconds: float = Field(default=60.0, ge=0)
     assistant_audio: bool = True
     max_sessions: int = Field(default=8, ge=1)
 

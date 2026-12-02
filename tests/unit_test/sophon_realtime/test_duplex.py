@@ -230,3 +230,28 @@ def test_session_instructions_and_sampling() -> None:
         assert request.language == "zh"
 
     asyncio.run(scenario())
+
+
+def test_a_failed_reply_ends_its_response_and_the_session_listens_on() -> None:
+    class FailingBackend(FakeBackend):
+        async def speak(
+            self, request: ReplyRequest, request_id: str
+        ) -> AsyncIterator[ReplyPiece]:
+            self.requests.append(request)
+            raise RuntimeError("Request requires more tokens than the KV cache")
+            yield ReplyPiece()
+
+    async def scenario() -> None:
+        backend = FailingBackend([FINISHED] * 3)
+        session = Session(backend, language="en")
+        await session.open()
+        await session.feed(0.6, voiced=False)
+        await session.feed(0.4, voiced=False)
+        finished = session.of(ResponseFinished)
+        assert [(event.status, event.reason) for event in finished] == [
+            ("failed", "error")
+        ]
+        assert session.adapter.reply is None
+        assert len(backend.asked_seconds) == 5
+
+    asyncio.run(scenario())
