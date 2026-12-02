@@ -368,6 +368,7 @@ def default_draft_engine_writes(
         if (
             draft is not None
             and stage.engine is not None
+            and stage.factory.device != "cpu"
             and stage.tp_size <= draft.max_default_on_tp_size
             and (
                 draft.max_default_on_running_requests is None

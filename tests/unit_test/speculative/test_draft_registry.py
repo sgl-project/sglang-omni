@@ -341,6 +341,22 @@ def test_a_local_directory_named_like_the_repo_serves_without_the_default_draft(
     assert engine_draft_keys(launched.stage_named("asr").engine) == {}
 
 
+@pytest.mark.parametrize("platform", ["cuda", "xpu"])
+@pytest.mark.parametrize("device", [None, "cpu"])
+def test_a_stage_placed_on_the_host_cpu_serves_without_the_default_draft(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, platform: str, device: str | None
+) -> None:
+    """The accelerator host's draft would reach a CPU worker, where SGLang refuses DFlash at startup."""
+    monkeypatch.setattr(current_platform, "is_cuda", lambda: platform == "cuda")
+    monkeypatch.setattr(current_platform, "is_xpu", lambda: platform == "xpu")
+    monkeypatch.chdir(tmp_path)
+    pipeline_config = Qwen3ASRPipelineConfig(model_path="Qwen/Qwen3-ASR-1.7B")
+    pipeline_config.stage_named("asr").factory.device = device
+    launched = apply_default_draft_engine_overrides(pipeline_config)
+    draft_keys = engine_draft_keys(launched.stage_named("asr").engine)
+    assert (draft_keys == {}) is (device == "cpu")
+
+
 @pytest.mark.parametrize(
     ("model_path", "serves_draft"),
     [
