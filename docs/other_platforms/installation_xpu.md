@@ -240,6 +240,31 @@ See the [Ming-3.0-ASR cookbook](../cookbook/ming3_asr.md) for request parameters
 
 **Expected result:** The JSON response contains `how many cars are there in the picture` under `text`.
 
+### ARK-ASR-3B (speech-to-text, single XPU)
+
+Serves on the stock defaults. The audio encoder captures its graphs at startup on XPU as on CUDA; pass `--asr.factory.enable_encoder_cuda_graph false` to run it eager.
+
+**Launch**
+
+```bash
+sgl-omni serve \
+  --model-path AutoArk-AI/ARK-ASR-3B \
+  --host 0.0.0.0 --port 8000
+```
+
+**Request**
+
+```bash
+curl -s -X POST http://localhost:8000/v1/audio/transcriptions \
+  -F "file=@tests/data/query_to_cars.wav" \
+  -F "model=AutoArk-AI/ARK-ASR-3B" \
+  -F "language=en" -F "response_format=json"
+```
+
+See the [ARK-ASR cookbook](../cookbook/arkasr.md) for request parameters.
+
+**Expected result:** The JSON response contains the transcription in `text`.
+
 ### Hy-SimulMT (speech translation, multi-XPU tensor parallel)
 
 The 57 GiB of bf16 weights do not fit one 24 GB card, so the single-card configuration in the [cookbook](../cookbook/hy_simulmt.md) needs tensor parallelism here. Four cards are the minimum: each rank then holds 14.37 GiB of weights and `--mem-fraction-static 0.75` leaves room for a 3.56 GiB KV cache (155321 tokens), measured on Arc Pro B60.
@@ -298,6 +323,28 @@ Decode graphs capture on XPU for this model and stay on by default, as on CUDA; 
 Triton compiles and tunes the decoder's mamba kernels on the first requests, which costs 108 to 232 seconds on an idle host and is not a hang. Those results live in `~/.cache/sglang/triton`, so once it is populated a server reaches its steady-state latency within a few requests. Exclude the first requests of a fresh cache from any measurement.
 
 **Expected result:** The JSON response contains `How many cars are there in the picture?` under `text`.
+
+### Nemotron 3 Diarization (speaker diarization, single XPU)
+
+The Sortformer model serves on the stock defaults, in FP32 as on CUDA.
+
+**Launch**
+
+```bash
+sgl-omni serve \
+  --model-path nvidia/Nemotron-3-Diarization \
+  --host 0.0.0.0 --port 8000
+```
+
+**Request**
+
+```bash
+curl -s http://localhost:8000/v1/audio/diarizations -F "file=@conversation.wav"
+```
+
+See the [Nemotron 3 Diarization cookbook](../cookbook/nemotron_diarization.md) for the inference profiles and the live WebSocket route.
+
+**Expected result:** The JSON response contains `duration` and the speaker intervals in `segments`.
 
 ### Qwen3-TTS (text-to-speech, single XPU)
 
@@ -411,6 +458,57 @@ stages:
 
 An explicit stage value wins over the pipeline default. See the platform-neutral
 defaults in [docs/cookbook/qwen3_tts.md](../cookbook/qwen3_tts.md).
+
+### Higgs Audio v3 (text-to-speech, single XPU)
+
+Serves on the stock defaults. The codec decodes eagerly on XPU, where graph replay barely beats eager decode.
+
+**Launch**
+
+```bash
+sgl-omni serve \
+  --model-path bosonai/higgs-audio-v3-tts-4b \
+  --allowed-local-media-path docs/_static/audio \
+  --host 0.0.0.0 --port 8000
+```
+
+**Request**
+
+```bash
+curl -s -X POST http://localhost:8000/v1/audio/speech \
+  -H "Content-Type: application/json" \
+  -d '{"model":"bosonai/higgs-audio-v3-tts-4b","voice":"default","input":"Hello from Intel XPU."}' \
+  -o out.wav
+```
+
+See the [Higgs cookbook](../cookbook/higgs_tts.md) for voice cloning, streaming and inline control tokens.
+
+**Expected result:** Play `out.wav` to hear the input.
+
+### Ming-3.0-TTS (text-to-speech, single XPU)
+
+Both checkpoints serve on the stock defaults, one card each. Replace the model path with `inclusionAI/Ming-3.0-tts-0.5B` for the dense checkpoint.
+
+**Launch**
+
+```bash
+sgl-omni serve \
+  --model-path inclusionAI/Ming-3.0-tts-tiny \
+  --host 0.0.0.0 --port 8000
+```
+
+**Request**
+
+```bash
+curl -s -X POST http://localhost:8000/v1/audio/speech \
+  -H "Content-Type: application/json" \
+  -d '{"model":"inclusionAI/Ming-3.0-tts-tiny","input":"Get the trust fund to the bank early.",
+       "response_format":"wav","seed":123}' -o out.wav
+```
+
+See the [Ming-3.0-TTS cookbook](../cookbook/ming3_tts.md) for voice cloning and streaming.
+
+**Expected result:** Play `out.wav` to hear the input.
 
 ### AuK (speech generation and editing, single XPU)
 
@@ -883,14 +981,47 @@ in a graph.
 
 **Expected result:** Play `out.wav` to hear the synthesized sentence.
 
+### Ming-3.0-audio-tiny (transcription, audio chat and speech, two XPUs)
+
+The two-device layout of the [Ming-3.0-audio cookbook](../cookbook/ming3_audio.md) resolves unchanged: audio encoder on GPU 0, thinker tensor-parallel across both cards, speech decoder on GPU 1. Lower the thinker's memory fraction to 0.80, because at the default the first request runs out of device memory on a 24 GB card.
+
+Ming-3.0-audio-flash is untested on XPU: its 238.8 GiB thinker needs more device memory than the cards this was measured on hold.
+
+Download the checkpoint into a local directory first, and serve from the same working directory, because the stages read the model path as a directory:
+
+```bash
+hf download inclusionAI/Ming-3.0-audio-tiny --local-dir inclusionAI/Ming-3.0-audio-tiny
+```
+
+**Launch**
+
+```bash
+sgl-omni serve \
+  --model-path inclusionAI/Ming-3.0-audio-tiny \
+  --thinker.tp_size 2 \
+  --thinker.engine.mem_fraction_static 0.80 \
+  --host 0.0.0.0 --port 8000
+```
+
+**Request**
+
+```bash
+curl -s -X POST http://localhost:8000/v1/audio/transcriptions \
+  -F "file=@tests/data/query_to_cars.wav" \
+  -F "model=inclusionAI/Ming-3.0-audio-tiny"
+```
+
+**Expected result:** The JSON response contains the transcription in `text`.
+
 Health check for any of the above: `curl http://localhost:8000/v1/models`.
 
 > **Expected on XPU:** `Failed to import mooncake` / `Failed to import nixl` warnings are harmless
 > — those CUDA-only transfer backends are omitted; tensors move through the `shm` relay instead.
 
-> Support status: **Qwen3-ASR, Whisper ASR, Fun-ASR-Nano, Nemotron 3.5 ASR, MOSS-Transcribe-Diarize, Qwen3-TTS, Fun-CosyVoice3, Zonos2,
-> Audar-TTS, Qwen3-Omni, MiniMax Music 3, MiniCPM-o, Ming-Omni, Ming-Omni-TTS, Nemotron VoiceChat, PersonaPlex, AuK/AuK-Flash, dots.tts and YuE2 all serve end-to-end on Intel XPU**
-> (Qwen3-ASR, Whisper ASR, Fun-ASR-Nano, Nemotron 3.5 ASR, MOSS-Transcribe-Diarize, Qwen3-TTS, Fun-CosyVoice3, Audar-TTS, MiniCPM-o, PersonaPlex, AuK/AuK-Flash, dots.tts and YuE2 single-card;
-> Zonos2 single-card with decode graphs; MiniMax Music 3, Ming-Omni-TTS and Nemotron VoiceChat need two cards;
+> Support status: **Qwen3-ASR, Whisper ASR, Fun-ASR-Nano, Nemotron 3.5 ASR, MOSS-Transcribe-Diarize, ARK-ASR-3B, Nemotron Transcribe, Ming-3.0-ASR-Tiny, Nemotron 3 Diarization (Sortformer), Hy-SimulMT, Qwen3-TTS, Fun-CosyVoice3, Zonos2,
+> Audar-TTS, Higgs Audio v3, Ming-3.0-TTS, Qwen3-Omni, MiniMax Music 3, YuE2, MiniCPM-o, Ming-Omni, Ming-Omni-TTS, Ming-3.0-audio-tiny, Nemotron VoiceChat, PersonaPlex, AuK/AuK-Flash, dots.tts and Cosmos3 Nano all serve end-to-end on Intel XPU**
+> (Qwen3-ASR, Whisper ASR, Fun-ASR-Nano, Nemotron 3.5 ASR, MOSS-Transcribe-Diarize, ARK-ASR-3B, Ming-3.0-ASR-Tiny, Nemotron 3 Diarization, Qwen3-TTS, Fun-CosyVoice3, Audar-TTS, Higgs Audio v3, Ming-3.0-TTS, MiniCPM-o, PersonaPlex, AuK/AuK-Flash, dots.tts and YuE2 single-card;
+> Zonos2 single-card with decode graphs; MiniMax Music 3, Ming-Omni-TTS, Ming-3.0-audio-tiny and Nemotron VoiceChat need two cards;
+> Cosmos3 Nano one card per stage, per its [cookbook](../cookbook/cosmos3_nano.md#intel-xpu);
 > Ming-Omni chat single-card and speech two-card, with the thinker offloaded to host memory;
-> Qwen3-Omni thinker across 8 cards with tensor parallelism).
+> Hy-SimulMT and Nemotron Transcribe across 4 cards and the Qwen3-Omni thinker across 8 cards with tensor parallelism).
