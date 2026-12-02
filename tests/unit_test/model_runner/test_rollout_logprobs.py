@@ -34,6 +34,30 @@ def test_rollout_logprobs_align_per_request_at_batch_2(
     assert math.isclose(data1.output_token_logprobs[0][0], -1.5, abs_tol=1e-4)
 
 
+def test_rollout_logprobs_skip_a_middle_prefill_chunk() -> None:
+    """A middle chunk's sampled token is never committed, so it records no logprob."""
+    runner = object.__new__(ModelRunner)
+    middle = SimpleNamespace(
+        return_logprob=True,
+        output_token_logprobs=[],
+        req=SimpleNamespace(inflight_middle_chunks=1),
+    )
+    last = SimpleNamespace(
+        return_logprob=True,
+        output_token_logprobs=[],
+        req=SimpleNamespace(inflight_middle_chunks=0),
+    )
+
+    runner.record_rollout_logprobs(
+        torch.tensor([-0.5, -1.5]),
+        torch.tensor([11, 22]),
+        [SimpleNamespace(data=middle), SimpleNamespace(data=last)],
+    )
+
+    assert middle.output_token_logprobs == []
+    assert last.output_token_logprobs == [[pytest.approx(-1.5), 22]]
+
+
 def test_rollout_logprobs_raises_on_batch_size_mismatch() -> None:
     runner = object.__new__(ModelRunner)
     data = SimpleNamespace(return_logprob=True, output_token_logprobs=[])

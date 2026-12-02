@@ -79,9 +79,13 @@ report	fix	symptom	level	check
 #4605	#4607	A kept answer card on another display pulls the recording pill away from the foreground app	L	TestPillAnchorKeepsFocusedDisplayBesideKeptCard
 #4605	#4607	Without Accessibility, the recording overlay still follows the pointer instead of the window server's front window	L	TestFocusedWindowFrameFallsBackToWindowServer
 #4493	#4514	The preview-drain regression waits on real Final and drain delays instead of a controlled deadline	L	TestLiveFinalFailsWhenTheDrainTimesOut
+#4724	#4573	The thinking-level regression waits on a model request without a UI queue wake-up	L	TestPillThinkingLevelEndToEnd
 #4701	#4745	The transcription preview jumps back toward where the drag started when new words come in while it is dragged	L	TestPreviewDraggedWhileItGrows
 #4005	#4721	Menu rename reopens the last submitted or cancelled input instead of an empty field	L	TestSessionMenuRenameStartsEmpty
 #4550	#4720	The empty session card keeps its old history-off hint after Keep a history changes	L	TestSessionHistoryToggleRefreshesEmptyCard
-#4799	#4800	With sessions on, the Rewrite shortcut in the open card's app follows up the card instead of starting a new session	L	TestRewriteShortcutInTheCardsAppStartsANewSession
+#4799	#4800	With sessions on, the Rewrite shortcut in another app than the open card's follows up the card instead of starting a new session there	L	TestRewriteShortcutWhileTheCardShows
 #4801	#4800	The answer card only cycles four fixed sizes; its edges and corners cannot resize it	L	TestCardResizesFromItsEdges
 #4798	#4800	The answer card's c and r keys swallow typing in other apps while the card is open	L	TestAnswerCardKeysOnlyUnderThePointer
+#4573	#4573	Muting a chat call before the detection hold elapses restarts the wait on every unmute	L	TestChatHoldSurvivesMute
+#4573	#4573	Transcribe shows a Meetings hint while the meeting confirmation card already asks the same decision	L	TestMeetingsHintWithPendingCard
+#4573	#4573	The detected-meeting card has no direct action to persistently stop detection	L	TestMeetingDetectOff
