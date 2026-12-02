@@ -40,7 +40,6 @@ from sglang_omni.models.sophon_realtime.session_audio import (
     Utterance,
 )
 from sglang_omni.models.sophon_realtime.speaker import RELEASE, REPLY_LINKS, ReplyLink
-from sglang_omni.models.sophon_realtime.spoken_text import trim_said
 from sglang_omni.models.sophon_realtime.turn_question import BACKCHANNEL, FINISHED
 from sglang_omni.models.streaming_cascade.base import (
     StreamComponent,
@@ -685,7 +684,8 @@ class SophonPolicy(StreamComponent):
         if reply.kind in ("answer", "resume") and self.history:
             self.cut = CutReply(
                 t_ms=self.input_ms,
-                said=trim_said(reply.prefix + said),
+                # remember() already moved the cut to a word boundary and put a resume's prefix first.
+                said=said,
                 exchange=self.history[-1],
             )
         else:
