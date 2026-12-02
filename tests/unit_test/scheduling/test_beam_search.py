@@ -25,6 +25,7 @@ from sglang_omni.models.whisper_asr.beam_rules import WhisperBeamLogitRules
 from sglang_omni.scheduling import beam_search
 from sglang_omni.scheduling.beam_search import (
     BeamPrefillAdder,
+    BeamRepetitionPenalty,
     OmniBeamCoordinator,
     OmniBeamGroup,
     append_encoder_beam_tail,
@@ -89,6 +90,7 @@ def run_beam_search(
     logit_rules: BeamLogitRules | None = None,
     length_penalty: float = 1.0,
     early_stopping: bool | str = False,
+    repetition_penalty: float = 1.0,
 ) -> tuple[OmniBeamGroup, list[BeamResult]]:
     coordinator = make_coordinator()
     group = OmniBeamGroup(
@@ -100,6 +102,11 @@ def run_beam_search(
         device=torch.device("cpu"),
         length_penalty=length_penalty,
         early_stopping=early_stopping,
+        repetition_penalty=(
+            BeamRepetitionPenalty(repetition_penalty, PROMPT, torch.device("cpu"))
+            if repetition_penalty != 1.0
+            else None
+        ),
     )
     frontier = [list(PROMPT)]
     tick = 0
@@ -131,6 +138,7 @@ def hugging_face_n_best(
     logits_processor: LogitsProcessorList | None = None,
     length_penalty: float = 1.0,
     early_stopping: bool | str = False,
+    repetition_penalty: float = 1.0,
 ) -> list[tuple[list[int], float]]:
     input_ids = torch.tensor([PROMPT])
     output = model.generate(
@@ -142,6 +150,7 @@ def hugging_face_n_best(
         do_sample=False,
         early_stopping=early_stopping,
         length_penalty=length_penalty,
+        repetition_penalty=repetition_penalty,
         output_scores=True,
         return_dict_in_generate=True,
         use_cache=False,
@@ -234,6 +243,42 @@ def test_length_penalty_and_early_stopping_match_hugging_face_generate(
         )
         changed += [result.tokens for result in results] != [
             result.tokens for result in default_results
+        ]
+    assert changed > 0
+
+
+@pytest.mark.parametrize("repetition_penalty", [1.3, 2.0])
+def test_repetition_penalty_matches_hugging_face_generate(
+    repetition_penalty: float,
+) -> None:
+    """With a repetition penalty the N-best, its order and its scores equal Hugging Face generate's with the same penalty, which beam search applies to log-probs and counts the prompt."""
+    changed = 0
+    for seed, beam_width, max_new_tokens in itertools.product(range(6), (2, 4), (5, 9)):
+        model = make_model(seed)
+        _, results = run_beam_search(
+            model,
+            beam_width=beam_width,
+            max_new_tokens=max_new_tokens,
+            repetition_penalty=repetition_penalty,
+        )
+        expected = hugging_face_n_best(
+            model,
+            beam_width=beam_width,
+            max_new_tokens=max_new_tokens,
+            repetition_penalty=repetition_penalty,
+        )
+        case = f"seed={seed} beam_width={beam_width} max_new_tokens={max_new_tokens}"
+        assert [result.tokens for result in results] == [
+            tokens for tokens, _ in expected
+        ], case
+        assert [result.beam_score for result in results] == pytest.approx(
+            [score for _, score in expected], abs=1e-5
+        ), case
+        _, unpenalized = run_beam_search(
+            model, beam_width=beam_width, max_new_tokens=max_new_tokens
+        )
+        changed += [result.tokens for result in results] != [
+            result.tokens for result in unpenalized
         ]
     assert changed > 0
 
@@ -374,6 +419,60 @@ def test_only_stops_in_the_top_beam_width_ranks_finish() -> None:
     assert int(selection.num_finished) == 1
     assert selection.fin_parent_idx[:1].tolist() == [0]
     assert selection.next_tokens.tolist() == [5, 6]
+
+
+def test_repetition_penalty_scales_tokens_already_in_each_beam() -> None:
+    """As TensorRT-LLM's penalty kernel: a token in the row's sequence, decoder prompt included, has a negative value multiplied and a positive one divided."""
+    penalty = BeamRepetitionPenalty(2.0, [1, 2], torch.device("cpu"))
+    leader_logits = torch.tensor([[4.0, -4.0, 4.0, 1.0, -1.0, 0.0]])
+
+    penalty.apply(leader_logits)
+
+    assert leader_logits.tolist() == [[4.0, -8.0, 2.0, 1.0, -1.0, 0.0]]
+
+    # Two beams from the leader: beam 0 adds token 3, beam 1 token 4.
+    penalty.advance(torch.tensor([0, 0]), torch.tensor([3, 4]))
+    logits = torch.tensor([[1.0, 1.0, 1.0, 1.0, -1.0, 1.0]] * 2)
+    penalty.apply(logits)
+
+    assert logits.tolist() == [
+        [1.0, 0.5, 0.5, 0.5, -1.0, 1.0],
+        [1.0, 0.5, 0.5, 1.0, -2.0, 1.0],
+    ]
+
+    # Beam 0 of the next step continues the old beam 1, so it inherits token 4 and adds token 5.
+    penalty.advance(torch.tensor([1, 0]), torch.tensor([5, 0]))
+    logits = torch.ones(2, 6)
+    penalty.apply(logits)
+
+    assert logits.tolist() == [
+        [1.0, 0.5, 0.5, 1.0, 0.5, 0.5],
+        [0.5, 0.5, 0.5, 0.5, 1.0, 1.0],
+    ]
+
+
+def test_beam_candidates_are_scored_after_the_repetition_penalty() -> None:
+    """The penalty multiplies the log-probs of tokens already in the sequence and leaves the others unrenormalized, as TensorRT-LLM's beam search and Hugging Face do."""
+    # Token 4 leads before the penalty and falls behind token 0 after it.
+    logits = torch.tensor([[2.0, 1.0, 0.5, -1.0, 2.4, 0.0, 0.2, 0.1] + [0.0] * 8])
+    group = OmniBeamGroup(
+        beam_width=2,
+        stop_token_ids=[EOS_TOKEN_ID],
+        max_new_tokens=4,
+        diversity_rate=0.0,
+        logit_rules=None,
+        device=torch.device("cpu"),
+        repetition_penalty=BeamRepetitionPenalty(1.5, [4, 3], torch.device("cpu")),
+    )
+
+    values, token_ids = OmniBeamCoordinator.candidate_logprobs(group, logits)
+
+    penalized = logits.log_softmax(dim=-1)
+    penalized[0, 4] *= 1.5
+    penalized[0, 3] *= 1.5
+    expected = penalized.topk(4, dim=-1)
+    assert token_ids.tolist() == expected.indices.tolist() == [[0, 4, 1, 2]]
+    assert values[0].tolist() == pytest.approx(expected.values[0].tolist())
 
 
 def test_member_rows_take_their_leaders_encoder_length() -> None:
@@ -534,6 +633,28 @@ def test_attached_leader_samples_greedily_and_leaves_finishing_to_its_group(
     assert leader.sampling_params.max_new_tokens > group.max_new_tokens
     assert leader.custom_logit_processor is None
     assert leader.skip_radix_cache_insert
+    assert group.repetition_penalty is None
+
+
+def test_attached_group_carries_the_repetition_penalty_and_the_decoder_prompt(
+    single_gpu_runtime: None,
+) -> None:
+    leader = make_leader()
+
+    make_coordinator().attach_group(
+        leader,
+        BeamSearchSettings(
+            beam_width=5,
+            diversity_rate=0.0,
+            repetition_penalty=1.3,
+            prompt_token_ids=(8, 9),
+            logit_rules=None,
+        ),
+    )
+
+    penalty = leader.beam_group.repetition_penalty
+    assert penalty.penalty == 1.3
+    assert penalty.prompt_token_ids.tolist() == [8, 9]
 
 
 def admission_candidate(beam_width: int | None) -> SimpleNamespace:

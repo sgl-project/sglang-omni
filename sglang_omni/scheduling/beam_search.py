@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 from typing import Literal
 
 import torch
@@ -153,6 +154,46 @@ def select_final_beam_candidates(
     )
 
 
+class BeamRepetitionPenalty:
+    """The repetition penalty of TensorRT-LLM's beam search and of Hugging Face generate's: applied to log-probs, a token already in a row's sequence, decoder prompt included, has its log-prob multiplied by the penalty, and the row is not renormalized."""
+
+    def __init__(
+        self, penalty: float, prompt_token_ids: Sequence[int], device: torch.device
+    ) -> None:
+        self.penalty = penalty
+        self.prompt_token_ids = torch.tensor(
+            list(prompt_token_ids), dtype=torch.int64, device=device
+        )
+        # [rows, vocab]: the tokens each row's sequence holds, made at the first step, when the vocabulary size is known.
+        self.seen: torch.Tensor | None = None
+
+    def apply(self, logprobs: torch.Tensor) -> None:
+        """Penalize log-probs [rows, vocab] in place; with the kernels' rule a negative value is multiplied and a positive one divided."""
+        if self.seen is None:
+            self.seen = torch.zeros(
+                logprobs.shape, dtype=torch.bool, device=logprobs.device
+            )
+            self.seen[
+                :, self.prompt_token_ids[self.prompt_token_ids < logprobs.shape[-1]]
+            ] = True
+        else:
+            pass
+        penalized = torch.where(
+            logprobs < 0, logprobs * self.penalty, logprobs / self.penalty
+        )
+        logprobs.copy_(torch.where(self.seen, penalized, logprobs))
+
+    def advance(
+        self, parent_indices: torch.Tensor, next_token_ids: torch.Tensor
+    ) -> None:
+        """Follow the survivors: row i continues row parent_indices[i] with next_token_ids[i]."""
+        self.seen = self.seen[parent_indices]
+        self.seen[
+            torch.arange(next_token_ids.shape[0], device=next_token_ids.device),
+            next_token_ids,
+        ] = True
+
+
 class OmniBeamGroup(BeamGroup):
     """A beam group with Hugging Face generate's finish rules: the best beam_width finished hypotheses, with early stopping."""
 
@@ -168,6 +209,7 @@ class OmniBeamGroup(BeamGroup):
         diversity_mode: DiversityMode = "parent",
         length_penalty: float = 1.0,
         early_stopping: bool | Literal["never"] = False,
+        repetition_penalty: BeamRepetitionPenalty | None = None,
     ) -> None:
         super().__init__(
             beam_width=beam_width,
@@ -180,6 +222,7 @@ class OmniBeamGroup(BeamGroup):
         self.diversity_mode = diversity_mode
         self.early_stopping = early_stopping
         self.logit_rules = logit_rules
+        self.repetition_penalty = repetition_penalty
         self.stop_token_id_set = frozenset(stop_token_ids)
 
     def keep_best_completed(self) -> None:
@@ -497,6 +540,15 @@ class OmniBeamCoordinator(BeamCoordinator):
             diversity_mode=settings.diversity_mode,
             length_penalty=settings.length_penalty,
             early_stopping=settings.early_stopping,
+            repetition_penalty=(
+                BeamRepetitionPenalty(
+                    settings.repetition_penalty,
+                    settings.prompt_token_ids,
+                    self.req_to_token_pool.device,
+                )
+                if settings.repetition_penalty != 1.0
+                else None
+            ),
         )
         group.leader = req
         group.prompt_len = len(req.origin_input_ids)
@@ -523,14 +575,19 @@ class OmniBeamCoordinator(BeamCoordinator):
     def candidate_logprobs(
         group: OmniBeamGroup, logits: torch.Tensor
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Each frontier row's top 2 * beam_width tokens by log_softmax(logits), after the group's masks; like Hugging Face, masking does not renormalize."""
+        """Each frontier row's top 2 * beam_width tokens by log_softmax(logits), after the group's masks and repetition penalty; like Hugging Face and TensorRT-LLM's beam search, neither renormalizes."""
         scores = logits.to(torch.float32, copy=True)
         log_normalizers = torch.logsumexp(scores, dim=-1, keepdim=True)
         if group.logit_rules is not None:
             group.logit_rules.mask_scores(scores, group.num_generated)
         else:
             pass
-        candidates = (scores - log_normalizers).topk(group.num_candidates, dim=-1)
+        logprobs = scores - log_normalizers
+        if group.repetition_penalty is not None:
+            group.repetition_penalty.apply(logprobs)
+        else:
+            pass
+        candidates = logprobs.topk(group.num_candidates, dim=-1)
         return candidates.values, candidates.indices
 
     def select_group_step(
@@ -566,6 +623,12 @@ class OmniBeamCoordinator(BeamCoordinator):
             group.advance_frontier(selection, tick)
             if group.logit_rules is not None:
                 group.logit_rules.advance(selection.parent_idx, selection.next_tokens)
+            else:
+                pass
+            if group.repetition_penalty is not None:
+                group.repetition_penalty.advance(
+                    selection.parent_idx, selection.next_tokens
+                )
             else:
                 pass
             return selection.next_tokens, selection.parent_idx
