@@ -1,21 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Streaming latency and Session capacity of the ELLSA 2 motion node.
-
-Drives the node's Session hooks with N concurrent Sessions, each a test-set
-clip: the clip's target audio arrives first as one reply (as a TTS faster
-than real time sends it) and its partner audio follows as the user's audio,
-in 200 ms units sent in real time. Session starts are spread evenly over one
-0.8 s block. Per block it records when the block's last user unit was sent
-and when its motion was emitted.
-
-A run passes when every Session gets every block and the p95 of the
-per-block latency (emit - last unit sent) is at most one block period,
-800 ms: a node that needs more than a period per round of N blocks falls
-behind without bound.
-
-    python -m benchmarks.eval.ellsa2_streaming --checkpoint /path/to/ELLSA2/checkpoints \\
-        --data /path/to/ELLSA2/data --sessions 1 2 4 6 8 --output-dir outputs/streaming
-"""
+"""Streaming latency and Session capacity of the ELLSA 2 motion node."""
 
 from __future__ import annotations
 
@@ -63,8 +47,6 @@ def percentiles(values: list[float]) -> dict[str, float]:
 
 
 class StreamedSession:
-    """One Session of the run: its clip, the wall time each user unit was sent and each motion block arrived."""
-
     def __init__(
         self, hooks: MotionHooks, name: str, target: np.ndarray, partner: np.ndarray
     ) -> None:
@@ -99,7 +81,6 @@ class StreamedSession:
         )
 
     def stream(self, start_s: float) -> None:
-        """The reply at once, then each user unit when its last sample would have been recorded."""
         time.sleep(max(start_s - time.perf_counter(), 0))
         self.append(
             TimedChunk(
@@ -137,11 +118,9 @@ class StreamedSession:
         for index, (arrived_s, chunk) in enumerate(self.arrivals):
             ready_s = self.sent_s[(index + 1) * UNITS_PER_BLOCK - 1]
             latency.append((arrived_s - ready_s) * 1000)
-            # Motion shown on arrival against reply audio played on the input timeline.
             behind_audio.append(
                 (arrived_s - (start_s + chunk.t_start_ms / 1000)) * 1000
             )
-            # Audio held until the reply's first motion block, then played on: how late each block's motion is for its audio.
             late.append((arrived_s - (reply_start_s + index * BLOCK_S)) * 1000)
         return {"latency_ms": latency, "behind_audio_ms": behind_audio, "late_ms": late}
 

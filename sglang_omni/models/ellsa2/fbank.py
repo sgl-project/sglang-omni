@@ -1,12 +1,4 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The log-mel filterbank the ELLSA 2 audio encoder was trained on.
-
-The checkpoint reads lhotse 1.33's `Fbank(FbankConfig(num_mel_bins=128))`,
-computed on CPU in float32. This is that computation (lhotse
-`Wav2LogFilterBank` with its defaults, Apache-2.0), operation for operation,
-so the features match without depending on lhotse.
-"""
-
 from __future__ import annotations
 
 import numpy as np
@@ -15,14 +7,12 @@ import torch.nn.functional as F
 
 SAMPLE_RATE_HZ = 16000
 NUM_MEL_BINS = 128
-# lhotse FbankConfig defaults: 25 ms frames every 10 ms, padded to the next power of two.
 FRAME_SAMPLES = 400
 HOP_SAMPLES = 160
 FFT_SIZE = 512
 PREEMPHASIS = 0.97
 POVEY_EXPONENT = 0.85
 LOW_FREQ_HZ = 20.0
-# A negative high frequency counts down from the Nyquist frequency.
 HIGH_FREQ_HZ = -400.0
 
 
@@ -31,7 +21,6 @@ def mel_scale(hz: float) -> float:
 
 
 def mel_banks() -> torch.Tensor:
-    """[FFT_SIZE // 2 + 1, NUM_MEL_BINS] triangular mel filters, torchaudio's Kaldi layout as lhotse builds it."""
     num_fft_bins = FFT_SIZE / 2
     nyquist = 0.5 * SAMPLE_RATE_HZ
     high_freq = HIGH_FREQ_HZ + nyquist
@@ -43,7 +32,7 @@ def mel_banks() -> torch.Tensor:
     left_mel = mel_low_freq + bin_index * mel_freq_delta
     center_mel = mel_low_freq + (bin_index + 1.0) * mel_freq_delta
     right_mel = mel_low_freq + (bin_index + 2.0) * mel_freq_delta
-    # Note (Junnan Li): lhotse takes this log with numpy in float32 on the torch values; kept so the banks match it bit for bit.
+    # Note (Junnan Li): lhotse takes this log in numpy float32; torch.log rounds differently and the features drift from the checkpoint's.
     mel = 1127.0 * torch.from_numpy(
         np.log((1 + fft_bin_width * torch.arange(num_fft_bins) / 700).numpy())
     )
@@ -60,8 +49,6 @@ def tail_start(first_frame: int) -> int:
 
 
 class LogMelFilterbank:
-    """Waveform [samples] at 16 kHz → features [frames, NUM_MEL_BINS], frames = round(samples / HOP_SAMPLES)."""
-
     def __init__(self) -> None:
         self.window = torch.hann_window(FRAME_SAMPLES, periodic=False).pow(
             POVEY_EXPONENT

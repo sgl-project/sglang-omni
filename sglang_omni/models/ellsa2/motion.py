@@ -1,6 +1,4 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Between ELLSA 2 codes and motion: the style clip's codes, and each block's codes as smplh_flame_motion rows."""
-
 from __future__ import annotations
 
 import json
@@ -14,7 +12,6 @@ import torch.nn.functional as F
 from sglang_omni.models.ellsa2.generator import BLOCK_STEPS
 from sglang_omni.models.ellsa2.rvq import RVQVAE, FlameTokenizer, StreamingDecoder
 
-# SMPL-H body joints after the root that the upper-body tokenizer covers: spine, neck, collars, head, shoulders, elbows, wrists.
 UPPER_JOINTS = (2, 5, 8, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20)
 BODY_JOINTS = 21
 HAND_JOINTS = 15
@@ -24,7 +21,6 @@ HAND_CODES = slice(6, 12)
 NONMOUTH_CODES = slice(12, 16)
 MOUTH_CODES = slice(16, 18)
 HEAD_ROTATION = slice(100, 103)
-# The release's style reference: 612 SMPL-H and FLAME frames from the clip's start.
 STYLE_FRAMES = 612
 NORMALIZATION_PATH = Path(__file__).with_name("normalization.json")
 
@@ -70,7 +66,6 @@ def matrix_to_axis_angle(matrix: torch.Tensor) -> torch.Tensor:
 def sin_half_over_angle(
     angles: torch.Tensor, half_angles: torch.Tensor
 ) -> torch.Tensor:
-    """sin(angle / 2) / angle, by its series below 1e-6 rad."""
     small = angles.abs() < 1e-6
     ratio = torch.empty_like(angles)
     ratio[~small] = torch.sin(half_angles[~small]) / angles[~small]
@@ -112,21 +107,17 @@ def rotation_6d_to_matrix(d6: torch.Tensor) -> torch.Tensor:
 
 
 def axis_angles(rotations_6d: torch.Tensor, num_joints: int) -> torch.Tensor:
-    """[frames, num_joints * 6] → [frames, num_joints, 3]."""
     matrices = rotation_6d_to_matrix(rotations_6d.reshape(-1, num_joints, ROTATION_6D))
     return matrix_to_axis_angle(matrices).reshape(-1, num_joints, 3)
 
 
 def rotations_6d(axis_angle: torch.Tensor) -> torch.Tensor:
-    """[frames, joints, 3] → [frames, joints * 6]."""
     matrices = axis_angle_to_matrix(axis_angle)
     return matrices[..., :2, :].clone().reshape(axis_angle.shape[0], -1)
 
 
 @dataclass(frozen=True, kw_only=True)
 class Normalization:
-    """The release's training statistics: 6D upper-body and hand rotations (torch, CPU) and FLAME motion (numpy)."""
-
     upper_mean: torch.Tensor
     upper_std: torch.Tensor
     left_hand_mean: torch.Tensor
@@ -169,7 +160,6 @@ def style_codes(
     tokenizers: Tokenizers,
     normalization: Normalization,
 ) -> torch.Tensor:
-    """The style clip's first STYLE_FRAMES frames as codes [steps, NUM_CODEBOOKS], cut to whole blocks."""
     with np.load(pose_path) as pose:
         body = torch.from_numpy(
             pose[pose_key(pose, "body_pose")][:STYLE_FRAMES]
@@ -211,8 +201,6 @@ def style_codes(
 
 
 class MotionDecoder:
-    """One Session's decoders: each block's codes → its smplh_flame_motion rows, with the bounded RVQ context of earlier blocks."""
-
     def __init__(self, tokenizers: Tokenizers, normalization: Normalization) -> None:
         self.upper = StreamingDecoder(tokenizers.upper)
         self.hands = StreamingDecoder(tokenizers.hands)
@@ -223,7 +211,6 @@ class MotionDecoder:
 
     @torch.no_grad()
     def decode(self, codes: torch.Tensor) -> np.ndarray:
-        """Codes [BLOCK_STEPS, NUM_CODEBOOKS] → float32 smplh_flame_motion rows [BLOCK_STEPS * FRAMES_PER_CODE, FEATURES_PER_FRAME]."""
         upper = self.upper.decode(codes[None, :, UPPER_CODES])[0].cpu()
         hands = self.hands.decode(codes[None, :, HAND_CODES])[0].cpu()
         face = (

@@ -1,6 +1,4 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The ELLSA 2 motion stage: per Session, the user's audio and the agent's reply audio on the Session input timeline, generated into motion one 0.8 s block at a time."""
-
 from __future__ import annotations
 
 import math
@@ -48,17 +46,16 @@ from sglang_omni.utils.device import resolve_concrete_device
 
 BLOCK_MS = BLOCK_SAMPLES * 1000 / SESSION_INPUT_SAMPLE_RATE_HZ
 PCM16_SCALE = 32768
-# scipy's resample_poly filter reaches 10 * max(up, down) samples of the upsampled signal to each side.
+# Note (Junnan Li): resample_poly's filter reaches 10 * max(up, down) upsampled samples to each side.
 RESAMPLE_FILTER_HALF_WIDTH = 10
-# One Session keeps up on any GPU that runs the checkpoint faster than real time; a profile sets the capacity measured on its GPU.
+# Note (Junnan Li): Capacity depends on the GPU, so a profile sets it.
 DEFAULT_MAX_OPEN_SESSIONS = 1
 
 
 @dataclass(kw_only=True)
 class Speech:
-    """Reply audio of one turn at the speech rate, playing from timeline sample `start` (16 kHz)."""
-
     turn: int | None
+    # Note (Junnan Li): `audio` stays at the speech rate while `start` counts 16 kHz timeline samples.
     start: int
     audio: np.ndarray
 
@@ -68,11 +65,9 @@ class MotionSession:
     decoder: MotionDecoder
     emit: ChunkEmitter | None = None
     fail: Callable[[BaseException], None] | None = None
-    # (timeline sample, float32 samples) of the user's audio not yet in a generated block.
     partner: deque[tuple[int, np.ndarray]] = field(default_factory=deque)
     partner_end: int = 0
     is_input_ended: bool = False
-    # The start of the next block to generate; None until the user's audio arrives.
     cursor: int | None = None
     speech: list[Speech] = field(default_factory=list)
     interrupted_turns: set[int | None] = field(default_factory=set)
@@ -95,21 +90,6 @@ class BlockWork:
 
 
 class MotionHooks(SessionHooks):
-    """Turns each Session's audio into motion blocks on one worker shared by the stage's Sessions.
-
-    The user's audio is ELLSA 2's partner stream and the reply audio its
-    target stream. A reply starts on a block boundary, so a client that
-    holds a reply's audio until the first motion chunk carrying its turn
-    plays both together; a block is ready once the user's audio covers it,
-    or, after the input ended, while it holds reply audio.
-    The worker generates one ready block per Session in turn; every block
-    runs, in order, since each conditions on the codes before it. With
-    kv_batch it takes the ready block of every Session at once (up to
-    max_batch) and generates them as one batch, each block's steps decoding
-    from a KV cache; without it, one block at a time as the reference does,
-    every step a full forward pass.
-    """
-
     def __init__(
         self,
         models: MotionModels,
@@ -146,18 +126,13 @@ class MotionHooks(SessionHooks):
         self.worker: threading.Thread | None = None
 
     def warm_up_serving_thread(self) -> None:
-        """Generate one silent block of every history length on the worker before the stage reports ready.
-
-        A thread's first block of each sequence length costs about three
-        blocks (cuBLAS and attention set-up on that thread); the worker lives
-        as long as the stage, so it pays this once.
-        """
+        # Note (Junnan Li): A thread's first block of each sequence length pays cuBLAS and attention set-up, so the long-lived worker runs every history length before the stage reports ready.
         with self.lock:
             self.start_worker(warm_up=True)
         self.warmed_up.wait()
 
     def start_worker(self, *, warm_up: bool) -> None:
-        """Called with the lock held."""
+        # Note (Junnan Li): Callers hold the lock.
         if self.worker is None:
             self.worker = threading.Thread(
                 target=self.generate_blocks,
@@ -245,7 +220,7 @@ class MotionHooks(SessionHooks):
     def append_speech(
         self, session: MotionSession, turn: int | None, pcm: bytes
     ) -> None:
-        """A reply's first audio starts on a block boundary: the block still collecting the user's audio, or the first boundary after the previous reply. Its later audio follows on, unless the next block to generate is already past the reply's end, where it then starts."""
+        # Note (Junnan Li): A reply starts on a block boundary so a client that holds its audio until the first motion chunk of its turn plays both together.
         samples = np.frombuffer(pcm, dtype="<f4")
         last = session.speech[-1] if session.speech else None
         cursor = 0 if session.cursor is None else session.cursor
@@ -261,11 +236,10 @@ class MotionHooks(SessionHooks):
             session.speech.append(Speech(turn=turn, start=start, audio=samples.copy()))
 
     def end(self, speech: Speech) -> int:
-        """The timeline sample after a reply's last sample."""
         return speech.start + speech.audio.size * self.resample_up // self.resample_down
 
     def control(self, session_identity: SessionIdentity, event: TimedChunk) -> None:
-        """An interrupt cuts the replies of its turn, or every reply without one, at the next block to generate, as far as a client that plays reply audio with its motion has played them; their later audio is dropped."""
+        # Note (Junnan Li): Cutting at the next block to generate keeps exactly what a client playing reply audio with its motion has played.
         if control_type(event) == INTERRUPT:
             with self.lock:
                 session = self.sessions[session_identity]
@@ -297,7 +271,7 @@ class MotionHooks(SessionHooks):
             return False
 
     def next_works(self) -> list[BlockWork]:
-        """Take the next block of the first max_batch Sessions with one ready and move those Sessions last; called with the lock held."""
+        # Note (Junnan Li): Callers hold the lock. Every block runs, in order, since each conditions on the codes before it.
         works = []
         for session_identity, session in list(self.sessions.items()):
             if len(works) == self.max_batch:
@@ -343,7 +317,6 @@ class MotionHooks(SessionHooks):
         return work
 
     def partner_window(self, session: MotionSession, start: int) -> np.ndarray:
-        """The user's audio of the block from start, silence where none arrived."""
         window = np.zeros(BLOCK_SAMPLES, dtype=np.float32)
         for begin, samples in session.partner:
             low = max(begin, start)
@@ -355,7 +328,6 @@ class MotionHooks(SessionHooks):
         return window
 
     def speech_window(self, session: MotionSession, start: int) -> np.ndarray:
-        """The reply audio of the block from start at 16 kHz, silence where none plays."""
         window = np.zeros(BLOCK_SAMPLES, dtype=np.float32)
         for speech in session.speech:
             low = max(start, speech.start) - speech.start
@@ -370,7 +342,7 @@ class MotionHooks(SessionHooks):
         return window
 
     def resampled(self, audio: np.ndarray, low: int, high: int) -> np.ndarray:
-        """Samples [low, high) at 16 kHz of reply audio at the speech rate, with filter context on both sides, so windows join as one resampling of the whole reply would."""
+        # Note (Junnan Li): The filter context on both sides makes consecutive windows join as one resampling of the whole reply.
         if self.resample_up == self.resample_down:
             return audio[low:high]
         else:
@@ -397,7 +369,7 @@ class MotionHooks(SessionHooks):
         target_audio: np.ndarray,
         partner_audio: np.ndarray,
     ) -> np.ndarray:
-        """The smplh_flame_motion rows of the Session's next block; runs on the worker, which alone touches a Session's history."""
+        # Note (Junnan Li): Runs without the lock: only the worker touches a Session's history.
         models = self.models
         history = retained_history(session.history)
         block = HistoryBlock(target_audio=target_audio, partner_audio=partner_audio)
@@ -513,7 +485,6 @@ class MotionHooks(SessionHooks):
         )
 
     def generate_blocks(self, warm_up: bool) -> None:
-        """The worker, for the life of the stage."""
         if warm_up:
             self.warm_up()
         else:

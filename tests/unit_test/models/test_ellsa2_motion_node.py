@@ -1,6 +1,4 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The ELLSA 2 motion node: the Session timeline of the user's and the reply's audio, and the blocks of motion it publishes."""
-
 import queue
 import threading
 from pathlib import Path
@@ -41,8 +39,6 @@ PROFILE = (
 
 
 class AudioHeard:
-    """A generator that records the last block of both streams it is given and answers zeros."""
-
     def __init__(self) -> None:
         self.target: list[np.ndarray] = []
         self.partner: list[np.ndarray] = []
@@ -61,8 +57,6 @@ class Rows:
 
 
 class Models:
-    """Models whose filterbank passes the samples through, so the generator sees the audio of each block."""
-
     def __init__(self) -> None:
         self.generator = AudioHeard()
         self.prompt = None
@@ -102,7 +96,6 @@ class Session:
         )
 
     def user(self, until_ms: int, *, eos: bool = False) -> None:
-        """The user's audio, a constant 0.25 in 200 ms units, up to until_ms."""
         while self.t_ms < until_ms:
             samples = np.full(UNIT_SAMPLES, 8192, dtype="<i2")
             self.append(

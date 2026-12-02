@@ -1,6 +1,4 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The ELLSA 2 model path: features, the generator's block layout, the RVQ decoders and the motion rows they give."""
-
 import numpy as np
 import torch
 import torchaudio

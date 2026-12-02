@@ -1,11 +1,4 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The release's causal RVQ-VAE motion tokenizers (upper body, hands, FLAME) and their block-by-block decoder.
-
-Every convolution pads only on the left, so a decoded frame depends on
-earlier codes alone; decoding keeps a bounded left context and no right
-context, which is what lets each 0.8 s block decode as soon as it exists.
-"""
-
 from __future__ import annotations
 
 import torch
@@ -13,7 +6,6 @@ from torch import nn
 
 from sglang_omni.models.ellsa2.formats import FLAME_FEATURES
 
-# The release tokenizers' shared shape (checkpoint `args`): 2048 codes of width 512, two stride-2 stages (4 frames per code), six residual blocks with dilation growing by 3.
 CODEBOOK_SIZE = 2048
 CODE_WIDTH = 512
 WIDTH = 512
@@ -62,10 +54,9 @@ def residual_stack(reverse: bool) -> nn.Sequential:
 
 
 class ResidualStack(nn.Module):
-    """Holds the blocks under `model`, the checkpoint's key layout."""
-
     def __init__(self, reverse: bool) -> None:
         super().__init__()
+        # Note (Junnan Li): The wrapper only gives the blocks the checkpoint's `model.` key prefix.
         self.model = residual_stack(reverse)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
@@ -73,8 +64,6 @@ class ResidualStack(nn.Module):
 
 
 class Encoder(nn.Module):
-    """[batch, features, frames] → [batch, CODE_WIDTH, frames / FRAMES_PER_CODE], each latent ending with its stride-sized frame block."""
-
     def __init__(self, features: int) -> None:
         super().__init__()
         stages = [
@@ -96,8 +85,6 @@ class Encoder(nn.Module):
 
 
 class Decoder(nn.Module):
-    """[batch, CODE_WIDTH, steps] → [batch, steps * FRAMES_PER_CODE, features]."""
-
     def __init__(self, features: int) -> None:
         super().__init__()
         stages = [
@@ -127,7 +114,6 @@ class Codebook(nn.Module):
         self.codebook = nn.Buffer(torch.zeros(CODEBOOK_SIZE, CODE_WIDTH))
 
     def nearest(self, x: torch.Tensor) -> torch.Tensor:
-        """Rows [n, CODE_WIDTH] → the index of each row's nearest code."""
         book = self.codebook.t()
         distance = (
             torch.sum(x**2, dim=-1, keepdim=True)
@@ -143,21 +129,19 @@ class ResidualQuantizer(nn.Module):
         self.layers = nn.ModuleList([Codebook() for _ in range(num_quantizers)])
 
     def quantize(self, latents: torch.Tensor) -> torch.Tensor:
-        """[batch, CODE_WIDTH, steps] → codes [batch, steps, num_quantizers]."""
         batch, _, steps = latents.shape
         residual = latents
         codes = []
         for layer in self.layers:
             rows = residual.permute(0, 2, 1).reshape(batch * steps, -1)
             index = layer.nearest(rows)
-            # Note (Junnan Li): The reference subtracts its straight-through value rows + (code - rows), which rounds differently from the code itself.
+            # Note (Junnan Li): The reference's straight-through value rows + (code - rows) rounds differently from the code itself.
             quantized = rows + (nn.functional.embedding(index, layer.codebook) - rows)
             residual = residual - quantized.view(batch, steps, -1).permute(0, 2, 1)
             codes.append(index.view(batch, steps))
         return torch.stack(codes, dim=-1)
 
     def latents(self, codes: torch.Tensor) -> torch.Tensor:
-        """Codes [batch, steps, num_quantizers] → summed code vectors [batch, CODE_WIDTH, steps]."""
         vectors = torch.stack(
             [
                 layer.codebook[codes[:, :, level]]
@@ -177,7 +161,6 @@ class RVQVAE(nn.Module):
         self.context_frames = context_frames
 
     def encode(self, motion: torch.Tensor) -> torch.Tensor:
-        """Normalized motion [batch, frames, features] → codes [batch, frames / FRAMES_PER_CODE, num_quantizers], each latent read from at most context_frames frames."""
         x = motion.permute(0, 2, 1).float()
         latents = bounded(x, self.encoder, self.context_frames, FRAMES_PER_CODE, 1)
         return self.quantizer.quantize(latents)
@@ -191,7 +174,6 @@ def bounded(
     output_stride: int,
     chunk: int = 128,
 ) -> torch.Tensor:
-    """Run module on x [batch, channels, length] so each output of the last stride reads at most window inputs: the first window as is, then each later stride from its own fresh window."""
     prefix = module(x[..., :window])
     if x.shape[-1] <= window:
         return prefix
@@ -210,12 +192,6 @@ def bounded(
 
 
 class FlameTokenizer(nn.Module):
-    """The FLAME tokenizer: four codes for the expression outside the mouth subspace and the eye pose, two for the mouth subspace and the jaw.
-
-    Motion codes are normalized 108-D FLAME motion: expression 0:100, head
-    rotation 100:103 (left out; decodes to zero), jaw 103, eye pose 104:108.
-    """
-
     def __init__(
         self,
         mouth_basis: torch.Tensor,
@@ -228,7 +204,7 @@ class FlameTokenizer(nn.Module):
         mouth_rank = mouth_basis.shape[1]
         # Note (Junnan Li): The checkpoint stores the basis column-major; the buffer keeps that layout, which sets how the matmuls round.
         self.mouth_basis = nn.Buffer(mouth_basis)
-        # Loaded for a strict state dict; it serves the checkpoint's training loss only.
+        # Note (Junnan Li): Only the checkpoint's training loss reads this; it is kept so the state dict loads strictly.
         self.mouth_vertex_matrix = nn.Buffer(mouth_vertex_matrix)
         self.nonmouth_vq = RVQVAE(
             EXPRESSION_FEATURES + EYE_FEATURES, nonmouth_quantizers, context_frames
@@ -238,7 +214,6 @@ class FlameTokenizer(nn.Module):
         self.nonmouth_quantizers = nonmouth_quantizers
 
     def encode(self, motion: torch.Tensor) -> torch.Tensor:
-        """Normalized FLAME motion [batch, frames, 108] → codes [batch, frames / FRAMES_PER_CODE, nonmouth + mouth quantizers]."""
         expression = motion[..., :EXPRESSION_FEATURES]
         mouth_expression = expression @ self.mouth_basis
         nonmouth_expression = expression - mouth_expression @ self.mouth_basis.T
@@ -249,7 +224,6 @@ class FlameTokenizer(nn.Module):
         )
 
     def merge(self, nonmouth: torch.Tensor, mouth: torch.Tensor) -> torch.Tensor:
-        """Both branches' decoded frames → normalized FLAME motion [batch, frames, 108]."""
         expression = nonmouth[..., :EXPRESSION_FEATURES]
         expression = expression - (expression @ self.mouth_basis) @ self.mouth_basis.T
         expression = expression + mouth[..., : self.mouth_rank] @ self.mouth_basis.T
@@ -261,15 +235,12 @@ class FlameTokenizer(nn.Module):
 
 
 class StreamingDecoder:
-    """Decodes one block of codes at a time, keeping the latents of the last context steps; equals decoding all codes at once with the same bounded context."""
-
     def __init__(self, model: RVQVAE) -> None:
         self.model = model
         self.window = model.context_frames // FRAMES_PER_CODE
         self.history: torch.Tensor | None = None
 
     def decode(self, codes: torch.Tensor) -> torch.Tensor:
-        """Codes [1, steps, num_quantizers] → frames [1, steps * FRAMES_PER_CODE, features]."""
         return StreamingDecoder.decode_together([self], codes)
 
     @staticmethod

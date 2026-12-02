@@ -1,22 +1,19 @@
-// The smplh_flame_motion output format drawn as a stick figure: the SMPL-H joint tree with hand-set rest offsets of plausible adult proportions, not the SMPL-H model's own joints, and a bar for the jaw; a body or face mesh needs the user's SMPL-H, SMPL-X or FLAME model files.
 import { base64ToBytes } from "./session.js";
 
 export const SMPLH_FLAME_MOTION = "smplh_flame_motion";
 export const FEATURES_PER_FRAME = 264;
 export const MOTION_FPS = 30;
 const NUM_JOINTS = 52;
-// The FLAME motion code follows the 156 pose values; its jaw rotation is entry 103.
 const JAW = 156 + 103;
 const JAW_OPEN_RAD = 0.3;
 
-// Parent of each joint in SMPL-H joint order: body 0-21, then left and right hand (index, middle, pinky, ring, thumb; three each).
 export const SMPLH_PARENTS = [
   -1, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 9, 9, 12, 13, 14, 16, 17, 18, 19,
   20, 22, 23, 20, 25, 26, 20, 28, 29, 20, 31, 32, 20, 34, 35,
   21, 37, 38, 21, 40, 41, 21, 43, 44, 21, 46, 47, 21, 49, 50,
 ];
 
-// Offset of each joint from its parent in meters at rest: x to the body's left, y up, z forward.
+// Note (Junnan Li): Hand-set rest offsets in meters (x to the body's left, y up, z forward): the SMPL-H model's own joints come only with its separately licensed model files.
 const LEFT_HAND = [
   [0.09, -0.01, 0.025], [0.035, 0, 0], [0.025, 0, 0],
   [0.095, -0.01, 0.005], [0.035, 0, 0], [0.027, 0, 0],
@@ -43,7 +40,6 @@ export function decodeFrames(payloadBase64) {
   return frames;
 }
 
-// Rodrigues: an axis-angle vector as a row-major 3x3 rotation.
 export function axisAngleToMatrix(x, y, z) {
   const angle = Math.hypot(x, y, z);
   if (angle < 1e-8) return [1, 0, 0, 0, 1, 0, 0, 0, 1];
@@ -68,7 +64,6 @@ function multiply(a, b) {
   return out;
 }
 
-// Position of every joint of one frame, the root at the origin, each joint rotated by its parents' poses.
 export function jointPositions(frame) {
   const rotations = [];
   const positions = [];
@@ -93,9 +88,7 @@ export function jointPositions(frame) {
   return positions;
 }
 
-// Frames queue on the chunks' media clock, the Session input timeline the node stamps them on, and play from the first chunk's arrival; draw() paints the frame due now, seen from the front.
-// onReplyShown(responseId) fires once, when the first frame of a reply's motion is due: the page's media gate plays that reply's audio from then on, so voice and motion start together.
-// drop(responseId) ends an interrupted reply's motion where it was cut: its frames not yet due, and any that still arrive, are dropped, and the figure keeps its last pose until the next block is due.
+// Note (Junnan Li): onReplyShown fires when a reply's first frame is due, so a media gate can start that reply's audio together with its motion.
 export class MotionView {
   constructor(canvas, { now = () => performance.now(), onReplyShown = () => {} } = {}) {
     this.canvas = canvas;
@@ -164,7 +157,6 @@ export class MotionView {
   }
 }
 
-// The renderer the page registers: registerPluginRenderer(SMPLH_FLAME_MOTION, smplhFlameMotionRenderer(view)).
 export function smplhFlameMotionRenderer(view) {
   return (event) => view.push(event);
 }

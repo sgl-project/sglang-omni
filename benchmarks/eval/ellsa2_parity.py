@@ -1,22 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""ELLSA 2 motion node vs the official implementation on the ELLSA 2 test set.
-
-Runs the node's model path (filterbank, history, generator, streaming RVQ
-decode, one 0.8 s block at a time) on each clip's target and partner audio
-with the clip's own style reference, runs the official `infer.py` on the same
-clips (or reads its outputs), and compares the 18 codes of every step and the
-decoded SMPL-H pose and FLAME motion code. Release decoding is greedy, so the
-same inputs must give the same codes on the reference's path. The serving
-path (--kv-batch, several clips per batch with --batch) rounds differently and
-is compared in distribution: the share of codes equal to the reference's and
-the motion's error against it.
-
-    python -m benchmarks.eval.ellsa2_parity \\
-        --checkpoint /path/to/ELLSA2/checkpoints --data /path/to/ELLSA2/data \\
-        --reference-code /path/to/ELLSA2/code --reference-python /path/to/env/bin/python \\
-        --reference-dir outputs/reference --output-dir outputs/parity \\
-        --encoder-attn-implementation flash_attention_2
-"""
+"""ELLSA 2 motion node vs the official implementation on the ELLSA 2 test set."""
 
 from __future__ import annotations
 
@@ -46,7 +29,6 @@ def read_wav(path: Path) -> np.ndarray:
 
 
 def run_reference(args: argparse.Namespace, ids: list[str]) -> None:
-    """The official infer.py on the clips whose outputs are missing."""
     missing = [gid for gid in ids if not (args.reference_dir / f"{gid}.npz").is_file()]
     for gid in missing:
         subprocess.run(
@@ -67,7 +49,6 @@ def run_reference(args: argparse.Namespace, ids: list[str]) -> None:
         )
 
 
-# The official style encoding (encode_motion_style_tokens), run in the reference environment; argv: checkpoint, output dir, clip ids.
 REFERENCE_STYLE_PROGRAM = """
 import sys
 from pathlib import Path
@@ -97,7 +78,6 @@ for gid in ids:
 
 
 def run_reference_style(args: argparse.Namespace, ids: list[str]) -> None:
-    """The official style codes of the clips that lack them."""
     missing = [
         gid for gid in ids if not (args.reference_dir / f"{gid}_style.npy").is_file()
     ]
@@ -119,7 +99,6 @@ def run_reference_style(args: argparse.Namespace, ids: list[str]) -> None:
 
 
 def reference_motion(path: Path) -> tuple[np.ndarray, np.ndarray]:
-    """The official output's codes [steps, 18] and rows [frames, 264] in smplh_flame_motion order."""
     with np.load(path) as data:
         pose = np.concatenate(
             [

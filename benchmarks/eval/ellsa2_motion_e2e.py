@@ -1,27 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""One conversation with a cascade that carries the ELLSA 2 motion node, over /v1/realtime or /v1/session.
-
-Streams a 16 kHz mono WAV as the user's audio in real time, then silence
-for --tail-s, records when each reply audio chunk and each smplh_flame_motion
-chunk arrives, and checks that motion arrived in 24-frame blocks, that the
-blocks carrying a reply cover its audio (frames / 30 within one 0.8 s block
-of the reply's duration) and that some reply was heard. With --barge-in-s
-the question is spoken again that long after the first reply audio arrives:
-the interrupted reply's motion must stop within two blocks and only later
-replies are checked for coverage. The blocks' t_start_ms must join without a
-gap, except where the interrupted turn's blocks were dropped: the client
-keeps its last pose over that span. Exits 0 when the checks hold.
-
-It also reports what a client sees under the playground's hold policy, where
-motion plays on its t_start_ms from the first block's arrival and a reply's
-audio waits for the reply's first motion frame, at most the port's
-reply_media_wait_ms: the added reply start delay, how late each later block
-of the reply arrives for its audio, and, for comparison, how far motion
-trails audio played on arrival.
-
-    python -m benchmarks.eval.ellsa2_motion_e2e --url ws://127.0.0.1:8765 \\
-        --protocol realtime --audio question.wav --output realtime.json
-"""
+"""One conversation with a cascade that carries the ELLSA 2 motion node, over /v1/realtime or /v1/session."""
 
 from __future__ import annotations
 
@@ -64,8 +42,6 @@ def packets(pcm: bytes) -> list[bytes]:
 
 
 class Record:
-    """Arrival times of reply audio and motion, per reply."""
-
     def __init__(self) -> None:
         self.began = time.perf_counter()
         self.barge_in_s: float | None = None
@@ -88,7 +64,7 @@ class Record:
         )
 
     def summary(self) -> dict:
-        # The playground's motion view plays each block at its t_start_ms, counted from the first block's arrival, or when it arrives if later.
+        # Note (Junnan Li): The playground plays each block at its t_start_ms counted from the first block's arrival, or on arrival if later.
         origin = self.motion[0][0] - self.motion[0][2] / 1000 if self.motion else 0.0
         shown = [
             max(arrived, origin + t_ms / 1000) for arrived, _, t_ms, _ in self.motion
@@ -132,7 +108,6 @@ class Record:
             )
 
         heard = [r for r in replies.values() if r["audio_s"] > 0]
-        # Each pair of consecutive blocks by t_start_ms: the gap between them and the reply of the earlier one.
         ordered = sorted(self.motion, key=lambda block: block[2])
         gaps = [
             (later[2] - (earlier[2] + earlier[3] * 1000 / MOTION_FPS), earlier[1])
@@ -154,7 +129,7 @@ class Record:
                     replies[str(reply)]["motion_blocks"] for reply in later
                 ],
             }
-            # The interrupted reply's audio arrived ahead of its playback, so only later replies must be covered.
+            # Note (Junnan Li): The interrupted reply's audio arrived ahead of its playback, so only later replies must be covered.
             heard = [
                 replies[str(reply)]
                 for reply in later
@@ -218,7 +193,6 @@ async def send_paced(
     record: Record,
     barge_in_after_s: float | None,
 ) -> None:
-    """The question, then silence for tail_s; with barge_in_after_s, the question again that long after the first reply audio arrived."""
     queue = question + [bytes(len(question[0]))] * int(tail_s * 1000 / PACKET_MS)
     began = time.perf_counter()
     index = 0
