@@ -26,6 +26,7 @@ type meetingDemoHost struct {
 	calls                 []string
 	pageUI                meetingsLocalUI
 	overlayUI             meetingOverlayLocalUI
+	askUI                 meetingAskDemoUI // meeting_ask_demo.go
 	historyUI             historyLocalUI
 	insightsClosed        bool // Home's Looking back, folded in the demo
 	historySettingsUI     historySettingsLocalUI
@@ -140,6 +141,10 @@ func (host *meetingDemoHost) selectMeetingFixture(delta int) {
 		host.pageUI.page = fixture.state.Page.Page
 	}
 	host.overlayUI = meetingOverlayLocalUI{}
+	host.askUI = meetingAskDemoUI{}
+	if ask := fixture.state.Ask; ask != nil {
+		host.askUI = meetingAskDemoUI{compact: ask.Compact, menu: ask.MenuOpen}
+	}
 	if fixture.state.Overlay != nil {
 		host.overlayUI.collapsed = fixture.state.Overlay.Collapsed
 	}
@@ -232,6 +237,7 @@ func (host *meetingDemoHost) selectMeetingFixture(delta int) {
 			host.snipUI.open(snippetEdit{id: local.ID, trigger: local.Trigger, text: local.Text})
 			host.snipUI.err = local.Error
 		}
+		host.snipUI.importOpen, host.snipUI.importExample, host.snipUI.importErr = local.ImportOpen, local.ImportExample, local.ImportError
 	}
 	host.remoteWaitUI = llmWaitLocalUI{}
 	host.remoteDialogUI = providerDialogLocalUI{}
@@ -374,8 +380,12 @@ func (host *meetingDemoHost) copyLiveMeetingTranscript() {
 	host.overlayUI.menu = meetingMenuNone
 	host.record("copyLiveMeetingTranscript")
 }
-func (host *meetingDemoHost) setMeetingOverlayCardSize(size int) {
-	host.record("setMeetingOverlayCardSize %d", size)
+func (host *meetingDemoHost) resizeMeetingCard(edges uint8, dx, dy float32) {
+	host.record("resizeMeetingCard %d", edges)
+}
+
+func (host *meetingDemoHost) endMeetingCardResize() {
+	host.record("endMeetingCardResize")
 }
 func (host *meetingDemoHost) toggleMeetingMenu(menu meetingMenu) {
 	if host.overlayUI.menu == menu {
@@ -388,6 +398,7 @@ func (host *meetingDemoHost) setMeetingOverlayCollapsed(collapsed bool) {
 	host.overlayUI.collapsed = collapsed
 	host.record("setMeetingOverlayCollapsed %t", collapsed)
 }
+
 func (host *meetingDemoHost) requestMeetingDiscard() {
 	host.overlayUI.menu = meetingMenuNone
 	host.overlayUI.abandon = true
@@ -500,13 +511,6 @@ func (host *meetingDemoHost) downloadRelease(address string) {
 }
 
 func (host *meetingDemoHost) openHomeGuide()   { host.record("openHomeGuide") }
-func (host *meetingDemoHost) openHomeHistory() { host.record("openHomeHistory") }
-func (host *meetingDemoHost) openHomeRecent(id string) {
-	host.record("openHomeRecent %s", id)
-}
-func (host *meetingDemoHost) copyHomeRecent(id string) {
-	host.record("copyHomeRecent %s", id)
-}
 func (host *meetingDemoHost) addHomeShortcut() { host.record("addHomeShortcut") }
 func (host *meetingDemoHost) fixHomeReadiness(fix string) {
 	host.record("fixHomeReadiness %s", fix)
@@ -558,6 +562,7 @@ func (host *meetingDemoHost) onboardingTryLanguage() { host.record("onboardingTr
 func (host *meetingDemoHost) onboardingDownloadAndContinue() {
 	host.record("onboardingDownloadAndContinue")
 }
+func (host *meetingDemoHost) obDownload() { host.record("obDownload") }
 func (host *meetingDemoHost) obUse(ids ...string) {
 	host.record("obUse %s", strings.Join(ids, ","))
 }

@@ -87,6 +87,11 @@ type Snapshot struct {
 	Progress float64
 	Started  time.Time
 	Elapsed  time.Duration
+	// Quiet is how long the meeting has recorded since a track last heard
+	// someone speak, pauses not counted: 0 while someone speaks. Silero
+	// decides when the live recognition has it; else the level against
+	// the room's floor (quiet.go).
+	Quiet time.Duration
 	// Levels are each track's last session.Bars input levels as bar
 	// heights (session.Level), oldest first: its waveform.
 	Levels    map[Source][]float64
@@ -94,6 +99,9 @@ type Snapshot struct {
 	Segments  []Segment
 	Translate string
 	Problem   *Problem
+	// Mistake: it asks (StateAsking) because it ended with hardly anything
+	// heard, not because history is off (mistake.go).
+	Mistake bool
 }
 
 // StartRequest names a new meeting.
@@ -127,6 +135,14 @@ type Config struct {
 	Context func(ctx context.Context) TranscriptContext
 	// LLM opens the language model for summary and live translation.
 	LLM func(ctx context.Context, id string) (SummaryChat, error)
+	// LLMIsLocal says whether the language model id is served on this Mac
+	// (a loopback address); nil means no model is local. A local model's
+	// correction does not overlap the final pass: it would share the GPU
+	// and memory with recognition (as live polish avoids, 5.31b).
+	LLMIsLocal func(id string) bool
+	// correctOverlap carries the first track's speculative correction
+	// from the final pass to CorrectTranscript; runFinalize arms it.
+	correctOverlap *correctionOverlap
 	// MainLanguage names the user's primary language for summary prompts;
 	// "" writes them in the transcript's language.
 	MainLanguage func() string

@@ -4,8 +4,9 @@ package main
 // /settings/{section}, and the theme. The dialog is AudioSmith's, with the sections
 // every app of the family has and VoxtNew's own: Audio
 // (settings_audio.go), Overlay style (settings_overlay.go) and the table
-// of Shortcuts (settings_shortcuts.go). The features' own settings live
-// on their pages (Transcribe, Translate, Rewrite…).
+// of Shortcuts (settings_shortcuts.go) and Experimental
+// (settings_experimental.go). The features' own settings live on their
+// pages (Transcribe, Translate, Rewrite…).
 
 import (
 	"strings"
@@ -25,6 +26,7 @@ type settingsForm struct {
 	settingsPrivacyLocalUI
 	settingsAudioLocalUI
 	settingsShortcutsLocalUI
+	settingsExperimentalLocalUI
 	ovStyle overlayForm // settings_overlay.go
 
 	// loginIs is whether macOS opens VoxtNew at login, as last read or
@@ -59,6 +61,8 @@ func settingsSectionIcon(id string) icons.Icon {
 		return icons.ShieldCheck
 	case "storage":
 		return icons.Database
+	case "experimental":
+		return icons.Tuning2
 	}
 	return icons.InfoCircle
 }
@@ -262,6 +266,8 @@ func settingsSection(c *ui.Context, r *ui.Route, state settingsDialogViewState, 
 			privacySettings(c, *state.Privacy, actions, &local.Form.settingsPrivacyLocalUI, local.HistoryAccess)
 		case "storage":
 			storageSettings(c, *state.Storage, actions, local.Storage)
+		case "experimental":
+			experimentalSettings(c, *state.Experimental, actions, &local.Form.settingsExperimentalLocalUI)
 		case "about":
 			aboutDetails(c, *state.About)
 			updateSettingsSection(c, *state.Updates, actions, local.Updates)
@@ -289,7 +295,7 @@ func modelsSettingsSection(c *ui.Context, state *settingsModelsViewState, action
 		modelCard(c, *models.Dictation, actions)
 	}
 	remoteProviderCards(c, &state.RemoteCards, actions, settingsSectionWidth(c))
-	speechContextSection(c, models.SpeechContext, actions, &local.speechContext)
+	speechContextSection(c, models.SpeechContextUnused, models.SpeechContext, actions, &local.speechContext)
 	if models.ShowLLM {
 		sectionTitleTip(c, i18n.T("Language models no longer used"), i18n.T("Voxt no longer uses these. Delete them to free up space."))
 		modelCards(c, models.LLM, actions)

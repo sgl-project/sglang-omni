@@ -37,7 +37,7 @@ type live struct {
 	// session is the realtime session's id ("" from an older server): the
 	// Final reuses the audio its server has encoded.
 	session string
-	out     chan []byte // messages for the socket's writer
+	out     chan socketMsg // messages for the socket's writer
 
 	cancelBatchPreview context.CancelFunc
 
@@ -67,10 +67,12 @@ type live struct {
 	tick      chan struct{} // new audio for the batch preview (cap 1), nil with a socket
 	pc        *pieces       // a long recording's pieces (pieces.go), nil when the model has none
 	finished  bool
-	ended     bool // the last event was sent (or Close): events is closed
-	events    chan asr.Event
-	asm       assembler
-	once      sync.Once // release
+	// note (chenye): lateCandidates is on only while an opted-in Qwen3-ASR Final runs.
+	lateCandidates bool
+	ended          bool // the last event was sent (or Close): events is closed
+	events         chan asr.Event
+	asm            assembler
+	once           sync.Once // release
 	// wrapUpOnce runs the preview's wrap-up once (live_wrapup.go): a
 	// failed Final and a Salvage asked while the Final runs share it.
 	wrapUpOnce sync.Once
@@ -136,10 +138,13 @@ func openLive(ctx context.Context, a *ASR, l *lease, req asr.StreamRequest) (*li
 	} else {
 		a.rt.logf("info", "%s: live session with language hint %q, previewed by Final requests", a.spec.ID, hint)
 	}
+	if req.EarlyPieces && a.spec.Kind == kindQwen3ASR && a.spec.ASR.PiecesAfter > earlyPieces.After {
+		a = a.WithPieces(earlyPieces)
+	}
 	sctx, cancel := context.WithCancel(ctx)
 	s := &live{a: a, l: l, req: req, ctx: sctx, cancel: cancel, conn: conn, session: sessionID,
 		language: hint, bias: bias,
-		out: make(chan []byte, 1024), preview: conn != nil, events: make(chan asr.Event, eventBuffer),
+		out: make(chan socketMsg, 1024), preview: conn != nil, events: make(chan asr.Event, eventBuffer),
 		completed: make(chan string, 1), readDone: make(chan struct{}), writeDone: make(chan struct{}),
 		idle: make(chan struct{}, 1), lastRecv: time.Now()}
 	if conn != nil {
@@ -156,8 +161,10 @@ func openLive(ctx context.Context, a *ASR, l *lease, req asr.StreamRequest) (*li
 	}
 	// With LiveResult the socket's text is the result: no Final to shorten.
 	if a.spec.ASR.PiecesAfter > 0 && !(req.LiveResult && conn != nil) {
-		s.pc = &pieces{wake: make(chan struct{}, 1), exited: make(chan struct{})}
-		go s.recognisePieces(s.language, s.bias)
+		planningContext, cancelPlanning := context.WithCancel(sctx)
+		s.pc = &pieces{wake: make(chan struct{}, 1), exited: make(chan struct{}),
+			cancelPlanning: cancelPlanning, tuning: *a.spec.ASR}
+		go s.recognisePieces(planningContext, s.language, s.bias)
 	}
 	go func() {
 		<-sctx.Done()
@@ -240,21 +247,19 @@ func (s *live) Send(pcm []byte) error {
 	if !s.preview {
 		return nil
 	}
-	if s.cut != nil {
-		var dropped int
-		pcm, dropped = s.cut.push(pcm)
-		s.previewed += dropped
-		if len(pcm) == 0 {
-			return nil
-		}
-	}
 	if s.queued+len(pcm) > maxQueued {
 		s.stopPreview("the preview fell behind the microphone")
 		return nil
 	}
-	msg, _ := json.Marshal(map[string]string{"type": "input_audio_buffer.append", "audio": base64.StdEncoding.EncodeToString(pcm)})
+	var item socketMsg
+	if s.cut != nil {
+		item = socketMsg{pcm: slices.Clone(pcm)}
+	} else {
+		raw, _ := json.Marshal(map[string]string{"type": "input_audio_buffer.append", "audio": base64.StdEncoding.EncodeToString(pcm)})
+		item = socketMsg{raw: raw}
+	}
 	select {
-	case s.out <- msg:
+	case s.out <- item:
 		s.queued += len(pcm)
 	default:
 		s.stopPreview("the preview's queue is full")
@@ -273,7 +278,13 @@ func (s *live) stopPreview(why string) {
 // write sends the queued messages in order. A closed out is drained
 // first: a failed Final delivers the recording's tail before Salvage.
 func (s *live) write() {
-	defer close(s.writeDone)
+	defer func() {
+		if s.cut != nil {
+			s.cut.close()
+		}
+		close(s.writeDone)
+	}()
+	vadOpened := false
 	for {
 		select {
 		case msg, ok := <-s.out:
@@ -283,18 +294,43 @@ func (s *live) write() {
 			if s.writeGate != nil {
 				<-s.writeGate
 			}
-			n := audioBytes(msg)
-			if err := s.conn.Write(s.ctx, websocket.MessageText, msg); err != nil {
-				s.mu.Lock()
-				if !s.finished {
-					s.stopPreview("writing: " + err.Error())
+			var raw []byte
+			var n, previewed int
+			if msg.raw != nil {
+				raw = msg.raw
+				n = audioBytes(raw)
+				previewed = n
+			} else {
+				if !vadOpened && s.a.vad != nil {
+					vadOpened = true
+					if ms, err := s.a.vad.Open(s.ctx); err != nil {
+						if s.ctx.Err() == nil {
+							s.a.rt.logf("warning", "%s: opening voice activity stream for live preview: %v", s.a.spec.ID, err)
+						}
+					} else {
+						s.cut.setModel(ms)
+					}
 				}
-				s.mu.Unlock()
-				return
+				n = len(msg.pcm)
+				out, dropped := s.cut.push(msg.pcm)
+				previewed = dropped + len(out)
+				if len(out) > 0 {
+					raw, _ = json.Marshal(map[string]string{"type": "input_audio_buffer.append", "audio": base64.StdEncoding.EncodeToString(out)})
+				}
+			}
+			if len(raw) > 0 {
+				if err := s.conn.Write(s.ctx, websocket.MessageText, raw); err != nil {
+					s.mu.Lock()
+					if !s.finished {
+						s.stopPreview("writing: " + err.Error())
+					}
+					s.mu.Unlock()
+					return
+				}
 			}
 			s.mu.Lock()
 			s.queued -= n
-			s.previewed += n
+			s.previewed += previewed
 			if s.queued == 0 {
 				select {
 				case s.idle <- struct{}{}:
@@ -346,12 +382,7 @@ func (s *live) read() {
 			s.completed <- s.a.plainText(ev.Text)
 			return
 		case "transcription.segment":
-			s.mu.Lock()
-			text, ok := s.asm.apply(ev.Index, ev.Segment, s.a.plainText(ev.Text), ev.Final)
-			if ok && !s.finished {
-				s.emit(asr.Event{Kind: asr.EventPartial, Text: text})
-			}
-			s.mu.Unlock()
+			s.handleSegment(ev)
 		case "error":
 			s.mu.Lock()
 			s.stopPreview("the server said " + ev.code())
@@ -359,6 +390,17 @@ func (s *live) read() {
 			s.conn.CloseNow()
 			return
 		}
+	}
+}
+
+func (s *live) handleSegment(ev realtimeEvent) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	text, ok := s.asm.apply(ev.Index, ev.Segment, s.a.plainText(ev.Text), ev.Final)
+	if ok && !s.finished {
+		s.emit(asr.Event{Kind: asr.EventPartial, Text: text})
+	} else if ok && text != "" && s.lateCandidates && s.ctx.Err() == nil {
+		s.emit(asr.Event{Kind: asr.EventCandidate, Text: text})
 	}
 }
 
@@ -375,6 +417,9 @@ func (s *live) Finish() error {
 	}
 	s.finished = true
 	pcm := s.audio
+	if s.pc != nil && s.pc.cancelPlanning != nil {
+		s.pc.cancelPlanning()
+	}
 	if s.cancelBatchPreview != nil {
 		s.cancelBatchPreview()
 	}
@@ -385,9 +430,14 @@ func (s *live) Finish() error {
 	}
 	s.preview = false
 	s.finalOnly = true
+	s.lateCandidates = wantsLateCandidates(s.req, s.conn != nil, s.a.spec.Kind)
 	s.mu.Unlock()
 	go s.finalPass(pcm)
 	return nil
+}
+
+func wantsLateCandidates(req asr.StreamRequest, realtime bool, kind string) bool {
+	return req.LatePartials && realtime && kind == kindQwen3ASR && !req.LiveResult
 }
 
 // Salvage is the best text the stream has when its Final failed or took
@@ -399,6 +449,9 @@ func (s *live) Finish() error {
 func (s *live) Salvage() string {
 	s.mu.Lock()
 	finished := s.finished
+	if finished {
+		s.lateCandidates = false
+	}
 	s.mu.Unlock()
 	if finished {
 		s.wrapUpPreview()
@@ -416,6 +469,9 @@ func (s *live) Salvage() string {
 func (s *live) Close() {
 	s.mu.Lock()
 	s.finished = true
+	if s.pc != nil && s.pc.cancelPlanning != nil {
+		s.pc.cancelPlanning()
+	}
 	s.mu.Unlock()
 	s.cancel()
 	s.end(asr.Event{})
@@ -445,6 +501,9 @@ func (s *live) end(ev asr.Event) {
 	s.mu.Unlock()
 	s.once.Do(func() {
 		s.cancel()
+		if s.cut != nil {
+			s.cut.close()
+		}
 		s.l.release()
 	})
 }

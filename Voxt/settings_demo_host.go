@@ -46,6 +46,9 @@ func (host *meetingDemoHost) resetSettingsDemo(fixture meetingDemoFixture) {
 		if shortcuts := state.Shortcuts; shortcuts != nil {
 			host.settingsForm.strictShortcuts, host.settingsForm.returnFinishes = shortcuts.StrictShortcuts, shortcuts.ReturnFinishes
 		}
+		if experimental := state.Experimental; experimental != nil {
+			host.settingsForm.sessionsOn = experimental.SessionsOn
+		}
 		if overlay := state.Overlay; overlay != nil {
 			host.settingsForm.ovStyle = overlayForm{
 				position: overlay.Position, opacity: overlay.Opacity, radius: overlay.Radius, margin: overlay.Margin,
@@ -63,7 +66,7 @@ func (host *meetingDemoHost) resetSettingsDemo(fixture meetingDemoFixture) {
 	if state := fixture.state.MeetingSettings; state != nil {
 		host.pageUI.setOpen = true
 		host.settingsMeetingUI = meetingSettingsUI{
-			mode: settingsLanguageCode(state.CaptureModeSelected, state.CaptureModeOptions), hide: state.HideFromSharing,
+			mode: settingsLanguageCode(state.CaptureModeSelected, state.CaptureModeOptions), hide: state.HideFromSharing, detect: state.DetectMeetings, auto: state.AutoStart,
 			correction: speechContextState{text: state.CorrectionStyle},
 		}
 	}
@@ -161,6 +164,12 @@ func (host *meetingDemoHost) setStrictShortcuts(on bool) { host.record("setStric
 
 func (host *meetingDemoHost) setReturnFinishes(on bool) { host.record("setReturnFinishes %t", on) }
 
+func (host *meetingDemoHost) setSessionKeys(slot int, keys string) {
+	host.record("setSessionKeys %d %s", slot, keys)
+}
+
+func (host *meetingDemoHost) setSessionsOn(on bool) { host.record("setSessionsOn %t", on) }
+
 func (host *meetingDemoHost) setSendWindow(on bool) { host.record("setSendWindow %t", on) }
 func (host *meetingDemoHost) setSendClipboardImage(on bool) {
 	host.record("setSendClipboardImage %t", on)
@@ -185,6 +194,8 @@ func (host *meetingDemoHost) cancelStorageDataMove()    { host.record("cancelSto
 func (host *meetingDemoHost) cancelStorageModelMove()   { host.record("cancelStorageModelMove") }
 func (host *meetingDemoHost) resetLook()                { host.record("resetLook") }
 func (host *meetingDemoHost) resetSettings()            { host.record("resetSettings") }
+func (host *meetingDemoHost) exportLibrary()            { host.record("exportLibrary") }
+func (host *meetingDemoHost) importLibrary()            { host.record("importLibrary") }
 func (host *meetingDemoHost) askErase() {
 	host.settingsStorageUI.resetAsk = "everything"
 	host.settingsStorageUI.resetText = ""
@@ -211,6 +222,14 @@ func (host *meetingDemoHost) navigate(path string)      { host.record("navigate 
 func (host *meetingDemoHost) setMeetingCaptureMode(captureMode string) {
 	host.record("setMeetingCaptureMode %s", captureMode)
 }
+func (host *meetingDemoHost) setMeetingAutoStart(auto bool) {
+	host.record("setMeetingAutoStart %t", auto)
+}
+
+func (host *meetingDemoHost) setMeetingDetect(detect bool) {
+	host.record("setMeetingDetect %t", detect)
+}
+
 func (host *meetingDemoHost) setMeetingHideFromSharing(hideFromSharing bool) {
 	host.record("setMeetingHideFromSharing %t", hideFromSharing)
 }
@@ -222,6 +241,9 @@ func (host *meetingDemoHost) setMeetingLanguage(languageCode string) {
 }
 func (host *meetingDemoHost) setMeetingLLM(languageModelID string) {
 	host.record("setMeetingLLM %s", languageModelID)
+}
+func (host *meetingDemoHost) setMeetingTranslateTarget(languageCode string) {
+	host.record("setMeetingTranslateTarget %s", languageCode)
 }
 func (host *meetingDemoHost) autosaveMeetingCorrectionStyle(changed, focused bool) {
 	correction := &host.settingsMeetingUI.correction

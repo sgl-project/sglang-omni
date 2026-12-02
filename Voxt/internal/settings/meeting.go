@@ -17,10 +17,16 @@ type Meeting struct {
 	CorrectionStyle string `json:"correctionStyle,omitempty"`
 	// Speakers turns on speaker diarisation on the system track (C1-3b).
 	Speakers bool `json:"speakers,omitempty"`
-	// TranslateTarget is the language code for live translation ("" = en).
+	// TranslateTarget is the language live translation writes in (a
+	// Translate target code); "" = the main language.
 	TranslateTarget string `json:"translateTarget,omitempty"`
 	// Collapsed keeps the meeting overlay in its compact layout.
 	Collapsed bool `json:"collapsed,omitempty"`
+	// NoDetect turns off the notice that offers to record when a meeting
+	// app starts using the microphone (internal/meetdetect).
+	NoDetect bool `json:"noDetect,omitempty"`
+	// AutoStart starts a meeting when one is detected, without asking.
+	AutoStart bool `json:"autoStart,omitempty"`
 	// HideFromSharing hides the overlay from screen sharing.
 	HideFromSharing bool `json:"hideFromSharing,omitempty"`
 }

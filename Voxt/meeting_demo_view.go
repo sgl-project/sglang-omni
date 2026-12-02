@@ -39,11 +39,18 @@ func meetingDemoView(c *ui.Context, host *meetingDemoHost) {
 				state.Collapsed = host.overlayUI.collapsed
 				state.ShowExpanded = state.ShowExpanded && !state.Collapsed
 				if state.Visible {
-					model := meetingOverlayLayoutModel(state, host.overlayUI.menu)
+					model := meetingOverlayLayoutModel(state, host.overlayMenu())
 					meetingOverlayView(c, state, model, host, &host.overlayUI, meetingOverlayAnimation{}, host.faceStyle(model))
 				}
 			case "session-overlay":
 				sessionDemoOverlayView(c, host)
+			case "meeting-ask":
+				state := *fixture.state.Ask
+				state.Compact, state.MenuOpen = host.askUI.compact, host.askUI.menu && !host.askUI.compact
+				model := meetingAskLayoutModel(state)
+				ui.Box(c).Size(float32(model.Width), float32(model.Height)).Children(func() {
+					meetingAskView(c, state, host, meetingOverlayFaceStyle{radius: meetingAskRadius, alpha: 1})
+				})
 			case "start":
 				ui.Column(c).Padding(24).Children(func() {
 					fillCard(c).Padding(16).Children(func() {
@@ -72,8 +79,7 @@ func meetingDemoView(c *ui.Context, host *meetingDemoHost) {
 			case "home":
 				state := *fixture.state.Home
 				state.InsightsClosed = host.insightsClosed
-				homePage(c, &state, host, &host.historyUI, nil)
-				historyDeleteDialog(c, &host.historyUI, host)
+				homePage(c, &state, host)
 			case "onboarding":
 				onboardingView(c, *fixture.state.Onboarding, host, &host.onboardingUI)
 			case "appenhance":
@@ -149,7 +155,7 @@ func meetingDemoView(c *ui.Context, host *meetingDemoHost) {
 					announcementDialog(c, fixture.state.Announcement, &host.announcementOpen)
 				})
 			case "shell-nav":
-				sidebarFrame(c, fixture.state.Nav, fixture.state.Notices, host, host, &host.navUI, func() {
+				sidebarFrame(c, fixture.state.Nav, fixture.state.Notices, nil, host, host, host, &host.navUI, func() {
 					ui.Column(c).Grow(1).Center().Children(func() { ui.Text(c, fixture.name) })
 				})
 			case "shell-notices":
