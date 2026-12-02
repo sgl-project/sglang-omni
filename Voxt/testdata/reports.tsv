@@ -85,3 +85,4 @@ report	fix	symptom	level	check
 #4799	#4800	With sessions on, the Rewrite shortcut in another app than the open card's follows up the card instead of starting a new session there	L	TestRewriteShortcutWhileTheCardShows
 #4801	#4800	The answer card only cycles four fixed sizes; its edges and corners cannot resize it	L	TestCardResizesFromItsEdges
 #4798	#4800	The answer card's c and r keys swallow typing in other apps while the card is open	L	TestAnswerCardKeysOnlyUnderThePointer
+#4911	#4912	Qwen3-ASR echoes of dictionary terms separated by full stops escape the echo filter	L	TestFinalEcho
