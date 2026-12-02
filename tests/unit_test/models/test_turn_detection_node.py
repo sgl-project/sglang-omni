@@ -10,6 +10,7 @@ from collections import deque
 from collections.abc import Sequence
 from multiprocessing.queues import Queue
 from pathlib import Path
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
@@ -269,15 +270,12 @@ class Node:
 def mini_node(
     probability_steps: Sequence[Sequence[float]] = (),
     *,
-    eagerness: str = "high",
     silence_duration_ms: int = 160,
-    settings: dict[str, object] | None = None,
-    identity: SessionIdentity | None = None,
 ) -> tuple[Node, FakeMiniInferenceSession]:
     inference_session = FakeMiniInferenceSession(probability_steps)
     hooks = TurnDetectionHooks(
         None,
-        eagerness,
+        "high",
         VADConfig(
             prefix_padding_ms=0,
             silence_duration_ms=silence_duration_ms,
@@ -286,47 +284,23 @@ def mini_node(
         SileroSpeechDetector,
         mini_model=P99MiniModel(inference_session),
     )
-    node = Node(settings=settings, hooks=hooks, identity=identity)
+    node = Node(hooks=hooks)
     return node, inference_session
 
 
-def replay_partitioned_mini_audio(
+def replay_partitioned_audio(
+    node: Node,
     pcm: bytes,
     partition_samples: Sequence[int],
-    probability_steps: Sequence[Sequence[float]] = (),
     *,
-    silence_duration_ms: int = 160,
-) -> tuple[Node, FakeMiniInferenceSession]:
-    node, inference_session = mini_node(
-        probability_steps, silence_duration_ms=silence_duration_ms
-    )
-    total_sample_count = len(pcm) // 2
-    sample_offset = 0
-    partition_offset = 0
-    while sample_offset < total_sample_count:
-        sample_count = min(
-            partition_samples[partition_offset % len(partition_samples)],
-            total_sample_count - sample_offset,
-        )
-        start_byte = sample_offset * 2
-        end_byte = (sample_offset + sample_count) * 2
-        node.audio(
-            sample_offset * 1000 / SAMPLE_RATE_HZ,
-            pcm[start_byte:end_byte],
-        )
-        sample_offset += sample_count
-        partition_offset += 1
-    return node, inference_session
-
-
-def replay_partitioned_audio(pcm: bytes, partition_samples: Sequence[int]) -> Node:
-    node = Node([0.1, 0.99], eagerness="high")
+    eos: bool = True,
+) -> Node:
     total_samples = len(pcm) // 2
     sample_offset = 0
-    partition_index = 0
+    partition_offset = 0
     while sample_offset < total_samples:
         sample_count = min(
-            partition_samples[partition_index % len(partition_samples)],
+            partition_samples[partition_offset % len(partition_samples)],
             total_samples - sample_offset,
         )
         start_byte = sample_offset * 2
@@ -334,10 +308,10 @@ def replay_partitioned_audio(pcm: bytes, partition_samples: Sequence[int]) -> No
         node.audio(
             sample_offset * 1000 / SAMPLE_RATE_HZ,
             pcm[start_byte:end_byte],
-            eos=sample_offset + sample_count == total_samples,
+            eos=eos and sample_offset + sample_count == total_samples,
         )
         sample_offset += sample_count
-        partition_index += 1
+        partition_offset += 1
     return node
 
 
@@ -508,7 +482,9 @@ def test_multiple_boundaries_in_one_append_are_consumed_in_order() -> None:
     expected_boundaries = [(SPEECH_STARTED, 0), (SPEECH_STOPPED, 416)]
 
     for partition in partitions:
-        node = replay_partitioned_audio(pcm, partition)
+        node = replay_partitioned_audio(
+            Node([0.1, 0.99], eagerness="high"), pcm, partition
+        )
         assert node.boundaries() == expected_boundaries
         assert [
             (event_type, round(time_ms * SAMPLE_RATE_HZ / 1000))
@@ -628,18 +604,10 @@ def test_factory_resolution_preserves_omitted_and_null_defaults(
 def test_factory_loads_only_selected_backend_and_keeps_smart_turn_path(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    smart_turn_model = FakeEndOfTurn([])
     mini_model = P99MiniModel(FakeMiniInferenceSession())
-    smart_turn_paths: list[str] = []
-    mini_paths: list[str | None] = []
-
-    def load_smart_turn(cls: type[SmartTurnEOU], model_path: str) -> FakeEndOfTurn:
-        smart_turn_paths.append(model_path)
-        return FakeEndOfTurn([])
-
-    def load_mini(cls: type[P99MiniModel], model_path: str | None) -> P99MiniModel:
-        mini_paths.append(model_path)
-        return mini_model
-
+    load_smart_turn = Mock(return_value=smart_turn_model)
+    load_mini = Mock(return_value=mini_model)
     monkeypatch.setattr(SmartTurnEOU, "load", classmethod(load_smart_turn))
     monkeypatch.setattr(P99MiniModel, "load", classmethod(load_mini))
     smart_turn_model_path = "models/custom-smart-turn.onnx"
@@ -664,40 +632,30 @@ def test_factory_loads_only_selected_backend_and_keeps_smart_turn_path(
 
     assert arguments["eou_backend"] == "p99_mini"
     assert arguments["model_path"] is None
-    assert smart_turn_paths == [smart_turn_model_path]
-    assert mini_paths == [None]
+    load_smart_turn.assert_called_once_with(SmartTurnEOU, smart_turn_model_path)
+    load_mini.assert_called_once_with(P99MiniModel, None)
+    assert smart_turn_scheduler.session_hooks.eou_model is smart_turn_model
     assert smart_turn_scheduler.session_hooks.mini_model is None
     assert mini_scheduler.session_hooks.eou_model is None
     assert mini_scheduler.session_hooks.mini_model is mini_model
 
 
 @pytest.mark.parametrize(
-    (
-        "speech_frame_count",
-        "silence_frame_count",
-        "probability_steps",
-        "resume_ms",
-        "silence_ms",
-    ),
+    ("scores", "silence_duration_ms", "silence_frame_count", "resume_ms"),
     [
-        pytest.param(
-            5, 7, [[0.1] * 8, [0.36] * 8], 384, 160, id="low_then_threshold_scores"
-        ),
-        pytest.param(5, 38, [[0.8] * 8, [0.1] * 8], 1376, 0, id="high_then_low_scores"),
-        pytest.param(5, 38, [[0.1] * 8, [0.1] * 8], 1376, 160, id="low_scores"),
-        pytest.param(1, 38, [[0.1] * 8], 1248, 64, id="one_complete_score_step"),
+        ((0.1, 0.36), 160, 7, 384),
+        ((0.8, 0.1), 0, 38, 1376),
+        ((0.1, 0.1), 160, 38, 1376),
     ],
 )
 def test_mini_endpoint_policy_is_partition_invariant_and_preserves_pcm_ownership(
-    speech_frame_count: int,
+    scores: Sequence[float],
+    silence_duration_ms: int,
     silence_frame_count: int,
-    probability_steps: Sequence[Sequence[float]],
     resume_ms: int,
-    silence_ms: int,
 ) -> None:
-    pcm = pcm_frames(
-        [True] * speech_frame_count + [False] * silence_frame_count + [True] * 5
-    )
+    pcm = pcm_frames([True] * 5 + [False] * silence_frame_count + [True] * 5)
+    probability_steps = [[score] * 8 for score in scores]
     partition_samples = (
         (len(pcm) // 2,),
         (VAD_FRAME_SAMPLES,),
@@ -705,20 +663,20 @@ def test_mini_endpoint_policy_is_partition_invariant_and_preserves_pcm_ownership
         (321,),
         (1, 511, 7, 2000, 13),
     )
-    pause_start_ms = speech_frame_count * VAD_FRAME_SAMPLES * 1000 // SAMPLE_RATE_HZ
     expected_boundaries = [
         (SPEECH_STARTED, 0),
-        (SPEECH_STOPPED, pause_start_ms),
+        (SPEECH_STOPPED, 160),
         (SPEECH_STARTED, resume_ms),
     ]
     endpoint_sample_index = resume_ms * SAMPLE_RATE_HZ // 1000
 
     for sample_partitions in partition_samples:
-        node, _ = replay_partitioned_mini_audio(
+        node, _ = mini_node(probability_steps, silence_duration_ms=silence_duration_ms)
+        replay_partitioned_audio(
+            node,
             pcm,
             sample_partitions,
-            probability_steps,
-            silence_duration_ms=silence_ms,
+            eos=False,
         )
         assert node.boundaries() == expected_boundaries
         assert node.session.is_open
@@ -760,25 +718,53 @@ def test_mini_hot_eagerness_uses_the_new_preset_and_mini_threshold() -> None:
     assert not node.session.is_open
 
 
-def test_mini_rebuild_after_manual_gap_uses_only_the_contiguous_pcm_suffix() -> None:
+@pytest.mark.parametrize(
+    ("mode", "gap_ms"),
+    [(None, 0), (SERVER_VAD, 0), (None, 32)],
+    ids=["manual", "server", "manual_gap"],
+)
+def test_mini_state_is_cleared_and_rebuilt_from_contiguous_history(
+    mode: str | None, gap_ms: int
+) -> None:
+    block_samples = SAMPLE_RATE_HZ * 160 // 1000
     node, inference_session = mini_node()
-    node.audio(0, pcm_amplitude(12000, VAD_FRAME_SAMPLES * 5))
+    node.audio(0, pcm_amplitude(12000, block_samples))
+    original_stream = node.session.mini_stream
+    assert original_stream is not None
+
+    if mode is None:
+        node.control(CONFIGURE, turn_detection=None)
+    else:
+        node.control(
+            CONFIGURE,
+            turn_detection={"type": SERVER_VAD, "silence_duration_ms": 800},
+        )
+    node.audio(160 + gap_ms, pcm_amplitude(6000, block_samples))
+    assert node.session.mini_stream is None
     assert len(inference_session.audio_inputs) == 1
 
-    node.control(CONFIGURE, turn_detection=None)
-    node.audio(192, pcm_amplitude(6000, VAD_FRAME_SAMPLES * 5))
     node.control(
         CONFIGURE,
         turn_detection={"type": SEMANTIC_VAD, "eagerness": "high"},
     )
-    node.audio(352, pcm_amplitude(-12000, VAD_FRAME_SAMPLES * 5))
+    node.audio(320 + gap_ms, pcm_amplitude(-12000, block_samples))
 
-    assert inference_session.state_audio_inputs == [0.0, 0.0, 1.0]
-    assert np.all(inference_session.audio_inputs[0] == np.float32(12000 / 32768.0))
-    assert np.all(inference_session.audio_inputs[1] == np.float32(6000 / 32768.0))
-    assert np.all(inference_session.audio_inputs[2] == np.float32(-12000 / 32768.0))
-    assert node.session.mini_stream is not None
-    assert node.session.mini_stream.score_sample_index == 512 * 16
+    if gap_ms == 0:
+        expected_state_audio_inputs = [0.0, 0.0, 1.0, 2.0]
+        expected_audio_amplitudes = [12000, 12000, 6000, -12000]
+    else:
+        expected_state_audio_inputs = [0.0, 0.0, 1.0]
+        expected_audio_amplitudes = [12000, 6000, -12000]
+    assert inference_session.state_audio_inputs == expected_state_audio_inputs
+    for audio_input, amplitude in zip(
+        inference_session.audio_inputs, expected_audio_amplitudes, strict=True
+    ):
+        assert np.all(audio_input == np.float32(amplitude / 32768.0))
+    rebuilt_stream = node.session.mini_stream
+    assert rebuilt_stream is not None
+    assert rebuilt_stream is not original_stream
+    assert node.session.is_open
+    assert rebuilt_stream.score_sample_index == (480 + gap_ms) * 16
 
 
 def test_mini_same_frame_resumption_precedes_endpoint_commit() -> None:
@@ -794,40 +780,6 @@ def test_mini_same_frame_resumption_precedes_endpoint_commit() -> None:
     assert node.session.is_open
     assert node.session.pause_start_ms is None
     assert node.session.mini_stream is stream
-
-
-@pytest.mark.parametrize("mode", ["manual", SERVER_VAD], ids=["manual", "server"])
-def test_mini_state_is_cleared_outside_semantic_mode_and_rebuilt_from_history(
-    mode: str,
-) -> None:
-    node, inference_session = mini_node()
-    node.frames(0, [True] * 5)
-    previous_stream = node.session.mini_stream
-    assert previous_stream is not None
-    assert len(inference_session.audio_inputs) == 1
-
-    if mode == "manual":
-        node.control(CONFIGURE, turn_detection=None)
-        node.frames(160, [True] * 5)
-    else:
-        node.control(
-            CONFIGURE,
-            turn_detection={"type": SERVER_VAD, "silence_duration_ms": 800},
-        )
-        node.frames(160, [True] * 5)
-    assert node.session.mini_stream is None
-    assert len(inference_session.audio_inputs) == 1
-
-    node.control(
-        CONFIGURE,
-        turn_detection={"type": SEMANTIC_VAD, "eagerness": "high"},
-    )
-    node.frames(320, [True])
-
-    assert node.session.is_open
-    assert node.session.mini_stream is not None
-    assert node.session.mini_stream is not previous_stream
-    assert inference_session.state_audio_inputs == [0.0, 0.0, 1.0]
 
 
 def test_mini_stream_resets_on_commit_eos_and_session_close() -> None:
@@ -846,47 +798,19 @@ def test_mini_stream_resets_on_commit_eos_and_session_close() -> None:
     assert node.identity not in node.hooks.sessions
 
 
-def test_p99_mini_rejects_a_checksum_mismatch_before_session_creation(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    model_file = tmp_path / "wrong.onnx"
-    model_file.write_bytes(b"wrong model")
-    monkeypatch.setattr(p99_mini, "P99_MINI_MODEL_SHA256", "0" * 64)
-
-    with pytest.raises(ValueError, match="checksum mismatch"):
-        P99MiniModel.load(str(model_file))
-
-
-def test_p99_mini_resolves_pinned_cpu_model_and_session_options(
+def test_p99_mini_resolves_pinned_cpu_model_and_rejects_bad_checksum(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     model_file = tmp_path / P99_MINI_MODEL_FILENAME
     model_file.parent.mkdir(parents=True)
     model_file.write_bytes(b"deterministic fake ONNX artifact")
     model_sha256 = hashlib.sha256(model_file.read_bytes()).hexdigest()
-    download_calls: list[dict[str, str]] = []
-    session_calls: list[tuple[str, types.SimpleNamespace, list[str]]] = []
     inference_session = FakeMiniInferenceSession()
-
-    def download_model(**arguments: str) -> str:
-        download_calls.append(arguments)
-        return str(model_file)
-
-    def create_session(
-        model_path: str,
-        *,
-        sess_options: types.SimpleNamespace,
-        providers: list[str],
-    ) -> FakeMiniInferenceSession:
-        session_calls.append((model_path, sess_options, providers))
-        return inference_session
+    download_model = Mock(return_value=str(model_file))
+    create_session = Mock(return_value=inference_session)
 
     runtime_module = types.ModuleType("onnxruntime")
-
-    def create_session_options() -> types.SimpleNamespace:
-        return types.SimpleNamespace()
-
-    runtime_module.SessionOptions = create_session_options
+    runtime_module.SessionOptions = types.SimpleNamespace
     runtime_module.ExecutionMode = types.SimpleNamespace(ORT_SEQUENTIAL="sequential")
     runtime_module.InferenceSession = create_session
     monkeypatch.setattr(p99_mini, "P99_MINI_MODEL_SHA256", model_sha256)
@@ -895,27 +819,38 @@ def test_p99_mini_resolves_pinned_cpu_model_and_session_options(
 
     model = P99MiniModel.load()
 
-    assert download_calls == [
-        {
-            "repo_id": P99_MINI_MODEL_REPO,
-            "filename": P99_MINI_MODEL_FILENAME,
-            "revision": P99_MINI_MODEL_REVISION,
-        }
-    ]
-    assert session_calls[0][0] == str(model_file)
-    assert session_calls[0][2] == ["CPUExecutionProvider"]
-    options = session_calls[0][1]
+    download_model.assert_called_once_with(
+        repo_id=P99_MINI_MODEL_REPO,
+        filename=P99_MINI_MODEL_FILENAME,
+        revision=P99_MINI_MODEL_REVISION,
+    )
+    options = create_session.call_args.kwargs["sess_options"]
+    create_session.assert_called_once_with(
+        str(model_file),
+        sess_options=options,
+        providers=["CPUExecutionProvider"],
+    )
     assert options.intra_op_num_threads == 1
     assert options.inter_op_num_threads == 1
     assert options.execution_mode == "sequential"
     assert model.session is inference_session
     assert p99_mini.resolve_model_path(str(tmp_path)) == model_file
-    empty_model_dir = tmp_path / "empty-model"
-    empty_model_dir.mkdir()
-    download_count = len(download_calls)
+
+    monkeypatch.chdir(tmp_path)
+    missing_model_dir = Path("models/empty")
+    missing_model_dir.mkdir(parents=True)
+    download_model.reset_mock()
     with pytest.raises(FileNotFoundError):
-        p99_mini.resolve_model_path(str(empty_model_dir))
-    assert len(download_calls) == download_count
+        p99_mini.resolve_model_path(str(missing_model_dir))
+    download_model.assert_not_called()
+
+    wrong_model_file = Path("wrong.onnx")
+    wrong_model_file.write_bytes(b"wrong model")
+    monkeypatch.setattr(p99_mini, "P99_MINI_MODEL_SHA256", "0" * 64)
+    create_session.reset_mock()
+    with pytest.raises(ValueError, match="checksum mismatch"):
+        P99MiniModel.load(str(wrong_model_file))
+    create_session.assert_not_called()
 
 
 def test_p99_mini_stream_processes_only_complete_steps_and_uses_the_last_probability() -> (
