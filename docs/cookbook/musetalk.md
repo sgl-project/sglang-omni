@@ -81,7 +81,7 @@ python playground/cascade/app.py --api-base http://127.0.0.1:8765 --port 8090
 
 Once the terminal prints `Running on`, open <http://localhost:8090> and click **Start talking**. If the server is remote, first run `ssh -N -L 8090:127.0.0.1:8090 USER@SERVER` on your own machine; open the page through `localhost`, or the browser will not grant microphone access.
 
-The playground draws the `jpeg_frame` stream in place of the orb. While the agent is silent the portrait holds its idle picture; when a reply starts, the page holds the reply's audio until its first frame is due, so voice and mouth start together. Speak over a reply to interrupt it: the audio stops, and frames the page has not shown yet are dropped.
+The playground draws the `jpeg_frame` stream in place of the orb. While the agent is silent the portrait holds its idle picture; when a reply starts, the page holds the reply's audio until its first frame is due, so voice and mouth start together. Speak over a reply to interrupt it: the audio stops, the reply's frames the page has not shown are dropped, and the frames rendered past the cut close the mouth.
 
 ## Stage options
 
