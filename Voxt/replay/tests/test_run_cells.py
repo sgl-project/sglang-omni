@@ -7,7 +7,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
-from unittest import mock
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -173,9 +173,7 @@ class SinkRestartTest(unittest.TestCase):
         # note (luojiaxuan): sun_path holds at most 103 bytes, so the socket lives in a short directory.
         self.dir = tempfile.TemporaryDirectory(dir="/tmp", prefix="rs-")
         self.log = Path(self.dir.name) / "sink.log"
-        patcher = mock.patch.object(
-            run_cells, "SOCKET", str(Path(self.dir.name) / "s.sock")
-        )
+        patcher = patch.object(run_cells, "SOCKET", str(Path(self.dir.name) / "s.sock"))
         patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -197,7 +195,7 @@ class SinkRestartTest(unittest.TestCase):
                 return 2
             return 0
 
-        with mock.patch.object(run_cells, "drive", drive):
+        with patch.object(run_cells, "drive", drive):
             done = run_cells.drive_until_done(
                 {"sink_app": str(SINK_APP)},
                 {},
