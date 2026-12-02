@@ -369,18 +369,18 @@ sgl-omni serve \
 
 # Sweep the full SeedTTS EN set (1088 clips), 3 repeats per concurrency:
 # Set SERVER_GPU_PID to the server process PID reported by nvidia-smi.
-python -m benchmarks.eval.benchmark_asr_seedtts \
-  --port 8000 \
-  --gpu-process-pid "${SERVER_GPU_PID}" \
-  --dataset-revision 27f4c1adee83b5b29b7c4b375f6b976324bda308 \
+python -m benchmarks run asr/seedtts-en \
+  --base-url http://127.0.0.1:8000 \
+  --monitor-pid "${SERVER_GPU_PID}" \
+  --revision 27f4c1adee83b5b29b7c4b375f6b976324bda308 \
   --model-revision 7278e1e70fe206f11671096ffdd38061171dd6e5 \
-  --concurrencies 1,2,4,8,16,32,64 \
-  --repeats 3 --warmup
+  --concurrency 1,2,4,8,16,32,64 \
+  --repeats 3 --cache warm
 ```
 
 Result fields, GPU sampling, and the provenance flags are documented in [ASR Model Usage](../basic_usage/asr.md#benchmarking) and the [ASR benchmark runbook](../developer_reference/asr_bench.md).
 
-For the current-main concurrency baseline, the fixed-baseline comparison, and the per-stage bottleneck decomposition (issue #1324), see [Qwen3-ASR concurrency profile](../developer_reference/qwen3_asr_concurrency_profile.md). The benchmark's `--profile-events`, `--sample-util`, `--save-raw-dir`, and `--fingerprint` flags capture the telemetry that report uses.
+For the current-main concurrency baseline, the fixed-baseline comparison, and the per-stage bottleneck decomposition (issue #1324), see [Qwen3-ASR concurrency profile](../developer_reference/qwen3_asr_concurrency_profile.md). The benchmark's `--profile-events`, `--monitor-utilization`, and `--fingerprint` flags, with the per-request records it always writes to `requests.jsonl`, capture the telemetry that report uses.
 
 ## Concurrency tuning
 

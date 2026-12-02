@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
+import argparse
 import io
-import json
 import struct
 import sys
 import types
@@ -14,13 +14,38 @@ import numpy as np
 import pytest
 import soundfile as sf
 
+from benchmarks.benchmarker import run as benchmark_run
+from benchmarks.benchmarker.options import RunOptions, add_run_arguments
+from benchmarks.benchmarker.registry import BENCHMARKS
+from benchmarks.benchmarker.task import Benchmark, LoadedSamples
 from benchmarks.dataset import asr_longform, prepare, seedtts, stt_benchmark
-from benchmarks.eval import (
-    benchmark_asr_longform,
-    benchmark_asr_seedtts,
-    benchmark_asr_stt_benchmark,
-)
-from benchmarks.tasks import asr
+from benchmarks.tasks import asr, asr_benchmark
+from benchmarks.tasks.asr_benchmark import AsrTask
+
+
+def load_samples(benchmark: Benchmark, options: RunOptions) -> LoadedSamples:
+    """What run() does before it sends: refuse what the benchmark cannot honor, then load."""
+    benchmark.task.check(benchmark, options)
+    return benchmark.task.load(benchmark, options)
+
+
+def evaluation_input_sha256(samples: list[SampleInput], *, namespace: str) -> str:
+    benchmark = next(
+        entry
+        for entry in BENCHMARKS.values()
+        if entry.dataset.fingerprint_namespace == namespace
+    )
+    return benchmark.task.input_sha256(
+        benchmark,
+        LoadedSamples(
+            samples=samples,
+            unique_count=len(samples),
+            dataset_id="example",
+            revision=None,
+            language="en",
+            extra_sample=None,
+        ),
+    )
 
 
 class FakeDataset:
@@ -166,200 +191,6 @@ def test_load_seedtts_samples_unique_audio_counts_clips_in_meta_lst(
     assert [sample.sample_id for sample in samples] == ["a-1", "b-1"]
 
 
-def test_local_seedtts_source_does_not_claim_huggingface_revision(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    meta_path = tmp_path / "meta.lst"
-    meta_path.write_text("sample-1|hello|ref.wav|target one\n")
-    (tmp_path / "ref.wav").write_bytes(b"audio")
-    output_path = tmp_path / "result.json"
-    captured: dict = {}
-
-    async def empty_sweep(*args, **_kwargs):
-        return []
-
-    def capture_provenance(**kwargs):
-        captured.update(kwargs)
-        return {}
-
-    monkeypatch.setattr(
-        sys,
-        "argv",
-        [
-            "benchmark_asr_seedtts",
-            "--port",
-            "8000",
-            "--meta",
-            str(meta_path),
-            "--output",
-            str(output_path),
-        ],
-    )
-    monkeypatch.setattr(benchmark_asr_seedtts, "_sweep", empty_sweep)
-    monkeypatch.setattr(
-        benchmark_asr_seedtts,
-        "collect_benchmark_provenance",
-        capture_provenance,
-    )
-
-    benchmark_asr_seedtts.main()
-    assert captured["dataset_revision"] is None
-    assert captured["model_revision"] is None
-    assert captured["server_config"]["quantization"] is None
-
-
-def test_seedtts_main_creates_missing_output_directory(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    meta_path = tmp_path / "meta.lst"
-    meta_path.write_text("sample-1|hello|ref.wav|target one\n")
-    (tmp_path / "ref.wav").write_bytes(b"audio")
-    output_path = tmp_path / "missing" / "child" / "result.json"
-
-    async def empty_sweep(*args, **_kwargs):
-        return []
-
-    monkeypatch.setattr(
-        sys,
-        "argv",
-        [
-            "benchmark_asr_seedtts",
-            "--port",
-            "8000",
-            "--meta",
-            str(meta_path),
-            "--output",
-            str(output_path),
-        ],
-    )
-    monkeypatch.setattr(benchmark_asr_seedtts, "_sweep", empty_sweep)
-    monkeypatch.setattr(
-        benchmark_asr_seedtts,
-        "collect_benchmark_provenance",
-        lambda **kwargs: {},
-    )
-
-    benchmark_asr_seedtts.main()
-    payload = json.loads(output_path.read_text())
-    assert payload["schema_version"] == 2
-    assert payload["results"] == []
-
-    # The rerun exercises exist_ok: the output directory already exists.
-    benchmark_asr_seedtts.main()
-    assert json.loads(output_path.read_text())["schema_version"] == 2
-
-
-def test_custom_seedtts_repo_does_not_use_canonical_revision(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    output_path = tmp_path / "result.json"
-    loaded: dict = {}
-    captured: dict = {}
-    audio_path = tmp_path / "custom.wav"
-    audio_path.write_bytes(b"audio")
-
-    def capture_load(source: str, **kwargs):
-        loaded["source"] = source
-        loaded.update(kwargs)
-        return [
-            seedtts.SampleInput(
-                sample_id="sample-1",
-                ref_text="reference",
-                ref_audio=str(audio_path),
-                target_text="target",
-            )
-        ]
-
-    async def empty_sweep(*args, **_kwargs):
-        return []
-
-    def capture_provenance(**kwargs):
-        captured.update(kwargs)
-        return {}
-
-    monkeypatch.setattr(
-        sys,
-        "argv",
-        [
-            "benchmark_asr_seedtts",
-            "--port",
-            "8000",
-            "--meta",
-            "example/custom-seedtts",
-            "--output",
-            str(output_path),
-        ],
-    )
-    monkeypatch.setattr(
-        benchmark_asr_seedtts,
-        "load_seedtts_samples",
-        capture_load,
-    )
-    monkeypatch.setattr(benchmark_asr_seedtts, "_sweep", empty_sweep)
-    monkeypatch.setattr(
-        benchmark_asr_seedtts,
-        "collect_benchmark_provenance",
-        capture_provenance,
-    )
-
-    benchmark_asr_seedtts.main()
-
-    assert loaded["revision"] is None
-    assert captured["dataset_revision"] is None
-
-
-@pytest.mark.parametrize(
-    "extra_args",
-    [
-        ["--concurrencies", ""],
-        ["--concurrencies", "0"],
-        ["--repeats", "0"],
-    ],
-)
-def test_asr_benchmark_cli_rejects_empty_work(
-    monkeypatch: pytest.MonkeyPatch,
-    extra_args: list[str],
-) -> None:
-    monkeypatch.setattr(
-        sys,
-        "argv",
-        ["benchmark_asr_seedtts", "--port", "8000", *extra_args],
-    )
-
-    with pytest.raises(SystemExit):
-        benchmark_asr_seedtts.parse_args()
-
-
-def test_asr_benchmark_rejects_empty_dataset(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    monkeypatch.setattr(
-        sys,
-        "argv",
-        [
-            "benchmark_asr_seedtts",
-            "--port",
-            "8000",
-            "--meta",
-            "example/empty",
-            "--output",
-            str(tmp_path / "result.json"),
-        ],
-    )
-    monkeypatch.setattr(
-        benchmark_asr_seedtts,
-        "load_seedtts_samples",
-        lambda *args, **_kwargs: [],
-    )
-
-    with pytest.raises(RuntimeError, match="No SeedTTS samples"):
-        benchmark_asr_seedtts.main()
-
-
 def test_evaluation_input_fingerprint_tracks_audio_content(tmp_path: Path) -> None:
     audio_path = tmp_path / "sample.wav"
     audio_path.write_bytes(b"first")
@@ -372,13 +203,9 @@ def test_evaluation_input_fingerprint_tracks_audio_content(tmp_path: Path) -> No
         )
     ]
 
-    before = benchmark_asr_seedtts._evaluation_input_sha256(
-        samples
-    )  # noqa: leading-underscore  # production name
+    before = evaluation_input_sha256(samples, namespace="seedtts")
     audio_path.write_bytes(b"second")
-    after = benchmark_asr_seedtts._evaluation_input_sha256(
-        samples
-    )  # noqa: leading-underscore  # production name
+    after = evaluation_input_sha256(samples, namespace="seedtts")
 
     assert before != after
 
@@ -848,133 +675,11 @@ def one_stt_sample(tmp_path: Path) -> list[seedtts.SampleInput]:
     ]
 
 
-def run_stt_benchmark_main(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-    *,
-    argv: list[str],
-    samples: list[seedtts.SampleInput],
-) -> tuple[dict, dict]:
-    loaded: dict = {}
-    captured: dict = {}
-
-    def capture_load(repo_id: str, **kwargs):
-        loaded["repo_id"] = repo_id
-        loaded.update(kwargs)
-        return samples
-
-    async def empty_sweep(*args, **_kwargs):
-        return []
-
-    def capture_provenance(**kwargs):
-        captured.update(kwargs)
-        return {}
-
-    monkeypatch.setattr(
-        sys,
-        "argv",
-        [
-            "benchmark_asr_stt_benchmark",
-            "--port",
-            "8000",
-            "--output",
-            str(tmp_path / "result.json"),
-            *argv,
-        ],
-    )
-    monkeypatch.setattr(
-        benchmark_asr_stt_benchmark, "load_stt_benchmark_samples", capture_load
-    )
-    monkeypatch.setattr(benchmark_asr_stt_benchmark, "_sweep", empty_sweep)
-    monkeypatch.setattr(
-        benchmark_asr_stt_benchmark,
-        "collect_benchmark_provenance",
-        capture_provenance,
-    )
-    benchmark_asr_stt_benchmark.main()
-    return loaded, captured
-
-
-def test_stt_benchmark_main_pins_canonical_revision_and_english(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    loaded, captured = run_stt_benchmark_main(
-        monkeypatch, tmp_path, argv=[], samples=one_stt_sample(tmp_path)
-    )
-
-    assert loaded == {
-        "repo_id": prepare.STT_BENCHMARK_DATASET_ID,
-        "max_samples": None,
-        "config_name": None,
-        "split": "train",
-        "revision": prepare.STT_BENCHMARK_DATASET_REVISION,
-    }
-    assert captured["dataset_id"] == prepare.STT_BENCHMARK_DATASET_ID
-    assert captured["dataset_revision"] == prepare.STT_BENCHMARK_DATASET_REVISION
-    assert captured["model_revision"] is None
-
-    payload = json.loads((tmp_path / "result.json").read_text())
-    assert payload["schema_version"] == 2
-    assert payload["config"]["repo_id"] == prepare.STT_BENCHMARK_DATASET_ID
-    assert payload["config"]["split"] == "train"
-    assert payload["config"]["lang"] == "en"
-    assert payload["config"]["num_samples"] == 1
-    assert payload["results"] == []
-
-
-def test_custom_stt_benchmark_repo_does_not_use_canonical_revision(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    loaded, captured = run_stt_benchmark_main(
-        monkeypatch,
-        tmp_path,
-        argv=["--repo-id", "example/custom-stt", "--max-samples", "3"],
-        samples=one_stt_sample(tmp_path),
-    )
-
-    assert loaded["revision"] is None
-    assert loaded["max_samples"] == 3
-    assert captured["dataset_revision"] is None
-
-
-def test_stt_benchmark_cli_records_config_and_language(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    loaded, _ = run_stt_benchmark_main(
-        monkeypatch,
-        tmp_path,
-        argv=[
-            "--repo-id",
-            "example/custom-stt",
-            "--config-name",
-            "mandarin",
-            "--lang",
-            "zh",
-        ],
-        samples=one_stt_sample(tmp_path),
-    )
-
-    assert loaded["config_name"] == "mandarin"
-    payload = json.loads((tmp_path / "result.json").read_text())
-    assert payload["config"]["config_name"] == "mandarin"
-    assert payload["config"]["lang"] == "zh"
-
-
-def test_stt_benchmark_main_rejects_empty_dataset(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    with pytest.raises(RuntimeError, match="No STT benchmark samples"):
-        run_stt_benchmark_main(monkeypatch, tmp_path, argv=[], samples=[])
-
-
 def test_evaluation_input_fingerprint_is_namespaced(tmp_path: Path) -> None:
     samples = one_stt_sample(tmp_path)
-    fingerprint = (
-        benchmark_asr_seedtts._evaluation_input_sha256
-    )  # noqa: leading-underscore  # production name
-
-    assert fingerprint(samples) == fingerprint(samples, namespace="seedtts")
-    assert fingerprint(samples) != fingerprint(samples, namespace="stt-benchmark")
+    assert evaluation_input_sha256(
+        samples, namespace="seedtts"
+    ) != evaluation_input_sha256(samples, namespace="stt-benchmark")
 
 
 @pytest.mark.parametrize(
@@ -1134,63 +839,263 @@ def test_load_asr_longform_rejects_empty_reference(
         asr_longform.load_asr_longform_samples("meanwhile", max_samples=1)
 
 
-def test_asr_longform_main_records_registered_dataset_provenance(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+@pytest.mark.parametrize(
+    (
+        "benchmark_id",
+        "options",
+        "loader_name",
+        "loader_call",
+        "dataset_id",
+        "revision",
+        "language",
+    ),
+    [
+        pytest.param(
+            "asr/seedtts-en",
+            RunOptions(dataset_source="example/custom-seedtts"),
+            "load_seedtts_samples",
+            {
+                "source": "example/custom-seedtts",
+                "max_samples": None,
+                "split": "en",
+                "revision": None,
+                "unique_audio": False,
+            },
+            "example/custom-seedtts",
+            None,
+            "en",
+            id="custom-seedtts-repo-is-unpinned",
+        ),
+        pytest.param(
+            "asr/pipecat-stt",
+            RunOptions(),
+            "load_stt_benchmark_samples",
+            {
+                "source": prepare.STT_BENCHMARK_DATASET_ID,
+                "max_samples": None,
+                "config_name": None,
+                "split": "train",
+                "revision": prepare.STT_BENCHMARK_DATASET_REVISION,
+            },
+            prepare.STT_BENCHMARK_DATASET_ID,
+            prepare.STT_BENCHMARK_DATASET_REVISION,
+            "en",
+            id="pipecat-is-pinned",
+        ),
+        pytest.param(
+            "asr/pipecat-stt",
+            RunOptions(
+                dataset_source="example/custom-stt",
+                max_samples=3,
+                subset="mandarin",
+                language="zh",
+            ),
+            "load_stt_benchmark_samples",
+            {
+                "source": "example/custom-stt",
+                "max_samples": 3,
+                "config_name": "mandarin",
+                "split": "train",
+                "revision": None,
+            },
+            "example/custom-stt",
+            None,
+            "zh",
+            id="custom-stt-repo-is-unpinned",
+        ),
+        pytest.param(
+            "asr/meanwhile",
+            RunOptions(),
+            "load_asr_longform_samples",
+            {
+                "source": "meanwhile",
+                "max_samples": None,
+                "revision": prepare.MEANWHILE_DATASET_REVISION,
+            },
+            prepare.MEANWHILE_DATASET_ID,
+            prepare.MEANWHILE_DATASET_REVISION,
+            "en",
+            id="long-form-records-its-repository",
+        ),
+    ],
+)
+def test_benchmark_loads_its_dataset_at_the_revision_it_records(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    benchmark_id: str,
+    options: RunOptions,
+    loader_name: str,
+    loader_call: dict,
+    dataset_id: str,
+    revision: str | None,
+    language: str,
 ) -> None:
-    loaded: dict = {}
-    captured: dict = {}
-    output_path = tmp_path / "result.json"
+    """A custom source must not be recorded at the registered source's pinned revision."""
+    seen: dict = {}
 
-    def capture_load(dataset_name: str, **kwargs):
-        loaded["dataset_name"] = dataset_name
-        loaded.update(kwargs)
+    def capture_load(source: str, **settings):
+        seen.update(source=source, **settings)
         return one_stt_sample(tmp_path)
 
-    async def empty_sweep(*args, **_kwargs):
-        return []
-
-    def capture_provenance(**kwargs):
-        captured.update(kwargs)
-        return {}
-
+    monkeypatch.setattr(asr_benchmark, loader_name, capture_load)
+    # note (wilsonzheng0327): the stand-in loader returns one row, far from the registered size.
     monkeypatch.setattr(
-        sys,
-        "argv",
-        [
-            "benchmark_asr_longform",
-            "--dataset",
-            "meanwhile",
-            "--port",
-            "8000",
-            "--output",
-            str(output_path),
-        ],
-    )
-    monkeypatch.setattr(
-        benchmark_asr_longform, "load_asr_longform_samples", capture_load
-    )
-    monkeypatch.setattr(benchmark_asr_longform, "_sweep", empty_sweep)
-    monkeypatch.setattr(benchmark_asr_longform, "_print_table", lambda *args: None)
-    monkeypatch.setattr(
-        benchmark_asr_longform,
-        "collect_benchmark_provenance",
-        capture_provenance,
+        asr_benchmark, "check_sample_count", lambda *args, **settings: None
     )
 
-    benchmark_asr_longform.main()
+    loaded = load_samples(BENCHMARKS[benchmark_id], options)
 
-    assert loaded == {
-        "dataset_name": "meanwhile",
-        "max_samples": None,
-        "revision": prepare.MEANWHILE_DATASET_REVISION,
-    }
-    assert captured["dataset_id"] == prepare.MEANWHILE_DATASET_ID
-    assert captured["dataset_revision"] == prepare.MEANWHILE_DATASET_REVISION
-    payload = json.loads(output_path.read_text())
-    assert payload["schema_version"] == 2
-    assert payload["config"]["dataset"] == "meanwhile"
-    assert payload["config"]["repo_id"] == prepare.MEANWHILE_DATASET_ID
-    assert payload["config"]["split"] == "test"
-    assert payload["config"]["lang"] == "en"
-    assert payload["config"]["expected_num_samples"] == 64
-    assert payload["results"] == []
+    assert seen == loader_call
+    assert (loaded.dataset_id, loaded.revision, loaded.language) == (
+        dataset_id,
+        revision,
+        language,
+    )
+
+
+def numbered_samples(tmp_path: Path, count: int) -> list[seedtts.SampleInput]:
+    return [
+        seedtts.SampleInput(
+            f"sample-{index}", "text", str(tmp_path / f"{index}.wav"), "text"
+        )
+        for index in range(count)
+    ]
+
+
+def test_full_load_of_the_pinned_dataset_must_have_the_registered_size(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A dataset that loads short still scores every request it sends, so only the size shows it."""
+    monkeypatch.setattr(
+        asr_benchmark,
+        "load_stt_benchmark_samples",
+        lambda source, **settings: numbered_samples(tmp_path, 999),
+    )
+
+    with pytest.raises(ValueError, match="expects 1000 rows.*loaded 999"):
+        load_samples(BENCHMARKS["asr/pipecat-stt"], RunOptions())
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        pytest.param(RunOptions(max_samples=999), id="a-row-limit"),
+        pytest.param(RunOptions(revision="another-revision"), id="another-revision"),
+        pytest.param(RunOptions(dataset_source="example/other"), id="another-source"),
+        pytest.param(RunOptions(split="validation"), id="another-split"),
+    ],
+)
+def test_size_check_covers_only_a_full_load_of_the_pinned_dataset(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, options: RunOptions
+) -> None:
+    monkeypatch.setattr(
+        asr_benchmark,
+        "load_stt_benchmark_samples",
+        lambda source, **settings: numbered_samples(tmp_path, 999),
+    )
+
+    loaded = load_samples(BENCHMARKS["asr/pipecat-stt"], options)
+
+    assert len(loaded.samples) == 999
+
+
+def test_unique_inputs_are_checked_on_the_rows_loaded_before_deduplication(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    rows = numbered_samples(tmp_path, 500) * 2
+    monkeypatch.setattr(
+        asr_benchmark, "load_stt_benchmark_samples", lambda source, **settings: rows
+    )
+
+    loaded = load_samples(BENCHMARKS["asr/pipecat-stt"], RunOptions(inputs="unique"))
+
+    assert len(loaded.samples) == 500
+
+
+def test_local_seedtts_source_records_no_revision(tmp_path: Path) -> None:
+    meta_path = tmp_path / "meta.lst"
+    meta_path.write_text("sample-1|hello|ref.wav|target one\n")
+    (tmp_path / "ref.wav").write_bytes(b"audio")
+
+    loaded = load_samples(
+        BENCHMARKS["asr/seedtts-en"], RunOptions(dataset_source=str(meta_path))
+    )
+
+    assert loaded.revision is None
+    assert [sample.sample_id for sample in loaded.samples] == ["sample-1"]
+
+
+def test_unique_inputs_keep_the_first_row_of_each_audio_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Loaders without their own selection load every row, so --max-samples still counts distinct inputs."""
+    rows = [
+        seedtts.SampleInput(sample_id, "text", str(tmp_path / f"{clip}.wav"), "text")
+        for sample_id, clip in [("a-1", "a"), ("a-2", "a"), ("b-1", "b"), ("c-1", "c")]
+    ]
+    limits: list[int | None] = []
+
+    def capture_load(source: str, max_samples: int | None, **settings):
+        limits.append(max_samples)
+        return rows
+
+    monkeypatch.setattr(asr_benchmark, "load_stt_benchmark_samples", capture_load)
+
+    loaded = load_samples(
+        BENCHMARKS["asr/pipecat-stt"], RunOptions(inputs="unique", max_samples=2)
+    )
+
+    assert limits == [None]
+    assert [sample.sample_id for sample in loaded.samples] == ["a-1", "b-1"]
+
+
+def test_cold_run_warms_up_on_a_clip_the_timed_pass_never_sends(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A later row that repeats a measured clip would warm that clip's caches, so the warmup skips past it."""
+    rows = [
+        seedtts.SampleInput(sample_id, "text", str(tmp_path / f"{clip}.wav"), "text")
+        for sample_id, clip in [("a-1", "a"), ("b-1", "b"), ("a-2", "a"), ("c-1", "c")]
+    ]
+    monkeypatch.setattr(
+        asr_benchmark,
+        "load_stt_benchmark_samples",
+        lambda source, max_samples, **settings: rows[:max_samples],
+    )
+
+    loaded = load_samples(
+        BENCHMARKS["asr/pipecat-stt"], RunOptions(cache="cold", max_samples=2)
+    )
+
+    assert [sample.sample_id for sample in loaded.samples] == ["a-1", "b-1"]
+    assert loaded.extra_sample.sample_id == "c-1"
+
+
+def test_run_rejects_an_empty_dataset(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        AsrTask,
+        "load",
+        lambda task, benchmark, options: LoadedSamples(
+            samples=[],
+            unique_count=0,
+            dataset_id="example/empty",
+            revision=None,
+            language="en",
+            extra_sample=None,
+        ),
+    )
+
+    with pytest.raises(RuntimeError, match="No samples"):
+        benchmark_run.run("asr/seedtts-en", RunOptions(model="model"))
+
+
+@pytest.mark.parametrize(
+    "extra_arguments",
+    [["--concurrency", ""], ["--concurrency", "0"], ["--repeats", "0"]],
+)
+def test_run_arguments_reject_empty_work(extra_arguments: list[str]) -> None:
+    parser = argparse.ArgumentParser()
+    add_run_arguments(parser)
+
+    with pytest.raises(SystemExit):
+        parser.parse_args(extra_arguments)

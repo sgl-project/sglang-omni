@@ -324,10 +324,10 @@ configuration path reaches them:
 Use the shared SeedTTS benchmark for end-to-end concurrency, WER, latency, and throughput:
 
 ```bash
-python -m benchmarks.eval.benchmark_asr_seedtts \
-  --port 8000 --model-path openai/whisper-base \
-  --max-samples 128 --concurrencies 1,2,4,8,16,32 \
-  --repeats 5 --warmup --output whisper_concurrency.json
+python -m benchmarks run asr/seedtts-en \
+  --base-url http://127.0.0.1:8000 --model openai/whisper-base \
+  --max-samples 128 --concurrency 1,2,4,8,16,32 \
+  --repeats 5 --cache warm --output-dir whisper_concurrency
 ```
 
 To reproduce the async-decode comparison below, resolve the pinned checkpoint and start each mode separately on the same GPU:
@@ -353,25 +353,25 @@ CUDA_VISIBLE_DEVICES=0 sgl-omni serve \
   --port 8000
 ```
 
-Run the same client command once per mode, changing only the output filename:
+Run the same client command once per mode, changing only the output directory:
 
 ```bash
-python -m benchmarks.eval.benchmark_asr_seedtts \
-  --port 8000 \
-  --model-path openai/whisper-large-v3 \
+python -m benchmarks run asr/seedtts-en \
+  --base-url http://127.0.0.1:8000 \
+  --model openai/whisper-large-v3 \
   --model-revision 06f233fe06e710322aca913c1bc4249a0d71fce1 \
-  --dataset-revision 27f4c1adee83b5b29b7c4b375f6b976324bda308 \
+  --revision 27f4c1adee83b5b29b7c4b375f6b976324bda308 \
   --max-samples 128 \
-  --concurrencies 1,2,4,8,16,32,64 \
+  --concurrency 1,2,4,8,16,32,64 \
   --repeats 3 \
-  --warmup \
-  --dtype float16 \
-  --cuda-graph \
-  --torch-compile \
-  --max-running-requests 64 \
-  --mem-fraction-static 0.30 \
+  --cache warm \
+  --server-info dtype=float16 \
+  --server-info cuda_graph=true \
+  --server-info torch_compile=true \
+  --server-info max_running_requests=64 \
+  --server-info mem_fraction_static=0.30 \
   --fingerprint \
-  --output whisper_async.json
+  --output-dir whisper_async
 ```
 
 ## Benchmark Results

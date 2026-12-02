@@ -171,9 +171,9 @@ SeedTTS clips average 4.7 s. SeedTTS EN at concurrency 1 goes from 32.4 to 43.2 
 
 ## Benchmarking
 
-SeedTTS EN/ZH concurrency/WER benchmarking for Fun-ASR-Nano lives in
-`benchmarks/eval/benchmark_asr_seedtts.py`. Pass the Fun-ASR-Nano model
-path with `--model-path`.
+SeedTTS EN/ZH concurrency/WER benchmarking for Fun-ASR-Nano runs through
+`python -m benchmarks run asr/seedtts-en` (or `asr/seedtts-zh`). Pass the
+Fun-ASR-Nano model name with `--model`.
 
 ```bash
 # Download the test set once:
@@ -183,19 +183,19 @@ python -m benchmarks.dataset.prepare --dataset seedtts
 sgl-omni serve --model-path FunAudioLLM/Fun-ASR-Nano-2512-hf --port 8000
 
 # Sweep the full SeedTTS EN set (1088 clips) at 1..64 concurrency, 3 repeats:
-python -m benchmarks.eval.benchmark_asr_seedtts \
-  --model-path FunAudioLLM/Fun-ASR-Nano-2512-hf --port 8000 \
-  --concurrencies 1,2,4,8,16,32,64 --repeats 3
+python -m benchmarks run asr/seedtts-en \
+  --model FunAudioLLM/Fun-ASR-Nano-2512-hf --base-url http://127.0.0.1:8000 \
+  --concurrency 1,2,4,8,16,32,64 --repeats 3
 
 # Quick smoke on a 20-sample subset:
-python -m benchmarks.eval.benchmark_asr_seedtts \
-  --model-path FunAudioLLM/Fun-ASR-Nano-2512-hf --port 8000 \
-  --max-samples 20 --concurrencies 2 --repeats 1
+python -m benchmarks run asr/seedtts-en \
+  --model FunAudioLLM/Fun-ASR-Nano-2512-hf --base-url http://127.0.0.1:8000 \
+  --max-samples 20 --concurrency 2 --repeats 1
 
 # Measure text TTFT and inter-chunk latency through the SSE endpoint:
-python -m benchmarks.eval.benchmark_asr_seedtts \
-  --model-path FunAudioLLM/Fun-ASR-Nano-2512-hf --port 8000 \
-  --max-samples 20 --concurrencies 2 --repeats 1 --stream
+python -m benchmarks run asr/seedtts-en \
+  --model FunAudioLLM/Fun-ASR-Nano-2512-hf --base-url http://127.0.0.1:8000 \
+  --max-samples 20 --concurrency 2 --repeats 1 --stream
 ```
 
 ## Benchmark Results

@@ -14,14 +14,19 @@ import yaml
 from aiohttp import web
 from pydantic import JsonValue
 
+from benchmarks.benchmarker import run as benchmark_run
 from benchmarks.benchmarker.data import RequestResult
-from benchmarks.dataset.seedtts import SampleInput
-from benchmarks.eval import (
-    benchmark_asr_seedtts,
-    speculative_omni,
-    speculative_sweep,
-    speculative_workloads,
+from benchmarks.benchmarker.options import RunOptions
+from benchmarks.benchmarker.registry import BENCHMARKS
+from benchmarks.benchmarker.results import (
+    InputCounts,
+    Results,
+    aggregate_repeats,
+    write_results,
 )
+from benchmarks.benchmarker.task import LoadedSamples
+from benchmarks.dataset.seedtts import SampleInput
+from benchmarks.eval import speculative_omni, speculative_sweep, speculative_workloads
 from benchmarks.eval.benchmark_asr_transcribe_diarize import (
     RESULTS_FILE,
     SPEED_RESULTS_FILE,
@@ -486,6 +491,7 @@ def test_the_launched_model_path_decides_whether_the_default_draft_is_swept(
     ("payload", "status", "reference", "failed_per_repeat"),
     [
         ({"text": "hello"}, 200, "hello", 0),
+        ({"text": "hello", "finish_reason": "length"}, 200, "hello", 0),
         ({"text": ""}, 200, "hello", 0),
         ({"text": "Mhm."}, 200, "Mhm.", 0),
         ({}, 200, "hello", 2),
@@ -530,56 +536,77 @@ async def test_scoring_skips_do_not_fail_a_successful_http_sweep(
     server = web.AppRunner(application)
     await server.setup()
     await web.TCPSite(server, "127.0.0.1", 0).start()
-    monkeypatch.setattr(
-        benchmark_asr_seedtts, "_fetch_worker_snapshot", lambda host, port: {}
-    )
-    arguments = Namespace(
-        host="127.0.0.1",
-        port=server.addresses[0][1],
-        model_path="test-asr",
-        lang="en",
+    monkeypatch.setattr(benchmark_run, "fetch_worker_snapshot", lambda base_url: None)
+    options = RunOptions(
+        base_url=f"http://127.0.0.1:{server.addresses[0][1]}",
         stream=stream,
-        disable_resource_monitor=True,
-        sample_util=False,
-        save_raw_dir=str(tmp_path / "raw"),
+        monitor=False,
     )
+    loaded = LoadedSamples(
+        samples=samples,
+        unique_count=1,
+        dataset_id="example",
+        revision=None,
+        language="en",
+        extra_sample=None,
+    )
+    records = []
     try:
-        repeats = [
-            await benchmark_asr_seedtts._run_repeat(
-                arguments, samples, 1, repeat
-            )  # noqa: leading-underscore  # production entry point
-            for repeat in range(3)
-        ]
+        repeats = []
+        for repeat in range(3):
+            result, repeat_records = await benchmark_run.measure_repeat(
+                BENCHMARKS["asr/seedtts-en"],
+                loaded,
+                options,
+                model="test-asr",
+                concurrency=1,
+                warmup=0,
+                repeat=repeat,
+            )
+            repeats.append(result)
+            records.extend(repeat_records)
     finally:
         await server.cleanup()
     for repeat in repeats:
-        assert repeat["throughput_samples_per_s"] * repeat[
-            "wall_clock_s"
-        ] == pytest.approx(2 - failed_per_repeat)
-        assert repeat["failed"] == failed_per_repeat
+        assert repeat.speed.throughput_rps * repeat.wall_s == pytest.approx(
+            2 - failed_per_repeat
+        )
+        assert repeat.failed == failed_per_repeat
+        assert repeat.rejected == 0
         if failed_per_repeat:
-            assert repeat["latency_p95_s"] is None
+            assert repeat.speed.latency_s is None
         else:
-            assert repeat["latency_p95_s"] > 0
-    aggregate = benchmark_asr_seedtts._aggregate(
-        repeats
-    )  # noqa: leading-underscore  # production entry point
-    assert aggregate["failed"] == 3 * failed_per_repeat
-    assert aggregate["skipped"] == (
-        6 if failed_per_repeat or reference == "Mhm." else 3
-    )
+            assert repeat.speed.latency_s.p95 > 0
+    load = aggregate_repeats(1, repeats)
+    assert load.failed == 3 * failed_per_repeat
+    # note (wilsonzheng0327): a failed request is counted as failed, not also as skipped.
+    unscorable = 6 if reference == "Mhm." else 3
+    assert load.skipped == (0 if failed_per_repeat else unscorable)
+    assert load.scored + load.skipped + load.failed + load.rejected == load.requests
     if reference == "Mhm.":
-        assert aggregate["corpus_wer"]["mean"] is None
+        assert "accuracy.wer" not in load.aggregate
     elif payload.get("text") == "":
-        assert aggregate["corpus_wer"]["mean"] == 1.0
+        assert load.aggregate["accuracy.wer"].mean == 1.0
     else:
         pass
+
+    is_partial: list[bool] = []
 
     def write_client_payload(
         command: list[str], log_path: Path, *, check: bool
     ) -> None:
-        output = Path(command[command.index("--output") + 1])
-        output.write_text(json.dumps({"results": [aggregate]}))
+        write_results(
+            Results(
+                benchmark="asr/seedtts-en",
+                provenance={},
+                options={},
+                inputs=InputCounts(sent=2, unique=1),
+                partial=bool(is_partial),
+                loads=[load],
+                requests=records,
+            ),
+            Path(command[command.index("--output-dir") + 1]),
+        )
 
     monkeypatch.setattr(speculative_workloads, "run_client", write_client_payload)
     [measurement] = measure_asr(
@@ -596,15 +623,35 @@ async def test_scoring_skips_do_not_fail_a_successful_http_sweep(
         leg_dir=tmp_path,
     )
     comparison = compare(abba([measurement], [measurement]), k_gain=1.0)
+    # note (wilsonzheng0327): a client that stopped early has no failed request, and must still not be read as a complete load.
+    is_partial.append(True)
+    with pytest.raises(RuntimeError, match="stopped before every load finished"):
+        measure_asr(
+            WORKLOADS["seedtts-en-unique-clips"],
+            LoadSettings(
+                concurrencies=[1],
+                repeats=3,
+                warmup=False,
+                max_samples=None,
+                client_arguments=[],
+            ),
+            port=8800,
+            model_path="test-asr",
+            leg_dir=tmp_path,
+        )
     assert comparison.rows[0].baseline.failed_requests == 6 * failed_per_repeat
     assert comparison.rows[0].is_complete is (failed_per_repeat == 0)
     assert comparison.k == (None if failed_per_repeat else 1)
-    raw_records = [
-        json.loads(line)
-        for line in (tmp_path / "raw/conc1_rep0.jsonl").read_text().splitlines()
-    ]
-    assert raw_records[0]["is_transcribed"] is (failed_per_repeat == 0)
-    assert raw_records[0]["is_success"] is False
+    assert records[0]["is_transcribed"] is (failed_per_repeat == 0)
+    assert records[0]["is_success"] is False
+    assert records[0]["status"] == ("failed" if failed_per_repeat else "skipped")
+    assert records[0]["http_status"] == status
+    is_truncated = payload.get("finish_reason") == "length"
+    assert records[0]["finish_reason"] == ("length" if is_truncated else "unknown")
+    assert (load.max_token_hits, load.finish_reason_observed) == (
+        6 if is_truncated else 0,
+        None,
+    )
 
 
 def test_missing_results_and_request_errors_are_not_scoring_skips() -> None:

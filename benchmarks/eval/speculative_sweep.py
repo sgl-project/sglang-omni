@@ -69,7 +69,12 @@ DEFAULT_CONCURRENCIES = (1, 2, 4, 8, 16, 32, 64)
 DRIVER_CLIENT_FLAGS = (
     "--host",
     "--port",
+    "--model",
     "--model-path",
+    "--serve-config",
+    "--cache",
+    "--inputs",
+    "--dataset-source",
     "--output",
     "--output-dir",
     "--concurrencies",

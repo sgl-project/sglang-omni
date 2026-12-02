@@ -9,6 +9,8 @@ from typing import Literal, TypedDict
 
 RequestClass = Literal["non_streaming", "streaming"]
 
+from sglang_omni.admission import QueueFullError
+
 
 class FinishReason(str, Enum):
     """Why a generation ended; UNKNOWN when the server reported no reason."""
@@ -25,6 +27,11 @@ def finish_reason_from_server(value: str | None) -> FinishReason:
         # note (Yucheng Hu): absent from servers without the field; other
         # values are engine states this metric does not classify.
         return FinishReason.UNKNOWN
+
+
+def is_capacity_rejection(http_status: int, body: str) -> bool:
+    """True for the replies that mean the server is full: a worker's queue-full 503 or the router's 429."""
+    return http_status == 429 or (http_status == 503 and QueueFullError.matches(body))
 
 
 @dataclass
@@ -44,6 +51,10 @@ class RequestResult:
     server_worker_id: str = ""
     wav_path: str = ""
     error: str = ""
+    # note (wilsonzheng0327): None when no HTTP reply arrived.
+    http_status: int | None = None
+    # note (wilsonzheng0327): the server turned the request away at capacity, which is not a failure to serve it.
+    is_rejected: bool = False
     audio_ttfp_s: float | None = None
     inter_chunk_s: list[float] = field(default_factory=list)
     chunk_audio_duration_s: list[float] = field(default_factory=list)

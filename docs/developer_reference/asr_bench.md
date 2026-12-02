@@ -162,7 +162,7 @@ The `find` line stops every server left over from an earlier run. The block must
 
 Each block starts a server for one model, runs EN and ZH, then stops the server. Run the blocks one at a time.
 
-In every block, the `curl` line must print `PORT_FREE`, the `timeout 1800` line `SERVER_READY` and the last line `GPU_FREE`. The `timeout 1800` line stops waiting as soon as the server process exits, and then prints the end of `server.log` instead of `SERVER_READY`. If `GPU_FREE` does not print, some server processes survived the `kill`. Restart the container as in Step 4 and redo the run. The `setsid` line starts the server in its own process group, so `kill` stops all of it. Each client run prints a line ending with `evaluated=1088/1088` (EN) or `evaluated=2020/2020` (ZH). The client exits with code 0 even when it skipped samples, so check [coverage](#coverage) after the run.
+In every block, the `curl` line must print `PORT_FREE`, the `timeout 1800` line `SERVER_READY` and the last line `GPU_FREE`. The `timeout 1800` line stops waiting as soon as the server process exits, and then prints the end of `server.log` instead of `SERVER_READY`. If `GPU_FREE` does not print, some server processes survived the `kill`. Restart the container as in Step 4 and redo the run. The `setsid` line starts the server in its own process group, so `kill` stops all of it. Each client run prints a line ending with `scored=1088/1088` (EN) or `scored=2020/2020` (ZH), and writes `results.json` and `requests.jsonl` to its `--output-dir`. The client exits with code 1 when a measured request failed or was rejected at capacity. Check [coverage](#coverage) after the run as well.
 
 ### Qwen3-ASR-1.7B
 
@@ -173,12 +173,12 @@ setsid bash -c 'echo $$ > "$1"; shift; exec "$@"' _ $OUT/qwen3/server.pid \
     .venv/bin/sgl-omni serve --model-path $QWEN3_ASR --model-name Qwen/Qwen3-ASR-1.7B --port 8000 \
     > $OUT/qwen3/server.log 2>&1 &
 timeout 1800 bash -c 'until curl -sf localhost:8000/health > /dev/null; do sleep 5; grep -q "^State:[[:space:]]*[A-Y]" /proc/$(cat "$1")/status 2>/dev/null || exit 1; done' _ $OUT/qwen3/server.pid && echo SERVER_READY || tail -n 20 $OUT/qwen3/server.log
-python -m benchmarks.eval.benchmark_asr_seedtts --port 8000 --model-path Qwen/Qwen3-ASR-1.7B --lang en \
-    --concurrencies 32 --repeats 1 --warmup \
-    --dataset-revision $SEEDTTS_REV --output $OUT/qwen3/asr_en.json
-python -m benchmarks.eval.benchmark_asr_seedtts --port 8000 --model-path Qwen/Qwen3-ASR-1.7B --lang zh \
-    --concurrencies 32 --repeats 1 --warmup \
-    --dataset-revision $SEEDTTS_REV --output $OUT/qwen3/asr_zh.json
+python -m benchmarks run asr/seedtts-en --base-url http://127.0.0.1:8000 --model Qwen/Qwen3-ASR-1.7B \
+    --concurrency 32 --repeats 1 --cache warm \
+    --revision $SEEDTTS_REV --output-dir $OUT/qwen3/asr_en
+python -m benchmarks run asr/seedtts-zh --base-url http://127.0.0.1:8000 --model Qwen/Qwen3-ASR-1.7B \
+    --concurrency 32 --repeats 1 --cache warm \
+    --revision $SEEDTTS_REV --output-dir $OUT/qwen3/asr_zh
 kill -- -$(cat $OUT/qwen3/server.pid)
 timeout 600 bash -c 'until [ $(nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits) -lt 1024 ]; do sleep 5; done' && echo GPU_FREE
 ```
@@ -192,12 +192,12 @@ setsid bash -c 'echo $$ > "$1"; shift; exec "$@"' _ $OUT/whisper/server.pid \
     .venv/bin/sgl-omni serve --model-path $WHISPER --model-name openai/whisper-large-v3 --port 8000 \
     > $OUT/whisper/server.log 2>&1 &
 timeout 1800 bash -c 'until curl -sf localhost:8000/health > /dev/null; do sleep 5; grep -q "^State:[[:space:]]*[A-Y]" /proc/$(cat "$1")/status 2>/dev/null || exit 1; done' _ $OUT/whisper/server.pid && echo SERVER_READY || tail -n 20 $OUT/whisper/server.log
-python -m benchmarks.eval.benchmark_asr_seedtts --port 8000 --model-path openai/whisper-large-v3 --lang en \
-    --concurrencies 32 --repeats 1 --warmup \
-    --dataset-revision $SEEDTTS_REV --output $OUT/whisper/asr_en.json
-python -m benchmarks.eval.benchmark_asr_seedtts --port 8000 --model-path openai/whisper-large-v3 --lang zh \
-    --concurrencies 32 --repeats 1 --warmup \
-    --dataset-revision $SEEDTTS_REV --output $OUT/whisper/asr_zh.json
+python -m benchmarks run asr/seedtts-en --base-url http://127.0.0.1:8000 --model openai/whisper-large-v3 \
+    --concurrency 32 --repeats 1 --cache warm \
+    --revision $SEEDTTS_REV --output-dir $OUT/whisper/asr_en
+python -m benchmarks run asr/seedtts-zh --base-url http://127.0.0.1:8000 --model openai/whisper-large-v3 \
+    --concurrency 32 --repeats 1 --cache warm \
+    --revision $SEEDTTS_REV --output-dir $OUT/whisper/asr_zh
 kill -- -$(cat $OUT/whisper/server.pid)
 timeout 600 bash -c 'until [ $(nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits) -lt 1024 ]; do sleep 5; done' && echo GPU_FREE
 ```
@@ -211,12 +211,12 @@ setsid bash -c 'echo $$ > "$1"; shift; exec "$@"' _ $OUT/fun/server.pid \
     .venv/bin/sgl-omni serve --model-path $FUN_ASR --model-name FunAudioLLM/Fun-ASR-Nano-2512-hf --port 8000 \
     > $OUT/fun/server.log 2>&1 &
 timeout 1800 bash -c 'until curl -sf localhost:8000/health > /dev/null; do sleep 5; grep -q "^State:[[:space:]]*[A-Y]" /proc/$(cat "$1")/status 2>/dev/null || exit 1; done' _ $OUT/fun/server.pid && echo SERVER_READY || tail -n 20 $OUT/fun/server.log
-python -m benchmarks.eval.benchmark_asr_seedtts --port 8000 --model-path FunAudioLLM/Fun-ASR-Nano-2512-hf --lang en \
-    --concurrencies 32 --repeats 1 --warmup \
-    --dataset-revision $SEEDTTS_REV --output $OUT/fun/asr_en.json
-python -m benchmarks.eval.benchmark_asr_seedtts --port 8000 --model-path FunAudioLLM/Fun-ASR-Nano-2512-hf --lang zh \
-    --concurrencies 32 --repeats 1 --warmup \
-    --dataset-revision $SEEDTTS_REV --output $OUT/fun/asr_zh.json
+python -m benchmarks run asr/seedtts-en --base-url http://127.0.0.1:8000 --model FunAudioLLM/Fun-ASR-Nano-2512-hf \
+    --concurrency 32 --repeats 1 --cache warm \
+    --revision $SEEDTTS_REV --output-dir $OUT/fun/asr_en
+python -m benchmarks run asr/seedtts-zh --base-url http://127.0.0.1:8000 --model FunAudioLLM/Fun-ASR-Nano-2512-hf \
+    --concurrency 32 --repeats 1 --cache warm \
+    --revision $SEEDTTS_REV --output-dir $OUT/fun/asr_zh
 kill -- -$(cat $OUT/fun/server.pid)
 timeout 600 bash -c 'until [ $(nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits) -lt 1024 ]; do sleep 5; done' && echo GPU_FREE
 ```
@@ -260,20 +260,23 @@ Save this script once. For one result directory it reads the three scored runs (
 ```bash
 cat > /work/results/summarize.py <<'EOF'
 import glob, json, os, statistics, sys
-SEED = ("corpus_wer", "throughput_samples_per_s", "latency_mean_s", "latency_p95_s", "rtf_mean")
+SEED = ("speed.throughput_rps", "speed.latency_s.mean", "speed.latency_s.p95", "speed.rtf.mean")
 MOSS = ("cer", "cp_cer", "cer_valid_samples", "cp_cer_valid_samples", "speaker_timestamp_der")
 SPEED = ("throughput_qps", "latency_mean_s", "latency_p95_s", "rtf_mean")
-EXPECTED = {"asr_en.json": 1088, "asr_zh.json": 2020, "movies800times": 800,
+EXPECTED = {"asr_en": 1088, "asr_zh": 2020, "movies800times": 800,
             "movies800times_stream": 800, "aishell4_long": 20, "googletime": 25}
 runs = [f"{sys.argv[1]}/run{i}" for i in (1, 2, 3)]
-expected_keys = {f"{model}/{name}" for model in ("qwen3", "whisper", "fun") for name in ("asr_en.json", "asr_zh.json")}
-expected_keys |= {f"moss_td/{name}" for name in EXPECTED if not name.endswith(".json")}
+expected_keys = {f"{model}/{name}" for model in ("qwen3", "whisper", "fun") for name in ("asr_en", "asr_zh")}
+expected_keys |= {f"moss_td/{name}" for name in EXPECTED if not name.startswith("asr_")}
 rows = {}
 for run in runs:
-    for path in glob.glob(f"{run}/*/asr_*.json"):
-        r = json.load(open(path))["results"][0]
-        ok = r["evaluated"] == r["total"] == EXPECTED[os.path.basename(path)] and r["skipped"] == 0
-        rows.setdefault(os.path.relpath(path, run), []).append((ok, {k: r[k]["mean"] for k in SEED}))
+    for path in glob.glob(f"{run}/*/asr_*/results.json"):
+        r = json.load(open(path))["loads"][0]
+        key = os.path.dirname(path)
+        name = os.path.basename(key)
+        error_rate = "accuracy.cer" if name == "asr_zh" else "accuracy.wer"
+        ok = r["scored"] == r["requests"] == EXPECTED[name] and r["failed"] == 0 and r["rejected"] == 0 and r["skipped"] == 0
+        rows.setdefault(os.path.relpath(key, run), []).append((ok, {k: r["aggregate"].get(k, {}).get("mean") for k in (error_rate, *SEED)}))
     for path in glob.glob(f"{run}/moss_td/*/transcribe_diarize_results.json"):
         p = json.load(open(path))
         s = json.load(open(path.replace("_results.json", "_speed_results.json")))["speed"]
@@ -300,15 +303,15 @@ Report the mean with the min and max of the three scored runs. `coverage complet
 
 ## Where each metric lives
 
-SeedTTS, in `$OUT/<model>/asr_en.json` and `$OUT/<model>/asr_zh.json`, where `<model>` is `qwen3`, `whisper` or `fun`. With `--repeats 1` each `mean` is the single measured value.
+SeedTTS, in `$OUT/<model>/asr_en/results.json` and `$OUT/<model>/asr_zh/results.json`, where `<model>` is `qwen3`, `whisper` or `fun`. With `--repeats 1` each `mean` is the single measured value. The per-request records are in `requests.jsonl` next to each `results.json`.
 
 | Metric | Field | Unit |
 |---|---|---|
-| WER | `results[0].corpus_wer.mean` | fraction (0.0120 is 1.20%) |
-| Throughput | `results[0].throughput_samples_per_s.mean` | samples per second |
-| Latency mean, p95 | `results[0].latency_mean_s.mean`, `results[0].latency_p95_s.mean` | seconds |
-| RTF mean | `results[0].rtf_mean.mean` | ratio |
-| Coverage | `results[0].evaluated`, `results[0].total`, `results[0].skipped` | sample counts |
+| WER (EN), CER (ZH) | `loads[0].aggregate["accuracy.wer"].mean`, `loads[0].aggregate["accuracy.cer"].mean` | fraction (0.0120 is 1.20%) |
+| Throughput | `loads[0].aggregate["speed.throughput_rps"].mean` | samples per second |
+| Latency mean, p95 | `loads[0].aggregate["speed.latency_s.mean"].mean`, `loads[0].aggregate["speed.latency_s.p95"].mean` | seconds |
+| RTF mean | `loads[0].aggregate["speed.rtf.mean"].mean` | ratio |
+| Coverage | `loads[0].scored`, `loads[0].requests`, `loads[0].failed`, `loads[0].rejected`, `loads[0].skipped` | sample counts |
 
 MOSS-Transcribe-Diarize, in `$OUT/moss_td/<dataset>/`. The first five rows are in `transcribe_diarize_results.json`, the rest in `transcribe_diarize_speed_results.json`:
 
@@ -330,7 +333,7 @@ The printed client output uses `diarization_metrics_percent`, the same values ti
 
 A run is complete only when every workload you ran has all its samples and no failures:
 
-- SeedTTS: `evaluated` equals `total` (1088 for EN, 2020 for ZH) and `skipped` is 0.
+- SeedTTS: `scored` equals `requests` (1088 for EN, 2020 for ZH), and `failed`, `rejected` and `skipped` are 0.
 - MOSS-Transcribe-Diarize: `summary.evaluated` equals `summary.total_samples` (800, 800, 20 and 25) and `speed.failed_requests` is 0.
 
 `summarize.py` prints `complete=True` only when this holds for every scored run. If a check line in Step 5 or Step 6 prints nothing, or a key shows `complete=False`, read that `server.log` and redo the run from Step 4.
@@ -339,7 +342,7 @@ A run is complete only when every workload you ran has all its samples and no fa
 
 - **Fixed GPU and CPU set.** Step 1 gives the container one GPU and the CPUs of its NUMA node. Keep the same GPU and `CPUSET` for every run you compare. No other job may use that GPU.
 - **Fresh server per run.** Every model block starts and stops its own server, so no state carries over from an earlier run.
-- **Warmup.** The SeedTTS client sends the full dataset once, unscored, before the timed pass (`--warmup`). This fills CUDA graphs, compile caches and allocator pools. The MOSS-Transcribe-Diarize client has no warmup pass (`--warmup` defaults to 0, and CI uses 0 too).
+- **Warmup.** The SeedTTS client sends the full dataset once, unscored, before the timed pass (`--cache warm`). This fills CUDA graphs, compile caches and allocator pools. The MOSS-Transcribe-Diarize client has no warmup pass (`--warmup` defaults to 0, and CI uses 0 too).
 - **Compile and cold start.** Step 4 turns compile off for the models that do not set it, as CI does. The first run after a new container, a new commit or an empty `/work/torchinductor` can be much slower (see [Caveats](#caveats)). So the `warm` run is never scored.
 - **Three runs.** Score `run1`, `run2` and `run3`, and report the mean with the min and max. One run is not enough to tell a change from noise.
 - **Noise floor.** To learn the spread of your machine, measure the same commit twice under two names and compare the two summaries.
@@ -350,7 +353,7 @@ A run is complete only when every workload you ran has all its samples and no fa
 
 These are for orientation only.
 
-- One H100, concurrency 32 (docstring of `benchmarks/eval/benchmark_asr_seedtts.py`): Qwen3-ASR EN reaches 97.9 samples/s with WER 0.0122. Fun-ASR EN reaches about 127.5 samples/s with WER 0.0171. Fun-ASR ZH reaches 167.4 samples/s with WER 0.0135. These numbers come from an older commit, with unknown compile settings, and may not match current code.
+- One H100, concurrency 32 (docstring of `benchmarks/eval/benchmark_asr_seedtts.py`, before `python -m benchmarks run` replaced that script): Qwen3-ASR EN reaches 97.9 samples/s with WER 0.0122. Fun-ASR EN reaches about 127.5 samples/s with WER 0.0171. Fun-ASR ZH reaches 167.4 samples/s with WER 0.0135. These numbers come from an older commit, with unknown compile settings, and may not match current code.
 - Two H100s in CI (the second pytest attempt inside CI job 113922224972): MOSS-Transcribe-Diarize on `movies800times` gave CER 5.82%, cpCER 13.13%, 784 CER valid samples and 58.167 req/s.
 - Run to run variation in CI: the first and second pytest attempts inside CI job 113922224972 gave `movies800times` CER of 5.87% and 5.82%.
 
@@ -392,7 +395,7 @@ python -m pytest tests/test_model/test_asr_ci_multi_speaker.py -v -s -x
 - **Private datasets.** `movies800time`, `AISHELL4` and `googletime` are private and cannot be pinned by the client. Compare the loaded fingerprints and remote heads in `moss_dataset_revisions.txt` before comparing MOSS-Transcribe-Diarize numbers from different machines or dates.
 - **Known flaky job.** On 2026-10-09, 5 sampled MOSS-TD multi-speaker CI jobs reached only 43.2 to 44.7 req/s on `movies800times` in their first pytest attempt. After the server restarted for the second attempt, they reached 57.0 to 59.1 req/s. The cause is not known. A compile or file cache on disk is the likely suspect. CI sets `TORCHINDUCTOR_CACHE_DIR` to `$OMNI_CI_HOME/.torchinductor`. Outside CI, SGLang-Omni uses `~/.cache/sglang-omni/torchinductor` unless `TORCHINDUCTOR_CACHE_DIR` is set, as Step 4 does.
 - **Token budget on movies800times.** Sending a fixed 65536 token budget instead of none lets a clip that loops run far past the duration scaled budget. That changes throughput and latency a lot. Check `config.max_new_tokens` in `transcribe_diarize_speed_results.json` before comparing with CI.
-- **Warmup sees the scored audio.** `--warmup` sends the same audio as the timed pass. Any cache keyed on audio content, file path or sample ID would hit on every timed request and make throughput meaningless.
+- **Warmup sees the scored audio.** `--cache warm` sends the same audio as the timed pass. Any cache keyed on audio content, file path or sample ID would hit on every timed request and make throughput meaningless.
 - **SeedTTS ASR is one model per CI run.** A CI run measures only the model it picked. Run all three blocks of Step 5 here to see all of them.
 
 For a profile of where the time goes, see the model profiling skill in `.claude/skills/model-profiling/`.

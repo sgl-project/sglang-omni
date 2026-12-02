@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Bottleneck-profiling helpers for the ASR concurrency benchmark (issue #1324).
 
-Small, dependency-light building blocks used by ``benchmark_asr_seedtts``:
+Small, dependency-light building blocks used by the ASR benchmarks:
 
 - request-profile control against the serve HTTP surface
   (``/start_request_profile`` / ``/stop_request_profile``);
