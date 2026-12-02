@@ -270,6 +270,7 @@ class SpeakerTranscriptionRecognizerConfig(ComponentConfig):
     kind: Literal["speaker_transcription"] = "speaker_transcription"
     base_url: str = Field(pattern=r"^https?://[^/]+")
     model: str
+    speaker_model_path: str = "csukuangfj/speaker-embedding-models"
     # note (fweilun): tuned on Movies800Time clips and AISHELL-4 meetings: of 0.2 to 0.5, 0.3 had the lowest summed speaker error.
     speaker_similarity: float = Field(default=0.3, ge=-1, le=1)
     api_key_env: str = "OPENAI_API_KEY"
@@ -278,9 +279,9 @@ class SpeakerTranscriptionRecognizerConfig(ComponentConfig):
 async def probe_speaker_transcription(
     config: SpeakerTranscriptionRecognizerConfig,
 ) -> None:
-    """The service answers, and the speaker model is downloaded before the first session."""
+    """The service answers, and the speaker model is downloaded and checked before the first session."""
     await probe_openai_service(config)
-    await asyncio.to_thread(load_speaker_embedding_model)
+    await asyncio.to_thread(load_speaker_embedding_model, config.speaker_model_path)
 
 
 def seconds_ms(seconds: str) -> float:
@@ -339,7 +340,7 @@ class SpeakerTranscriptionRecognizer(UtteranceRecognizer):
         self.client = httpx.AsyncClient(
             timeout=config.timeout_s, headers=bearer_headers(config.api_key_env)
         )
-        self.speaker_model = load_speaker_embedding_model()
+        self.speaker_model = load_speaker_embedding_model(config.speaker_model_path)
         self.speaker_count = 0
         # Per session label, the sum of its speech's unit embeddings weighted by their seconds.
         self.speaker_embeddings: dict[str, np.ndarray] = {}
