@@ -1303,7 +1303,7 @@ Without semantic turn detection, an utterance ends when server VAD hears `silenc
 
 With the default `eou_backend: smart_turn`, the stage loads the BSD-2 licensed `smart-turn-v3.2-gpu.onnx` from the Hugging Face repository `pipecat-ai/smart-turn-v3` through the Hugging Face cache, or from the file or directory `stages.turn_detection.factory.model_path` names, and verifies its SHA-256 at startup. The stage's `factory.eagerness` (`low`, `medium` or `high`, default `medium`) sets how readily a pause ends the turn: `high` takes a shorter silence on a confident score and gives up a held pause sooner, `low` waits longer. The profile sets the fused detector's `silence_duration_ms` to 160, the pause it scores as a candidate end; a client that selects `{"type": "server_vad"}` on this profile gets the VAD's boundaries unchanged, with that pause.
 
-`eou_backend: p99_mini` opts the fused stage into p99lab turn-1-mini. With no `model_path`, it downloads `onnx/turn-1-mini.step.onnx` from `p99lab/turn-1-mini` at revision `d548240397d5449901559eb09f87cdfcad70420e` and verifies SHA-256 `e747b182d685c7db489a3ea2e12bdcd65bac506fcddec00ed3cd0bf9f209fd11`. It runs on `CPUExecutionProvider`; a load or checksum error fails stage construction without switching to Smart Turn. The model is Apache-2.0 licensed, and its required attribution is in `third_party/p99lab/turn-1-mini/NOTICE`. Mini stays opt-in because P12B found regressions on some difficult pauses. Its threshold is 0.36; High timing matches the measured policy, while Medium and Low use existing presets that have not been empirically validated.
+`eou_backend: p99_mini` opts the fused stage into p99lab turn-1-mini. With no `model_path`, it downloads `onnx/turn-1-mini.step.onnx` from `p99lab/turn-1-mini` at revision `d548240397d5449901559eb09f87cdfcad70420e` and verifies SHA-256 `e747b182d685c7db489a3ea2e12bdcd65bac506fcddec00ed3cd0bf9f209fd11`. It runs on `CPUExecutionProvider`; a load or checksum error fails stage construction without switching to Smart Turn. The model is Apache-2.0 licensed, and its required attribution is in `third_party/p99lab/turn-1-mini/NOTICE`. Mini remains opt-in because it has known regressions on some difficult pauses. Its threshold is 0.36; High timing matches the measured policy, while Medium and Low use existing presets that have not been empirically qualified.
 
 | Eagerness | Fast wait | Maximum pause |
 | --- | ---: | ---: |
@@ -1311,7 +1311,13 @@ With the default `eou_backend: smart_turn`, the stage loads the BSD-2 licensed `
 | `medium` | 250 ms | 2000 ms |
 | `low` | 500 ms | 3000 ms |
 
-For an explicitly fused Inkling graph, replace its separate `vad` node with the `turn_detection` node and route PCM and Session controls through that node, then pass `--turn_detection.factory.eou_backend p99_mini --turn_detection.factory.eagerness high --turn_detection.factory.silence_duration_ms 160`. The bundled Inkling tool profile keeps its existing standalone VAD endpointing; a factory override alone cannot make that graph use Mini.
+Mini is selectable on a graph that contains the fused `turn_detection` node. A graph with a standalone `vad` node must first migrate to the fused node and route PCM and Session controls through it; a factory backend override alone cannot convert a standalone VAD graph. On a fused graph, select Mini with:
+
+```bash
+--turn_detection.factory.eou_backend p99_mini \
+--turn_detection.factory.eagerness high \
+--turn_detection.factory.silence_duration_ms 160
+```
 
 A client selects the behaviour per session with the standard field, `{"turn_detection": {"type": "semantic_vad", "eagerness": "high"}}`; `session.created` lists `semantic_vad` under `turn_control` when the graph has the fused node. A graph that opts into semantic detection declares `turn_detection` with `input:pcm16` and `input:session`, removes its `vad` node, and routes consumers and publication to `turn_detection:session`. For example, in `examples/qwen3_omni/session_h200.yaml`, replace the `vad` node with `turn_detection`, change the dialog edge to `turn_detection:session`, and publish `turn_detection: [session]`. Split graphs that feed a separate VAD node into `turn_detection` fail when the profile loads; remove that VAD node from the semantic path, let `turn_detection` read PCM and session controls directly, move VAD overrides to `stages.turn_detection.factory`, and route downstream consumers and publication through `turn_detection:session`.
 

@@ -680,10 +680,12 @@ def test_factory_loads_only_selected_backend_and_keeps_smart_turn_path(
         "silence_ms",
     ),
     [
-        pytest.param(5, 7, [[0.1] * 8, [0.36] * 8], 384, 160, id="fresh-threshold"),
-        pytest.param(5, 38, [[0.8] * 8, [0.1] * 8], 1376, 0, id="stale-high"),
-        pytest.param(5, 38, [[0.1] * 8, [0.1] * 8], 1376, 160, id="fresh-low"),
-        pytest.param(1, 38, [[0.1] * 8], 1248, 64, id="score-unavailable"),
+        pytest.param(
+            5, 7, [[0.1] * 8, [0.36] * 8], 384, 160, id="low_then_threshold_scores"
+        ),
+        pytest.param(5, 38, [[0.8] * 8, [0.1] * 8], 1376, 0, id="high_then_low_scores"),
+        pytest.param(5, 38, [[0.1] * 8, [0.1] * 8], 1376, 160, id="low_scores"),
+        pytest.param(1, 38, [[0.1] * 8], 1248, 64, id="one_complete_score_step"),
     ],
 )
 def test_mini_endpoint_policy_is_partition_invariant_and_preserves_pcm_ownership(
