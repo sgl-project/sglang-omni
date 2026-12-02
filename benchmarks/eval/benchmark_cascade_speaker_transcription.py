@@ -180,6 +180,18 @@ async def stream_clip(
                 pass
             settle()
 
+    async def ack() -> None:
+        getter = asyncio.create_task(acknowledged.get())
+        done, _ = await asyncio.wait(
+            {getter, receiver}, return_when=asyncio.FIRST_COMPLETED
+        )
+        if getter in done:
+            return
+        else:
+            getter.cancel()
+            receiver.result()
+            raise RuntimeError("the session ended before acknowledging a chunk")
+
     async def send() -> None:
         unit_bytes = config.unit_ms * INPUT_BYTES_PER_MS
         offsets = range(0, len(pcm), unit_bytes)
@@ -196,7 +208,7 @@ async def stream_clip(
                     format=PCM16,
                 ),
             )
-            await acknowledged.get()
+            await ack()
         await coordinator.append_session(
             identity,
             TimedChunk(
@@ -209,7 +221,7 @@ async def stream_clip(
                 eos=True,
             ),
         )
-        await acknowledged.get()
+        await ack()
         is_input_done.set()
         settle()
 
