@@ -10,7 +10,6 @@ from scipy.signal import resample_poly
 from sglang_omni.proto.streams import SESSION_INPUT_SAMPLE_RATE_HZ
 
 TIMELINE_RATE_HZ = SESSION_INPUT_SAMPLE_RATE_HZ
-PCM16_SCALE = 32768
 # Note (Junnan Li): scipy's resample_poly filter reaches 10 * max(up, down) samples of the upsampled signal to each side.
 RESAMPLE_FILTER_HALF_WIDTH = 10
 
@@ -161,7 +160,6 @@ class ReplyTrack:
 
 
 __all__ = [
-    "PCM16_SCALE",
     "Reply",
     "ReplyTrack",
     "Resampler",
