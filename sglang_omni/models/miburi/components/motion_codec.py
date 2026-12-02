@@ -1,9 +1,4 @@
 # SPDX-License-Identifier: Apache-2.0
-"""A body part's motion codec, decoder side, one 12.5 Hz code step at a time.
-
-Residual codebooks turn the step's codes into a latent; a causal transformer over the last 25 latents refines it; a SEANet decoder upsamples it to two 25 fps motion frames. The convolutions, residual blocks and quantizer are the Mimi components PersonaPlex runs; the transformer attends over a ring of exactly 25 steps.
-"""
-
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
@@ -36,8 +31,6 @@ from sglang_omni.models.personaplex.components.mimi_transformer import LayerScal
 
 
 class CodecAttention(nn.Module):
-    """Self-attention with fused query, key and value projections."""
-
     def __init__(self, dim: int, num_heads: int, rope_max_period: float) -> None:
         super().__init__()
         self.num_heads = num_heads
@@ -78,8 +71,6 @@ class CodecTransformerLayer(nn.Module):
 
 @dataclass
 class MotionCodecState:
-    """Per row: latent steps taken [rows], the transformer's rings and the decoder's convolution tails."""
-
     positions: torch.Tensor
     rings: list[AttentionRing]
     decoder: SEANetState
@@ -93,8 +84,6 @@ class MotionCodecState:
 
 
 class CodecTransformer(nn.Module):
-    """Causal layers over [rows, dim, 1] latents, channels first."""
-
     def __init__(self, spec: MotionCodecSpec) -> None:
         super().__init__()
         self.layers = nn.ModuleList(
@@ -124,7 +113,6 @@ class MotionCodec(nn.Module):
             mode="decode",
         )
         self.transformer = CodecTransformer(spec)
-        # The one upsampling stage halves the width the first convolution widens to.
         width = 2 * spec.n_filters
         self.decoder = nn.ModuleList(
             [
@@ -168,7 +156,6 @@ class MotionCodec(nn.Module):
         )
 
     def decode_step(self, codes: torch.Tensor, state: MotionCodecState) -> torch.Tensor:
-        """codes [rows, codebooks, 1] → motion [rows, upsample_ratio, features]."""
         latent = self.transformer(self.quantizer.decode(codes), state)
         return step_stack(self.decoder, latent, state.decoder).transpose(1, 2)
 

@@ -1,6 +1,4 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Codec features to smplx_motion rows: joint layout, rotations and the root path."""
-
 import math
 
 import torch

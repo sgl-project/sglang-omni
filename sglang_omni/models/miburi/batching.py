@@ -1,6 +1,4 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Slot-owned streaming state and device-graph workspaces for gesture inference."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -20,15 +18,11 @@ from sglang_omni.platforms.device_graph import DeviceGraphBackend, ReplayableGra
 
 @dataclass(frozen=True)
 class SlotTensor:
-    """A state tensor with one row per session on axis 0, zero for a fresh session; a guided one also holds each session's unconditional twin, one block of rows further on."""
-
     tensor: torch.Tensor
     guided: bool
 
 
 class GestureWorkspace:
-    """The LM and codec state of batch_size sessions at fixed addresses."""
-
     def __init__(self, gesture: GestureRuntime, batch_size: int, guided: bool) -> None:
         self.temporal = gesture.model.temporal_transformer.new_state(
             batch_size * (2 if guided else 1), gesture.device
@@ -59,8 +53,6 @@ class CapturedFrame:
 
 
 class GestureBatch:
-    """Gather active slots into the workspace of their count, run one frame, and scatter only those slots back."""
-
     def __init__(self, gesture: GestureRuntime, max_open_sessions: int) -> None:
         self.gesture = gesture
         self.max_open_sessions = max_open_sessions
@@ -91,7 +83,6 @@ class GestureBatch:
     def sample(
         self, logits: torch.Tensor, codebook: int, noise: torch.Tensor
     ) -> torch.Tensor:
-        """Guided logits [rows, 1, codebook_size + 1] → one code per session: greedy at temperature 0, else top-p by an exponential race on the session's noise."""
         sampling = self.gesture.sampling
         spec = self.gesture.model.spec
         temperature, top_p = (
@@ -123,6 +114,7 @@ class GestureBatch:
             excluded = probabilities.cumsum(dim=-1) - probabilities > top_p
             probabilities = probabilities * (~excluded).float()
             probabilities = probabilities / probabilities.sum(dim=-1, keepdim=True)
+            # Note (Junnan Li): The argmax over probabilities divided by exponential noise samples them, each session from its own generator.
             selected = (probabilities / noise[:, codebook]).argmax(dim=-1, keepdim=True)
             return indices.gather(-1, selected)[:, 0]
 
@@ -135,7 +127,6 @@ class GestureBatch:
         idle_upper: torch.Tensor,
         idle_face: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-        """One frame of the workspace's sessions: their 20 codes, then the upper, lower and face motion; the idle mask swaps in the idle codes for upper body and face."""
         gesture = self.gesture
         model = gesture.model
         spec = model.spec
@@ -192,7 +183,6 @@ class GestureBatch:
         idle_upper: torch.Tensor,
         idle_face: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-        """One frame of the given slots; with a captured graph the outputs are its buffers, valid until the next step."""
         batch_size = len(slots)
         sampling = self.gesture.sampling
         spec = self.gesture.model.spec
@@ -235,6 +225,7 @@ class GestureBatch:
             for static, value in zip(captured.inputs, inputs, strict=True):
                 static.copy_(value)
             captured.graph.replay()
+            # Note (Junnan Li): The graph's own buffers, overwritten by the next replay.
             outputs = captured.outputs
         for target, source in zip(self.pool.tensors, workspace.tensors, strict=True):
             target.tensor.index_copy_(
@@ -244,7 +235,6 @@ class GestureBatch:
         return outputs
 
     def frame_inputs(self, batch_size: int) -> tuple[torch.Tensor, ...]:
-        """Inputs of a placeholder frame: zero ids and codes, idle on, unit noise."""
         spec = self.gesture.model.spec
         device = self.gesture.device
         return (
@@ -277,7 +267,6 @@ class GestureBatch:
 
     @torch.no_grad()
     def warm_up(self) -> None:
-        """A workspace per admitted batch size, each run once; where the device records graphs, one captured frame per batch size."""
         device = self.gesture.device
         for batch_size in range(1, self.max_open_sessions + 1):
             self.workspaces[batch_size] = GestureWorkspace(

@@ -1,9 +1,4 @@
 # SPDX-License-Identifier: Apache-2.0
-"""MIBURI served from its checkpoint: a full-duplex speech session with a gesture node.
-
-The speech node is the PersonaPlex session route on the speech backbone's checkpoint; its code2wav also relays each unit's agent frames, which the gesture node turns into SMPL-X motion beside the reply audio.
-"""
-
 from collections.abc import Mapping
 from typing import ClassVar
 
@@ -25,7 +20,7 @@ from sglang_omni.proto.streams import PluginPort
 from sglang_omni.utils.hf import MIBURI_DEFAULT_EXPERIMENT
 
 MIBURI_ARCH = "MiburiForGestureGeneration"
-# The speech LM the MIBURI demo server runs and the gesture checkpoint was trained on.
+# Note (Junnan Li): The gesture LM was trained on moshiko's tokens.
 MOSHIKO_MODEL_PATH = "kyutai/moshiko-pytorch-bf16"
 PERSONAPLEX_MODEL_PATH = "nvidia/personaplex-7b-v1"
 GESTURE_STAGE = "gesture"
@@ -34,8 +29,7 @@ GESTURE_NODE = "gesture"
 
 
 class GestureFactoryArgs(FactoryArgs):
-    """The gesture LM's experiment, speaker and sampling; the defaults are the released demo's launch values."""
-
+    # Note (Junnan Li): The defaults are the released demo's launch values.
     experiment: str = MIBURI_DEFAULT_EXPERIMENT
     speaker_id: int = 3
     cfg_coef: float = 1.3
@@ -62,8 +56,6 @@ def miburi_stages_factory() -> list[StageConfig]:
 
 
 class MiburiPipelineConfig(PersonaPlexSessionPipelineConfig):
-    """MIBURI on kyutai/moshiko-pytorch-bf16, which ships no voices and takes no role prompt."""
-
     architecture: ClassVar[str] = MIBURI_ARCH
     realtime_deployment_factory: ClassVar[str | None] = (
         "sglang_omni.models.miburi.realtime.create_realtime_deployment"
@@ -74,7 +66,7 @@ class MiburiPipelineConfig(PersonaPlexSessionPipelineConfig):
     }
 
     speech_model_path: str = MOSHIKO_MODEL_PATH
-    "The speech backbone's checkpoint, a Hub repo or a local copy; model_path is the MIBURI checkpoint."
+    # Note (Junnan Li): moshiko ships no voices and takes no role prompt.
     voice: str | None = ""
     instructions: str | None = ""
     stages: list[StageConfig] = Field(default_factory=miburi_stages_factory)
@@ -119,8 +111,6 @@ class MiburiPipelineConfig(PersonaPlexSessionPipelineConfig):
 
 
 class MiburiPersonaPlexPipelineConfig(MiburiPipelineConfig):
-    """MIBURI on PersonaPlex with its voices and role prompt; the gesture LM was trained on moshiko's tokens, so this pairing is not quality-verified."""
-
     speech_model_path: str = PERSONAPLEX_MODEL_PATH
     voice: str | None = None
     instructions: str | None = None

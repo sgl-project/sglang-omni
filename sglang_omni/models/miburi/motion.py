@@ -1,6 +1,4 @@
 # SPDX-License-Identifier: Apache-2.0
-"""smplx_motion rows built from the three motion codecs' outputs."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -13,20 +11,17 @@ from sglang_omni.models.miburi.formats import POSE_FEATURES, ROOT_FEATURES
 
 ROTATION_6D_FEATURES = 6
 AXIS_ANGLE_FEATURES = 3
-# Where a session's root starts, in meters with y up, matching the checkpoint's own demo.
+# Note (Junnan Li): The checkpoint's demo starts the root here, in meters with y up.
 ROOT_START_POSITION_M = (0.0, 1.3, 0.0)
-# The SMPL-X joints each codec drives, in SMPL-X order (0 pelvis, 22 jaw, 23 and 24 the eyes, 25-39 and 40-54 the hands): upper body with both hands, lower body with the pelvis, the jaw. Nothing drives the eyes.
+# Note (Junnan Li): Each codec emits its joints in SMPL-X order, the order a boolean mask scatters them in. No codec drives the eyes (23, 24).
 UPPER_BODY_JOINTS = (3, 6, 9, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, *range(25, 55))
 LOWER_BODY_JOINTS = (0, 1, 2, 4, 5, 7, 8, 10, 11)
 FACE_JOINTS = (22,)
-# Below this rotation angle, sin(angle / 2) / angle takes its series expansion.
 SMALL_ANGLE_RAD = 1e-6
 
 
 @dataclass(frozen=True, kw_only=True)
 class BodyPartMasks:
-    """Per body part, a mask over the 165 SMPL-X pose features; a codec's joints are that part's joints in SMPL-X order."""
-
     upper: torch.Tensor
     lower: torch.Tensor
     face: torch.Tensor
@@ -49,7 +44,6 @@ class BodyPartMasks:
 
 
 def rotation_matrices(rotations_6d: torch.Tensor) -> torch.Tensor:
-    """[..., 6] → [..., 3, 3]: Gram-Schmidt on the two 3-vectors gives the first two rows, their cross product the third."""
     first = functional.normalize(rotations_6d[..., :3], dim=-1)
     second = rotations_6d[..., 3:]
     second = functional.normalize(
@@ -61,7 +55,6 @@ def rotation_matrices(rotations_6d: torch.Tensor) -> torch.Tensor:
 
 
 def matrix_axis_angles(matrices: torch.Tensor) -> torch.Tensor:
-    """[..., 3, 3] rotations → [..., 3] axis-angles, through the unit quaternion; each vector component takes the sign of the matrix's antisymmetric part."""
     m00, m11, m22 = matrices[..., 0, 0], matrices[..., 1, 1], matrices[..., 2, 2]
 
     def half_root(x: torch.Tensor) -> torch.Tensor:
@@ -101,7 +94,6 @@ def matrix_axis_angles(matrices: torch.Tensor) -> torch.Tensor:
 
 
 def axis_angles(rotations_6d: torch.Tensor, num_joints: int) -> torch.Tensor:
-    """[1, frames, num_joints * 6] 6D rotations → [frames, num_joints * 3] axis-angles."""
     num_frames = rotations_6d.shape[1]
     matrices = rotation_matrices(
         rotations_6d.reshape(1, num_frames, num_joints, ROTATION_6D_FEATURES)
@@ -110,7 +102,6 @@ def axis_angles(rotations_6d: torch.Tensor, num_joints: int) -> torch.Tensor:
 
 
 def scatter_pose(values: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
-    """[frames, joints * 3] → [frames, 165], the values in the masked features and zero elsewhere."""
     pose = values.new_zeros(values.shape[0], POSE_FEATURES)
     pose[:, mask] = values
     return pose
@@ -124,16 +115,13 @@ def smplx_frames(
     root_position_m: torch.Tensor,
     frame_seconds: float,
 ) -> tuple[np.ndarray, torch.Tensor]:
-    """The codecs' [1, frames, features] CPU outputs as smplx_motion rows; returns them and the root position the next frames start from.
-
-    upper holds 6D rotations of the upper-body and hand joints; lower the lower-body joints, then the root velocity (and foot contacts); face the jaw, then the expression coefficients. Each frame's root is the previous frame's moved by the previous frame's velocity.
-    """
     num_frames = upper.shape[1]
     num_upper_joints = int(masks.upper.sum()) // AXIS_ANGLE_FEATURES
     num_lower_joints = int(masks.lower.sum()) // AXIS_ANGLE_FEATURES
     num_face_joints = int(masks.face.sum()) // AXIS_ANGLE_FEATURES
     lower_rotation_features = num_lower_joints * ROTATION_6D_FEATURES
     face_rotation_features = num_face_joints * ROTATION_6D_FEATURES
+    # Note (Junnan Li): The lower codec emits its joint rotations, then the root velocity, then foot contacts the format leaves out.
     root_velocity = lower[
         :, :, lower_rotation_features : lower_rotation_features + ROOT_FEATURES
     ]

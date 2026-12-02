@@ -1,6 +1,4 @@
 # SPDX-License-Identifier: Apache-2.0
-"""MIBURI served from its checkpoint: model selection, the graph, the checkpoint each stage loads and the realtime deployment, built without weights."""
-
 import asyncio
 import base64
 from collections.abc import AsyncIterator
@@ -89,8 +87,6 @@ def test_both_backbones_build_the_speech_route_and_the_gesture_node(config_cls):
 
 
 class ScriptedNodes(SessionGraphRunner):
-    """Opens a graph's nodes without stages; each node's outputs are given."""
-
     def __init__(self, node_outputs: dict[str, list[OutputChunk]]) -> None:
         super().__init__()
         self.node_outputs = node_outputs
@@ -108,7 +104,6 @@ class ScriptedNodes(SessionGraphRunner):
 
 @pytest.mark.asyncio
 async def test_turnless_motion_leaves_as_the_gesture_node_emits_it_on_its_own_stamps():
-    """Motion carries no turn and leaves with the reply as both are produced, on the reply frames' stamps."""
     motion = [
         OutputChunk(
             SessionIdentity("call:gesture"),
@@ -176,7 +171,6 @@ def test_speech_stages_load_the_backbone_and_the_gesture_stage_the_miburi_checkp
     "config_cls", [MiburiPipelineConfig, MiburiPersonaPlexPipelineConfig]
 )
 def test_session_lm_overrides_resolve_as_for_a_personaplex_session(config_cls):
-    """MIBURI's LM keeps the session LM's typed factory through a command-line override."""
     arguments = ["--lm.factory.depformer_cuda_graph_batch_sizes", "[1, 3]"]
     resolved_arguments = []
     for pipeline_type in (config_cls, PersonaPlexSessionPipelineConfig):
@@ -219,8 +213,6 @@ def test_the_realtime_voices_are_the_speech_checkpoints(tmp_path, voices):
 
 
 class ScriptedPipeline:
-    """Stands in for the coordinator: each unit comes back as the speech node's reply and the gesture node's motion."""
-
     def __init__(self) -> None:
         self.outputs: asyncio.Queue[OutputChunk | None] = asyncio.Queue()
 

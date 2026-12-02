@@ -386,8 +386,7 @@ def create_session_code2wav_executor(
 ) -> SessionScheduler:
     """Every open session holds a decode slot, and one step decodes every ready
     session whose unit has as many frames, with device graphs for units of up to
-    max_graph_frames frames (0 turns the graphs off); relays_agent_frames also
-    emits each unit's agent frames for a node that reads them."""
+    max_graph_frames frames (0 turns the graphs off)."""
     codec, _ = load_codec(model_path, device=device, gpu_id=gpu_id, mode="decode")
     decode_slots = MimiDecodeSlots(
         codec,

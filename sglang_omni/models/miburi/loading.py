@@ -1,6 +1,4 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Build the gesture LM and its three motion codecs from the MIBURI checkpoint."""
-
 from __future__ import annotations
 
 import json
@@ -23,20 +21,18 @@ IDLE_DIR = "tokens_idle_slices"
 CHECKPOINT_PREFIX = "module."
 CODEC_CONFIG_KEYS = ("upperbodycodec_ckpt", "lowerbodycodec_ckpt", "facecodec_ckpt")
 CODEC_FEATURE_KEYS = ("upperlower_nfeats", "lowertrans_nfeats", "face_nfeats")
-# The face codec has half the transformer layers and heads the experiment config names.
+# Note (Junnan Li): The released face codec has half the transformer layers and heads its experiment config names.
 CODEC_DEPTH_DIVISORS = (1, 1, 2)
-# Gesture LM tensors serving never reads: the voice-activity head and the codebook copies only train, and the depth stack's memory attention has one key, so its query side (norm3, in_projs) and keys are inert.
+# Note (Junnan Li): The voice-activity head and codebook copies only train, and the depth stack's one-key memory attention leaves its query side and keys inert.
 UNUSED_LM_KEYS = re.compile(
     r"vad_predictor\..*"
     r"|gesture_codec_layers\..*"
     r"|depth_transformer\.layers\.\d+\.norm3\..*"
     r"|depth_transformer\.layers\.\d+\.cross_attns\.\d+\.(in_projs|key_projs)\..*"
 )
-# The codecs' encoder side.
 UNUSED_CODEC_KEYS = re.compile(
     r"seanet_encoder\..*|transformer_encoder\..*|quantizer\.input_proj\..*"
 )
-# Checkpoint key fragments → GestureModel's names.
 LM_KEY_RENAMES = (
     ("text_procemb.", "text_embedding."),
     ("audio_procemb.", "audio_embeddings."),
@@ -58,7 +54,6 @@ LM_KEY_RENAMES = (
     (".ca_gating.", ".cross_attn_feed_forward."),
     (".gating.", ".feed_forward."),
 )
-# Checkpoint key fragments → the PersonaPlex components' and MotionCodec's names.
 CODEC_KEY_RENAMES = (
     ("._codebook.", ".codebook."),
     ("transformer_decoder.transformer.", "transformer."),
@@ -72,8 +67,6 @@ CODEC_KEY_RENAMES = (
 
 @dataclass(frozen=True, kw_only=True)
 class GestureSampling:
-    """Guidance and per-stack sampling; temperature 0 picks the most likely code."""
-
     cfg_coef: float
     temporal_temperature: float
     temporal_top_p: float
@@ -83,8 +76,6 @@ class GestureSampling:
 
 @dataclass(kw_only=True)
 class GestureRuntime:
-    """The loaded gesture LM, its upper, lower and face codecs, and what every session shares."""
-
     model: GestureModel
     codecs: tuple[MotionCodec, MotionCodec, MotionCodec]
     sampling: GestureSampling
@@ -97,7 +88,6 @@ class GestureRuntime:
 
 
 def fetch(checkpoint: str, patterns: list[str]) -> Path:
-    """A local checkpoint directory as is, else the files of the Hub repo that match patterns."""
     path = Path(checkpoint)
     if path.is_dir():
         return path
@@ -122,14 +112,13 @@ def rename_key(key: str, renames: tuple[tuple[str, str], ...]) -> str:
 def gesture_lm_state(
     checkpoint: dict[str, torch.Tensor], spec: GestureLMSpec
 ) -> dict[str, torch.Tensor]:
-    """The gesture LM tensors serving reads, under GestureModel's keys."""
     state = {
         rename_key(key, LM_KEY_RENAMES): tensor
         for key, tensor in checkpoint.items()
         if UNUSED_LM_KEYS.fullmatch(key) is None
     }
     for codebook in range(spec.depth_steps):
-        # Note (Junnan Li): GestureModel ties these codebooks' temporal tables to the depth path's; the checkpoint's own are dead weights.
+        # Note (Junnan Li): GestureModel ties these tables to the depth path's, so the checkpoint's own temporal tables are never read.
         state[f"temporal_code_embeddings.{codebook}.weight"] = checkpoint[
             f"depformer_gemb.{codebook}.weight"
         ]
@@ -137,14 +126,13 @@ def gesture_lm_state(
 
 
 def motion_codec_state(checkpoint: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
-    """A codec's decoder tensors under MotionCodec's keys, weight norms folded."""
     state = {}
     for key, tensor in checkpoint.items():
         if UNUSED_CODEC_KEYS.fullmatch(key) is not None or key.endswith(".weight_g"):
             pass
         elif key.endswith(".weight_v"):
             stem = key.removesuffix(".weight_v")
-            # Note (Junnan Li): Folded by the call weight norm computes the weight with, the only form that reproduces it bit for bit; the norm runs over every axis but 0, the input channels of the transposed convolution.
+            # Note (Junnan Li): Only weight norm's own kernel reproduces the weight bit for bit; dim 0 is the transposed convolution's input channels.
             state[f"{rename_key(stem, CODEC_KEY_RENAMES)}.weight"] = (
                 torch._weight_norm(  # noqa: leading-underscore  # torch's weight-norm kernel
                     tensor, checkpoint[f"{stem}.weight_g"], 0
@@ -162,7 +150,6 @@ def load_motion_codecs(
     spec: GestureLMSpec,
     device: torch.device,
 ) -> tuple[MotionCodec, MotionCodec, MotionCodec]:
-    """The upper, lower and face codecs the experiment config names."""
     codecs = []
     for path, features_key, codebooks, divisor in zip(
         codec_paths,
@@ -198,7 +185,6 @@ def load_gesture_runtime(
     depth_top_p: float,
     device: torch.device,
 ) -> GestureRuntime:
-    """Build the experiment's gesture LM and codecs; every checkpoint tensor is loaded or named unused in UNUSED_LM_KEYS / UNUSED_CODEC_KEYS."""
     experiment_dir = f"experiments/{experiment}"
     root = fetch(checkpoint, [f"{experiment_dir}/*"])
     config = yaml.safe_load((root / experiment_dir / "config.yaml").read_text())

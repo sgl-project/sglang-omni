@@ -246,7 +246,6 @@ def plugin_adapter(
 
 @pytest.mark.asyncio
 async def test_a_native_duplex_adapter_sends_plugin_chunks_as_they_arrive_and_converts_only_the_reply():
-    """A gesture node beside the speech node publishes turnless motion during a unit, after its input_done and under the next input's seq; an empty chunk holds its place on the timeline and an empty eos chunk carries nothing to send."""
     coordinator = SessionCoordinator([])
 
     def answer(chunk: TimedChunk) -> None:

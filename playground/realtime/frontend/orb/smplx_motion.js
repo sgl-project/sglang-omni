@@ -1,4 +1,4 @@
-// The smplx_motion output format drawn as a stick figure: the SMPL-X joint tree with hand-set rest offsets of plausible adult proportions, not the SMPL-X model's own joints; a mesh needs the user's SMPL-X model files.
+// Note (Junnan Li): Hand-set rest offsets stand in for the SMPL-X model's joints, since a mesh needs the user's SMPL-X model files.
 import { base64ToBytes } from "./session.js";
 
 export const SMPLX_MOTION = "smplx_motion";
@@ -9,14 +9,13 @@ const POSE_FEATURES = 3 * NUM_JOINTS;
 const EXPRESSION_FEATURES = 100;
 const ROOT_TRANSLATION = POSE_FEATURES + EXPRESSION_FEATURES;
 
-// Parent of each joint in SMPL-X joint order: body 0-21, jaw and eyes 22-24, left then right hand (index, middle, pinky, ring, thumb; three each).
 export const SMPLX_PARENTS = [
   -1, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 9, 9, 12, 13, 14, 16, 17, 18, 19, 15, 15, 15,
   20, 25, 26, 20, 28, 29, 20, 31, 32, 20, 34, 35, 20, 37, 38,
   21, 40, 41, 21, 43, 44, 21, 46, 47, 21, 49, 50, 21, 52, 53,
 ];
 
-// Offset of each joint from its parent in meters at rest: x to the body's left, y up, z forward.
+// Note (Junnan Li): Offsets are in meters with x to the body's left, y up and z forward.
 const LEFT_HAND = [
   [0.09, -0.01, 0.025], [0.035, 0, 0], [0.025, 0, 0],
   [0.095, -0.01, 0.005], [0.035, 0, 0], [0.027, 0, 0],
@@ -44,7 +43,6 @@ export function decodeFrames(payloadBase64) {
   return frames;
 }
 
-// Rodrigues: an axis-angle vector as a row-major 3x3 rotation.
 export function axisAngleToMatrix(x, y, z) {
   const angle = Math.hypot(x, y, z);
   if (angle < 1e-8) return [1, 0, 0, 0, 1, 0, 0, 0, 1];
@@ -69,7 +67,6 @@ function multiply(a, b) {
   return out;
 }
 
-// World position of every joint of one frame: root at its translation, each joint rotated by its parents' poses.
 export function jointPositions(frame) {
   const rotations = [];
   const positions = [];
@@ -94,7 +91,6 @@ export function jointPositions(frame) {
   return positions;
 }
 
-// Frames queue on the chunks' media clock and play from the first chunk's arrival; reset() starts a new session's clock; draw() paints the frame due now, seen from the front.
 export class SkeletonView {
   constructor(canvas, { now = () => performance.now() } = {}) {
     this.canvas = canvas;

@@ -1,9 +1,4 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The gesture LM: per agent frame, 20 motion codes from the frame's text token and Mimi codes.
-
-The agent frame becomes two memories, its audio codes' vector and its text token's vector, each projected once for the temporal and once for the depth stack. The temporal stack reads the previous frame's codes and predicts codebook 0; the depth stack then predicts codebooks 1 to 19, step s from the code of codebook s. loading.py maps the checkpoint's state-dict keys onto these module names.
-"""
-
 from __future__ import annotations
 
 import functools
@@ -28,16 +23,12 @@ from sglang_omni.models.miburi.components.ring_attention import AttentionRing
 
 
 class ConditionEmbedding(nn.Embedding):
-    """One of the speech LM's input tables, in its bfloat16; the null id gives zero."""
-
     def forward(self, ids: torch.Tensor) -> torch.Tensor:
         rows = super().forward(ids.clamp(min=0))
         return torch.where((ids == NULL_CONDITION_ID)[..., None], 0.0, rows)
 
 
 class CodeEmbedding(nn.Embedding):
-    """One codebook's code vectors, a learned vector for the pad code and zero for the initial code."""
-
     def __init__(self, codebook_size: int, dim: int) -> None:
         super().__init__(codebook_size, dim)
         self.pad_embedding = nn.Embedding(1, dim)
@@ -54,8 +45,6 @@ class CodeEmbedding(nn.Embedding):
 
 @dataclass
 class SpeechMemories:
-    """An agent frame's audio and text vectors, projected for each stack [rows, 1, dim]."""
-
     temporal: tuple[torch.Tensor, torch.Tensor]
     depth: tuple[torch.Tensor, torch.Tensor]
 
@@ -80,7 +69,6 @@ class GestureModel(nn.Module):
             )
             for _ in range(SPEECH_AUDIO_CODEBOOKS)
         )
-        # Index 0 projects the audio vector, index 1 the text vector.
         self.temporal_condition_projs = linears(2, spec.condition_dim, bias=True)
         self.depth_condition_projs = linears(2, spec.condition_dim, bias=True)
         self.temporal_speaker_embedding = nn.Embedding(spec.num_speakers, dim)
@@ -96,7 +84,7 @@ class GestureModel(nn.Module):
             for _ in range(depth_steps)
         )
         for codebook, embedding in enumerate(self.depth_code_embeddings):
-            # Note (Junnan Li): The released model reads codebooks 0 to 18 on the temporal path through the depth path's code tables, one tensor for both; the checkpoint's own temporal tables for them are never read. The pad vectors stay separate.
+            # Note (Junnan Li): The released model reads codebooks 0 to 18 on the temporal path through the depth path's code tables.
             self.temporal_code_embeddings[codebook].weight = embedding.weight
         self.temporal_code_projs = linears(
             spec.num_codebooks, spec.codebook_dim, bias=False
@@ -113,7 +101,6 @@ class GestureModel(nn.Module):
         )
 
     def speech_memories(self, condition: torch.Tensor) -> SpeechMemories:
-        """condition [rows, 9, 1]: the frame's text token, then its Mimi codes."""
         text = self.text_embedding(condition[:, 0]).float()
         # Note (Junnan Li): The eight bfloat16 rows are summed in one reduction, which accumulates in float32 and rounds once; a running bfloat16 sum rounds differently.
         audio = (
@@ -144,7 +131,6 @@ class GestureModel(nn.Module):
         speakers: torch.Tensor,
         state: TemporalState,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """previous_codes [rows, codebooks, 1], speakers [rows, 1] → the frame's hidden state [rows, 1, dim] and codebook 0's logits [rows, 1, codebook_size + 1]."""
         projected_codes = [
             projection(embedding(previous_codes[:, codebook]))
             for codebook, (embedding, projection) in enumerate(
@@ -172,7 +158,6 @@ class GestureModel(nn.Module):
         speakers: torch.Tensor,
         rings: list[AttentionRing],
     ) -> torch.Tensor:
-        """codes [rows, 1] of codebook step → codebook step + 1's logits [rows, 1, codebook_size + 1]."""
         x = self.depth_hidden_projs[step](hidden) + self.depth_code_projs[step](
             self.depth_code_embeddings[step](codes)
         )

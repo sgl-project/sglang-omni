@@ -1,6 +1,4 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Cross-session gesture batching with independent sampling and motion clocks."""
-
 from __future__ import annotations
 
 import math
@@ -25,7 +23,7 @@ from sglang_omni.scheduling.session import (
 from sglang_omni.utils.device import resolve_concrete_device
 
 SEED_NAMESPACE = "miburi"
-# The checkpoint demo's idle test: below this L2 norm of the agent's last frames of float audio, upper body and face play the idle slices; while speaking, a slice with fewer unread codes than the rewind count restarts.
+# Note (Junnan Li): The checkpoint demo's idle test: quiet recent agent audio plays the idle slices, and while speaking a nearly used-up slice restarts.
 IDLE_MAX_AUDIO_NORM = 0.5
 IDLE_WINDOW_FRAMES = 3
 IDLE_REWIND_CODES = 12
@@ -46,8 +44,6 @@ class GestureSession:
 
 
 class GestureHooks(BatchedSessionHooks):
-    """Batch one frame per ready session while preserving the append contract."""
-
     def __init__(self, gesture: GestureRuntime, max_open_sessions: int) -> None:
         self.gesture = gesture
         self.sessions: dict[SessionIdentity, GestureSession] = {}
@@ -57,7 +53,6 @@ class GestureHooks(BatchedSessionHooks):
         self.frame_ms = 1000.0 / gesture.motion_fps
 
     def warm_up_serving_thread(self) -> None:
-        """Capture every admitted batch size on the serving thread before readiness."""
         self.batch.warm_up()
 
     def open(self, session_identity: SessionIdentity, request: OmniRequest) -> None:
@@ -83,7 +78,6 @@ class GestureHooks(BatchedSessionHooks):
     def idle_slices(
         self, session: GestureSession, audio_energy: float
     ) -> tuple[bool, torch.Tensor, torch.Tensor]:
-        """Whether the frame plays the idle slices, and the upper and face idle codes [1, codebooks, 1] it plays if so."""
         gesture = self.gesture
         session.audio_energies.append(audio_energy)
         if math.sqrt(sum(session.audio_energies)) <= IDLE_MAX_AUDIO_NORM:
@@ -119,7 +113,6 @@ class GestureHooks(BatchedSessionHooks):
         ready: list[SessionAppend],
         sessions: list[GestureSession],
     ) -> None:
-        """Step frame frame_index of every ready append together and emit each one's motion chunk."""
         gesture = self.gesture
         conditioning: list[list[int]] = []
         idle_mask: list[bool] = []
@@ -241,7 +234,6 @@ def create_gesture_executor(
     device: str | None = None,
     gpu_id: int | None = None,
 ) -> SessionScheduler:
-    """Share model weights and batch the frames already waiting on the serving worker."""
     gesture = load_gesture_runtime(
         checkpoint=model_path,
         experiment=experiment,

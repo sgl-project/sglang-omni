@@ -36,10 +36,9 @@ PCM16_BYTES_PER_FRAME = SAMPLES_PER_FRAME * PCM16_BYTES_PER_SAMPLE
 # Note (wilsonzheng0327): A session's first unit returns two agent frames, the
 # prompt's last among them, and every later unit one.
 FRAMES_PER_UNIT = (2, 1)
-# {"text": str, "pcm": bytes}, the words and the PCM16 audio of one unit of the agent's reply
 PERSONAPLEX_REPLY = "personaplex_reply"
 SPEECH_TOKENS = "speech_tokens"
-# {"text_ids": [F], "audio_codes": [F][8], "audio_energy": [F]}, per 80 ms agent frame of a unit its text token, its Mimi codes and the sum of squares of its decoded float samples
+# Note (Junnan Li): Per agent frame of a unit, its text token, its Mimi codes and the sum of squares of its decoded samples.
 AGENT_FRAMES = "personaplex_agent_frames"
 
 
@@ -164,8 +163,7 @@ class Code2WavState:
 
 class Code2WavHooks(BatchedSessionHooks):
     """Decodes the ready sessions' agent frames on their decode slots, one batch per
-    frame count, and emits each unit's audio with the words spoken in it; with
-    relays_agent_frames, also each unit's agent frames for a reading node."""
+    frame count, and emits each unit's audio with the words spoken in it."""
 
     def __init__(
         self, decode_slots: MimiDecodeSlots, *, relays_agent_frames: bool = False

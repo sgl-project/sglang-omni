@@ -276,7 +276,6 @@ class PersonaPlexSessionPipelineConfig(PersonaPlexPipelineConfig):
         return self.max_sessions + REQUEST_TO_TOKEN_SLOTS_RESERVED_FOR_RETAINED_KV
 
     def plugin_output_ports(self) -> tuple[PluginPort, ...]:
-        """Published ports besides the reply, projected to /v1/realtime as sglang.output_chunk."""
         return ()
 
     def lm_max_running_requests(self) -> int:

@@ -1,6 +1,4 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The gesture stage's session contract on tiny random native models."""
-
 import threading
 from unittest.mock import patch
 
@@ -47,7 +45,6 @@ TINY_LM = GestureLMSpec(
     depth_layers=1,
     num_speakers=4,
 )
-# Upper body and hands (43 joints), lower body (9 joints, root velocity, 4 foot contacts), jaw and 100 expressions.
 CODEC_FEATURES = (43 * 6, 9 * 6 + 3 + 4, 6 + 100)
 ROOT_TRANSLATION = POSE_FEATURES + EXPRESSION_FEATURES
 LOUD = 1.0
@@ -63,7 +60,7 @@ def tiny_codec(features: int, codebooks: int) -> MotionCodec:
             num_heads=2,
             dim=32,
             codebook_dim=8,
-            # One row past the LM's codes: a random LM samples the pad code on codebook 0, which the released one leaves samplable.
+            # Note (Junnan Li): A random LM can sample the pad code on codebook 0, so the codec needs a row for it.
             codebook_size=CODEBOOK_SIZE + 1,
             ffn_dim=64,
             n_filters=8,
@@ -71,7 +68,7 @@ def tiny_codec(features: int, codebooks: int) -> MotionCodec:
         )
     )
     for layer in codec.quantizer.vq.layers:
-        # A fresh codebook is all zeros; random rows make codes move the decoded motion.
+        # Note (Junnan Li): A fresh codebook is all zeros, which would decode every code to the same motion.
         layer.codebook.embedding_sum.normal_()
     return codec
 
@@ -110,7 +107,6 @@ def warmed_hooks(gesture: GestureRuntime, max_open_sessions: int) -> GestureHook
 
 
 def agent_frames(seed: int, energies: list[float]) -> list[dict[str, list]]:
-    """Units of two frames, then one: text ids, audio codes and per-frame audio energy."""
     generator = torch.Generator().manual_seed(seed)
     text_ids = torch.randint(0, TEXT_VOCAB, (len(energies),), generator=generator)
     codes = torch.randint(0, AUDIO_VOCAB, (len(energies), 8), generator=generator)
@@ -287,7 +283,6 @@ def test_silence_plays_the_idle_slices_on_upper_body_and_face_only(gesture):
 def test_ready_batches_preserve_seeded_motion_through_pause_and_slot_reuse(
     gesture: GestureRuntime, session_count: int
 ) -> None:
-    """A paused or replaced peer must not change another session's seeded motion beyond batched rounding."""
     units = [
         agent_frames(seed, [SILENT] * (TINY_LM.memory_context + seed))
         for seed in range(1, session_count + 1)
@@ -348,7 +343,7 @@ def test_ready_batches_preserve_seeded_motion_through_pause_and_slot_reuse(
         wave += 1
     for index, identity in enumerate(identities):
         hooks.close(identity)
-        # Batched CPU kernels round differently from a single row.
+        # Note (Junnan Li): Batched CPU kernels round differently from a single row.
         torch.testing.assert_close(
             torch.from_numpy(rows(emitted[index])),
             torch.from_numpy(expected[index]),
@@ -366,7 +361,6 @@ def test_ready_batches_preserve_seeded_motion_through_pause_and_slot_reuse(
 def test_vectorized_state_gather_matches_independent_eager_streams(
     gesture: GestureRuntime,
 ) -> None:
-    """CFG histories and codec state follow slots even when a peer pauses across wrap."""
     batch = GestureBatch(gesture, 2)
     batch.warm_up()
     condition = torch.zeros(1, 1 + SPEECH_AUDIO_CODEBOOKS, 1, dtype=torch.long)

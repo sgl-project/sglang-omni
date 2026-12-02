@@ -322,11 +322,7 @@ def try_resolve_arch_from_zonos3_layout(
 def try_resolve_arch_from_miburi_layout(
     model_path: str, revision: str | None = None
 ) -> str | None:
-    """Resolve the MIBURI release checkpoints from their layout.
-
-    The repository carries no config.json; what identifies it is the speaker
-    map of its default gesture LM experiment.
-    """
+    """Resolve the MIBURI release checkpoints from their layout; they carry no config.json."""
     if os.path.isfile(os.path.join(model_path, _MIBURI_LAYOUT_MARKER)):
         return _MIBURI_ARCHITECTURE
     else:

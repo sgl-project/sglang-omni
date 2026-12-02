@@ -1,6 +1,4 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The gesture benchmark sends contiguous units accepted by the session wire."""
-
 import msgpack
 import numpy as np
 import pytest
@@ -14,7 +12,6 @@ from sglang_omni.proto.session import TimedChunk
 
 @pytest.mark.asyncio
 async def test_caller_unit_timestamps_remain_contiguous() -> None:
-    """Each unit starts where the one before it ends, through the last unit of a long recording."""
     received: list[TimedChunk] = []
 
     async def receive(socket: ServerConnection) -> None:

@@ -134,7 +134,7 @@ class CoordinatorAdapter(InteractionAdapter):
                     output.kind == "data"
                     and (output.modality, output.format) in self.plugin_outputs
                 ):
-                    # Note (Junnan Li): A node downstream of the input node publishes after the unit's input_done, under the latest input's seq; its chunks are not the unit's reply. An empty eos chunk only ends its stream, which sglang.output_chunk does not carry; an empty chunk without eos still holds its place on the timeline.
+                    # Note (Junnan Li): A node downstream of the input node publishes after the unit's input_done under a later seq, so its chunks bypass the reply. An empty eos chunk only ends its stream, which sglang.output_chunk cannot carry.
                     if output.payload or not output.eos:
                         await self.output_sink(PluginChunk.from_output(output, None))
                     else:

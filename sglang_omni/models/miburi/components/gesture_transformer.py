@@ -1,9 +1,4 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The gesture LM's two decoder stacks.
-
-Every layer is pre-norm: causal self-attention, then attention over the agent frame's audio and text memories fused by a SiLU projection and a gated unit, then a gated feed-forward. The temporal stack takes one step per 80 ms frame and keeps its rings across frames: 25 frames of its own states, 50 of each memory. The depth stack takes one step per codebook inside a frame, with its own weights for each step, and starts every frame empty; its memory is the current frame's only, so attending to it reduces to projecting it.
-"""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -21,8 +16,6 @@ from sglang_omni.models.miburi.components.ring_attention import (
 
 
 class GatedFeedForward(nn.Module):
-    """linear_out(silu(gate) * up), with gate and up the two halves of linear_in."""
-
     def __init__(self, dim: int, hidden: int) -> None:
         super().__init__()
         self.linear_in = nn.Linear(dim, 2 * hidden, bias=False)
@@ -34,8 +27,6 @@ class GatedFeedForward(nn.Module):
 
 
 class GestureAttention(nn.Module):
-    """Attention of a query step over a ring of key/value steps; weight set i serves depth step i."""
-
     def __init__(
         self, dim: int, num_heads: int, weight_sets: int, rope_max_period: float
     ) -> None:
@@ -77,9 +68,8 @@ class GestureAttention(nn.Module):
         return self.out_projs[weight_set](attended)
 
 
+# Note (Junnan Li): The depth stack's one memory key gets softmax weight 1, so attending to it reduces to projecting its value.
 class CurrentMemoryAttention(nn.Module):
-    """Attention whose one key is the current step's memory: its weight is 1, so the output is the projected value; a masked step gives zero."""
-
     def __init__(self, dim: int, weight_sets: int) -> None:
         super().__init__()
         self.value_projs = nn.ModuleList(
@@ -99,8 +89,6 @@ class CurrentMemoryAttention(nn.Module):
 
 
 class GestureDecoderLayer(nn.Module):
-    """What both stacks' layers share: self-attention, the memory fusion and the second norm."""
-
     def __init__(self, spec: GestureLMSpec, num_heads: int, weight_sets: int) -> None:
         super().__init__()
         self.self_attn = GestureAttention(
@@ -108,7 +96,6 @@ class GestureDecoderLayer(nn.Module):
         )
         self.norm1 = nn.LayerNorm(spec.dim)
         self.norm2 = nn.LayerNorm(spec.dim)
-        # Over the attended audio memory, then the text.
         self.memory_fusion = nn.Linear(2 * spec.dim, spec.dim)
 
     def fuse_and_feed_forward(
@@ -202,8 +189,6 @@ class TemporalLayerRings:
 
 @dataclass
 class TemporalState:
-    """Frames each row has taken [rows] and every layer's rings."""
-
     positions: torch.Tensor
     layers: list[TemporalLayerRings]
 
@@ -282,7 +267,6 @@ class DepthTransformer(nn.Module):
         return x
 
     def new_rings(self, rows: int, device: torch.device) -> list[AttentionRing]:
-        """Empty rings for one frame's steps."""
         spec = self.spec
         return [
             AttentionRing.zeros(

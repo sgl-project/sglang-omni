@@ -1,8 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Stream a recording into a MIBURI server over /v1/session and record its reply audio and motion.
-
-Units of 80 ms are sent in real time. The report pairs every motion chunk with the reply chunk of the same frame and gives how far motion trails the reply on arrival; reply.wav and motion.npy (frames × 271) are written for a visual check.
-"""
+"""Stream a recording into a MIBURI server over /v1/session and record its reply audio and motion."""
 
 from __future__ import annotations
 
@@ -46,7 +43,6 @@ async def receive_outputs(
 async def send_units(
     socket: websockets.ClientConnection, audio: np.ndarray, started: float
 ) -> None:
-    """The recording as 80 ms PCM16 units in real time, then an empty EOS unit."""
     pcm = (np.clip(audio, -1.0, 1.0) * 32767).astype("<i2")
     num_units = len(pcm) // SAMPLES_PER_FRAME
     for seq in range(num_units + 1):
@@ -79,7 +75,6 @@ async def send_units(
 async def run(
     url: str, audio: np.ndarray, params: dict[str, str], end_format: str
 ) -> list[tuple[float, OutputChunkDict]]:
-    """Every output chunk with its arrival time in seconds from the first append."""
     outputs: list[tuple[float, OutputChunkDict]] = []
     async with websockets.connect(url, max_size=None) as socket:
         await socket.send(
@@ -137,7 +132,6 @@ def build_report(
     replies: list[tuple[float, OutputChunkDict]],
     motions: list[tuple[float, OutputChunkDict]],
 ) -> dict[str, object]:
-    """Frame coverage, motion lag behind the reply frame of the same t_start_ms, and arrival gaps."""
     reply_arrival_by_ms: dict[float, float] = {}
     for arrival, chunk in replies:
         frames = round(chunk["duration_ms"] / UNIT_MILLISECONDS)

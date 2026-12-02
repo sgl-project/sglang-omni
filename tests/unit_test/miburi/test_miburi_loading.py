@@ -1,6 +1,4 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Release-layout checkpoints map onto the native modules: every tensor loaded or named unused."""
-
 import pytest
 import torch
 from safetensors.torch import save_file
@@ -50,7 +48,6 @@ def save_release(tmp_path, tensors: dict[str, torch.Tensor]):
     return path
 
 
-# GestureModel's key fragments → the release checkpoint's.
 RELEASE_LM_KEYS = (
     ("text_embedding.", "text_procemb."),
     ("audio_embeddings.", "audio_procemb."),
@@ -81,7 +78,6 @@ def release_lm_key(key: str) -> str:
 
 
 def release_lm_checkpoint(source: GestureModel) -> dict[str, torch.Tensor]:
-    """source's tensors in bfloat16 under the release keys, beside the tensors serving never reads and the dead temporal tables of the tied codebooks."""
     checkpoint = {
         release_lm_key(key): tensor.to(torch.bfloat16)
         for key, tensor in source.state_dict().items()
@@ -153,7 +149,6 @@ def test_a_tensor_the_loader_does_not_know_is_refused(tmp_path):
 
 
 def release_codec_key(key: str) -> str:
-    """MotionCodec's key → the release checkpoint's."""
     if key.startswith("transformer."):
         return f"transformer_decoder.{key}".replace(
             ".in_proj.", ".in_projs.0."
