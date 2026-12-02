@@ -19,7 +19,11 @@ from sglang_omni.config.schema import (
     SessionNodeConfig,
     StageConfig,
 )
-from sglang_omni.config.session_audio import AudioSessionPipelineConfig, StageGroup
+from sglang_omni.config.session_audio import (
+    AudioSessionPipelineConfig,
+    StageGroup,
+    validate_fused_endpoint_graph,
+)
 from sglang_omni.models.nemotron3_5_asr.config import (
     Nemotron3_5ASRPipelineConfig,
     Nemotron3_5ASRStageConfig,
@@ -51,6 +55,7 @@ from sglang_omni.proto.streams import (
     REPLY_DELIVERED,
     REPLY_PROGRESS,
     SESSION_CONTROL,
+    SESSION_CONTROL_INTERNAL,
     SESSION_INPUT_SAMPLE_RATE_HZ,
     TEXT_DELTA,
     TOOL_CALL,
@@ -181,7 +186,10 @@ class NodeSettings(BaseModel):
 
     @property
     def consumes(self) -> frozenset[str]:
-        return COMPONENTS.kind(self.component.kind).consumes | {SESSION_CONTROL}
+        return COMPONENTS.kind(self.component.kind).consumes | {
+            SESSION_CONTROL,
+            SESSION_CONTROL_INTERNAL,
+        }
 
     @property
     def required(self) -> frozenset[str]:
@@ -282,7 +290,14 @@ class ComponentGraphConfig(BaseModel):
             offered = frozenset().union(
                 *(formats & produced[name] for name, formats in edges.items())
             )
-            missing = node.required - offered - {SESSION_CONTROL}
+            missing = (
+                node.required
+                - offered
+                - {
+                    SESSION_CONTROL,
+                    SESSION_CONTROL_INTERNAL,
+                }
+            )
             if node.name in node.sources:
                 raise ValueError(f"node {node.name!r} reads itself")
             elif unusable:
@@ -698,7 +713,8 @@ class StreamingCascadePipelineConfig(AudioSessionPipelineConfig):
             self.component_graph()
         else:
             pass
-        self.session_graph()
+        graph = self.session_graph()
+        validate_fused_endpoint_graph(graph)
         return self
 
     def session_graph(self) -> SessionGraph:
@@ -706,8 +722,12 @@ class StreamingCascadePipelineConfig(AudioSessionPipelineConfig):
         nodes = {}
         for name, node in self.session_nodes.items():
             inputs = []
-            kind = COMPONENTS.kind(node.kind) if node.kind else None
-            consumes = kind.consumes | {SESSION_CONTROL} if kind else None
+            component_kind = COMPONENTS.kind(node.kind) if node.kind else None
+            consumes = (
+                component_kind.consumes | {SESSION_CONTROL, SESSION_CONTROL_INTERNAL}
+                if component_kind is not None
+                else None
+            )
             for entry in node.inputs:
                 if isinstance(entry, SessionControlEdgeConfig):
                     continue
@@ -733,7 +753,9 @@ class StreamingCascadePipelineConfig(AudioSessionPipelineConfig):
             nodes[name] = SessionNode(
                 stages=(name,) if node.kind else tuple(node.stages),
                 inputs=tuple(inputs),
-                should_batch_appends=kind is not None and kind.should_batch_appends,
+                should_batch_appends=(
+                    component_kind is not None and component_kind.should_batch_appends
+                ),
                 controls=tuple(
                     entry.edge()
                     for entry in node.inputs
@@ -746,6 +768,9 @@ class StreamingCascadePipelineConfig(AudioSessionPipelineConfig):
             publish={
                 name: tuple(formats) for name, formats in self.session_publish.items()
             },
+            plugin_streams=frozenset(
+                (name, port.format) for name, port in self.published_plugin_ports()
+            ),
         )
 
     def component_graph(self) -> ComponentGraphConfig:

@@ -8,11 +8,12 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/providers"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
+	"slices"
 )
 
 func (a *app) remoteCardsStateInput(kind local.Kind) remoteCardsStateInput {
 	input := remoteCardsStateInput{Kind: kind}
-	for _, sv := range services(kind) {
+	for _, sv := range services(kind, a.prefs) {
 		setup, configured := a.setupOf(kind, sv.id)
 		account := providers.Account(kind, sv.id)
 		mask, read := a.keyMasks[account]
@@ -87,6 +88,32 @@ func (a *app) chooseLLMWait(value string) {
 func (a *app) setLLMSwitch(on bool) {
 	a.updateSettings(func(s *settings.Settings) { s.Models.LLMSwitch = on })
 }
+
+// moveLLM moves language model id by places (-1 up, 1 down) in the order
+// Switch models when one fails tries them, and keeps the whole order.
+func (a *app) moveLLM(id string, by int) {
+	a.updateSettings(func(s *settings.Settings) {
+		s.Models.LLMOrder = movedOrder(a.installed(local.LLM), s.Models.LLMOrder, id, by)
+	})
+}
+
+// movedOrder is the ids of models in order's order, with id moved by
+// places (an arrow: 1, a drag: any); unchanged when it cannot move.
+func movedOrder(models []local.Model, order []string, id string, by int) []string {
+	ids := make([]string, 0, len(models))
+	for _, m := range orderedModels(models, order) {
+		ids = append(ids, m.ID)
+	}
+	i := slices.Index(ids, id)
+	if i < 0 || i+by < 0 || i+by >= len(ids) {
+		return order
+	}
+	return slices.Insert(slices.Delete(ids, i, i+1), i+by, id)
+}
+
+// addCustomProvider opens the dialog of another custom server, saved
+// beside the first with its own address, model and key.
+func (a *app) addCustomProvider() { a.openProviderDialog(local.LLM, providers.NextCustom(a.prefs)) }
 
 func (a *app) openLLMDebug() { a.navigate(llmDebugPath) }
 

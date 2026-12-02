@@ -54,14 +54,27 @@ type remoteViewState struct {
 	BackBar *remoteBackBarViewState `json:"back_bar,omitempty"`
 	Wait    remoteWaitViewState     `json:"wait"`
 	Switch  bool                    `json:"switch,omitempty"`
+	Order   []remoteOrderRow        `json:"order,omitempty"`
 	Cards   remoteCardsViewState    `json:"cards"`
 	Dialog  *remoteDialogViewState  `json:"dialog,omitempty"`
+}
+
+// remoteOrderRow is a language model in the order Switch models when one
+// fails tries them, and whether it can move up or down.
+type remoteOrderRow struct {
+	ID    string `json:"id"`
+	Name  string `json:"name"`
+	Model string `json:"model,omitempty"` // the service's model, on its own line
+	Up    bool   `json:"up,omitempty"`
+	Down  bool   `json:"down,omitempty"`
 }
 
 type remotePageStateInput struct {
 	BackBarText string
 	Wait        remoteWaitStateInput
 	Switch      bool
+	Models      []local.Model // the language models set up, for Order
+	Order       []string      // settings' Models.LLMOrder
 	Cards       remoteCardsStateInput
 	Dialog      *remoteDialogStateInput
 }
@@ -69,6 +82,8 @@ type remotePageStateInput struct {
 type remoteCardsViewState struct {
 	Kind   string                    `json:"kind"`
 	Groups []remoteServiceGroupState `json:"groups"`
+	// AddCustom: the custom server is set up, so another can be added.
+	AddCustom bool `json:"addCustom,omitempty"`
 }
 
 type remoteServiceGroupState struct {
@@ -133,6 +148,12 @@ func buildRemotePageViewState(translator *i18n.Translator, input remotePageState
 	if input.BackBarText != "" {
 		state.BackBar = &remoteBackBarViewState{Text: input.BackBarText}
 	}
+	if models := orderedModels(input.Models, input.Order); input.Switch && len(models) > 1 {
+		for i, m := range models {
+			name, model, _ := strings.Cut(m.Name, " · ") // remote services are named "service · model"
+			state.Order = append(state.Order, remoteOrderRow{ID: m.ID, Name: name, Model: model, Up: i > 0, Down: i < len(models)-1})
+		}
+	}
 	if input.Dialog != nil {
 		dialog := buildRemoteDialogViewState(translator, *input.Dialog)
 		state.Dialog = &dialog
@@ -183,6 +204,9 @@ func buildRemoteCardsViewState(translator *i18n.Translator, input remoteCardsSta
 			state.Groups = append(state.Groups, remoteServiceGroupState{Key: "remote-asr-online", Title: translator.T("Online services"), Caption: translator.T("A service gets your recordings only for the features you choose it for."), Cards: rest})
 		}
 		return state
+	}
+	for _, sv := range input.Services {
+		state.AddCustom = state.AddCustom || sv.Configured && sv.Service.id == llm.Custom
 	}
 	// Under "On this Mac" and "Online services" the heading already says where a service runs.
 	for i := range here {

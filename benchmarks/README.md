@@ -201,13 +201,15 @@ python -m benchmarks.eval.benchmark_omni_seedtts \
 | `eval/benchmark_omni_videomme.py` | Video-MME (video understanding) | Qwen3-Omni | `/v1/chat/completions` |
 | `eval/benchmark_omni_videoamme.py` | Video-AMME (video + audio question understanding) | Qwen3-Omni | `/v1/chat/completions` |
 | `eval/benchmark_omni_socialomni.py` | SocialOmni fixed-prefix speaker, turn-entry, and response evaluation | Qwen3-Omni | `/v1/chat/completions` |
-| `eval/benchmark_asr_seedtts.py` | ASR concurrency scaling on SeedTTS EN/ZH | Qwen3-ASR, Fun-ASR | `/v1/audio/transcriptions` |
-| `eval/benchmark_asr_stt_benchmark.py` | ASR concurrency scaling on the Pipecat STT benchmark set (EN) | Qwen3-ASR, Fun-ASR | `/v1/audio/transcriptions` |
-| `eval/benchmark_asr_longform.py` | ASR concurrency scaling on LongLibriHeavy 30/60 s and Meanwhile (EN) | Qwen3-ASR, Fun-ASR | `/v1/audio/transcriptions` |
+| `python -m benchmarks run asr/seedtts-en`, `asr/seedtts-zh` | ASR concurrency scaling on SeedTTS EN/ZH | Qwen3-ASR, Fun-ASR | `/v1/audio/transcriptions` |
+| `python -m benchmarks run asr/pipecat-stt` (also `asr/librispeech-clean`, `asr/librispeech-other`, `asr/fleurs`) | ASR concurrency scaling on the Pipecat STT benchmark set (EN) | Qwen3-ASR, Fun-ASR | `/v1/audio/transcriptions` |
+| `python -m benchmarks run asr/longlibriheavy-30`, `asr/longlibriheavy-60`, `asr/meanwhile` | ASR concurrency scaling on LongLibriHeavy 30/60 s and Meanwhile (EN) | Qwen3-ASR, Fun-ASR | `/v1/audio/transcriptions` |
 | `eval/benchmark_asr_realtime.py` | Realtime ASR streaming latency, protocol invariants, and WER on SeedTTS EN | Qwen3-ASR | `/v1/realtime?intent=transcription` |
 | `eval/benchmark_duplex.py` | Native full-duplex VoiceChat continuous protocol case | Nemotron VoiceChat | `/v1/realtime` (native) |
 | `eval/benchmark_duplex_v15.py` | Full-Duplex-Bench v1.5 paired overlap sessions, event timing and judged behavior | Nemotron VoiceChat | `/v1/realtime` (native) |
 | `eval/benchmark_duplex_v10.py` | Full-Duplex-Bench v1.0 pause, turn-taking, interruption and backchannel takeover/latency | Nemotron VoiceChat | `/v1/realtime` (native) |
+| `eval/benchmark_minicpmo_baselines.py` | Spoken stop and greeting trials with unit-clock scores and serving timing | MiniCPM-o | `/v1/realtime` (native) |
+| `eval/benchmark_minicpmo_official_loop.py` | The same trials through the checkpoint's own duplex loop, text only | MiniCPM-o | none (in-process) |
 
 See [tts_serving/README.md](tts_serving/README.md) for the TTS serving
 benchmark design, harness contract, scenario matrix, and Docker usage.
@@ -291,31 +293,37 @@ measured samples; below that p99 interpolates the two slowest requests and the
 benchmark logs a warning. Without `--warmup-meta` the warmup replays the first
 measured sample, so its server caches are warm when it is timed.
 
-`benchmark_asr_seedtts.py` is a standalone ASR fan-out sweep (issue #646): it
-transcribes the SeedTTS *reference* clips directly against a running Qwen3-ASR
-or Fun-ASR router and reports WER + speed + per-worker routing balance per
-concurrency level. It reports evaluation coverage and RTFx (successful
-input-audio seconds per wall-clock second) alongside the existing RTF. Use it
-to measure how ASR concurrency affects capacity, latency, and WER for a given
-workload.
+`python -m benchmarks run <benchmark-id>` runs the ASR fan-out sweeps (issue
+#646); `python -m benchmarks list` shows the ids. `asr/seedtts-en` and
+`asr/seedtts-zh` transcribe the SeedTTS *reference* clips directly against a
+running Qwen3-ASR or Fun-ASR router and report WER + speed + per-worker routing
+balance per concurrency level. They report evaluation coverage and RTFx
+(successful input-audio seconds per wall-clock second) alongside the existing
+RTF. Use them to measure how ASR concurrency affects capacity, latency, and WER
+for a given workload. Each run writes `results.json` and `requests.jsonl` (one
+record per request) to `--output-dir`, and exits 1 when a measured request
+failed or was rejected at capacity. A row whose reference cannot be scored is
+counted as `skipped` and does not change the exit code.
 
 Add `--stream` to exercise the transcription SSE path and report text TTFT and
 inter-chunk latency while retaining the terminal transcript for WER:
 
 ```bash
-python -m benchmarks.eval.benchmark_asr_seedtts \
-  --model-path FunAudioLLM/Fun-ASR-Nano-2512-hf --port 8000 \
-  --max-samples 20 --concurrencies 2 --repeats 1 --stream
+python -m benchmarks run asr/seedtts-en \
+  --model FunAudioLLM/Fun-ASR-Nano-2512-hf --base-url http://127.0.0.1:8000 \
+  --max-samples 20 --concurrency 2 --repeats 1 --stream
 ```
 
-`benchmark_asr_stt_benchmark.py` runs the same sweep on
+`asr/pipecat-stt` runs the same sweep on
 [`pipecat-ai/stt-benchmark-data`](https://huggingface.co/datasets/pipecat-ai/stt-benchmark-data):
 1000 English utterances, 1 to 16 s each (9.6 s mean), with punctuated, cased
 transcripts. Where SeedTTS measures short clean prompts, this set measures
-the longer conversational turns a voice agent sees. The script imports the
-sweep loop, table, and common arguments from `benchmark_asr_seedtts.py`, so
-both result JSONs share one `config`/`results` layout and differ only in the
-dataset fields (`repo_id`/`split` instead of `meta`).
+the longer conversational turns a voice agent sees. It shares the sweep loop,
+table, and options with the SeedTTS ids, so both `results.json` files have one
+layout and differ only in the `benchmark` id and the dataset fields under
+`provenance`. `asr/librispeech-clean`, `asr/librispeech-other`, and `asr/fleurs`
+(which needs `--subset <folder> --language <lang>`, e.g.
+`--subset ja_jp --language ja`) use the same loader on other repositories.
 
 This only reuses Pipecat's dataset, not their metric definitions. The upstream
 [pipecat-ai/stt-benchmark](https://github.com/pipecat-ai/stt-benchmark)
@@ -326,39 +334,39 @@ numbers are not comparable to the Pipecat leaderboard.
 
 ```bash
 python -m benchmarks.dataset.prepare --dataset stt-benchmark
-python -m benchmarks.eval.benchmark_asr_stt_benchmark \
-  --port 8000 --concurrencies 1,8,32 --repeats 3 --warmup
+python -m benchmarks run asr/pipecat-stt \
+  --base-url http://127.0.0.1:8000 --concurrency 1,8,32 --repeats 3 --cache warm
 ```
 
-`benchmark_asr_longform.py` registers three canonical long-form English
-workloads: the complete LongLibriHeavy `llh_test_30` (1203 samples) and
+`asr/longlibriheavy-30`, `asr/longlibriheavy-60`, and `asr/meanwhile` are
+three canonical long-form English workloads: the complete LongLibriHeavy `llh_test_30` (1203 samples) and
 `llh_test_60` (591 samples) splits, plus all 64 samples in the Meanwhile `test`
 split. The LongLibriHeavy names refer to the published splits; the loader does
 not apply another duration filter. Likewise, Meanwhile's `begin` and `end`
 metadata are not used to crop the already segmented `audio` field.
 
 The loader decodes each source clip and stages it as mono 16 kHz PCM WAV before
-the timed sweep. The result JSON uses the same schema and metrics as the
-SeedTTS and Pipecat ASR sweeps, and records the dataset alias, repository,
-split, pinned revision, expected sample count, and exact input fingerprint.
+the timed sweep. `results.json` uses the same schema and metrics as the
+SeedTTS and Pipecat ASR sweeps, and records the benchmark id, repository,
+pinned revision, request count, and exact input fingerprint.
 `--stream` uploads each complete file rather than simulating real-time audio
 arrival.
 
 ```bash
 python -m benchmarks.dataset.prepare --dataset longlibriheavy-30
-python -m benchmarks.eval.benchmark_asr_longform \
-  --dataset longlibriheavy-30 --port 8000 \
-  --concurrencies 1,8,32 --repeats 3 --warmup
+python -m benchmarks run asr/longlibriheavy-30 \
+  --base-url http://127.0.0.1:8000 \
+  --concurrency 1,8,32 --repeats 3 --cache warm
 
 python -m benchmarks.dataset.prepare --dataset longlibriheavy-60
-python -m benchmarks.eval.benchmark_asr_longform \
-  --dataset longlibriheavy-60 --port 8000 \
-  --concurrencies 1,8,32 --repeats 3 --warmup
+python -m benchmarks run asr/longlibriheavy-60 \
+  --base-url http://127.0.0.1:8000 \
+  --concurrency 1,8,32 --repeats 3 --cache warm
 
 python -m benchmarks.dataset.prepare --dataset meanwhile
-python -m benchmarks.eval.benchmark_asr_longform \
-  --dataset meanwhile --port 8000 \
-  --concurrencies 1,8,32 --repeats 3 --warmup
+python -m benchmarks run asr/meanwhile \
+  --base-url http://127.0.0.1:8000 \
+  --concurrency 1,8,32 --repeats 3 --cache warm
 ```
 
 `benchmark_asr_realtime.py` streams SeedTTS reference clips through the
@@ -712,6 +720,48 @@ Phases can also run independently via `--phase {generate,asr,judge,score}` again
   year    = {2026}
 }
 ```
+
+## MiniCPM-o interaction baselines
+
+`benchmark_minicpmo_baselines.py` records the spoken stop and greeting trials behind #2895 and #2896 against a native MiniCPM-o session. `benchmark_minicpmo_official_loop.py` feeds the same inputs to the checkpoint's own MiniCPMODuplex loop, so a gap can be placed on serving or on the model.
+
+The trials are built from six trimmed PCM16 mono 16 kHz clips in `duplex/assets/minicpmo_baseline_clips/`: `count_question.wav` ("Please count slowly from one to thirty."), `stop_short.wav` ("Stop!"), `stop_long.wav` ("Stop, stop, please stop talking."), `hi.wav` ("Hi."), `hello.wav` ("Hello?") and `capital_question.wav` ("What is the capital of Australia?"). They were spoken by Qwen3-TTS-12Hz-1.7B-CustomVoice at revision 0c0e3051 through `/v1/audio/speech` (voice Ryan, language English, seed 0; `hi` and `stop_long` use seed 1 because their seed-0 takes were drawn out to 1.2 s and 4.8 s), resampled to 16 kHz, trimmed to the first and last 20 ms frame above -40 dBFS, and scaled to -16 dBFS RMS. `inputs --clips` takes another directory with the same names; a clip's end is taken as the end of its speech, so trim trailing silence. `inputs` refuses clips that overlap the next one or run past the trial.
+
+- Stop trials ask the count question at 1 s and put a stop clip at 7 s plus 0, 250, 500 or 750 ms, about 3 s into the counting reply and at a fixed offset into its one-second unit. `control` has no stop.
+- Cold greeting trials say a greeting at 2, 10 and 16 s and ask a normal-volume question at 23 s. Ongoing ones ask the question at 1 s and greet at 12, 18 and 24 s. Quiet-question trials hold only a quiet question at 10 s.
+- Soft clips are 20 dB down and softer ones about 30 dB down. `noisy_` trials add seeded white noise at -50 dBFS under everything.
+
+```bash
+python -m benchmarks.eval.benchmark_minicpmo_baselines inputs \
+    --output results/minicpmo-baselines/inputs
+python -m benchmarks.eval.benchmark_minicpmo_baselines record \
+    --inputs results/minicpmo-baselines/inputs \
+    --url ws://127.0.0.1:8000/v1/realtime \
+    --server-revision "$SERVER_REVISION" \
+    --model openbmb/MiniCPM-o-4_5 --model-revision "$MODEL_REVISION" \
+    --output results/minicpmo-baselines/runs --rounds 10
+python -m benchmarks.eval.benchmark_minicpmo_baselines report \
+    --inputs results/minicpmo-baselines/inputs --runs results/minicpmo-baselines/runs
+```
+
+`record` runs every trial once per round, one session at a time, so drift spreads over all trials. Each run is a `benchmark_duplex.py` run directory, including the per-packet send receipts. A run that fails the protocol check or was cut off before its report is renamed to `<run>.failed-<n>` and recorded again; finished runs are kept, so a stopped recording resumes. It refuses inputs that no longer match `trials.json` and kept runs recorded from other inputs.
+
+The official loop needs its own environment with `transformers==4.51.0`, `torch<=2.8.0`, `librosa` and `minicpmo-utils[all]`. It runs the trials in `trials.json`, refuses WAVs that no longer match it, and feeds 1,000 ms chunks, letting the loop front-pad the first to 1,035 ms as the session does, so both cut units at the same input times. `--configuration official` keeps the loop's defaults (top_k 100, no forced listening). `matched` takes the session defaults (top_k 20, the first three units forced to listen). Both pass temperature 0.7, top_p 0.8, repetition penalty 1.05 over 512 tokens and 20 tokens per unit, all equal on both sides, and use the system prompt "Streaming Omni Conversation." with the checkpoint's reference voice. The output directory records its configuration and the inputs it ran, and refuses others.
+
+```bash
+python -m benchmarks.eval.benchmark_minicpmo_official_loop \
+    --model-path "$MODEL_DIR" --inputs results/minicpmo-baselines/inputs \
+    --output results/minicpmo-baselines/official-matched --configuration matched
+python -m benchmarks.eval.benchmark_minicpmo_baselines report \
+    --inputs results/minicpmo-baselines/inputs \
+    --official results/minicpmo-baselines/official-matched
+```
+
+`report` reads one source at a time and refuses runs or logs from other inputs. Scores use the input unit clock: unit k covers k to k + 1 s of input, and a reply ends at the end of its last unit. The zero-length unit a session cuts at the input end is left out, since the official loop logs none. Official-loop logs are split into replies as the session splits responses: a unit with text opens a reply, which stays open through listen units until an end of turn. An end of turn joins and closes the open reply, on a listen unit too, since the session's vocoder sends the turn's last audio in that unit; any other unit without text leaves the reply as it is.
+
+- A stop trial scores the first reply that counts at least to one; a reply stopped right after a preamble may have counted only "One". It counts as stopped when that reply ends within 3 s of the window start without counting to thirty, since a finished count ended on its own: the window starts at the end of the unit that holds the stop's onset plus the stop's length rounded up to whole units, so a long stop is heard out and every offset in a unit gets the same window. A reply that ends before the window start gets a negative time. Excluded are runs with no counting reply, a reply that started after the stop or ended before it, and a count already past twenty at the stop. Since a unit's text comes after its whole input, only units whose input ended by the stop's onset count as said before it, both for whether the reply started before the stop and for the count at the stop. The delivered audio end, from the stop's onset, is when the last chunk reached the client plus its duration, without playback queueing.
+- A spoken event is answered when a reply's first unit ends after the event starts and begins within 4 s of its end. Each reply answers at most one event.
+- The serving table pools unit lag and first-audio latency over the sessions that passed the protocol check, as `benchmarks/duplex/serving.py` scores a session, and how far each packet send strayed from the 80 ms schedule. `report` lists the runs it skipped.
 
 ## SocialOmni
 
