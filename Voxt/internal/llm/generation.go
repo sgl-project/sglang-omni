@@ -51,6 +51,26 @@ type Thinking struct {
 	// ExposeReasoning: OpenRouter returns the reasoning, which it
 	// otherwise leaves out.
 	ExposeReasoning bool
+	// Cap: a request's Thinking is only an upper bound. Where the
+	// preset's settings already turn thinking off (ThinkOff, or Voxt's
+	// default with an ExtraBody that disables it), the request keeps them
+	// instead of turning thinking on at this level.
+	Cap bool
+}
+
+// thinksOff says whether p's own settings turn thinking off.
+func thinksOff(p Preset) bool {
+	switch p.Generation.Thinking.Mode {
+	case ThinkOff:
+		return true
+	case ThinkDefault:
+		if t, _ := p.ExtraBody["thinking"].(map[string]any); t["type"] == "disabled" {
+			return true
+		}
+		on, ok := p.ExtraBody["enable_thinking"].(bool)
+		return ok && !on
+	}
+	return false
 }
 
 // Thinking modes and response formats.

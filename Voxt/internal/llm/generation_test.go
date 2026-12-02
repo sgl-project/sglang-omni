@@ -171,6 +171,29 @@ func TestRequestThinkingOverrides(t *testing.T) {
 	}
 }
 
+// TestRequestThinkingCap: a capped level (meeting proofreading's) never
+// turns on thinking that the preset's settings turn off, and still bounds
+// a model that thinks.
+func TestRequestThinkingCap(t *testing.T) {
+	low := &Thinking{Mode: ThinkEffort, Effort: "low", Cap: true}
+	for _, c := range []struct {
+		name, preset, model string
+		g                   Generation
+		thinking, effort    string
+	}{
+		{"DeepSeek, Voxt's default", "deepseek", "deepseek-flash", Generation{}, `{"type":"disabled"}`, ""},
+		{"DeepSeek, thinking off", "deepseek", "deepseek-flash", Generation{Thinking: Thinking{Mode: ThinkOff}}, `{"type":"disabled"}`, ""},
+		{"DeepSeek, thinking on", "deepseek", "deepseek-flash", Generation{Thinking: Thinking{Mode: ThinkOn}}, "null", "low"},
+		{"OpenAI, Voxt's default", "openai", "gpt-5", Generation{}, "null", "low"},
+	} {
+		b := bodyFor(t, c.preset, c.model, c.g, Request{Messages: msgs("hi"), Thinking: low})
+		effort, _ := b["reasoning_effort"].(string)
+		if js(b["thinking"]) != c.thinking || effort != c.effort {
+			t.Errorf("%s: %s", c.name, js(b))
+		}
+	}
+}
+
 // TestThinkOffUnder (#3951): with ThinkOffUnder set, a short input goes
 // out with Voxt's default thinking (off), a long one at the service's
 // level, and the one-input override wins over both.
