@@ -103,6 +103,18 @@ func TestChatHoldSkipsShortVoiceMessages(t *testing.T) {
 		if got, wait := d.Update(users, nil, start.Add(ChatHold)); len(got) != 1 || wait != 0 {
 			t.Fatalf("%s: a long microphone use should ask: %v, wait %v", app.app, got, wait)
 		}
+
+		// Three 10-second voice messages a minute apart: 30 s on the
+		// microphone, though the first was over two minutes ago.
+		var v Detector
+		for _, at := range []time.Duration{0, time.Minute, 125 * time.Second} {
+			if got, _ := v.Update(users, nil, start.Add(at)); len(got) != 0 {
+				t.Fatalf("%s: voice message at %v brought a card", app.app, at)
+			}
+			if got, _ := v.Update(nil, nil, start.Add(at+10*time.Second)); len(got) != 0 {
+				t.Fatalf("%s: voice message at %v brought a card", app.app, at)
+			}
+		}
 	}
 }
 
@@ -122,17 +134,22 @@ func TestChatHoldSurvivesMute(t *testing.T) {
 			if _, ok := d.Since(app.bundle); ok || d.Recording(app.bundle) {
 				t.Fatal("a muted app is reported as recording")
 			}
-			if got, wait := d.Update(users, nil, start.Add(time.Minute)); len(got) != 0 || wait != ChatHold-time.Minute {
+			if got, wait := d.Update(users, nil, start.Add(time.Minute)); len(got) != 0 || wait != ChatHold-30*time.Second {
 				t.Fatalf("first unmute: candidates %v, wait %v", got, wait)
 			}
 			d.Update(nil, nil, start.Add(90*time.Second))
 			if got, wait := d.Update(nil, nil, start.Add(ChatHold)); len(got) != 0 || wait != 0 {
 				t.Fatalf("a muted app prompted: %v, wait %v", got, wait)
 			}
-			if got, wait := d.Update(users, nil, start.Add(ChatHold+time.Second)); len(got) != 1 || wait != 0 {
+			// One minute on the microphone so far: one more is needed.
+			unmuted := start.Add(ChatHold + time.Second)
+			if got, wait := d.Update(users, nil, unmuted); len(got) != 0 || wait != time.Minute {
+				t.Fatalf("second unmute: candidates %v, wait %v", got, wait)
+			}
+			if got, wait := d.Update(users, nil, unmuted.Add(time.Minute)); len(got) != 1 || wait != 0 {
 				t.Fatalf("the call never prompted after unmuting: %v, wait %v", got, wait)
 			}
-			stopped := start.Add(ChatHold + 10*time.Second)
+			stopped := unmuted.Add(70 * time.Second)
 			d.Update(nil, nil, stopped)
 			d.Update(nil, nil, stopped.Add(Quiet-time.Second))
 			if got, wait := d.Update(users, nil, stopped.Add(Quiet)); len(got) != 0 || wait != ChatHold {

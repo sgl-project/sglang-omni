@@ -104,7 +104,9 @@ const Quiet = 2 * time.Minute
 // found the card slow: one second still passes over a probe.
 const Hold = time.Second
 
-// ChatHold skips short voice messages in apps that also host calls.
+// ChatHold skips short voice messages in apps that also host calls: it
+// counts the time on the microphone, so a muted listener is asked once
+// their unmuted time adds up, and voice messages a minute apart are not.
 // A longer message can still ask, so these apps never start automatically.
 const ChatHold = 2 * time.Minute
 
@@ -202,6 +204,10 @@ type Detector struct {
 	settled map[string]time.Time
 	// since keeps a chat call's first use across mute gaps shorter than Quiet.
 	since map[string]time.Time
+	// on is when the app's current use began; used is the microphone time
+	// of the call's earlier uses (what ChatHold counts).
+	on   map[string]time.Time
+	used map[string]time.Duration
 	// left is when a chat app stopped recording for its current mute gap.
 	left    map[string]time.Time
 	present []string
@@ -228,28 +234,42 @@ func (d *Detector) Update(users []User, browsers []string, now time.Time) (found
 	if d.since == nil {
 		d.since = map[string]time.Time{}
 		d.left = map[string]time.Time{}
+		d.on = map[string]time.Time{}
+		d.used = map[string]time.Duration{}
 	}
 	maps.DeleteFunc(d.since, func(key string, _ time.Time) bool {
 		left, absent := d.left[key]
 		if slices.Contains(d.present, key) {
 			delete(d.left, key)
-			return absent && now.Sub(left) >= Quiet
+			if absent && now.Sub(left) >= Quiet {
+				delete(d.used, key)
+				return true
+			}
+			return false
+		}
+		if on, ok := d.on[key]; ok {
+			d.used[key] += now.Sub(on)
+			delete(d.on, key)
 		}
 		candidate, _ := classify(key, nil)
-		if !IsChat(candidate.App) {
-			return true
-		}
-		if !absent {
+		gone := !IsChat(candidate.App)
+		if !gone && !absent {
 			d.left[key] = now
-		} else if now.Sub(left) >= Quiet {
+		} else if !gone && now.Sub(left) >= Quiet {
 			delete(d.left, key)
-			return true
+			gone = true
 		}
-		return false
+		if gone {
+			delete(d.used, key)
+		}
+		return gone
 	})
 	for _, key := range d.present {
 		if _, recording := d.since[key]; !recording {
 			d.since[key] = now
+		}
+		if _, recording := d.on[key]; !recording {
+			d.on[key] = now
 		}
 	}
 	for key, left := range d.settled {
@@ -275,7 +295,7 @@ func (d *Detector) Update(users []User, browsers []string, now time.Time) (found
 		if d.Hold == 0 && IsChat(c.App) {
 			hold = ChatHold
 		}
-		if left := hold - now.Sub(d.since[c.Key]); left > 0 {
+		if left := hold - d.used[c.Key] - now.Sub(d.on[c.Key]); left > 0 {
 			if wait == 0 || left < wait {
 				wait = left
 			}
