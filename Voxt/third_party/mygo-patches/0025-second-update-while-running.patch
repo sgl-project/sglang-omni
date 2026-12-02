@@ -12,7 +12,7 @@ index 5420604..764c281 100644
  		return errors.New("the update holds no app bundle")
  	}
 -	old := filepath.Join(filepath.Dir(target), "."+filepath.Base(target)+".old-"+strconv.Itoa(os.Getpid()))
-+	// Another update in this process may already have left a bundle here.
++	// Each update this process installs keeps its old bundle, so number them.
 +	prefix := filepath.Join(filepath.Dir(target), "."+filepath.Base(target)+".old-"+strconv.Itoa(os.Getpid())+"-")
 +	var old string
 +	for n := 1; ; n++ {

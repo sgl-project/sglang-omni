@@ -344,7 +344,7 @@ func swapBundle(dir, target string) error {
 	if len(entries) != 1 || !strings.HasSuffix(entries[0].Name(), ".app") {
 		return errors.New("the update holds no app bundle")
 	}
-	// Another update in this process may already have left a bundle here.
+	// Each update this process installs keeps its old bundle, so number them.
 	prefix := filepath.Join(filepath.Dir(target), "."+filepath.Base(target)+".old-"+strconv.Itoa(os.Getpid())+"-")
 	var old string
 	for n := 1; ; n++ {
