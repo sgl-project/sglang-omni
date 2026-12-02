@@ -326,8 +326,10 @@ def stop_table(
             stopped = (
                 str(
                     sum(
-                        seconds <= STOP_WITHIN_S
-                        for seconds in reply_ends_after_window_start_s
+                        score.reply_end_after_window_start_s <= STOP_WITHIN_S
+                        and not score.counted_to_thirty
+                        for score in kept_scores
+                        if score.reply_end_after_window_start_s is not None
                     )
                 )
                 if stop is not None

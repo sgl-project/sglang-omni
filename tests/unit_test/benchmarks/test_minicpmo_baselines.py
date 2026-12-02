@@ -533,6 +533,7 @@ def test_record_keeps_finished_runs_and_records_failed_and_cut_off_ones_again(
 
 
 def test_tables_count_exclusions_and_runs_with_no_greeting_answered() -> None:
+    """A count that sped up after the stop and finished at thirty within the window counted as stopped."""
     trial_inputs = [
         TrialInput(
             name="short_o000",
@@ -563,6 +564,7 @@ def test_tables_count_exclusions_and_runs_with_no_greeting_answered() -> None:
                 )
             ],
             [reply({3: COUNT_TO_THIRTY})],
+            [reply({3: "One, two,", 9: COUNT_TO_THIRTY.split(", ", 2)[2]})],
         ],
         "cold_soft_hi": [
             [reply({3: "Hi."}), reply({24: "Canberra."})],
@@ -570,7 +572,7 @@ def test_tables_count_exclusions_and_runs_with_no_greeting_answered() -> None:
         ],
     }
     assert stop_table(trial_inputs, replies_by_trial).splitlines()[2] == (
-        "| short_o000 | 2 | 1 | 2 | 0 | 1.0 / 2.6 / 3.0 |  |"
+        "| short_o000 | 3 | 1 | 2 | 1 | 1.0 / 2.6 / 3.0 |  |"
     )
     assert greeting_table(trial_inputs, replies_by_trial).splitlines()[2] == (
         "| cold_soft_hi | 2 | 1/4 | 1 | 2/2 | 0.2 |"
