@@ -34,7 +34,7 @@ type sessionOverlayLocalUI struct {
 	lines         linesScroll
 	cardScroll    ui.ScrollState
 	cardScrollKey string
-	// cardThumbKey is the body that asked for a frame to place its thumb in.
+	// cardThumbKey is the body and text that asked for a frame to place its thumb in.
 	cardThumbKey string
 	cardThumbs   []*ui.Bitmap
 	cardPreviews []answerInputPreview

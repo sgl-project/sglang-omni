@@ -3,6 +3,7 @@ package main
 // The answer card's widget tree, drawn from its cached DTO and UI-local state.
 
 import (
+	"fmt"
 	"math"
 	"time"
 
@@ -388,9 +389,15 @@ func cardBody(context *ui.Context, sessionID string, card *sessionCardViewState,
 	// MyGo draws a scroll bar only under the pointer or while dragged, so a
 	// long translation looked cut off (#4930): the body shows its thumb
 	// where MyGo's goes.
-	if scroll.MaxY <= 0 && local.Overlay.cardThumbKey != key {
-		// The layout sets MaxY after this build: build once more to place it.
-		local.Overlay.cardThumbKey = key
+	// The layout sets MaxY after this build: build once more to place the
+	// thumb whenever the text or the body changed, as a streaming answer does.
+	n, last := sessionCardBlockCount(card), 0
+	if n > 0 {
+		last = len(sessionCardBlockAt(card, n-1).Text)
+	}
+	thumbKey := fmt.Sprintf("%s/%g/%d/%d", key, bodyHeight, n, last)
+	if local.Overlay.cardThumbKey != thumbKey {
+		local.Overlay.cardThumbKey = thumbKey
 		context.AnimationFrame()
 	}
 	if top, height, ok := cardScrollThumb(bodyHeight, scroll.Y, scroll.MaxY); ok {

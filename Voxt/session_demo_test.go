@@ -512,3 +512,32 @@ func TestAnswerCardShowsScrollThumb(t *testing.T) {
 		t.Fatalf("no thumb right of the text: the rightmost changed band is %dpx wide, %dpx from the next", band, gap)
 	}
 }
+
+// TestAnswerCardThumbFollowsStreamingText: a scrolling answer that grows
+// draws its thumb for the new text in the frame after the text arrives,
+// not one change late (#4927 review).
+func TestAnswerCardThumbFollowsStreamingText(t *testing.T) {
+	answer := func(lines int) *meetingDemoHost {
+		host, err := loadMeetingDemoHost("testdata/meeting")
+		if err != nil {
+			t.Fatal(err)
+		}
+		selectMeetingDemoFixture(t, host, "en/overlay-translate-card-long")
+		card := host.sessionState.Card
+		card.Blocks[0].Text = strings.Repeat(card.Blocks[0].Text+"\n", lines)
+		card.Frame.H = 300 // the body scrolls inside it
+		return host
+	}
+	host := answer(20)
+	tester := newSessionDemoActionTester(t, host)
+	tester.Move(1, 1)
+	frames(tester)
+	host.sessionState.Card.Blocks[0].Text = answer(60).sessionState.Card.Blocks[0].Text
+	tester.Frame() // the frame the new text arrives in, and any it asks for
+	fresh := newSessionDemoActionTester(t, answer(60))
+	fresh.Move(1, 1)
+	frames(fresh)
+	if !slices.Equal(tester.Image().Pix, fresh.Image().Pix) {
+		t.Fatal("the grown answer's thumb is not where a card built with that text puts it")
+	}
+}
