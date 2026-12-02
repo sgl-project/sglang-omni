@@ -19,8 +19,11 @@ from sglang_omni.models.firered_tts3.ref_encode import (
     ReferenceConditioning,
 )
 from sglang_omni.models.firered_tts3.ref_service import FireRedReferenceService
-from sglang_omni.scheduling.reference_encoder import BatchQueueEntry
 from tests.unit_test.fixtures.firered_tts3_preprocessing import without_solo_thread
+
+QueuedRequest = tuple[
+    ReferenceAudioInput, concurrent.futures.Future[ReferenceConditioning]
+]
 
 
 class ConfigOnlyBundle:
@@ -44,6 +47,10 @@ def request(name: str) -> ReferenceAudioInput:
     return ReferenceAudioInput(name, None)
 
 
+class GroupForwardAborted(BaseException):
+    """A failure that is not an Exception, so encode_batch lets it through."""
+
+
 class ScriptedReferenceHook(FireRedReferenceHook):
     """A FireRedTTS3 hook whose encodes can be held, failed and traced."""
 
@@ -56,10 +63,16 @@ class ScriptedReferenceHook(FireRedReferenceHook):
         self.single_entered = threading.Event()
         self.single_gate: threading.Event | None = None
         self.batch_sizes: list[int] = []
+        self.batch_done = threading.Condition(self.record_lock)
         self.batch_entered = threading.Event()
         self.batch_gate: threading.Event | None = None
+        # One group per item in name order; "held" waits for held_gate.
+        self.group_per_item = False
+        self.held_gate = threading.Event()
+        self.fail_slots: set[str] = set()
+        self.fail_groups_with: set[str] = set()
+        self.group_error: type[BaseException] = RuntimeError
         self.prepared: list[tuple[str, str]] = []
-        self.payloads: list[weakref.ref[torch.Tensor]] = []
         self.failed_activations: list[weakref.ref[torch.Tensor]] = []
         self.fail_items: set[str] = set()
         self.fail_prepare: set[str] = set()
@@ -95,28 +108,52 @@ class ScriptedReferenceHook(FireRedReferenceHook):
             raise ValueError(f"cannot prepare: {item.audio_path}")
         else:
             pass
-        decoded_audio = torch.zeros(1, 4)
-        with self.record_lock:
-            self.payloads.append(weakref.ref(decoded_audio))
         return ReferenceAudioInput(
-            item.audio_path, item.max_audio_seconds, decoded_audio
+            item.audio_path, item.max_audio_seconds, torch.zeros(1, 4)
         )
 
     def batch_groups(self, items: list[ReferenceAudioInput]) -> list[list[int]]:
-        return [list(range(len(items)))]
+        # Like the real split, an empty batch has no groups.
+        if not items:
+            return []
+        elif self.group_per_item:
+            names = [item.audio_path for item in items]
+            return [
+                [index] for index in sorted(range(len(items)), key=names.__getitem__)
+            ]
+        else:
+            return [list(range(len(items)))]
 
     def encode_batch(
         self, items: list[ReferenceAudioInput]
     ) -> list[ReferenceConditioning | Exception]:
         assert all(item.normalized_audio is not None for item in items)
+        names = [item.audio_path for item in items]
         self.batch_entered.set()
         if self.batch_gate is not None:
             self.batch_gate.wait(timeout=5)
         else:
             pass
-        with self.record_lock:
+        if names == ["held"]:
+            self.held_gate.wait(timeout=10)
+        else:
+            pass
+        if self.fail_groups_with.intersection(names):
+            raise self.group_error("group forward exploded")
+        else:
+            pass
+        with self.batch_done:
             self.batch_sizes.append(len(items))
-        return [artifact_for(item.audio_path) for item in items]
+            self.batch_done.notify_all()
+        # A slot that holds an Exception fails only its own request.
+        return [
+            (
+                ValueError(f"bad reference: {name}")
+                if name in self.fail_slots
+                else artifact_for(name)
+            )
+            for name in names
+        ]
 
 
 def make_service(
@@ -206,6 +243,32 @@ def test_close_stops_the_solo_thread() -> None:
     service.close()
     solo_thread.join(timeout=5)
     assert not solo_thread.is_alive()
+
+
+def test_close_encodes_the_request_drained_with_the_stop_marker() -> None:
+    """A request the worker lingers on at close is encoded; the worker exits."""
+    hook = ScriptedReferenceHook()
+    service = without_solo_thread(
+        make_service(hook, max_batch_size=2, max_batch_wait_ms=5000.0, timeout_s=5.0)
+    )
+    queued = threading.Event()
+    assert service.batch_queue is not None
+    original_put = service.batch_queue.put
+
+    def recording_put(entry: QueuedRequest | None) -> None:
+        original_put(entry)
+        queued.set()
+
+    service.batch_queue.put = recording_put
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        lingering = pool.submit(service.get_or_encode, request("a"))
+        assert queued.wait(timeout=5)
+        # The worker holds "a" and waits out the linger for a second request.
+        service.close()
+        assert codes(lingering.result(timeout=2)) == (1, ord("a"))
+    assert hook.batch_sizes == [1]
+    assert service.batch_thread is not None
+    assert not service.batch_thread.is_alive()
 
 
 def test_close_lets_a_running_solo_encode_finish_before_the_hook_closes() -> None:
@@ -367,8 +430,89 @@ def test_failed_encodes_leave_the_service_idle_for_the_next_lone_request() -> No
         service.close()
 
 
-def test_a_request_that_times_out_in_the_queue_is_not_encoded() -> None:
-    """Queued work whose caller gave up is freed at once and never encoded."""
+def test_an_exception_in_a_batch_slot_fails_only_that_request() -> None:
+    hook = ScriptedReferenceHook()
+    hook.fail_slots = {"bad"}
+    service = without_solo_thread(
+        make_service(hook, max_batch_size=3, max_batch_wait_ms=5000.0)
+    )
+    try:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+            futures = {
+                name: pool.submit(service.get_or_encode, request(name))
+                for name in ("good", "bad", "other")
+            }
+            assert codes(futures["good"].result(timeout=10)) == (4, ord("d"))
+            assert codes(futures["other"].result(timeout=10)) == (5, ord("r"))
+            with pytest.raises(ValueError, match="bad reference"):
+                futures["bad"].result(timeout=10)
+        # The batch-mates were not re-encoded one by one.
+        assert hook.batch_sizes == [3]
+        assert hook.single_calls == []
+    finally:
+        service.close()
+
+
+def test_each_group_is_delivered_as_soon_as_it_is_encoded() -> None:
+    """A finished group does not wait for a slower group of its batch."""
+    hook = ScriptedReferenceHook()
+    hook.group_per_item = True
+    service = without_solo_thread(
+        make_service(hook, max_batch_size=2, max_batch_wait_ms=5000.0)
+    )
+    try:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            held = pool.submit(service.get_or_encode, request("held"))
+            fast = pool.submit(service.get_or_encode, request("fast"))
+            assert codes(fast.result(timeout=2)) == (4, ord("t"))
+            assert not held.done()
+            hook.held_gate.set()
+            assert codes(held.result(timeout=5)) == (4, ord("d"))
+        assert hook.batch_sizes == [1, 1]
+    finally:
+        service.close()
+
+
+def test_a_failed_group_does_not_fail_the_other_groups() -> None:
+    """A failing group retries per request; later groups are untouched."""
+    hook = ScriptedReferenceHook()
+    hook.group_per_item = True
+    hook.fail_groups_with = {"bad"}
+    hook.fail_items = {"bad"}
+    service = without_solo_thread(
+        make_service(hook, max_batch_size=2, max_batch_wait_ms=5000.0)
+    )
+    try:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            good = pool.submit(service.get_or_encode, request("good"))
+            bad = pool.submit(service.get_or_encode, request("bad"))
+            assert codes(good.result(timeout=10)) == (4, ord("d"))
+            with pytest.raises(ValueError, match="bad reference"):
+                bad.result(timeout=10)
+        assert hook.single_calls == ["bad"]
+        assert hook.batch_sizes == [1]
+    finally:
+        service.close()
+
+
+def test_a_base_exception_fails_its_group_and_the_worker_keeps_serving() -> None:
+    hook = ScriptedReferenceHook()
+    hook.fail_groups_with = {"bad"}
+    hook.group_error = GroupForwardAborted
+    service = without_solo_thread(
+        make_service(hook, max_batch_wait_ms=0.0, timeout_s=5.0)
+    )
+    try:
+        with pytest.raises(GroupForwardAborted):
+            service.get_or_encode(request("bad"))
+        assert codes(service.get_or_encode(request("ok"))) == (2, ord("k"))
+        assert hook.batch_sizes == [1]
+    finally:
+        service.close()
+
+
+def test_a_request_whose_caller_times_out_in_the_queue_is_still_encoded() -> None:
+    """The caller gets a timeout; the worker encodes and drops the request."""
     hook = ScriptedReferenceHook()
     hook.batch_gate = threading.Event()
     service = without_solo_thread(
@@ -386,17 +530,15 @@ def test_a_request_that_times_out_in_the_queue_is_not_encoded() -> None:
             for future in [running, *expired]:
                 with pytest.raises(concurrent.futures.TimeoutError):
                     future.result(timeout=5)
-            gc.collect()
-            # The held forward still has "a"; nothing keeps "bb" or "ccc".
-            assert [payload() is not None for payload in hook.payloads] == [
-                True,
-                False,
-                False,
-            ]
         hook.batch_gate.set()
+        with hook.batch_done:
+            assert hook.batch_done.wait_for(
+                lambda: len(hook.batch_sizes) == 2, timeout=5
+            )
+        # The worker survives results that no caller waits for.
         assert codes(service.get_or_encode(request("dddd"))) == (4, ord("d"))
-        assert hook.batch_sizes == [1, 1]
-        assert service.stats()["batched_items"] == 2
+        assert hook.batch_sizes == [1, 2, 1]
+        assert service.stats()["batched_items"] == 4
     finally:
         service.close()
 
@@ -455,16 +597,12 @@ def test_shutdown_refuses_new_requests_and_finishes_the_running_batch() -> None:
     hook = ScriptedReferenceHook()
     hook.batch_gate = threading.Event()
     service = without_solo_thread(make_service(hook, max_batch_size=2, timeout_s=30.0))
-    queued_entries: list[
-        BatchQueueEntry[ReferenceAudioInput, ReferenceConditioning] | None
-    ] = []
+    queued_entries: list[QueuedRequest | None] = []
     queue_grew = threading.Condition()
     assert service.batch_queue is not None
     original_put = service.batch_queue.put
 
-    def recording_put(
-        entry: BatchQueueEntry[ReferenceAudioInput, ReferenceConditioning] | None,
-    ) -> None:
+    def recording_put(entry: QueuedRequest | None) -> None:
         original_put(entry)
         with queue_grew:
             queued_entries.append(entry)
@@ -487,9 +625,7 @@ def test_shutdown_refuses_new_requests_and_finishes_the_running_batch() -> None:
             with pytest.raises(RuntimeError, match="shutting down"):
                 late.result(timeout=5)
             assert sorted(
-                entry.queued_input.audio_path
-                for entry in queued_entries
-                if entry is not None and entry.queued_input is not None
+                entry[0].audio_path for entry in queued_entries if entry is not None
             ) == ["item-0", "item-1"]
             hook.batch_gate.set()
             assert [codes(future.result(timeout=5)) for future in early] == [

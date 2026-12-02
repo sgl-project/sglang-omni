@@ -22,8 +22,8 @@ from sglang_omni.models.firered_tts3.ref_encode import (
 from sglang_omni.proto.request import StagePayload
 from sglang_omni.scheduling.message import OutgoingMessage
 from sglang_omni.scheduling.reference_encoder import (
-    BatchQueueEntry,
     ReferenceEncodeService,
+    fresh_exception,
 )
 
 logger = logging.getLogger(__name__)
@@ -40,7 +40,7 @@ class FireRedReferenceService(
         ReferenceAudioInput,
     ]
 ):
-    """The shared service plus a solo thread and caller-side decoding."""
+    """Shared service plus a solo thread, caller decoding and group delivery."""
 
     def __init__(
         self,
@@ -129,27 +129,50 @@ class FireRedReferenceService(
                         pass
             else:
                 pass
-            entry: BatchQueueEntry[ReferenceAudioInput, ReferenceConditioning] = (
-                BatchQueueEntry(
-                    queued_input=self.reference_hook.prepare_batch_input(item),
-                    future=concurrent.futures.Future(),
-                )
+            queued_input = self.reference_hook.prepare_batch_input(item)
+            future: concurrent.futures.Future[ReferenceConditioning] = (
+                concurrent.futures.Future()
             )
             with self.lock:
                 if self.closing:
                     raise RuntimeError("reference encode service is shutting down")
                 else:
-                    self.batch_queue.put(entry)
+                    self.batch_queue.put((queued_input, future))
             try:
-                return entry.future.result(timeout=self.timeout_s)
+                return future.result(timeout=self.timeout_s)
             except concurrent.futures.TimeoutError:
-                # note (yucheng): The entry stays queued; drop its input now.
-                entry.abandon()
                 self.warn_timeout("batch queue")
                 raise
         finally:
             with self.lock:
                 self.encodes_in_flight -= 1
+
+    def batch_worker(self) -> None:
+        """Encode a drained batch by group; deliver each group once encoded."""
+        while True:
+            batch, stopping = self.drain_batch()
+            queued_inputs = [queued_input for queued_input, _ in batch]
+            # note (yucheng): A short group must not wait for a longer one.
+            for group in self.reference_hook.batch_groups(queued_inputs):
+                # note (yucheng): Keep the worker alive on a BaseException.
+                try:
+                    results = self.encode_batch(
+                        [queued_inputs[index] for index in group]
+                    )
+                except BaseException as exc:
+                    logger.exception("FireRedTTS3 reference encode batch failed")
+                    results = [exc] * len(group)
+                for index, outcome in zip(group, results):
+                    future = batch[index][1]
+                    if isinstance(outcome, BaseException):
+                        future.set_exception(fresh_exception(outcome))
+                    else:
+                        future.set_result(outcome)
+            # note (yucheng): Admission stops before the stop marker is queued.
+            if stopping:
+                return
+            else:
+                pass
 
     def release_solo_future(
         self, future: concurrent.futures.Future[ReferenceConditioning]

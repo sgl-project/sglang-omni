@@ -12,7 +12,6 @@ import pytest
 import torch
 
 from sglang_omni.scheduling.reference_encoder import (
-    BatchQueueEntry,
     ReferenceEncodeService,
     TensorReferenceEncodeHook,
 )
@@ -34,7 +33,6 @@ class BatchHook(TensorReferenceEncodeHook[str]):
         self.lock = threading.Lock()
         self.fail_batch = False
         self.fail_items: set[str] = set()
-        self.fail_slots: set[str] = set()
         self.gate: threading.Event | None = None
         self.batch_entered = threading.Event()
 
@@ -57,7 +55,7 @@ class BatchHook(TensorReferenceEncodeHook[str]):
             raise ValueError(f"bad reference: {item}")
         return self.encode(item)
 
-    def encode_batch(self, items: list[str]) -> list[torch.Tensor | Exception]:
+    def encode_batch(self, items: list[str]) -> list[torch.Tensor]:
         self.batch_entered.set()
         if self.gate is not None:
             self.gate.wait(timeout=5)
@@ -65,51 +63,7 @@ class BatchHook(TensorReferenceEncodeHook[str]):
             self.batch_sizes.append(len(items))
         if self.fail_batch:
             raise RuntimeError("batch encode exploded")
-        # A slot that holds an Exception fails only its own item.
-        return [
-            (
-                ValueError(f"bad reference: {item}")
-                if item in self.fail_slots
-                else self.encode(item)
-            )
-            for item in items
-        ]
-
-
-class ItemGroupsHook(BatchHook):
-    """One group per item, in name order; "held" waits and "bad" fails."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.held_entered = threading.Event()
-        self.held_gate = threading.Event()
-
-    def batch_groups(self, items: list[str]) -> list[list[int]]:
-        return [[index] for index in sorted(range(len(items)), key=items.__getitem__)]
-
-    def encode_batch(self, items: list[str]) -> list[torch.Tensor | Exception]:
-        if items == ["held"]:
-            self.held_entered.set()
-            self.held_gate.wait(timeout=10)
-        elif items == ["bad"]:
-            raise RuntimeError("group forward exploded")
-        else:
-            pass
-        return super().encode_batch(items)
-
-
-class BrokenGroupingHook(BatchHook):
-    """A hook whose batch split raises, as a buggy hook would."""
-
-    def batch_groups(self, items: list[str]) -> list[list[int]]:
-        raise RuntimeError("cannot split")
-
-
-class DroppingGroupingHook(BatchHook):
-    """A hook whose batch split loses an item, as a buggy hook would."""
-
-    def batch_groups(self, items: list[str]) -> list[list[int]]:
-        return [[0]]
+        return [self.encode(item) for item in items]
 
 
 def make_service(
@@ -270,8 +224,8 @@ def test_shutdown_fails_queued_waiters_instead_of_hanging() -> None:
             late = pool.submit(service.get_or_encode, "item-late")
             with queue_grew:
                 assert queue_grew.wait_for(
-                    lambda: isinstance(queued_entries[-1], BatchQueueEntry)
-                    and queued_entries[-1].queued_input == "item-late",
+                    lambda: isinstance(queued_entries[-1], tuple)
+                    and queued_entries[-1][0] == "item-late",
                     timeout=5,
                 )
             hook.gate.set()
@@ -293,135 +247,3 @@ def test_invalid_batch_settings_are_rejected() -> None:
         ReferenceEncodeService(BatchHook(), max_batch_size=0)
     with pytest.raises(ValueError, match="max_batch_wait_ms"):
         ReferenceEncodeService(BatchHook(), max_batch_wait_ms=-1)
-
-
-def test_exception_in_a_batch_slot_fails_only_that_item() -> None:
-    hook = BatchHook()
-    hook.fail_slots = {"bad"}
-    service = make_service(hook, max_batch_size=3, max_batch_wait_ms=5000.0)
-    try:
-        with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
-            good = pool.submit(service.get_or_encode, "good")
-            bad = pool.submit(service.get_or_encode, "bad")
-            other = pool.submit(service.get_or_encode, "other")
-            assert tuple(good.result(timeout=10).tolist()) == (4, ord("d"))
-            assert tuple(other.result(timeout=10).tolist()) == (5, ord("r"))
-            with pytest.raises(ValueError, match="bad reference"):
-                bad.result(timeout=10)
-        # The batch-mates were not re-encoded one by one.
-        assert hook.batch_sizes == [3]
-        assert hook.single_calls == []
-    finally:
-        service.close()
-
-
-def test_each_batch_group_is_delivered_as_soon_as_it_finishes() -> None:
-    """A finished group does not wait for a slower group of its batch."""
-    hook = ItemGroupsHook()
-    service = make_service(hook, max_batch_size=2, max_batch_wait_ms=5000.0)
-    try:
-        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-            held = pool.submit(service.get_or_encode, "held")
-            fast = pool.submit(service.get_or_encode, "fast")
-            assert tuple(fast.result(timeout=2).tolist()) == (4, ord("t"))
-            assert not held.done()
-            hook.held_gate.set()
-            assert tuple(held.result(timeout=5).tolist()) == (4, ord("d"))
-        assert hook.batch_sizes == [1, 1]
-    finally:
-        service.close()
-
-
-@pytest.mark.parametrize(
-    "hook_type",
-    [BrokenGroupingHook, DroppingGroupingHook],
-    ids=["raises", "loses_an_item"],
-)
-def test_a_bad_batch_split_falls_back_to_one_group(hook_type: type[BatchHook]) -> None:
-    """A split that raises or loses an item falls back to one group."""
-    hook = hook_type()
-    service = make_service(
-        hook, max_batch_size=2, max_batch_wait_ms=1000.0, timeout_s=5.0
-    )
-    try:
-        results = parallel(service, ["a", "bb"])
-        assert [tuple(r.tolist()) for r in results] == [(1, ord("a")), (2, ord("b"))]
-        assert tuple(service.get_or_encode("ccc").tolist()) == (3, ord("c"))
-        assert hook.batch_sizes == [2, 1]
-    finally:
-        service.close()
-
-
-def test_given_up_entries_are_skipped_and_take_no_slot() -> None:
-    """Given-up entries at the head or between live ones take no slot."""
-    hook = BatchHook()
-    hook.gate = threading.Event()
-    service = make_service(hook, max_batch_size=2, max_batch_wait_ms=0.0)
-    try:
-        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-            running = pool.submit(service.get_or_encode, "a")
-            assert hook.batch_entered.wait(timeout=5)
-            # Given-up entries sit at the queue head and between live ones.
-            entries: list[BatchQueueEntry[str, torch.Tensor]] = [
-                BatchQueueEntry(queued_input=name, future=concurrent.futures.Future())
-                for name in ("z", "bb", "ccc", "dddd", "eeeee")
-            ]
-            entries[0].abandon()
-            assert entries[2].future.cancel()
-            entries[3].abandon()
-            for given_up in (entries[0], entries[3]):
-                assert given_up.future.cancelled()
-                assert given_up.queued_input is None
-            for entry in entries:
-                service.batch_queue.put(entry)
-            hook.gate.set()
-            assert tuple(running.result(timeout=5).tolist()) == (1, ord("a"))
-        assert tuple(entries[1].future.result(timeout=5).tolist()) == (2, ord("b"))
-        assert tuple(entries[4].future.result(timeout=5).tolist()) == (5, ord("e"))
-        assert hook.batch_sizes == [1, 2]
-    finally:
-        service.close()
-
-
-def test_a_caller_that_gives_up_after_the_drain_is_still_encoded() -> None:
-    """Giving up after the worker drained a request does not cancel it."""
-    hook = ItemGroupsHook()
-    service = make_service(hook, max_batch_size=2, max_batch_wait_ms=5000.0)
-    try:
-        held: BatchQueueEntry[str, torch.Tensor] = BatchQueueEntry(
-            queued_input="held", future=concurrent.futures.Future()
-        )
-        late: BatchQueueEntry[str, torch.Tensor] = BatchQueueEntry(
-            queued_input="late", future=concurrent.futures.Future()
-        )
-        service.batch_queue.put(held)
-        service.batch_queue.put(late)
-        assert hook.held_entered.wait(timeout=5)
-        # The caller of "late" times out here, after the worker drained it.
-        late.abandon()
-        assert not late.future.cancelled()
-        assert late.queued_input is None
-        hook.held_gate.set()
-        assert tuple(held.future.result(timeout=5).tolist()) == (4, ord("d"))
-        assert tuple(late.future.result(timeout=5).tolist()) == (4, ord("e"))
-    finally:
-        service.close()
-    assert hook.batch_sizes == [1, 1]
-
-
-def test_a_failed_group_does_not_fail_the_other_groups() -> None:
-    """A failing group retries per item; later groups are untouched."""
-    hook = ItemGroupsHook()
-    hook.fail_items = {"bad"}
-    service = make_service(hook, max_batch_size=2, max_batch_wait_ms=5000.0)
-    try:
-        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-            good = pool.submit(service.get_or_encode, "good")
-            bad = pool.submit(service.get_or_encode, "bad")
-            assert tuple(good.result(timeout=10).tolist()) == (4, ord("d"))
-            with pytest.raises(ValueError, match="bad reference"):
-                bad.result(timeout=10)
-        assert hook.single_calls == ["bad"]
-        assert hook.batch_sizes == [1]
-    finally:
-        service.close()
