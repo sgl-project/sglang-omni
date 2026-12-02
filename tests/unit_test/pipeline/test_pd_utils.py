@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import queue
 from array import array
 from dataclasses import replace
@@ -21,9 +22,9 @@ from sglang_omni.proto import (
     StagePayload,
 )
 from sglang_omni.proto.session import SessionIdentity, SessionOperation
+from sglang_omni.scheduling.pd_receiver import DecodeKVReceiver
 from sglang_omni.scheduling.pd_utils import (
     DecodeContinuation,
-    DecodeKVReceiver,
     ReservedKV,
     continuation_from_req,
     defer_first_token_finish,
@@ -41,6 +42,9 @@ class ReqPool:
     @property
     def size(self) -> int:
         return self.capacity
+
+    def available_size(self) -> int:
+        return max(self.capacity - len(self.active), 0)
 
     def alloc(self, reqs):
         if len(self.active) + len(reqs) > self.capacity:
@@ -63,20 +67,26 @@ class ReqPool:
 
 
 class KVAllocator:
-    def __init__(self) -> None:
+    def __init__(self, size: int = 32) -> None:
+        self.size = size
+        self.available = size
         self.next_slot = 7
         self.freed = []
 
     def available_size(self) -> int:
-        return 32
+        return self.available
 
     def alloc(self, count: int):
+        if count > self.available:
+            return None
         slots = torch.arange(self.next_slot, self.next_slot + count)
         self.next_slot += count
+        self.available -= count
         return slots
 
     def free(self, slots) -> None:
         self.freed.append(slots)
+        self.available += int(slots.numel())
 
 
 def prefill_req(
@@ -146,12 +156,20 @@ def make_message(*, transfer_id="transfer-1", **metadata):
     )
 
 
-def make_receiver(admissions=None):
+def make_receiver(
+    admissions=None,
+    *,
+    allocator=None,
+    req_to_token_pool=None,
+    decode_runway_tokens: int = 0,
+):
     return DecodeKVReceiver(
         pool_id="decode:kv",
-        allocator=KVAllocator(),
+        allocator=allocator if allocator is not None else KVAllocator(),
+        req_to_token_pool=req_to_token_pool,
         admissions=admissions if admissions is not None else queue.SimpleQueue(),
         resume_schema="test-v1",
+        decode_runway_tokens=decode_runway_tokens,
     )
 
 
@@ -224,7 +242,7 @@ def test_decode_receiver_commits_directly_to_admission_queue() -> None:
     receiver = make_receiver(admissions)
     message = make_message()
 
-    destination = receiver.reserve(message)
+    destination = asyncio.run(receiver.reserve(message))
     receiver.commit(message, destination)
 
     admission = admissions.get_nowait()

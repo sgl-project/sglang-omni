@@ -15,6 +15,7 @@ import os
 from collections.abc import Mapping
 from typing import TypedDict
 
+from sglang_omni.comm.engine import DEFAULT_ACK_TIMEOUT_SECONDS
 from sglang_omni.config.placement import (
     StagePlacementPlan,
     resolve_gpu_stage_names,
@@ -28,6 +29,7 @@ from sglang_omni.config.runtime import (
     resolve_stage_typed_kwargs,
 )
 from sglang_omni.config.schema import (
+    CommConfig,
     PipelineConfig,
     StageConfig,
     parse_replica_instance_name,
@@ -482,7 +484,7 @@ def build_single_stage_spec(
     stage_kwargs: StageLaunchKwargs,
     http_socket_path: str | None = None,
 ) -> StageLaunchConfig:
-    comm_config = resolve_comm_config(stage_cfg, gpu_id=gpu_id)
+    comm_config = resolve_comm_config(stage_cfg, gpu_id=gpu_id, config=config)
     return StageLaunchConfig(
         role="single",
         tp_rank=0,
@@ -532,7 +534,7 @@ def build_tp_stage_specs(
         factory_kwargs["tp_size"] = stage_cfg.tp_size
         factory_kwargs["nccl_port"] = nccl_port
 
-        comm_config = resolve_comm_config(stage_cfg, gpu_id=gpu_id)
+        comm_config = resolve_comm_config(stage_cfg, gpu_id=gpu_id, config=config)
 
         if tp_rank == 0:
             specs.append(
@@ -593,11 +595,49 @@ def resolve_comm_config(
     stage_cfg: StageConfig,
     *,
     gpu_id: int | None,
-) -> dict[str, int | str | None]:
-    """Build stage-local communication options from placement."""
+    config: PipelineConfig | None = None,
+) -> dict[str, int | float | str | None]:
+    """Build stage-local communication options from placement and downstream timeouts."""
     comm_config = build_comm_config(stage_cfg)
     if stage_cfg.gpu is not None:
         comm_config["gpu_id"] = gpu_id
+    else:
+        pass
+    if config is not None and stage_cfg.next is not None:
+        if isinstance(stage_cfg.next, str):
+            downstream_targets = [stage_cfg.next]
+        else:
+            downstream_targets = list(stage_cfg.next)
+        stages_by_name = {stage.name: stage for stage in config.stages}
+        downstream_prealloc_timeouts: list[float] = []
+        for target_name in downstream_targets:
+            target_stage = stages_by_name.get(target_name)
+            if target_stage is None:
+                logical_name, _ = parse_replica_instance_name(target_name)
+                target_stage = stages_by_name.get(logical_name)
+            else:
+                pass
+            if target_stage is not None:
+                target_comm = (
+                    target_stage.comm if target_stage.comm is not None else CommConfig()
+                )
+                downstream_prealloc_timeouts.append(
+                    float(target_comm.prealloc_timeout_seconds)
+                )
+            else:
+                pass
+        if downstream_prealloc_timeouts:
+            raw_ack_timeout = comm_config.get("ack_timeout_s")
+            ack_timeout_seconds = (
+                float(raw_ack_timeout)
+                if raw_ack_timeout is not None
+                else DEFAULT_ACK_TIMEOUT_SECONDS
+            )
+            comm_config["prepare_timeout_seconds"] = (
+                max(downstream_prealloc_timeouts) + ack_timeout_seconds
+            )
+        else:
+            pass
     else:
         pass
     return comm_config

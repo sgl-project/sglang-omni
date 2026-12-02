@@ -498,7 +498,12 @@ class CudaIpcGetOperation(RelayOperation):
         held_references: (
             tuple[()]
             | tuple[
-                torch.cuda.Event, tuple[torch.Tensor, ...], torch.Tensor, torch.Tensor
+                torch.cuda.Event,
+                tuple[torch.Tensor, ...],
+                torch.Tensor,
+                torch.Tensor,
+                torch.Tensor,
+                torch.Tensor,
             ]
         ) = (),
         finish_on_interrupt: bool = False,
@@ -806,6 +811,7 @@ class CudaIpcRelay(Relay):
             tuple[str, str], tuple[CudaStorageHandle, ...]
         ] = {}
         self.remote_kv_pools: dict[tuple[str, str], tuple[torch.Tensor, ...]] = {}
+        self.kv_copy_stream: torch.cuda.Stream | None = None
         self.failed_error: BaseException | None = None
         self.failed_event = asyncio.Event()
         self.stranded_slots_total = 0
@@ -1278,6 +1284,11 @@ class CudaIpcRelay(Relay):
         )
 
     def register_kv_pool(self, pool: KVPool) -> None:
+        existing_pool = self.kv_pools.get(pool.pool_id)
+        if existing_pool is pool:
+            return
+        else:
+            pass
         expected_device = torch.device(self.device)
         if pool.device != expected_device:
             raise ValueError(
@@ -1294,10 +1305,19 @@ class CudaIpcRelay(Relay):
                 )
             else:
                 pass
+        if existing_pool is not None:
+            stale_cache_keys = [
+                cache_key
+                for cache_key in self.kv_pool_storage_handles
+                if cache_key[0] == pool.pool_id
+            ]
+            for cache_key in stale_cache_keys:
+                self.kv_pool_storage_handles.pop(cache_key, None)
+        else:
+            pass
         self.kv_pools[pool.pool_id] = pool
-        self.kv_pool_registration_ids.setdefault(
-            pool.pool_id,
-            f"{self.engine_id}:{os.getpid()}:{uuid.uuid4().hex}",
+        self.kv_pool_registration_ids[pool.pool_id] = (
+            f"{self.engine_id}:{os.getpid()}:{uuid.uuid4().hex}"
         )
 
     def export_kv_source_pool(
@@ -1348,6 +1368,7 @@ class CudaIpcRelay(Relay):
         source_page_indices: tuple[int, ...],
         destination_ref: dict[str, dict[str, str]],
         transfer_id: str | None = None,
+        ready_event: torch.cuda.Event | None = None,
     ) -> ReceiverAckOperation:
         pool = self.kv_pools.get(source_pool_id)
         if pool is None:
@@ -1359,10 +1380,13 @@ class CudaIpcRelay(Relay):
         ]
 
         device = pool.device
-        stream = torch.cuda.current_stream(device)
-        ready_event = torch.cuda.Event(interprocess=True)
-        with torch.cuda.device(device), torch.cuda.stream(stream):
-            ready_event.record(stream)
+        if ready_event is None:
+            stream = torch.cuda.current_stream(device)
+            ready_event = torch.cuda.Event(interprocess=True)
+            with torch.cuda.device(device), torch.cuda.stream(stream):
+                ready_event.record(stream)
+        else:
+            pass
         relay_info = self.export_kv_source_pool(
             source_pool_id,
             destination_registration_id=destination_registration_id,
@@ -1463,36 +1487,47 @@ class CudaIpcRelay(Relay):
             destination_device,
             source_meta["ready_event"],
         )
-        source_indices = torch.tensor(
-            source_page_indices,
-            dtype=torch.int64,
-            device=destination_device,
-        )
-        destination_indices = torch.tensor(
-            destination_page_indices,
-            dtype=torch.int64,
-            device=destination_device,
-        )
-        stream = torch.cuda.current_stream(destination_device)
-        done_event = torch.cuda.Event()
         from sgl_kernel import transfer_kv_per_layer_mla
 
-        with torch.cuda.device(destination_device), torch.cuda.stream(stream):
-            stream.wait_event(ready_event)
-            try:
-                for source, target, item_size in copy_args:
-                    transfer_kv_per_layer_mla(
-                        src=source,
-                        dst=target,
-                        src_indices=source_indices,
-                        dst_indices=destination_indices,
-                        item_size=item_size,
+        with torch.cuda.device(destination_device):
+            if self.kv_copy_stream is None:
+                self.kv_copy_stream = torch.cuda.Stream(device=destination_device)
+            else:
+                pass
+            stream = self.kv_copy_stream
+            source_indices_host = torch.tensor(
+                source_page_indices,
+                dtype=torch.int64,
+                pin_memory=True,
+            )
+            destination_indices_host = torch.tensor(
+                destination_page_indices,
+                dtype=torch.int64,
+                pin_memory=True,
+            )
+            done_event = torch.cuda.Event()
+            with torch.cuda.stream(stream):
+                try:
+                    source_indices = source_indices_host.to(
+                        destination_device, non_blocking=True
                     )
-                done_event.record(stream)
-            except Exception:
-                with suppress(Exception):
-                    stream.synchronize()
-                raise
+                    destination_indices = destination_indices_host.to(
+                        destination_device, non_blocking=True
+                    )
+                    stream.wait_event(ready_event)
+                    for source, target, item_size in copy_args:
+                        transfer_kv_per_layer_mla(
+                            src=source,
+                            dst=target,
+                            src_indices=source_indices,
+                            dst_indices=destination_indices,
+                            item_size=item_size,
+                        )
+                    done_event.record(stream)
+                except Exception:
+                    with suppress(Exception):
+                        stream.synchronize()
+                    raise
         transfer_size = sum(
             buffer.bytes_per_page * len(source_page_indices)
             for buffer in destination.buffers
@@ -1521,6 +1556,8 @@ class CudaIpcRelay(Relay):
             held_references=(
                 ready_event,
                 source_buffers,
+                source_indices_host,
+                destination_indices_host,
                 source_indices,
                 destination_indices,
             ),
@@ -1541,6 +1578,7 @@ class CudaIpcRelay(Relay):
         self.kv_pool_storage_handles.clear()
         self.kv_pool_registration_ids.clear()
         self.kv_pools.clear()
+        self.kv_copy_stream = None
         self.pool_storage_handles.clear()
         self.pool_tensor = None
         self.allocator = None
