@@ -66,12 +66,12 @@ private final class FakeLingerClock: @unchecked Sendable {
 }
 
 final class BluetoothWarmHoldTests: XCTestCase {
-    private let pods = StereoHFPDevice(inputID: 123, outputID: 102, uid: "40-B3-FA-73-DB-5F:input")
+    private let pods = StereoHFPDevice(inputID: 123, outputID: 102, uid: "AirPodsPro:input")
 
     func testPairedBluetoothOutputUID() {
-        XCTAssertEqual(pairedBluetoothOutputUID(for: "40-B3-FA-73-DB-5F:input"), "40-B3-FA-73-DB-5F:output")
+        XCTAssertEqual(pairedBluetoothOutputUID(for: "AirPodsPro:input"), "AirPodsPro:output")
         XCTAssertNil(pairedBluetoothOutputUID(for: "BuiltInMicrophoneDevice"))
-        XCTAssertNil(pairedBluetoothOutputUID(for: "40-B3-FA-73-DB-5F:output"))
+        XCTAssertNil(pairedBluetoothOutputUID(for: "AirPodsPro:output"))
     }
 
     func testNonStereoHFPDeviceSkipsHoldAndReleasesPrevious() {
