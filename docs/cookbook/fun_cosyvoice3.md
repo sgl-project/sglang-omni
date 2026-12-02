@@ -384,7 +384,7 @@ This result is only demonstrative, since we have further optimization after the 
 
 ### Speculative Decoding
 
-On one CUDA GPU, Fun-CosyVoice3 serves with its DSpark draft [`wilsonzheng0327/Fun-CosyVoice3-0.5B-2512-dspark`](https://huggingface.co/wilsonzheng0327/Fun-CosyVoice3-0.5B-2512-dspark) (Apache-2.0) by default, at the revision `sglang_omni/speculative/draft_registry.py` pins. This holds when the model path that launches, from `--model-path` or a config file, is `FunAudioLLM/Fun-CosyVoice3-0.5B-2512`, with or without an `@<revision>` pin, or a Hugging Face cache snapshot of it. Apple Silicon, Ascend NPUs and other platforms serve without the draft, and so does a copy outside the Hugging Face cache. To serve without the draft, add `--tts_engine.engine.disable_speculative_decoding true`:
+On one CUDA GPU or Intel XPU card, Fun-CosyVoice3 serves with its DSpark draft [`wilsonzheng0327/Fun-CosyVoice3-0.5B-2512-dspark`](https://huggingface.co/wilsonzheng0327/Fun-CosyVoice3-0.5B-2512-dspark) (Apache-2.0) by default, at the revision `sglang_omni/speculative/draft_registry.py` pins. This holds when the model path that launches, from `--model-path` or a config file, is `FunAudioLLM/Fun-CosyVoice3-0.5B-2512`, with or without an `@<revision>` pin, or a Hugging Face cache snapshot of it. Apple Silicon, Ascend NPUs and other platforms serve without the draft, and so does a copy outside the Hugging Face cache. To serve without the draft, add `--tts_engine.engine.disable_speculative_decoding true`:
 
 ```bash
 sgl-omni serve \
