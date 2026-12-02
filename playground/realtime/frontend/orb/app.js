@@ -377,6 +377,7 @@ function pcm16ToFloat(bytes, sourceRate, targetRate) {
 function sessionListeners(activeSession) {
   let boundPlaybackNode = null;
   let lastResponseId = null;
+  let skippedMs = 0;
   return {
     state: (state) => {
       if (state !== "ready") stopCamera();
@@ -394,7 +395,8 @@ function sessionListeners(activeSession) {
         const generation = ++playbackGeneration;
         node.port.onmessage = ({ data }) => {
           if (session !== activeSession || playbackNode !== node || data.type !== "status" || data.generation !== generation) return;
-          const { droppedMs, rate, queueMs, targetMs, playedMs, buffering, underruns, outputRms, responseOpen } = data;
+          const { droppedMs, rate, queueMs, targetMs, playedMs, pushedMs, buffering, underruns, outputRms, responseOpen } = data;
+          skeleton.voiceAt(skippedMs + pushedMs - queueMs, !buffering);
           activeSession.record("local", { type: "playback.status", generation, droppedMs, rate, queueMs, targetMs, playedMs, buffering, underruns, outputRms, responseOpen });
         };
         node.port.postMessage({ type: "reset", generation });
@@ -409,7 +411,10 @@ function sessionListeners(activeSession) {
       const samples = pcm16ToFloat(bytes, activeSession.outputRate, playbackContext.sampleRate);
       if (mutedResponse) {
         // Note (ruoyu): A new response id is no proof of a new answer, a stopped model can continue the old one under it; only the user's next utterance lifts the mute, the server's speech_started where it has turn detection, the microphone's own level on a native model.
-        if (!spokeSinceMute(activeSession)) return;
+        if (!spokeSinceMute(activeSession)) {
+          skippedMs += (samples.length / playbackContext.sampleRate) * 1000;
+          return;
+        }
         mutedResponse = false;
       }
       playbackNode.port.postMessage({ type: "push", samples, responseId }, [samples.buffer]);

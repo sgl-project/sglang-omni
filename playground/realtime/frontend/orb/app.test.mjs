@@ -19,7 +19,7 @@ function createApp({ actualSampleRate, loadModule = async () => {}, sessionOptio
     DuplexSession,
     registerPluginRenderer,
     SMPLX_MOTION: "smplx_motion",
-    SkeletonView: class { push() {} draw() {} reset() {} },
+    SkeletonView: class { push() {} draw() {} reset() {} voiceAt(mediaMs, playing) { this.voice = [mediaMs, playing]; } },
     window: { DEMO_WS_URL: "ws://localhost/v1/realtime", addEventListener() {} },
     location: { search: "" },
     URLSearchParams,
@@ -526,4 +526,23 @@ test("a stop's mute does not carry into the next session", async () => {
   const playback = app.nodes[0];
   assert.equal(playback.messages.filter((message) => message.type === "push").length, 2);
   assert.notEqual(app.run("mood(0, 0, performance.now()).line"), "Muted until you speak");
+});
+
+test("the skeleton follows the voice the playback has reached, and holds while it stalls", async () => {
+  const app = createApp();
+  await app.connect();
+  const socket = app.sockets.at(-1);
+  socket.open();
+  grant(socket, 80);
+  await app.settled();
+  const node = app.nodes[0];
+  socket.receive({ type: "response.output_audio.delta", response_id: "reply", delta: Buffer.alloc(48000).toString("base64") });
+  await app.settled();
+  node.render(12000);
+  const [mediaMs, playing] = app.run("skeleton.voice");
+  const { playedMs } = app.session.trace.findLast((row) => row.event.type === "playback.status").event;
+  assert.ok(playing);
+  assert.ok(Math.abs(mediaMs - playedMs) < 20);
+  node.render(24000);
+  assert.deepEqual([...app.run("skeleton.voice")], [1000, false]);
 });

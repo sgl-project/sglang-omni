@@ -42,26 +42,53 @@ test("a bent elbow swings the wrist about the elbow and leaves the shoulder chai
   assert.ok(Math.abs(swung[0] + forearm[1]) < 1e-6 && Math.abs(swung[1] - forearm[0]) < 1e-6);
 });
 
-test("frames play on the chunks' media clock from the first chunk's arrival", () => {
+function chunk(tStartMs, roots) {
+  return { format: "smplx_motion", t_start_ms: tStartMs, duration_ms: 40 * roots.length, payload_b64: payload(roots.map((y) => restFrame([0, y, 0]))) };
+}
+
+test("frames wait for the voice and then play on its media clock, not from their arrival", () => {
   let nowMs = 1000;
   const view = new SkeletonView(null, { now: () => nowMs });
-  view.push({ format: "smplx_motion", t_start_ms: 0, duration_ms: 80, payload_b64: payload([restFrame([0, 1, 0]), restFrame([0, 2, 0])]) });
-  view.push({ format: "smplx_motion", t_start_ms: 80, duration_ms: 80, payload_b64: payload([restFrame([0, 3, 0]), restFrame([0, 4, 0])]) });
+  view.push(chunk(0, [1, 2]));
+  view.push(chunk(80, [3, 4]));
+  assert.equal(view.due(), null);
+  nowMs = 1400;
+  view.voiceAt(0, true);
   assert.equal(view.due()[266], 1);
-  nowMs = 1085;
+  nowMs = 1485;
   assert.equal(view.due()[266], 3);
   assert.equal(view.due(), null);
   assert.equal(view.queue.length, 1);
 });
 
-test("a new session's frames play from their own arrival, not the last session's clock", () => {
+test("while the voice stalls the motion holds, and frames that arrive late show the frame the voice has reached", () => {
+  let nowMs = 0;
+  const view = new SkeletonView(null, { now: () => nowMs });
+  view.push(chunk(0, [1, 2]));
+  view.voiceAt(0, true);
+  assert.equal(view.due()[266], 1);
+  nowMs = 50;
+  view.voiceAt(50, false);
+  assert.equal(view.due()[266], 2);
+  nowMs = 1000;
+  view.push(chunk(80, [3, 4, 5, 6]));
+  assert.equal(view.due(), null);
+  view.voiceAt(160, true);
+  assert.equal(view.due()[266], 5);
+  nowMs = 1040;
+  assert.equal(view.due()[266], 6);
+});
+
+test("a new session's frames wait for its own voice, not the last session's clock", () => {
   let nowMs = 1000;
   const view = new SkeletonView(null, { now: () => nowMs });
-  view.push({ format: "smplx_motion", t_start_ms: 0, duration_ms: 80, payload_b64: payload([restFrame([0, 1, 0]), restFrame([0, 2, 0])]) });
-  view.push({ format: "smplx_motion", t_start_ms: 80, duration_ms: 80, payload_b64: payload([restFrame([0, 3, 0]), restFrame([0, 4, 0])]) });
+  view.push(chunk(0, [1, 2]));
+  view.voiceAt(0, true);
   nowMs = 5000;
   view.reset();
-  view.push({ format: "smplx_motion", t_start_ms: 0, duration_ms: 80, payload_b64: payload([restFrame([0, 5, 0]), restFrame([0, 6, 0])]) });
+  view.push(chunk(0, [5, 6]));
+  assert.equal(view.due(), null);
+  view.voiceAt(0, true);
   assert.equal(view.due()[266], 5);
   nowMs = 5045;
   assert.equal(view.due()[266], 6);

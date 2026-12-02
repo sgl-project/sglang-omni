@@ -100,19 +100,27 @@ export class SkeletonView {
 
   reset() {
     this.queue = [];
-    this.originMs = null;
+    this.voiceMs = null;
+    this.voiceAtMs = 0;
+    this.voicePlaying = false;
   }
 
   push(event) {
-    if (this.originMs === null) this.originMs = this.now() - event.t_start_ms;
     decodeFrames(event.payload_b64).forEach((frame, index) => {
       this.queue.push({ mediaMs: event.t_start_ms + (index * 1000) / MOTION_FPS, frame });
     });
   }
 
+  // Note (Junnan Li): Motion shares the voice's timeline, so it follows where playback is rather than when chunks arrive, which runs ahead of the jitter buffer and through its stalls.
+  voiceAt(mediaMs, playing) {
+    this.voiceMs = mediaMs;
+    this.voiceAtMs = this.now();
+    this.voicePlaying = playing;
+  }
+
   due() {
-    if (this.originMs === null) return null;
-    const mediaMs = this.now() - this.originMs;
+    if (this.voiceMs === null) return null;
+    const mediaMs = this.voiceMs + (this.voicePlaying ? this.now() - this.voiceAtMs : 0);
     let frame = null;
     while (this.queue.length && this.queue[0].mediaMs <= mediaMs) frame = this.queue.shift().frame;
     return frame;
