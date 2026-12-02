@@ -19,11 +19,11 @@ Send one audio file to `POST /v1/audio/transcriptions`. The examples below use `
 
 On one Ascend NPU, install the stack from [Ascend NPU installation](../other_platforms/installation_npu.md) and start the pipeline with the same command. SGLang selects the Ascend attention and PyTorch sampling backends, so the Whisper encoder, decode, and prefill run on the device and the decode graph is captured.
 
-The pipeline exports PER_STREAM_QUEUE=1 before the thinker process starts, because the shared Host task queue lets a decode-graph replay overlap the graph update that rebinds the KV lengths and the scheduler deadlocks. Keep that value: startup rejects any NPU decode graph without it, and also rejects TASK_QUEUE_ENABLE other than unset or 1 and launch blocking on. torch.compile stays off because the fused QKV path queries the triton driver while dynamo traces the decoder, which aborts decode graph capture. To serve without decode graphs, pass --thinker.engine.disable_cuda_graph true.
+The pipeline defaults `PER_STREAM_QUEUE` to `1` for the thinker process when the environment does not already set it, because the shared Host task queue lets a decode-graph replay overlap the graph update that rebinds the KV lengths and the scheduler deadlocks. An explicit environment value wins. Keep the default: startup rejects any NPU decode or prefill graph without it, and also rejects `TASK_QUEUE_ENABLE` other than unset or `1` and launch blocking on. `torch.compile` stays off because the fused QKV path queries the triton driver while dynamo traces the decoder, which aborts decode graph capture. To serve without graphs, pass `--thinker.engine.disable_cuda_graph true`.
 
 The DSpark draft stays off on NPU, so transcription decodes with the target model only.
 
-The tuned recipe is `examples/configs/ming3_asr_npu.yaml`. It pins the Ascend attention and PyTorch sampling backends, keeps torch.compile off, and leaves the decode graph enabled.
+The tuned recipe is `examples/configs/ming3_asr_npu.yaml`. It pins the Ascend attention and PyTorch sampling backends, keeps `torch.compile` off, and leaves the decode graph enabled.
 
 ```bash
 sgl-omni serve --config examples/configs/ming3_asr_npu.yaml --port 8000

@@ -2,6 +2,7 @@
 """Pipeline registration and backbone configuration contracts."""
 
 import json
+import logging
 from collections.abc import Iterable
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -575,17 +576,34 @@ def test_per_stream_queue_env_default_is_npu_only(
 
 
 @pytest.mark.usefixtures("mock_thinker_runtime")
-@pytest.mark.parametrize("decode_graph_enabled", [True, False])
+@pytest.mark.parametrize(
+    ("decode_graph_enabled", "prefill_graph_enabled", "validates"),
+    [
+        (True, False, True),
+        (False, True, True),
+        (True, True, True),
+        (False, False, False),
+    ],
+)
 def test_thinker_npu_turns_compile_off_and_checks_graph_environment(
-    monkeypatch: pytest.MonkeyPatch, decode_graph_enabled: bool
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    decode_graph_enabled: bool,
+    prefill_graph_enabled: bool,
+    validates: bool,
 ) -> None:
     """Compile aborts NPU graph capture, and graph replay needs the queue mode."""
     validator = MagicMock()
     monkeypatch.setattr(stages, "validate_npu_graph_environment", validator)
     monkeypatch.setattr(stages.current_platform, "is_npu", lambda: True)
-    backend = (
+    decode_backend = (
         stages.CudaGraphBackend.FULL
         if decode_graph_enabled
+        else stages.CudaGraphBackend.DISABLED
+    )
+    prefill_backend = (
+        stages.CudaGraphBackend.FULL
+        if prefill_graph_enabled
         else stages.CudaGraphBackend.DISABLED
     )
     monkeypatch.setattr(
@@ -593,21 +611,24 @@ def test_thinker_npu_turns_compile_off_and_checks_graph_environment(
         "resolved_view",
         lambda server_args: SimpleNamespace(
             cuda_graph_config=SimpleNamespace(
-                decode=SimpleNamespace(backend=backend),
+                decode=SimpleNamespace(backend=decode_backend),
+                prefill=SimpleNamespace(backend=prefill_backend),
             )
         ),
     )
     pipeline = Ming3ASRPipelineConfig(model_path="target-checkpoint")
     arguments = resolve_stage_factory_args(pipeline.stage_named("thinker"), pipeline)
-    arguments.update(device="cpu")
+    arguments.update(device="cpu", server_args_overrides={"enable_torch_compile": True})
 
-    create_thinker_executor(**arguments)
+    with caplog.at_level(logging.WARNING):
+        create_thinker_executor(**arguments)
 
     assert (
         stages.build_sglang_server_args.call_args.kwargs["enable_torch_compile"]
         is False
     )
-    if decode_graph_enabled:
+    assert "torch.compile" in caplog.text
+    if validates:
         validator.assert_called_once_with("Ming 3 ASR")
     else:
         validator.assert_not_called()

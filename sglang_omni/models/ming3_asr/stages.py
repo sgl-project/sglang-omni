@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from contextlib import ExitStack
 from pathlib import Path
 from typing import ClassVar
@@ -52,6 +53,8 @@ from sglang_omni.scheduling.sglang_backend.server_args_builder import (
 from sglang_omni.scheduling.simple_scheduler import SimpleScheduler
 from sglang_omni.speculative.dspark_checkpoint import materialize_draft_checkpoint
 from sglang_omni.utils.device import resolve_concrete_device
+
+logger = logging.getLogger(__name__)
 
 
 class Ming3ASRConfig(Ming3AudioConfig):
@@ -123,8 +126,13 @@ def create_thinker_executor(
         pass
     overrides = dict(server_args_overrides or {})
     if current_platform.is_npu():
-        # torch.compile queries the triton driver while dynamo traces the
-        # fused QKV path, which aborts decode graph capture on NPU.
+        if overrides.get("enable_torch_compile") is True:
+            logger.warning(
+                "Ming 3 ASR: torch.compile is disabled on NPU because the fused "
+                "QKV path aborts decode graph capture"
+            )
+        else:
+            pass
         overrides["enable_torch_compile"] = False
     else:
         pass
@@ -230,12 +238,15 @@ def create_thinker_executor(
         server_args = build_sglang_server_args(
             model_path, context_length=max_seq_len, **overrides
         )
-        if (
-            current_platform.is_npu()
-            and resolved_view(server_args).cuda_graph_config.decode.backend
-            != CudaGraphBackend.DISABLED
-        ):
-            validate_npu_graph_environment("Ming 3 ASR")
+        if current_platform.is_npu():
+            graph_config = resolved_view(server_args).cuda_graph_config
+            if (
+                graph_config.decode.backend != CudaGraphBackend.DISABLED
+                or graph_config.prefill.backend != CudaGraphBackend.DISABLED
+            ):
+                validate_npu_graph_environment("Ming 3 ASR")
+            else:
+                pass
         else:
             pass
         worker, tree_cache, request_pool, token_pool, model_config = (
