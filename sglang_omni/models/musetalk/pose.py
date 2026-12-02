@@ -15,6 +15,7 @@ from torch import nn
 from sglang_omni.models.musetalk.image_ops import affine_transform, warp_affine
 
 DWPOSE_REPO = "yzd-v/DWPose"
+DWPOSE_REVISION = "1a7144101628d69ee7a3768d1ee3a094070dc388"
 DWPOSE_FILE = "dw-ll_ucoco_384.pth"
 INPUT_SIZE = (288, 384)
 SIMCC_SPLIT_RATIO = 2.0
@@ -253,7 +254,9 @@ class FaceLandmarker:
         self.device = device
         self.net = PoseEstimator()
         self.net.load_state_dict(
-            load_dwpose_state_dict(hf_hub_download(DWPOSE_REPO, DWPOSE_FILE))
+            load_dwpose_state_dict(
+                hf_hub_download(DWPOSE_REPO, DWPOSE_FILE, revision=DWPOSE_REVISION)
+            )
         )
         self.net.to(device).eval()
         self.mean = torch.tensor(PIXEL_MEAN, device=device).view(-1, 1, 1)
