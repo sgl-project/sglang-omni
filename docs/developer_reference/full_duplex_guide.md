@@ -1756,7 +1756,7 @@ CUDA_VISIBLE_DEVICES=1 python examples/speech_avatar_workers/musetalk_worker.py 
   --repo /path/to/MuseTalk --avatar-dir /path/to/prepared/avatar --port 8032
 ```
 
-To verify, run `python -m benchmarks.eval.speech_avatar_e2e` against a running profile for one conversation over `/v1/realtime` or `/v1/session`; it checks the frames' size, that each reply's frames cover its audio, that the stamps join, and with `--barge-in-s` that an interrupted reply's frames stop within two chunks. The cascade playground draws the frames in place of the orb.
+The cascade playground draws the frames in place of the orb.
 
 (compatibility-and-constraints)=
 
