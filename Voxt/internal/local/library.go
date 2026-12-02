@@ -125,6 +125,9 @@ func (l *Library) LLM(ctx context.Context, id string) (Chat, Model, error) {
 
 // claim makes sure VoxtNew claims model id (and the VAD a speech model
 // uses) before it opens; a failure is only logged: the session goes on.
+// A speech model that is here without its VAD (brought from the previous
+// Voxt, whose folders have none) starts the VAD's download: this session
+// runs without it, the next ones with it.
 func (l *Library) claim(ctx context.Context, id string) {
 	ids := []string{id}
 	if m, ok := models.Lookup(id); ok {
@@ -133,6 +136,11 @@ func (l *Library) claim(ctx context.Context, id string) {
 	for _, x := range ids {
 		if err := l.models.EnsureClaimed(ctx, x); err != nil {
 			log.Printf("local: claim %s: %v", x, err)
+		}
+		if need, _ := models.Lookup(x); need.Kind == models.VAD && !l.models.Status(x).OnDisk {
+			if err := l.models.Download(x); err != nil {
+				log.Printf("local: download %s, which %s uses: %v", x, id, err)
+			}
 		}
 	}
 }
