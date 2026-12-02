@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import importlib
+
 import torch
 from sglang.srt.arg_groups.model_override_base import (
     attention_backends_of,
@@ -15,14 +17,11 @@ from sglang.srt.model_executor.cuda_graph_config import Backend as CudaGraphBack
 from sglang.srt.server_args import ServerArgs
 from sglang.srt.utils.hf_transformers_utils import get_tokenizer
 
-from sglang_omni.models.llada2_uni.cfg_attention_backend import (
-    CFG_ATTENTION_BACKEND,
-    register_llada2_cfg_flashinfer_backend,
-)
 from sglang_omni.models.llada2_uni.cfg_attention_backend_cpu import (
     CFG_CPU_ATTENTION_BACKEND,
     register_llada2_cfg_torch_native_backend,
 )
+from sglang_omni.models.llada2_uni.config import CFG_ATTENTION_BACKEND
 from sglang_omni.models.llada2_uni.low_confidence_cfg import LowConfidenceCFG
 from sglang_omni.models.llada2_uni.offload_scheduler import SerialOffloadDllmScheduler
 from sglang_omni.models.llada2_uni.request_builders import (
@@ -33,14 +32,20 @@ from sglang_omni.scheduling.dllm_scheduler import DllmScheduler
 from sglang_omni.vendor.sglang.server_args import override_server_args
 
 
-def register_llada2_uni_cfg() -> None:
+def register_llada2_uni_cfg(device_type: str) -> None:
     """Call before build_server_args for the omni LowConfidenceCFG variant.
 
     The text-only LowConfidence variant does not need this registration.
     """
     algo_name_to_cls["LowConfidenceCFG"] = LowConfidenceCFG
-    register_llada2_cfg_flashinfer_backend()
     register_llada2_cfg_torch_native_backend()
+    if device_type != "cpu":
+        flashinfer_backend = importlib.import_module(
+            "sglang_omni.models.llada2_uni.cfg_attention_backend"
+        )
+        flashinfer_backend.register_llada2_cfg_flashinfer_backend()
+    else:
+        pass
 
 
 def validate_cfg(server_args: ServerArgs) -> None:
@@ -49,7 +54,7 @@ def validate_cfg(server_args: ServerArgs) -> None:
         return
     else:
         pass
-    register_llada2_uni_cfg()
+    register_llada2_uni_cfg(cfg.device)
     if any(
         backend not in (CFG_ATTENTION_BACKEND, CFG_CPU_ATTENTION_BACKEND)
         for backend in attention_backends_of(cfg)

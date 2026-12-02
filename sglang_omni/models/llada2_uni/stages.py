@@ -18,7 +18,6 @@ from sglang_omni.models.llada2_uni.bootstrap import (
     create_dllm_thinker_scheduler,
     register_llada2_uni_cfg,
 )
-from sglang_omni.models.llada2_uni.cfg_attention_backend import CFG_ATTENTION_BACKEND
 from sglang_omni.models.llada2_uni.cfg_attention_backend_cpu import (
     CFG_CPU_ATTENTION_BACKEND,
 )
@@ -33,7 +32,11 @@ from sglang_omni.models.llada2_uni.components.image_decoder import (
 )
 from sglang_omni.models.llada2_uni.components.image_encoder import LLaDA2ImageEncoder
 from sglang_omni.models.llada2_uni.components.preprocessor import LLaDA2Preprocessor
-from sglang_omni.models.llada2_uni.config import IMAGE_STAGE, THINKER_STAGE
+from sglang_omni.models.llada2_uni.config import (
+    CFG_ATTENTION_BACKEND,
+    IMAGE_STAGE,
+    THINKER_STAGE,
+)
 from sglang_omni.models.llada2_uni.merge import decode_events, extract_image_vq_tokens
 from sglang_omni.models.llada2_uni.payload_types import (
     LLaDA2UniEvent,
@@ -175,7 +178,7 @@ def create_sglang_dllm_thinker_executor_from_config(
         "sampling_backend": "pytorch",
     }
     if dllm_algorithm == "LowConfidenceCFG":
-        register_llada2_uni_cfg()
+        register_llada2_uni_cfg(concrete_device.type)
         overrides["attention_backend"] = (
             CFG_CPU_ATTENTION_BACKEND
             if concrete_device.type == "cpu"

@@ -34,6 +34,7 @@ DECODE_STAGE = "decode"
 IMAGE_DECODE_STAGE = "image_decode"
 
 DEFAULT_THINKER_MAX_NEW_TOKENS = 2048
+CFG_ATTENTION_BACKEND = "llada2_uni_cfg_flashinfer"
 
 
 class LLaDA2OffloadFactoryArgs(FactoryArgs):

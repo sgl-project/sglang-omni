@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """Thinker TP factory configuration with CFG safeguards."""
 
+import os
+import subprocess
+import sys
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -8,10 +11,10 @@ import pytest
 
 from sglang_omni import platforms
 from sglang_omni.models.llada2_uni import stages
-from sglang_omni.models.llada2_uni.cfg_attention_backend import CFG_ATTENTION_BACKEND
 from sglang_omni.models.llada2_uni.cfg_attention_backend_cpu import (
     CFG_CPU_ATTENTION_BACKEND,
 )
+from sglang_omni.models.llada2_uni.config import CFG_ATTENTION_BACKEND
 
 
 @pytest.mark.parametrize("tp_size,tp_rank", [(1, 0), (2, 0), (2, 1)])
@@ -95,3 +98,37 @@ def test_cfg_thinker_selects_cpu_attention_backend(
         "sglang_omni.llada2_uni.cfg_attention",
         attention_backend=CFG_CPU_ATTENTION_BACKEND,
     )
+
+
+def test_cpu_cfg_starts_without_flashinfer() -> None:
+    script = """
+import sys
+from types import SimpleNamespace
+sys.modules["flashinfer"] = None
+from sglang.srt.layers.attention.attention_registry import ATTENTION_BACKENDS
+from sglang.srt.model_executor.cuda_graph_config import Backend
+from sglang_omni.models.llada2_uni import stages
+from sglang_omni.models.llada2_uni.bootstrap import validate_cfg
+from sglang_omni.models.llada2_uni.cfg_attention_backend_cpu import CFG_CPU_ATTENTION_BACKEND
+
+stages.register_llada2_uni_cfg("cpu")
+assert CFG_CPU_ATTENTION_BACKEND in ATTENTION_BACKENDS
+validate_cfg(SimpleNamespace(
+    device="cpu",
+    dllm_algorithm="LowConfidenceCFG",
+    attention_backend=CFG_CPU_ATTENTION_BACKEND,
+    prefill_attention_backend=None,
+    decode_attention_backend=None,
+    dllm_fdfo=False,
+    cuda_graph_config=SimpleNamespace(decode=SimpleNamespace(backend=Backend.DISABLED)),
+    _resolved_overrides=[],
+))
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        env={**os.environ, "SGLANG_USE_CPU_ENGINE": "1"},
+    )
+    assert result.returncode == 0, result.stderr

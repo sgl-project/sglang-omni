@@ -3,22 +3,16 @@
 
 from __future__ import annotations
 
+import importlib.util
 from array import array
 from types import SimpleNamespace as NS
 from unittest.mock import create_autospec
 
 import pytest
 import torch
-from flashinfer.prefill import (
-    BatchPrefillWithPagedKVCacheWrapper,
-    BatchPrefillWithRaggedKVCacheWrapper,
-)
 from sglang.srt.dllm.config import DllmConfig
 from sglang.srt.dllm.mixin.req import DllmReqPhase
-from sglang.srt.layers.attention.flashinfer_backend import (
-    FlashInferIndicesUpdaterPrefill,
-    PrefillMetadata,
-)
+from sglang.srt.layers.attention.attention_registry import ATTENTION_BACKENDS
 from sglang.srt.layers.radix_attention import AttentionType, RadixAttention
 from sglang.srt.mem_cache.allocator import TokenToKVPoolAllocator
 from sglang.srt.mem_cache.kv_index_translator import KVIndexTranslator
@@ -30,15 +24,33 @@ from sglang.srt.model_executor.runner.decode_cuda_graph_runner import (
 )
 from sglang.srt.sampling.sampling_params import SamplingParams
 
-import sglang_omni.models.llada2_uni.cfg_attention_backend as cfg_attention_backend
 from sglang_omni.model_runner.sglang_model_runner import CFGCudaGraphRunner
-from sglang_omni.models.llada2_uni.bootstrap import validate_cfg
+from sglang_omni.models.llada2_uni.bootstrap import (
+    register_llada2_uni_cfg,
+    validate_cfg,
+)
 from sglang_omni.models.llada2_uni.cfg_attention_backend_cpu import (
+    CFG_CPU_ATTENTION_BACKEND,
     LLaDA2CFGTorchNativeAttnBackend,
 )
 from sglang_omni.models.llada2_uni.low_confidence_cfg import LowConfidenceCFG
 from sglang_omni.models.llada2_uni.request_builders import LLaDA2UniRequest
 from sglang_omni.scheduling.dllm_scheduler import DllmForwardBatch, DllmScheduler
+
+FLASHINFER_INSTALLED = importlib.util.find_spec("flashinfer") is not None
+if FLASHINFER_INSTALLED:
+    from flashinfer.prefill import (
+        BatchPrefillWithPagedKVCacheWrapper,
+        BatchPrefillWithRaggedKVCacheWrapper,
+    )
+    from sglang.srt.layers.attention.flashinfer_backend import (
+        FlashInferIndicesUpdaterPrefill,
+        PrefillMetadata,
+    )
+
+    import sglang_omni.models.llada2_uni.cfg_attention_backend as cfg_attention_backend
+else:
+    pass
 
 
 class RaggedWrapperStub:
@@ -53,7 +65,15 @@ class RaggedWrapperStub:
         self.plan = (args, kwargs)
 
 
+@pytest.mark.skipif(not FLASHINFER_INSTALLED, reason="FlashInfer is not installed")
+def test_cfg_registers_flashinfer_for_cuda() -> None:
+    register_llada2_uni_cfg("cuda")
+    assert cfg_attention_backend.CFG_ATTENTION_BACKEND in ATTENTION_BACKENDS
+    assert CFG_CPU_ATTENTION_BACKEND in ATTENTION_BACKENDS
+
+
 @pytest.mark.parametrize("paged_only", [False, True])
+@pytest.mark.skipif(not FLASHINFER_INSTALLED, reason="FlashInfer is not installed")
 @pytest.mark.parametrize(
     "decode_backend", [CudaGraphBackend.DISABLED, CudaGraphBackend.FULL]
 )
@@ -63,6 +83,7 @@ def test_cfg_rejects_paged_only_with_resolved_decode_graphs(
     monkeypatch.setenv("SGLANG_FLASHINFER_USE_PAGED", "1" if paged_only else "0")
     server_args = NS(
         dllm_algorithm="LowConfidenceCFG",
+        device="cuda",
         attention_backend=cfg_attention_backend.CFG_ATTENTION_BACKEND,
         prefill_attention_backend=None,
         decode_attention_backend=None,
@@ -287,6 +308,7 @@ def test_scheduler_applies_left_padding_metadata() -> None:
     assert forward_batch.positions[4:].tolist() == [0, 0, 0, 1]
 
 
+@pytest.mark.skipif(not FLASHINFER_INSTALLED, reason="FlashInfer is not installed")
 def test_attention_masks_local_and_cached_padding() -> None:
     backend = object.__new__(cfg_attention_backend.LLaDA2CFGFlashInferAttnBackend)
     backend.cfg_prefill_wrapper_ragged = RaggedWrapperStub()
@@ -494,6 +516,7 @@ def test_cpu_attention_preserves_causal_non_dllm_extend(
 
 @pytest.mark.accelerator
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="FlashInfer requires CUDA")
+@pytest.mark.skipif(not FLASHINFER_INSTALLED, reason="FlashInfer is not installed")
 @pytest.mark.parametrize("initial_prefix", [0, 4])
 def test_attention_matches_dense_across_padding_boundary(initial_prefix: int) -> None:
     device, dtype = "cuda", torch.bfloat16
@@ -573,6 +596,7 @@ def test_attention_matches_dense_across_padding_boundary(initial_prefix: int) ->
 
 @pytest.mark.accelerator
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="FlashInfer requires CUDA")
+@pytest.mark.skipif(not FLASHINFER_INSTALLED, reason="FlashInfer is not installed")
 def test_cfg_graph_replay_matches_eager_across_requests() -> None:
     """Replay must refresh cached padding and KV indices for three CFG rows padded to four."""
     device, dtype = "cuda", torch.bfloat16
@@ -692,6 +716,7 @@ def test_cfg_graph_replay_matches_eager_across_requests() -> None:
 
 
 @pytest.mark.parametrize("cached", [False, True])
+@pytest.mark.skipif(not FLASHINFER_INSTALLED, reason="FlashInfer is not installed")
 def test_attention_writes_kv_for_masked_extend(
     monkeypatch: pytest.MonkeyPatch, cached: bool
 ) -> None:
