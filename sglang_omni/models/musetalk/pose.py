@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # CSPNeXt, RTMCCHead and the top-down SimCC inference recipe adapted from open-mmlab/mmdetection 3.1 and mmpose 1.1 (Apache-2.0),
 # for the DWPose RTMPose-l 384x288 whole-body checkpoint (yzd-v/DWPose, Apache-2.0) that TMElyralab/MuseTalk runs.
-"""The DWPose face landmarks MuseTalk's avatar preparation takes the face box from."""
 
 from __future__ import annotations
 

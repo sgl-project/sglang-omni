@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0 AND MIT
 # BiSeNet adapted from zllrunning/face-parsing.PyTorch, Copyright (c) 2019 zll, and the blend mask recipe from
 # TMElyralab/MuseTalk, Copyright (c) 2024 Tencent Music Entertainment Group. See LICENSE for the upstream MIT notices.
-"""BiSeNet face parsing and the blend mask MuseTalk's avatar preparation derives from it."""
 
 from __future__ import annotations
 

@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
 # Integer arithmetic of OpenCV 4.9 (Apache-2.0) warpAffine, resize and GaussianBlur on uint8 images.
-"""The OpenCV image operations MuseTalk's avatar preparation runs, in NumPy, with OpenCV's rounding."""
 
 from __future__ import annotations
 

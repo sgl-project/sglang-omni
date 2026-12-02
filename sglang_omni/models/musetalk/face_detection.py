@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0 AND BSD-3-Clause
 # S3FD network and decoding adapted from 1adrianb/face-alignment, Copyright (c) 2017 Adrian Bulat, as vendored by TMElyralab/MuseTalk.
 # See LICENSE for the upstream BSD 3-Clause notice.
-"""S3FD, the face detector MuseTalk's avatar preparation takes its fallback face box from."""
 
 from __future__ import annotations
 
