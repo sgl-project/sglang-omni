@@ -17,8 +17,11 @@ from transformers import WhisperFeatureExtractor, WhisperModel
 from sglang_omni.models.musetalk.node import FPS, LOOKAHEAD_FRAMES
 
 MUSETALK_REPO = "TMElyralab/MuseTalk"
+MUSETALK_REVISION = "c9ac4cdcedcae22c186fbbf67261961e246c4760"
 VAE_REPO = "stabilityai/sd-vae-ft-mse"
+VAE_REVISION = "31f26fdeee1355a5c34592e401dd41e45d25a493"
 WHISPER_REPO = "openai/whisper-tiny"
+WHISPER_REVISION = "169d4a4341b33bc18d8881c4b69c2e104e1cc0af"
 SAMPLE_RATE_HZ = 16000
 FEATURES_PER_FRAME = 50 // FPS
 AUDIO_DIM = 384
@@ -57,29 +60,37 @@ class MuseTalkModel:
     ) -> None:
         self.device = device
         self.dtype = dtype
-        self.feature_extractor = WhisperFeatureExtractor.from_pretrained(WHISPER_REPO)
+        self.feature_extractor = WhisperFeatureExtractor.from_pretrained(
+            WHISPER_REPO, revision=WHISPER_REVISION
+        )
         self.whisper = (
-            WhisperModel.from_pretrained(WHISPER_REPO)
+            WhisperModel.from_pretrained(WHISPER_REPO, revision=WHISPER_REVISION)
             .encoder.to(device=device, dtype=dtype)
             .eval()
         )
         config = json.loads(
             Path(
-                hf_hub_download(MUSETALK_REPO, "musetalkV15/musetalk.json")
+                hf_hub_download(
+                    MUSETALK_REPO,
+                    "musetalkV15/musetalk.json",
+                    revision=MUSETALK_REVISION,
+                )
             ).read_text()
         )
         with torch.device(device):
             self.unet = UNet2DConditionModel(**config)
         self.unet.load_state_dict(
             torch.load(
-                hf_hub_download(MUSETALK_REPO, "musetalkV15/unet.pth"),
+                hf_hub_download(
+                    MUSETALK_REPO, "musetalkV15/unet.pth", revision=MUSETALK_REVISION
+                ),
                 map_location=device,
                 weights_only=True,
             )
         )
         self.unet.to(dtype=dtype).eval()
         self.vae = (
-            AutoencoderKL.from_pretrained(VAE_REPO)
+            AutoencoderKL.from_pretrained(VAE_REPO, revision=VAE_REVISION)
             .to(device=device, dtype=dtype)
             .eval()
         )
@@ -130,6 +141,7 @@ __all__ = [
     "MuseTalkModel",
     "SAMPLE_RATE_HZ",
     "VAE_REPO",
+    "VAE_REVISION",
     "WHISPER_REPO",
     "frame_audio_features",
     "positional_encoding",

@@ -25,7 +25,7 @@ from PIL import Image
 from sglang_omni.models.musetalk.face_detection import FaceDetector
 from sglang_omni.models.musetalk.face_parsing import FaceParser
 from sglang_omni.models.musetalk.image_ops import resize_lanczos4
-from sglang_omni.models.musetalk.model import VAE_REPO
+from sglang_omni.models.musetalk.model import VAE_REPO, VAE_REVISION
 from sglang_omni.models.musetalk.pose import FaceLandmarker
 
 logger = logging.getLogger(__name__)
@@ -78,7 +78,7 @@ class AvatarPreparer:
         self.landmarker = FaceLandmarker(device)
         self.parser = FaceParser(device)
         self.vae = (
-            AutoencoderKL.from_pretrained(VAE_REPO)
+            AutoencoderKL.from_pretrained(VAE_REPO, revision=VAE_REVISION)
             .to(device=device, dtype=torch.float16)
             .eval()
         )
