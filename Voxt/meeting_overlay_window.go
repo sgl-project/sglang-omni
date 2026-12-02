@@ -16,7 +16,13 @@ type meetingOverlayState struct {
 	meetOvTranslator *i18n.Translator
 	meetOvLocale     string
 	meetOvUI         meetingOverlayLocalUI
-	meetOvResize     cardResize
+	// meetOvPending is the state Pause or Resume asked for, shown at once
+	// ("": none): a pause waits for the tracks' last words, which took
+	// seconds on a busy Mac while the button seemed not to answer.
+	meetOvPending meeting.State
+	// meetOvEndOpen: the window has End's bubble in it (meetingOverlayEndFrame).
+	meetOvEndOpen bool
+	meetOvResize  cardResize
 }
 
 // meetingContentProtectionHook is set in tests to observe SetContentProtection.
@@ -33,7 +39,11 @@ func (a *app) rebuildMeetingOverlay() {
 		a.meetOvTranslator = i18n.NewTranslator(i18n.Locale())
 		a.meetOvLocale = i18n.Locale()
 	}
-	a.meetOvView = buildMeetingOverlayViewState(a.meetOvTranslator, a.meetSnap, a.meetingOverlayCollapsed(), a.prefs.Features.CardSize(meetingCardSize))
+	snap := a.meetSnap
+	if p := a.meetOvPending; p != "" && (snap.State == meeting.StateRecording || snap.State == meeting.StatePaused) {
+		snap.State = p // the press shows before the tracks have stopped or started
+	}
+	a.meetOvView = buildMeetingOverlayViewState(a.meetOvTranslator, snap, a.meetingOverlayCollapsed(), a.prefs.Features.CardSize(meetingCardSize))
 	if frame := a.prefs.Features.CardFrames[meetingCardSize]; frame.W > 0 && frame.H > 0 {
 		minW, minH := meetingCardWindow{a}.minFace()
 		frame.W, frame.H = fitFace(frame, minW, minH, a.meetingOverlayArea(), a.prefs.Overlay.Margin)
@@ -44,7 +54,11 @@ func (a *app) rebuildMeetingOverlay() {
 	if a.meetOvResize.edges != 0 {
 		a.meetOvView.Frame = a.meetOvResize.frame
 	}
-	a.meetOvModel = meetingOverlayLayoutModel(a.meetOvView, a.meetOvUI.menu)
+	menu := a.meetOvUI.menu
+	if a.meetOvUI.endAsk {
+		menu = meetingMenuEnd // End's bubble: the window makes room for it
+	}
+	a.meetOvModel = meetingOverlayLayoutModel(a.meetOvView, menu)
 }
 
 func (a *app) meetingOverlayModel() meetingOverlayModel {
@@ -71,7 +85,7 @@ func (a *app) syncMeetingOverlay() {
 		content := meetingOverlayContent(
 			func() meetingOverlayViewState { return a.meetOvView },
 			func() meetingOverlayModel { return a.meetOvModel },
-			a,
+			meetingOverlayAfterFrame{a},
 			&a.meetOvUI,
 			func() meetingOverlayAnimation {
 				return meetingOverlayAnimation{motion: a.overlayMotion(), phase: a.overlayPhase()}
@@ -92,17 +106,31 @@ func (a *app) syncMeetingOverlay() {
 		at = a.meetOvWin.ContentBounds()
 	}
 	area := a.meetingOverlayArea()
-	frame := meetingOverlayFrame(at, area, width, height)
+	// End's bubble opens above the face, over End, the face where it was.
+	frame, below := meetingOverlayEndFrame(at, area, width, height, model.EndAsk, a.meetOvEndOpen, a.meetOvUI.endBelow)
+	a.meetOvUI.endBelow, a.meetOvEndOpen = below, model.EndAsk
 	if a.meetOvResize.edges != 0 {
 		frame = a.meetOvResize.resizedFrame(frame) // on the screen once let go
 	}
 	x, y := frame.X, frame.Y
+	mode, faceHeight := meetingOverlayFace(model)
+	top, bottom := float64(layout.Pad), float64(layout.Pad)
+	if model.EndAsk { // the blur is the face's; the bubble draws its own
+		if a.meetOvUI.endBelow {
+			bottom += meetingOvEndAskH
+		} else {
+			top += meetingOvEndAskH
+		}
+	}
+	blur := mygo.VibrancyStyle{Top: top, Right: layout.Pad, Bottom: bottom, Left: layout.Pad,
+		Radius: float64(faceRadius(a.prefs.Overlay, mode, faceHeight)), Dark: true}
 	if frame != at {
+		// The resize draws the new frame at once: the blur's corners are
+		// the new ones by then, and its insets fit the new size after.
+		a.meetOvWin.SetVibrancyStyle(blur)
 		a.meetOvWin.SetContentBounds(frame)
 	}
-	mode, faceHeight := meetingOverlayFace(model)
-	a.meetOvWin.SetVibrancyStyle(mygo.VibrancyStyle{Top: layout.Pad, Right: layout.Pad, Bottom: layout.Pad, Left: layout.Pad,
-		Radius: float64(faceRadius(a.prefs.Overlay, mode, faceHeight)), Dark: true})
+	a.meetOvWin.SetVibrancyStyle(blur)
 	a.meetOvWin.Invalidate()
 	a.applyMeetingOverlayProtection()
 	if !a.meetOvShown {
@@ -150,12 +178,14 @@ type meetingCardWindow struct{ *app }
 
 func (c meetingCardWindow) resizing() *cardResize { return &c.meetOvResize }
 func (c meetingCardWindow) face() (mygo.Rectangle, int, int) {
-	l := c.meetingOverlayModel().Layout
+	model := c.meetingOverlayModel()
+	l := model.Layout
 	window := mygo.Rectangle{Width: l.Width, Height: l.Height}
 	if c.meetOvWin != nil && c.meetOvShown {
 		window = c.meetOvWin.ContentBounds()
 	}
-	return window, l.Width - 2*layout.Pad, l.Height - 2*layout.Pad
+	_, height := meetingOverlayFace(model)
+	return window, l.Width - 2*layout.Pad, height
 }
 func (meetingCardWindow) minFace() (int, int) {
 	return meetingOvWidths[0], meetingOvChrome + cardResizeBodyMin
@@ -182,6 +212,19 @@ func (a *app) copyLiveMeetingTranscript() {
 	a.meetOvUI.menu = meetingMenuNone
 	a.copyLiveMeetingExport()
 	a.toast(i18n.T("Copied"))
+	a.syncMeetingOverlay()
+}
+
+// requestMeetingFinish asks before the overlay's End ends the meeting.
+func (a *app) requestMeetingFinish() {
+	a.meetOvUI.menu = meetingMenuNone
+	a.meetOvUI.endAsk = true
+	a.syncMeetingOverlay()
+}
+
+// keepMeetingRecording closes End's question: the meeting goes on.
+func (a *app) keepMeetingRecording() {
+	a.meetOvUI.endAsk = false
 	a.syncMeetingOverlay()
 }
 

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
@@ -11,6 +12,7 @@ import (
 	"github.com/hehehai/actnowkit/sounds"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/helpertest"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
@@ -304,5 +306,39 @@ func TestOutputJournalPlace(t *testing.T) {
 	}
 	if outputJournal("", cache) != "" {
 		t.Error("tests keep none")
+	}
+}
+
+// A meeting card must suppress the pill hint, including a card that
+// arrives while output.playing's answer is waiting on the UI queue.
+func TestMeetingsHintWithPendingCard(t *testing.T) {
+	a, fs, _ := newTestApp(t)
+	fs.handlers[proto.MethodOutputPlaying] = func(json.RawMessage) (any, error) {
+		return proto.OutputPlayingResult{Others: true}, nil
+	}
+	a.sess = session.Snapshot{ID: "s1", State: session.Recording, Kind: store.KindTranscribe}
+	a.ask.key = "com.electron.lark"
+	a.meetingsHint(session.Snapshot{}, a.sess)
+	if a.pillNote.text != "" || slices.Contains(fs.methods(), proto.MethodOutputPlaying) {
+		t.Fatal("a pending meeting card did not suppress the hint request")
+	}
+	a.ask.key = ""
+	var queued []func()
+	a.postQueue = func(fn func()) { queued = append(queued, fn) }
+	a.meetingsHint(session.Snapshot{}, a.sess)
+	if len(queued) != 1 {
+		t.Fatalf("output.playing queued %d answers", len(queued))
+	}
+	a.ask.key = "com.electron.lark"
+	queued[0]()
+	if a.pillNote.text != "" {
+		t.Fatal("a late output.playing answer duplicated the meeting card")
+	}
+	a.ask.key = ""
+	queued = nil
+	a.meetingsHint(session.Snapshot{}, a.sess)
+	queued[0]()
+	if a.pillNote.text != meetingsHintText() {
+		t.Fatal("the hint did not return once the card was gone")
 	}
 }
