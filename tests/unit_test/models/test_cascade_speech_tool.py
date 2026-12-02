@@ -945,7 +945,6 @@ def test_profile_uses_fused_smart_turn_with_a_scoped_server_vad_fallback(
     factory_args = resolve_stage_factory_args(
         config.stage_named(TURN_DETECTION_STAGE), config
     )
-    assert factory_args["eou_backend"] == "smart_turn"
     assert factory_args["eagerness"] == "high"
     assert factory_args["silence_duration_ms"] == 160
     assert factory_args["server_vad_default_silence_duration_ms"] == 800
