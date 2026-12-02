@@ -471,6 +471,7 @@ func TestAnswerCardShowsScrollThumb(t *testing.T) {
 	selectMeetingDemoFixture(t, host, "en/overlay-translate-card-long")
 	block := &host.sessionState.Card.Blocks[0]
 	block.Text = strings.Repeat(block.Text+"\n", 20)
+	host.sessionState.Card.Frame.H = 300 // a size the user dragged: the body scrolls inside it
 	tester := newSessionDemoActionTester(t, host)
 	tester.Move(1, 1) // off the card: MyGo's own bar hides
 	frames(tester)
