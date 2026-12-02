@@ -81,7 +81,9 @@ SAMPLE_RATE_HZ = 16000
 PROFILE_PATH = (
     "examples/streaming_cascade/profiles/qwen3-asr-qwen3-tts-base-clone/launch.yaml"
 )
-SERVER_PROFILE_PATH = "examples/streaming_cascade/profiles/qwen3-asr-qwen3.8-27b-vivian-tts-tool/launch.yaml"
+SERVER_PROFILE_PATH = (
+    "examples/streaming_cascade/profiles/qwen3-asr-qwen3-tts-vivian/launch.yaml"
+)
 
 
 def fake_silero_module() -> types.ModuleType:
@@ -160,6 +162,7 @@ class Node:
         settings: dict[str, object] | None = None,
         mode: str | None = None,
         vad_config: VADConfig | None = None,
+        server_vad_default_silence_duration_ms: int | None = None,
         hooks: TurnDetectionHooks | None = None,
         identity: SessionIdentity | None = None,
     ) -> None:
@@ -178,6 +181,9 @@ class Node:
                     background_margin_db=None,
                 ),
                 SileroSpeechDetector,
+                server_vad_default_silence_duration_ms=(
+                    server_vad_default_silence_duration_ms
+                ),
             )
         else:
             self.model = hooks.eou_model
@@ -483,6 +489,21 @@ def test_candidate_scoring_slices_audio_before_the_reported_turn_start() -> None
     assert node.model.scored_pcm == [expected_pcm]
 
 
+def test_smart_turn_high_scores_a_160_ms_candidate_before_its_deadline() -> None:
+    node = Node([0.85], eagerness="high")
+    node.frames(0, [True] * 3)
+    node.frames(96, [False] * 5)
+
+    assert node.session.mode == SEMANTIC_VAD
+    assert node.session.pause_start_ms == 96
+    assert node.session.required_silence_ms == 320
+    assert len(node.model.scored_seconds) == 1
+    assert node.boundaries() == [(SPEECH_STARTED, 0)]
+
+    node.frames(256, [False] * 5)
+    assert node.boundaries() == [(SPEECH_STARTED, 0), (SPEECH_STOPPED, 96)]
+
+
 @pytest.mark.parametrize(
     ("factory_overrides", "expected_margin_db", "expected_silence_ms"),
     [
@@ -523,6 +544,46 @@ def test_factory_resolution_preserves_omitted_and_null_defaults(
     scheduler = create_turn_scheduler(**arguments)
     assert scheduler.session_hooks.vad_config.background_margin_db == expected_margin_db
     assert scheduler.session_hooks.vad_config.silence_duration_ms == expected_silence_ms
+
+
+@pytest.mark.parametrize(
+    ("profile_fallback_ms", "client_duration_ms", "expected_silence_ms"),
+    [
+        (800, None, 800),
+        (800, 500, 500),
+        (800, 0, 0),
+        (None, None, 160),
+    ],
+)
+def test_server_vad_resolves_client_profile_and_configured_defaults(
+    profile_fallback_ms: int | None,
+    client_duration_ms: int | None,
+    expected_silence_ms: int,
+) -> None:
+    turn_detection: dict[str, str | int] = {"type": SERVER_VAD}
+    if client_duration_ms is not None:
+        turn_detection["silence_duration_ms"] = client_duration_ms
+    else:
+        pass
+    node = Node(
+        settings={"turn_detection": turn_detection},
+        vad_config=VADConfig(
+            prefix_padding_ms=0,
+            silence_duration_ms=160,
+            background_margin_db=None,
+        ),
+        server_vad_default_silence_duration_ms=profile_fallback_ms,
+    )
+    assert node.session.detector_session.detector.config.silence_duration_ms == (
+        expected_silence_ms
+    )
+
+    node.frames(0, [True] * 3)
+    silence_frames = max(1, (expected_silence_ms + 31) // 32)
+    node.frames(96, [False] * (silence_frames - 1))
+    assert node.boundaries() == [(SPEECH_STARTED, 0)]
+    node.frames(96 + (silence_frames - 1) * 32, [False])
+    assert node.boundaries() == [(SPEECH_STARTED, 0), (SPEECH_STOPPED, 96)]
 
 
 def test_server_vad_matches_standalone_vad_across_append_partitions() -> None:
@@ -646,29 +707,51 @@ def test_client_vad_overrides_apply_without_changing_semantic_candidate_silence(
     assert node.model.scored_seconds == []
 
 
-@pytest.mark.parametrize("resume_before_deadline", [False, True])
-def test_switching_a_held_semantic_pause_to_server_vad_waits_for_server_silence(
+@pytest.mark.parametrize(
+    ("profile_fallback_ms", "client_duration_ms", "resume_before_deadline"),
+    [
+        (800, None, False),
+        (800, 500, False),
+        (None, 800, False),
+        (None, 800, True),
+    ],
+)
+def test_switching_a_held_semantic_pause_to_server_vad_resolves_and_resumes(
+    profile_fallback_ms: int | None,
+    client_duration_ms: int | None,
     resume_before_deadline: bool,
 ) -> None:
-    node = Node([0.85], eagerness="high")
+    server_settings: dict[str, str | int] = {"type": SERVER_VAD}
+    if client_duration_ms is not None:
+        server_settings["silence_duration_ms"] = client_duration_ms
+    else:
+        pass
+    node = Node(
+        [0.85],
+        eagerness="high",
+        server_vad_default_silence_duration_ms=profile_fallback_ms,
+    )
     node.frames(0, [True] * 29)
     node.frames(928, [False] * 8)
-    node.control(
-        CONFIGURE,
-        turn_detection={"type": SERVER_VAD, "silence_duration_ms": 800},
-    )
+    node.control(CONFIGURE, turn_detection=server_settings)
+    if client_duration_ms is None:
+        expected_silence_ms = profile_fallback_ms
+    else:
+        expected_silence_ms = client_duration_ms
+    assert expected_silence_ms is not None
     assert node.boundaries() == [(SPEECH_STARTED, 0)]
-    assert node.session.is_open
+    assert node.session.required_silence_ms == expected_silence_ms
+    remaining_frames = max(1, (expected_silence_ms + 31) // 32 - 8)
 
     if resume_before_deadline:
         node.frames(1184, [False, False, True])
         assert node.boundaries() == [(SPEECH_STARTED, 0)]
         assert node.session.is_open
     else:
-        node.frames(1184, [False] * 16)
+        node.frames(1184, [False] * (remaining_frames - 1))
         assert node.boundaries() == [(SPEECH_STARTED, 0)]
-        assert node.session.is_open
-        node.frames(1696, [False])
+        next_start_ms = 1184 + (remaining_frames - 1) * 32
+        node.frames(next_start_ms, [False])
         assert node.boundaries() == [(SPEECH_STARTED, 0), (SPEECH_STOPPED, 928)]
         assert not node.session.is_open
     assert len(node.model.scored_seconds) == 1
@@ -956,6 +1039,7 @@ def test_profiles_keep_their_fused_and_standalone_vad_defaults() -> None:
     assert semantic.session_ports().output is not None
     assert semantic.session_ports().output.format != PCM16
     assert semantic.stage_named("turn_detection").factory.silence_duration_ms == 160
+    assert semantic.stage_named("turn_detection").factory.eagerness == "medium"
     assert semantic.stage_named("turn_detection").factory.background_margin_db == 6.0
 
     server = ConfigManager.from_file(SERVER_PROFILE_PATH).config

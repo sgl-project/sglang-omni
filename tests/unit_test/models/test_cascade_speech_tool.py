@@ -10,6 +10,8 @@ import numpy as np
 import pytest
 import yaml
 
+from sglang_omni.config.manager import ConfigManager
+from sglang_omni.config.runtime import resolve_stage_factory_args
 from sglang_omni.models.streaming_cascade.base import (
     ChatMessage,
     control_chunk,
@@ -25,6 +27,7 @@ from sglang_omni.models.streaming_cascade.generators import (
     FunctionDelta,
     ToolCallDelta,
 )
+from sglang_omni.models.turn_detection.node import TURN_DETECTION_STAGE
 from sglang_omni.proto.session import TimedChunk
 from sglang_omni.proto.streams import (
     INTERRUPT,
@@ -57,6 +60,9 @@ from tests.unit_test.fixtures.cascade_fakes import build, drain
 
 SPEECH_PROFILE = Path(
     "examples/streaming_cascade/profiles/qwen3-asr-qwen3.8-27b-vivian-tts-tool/launch.yaml"
+)
+INKLING_SPEECH_PROFILE = Path(
+    "examples/streaming_cascade/profiles/qwen3-asr-inkling-2-mini-vivian-tts-tool/launch.yaml"
 )
 SPEECH = "One two.\nThree four. Five six."
 # Sentence ends at characters 8 and 20, with their audio ending at 1000 and 2000 ms.
@@ -918,6 +924,42 @@ def test_the_profile_speaks_only_through_the_tool():
     assert settings.node("tts").edges()["dialog"] == {TOOL_CALL}
     assert TEXT_DELTA in settings.node("aligner").edges()["tts"]
     assert "llm" not in settings.publish
+
+
+@pytest.mark.parametrize(
+    "profile_path",
+    [
+        pytest.param(SPEECH_PROFILE, id="qwen3_8_rollback"),
+        pytest.param(INKLING_SPEECH_PROFILE, id="inkling_benchmark"),
+    ],
+)
+def test_profile_uses_fused_smart_turn_with_a_scoped_server_vad_fallback(
+    profile_path: Path,
+) -> None:
+    config = ConfigManager.from_file(str(profile_path)).config
+    detection = config.session_nodes["turn_detection"]
+    assert detection.stages == [TURN_DETECTION_STAGE]
+    assert detection.inputs == ["input:pcm16", "input:session"]
+    assert "vad" not in config.session_nodes
+
+    factory_args = resolve_stage_factory_args(
+        config.stage_named(TURN_DETECTION_STAGE), config
+    )
+    assert factory_args["eagerness"] == "high"
+    assert factory_args["silence_duration_ms"] == 160
+    assert factory_args["server_vad_default_silence_duration_ms"] == 800
+
+    asr = config.session_nodes["asr"]
+    assert asr.inputs == [
+        "turn_detection:pcm16",
+        "turn_detection:session",
+        "turn_detection:session_internal",
+    ]
+    dialog_inputs = config.session_nodes["dialog"].inputs
+    assert "turn_detection:session" in dialog_inputs
+    assert "turn_detection:session_internal" in dialog_inputs
+    assert "input:session" not in dialog_inputs
+    assert config.session_publish["turn_detection"] == ["session"]
 
 
 INTERRUPT_EDGE = {"kind": "control", "source": "dialog", "event": INTERRUPT}

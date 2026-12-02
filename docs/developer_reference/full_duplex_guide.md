@@ -26,6 +26,8 @@ Then add what the strategy needs:
 | Turn-based: Qwen3-Omni | None | `hf download Qwen/Qwen3-Omni-30B-A3B-Instruct` |
 | Cascaded | `uv pip install websockets httpx`, the dependencies of [Qwen3-ASR](../cookbook/qwen3_asr.md) and [Qwen3-TTS](../cookbook/qwen3_tts.md), and a separate venv for the {ref}`forced-alignment worker <the-forced-alignment-worker>` | The profile's models; see [Streaming Cascade](#streaming-cascade) |
 
+The bundled Base Clone and TTS Tool profiles that use fused Smart Turn load `smart-turn-v3.2-gpu.onnx` from the Hugging Face cache. For offline serving, download it once with `hf download pipecat-ai/smart-turn-v3 smart-turn-v3.2-gpu.onnx`. FDB `setup` fetches this asset automatically for the `cascade` engine.
+
 The benchmark installs its own models, datasets and scoring venv with `python -m benchmarks.duplex.fdb setup`; see [Setup](#setup). Its serving venv gets only the `minicpm-o` extra, so the Cascaded row above is still required before benchmarking the cascade.
 
 ## Launch
@@ -218,8 +220,8 @@ The cascade composes independent speech recognition, language model and speech s
 | Profile | Recognizer | Language model | Speech | GPUs | Start beforehand |
 | --- | --- | --- | --- | --- | --- |
 | `qwen3-asr-qwen3-tts-base-clone` | Qwen3-ASR-1.7B on 8002 | Qwen3-4B-Instruct-2507 on 8000 | Qwen3-TTS-12Hz-1.7B-Base on 8005, cloning `reference_zh.wav` in the profile directory, with Smart Turn v3.2 turn detection | 1 | Alignment worker on 8010 |
-| `qwen3-asr-inkling-2-mini-vivian-tts-tool` (benchmark and CI) | Qwen3-ASR-1.7B on 8002 | Inkling-2-Mini with DSpark on 8003, from {ref}`a venv of its own <inkling-2-mini-the-default-chat-model>`, its reasoning kept out of the speech, speaking through `tts_start` ([speaking through a tool](#speaking-through-a-tool)) | Qwen3-TTS-12Hz-1.7B-Base on 8005, cloning `voices/vivian.wav` with its transcript | 2: the language model on GPU 0, both speech models on GPU 1 | Alignment worker on 8010 |
-| `qwen3-asr-qwen3.8-27b-vivian-tts-tool` (rollback) | Qwen3-ASR-1.7B on 8002 | Qwen3.8-27B on 8003, thinking off, speaking through `tts_start` ([speaking through a tool](#speaking-through-a-tool)) | Qwen3-TTS-12Hz-1.7B-Base on 8005, cloning `voices/vivian.wav` with its transcript | 2: the language model on GPU 0, both speech models on GPU 1; one H200 with {ref}`other memory fractions <a-live-demo-of-the-reference-profile>` | Alignment worker on 8010 |
+| `qwen3-asr-inkling-2-mini-vivian-tts-tool` (benchmark and CI) | Qwen3-ASR-1.7B on 8002 | Inkling-2-Mini with DSpark on 8003, from {ref}`a venv of its own <inkling-2-mini-the-default-chat-model>`, its reasoning kept out of the speech, speaking through `tts_start` ([speaking through a tool](#speaking-through-a-tool)) | Qwen3-TTS-12Hz-1.7B-Base on 8005, cloning `voices/vivian.wav` with its transcript; Smart Turn High with a 160 ms candidate pause and an 800 ms default for server VAD when the client omits a duration | 2: the language model on GPU 0, both speech models on GPU 1 | Alignment worker on 8010 |
+| `qwen3-asr-qwen3.8-27b-vivian-tts-tool` (rollback) | Qwen3-ASR-1.7B on 8002 | Qwen3.8-27B on 8003, thinking off, speaking through `tts_start` ([speaking through a tool](#speaking-through-a-tool)) | Qwen3-TTS-12Hz-1.7B-Base on 8005, cloning `voices/vivian.wav` with its transcript; Smart Turn High with a 160 ms candidate pause and an 800 ms default for server VAD when the client omits a duration | 2: the language model on GPU 0, both speech models on GPU 1; one H200 with {ref}`other memory fractions <a-live-demo-of-the-reference-profile>` | Alignment worker on 8010 |
 | `qwen3-asr-qwen3.8-27b-vivian-screen` | As above | Qwen3.8-27B on 8003, thinking off, writing what the user should read between `<screen>` and `</screen>` | As above | 2, as above | Alignment worker on 8010 |
 | `qwen3-asr-qwen3.8-27b-vivian-styles` | Qwen3-ASR-1.7B on 8002 | Qwen3.8-27B on 8003, thinking off, starting every reply with a style tag such as `[calm]`, held to the styles by a `regex` | Qwen3-TTS-12Hz-1.7B-Base on 8005, cloning `voices/vivian.wav`, or the Vivian recording of the reply's style, with its transcript ([speaking styles](#speaking-styles)) | 2, as above | Alignment worker on 8010 |
 | `qwen3-asr-qwen3-tts-vivian` | Qwen3-ASR-1.7B on 8002 | Qwen3.8-27B on 8000, thinking off | Qwen3-TTS-12Hz-1.7B-Base on 8005, cloning `voices/vivian.wav` with its transcript | 2, as above | Alignment worker on 8010 |
@@ -243,7 +245,6 @@ hf download Qwen/Qwen3-ASR-1.7B
 hf download Qwen/Qwen3-4B-Instruct-2507
 hf download Qwen/Qwen3-TTS-12Hz-1.7B-Base
 hf download Qwen/Qwen3-ForcedAligner-0.6B
-hf download pipecat-ai/smart-turn-v3 smart-turn-v3.2-gpu.onnx
 ```
 
 The profile's `aligner` node asks a forced-alignment worker where each word of the reply ends in its audio, so an interrupted reply is cut at the last word the listener heard. The worker needs `qwen-asr`, which pins its own `transformers`, so it runs from a venv of its own:
@@ -268,7 +269,7 @@ To run without the worker, switch the aligner on the command line: `--session_no
 
 **A live demo of the reference profile**
 
-These steps run `qwen3-asr-qwen3.8-27b-vivian-tts-tool`, the Qwen3.8-27B cascade that {ref}`Inkling-2-Mini <inkling-2-mini-the-default-chat-model>` replaced as the default, as a browser demo that people talk to. Install the cascade and build the aligner venv as above, then download the profile's models. Also download the ASR DFlash draft at the revision that `sglang_omni/speculative/draft_registry.py` pins, because a server started with `HF_HUB_OFFLINE=1` cannot fetch it:
+These steps run `qwen3-asr-qwen3.8-27b-vivian-tts-tool`, the Qwen3.8-27B cascade that {ref}`Inkling-2-Mini <inkling-2-mini-the-default-chat-model>` replaced as the default, as a browser demo that people talk to. Install the cascade and build the aligner venv as above, then download the profile's models and the shared Smart Turn model listed under [Install](#install). Also download the ASR DFlash draft at the revision that `sglang_omni/speculative/draft_registry.py` pins, because a server started with `HF_HUB_OFFLINE=1` cannot fetch it:
 
 ```bash
 hf download Qwen/Qwen3-ASR-1.7B
@@ -320,7 +321,7 @@ examples/streaming_cascade/inkling_chat_service.sh install
 hf download thinkingmachines/Inkling-2-Mini --revision b85c3cfa615fc413cc9af3379f491b963f3b586a
 ```
 
-The FDB runbook's `setup` builds the same venv into `$FDB_WORK/inkling-venv` for the `cascade` engine. The profile's `chat` service runs `inkling_chat_service.sh serve`, which serves `chat_service` from the venv with `--reasoning-parser inkling --tool-call-parser inkling2 --speculative-algorithm DSPARK`; SGLang takes the DSpark draft from the checkpoint at the same `--revision`. Start the cascade as above, with the aligner worker:
+For offline serving, also download the shared Smart Turn model listed under [Install](#install); the FDB runbook fetches it automatically for the `cascade` engine. The FDB runbook's `setup` builds the same venv into `$FDB_WORK/inkling-venv` for the `cascade` engine. The profile's `chat` service runs `inkling_chat_service.sh serve`, which serves `chat_service` from the venv with `--reasoning-parser inkling --tool-call-parser inkling2 --speculative-algorithm DSPARK`; SGLang takes the DSpark draft from the checkpoint at the same `--revision`. Start the cascade as above, with the aligner worker:
 
 ```bash
 sgl-omni serve --config examples/streaming_cascade/profiles/qwen3-asr-inkling-2-mini-vivian-tts-tool/launch.yaml --enable-realtime --port 8765
@@ -534,7 +535,7 @@ A judge starts only when the step has a request for it: the v1.5 pairs and the v
 
 **Choosing the system under test**
 
-`ENGINE` picks the strategy. `setup` downloads that engine's models, and `generate` launches its server with the same command as [Launch](#launch). The recorder asks every `qwen3-omni` and `cascade` session for `server_vad` with `silence_duration_ms` 500, so their results and CI baselines end a turn after 500 ms of silence, while the launched profiles default to 800 ms (the base-clone demo uses Smart Turn instead):
+`ENGINE` picks the strategy. `setup` downloads that engine's models, and `generate` launches its server with the same command as [Launch](#launch). The FDB recorder explicitly requests `server_vad` with `silence_duration_ms` 500 for `qwen3-omni` and `cascade`, so those measurements use fixed 500 ms turn detection regardless of the launched profile's defaults. The `cascade` engine launches the Inkling TTS Tool profile, which uses Smart Turn High by default when no client turn-detection override is supplied, with a 160 ms candidate pause and an 800 ms profile-scoped server VAD default when the client omits a duration; the Qwen3.8 rollback TTS Tool profile uses the same configuration. The Base Clone profile also uses Smart Turn. The FDB override means its measurements do not test Smart Turn High. Other profiles retain their configured defaults:
 
 | `ENGINE` | System | Server | GPUs for the server |
 | --- | --- | --- | --- |
@@ -1315,7 +1316,7 @@ Instructions and sampling (`sglang.sampling.temperature`, `max_new_tokens_per_un
 
 Without semantic turn detection, an utterance ends when server VAD hears `silence_duration_ms` of silence, so a pause to think in the middle of a sentence can end the turn early. A profile with the fused `turn_detection` node, such as `qwen3-asr-qwen3-tts-base-clone`, runs Silero VAD and then scores each candidate pause with the [Smart Turn v3.2](https://huggingface.co/pipecat-ai/smart-turn-v3) end-of-turn model. The node reads PCM and Session controls directly and publishes `session`: its `speech.started` opens the turn and its `speech.stopped` ends it, so the recognizer, dialog and client read `turn_detection:session`; speech that resumes inside a held pause continues the utterance instead of interrupting a reply.
 
-The stage loads the BSD-2 licensed `smart-turn-v3.2-gpu.onnx` from the Hugging Face repository `pipecat-ai/smart-turn-v3` through the Hugging Face cache, or from the file or directory `stages.turn_detection.factory.model_path` names, and verifies its SHA-256 at startup. The stage's `factory.eagerness` (`low`, `medium` or `high`, default `medium`) sets how readily a pause ends the turn: `high` takes a shorter silence on a confident score and gives up a held pause sooner, `low` waits longer. The profile sets the fused detector's `silence_duration_ms` to 160, the pause it scores as a candidate end; a client that selects `{"type": "server_vad"}` on this profile gets the VAD's boundaries unchanged, with that pause.
+The stage loads the BSD-2 licensed `smart-turn-v3.2-gpu.onnx` from the Hugging Face repository `pipecat-ai/smart-turn-v3` through the Hugging Face cache, or from the file or directory `stages.turn_detection.factory.model_path` names, and verifies its SHA-256 at startup. The stage's `factory.eagerness` (`low`, `medium` or `high`, default `medium`) sets how readily a pause ends the turn: `high` takes a shorter silence on a confident score and gives up a held pause sooner, `low` waits longer. Both TTS Tool Cascade profiles use Smart Turn High by default when a client sends no turn-detection override; each sets eagerness to `high` and `silence_duration_ms` to 160. That 160 ms is the VAD candidate pause, not the endpoint commitment deadline: Smart Turn scores the candidate and sets a score-dependent deadline that can hold the pause longer. Both profiles also set `server_vad_default_silence_duration_ms` to 800, used only when a client selects `{"type": "server_vad"}` without a silence duration. An explicit client duration takes precedence. The Base Clone profile also uses Smart Turn; other profiles keep their configured defaults.
 
 A client selects the behaviour per session with the standard field, `{"turn_detection": {"type": "semantic_vad", "eagerness": "high"}}`; `session.created` lists `semantic_vad` under `turn_control` when the graph has the fused node. A graph that opts into semantic detection declares `turn_detection` with `input:pcm16` and `input:session`, removes its `vad` node, and routes consumers and publication to `turn_detection:session`. For example, in `examples/qwen3_omni/session_h200.yaml`, replace the `vad` node with `turn_detection`, change the dialog edge to `turn_detection:session`, and publish `turn_detection: [session]`. Split graphs that feed a separate VAD node into `turn_detection` fail when the profile loads; remove that VAD node from the semantic path, let `turn_detection` read PCM and session controls directly, move VAD overrides to `stages.turn_detection.factory`, and route downstream consumers and publication through `turn_detection:session`.
 
@@ -1735,6 +1736,7 @@ Declared as `turn_detection: {stages: [turn_detection], inputs: ["input:pcm16", 
 | `threshold` | number 0 to 1 | `0.5` | Speech probability above which a frame is speech. |
 | `prefix_padding_ms` | integer ≥ 0 | `300` | Audio before the first speech frame that belongs to the utterance. |
 | `silence_duration_ms` | integer ≥ 0 | `800` | Silence that produces a VAD candidate boundary; the profile sets `160` for semantic scoring. |
+| `server_vad_default_silence_duration_ms` | integer ≥ 0 or `null` | `null` | Optional profile-specific default for `server_vad` when a client omits its silence duration; explicit client values take precedence. |
 | `background_margin_db` | number ≥ 0 or `null` | `6` | A voice this many dB quieter than the last utterance starts no speech. |
 | `max_open_sessions` | integer ≥ 1 | `16` | Sessions the node holds at once. |
 | `max_concurrency` | integer ≥ 1 | `4` | Sessions it processes at once. |
