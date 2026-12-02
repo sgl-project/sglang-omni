@@ -346,13 +346,17 @@ def normalize_stage_module_exclusions(
     An exclusion lists checkpoint module names, but SGLang matches the
     exclusion list against runtime module names, so a stage that loads
     prefix-prefixed weights under another root silently quantizes them. Returns
-    whether the list changed.
+    whether the list changed; the rewrite mutates the engine's own quant
+    config in place, drops nothing but repeated entries, and is idempotent - a
+    second call finds the prefix already rewritten and returns False.
 
     Only the exact stage prefix, bare (`tts`) or dotted (`tts.`), is rewritten;
     the real MiniCPM-o AWQ checkpoint lists the talker exactly that way. A
     nested entry such as `tts.model` is deliberately left alone: the rewrite is
     a stage-level boundary, not a prefix mapping, so a checkpoint that names
-    nested talker modules needs its exclusion list fixed at the source.
+    nested talker modules needs its exclusion list fixed at the source. The
+    rewrite also touches only the `modules_to_not_convert` key - a quant method
+    that records its exclusions under a different key is out of scope.
     """
     entries = quant_config.get("modules_to_not_convert")
     if not isinstance(entries, list):
@@ -360,10 +364,13 @@ def normalize_stage_module_exclusions(
     else:
         pass
     bare_prefix = stage_prefix.rstrip(".")
-    normalized = [
-        runtime_root if entry in (bare_prefix, stage_prefix) else entry
-        for entry in entries
-    ]
+    normalized: list[object] = []
+    for entry in entries:
+        rewritten = runtime_root if entry in (bare_prefix, stage_prefix) else entry
+        if rewritten not in normalized:
+            normalized.append(rewritten)
+        else:
+            pass
     if normalized == entries:
         return False
     else:
