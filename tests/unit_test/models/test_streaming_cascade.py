@@ -3361,6 +3361,31 @@ def test_speaker_segments_keep_the_words_of_malformed_markup_without_its_labels(
     assert parse_speaker_segments(markup, 3000) == segments
 
 
+@pytest.mark.parametrize(
+    ("markup", "segments"),
+    [
+        (
+            "[0.00][S01] First. [1.50][S02] Second.[3.00]",
+            [
+                SpeakerSegment(speaker="S01", start_ms=0, end_ms=1500, text="First."),
+                SpeakerSegment(
+                    speaker="S02", start_ms=1500, end_ms=3000, text="Second."
+                ),
+            ],
+        ),
+        (
+            "[0.00][S01] Item [1] ok.[2.50]",
+            [SpeakerSegment(speaker="S01", start_ms=0, end_ms=2500, text="Item ok.")],
+        ),
+    ],
+)
+def test_speaker_segments_keep_the_words_after_a_missing_end_or_a_bracketed_number(
+    markup, segments
+):
+    """A segment without its closing time marker, or with a bracketed number in its words, ended at that number, and the words after it were dropped."""
+    assert parse_speaker_segments(markup, 3000) == segments
+
+
 @pytest.mark.asyncio
 async def test_a_short_utterance_in_another_language_keeps_the_session_language():
     """A noise recognized as Chinese ("嗯。") switched an English session to Chinese, and the next reply came in Chinese."""

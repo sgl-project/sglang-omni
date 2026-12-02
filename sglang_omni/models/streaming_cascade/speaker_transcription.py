@@ -40,11 +40,10 @@ from sglang_omni.proto.streams import (
 )
 
 PCM16_BYTES_PER_MS = PCM16_BYTES_PER_SAMPLE * SESSION_INPUT_SAMPLE_RATE_HZ // 1000
-# One [start][Sxx]text[end] segment of MOSS-Transcribe-Diarize, times in seconds.
-SPEAKER_SEGMENT = re.compile(
-    r"\[(\d+(?:[.,]\d+)?)\]\s*\[(S\d+)\](.*?)\[(\d+(?:[.,]\d+)?)\]", re.DOTALL
-)
-MARKUP_TAG = re.compile(r"\[[^\[\]]*\]")
+# The [start][Sxx] head of a MOSS-Transcribe-Diarize segment and its closing [end], times in seconds.
+SPEAKER_HEAD = re.compile(r"\[(\d+(?:[.,]\d+)?)\]\s*\[(S\d+)\]")
+SEGMENT_END = re.compile(r"\[(\d+(?:[.,]\d+)?)\]\s*$")
+MARKUP_TAG = re.compile(r"\[[^\[\]]*(?:\]|$)")
 SPEAKER_TAG = re.compile(r"\[(S\d+)\]")
 # note (fweilun): the fbank of shorter speech has too few frames to say whose voice it is, so its speaker takes a new label.
 MIN_EMBEDDING_SAMPLES = SESSION_INPUT_SAMPLE_RATE_HZ // 10
@@ -82,16 +81,27 @@ def spoken_words(text: str) -> str:
 
 
 def parse_speaker_segments(markup: str, duration_ms: float) -> list[SpeakerSegment]:
-    """The segments of a MOSS-Transcribe-Diarize transcript; words without time markers are one segment over the whole audio, of the first speaker they name."""
+    """The segments of a MOSS-Transcribe-Diarize transcript, each running to the next segment head; a segment without its [end] ends where the next one starts, and words without time markers are one segment over the whole audio, of the first speaker they name."""
     segments: list[SpeakerSegment] = []
-    for start, speaker, text, end in SPEAKER_SEGMENT.findall(markup):
+    heads = list(SPEAKER_HEAD.finditer(markup))
+    for head, following in zip(heads, [*heads[1:], None]):
+        text = markup[
+            head.end() : len(markup) if following is None else following.start()
+        ]
         if words := spoken_words(text):
-            start_ms = seconds_ms(start)
+            start_ms = seconds_ms(head.group(1))
+            end = SEGMENT_END.search(text)
+            if end is not None:
+                end_ms = seconds_ms(end.group(1))
+            elif following is not None:
+                end_ms = seconds_ms(following.group(1))
+            else:
+                end_ms = duration_ms
             segments.append(
                 SpeakerSegment(
-                    speaker=speaker,
+                    speaker=head.group(2),
                     start_ms=start_ms,
-                    end_ms=max(seconds_ms(end), start_ms),
+                    end_ms=max(end_ms, start_ms),
                     text=words,
                 )
             )
@@ -129,7 +139,7 @@ class SpeakerTranscriptionRecognizer(UtteranceRecognizer):
         self.client = httpx.AsyncClient(
             timeout=config.timeout_s, headers=bearer_headers(config.api_key_env)
         )
-        self.speaker_model = load_speaker_embedding_model(config.speaker_model_path)
+        self.speaker_model = None
         self.speaker_count = 0
         # Per session label, the sum of its speech's unit embeddings weighted by their seconds.
         self.speaker_embeddings: dict[str, np.ndarray] = {}
@@ -149,6 +159,13 @@ class SpeakerTranscriptionRecognizer(UtteranceRecognizer):
         self, pcm: bytes, segments: list[SpeakerSegment]
     ) -> dict[str, tuple[np.ndarray, float]]:
         """Per label of the segments, the embedding of its speech in pcm and that speech's seconds."""
+        if self.speaker_model is None:
+            self.speaker_model = load_speaker_embedding_model(
+                self.config.speaker_model_path
+            )
+        else:
+            pass
+
         samples = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768
         samples_per_ms = SESSION_INPUT_SAMPLE_RATE_HZ / 1000
         embeddings: dict[str, tuple[np.ndarray, float]] = {}
