@@ -609,6 +609,7 @@
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#prerequisites">Prerequisites</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#server-configuration">Server Configuration</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#synthesizing-speech">Synthesizing Speech</a><ul class="pst-show_toc_level nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#async-decode">Async Decode</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#preset-voice">Preset Voice</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#named-voices">Named Voices</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#streaming">Streaming</a></li>
@@ -660,6 +661,10 @@ First startup can take several minutes while the <code class="docutils literal n
 </section>
 <section id="synthesizing-speech">
 <h2>Synthesizing Speech<a class="headerlink" href="#synthesizing-speech" title="Link to this heading">#</a></h2>
+<section id="async-decode">
+<h3>Async Decode<a class="headerlink" href="#async-decode" title="Link to this heading">#</a></h3>
+<p>The CUDA generation stage enables Async Decode by default. It launches the next decode step before collecting the previous step’s CPU outputs, with audio feedback kept on the GPU. Disable it with <code class="docutils literal notranslate"><span class="pre">--tts_generation.factory.enable_async_decode</span> <span class="pre">false</span></code>; optionally set <code class="docutils literal notranslate"><span class="pre">--tts_generation.factory.async_decode_min_batch_size</span> <span class="pre">2</span></code> to use it only for batches of at least two requests. The minimum batch size defaults to 1. Prefill drains pending decode results first, and both streaming and non-streaming requests are supported.</p>
+</section>
 <section id="preset-voice">
 <h3>Preset Voice<a class="headerlink" href="#preset-voice" title="Link to this heading">#</a></h3>
 <p>Voxtral ships preset voices with the checkpoint. Use <code class="docutils literal notranslate"><span class="pre">cheerful_female</span></code> for the
@@ -932,6 +937,7 @@ Spanish, German, Italian, Portuguese, Dutch, Arabic, Hindi).</p></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#prerequisites">Prerequisites</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#server-configuration">Server Configuration</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#synthesizing-speech">Synthesizing Speech</a><ul class="pst-show_toc_level nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#async-decode">Async Decode</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#preset-voice">Preset Voice</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#named-voices">Named Voices</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#streaming">Streaming</a></li>
