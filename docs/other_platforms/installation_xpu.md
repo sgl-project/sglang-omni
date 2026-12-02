@@ -247,7 +247,7 @@ Serves on the stock defaults. The audio encoder captures its graphs at startup o
 **Launch**
 
 ```bash
-ZE_AFFINITY_MASK=0 sgl-omni serve \
+sgl-omni serve \
   --model-path AutoArk-AI/ARK-ASR-3B \
   --host 0.0.0.0 --port 8000
 ```
@@ -331,7 +331,7 @@ The Sortformer model serves on the stock defaults, in FP32 as on CUDA.
 **Launch**
 
 ```bash
-ZE_AFFINITY_MASK=0 sgl-omni serve \
+sgl-omni serve \
   --model-path nvidia/Nemotron-3-Diarization \
   --host 0.0.0.0 --port 8000
 ```
@@ -466,7 +466,7 @@ Serves on the stock defaults. The codec decodes eagerly on XPU, where graph repl
 **Launch**
 
 ```bash
-ZE_AFFINITY_MASK=0 sgl-omni serve \
+sgl-omni serve \
   --model-path bosonai/higgs-audio-v3-tts-4b \
   --allowed-local-media-path docs/_static/audio \
   --host 0.0.0.0 --port 8000
@@ -492,7 +492,7 @@ Both checkpoints serve on the stock defaults, one card each. Replace the model p
 **Launch**
 
 ```bash
-ZE_AFFINITY_MASK=0 sgl-omni serve \
+sgl-omni serve \
   --model-path inclusionAI/Ming-3.0-tts-tiny \
   --host 0.0.0.0 --port 8000
 ```
