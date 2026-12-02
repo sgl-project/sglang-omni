@@ -627,7 +627,7 @@ def test_factory_loads_only_selected_backend_and_keeps_smart_turn_path(
     config_manager = ConfigManager(config)
     config = config_manager.merge_config(
         config_manager.parse_extra_args(
-            ["--stages.turn_detection.factory.eou_backend", "p99_mini"]
+            ["--turn_detection.factory.eou_backend", "p99_mini"]
         )
     )
     arguments = resolve_stage_factory_args(
@@ -648,7 +648,7 @@ def test_factory_loads_only_selected_backend_and_keeps_smart_turn_path(
     config_with_mini_path = mini_path_manager.merge_config(
         mini_path_manager.parse_extra_args(
             [
-                "--stages.turn_detection.factory.model_path",
+                "--turn_detection.factory.model_path",
                 "models/custom-mini.onnx",
             ]
         )
