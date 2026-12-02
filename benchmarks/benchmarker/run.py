@@ -136,6 +136,16 @@ def managed_server(options: RunOptions, model: str, output_dir: Path) -> Iterato
         yield
 
 
+def warmup_count(benchmark: Benchmark, options: RunOptions, concurrency: int) -> int:
+    """Untimed copies of one request before each repeat: --warmup, else one per concurrent request under cold, else the benchmark's."""
+    if options.warmup is not None:
+        return options.warmup
+    elif options.cache == "cold":
+        return concurrency
+    else:
+        return benchmark.warmup
+
+
 async def measure_repeat(
     benchmark: Benchmark,
     loaded: LoadedSamples,
@@ -210,13 +220,14 @@ async def measure_loads(
     output_dir: Path,
     loads: list[LoadResult],
     keep_records: Callable[[list[dict[str, JsonValue]]], None],
+    server_identity: dict[str, JsonValue],
 ) -> None:
     """Measure every load, adding to loads and handing over request records as each repeat finishes."""
     concurrencies = options.concurrency or list(benchmark.concurrency)
     repeat_count = options.repeats or benchmark.repeats
-    warmup = benchmark.warmup if options.warmup is None else options.warmup
     is_cold = options.cache == "cold"
     for concurrency in concurrencies:
+        warmup = warmup_count(benchmark, options, concurrency)
         # note (evanderfff123-boop): one HTTP session across the warm pass, the repeats and the profiled pass, so each reuses keep-alive connections instead of handshaking every slot at t0. A cold run restarts the server before each repeat, so it opens connections per pass.
         async with aiohttp.ClientSession(
             timeout=aiohttp.ClientTimeout(
@@ -271,6 +282,13 @@ async def measure_loads(
                         repeat=repeat,
                         session=session,
                     )
+                    if options.fingerprint and not server_identity:
+                        # note (wilsonzheng0327): read while the server is up; a managed one is stopped by the time results are summarized.
+                        server_identity.update(
+                            collect_server_identity(options.base_url)
+                        )
+                    else:
+                        pass
                 repeats.append(result)
                 keep_records(repeat_records)
                 print(repeat_line(concurrency, result))
@@ -401,11 +419,12 @@ def summarize(
     model: str,
     concurrencies: list[int],
     repeat_count: int,
-    warmup: int,
+    warmup: int | None,
     counts: InputCounts,
     input_sha256: str,
     loads: list[LoadResult],
     records: list[dict[str, JsonValue]],
+    server_identity: dict[str, JsonValue],
 ) -> Results:
     """The results of what finished, with what was planned and where it ran."""
     provenance = collect_benchmark_provenance(
@@ -421,7 +440,7 @@ def summarize(
         # note (wilsonzheng0327): the client fingerprint equals the server's only when both share one host and checkout.
         provenance["environment_fingerprint"] = {
             "client": collect_environment_fingerprint(model),
-            "server": collect_server_identity(options.base_url),
+            "server": server_identity,
         }
     else:
         pass
@@ -459,12 +478,17 @@ def run(benchmark_id: str, options: RunOptions) -> Results:
     else:
         benchmark.task.check(benchmark, options)
     loaded = benchmark.task.load(benchmark, options)
-    warmup = benchmark.warmup if options.warmup is None else options.warmup
+    # note (wilsonzheng0327): None under cold without --warmup, which warms up with one copy per concurrent request.
+    warmup = (
+        options.warmup
+        if options.warmup is not None or options.cache == "cold"
+        else benchmark.warmup
+    )
     if not loaded.samples:
         raise RuntimeError(f"No samples loaded for {benchmark_id}")
-    elif options.cache == "cold" and warmup > 0 and loaded.extra_sample is None:
+    elif options.cache == "cold" and warmup != 0 and loaded.extra_sample is None:
         raise ValueError(
-            "a cold run warms up on the row after the measured ones: set --max-samples below the dataset size, or --warmup 0"
+            "a cold run warms up on a clip the timed pass never sends: set --max-samples to leave one in the dataset, or --warmup 0"
         )
     else:
         pass
@@ -490,6 +514,7 @@ def run(benchmark_id: str, options: RunOptions) -> Results:
 
     loads: list[LoadResult] = []
     records: list[dict[str, JsonValue]] = []
+    server_identity: dict[str, JsonValue] = {}
 
     async def measure() -> None:
         is_one_server = options.serve_config is not None and options.cache != "cold"
@@ -506,6 +531,7 @@ def run(benchmark_id: str, options: RunOptions) -> Results:
                 output_dir=output_dir,
                 loads=loads,
                 keep_records=keep_records,
+                server_identity=server_identity,
             )
 
     with open(output_dir / REQUESTS_FILE, "w", encoding="utf-8") as requests_file:
@@ -532,6 +558,7 @@ def run(benchmark_id: str, options: RunOptions) -> Results:
                     input_sha256=input_sha256,
                     loads=loads,
                     records=records,
+                    server_identity=server_identity,
                 )
                 write_results(results, output_dir)
                 print(

@@ -1049,15 +1049,13 @@ def test_unique_inputs_keep_the_first_row_of_each_audio_file(
     assert [sample.sample_id for sample in loaded.samples] == ["a-1", "b-1"]
 
 
-def test_cold_run_keeps_the_next_row_for_warmup(
+def test_cold_run_warms_up_on_a_clip_the_timed_pass_never_sends(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """A cold server must warm up on an input the timed pass never sends."""
+    """A later row that repeats a measured clip would warm that clip's caches, so the warmup skips past it."""
     rows = [
-        seedtts.SampleInput(
-            f"sample-{index}", "text", str(tmp_path / f"{index}.wav"), "text"
-        )
-        for index in range(3)
+        seedtts.SampleInput(sample_id, "text", str(tmp_path / f"{clip}.wav"), "text")
+        for sample_id, clip in [("a-1", "a"), ("b-1", "b"), ("a-2", "a"), ("c-1", "c")]
     ]
     monkeypatch.setattr(
         asr_benchmark,
@@ -1069,8 +1067,8 @@ def test_cold_run_keeps_the_next_row_for_warmup(
         BENCHMARKS["asr/pipecat-stt"], RunOptions(cache="cold", max_samples=2)
     )
 
-    assert [sample.sample_id for sample in loaded.samples] == ["sample-0", "sample-1"]
-    assert loaded.extra_sample.sample_id == "sample-2"
+    assert [sample.sample_id for sample in loaded.samples] == ["a-1", "b-1"]
+    assert loaded.extra_sample.sample_id == "c-1"
 
 
 def test_run_rejects_an_empty_dataset(monkeypatch: pytest.MonkeyPatch) -> None:

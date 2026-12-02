@@ -172,13 +172,13 @@ def add_run_arguments(parser: argparse.ArgumentParser) -> None:
         "--cache",
         choices=["shared", "warm", "cold"],
         default="shared",
-        help="warm runs one untimed pass over the measured inputs before each load; cold restarts the managed server before each load and repeat.",
+        help="warm runs one untimed pass over the measured inputs before each load; cold restarts the managed server before each load and repeat, and warms it up on a clip the timed pass never sends.",
     )
     inputs.add_argument(
         "--warmup",
         type=non_negative_int,
         default=None,
-        help="Untimed copies of one request before each repeat.",
+        help="Untimed copies of one request before each repeat (default: the benchmark's; under cold, one per concurrent request).",
     )
 
     load = parser.add_argument_group("load")

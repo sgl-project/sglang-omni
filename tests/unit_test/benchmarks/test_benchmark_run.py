@@ -120,6 +120,7 @@ def test_profiled_pass_is_an_extra_repeat_outside_the_aggregate(
             output_dir=tmp_path,
             loads=loads,
             keep_records=lambda records: None,
+            server_identity={},
         )
     )
 
@@ -184,6 +185,7 @@ def test_a_cold_profiled_pass_has_a_server_to_switch_profiling_on(
             output_dir=tmp_path,
             loads=[],
             keep_records=lambda records: None,
+            server_identity={},
         )
     )
 
@@ -298,6 +300,7 @@ def test_cache_state_decides_what_the_server_sees_before_a_timed_pass(
             output_dir=tmp_path,
             loads=[],
             keep_records=lambda records: None,
+            server_identity={},
         )
     )
 
@@ -308,6 +311,79 @@ def test_cache_state_decides_what_the_server_sees_before_a_timed_pass(
     else:
         assert all(len(seen) == 1 and None not in seen for seen in sessions.values())
         assert sessions[1] != sessions[4]
+
+
+def test_a_cold_run_warms_up_by_default_and_fingerprints_the_server_while_it_is_up(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Without --warmup a cold server still gets one untimed request per concurrent slot, and a managed server is read before it stops."""
+    events: list[str] = []
+    extra = SampleInput("extra", "text", "extra.wav", "text")
+
+    async def fake_send(task, samples, loaded, options, **settings):
+        events.append(f"c{settings['concurrency']} warmup x{len(samples)}")
+        return [], 1.0
+
+    async def fake_measure_repeat(
+        benchmark, loaded, options, *, model, concurrency, warmup, repeat, session=None
+    ):
+        events.append(f"c{concurrency} timed")
+        return make_repeat_result(repeat, 0.4), []
+
+    @contextmanager
+    def fake_managed_server(options, model, output_dir):
+        events.append("start")
+        yield
+        events.append("stop")
+
+    def fake_identity(base_url):
+        events.append("identity")
+        return {"models": ["model"]}
+
+    monkeypatch.setattr(AsrTask, "send", fake_send)
+    monkeypatch.setattr(benchmark_run, "measure_repeat", fake_measure_repeat)
+    monkeypatch.setattr(benchmark_run, "managed_server", fake_managed_server)
+    monkeypatch.setattr(benchmark_run, "collect_server_identity", fake_identity)
+    server_identity: dict[str, object] = {}
+
+    asyncio.run(
+        benchmark_run.measure_loads(
+            BENCHMARKS["asr/seedtts-en"],
+            LoadedSamples(
+                samples=[SampleInput("measured", "text", "measured.wav", "text")],
+                unique_count=1,
+                dataset_id="example",
+                revision=None,
+                language="en",
+                extra_sample=extra,
+            ),
+            RunOptions(
+                cache="cold",
+                concurrency=[2, 4],
+                repeats=1,
+                serve_config="server.yaml",
+                fingerprint=True,
+            ),
+            model="model",
+            output_dir=tmp_path,
+            loads=[],
+            keep_records=lambda records: None,
+            server_identity=server_identity,
+        )
+    )
+
+    assert events == [
+        "start",
+        "c2 warmup x2",
+        "c2 timed",
+        "identity",
+        "stop",
+        "start",
+        "c4 warmup x4",
+        "c4 timed",
+        "stop",
+    ]
+    assert server_identity == {"models": ["model"]}
 
 
 def test_a_run_that_stops_early_keeps_its_finished_repeats_marked_partial(

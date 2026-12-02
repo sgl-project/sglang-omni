@@ -107,9 +107,9 @@ class AsrTask:
         language = options.language or spec.language
         unique = options.inputs == "unique"
         dataset_id = source
-        # note (wilsonzheng0327): a cold run warms up on the row after the measured ones.
+        # note (wilsonzheng0327): a cold run warms up on the first later row whose clip the timed pass never sends, so it loads every row to find one.
         needs_extra = options.cache == "cold" and options.max_samples is not None
-        limit = options.max_samples + 1 if needs_extra else options.max_samples
+        limit = None if needs_extra else options.max_samples
 
         if spec.loader == "seedtts":
             is_local = os.path.isfile(source) or source.endswith(".lst")
@@ -155,10 +155,16 @@ class AsrTask:
             selected = first_row_per_audio(selected)[:limit]
         else:
             pass
-        if needs_extra and len(selected) > options.max_samples:
-            samples, extra_sample = (
-                selected[: options.max_samples],
-                selected[options.max_samples],
+        if needs_extra:
+            samples = selected[: options.max_samples]
+            measured_audio = {sample.ref_audio for sample in samples}
+            extra_sample = next(
+                (
+                    sample
+                    for sample in selected[options.max_samples :]
+                    if sample.ref_audio not in measured_audio
+                ),
+                None,
             )
         else:
             samples, extra_sample = selected, None
