@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0 AND MIT
 # Preparation recipe adapted from TMElyralab/MuseTalk scripts/realtime_inference.py, Copyright (c) 2024 Tencent Music Entertainment Group.
 # See LICENSE for the upstream MIT permission notice.
-"""Prepare a MuseTalk 1.5 avatar from a video, an image or a directory of PNG frames.
-
-    python -m sglang_omni.models.musetalk.prepare <source> <avatar_dir>
-
-writes the directory MuseTalk's realtime mode writes with `preparation: True`, which `PreparedAvatar.load` reads.
-"""
 
 from __future__ import annotations
 

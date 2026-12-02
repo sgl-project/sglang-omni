@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: Apache-2.0
-"""MuseTalk 1.5 avatar preparation: OpenCV-exact image operations, the face box, the networks' checkpoint layouts, and the directory PreparedAvatar loads."""
 
 import hashlib
 import pickle
