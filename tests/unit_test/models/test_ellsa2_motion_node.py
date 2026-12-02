@@ -208,11 +208,10 @@ def test_the_motion_profile_publishes_the_motion_port_from_its_gpu_stage():
     stage = config.stage_named(MOTION_STAGE)
     graph = config.session_graph()
     assert SMPLH_FLAME_MOTION_PORT in config.session_ports().plugin_output
-    assert SMPLH_FLAME_MOTION not in graph.plugin_formats
     assert stage.gpu == 0 and stage.factory.speech_sample_rate_hz == SPEECH_RATE_HZ
     assert graph.nodes["motion"].stages == (MOTION_STAGE,)
     assert graph.publish["motion"] == (SMPLH_FLAME_MOTION,)
-    assert graph.input_timed == frozenset({("motion", SMPLH_FLAME_MOTION)})
+    assert graph.plugin_streams == frozenset({("motion", SMPLH_FLAME_MOTION)})
 
 
 def test_the_warm_up_runs_every_history_length_on_the_worker_before_returning():
