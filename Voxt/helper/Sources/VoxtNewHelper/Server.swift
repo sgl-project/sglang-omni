@@ -161,7 +161,7 @@ final class Server: @unchecked Sendable {
     /// Before any exit: a paste's clipboard restore still to come (at most
     /// 500 ms), the output's mutes, the recordings.
     func exiting(_ why: String) {
-        beforeExit(textio.restores, cancelCaptures: { capture.cancelAll(); speech.cancelAll() }, undoOutput: { output.undo(why) })
+        beforeExit(textio.restores, cancelCaptures: { capture.cancelAll(); capture.releaseWarmHold(); speech.cancelAll() }, undoOutput: { output.undo(why) })
     }
 
     func handle(id: String, method: String, _ msg: Incoming, clock: RequestClock) {
@@ -313,6 +313,7 @@ final class Server: @unchecked Sendable {
         }
         lock.withLock { ready = true }
         front.start()
+        capture.startSleepWatcher()
         output.start(exiting: { [self] why in exiting(why) })
         let version = helperVersion()
         out.logLine("info", "voxtnew-helper \(version) ready (app \(p.app))")

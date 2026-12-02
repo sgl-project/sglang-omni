@@ -21,6 +21,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **The recording bar says "Session 2"** instead of "#2".
 - **Resize the answer card by dragging any edge or corner** (#4801): a corner changes both width and height. Each feature keeps the size you drag to, until you pick a size on its page again. The button that cycled through four sizes is gone from the card.
 - **The microphone starts sooner from the second recording on, and stays off in between**: after a recording stops, Voxt keeps its audio engine built and prepared, without opening the microphone, so the next recording on the same input gives its first sound in about 0.28 s instead of 0.4 s. The microphone and its indicator are off between recordings, as before.
+- **AirPods and Stereo HFP Bluetooth headsets start faster and keep stereo playback** (#4893): when a Bluetooth input supports Stereo HFP, Voxt requests 48 kHz Stereo HFP before opening the microphone, captures directly through Core Audio HAL, and holds a zero-stream warm transport for 20 seconds between recordings so consecutive dictations start in under 100 ms without degrading music playback, lighting the microphone indicator, or blocking idle sleep.
 
 ### Fixed
 - **Translate goes both ways between two languages with the same alphabet** (Wall 101): with English as your main language and French as the target, a French selection now goes into English. Before, Voxt only told scripts apart (Chinese and English), so it asked for French again and left the switch to the language model; Meetings' live translation had no such fallback. Text whose words do not show the language keeps the target.
@@ -57,6 +58,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **录音条显示“Session 2”**，不再是“#2”。
 - **拖答案卡片的任意一条边或一个角就能调整大小**（#4801）：拖角时宽和高一起变。每个功能记住你拖出来的大小，直到在功能页上重新选一次卡片大小。卡片上切换四档大小的按钮去掉了。
 - **从第二次录音起麦克风启动更快，两次录音之间仍然关着**：录音停止后，Voxt 把录音引擎建好、准备好，但不打开麦克风；同一个输入的下一次录音约 0.28 秒出声，以前约 0.4 秒。两次录音之间麦克风和它的指示灯照旧是关的。
+- **AirPods 及支持 Stereo HFP 的蓝牙耳机启动更快且保持立体声播放**（#4893）：当蓝牙输入支持 Stereo HFP 时，Voxt 在开麦前请求 48 kHz Stereo HFP 并通过 Core Audio HAL 直接采集，录音结束后用零流 IOProc 保持 20 秒热链路，连续听写不到 100 ms 即可启动，同时不劣化音乐播放音质、不点亮橙色麦克风指示灯，也不阻止系统休眠。
 
 #### 修复
 - **同一种字母的两种语言也能互译**（许愿墙 101）：主语言是英语、目标是法语时，选中一段法语现在会翻成英语。以前 Voxt 只分得清不同文字（比如中文和英文），遇到法语仍要求翻成法语，靠语言模型自己改方向；会议实时翻译连这一层也没有。从用词看不出语言的文字仍翻成目标语言。

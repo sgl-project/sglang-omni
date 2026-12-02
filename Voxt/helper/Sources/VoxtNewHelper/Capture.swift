@@ -1,3 +1,4 @@
+import AppKit
 import VoxtNewHelperKit
 @preconcurrency import AVFoundation
 import CoreAudio
@@ -43,13 +44,36 @@ final class CaptureManager: @unchecked Sendable {
     private var runs = CaptureSlots<CaptureRun>()
     /// The input the last recording left running (ParkedInput).
     private let warm = WarmInput()
+    /// Stereo HFP format and zero-stream warm-hold for AirPods-class inputs.
+    private let bluetoothHold: BluetoothWarmHold?
+    private var sleepObserverStarted = false
 
     init(out: Writer, environment env: [String: String] = ProcessInfo.processInfo.environment) {
         self.out = out
         file = CaptureFileConfig.from(environment: env)
         systemFile = CaptureFileConfig.system(from: env)
+        bluetoothHold = file == nil ? BluetoothWarmHold(hardware: CoreAudioBluetoothWarmHold()) : nil
         if let file { log("capture reads \(file.path) at \(file.speed)× instead of the microphone (\(CaptureFileConfig.fileVariable): tests only)") }
         if let systemFile { log("capture.system reads \(systemFile.path) instead of the system's sound (\(CaptureFileConfig.systemFileVariable): tests only)") }
+    }
+
+    /// Releases any lingering Bluetooth warm-hold before the Mac sleeps.
+    func startSleepWatcher() {
+        let first = lock.withLock { () -> Bool in
+            defer { sleepObserverStarted = true }
+            return !sleepObserverStarted
+        }
+        guard first, bluetoothHold != nil else { return }
+        DispatchQueue.main.async { [weak self] in
+            NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: nil) { [weak self] _ in
+                self?.releaseWarmHold()
+            }
+        }
+    }
+
+    /// Releases any lingering Bluetooth warm-hold and resets `btfo`.
+    func releaseWarmHold() {
+        bluetoothHold?.releaseAll()
     }
 
     /// Starts the capture.start job, or capture.system's (system): the run
@@ -67,7 +91,8 @@ final class CaptureManager: @unchecked Sendable {
             }
         }
         let r: CaptureRun = try lock.withLock {
-            let r = CaptureRun(out: out, job: job, params: p, system: system, file: system ? systemFile : file, warm: warm, t0: clock.received) { [weak self] ended in
+            let r = CaptureRun(out: out, job: job, params: p, system: system, file: system ? systemFile : file,
+                               warm: warm, bluetoothHold: bluetoothHold, t0: clock.received) { [weak self] ended in
                 self?.lock.withLock { self?.runs.release(ended) }
             }
             try runs.claim(system ? Method.captureSystem : Method.captureStart, job: job, r)
@@ -171,6 +196,8 @@ final class CaptureRun: @unchecked Sendable {
     let file: CaptureFileConfig?
     /// Where a stopped microphone engine stays ready for the next one.
     let warm: WarmInput?
+    /// Stereo HFP format & zero-stream linger for AirPods-class Bluetooth inputs.
+    let bluetoothHold: BluetoothWarmHold?
     let onEnd: (CaptureRun) -> Void
     private let rate: Int
     private let maxSamples: Int?
@@ -178,6 +205,7 @@ final class CaptureRun: @unchecked Sendable {
     private let lock = NSLock()
 
     private var engine: AVAudioEngine?
+    private var directTap: DirectInputTap?
     private var tap: SystemTap?
     private var deviceID: AudioObjectID = 0
     private var deviceUID = ""
@@ -219,7 +247,8 @@ final class CaptureRun: @unchecked Sendable {
     private var configObserver: NSObjectProtocol?
     private var watcher: DispatchSourceTimer?
 
-    init(out: Writer, job: String, params: CaptureParams, system: Bool, file: CaptureFileConfig?, warm: WarmInput? = nil, t0: Double,
+    init(out: Writer, job: String, params: CaptureParams, system: Bool, file: CaptureFileConfig?,
+         warm: WarmInput? = nil, bluetoothHold: BluetoothWarmHold? = nil, t0: Double,
          onEnd: @escaping (CaptureRun) -> Void) {
         self.out = out
         self.job = job
@@ -227,6 +256,7 @@ final class CaptureRun: @unchecked Sendable {
         self.system = system
         self.file = file
         self.warm = system || file != nil ? nil : warm
+        self.bluetoothHold = system || file != nil ? nil : bluetoothHold
         self.t0 = t0
         self.onEnd = onEnd
         rate = max(8000, params.sampleRate ?? 16000)
@@ -260,7 +290,7 @@ final class CaptureRun: @unchecked Sendable {
                 reasons.append(errorMessage(error))
             }
         }
-        if lock.withLock({ engine == nil }) {
+        if lock.withLock({ engine == nil && directTap == nil }) {
             if !reasons.isEmpty {
                 lock.withLock {
                     fellBack = true
@@ -292,6 +322,46 @@ final class CaptureRun: @unchecked Sendable {
             device = def
         }
         let bind = uid != nil && bindsChosenInput(device, defaultInput: def)
+        if let bluetoothHold, let bt = bluetoothHold.beginRecording(inputID: UInt32(device)) {
+            let wasWarm = bluetoothHold.isHolding
+            if let dt = DirectInputTap(deviceID: device, waitForHighRate: !wasWarm, rateChanged: { [weak self] in
+                guard let self else { return }
+                self.queue.async { self.restart(reason: CaptureReason.configurationChange) }
+            }) {
+                guard let res = MonoResampler(inputRate: dt.format.sampleRate, rate: rate) else {
+                    dt.stop()
+                    bluetoothHold.endRecording(park: false)
+                    throw RPCError(Code.deviceUnavailable, "cannot convert \(Int(dt.format.sampleRate)) Hz")
+                }
+                let shift = -ioLatencyMs(device, input: true)
+                let gen: Int = lock.withLock {
+                    generation += 1
+                    callbacksThisEngine = 0
+                    directTap = dt
+                    deviceID = device
+                    deviceUID = bt.uid
+                    usingDefault = uid == nil
+                    bound = bind
+                    hostShiftMs = shift
+                    resampler = res
+                    inputFormat = dt.format
+                    return generation
+                }
+                do {
+                    try dt.start { [weak self] buffer, host in
+                        self?.receive(buffer, generation: gen, host: host)
+                    }
+                } catch {
+                    dt.stop()
+                    lock.withLock { if self.directTap === dt { self.directTap = nil } }
+                    bluetoothHold.endRecording(park: false)
+                    throw error
+                }
+                armWatchdog(generation: gen)
+                return
+            }
+            bluetoothHold.endRecording(park: false)
+        }
         let reused = warm?.take(device: device, bound: bind)
         let engine = reused ?? AVAudioEngine()
         let input = engine.inputNode
@@ -460,7 +530,7 @@ final class CaptureRun: @unchecked Sendable {
             }
             return endAsync(noAudio: "No input gave audio: \(deviceName(id)) delivered nothing on three consecutive starts")
         }
-        stopEngine()
+        stopEngine(keepBluetoothWarm: reason == CaptureReason.configurationChange)
         let gone = !system && preferred.map { findDevice(uid: $0).map(isAlive) != true } ?? false
         var failure: Error?
         for uid in system ? [nil] : restartOrder(devices: params.devices ?? [], current: preferred, gone: gone, toDefault: step == .default) {
@@ -473,6 +543,7 @@ final class CaptureRun: @unchecked Sendable {
             }
         }
         if let failure {
+            bluetoothHold?.endRecording(park: false)
             return gone ? endAsync(reason: CaptureReason.deviceLost) : endAsync(noAudio: "restart failed: \(errorMessage(failure))")
         }
         let (uid, id) = lock.withLock { () -> (String, AudioObjectID) in
@@ -508,26 +579,44 @@ final class CaptureRun: @unchecked Sendable {
         t.schedule(deadline: .now() + 0.25, repeating: 0.25)
         t.setEventHandler { [weak self] in
             guard let self else { return }
-            let (id, done) = self.lock.withLock { (self.deviceID, self.ended) }
+            let (id, done, followDefault) = self.lock.withLock { (self.deviceID, self.ended, self.directTap != nil && self.usingDefault) }
             // The tap's own listener follows the default output.
-            if done || id == 0 || self.system || isAlive(id) { return }
-            self.restart(reason: CaptureReason.deviceLost)
+            if done || id == 0 || self.system { return }
+            if !isAlive(id) {
+                self.restart(reason: CaptureReason.deviceLost)
+            } else if followDefault && inputDeviceIDs().defaultID != id {
+                self.restart(reason: CaptureReason.configurationChange)
+            }
         }
         t.resume()
         watcher = t
     }
 
-    /// Stops the source; park keeps a microphone engine ready (WarmInput).
-    private func stopEngine(park: Bool = false) {
-        let (e, t, tp, device, bound): (AVAudioEngine?, DispatchSourceTimer?, SystemTap?, AudioObjectID, Bool) = lock.withLock {
-            let r = (engine, fileTimer, tap, deviceID, self.bound)
+    /// Stops the source; park keeps a microphone engine ready (WarmInput) or
+    /// holds a Stereo HFP Bluetooth transport warm (BluetoothWarmHold).
+    private func stopEngine(park: Bool = false, keepBluetoothWarm: Bool = false) {
+        let (e, dt, t, tp, device, bound): (AVAudioEngine?, DirectInputTap?, DispatchSourceTimer?, SystemTap?, AudioObjectID, Bool) = lock.withLock {
+            let r = (engine, directTap, fileTimer, tap, deviceID, self.bound)
             engine = nil
+            directTap = nil
             fileTimer = nil
             tap = nil
             return r
         }
         t?.cancel()
         tp?.stop()
+        if let dt {
+            if park || keepBluetoothWarm {
+                // Make-before-break: start the zero-stream warm-hold before
+                // stopping the capture IOProc so Core Audio activeIO stays > 0.
+                bluetoothHold?.endRecording(park: true)
+                dt.stop()
+            } else {
+                dt.stop()
+                bluetoothHold?.endRecording(park: false)
+            }
+            return
+        }
         guard let e else { return }
         e.inputNode.removeTap(onBus: 0)
         if park, let warm {
