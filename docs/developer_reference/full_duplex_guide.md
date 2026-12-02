@@ -138,7 +138,7 @@ The whole session is one response: `response.created` arrives with the first out
 
 ### Native Full Duplex with Motion: MIBURI
 
-[MIBURI](https://github.com/m-hamza-mughal/miburi) is served from its checkpoint and holds a full-duplex conversation with body and face motion: a Moshi-family speech LM runs the conversation as [PersonaPlex](#native-full-duplex-personaplex) does, and a gesture LM reads each 80 ms agent frame's text token and Mimi codes and publishes SMPL-X motion on the reply's clock. Serving needs only the checkpoint: the gesture LM and its motion codecs are implemented in SGLang-Omni.
+[MIBURI](https://github.com/m-hamza-mughal/miburi) is served from its checkpoint and holds a full-duplex conversation with body and face motion: a Moshi-family speech LM runs the conversation as [PersonaPlex](#native-full-duplex-personaplex) does, and a gesture LM reads each 80 ms agent frame's text token and Mimi codes and publishes SMPL-X motion on the reply's clock. Serving needs only the checkpoint: the gesture LM and its motion codecs are implemented in SGLang-Omni. [MIBURI](../cookbook/miburi.md) covers its installation and the playground's SMPL-X body.
 
 ```bash
 python -m sglang_omni.cli serve \
