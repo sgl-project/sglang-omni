@@ -114,6 +114,7 @@ def test_offload_enforces_one_cfg_pair_and_preserves_graph_selection(
 def test_offload_keeps_decode_eager_where_graphs_cannot_replay_after_remap(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """An explicit graph backend outranks disable_cuda_graph in SGLang, so it re-enabled capture."""
     monkeypatch.setattr(
         current_platform,
         "supports_graph_replay_after_memory_remap",
@@ -124,13 +125,21 @@ def test_offload_keeps_decode_eager_where_graphs_cannot_replay_after_remap(
         enable_serial_offload=True, enable_async_decode=True
     )
     overrides = build_generation_batch_overrides(
-        server_args_overrides={"disable_cuda_graph": False},
+        server_args_overrides={
+            "disable_cuda_graph": False,
+            "cuda_graph_backend_decode": "full",
+            "cuda_graph_backend_prefill": "full",
+            "cuda_graph_config": {"decode": {"backend": "full"}},
+        },
         **builder.generation_defaults(dtype="bfloat16"),
     )
 
     builder.adjust_overrides(overrides)
 
     assert overrides["disable_cuda_graph"] is True
+    assert "cuda_graph_backend_decode" not in overrides
+    assert "cuda_graph_backend_prefill" not in overrides
+    assert "cuda_graph_config" not in overrides
     assert overrides["enable_memory_saver"] is True
 
 

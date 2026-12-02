@@ -150,6 +150,9 @@ class MiniMaxMusic3EngineBuilder(TtsEngineBuilder["MiniMaxMusic3SGLangRequestDat
                     "the weights they read are swapped back"
                 )
                 overrides["disable_cuda_graph"] = True
+                overrides.pop("cuda_graph_backend_decode", None)
+                overrides.pop("cuda_graph_backend_prefill", None)
+                overrides.pop("cuda_graph_config", None)
             else:
                 pass
         else:
