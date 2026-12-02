@@ -32,10 +32,15 @@ class L2Norm(nn.Module):
         return x / norm * self.weight.view(1, -1, 1, 1)
 
 
-def conv(in_channels: int, out_channels: int, **kwargs) -> nn.Conv2d:
-    return nn.Conv2d(
-        in_channels, out_channels, kernel_size=kwargs.pop("kernel_size", 3), **kwargs
-    )
+def conv(
+    in_channels: int,
+    out_channels: int,
+    *,
+    kernel_size: int = 3,
+    stride: int = 1,
+    padding: int = 0,
+) -> nn.Conv2d:
+    return nn.Conv2d(in_channels, out_channels, kernel_size, stride, padding)
 
 
 class S3FD(nn.Module):
