@@ -338,6 +338,35 @@ def test_an_interrupt_cuts_the_reply_at_the_next_chunk_and_the_head_holds_its_la
     assert all(chunk.payload == b"" for chunk in session.outputs[10:])
 
 
+def test_the_frames_that_close_the_mouth_past_an_interrupted_replys_cut_carry_no_turn():
+    """The pictures rendered past an interrupted reply's cut carry no turn, so no layer drops them with the reply."""
+    renderer = ScriptedRenderer()
+    hooks = SpeechVideoHooks(
+        renderer,
+        SPEECH_RATE_HZ,
+        render_lead_ms=80,
+        max_output_lead_ms=1000,
+        tail_ms=200,
+        clock=Clock(),
+    )
+    session = Session(hooks)
+    try:
+        renderer.gate.clear()
+        session.user(0)
+        session.wait_outputs(5)
+        session.speech(2000, turn=1)
+        assert renderer.rendering.wait(WAIT_S)
+        hooks.control(session.identity, control_chunk(INTERRUPT, turn=1))
+        renderer.gate.set()
+        session.wait_outputs(15)
+        assert session.timeline()[10:] == [(400 + 40 * k, None) for k in range(5)]
+        assert [chunk.payload for chunk in session.outputs[10:]] == [
+            f"w2:{k}".encode() for k in range(5)
+        ]
+    finally:
+        stop(hooks, renderer)
+
+
 def test_an_interrupt_takes_back_the_chunks_rendered_ahead_and_the_next_reply_starts_where_the_client_is(
     video,
 ):

@@ -385,7 +385,8 @@ class SpeechVideoHooks(SessionHooks):
         for frame in range(start, start + geometry.chunk_samples, self.frame_samples):
             playing = replies.turn_at(frame, self.frame_samples)
             turn = turn if playing is None else playing
-            turns.append(turn)
+            # note (ratish): The frames of a cut reply are dropped on their way to the client, and the frames that close its mouth have to arrive.
+            turns.append(None if turn in replies.interrupted_turns else turn)
         session.history = [
             (old, frame)
             for old, frame in session.history
