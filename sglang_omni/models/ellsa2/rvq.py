@@ -247,7 +247,6 @@ class StreamingDecoder:
     def decode_together(
         decoders: list[StreamingDecoder], codes: torch.Tensor
     ) -> torch.Tensor:
-        """Codes [len(decoders), steps, num_quantizers], one row per decoder of the same model → frames [len(decoders), steps * FRAMES_PER_CODE, features]; decoders whose kept latents are as long decode as one batch."""
         model = decoders[0].model
         window = decoders[0].window
         latents = model.quantizer.latents(codes)
@@ -271,7 +270,7 @@ class StreamingDecoder:
                 window,
                 1,
                 FRAMES_PER_CODE,
-                # One Session's windows run 128 at a time as the reference runs them; several Sessions' all at once.
+                # Note (Junnan Li): One Session keeps the reference's chunks; several Sessions run all their windows at once.
                 chunk=128 if len(decoders) == 1 else len(rows) * joined.shape[-1],
             )
             kept = joined[..., -(window - 1) :]

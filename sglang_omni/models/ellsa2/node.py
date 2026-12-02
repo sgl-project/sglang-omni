@@ -34,10 +34,9 @@ class MotionFactoryArgs(FactoryArgs):
     speech_sample_rate_hz: int | None = Field(default=None, gt=0)
     encoder_attn_implementation: Literal["sdpa", "flash_attention_2"] = "sdpa"
     cudnn_attention: bool = False
+    # Note (Junnan Li): Off runs the reference's path for parity checks; the batched path matches the reference's codes only in distribution.
     kv_batch: bool = True
-    "Generate the ready blocks of all Sessions as one batch, each block's six steps decoding from a KV cache: codes that follow the reference's in distribution, not bit for bit. Off, the worker runs the reference's path, one block at a time with every step a full forward pass, for checks against the reference."
     cuda_graphs: bool = True
-    "With kv_batch on a GPU, run each batch's five cached steps as one captured CUDA graph per batch size."
     max_open_sessions: int | None = Field(default=None, ge=1)
 
 

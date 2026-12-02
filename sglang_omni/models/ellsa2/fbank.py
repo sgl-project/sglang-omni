@@ -44,7 +44,6 @@ def mel_banks() -> torch.Tensor:
 
 
 def tail_start(first_frame: int) -> int:
-    """The first sample frame first_frame reads, past the start of the waveform."""
     return first_frame * HOP_SAMPLES - (FRAME_SAMPLES - HOP_SAMPLES) // 2
 
 
@@ -60,12 +59,6 @@ class LogMelFilterbank:
         return self.many(waveform.unsqueeze(0))[0]
 
     def many(self, samples: torch.Tensor, first_frame: int = 0) -> torch.Tensor:
-        """Waveforms of one length [batch, samples] on any device → features [batch, frames, NUM_MEL_BINS].
-
-        With a first_frame, samples are the waveforms from
-        tail_start(first_frame) on, and the features are those of the whole
-        waveforms from that frame on.
-        """
         batch = samples.shape[0]
         skipped = 0 if first_frame == 0 else tail_start(first_frame)
         num_samples = samples.size(-1) + skipped

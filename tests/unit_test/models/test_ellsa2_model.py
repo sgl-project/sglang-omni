@@ -134,7 +134,7 @@ def test_sessions_generated_together_from_their_kept_caches_get_the_codes_each_g
     style = torch.randint(0, CODEBOOK_SIZE, (12, NUM_CODEBOOKS))
     batched = BatchedBlocks(generator, filterbank, max_batch=4, cache_positions=512)
     blocks = MAX_HISTORY_BLOCKS + 3
-    # Sessions start a block apart, so a batch mixes Sessions starting over (their first block, or past twelve seconds) with Sessions reusing their caches.
+    # Note (Junnan Li): Sessions start a block apart, so a batch mixes Sessions starting over with Sessions reusing their caches.
     starts = (0, 1, 3)
     audio = [
         (
@@ -196,7 +196,7 @@ def test_decoding_sessions_together_equals_decoding_each_alone():
     alone = [StreamingDecoder(model) for _ in range(3)]
     together = [StreamingDecoder(model) for _ in range(3)]
     with torch.no_grad():
-        # The third Session starts a block late, so its kept latents are shorter for a block.
+        # Note (Junnan Li): The third Session starts a block late, so its kept latents are a block shorter.
         for start in range(0, codes.shape[1], BLOCK_STEPS):
             block = slice(start, start + BLOCK_STEPS)
             rows = [0, 1] if start == 0 else [0, 1, 2]

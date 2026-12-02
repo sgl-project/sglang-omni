@@ -1,24 +1,4 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Blocks of several Sessions generated as one batch, from KV caches kept across steps and blocks.
-
-The reference path re-encodes the whole retained history of both audio
-streams and re-runs it through the backbone once per step. Here each Session
-keeps, in a slot of two KV pools, the audio encoder's keys and values of both
-streams and the backbone's of its prompt. Both stacks are causal, so a
-position's keys and values depend only on the positions before it: a new
-block recomputes only what its audio changed, from the last encoder group of
-the block before (whose frames read past that block's end) and, in the
-backbone, from that group's embedding on: about 43 encoder and 44 backbone
-positions a block instead of up to 600 and 640. A Session whose history was
-cut back to its last blocks starts over. The five steps after a block's first
-then each run one position per Session against the backbone cache; on a GPU
-they run as one captured CUDA graph per batch size.
-
-A batch is right-padded to its longest row. The codes follow the
-reference's in distribution, not bit for bit: the kernels and their rounding
-differ.
-"""
-
 from __future__ import annotations
 
 import threading
@@ -43,22 +23,18 @@ from sglang_omni.models.ellsa2.generator import (
 )
 from sglang_omni.models.ellsa2.rvq import CODEBOOK_SIZE
 
-# Batch sizes with a captured graph; a batch runs in the smallest that holds it.
 GRAPH_BATCH_SIZES = (1, 2, 4, 8, 12, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128)
-# Backbone positions a Session keeps: the 12 s history's longest prompt (639 with the release's 150-step style) and its six steps, rounded up.
+# Note (Junnan Li): Holds the longest prompt of a full history with the release's style, plus its six steps.
 DEFAULT_CACHE_POSITIONS = 768
-# Encoder positions a stream keeps: 40 a block, 599 for the 12 s history, rounded up.
+# Note (Junnan Li): Holds a stream's encoder positions over a full history.
 DEFAULT_ENCODER_POSITIONS = 640
-# Log-mel frames a block adds; the subsampling halves them into encoder positions.
 FRAMES_PER_BLOCK = BLOCK_SAMPLES // 160
-# A block's backbone positions: its two audio streams between their markers, then its motion once completed.
 BLOCK_POSITIONS = 2 * (AUDIO_EMBEDDINGS_PER_BLOCK + 2) + BLOCK_STEPS
-# Key positions are gathered in multiples of this, so an attention mask row stays aligned.
+# Note (Junnan Li): Key spans are rounded up to this so each attention mask row stays aligned.
 POSITION_ALIGNMENT = 64
 
 
 def audio_from(blocks: list[np.ndarray], first_frame: int) -> np.ndarray:
-    """A stream's audio from the first sample log-mel frame first_frame reads on: all of it for the first frame, else from within the blocks that hold that sample."""
     if first_frame == 0:
         return np.concatenate(blocks)
     else:
@@ -71,16 +47,12 @@ def audio_from(blocks: list[np.ndarray], first_frame: int) -> np.ndarray:
 
 @dataclass(kw_only=True)
 class SessionCache:
-    """One Session's slot in the KV and embedding pools, and the blocks of history the slot holds."""
-
     slot: int
     blocks: int = 0
 
 
 @dataclass(frozen=True, kw_only=True)
 class BlockRequest:
-    """One Session's next block: both streams' float32 16 kHz audio of each block of the retained history and of this block, the codes known before it, and the Session's cache."""
-
     target_audio: list[np.ndarray]
     partner_audio: list[np.ndarray]
     known_codes: torch.Tensor
@@ -91,8 +63,6 @@ class BlockRequest:
 
 @dataclass(kw_only=True)
 class StepGraph:
-    """The five cached steps of one batch size, captured with their static inputs and outputs."""
-
     graph: torch.cuda.CUDAGraph
     codes: torch.Tensor
     lengths: torch.Tensor
@@ -102,8 +72,6 @@ class StepGraph:
 
 @dataclass(frozen=True, kw_only=True)
 class Stack:
-    """A causal stack of Llama-style layers and the shape of its attention."""
-
     layers: nn.ModuleList
     rotary: nn.Module
     norm: nn.Module
@@ -113,8 +81,6 @@ class Stack:
 
 
 class BatchedBlocks:
-    """Generates the next block of several Sessions at once on one generator."""
-
     def __init__(
         self,
         generator: Ellsa2Generator,
@@ -154,12 +120,10 @@ class BatchedBlocks:
         self.reuse_history = reuse_history
         self.cache_positions = cache_positions
         self.encoder_positions = encoder_positions
-        # The decode steps' working cache: the batch's backbone keys and values, one row per Session of the batch.
         self.cache = self.new_pool(self.backbone, self.max_batch, cache_positions)
         self.slots = 0
         self.backbone_pool = self.new_pool(self.backbone, 0, cache_positions)
         self.encoder_pool = self.new_pool(self.encoder, 0, encoder_positions)
-        # Both streams' audio embeddings of each slot's history: [2 * slots, embeddings, hidden].
         self.embedding_pool = self.new_embeddings(0)
         self.free_slots: list[int] = []
         self.released: list[int] = []
@@ -167,7 +131,6 @@ class BatchedBlocks:
         self.graphs: dict[int, StepGraph] = {}
         self.layouts: dict[tuple[int, int, int, int], np.ndarray] = {}
         self.graph_pool = None
-        # The 18 heads as one projection: [NUM_CODEBOOKS * CODEBOOK_SIZE, hidden].
         self.head_weight = torch.cat([head.weight for head in generator.motion_heads])
         self.head_bias = torch.cat([head.bias for head in generator.motion_heads])
 
@@ -180,7 +143,6 @@ class BatchedBlocks:
         return batch
 
     def new_pool(self, stack: Stack, rows: int, positions: int) -> torch.Tensor:
-        """[layers, key/value, rows, kv heads, positions, head dim]."""
         return torch.zeros(
             len(stack.layers),
             2,
@@ -202,7 +164,7 @@ class BatchedBlocks:
         )
 
     def acquire(self, in_use: set[int]) -> SessionCache:
-        """A free slot for a new Session; slots released while a batch may still use them wait for one that does not."""
+        # Note (Junnan Li): A slot released while the batch in flight may still use it waits until a later acquire.
         with self.release_lock:
             waiting = [slot for slot in self.released if slot in in_use]
             self.free_slots += [slot for slot in self.released if slot not in in_use]
@@ -214,7 +176,7 @@ class BatchedBlocks:
         return SessionCache(slot=self.free_slots.pop(0))
 
     def release(self, cache: SessionCache) -> None:
-        """Called from any thread once the cache's Session is closed."""
+        # Note (Junnan Li): Any thread may release, so the released slots sit behind a lock.
         with self.release_lock:
             self.released.append(cache.slot)
 
@@ -241,12 +203,11 @@ class BatchedBlocks:
         )
 
     def motion_embeddings(self, codes: torch.Tensor) -> torch.Tensor:
-        """Ellsa2Generator.motion_embeddings outside autocast, which would sum the codebooks in float32: the reference sums them in the weights' dtype."""
+        # Note (Junnan Li): Autocast would sum the codebooks in float32, while the reference sums them in the weights' dtype.
         with torch.autocast(self.device.type, enabled=False):
             return self.generator.motion_embeddings(codes)
 
     def heads(self, hidden: torch.Tensor) -> torch.Tensor:
-        """Final hidden states [batch, hidden] → greedy codes [batch, NUM_CODEBOOKS]."""
         logits = F.linear(hidden, self.head_weight, self.head_bias)
         return logits.view(-1, NUM_CODEBOOKS, CODEBOOK_SIZE).float().argmax(dim=-1)
 
@@ -257,7 +218,6 @@ class BatchedBlocks:
         hidden: torch.Tensor,
         positions: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        """[batch, length, width] → rotated queries, keys and values [batch, heads, length, head dim]."""
         attention = layer.self_attn
         normed = layer.input_layernorm(hidden)
         shape = (*hidden.shape[:2], -1, stack.head_dim)
@@ -271,7 +231,6 @@ class BatchedBlocks:
     def layer_outputs(
         self, layer: nn.Module, hidden: torch.Tensor, attended: torch.Tensor
     ) -> torch.Tensor:
-        """The attention output [batch, length, heads * head dim] through o_proj, the residuals and the MLP."""
         hidden = hidden + layer.self_attn.o_proj(attended)
         return hidden + layer.mlp(layer.post_attention_layernorm(hidden))
 
@@ -285,7 +244,6 @@ class BatchedBlocks:
         hidden: torch.Tensor,
         gathered: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        """Run hidden [rows, length, width], each row's first counts[row] positions following the starts[row] its slot of pool keeps, through the stack; their keys and values join the pool. With gathered, each row's keys and values end up in its rows too. Returns the stack's normed output [rows, length, width]."""
         rows, length, _ = hidden.shape
         offsets = torch.arange(length, device=hidden.device)
         positions = starts[:, None] + offsets
@@ -297,7 +255,6 @@ class BatchedBlocks:
         cold = int(starts.max()) == 0
         if not cold:
             span = -(-span // POSITION_ALIGNMENT) * POSITION_ALIGNMENT
-            # Each position reads the positions up to its own.
             mask = (
                 torch.arange(span, device=hidden.device)[None, None, :]
                 <= positions[:, :, None]
@@ -312,7 +269,7 @@ class BatchedBlocks:
             keys[write_slots, :, write_positions] = key.transpose(1, 2)[real]
             values[write_slots, :, write_positions] = value.transpose(1, 2)[real]
             if cold:
-                # No row keeps earlier positions: the new ones, right-padded under a causal mask, are all a row reads.
+                # Note (Junnan Li): No row keeps earlier positions, so the new ones, right-padded under a causal mask, are all a row reads.
                 row_keys, row_values = key, value
             else:
                 row_keys = keys[:, :, :span].index_select(0, slots)
@@ -337,7 +294,7 @@ class BatchedBlocks:
         return stack.norm(hidden)
 
     def encoder_start(self, request: BlockRequest) -> int:
-        """The first encoder position the block recomputes: 0 for a Session starting over, else the first of the last group of the history before, whose last frames read past its end."""
+        # Note (Junnan Li): The last group of the history before is recomputed too: its last frames read past that history's end.
         if self.is_cold(request):
             return 0
         else:
@@ -353,13 +310,12 @@ class BatchedBlocks:
 
     @torch.no_grad()
     def encode_audio(self, requests: list[BlockRequest]) -> None:
-        """Bring each request's audio embeddings of both streams in the embedding pool up to its block, recomputing from encoder_start on."""
         generator = self.generator
         streams = [(request, "target") for request in requests] + [
             (request, "partner") for request in requests
         ]
         starts = [self.encoder_start(request) for request, _ in streams]
-        # A recomputed position reads log-mel frames from two before its doubled position on: the subsampling's first row there reads one frame short and is dropped.
+        # Note (Junnan Li): A recomputed position reads log-mel frames from two before its doubled position; the subsampling's first row there reads one frame short and is dropped.
         first_frames = [max(2 * start - 2, 0) for start in starts]
         features = self.features(
             [
@@ -426,7 +382,6 @@ class BatchedBlocks:
     def features(
         self, streams: list[np.ndarray], first_frames: list[int]
     ) -> list[torch.Tensor]:
-        """Each stream's log-mel features from its first frame on, on the generator's device; streams alike are computed there as one batch."""
         alike: dict[tuple[int, int], list[int]] = {}
         for index, (stream, first) in enumerate(zip(streams, first_frames)):
             alike.setdefault((len(stream), first), []).append(index)
@@ -439,12 +394,12 @@ class BatchedBlocks:
                 first,
             )
             for row, index in enumerate(indices):
-                # Under autocast the subsampling reads them in the generator's dtype anyway.
+                # Note (Junnan Li): Under autocast the subsampling reads them in the generator's dtype anyway.
                 features[index] = computed[row].to(self.dtype)
         return features
 
     def backbone_start(self, prompt: PromptTokens, request: BlockRequest) -> int:
-        """The first prompt position the block recomputes: 0 for a Session starting over, else the last target embedding of the block before, the first one encode_audio changed."""
+        # Note (Junnan Li): The block before's last target embedding is the first one encode_audio changes.
         if self.is_cold(request):
             return 0
         else:
@@ -458,7 +413,6 @@ class BatchedBlocks:
     def prompts(
         self, prompt: PromptTokens, requests: list[BlockRequest], starts: list[int]
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Each request's backbone inputs from its start on, laid out as Ellsa2Generator.block_inputs lays them out: right-padded [len(requests), length, hidden] and each row's length."""
         generator = self.generator
         head = len(prompt.head)
         known = [len(request.known_codes) for request in requests]
@@ -474,7 +428,6 @@ class BatchedBlocks:
                     ]
                 )
             )
-        # One source for the head, the markers and every request's motion; the audio comes from the embedding pool.
         small = torch.cat(
             [
                 fixed,
@@ -527,7 +480,6 @@ class BatchedBlocks:
     def layout(
         self, head: int, known: int, style_steps: int, num_blocks: int
     ) -> np.ndarray:
-        """Where each prompt position reads from a source of the head's tokens, the two audio markers, the known codes' motion, then both streams' audio."""
         key = (head, known, style_steps, num_blocks)
         cached = self.layouts.get(key)
         if cached is not None:
@@ -562,7 +514,6 @@ class BatchedBlocks:
         valid: torch.Tensor,
         steps: torch.Tensor,
     ) -> None:
-        """The five cached steps after the first: codes [batch, NUM_CODEBOOKS] of the step before, each row's prompt length [batch] and key mask [batch, positions] over the working cache; writes the steps' codes into steps [batch, BLOCK_STEPS - 1, NUM_CODEBOOKS] and updates valid in place."""
         stack = self.backbone
         batch = codes.shape[0]
         rows = torch.arange(batch, device=codes.device)
@@ -580,7 +531,7 @@ class BatchedBlocks:
                 values = self.cache[index, 1, :batch]
                 keys[rows, :, positions] = key[:, :, 0]
                 values[rows, :, positions] = value[:, :, 0]
-                # One query position per row: the heads that share a key/value head stand in as its query rows.
+                # Note (Junnan Li): With one query position per row, the heads that share a key/value head stand in as its query rows.
                 attended = F.scaled_dot_product_attention(
                     query.reshape(batch, stack.num_kv_heads, groups, stack.head_dim),
                     keys,
@@ -642,7 +593,6 @@ class BatchedBlocks:
     def generate(
         self, prompt: PromptTokens, requests: list[BlockRequest]
     ) -> torch.Tensor:
-        """Greedy codes [len(requests), BLOCK_STEPS, NUM_CODEBOOKS] of each request's block; each request's cache then holds its history through this block."""
         count = len(requests)
         batch = self.graph_batch(count) if self.cuda_graphs else count
         if batch > self.max_batch:
@@ -678,7 +628,7 @@ class BatchedBlocks:
             )
         for request in requests:
             request.cache.blocks = request.num_blocks
-        # Rows past the requests pad the batch to its graph's size: one position each.
+        # Note (Junnan Li): Rows past the requests pad the batch to its graph's size with one position each.
         first = F.pad(first, (0, 0, 0, batch - count))
         lengths = F.pad(lengths, (0, batch - count), value=1)
         valid = (

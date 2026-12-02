@@ -73,9 +73,7 @@ class MotionSession:
     interrupted_turns: set[int | None] = field(default_factory=set)
     history: list[HistoryBlock] = field(default_factory=list)
     error: BaseException | None = None
-    # The codes of the style this Session moves like; the stage's when None.
     style: torch.Tensor | None = None
-    # Its slot of the batched path's caches, from its first block on.
     cache: SessionCache | None = None
 
 
@@ -285,7 +283,7 @@ class MotionHooks(SessionHooks):
     def take_work(
         self, session_identity: SessionIdentity, session: MotionSession
     ) -> BlockWork:
-        """Called with the lock held."""
+        # Note (Junnan Li): Callers hold the lock.
         start = session.cursor
         work = BlockWork(
             session_identity=session_identity,
@@ -393,7 +391,6 @@ class MotionHooks(SessionHooks):
 
     @torch.no_grad()
     def generate_together(self, works: list[BlockWork]) -> list[np.ndarray]:
-        """The rows of each work's block, the blocks generated as one batch; runs on the worker."""
         assert self.batched is not None
         models = self.models
         in_use = {
@@ -434,7 +431,6 @@ class MotionHooks(SessionHooks):
         )
 
     def release(self, session: MotionSession) -> None:
-        """Give back the Session's slot of the batched path's caches; any thread."""
         if self.batched is not None and session.cache is not None:
             self.batched.release(session.cache)
             session.cache = None
@@ -451,7 +447,6 @@ class MotionHooks(SessionHooks):
             for _ in range(MAX_HISTORY_BLOCKS + 1):
                 self.generate(session, silence, silence)
         else:
-            # Every history length once, then each batch size's graph at the longest history.
             sessions = [MotionSession(decoder=self.models.new_decoder())]
             for _ in range(MAX_HISTORY_BLOCKS):
                 self.generate_together(

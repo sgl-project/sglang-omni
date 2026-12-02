@@ -228,7 +228,6 @@ class MotionDecoder:
     def decode_together(
         decoders: list[MotionDecoder], codes: torch.Tensor
     ) -> list[np.ndarray]:
-        """Each Session's block of codes [len(decoders), BLOCK_STEPS, NUM_CODEBOOKS] → its rows, as decode gives them, decoding the Sessions as one batch."""
         first = decoders[0]
         upper = StreamingDecoder.decode_together(
             [decoder.upper for decoder in decoders], codes[:, :, UPPER_CODES]
@@ -249,7 +248,7 @@ class MotionDecoder:
             .cpu()
             .numpy()
         )
-        # Each frame's row reads that frame alone: all Sessions' frames convert at once.
+        # Note (Junnan Li): Each frame's row reads that frame alone, so all Sessions' frames convert at once.
         rows = first.rows(
             upper.flatten(0, 1), hands.flatten(0, 1), face.reshape(-1, face.shape[-1])
         )
@@ -258,7 +257,6 @@ class MotionDecoder:
     def rows(
         self, upper: torch.Tensor, hands: torch.Tensor, face: np.ndarray
     ) -> np.ndarray:
-        """One block's decoded, normalized upper body, hands [frames, 6D features] and FLAME motion [frames, 108] → its smplh_flame_motion rows."""
         stats = self.normalization
         face = (face * (stats.flame_std + 1e-8) + stats.flame_mean).astype(np.float32)
         frames = upper.shape[0]
