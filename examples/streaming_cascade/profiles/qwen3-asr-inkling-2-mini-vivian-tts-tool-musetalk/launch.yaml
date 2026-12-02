@@ -12,7 +12,7 @@ stages:
       height: 512
       chunk_ms: 200
       # Note (Junnan Li): A chunk's render time on GPU 1, which the speech models share.
-      render_lead_ms: 130
+      render_lead_ms: 80
       # Note (Junnan Li): The mouth closes before the picture holds.
       tail_ms: 200
 
