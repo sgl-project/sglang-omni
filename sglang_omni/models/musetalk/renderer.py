@@ -101,9 +101,7 @@ class MuseTalkRenderer:
         return list(
             self.pool.map(
                 lambda k, frame: self.encode(
-                    Image.blend(
-                        self.idle_frame, frame, min(1.0, (k + 1) / (fade + 1))
-                    )
+                    Image.blend(self.idle_frame, frame, min(1.0, (k + 1) / (fade + 1)))
                 ),
                 range(len(frames)),
                 frames,
@@ -148,9 +146,7 @@ def create_scheduler(
     renderer = MuseTalkRenderer(model, avatar, geometry)
     rng = np.random.default_rng(0)
     for index in range(WARMUP_CHUNKS):
-        speech = (0.1 * rng.standard_normal(geometry.window_samples)).astype(
-            np.float32
-        )
+        speech = (0.1 * rng.standard_normal(geometry.window_samples)).astype(np.float32)
         start = time.perf_counter()
         renderer.render(index * chunk_frames, speech)
         logger.info(

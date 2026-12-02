@@ -27,9 +27,7 @@ AUDIO_DIM = 384
 
 def positional_encoding(length: int, dim: int = AUDIO_DIM) -> torch.Tensor:
     position = torch.arange(0, length, dtype=torch.float).unsqueeze(1)
-    div_term = torch.exp(
-        torch.arange(0, dim, 2).float() * (-math.log(10000.0) / dim)
-    )
+    div_term = torch.exp(torch.arange(0, dim, 2).float() * (-math.log(10000.0) / dim))
     encoding = torch.zeros(length, dim)
     encoding[:, 0::2] = torch.sin(position * div_term)
     encoding[:, 1::2] = torch.cos(position * div_term)
@@ -46,7 +44,9 @@ def frame_audio_features(
         [
             features[center - reach : center + reach + FEATURES_PER_FRAME]
             for center in range(
-                first_feature, first_feature + frames * FEATURES_PER_FRAME, FEATURES_PER_FRAME
+                first_feature,
+                first_feature + frames * FEATURES_PER_FRAME,
+                FEATURES_PER_FRAME,
             )
         ]
     )
@@ -66,7 +66,9 @@ class MuseTalkModel:
             .eval()
         )
         config = json.loads(
-            Path(hf_hub_download(MUSETALK_REPO, "musetalkV15/musetalk.json")).read_text()
+            Path(
+                hf_hub_download(MUSETALK_REPO, "musetalkV15/musetalk.json")
+            ).read_text()
         )
         with torch.device(device):
             self.unet = UNet2DConditionModel(**config)
@@ -78,7 +80,11 @@ class MuseTalkModel:
             )
         )
         self.unet.to(dtype=dtype).eval()
-        self.vae = AutoencoderKL.from_pretrained(VAE_REPO).to(device=device, dtype=dtype).eval()
+        self.vae = (
+            AutoencoderKL.from_pretrained(VAE_REPO)
+            .to(device=device, dtype=dtype)
+            .eval()
+        )
         self.timesteps = torch.tensor([0], device=device)
         self.unet_forward = self.unet
         self.vae_decode = self.vae.decode
