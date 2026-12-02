@@ -102,7 +102,7 @@ Usage notes:
 
 - `--asr.engine.speculative_num_steps 7` raised the H200 speedup at concurrency 16 to 1.30x, but its rollback state takes 23.5 GB, and an H100 then starts with at most 4 slots.
 
-Speed against the same server without a draft, on one H200 with BF16, SGLang 0.5.23 and greedy decoding. The corpus is the full SeedTTS English set (666 clips) with `--unique-audio`:
+Speed against the same server without a draft, on one H200 with BF16, SGLang 0.5.23 and greedy decoding. The corpus is the full SeedTTS English set (666 clips) with `--inputs unique`:
 
 | Client concurrency | No draft RTFx | MTP RTFx | Speedup |
 | --- | ---: | ---: | ---: |
@@ -157,10 +157,10 @@ Use the shared ASR benchmark against the server name from the launch command:
 
 ```bash
 python -m benchmarks.dataset.prepare --dataset seedtts
-python -m benchmarks.eval.benchmark_asr_seedtts \
-  --port 8000 --model-path nemotron-transcribe \
-  --concurrencies 1,16 --repeats 3 --warmup \
-  --disable-resource-monitor
+python -m benchmarks run asr/seedtts-en \
+  --base-url http://127.0.0.1:8000 --model nemotron-transcribe \
+  --concurrency 1,16 --repeats 3 --cache warm \
+  --no-monitor
 ```
 
 This reports corpus WER, RTFx, and request latency. The resource monitor is disabled in this example to keep GPU sampling out of timed runs. Corpus WER results for this checkpoint are not included in the short-clip validation.

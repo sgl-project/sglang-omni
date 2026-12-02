@@ -642,7 +642,8 @@ before-baseline for Q-PR3 (#1326, merged), Q-PR4, and Q-PR5.</p>
 <li><p>Model: <code class="docutils literal notranslate"><span class="pre">Qwen/Qwen3-ASR-1.7B</span></code>, bf16, one 80 GB GPU per server (DP=1).</p></li>
 <li><p>Data: full SeedTTS reference sets — EN 1088 clips, ZH 2020 clips — staged by
 <code class="docutils literal notranslate"><span class="pre">benchmarks.dataset.seedtts</span></code>; both systems receive the same files through
-the same client (<code class="docutils literal notranslate"><span class="pre">benchmarks/eval/benchmark_asr_seedtts.py</span></code>).</p></li>
+the same client (<code class="docutils literal notranslate"><span class="pre">benchmarks/eval/benchmark_asr_seedtts.py</span></code> at the time,
+now <code class="docutils literal notranslate"><span class="pre">python</span> <span class="pre">-m</span> <span class="pre">benchmarks</span> <span class="pre">run</span> <span class="pre">asr/seedtts-en</span></code> and <code class="docutils literal notranslate"><span class="pre">asr/seedtts-zh</span></code>).</p></li>
 <li><p>Sweep: concurrency <code class="docutils literal notranslate"><span class="pre">1,</span> <span class="pre">8,</span> <span class="pre">16,</span> <span class="pre">32,</span> <span class="pre">64</span></code>, one discarded warmup pass plus three
 measured repeats per level; closed-loop client.</p></li>
 <li><p>Current is SGLang-Omni at the commit under review, served with the default
@@ -654,25 +655,27 @@ host. Neither side was tuned.</p></li>
 <li><p>Telemetry: per-request profiler events (request build, admission queue,
 first forward, decode tail), host CPU and per-GPU utilization sampling, raw
 per-request JSONL, and an environment fingerprint are captured by the
-benchmark’s <code class="docutils literal notranslate"><span class="pre">--profile-events</span> <span class="pre">--sample-util</span> <span class="pre">--fingerprint</span> <span class="pre">--save-raw-dir</span></code>
-flags added in this PR.</p></li>
+benchmark’s <code class="docutils literal notranslate"><span class="pre">--profile-events</span> <span class="pre">--monitor-utilization</span> <span class="pre">--fingerprint</span></code> flags
+(named <code class="docutils literal notranslate"><span class="pre">--profile-events</span> <span class="pre">--sample-util</span> <span class="pre">--fingerprint</span> <span class="pre">--save-raw-dir</span></code> when
+this PR added them; the per-request JSONL is now always written to
+<code class="docutils literal notranslate"><span class="pre">requests.jsonl</span></code>).</p></li>
 </ul>
 <section id="reproduce">
 <h3>Reproduce<a class="headerlink" href="#reproduce" title="Link to this heading">#</a></h3>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="c1"># current</span>
 sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>Qwen/Qwen3-ASR-1.7B<span class="w"> </span>--port<span class="w"> </span><span class="m">8511</span>
 
-python<span class="w"> </span>-m<span class="w"> </span>benchmarks.eval.benchmark_asr_seedtts<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--port<span class="w"> </span><span class="m">8511</span><span class="w"> </span>--concurrencies<span class="w"> </span><span class="m">1</span>,8,16,32,64<span class="w"> </span>--repeats<span class="w"> </span><span class="m">3</span><span class="w"> </span>--warmup<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--profile-events<span class="w"> </span>--profile-event-dir<span class="w"> </span>/tmp/asr_profile<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--sample-util<span class="w"> </span>--util-gpu-ids<span class="w"> </span>&lt;gpu&gt;<span class="w"> </span>--fingerprint<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--save-raw-dir<span class="w"> </span>raw-current<span class="w"> </span>--output<span class="w"> </span>asr_en_current.json
+python<span class="w"> </span>-m<span class="w"> </span>benchmarks<span class="w"> </span>run<span class="w"> </span>asr/seedtts-en<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--base-url<span class="w"> </span>http://127.0.0.1:8511<span class="w"> </span>--concurrency<span class="w"> </span><span class="m">1</span>,8,16,32,64<span class="w"> </span>--repeats<span class="w"> </span><span class="m">3</span><span class="w"> </span>--cache<span class="w"> </span>warm<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--profile-events<span class="w"> </span>--profile-dir<span class="w"> </span>/tmp/asr_profile<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--monitor-utilization<span class="w"> </span>--monitor-utilization-gpus<span class="w"> </span>&lt;gpu&gt;<span class="w"> </span>--fingerprint<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--output-dir<span class="w"> </span>asr_en_current
 
 <span class="c1"># baseline: point the same client at the baseline server's port</span>
-python<span class="w"> </span>-m<span class="w"> </span>benchmarks.eval.benchmark_asr_seedtts<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--port<span class="w"> </span>&lt;baseline-port&gt;<span class="w"> </span>--concurrencies<span class="w"> </span><span class="m">1</span>,8,16,32,64<span class="w"> </span>--repeats<span class="w"> </span><span class="m">3</span><span class="w"> </span>--warmup<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--sample-util<span class="w"> </span>--util-gpu-ids<span class="w"> </span>&lt;gpu&gt;<span class="w"> </span>--fingerprint<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--output<span class="w"> </span>asr_en_baseline.json
+python<span class="w"> </span>-m<span class="w"> </span>benchmarks<span class="w"> </span>run<span class="w"> </span>asr/seedtts-en<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--base-url<span class="w"> </span>http://127.0.0.1:&lt;baseline-port&gt;<span class="w"> </span>--concurrency<span class="w"> </span><span class="m">1</span>,8,16,32,64<span class="w"> </span>--repeats<span class="w"> </span><span class="m">3</span><span class="w"> </span>--cache<span class="w"> </span>warm<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--monitor-utilization<span class="w"> </span>--monitor-utilization-gpus<span class="w"> </span>&lt;gpu&gt;<span class="w"> </span>--fingerprint<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--output-dir<span class="w"> </span>asr_en_baseline
 </pre></div>
 </div>
 </section>

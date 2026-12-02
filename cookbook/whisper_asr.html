@@ -1111,10 +1111,10 @@ configuration path reaches them:</p>
 <section id="benchmarking">
 <h2>Benchmarking<a class="headerlink" href="#benchmarking" title="Link to this heading">#</a></h2>
 <p>Use the shared SeedTTS benchmark for end-to-end concurrency, WER, latency, and throughput:</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>python<span class="w"> </span>-m<span class="w"> </span>benchmarks.eval.benchmark_asr_seedtts<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span><span class="w"> </span>--model-path<span class="w"> </span>openai/whisper-base<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--max-samples<span class="w"> </span><span class="m">128</span><span class="w"> </span>--concurrencies<span class="w"> </span><span class="m">1</span>,2,4,8,16,32<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--repeats<span class="w"> </span><span class="m">5</span><span class="w"> </span>--warmup<span class="w"> </span>--output<span class="w"> </span>whisper_concurrency.json
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>python<span class="w"> </span>-m<span class="w"> </span>benchmarks<span class="w"> </span>run<span class="w"> </span>asr/seedtts-en<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--base-url<span class="w"> </span>http://127.0.0.1:8000<span class="w"> </span>--model<span class="w"> </span>openai/whisper-base<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--max-samples<span class="w"> </span><span class="m">128</span><span class="w"> </span>--concurrency<span class="w"> </span><span class="m">1</span>,2,4,8,16,32<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--repeats<span class="w"> </span><span class="m">5</span><span class="w"> </span>--cache<span class="w"> </span>warm<span class="w"> </span>--output-dir<span class="w"> </span>whisper_concurrency
 </pre></div>
 </div>
 <p>To reproduce the async-decode comparison below, resolve the pinned checkpoint and start each mode separately on the same GPU:</p>
@@ -1138,23 +1138,23 @@ configuration path reaches them:</p>
 <span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
 </pre></div>
 </div>
-<p>Run the same client command once per mode, changing only the output filename:</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>python<span class="w"> </span>-m<span class="w"> </span>benchmarks.eval.benchmark_asr_seedtts<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span><span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--model-path<span class="w"> </span>openai/whisper-large-v3<span class="w"> </span><span class="se">\</span>
+<p>Run the same client command once per mode, changing only the output directory:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>python<span class="w"> </span>-m<span class="w"> </span>benchmarks<span class="w"> </span>run<span class="w"> </span>asr/seedtts-en<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--base-url<span class="w"> </span>http://127.0.0.1:8000<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model<span class="w"> </span>openai/whisper-large-v3<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--model-revision<span class="w"> </span>06f233fe06e710322aca913c1bc4249a0d71fce1<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--dataset-revision<span class="w"> </span>27f4c1adee83b5b29b7c4b375f6b976324bda308<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--revision<span class="w"> </span>27f4c1adee83b5b29b7c4b375f6b976324bda308<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--max-samples<span class="w"> </span><span class="m">128</span><span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--concurrencies<span class="w"> </span><span class="m">1</span>,2,4,8,16,32,64<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--concurrency<span class="w"> </span><span class="m">1</span>,2,4,8,16,32,64<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--repeats<span class="w"> </span><span class="m">3</span><span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--warmup<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--dtype<span class="w"> </span>float16<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--cuda-graph<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--torch-compile<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--max-running-requests<span class="w"> </span><span class="m">64</span><span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--mem-fraction-static<span class="w"> </span><span class="m">0</span>.30<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--cache<span class="w"> </span>warm<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--server-info<span class="w"> </span><span class="nv">dtype</span><span class="o">=</span>float16<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--server-info<span class="w"> </span><span class="nv">cuda_graph</span><span class="o">=</span><span class="nb">true</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--server-info<span class="w"> </span><span class="nv">torch_compile</span><span class="o">=</span><span class="nb">true</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--server-info<span class="w"> </span><span class="nv">max_running_requests</span><span class="o">=</span><span class="m">64</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--server-info<span class="w"> </span><span class="nv">mem_fraction_static</span><span class="o">=</span><span class="m">0</span>.30<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--fingerprint<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--output<span class="w"> </span>whisper_async.json
+<span class="w">  </span>--output-dir<span class="w"> </span>whisper_async
 </pre></div>
 </div>
 </section>
