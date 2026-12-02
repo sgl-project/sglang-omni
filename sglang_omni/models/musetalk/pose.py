@@ -210,10 +210,10 @@ class RTMCCHead(nn.Module):
 
 
 class DiscardedPickle:
-    def __init__(self, *args, **kwargs) -> None:
+    def __init__(self, *args: object, **kwargs: object) -> None:
         pass
 
-    def __setstate__(self, state) -> None:
+    def __setstate__(self, state: object) -> None:
         pass
 
 
