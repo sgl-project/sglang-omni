@@ -244,7 +244,8 @@ func (a *app) openSessions() {
 
 // fallbackCandidates are the models a session may fall back to, in order:
 // Translate's fallback model, then, with Models.LLMSwitch, every other
-// ready model in the Language models page's order.
+// ready model: those in Models.LLMOrder in its order, then the rest in
+// the Language models page's order.
 func fallbackCandidates(kind session.Kind, s settings.Settings, ready []local.Model, chosen string) []string {
 	var ids []string
 	if fb := s.Features.Translate.Fallback; kind == store.KindTranslate && fb != "" && fb != chosen && slices.ContainsFunc(ready, func(x local.Model) bool { return x.ID == fb }) {
@@ -253,12 +254,26 @@ func fallbackCandidates(kind session.Kind, s settings.Settings, ready []local.Mo
 	if !s.Models.LLMSwitch {
 		return ids
 	}
-	for _, x := range ready {
+	for _, x := range orderedModels(ready, s.Models.LLMOrder) {
 		if x.ID != chosen && !slices.Contains(ids, x.ID) {
 			ids = append(ids, x.ID)
 		}
 	}
 	return ids
+}
+
+// orderedModels puts the models named in order first, in its order, and
+// keeps the others after them in their own order.
+func orderedModels(models []local.Model, order []string) []local.Model {
+	out := slices.Clone(models)
+	rank := func(m local.Model) int {
+		if i := slices.Index(order, m.ID); i >= 0 {
+			return i
+		}
+		return len(order)
+	}
+	slices.SortStableFunc(out, func(a, b local.Model) int { return rank(a) - rank(b) })
+	return out
 }
 
 // sessionChanged takes a session's snapshot (the newest wins) and

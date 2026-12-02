@@ -13,12 +13,15 @@ package main
 // before.
 
 import (
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/egoist/mygo"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/core"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 
@@ -41,6 +44,9 @@ type parkedSlot struct {
 	titled        string
 	answer, under answerCard
 	followUp      string
+	// conv is the conversation of the card it last closed: switching
+	// back, or a restart, rebuilds that card from History (wall 164).
+	conv string
 }
 
 // sessions is the session list; there is always one.
@@ -110,9 +116,25 @@ func (a *app) switchSlot(id int) {
 	if wasBox && !a.answer.open && !a.bgVisible() {
 		a.boxIn(boxTarget) // a new session goes on in the Rewrite card
 	}
+	if !a.answer.open && !a.bgVisible() {
+		a.restoreAnswer(to.conv) // its card was closed: History still has it
+	}
+	// What each side of the switch held: a session that came back
+	// without its card left nothing else to go on.
+	a.logs.Append(core.LogEntry{Time: time.Now(), Level: core.SeverityDebug, Source: sessionSource, Message: fmt.Sprintf(
+		"session %d → %d: left %s, shows %s, Rewrite card open %v idle %v",
+		from.id, id, cardLog(from.answer), cardLog(a.answer), a.box.open, a.boxIdle())})
 	a.buildTrayMenu()
 	a.syncHotkeys()
 	a.overlaySync()
+}
+
+// cardLog describes a session's card for the log, without its text.
+func cardLog(c answerCard) string {
+	if !c.open {
+		return "no card"
+	}
+	return fmt.Sprintf("a %s card of %d turns", c.kind, len(c.turns))
 }
 
 // switchSession is the user's own switch to session id (a session on
@@ -154,7 +176,7 @@ func (a *app) freshSession() (undo func()) {
 	if !a.prefs.Features.SessionsOn || n < 0 {
 		return nil
 	}
-	if p := a.slots[n]; p.title == "" && p.name == "" && !a.answer.open {
+	if p := a.slots[n]; p.title == "" && p.name == "" && p.conv == "" && !a.answer.open {
 		return nil // still new: the conversation starts here
 	}
 	prev := a.slot

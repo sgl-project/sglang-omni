@@ -52,7 +52,15 @@ let captureNode = null;
 let micAnalyser = null;
 let playbackContext = null;
 let playbackNode = null;
-const mediaGate = new ReplyMediaGate({ post: (message, transfer) => playbackNode.port.postMessage(message, transfer) });
+const mediaGate = new ReplyMediaGate({
+  post: (message, transfer) => {
+    // note (ratish): A reply's first audio reaching the playback is the start of its voice, from which the avatar's frames are timed.
+    if (message.type === "push") videoView.voiceStarted(message.responseId);
+    playbackNode.port.postMessage(message, transfer);
+  },
+  record: (event) => session.record("local", event),
+  isPageHidden: () => document.hidden,
+});
 const videoView = new VideoFrameView(ui.avatarView, { now: () => performance.now(), onReplyShown: (responseId) => mediaGate.shown(responseId) });
 registerPluginRenderer(JPEG_FRAME, jpegFrameRenderer(videoView));
 let playbackAnalyser = null;
@@ -585,6 +593,9 @@ document.addEventListener("keydown", (event) => {
     setSheet(false);
     setPanel(false);
   }
+});
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) mediaGate.pageHidden();
 });
 try {
   const saved = localStorage.getItem("theme");

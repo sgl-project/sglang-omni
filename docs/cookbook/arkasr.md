@@ -326,9 +326,9 @@ stages:
 
 ## Benchmarking
 
-Use `benchmarks/eval/benchmark_asr_seedtts.py` to sweep ASR concurrency on
+Use `python -m benchmarks run asr/seedtts-en` to sweep ASR concurrency on
 SeedTTS reference audio through `/v1/audio/transcriptions`. Pass
-`--model-path AutoArk-AI/ARK-ASR-3B`; the shared request and metric logic lives in
+`--model AutoArk-AI/ARK-ASR-3B`; the shared request and metric logic lives in
 `benchmarks.tasks.asr`.
 
 ```bash
@@ -339,22 +339,22 @@ python -m benchmarks.dataset.prepare --dataset seedtts
 sgl-omni serve --model-path AutoArk-AI/ARK-ASR-3B --port 8000
 
 # Sweep the full SeedTTS EN set (1088 clips) at 1..64 concurrency, 3 repeats:
-python -m benchmarks.eval.benchmark_asr_seedtts \
-  --port 8000 --model-path AutoArk-AI/ARK-ASR-3B \
-  --concurrencies 1,2,4,8,16,32,64 --repeats 3 --warmup
+python -m benchmarks run asr/seedtts-en \
+  --base-url http://127.0.0.1:8000 --model AutoArk-AI/ARK-ASR-3B \
+  --concurrency 1,2,4,8,16,32,64 --repeats 3 --cache warm
 
 # Quick smoke on a 20-sample subset:
-python -m benchmarks.eval.benchmark_asr_seedtts \
-  --port 8000 --model-path AutoArk-AI/ARK-ASR-3B \
-  --max-samples 20 --concurrencies 2 --repeats 1
+python -m benchmarks run asr/seedtts-en \
+  --base-url http://127.0.0.1:8000 --model AutoArk-AI/ARK-ASR-3B \
+  --max-samples 20 --concurrency 2 --repeats 1
 
 # Measure text TTFT and inter-chunk latency through the SSE endpoint:
-python -m benchmarks.eval.benchmark_asr_seedtts \
-  --port 8000 --model-path AutoArk-AI/ARK-ASR-3B \
-  --max-samples 20 --concurrencies 2 --repeats 1 --stream
+python -m benchmarks run asr/seedtts-en \
+  --base-url http://127.0.0.1:8000 --model AutoArk-AI/ARK-ASR-3B \
+  --max-samples 20 --concurrency 2 --repeats 1 --stream
 ```
 
-The script reports corpus WER, throughput, and latency per concurrency level.
+The command reports corpus WER, throughput, and latency per concurrency level.
 Transcription accuracy tracks the official `transformers` checkpoint on the same
 audio.
 
