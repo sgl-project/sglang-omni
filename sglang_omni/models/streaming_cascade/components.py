@@ -26,15 +26,17 @@ from sglang_omni.models.streaming_cascade.recognizers import (
     OpenAITranscriptionRecognizerConfig,
     RealtimeTranscriptionRecognizer,
     RealtimeTranscriptionRecognizerConfig,
-    SpeakerTranscriptionRecognizer,
-    SpeakerTranscriptionRecognizerConfig,
     StreamingTranscriptionRecognizer,
     StreamingTranscriptionRecognizerConfig,
     probe_realtime_service,
-    probe_speaker_transcription,
 )
 from sglang_omni.models.streaming_cascade.running_transcript import (
     RunningTranscriptConfig,
+)
+from sglang_omni.models.streaming_cascade.speaker_transcription import (
+    SpeakerTranscriptionRecognizer,
+    SpeakerTranscriptionRecognizerConfig,
+    probe_speaker_transcription,
 )
 from sglang_omni.models.streaming_cascade.synthesizers import (
     OpenAISpeechSynthesizer,

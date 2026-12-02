@@ -13,6 +13,7 @@ import torchaudio.compliance.kaldi as kaldi
 from huggingface_hub import hf_hub_download
 
 SPEAKER_EMBEDDING_SAMPLE_RATE_HZ = 16000
+SPEAKER_EMBEDDING_REPOSITORY = "csukuangfj/speaker-embedding-models"
 SPEAKER_EMBEDDING_FILENAME = (
     "3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx"
 )
@@ -50,7 +51,7 @@ def load_speaker_embedding_model(model_path: str) -> SpeakerEmbeddingModel:
     if not path.exists() and model_path.count("/") == 1:
         revision = (
             SPEAKER_EMBEDDING_REVISION
-            if model_path == "csukuangfj/speaker-embedding-models"
+            if model_path == SPEAKER_EMBEDDING_REPOSITORY
             else None
         )
         path = Path(

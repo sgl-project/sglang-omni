@@ -56,7 +56,6 @@ from sglang_omni.models.streaming_cascade.generators import ChatChoice, ChatDelt
 from sglang_omni.models.streaming_cascade.numerals import spoken_text
 from sglang_omni.models.streaming_cascade.recognizers import (
     UtteranceRecognizer,
-    parse_speaker_segments,
     probe_realtime_service,
 )
 from sglang_omni.models.streaming_cascade.running_transcript import (
@@ -66,6 +65,9 @@ from sglang_omni.models.streaming_cascade.running_transcript import (
 from sglang_omni.models.streaming_cascade.session import (
     ComponentHooks,
     ComponentSession,
+)
+from sglang_omni.models.streaming_cascade.speaker_transcription import (
+    parse_speaker_segments,
 )
 from sglang_omni.models.vad.node import vad_stage
 from sglang_omni.proto import StagePayload
@@ -3209,7 +3211,7 @@ class FakeSpeakerModel:
 @pytest.fixture
 def fake_speaker_model(monkeypatch):
     monkeypatch.setattr(
-        "sglang_omni.models.streaming_cascade.recognizers.load_speaker_embedding_model",
+        "sglang_omni.models.streaming_cascade.speaker_transcription.load_speaker_embedding_model",
         lambda model_path: FakeSpeakerModel(),
     )
 

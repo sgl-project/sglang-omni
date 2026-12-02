@@ -171,7 +171,8 @@ async def stream_clip(
             elif chunk.format == TRANSCRIPT_FORMAT and chunk.payload["is_final"]:
                 counts["finals"] += 1
                 segments.extend(
-                    SpeakerSegment(**segment) for segment in chunk.payload["segments"]
+                    SpeakerSegment(**segment)
+                    for segment in chunk.payload.get("segments", [])
                 )
             elif chunk.format == SESSION_CONTROL and control_type(chunk) in counts:
                 counts[control_type(chunk)] += 1
