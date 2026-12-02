@@ -435,7 +435,7 @@ def test_a_local_directory_named_like_the_repo_serves_without_the_default_draft(
 
 
 @pytest.mark.parametrize("platform", ["cuda", "xpu"])
-@pytest.mark.parametrize("device", [None, "cpu"])
+@pytest.mark.parametrize("device", [None, "cpu", "CPU", " cpu "])
 def test_a_stage_placed_on_the_host_cpu_serves_without_the_default_draft(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, platform: str, device: str | None
 ) -> None:
@@ -447,7 +447,7 @@ def test_a_stage_placed_on_the_host_cpu_serves_without_the_default_draft(
     pipeline_config.stage_named("asr").factory.device = device
     launched = apply_default_draft_engine_overrides(pipeline_config)
     draft_keys = engine_draft_keys(launched.stage_named("asr").engine)
-    assert (draft_keys == {}) is (device == "cpu")
+    assert (draft_keys == {}) is (device is not None)
 
 
 @pytest.mark.parametrize(
