@@ -2357,7 +2357,11 @@ def test_profiles_expand_components_into_independent_session_nodes(profile):
         skips_screen_blocks=profile == "qwen3-asr-qwen3.8-27b-vivian-screen",
         turn_detection_types=(
             ("server_vad", "semantic_vad")
-            if profile == "qwen3-asr-qwen3.8-27b-vivian-tts-tool"
+            if profile
+            in (
+                "qwen3-asr-inkling-2-mini-vivian-tts-tool",
+                "qwen3-asr-qwen3.8-27b-vivian-tts-tool",
+            )
             else CASCADE_PORTS.turn_detection_types
         ),
     )

@@ -37,6 +37,7 @@ from benchmarks.metrics.speaker_similarity_assets import (
     ensure_speaker_similarity_assets,
 )
 from benchmarks.metrics.utmos import ensure_utmos_assets
+from sglang_omni.models.turn_detection.node import SMART_TURN_MODEL_REPO
 
 REFERENCE_FILE_SHA256 = {
     "v1_v1.5/get_transcript/asr.py": "aedaee0d50f2bc47947caf6f3899939461e290225a98c0ddc434c360189596cf",
@@ -365,6 +366,13 @@ def setup_models(settings: Settings) -> None:
                     settings.model_revision if model_id == engine.model_id else None
                 ),
             )
+        if engine.name == "cascade":
+            hf_hub_download(
+                repo_id=SMART_TURN_MODEL_REPO,
+                filename="smart-turn-v3.2-gpu.onnx",
+            )
+        else:
+            pass
     if engine.needs_aligner:
         setup_aligner_venv(settings)
     else:

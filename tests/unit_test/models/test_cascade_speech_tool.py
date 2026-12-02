@@ -61,6 +61,9 @@ from tests.unit_test.fixtures.cascade_fakes import build, drain
 SPEECH_PROFILE = Path(
     "examples/streaming_cascade/profiles/qwen3-asr-qwen3.8-27b-vivian-tts-tool/launch.yaml"
 )
+INKLING_SPEECH_PROFILE = Path(
+    "examples/streaming_cascade/profiles/qwen3-asr-inkling-2-mini-vivian-tts-tool/launch.yaml"
+)
 SPEECH = "One two.\nThree four. Five six."
 # Sentence ends at characters 8 and 20, with their audio ending at 1000 and 2000 ms.
 SPEECH_PROGRESS_POINTS = [(8, 1000.0), (20, 2000.0)]
@@ -923,8 +926,17 @@ def test_the_profile_speaks_only_through_the_tool():
     assert "llm" not in settings.publish
 
 
-def test_profile_uses_fused_smart_turn_with_a_scoped_server_vad_fallback():
-    config = ConfigManager.from_file(str(SPEECH_PROFILE)).config
+@pytest.mark.parametrize(
+    "profile_path",
+    [
+        pytest.param(SPEECH_PROFILE, id="qwen3_8_rollback"),
+        pytest.param(INKLING_SPEECH_PROFILE, id="inkling_benchmark"),
+    ],
+)
+def test_profile_uses_fused_smart_turn_with_a_scoped_server_vad_fallback(
+    profile_path: Path,
+) -> None:
+    config = ConfigManager.from_file(str(profile_path)).config
     detection = config.session_nodes["turn_detection"]
     assert detection.stages == [TURN_DETECTION_STAGE]
     assert detection.inputs == ["input:pcm16", "input:session"]
@@ -933,6 +945,7 @@ def test_profile_uses_fused_smart_turn_with_a_scoped_server_vad_fallback():
     factory_args = resolve_stage_factory_args(
         config.stage_named(TURN_DETECTION_STAGE), config
     )
+    assert factory_args["eou_backend"] == "smart_turn"
     assert factory_args["eagerness"] == "high"
     assert factory_args["silence_duration_ms"] == 160
     assert factory_args["server_vad_default_silence_duration_ms"] == 800
