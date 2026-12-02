@@ -2766,37 +2766,52 @@ def test_speculative_admission_refuses_sampling_the_draft_cannot_reproduce(
 
 
 @pytest.mark.parametrize(
-    ("draft_algorithm", "is_xpu", "dflash_verify_samples", "top_k", "refused"),
+    (
+        "draft_algorithm",
+        "platform",
+        "dflash_verify_samples",
+        "has_selector",
+        "top_k",
+        "refused",
+    ),
     [
-        (SpeculativeAlgorithm.DFLASH, False, False, -1, True),
-        (SpeculativeAlgorithm.DFLASH, False, False, 1, False),
-        (SpeculativeAlgorithm.DFLASH, False, True, -1, False),
-        (SpeculativeAlgorithm.EAGLE3, True, True, -1, True),
-        (SpeculativeAlgorithm.STANDALONE, True, True, -1, True),
-        (SpeculativeAlgorithm.EAGLE3, True, True, 1, False),
-        (SpeculativeAlgorithm.EAGLE3, False, True, -1, False),
-        (SpeculativeAlgorithm.DSPARK, True, False, -1, False),
+        (SpeculativeAlgorithm.DFLASH, "xpu", False, False, -1, True),
+        (SpeculativeAlgorithm.DFLASH, "xpu", False, False, 1, False),
+        (SpeculativeAlgorithm.DFLASH, "cuda", True, False, -1, False),
+        (SpeculativeAlgorithm.DFLASH, "xpu", False, True, -1, False),
+        (SpeculativeAlgorithm.DFLASH, "npu", False, True, -1, True),
+        (SpeculativeAlgorithm.EAGLE3, "xpu", False, False, -1, True),
+        (SpeculativeAlgorithm.STANDALONE, "xpu", False, False, -1, True),
+        (SpeculativeAlgorithm.EAGLE3, "xpu", False, False, 1, False),
+        (SpeculativeAlgorithm.EAGLE3, "cuda", True, False, -1, False),
+        (SpeculativeAlgorithm.DSPARK, "xpu", False, False, -1, False),
     ],
 )
 def test_a_verify_that_cannot_sample_refuses_a_sampled_request(
     monkeypatch: pytest.MonkeyPatch,
     draft_algorithm: SpeculativeAlgorithm,
-    is_xpu: bool,
+    platform: str,
     dflash_verify_samples: bool,
+    has_selector: bool,
     top_k: int,
     refused: bool,
 ) -> None:
-    """DFlash verify without its sampling kernel, and EAGLE-family verify on XPU, commit argmax, so a sampled request would silently decode greedily."""
+    """DFlash verify without its sampling kernel or a sampling candidate selector, and EAGLE-family verify on XPU, commit argmax, so a sampled request would silently decode greedily."""
     monkeypatch.setattr(
         omni_scheduler_module,
         "is_dflash_sampling_verify_available",
         lambda: dflash_verify_samples,
     )
     monkeypatch.setattr(
-        omni_scheduler_module.current_platform, "is_xpu", lambda: is_xpu
+        omni_scheduler_module.current_platform, "is_xpu", lambda: platform == "xpu"
+    )
+    monkeypatch.setattr(
+        omni_scheduler_module.current_platform, "is_npu", lambda: platform == "npu"
     )
     scheduler = object.__new__(OmniScheduler)
-    scheduler.draft_worker = SimpleNamespace()
+    scheduler.draft_worker = SimpleNamespace(
+        selector=SimpleNamespace() if has_selector else None
+    )
     scheduler.draft_algorithm = draft_algorithm
     scheduler.model_runner = SimpleNamespace(
         speculative_repetition_penalty_owner=None,
