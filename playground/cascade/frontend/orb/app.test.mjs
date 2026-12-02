@@ -19,6 +19,7 @@ function createApp(sessionOptions) {
   const locks = [];
   const panelOptions = [];
   const elements = new Map();
+  const documentListeners = {};
   const context = vm.createContext({
     DuplexSession,
     drawsPluginFormat,
@@ -30,7 +31,8 @@ function createApp(sessionOptions) {
     navigator: { mediaDevices: { getUserMedia: async () => { throw new Error("No microphone in playback test"); } } },
     document: {
       documentElement: { dataset: {} },
-      addEventListener() {},
+      hidden: false,
+      addEventListener(name, listener) { documentListeners[name] = listener; },
       getElementById: (id) => {
         if (!elements.has(id)) elements.set(id, { dataset: {}, addEventListener() {}, setAttribute() {} });
         return elements.get(id);
@@ -94,6 +96,10 @@ function createApp(sessionOptions) {
     panelOptions,
     posted,
     run: (source) => vm.runInContext(source, context),
+    hide: () => {
+      context.document.hidden = true;
+      documentListeners.visibilitychange();
+    },
     connect: () => vm.runInContext("connect()", context),
     settled: () => vm.runInContext("eventChain", context),
   };
@@ -175,4 +181,15 @@ test("a local interrupt, a hang-up and a closed socket each drop the held audio,
     app.run('mediaGate.shown("resp_1")');
     assert.deepEqual(pushes(), []);
   }
+});
+
+test("a held reply plays when the page becomes hidden, and a reply that opens on the hidden page plays on arrival", async () => {
+  const { app, socket, pushes } = await callWithReplyAudio();
+  app.hide();
+  assert.deepEqual(pushes(), ["resp_1"]);
+  socket.receive({ type: "response.done", response: { id: "resp_1", status: "completed" } });
+  socket.receive({ type: "response.created", response: { id: "resp_2" } });
+  socket.receive({ type: "response.output_audio.delta", response_id: "resp_2", item_id: "item_2", delta: Buffer.alloc(480).toString("base64") });
+  await app.settled();
+  assert.deepEqual(pushes(), ["resp_1", "resp_2"]);
 });

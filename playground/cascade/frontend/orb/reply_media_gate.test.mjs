@@ -10,12 +10,14 @@ function gate(t, ports = [FOLLOWING], draws = () => true) {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const posted = [];
   const released = [];
+  const page = { hidden: false };
   const mediaGate = new ReplyMediaGate({
     post: (message) => posted.push([message.type, message.responseId]),
     record: (event) => released.push([event.type, event.responseId, event.cause]),
+    isPageHidden: () => page.hidden,
   });
   mediaGate.follow(ports, draws);
-  return { posted, released, mediaGate };
+  return { posted, released, page, mediaGate };
 }
 
 test("a reply's audio waits until its first frame shows, then plays and plays out once the reply ended", (t) => {
@@ -48,7 +50,7 @@ test("a cancelled reply drops its held audio, and one whose frame never shows pl
   assert.deepEqual(posted, [["cancel", "resp_1"], ["push", "resp_2"]]);
 });
 
-test("a held reply plays after its wait with no animation frame, as on a hidden page, and plays out if it ended meanwhile", (t) => {
+test("a held reply plays after its wait when no frame shows, and plays out if it ended meanwhile", (t) => {
   const { posted, mediaGate } = gate(t);
   mediaGate.open("resp_1");
   mediaGate.audio(new Float32Array(4), "resp_1");
@@ -127,4 +129,23 @@ test("the trace gets what ended each held reply's wait: its first frame, or the 
   t.mock.timers.tick(WAIT_MS);
   mediaGate.shown("resp_2");
   assert.deepEqual(released, [["reply_media.release", "resp_1", "frame"], ["reply_media.release", "resp_2", "wait"]]);
+});
+
+test("a hidden page holds no reply: the held one plays when the page hides, and one that opens while it is hidden plays on arrival", (t) => {
+  const { posted, released, page, mediaGate } = gate(t);
+  mediaGate.open("resp_1");
+  mediaGate.audio(new Float32Array(4), "resp_1");
+  page.hidden = true;
+  mediaGate.pageHidden();
+  assert.deepEqual(posted, [["push", "resp_1"]]);
+  mediaGate.end("resp_1", "completed");
+  mediaGate.open("resp_2");
+  mediaGate.audio(new Float32Array(4), "resp_2");
+  assert.deepEqual(posted, [["push", "resp_1"], ["flush", "resp_1"], ["push", "resp_2"]]);
+  mediaGate.end("resp_2", "completed");
+  page.hidden = false;
+  mediaGate.open("resp_3");
+  mediaGate.audio(new Float32Array(4), "resp_3");
+  assert.deepEqual(posted, [["push", "resp_1"], ["flush", "resp_1"], ["push", "resp_2"], ["flush", "resp_2"]]);
+  assert.deepEqual(released, [["reply_media.release", "resp_1", "hidden"]]);
 });

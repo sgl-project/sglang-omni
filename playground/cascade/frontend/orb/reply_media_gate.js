@@ -1,7 +1,8 @@
 export class ReplyMediaGate {
-  constructor({ post, record }) {
+  constructor({ post, record, isPageHidden }) {
     this.post = post;
     this.record = record;
+    this.isPageHidden = isPageHidden;
     this.isGating = false;
     this.waitMs = 0;
     this.replies = new Map();
@@ -19,10 +20,14 @@ export class ReplyMediaGate {
   }
 
   open(responseId) {
-    this.replies.set(responseId, { isHeld: this.isGating, timer: null, samples: [], isEnded: false });
+    this.replies.set(responseId, { isHeld: this.isGating && !this.isPageHidden(), timer: null, samples: [], isEnded: false });
   }
 
-  // Note (Junnan Li): The wait runs on a timer because a hidden page gets no animation frames.
+  // note (ratish): A hidden page draws no frame, so no reply waits for one: the held replies play, and none that opens is held until the page shows again.
+  pageHidden() {
+    for (const responseId of this.replies.keys()) this.release(responseId, "hidden");
+  }
+
   audio(samples, responseId) {
     const reply = this.replies.get(responseId);
     if (reply && reply.isHeld) {

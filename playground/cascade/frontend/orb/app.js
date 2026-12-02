@@ -54,6 +54,7 @@ let playbackNode = null;
 const mediaGate = new ReplyMediaGate({
   post: (message, transfer) => playbackNode.port.postMessage(message, transfer),
   record: (event) => session.record("local", event),
+  isPageHidden: () => document.hidden,
 });
 let playbackAnalyser = null;
 let playbackRate = 24000;
@@ -579,6 +580,9 @@ document.addEventListener("keydown", (event) => {
     setSheet(false);
     setPanel(false);
   }
+});
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) mediaGate.pageHidden();
 });
 try {
   const saved = localStorage.getItem("theme");
