@@ -1,4 +1,8 @@
 name: Mac Metal CI
+run-name: >-
+  ${{ (github.event_name == 'pull_request' || github.event_name == 'pull_request_target')
+      && format('Mac Metal CI (PR #{0} @ {1})', github.event.pull_request.number, github.event.pull_request.head.sha)
+      || format('Mac Metal CI ({0})', github.ref_name) }}
 
 # Builds the native MLX runtime (sglang_omni_mlx/native) on a self-hosted Apple
 # Silicon runner with Metal GPU access, then runs the real-model API suites and
@@ -29,9 +33,11 @@ on:
           - golden
 
 permissions:
+  actions: read
   contents: read
   checks: read
   pull-requests: read
+  statuses: read
 
 jobs:
   preflight:
@@ -42,12 +48,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     outputs:
-      exact_sha: ${{ github.event_name == 'pull_request' && steps.pr.outputs.exact_sha || github.sha }}
+      approved: ${{ github.event_name == 'workflow_dispatch' && 'true' || steps.approval.outputs.approved }}
+      exact_sha: ${{ github.event_name == 'workflow_dispatch' && github.sha || (steps.approval.outputs.head_sha || 'MISSING_HEAD_SHA_UNDER_PULL_REQUEST_TARGET') }}
       run_mac_metal: ${{ github.event_name == 'workflow_dispatch' && 'true' || steps.plan.outputs.run_mac_metal }}
       has_mlx_changes: ${{ github.event_name == 'workflow_dispatch' && 'true' || steps.pr.outputs.has_mlx_changes }}
     steps:
       - name: Fetch latest PR gate state
-        if: ${{ github.event_name == 'pull_request' }}
+        if: ${{ github.event_name == 'pull_request' || github.event_name == 'pull_request_target' }}
         id: pr
         uses: actions/github-script@v7
         with:
@@ -86,13 +93,13 @@ jobs:
           exit 1
 
       - name: Checkout CI label rules
-        if: ${{ github.event_name == 'pull_request' }}
+        if: ${{ github.event_name == 'pull_request' || github.event_name == 'pull_request_target' }}
         uses: actions/checkout@v4
         with:
           persist-credentials: false
 
       - name: Resolve CI stages
-        if: ${{ github.event_name == 'pull_request' }}
+        if: ${{ github.event_name == 'pull_request' || github.event_name == 'pull_request_target' }}
         id: plan
         env:
           LABELS_JSON: ${{ steps.pr.outputs.labels }}
@@ -113,8 +120,23 @@ jobs:
           echo "${resolved}"
           exit 1
 
+      - name: Check PR CI approval
+        id: approval
+        if: ${{ (github.event_name == 'pull_request' || github.event_name == 'pull_request_target') && steps.plan.outputs.run_mac_metal == 'true' && steps.pr.outputs.has_mlx_changes == 'true' }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python .github/scripts/pr_ci_approval.py check-approval --github-output "${GITHUB_OUTPUT}"
+
+      - name: Skip unapproved PR
+        if: ${{ (github.event_name == 'pull_request' || github.event_name == 'pull_request_target') && steps.plan.outputs.run_mac_metal == 'true' && steps.pr.outputs.has_mlx_changes == 'true' && steps.approval.outputs.approved != 'true' }}
+        env:
+          HEAD_SHA: ${{ steps.approval.outputs.head_sha }}
+        run: |
+          echo "::error::Commit ${HEAD_SHA} requires maintainer approval. Comment '/approve-ci ${HEAD_SHA:0:12}' (or '/approve-ci' / '/tag-and-rerun-ci') before running Mac Metal CI."
+          exit 1
+
       - name: Check PR lint and mergeability
-        if: ${{ github.event_name == 'pull_request' && steps.plan.outputs.run_mac_metal == 'true' && steps.pr.outputs.has_mlx_changes == 'true' }}
+        if: ${{ (github.event_name == 'pull_request' || github.event_name == 'pull_request_target') && steps.approval.outputs.approved == 'true' && steps.plan.outputs.run_mac_metal == 'true' && steps.pr.outputs.has_mlx_changes == 'true' }}
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: python .github/scripts/pr_ci_gate.py
@@ -122,7 +144,7 @@ jobs:
   mac-metal:
     name: native MLX Metal (API + golden)
     needs: [preflight]
-    if: needs.preflight.outputs.run_mac_metal == 'true' && needs.preflight.outputs.has_mlx_changes == 'true'
+    if: needs.preflight.outputs.approved == 'true' && needs.preflight.outputs.run_mac_metal == 'true' && needs.preflight.outputs.has_mlx_changes == 'true'
     # Serialize GPU runs on the Apple Silicon host so concurrent PRs do not contend for unified memory.
     concurrency:
       group: mac-metal-runner-serial
@@ -137,8 +159,16 @@ jobs:
       - name: Checkout exact SHA
         uses: actions/checkout@v4
         with:
-          ref: ${{ needs.preflight.outputs.exact_sha }}
+          ref: ${{ github.event_name == 'pull_request_target' && (needs.preflight.outputs.exact_sha || 'MISSING_HEAD_SHA_UNDER_PULL_REQUEST_TARGET') || needs.preflight.outputs.exact_sha }}
           persist-credentials: false
+          allow-unsafe-pr-checkout: ${{ github.event_name == 'pull_request_target' }}
+
+      - name: Verify checked-out commit SHA
+        if: ${{ github.event_name == 'pull_request_target' }}
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ needs.preflight.outputs.exact_sha }}
+        run: test -n "${EXPECTED_SHA}" && test "$(git -c safe.directory="${PWD}" rev-parse HEAD)" = "${EXPECTED_SHA}"
 
       - name: Verify Metal toolchain and prepare cache directories
         shell: bash
