@@ -405,6 +405,8 @@ public struct SelectionParams: Codable, Sendable {
     public var caretPollMs: Int?
     /// The ⌘C waits this long for the shortcut's held modifiers to lift (#3835).
     public var modifierWaitMs: Int?
+    /// The app to read, usually the session's target; nil or 0: the app in front.
+    public var pid: Int?
 }
 
 public enum SelectionVia {
@@ -777,7 +779,7 @@ public struct OutputRecoverResult: Codable, Sendable, Equatable {
 }
 
 /// output.playing: whether a process other than the helper and the app
-/// (its cues) plays sound now.
+/// (its cues) is in a call, with input and output running.
 public struct OutputPlayingResult: Codable, Sendable, Equatable {
     public var others: Bool
 
