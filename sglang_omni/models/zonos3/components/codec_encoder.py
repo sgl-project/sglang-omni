@@ -241,7 +241,7 @@ class Zonos3CodecEncoder(nn.Module):
             ),
             ENCODER_HEAD_DIMENSION,
         )
-        if encoder.input_conv.weight.is_cuda:
+        if encoder.input_conv.weight.device.type == "cuda":
             compute_capability_major, _ = torch.cuda.get_device_capability(
                 encoder.input_conv.weight.device
             )
