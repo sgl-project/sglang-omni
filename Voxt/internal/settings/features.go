@@ -169,6 +169,12 @@ type Rewrite struct {
 	// Cleanup reads past fillers and self-corrections in the spoken
 	// instruction (never applied to the selection).
 	Cleanup bool `json:"cleanup"`
+	// PolishInstruction runs the spoken instruction through Transcribe's
+	// clean-up (its prompt, the dictionary and the glossary) before the
+	// rewrite, so terms come out as in Transcribe (wall 148, 162). On by
+	// default, at the cost of one more language model request (no
+	// omitempty: off is kept).
+	PolishInstruction bool `json:"polishInstruction"`
 	// ShowCard sends every answer to the answer card, which takes
 	// follow-ups, instead of replacing the selection or typing it: on by
 	// default, as in Voxt 1.x (no omitempty: off is kept). The field

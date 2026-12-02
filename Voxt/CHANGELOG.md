@@ -5,44 +5,74 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 ## [Unreleased]
 
 ### Added
+- **Transcribe points to Meetings during a call**: if another app is using the microphone and the speakers (a call) as you start Transcribe, the recording bar says for a few seconds that Transcribe hears only your microphone and that Meetings records calls. A browser or chat app that is open but silent does not count, and the hint never shows when Meetings is hidden.
+- **Polish the spoken Rewrite instruction like Transcribe** (Wall 148, Wall 162, Rewrite → Polish the instruction like Transcribe, on by default, also for settings from before): what you say to Rewrite first goes through Transcribe's clean-up and your dictionary, so names and terms come out as they do in Transcribe. It costs one more language model request; turn it off on the Rewrite page and it stays off. The polish request carries no picture and waits until you approve the window picture, and retries (from the card or History) follow the polished instruction.
 - **Anthropic's Messages API** (#4747, Language models → Anthropic → Advanced → API format): Chat Completions stays the default. With Messages, Prompt caching can keep Voxt's instructions on Anthropic's side for a few minutes, so the requests after the first cost less; it is off unless you turn it on, and what you dictate is not cached.
+- **Several custom servers at once** (Wall 132, Language models → Add another custom service): after the first Custom (OpenAI-compatible) server, you can add more, each with its own address, model and API key. They show as Custom 2, Custom 3 and so on, can be chosen for features, and take part in Switch models when one fails.
 
 ### Changed
+- **The language you pick on a translation card is kept** (Wall 101): the next Translate goes between that language and your main language, picking the direction from the text, so you do not pick it again each time. It also becomes the target on the Translate page. Picking your main language translates only that card and keeps the target. The card shows only with Translate → Show the result in a card on.
+- **Meetings' live translation writes in your language and shows under each line**: Settings → Meetings → Live translation picks the language. Automatic follows Translate: an English speaker gets Chinese, and a line already in the target language goes into your main language; before, it was always English. The meeting window now shows each translation on its own line under what was said, smaller and dimmer, and the meeting's details mark it with a bar and a Translation label. A line already in that language gets no copy of itself.
+- **Learn from my corrections is on for new installs** (Dictionary → •••): settings from before keep the switch as it was.
 - **Local Qwen3-ASR's result comes even sooner after you stop** (#4747): while you speak, the speech model recognises the recording so far in the background every 8 seconds, and the result after Stop starts from that and from the live preview, picking the preview up again after a word that differs; the GPU stays at speed while you record. On an M4 MacBook Air with the 1.7B model and Faster transcription, 40 dictations of 4 to 50 seconds came in 0.29 s on average instead of 0.53 s, with the same text but for a few punctuation marks.
 - **Long dictations answer sooner too** (#4747): the stretches recognised while you speak (from 20 seconds on) now reuse what the live preview has worked out, with a dictionary of any size (before, more than 30 terms turned them off), and a stretch still being recognised at Stop no longer holds the result up. On 18 dictations of 20 to 50 seconds, the result came in 0.33 s on average instead of 0.47 s, and with a dictionary of 463 terms in 0.42 s instead of 0.53 s without the stretches.
 - **Transcribe, Translate and Rewrite are back in the sidebar**: their shortcuts, models, prompts and Try areas have their own pages again, opened with ⌘3–⌘5, instead of sections of Settings (#4478). Links to the Settings sections open the pages.
-- **With sessions on, each Rewrite shortcut press starts a new session** (#4799): also when the answer card is open in the same app; follow up with the card's microphone or Continue. The Dock menu lists the sessions to switch to.
+- **With sessions on, the Rewrite shortcut starts a new session in another app or with no card on screen** (#4799, Wall 144): pressed in the card's app it follows the card up, as with sessions off (Wall 157). The Dock menu lists the sessions to switch to.
 - **The recording bar says "Session 2"** instead of "#2".
 - **Resize the answer card by dragging any edge or corner** (#4801): a corner changes both width and height. Each feature keeps the size you drag to, until you pick a size on its page again. The button that cycled through four sizes is gone from the card.
 - **The microphone starts sooner from the second recording on, and stays off in between**: after a recording stops, Voxt keeps its audio engine built and prepared, without opening the microphone, so the next recording on the same input gives its first sound in about 0.28 s instead of 0.4 s. The microphone and its indicator are off between recordings, as before.
 
 ### Fixed
+- **Translate goes both ways between two languages with the same alphabet** (Wall 101): with English as your main language and French as the target, a French selection now goes into English. Before, Voxt only told scripts apart (Chinese and English), so it asked for French again and left the switch to the language model; Meetings' live translation had no such fallback. Text whose words do not show the language keeps the target.
+- **Switch models when one fails tries every other model, in an order you set** (Wall 132, Wall 120): when the first fallback model failed too, Voxt gave up and inserted the recognised text. It now goes on down the list until a model answers. With the switch on, the Language models page lists the models in the order Voxt tries them: drag a model to another place, or move it with its up and down buttons.
+- **A session whose card you closed shows its conversation again** (Wall 164): after Esc or Insert, switching back to the session, or restarting Voxt, showed only its title.
+- **Snippets fit the sentence they land in** (Wall 162): a two-line address said inside a sentence came out with its line break in the middle. Transcribe now cleans the text up once more with the snippet in place; the snippet's words stay as saved. Skip during that second pass keeps the first clean-up.
+- **Rewrite reads your selection while an earlier Rewrite card is still open**: after you went back to Notes and selected text, Rewrite often started with no selection, because it read the open card's empty input box instead. It also read that box when the card came to the front before the read: Rewrite now reads the app where you pressed the shortcut. Continue in another app reads that app's selection too, without moving the answer card there.
+- **No session number on the recording bar for Transcribe or Translate with their card off** (Wall 147, Wall 159): those runs only type into the app, so they no longer show "Session 2" or title the session.
+- **Transcribe in another app leaves the Rewrite card open** (Wall 158): the card closed when it had no answer yet. A session whose card was a transcription also lost its card and title after a restart.
 - **Typing c or r in other apps works while an answer card is open** (#4798): the card's c (copy) and r (replace) keys now work only with the pointer over the card.
 - **The transcription preview stays where you drag it** (#4701): dragged while new words came in, the preview jumped back toward where the drag started, and the screen's edge pulled it back before you let go. It now grows where you have it; dragged past the screen's edge, it returns to the screen once you let go.
 - **Session rename always starts empty** (#4005): opening Rename session again no longer brings back the last submitted or cancelled input, so an empty Return can restore the automatic title.
 - **The empty session card follows Keep a history immediately**: turning the setting off or on updates the open card's explanation of whether sessions survive a restart, without waiting for a resize.
 - **The microphone starts at once again when the chosen input is the default one**: with a microphone chosen in Settings → Audio that is also the system's default input, Voxt bound the recording to it explicitly, and a USB microphone then gave no sound until Voxt rebuilt the recording twice and fell back to the default input: 3.1–3.6 s of "Starting the microphone…" at every start, and the first words lost. Voxt now records such an input as the default input, which gives sound in about 0.35 s, and binds it only once another input becomes the default.
+- **A meeting's microphone and system audio recordings line up**: played back, a meeting no longer echoes. Even after switching to another capture mode (Subtitles, Recording) and back to Meeting, the final transcript has both tracks' speech at the right times.
+- **Recording keeps working after an update installs while Voxt runs** (Wall 168, #4882): the update removed the old Voxt at once, and macOS then refused the microphone to the Voxt still running, so every recording said Voxt had no microphone access until a restart, though System Settings showed it allowed. The old version now stays until Voxt next starts.
 
 ### 中文
 
 #### 新增
+- **通话时转录会提示改用会议**：开始转录时，如果有其他 App 同时在用麦克风和扬声器（正在通话），录音条会显示几秒“录不到其他 App 的声音，请打开会议模式。”开着但没出声的浏览器、聊天 App 不算；隐藏了会议时不提示。
+- **改写指令可以像转录一样润色**（许愿墙 148、162，改写 →「像转录一样润色指令」，默认开，以前的设置也会打开）：你对改写说的指令先经过转录的润色和词典，名字和术语会和转录里一样。会多一次语言模型请求；在改写页关掉后会一直保持关。润色请求不带图片，要等你确认窗口截图后才发；从卡片或历史记录重试时，也用润色后的指令。
 - **Anthropic 的 Messages API**（#4747，语言模型 → Anthropic → 高级 → API 格式）：默认仍是 Chat Completions。选 Messages 后可以打开“提示词缓存”，Anthropic 会把 Voxt 的指令保留几分钟，之后的请求费用更低；默认关，你说的内容不会被缓存。
+- **可以同时配置多个自定义服务**（许愿墙 132，语言模型 →「再添加一个自定义服务」）：配好第一个自定义（OpenAI 兼容）服务后，可以再加，每个有自己的地址、模型和 API Key。它们显示为「自定义 2」「自定义 3」等，可以给功能选用，也会参与「模型出错时依次换用其他模型」。
 
 #### 变更
+- **翻译卡片上选的语言会记住**（许愿墙 101）：之后的翻译在这种语言和你的主要语言之间按原文自动定方向，不用每次再选；翻译页的目标语言也随之改成它。选的是主要语言时只翻这张卡片，目标语言不变。卡片要在“翻译 → 在卡片中显示结果”打开时才出现。
+- **会议实时翻译译成你的语言，并显示在每句下面**：设置 → 会议 → 实时翻译可以选译成哪种语言。自动时和“翻译”一样：主要语言是英语的译成中文，已经是目标语言的句子译成你的主要语言；以前一律译成英文。会议浮窗在每句原话下面另起一行显示译文，字小一号、颜色淡一些；会议详情里译文前有一条竖线和“翻译”标签。本来就是这种语言的句子不再重复显示一遍。
+- **新安装默认打开「从我的改正中学习」**（词典 → •••）：已有的设置保持原来的开关。
 - **本地 Qwen3-ASR 松键后出结果更快了**（#4747）：你说话时，语音识别模型每 8 秒在后台把已录的部分识别一遍，松键后的结果从这份结果和实时预览接着算，预览中途有字对不上也能接回去；录音期间 GPU 保持在高速状态。M4 MacBook Air 上用 1.7B 模型并开启“转录加速”，40 段 4 到 50 秒的口述平均 0.29 秒出结果，原来 0.53 秒，文字除了个别标点都相同。
 - **长口述也更快出结果**（#4747）：说话时就识别好的分段（20 秒起）现在会复用实时预览算好的部分，词典多大都行（原来超过 30 个词条就不分段），松键时还在识别的那一段也不再拖住结果。18 段 20 到 50 秒的口述平均 0.33 秒出结果，原来 0.47 秒；词典有 463 个词条时 0.42 秒，不分段要 0.53 秒。
 - **转录、翻译、改写回到侧栏**：它们的快捷键、模型、提示词和试用区重新有了自己的页面，⌘3–⌘5 打开，不再是设置里的分区（#4478）。指向设置分区的旧链接会打开这些页面。
-- **打开多会话后，每按一次改写快捷键都开一个新会话**（#4799）：答案卡片开在同一个 App 里时也一样；要追问就用卡片上的麦克风或“继续”。Dock 菜单列出所有会话，可以切换。
+- **打开多会话后，在别的 App 里或屏幕上没有卡片时，改写快捷键开一个新会话**（#4799、许愿墙 144）：在卡片所在的 App 里按是追问，和不开多会话时一样（许愿墙 157）。Dock 菜单列出所有会话，可以切换。
 - **录音条显示“Session 2”**，不再是“#2”。
 - **拖答案卡片的任意一条边或一个角就能调整大小**（#4801）：拖角时宽和高一起变。每个功能记住你拖出来的大小，直到在功能页上重新选一次卡片大小。卡片上切换四档大小的按钮去掉了。
 - **从第二次录音起麦克风启动更快，两次录音之间仍然关着**：录音停止后，Voxt 把录音引擎建好、准备好，但不打开麦克风；同一个输入的下一次录音约 0.28 秒出声，以前约 0.4 秒。两次录音之间麦克风和它的指示灯照旧是关的。
 
 #### 修复
+- **同一种字母的两种语言也能互译**（许愿墙 101）：主语言是英语、目标是法语时，选中一段法语现在会翻成英语。以前 Voxt 只分得清不同文字（比如中文和英文），遇到法语仍要求翻成法语，靠语言模型自己改方向；会议实时翻译连这一层也没有。从用词看不出语言的文字仍翻成目标语言。
+- **模型出错时依次换用其他模型，顺序可以自己排**（许愿墙 132、许愿墙 120）：以前第一个备用模型也出错时，Voxt 就放弃，直接插入识别出的文字；现在会沿着列表一直换，直到有模型回应。打开这个开关后，语言模型页会按尝试顺序列出模型，可以拖动模型换位置，也可以用每行的上移、下移按钮。
+- **关掉卡片的会话切回来又能看到对话**（许愿墙 164）：按 Esc 或插入后，切回这个会话或重启 Voxt，只剩标题。
+- **片段和所在的句子衔接好**（许愿墙 162）：在一句话里说出两行的地址，换行会留在句子中间。现在转录会带着片段再整理一次，片段里的字不变。第二次整理时按“跳过”，会保留第一次整理的结果。
+- **之前的改写卡片还开着时，也能读到当前 App 的选区**：回到 Notes 选中文字后，改写常因读到卡片里的空输入框而没有选区；现在改写读取按下快捷键的 App。在别的 App 点“继续”也会读那个 App 的选区，不再读卡片原 App 的选区，回答卡仍保留在原 App 的会话里。
+- **卡片关着的转录、翻译不在录音条上标会话序号**（许愿墙 147、159）：它们只往 App 里打字，不再显示「会话 2」，也不给会话起标题。
+- **在别的 App 里转录不再关掉改写卡片**（许愿墙 158）：之前卡片还没有回答时会被关掉。卡片是转录结果的会话，重启后也不再丢掉卡片和标题。
 - **拖动转录预览时不再跳回去**（#4701）：边说边拖时，每来一批新字，预览会朝拖动开始的位置跳一下；拖到屏幕边缘，还没松手就被拉回来。现在它在拖到的位置上变大；拖出屏幕边缘的，松手后才回到屏幕内。
 - **答案卡片开着时，在别的 App 里也能正常输入 c 和 r**（#4798）：卡片的 c（复制）和 r（替换）现在只在指针停在卡片上时生效。
 - **每次重命名会话都从空输入框开始**（#4005）：再次打开「重命名会话」时，不再残留上次提交或取消的输入，直接按回车即可恢复自动标题。
 - **选中的麦克风就是系统默认输入时，又能一按就开始录了**：在设置 → 音频里选的麦克风如果正好也是系统默认输入，Voxt 会把录音显式绑到它上面，USB 麦克风这时一直没有声音，要等 Voxt 重建两次录音、退回默认输入才出声：每次开始都有 3.1–3.6 秒显示“正在启动麦克风…”，开头的话录不下来。现在这种情况按默认输入来录，约 0.35 秒就有声音；只有别的输入变成默认输入后，才绑定到选中的麦克风。
 - **空会话卡片立即跟随「保存历史」设置更新**：关闭或打开该设置时，已打开的卡片会立即更新会话能否在重启后保留的说明，不再需要调整卡片大小。
+- **会议的麦克风和系统声音录音对齐了**：回放会议不再有回音。即使中间切换到其他采集模式（字幕、录音）再切回会议模式，会后的转录稿里两个音轨的说话时间也正确。
+- **Voxt 开着时装了更新，录音不再失去麦克风权限**（许愿墙 168，#4882）：更新会马上删掉旧版 Voxt，macOS 随后拒绝仍在运行的 Voxt 使用麦克风，重启前每次录音都提示没有麦克风权限，系统设置里却显示已允许。现在旧版会留到下次启动 Voxt 时再删。
 
 ## [2.1.4] - 2026-11-26
 

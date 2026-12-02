@@ -73,6 +73,7 @@ DRAFT_REGISTRY: tuple[PinnedDraft, ...] = (
         draft_model_revision="fbf0ce97e3b76d8cd9f3da1791a8872c3d4c3a45",
         engine_settings={"speculative_num_draft_tokens": 8},
         license="apache-2.0",
+        is_default_on=True,
     ),
     PinnedDraft(
         model_path="Qwen/Qwen3-ASR-1.7B",
@@ -175,7 +176,16 @@ DRAFT_REGISTRY: tuple[PinnedDraft, ...] = (
         stage="thinker",
         algorithm="DSPARK",
         draft_model_path="Qun1023/MiniCPM-o-4_5-thinker-DSpark-mm",
-        draft_model_revision="c4c310aca2c768343165261cb22c21b90c1f79e0",
+        draft_model_revision="1ff708cd91a2b4e13168fbec85ef2602f60849ed",
+        license="mit",
+        is_default_on=True,
+    ),
+    PinnedDraft(
+        model_path="openbmb/MiniCPM-o-4_5",
+        stage="talker",
+        algorithm="DSPARK",
+        draft_model_path="Qun1023/MiniCPM-o-4_5-talker-DSpark",
+        draft_model_revision="0457ffd6980c2d1f19ebd3f1775f49764fa821af",
         license=None,
     ),
     PinnedDraft(

@@ -30,6 +30,7 @@ def create_thinker_scheduler(
     nccl_port: int | None = None,
     total_gpu_memory_fraction: float | None = None,
     async_decode_min_batch_size: int = 1,
+    prefill_drain_below_batch_size: int | None = None,
     prefill_coalesce_requests: int = 0,
     prefill_coalesce_wait_ms: float = 60.0,
     prefill_coalesce_when_idle: bool = False,
@@ -157,14 +158,29 @@ def create_thinker_scheduler(
             output_proc,
             capture_prompt_hidden_states=capture_prompt_hidden_states,
         )
+    speculative_algorithm = SpeculativeAlgorithm.from_string(
+        resolved_server_args.speculative_algorithm
+    )
+    if current_platform.is_cuda() and (
+        speculative_algorithm.is_dflash()
+        or (
+            speculative_algorithm.is_eagle3()
+            and resolved_server_args.speculative_eagle_topk == 1
+        )
+    ):
+        # note (wilsonzheng0327): SGLang's DFlash verify never applies repetition_penalty, and its EAGLE3 verify applies it once per block; each request verifies one linear block, a DFlash block or a topk-1 EAGLE3 chain, so the shared verify rows apply it exactly. A wider EAGLE3 tree keeps refusing it.
+        model_runner.speculative_repetition_penalty_owner = "verify_logits"
+    else:
+        pass
     if (
         SpeculativeAlgorithm.from_string(
             resolved_server_args.speculative_algorithm
-        ).is_dflash()
+        ).is_eagle3()
         and current_platform.is_cuda()
     ):
-        # note (wilsonzheng0327): SGLang's DFlash verify never applies repetition_penalty; each request verifies one linear block, so the shared verify rows apply it exactly. EAGLE3 keeps refusing it, since its verify rows can form a tree.
-        model_runner.speculative_repetition_penalty_owner = "verify_logits"
+        # note (wilsonzheng0327): SGLang 0.5.23's EAGLE verify ignores min_p; its main applies it
+        # since sgl-project/sglang#52184, so drop this mask when the pin moves past it.
+        model_runner.speculative_verify_masks_min_p = True
     else:
         pass
 
@@ -212,6 +228,7 @@ def create_thinker_scheduler(
         session_adapter=session_adapter,
         enable_async_decode=enable_async_decode,
         async_decode_min_batch_size=async_decode_min_batch_size,
+        prefill_drain_below_batch_size=prefill_drain_below_batch_size,
         prefill_coalesce_requests=prefill_coalesce_requests,
         prefill_coalesce_wait_ms=prefill_coalesce_wait_ms,
         prefill_coalesce_when_idle=prefill_coalesce_when_idle,
