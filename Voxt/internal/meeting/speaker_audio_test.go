@@ -39,7 +39,7 @@ func (m *voiceTestModel) Push(_ context.Context, pcm []byte) ([]speaker.Frame, e
 	var frames []speaker.Frame
 	for m.at < end {
 		scores := [8]float32{0.99, 0, 0, 0}
-		if m.at >= 1100*time.Millisecond {
+		if m.at >= 3500*time.Millisecond {
 			scores = [8]float32{0, 0.99, 0, 0}
 		}
 		next := min(m.at+80*time.Millisecond, end)
@@ -91,13 +91,13 @@ func TestManagerSpeakersWhileRecording(t *testing.T) {
 	m := NewManager(Config{Store: db.Meetings(), Now: func() time.Time { return now }, SpeakerModel: model, Settings: func() settings.Meeting { return settings.Meeting{Speakers: true} }})
 	m.id, m.seq, m.mode, m.state = "voices", row.Seq, ModeMeeting, StateRecording
 	m.snap = Snapshot{ID: "voices", State: StateRecording}
-	m.timeline = newTimeline(m.cfg.Now, now.Add(-2*time.Second))
+	m.timeline = newTimeline(m.cfg.Now, now.Add(-10*time.Second))
 	run := m.speakerRun()
 	defer run.close()
 	<-model.entered
 	// Fast recognition commits text while speaker model loading is held.
 	m.commitSegment(Segment{ID: "a", Source: SourceSystem, Start: 0, End: time.Second, Text: "First voice."}, nil)
-	m.commitSegment(Segment{ID: "b", Source: SourceSystem, Start: 1100 * time.Millisecond, End: 2 * time.Second, Text: "Second voice."}, nil)
+	m.commitSegment(Segment{ID: "b", Source: SourceSystem, Start: 3600 * time.Millisecond, End: 4500 * time.Millisecond, Text: "Second voice."}, nil)
 	m.segWrites.Wait()
 	if len(m.Current().Segments) != 2 {
 		t.Fatal("speaker loading blocked transcription")
@@ -105,10 +105,10 @@ func TestManagerSpeakersWhileRecording(t *testing.T) {
 	if err := db.Meetings().UpdateSegmentTranslation(ctx, row.Seq, 0, "第一位。"); err != nil {
 		t.Fatal(err)
 	}
-	zero, bob := time.Duration(0), 1100*time.Millisecond
+	zero, bob := time.Duration(0), 3600*time.Millisecond
 	m.ObserveSpeakers("voices", SpeakerObservation{Active: []string{"Alice"}, At: &zero})
 	m.ObserveSpeakers("voices", SpeakerObservation{Active: []string{"Bob"}, At: &bob})
-	run.offer(0, make([]byte, asr.BytesPerSecond*2))
+	run.offer(0, make([]byte, asr.BytesPerSecond*8))
 	close(ready)
 	drainCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()

@@ -4,6 +4,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sgl-project/sglang-omni/Voxt/internal/speaker"
+
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
@@ -58,5 +60,38 @@ func TestFinalSpeakerLabelsKeepLiveIdentities(t *testing.T) {
 	keepLiveSpeakers(final, SourceSystem, live)
 	if final[0].Speaker != "s1" || final[1].Speaker != "s2" || final[2].Speaker == "s1" || final[2].Speaker == "s2" {
 		t.Fatalf("final labels: %+v", final)
+	}
+}
+
+// Five people answering "yes, I can hear you" must not use up numbers before
+// the people who then talk; a voice gets its number after speakerHold.
+func TestShortRepliesTakeNoSpeakerNumber(t *testing.T) {
+	var v acousticSpeakers
+	at := time.Duration(0)
+	say := func(slot int, d time.Duration) {
+		for end := at + d; at < end; at += 80 * time.Millisecond {
+			scores := [8]float32{}
+			scores[slot] = 0.95
+			v.add([]speaker.Frame{{Start: at, End: at + 80*time.Millisecond, Scores: scores}})
+		}
+	}
+	for slot := 1; slot <= 5; slot++ {
+		say(slot, time.Second) // a one-second reply each
+	}
+	if len(v.slots) != 0 {
+		t.Fatalf("short replies took numbers: %v", v.slots)
+	}
+	replyEnd := at
+	say(6, 2*time.Second)
+	if id := v.forRange(replyEnd, at); id != "" {
+		t.Fatalf("labelled before speakerHold: %q", id)
+	}
+	say(6, 2*time.Second)
+	say(7, 4*time.Second)
+	if v.slots[6] != "s1" || v.slots[7] != "s2" || len(v.slots) != 2 {
+		t.Fatalf("numbers: %v", v.slots)
+	}
+	if id := v.forRange(replyEnd, replyEnd+2*time.Second); id != "s1" {
+		t.Fatalf("earlier line of a numbered voice: %q", id)
 	}
 }

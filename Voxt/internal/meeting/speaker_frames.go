@@ -11,9 +11,16 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/speaker"
 )
 
+// speakerHold is the clear speech a voice needs before it gets a number and a
+// colour. Short replies ("yes", "I can hear you") from many people stay
+// "Others", so they do not use up numbers; the voice's earlier lines get its
+// number once it has spoken this long.
+const speakerHold = 3 * time.Second
+
 type acousticSpeakers struct {
 	frames []speaker.Frame
 	slots  map[int]string
+	heard  map[int]time.Duration
 	until  time.Duration
 }
 
@@ -37,6 +44,7 @@ func voiceSlot(scores [8]float32) int {
 func (v *acousticSpeakers) add(frames []speaker.Frame) {
 	if v.slots == nil {
 		v.slots = map[int]string{}
+		v.heard = map[int]time.Duration{}
 	}
 	for _, f := range frames {
 		if f.End <= f.Start || f.Start < v.until {
@@ -45,7 +53,10 @@ func (v *acousticSpeakers) add(frames []speaker.Frame) {
 		v.frames = append(v.frames, f)
 		v.until = f.End
 		if slot := voiceSlot(f.Scores); slot >= 0 && v.slots[slot] == "" {
-			v.slots[slot] = "s" + strconv.Itoa(len(v.slots)+1)
+			v.heard[slot] += f.End - f.Start
+			if v.heard[slot] >= speakerHold {
+				v.slots[slot] = "s" + strconv.Itoa(len(v.slots)+1)
+			}
 		}
 	}
 	// Trim in batches, not by copying a ten-minute history every update.
