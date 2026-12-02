@@ -321,8 +321,7 @@ class MotionHooks(SessionHooks):
                 (
                     speech.turn
                     for speech in session.speech
-                    if speech.start < start + BLOCK_SAMPLES
-                    and self.end(speech) > start
+                    if speech.start < start + BLOCK_SAMPLES and self.end(speech) > start
                 ),
                 None,
             ),
