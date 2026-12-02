@@ -615,6 +615,7 @@
 </li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#serve-a-model">Serve a model</a><ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#whisper-asr-speech-to-text-intel-xeon-cpu">Whisper ASR (speech-to-text, Intel Xeon CPU)</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#qwen3-tts-text-to-speech-intel-xeon-cpu">Qwen3-TTS (text-to-speech, Intel Xeon CPU)</a></li>
 </ul>
 </li>
 </ul>
@@ -743,6 +744,17 @@ of them. Pin an older major if needed. Docker users get a supported major from
 <p>To explicitly select PyTorch native attention, including on AMX-capable Xeon CPUs, append <code class="docutils literal notranslate"><span class="pre">--asr.engine.attention_backend</span> <span class="pre">torch_native</span></code> to the server command.</p>
 <p>See the <a class="reference internal" href="../cookbook/whisper_asr.html"><span class="std std-doc">Whisper cookbook</span></a> for request parameters, supported response formats, and the SeedTTS WER benchmark.</p>
 </section>
+<section id="qwen3-tts-text-to-speech-intel-xeon-cpu">
+<h3>Qwen3-TTS (text-to-speech, Intel Xeon CPU)<a class="headerlink" href="#qwen3-tts-text-to-speech-intel-xeon-cpu" title="Link to this heading">#</a></h3>
+<p>Qwen3-TTS Base has been validated on an AMX-capable Intel Xeon CPU. Install the <code class="docutils literal notranslate"><span class="pre">qwen-tts</span></code> runtime dependency as described in the <a class="reference internal" href="../cookbook/qwen3_tts.html#prerequisites"><span class="std std-ref">Qwen3-TTS cookbook</span></a>.</p>
+<p>Run inside the CPU environment installed above:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="nv">SGLANG_USE_CPU_ENGINE</span><span class="o">=</span><span class="m">1</span><span class="w"> </span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-path<span class="w"> </span>Qwen/Qwen3-TTS-12Hz-0.6B-Base<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+<p>The Base checkpoint requires reference audio for synthesis. The reference transcript is optional. See the <a class="reference internal" href="../cookbook/qwen3_tts.html"><span class="std std-doc">Qwen3-TTS cookbook</span></a> for request examples and other checkpoints.</p>
+</section>
 </section>
 </section>
 
@@ -802,6 +814,7 @@ of them. Pin an older major if needed. Docker users get a supported major from
 </li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#serve-a-model">Serve a model</a><ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#whisper-asr-speech-to-text-intel-xeon-cpu">Whisper ASR (speech-to-text, Intel Xeon CPU)</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#qwen3-tts-text-to-speech-intel-xeon-cpu">Qwen3-TTS (text-to-speech, Intel Xeon CPU)</a></li>
 </ul>
 </li>
 </ul>
