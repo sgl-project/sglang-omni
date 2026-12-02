@@ -1081,8 +1081,11 @@ curl -s -X POST http://localhost:8000/v1/audio/transcriptions \
 On Intel XPU, `sgl-omni serve` adds a model's published draft by default only where the draft
 was faster than plain decoding on Arc Pro B60 at low concurrency and never more than 4% slower
 up to the stage's default concurrency cap (64 for Qwen3-ASR-1.7B, 32 for Fun-CosyVoice3):
-Qwen3-ASR-1.7B (DFlash) and Fun-CosyVoice3 (DSpark). To serve either without its draft, add
-`--asr.engine.disable_speculative_decoding true` or
+Qwen3-ASR-1.7B (DFlash) and Fun-CosyVoice3 (DSpark). The default applies when the model is
+served by its Hugging Face id, such as `Qwen/Qwen3-ASR-1.7B`, or a Hugging Face cache snapshot
+of it. A checkpoint in a local directory, as in the Qwen3-ASR launch above, serves plain
+decoding unless the draft is named, as in the opt-in example below. To serve either model
+without its draft, add `--asr.engine.disable_speculative_decoding true` or
 `--tts_engine.engine.disable_speculative_decoding true`.
 
 | Model | Draft | On XPU | Draft over plain decoding, Arc Pro B60 |
