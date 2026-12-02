@@ -1738,7 +1738,13 @@ Declared as `speech_video: {stages: [speech_video], inputs: ["input:pcm16", "tts
 
 The stage runs MuseTalk 1.5 (`TMElyralab/MuseTalk`, MIT) in its own process on the GPU of `stages.speech_video.gpu` (default 0), with its weights from the Hugging Face repositories `TMElyralab/MuseTalk` (`musetalkV15/`), `stabilityai/sd-vae-ft-mse` and `openai/whisper-tiny`. Each chunk takes the steps of MuseTalk's realtime inference: Whisper-tiny features of the chunk's window (one second before the chunk, the chunk and the 80 ms after it, as a frame's features reach two frames to each side), one UNet step per frame on the avatar frame's latents, the VAE decoder, and the face blended back into the avatar frame through its mask. The UNet and the VAE decoder are compiled with `torch.compile` while the stage starts. The avatar's frames follow the Session's frames, so its own loop continues from chunk to chunk; the picture while the agent is silent is the avatar's first frame with its mouth redrawn from silence, and a Session's first chunk fades in from it. A chunk the renderer fails is published as empty frames, which hold the picture, and the next chunk renders from the same avatar frame, so the Session's voice goes on; an error publishing a chunk fails only its Session.
 
-The avatar is a directory that MuseTalk's realtime mode prepares once from a portrait video or image (`scripts/realtime_inference.py --version v15` with `preparation: True`, in MuseTalk's own environment): `full_imgs/`, `mask/`, `coords.pkl`, `mask_coords.pkl` and `latents.pt`. The stage scales it to `width` once at start.
+The avatar is a directory prepared once from a portrait video, an image or a directory of PNG frames, holding what MuseTalk's realtime mode writes with `preparation: True`: `full_imgs/`, `mask/`, `coords.pkl`, `mask_coords.pkl` and `latents.pt`. Prepare it on a GPU with
+
+```bash
+python -m sglang_omni.models.musetalk.prepare /path/to/portrait.mp4 /path/to/prepared/avatar
+```
+
+which runs MuseTalk's preparation in-process: the S3FD face detector, the DWPose landmarks, the BiSeNet face parser and the SD VAE encoder, with weights from their releases. The stage scales the avatar to `width` once at start.
 
 | Option | Type | Default | Effect |
 | --- | --- | --- | --- |
