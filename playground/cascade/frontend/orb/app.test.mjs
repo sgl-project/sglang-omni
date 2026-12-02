@@ -3,7 +3,8 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import vm from "node:vm";
 
-import { DuplexSession } from "./session.js";
+import { DuplexSession, registerPluginRenderer } from "./session.js";
+import { MotionView, SMPLH_FLAME_MOTION, smplhFlameMotionRenderer } from "./smplh_flame_motion.js";
 
 const appSource = readFileSync(new URL("./app.js", import.meta.url), "utf8").replace(/^import .+;$/gm, "");
 // The settings panel is the realtime page's module, served under this page's path by playground/cascade/app.py.
@@ -19,6 +20,10 @@ function createApp(sessionOptions) {
   const elements = new Map();
   const context = vm.createContext({
     DuplexSession,
+    registerPluginRenderer,
+    MotionView,
+    SMPLH_FLAME_MOTION,
+    smplhFlameMotionRenderer,
     window: { DEMO_WS_URL: "ws://localhost/v1/realtime", addEventListener() {} },
     location: { search: "" },
     URLSearchParams,
@@ -90,6 +95,7 @@ function createApp(sessionOptions) {
     panelOptions,
     connect: () => vm.runInContext("connect()", context),
     settled: () => vm.runInContext("eventChain", context),
+    run: (code) => vm.runInContext(code, context),
   };
 }
 
@@ -139,4 +145,20 @@ test("the page sends only output_modalities while the panel is empty and the cho
     audio: { input: { turn_detection: { type: "semantic_vad", eagerness: "high" } } },
     sglang: { sampling: { temperature: 0.2, max_new_tokens_per_unit: 128 } },
   });
+});
+
+test("with the ELLSA 2 motion port, the page queues a reply's motion frames and an interrupt drops the reply's motion", async () => {
+  const app = createApp({ instructions: "", outputModalities: ["audio"], extension: {}, turnDetection: null });
+  const { socket } = await firstSessionUpdate(app);
+  const motion = { modality: "motion", format: "smplh_flame_motion", params: { fps: 30 } };
+  socket.receive({ type: "session.updated", session: { sglang: { granted: { input_audio_format: { rate: 16000 }, output_audio_format: { rate: 24000 }, plugin_output_ports: [motion] } } } });
+  socket.receive({ type: "response.created", response: { id: "resp_1" } });
+  const frames = Buffer.from(new Float32Array(24 * 264).buffer).toString("base64");
+  socket.receive({ type: "sglang.output_chunk", response_id: "resp_1", modality: "motion", format: "smplh_flame_motion", t_start_ms: 0, duration_ms: 800, payload_b64: frames });
+  socket.receive({ type: "sglang.output_chunk", response_id: "resp_1", modality: "motion", format: "smplh_flame_motion", t_start_ms: 800, duration_ms: 800, payload_b64: frames });
+  await app.settled();
+  assert.equal(app.run('motionView.queue.filter((entry) => entry.responseId === "resp_1").length'), 48);
+  socket.receive({ type: "response.done", response: { id: "resp_1", status: "cancelled" } });
+  await app.settled();
+  assert.equal(app.run('motionView.queue.filter((entry) => entry.responseId === "resp_1").length'), 0);
 });
