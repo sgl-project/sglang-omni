@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import logging
 import sys
 from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Callable
@@ -46,6 +47,8 @@ if TYPE_CHECKING:
     )
 else:
     pass
+
+logger = logging.getLogger(__name__)
 
 # Request slots baked into each full prefill graph; larger prefill batches
 # replay eagerly, so this covers the coalesced admission bursts of a C32 load.
@@ -290,6 +293,12 @@ class MossTranscribeDiarizeEngineBuilder(
                 self.enable_async_decode = not (
                     self.enable_plain_fallback or current_platform.is_xpu()
                 )
+            elif self.enable_async_decode and current_platform.is_xpu():
+                logger.info(
+                    f"{self.model_name} decodes its draft synchronously on Intel XPU, "
+                    "where speculative overlap is unsupported"
+                )
+                self.enable_async_decode = False
             else:
                 pass
             # note (Zhenning Guo): under overlap a prefill's first token otherwise waits for the verify round launched after it, so by default every prefill is drained, whatever the batch size.
