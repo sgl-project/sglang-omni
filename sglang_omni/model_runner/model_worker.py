@@ -673,7 +673,8 @@ def apply_omni_quantization_adapters(model_config: ModelConfig) -> None:
     # must rewrite module exclusions naming its checkpoint prefix, whatever
     # the quant method: the MiniCPM-o AWQ checkpoint leaves the talker in
     # bf16 (modules_to_not_convert names it "tts") while the stage serves
-    # those weights from a llama tree (#4665).
+    # those weights from the stripped model. root of its Llama decoder
+    # (#4665).
     rewrite_stage_module_exclusions(model_config)
 
     quant_dict = resolve_quant_config(model_config.hf_config)

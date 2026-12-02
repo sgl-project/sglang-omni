@@ -70,6 +70,7 @@ class TestApplyOmniQuantizationAdapters:
 
         # The stage-root rewrite runs at the adapter entry, whatever the quant
         # method, so the talker's checkpoint-prefix exclusion names its runtime
-        # llama tree when SGLang builds the AWQ layer dispatch (#4665).
-        assert quant_config["modules_to_not_convert"] == ["llama", "lm_head"]
+        # stripped model. decoder root when SGLang builds the AWQ layer
+        # dispatch (#4665).
+        assert quant_config["modules_to_not_convert"] == ["model", "lm_head"]
         assert quant_config["quant_method"] == "awq"
