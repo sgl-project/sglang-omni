@@ -52,7 +52,11 @@ let captureNode = null;
 let micAnalyser = null;
 let playbackContext = null;
 let playbackNode = null;
-const mediaGate = new ReplyMediaGate({ post: (message, transfer) => playbackNode.port.postMessage(message, transfer) });
+const mediaGate = new ReplyMediaGate({
+  post: (message, transfer) => playbackNode.port.postMessage(message, transfer),
+  record: (event) => session.record("local", event),
+  isPageHidden: () => document.hidden,
+});
 const videoView = new VideoFrameView(ui.avatarView, { now: () => performance.now(), onReplyShown: (responseId) => mediaGate.shown(responseId) });
 registerPluginRenderer(JPEG_FRAME, jpegFrameRenderer(videoView));
 let playbackAnalyser = null;
@@ -585,6 +589,9 @@ document.addEventListener("keydown", (event) => {
     setSheet(false);
     setPanel(false);
   }
+});
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) mediaGate.pageHidden();
 });
 try {
   const saved = localStorage.getItem("theme");

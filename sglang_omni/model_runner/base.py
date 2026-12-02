@@ -7,6 +7,7 @@ pass, sampling, logit post-processing, and output extraction.
 
 from __future__ import annotations
 
+import math
 from collections import Counter
 from collections.abc import Mapping
 from contextlib import AbstractContextManager
@@ -194,6 +195,9 @@ class ModelRunner(Generic[RequestDataInput]):
     speculative_ignores_request_seed: bool = False
     # True when the model's sampled DSpark verify filters the target distribution by min_p.
     speculative_verify_applies_min_p: bool = False
+    # True when apply_speculative_min_p drops each sampled verify row's tokens below min_p.
+    # It is exact only when top_p is 1, so a request with a lower top_p is still refused.
+    speculative_verify_masks_min_p: bool = False
     # An EAGLE draft extends on the embeddings the target prefilled with, which a
     # runner composing multimodal inputs keeps here for one prefill.
     retain_prefill_input_embeds: bool = False
@@ -851,6 +855,50 @@ class ModelRunner(Generic[RequestDataInput]):
                 ],
                 repetition_penalties,
             )
+
+    def speculative_masks_min_p_of(self, requests: list[Req]) -> bool:
+        """Whether apply_speculative_min_p would mask a verify row of these requests."""
+        return self.speculative_verify_masks_min_p and any(
+            request.sampling_params.min_p > 0.0 and request.sampling_params.top_k != 1
+            for request in requests
+        )
+
+    def apply_speculative_min_p(
+        self, verify_logits: torch.Tensor, requests: list[SchedulerRequest]
+    ) -> None:
+        """Drop each sampled verify row's tokens that min_p would, as plain sampling does.
+
+        min_p keeps a token whose probability is at least min_p times the largest one.
+        At temperature T that is a logit at least the row's largest plus T * ln(min_p),
+        so the mask holds through the verify's softmax and its top-k, which keeps
+        probability ratios. top_p does not, which is why a request needs top_p 1 here.
+
+        Args:
+            verify_logits: [requests, block, vocab], masked in place.
+        """
+        # note (wilsonzheng0327): a row without min_p gets a -inf margin, so nothing in it
+        # falls below its threshold; one pinned copy keeps the host from waiting on the GPU.
+        margins = [
+            (
+                params.temperature * math.log(params.min_p)
+                if params.min_p > 0.0 and params.top_k != 1
+                else float("-inf")
+            )
+            for params in (request.data.req.sampling_params for request in requests)
+        ]
+        if all(margin == float("-inf") for margin in margins):
+            return
+        else:
+            pass
+        logit_margins = torch.tensor(
+            margins,
+            dtype=verify_logits.dtype,
+            pin_memory=is_pin_memory_available(self.device),
+        ).to(verify_logits.device, non_blocking=True)
+        thresholds = verify_logits.amax(dim=-1, keepdim=True) + logit_margins.view(
+            -1, 1, 1
+        )
+        verify_logits.masked_fill_(verify_logits < thresholds, float("-inf"))
 
     def record_speculative_output(
         self, batch: ScheduleBatch, result: GenerationBatchResult, *, is_prefill: bool

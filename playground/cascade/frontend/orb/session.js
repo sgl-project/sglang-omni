@@ -99,7 +99,6 @@ export class DuplexSession {
     this.state = "connecting";
     this.sessionId = null;
     this.granted = null;
-    this.pluginOutputPorts = [];
     this.eventSequence = 0;
     this.trace = [];
     this.packets = [];
@@ -214,6 +213,11 @@ export class DuplexSession {
   // note (Haoling Pu): only a profile whose reply audio skips screen blocks has a screen; in any other a screen tag is spoken, so the caption keeps it.
   get skipsScreenBlocks() {
     return Boolean(this.granted) && this.granted.skips_screen_blocks === true;
+  }
+
+  // The plugin output ports the server granted; a Session without any sends no such key.
+  get pluginOutputPorts() {
+    return this.granted.plugin_output_ports || [];
   }
 
   // Input PCM rate the server granted; the microphone is resampled to it.
@@ -340,7 +344,6 @@ export class DuplexSession {
       }
       case "session.updated": {
         this.granted = event.session.sglang.granted;
-        this.pluginOutputPorts = this.granted.plugin_output_ports || [];
         for (const rejection of this.granted.rejections || []) {
           this.emit("warning", `setting ${rejection.field} not applied: ${rejection.reason}`);
         }

@@ -3388,15 +3388,23 @@ def test_server_warmup_request_carries_an_image_and_a_second_of_audio(
 
 
 @pytest.mark.parametrize(
-    ("algorithm", "eagle_topk", "is_cuda", "penalty_owner"),
+    ("algorithm", "eagle_topk", "is_cuda", "penalty_owner", "masks_min_p"),
     [
-        ("DFLASH", 1, True, "verify_logits"),
-        ("EAGLE3", 1, True, "verify_logits"),
-        ("EAGLE3", 4, True, None),
-        ("DFLASH", 1, False, None),
-        (None, None, True, None),
+        ("DFLASH", 1, True, "verify_logits", False),
+        ("EAGLE3", 1, True, "verify_logits", True),
+        ("EAGLE3", 4, True, None, True),
+        ("EAGLE3", 1, False, None, False),
+        ("DFLASH", 1, False, None, False),
+        (None, None, True, None, False),
     ],
-    ids=["dflash", "eagle3-chain", "eagle3-tree", "dflash-off-cuda", "no-draft"],
+    ids=[
+        "dflash",
+        "eagle3-chain",
+        "eagle3-tree",
+        "eagle3-off-cuda",
+        "dflash-off-cuda",
+        "no-draft",
+    ],
 )
 def test_a_linear_block_thinker_applies_repetition_penalty_in_verify_on_cuda(
     monkeypatch: pytest.MonkeyPatch,
@@ -3404,8 +3412,9 @@ def test_a_linear_block_thinker_applies_repetition_penalty_in_verify_on_cuda(
     eagle_topk: int | None,
     is_cuda: bool,
     penalty_owner: str | None,
+    masks_min_p: bool,
 ) -> None:
-    """DFlash and a topk-1 EAGLE3 chain verify one linear block per request; a wider EAGLE3 tree does not."""
+    """DFlash and a topk-1 EAGLE3 chain verify one linear block per request; a wider EAGLE3 tree does not. EAGLE3 masks min_p on CUDA."""
     server_args = SimpleNamespace(
         disable_cuda_graph=True,
         speculative_algorithm=algorithm,
@@ -3430,7 +3439,9 @@ def test_a_linear_block_thinker_applies_repetition_penalty_in_verify_on_cuda(
     monkeypatch.setattr(
         "sglang_omni.models.qwen3_omni.thinker_model_runner.Qwen3OmniThinkerModelRunner",
         lambda *args, **kwargs: SimpleNamespace(
-            speculative_repetition_penalty_owner=None, prompt_hidden_store=None
+            speculative_repetition_penalty_owner=None,
+            speculative_verify_masks_min_p=False,
+            prompt_hidden_store=None,
         ),
     )
     monkeypatch.setattr(
@@ -3454,3 +3465,4 @@ def test_a_linear_block_thinker_applies_repetition_penalty_in_verify_on_cuda(
         server_args, enable_async_decode=False
     )
     assert scheduler.model_runner.speculative_repetition_penalty_owner == penalty_owner
+    assert scheduler.model_runner.speculative_verify_masks_min_p is masks_min_p

@@ -21,6 +21,7 @@ function createApp(sessionOptions) {
   const panelOptions = [];
   const elements = new Map();
   const clock = { ms: 12345 };
+  const documentListeners = {};
   const context = vm.createContext({
     DuplexSession,
     drawsPluginFormat,
@@ -36,7 +37,8 @@ function createApp(sessionOptions) {
     navigator: { mediaDevices: { getUserMedia: async () => { throw new Error("No microphone in playback test"); } } },
     document: {
       documentElement: { dataset: {} },
-      addEventListener() {},
+      hidden: false,
+      addEventListener(name, listener) { documentListeners[name] = listener; },
       getElementById: (id) => {
         if (!elements.has(id)) elements.set(id, { dataset: {}, addEventListener() {}, setAttribute() {} });
         return elements.get(id);
@@ -101,6 +103,10 @@ function createApp(sessionOptions) {
     posted,
     clock,
     run: (source) => vm.runInContext(source, context),
+    hide: () => {
+      context.document.hidden = true;
+      documentListeners.visibilitychange();
+    },
     connect: () => vm.runInContext("connect()", context),
     settled: () => vm.runInContext("eventChain", context),
   };
@@ -154,19 +160,45 @@ test("the page sends only output_modalities while the panel is empty and the cho
   });
 });
 
-test("a reply's audio waits for its first frame of a drawn port that follows replies", async () => {
+// A call whose Session has a drawn port that follows replies, after the first audio of resp_1 arrived; pushes() lists the replies whose audio reached the playback.
+async function callWithReplyAudio() {
   registerPluginRenderer("test_frame", () => {});
-  const port = { modality: "video", format: "test_frame", params: { fps: 25, follows_replies: true, reply_media_wait_ms: 600 } };
-  const pushes = (app) => app.posted.filter((message) => message.type === "push").map((message) => message.responseId);
+  const port = { modality: "video", format: "test_frame", params: { fps: 25, reply_media_wait_ms: 600 } };
   const app = createApp({ instructions: "", outputModalities: ["audio"], extension: {}, turnDetection: null });
   const { socket } = await firstSessionUpdate(app);
   socket.receive({ type: "session.updated", session: { sglang: { granted: { input_audio_format: { rate: 16000 }, output_audio_format: { rate: 24000 }, plugin_output_ports: [port] } } } });
   socket.receive({ type: "response.created", response: { id: "resp_1" } });
   socket.receive({ type: "response.output_audio.delta", response_id: "resp_1", item_id: "item_1", delta: Buffer.alloc(480).toString("base64") });
   await app.settled();
-  assert.deepEqual(pushes(app), []);
+  return { app, socket, pushes: () => app.posted.filter((message) => message.type === "push").map((message) => message.responseId) };
+}
+
+test("a reply's audio waits for its first frame of a drawn port that follows replies", async () => {
+  const { app, pushes } = await callWithReplyAudio();
+  assert.deepEqual(pushes(), []);
   app.run('mediaGate.shown("resp_1")');
-  assert.deepEqual(pushes(app), ["resp_1"]);
+  assert.deepEqual(pushes(), ["resp_1"]);
+  assert.deepEqual(JSON.parse(app.run("session.exportTrace()")).trace.at(-1), { direction: "local", time_s: 12.345, event: { type: "reply_media.release", responseId: "resp_1", cause: "frame" } });
+});
+
+test("a local interrupt, a hang-up and a closed socket each drop the held audio, so a frame that shows afterwards plays none", async () => {
+  for (const exit of [(app) => app.run("interrupt()"), (app) => app.run("closeNow()"), (app, socket) => socket.close()]) {
+    const { app, socket, pushes } = await callWithReplyAudio();
+    await exit(app, socket);
+    app.run('mediaGate.shown("resp_1")');
+    assert.deepEqual(pushes(), []);
+  }
+});
+
+test("a held reply plays when the page becomes hidden, and a reply that opens on the hidden page plays on arrival", async () => {
+  const { app, socket, pushes } = await callWithReplyAudio();
+  app.hide();
+  assert.deepEqual(pushes(), ["resp_1"]);
+  socket.receive({ type: "response.done", response: { id: "resp_1", status: "completed" } });
+  socket.receive({ type: "response.created", response: { id: "resp_2" } });
+  socket.receive({ type: "response.output_audio.delta", response_id: "resp_2", item_id: "item_2", delta: Buffer.alloc(480).toString("base64") });
+  await app.settled();
+  assert.deepEqual(pushes(), ["resp_1", "resp_2"]);
 });
 
 test("with a jpeg_frame port, a reply's audio waits for the reply's first frame to be due, and an interrupt drops the reply's frames", async () => {

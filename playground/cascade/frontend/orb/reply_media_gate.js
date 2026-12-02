@@ -1,34 +1,37 @@
 export class ReplyMediaGate {
-  constructor({ post }) {
+  constructor({ post, record, isPageHidden }) {
     this.post = post;
+    this.record = record;
+    this.isPageHidden = isPageHidden;
     this.isGating = false;
     this.waitMs = 0;
     this.replies = new Map();
-    this.clear();
   }
 
   clear() {
     for (const reply of this.replies.values()) clearTimeout(reply.timer);
     this.replies = new Map();
-    this.latestReply = null;
   }
 
   follow(ports, draws) {
-    const waits = ports.filter((port) => port.params.follows_replies && draws(port.format)).map((port) => port.params.reply_media_wait_ms);
+    const waits = ports.filter((port) => "reply_media_wait_ms" in port.params && draws(port.format)).map((port) => port.params.reply_media_wait_ms);
     this.isGating = waits.length > 0;
     this.waitMs = Math.max(0, ...waits);
   }
 
   open(responseId) {
-    this.replies.set(responseId, { isShown: !this.isGating, timer: null, samples: [], isEnded: false });
-    this.latestReply = responseId;
+    this.replies.set(responseId, { isHeld: this.isGating && !this.isPageHidden(), timer: null, samples: [], isEnded: false });
   }
 
-  // Note (Junnan Li): The wait runs on a timer because a hidden page gets no animation frames.
+  // note (ratish): A hidden page draws no frame, so no reply waits for one: the held replies play, and none that opens is held until the page shows again.
+  pageHidden() {
+    for (const responseId of this.replies.keys()) this.release(responseId, "hidden");
+  }
+
   audio(samples, responseId) {
     const reply = this.replies.get(responseId);
-    if (reply && !reply.isShown) {
-      reply.timer ??= setTimeout(() => this.shown(responseId), this.waitMs);
+    if (reply && reply.isHeld) {
+      reply.timer ??= setTimeout(() => this.release(responseId, "wait"), this.waitMs);
       reply.samples.push(samples);
     } else this.post({ type: "push", samples, responseId }, [samples.buffer]);
   }
@@ -39,7 +42,7 @@ export class ReplyMediaGate {
       clearTimeout(reply?.timer);
       this.replies.delete(responseId);
       this.post({ type: "cancel", responseId });
-    } else if (reply && !reply.isShown && reply.samples.length > 0) reply.isEnded = true;
+    } else if (reply && reply.isHeld && reply.samples.length > 0) reply.isEnded = true;
     else {
       this.replies.delete(responseId);
       this.post({ type: "flush", responseId });
@@ -47,16 +50,21 @@ export class ReplyMediaGate {
   }
 
   shown(responseId) {
+    this.release(responseId, "frame");
+  }
+
+  // note (ratish): The session trace keeps what ended each wait; a wait that runs out on every reply means no frame is shown.
+  release(responseId, cause) {
     const reply = this.replies.get(responseId);
-    if (!reply || reply.isShown) return;
+    if (!reply || !reply.isHeld) return;
     clearTimeout(reply.timer);
-    reply.isShown = true;
+    reply.isHeld = false;
+    this.record({ type: "reply_media.release", responseId, cause });
     for (const samples of reply.samples) this.post({ type: "push", samples, responseId }, [samples.buffer]);
     reply.samples = [];
     if (reply.isEnded) {
       this.replies.delete(responseId);
-      // Note (Junnan Li): A newer reply has opened the playback since, and flushing now would close it.
-      if (this.latestReply === responseId) this.post({ type: "flush", responseId });
+      this.post({ type: "flush", responseId });
     }
   }
 }
