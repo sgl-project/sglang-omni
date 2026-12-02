@@ -122,7 +122,7 @@ class AvatarPreparer:
             mask, crop_box = self.parser.blend_mask(Image.fromarray(frame), box)
             masks.append(mask)
             crop_boxes.append(crop_box)
-            logger.info("Prepared frame %d of %d", index + 1, len(frames))
+            logger.info(f"Prepared frame {index + 1} of {len(frames)}")
         frames += frames[::-1]
         (output_dir / "full_imgs").mkdir(parents=True, exist_ok=True)
         (output_dir / "mask").mkdir(exist_ok=True)

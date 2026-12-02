@@ -149,9 +149,7 @@ def create_scheduler(
         start = time.perf_counter()
         renderer.render(index * chunk_frames, speech)
         logger.info(
-            "speech_video warm-up chunk %d: %.1f ms",
-            index,
-            (time.perf_counter() - start) * 1000,
+            f"speech_video warm-up chunk {index}: {(time.perf_counter() - start) * 1000:.1f} ms"
         )
     return SessionScheduler(
         SpeechVideoHooks(
