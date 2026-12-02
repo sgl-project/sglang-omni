@@ -231,7 +231,11 @@ def stop(hooks, renderer: ScriptedRenderer) -> None:
 
 def video_hooks(renderer, clock=None) -> SpeechVideoHooks:
     return SpeechVideoHooks(
-        renderer, SPEECH_RATE_HZ, render_lead_ms=80, clock=clock or Clock()
+        renderer,
+        SPEECH_RATE_HZ,
+        render_lead_ms=80,
+        max_output_lead_ms=1000,
+        clock=clock or Clock(),
     )
 
 
@@ -341,18 +345,42 @@ def test_an_interrupt_takes_back_the_chunks_rendered_ahead_and_the_next_reply_st
     session.user(0)
     session.wait_outputs(5)
     session.speech(2000, turn=1)
-    # Note (Junnan Li): The reply (280-2280 ms) has all its audio, so ten chunks render ahead, to 2200 ms.
-    session.wait_outputs(55)
+    # note (ratish): The reply (280-2280 ms) has all its audio. The one second output lead lets five chunks render ahead of the user's 200 ms, to 1200 ms, and a sixth once the user's audio reaches 400 ms.
+    session.wait_outputs(30)
     session.user(200)
+    session.wait_outputs(35)
     session.hooks.control(session.identity, control_chunk(INTERRUPT, turn=1))
     # Note (Junnan Li): The first chunk at or after 480 ms, the user's audio plus the lead, starts at 600 ms.
     assert session.hooks.sessions[session.identity].cursor == 9600
     session.speech(500, turn=2)
-    session.wait_outputs(60)
-    assert session.timeline()[55:] == [
+    session.wait_outputs(40)
+    assert session.timeline()[35:] == [
         (600 + 40 * k, None if k < 2 else 2) for k in range(5)
     ]
     assert renderer.first_frames[-1] == renderer.first_frames[2] == 10
+
+
+def test_a_reply_renders_no_further_ahead_than_the_output_lead_and_goes_on_with_the_clock():
+    renderer = ScriptedRenderer()
+    clock = Clock()
+    hooks = video_hooks(renderer, clock)
+    ahead = Session(hooks, "ahead")
+    other = Session(hooks, "other")
+    try:
+        ahead.user(0)
+        ahead.wait_outputs(5)
+        ahead.speech(2000, turn=1)
+        ahead.wait_outputs(30)
+        other.user(0)
+        other.speech(500, turn=1)
+        other.turn_done(1)
+        other.wait_outputs(20)
+        assert len(ahead.outputs) == 30
+        clock.now += 0.2
+        ahead.wait_outputs(35)
+        assert ahead.timeline()[30:] == [(1200 + 40 * k, 1) for k in range(5)]
+    finally:
+        stop(hooks, renderer)
 
 
 def test_a_chunk_the_renderer_fails_fails_its_session_alone_and_the_renderer_serves_on():

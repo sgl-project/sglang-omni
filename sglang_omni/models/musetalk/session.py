@@ -83,6 +83,8 @@ class SpeechSession:
     is_rendering: bool = False
     # Note (Junnan Li): The user's audio is the Session's clock.
     user_end: int = 0
+    # note (ratish): The clock when the user's audio last arrived, from which its position runs on between packets.
+    user_end_at: float = 0.0
     user_ended: bool = False
     cursor: int | None = None
     error: BaseException | None = None
@@ -109,6 +111,7 @@ class SpeechVideoHooks(SessionHooks):
         speech_sample_rate_hz: int,
         *,
         render_lead_ms: float,
+        max_output_lead_ms: float,
         tail_ms: float = 0.0,
         input_sample_rate_hz: int = SESSION_INPUT_SAMPLE_RATE_HZ,
         clock: Callable[[], float] = time.monotonic,
@@ -120,6 +123,7 @@ class SpeechVideoHooks(SessionHooks):
         self.frame_samples = self.geometry.frame_samples
         self.idle_picture = renderer.idle_picture
         self.render_lead = timeline_sample(render_lead_ms)
+        self.max_output_lead = timeline_sample(max_output_lead_ms)
         self.tail = timeline_sample(tail_ms)
         self.clock = clock
         self.sessions: dict[SessionIdentity, SpeechSession] = {}
@@ -176,6 +180,7 @@ class SpeechVideoHooks(SessionHooks):
                     * TIMELINE_RATE_HZ
                     // self.input_sample_rate_hz,
                 )
+                session.user_end_at = self.clock()
                 session.user_ended = session.user_ended or chunk.eos
                 if session.cursor is None:
                     session.cursor = (
@@ -296,6 +301,16 @@ class SpeechVideoHooks(SessionHooks):
             is not None
         )
 
+    def lead_wait_s(self, session: SpeechSession) -> float:
+        """Seconds until the chunk at the cursor is within the output lead of the user's audio; not above zero once it is."""
+        assert session.cursor is not None
+        # note (ratish): Between packets the user's audio runs on with the clock, so a stalled uplink does not stop a reply's picture.
+        user_position = session.user_end + round(
+            (self.clock() - session.user_end_at) * TIMELINE_RATE_HZ
+        )
+        chunk_end = session.cursor + self.geometry.chunk_samples
+        return (chunk_end - self.max_output_lead - user_position) / TIMELINE_RATE_HZ
+
     def advance(self, session: SpeechSession) -> None:
         if session.cursor is None:
             return
@@ -351,6 +366,9 @@ class SpeechVideoHooks(SessionHooks):
         )
         has_audio = last is None or last.is_done or replies.end(last) >= until
         if not self.speaks(session, start):
+            return None
+        # note (ratish): A chunk renders no further ahead than a reply's audio is delivered, so its frames leave at the rate they show and an interrupt takes back at most the lead.
+        elif not session.user_ended and self.lead_wait_s(session) > 0:
             return None
         # Note (Junnan Li): A chunk waits for its audio only until the user's audio comes within the render lead of it, so its frames stay on time.
         elif (
@@ -417,7 +435,15 @@ class SpeechVideoHooks(SessionHooks):
                     self.thread = None
                     return None
                 else:
-                    self.wake.wait()
+                    # note (ratish): A chunk held back by the lead comes due with the clock, with or without new input.
+                    lead_waits = [
+                        self.lead_wait_s(session)
+                        for session in self.sessions.values()
+                        if session.cursor is not None and not session.user_ended
+                    ]
+                    self.wake.wait(
+                        min((wait for wait in lead_waits if wait > 0), default=None)
+                    )
                     work = self.next_work()
             return work
 

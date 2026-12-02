@@ -814,6 +814,10 @@ class StreamingCascadePipelineConfig(AudioSessionPipelineConfig):
             }
         elif stage_name in {VAD_STAGE, TURN_DETECTION_STAGE}:
             return {"max_open_sessions": self.max_sessions}
+        elif stage_name == SPEECH_VIDEO_STAGE:
+            return {
+                "max_output_lead_ms": self.max_output_lead_ms,
+            }
         else:
             return super().stage_factory_kwargs(stage_name)
 
