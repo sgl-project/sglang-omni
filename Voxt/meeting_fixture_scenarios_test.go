@@ -174,6 +174,17 @@ func meetingFixtureScenarios() []meetingFixtureScenario {
 			input.Detail = meetingFixtureDetailInput()
 			input.Detail.Answering = true
 		}},
+		{"detail-video", func(input *meetingsViewStateInput) {
+			input.Detail = meetingFixtureDetailInput()
+			input.Detail.Meeting.Media = `{"zones":[{"start":10000,"end":70000}],"ads":[{"start":40000,"end":44000}]}`
+			input.Detail.Segments = append(input.Detail.Segments,
+				store.MeetingSegment{Idx: 2, Source: store.SegmentSystem, Speaker: "s2", StartMS: 12000, EndMS: 18000, Text: "Children who skip school are not always unwell.", Final: true},
+				store.MeetingSegment{Idx: 3, Source: store.SegmentMic, Speaker: "me", StartMS: 30000, EndMS: 32000, Text: "Pause it for a second?", Final: true},
+				store.MeetingSegment{Idx: 4, Source: store.SegmentSystem, Speaker: "s4", StartMS: 40000, EndMS: 44000, Text: "Chase. Make more of what's yours.", Final: true},
+				store.MeetingSegment{Idx: 5, Source: store.SegmentSystem, Speaker: "s3", StartMS: 50000, EndMS: 56000, Text: "Some take medicine, some go running.", Final: true},
+				store.MeetingSegment{Idx: 6, Source: store.SegmentSystem, Speaker: "s1", StartMS: 75000, EndMS: 78000, Text: "So, what do we take from it?", Final: true},
+			)
+		}},
 		{"detail-playing", func(input *meetingsViewStateInput) {
 			input.Detail = meetingFixtureDetailInput()
 			input.Detail.Playback = meetingPlaybackStateInput{Position: 65 * time.Second, Playing: true, Highlight: 1}

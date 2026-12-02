@@ -5,6 +5,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 ## [Unreleased]
 
 ### Added
+- **A video played during a meeting shows as one block** (Meetings): when a meeting is held in a meeting app (Zoom, Teams, Lark, Tencent Meeting and others), Voxt also measures how loud the Mac is without that app. Where a video in another app (a browser, a player) carries the sound for half a minute or more, its lines fold into a "Video 05:12–12:40" block: they take no speaker, the summary describes the video in a part of its own and takes no to-dos from it, and an advertisement inside it is marked and left out of the summary. A meeting in a browser, or one whose app is unknown, gets no blocks, so a call's own voices are never taken for a video. Not a video on the block puts its lines back and writes the summary again.
 - **Transcribe points to Meetings during a call**: if another app is using the microphone and the speakers (a call) as you start Transcribe, the recording bar says for a few seconds that Transcribe hears only your microphone and that Meetings records calls. A browser or chat app that is open but silent does not count, and the hint never shows when Meetings is hidden.
 - **Polish the spoken Rewrite instruction like Transcribe** (Wall 148, Wall 162, Rewrite → Polish the instruction like Transcribe, on by default, also for settings from before): what you say to Rewrite first goes through Transcribe's clean-up and your dictionary, so names and terms come out as they do in Transcribe. It costs one more language model request; turn it off on the Rewrite page and it stays off. The polish request carries no picture and waits until you approve the window picture, and retries (from the card or History) follow the polished instruction.
 - **Anthropic's Messages API** (#4747, Language models → Anthropic → Advanced → API format): Chat Completions stays the default. With Messages, Prompt caching can keep Voxt's instructions on Anthropic's side for a few minutes, so the requests after the first cost less; it is off unless you turn it on, and what you dictate is not cached.
@@ -42,6 +43,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 ### 中文
 
 #### 新增
+- **会议中播放的视频显示为一块**（会议）：会议在会议软件里进行时（Zoom、Teams、飞书、腾讯会议等），Voxt 会另外量一下除这个软件以外的声音。如果有半分钟以上的声音来自其他 app 里的视频（浏览器、播放器），这些句子会收进一块“视频 05:12–12:40”：不算任何说话人，摘要单独用一段讲视频内容，也不从中提待办；视频里插播的广告会标出来，不写进摘要。在浏览器里开的会议，或者不知道在哪个软件里开的会议，不会出现这种块，所以通话里的人声不会被当成视频。块上的“这不是视频”可以把这些句子放回原处，并重新写摘要。
 - **通话时转录会提示改用会议**：开始转录时，如果有其他 App 同时在用麦克风和扬声器（正在通话），录音条会显示几秒“录不到其他 App 的声音，请打开会议模式。”开着但没出声的浏览器、聊天 App 不算；隐藏了会议时不提示。
 - **改写指令可以像转录一样润色**（许愿墙 148、162，改写 →「像转录一样润色指令」，默认开，以前的设置也会打开）：你对改写说的指令先经过转录的润色和词典，名字和术语会和转录里一样。会多一次语言模型请求；在改写页关掉后会一直保持关。润色请求不带图片，要等你确认窗口截图后才发；从卡片或历史记录重试时，也用润色后的指令。
 - **Anthropic 的 Messages API**（#4747，语言模型 → Anthropic → 高级 → API 格式）：默认仍是 Chat Completions。选 Messages 后可以打开“提示词缓存”，Anthropic 会把 Voxt 的指令保留几分钟，之后的请求费用更低；默认关，你说的内容不会被缓存。

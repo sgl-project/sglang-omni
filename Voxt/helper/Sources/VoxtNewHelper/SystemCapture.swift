@@ -41,6 +41,24 @@ private func check(_ status: OSStatus, _ what: String) throws {
     if status != noErr { throw RPCError(Code.deviceUnavailable, "system audio: \(what) failed (\(status))") }
 }
 
+/// The PIDs of the processes Core Audio lists that belong to one of apps
+/// (bundleBelongs): the meeting app and its helpers, for capture.others.
+func processPIDs(belongingTo apps: [String]) -> [Int32] {
+    guard !apps.isEmpty else { return [] }
+    var addr = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyProcessObjectList, mScope: kAudioObjectPropertyScopeGlobal,
+                                          mElement: kAudioObjectPropertyElementMain)
+    var size: UInt32 = 0
+    let system = AudioObjectID(kAudioObjectSystemObject)
+    guard AudioObjectGetPropertyDataSize(system, &addr, 0, nil, &size) == noErr, size > 0 else { return [] }
+    var ids = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
+    guard AudioObjectGetPropertyData(system, &addr, 0, nil, &size, &ids) == noErr else { return [] }
+    return ids.prefix(Int(size) / MemoryLayout<AudioObjectID>.size).compactMap { id -> Int32? in
+        var pid: pid_t = 0
+        guard bundleBelongs(stringProperty(id, kAudioProcessPropertyBundleID), to: apps), property(id, kAudioProcessPropertyPID, &pid), pid > 1 else { return nil }
+        return pid
+    }.sorted()
+}
+
 /// One tap on the default output, from init to stop().
 final class SystemTap: @unchecked Sendable {
     let deviceID: AudioObjectID
@@ -52,12 +70,17 @@ final class SystemTap: @unchecked Sendable {
     private var aggregateID = AudioObjectID(kAudioObjectUnknown)
     private var procID: AudioDeviceIOProcID?
     private var listener: AudioObjectPropertyListenerBlock?
+    private var processesListener: AudioObjectPropertyListenerBlock?
+    private var processesAddress = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyProcessObjectList,
+                                                              mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
     private var defaultOutputAddress = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultOutputDevice,
                                                                   mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
 
     /// Makes the tap and its aggregate device; device_unavailable without
     /// an output.
-    init(ownPIDs: [Int32], outputChanged: @escaping @Sendable () -> Void) throws {
+    /// processesChanged, when given, is called when Core Audio's process list
+    /// changes (capture.others: a helper of the meeting app may appear).
+    init(ownPIDs: [Int32], outputChanged: @escaping @Sendable () -> Void, processesChanged: (@Sendable () -> Void)? = nil) throws {
         guard let out = defaultOutput() else { throw RPCError(Code.deviceUnavailable, "No output device to record from") }
         deviceID = out.id
         outputUID = out.uid
@@ -101,6 +124,12 @@ final class SystemTap: @unchecked Sendable {
         if AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &defaultOutputAddress, queue, block) == noErr {
             listener = block
         }
+        if let processesChanged {
+            let changed: AudioObjectPropertyListenerBlock = { _, _ in processesChanged() }
+            if AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &processesAddress, queue, changed) == noErr {
+                processesListener = changed
+            }
+        }
     }
 
     /// Starts the IOProc: each buffer goes to deliver, on the tap's queue.
@@ -119,6 +148,10 @@ final class SystemTap: @unchecked Sendable {
         if let l = listener {
             AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &defaultOutputAddress, queue, l)
             listener = nil
+        }
+        if let l = processesListener {
+            AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &processesAddress, queue, l)
+            processesListener = nil
         }
         if let p = procID {
             AudioDeviceStop(aggregateID, p)

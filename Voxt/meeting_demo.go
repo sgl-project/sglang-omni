@@ -348,6 +348,9 @@ func (host *meetingDemoHost) showMeetingInFinder(id string) {
 func (host *meetingDemoHost) regenerateMeetingSummary(id string) {
 	host.record("regenerateMeetingSummary %s", id)
 }
+func (host *meetingDemoHost) dismissMeetingZone(id string, startMS int64) {
+	host.record("dismissMeetingZone %s %d", id, startMS)
+}
 func (host *meetingDemoHost) openMeetingLanguageModels() { host.record("openMeetingLanguageModels") }
 func (host *meetingDemoHost) openMeetingSpeechModels()   { host.record("openMeetingSpeechModels") }
 func (host *meetingDemoHost) copyMeetingTranscript(id string) {

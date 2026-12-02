@@ -19,8 +19,8 @@ func TestMigrationNumbering(t *testing.T) {
 			t.Fatalf("migration %d is missing", i+1)
 		}
 	}
-	if Version() != 13 {
-		t.Fatalf("schema version %d, want 13", Version())
+	if Version() != 14 {
+		t.Fatalf("schema version %d, want 14", Version())
 	}
 }
 
@@ -62,8 +62,9 @@ func TestCombinedUpgrade(t *testing.T) {
 				t.Fatalf("user_version %d, want %d", v, Version())
 			}
 			for table, cols := range map[string][]string{
-				"notes":   {"app_name"},
-				"history": {"title", "replaces", "typed_text"},
+				"notes":    {"app_name"},
+				"history":  {"title", "replaces", "typed_text"},
+				"meetings": {"media"},
 			} {
 				rows, err := s.db.Query(ctx, "PRAGMA table_info("+table+")")
 				if err != nil {

@@ -436,8 +436,8 @@ func (f *fake) serve(m proto.Message) {
 		f.result(m.ID, f.permissions())
 	case proto.MethodCaptureDevices:
 		f.result(m.ID, proto.DevicesResult{Devices: Devices()})
-	case proto.MethodCaptureStart, proto.MethodCaptureSystem:
-		if m.Method == proto.MethodCaptureSystem && f.has("no-system") {
+	case proto.MethodCaptureStart, proto.MethodCaptureSystem, proto.MethodCaptureOthers:
+		if m.Method != proto.MethodCaptureStart && f.has("no-system") {
 			f.fail(m.ID, proto.CodeMethodNotFound, "Unknown method %s", m.Method)
 			return
 		}

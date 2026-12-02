@@ -46,6 +46,8 @@ type Manager struct {
 	subs          []func(Snapshot)
 	releaseModels func()
 	problems      problemState
+	media         mediaCapture // video zones' levels (media.go)
+	zones         pendingZones
 }
 
 // NewManager returns a meeting manager from cfg.
@@ -106,6 +108,7 @@ func (m *Manager) Start(ctx context.Context, req StartRequest) (string, error) {
 		Live:   map[Source]string{},
 	}
 	m.segIdx = 0
+	m.media = mediaCapture{app: req.App}
 	m.initTranslator()
 	// Made here so Finish can cancel a start that hangs.
 	runCtx, cancel := context.WithCancel(context.Background())
@@ -173,6 +176,7 @@ func (m *Manager) Start(ctx context.Context, req StartRequest) (string, error) {
 		m.releaseModels = m.cfg.ModelHold.Hold()
 	}
 	m.mu.Unlock()
+	m.startOthers(runCtx)
 	m.notify(m.Current())
 	return id, nil
 }
@@ -202,6 +206,7 @@ func (m *Manager) Pause(_ context.Context, id string) error {
 	// Dropped, not only stopped: a track whose stop timed out must not write
 	// its audio from before the pause into the period Resume starts.
 	m.dropTracksLocked(m.openSourcesLocked())
+	m.stopOthersLocked()
 	m.timeline.NotePause()
 	// A pause is not evidence that the system track stayed silent.
 	m.problems.systemQuietSince = time.Time{}
@@ -242,6 +247,7 @@ func (m *Manager) Resume(ctx context.Context, id string) error {
 	if err := m.startTracks(runCtx, sources); err != nil {
 		return err
 	}
+	m.startOthers(runCtx)
 	m.mu.Lock()
 	m.snap.Elapsed = m.timeline.Elapsed()
 	m.mu.Unlock()
@@ -284,6 +290,7 @@ func (m *Manager) Finish(ctx context.Context, id string) error {
 		m.mu.Unlock()
 		return ErrNoMeeting
 	}
+	m.zones.put(m.id, m.takeMediaSpans())
 	m.stopAllTracksLocked()
 	if m.archive != nil {
 		_ = m.archive.Close()
@@ -452,6 +459,8 @@ func (m *Manager) resetIdle() {
 		m.releaseModels = nil
 	}
 	m.problems.reset()
+	m.stopOthersLocked()
+	m.media = mediaCapture{}
 	m.id = ""
 	m.seq = 0
 	m.state = StateIdle

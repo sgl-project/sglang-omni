@@ -818,6 +818,7 @@ public enum WireTypes {
         case Method.captureStart: CaptureParams.self
         case Method.captureStop: CaptureStopParams.self
         case Method.captureSystem: SystemParams.self
+        case Method.captureOthers: OthersParams.self
         case Method.hotkeyConfigure: HotkeyConfigureParams.self
         case Method.hotkeyRecord: HotkeyRecordParams.self
         case Method.hotkeyCancelRecord: Empty.self
@@ -862,7 +863,7 @@ public enum WireTypes {
         case Method.jobCancel: CancelResult.self
         case Method.permissionsStatus, Method.permissionsRequest: PermissionsResult.self
         case Method.captureDevices: DevicesResult.self
-        case Method.captureStart, Method.captureSystem: CaptureResult.self
+        case Method.captureStart, Method.captureSystem, Method.captureOthers: CaptureResult.self
         case Method.captureStop: CaptureStopResult.self
         case Method.hotkeyConfigure, Method.hotkeyStatus: HotkeyStatus.self
         case Method.hotkeyRecord: HotkeyRecordResult.self

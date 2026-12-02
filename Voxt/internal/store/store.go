@@ -327,6 +327,9 @@ type Meeting struct {
 	Chat       string // JSON array of Q&A (C1-7)
 	Audio      string // folder name under <data>/meetings/; "" when deleted
 	AudioUntil time.Time
+	// Media is the video zones' JSON (meeting.Media); read with the row,
+	// written only by SetMeetingMedia: UpdateMeeting leaves it.
+	Media string
 }
 
 // MeetingSegment is one sentence on a track.
@@ -356,6 +359,7 @@ type Meetings interface {
 	AppendSegments(ctx context.Context, seq int64, segs []MeetingSegment) error
 	UpdateSegmentTranslation(ctx context.Context, seq int64, idx int, translation string) error
 	UpdateSegmentTexts(ctx context.Context, seq int64, texts map[int]string) error
+	SetMeetingMedia(ctx context.Context, seq int64, media string) error
 	ReplaceSegments(ctx context.Context, seq int64, src SegmentSource, segs []MeetingSegment) error
 	Meeting(ctx context.Context, id string) (Meeting, []MeetingSegment, error)
 	ListMeetings(ctx context.Context, q MeetingQuery) ([]Meeting, error)

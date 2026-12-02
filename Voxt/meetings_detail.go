@@ -17,6 +17,8 @@ const meetingDetailMaxW = 960
 type meetingDetailLocalUI struct {
 	question string
 	segList  ui.ListState
+	// openZones are the video zones whose lines show (meetingZoneKey).
+	openZones map[string]bool
 	// loadingSince is when the detail began loading (loadingShows).
 	loadingSince time.Time
 }
@@ -39,13 +41,17 @@ func meetingDetailSection(c *ui.Context, state meetingDetailViewState, actions m
 		})
 		return
 	}
-	rows := 1 + max(len(state.Segments), 1)
+	lines := meetingTranscriptRows(&state, local.detail.openZones)
+	rows := 1 + max(len(lines), 1)
 	ui.List(c.Key("mt-detail"), &local.detail.segList, rows).Grow(1).MinWidth(0).Label(i18n.T("Meeting details")).
 		ItemKey(func(index int) any {
-			if index == 0 || len(state.Segments) == 0 {
+			if index == 0 || len(lines) == 0 {
 				return index
 			}
-			return state.Segments[index-1].Key
+			if l := lines[index-1]; l.zone > 0 {
+				return meetingZoneKey(state.ID, l.zone)
+			}
+			return state.Segments[lines[index-1].seg].Key
 		}).Rows(func(row ui.ListRow) {
 		top, bottom := float32(0), float32(0)
 		if row.Index == 0 {
@@ -60,10 +66,12 @@ func meetingDetailSection(c *ui.Context, state meetingDetailViewState, actions m
 				ui.Column(c).Gap(px(t, sp5)).Padding(0, 0, px(t, sp1)).Children(func() {
 					meetingDetailTop(c, state, actions, local)
 				})
-			case len(state.Segments) == 0:
+			case len(lines) == 0:
 				ui.Text(c, i18n.T("No transcript yet.")).TextColor(tok(t).Text3).Padding(px(t, sp2))
+			case lines[row.Index-1].zone > 0:
+				meetingZoneHeader(c, state, state.Zones[lines[row.Index-1].zone-1], local.detail, actions)
 			default:
-				meetingSegment(c, state.Segments[row.Index-1], state.Playback.Highlight, state.ID, actions)
+				meetingSegment(c, state.Segments[lines[row.Index-1].seg], state.Playback.Highlight, state.ID, actions)
 			}
 		})
 	})

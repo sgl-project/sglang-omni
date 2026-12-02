@@ -54,7 +54,9 @@ final class CaptureManager: @unchecked Sendable {
 
     /// Starts the capture.start job, or capture.system's (system): the run
     /// answers it when it ends.
-    func start(job: String, _ p: CaptureParams, system: Bool = false, clock: RequestClock) async throws {
+    /// exclude (capture.others): the bundle ids whose sound the tap leaves
+    /// out; the run then sends levels only.
+    func start(job: String, _ p: CaptureParams, system: Bool = false, exclude: [String] = [], clock: RequestClock) async throws {
         if file == nil && !system {
             switch AVCaptureDevice.authorizationStatus(for: .audio) {
             case .authorized: break
@@ -67,10 +69,12 @@ final class CaptureManager: @unchecked Sendable {
             }
         }
         let r: CaptureRun = try lock.withLock {
-            let r = CaptureRun(out: out, job: job, params: p, system: system, file: system ? systemFile : file, warm: warm, t0: clock.received) { [weak self] ended in
+            let others = system && !exclude.isEmpty
+            let r = CaptureRun(out: out, job: job, params: p, system: system, exclude: others ? exclude : [],
+                               file: others ? nil : system ? systemFile : file, warm: warm, t0: clock.received) { [weak self] ended in
                 self?.lock.withLock { self?.runs.release(ended) }
             }
-            try runs.claim(system ? Method.captureSystem : Method.captureStart, job: job, r)
+            try runs.claim(others ? Method.captureOthers : system ? Method.captureSystem : Method.captureStart, job: job, r)
             return r
         }
         do {
@@ -168,6 +172,9 @@ final class CaptureRun: @unchecked Sendable {
     let params: CaptureParams
     /// capture.system: the default output's tap (SystemTap) instead of an engine.
     let system: Bool
+    /// capture.others: the apps the tap leaves out (non-empty only then);
+    /// the run sends capture.level and no capture.pcm.
+    let exclude: [String]
     let file: CaptureFileConfig?
     /// Where a stopped microphone engine stays ready for the next one.
     let warm: WarmInput?
@@ -218,13 +225,17 @@ final class CaptureRun: @unchecked Sendable {
     private let cpu0 = cpuSeconds()
     private var configObserver: NSObjectProtocol?
     private var watcher: DispatchSourceTimer?
+    /// capture.others: the excluded apps' PIDs the current tap leaves out.
+    /// Under lock.
+    private var excludedPIDs: [Int32] = []
 
-    init(out: Writer, job: String, params: CaptureParams, system: Bool, file: CaptureFileConfig?, warm: WarmInput? = nil, t0: Double,
+    init(out: Writer, job: String, params: CaptureParams, system: Bool, exclude: [String] = [], file: CaptureFileConfig?, warm: WarmInput? = nil, t0: Double,
          onEnd: @escaping (CaptureRun) -> Void) {
         self.out = out
         self.job = job
         self.params = params
         self.system = system
+        self.exclude = exclude
         self.file = file
         self.warm = system || file != nil ? nil : warm
         self.t0 = t0
@@ -365,13 +376,32 @@ final class CaptureRun: @unchecked Sendable {
         }
     }
 
+    /// capture.others: restarts on a tap that leaves out the excluded apps'
+    /// processes as they are now, if they changed. On the queue.
+    private func restartIfExcludedChanged(_ apps: [String]) {
+        let now = processPIDs(belongingTo: apps)
+        if now != lock.withLock({ excludedPIDs }) { restart(reason: CaptureReason.configurationChange) }
+    }
+
     /// capture.system: a tap on the default output, whose buffers go
     /// through receive() like the engine's; a new default output restarts it.
     private func startSystem() throws {
-        let tap = try SystemTap(ownPIDs: [getpid(), getppid()]) { [weak self] in
+        let apps = exclude
+        let excluded: [Int32] = processPIDs(belongingTo: apps)
+        let outputChanged: @Sendable () -> Void = { [weak self] in
             guard let self else { return }
             self.queue.async { self.restart(reason: CaptureReason.configurationChange) }
         }
+        // capture.others: a new helper of the meeting app would play into
+        // this tap; a new tap leaves it out too.
+        var processesChanged: (@Sendable () -> Void)?
+        if !apps.isEmpty {
+            processesChanged = { @Sendable [weak self] in
+                guard let self else { return }
+                self.queue.async { self.restartIfExcludedChanged(apps) }
+            }
+        }
+        let tap = try SystemTap(ownPIDs: [getpid(), getppid()] + excluded, outputChanged: outputChanged, processesChanged: processesChanged)
         guard let res = MonoResampler(inputRate: tap.format.sampleRate, rate: rate) else {
             tap.stop()
             throw RPCError(Code.deviceUnavailable, "cannot convert \(Int(tap.format.sampleRate)) Hz")
@@ -381,6 +411,7 @@ final class CaptureRun: @unchecked Sendable {
             generation += 1
             callbacksThisEngine = 0
             self.tap = tap
+            excludedPIDs = excluded
             deviceID = tap.deviceID
             deviceUID = tap.outputUID
             usingDefault = true
@@ -612,6 +643,7 @@ final class CaptureRun: @unchecked Sendable {
         }
         for f in fs {
             if firstFrameMs == nil { firstFrameMs = ((monotonicMs() - t0) * 10).rounded() / 10 }
+            if !exclude.isEmpty { continue } // capture.others: levels only
             frames += 1
             let hostMs = host.ms(at: f.offset)
             out.notify(Method.capturePCM, PCMParams(job: job, seq: f.seq, offset: f.offset, data: f.pcm, hostMs: hostMs))
@@ -667,7 +699,7 @@ final class CaptureRun: @unchecked Sendable {
             if let last = framer.flush() {
                 emit([last], [])
             }
-            return CaptureResult(device: lock.withLock { deviceUID }, reason: reason, frames: frames, samples: framer.samplesSeen,
+            return CaptureResult(device: lock.withLock { deviceUID }, reason: reason, frames: frames, samples: exclude.isEmpty ? framer.samplesSeen : 0,
                                  seconds: Double(framer.samplesSeen) / Double(rate), restarts: lock.withLock { restarts }, peak: peak,
                                  firstFrameMs: firstFrameMs, cpuSeconds: ((cpuSeconds() - cpu0) * 1000).rounded() / 1000)
         }

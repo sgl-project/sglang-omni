@@ -108,17 +108,24 @@ type Snapshot struct {
 type StartRequest struct {
 	Mode Mode
 	Lang string
+	// App is the native meeting app's bundle id (Zoom's us.zoom.xos), for
+	// video zones (media.go); "" for a browser meeting or an unknown one.
+	App string
 }
 
 // Config wires a Manager to capture, storage, and settings.
 type Config struct {
 	Mic, System session.Audio
-	Store       store.Meetings
-	Dir         string // parent of per-meeting folders (<data>/meetings)
-	Settings    func() settings.Meeting
-	Privacy     func() settings.Privacy
-	Now         func() time.Time
-	FreeSpace   func(dir string) (int64, error)
+	// Others measures the level of every app's sound but app's
+	// (capture.others) for video zones; nil, or a nil Audio, measures
+	// nothing.
+	Others    func(app string) session.Audio
+	Store     store.Meetings
+	Dir       string // parent of per-meeting folders (<data>/meetings)
+	Settings  func() settings.Meeting
+	Privacy   func() settings.Privacy
+	Now       func() time.Time
+	FreeSpace func(dir string) (int64, error)
 	// SystemCaptureOK is false when the helper lacks capture.system (C1-5).
 	SystemCaptureOK func() bool
 	// ModelHold keeps local speech models loaded for the meeting (C1-2).

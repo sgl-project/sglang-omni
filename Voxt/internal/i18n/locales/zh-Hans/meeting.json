@@ -108,5 +108,10 @@
   "Started by mistake?": "是误开的吗？",
   "Only a few words were captured.": "只录到几个字。",
   "Keep": "保留",
-  "End": "结束"
+  "End": "结束",
+  "Video %s–%s": "视频 %s–%s",
+  "Video": "视频",
+  "Ad": "广告",
+  "%d lines from the video": "视频里的 %d 句",
+  "Not a video": "这不是视频"
 }

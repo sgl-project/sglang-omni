@@ -105,6 +105,18 @@ func (t *Timeline) NoteResume() {
 	t.pauseStart = time.Time{}
 }
 
+// AtSeconds converts a time in job's audio (a capture.level's seconds) to
+// meeting elapsed time.
+func (t *Timeline) AtSeconds(src Source, job string, seconds float64) time.Duration {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	anchor := t.findAnchor(src, job)
+	if anchor == nil {
+		return 0
+	}
+	return anchor.at + time.Duration(max(seconds, 0)*float64(time.Second))
+}
+
 func (t *Timeline) findAnchor(src Source, job string) *jobAnchor {
 	list := t.anchors[src]
 	for i := len(list) - 1; i >= 0; i-- {

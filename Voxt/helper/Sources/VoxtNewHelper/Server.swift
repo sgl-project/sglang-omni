@@ -200,6 +200,17 @@ final class Server: @unchecked Sendable {
                 }
             }
             return
+        case Method.captureOthers:
+            Task {
+                do {
+                    let p = try msg.decodeParams(OthersParams.self)
+                    guard p.exclude.contains(where: { !$0.isEmpty }) else { throw RPCError(Code.badRequest, "capture.others needs an app to leave out") }
+                    try await capture.start(job: id, p.capture, system: true, exclude: p.exclude, clock: clock)
+                } catch {
+                    out.fail(id, rpcError(error))
+                }
+            }
+            return
         case Method.speechRecognize:
             Task {
                 do {

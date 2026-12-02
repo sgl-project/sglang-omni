@@ -27,6 +27,8 @@ type meetingsActions interface {
 	saveMeetingExport(id string, format meetingExportFormat)
 	toggleMeetingPlayback(id string)
 	seekMeetingPlayback(id string, startMS int64)
+	// dismissMeetingZone takes back the video zone starting at startMS.
+	dismissMeetingZone(id string, startMS int64)
 }
 
 type meetingOverlayActions interface {

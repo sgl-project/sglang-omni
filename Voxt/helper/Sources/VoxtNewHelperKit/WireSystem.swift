@@ -21,6 +21,31 @@ public struct SystemParams: Codable, Sendable {
     public var capture: CaptureParams { CaptureParams(sampleRate: sampleRate, frameMs: frameMs, levelHz: levelHz, maxSeconds: maxSeconds) }
 }
 
+/// capture.others' params: the level of every app's sound but the meeting
+/// app's and VoxtNew's, with no audio (docs/helper-protocol.md,
+/// capture.others). exclude holds bundle ids; an app's helpers, whose ids
+/// start with the app's and a dot, are left out with it.
+public struct OthersParams: Codable, Sendable {
+    public var exclude: [String]
+    public var levelHz: Int?
+    public var maxSeconds: Double?
+
+    public init(exclude: [String], levelHz: Int? = nil, maxSeconds: Double? = nil) {
+        self.exclude = exclude
+        self.levelHz = levelHz
+        self.maxSeconds = maxSeconds
+    }
+
+    public var capture: CaptureParams { CaptureParams(levelHz: levelHz, maxSeconds: maxSeconds) }
+}
+
+/// Whether bundle id belongs to one of apps: the app itself or one of its
+/// helpers (com.microsoft.teams2 and com.microsoft.teams2.helper).
+public func bundleBelongs(_ id: String?, to apps: [String]) -> Bool {
+    guard let id, !id.isEmpty else { return false }
+    return apps.contains { !$0.isEmpty && (id == $0 || id.hasPrefix($0 + ".")) }
+}
+
 /// What the process tap is asked for: every process's sound but VoxtNew's
 /// and the helper's, mixed to one mono stream, private to the helper, left
 /// audible to the user, on the default output.
@@ -41,8 +66,8 @@ public func systemTapPlan(ownPIDs: [Int32], outputUID: String) -> SystemTapPlan 
     return SystemTapPlan(excludedPIDs: ownPIDs.filter { $0 > 1 && seen.insert($0).inserted }, outputUID: outputUID)
 }
 
-/// The recordings that run: at most one capture.start and one
-/// capture.system at a time.
+/// The recordings that run: at most one capture.start, one capture.system
+/// and one capture.others at a time.
 public struct CaptureSlots<Run: AnyObject> {
     private var runs: [String: (job: String, run: Run)] = [:]
 

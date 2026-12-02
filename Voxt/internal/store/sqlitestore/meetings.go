@@ -23,7 +23,7 @@ var segmentSources = []store.SegmentSource{store.SegmentMic, store.SegmentSystem
 type meetingsRepo struct{ db *sqlite.DB }
 
 const meetingColumns = `seq, id, created_at, ended_at, status, mode, title, duration_ms, asr_model, diar_model, llm_model,
-speakers, summary, chat, audio, audio_until`
+speakers, summary, chat, audio, audio_until, media`
 
 const segmentColumns = `meeting_seq, idx, source, speaker, start_ms, end_ms, text, translation, final`
 
@@ -145,6 +145,16 @@ func (r *meetingsRepo) UpdateSegmentTexts(ctx context.Context, seq int64, texts 
 	}
 	_, err := r.db.Transaction(ctx, stmts)
 	return wrap("meeting segment text", err)
+}
+
+// SetMeetingMedia writes the meeting's video zones (the only writer of
+// media, which UpdateMeeting leaves).
+func (r *meetingsRepo) SetMeetingMedia(ctx context.Context, seq int64, media string) error {
+	if seq <= 0 {
+		return fmt.Errorf("meeting seq: %w", core.ErrInvalid)
+	}
+	_, err := r.db.Execute(ctx, `UPDATE meetings SET media = ? WHERE seq = ?`, media, seq)
+	return wrap("meeting media", err)
 }
 
 // updateSegment sets one column (a constant of the callers) of a segment.
@@ -288,6 +298,7 @@ func scanMeeting(row []any) store.Meeting {
 		Status: store.MeetingStatus(str(4)), Mode: store.MeetingMode(str(5)), Title: str(6),
 		DurationMS: asInt(row[7]), ASRModel: str(8), DiarModel: str(9), LLMModel: str(10),
 		Speakers: str(11), Summary: str(12), Chat: str(13), Audio: str(14), AudioUntil: untilTime(row[15]),
+		Media: str(16),
 	}
 }
 
