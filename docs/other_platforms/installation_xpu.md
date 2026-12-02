@@ -987,6 +987,12 @@ The two-device layout of the [Ming-3.0-audio cookbook](../cookbook/ming3_audio.m
 
 Ming-3.0-audio-flash is untested on XPU: its 238.8 GiB thinker needs more device memory than the cards this was measured on hold.
 
+Download the checkpoint into a local directory first, and serve from the same working directory, because the stages read the model path as a directory:
+
+```bash
+hf download inclusionAI/Ming-3.0-audio-tiny --local-dir inclusionAI/Ming-3.0-audio-tiny
+```
+
 **Launch**
 
 ```bash
