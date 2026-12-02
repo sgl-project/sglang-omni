@@ -1,28 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""A MuseTalk 1.5 talking-head worker: the mouth of a prepared avatar redrawn from speech, --chunk-frames frames at 25 fps per request.
-
-Run it in MuseTalk's own environment from anywhere; it changes into the
-repository, whose code loads its models by relative path:
-
-    python musetalk_worker.py --repo MuseTalk --port 8032 --avatar-dir <prepared avatar>
-
-The avatar directory is what MuseTalk's realtime mode prepares
-(scripts/realtime_inference.py, preparation: True): full_imgs/, mask/,
-coords.pkl, mask_coords.pkl and latents.pt. Each chunk takes the steps of the
-realtime mode's inference: Whisper-tiny encoder features of the speech window (the
-chunk, --context-ms before it and 80 ms after it, since a frame's features
-reach two frames to each side), one UNet step per frame on the avatar
-frame's latent, the VAE decoder, and the face blended back into the avatar
-frame. The state is the index of the next avatar frame, so the avatar's own
-loop continues from chunk to chunk. The UNet and the VAE decoder are compiled
-with torch.compile during the warm-up, and the avatar is scaled to the output
-width once at load, so each frame is blended at that size.
-
-The picture shown while the agent is silent (/idle) is, by default, the
-avatar's first frame with its mouth redrawn from silence, so a reply's first
-chunk does not jump from the source picture's mouth to a generated one; a
-Session's first chunk also fades from it over --fade-in-frames frames.
-"""
+"""A MuseTalk 1.5 talking-head worker: the mouth of a prepared avatar redrawn from speech, --chunk-frames frames at 25 fps per request."""
 
 from __future__ import annotations
 
@@ -52,7 +29,7 @@ from chunk_server import (  # noqa: E402
 
 FPS = 25
 SAMPLE_RATE = 16000
-# Whisper features run at 50 per second; a frame's features are the 10 around it (audio_padding_length_left = right = 2).
+# Note (Junnan Li): MuseTalk reads 50 Whisper features a second and the 10 around each frame (audio_padding_length_left = right = 2).
 FEATURES_PER_S = 50
 PADDING_LEFT = 2
 PADDING_RIGHT = 2
@@ -62,7 +39,7 @@ FRAME_INDEX = struct.Struct("<q")
 
 class MuseTalkModel(ChunkModel):
     def __init__(self, args) -> None:
-        # Note (Junnan Li): MuseTalk is not a package; its code is importable from --repo only, and loads its models by paths relative to it.
+        # Note (Junnan Li): MuseTalk is not a package: its code imports from --repo only and loads its models by paths relative to it.
         os.chdir(args.repo)
         sys.path.insert(0, args.repo)
         from musetalk.utils.audio_processor import AudioProcessor
@@ -133,6 +110,7 @@ class MuseTalkModel(ChunkModel):
             "width": self.size[0],
             "height": self.size[1],
         }
+        # Note (Junnan Li): A mouth redrawn from silence keeps a reply's first chunk from jumping from the source picture's mouth to a generated one.
         self.idle_frame = (
             self.frames[0] if args.idle == "source" else self.silent_frame()
         )
@@ -140,8 +118,6 @@ class MuseTalkModel(ChunkModel):
         warm_up(self, args.warmup_chunks)
 
     def scale_avatar(self, scale: float) -> None:
-        """Scale the avatar's frames, masks and boxes by `scale` once, so each frame blends and encodes at the output size."""
-
         def box(coords):
             return [round(value * scale) for value in coords]
 
@@ -178,7 +154,6 @@ class MuseTalkModel(ChunkModel):
         return out.getvalue()
 
     def silent_frame(self) -> np.ndarray:
-        """The avatar's first frame with its mouth redrawn from silence."""
         window = self.window_samples()
         faces = self.faces(0, np.zeros(window, dtype=np.float32))
         return self.blended(0, faces[0])
@@ -208,7 +183,6 @@ class MuseTalkModel(ChunkModel):
         return self.encode(frame)
 
     def features(self, speech: np.ndarray):
-        """The 10 Whisper feature steps around each frame of the chunk, as the UNet reads them."""
         mel = self.audio_processor.feature_extractor(
             speech, return_tensors="pt", sampling_rate=SAMPLE_RATE
         ).input_features.to(self.device, dtype=self.unet.model.dtype)
@@ -230,7 +204,6 @@ class MuseTalkModel(ChunkModel):
         return clips.reshape(clips.shape[0], -1, clips.shape[-1])
 
     def faces(self, index: int, speech: np.ndarray) -> np.ndarray:
-        """The chunk's generated faces (BGR uint8), its frames starting at avatar frame `index`."""
         with torch.no_grad():
             audio = self.pe(self.features(speech))
             latents = torch.cat(
@@ -242,7 +215,7 @@ class MuseTalkModel(ChunkModel):
             predicted = self.unet_forward(
                 latents, self.timesteps, encoder_hidden_states=audio
             ).sample
-            # MuseTalk's VAE.decode_latents, through the compiled decoder.
+            # Note (Junnan Li): MuseTalk's VAE.decode_latents, inlined to call the compiled decoder.
             latents = predicted.to(dtype=self.vae.vae.dtype) / self.vae.scaling_factor
             image = (self.vae_decode(latents).sample.float() / 2 + 0.5).clamp(0, 1)
             image = (image * 255).round().to(torch.uint8).permute(0, 2, 3, 1)
@@ -256,7 +229,6 @@ class MuseTalkModel(ChunkModel):
         else:
             raise BadRequest("not a MuseTalk state")
         faces = self.faces(index, speech)
-        # A Session's first chunk fades in from the idle picture the client shows until then.
         fade = self.fade_in_frames if index == 0 else 0
         jpegs = list(
             self.pool.map(

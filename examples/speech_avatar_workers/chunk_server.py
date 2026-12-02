@@ -1,25 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The HTTP service a talking-head worker runs in its model's own environment: standard library and numpy only, Python 3.9 and later.
+"""The HTTP protocol of a talking-head worker; standard library and numpy only, Python 3.9 and later.
 
-The speech_video stage of sglang-omni (sglang_omni/models/speech_avatar)
-drives a worker one chunk at a time:
-
-- GET /health: 200 once the model is loaded and warmed up, 503 before.
-- GET /info: the chunk geometry as JSON: fps, chunk_frames, context_samples,
-  lookahead_samples, width and height.
-- GET /idle: the picture the worker shows while the agent is silent, as a
-  JPEG.
-- POST /render: the body is a 4-byte little-endian state length, the state
-  (empty for a Session's first chunk) and the agent's speech as 16 kHz int16
-  PCM, context_samples before the chunk, the chunk and lookahead_samples
-  after it. The answer's body is the next state followed by one JPEG per
-  frame; X-State-Length-Bytes and X-Payload-Lengths (comma separated) split
-  it, and X-Render-Ms tells the time the model took. A model error answers
-  500 with the error alone; its traceback goes to the worker's log.
-
-The state carries everything a Session's next chunk needs, so any worker of
-the same model renders any Session's chunk. A worker renders one chunk at a
-time.
+- GET /health: 200 once the model is warmed up, 503 before.
+- GET /info: JSON fps, chunk_frames, context_samples, lookahead_samples, width and height.
+- GET /idle: the JPEG shown while the agent is silent.
+- POST /render: a 4-byte little-endian state length, the state (empty for a Session's first chunk) and 16 kHz int16 PCM from context_samples before the chunk to lookahead_samples after it. The answer is the next state then one JPEG per frame, split by X-State-Length-Bytes and X-Payload-Lengths (comma separated), with X-Render-Ms; a model error answers 500.
 """
 
 from __future__ import annotations
@@ -45,19 +30,16 @@ logger = logging.getLogger("speech_avatar_worker")
 
 
 class BadRequest(Exception):
-    """The request, not the worker, is at fault: a 400."""
+    pass
 
 
 class ChunkModel:
-    """What a worker serves; a model sets `info` and implements `render`."""
-
     info: dict = {}
 
     def idle_jpeg(self) -> bytes:
         raise NotImplementedError
 
     def render(self, state: bytes, speech: np.ndarray) -> Tuple[bytes, List[bytes]]:
-        """The next state and the chunk's JPEGs from the previous state and the float32 speech window."""
         raise NotImplementedError
 
     def window_samples(self) -> int:
@@ -85,7 +67,6 @@ def parse_render_body(body: bytes, window: int) -> Tuple[bytes, np.ndarray]:
 
 
 def serve(load: Callable[[], ChunkModel], host: str, port: int) -> None:
-    """Answer /health with 503 while `load` builds and warms the model, then serve it."""
     holder: dict = {}
     lock = threading.Lock()
 
@@ -191,7 +172,6 @@ def setup_logging() -> None:
 
 
 def warm_up(model: ChunkModel, chunks: int) -> List[float]:
-    """Render `chunks` chunks from a fresh state, alternating silence and noise, and return their times in ms."""
     rng = np.random.default_rng(0)
     window = model.window_samples()
     state = b""

@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The speech_video node of a Session graph (MuseTalk): pictures on the input timeline from the agent's speech, rendered by a pool of chunk workers."""
 
 import socket
 import struct
@@ -53,7 +52,6 @@ MUSETALK_PROFILE = (
 WORKERS = ROOT / "examples/speech_avatar_workers"
 SPEECH_RATE_HZ = 24000
 IDLE = b"idle-picture"
-# Five 40 ms frames a chunk (3200 samples at 16 kHz), 100 ms of context and 40 ms of look-ahead.
 GEOMETRY = ChunkGeometry(
     fps=25, chunk_frames=5, context_samples=1600, lookahead_samples=640
 )
@@ -79,7 +77,6 @@ SPEECH_VIDEO_FACTORY = {
 
 
 def profile_with_speech_video(tmp_path: Path, factory: dict) -> Path:
-    """The Inkling cascade profile with a speech_video node reading the tts node's speech."""
     profile = yaml.safe_load(INKLING_PROFILE.read_text())
     profile["stages"] = {SPEECH_VIDEO_STAGE: {"factory": factory}}
     profile["session_nodes"]["speech_video"] = SPEECH_VIDEO_NODE
@@ -113,7 +110,6 @@ def test_a_cascade_feeds_the_agents_speech_to_the_node_and_publishes_an_input_ti
         512,
     )
     assert port.params["chunk_ms"] == 200
-    # A reply's first frame is due a chunk and its look-ahead of audio plus the render lead after it.
     assert port.params["reply_media_wait_ms"] == 200 + 80 + 130
 
 
@@ -151,8 +147,6 @@ def test_only_the_streaming_cascade_offers_the_speech_video_stage():
 
 
 class ScriptedWorker:
-    """Records each chunk's window and state; answers frames naming the call and a state naming the worker; a render waits while `gate` is clear."""
-
     def __init__(self, name: str = "w", requests: list | None = None) -> None:
         self.name = name
         self.windows: list[np.ndarray] = []
@@ -194,8 +188,6 @@ class Clock:
 
 
 class Session:
-    """One Session of the hooks, appended and read the way the Session scheduler does; with `broken` set its output stream raises."""
-
     def __init__(self, hooks, name: str = "session") -> None:
         self.hooks = hooks
         self.identity = SessionIdentity(name)
@@ -309,19 +301,19 @@ def test_a_reply_starts_a_render_lead_past_the_cursor_and_its_chunks_render_ahea
     session.wait_outputs(5)
     session.speech(500, turn=1)
     session.wait_outputs(15)
-    # The reply plays from 280 ms (200 + the 80 ms lead): the first chunk opens with two listening frames.
+    # Note (Junnan Li): The reply starts at 280 ms, the 200 ms cursor plus the 80 ms lead.
     assert session.timeline() == [(40 * k, None) for k in range(5)] + [
         (200 + 40 * k, None if k < 2 else 1) for k in range(10)
     ]
     assert [chunk.payload for chunk in session.outputs[5:10]] == [
         f"w1:{k}".encode() for k in range(5)
     ]
-    # The window reads the 100 ms before the chunk, the chunk and 40 ms after it; the reply's audio from 280 ms.
+    # Note (Junnan Li): The window is 100 ms of context, the chunk and 40 ms of look-ahead, with the reply from 280 ms.
     first = worker.windows[0]
     assert first.size == GEOMETRY.window_samples
     assert not first[: 1600 + 1280 - 40].any()
     assert np.allclose(first[1600 + 1280 + 40 :], 0.5, atol=0.02)
-    # The third chunk (600-800 ms) reads to 840 ms, past the reply's end (780 ms): it waits for the turn to end.
+    # Note (Junnan Li): The third chunk reads to 840 ms, past the reply's end at 780 ms, so it waits for the turn to end.
     assert len(worker.windows) == 2
     session.turn_done(1)
     session.wait_outputs(20)
@@ -352,7 +344,7 @@ def test_a_reply_shorter_than_a_chunk_starts_once_its_audio_went_quiet_and_rende
     clock.now += 0.2
     session.user(400)
     session.wait_outputs(15)
-    # Placed at 480 ms (400 + the lead), rendered with the user's audio at the chunk's start though the turn is not done.
+    # Note (Junnan Li): Placed at 480 ms and rendered once the user's audio reaches the chunk, though the turn is not done.
     assert session.timeline()[10:] == [
         (400 + 40 * k, None if k < 2 else 1) for k in range(5)
     ]
@@ -386,18 +378,17 @@ def test_an_interrupt_takes_back_the_chunks_rendered_ahead_and_the_next_reply_st
     session.user(0)
     session.wait_outputs(5)
     session.speech(2000, turn=1)
-    # The reply (280-2280 ms) has all its audio, so ten chunks render ahead, to 2200 ms.
+    # Note (Junnan Li): The reply (280-2280 ms) has all its audio, so ten chunks render ahead, to 2200 ms.
     session.wait_outputs(55)
     session.user(200)
     session.hooks.control(session.identity, control_chunk(INTERRUPT, turn=1))
-    # The first chunk at or after 480 ms (the user's audio plus the render lead) starts at 600 ms: the cursor goes back there.
+    # Note (Junnan Li): The first chunk at or after 480 ms, the user's audio plus the lead, starts at 600 ms.
     assert session.hooks.sessions[session.identity].cursor == 9600
     session.speech(500, turn=2)
     session.wait_outputs(60)
     assert session.timeline()[55:] == [
         (600 + 40 * k, None if k < 2 else 2) for k in range(5)
     ]
-    # It renders from the state the chunk at 600 ms rendered from, not the last chunk's.
     assert worker.requests[-1][1] == worker.requests[1][2] == b"w2"
 
 
@@ -417,7 +408,7 @@ def test_a_failed_worker_holds_the_chunk_and_the_next_one_renders_on_another_fro
         session.wait_outputs(5)
         session.speech(1000, turn=1)
         session.turn_done(1)
-        # The reply (280-1280 ms) takes six chunks from 200 ms.
+        # Note (Junnan Li): The reply (280-1280 ms) takes six chunks from 200 ms.
         session.wait_outputs(35)
         rendered = [chunk.payload for chunk in session.outputs[5:]]
         held = [payload for payload in rendered if payload == b""]
@@ -505,8 +496,6 @@ def free_port() -> int:
 
 
 class FakeModel:
-    """A chunk_server model of 2 frames at 25 fps with 160 samples of context and 80 of look-ahead; its state counts chunks."""
-
     info = {
         "fps": 25,
         "chunk_frames": 2,

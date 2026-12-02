@@ -1,6 +1,4 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The HTTP client of a talking-head worker (examples/speech_avatar_workers/chunk_server.py) and the speech_video stage's scheduler over a pool of them."""
-
 from __future__ import annotations
 
 import struct
@@ -28,14 +26,12 @@ from sglang_omni.serve.services import POLL_INTERVAL_S, READY_TIMEOUT_S
 
 RENDER_PATH = "/render"
 HEALTH_PATH = "/health"
-# Note (Junnan Li): a worker renders one chunk at a time, and its chunk time was measured with one Session; more Sessions per worker are not measured.
+# Note (Junnan Li): Only one Session per worker is known to keep real time.
 DEFAULT_SESSIONS_PER_WORKER = 1
 STATE_LENGTH = struct.Struct("<I")
 
 
 class HttpChunkWorker:
-    """One worker service; the Session's state goes with each chunk and its successor comes back first in the body."""
-
     def __init__(self, client: httpx.Client, info: dict) -> None:
         self.client = client
         self.info = info
@@ -104,7 +100,6 @@ def is_healthy(client: httpx.Client) -> bool:
 def connect_workers(
     urls: list[str], *, startup_timeout_s: float = READY_TIMEOUT_S
 ) -> list[HttpChunkWorker]:
-    """The pool's workers once every one has warmed up, waiting for them as long as the launcher waits for a service; they must all render one geometry."""
     clients = [httpx.Client(base_url=url) for url in urls]
     deadline = time.monotonic() + startup_timeout_s
     for url, client in zip(urls, clients):
@@ -147,7 +142,7 @@ def create_scheduler(
     workers = connect_workers(worker_urls)
     info = workers[0].info
     geometry = workers[0].geometry
-    # Note (Junnan Li): the port the stage announced at configuration time must describe the frames the workers render.
+    # Note (Junnan Li): The port the stage announced at configuration time must describe the frames the workers render.
     if (
         geometry.fps != fps
         or (info["width"], info["height"]) != (width, height)

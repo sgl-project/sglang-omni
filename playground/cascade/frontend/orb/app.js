@@ -178,7 +178,6 @@ function render(now) {
   if (state.mood === "speaking") lastSpokeAt = now;
   orb.frame(now, state.level, state.mood);
   videoView.draw();
-  // The avatar's picture takes the orb's place once it shows.
   if (!ui.avatarView.hidden && !ui.orb.hidden) ui.orb.hidden = true;
   if (ui.statusLine.textContent !== state.line) ui.statusLine.textContent = state.line;
   ui.caption.dataset.fade = String(!(session && session.responseOpen) && now - lastSpokeAt > CAPTION_FADE_MS);
@@ -387,7 +386,6 @@ function sessionListeners() {
       setButtons();
       // A cancelled reply stops now; a completed one plays out what is buffered.
       if (playbackNode && !open) mediaGate.end(id, status);
-      // An interrupted reply's picture stops where it was cut: its frames not yet shown go and the last picture stays.
       if (!open && status === "cancelled") videoView.drop(id);
       renderTranscript();
     },

@@ -1,6 +1,4 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The speech_video stage and what its node of a Session graph accepts and publishes."""
-
 from __future__ import annotations
 
 from pydantic import Field
@@ -16,7 +14,6 @@ from sglang_omni.proto.streams import (
 )
 
 SPEECH_VIDEO_STAGE = "speech_video"
-# The defaults describe a worker of 512x512 frames at 25 fps, five frames a chunk; the stage checks them against its workers' /info.
 DEFAULT_VIDEO_FPS = 25
 DEFAULT_VIDEO_SIZE = 512
 DEFAULT_CHUNK_MS = 200.0
@@ -24,39 +21,28 @@ DEFAULT_LOOKAHEAD_MS = 0.0
 
 
 def render_lead_or_chunk_ms(chunk_ms: float, render_lead_ms: float | None) -> float:
-    """The render lead the stage uses: one chunk unless configured."""
+    # Note (Junnan Li): A worker that keeps real time renders a chunk within one chunk's time.
     return chunk_ms if render_lead_ms is None else render_lead_ms
 
 
 class SpeechVideoFactoryArgs(FactoryArgs):
-    """A talking-head model's workers and the frames they encode."""
-
     worker_urls: list[str] | None = Field(default=None, min_length=1)
-    "The model's worker services, one http://host:port each (examples/speech_avatar_workers); each renders one chunk at a time, of any Session."
     speech_sample_rate_hz: int | None = Field(default=None, gt=0)
-    "The rate of the speech node's pcm_f32le reply audio."
     input_sample_rate_hz: int | None = Field(default=None, gt=0)
-    "The rate of the Session input's pcm16 audio, 16 kHz unless the speech node takes another."
     fps: int | None = Field(default=None, gt=0)
     width: int | None = Field(default=None, ge=16)
     height: int | None = Field(default=None, ge=16)
     chunk_ms: float | None = Field(default=None, gt=0)
-    "How long the workers' chunk lasts; the stage checks it against their /info and announces it to clients."
     lookahead_ms: float | None = Field(default=None, ge=0)
-    "How much of the agent's speech past a chunk its window reads."
     render_lead_ms: float | None = Field(default=None, ge=0)
-    "How far past the frame the node has reached a reply starts: the time its first chunk has to render before that frame plays. One chunk by default, which a worker that keeps real time always renders within; the workers' chunk time on their GPU starts replies sooner."
     tail_ms: float | None = Field(default=None, ge=0)
-    "Chunks keep rendering this long past a reply, so the mouth settles before the picture holds."
     sessions_per_worker: int | None = Field(default=None, ge=1)
-    "Sessions one worker keeps at real time; the stage holds this many per worker."
 
 
 class SpeechVideoStageConfig(StageConfig):
     factory: SpeechVideoFactoryArgs = Field(default_factory=SpeechVideoFactoryArgs)
 
     def session_ports(self) -> SessionPorts:
-        """The node reads the Session input's audio as its clock and publishes one jpeg_frame port of its configured frames."""
         factory = self.factory
         chunk_ms = factory.chunk_ms or DEFAULT_CHUNK_MS
         return SessionPorts(

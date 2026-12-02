@@ -806,7 +806,6 @@ class StreamingCascadePipelineConfig(AudioSessionPipelineConfig):
         if node.kind is not None:
             return self.component_graph().ports(self.unit_ms)
         elif node.stages[0] == SPEECH_VIDEO_STAGE:
-            # Note (Junnan Li): the video port carries the frame size and chunk the stage is configured with.
             return self.stage_named(SPEECH_VIDEO_STAGE).session_ports()
         else:
             return super().node_ports(name, node)

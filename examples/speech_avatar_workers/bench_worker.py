@@ -1,8 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Drive a talking-head worker with a 16 kHz mono WAV chunk by chunk, back to back, and report its per-chunk times; standard library and numpy only.
-
-    python bench_worker.py --url http://127.0.0.1:8031 --wav speech.wav [--save-dir frames/] [--chunks 30]
-"""
+"""Drive a talking-head worker with a 16 kHz mono WAV chunk by chunk, back to back, and report its per-chunk times; standard library and numpy only."""
 
 from __future__ import annotations
 
