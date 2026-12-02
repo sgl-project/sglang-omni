@@ -8,7 +8,7 @@ through the sink's own socket. With --play-blackhole, one more segment plays to 
 "BlackHole 2ch" device instead of writing a file.
 
 Run from Voxt/replay after ./build.sh:  python3 tests/e2e_dryrun.py [--play-blackhole]
-Takes about 40 s.
+Takes about 70 s.
 """
 
 import argparse
@@ -46,12 +46,22 @@ SCRIPTS = {
     "c_timeout": [(0.2 + 0.25 * k, "x") for k in range(20)],
     "d_after_late": [(0.4, "done")],
 }
+# note (luojiaxuan): A clean-up that rewrites its draft 3.4 s after the keyup mark. With --settle-s 2.5 the
+# draft settles at about +2.8 s, so the rewrite lands after the next segment's key-down and during the
+# 1.5 s of silence before its speech. Observed to the deadline (6 s + audio), it stays in its own segment.
+LATE_SCRIPTS = {
+    "f_draft": [(0.3, "draft"), (3.4, " cleaned")],
+    "g_next": [(0.3, "next")],
+}
+LATE_DEADLINE_BASE = 6.0
 DURATIONS = {
     "a_complete": 1.0,
     "b_empty": 0.8,
     "c_timeout": 1.2,
     "d_after_late": 1.0,
     "e_blackhole": 0.5,
+    "f_draft": 0.8,
+    "g_next": 0.8,
 }
 
 
@@ -109,7 +119,7 @@ def fake_app(log_path, socket_path, stop):
                 if event.get("event") == "mark" and label.endswith(" keyup"):
                     seg = label[: -len(" keyup")]
                     start = time.monotonic()
-                    for delay, text in SCRIPTS.get(seg, []):
+                    for delay, text in {**SCRIPTS, **LATE_SCRIPTS}.get(seg, []):
                         time.sleep(max(0.0, start + delay - time.monotonic()))
                         client.send("type " + text)
 
@@ -147,6 +157,14 @@ def main():
                 )
                 + "\n"
             )
+    late_manifest = []
+    for k, seg in enumerate(LATE_SCRIPTS):
+        write_wav(f"{seg}.wav", DURATIONS[seg], 100 + k)
+        late_manifest.append(
+            {"id": seg, "wav": f"{seg}.wav", "lang": "en", "reference": "hello"}
+        )
+    with open("late.jsonl", "w") as f:
+        f.writelines(json.dumps(row) + "\n" for row in late_manifest)
     if args.play_blackhole:
         with open("manifest_file.jsonl", "w") as f, open("manifest.jsonl") as src:
             f.writelines(line for line in src if '"e_blackhole"' not in line)
@@ -336,6 +354,77 @@ def main():
         check(
             any("/ReplaySink.app/" in p["path"] for p in procs),
             "memory sampler found the ReplaySink process",
+            failures,
+        )
+
+        late_args = [
+            "--manifest",
+            "late.jsonl",
+            "--sink-socket",
+            "sink.sock",
+            "--sink-log",
+            "sink.log",
+            "--key",
+            "right_option",
+            "--deadline-base-s",
+            str(LATE_DEADLINE_BASE),
+            "--write-audio-dir",
+            "audio",
+            "--dry-run",
+        ]
+        runs = {}
+        for out, settle in (
+            ("late-settled.jsonl", "2.5"),
+            ("late-deadline.jsonl", "0"),
+        ):
+            subprocess.run(
+                [DRIVER, "run", "--out", out, "--settle-s", settle] + late_args,
+                check=True,
+            )
+            runs[out] = list(map(json.loads, Path(out).read_text().splitlines()))
+
+        rows = runs["late-settled.jsonl"]
+        f, g = rows
+        check(
+            f["status"] == "complete" and f["settled"] and f["final_text"] == "draft",
+            f"f_draft settles on its draft: {f['status']} settled={f['settled']} {f['final_text']!r}",
+            failures,
+        )
+        check(
+            g["late_changes_prev"] == 0
+            and g["n_changes_before_keydown"] == 0
+            and g["n_changes_before_speech"] == 1,
+            "g_next: the rewrite landed after its key-down and before its speech "
+            f"({(g['t_first'] - g['t_keydown']) / MS:.0f} ms after key-down)",
+            failures,
+        )
+        marked = [r["contamination"] for r in score.mark_contamination(rows)]
+        check(
+            marked == [["late_write_into_next"], ["changes_before_speech"]],
+            f"both rows of the late rewrite are set aside: {marked}",
+            failures,
+        )
+        report = score.score_run(late_manifest, rows)
+        check(
+            report["statuses"] == {"contaminated": 2},
+            f"score_run leaves both out: {report['statuses']}",
+            failures,
+        )
+
+        f, g = runs["late-deadline.jsonl"]
+        check(
+            f["status"] == "complete"
+            and not f["settled"]
+            and f["final_text"] == "draft cleaned"
+            and f["t_last"] - f["t_stop"] >= 3400 * MS,
+            f"f_draft observed to its deadline keeps its rewrite: {f['final_text']!r}, "
+            f"t_last {(f['t_last'] - f['t_stop']) / MS:.0f} ms after t_stop",
+            failures,
+        )
+        marked = [r["contamination"] for r in score.mark_contamination([f, g])]
+        check(
+            g["final_text"] == "next" and marked == [[], []],
+            f"g_next is clean: {g['final_text']!r} {marked}",
             failures,
         )
     finally:

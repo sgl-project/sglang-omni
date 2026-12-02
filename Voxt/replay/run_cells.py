@@ -35,7 +35,8 @@ up in Voxt ("ollama", "codex" for the ChatGPT sign-in), and "llm_model"; the cel
 then points Transcribe's clean-up at that service and model. "clean_after_stop"
 (Voxt 2.1.4) sets whether that clean-up waits for the stop key, and
 "reclean_sentences" how many sentences before the text left at Stop it cleans again.
-key, trigger, presses and the optional modifiers are passed to replay-driver.
+key, trigger, presses and the optional modifiers are passed to replay-driver. A
+system may set its own "settle_s", which its cells use instead of the plan's.
 
 Blocks: "en" holds the English segments, "zh" the Chinese and mixed ones; Voxt's
 main language follows the block.
@@ -55,6 +56,7 @@ import argparse
 import hashlib
 import json
 import plistlib
+import socket
 import statistics
 import subprocess
 import sys
@@ -79,6 +81,9 @@ WARMUP_SEGMENTS = 3
 MAX_RESUMES = 5
 LAUNCH_WAIT_S = 20
 SOCKET = str(Path.home() / ".replay-sink.sock")
+# note (luojiaxuan): replay-driver's stillWritingSeconds: a settle this short or shorter would make every
+# settled row a timeout.
+STILL_WRITING_S = 2.0
 
 
 def log(message: str) -> None:
@@ -140,6 +145,63 @@ def write_jsonl(path: Path, rows: list[dict]) -> None:
     path.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows))
 
 
+def settle_of(plan: dict, system: dict) -> float:
+    return system.get("settle_s", plan["settle_s"])
+
+
+def sink_pid(sink_log: Path) -> int | None:
+    """The pid of the last replay-sink that started logging to sink_log."""
+    if not sink_log.exists():
+        return None
+    pid = None
+    # note (luojiaxuan): The sink may be writing the last line; only lines it has finished are read.
+    for line in sink_log.read_text(encoding="utf-8").split("\n")[:-1]:
+        event = json.loads(line)
+        if event["event"] == "start":
+            pid = event["pid"]
+    return pid
+
+
+def sink_ready(sink_log: Path) -> bool:
+    """Whether the replay-sink that last started logging to sink_log answers on SOCKET."""
+    pid = sink_pid(sink_log)
+    if pid is None:
+        return False
+    try:
+        with socket.socket(socket.AF_UNIX) as s:
+            s.settimeout(2)
+            s.connect(SOCKET)
+            s.sendall(b"ping\n")
+            reply = s.makefile(encoding="utf-8").readline().strip()
+    except OSError:
+        return False
+    return reply == f"ok {pid}"
+
+
+def start_sink(sink_app: str, sink_log: Path) -> bool:
+    """Launches a replay-sink that logs to sink_log and listens on SOCKET; true once
+    it answers there."""
+    run(
+        [
+            "open",
+            "-n",
+            sink_app,
+            "--args",
+            "--log",
+            str(sink_log),
+            "--socket",
+            SOCKET,
+        ],
+        check=True,
+    )
+    give_up = time.monotonic() + LAUNCH_WAIT_S
+    while time.monotonic() < give_up:
+        if sink_ready(sink_log):
+            return True
+        time.sleep(0.2)
+    return False
+
+
 def finished_ids(results: Path) -> set[str]:
     if not results.exists():
         return set()
@@ -166,7 +228,7 @@ def drive(
         "--trigger",
         system["trigger"],
         "--settle-s",
-        str(plan["settle_s"]),
+        str(settle_of(plan, system)),
         "--mem-app",
         Path(system["app"]).stem,
         "--mem-out",
@@ -192,8 +254,11 @@ def drive_until_done(
         log(
             f"{cell_dir.name}: driver exit {code} on {manifest.name}, resume {attempt + 1}"
         )
-        run(["open", "-b", "local.voxt.replay-sink"])
-        time.sleep(2)
+        # note (luojiaxuan): The fault may be a sink that crashed. A new one logs to the same file and
+        # listens on the same socket; the resumed driver reads that log from its current end.
+        if not sink_ready(sink_log) and not start_sink(plan["sink_app"], sink_log):
+            log(f"{cell_dir.name}: replay-sink did not come back, see {sink_log}")
+            return False
     return False
 
 
@@ -209,10 +274,8 @@ def reuse_problem(cell_dir: Path, rows: list[dict], system: dict, plan: dict) ->
     cells = cell_dir / "cells.jsonl"
     if cells.exists():
         last = json.loads(cells.read_text().splitlines()[-1])
-        if (
-            last["plan"] != system
-            or last.get("settle_s", plan["settle_s"]) != plan["settle_s"]
-        ):
+        settle = last.get("settle_s", plan["settle_s"])
+        if last["plan"] != system or settle != settle_of(plan, system):
             return "it ran with another configuration of the system"
     return ""
 
@@ -263,7 +326,7 @@ def run_cell(
         ),
         "default_input": default_input(plan["driver"]),
         "capture_uid": capture_uid if system["family"] != "other" else None,
-        "settle_s": plan["settle_s"],
+        "settle_s": settle_of(plan, system),
         "plan": system,
         "settings": settings,
         "started_utc": datetime.now(timezone.utc).isoformat(),
@@ -275,20 +338,8 @@ def run_cell(
     time.sleep(LAUNCH_WAIT_S)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     sink_log = cell_dir / f"sink-{stamp}.log"
-    run(
-        [
-            "open",
-            "-n",
-            plan["sink_app"],
-            "--args",
-            "--log",
-            str(sink_log),
-            "--socket",
-            SOCKET,
-        ],
-        check=True,
-    )
-    time.sleep(3)
+    if not start_sink(plan["sink_app"], sink_log):
+        return False, f"replay-sink did not answer on {SOCKET}, see {sink_log}"
 
     warmup = cell_dir / "warmup-manifest.jsonl"
     write_jsonl(warmup, rows[:WARMUP_SEGMENTS])
@@ -333,6 +384,11 @@ def check(plan: dict, manifest: list[dict]) -> list[str]:
         ]
         missing += ["presses"] if system.get("trigger") == "toggle" else []
         problems += [f"{name}: no {k}" for k in missing if k not in system]
+        settle = settle_of(plan, system)
+        if settle < 0 or 0 < settle <= STILL_WRITING_S:
+            problems.append(
+                f"{name}: settle_s must be 0 or more than {STILL_WRITING_S:g} s"
+            )
         if (
             system["family"] == "2x"
             and "db" in system

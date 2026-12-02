@@ -249,12 +249,18 @@ final class Runner {
         let finalText = window.last { $0.kind == .text }?.text ?? ""
         let tFirst = changes.first { !isBlank($0.text ?? "") }?.t
         let tLast = changes.last?.t
+        // note (luojiaxuan): The audio opens with preSilenceSeconds of silence, so a change between the
+        // key-down and the start of speech cannot be this segment's transcript: it is a write of an
+        // earlier segment that landed after this key-down.
+        let tSpeech = tAudioStart + MachClock.seconds(preSilenceSeconds)
+        row["t_speech"] = tSpeech
         row["t_first"] = tFirst.map { $0 as Any } ?? NSNull()
         row["t_last"] = tLast.map { $0 as Any } ?? NSNull()
         row["final_text"] = finalText
         row["n_changes"] = changes.count
         row["n_changes_before_stop"] = changes.filter { $0.t < tStop }.count
         row["n_changes_before_keydown"] = window.filter { $0.kind == .text && $0.t < tKeydown }.count
+        row["n_changes_before_speech"] = changes.filter { $0.t < tSpeech }.count
         row["focus_lost"] = observed.contains { $0.kind == .focus && $0.key == false }
 
         if isBlank(finalText) {

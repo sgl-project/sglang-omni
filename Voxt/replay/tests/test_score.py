@@ -235,6 +235,21 @@ class ContaminationTest(unittest.TestCase):
             score.format_report(report),
         )
 
+    def test_a_write_before_the_next_speech_sets_both_rows_aside(self):
+        # note (luojiaxuan): a settled with its first text; its clean-up landed after b's key-down but
+        # during the silence before b's speech.
+        rows = score.mark_contamination(
+            [
+                {"id": "a", "status": "complete"},
+                {"id": "b", "status": "complete", "n_changes_before_speech": 1},
+                {"id": "c", "status": "complete"},
+            ]
+        )
+        self.assertEqual(
+            [r["contamination"] for r in rows],
+            [["late_write_into_next"], ["changes_before_speech"], []],
+        )
+
     def test_the_row_after_a_timeout_is_set_aside(self):
         rows = score.mark_contamination(
             [
