@@ -24,8 +24,11 @@ from sglang_omni.serve.realtime.output import (
 from sglang_omni.serve.realtime.types import Unit
 
 UNIT_SAMPLES = 3200
-WAITING = [0.05, 0.9, 0.05, 0.0]
-FINISHED = [0.95, 0.03, 0.02, 0.0]
+# Action question answers in option order: idle (take the turn, keep waiting), speaking (keep talking, stop and listen)
+WAITING = [0.05, 0.95]
+FINISHED = [0.95, 0.05]
+KEEP_TALKING = [0.99, 0.01]
+STOP = [0.05, 0.95]
 REPLY_TEXT = "Hello there, how are you doing today?"
 REPLY_SECONDS = 2.0
 
@@ -47,12 +50,18 @@ class FakeBackend:
         self.requests: list[ReplyRequest] = []
         self.aborted: list[str] = []
         self.asked_seconds: list[float] = []
+        self.speaking: deque[list[float]] = deque()
+        self.speaking_asked = 0
 
     async def turn_probabilities(
-        self, samples: np.ndarray, language: str, assistant_said: str
+        self, samples: np.ndarray, language: str, assistant_said: str, state: str
     ) -> list[float]:
-        self.asked_seconds.append(samples.size / 16000)
-        return self.answers.popleft() if self.answers else WAITING
+        if state == "speaking":
+            self.speaking_asked += 1
+            return self.speaking.popleft() if self.speaking else KEEP_TALKING
+        else:
+            self.asked_seconds.append(samples.size / 16000)
+            return self.answers.popleft() if self.answers else WAITING
 
     async def speak(
         self, request: ReplyRequest, request_id: str
@@ -142,7 +151,7 @@ def test_speech_over_a_reply_stops_it_and_keeps_what_was_played() -> None:
     async def scenario() -> None:
         hold = asyncio.Event()
         backend = FakeBackend([FINISHED] * 3, hold=hold, hold_at=15, reply_seconds=6.0)
-        session = Session(backend, language="en")
+        session = Session(backend, language="en", barge_in="energy")
         await session.open()
         await session.feed(0.6, voiced=False)
         assert len(session.of(ResponseStarted)) == 1
@@ -162,11 +171,33 @@ def test_speech_over_a_reply_stops_it_and_keeps_what_was_played() -> None:
     asyncio.run(scenario())
 
 
+def test_the_model_stops_the_reply_when_the_user_talks_over_it() -> None:
+    async def scenario() -> None:
+        hold = asyncio.Event()
+        backend = FakeBackend([FINISHED] * 3, hold=hold, hold_at=15, reply_seconds=6.0)
+        session = Session(backend, language="en")
+        await session.open()
+        await session.feed(0.6, voiced=False)
+        # Voice over the reply that the model judges a back-channel or noise does not stop it.
+        await session.feed(2.0, voiced=True)
+        assert session.of(ResponseFinished) == []
+        assert backend.speaking_asked >= 8
+        backend.speaking.extend([STOP] * 2)
+        await session.feed(0.4, voiced=True)
+        finished = session.of(ResponseFinished)
+        assert [(event.status, event.reason) for event in finished] == [
+            ("cancelled", "turn_detected")
+        ]
+        assert session.adapter.history[-1].text.endswith(CUT_MARK)
+
+    asyncio.run(scenario())
+
+
 def test_speech_right_after_a_reply_starts_merges_the_utterances() -> None:
     async def scenario() -> None:
         hold = asyncio.Event()
         backend = FakeBackend([WAITING] * 5 + [FINISHED] * 6, hold=hold)
-        session = Session(backend, language="en")
+        session = Session(backend, language="en", barge_in="energy")
         await session.open()
         await session.feed(1.0, voiced=True)
         await session.feed(0.6, voiced=False)

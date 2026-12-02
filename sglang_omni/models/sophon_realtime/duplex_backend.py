@@ -43,7 +43,7 @@ class ReplyPiece:
 
 class SophonBackend(Protocol):
     async def turn_probabilities(
-        self, samples: np.ndarray, language: str, assistant_said: str
+        self, samples: np.ndarray, language: str, assistant_said: str, state: str
     ) -> list[float]: ...
 
     def speak(
@@ -61,15 +61,16 @@ class ClientBackend:
         self.model = model
 
     async def turn_probabilities(
-        self, samples: np.ndarray, language: str, assistant_said: str
+        self, samples: np.ndarray, language: str, assistant_said: str, state: str
     ) -> list[float]:
+        """The action question for the assistant's state (idle or speaking) on the user's side; P(option) in option order."""
         request = GenerateRequest(
             model=self.model,
             messages=[Message(role="user", content=[audio_part(samples)])],
             sampling=SamplingParams(max_new_tokens=1),
             stage_params={
                 "thinker": {
-                    "turn_question": True,
+                    "turn_question": state,
                     "language": language,
                     "assistant_said": assistant_said,
                 }

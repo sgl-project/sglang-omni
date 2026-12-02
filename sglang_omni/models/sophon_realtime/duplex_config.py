@@ -22,13 +22,15 @@ class SophonDuplexOptions(BaseModel):
     max_tokens: int = Field(default=120, gt=0)
     temperature: float = Field(default=0.7, ge=0, le=2)
     top_p: float = Field(default=0.9, gt=0, le=1)
-    # The turn question hears the last window_s of the user's audio at every unit.
+    # The action question hears the last window_s of the user's side at every unit.
     window_s: float = Field(default=2.0, gt=0)
-    # Evidence = decay * evidence + P(finished) at every unit; the model speaks once it reaches bound.
+    # Evidence = decay * evidence + P(take the turn) at every unit while idle; the model speaks once it reaches bound.
     evidence_decay: float = Field(default=0.8, ge=0, lt=1)
     evidence_bound: float = Field(default=2.0, gt=0)
-    # What stops a reply that is playing; "energy" is the onset of the user's voice.
-    barge_in: Literal["energy"] = "energy"
+    # What stops a reply that is playing: "model" asks the action question every unit while speaking; "energy" is the onset of the user's voice.
+    barge_in: Literal["model", "energy"] = "model"
+    stop_decay: float = Field(default=0.5, ge=0, lt=1)
+    stop_bound: float = Field(default=1.2, gt=0)
     history_turns: int = Field(default=8, ge=0)
     # Audio the history keeps, the user's and the replies', so a reply's prompt fits the thinker's context
     history_seconds: float = Field(default=60.0, ge=0)
@@ -38,14 +40,14 @@ class SophonDuplexOptions(BaseModel):
 
 @dataclass(kw_only=True)
 class TurnEvidence:
-    """The model's judgement that the user has finished, accumulated over units."""
+    """The model's judgement, accumulated over units: that the user has finished, or that the user is talking over the reply."""
 
     decay: float
     bound: float
     value: float = 0.0
 
-    def update(self, p_finished: float) -> bool:
-        self.value = self.decay * self.value + p_finished
+    def update(self, probability: float) -> bool:
+        self.value = self.decay * self.value + probability
         return self.value >= self.bound
 
     def reset(self) -> None:

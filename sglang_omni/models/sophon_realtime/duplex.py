@@ -34,7 +34,12 @@ from sglang_omni.models.sophon_realtime.session_audio import (
 )
 from sglang_omni.models.sophon_realtime.speaker import ReplyLink
 from sglang_omni.models.sophon_realtime.spoken_text import speakable_text
-from sglang_omni.models.sophon_realtime.turn_question import FINISHED
+from sglang_omni.models.sophon_realtime.turn_question import (
+    IDLE,
+    SPEAKING,
+    STOP_AND_LISTEN,
+    TAKE_TURN,
+)
 from sglang_omni.serve.realtime.output import (
     AudioDelta,
     AudioFinished,
@@ -56,6 +61,8 @@ LEAD_TRIM_SECONDS = 1.0
 ONSET_MS = 100.0
 # Audio before the next utterance that it keeps, as a reply ends
 PRE_ROLL_SECONDS = 0.6
+# The shortest audio the model judges
+MIN_WINDOW_SECONDS = 0.4
 # Speech this soon after a reply was asked for continues the user's utterance: the reply is dropped
 MERGE_WINDOW_MS = 2000.0
 FRAME_MS = FRAME_SAMPLES * 1000 / INPUT_SAMPLE_RATE_HZ
@@ -75,6 +82,9 @@ class SophonDuplexAdapter(InteractionAdapter):
         self.top_p = options.top_p
         self.evidence = TurnEvidence(
             decay=options.evidence_decay, bound=options.evidence_bound
+        )
+        self.stop_evidence = TurnEvidence(
+            decay=options.stop_decay, bound=options.stop_bound
         )
         self.vad = EnergyVad()
         # The user's audio since the last reply started, at 16 kHz
@@ -124,7 +134,7 @@ class SophonDuplexAdapter(InteractionAdapter):
         ]
         self.input_ms += unit.real_samples * 1000 / INPUT_SAMPLE_RATE_HZ
         if self.reply is not None and self.is_playing():
-            if self.heard_onset(samples):
+            if await self.is_talked_over(samples):
                 logger.info(f"speech over the reply of turn {self.reply.turn} -> stop")
                 await self.stop_reply("cancelled", "turn_detected")
             else:
@@ -137,6 +147,20 @@ class SophonDuplexAdapter(InteractionAdapter):
     def is_playing(self) -> bool:
         is_generating = self.reply_task is not None and not self.reply_task.done()
         return is_generating or self.input_ms < self.playback_end_ms
+
+    async def is_talked_over(self, samples: np.ndarray) -> bool:
+        """While a reply plays: the model judges, on what the user's side sent since the reply started, whether to stop and listen."""
+        if self.options.barge_in == "energy":
+            return self.heard_onset(samples)
+        else:
+            window = self.listened[-int(self.options.window_s * INPUT_SAMPLE_RATE_HZ) :]
+            if window.size < MIN_WINDOW_SECONDS * INPUT_SAMPLE_RATE_HZ:
+                return False
+            else:
+                probabilities = await self.backend.turn_probabilities(
+                    window, self.language, "", SPEAKING
+                )
+                return self.stop_evidence.update(probabilities[STOP_AND_LISTEN])
 
     def heard_onset(self, samples: np.ndarray) -> bool:
         """The energy onset of the user's voice after a quiet frame: the stop rule until the model judges talk over its own speech."""
@@ -177,9 +201,9 @@ class SophonDuplexAdapter(InteractionAdapter):
             pass
         window = self.listened[-int(self.options.window_s * INPUT_SAMPLE_RATE_HZ) :]
         probabilities = await self.backend.turn_probabilities(
-            window, self.language, self.last_said
+            window, self.language, self.last_said, IDLE
         )
-        if self.evidence.update(probabilities[FINISHED]):
+        if self.evidence.update(probabilities[TAKE_TURN]):
             await self.start_reply()
         else:
             pass
@@ -188,6 +212,7 @@ class SophonDuplexAdapter(InteractionAdapter):
         assert self.emit is not None
         self.turns += 1
         self.evidence.reset()
+        self.stop_evidence.reset()
         user, self.listened = self.listened, np.zeros(0, np.float32)
         reply = OpenReply(
             turn=self.turns, kind="answer", user=user, started_ms=self.input_ms
