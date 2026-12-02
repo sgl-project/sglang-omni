@@ -160,4 +160,5 @@ test("a reply's audio waits for its first frame of a drawn port that follows rep
   assert.deepEqual(pushes(app), []);
   app.run('mediaGate.shown("resp_1")');
   assert.deepEqual(pushes(app), ["resp_1"]);
+  assert.deepEqual(JSON.parse(app.run("session.exportTrace()")).trace.at(-1), { direction: "local", time_s: 12.345, event: { type: "reply_media.release", responseId: "resp_1", cause: "frame" } });
 });

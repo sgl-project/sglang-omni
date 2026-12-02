@@ -9,9 +9,13 @@ const FOLLOWING = { modality: "motion", format: "test_motion", params: { fps: 30
 function gate(t, ports = [FOLLOWING], draws = () => true) {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const posted = [];
-  const mediaGate = new ReplyMediaGate({ post: (message) => posted.push([message.type, message.responseId]) });
+  const released = [];
+  const mediaGate = new ReplyMediaGate({
+    post: (message) => posted.push([message.type, message.responseId]),
+    record: (event) => released.push([event.type, event.responseId, event.cause]),
+  });
   mediaGate.follow(ports, draws);
-  return { posted, mediaGate };
+  return { posted, released, mediaGate };
 }
 
 test("a reply's audio waits until its first frame shows, then plays and plays out once the reply ended", (t) => {
@@ -66,10 +70,11 @@ test("a reply that ends holding no audio plays out at its end", (t) => {
 test("no audio waits without a drawn port that follows replies, nor audio outside an open reply", (t) => {
   const unfollowed = { ...FOLLOWING, params: { fps: 30 } };
   for (const [ports, draws, responseId] of [[[unfollowed], () => true, "resp_1"], [[FOLLOWING], () => false, "resp_1"], [[FOLLOWING], () => true, null]]) {
-    const { posted, mediaGate } = gate(t, ports, draws);
+    const { posted, released, mediaGate } = gate(t, ports, draws);
     mediaGate.open("resp_1");
     mediaGate.audio(new Float32Array(4), responseId);
     assert.deepEqual(posted, [["push", responseId]]);
+    assert.deepEqual(released, []);
     t.mock.timers.reset();
   }
 });
@@ -109,4 +114,17 @@ test("an ended reply released after a newer reply opened still plays out, and a 
   mediaGate.end("resp_2", "completed");
   assert.deepEqual(posted, [["push", "resp_1"], ["flush", "resp_1"], ["push", "resp_2"], ["flush", "resp_2"]]);
   assert.equal(mediaGate.replies.size, 0);
+});
+
+test("the trace gets what ended each held reply's wait: its first frame, or the wait running out", (t) => {
+  const { released, mediaGate } = gate(t);
+  mediaGate.open("resp_1");
+  mediaGate.audio(new Float32Array(4), "resp_1");
+  mediaGate.shown("resp_1");
+  mediaGate.end("resp_1", "completed");
+  mediaGate.open("resp_2");
+  mediaGate.audio(new Float32Array(4), "resp_2");
+  t.mock.timers.tick(WAIT_MS);
+  mediaGate.shown("resp_2");
+  assert.deepEqual(released, [["reply_media.release", "resp_1", "frame"], ["reply_media.release", "resp_2", "wait"]]);
 });

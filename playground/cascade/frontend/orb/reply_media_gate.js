@@ -1,6 +1,7 @@
 export class ReplyMediaGate {
-  constructor({ post }) {
+  constructor({ post, record }) {
     this.post = post;
+    this.record = record;
     this.isGating = false;
     this.waitMs = 0;
     this.replies = new Map();
@@ -25,7 +26,7 @@ export class ReplyMediaGate {
   audio(samples, responseId) {
     const reply = this.replies.get(responseId);
     if (reply && reply.isHeld) {
-      reply.timer ??= setTimeout(() => this.shown(responseId), this.waitMs);
+      reply.timer ??= setTimeout(() => this.release(responseId, "wait"), this.waitMs);
       reply.samples.push(samples);
     } else this.post({ type: "push", samples, responseId }, [samples.buffer]);
   }
@@ -44,10 +45,16 @@ export class ReplyMediaGate {
   }
 
   shown(responseId) {
+    this.release(responseId, "frame");
+  }
+
+  // note (ratish): The session trace keeps what ended each wait; a wait that runs out on every reply means no frame is shown.
+  release(responseId, cause) {
     const reply = this.replies.get(responseId);
     if (!reply || !reply.isHeld) return;
     clearTimeout(reply.timer);
     reply.isHeld = false;
+    this.record({ type: "reply_media.release", responseId, cause });
     for (const samples of reply.samples) this.post({ type: "push", samples, responseId }, [samples.buffer]);
     reply.samples = [];
     if (reply.isEnded) {

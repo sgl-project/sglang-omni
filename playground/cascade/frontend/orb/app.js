@@ -51,7 +51,10 @@ let captureNode = null;
 let micAnalyser = null;
 let playbackContext = null;
 let playbackNode = null;
-const mediaGate = new ReplyMediaGate({ post: (message, transfer) => playbackNode.port.postMessage(message, transfer) });
+const mediaGate = new ReplyMediaGate({
+  post: (message, transfer) => playbackNode.port.postMessage(message, transfer),
+  record: (event) => session.record("local", event),
+});
 let playbackAnalyser = null;
 let playbackRate = 24000;
 let eventChain = Promise.resolve();
