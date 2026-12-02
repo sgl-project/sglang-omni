@@ -555,7 +555,6 @@ class FlowCudaGraphRunner:
         stream = self.device_module.Stream(self.device)
         stream.wait_stream(current_stream)
         with (
-            current_platform.graph_capture_attention(),
             self.device_module.device(self.device),
             self.device_module.stream(stream),
         ):
@@ -2588,16 +2587,6 @@ def create_vocoder_executor(
         not supports_device_streams(device_obj)
         or current_platform.get_device_graph_backend(device_obj) is None
     ):
-        enable_flow_cuda_graph = False
-    elif (
-        enable_flow_cuda_graph
-        and enable_dit_torch_compile
-        and current_platform.get_graph_capture_sdpa_backends()
-    ):
-        logger.info(
-            f"Fun-CosyVoice3 Flow graphs stay off on {device_obj}: the compiled DiT "
-            "keeps an SDPA kernel this platform cannot record"
-        )
         enable_flow_cuda_graph = False
     else:
         pass

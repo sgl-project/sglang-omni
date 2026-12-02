@@ -338,28 +338,6 @@ def test_joint_rope_inplace_feeds_both_layouts_as_full_width_coefficients(
     assert torch.equal(key, torch.ones_like(key))
 
 
-def test_the_pin_receives_exactly_the_backends_the_hook_names(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    import torch.nn.attention as attention
-    from torch.nn.attention import SDPBackend
-
-    calls: list[list[SDPBackend]] = []
-
-    def recording_pin(backends):
-        calls.append(list(backends))
-        return nullcontext()
-
-    monkeypatch.setattr(attention, "sdpa_kernel", recording_pin)
-    platform = xpu_platform.XPUOmniPlatform()
-
-    with platform.graph_capture_attention():
-        pass
-
-    assert calls == [list(platform.get_graph_capture_sdpa_backends())]
-    assert calls[0], "an empty set would leave dispatch on the uncapturable default"
-
-
 def test_cpu_cuda_rocm_xpu_and_musa_implement_the_shared_device_operations() -> None:
     for platform_type in (
         CPUOmniPlatform,

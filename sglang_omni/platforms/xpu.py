@@ -18,7 +18,6 @@ XPU_JOINT_ROTARY_DIMENSIONS = (64, 80, 96, 128, 256, 512)
 if TYPE_CHECKING:
     from sglang.srt.configs.model_config import ModelConfig
     from sglang.srt.server_args import ServerArgs
-    from torch.nn.attention import SDPBackend
 
     from sglang_omni.pipeline.stage_workers import StageLaunchConfig
     from sglang_omni.platforms.device_graph import DeviceGraphBackend
@@ -103,13 +102,6 @@ class XPUOmniPlatform(XpuDeviceMixin, OmniPlatform):
         from sglang.srt.model_executor.cuda_graph_config import Backend
 
         return Backend.FULL
-
-    def get_graph_capture_sdpa_backends(self) -> tuple["SDPBackend", ...]:
-        """Efficient attention is left out: XPU reaches math before its
-        unsupported efficient branch, so naming it changes nothing."""
-        from torch.nn.attention import SDPBackend
-
-        return (SDPBackend.FLASH_ATTENTION, SDPBackend.MATH)
 
     def supports_graph_captured_fft(self) -> bool:
         return False

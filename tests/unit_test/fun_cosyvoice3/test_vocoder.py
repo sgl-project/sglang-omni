@@ -1165,7 +1165,7 @@ def test_create_vocoder_executor_skips_the_padded_dit_startup_on_the_packed_rout
 
 
 @pytest.mark.parametrize("enable_dit_torch_compile", [False, True])
-def test_create_vocoder_executor_on_xpu_captures_flow_graphs_only_for_an_eager_dit(
+def test_create_vocoder_executor_on_xpu_captures_flow_graphs_for_eager_and_compiled_dit(
     monkeypatch: pytest.MonkeyPatch,
     enable_dit_torch_compile: bool,
 ) -> None:
@@ -1189,7 +1189,7 @@ def test_create_vocoder_executor_on_xpu_captures_flow_graphs_only_for_an_eager_d
         flow_cuda_graph_capture_shapes=FLOW_GRAPH_CAPTURE_SHAPES,
     )
 
-    assert ("graph_capture" in startup_events) is not enable_dit_torch_compile
+    assert "graph_capture" in startup_events
 
 
 @pytest.mark.parametrize(

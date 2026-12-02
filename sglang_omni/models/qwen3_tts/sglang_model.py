@@ -1694,7 +1694,6 @@ class Qwen3TTSTalker(Qwen3TTSPromptBuilderMixin, nn.Module):
             # context restores it.
             with (
                 module.device(device),
-                current_platform.graph_capture_attention(),
                 self.predictor_graph_capture_state(bucket_size, signature),
                 module.stream(capture_stream),
             ):
