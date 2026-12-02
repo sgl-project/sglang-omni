@@ -486,10 +486,15 @@ func (m *Manager) stopAllTracksLocked() {
 	m.stopTracksLocked(m.openSourcesLocked())
 }
 
+// openSourcesLocked lists the open tracks' sources, the microphone first:
+// the helper cancels the echo in its last frames against the system's
+// sound, which goes when the system track stops.
 func (m *Manager) openSourcesLocked() []Source {
 	sources := make([]Source, 0, len(m.tracks))
-	for src := range m.tracks {
-		sources = append(sources, src)
+	for _, src := range []Source{SourceMic, SourceSystem} {
+		if _, ok := m.tracks[src]; ok {
+			sources = append(sources, src)
+		}
 	}
 	return sources
 }
