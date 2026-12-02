@@ -18,7 +18,7 @@ func (m *Manager) Recover(ctx context.Context) ([]store.Meeting, error) {
 	var out []store.Meeting
 	for _, mt := range list {
 		dir := filepath.Join(m.cfg.Dir, mt.Audio)
-		for _, name := range []string{"mic.wav", "system.wav"} {
+		for _, name := range []string{"mic.wav", "system.wav", string(sourceMicRaw) + ".wav"} {
 			path := filepath.Join(dir, name)
 			if _, err := os.Stat(path); err == nil {
 				_ = FixWAVHeader(path)

@@ -29,3 +29,6 @@ mygo_windows_*.syso
 !*.txt
 !*.wav
 !*.log
+
+# WebRTC's echo canceller, built by scripts/build-webrtc-apm.sh
+/helper/Vendor/

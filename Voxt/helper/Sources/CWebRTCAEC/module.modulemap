@@ -1,0 +1,6 @@
+module CWebRTCAEC [system] {
+    header "voxt_aec.h"
+    link "voxtaec"
+    link "c++"
+    export *
+}

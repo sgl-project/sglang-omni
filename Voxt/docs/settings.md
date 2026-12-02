@@ -254,6 +254,7 @@ And their own fields:
 | `features.meeting.speakers` | bool | `false` | | (no settings row) |
 | `features.meeting.noFinalPass` | bool | `false` | `true` skips re-recognising the meeting afterwards | (no settings row) |
 | `features.meeting.noAutoSummary` | bool | `false` | `true` skips the summary when a meeting ends | (no settings row) |
+| `features.meeting.noEchoCancel` | bool | `false` | `true` records the microphone without removing the echo of the system audio | (no settings row) |
 
 ### Dictionary (Dictionary page)
 

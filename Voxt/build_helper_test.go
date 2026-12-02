@@ -54,6 +54,10 @@ func TestBuildHelperCopiesFromSwiftBinPath(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			// The echo canceller's library: its own script, which downloads.
+			if err := os.WriteFile(filepath.Join(root, "scripts/build-webrtc-apm.sh"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
 			fakeBinDir := filepath.Join(root, "fakebin")
 			if err := os.MkdirAll(fakeBinDir, 0o755); err != nil {
 				t.Fatal(err)

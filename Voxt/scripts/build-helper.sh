@@ -41,6 +41,9 @@ if [[ "$app_version" != "$helper_version" ]]; then
   exit 1
 fi
 
+# The echo canceller's library the helper links (once; it is not in git).
+"$ROOT/scripts/build-webrtc-apm.sh"
+
 cd "$ROOT/helper"
 log="$(mktemp)"
 trap 'rm -f "$log"' EXIT

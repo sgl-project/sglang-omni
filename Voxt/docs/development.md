@@ -116,6 +116,7 @@ This table lists every `VOXTNEW_*` variable that the Go code, the Swift helper o
 | `VOXTNEW_MAIN_SHA` | Source revision written to latency JSON objects, for binaries built without VCS stamps. | Unset: read `vcs.revision` from the binary, or `unknown` |
 | `VOXTNEW_MAC_OUTPUT` | UID of an output device that the output device test can switch to. | Unset: the test skips |
 | `VOXTNEW_MAC_OUTPUT_DEFAULT` | `1` lets the output device test change the default output device. | Unset: not allowed |
+| `VOXTNEW_MEETING_MIC_RAW` | `1` keeps `mic.raw.wav` in each meeting folder beside `mic.wav`: the microphone as heard, before echo cancellation, for checking the canceller. Read when the app starts. | Unset: no `mic.raw.wav` |
 | `VOXTNEW_MIN_FREE` | `scripts/mac-beta-e2e.sh` and `scripts/mac-regress.sh` stop when less than this percentage of memory is free. | `40` in `mac-beta-e2e.sh`, `30` in `mac-regress.sh` |
 | `VOXTNEW_MODELS_REAL` | `1` runs the `internal/models` tests that use the real Hugging Face Hub. | Unset: the tests skip |
 | `VOXTNEW_MOVE_AS` | App id that claims the models that `TestRealMoveToHub` moves. | Unset: the VoxtNew id |

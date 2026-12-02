@@ -10,6 +10,11 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 )
 
+// sourceMicRaw is the archive's mic.raw.wav (Config.MicRaw): the
+// microphone as heard, before its echo was cancelled. A file, not a
+// track: never transcribed, played or shown.
+const sourceMicRaw = Source("mic.raw")
+
 type track struct {
 	src      Source
 	job      string
@@ -60,6 +65,10 @@ func (m *Manager) runTrack(ctx context.Context, src Source, audio session.Audio)
 	// block (helper.Call). Apple Speech's Send is itself a helper call,
 	// so the PCM goes through a queue to a goroutine of its own.
 	pcm := newPCMQueue()
+	// The microphone cancels the echo of the system's sound (while that
+	// track records); with MicRaw, mic.raw.wav keeps it as heard.
+	echoCancel := src == SourceMic && !m.cfg.Settings().NoEchoCancel
+	micRaw := src == SourceMic && m.cfg.MicRaw
 	pumped := make(chan struct{})
 	go func() {
 		defer close(pumped)
@@ -71,6 +80,13 @@ func (m *Manager) runTrack(ctx context.Context, src Source, audio session.Audio)
 			m.mu.Lock()
 			if m.tracks[src] == tr && m.archive != nil {
 				_ = m.archive.WriteAt(src, chunk.data, chunk.hostMS)
+				if micRaw {
+					raw := chunk.raw
+					if raw == nil { // not cancelled: heard as it is
+						raw = chunk.data
+					}
+					_ = m.archive.WriteAt(sourceMicRaw, raw, chunk.hostMS)
+				}
 			}
 			m.mu.Unlock()
 			if tx != nil {
@@ -79,7 +95,7 @@ func (m *Manager) runTrack(ctx context.Context, src Source, audio session.Audio)
 		}
 	}()
 	go func() {
-		_, err := audio.Record(ctx, job, proto.CaptureParams{}, func(ev session.AudioEvent) {
+		_, err := audio.Record(ctx, job, proto.CaptureParams{EchoCancel: echoCancel, EchoRaw: echoCancel && micRaw}, func(ev session.AudioEvent) {
 			if ev.Started != nil {
 				select {
 				case started <- nil:
@@ -90,7 +106,7 @@ func (m *Manager) runTrack(ctx context.Context, src Source, audio session.Audio)
 				if !m.timeline.acceptJob(src, ev.PCM.Job) {
 					return
 				}
-				pcm.push(pcmChunk{data: ev.PCM.Data, hostMS: ev.PCM.HostMS})
+				pcm.push(pcmChunk{data: ev.PCM.Data, hostMS: ev.PCM.HostMS, raw: ev.PCM.Raw})
 			}
 			if ev.Level != nil {
 				if !m.timeline.acceptJob(src, ev.Level.Job) {
@@ -199,10 +215,12 @@ type pcmQueue struct {
 
 func newPCMQueue() *pcmQueue { return &pcmQueue{ready: make(chan struct{}, 1)} }
 
-// pcmChunk is a capture.pcm frame's audio and capture time.
+// pcmChunk is a capture.pcm frame's audio and capture time, and the
+// audio as heard when data has its echo cancelled.
 type pcmChunk struct {
 	data   []byte
 	hostMS float64
+	raw    []byte
 }
 
 func (q *pcmQueue) push(b pcmChunk) {

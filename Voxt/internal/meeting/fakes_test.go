@@ -47,6 +47,9 @@ type fakeAudio struct {
 	// hostMS is the capture time of each Record's audio, in turn (0 past
 	// the end: no time).
 	hostMS []float64
+	// raw goes out as PCMParams.Raw when a Record asks for it (EchoRaw).
+	raw    []byte
+	params []proto.CaptureParams
 }
 
 func newFakeAudio(pcm []byte) *fakeAudio {
@@ -68,7 +71,7 @@ func (f *fakeAudio) jobIDs() []string {
 	return out
 }
 
-func (f *fakeAudio) Record(ctx context.Context, id string, _ proto.CaptureParams, fn func(session.AudioEvent)) (proto.CaptureResult, error) {
+func (f *fakeAudio) Record(ctx context.Context, id string, params proto.CaptureParams, fn func(session.AudioEvent)) (proto.CaptureResult, error) {
 	if f.startErr != nil {
 		return proto.CaptureResult{}, f.startErr
 	}
@@ -76,6 +79,7 @@ func (f *fakeAudio) Record(ctx context.Context, id string, _ proto.CaptureParams
 	f.mu.Lock()
 	f.stops[id] = stop
 	f.jobs = append(f.jobs, id)
+	f.params = append(f.params, params)
 	var hostMS float64
 	if n := len(f.jobs) - 1; n < len(f.hostMS) {
 		hostMS = f.hostMS[n]
@@ -86,7 +90,11 @@ func (f *fakeAudio) Record(ctx context.Context, id string, _ proto.CaptureParams
 	if len(chunk) == 0 {
 		chunk = make([]byte, asr.BytesPerSecond/10)
 	}
-	fn(session.AudioEvent{PCM: &proto.PCMParams{Job: id, Data: chunk, HostMS: hostMS}})
+	var raw []byte
+	if params.EchoRaw {
+		raw = f.raw
+	}
+	fn(session.AudioEvent{PCM: &proto.PCMParams{Job: id, Data: chunk, HostMS: hostMS, Raw: raw}})
 	for _, db := range f.levels {
 		if f.beforeLevel != nil {
 			f.beforeLevel()

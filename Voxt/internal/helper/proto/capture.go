@@ -38,6 +38,13 @@ type CaptureParams struct {
 	// MaxSeconds ends the recording on its own (0 = until stopped): a
 	// guard against a capture.stop that never comes.
 	MaxSeconds float64 `json:"maxSeconds,omitempty"`
+	// EchoCancel removes the echo of the system's sound from the
+	// microphone while a capture.system runs, with that capture as the
+	// reference (WebRTC's AEC3, in the helper): a meeting on the speakers.
+	EchoCancel bool `json:"echoCancel,omitempty"`
+	// EchoRaw, with EchoCancel, also sends each cancelled frame as the
+	// microphone heard it (PCMParams.Raw): a copy for debugging.
+	EchoRaw bool `json:"echoRaw,omitempty"`
 }
 
 // SystemParams starts capture.system: the sound the Mac plays (every
@@ -93,6 +100,10 @@ type PCMParams struct {
 	// the host clock both share; 0 when the input gives no time (the
 	// test-only file inputs).
 	HostMS float64 `json:"hostMs,omitempty"`
+	// Raw is the frame as the microphone heard it when Data is the frame
+	// with the echo cancelled (EchoCancel, while a capture.system runs) and
+	// EchoRaw asked for it; empty otherwise.
+	Raw []byte `json:"raw,omitempty"`
 }
 
 // RestartedParams: the job's audio engine was rebuilt (Reason

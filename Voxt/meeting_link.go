@@ -8,6 +8,7 @@ package main
 import (
 	"context"
 	"net/url"
+	"os"
 	"path/filepath"
 	"time"
 
@@ -70,6 +71,7 @@ func (a *app) openMeetings() {
 		},
 		Context:         a.meetingTranscriptContext,
 		SystemCaptureOK: a.systemCaptureOK,
+		MicRaw:          os.Getenv("VOXTNEW_MEETING_MIC_RAW") == "1",
 		Warn: func(msg string) {
 			a.post(func() {
 				a.logs.Append(core.LogEntry{Time: time.Now(), Source: meetingLogSource, Level: core.SeverityWarning, Message: msg})

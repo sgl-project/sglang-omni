@@ -119,6 +119,11 @@ type Config struct {
 	Privacy     func() settings.Privacy
 	Now         func() time.Time
 	FreeSpace   func(dir string) (int64, error)
+	// MicRaw keeps mic.raw.wav beside mic.wav: the microphone as heard,
+	// before its echo is cancelled, for debugging the canceller
+	// (VOXTNEW_MEETING_MIC_RAW). Fixed for the manager's life, so a
+	// meeting has the file from start to end or not at all.
+	MicRaw bool
 	// SystemCaptureOK is false when the helper lacks capture.system (C1-5).
 	SystemCaptureOK func() bool
 	// ModelHold keeps local speech models loaded for the meeting (C1-2).

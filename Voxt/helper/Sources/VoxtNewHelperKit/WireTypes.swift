@@ -121,13 +121,22 @@ public struct CaptureParams: Codable, Sendable {
     public var frameMs: Int?
     public var levelHz: Int?
     public var maxSeconds: Double?
+    /// Cancel the echo of the system's sound (a meeting on the speakers)
+    /// while a capture.system runs, with it as the reference.
+    public var echoCancel: Bool?
+    /// With echoCancel, also send each cancelled frame as heard
+    /// (PCMParams.raw): a copy for debugging.
+    public var echoRaw: Bool?
 
-    public init(devices: [String]? = nil, sampleRate: Int? = nil, frameMs: Int? = nil, levelHz: Int? = nil, maxSeconds: Double? = nil) {
+    public init(devices: [String]? = nil, sampleRate: Int? = nil, frameMs: Int? = nil, levelHz: Int? = nil, maxSeconds: Double? = nil,
+                echoCancel: Bool? = nil, echoRaw: Bool? = nil) {
         self.devices = devices
         self.sampleRate = sampleRate
         self.frameMs = frameMs
         self.levelHz = levelHz
         self.maxSeconds = maxSeconds
+        self.echoCancel = echoCancel
+        self.echoRaw = echoRaw
     }
 }
 
@@ -181,13 +190,17 @@ public struct PCMParams: Codable, Sendable {
     /// less its latency, or plus it for the system tap), in ms of the host
     /// clock every capture shares; nil for the test-only file inputs.
     public var hostMs: Double?
+    /// With echoRaw, the frame as the microphone heard it, when data is
+    /// the frame with the echo cancelled; nil otherwise.
+    public var raw: Data?
 
-    public init(job: String, seq: Int, offset: Int, data: Data, hostMs: Double? = nil) {
+    public init(job: String, seq: Int, offset: Int, data: Data, hostMs: Double? = nil, raw: Data? = nil) {
         self.job = job
         self.seq = seq
         self.offset = offset
         self.data = data
         self.hostMs = hostMs
+        self.raw = raw
     }
 }
 

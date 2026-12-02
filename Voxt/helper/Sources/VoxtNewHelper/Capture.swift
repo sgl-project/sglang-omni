@@ -25,6 +25,10 @@ import Foundation
 //   default input. An input going away moves the recording to the
 //   next of devices still connected, else the default input (deviceLost;
 //   the default input follows the new default); none left ends it.
+// - echoCancel: while a capture.system runs, each frame goes through
+//   WebRTC's echo canceller (EchoCanceller, EchoFeed) with the system's
+//   sound as the reference (EchoReference, by host time); with echoRaw,
+//   capture.pcm also carries the frame as heard in raw.
 // - Tests only: VOXTNEW_HELPER_CAPTURE_FILE names an audio file that
 //   stands in for the microphone (CaptureFileConfig): the same conversion,
 //   framing, notifications and endings, at a microphone's pace, without
@@ -43,6 +47,8 @@ final class CaptureManager: @unchecked Sendable {
     private var runs = CaptureSlots<CaptureRun>()
     /// The input the last recording left running (ParkedInput).
     private let warm = WarmInput()
+    /// capture.system's sound, the microphone's echo reference.
+    private let echo = EchoReference()
 
     init(out: Writer, environment env: [String: String] = ProcessInfo.processInfo.environment) {
         self.out = out
@@ -67,7 +73,8 @@ final class CaptureManager: @unchecked Sendable {
             }
         }
         let r: CaptureRun = try lock.withLock {
-            let r = CaptureRun(out: out, job: job, params: p, system: system, file: system ? systemFile : file, warm: warm, t0: clock.received) { [weak self] ended in
+            let r = CaptureRun(out: out, job: job, params: p, system: system, file: system ? systemFile : file, warm: warm, echo: echo,
+                               t0: clock.received) { [weak self] ended in
                 self?.lock.withLock { self?.runs.release(ended) }
             }
             try runs.claim(system ? Method.captureSystem : Method.captureStart, job: job, r)
@@ -171,6 +178,15 @@ final class CaptureRun: @unchecked Sendable {
     let file: CaptureFileConfig?
     /// Where a stopped microphone engine stays ready for the next one.
     let warm: WarmInput?
+    /// capture.system writes its sound here; a microphone with echoCancel
+    /// reads it back (canceller).
+    let echo: EchoReference
+    /// The microphone's echo canceller (echoCancel) and where its
+    /// reference is read. On the queue.
+    private let canceller: EchoCanceller?
+    private var feed = EchoFeed()
+    /// echoRaw: each cancelled frame also goes out as heard.
+    private let echoRaw: Bool
     let onEnd: (CaptureRun) -> Void
     private let rate: Int
     private let maxSamples: Int?
@@ -219,8 +235,8 @@ final class CaptureRun: @unchecked Sendable {
     private var configObserver: NSObjectProtocol?
     private var watcher: DispatchSourceTimer?
 
-    init(out: Writer, job: String, params: CaptureParams, system: Bool, file: CaptureFileConfig?, warm: WarmInput? = nil, t0: Double,
-         onEnd: @escaping (CaptureRun) -> Void) {
+    init(out: Writer, job: String, params: CaptureParams, system: Bool, file: CaptureFileConfig?, warm: WarmInput? = nil,
+         echo: EchoReference = EchoReference(), t0: Double, onEnd: @escaping (CaptureRun) -> Void) {
         self.out = out
         self.job = job
         self.params = params
@@ -232,6 +248,9 @@ final class CaptureRun: @unchecked Sendable {
         rate = max(8000, params.sampleRate ?? 16000)
         framer = PCMFramer(sampleRate: rate, frameMs: params.frameMs ?? 100, levelHz: params.levelHz ?? 20)
         host = HostAnchor(sampleRate: rate)
+        self.echo = echo
+        canceller = !system && params.echoCancel == true ? EchoCanceller(sampleRate: rate) : nil
+        echoRaw = params.echoRaw == true
         if let m = params.maxSeconds, m > 0 { maxSamples = Int(m * Double(rate)) } else { maxSamples = nil }
     }
 
@@ -243,6 +262,7 @@ final class CaptureRun: @unchecked Sendable {
         if system {
             return try queue.sync {
                 try startSystem()
+                echo.open(sampleRate: rate)
                 let now = monotonicMs()
                 systemClock = SystemCaptureClock(sampleRate: rate, startedAt: now)
                 // The silence padded before the tap's first buffer is timed from here.
@@ -582,6 +602,7 @@ final class CaptureRun: @unchecked Sendable {
             // After a restart or a dropout, the samples before it go out on their own times.
             if host.breaks(hostMs, at: framer.samplesSeen), let last = framer.flush() { emit([last], []) }
             host.set(hostMs, at: framer.samplesSeen)
+            if system { echo.write(UnsafeBufferPointer(start: samples, count: Int(converted.frameLength)), hostMs: hostMs) }
         }
         // The buffer that reaches maxSeconds is cut there.
         let samplesKept = min(Int(converted.frameLength), maxSamples.map { $0 - framer.samplesSeen } ?? Int.max)
@@ -614,7 +635,13 @@ final class CaptureRun: @unchecked Sendable {
             if firstFrameMs == nil { firstFrameMs = ((monotonicMs() - t0) * 10).rounded() / 10 }
             frames += 1
             let hostMs = host.ms(at: f.offset)
-            out.notify(Method.capturePCM, PCMParams(job: job, seq: f.seq, offset: f.offset, data: f.pcm, hostMs: hostMs))
+            var data = f.pcm
+            var raw: Data?
+            if let canceller, let hostMs,
+               let cancelled = feed.cancel(f.pcm, hostMs: hostMs, sampleRate: rate, reference: echo, process: canceller.process) {
+                (data, raw) = (cancelled, echoRaw ? f.pcm : nil)
+            }
+            out.notify(Method.capturePCM, PCMParams(job: job, seq: f.seq, offset: f.offset, data: data, hostMs: hostMs, raw: raw))
         }
     }
 
@@ -630,6 +657,7 @@ final class CaptureRun: @unchecked Sendable {
         watcher?.cancel()
         if let o = configObserver { NotificationCenter.default.removeObserver(o) }
         stopSource(park: park)
+        if system && file == nil { echo.close() }
         onEnd(self)
     }
 
@@ -666,6 +694,9 @@ final class CaptureRun: @unchecked Sendable {
             }
             if let last = framer.flush() {
                 emit([last], [])
+            }
+            if let canceller {
+                out.logLine("info", "capture: echo cancellation, delay \(canceller.delayMs.map { "\($0) ms" } ?? "not found")", job: job)
             }
             return CaptureResult(device: lock.withLock { deviceUID }, reason: reason, frames: frames, samples: framer.samplesSeen,
                                  seconds: Double(framer.samplesSeen) / Double(rate), restarts: lock.withLock { restarts }, peak: peak,
