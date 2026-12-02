@@ -40,8 +40,12 @@ def read_frames(source: Path) -> list[np.ndarray]:
         return [np.array(Image.open(source).convert("RGB"))]
     else:
         with av.open(str(source)) as container:
+            # note (ratish): A phone stores an upright clip as sideways frames with a rotation tag, which the decoder leaves to its caller.
             return [
-                frame.to_ndarray(format="rgb24") for frame in container.decode(video=0)
+                np.ascontiguousarray(
+                    np.rot90(frame.to_ndarray(format="rgb24"), frame.rotation // 90)
+                )
+                for frame in container.decode(video=0)
             ]
 
 
