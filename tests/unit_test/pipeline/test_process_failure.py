@@ -127,7 +127,12 @@ def test_process_failure_is_reported_before_outer_cleanup(
 
 
 @pytest.mark.asyncio
-async def test_start_rejects_multi_chunk_appends_on_batched_session_hooks() -> None:
+@pytest.mark.parametrize("batch_sessions", [True, False])
+async def test_start_rejects_multi_chunk_appends_on_batched_session_hooks(
+    batch_sessions: bool,
+) -> None:
+    """Configuring batched hooks used to fail only after the worker started."""
+
     class AudioConfig(PipelineConfig):
         def session_graph(self) -> SessionGraph:
             node = SessionNode(("speech",), ("input",), should_batch_appends=True)
@@ -140,13 +145,18 @@ async def test_start_rejects_multi_chunk_appends_on_batched_session_hooks() -> N
                 "speech",
                 terminal=True,
                 factory_path="sglang_omni.scheduling.session.SessionScheduler",
-                factory={"session_hooks": BatchedSessionHooks()},
+                factory={
+                    "session_hooks": BatchedSessionHooks(),
+                    "batch_sessions": batch_sessions,
+                },
             )
         ],
     )
     runner = MultiProcessPipelineRunner(config)
     try:
-        with pytest.raises(RuntimeError, match="stage 'speech'.*BatchedSessionHooks"):
+        with pytest.raises(
+            ValueError, match="node 'audio'.*stage 'speech'.*should_batch_appends"
+        ):
             await runner.start()
     finally:
         await runner.stop()

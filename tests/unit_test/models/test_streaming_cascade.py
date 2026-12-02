@@ -62,6 +62,7 @@ from sglang_omni.models.streaming_cascade.session import (
     ComponentSession,
 )
 from sglang_omni.models.vad.node import vad_stage
+from sglang_omni.pipeline.mp_runner import MultiProcessPipelineRunner
 from sglang_omni.proto import StagePayload
 from sglang_omni.proto.request import OmniRequest
 from sglang_omni.proto.session import ControlEdge, SessionIdentity, TimedChunk
@@ -1367,6 +1368,35 @@ def test_the_profile_dialog_waits_for_the_audio_its_synthesizer_delivered():
     assert profile_config(
         "qwen3-asr-qwen3.8-27b-vivian-tts-tool"
     ).component_graph().delivery_reporters("dialog") == ["tts"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "factory_path",
+    [
+        "sglang_omni.models.qwen3_omni.stages.create_talker_ar_executor_from_config",
+        "sglang_omni.models.qwen3_omni.components.code2wav_scheduler.create_code2wav_scheduler",
+    ],
+    ids=["ar", "streaming-vocoder"],
+)
+async def test_cascade_start_rejects_append_batching_with_replaced_factory(
+    factory_path: str,
+) -> None:
+    """Replacing a batching component's factory used to bypass append validation."""
+    declaration = profile_config("nemotron-qwen3-tts").model_dump()
+    speech = next(stage for stage in declaration["stages"] if stage["name"] == "tts")
+    speech["factory_path"] = factory_path
+
+    config = StreamingCascadePipelineConfig.model_validate(declaration)
+    runner = MultiProcessPipelineRunner(config)
+    try:
+        with pytest.raises(
+            ValueError,
+            match=f"node 'tts'.*stage 'tts'.*should_batch_appends.*{re.escape(factory_path)}",
+        ):
+            await runner.start()
+    finally:
+        await runner.stop()
 
 
 def test_profile_graph_turns_formats_and_ports():

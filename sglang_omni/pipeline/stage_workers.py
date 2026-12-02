@@ -47,7 +47,6 @@ from sglang_omni.profiler.event_recorder import (
 )
 from sglang_omni.proto import AbortMessage, AdminResultMessage
 from sglang_omni.scheduling.message import StageScheduler
-from sglang_omni.scheduling.session import BatchedSessionHooks, SessionScheduler
 from sglang_omni.utils.gpu_compat import (
     apply_gpu_compat_env_defaults,
     get_gpu_compat_env_defaults,
@@ -143,7 +142,6 @@ class StageLaunchConfig:
     is_stream_receiver: bool = False
     can_accept_stream_before_payload: bool = False
     disable_direct_cuda_ipc_payload: bool = False
-    should_batch_appends: bool = False
     torch_profiler_owner: bool = False
     torch_profiler_process_has_owner: bool = False
 
@@ -1059,17 +1057,6 @@ def construct_stage(
     )
 
     scheduler = construct_scheduler(spec, gpu_id, log, startup_lock_wait_callback)
-    if (
-        spec.should_batch_appends
-        and isinstance(scheduler, SessionScheduler)
-        and isinstance(scheduler.session_hooks, BatchedSessionHooks)
-    ):
-        raise ValueError(
-            f"stage {spec.stage_name!r} cannot use should_batch_appends=True with "
-            "BatchedSessionHooks, which require one chunk per session append"
-        )
-    else:
-        pass
 
     def _target_list(targets: str | list[str] | None) -> list[str]:
         if targets is None:
