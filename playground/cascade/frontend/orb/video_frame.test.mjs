@@ -101,6 +101,28 @@ test("an interrupted reply keeps its last shown picture: its frames not yet due 
   assert.equal(due(), "idle");
 });
 
+test("a page that draws nothing keeps one picture of the frames that came due, and shows it and their reply at the next draw", () => {
+  const now = { ms: 0 };
+  const { frames, shown, due } = view(now);
+  for (let index = 0; index < 50; index += 1) {
+    now.ms = index * 40;
+    frames.push(frame(`f${index}`, index * 40, index < 25 ? null : "resp_1"));
+  }
+  assert.equal(frames.queue.length, 0);
+  assert.deepEqual(shown, []);
+  assert.equal(due(), "f49");
+  assert.deepEqual(shown, [["resp_1", 1960]]);
+});
+
+test("a cut reply's frame that came due before a draw is not drawn and does not show the reply", () => {
+  const now = { ms: 0 };
+  const { frames, shown, due } = view(now);
+  frames.push(frame("t0", 0, "resp_1"));
+  frames.drop("resp_1");
+  assert.equal(due(), null);
+  assert.deepEqual(shown, []);
+});
+
 test("draw decodes the due picture and only the newest decode reaches the canvas", async () => {
   const now = { ms: 0 };
   const drawn = [];

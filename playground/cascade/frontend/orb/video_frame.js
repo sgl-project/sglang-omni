@@ -23,6 +23,18 @@ export class VideoFrameView {
     }
     const bytes = event.payload_b64 ? base64ToBytes(event.payload_b64) : new Uint8Array(0);
     this.queue.push({ atMs: this.originMs + event.t_start_ms, startMs: event.t_start_ms, bytes, responseId });
+    // note (ratish): A hidden page draws nothing and still receives every frame, so the frames that came due leave the queue here and only their newest picture is kept.
+    this.takeDue();
+  }
+
+  takeDue() {
+    const now = this.now();
+    while (this.queue.length && this.queue[0].atMs <= now) {
+      const entry = this.queue.shift();
+      // Note (Junnan Li): An empty frame keeps the previous picture.
+      if (entry.bytes.length) this.duePicture = entry;
+      if (entry.responseId && !this.shown.has(entry.responseId)) this.dueReplies.add(entry.responseId);
+    }
   }
 
   voiceStarted(responseId) {
@@ -30,28 +42,29 @@ export class VideoFrameView {
   }
 
   due() {
-    const now = this.now();
-    let bytes = null;
-    while (this.queue.length && this.queue[0].atMs <= now) {
-      const entry = this.queue.shift();
-      // Note (Junnan Li): An empty frame keeps the previous picture.
-      if (entry.bytes.length) bytes = entry.bytes;
-      if (entry.responseId && !this.shown.has(entry.responseId)) {
-        this.shown.add(entry.responseId);
-        // Note (Junnan Li): The media gate plays the reply's audio from here, so voice and lips start together.
-        this.onReplyShown(entry.responseId);
-      }
+    this.takeDue();
+    for (const responseId of this.dueReplies) {
+      this.shown.add(responseId);
+      // Note (Junnan Li): The media gate plays the reply's audio from here, so voice and lips start together.
+      this.onReplyShown(responseId);
     }
-    return bytes;
+    this.dueReplies.clear();
+    const picture = this.duePicture;
+    this.duePicture = null;
+    return picture === null ? null : picture.bytes;
   }
 
   drop(responseId) {
     this.dropped.add(responseId);
     this.queue = this.queue.filter((entry) => entry.responseId !== responseId);
+    if (this.duePicture !== null && this.duePicture.responseId === responseId) this.duePicture = null;
+    this.dueReplies.delete(responseId);
   }
 
   reset() {
     this.queue = [];
+    this.duePicture = null;
+    this.dueReplies = new Set();
     this.originMs = null;
     this.timed = new Set();
     this.voiceStartedAtMs = new Map();
