@@ -12,7 +12,7 @@ const settingsSource = readFileSync(new URL("../../../realtime/frontend/orb/sett
 const pageSource = readFileSync(new URL("./index.html", import.meta.url), "utf8");
 
 // The page with a settings panel that answers the given session options; locks records what the page asked the panel to lock
-// and panelOptions what it constructed the panel with; posted is every message the page sent the playback worklet.
+// and panelOptions what it constructed the panel with.
 function createApp(sessionOptions) {
   const sockets = [];
   const posted = [];

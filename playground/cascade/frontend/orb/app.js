@@ -51,7 +51,6 @@ let captureNode = null;
 let micAnalyser = null;
 let playbackContext = null;
 let playbackNode = null;
-// A renderer of a format whose port follows replies calls mediaGate.shown(responseId) once it shows a reply's first frame.
 const mediaGate = new ReplyMediaGate({ post: (message, transfer) => playbackNode.port.postMessage(message, transfer) });
 let playbackAnalyser = null;
 let playbackRate = 24000;
@@ -353,7 +352,7 @@ function sessionListeners() {
     },
     granted: async () => {
       sessionStart = performance.now();
-      // Before the await: a reply's audio may arrive while the playback starts.
+      // Note (Junnan Li): Follow before the await, as a reply's audio may arrive while the playback starts.
       mediaGate.follow(session.pluginOutputPorts, drawsPluginFormat);
       await ensurePlayback(session.outputRate);
       setButtons();
