@@ -47,6 +47,9 @@ type SelectionParams struct {
 	// shortcut's still-held Control, Option or Shift to lift, so the app
 	// reads ⌘C and not a key that copies nothing (#3835).
 	ModifierWaitMS *int `json:"modifierWaitMs,omitempty"`
+	// PID is the app to read, usually the session's target. A follow-up
+	// can name the app where the user continued instead. 0 reads the front.
+	PID int `json:"pid,omitempty"`
 }
 
 // SelectionResult is the text ("" for none) and how it was read. Image

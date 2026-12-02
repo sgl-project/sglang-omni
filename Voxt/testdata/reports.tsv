@@ -83,7 +83,7 @@ report	fix	symptom	level	check
 #4701	#4745	The transcription preview jumps back toward where the drag started when new words come in while it is dragged	L	TestPreviewDraggedWhileItGrows
 #4005	#4721	Menu rename reopens the last submitted or cancelled input instead of an empty field	L	TestSessionMenuRenameStartsEmpty
 #4550	#4720	The empty session card keeps its old history-off hint after Keep a history changes	L	TestSessionHistoryToggleRefreshesEmptyCard
-#4799	#4800	With sessions on, the Rewrite shortcut in the open card's app follows up the card instead of starting a new session	L	TestRewriteShortcutInTheCardsAppStartsANewSession
+#4799	#4800	With sessions on, the Rewrite shortcut in another app than the open card's follows up the card instead of starting a new session there	L	TestRewriteShortcutWhileTheCardShows
 #4801	#4800	The answer card only cycles four fixed sizes; its edges and corners cannot resize it	L	TestCardResizesFromItsEdges
 #4798	#4800	The answer card's c and r keys swallow typing in other apps while the card is open	L	TestAnswerCardKeysOnlyUnderThePointer
 #4573	#4573	Muting a chat call before the detection hold elapses restarts the wait on every unmute	L	TestChatHoldSurvivesMute
