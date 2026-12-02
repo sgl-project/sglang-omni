@@ -3,6 +3,7 @@ package meeting
 import (
 	"encoding/json"
 	"maps"
+	"strings"
 	"time"
 )
 
@@ -102,7 +103,7 @@ func (s *speakerTracker) nameSegment(segment *Segment) {
 		return
 	}
 	name := s.forRange(segment.Start, segment.End)
-	if name == "" || segment.Speaker == "" {
+	if name == "" || segment.Speaker == "" || strings.HasPrefix(segment.Speaker, "~") {
 		return
 	}
 	if s.ambiguous[segment.Speaker] {

@@ -29,7 +29,7 @@ func speakerColor(id string, dark bool) ui.Color {
 			}
 			return ui.Hex("#626262")
 		}
-		if n, err := strconv.Atoi(strings.TrimLeft(id, "sp")); err == nil && n > 0 {
+		if n, err := strconv.Atoi(strings.TrimLeft(id, "sp~")); err == nil && n > 0 {
 			if n >= len(light) {
 				return speakerHueColor(float64(n)*137.507764, dark)
 			}

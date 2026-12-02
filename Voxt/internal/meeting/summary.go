@@ -142,9 +142,12 @@ func SpeakerLabel(speaker string, names map[string]string) string {
 	case "":
 		return "Them"
 	default:
-		if n, ok := strings.CutPrefix(speaker, "s"); ok {
-			if _, err := strconv.Atoi(n); err == nil {
-				return "Speaker " + n
+		// "~3" is a tentative number (speaker_frames.go): shown the same.
+		for _, prefix := range []string{"s", "~"} {
+			if n, ok := strings.CutPrefix(speaker, prefix); ok {
+				if _, err := strconv.Atoi(n); err == nil {
+					return "Speaker " + n
+				}
 			}
 		}
 		return speaker

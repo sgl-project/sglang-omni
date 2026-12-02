@@ -107,6 +107,9 @@ Live meeting speaker labels	E	TestEvalMeetingLiveSpeakers	Short similar female v
 Meeting speaker colors	L	TestMeetingSpeakerIdentitySurvivesNaming	none
 Meeting speaker colors	L	TestMeetingSpeakerColorsDistinct	none
 Meeting speaker numbers skip short replies	L	TestShortRepliesTakeNoSpeakerNumber	An overlap where the model splits one voice still adds a number
+Meeting speaker numbers show at once	L	TestTentativeNumbers	A tentative number can change once
+Meeting speaker numbers show at once	L	TestTentativeNumbersAreNotStored	none
+Meeting speaker labels on unsure first lines	L	TestUnsureFramesDoNotHideAVoice	A voice the model splits in two keeps two numbers
 Meeting speaker names by hand	L	TestRenameSpeakersDuringAndAfter	none
 Meeting speaker names by hand	L	TestMeetingDemoActionControls	Not yet tried in a real meeting
 Meeting summary names in speaker colours	L	TestMeetingNamePartsColourSpeakers	A name the summary spells differently stays plain
