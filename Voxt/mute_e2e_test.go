@@ -14,6 +14,7 @@ import (
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/helpertest"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/meeting"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
@@ -146,5 +147,46 @@ func TestSessionMuteHelperCrash(t *testing.T) {
 	}
 	if muted() {
 		t.Fatal("the next helper did not unmute")
+	}
+}
+
+// TestSessionPointsToMeetings: Transcribe starting while another app is in
+// a call says in the pill that Meetings records calls; not when none is,
+// not for Translate, not while Meetings already records, and not when
+// Meetings is hidden.
+func TestSessionPointsToMeetings(t *testing.T) {
+	for _, tc := range []struct {
+		name, opts, binding   string
+		meeting, hidden, want bool
+	}{
+		{name: "transcribe, another app playing", opts: "out-playing", binding: "transcribe/0", want: true},
+		{name: "transcribe, quiet", binding: "transcribe/0"},
+		{name: "translate, another app playing", opts: "out-playing", binding: "translate/0"},
+		{name: "transcribe, older helper", opts: "out-playing,no-output", binding: "transcribe/0"},
+		{name: "transcribe, meeting recording", opts: "out-playing", binding: "transcribe/0", meeting: true},
+		{name: "transcribe, Meetings hidden", opts: "out-playing", binding: "transcribe/0", hidden: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			set, svc, _ := fileSetup(t, "hello there", &fakeChat{text: "Hello there."})
+			if tc.hidden {
+				set = func(s *settings.Settings) { s.Features.Hidden = []string{settings.HideMeetings} }
+			}
+			opts := script(t, hotkeyLine(0, tc.binding, proto.PhaseTrigger), hotkeyLine(800, tc.binding, proto.PhaseTrigger))
+			if tc.opts != "" {
+				opts = tc.opts + "," + opts
+			}
+			a := newSessionApp(t, opts, set, svc)
+			if tc.meeting {
+				a.meetSnap.ID, a.meetSnap.State = "m1", meeting.StateRecording
+			}
+			seen := false
+			a.pump("the end", func() bool {
+				seen = seen || a.sess.State == session.Recording && a.pillNote.text == meetingsHintText()
+				return a.sess.State.Ended()
+			})
+			if seen != tc.want {
+				t.Fatalf("Meetings hint shown %v, want %v", seen, tc.want)
+			}
+		})
 	}
 }

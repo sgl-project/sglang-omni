@@ -29,7 +29,7 @@ func (s *live) finishLive(duration time.Duration) {
 		s.finalPass()
 	}
 	select {
-	case s.out <- done:
+	case s.out <- socketMsg{raw: done}:
 	default:
 		fallback("the socket's queue is full")
 		return

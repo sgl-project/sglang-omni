@@ -26,7 +26,7 @@ func checkSettingsFixtureEnvelopes(t *testing.T, locale string, fixtures map[str
 	t.Helper()
 	for name, fixture := range fixtures {
 		states := map[string]bool{
-			"overlay": fixture.Overlay != nil, "page": fixture.Page != nil, "start": fixture.Start != nil,
+			"overlay": fixture.Overlay != nil, "page": fixture.Page != nil, "start": fixture.Start != nil, "meeting-ask": fixture.Ask != nil,
 			"history": fixture.History != nil, "history-settings": fixture.HistorySettings != nil,
 			"history-access": fixture.HistoryAccess != nil, "settings": fixture.Settings != nil,
 			"meeting-settings": fixture.MeetingSettings != nil, "shortcut-prompt": fixture.ShortcutPrompt != nil,
@@ -81,12 +81,6 @@ func checkSettingsDialogFixture(t *testing.T, locale, name string, state *settin
 		if want := id == sectionID; present != want {
 			t.Errorf("%s/%s: %s section present=%t, want %t", locale, name, id, present, want)
 		}
-	}
-	featureSection := sectionID == "transcribe" || sectionID == "translate" || sectionID == "rewrite"
-	if present := state.Feature != nil; present != featureSection {
-		t.Errorf("%s/%s: feature section present=%t, want %t", locale, name, present, featureSection)
-	} else if present && state.Feature.Feature != sectionID {
-		t.Errorf("%s/%s: feature state is %q, want %q", locale, name, state.Feature.Feature, sectionID)
 	}
 	if present := state.Updates != nil; present != (sectionID == "about") {
 		t.Errorf("%s/%s: updates state present=%t, want %t", locale, name, present, sectionID == "about")

@@ -26,6 +26,7 @@ type meetingDemoHost struct {
 	calls                 []string
 	pageUI                meetingsLocalUI
 	overlayUI             meetingOverlayLocalUI
+	askUI                 meetingAskDemoUI // meeting_ask_demo.go
 	historyUI             historyLocalUI
 	insightsClosed        bool // Home's Looking back, folded in the demo
 	historySettingsUI     historySettingsLocalUI
@@ -140,6 +141,10 @@ func (host *meetingDemoHost) selectMeetingFixture(delta int) {
 		host.pageUI.page = fixture.state.Page.Page
 	}
 	host.overlayUI = meetingOverlayLocalUI{}
+	host.askUI = meetingAskDemoUI{}
+	if ask := fixture.state.Ask; ask != nil {
+		host.askUI = meetingAskDemoUI{compact: ask.Compact, menu: ask.MenuOpen}
+	}
 	if fixture.state.Overlay != nil {
 		host.overlayUI.collapsed = fixture.state.Overlay.Collapsed
 	}
@@ -375,8 +380,12 @@ func (host *meetingDemoHost) copyLiveMeetingTranscript() {
 	host.overlayUI.menu = meetingMenuNone
 	host.record("copyLiveMeetingTranscript")
 }
-func (host *meetingDemoHost) setMeetingOverlayCardSize(size int) {
-	host.record("setMeetingOverlayCardSize %d", size)
+func (host *meetingDemoHost) resizeMeetingCard(edges uint8, dx, dy float32) {
+	host.record("resizeMeetingCard %d", edges)
+}
+
+func (host *meetingDemoHost) endMeetingCardResize() {
+	host.record("endMeetingCardResize")
 }
 func (host *meetingDemoHost) toggleMeetingMenu(menu meetingMenu) {
 	if host.overlayUI.menu == menu {
@@ -389,6 +398,7 @@ func (host *meetingDemoHost) setMeetingOverlayCollapsed(collapsed bool) {
 	host.overlayUI.collapsed = collapsed
 	host.record("setMeetingOverlayCollapsed %t", collapsed)
 }
+
 func (host *meetingDemoHost) requestMeetingDiscard() {
 	host.overlayUI.menu = meetingMenuNone
 	host.overlayUI.abandon = true
