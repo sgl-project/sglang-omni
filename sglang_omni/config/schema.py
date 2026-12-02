@@ -139,6 +139,7 @@ class CommConfig(BaseModel):
     cuda_ipc_slot_size_kb: int = 64
     cuda_ipc_pool_size_mb: int | None = None
     inline_host_payload: bool = True
+    inline_host_payload_max_kb: int = Field(default=64, ge=0)
     mooncake_protocol: str = "rdma"
     mooncake_hostname: str | None = None
     mooncake_device_name: str = ""

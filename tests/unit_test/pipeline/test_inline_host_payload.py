@@ -440,3 +440,99 @@ def test_inline_payload_preserves_fifo_order_with_stream_chunk() -> None:
             receiver_relay.close()
 
     asyncio.run(run())
+
+
+def test_inline_host_payload_max_kb_allows_hundred_kb_payload() -> None:
+    from sglang_omni.config.manager import ConfigManager
+    from sglang_omni.models.minicpm_o.native_config import MiniCPMODuplexPipelineConfig
+    from sglang_omni.pipeline.runtime_config import build_comm_config
+
+    manager = ConfigManager(MiniCPMODuplexPipelineConfig(model_path="unused"))
+    parsed = manager.parse_extra_args(
+        [
+            "--perception.comm.inline_host_payload_max_kb",
+            "256",
+            "--thinker.comm.inline_host_payload_max_kb",
+            "256",
+            "--talker.comm.inline_host_payload_max_kb",
+            "256",
+            "--speech.comm.inline_host_payload_max_kb",
+            "256",
+        ]
+    )
+    merged = manager.merge_config(parsed)
+    for stage_name in ("perception", "thinker", "talker", "speech"):
+        comm_dict = build_comm_config(merged.stage_named(stage_name))
+        assert comm_dict["inline_host_payload_max_kb"] == 256
+
+    async def run() -> None:
+        sender_relay = ShmRelay(engine_id="sender-256k", device="cpu")
+        receiver_relay = ShmRelay(engine_id="receiver-256k", device="cpu")
+        control_plane = RecordingStageControlPlane()
+        medium_payload = make_stage_payload(
+            request_id="req-100kb",
+            data={"hidden": torch.arange(25_000, dtype=torch.float32)},
+        )
+        default_engine = CommEngine(
+            CommRouter(
+                stage_name="thinker",
+                gpu_id=None,
+                same_process_targets=set(),
+                gpu_stage_names=set(),
+                injected_relay=sender_relay,
+            )
+        )
+        wide_engine = CommEngine(
+            CommRouter(
+                stage_name="thinker",
+                gpu_id=None,
+                same_process_targets=set(),
+                gpu_stage_names=set(),
+                comm_config=build_comm_config(merged.stage_named("thinker")),
+                injected_relay=sender_relay,
+            )
+        )
+        try:
+            shm_ref = await default_engine.send_payload(
+                relay=sender_relay,
+                control_plane=control_plane,
+                request_id="req-100kb-default",
+                payload=medium_payload,
+                transport=TransportKind.SHM,
+                from_stage="thinker",
+                to_stage="talker",
+                target_endpoint="inproc://talker",
+            )
+            assert shm_ref.layout is DataLayout.PACKED_TENSORS
+            await stage_io.read_payload(receiver_relay, "req-100kb-default", shm_ref)
+            default_engine.ack_transfer(
+                DataAckMessage(
+                    request_id="req-100kb-default",
+                    from_stage="talker",
+                    to_stage="thinker",
+                    object_id=shm_ref.object_id,
+                )
+            )
+            await asyncio.sleep(0)
+
+            inline_ref = await wide_engine.send_payload(
+                relay=sender_relay,
+                control_plane=control_plane,
+                request_id="req-100kb-inline",
+                payload=medium_payload,
+                transport=TransportKind.SHM,
+                from_stage="thinker",
+                to_stage="talker",
+                target_endpoint="inproc://talker",
+            )
+            assert inline_ref.layout is DataLayout.INLINE_BYTES
+            assert wide_engine.pending == {}
+            restored = stage_io.deserialize_inline_host_payload(inline_ref)
+            assert torch.equal(restored.data["hidden"], medium_payload.data["hidden"])
+        finally:
+            await default_engine.close()
+            await wide_engine.close()
+            sender_relay.close()
+            receiver_relay.close()
+
+    asyncio.run(run())

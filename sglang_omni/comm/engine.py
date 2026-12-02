@@ -160,6 +160,9 @@ class CommEngine:
             float(cfg["ack_timeout_s"]) if "ack_timeout_s" in cfg else 30.0
         )
         self.inline_host_payload = bool(cfg.get("inline_host_payload", True))
+        self.inline_host_payload_max_bytes = (
+            int(cfg.get("inline_host_payload_max_kb", 64)) * 1024
+        )
         self.send_queue_size = queue_size
         self.send_queues: dict[str, asyncio.Queue[PayloadSendJob | StreamSendJob]] = {}
         self.send_workers: dict[str, asyncio.Task[None]] = {}
@@ -1040,6 +1043,7 @@ class CommEngine:
                     job.payload,
                     from_stage=job.from_stage,
                     to_stage=job.to_stage,
+                    max_bytes=self.inline_host_payload_max_bytes,
                 )
                 if job.transport is TransportKind.SHM
                 and isinstance(job.relay, ShmRelay)
