@@ -119,6 +119,23 @@ def draft_worker_class(draft_checkpoint_dir: str) -> type[DFlashWorkerV2]:
         return ReducedVocabularyDFlashWorker
 
 
+def dflash_speculative_reserve_tokens(
+    overrides: dict[str, object], draft_checkpoint_dir: str
+) -> int:
+    """Token slots SGLang reserves past a draft request's committed tokens: two verify widths."""
+    dflash_block_size = overrides.get("speculative_dflash_block_size")
+    num_draft_tokens = overrides.get("speculative_num_draft_tokens")
+    # note (wilsonzheng0327): SGLang verifies speculative_dflash_block_size tokens per step, else speculative_num_draft_tokens, else the draft's block size.
+    if dflash_block_size is not None:
+        draft_width = int(dflash_block_size)
+    elif num_draft_tokens is not None:
+        draft_width = int(num_draft_tokens)
+    else:
+        with open(os.path.join(draft_checkpoint_dir, "config.json")) as config_file:
+            draft_width = int(json.load(config_file)["dflash_config"]["block_size"])
+    return 2 * draft_width
+
+
 class ReducedVocabularyDFlashDraftModel(DFlashDraftModel):
     """DFlash backbone with its trained output head and target-token mapping."""
 

@@ -269,6 +269,7 @@
   "This feature is not available.": "这个功能不可用。",
   "This output device cannot be muted. Recording continues.": "这个输出设备不能静音，录音照常继续。",
   "Switched the microphone to %s. Recording continues.": "已切换到 %s，录音照常继续。",
+  "Only your mic is recorded. Use Meetings.": "录不到其他 App 的声音，请打开会议模式。",
   "This term is in the dictionary already.": "词典里已经有这个词条了。",
   "This version of Voxt cannot run the model yet.": "这个版本的 Voxt 还不能运行这个模型。",
   "Today": "今天",
@@ -454,9 +455,15 @@
   "Undo": "撤销",
   "Share": "分享",
   "Turn on": "打开",
+  "Start recording automatically": "自动开始记录",
+  "View meeting": "查看会议",
   "Export…": "导出…",
   "Next session": "下一个会话",
   "Sessions": "会话",
   "New session": "新会话",
-  "Insert": "插入"
+  "Insert": "插入",
+  "Live translation": "实时翻译",
+  "Custom %s (OpenAI-compatible)": "自定义 %s（OpenAI 兼容）",
+  "Move %s down": "下移 %s",
+  "Move %s up": "上移 %s"
 }
