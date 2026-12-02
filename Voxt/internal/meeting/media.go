@@ -40,9 +40,6 @@ type mediaCapture struct {
 // mediaLevelHz is how often capture.others reports its level.
 const mediaLevelHz = 10
 
-// sourceOthers names capture.others' jobs on the timeline.
-const sourceOthers Source = "others"
-
 // noteSystemLevel keeps the system track's level for zones. Both levels
 // are timed by when they arrive: the audio's own clock of an idle tap was
 // seen to run seconds ahead of the other's, and arrival is within 0.1 s.
@@ -71,9 +68,6 @@ func (m *Manager) startOthers(ctx context.Context) {
 	ctx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	m.media.job, m.media.audio, m.media.cancel, m.media.done = job, audio, cancel, done
-	if m.timeline != nil {
-		m.timeline.Begin(sourceOthers, job, m.timeline.Elapsed())
-	}
 	m.mu.Unlock()
 	go func() {
 		defer close(done)
