@@ -17,6 +17,7 @@ from benchmarks.tts_serving.stream_stress.config_parser import (
     StressConfig,
     arrival_offsets,
     parse_config,
+    redact_payload,
 )
 from benchmarks.tts_serving.stream_stress.responder import (
     ChunkRecord,
@@ -688,6 +689,32 @@ class TestCorpusLineOverrides:
         with pytest.raises(ValueError, match="'ref_text' without 'ref_audio'"):
             make_config(tmp_path, "--ref-audio", "/srv/run.wav", "--ref-text", "run")
 
+    def test_a_relative_reference_that_is_not_beside_the_corpus_is_rejected(
+        self, tmp_path: Path
+    ) -> None:
+        """It went out unchanged, and the server read it against its own working directory and answered 400 to every request of that line."""
+        (tmp_path / "corpus.jsonl").write_text(
+            json.dumps({"text": "hello", "ref_audio": "refs/typo.wav"}),
+            encoding="utf-8",
+        )
+        with pytest.raises(ValueError, match="'refs/typo.wav' is not a file"):
+            make_config(tmp_path)
+
+    def test_the_config_row_names_the_reference_format_and_hides_inline_audio(
+        self, tmp_path: Path
+    ) -> None:
+        (tmp_path / "prompt.wav").write_bytes(b"RIFF" + b"\0" * 256)
+        (tmp_path / "corpus.jsonl").write_text(
+            json.dumps({"text": "hello", "ref_audio": "prompt.wav", "ref_text": "hi"}),
+            encoding="utf-8",
+        )
+        config = make_config(tmp_path, "--ref-format", "references")
+
+        assert config.snapshot()["request"]["ref_format"] == "references"
+        assert redact_payload(config.payload_for(config.corpus[0]))["references"] == [
+            {"audio_path": "<redacted>", "text": "hi"}
+        ]
+
 
 class TestSavedAudio:
     def test_audio_is_kept_only_for_measured_requests_of_a_saving_run(
@@ -1110,6 +1137,28 @@ class TestScoreWer:
         )
         assert score_wer.main(["--audio-dir", str(tmp_path)]) == 2
         assert not (tmp_path / "wer_en").exists()
+
+    def test_a_request_sent_as_auto_is_scored_as_the_default_language(
+        self, tmp_path: Path
+    ) -> None:
+        """Auto is Qwen3-TTS's default language, and a run sent with it could not be scored at all."""
+        score_wer = pytest.importorskip(
+            "benchmarks.tts_serving.stream_stress.score_wer"
+        )
+        (tmp_path / "generated.json").write_text(
+            json.dumps(
+                [
+                    {
+                        "sample_id": "r",
+                        "language": "Auto",
+                        "wav_path": "r.wav",
+                        "is_success": True,
+                    }
+                ]
+            ),
+            encoding="utf-8",
+        )
+        assert list(score_wer.split_by_language(tmp_path, "zh")) == ["zh"]
 
 
 class TestExportSeedttsCorpus:

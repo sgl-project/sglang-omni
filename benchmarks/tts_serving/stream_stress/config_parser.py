@@ -12,7 +12,7 @@ import random
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
 DEFAULT_OUTPUT = "stress_results.jsonl"
@@ -141,6 +141,7 @@ class StressConfig:
                 "payload_template": redact_payload(self.payload_template),
                 "stream_format": self.stream_format,
                 "response_format": self.response_format,
+                "ref_format": self.ref_format,
             },
             "corpus": {
                 "text_jsonl": str(self.corpus_path),
@@ -199,6 +200,24 @@ def redact_payload(payload: dict[str, Any]) -> dict[str, Any]:
     for field_name in ("ref_audio", "ref_text"):
         if isinstance(cleaned.get(field_name), str) and len(cleaned[field_name]) > 128:
             cleaned[field_name] = "<redacted>"
+    if isinstance(cleaned.get("references"), list):
+        cleaned["references"] = [
+            (
+                {
+                    key: (
+                        "<redacted>"
+                        if isinstance(value, str) and len(value) > 128
+                        else value
+                    )
+                    for key, value in reference.items()
+                }
+                if isinstance(reference, dict)
+                else reference
+            )
+            for reference in cleaned["references"]
+        ]
+    else:
+        pass
     return cleaned
 
 
@@ -322,7 +341,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
             "jsonl corpus; every non-empty line must be an object with the text field. "
             "A line's language, ref_audio and ref_text override the request options "
             "for that prompt; a ref_audio that is a file on this host, relative to "
-            "the corpus, is sent inline"
+            "the corpus, is sent inline, and a relative one that is not a file "
+            "there is an error"
         ),
     )
     corpus.add_argument(
@@ -798,12 +818,24 @@ def load_corpus(
                 reference_audio = overrides.get("ref_audio", "")
                 reference_path = path.parent / reference_audio
                 # Note (Jiaxin Deng): an inline data URI is longer than a file name may be, and is_file raises on it.
-                if (
-                    reference_audio
+                is_path = (
+                    bool(reference_audio)
                     and not reference_audio.startswith("data:")
                     and "://" not in reference_audio
-                    and reference_path.is_file()
+                )
+                if (
+                    is_path
+                    and not reference_path.is_file()
+                    and not PurePosixPath(reference_audio).is_absolute()
+                    and not PureWindowsPath(reference_audio).is_absolute()
                 ):
+                    errors.append(
+                        f"{path}:{line_number} 'ref_audio' {reference_audio!r} is "
+                        "not a file relative to the corpus"
+                    )
+                else:
+                    pass
+                if is_path and reference_path.is_file():
                     if reference_path not in inline_audio_by_path:
                         encoded_audio = base64.b64encode(
                             reference_path.read_bytes()

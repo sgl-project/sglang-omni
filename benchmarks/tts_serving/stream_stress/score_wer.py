@@ -55,7 +55,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--lang",
         choices=("en", "zh"),
         default="en",
-        help="language of the requests whose corpus line and run set none",
+        help="language of the requests whose corpus line and run set none, or Auto",
     )
     parser.add_argument(
         "--model", default="tts", help="TTS model name recorded in the results"
@@ -89,6 +89,11 @@ def split_by_language(audio_dir: Path, default_language: str) -> dict[str, Path]
     entries_by_language: dict[str, list[dict[str, str | float | bool | None]]] = {}
     for entry in generated:
         language = str(entry.get("language") or default_language).lower()
+        if language == "auto":
+            # Note (Jiaxin Deng): Auto leaves the language to the model, so the request does not say which scorer its text needs.
+            language = default_language
+        else:
+            pass
         if language not in SCORED_LANGUAGES:
             raise ValueError(
                 f"request {entry['sample_id']} has language {language!r}; "
