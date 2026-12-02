@@ -4,12 +4,20 @@
 
 from __future__ import annotations
 
+import hashlib
+
 import numpy as np
 import torch
 import torch.nn.functional as F
+from huggingface_hub import hf_hub_download
 from torch import nn
 
-S3FD_URL = "https://www.adrianbulat.com/downloads/python-fan/s3fd-619a316812.pth"
+S3FD_REPO = "n0x1103/s3fd"
+S3FD_REVISION = "7cebac68bfcdf83590c457e8aac5e0ac4b6e3983"
+S3FD_FILE = "s3fd-619a316812.pth"
+# Note (Junnan Li): the mirror is a third party's; this is the SHA-256 of the file face-alignment releases at
+# adrianbulat.com/downloads/python-fan/s3fd-619a316812.pth.
+S3FD_SHA256 = "619a31681264d3f7f7fc7a16a42cbbe8b23f31a256f75a366e5a1bcd59b33543"
 SCORE_THRESHOLD = 0.5
 CANDIDATE_THRESHOLD = 0.05
 
@@ -110,10 +118,15 @@ class FaceDetector:
     def __init__(self, device: torch.device) -> None:
         self.device = device
         self.net = S3FD()
+        path = hf_hub_download(S3FD_REPO, S3FD_FILE, revision=S3FD_REVISION)
+        with open(path, "rb") as weights:
+            digest = hashlib.file_digest(weights, "sha256").hexdigest()
+        if digest != S3FD_SHA256:
+            raise ValueError(f"{path} is not the released S3FD checkpoint")
+        else:
+            pass
         self.net.load_state_dict(
-            torch.hub.load_state_dict_from_url(
-                S3FD_URL, map_location="cpu", check_hash=True, weights_only=True
-            )
+            torch.load(path, map_location="cpu", weights_only=True)
         )
         self.net.to(device).eval()
 
@@ -158,4 +171,4 @@ class FaceDetector:
         return tuple(int(v) for v in box.tolist())
 
 
-__all__ = ["FaceDetector", "S3FD", "S3FD_URL"]
+__all__ = ["FaceDetector", "S3FD", "S3FD_REPO"]
