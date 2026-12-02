@@ -4,13 +4,11 @@ export class ReplyMediaGate {
     this.isGating = false;
     this.waitMs = 0;
     this.replies = new Map();
-    this.clear();
   }
 
   clear() {
     for (const reply of this.replies.values()) clearTimeout(reply.timer);
     this.replies = new Map();
-    this.latestReply = null;
   }
 
   follow(ports, draws) {
@@ -21,7 +19,6 @@ export class ReplyMediaGate {
 
   open(responseId) {
     this.replies.set(responseId, { isHeld: this.isGating, timer: null, samples: [], isEnded: false });
-    this.latestReply = responseId;
   }
 
   // Note (Junnan Li): The wait runs on a timer because a hidden page gets no animation frames.
@@ -55,8 +52,7 @@ export class ReplyMediaGate {
     reply.samples = [];
     if (reply.isEnded) {
       this.replies.delete(responseId);
-      // Note (Junnan Li): A newer reply has opened the playback since, and flushing now would close it.
-      if (this.latestReply === responseId) this.post({ type: "flush", responseId });
+      this.post({ type: "flush", responseId });
     }
   }
 }

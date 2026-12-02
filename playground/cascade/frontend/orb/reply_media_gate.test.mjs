@@ -95,17 +95,18 @@ test("a hang-up or an interrupt drops the held audio, which never plays after it
   assert.deepEqual(posted, []);
 });
 
-test("an ended reply released after a newer reply opened does not close the newer one, and a shown reply is forgotten at its end", (t) => {
+test("an ended reply released after a newer reply opened still plays out, and a shown reply is forgotten at its end", (t) => {
   const { posted, mediaGate } = gate(t);
   mediaGate.open("resp_1");
   mediaGate.audio(new Float32Array(4), "resp_1");
   mediaGate.end("resp_1", "completed");
   mediaGate.open("resp_2");
+  assert.deepEqual(posted, []);
   mediaGate.shown("resp_1");
-  assert.deepEqual(posted, [["push", "resp_1"]]);
+  assert.deepEqual(posted, [["push", "resp_1"], ["flush", "resp_1"]]);
   mediaGate.shown("resp_2");
   mediaGate.audio(new Float32Array(4), "resp_2");
   mediaGate.end("resp_2", "completed");
-  assert.deepEqual(posted, [["push", "resp_1"], ["push", "resp_2"], ["flush", "resp_2"]]);
+  assert.deepEqual(posted, [["push", "resp_1"], ["flush", "resp_1"], ["push", "resp_2"], ["flush", "resp_2"]]);
   assert.equal(mediaGate.replies.size, 0);
 });
