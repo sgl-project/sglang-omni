@@ -45,6 +45,7 @@ from sglang_omni.models.minimax_music3.serial_offload import (
     SerialOffloadCoordinator,
     get_coordinator,
 )
+from sglang_omni.platforms import current_platform
 from sglang_omni.scheduling.generation_batch_policy import (
     build_generation_batch_overrides,
 )
@@ -60,9 +61,16 @@ from sglang_omni.scheduling.weight_cache import (
 @pytest.mark.parametrize("enable_serial_offload", [False, True])
 @pytest.mark.parametrize("disable_cuda_graph", [False, True])
 def test_offload_enforces_one_cfg_pair_and_preserves_graph_selection(
+    monkeypatch: pytest.MonkeyPatch,
     enable_serial_offload: bool,
     disable_cuda_graph: bool,
 ) -> None:
+    monkeypatch.setattr(
+        current_platform,
+        "supports_graph_replay_after_memory_remap",
+        lambda: True,
+        raising=False,
+    )
     builder = MiniMaxMusic3EngineBuilder(
         enable_serial_offload=enable_serial_offload, enable_async_decode=True
     )
@@ -101,6 +109,51 @@ def test_offload_enforces_one_cfg_pair_and_preserves_graph_selection(
         assert overrides["max_running_requests"] == 32
         assert overrides["enable_torch_compile"] is True
         assert overrides["disable_overlap_schedule"] is False
+
+
+def test_offload_keeps_decode_eager_where_graphs_cannot_replay_after_remap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        current_platform,
+        "supports_graph_replay_after_memory_remap",
+        lambda: False,
+        raising=False,
+    )
+    builder = MiniMaxMusic3EngineBuilder(
+        enable_serial_offload=True, enable_async_decode=True
+    )
+    overrides = build_generation_batch_overrides(
+        server_args_overrides={"disable_cuda_graph": False},
+        **builder.generation_defaults(dtype="bfloat16"),
+    )
+
+    builder.adjust_overrides(overrides)
+
+    assert overrides["disable_cuda_graph"] is True
+    assert overrides["enable_memory_saver"] is True
+
+
+def test_offload_refuses_a_breakable_acoustic_graph_that_cannot_replay_after_remap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(torch.backends.cudnn, "enabled", torch.backends.cudnn.enabled)
+    monkeypatch.setattr(
+        current_platform,
+        "supports_graph_replay_after_memory_remap",
+        lambda: False,
+        raising=False,
+    )
+
+    with pytest.raises(ValueError, match="cannot be combined with serial offload"):
+        MiniMaxMusic3AcousticDecoder(
+            "unresolved",
+            device="cpu",
+            dtype="bfloat16",
+            fp32_flex_attention=None,
+            breakable_cuda_graph=True,
+            serial_offload=True,
+        )
 
 
 def registered_coordinator() -> SerialOffloadCoordinator:
