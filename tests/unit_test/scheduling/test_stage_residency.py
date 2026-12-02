@@ -14,6 +14,14 @@ from unittest.mock import Mock
 import pytest
 import torch
 
+try:
+    from torch_memory_saver.testing_utils import get_and_print_gpu_memory
+except ModuleNotFoundError as failure:
+    if failure.name not in ("torch_memory_saver", "torch_memory_saver.testing_utils"):
+        raise
+    else:
+        get_and_print_gpu_memory = None
+
 from sglang_omni.scheduling import stage_residency
 from sglang_omni.scheduling.stage_residency import (
     StageResidency,
@@ -25,7 +33,9 @@ from sglang_omni.scheduling.stage_residency import (
 from sglang_omni.scheduling.weight_cache import StagingRing, writable_cache_directory
 
 REQUIRES_XPU_MEMORY_SAVER = pytest.mark.skipif(
-    not torch.xpu.is_available() or torch_memory_saver is None,
+    not torch.xpu.is_available()
+    or torch_memory_saver is None
+    or get_and_print_gpu_memory is None,
     reason="Intel XPU and torch_memory_saver are required",
 )
 
@@ -145,6 +155,7 @@ def run_in_fresh_process(function_name: str, *arguments: str) -> None:
 
 
 def run_xpu_offload_cycles(cache_dir: str, source: Literal["ram", "mmap"]) -> None:
+    """Reads the saver's committed pages: mem_get_info misses unmapped pages on some drivers."""
     device = torch.device("xpu", torch.xpu.current_device())
     require_offload_memory_saver(device, "test")
     tag = f"test_xpu_{source}"
@@ -174,10 +185,10 @@ def run_xpu_offload_cycles(cache_dir: str, source: Literal["ram", "mmap"]) -> No
     expected_output = output.clone()
     for _ in range(3):
         torch.xpu.synchronize()
-        free_before, _ = torch.xpu.mem_get_info(device)
+        used_before = get_and_print_gpu_memory("before sleep", device.index)
         residency.sleep()
-        free_after, _ = torch.xpu.mem_get_info(device)
-        assert free_after - free_before >= model.weight.nbytes
+        used_after = get_and_print_gpu_memory("after sleep", device.index)
+        assert used_before - used_after >= model.weight.nbytes
         assert model.weight.data_ptr() == address
         residency.wake()
         assert torch.equal(model.weight, expected)
