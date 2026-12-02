@@ -380,7 +380,6 @@ function sessionListeners() {
       setButtons();
       // A cancelled reply stops now; a completed one plays out what is buffered.
       if (playbackNode && !open) playbackNode.port.postMessage({ type: status === "cancelled" ? "cancel" : "flush", responseId: id });
-      // An interrupted reply's motion stops where it was cut: its frames not yet shown go and the figure keeps its last pose.
       if (!open && status === "cancelled") motionView.drop(id);
       renderTranscript();
     },

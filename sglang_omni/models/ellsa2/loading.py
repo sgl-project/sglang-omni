@@ -1,6 +1,4 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Load the ELLSA 2 generator, its motion tokenizers and the style clip, from the Hub or local copies."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -30,19 +28,16 @@ from sglang_omni.models.ellsa2.rvq import RVQVAE, FlameTokenizer
 
 GENERATOR_DIR = "standalone_generator"
 TOKENIZER_DIR = "tokenizers"
-# Feature widths of the tokenizers' normalized 6D rotations: 13 upper-body joints, 2 × 15 hand joints.
 UPPER_FEATURES = 78
 HAND_FEATURES = 180
 BACKBONE_PREFIX = "base_llm.model."
-# Tied to the backbone's token embeddings; the generator reads hidden states, never text logits.
+# Note (Junnan Li): Tied to the token embeddings and never read: the generator decodes motion from hidden states.
 TEXT_HEAD = "base_llm.lm_head.weight"
 BACKBONE_ATTENTION = "sdpa"
 
 
 @dataclass(kw_only=True)
 class MotionModels:
-    """What every Session of the stage shares: the generator, the tokenizers, the style's codes and the filterbank."""
-
     generator: Ellsa2Generator
     prompt: PromptTokens
     tokenizers: Tokenizers
@@ -52,12 +47,10 @@ class MotionModels:
     device: torch.device
 
     def new_decoder(self) -> MotionDecoder:
-        """The decoding state of one Session."""
         return MotionDecoder(self.tokenizers, self.normalization)
 
 
 def fetch(location: str, patterns: list[str], repo_type: str | None = None) -> Path:
-    """A local directory as is, else the files of the Hub repository that match patterns."""
     path = Path(location)
     if path.is_dir():
         return path
@@ -73,7 +66,7 @@ def load_generator(
     encoder_attn_implementation: str,
     cudnn_attention: bool = False,
 ) -> tuple[Ellsa2Generator, Qwen2Config]:
-    # Note (Junnan Li): The checkpoint's config asks for flash-attention, but the reference's transformers builds the Qwen2 backbone from it with SDPA; the checkpoint's codes come from SDPA there and flash-attention in the audio encoder.
+    # Note (Junnan Li): The checkpoint's config asks for flash-attention, but the reference's transformers builds the backbone with SDPA, which is what produced the checkpoint's codes.
     config = Qwen2Config.from_pretrained(
         directory, attn_implementation=BACKBONE_ATTENTION
     )

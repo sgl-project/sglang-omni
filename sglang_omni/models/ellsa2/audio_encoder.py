@@ -1,6 +1,4 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The causal audio encoder of the ELLSA 2 generator: convolutional subsampling, then a causal stack of Llama layers."""
-
 from __future__ import annotations
 
 import torch
@@ -14,14 +12,12 @@ from transformers.models.llama.modeling_llama import (
 
 from sglang_omni.models.ellsa2.fbank import NUM_MEL_BINS
 
-# The checkpoint's encoder: a 3x3 convolution, then one with stride 2 halving the frames, 128 channels each; 22 layers, 1280 wide, 16 heads, a GELU MLP four times as wide.
 ENCODER_WIDTH = 1280
 ENCODER_LAYERS = 22
 ENCODER_HEADS = 16
 SUBSAMPLING_CHANNELS = 128
 SUBSAMPLING_KERNEL = 3
 SUBSAMPLING_STRIDE = 2
-# Positions the encoder's rotary table covers: 2048 frames after subsampling, about 41 s of audio, beyond the 12 s history.
 MAX_POSITIONS = 2048
 FLASH_ATTENTION = "flash_attention_2"
 
@@ -41,8 +37,6 @@ def encoder_config(attn_implementation: str) -> LlamaConfig:
 
 
 class Subsampling(nn.Module):
-    """[batch, frames, NUM_MEL_BINS] → [batch, (frames - 1) // 2, width]."""
-
     def __init__(self, width: int) -> None:
         super().__init__()
         self.conv = nn.Sequential(
@@ -87,7 +81,7 @@ class CausalLlamaStack(nn.Module):
     def forward(self, hidden: torch.Tensor) -> torch.Tensor:
         position_ids = torch.arange(hidden.shape[1], device=hidden.device).unsqueeze(0)
         position_embeddings = self.rotary_emb(hidden, position_ids)
-        # Note (Junnan Li): The reference hands flash-attention a padding mask, which runs its varlen kernel; that kernel rounds differently from the dense one, and other backends read a 2-D mask as non-causal.
+        # Note (Junnan Li): The all-ones padding mask sends flash-attention down the reference's varlen kernel, which rounds differently from the dense one; other backends would read a 2-D mask as non-causal.
         padding_mask = (
             torch.ones(hidden.shape[:2], dtype=torch.bool, device=hidden.device)
             if self.takes_padding_mask
@@ -104,8 +98,6 @@ class CausalLlamaStack(nn.Module):
 
 
 class CausalAudioEncoder(nn.Module):
-    """Log-mel features [batch, frames, NUM_MEL_BINS] → [batch, (frames - 1) // 2, hidden], each output reading only earlier frames."""
-
     def __init__(self, config: LlamaConfig) -> None:
         super().__init__()
         self.encoder_embed = Subsampling(config.hidden_size)

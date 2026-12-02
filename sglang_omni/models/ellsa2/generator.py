@@ -1,12 +1,4 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The ELLSA 2 Standalone generator: one 0.8 s block of motion codes from the retained audio and motion history.
-
-Each block re-encodes the whole retained history of both audio streams and
-runs every one of its six steps as a full forward pass without a KV cache,
-under the same bf16 autocast scopes as the reference, so a block's codes
-equal the reference's for the same inputs.
-"""
-
 from __future__ import annotations
 
 from contextlib import AbstractContextManager, nullcontext
@@ -22,22 +14,18 @@ from transformers import LlamaConfig, Qwen2Config, Qwen2Model
 from sglang_omni.models.ellsa2.audio_encoder import CausalAudioEncoder
 from sglang_omni.models.ellsa2.rvq import CODEBOOK_SIZE
 
-# The release's block: 0.8 s of 16 kHz audio per stream, read as ten embeddings, and six motion steps of 18 codes (six upper body, six hands, four expression, two mouth) out of 2048 each.
 BLOCK_SAMPLES = 12800
 AUDIO_EMBEDDINGS_PER_BLOCK = 10
 BLOCK_STEPS = 6
 NUM_CODEBOOKS = 18
-# The connector joins four encoder frames into one backbone embedding.
 CONNECTOR_FRAMES = 4
 CONNECTOR_WIDTH = 4096
-# The release's per-codebook weights on the summed motion embeddings: six upper-body, six hand, four expression, two mouth codebooks.
 MOTION_EMBED_WEIGHTS = (
     (1.0, 0.5, 0.25, 0.1, 0.05, 0.025)
     + (1.0, 0.5, 0.25, 0.1, 0.05, 0.025)
     + (1.0, 0.5, 0.25, 0.1)
     + (1.0, 0.5)
 )
-# --max-history-sec 12 and --reset-history-chunks 3: at most 15 blocks, the current one included; past that, the last 3 completed blocks stay.
 MAX_HISTORY_BLOCKS = 15
 RETAINED_BLOCKS = 3
 PROMPT_HEAD = (
@@ -53,8 +41,6 @@ AUDIO_END = "<|vision_end|>"
 
 @dataclass(frozen=True, kw_only=True)
 class PromptTokens:
-    """Token ids of the prompt's text head and of the markers around each audio block."""
-
     head: torch.Tensor
     audio_start: int
     audio_end: int
@@ -62,15 +48,12 @@ class PromptTokens:
 
 @dataclass(kw_only=True)
 class HistoryBlock:
-    """One retained block: both streams' float32 16 kHz audio and, once generated, its codes [BLOCK_STEPS, NUM_CODEBOOKS]."""
-
     target_audio: np.ndarray
     partner_audio: np.ndarray
     codes: torch.Tensor | None = None
 
 
 def retained_history(history: list[HistoryBlock]) -> list[HistoryBlock]:
-    """The completed blocks a new block is generated after: all of them, or the last RETAINED_BLOCKS once one more would exceed MAX_HISTORY_BLOCKS."""
     if len(history) + 1 > MAX_HISTORY_BLOCKS:
         return history[-RETAINED_BLOCKS:]
     else:
@@ -78,8 +61,6 @@ def retained_history(history: list[HistoryBlock]) -> list[HistoryBlock]:
 
 
 class Ellsa2Generator(nn.Module):
-    """Qwen2 backbone, causal audio encoder, connector and the 18 motion codebooks' embeddings and heads, named as in the checkpoint."""
-
     def __init__(
         self,
         backbone_config: Qwen2Config,
@@ -109,11 +90,7 @@ class Ellsa2Generator(nn.Module):
         )
 
     def restore_rope_precision(self) -> None:
-        """Recompute the backbone's rotary frequencies in float32 on its device after a cast to bf16.
-
-        The checkpoint was trained with float32 Qwen2 frequencies; the audio
-        encoder's frequencies stay as the cast left them, as in the reference.
-        """
+        # Note (Junnan Li): The checkpoint was trained with float32 backbone rotary frequencies, while the audio encoder's stay as the bf16 cast left them, as in the reference.
         config = self.backbone.config
         head_dim = config.hidden_size // config.num_attention_heads
         device = self.backbone.rotary_emb.inv_freq.device
@@ -134,6 +111,7 @@ class Ellsa2Generator(nn.Module):
         )
 
     def attention_backends(self) -> AbstractContextManager[None]:
+        # Note (Junnan Li): Leaving cuDNN out is faster and repeats across processes; torch's own choice, cuDNN included, is what matches the reference bit for bit.
         if self.cudnn_attention:
             return nullcontext()
         else:
@@ -146,7 +124,6 @@ class Ellsa2Generator(nn.Module):
             )
 
     def encode_audio(self, features: torch.Tensor) -> torch.Tensor:
-        """Log-mel features [1, frames, bins] → [1, ceil(((frames - 1) // 2) / CONNECTOR_FRAMES), hidden]."""
         with self.autocast():
             hidden = self.ln_audio(self.audio_encoder(features))
             hidden = F.pad(hidden, (0, 0, 0, -hidden.shape[1] % CONNECTOR_FRAMES))
@@ -155,7 +132,6 @@ class Ellsa2Generator(nn.Module):
             )
 
     def motion_embeddings(self, codes: torch.Tensor) -> torch.Tensor:
-        """Codes [1, steps, NUM_CODEBOOKS] → the weighted sum of their codebook embeddings [1, steps, hidden]; a negative code adds nothing."""
         levels = []
         for level, embedding in enumerate(self.motion_embeds):
             level_codes = codes[:, :, level]
@@ -175,7 +151,6 @@ class Ellsa2Generator(nn.Module):
         style_steps: int,
         num_blocks: int,
     ) -> torch.Tensor:
-        """The prompt head, the style's motion, then per block both streams' audio and, for completed blocks, their motion: [1, length, hidden]."""
         markers = self.backbone.embed_tokens(
             torch.tensor(
                 [prompt.audio_start, prompt.audio_end], device=known_codes.device
@@ -213,8 +188,6 @@ class Ellsa2Generator(nn.Module):
         style_steps: int,
         num_blocks: int,
     ) -> torch.Tensor:
-        """Greedy codes [BLOCK_STEPS, NUM_CODEBOOKS] of the last of num_blocks blocks, from both streams' features over all of them and the codes known before it (style, then completed blocks)."""
-        # Note (Junnan Li): Without cudnn_attention the backbone's SDPA leaves cuDNN out: a block takes about 96 ms instead of 105 ms on an H100, so one GPU serves 8 Sessions, and the codes repeat across processes. With it SDPA keeps torch's own choice, cuDNN included, as the reference does, which matches the reference's codes bit for bit under its libraries.
         embeds = self.block_inputs(
             prompt,
             self.encode_audio(target_features),
@@ -229,6 +202,7 @@ class Ellsa2Generator(nn.Module):
         steps = []
         for _ in range(BLOCK_STEPS):
             with self.autocast(), self.attention_backends():
+                # Note (Junnan Li): Every step reruns the whole sequence without a KV cache, as the reference does, so the codes equal the reference's.
                 hidden = self.backbone(
                     inputs_embeds=embeds,
                     attention_mask=attention_mask,
