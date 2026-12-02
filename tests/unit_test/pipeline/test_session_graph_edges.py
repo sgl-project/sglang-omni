@@ -861,21 +861,32 @@ async def test_batch_stops_at_an_ordered_control(tmp_path: Path) -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("limits", "stall_reader"),
+    ("limits", "should_batch_appends", "stall_reader"),
     [
-        pytest.param(SessionLimits(max_output_chunks=2), False, id="receipt-count"),
-        pytest.param(SessionLimits(max_output_bytes=256), False, id="receipt-bytes"),
+        pytest.param(
+            SessionLimits(max_output_chunks=2), True, False, id="receipt-count"
+        ),
+        pytest.param(
+            SessionLimits(max_output_bytes=256), True, False, id="receipt-bytes"
+        ),
         pytest.param(
             SessionLimits(max_output_chunks=2, operation_timeout_s=1),
             True,
+            True,
             id="stalled-reader",
+        ),
+        pytest.param(
+            SessionLimits(max_output_chunks=2), False, True, id="batching-disabled"
         ),
     ],
 )
-async def test_batched_receipts_respect_the_readers_output_budget(
-    tmp_path: Path, limits: SessionLimits, stall_reader: bool
+async def test_receipts_respect_the_readers_output_budget(
+    tmp_path: Path,
+    limits: SessionLimits,
+    should_batch_appends: bool,
+    stall_reader: bool,
 ) -> None:
-    """A burst of input_done receipts closed a session while its reader was waiting."""
+    """Batched receipts can wait for room. Single receipts fail on overflow."""
     async with pipeline(tmp_path, names=["reader"]) as (coordinator, events, _):
         identity = await coordinator.open_route(
             OmniRequest(None, {"emit_every": 99}),
@@ -883,7 +894,7 @@ async def test_batched_receipts_respect_the_readers_output_budget(
             limits=limits,
             session_id="reader",
             is_node=True,
-            should_batch_appends=True,
+            should_batch_appends=should_batch_appends,
         )
         session = coordinator.get_session(identity)
         outputs = coordinator.session_outputs(identity)

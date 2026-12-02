@@ -663,7 +663,11 @@ class CoordinatorSessions:
                         kind="input_done",
                     )
                 except SessionOutputBudgetError:
-                    if not session.has_output_consumer or not session.output_bytes:
+                    if (
+                        len(inputs) == 1
+                        or not session.has_output_consumer
+                        or not session.output_bytes
+                    ):
                         raise
                     else:
                         pass
