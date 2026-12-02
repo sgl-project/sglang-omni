@@ -355,22 +355,25 @@ def test_an_interrupt_takes_back_the_chunks_rendered_ahead_and_the_next_reply_st
     assert renderer.first_frames[-1] == renderer.first_frames[2] == 10
 
 
-def test_a_chunk_the_renderer_fails_holds_the_picture_and_the_next_renders_from_the_same_frame(
-    video,
-):
-    renderer, session, _ = video
-    renderer.error = RuntimeError("out of memory")
-    session.user(0)
-    session.speech(500, turn=1)
-    session.wait_outputs(10)
-    assert [chunk.payload for chunk in session.outputs[:10]] == [IDLE] + [b""] * 9
-    session.turn_done(1)
-    session.user(200)
-    session.wait_for(
-        lambda: any(chunk.payload.startswith(b"w") for chunk in session.outputs)
-    )
-    assert renderer.first_frames[:2] == [0, 0]
-    assert session.errors == []
+def test_a_chunk_the_renderer_fails_fails_its_session_alone_and_the_renderer_serves_on():
+    renderer = ScriptedRenderer()
+    hooks = video_hooks(renderer)
+    failed = Session(hooks, "failed")
+    try:
+        renderer.error = RuntimeError("out of memory")
+        failed.user(0)
+        failed.speech(500, turn=1)
+        failed.wait_for(lambda: failed.errors)
+        assert isinstance(failed.errors[0], RuntimeError)
+        assert [chunk.payload for chunk in failed.outputs] == [IDLE] + [b""] * 4
+        other = Session(hooks, "other")
+        other.user(0)
+        other.speech(500, turn=1)
+        other.wait_outputs(10)
+        assert other.outputs[5].payload == b"w2:0"
+        assert other.errors == []
+    finally:
+        stop(hooks, renderer)
 
 
 def test_a_session_whose_output_fails_fails_alone_and_the_renderer_serves_on():

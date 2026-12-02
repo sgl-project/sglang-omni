@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
-import logging
 import math
 import threading
 import time
@@ -29,8 +28,6 @@ from sglang_omni.proto.streams import (
     control_type,
 )
 from sglang_omni.scheduling.session import ChunkEmitter, SessionContext, SessionHooks
-
-logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -436,11 +433,6 @@ class SpeechVideoHooks(SessionHooks):
         while (work := self.take_work()) is not None:
             try:
                 jpegs = self.renderer.render(work.frame, work.speech)
-            except Exception:
-                # Note (Junnan Li): A failed chunk holds the last picture and the next renders from the same frame, so the Session's voice goes on.
-                logger.exception("speech_video holds the picture of a chunk")
-                jpegs = None
-            try:
                 with self.lock:
                     if self.is_open(work):
                         for index, turn in enumerate(work.turns):
@@ -448,20 +440,18 @@ class SpeechVideoHooks(SessionHooks):
                                 work.session,
                                 work.start + index * self.frame_samples,
                                 turn,
-                                b"" if jpegs is None else jpegs[index],
+                                jpegs[index],
                             )
                     else:
                         pass
-                    if jpegs is not None:
-                        work.session.frame = work.frame + self.geometry.chunk_frames
-                    else:
-                        pass
+                    work.session.frame = work.frame + self.geometry.chunk_frames
                     work.session.is_rendering = False
                     if self.is_open(work):
                         self.advance(work.session)
                     else:
                         pass
                     self.wake.notify_all()
+            # Note (Junnan Li): One thread renders every Session, so an error fails the Session of its chunk and the thread serves the others.
             except Exception as error:
                 self.fail_session(work, error)
 
