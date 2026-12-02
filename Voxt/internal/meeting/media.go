@@ -43,11 +43,13 @@ const mediaLevelHz = 10
 // sourceOthers names capture.others' jobs on the timeline.
 const sourceOthers Source = "others"
 
-// noteSystemLevel keeps the system track's level for zones, at its time
-// in the meeting. Under mu.
+// noteSystemLevel keeps the system track's level for zones. Both levels
+// are timed by when they arrive: the audio's own clock of an idle tap was
+// seen to run seconds ahead of the other's, and arrival is within 0.1 s.
+// Under mu.
 func (m *Manager) noteSystemLevel(l *proto.LevelParams) {
 	if m.media.app != "" && m.timeline != nil {
-		m.media.system = append(m.media.system, levelPoint{m.timeline.AtSeconds(SourceSystem, l.Job, l.Seconds), l.RMS})
+		m.media.system = append(m.media.system, levelPoint{m.timeline.Elapsed(), l.RMS})
 	}
 }
 
@@ -81,7 +83,7 @@ func (m *Manager) startOthers(ctx context.Context) {
 			}
 			m.mu.Lock()
 			if m.media.job == job && m.timeline != nil {
-				m.media.others = append(m.media.others, levelPoint{m.timeline.AtSeconds(sourceOthers, job, ev.Level.Seconds), ev.Level.RMS})
+				m.media.others = append(m.media.others, levelPoint{m.timeline.Elapsed(), ev.Level.RMS})
 			}
 			m.mu.Unlock()
 		})
