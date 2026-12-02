@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Triton kernels of the Zonos3 sampler tail: the code draw per (request, codebook) row and the frame embedding sum."""
+"""Sampler tail: the code draw per (request, codebook) row — a triton kernel on CUDA, its torch twin elsewhere — and the frame embedding sum."""
 
 from __future__ import annotations
 
@@ -7,6 +7,8 @@ import torch
 import triton
 import triton.language as tl
 from triton.language.extra import libdevice
+
+from sglang_omni.platforms import current_platform
 
 # Candidates a row keeps before top-k and top-p cut it: the power of two at or above the largest top-k it serves, at least this many.
 MIN_CANDIDATE_COUNT = 128
@@ -16,6 +18,48 @@ EMBEDDING_BLOCK = 256
 NO_CODE = -1
 # The smallest normal float32; libdevice tanh flushes a subnormal input to zero, where torch's tanh returns it.
 SMALLEST_NORMAL_FLOAT32 = tl.constexpr(2.0**-126)
+
+
+_STATIC_CACHE: dict[tuple, torch.Tensor] = {}
+
+
+def _cached(key, factory):  # noqa: leading-underscore
+    tensor = _STATIC_CACHE.get(key)
+    if tensor is None:
+        tensor = factory()
+        _STATIC_CACHE[key] = tensor
+    else:
+        pass
+    return tensor
+
+
+def _pad_bias(device, vocabulary_size, pad_id):  # noqa: leading-underscore
+    """0 except -inf at the pad id: one add masks the pad code where an index_put_ costs an AiCpu task per step."""
+
+    def build():
+        bias = torch.zeros(vocabulary_size, dtype=torch.float32, device=device)
+        bias[pad_id] = float("-inf")
+        return bias
+
+    return _cached(("pad", device, vocabulary_size, pad_id), build)
+
+
+def _rank_row(device, keep):  # noqa: leading-underscore
+    return _cached(
+        ("rank", device, keep),
+        lambda: torch.arange(keep, device=device).view(1, 1, keep),
+    )
+
+
+def _negative_inf_row(device, keep):  # noqa: leading-underscore
+    return _cached(
+        ("negative_inf", device, keep),
+        lambda: torch.full((keep,), float("-inf"), device=device),
+    )
+
+
+def zero_scalar(device):
+    return _cached(("zero", device), lambda: torch.zeros((1,), device=device))
 
 
 @triton.jit
@@ -239,6 +283,56 @@ def sample_code_rows(
 
     Per-slot state, indexed by slots [requests]: knobs [3, slots] holds temperature, top-p and repetition penalty, top_k [slots] the top-k, seeds [slots] the Philox seed, steps [slots] the generated row count, windows [slots, penalized codebooks, window rows] the latest codes of the leading codebooks as a ring (NO_CODE where none), and window_counts [slots, penalized codebooks, codebook size] int32 how often the ring holds each code; the draw advances both.
     """
+    # note: triton-ascend has neither tl.topk nor tl.sort nor libdevice.tanh, so there the ranked block runs as an argmax-loop kernel that draws exactly what the torch fallback draws.
+    if not current_platform.is_npu():
+        return sample_code_rows_triton(
+            logits,
+            slots,
+            knobs,
+            top_k,
+            seeds,
+            steps,
+            windows,
+            window_counts,
+            max_top_k=max_top_k,
+            pad_id=pad_id,
+            codebook_size=codebook_size,
+            softcap=softcap,
+        )
+    else:
+        pass
+    return sample_code_rows_torch(
+        logits,
+        slots,
+        knobs,
+        top_k,
+        seeds,
+        steps,
+        windows,
+        window_counts,
+        max_top_k=max_top_k,
+        pad_id=pad_id,
+        codebook_size=codebook_size,
+        softcap=softcap,
+    )
+
+
+def sample_code_rows_triton(
+    logits: torch.Tensor,
+    slots: torch.Tensor,
+    knobs: torch.Tensor,
+    top_k: torch.Tensor,
+    seeds: torch.Tensor,
+    steps: torch.Tensor,
+    windows: torch.Tensor,
+    window_counts: torch.Tensor,
+    *,
+    max_top_k: int,
+    pad_id: int,
+    codebook_size: int,
+    softcap: float,
+) -> torch.Tensor:
+    """Ranked-block draw: every row keeps the leading candidates, then top-k, top-p and an exponential race pick one."""
     request_count, codebook_count, vocabulary_size = logits.shape
     candidate_count = max(MIN_CANDIDATE_COUNT, triton.next_power_of_2(max_top_k))
     vocabulary_block = triton.next_power_of_2(vocabulary_size)
@@ -278,6 +372,157 @@ def sample_code_rows(
         CANDIDATES=candidate_count,
         num_warps=SAMPLE_WARPS,
     )
+    return codes
+
+
+def sample_code_rows_torch(
+    logits: torch.Tensor,
+    slots: torch.Tensor,
+    knobs: torch.Tensor,
+    top_k: torch.Tensor,
+    seeds: torch.Tensor,
+    steps: torch.Tensor,
+    windows: torch.Tensor,
+    window_counts: torch.Tensor,
+    *,
+    max_top_k: int,
+    pad_id: int,
+    codebook_size: int,
+    softcap: float,
+) -> torch.Tensor:
+    """The ranked block of the kernel without triton: top-k, top-p and the same exponential race over per-row noise.
+
+    The noise is an integer hash of (seed, step, codebook, rank) instead of the slot's Philox stream, so a run stays reproducible per seed but does not replay CUDA's draws. Masks and index rows are cached per device: each one replaces an index_put_ or an arange the NPU would dispatch per step.
+    """
+    request_count, codebook_count, vocabulary_size = logits.shape
+    device = logits.device
+    if request_count == 0:
+        return torch.empty((0, codebook_count), dtype=torch.int64, device=device)
+    else:
+        pass
+    candidate_count = max(MIN_CANDIDATE_COUNT, triton.next_power_of_2(max_top_k))
+    slot_ids = slots[:request_count].to(torch.int64)
+    row_knobs = knobs.index_select(1, slot_ids)
+    temperature = row_knobs[0].to(torch.float32)
+    top_p = row_knobs[1].to(torch.float32)
+    repetition_penalty = row_knobs[2].to(torch.float32).view(request_count, 1, 1)
+    row_top_k = (
+        top_k.index_select(0, slot_ids).to(torch.int64).view(request_count, 1, 1)
+    )
+    seed = seeds.index_select(0, slot_ids).to(torch.int64)
+    step = steps.index_select(0, slot_ids).to(torch.int64)
+
+    scores = logits.to(torch.float32) * (1.0 / softcap)
+    scores = softcap * torch.tanh(scores)
+    if 0 <= pad_id < vocabulary_size:
+        scores.add_(_pad_bias(device, vocabulary_size, pad_id))
+    else:
+        pass
+    penalized_codebooks = min(windows.shape[1], codebook_count)
+    counts_width = window_counts.shape[-1]
+    if penalized_codebooks and counts_width:
+        counts = window_counts.index_select(0, slot_ids)[:, :penalized_codebooks]
+        head = scores[:, :penalized_codebooks, :counts_width]
+        penalized = torch.where(
+            head > 0, head / repetition_penalty, head * repetition_penalty
+        )
+        scores[:, :penalized_codebooks, :counts_width] = torch.where(
+            counts > 0, penalized, head
+        )
+    else:
+        pass
+
+    # Temperature 0 keeps the best candidate: the draw below is then forced to rank 0.
+    is_sampling = (temperature > 0).view(request_count, 1, 1)
+    scores = scores / torch.where(
+        is_sampling, temperature.view(request_count, 1, 1), 1.0
+    )
+
+    keep = min(candidate_count, vocabulary_size)
+    candidate_values, candidate_codes = torch.topk(scores, keep, dim=-1)
+    candidate_values = torch.where(
+        _rank_row(device, keep) < row_top_k,
+        candidate_values,
+        _negative_inf_row(device, keep),
+    )
+    probabilities = torch.softmax(candidate_values, dim=-1)
+    mass_before = torch.cumsum(probabilities, dim=-1) - probabilities
+    probabilities = torch.where(
+        mass_before > top_p.view(request_count, 1, 1),
+        zero_scalar(device),
+        probabilities,
+    )
+    # The rank stride is the vocabulary block, so a slot's stream does not depend on the batch's candidate count.
+    vocabulary_block = triton.next_power_of_2(vocabulary_size)
+    stream = (
+        step.view(request_count, 1) * codebook_count
+        + torch.arange(codebook_count, device=device, dtype=torch.int64).view(1, -1)
+    ) * vocabulary_block
+    mixed = (
+        (torch.arange(keep, device=device, dtype=torch.int64) + 1).view(1, 1, keep)
+        * 0x9E3779B1
+        + seed.view(request_count, 1, 1) * 0x85EBCA6B
+        + stream.view(request_count, codebook_count, 1) * 0x27D4EB2F
+    )
+    mixed = mixed ^ (mixed >> 16)
+    mixed = mixed * 0x85EBCA6B
+    mixed = mixed ^ (mixed >> 13)
+    uniform = (mixed & 0xFFFFFF).to(torch.float32) * (1.0 / 16777216.0)
+    noise = -torch.log1p(-uniform)
+    scored = torch.where(
+        probabilities > 0,
+        probabilities / noise,
+        torch.full_like(probabilities, -1.0),
+    )
+    choice = scored.argmax(dim=-1)
+    choice = torch.where(
+        is_sampling.view(request_count, 1), choice, torch.zeros_like(choice)
+    )
+    codes = torch.gather(candidate_codes, -1, choice.unsqueeze(-1)).squeeze(-1)
+    if penalized_codebooks:
+        # The drawn code replaces the ring's oldest row and the per-code counts follow it; flat indices keep the ring on a scatter_ instead of an advanced-index put.
+        ring_rows = windows.shape[2]
+        ring_pos = (step % ring_rows).view(-1, 1)
+        codebook_ids = torch.arange(
+            penalized_codebooks, device=device, dtype=torch.int64
+        ).view(1, -1)
+        flat_ring = (
+            (slot_ids.view(-1, 1) * penalized_codebooks + codebook_ids) * ring_rows
+            + ring_pos
+        ).reshape(-1)
+        flat_windows = windows.view(-1)
+        evicted = flat_windows.index_select(0, flat_ring).view(-1, penalized_codebooks)
+        drawn = codes[:, :penalized_codebooks]
+        entered = torch.where(
+            drawn < codebook_size, drawn, torch.full_like(drawn, NO_CODE)
+        )
+        if counts_width:
+            state_rows = (
+                slot_ids.view(-1, 1) * penalized_codebooks + codebook_ids
+            ).reshape(-1)
+            delta = torch.zeros(
+                (state_rows.numel(), counts_width), dtype=torch.int32, device=device
+            )
+            evicted_flat = evicted.reshape(-1)
+            entered_flat = entered.reshape(-1)
+            delta.scatter_add_(
+                1,
+                evicted_flat.clamp(min=0).view(-1, 1),
+                torch.where(evicted_flat >= 0, -1, 0).to(torch.int32).view(-1, 1),
+            )
+            delta.scatter_add_(
+                1,
+                entered_flat.clamp(min=0, max=counts_width - 1).view(-1, 1),
+                torch.where((entered_flat >= 0) & (entered_flat < counts_width), 1, 0)
+                .to(torch.int32)
+                .view(-1, 1),
+            )
+            window_counts.reshape(-1, counts_width).index_add_(0, state_rows, delta)
+        else:
+            pass
+        flat_windows.scatter_(0, flat_ring, entered.reshape(-1))
+    else:
+        pass
     return codes
 
 
