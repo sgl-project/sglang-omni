@@ -841,12 +841,14 @@ def test_decode_graph_requires_per_stream_queue(
 
 
 @pytest.mark.parametrize(
-    ("requested", "with_draft", "expected"),
+    ("requested", "with_draft", "platform", "expected"),
     [
-        (None, False, True),
-        (None, True, True),
-        (False, True, False),
-        (False, False, False),
+        (None, False, "cuda", True),
+        (None, True, "cuda", True),
+        (False, True, "cuda", False),
+        (False, False, "cuda", False),
+        (True, True, "xpu", False),
+        (True, False, "xpu", True),
     ],
 )
 def test_speculative_overlap_is_on_by_default(
@@ -854,11 +856,16 @@ def test_speculative_overlap_is_on_by_default(
     tmp_path: Path,
     requested: bool | None,
     with_draft: bool,
+    platform: str,
     expected: bool,
 ) -> None:
-    """Async decode is on by default, with or without a draft; under a draft it means speculative overlap, and an explicit false turns it off."""
-    monkeypatch.setattr(engine_builder.current_platform, "is_cuda", lambda: True)
-    monkeypatch.setattr(engine_builder.current_platform, "is_xpu", lambda: False)
+    """Async decode is on by default, with or without a draft; under a draft it means speculative overlap, an explicit false turns it off, and XPU, whose scheduler refuses overlap, decodes a draft synchronously even when asked."""
+    monkeypatch.setattr(
+        engine_builder.current_platform, "is_cuda", lambda: platform == "cuda"
+    )
+    monkeypatch.setattr(
+        engine_builder.current_platform, "is_xpu", lambda: platform == "xpu"
+    )
     monkeypatch.setattr(
         engine_builder.request_builders,
         "make_moss_transcribe_diarize_stream_output_builder",
