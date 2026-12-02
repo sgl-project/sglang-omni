@@ -82,6 +82,8 @@ class FakeBackend:
 
 class Session:
     def __init__(self, backend: FakeBackend, **options: object) -> None:
+        # The scripts answer three units of a finished turn before a reply starts.
+        options = {"evidence_decay": 0.8, "evidence_bound": 2.0, **options}
         self.adapter = SophonDuplexAdapter(backend, SophonDuplexOptions(**options))
         self.events: list[object] = []
         self.index = 0

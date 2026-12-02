@@ -25,8 +25,8 @@ class SophonDuplexOptions(BaseModel):
     # The action question hears the last window_s of the user's side at every unit.
     window_s: float = Field(default=2.0, gt=0)
     # Evidence = decay * evidence + P(take the turn) at every unit while idle; the model speaks once it reaches bound.
-    evidence_decay: float = Field(default=0.8, ge=0, lt=1)
-    evidence_bound: float = Field(default=2.0, gt=0)
+    evidence_decay: float = Field(default=0.5, ge=0, lt=1)
+    evidence_bound: float = Field(default=1.0, gt=0)
     # What stops a reply that is playing: "model" asks the action question every unit while speaking; "energy" is the onset of the user's voice.
     barge_in: Literal["model", "energy"] = "model"
     stop_decay: float = Field(default=0.5, ge=0, lt=1)
