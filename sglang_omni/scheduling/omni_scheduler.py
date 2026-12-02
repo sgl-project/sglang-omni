@@ -2605,6 +2605,10 @@ class OmniScheduler(Generic[RequestDataT]):
                         (
                             self.draft_algorithm == SpeculativeAlgorithm.DFLASH
                             and not is_dflash_sampling_verify_available()
+                            and (
+                                self.draft_worker.selector is None
+                                or current_platform.is_npu()
+                            )
                         )
                         or (
                             current_platform.is_xpu()
