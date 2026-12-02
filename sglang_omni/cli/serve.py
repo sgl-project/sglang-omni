@@ -38,6 +38,7 @@ from sglang_omni.serve.protocol import DEFAULT_TTS_BATCH_MAX_ITEMS
 from sglang_omni.serve.realtime.types import RuntimeLimits
 from sglang_omni.speculative.draft_registry import DRAFT_REGISTRY
 from sglang_omni.utils.checkpoint import names_hub_repo
+from sglang_omni.utils.device import resolve_device_spec
 from sglang_omni.utils.gpu_compat import should_disable_custom_all_reduce_for_gpus
 from sglang_omni.utils.logging import configure_dependency_loggers
 from sglang_omni.utils.process import exit_without_teardown
@@ -368,7 +369,7 @@ def default_draft_engine_writes(
         if (
             draft is not None
             and stage.engine is not None
-            and stage.factory.device != "cpu"
+            and resolve_device_spec(stage.factory.device) != "cpu"
             and stage.tp_size <= draft.max_default_on_tp_size
             and (
                 draft.max_default_on_running_requests is None
