@@ -15,6 +15,9 @@ logger = logging.getLogger(__name__)
 # silero-vad operates on 512-sample windows @ 16 kHz (32 ms each).
 VAD_FRAME_SAMPLES = 512
 VAD_SAMPLE_RATE = 16000
+SILERO_CONTEXT_SAMPLES_16K = 64
+SILERO_CONTEXT_SAMPLES_8K = 32
+SILERO_STATE_SHAPE = (2, 1, 128)
 
 
 @dataclass
@@ -72,19 +75,84 @@ class SpeechProbabilityModel(Protocol):
     def reset(self) -> None: ...
 
 
+def silero_context_samples(sample_rate: int) -> int:
+    if sample_rate == 16000:
+        return SILERO_CONTEXT_SAMPLES_16K
+    elif sample_rate == 8000:
+        return SILERO_CONTEXT_SAMPLES_8K
+    else:
+        raise ValueError(
+            f"Supported sampling rates: [8000, 16000], got {sample_rate}"
+        )
+
+
+def is_onnx_vad_wrapper(model: object) -> bool:
+    session = getattr(model, "session", None)
+    state = getattr(
+        model, "_state", None
+    )  # noqa: leading-underscore  # upstream silero_vad OnnxWrapper attribute
+    context = getattr(
+        model, "_context", None
+    )  # noqa: leading-underscore  # upstream silero_vad OnnxWrapper attribute
+    return (
+        session is not None
+        and callable(getattr(session, "run", None))
+        and isinstance(state, (np.ndarray, torch.Tensor))
+        and isinstance(context, (np.ndarray, torch.Tensor))
+    )
+
+
 class SileroSpeechModel:
     """Per-frame speech probability. Holds no turn state, only the RNN's."""
 
-    def __init__(self) -> None:
-        self.model = load_silero_stream()
+    def __init__(self, model: object | None = None) -> None:
+        self.model = load_silero_stream() if model is None else model
+        if is_onnx_vad_wrapper(self.model):
+            self.onnx_session: object | None = getattr(self.model, "session")
+        else:
+            self.onnx_session = None
+        self.onnx_state = np.zeros(SILERO_STATE_SHAPE, dtype=np.float32)
+        self.onnx_context = np.zeros((1, SILERO_CONTEXT_SAMPLES_16K), dtype=np.float32)
+        self.onnx_last_sr = VAD_SAMPLE_RATE
+        self.onnx_sr_16k = np.array(16000, dtype=np.int64)
+        self.onnx_sr_8k = np.array(8000, dtype=np.int64)
+
+    def reset_onnx_state(self, sample_rate: int = VAD_SAMPLE_RATE) -> None:
+        context_samples = silero_context_samples(sample_rate)
+        self.onnx_state = np.zeros(SILERO_STATE_SHAPE, dtype=np.float32)
+        self.onnx_context = np.zeros((1, context_samples), dtype=np.float32)
+        self.onnx_last_sr = sample_rate
 
     def predict(self, frame: np.ndarray, sample_rate: int) -> float:
-        with torch.inference_mode():
-            tensor = torch.from_numpy(frame).unsqueeze(0)
-            return float(self.model(tensor, sample_rate).item())
+        if self.onnx_session is not None:
+            context_samples = silero_context_samples(sample_rate)
+            if self.onnx_last_sr != sample_rate:
+                self.reset_onnx_state(sample_rate)
+            else:
+                pass
+            frame_2d = np.ascontiguousarray(frame, dtype=np.float32).reshape(1, -1)
+            onnx_input = np.concatenate((self.onnx_context, frame_2d), axis=1)
+            sr_array = self.onnx_sr_16k if sample_rate == 16000 else self.onnx_sr_8k
+            out, next_state = self.onnx_session.run(  # type: ignore[attr-defined]
+                None,
+                {
+                    "input": onnx_input,
+                    "state": self.onnx_state,
+                    "sr": sr_array,
+                },
+            )
+            self.onnx_state = next_state
+            self.onnx_context = onnx_input[:, -context_samples:]
+            return float(np.asarray(out).item())
+        else:
+            with torch.inference_mode():
+                tensor = torch.from_numpy(frame).unsqueeze(0)
+                return float(self.model(tensor, sample_rate).item())
 
     def reset(self) -> None:
-        if hasattr(self.model, "reset_states"):
+        if self.onnx_session is not None:
+            self.reset_onnx_state(VAD_SAMPLE_RATE)
+        elif hasattr(self.model, "reset_states"):
             self.model.reset_states()  # type: ignore[union-attr]
         else:
             pass
@@ -151,18 +219,50 @@ class StatelessVAD:
                 await on_stopped(boundary.sample)
 
     def score(self, pcm_bytes: bytes, start_sample: int) -> list[ScoredFrame]:
-        frame_start = start_sample - len(self.leftover_pcm) // 2
-        self.leftover_pcm.extend(pcm_bytes)
-        frames: list[ScoredFrame] = []
-        while len(self.leftover_pcm) >= VAD_FRAME_SAMPLES * 2:
-            frame_bytes = bytes(self.leftover_pcm[: VAD_FRAME_SAMPLES * 2])
-            del self.leftover_pcm[: VAD_FRAME_SAMPLES * 2]
-            frame = np.frombuffer(frame_bytes, dtype="<i2").astype(np.float32) / 32768.0
-            frames.append(
-                ScoredFrame(frame_start, self.model.predict(frame, VAD_SAMPLE_RATE))
+        frame_bytes_len = VAD_FRAME_SAMPLES * 2
+        if not self.leftover_pcm:
+            frame_start = start_sample
+            frame_count = len(pcm_bytes) // frame_bytes_len
+            consumed_bytes = frame_count * frame_bytes_len
+            if consumed_bytes < len(pcm_bytes):
+                self.leftover_pcm.extend(memoryview(pcm_bytes)[consumed_bytes:])
+            else:
+                pass
+            if frame_count == 0:
+                return []
+            else:
+                samples = (
+                    np.frombuffer(
+                        pcm_bytes,
+                        dtype="<i2",
+                        count=frame_count * VAD_FRAME_SAMPLES,
+                    ).astype(np.float32)
+                    / 32768.0
+                ).reshape(frame_count, VAD_FRAME_SAMPLES)
+        else:
+            frame_start = start_sample - len(self.leftover_pcm) // 2
+            self.leftover_pcm.extend(pcm_bytes)
+            frame_count = len(self.leftover_pcm) // frame_bytes_len
+            if frame_count == 0:
+                return []
+            else:
+                consumed_bytes = frame_count * frame_bytes_len
+                samples = (
+                    np.frombuffer(
+                        self.leftover_pcm,
+                        dtype="<i2",
+                        count=frame_count * VAD_FRAME_SAMPLES,
+                    ).astype(np.float32)
+                    / 32768.0
+                ).reshape(frame_count, VAD_FRAME_SAMPLES)
+                del self.leftover_pcm[:consumed_bytes]
+        return [
+            ScoredFrame(
+                frame_start + index * VAD_FRAME_SAMPLES,
+                self.model.predict(samples[index], VAD_SAMPLE_RATE),
             )
-            frame_start += VAD_FRAME_SAMPLES
-        return frames
+            for index in range(frame_count)
+        ]
 
     def step(self, frame: ScoredFrame, *, in_speech: bool) -> Boundary | None:
         speech = frame.probability >= self.config.threshold
