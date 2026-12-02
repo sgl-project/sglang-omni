@@ -85,3 +85,5 @@ report	fix	symptom	level	check
 #4799	#4800	With sessions on, the Rewrite shortcut in another app than the open card's follows up the card instead of starting a new session there	L	TestRewriteShortcutWhileTheCardShows
 #4801	#4800	The answer card only cycles four fixed sizes; its edges and corners cannot resize it	L	TestCardResizesFromItsEdges
 #4798	#4800	The answer card's c and r keys swallow typing in other apps while the card is open	L	TestAnswerCardKeysOnlyUnderThePointer
+#4836	#4863	An in-place update leaves the old helper running, so its event tap freezes keyboard and mouse input	L	TestAppUpdatedStopsHelperOnce
+#4836	#4863	A helper whose event tap times out repeatedly re-enables it without limit instead of giving up	L	testRepeatedTimeoutsGiveUpAndReportTheReason
