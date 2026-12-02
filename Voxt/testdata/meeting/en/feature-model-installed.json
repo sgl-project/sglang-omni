@@ -136,7 +136,8 @@
       "cleanup": {
         "enhance": true,
         "cleanup": true,
-        "structure": false
+        "structure": false,
+        "while_speaking": true
       },
       "asr_status": {
         "key": "rw-asr-model",
@@ -155,6 +156,7 @@
     "prompt": {
       "target_warning": false,
       "cleanup": true,
+      "polish_instruction": true,
       "card": {
         "show": true,
         "size": 0

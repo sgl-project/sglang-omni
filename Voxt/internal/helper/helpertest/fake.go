@@ -57,11 +57,12 @@ package helpertest
 //	press=ID         once the tap is installed, binding ID fires (a trigger, with Front)
 //	front=BUNDLE     the app in front (default com.tinyspeck.slackmacgap, Slack, pid 812)
 //	selection=TEXT   textio.selection reads TEXT through Accessibility
-//	                 (a TEXT of only whitespace is not read, as in the helper)
+//	                 (a TEXT of only whitespace or U+FFFC is not read, as in the helper)
 //	copy-selection=TEXT  textio.selection reads TEXT only with allowCopy (via copy)
 //	selection-file=PATH  textio.selection reads PATH's text at each call ("" or no
 //	                 file: nothing selected; only whitespace or U+FFFC: on to the
 //	                 copy, as selection=): the user selects something else
+//	selection-log=PATH   append each textio.selection's params to PATH (JSON lines)
 //	readonly[=BUNDLE]  textio.focus: the focused element is not editable (of BUNDLE only)
 //	focus=none       textio.focus: nothing is focused (Finder's desktop)
 //	focus=secure     textio.focus: a password field (AXSecureTextField)
@@ -150,9 +151,9 @@ func Main() {
 // most tests have their own speech model.
 func Methods() []string { return slices.DeleteFunc(slices.Clone(proto.Requests), isSpeech) }
 
-// oldMethods are an older helper's (no-output): without output.*.
+// oldMethods are an older helper's (no-output): without output.* and mic.watch.
 func oldMethods() []string {
-	return slices.DeleteFunc(Methods(), func(m string) bool { return strings.HasPrefix(m, "output.") })
+	return slices.DeleteFunc(Methods(), func(m string) bool { return strings.HasPrefix(m, "output.") || m == proto.MethodMicWatch })
 }
 
 // Devices are the fake's audio inputs.
@@ -550,14 +551,14 @@ func (f *fake) serve(m proto.Message) {
 		default:
 			f.speechAudio(m)
 		}
-	case proto.MethodOutputWatch, proto.MethodOutputMute, proto.MethodOutputRelease, proto.MethodOutputRecover:
+	case proto.MethodOutputWatch, proto.MethodOutputMute, proto.MethodOutputRelease, proto.MethodOutputRecover, proto.MethodOutputPlaying:
 		if f.has("no-output") {
 			f.fail(m.ID, proto.CodeMethodNotFound, "Unknown method %s", m.Method)
 			return
 		}
 		f.output(m)
 	default:
-		f.fail(m.ID, proto.CodeMethodNotFound, "Unknown method %s", m.Method)
+		f.serveMic(m) // fake_mic.go: mic.watch, else method_not_found
 	}
 }
 

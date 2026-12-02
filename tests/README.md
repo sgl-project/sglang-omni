@@ -373,12 +373,15 @@ Relevant model CI ownership:
   benchmarks retain concurrency 32.
 - CI env alignment on the H100 repro host: `source .github/scripts/ci_env.sh`
   then `source omni/bin/activate`.
-  Omni CI (`omni-ci.yaml`) runs PR Test (`test.yaml` unit tests) after one
-  shared setup. When PR Test finishes, ASR CI, TTS CI and Omni model CI start
-  together and their stages run in parallel; MPS CI runs after them. Any CI
-  stage label except `run-mac-ci` runs PR Test; each other suite runs only when its stage is
-  selected (see the CI section of the pull request template). A failed or
-  skipped suite does not skip any other; only a failed setup blocks them.
+  Omni CI (`omni-ci.yaml`) runs eight CPU unit-test partitions on GitHub-hosted
+  Ubuntu VMs directly after preflight, in parallel with shared H100 setup and PR Test
+  (`test.yaml` accelerator unit tests). When PR Test finishes, ASR CI, TTS CI,
+  MPS CI and Omni model CI start independently and run in parallel without
+  waiting for the hosted CPU partitions (MPS uses `github.sha`, the merge commit
+  on a regular `pull_request` run). Any CI stage
+  label except `run-mac-ci` runs both unit-test suites; each other suite runs
+  only when its stage is selected (see the CI section of the pull request template). A failed or
+  skipped suite does not skip any other; only a failed setup blocks the H100 stages.
   Full WER sweep: `.github/scripts/run_all_wer_ci_aligned.sh` (milestones on
   stdout; details in `/tmp/wer_ci_qwen3.log` and `/tmp/wer_ci_tts.log`).
 - GPU handoff between stages: `.github/scripts/delete_gpu_process.sh --kill-orphans` (kills orphan
@@ -952,8 +955,10 @@ that happened to contain an older version of the test.
 
 - `unit_test/minimax_music3/`: MiniMax Music 3 request validation, placement,
   acoustic configuration, hidden-frame buffering, deterministic sampling,
-  attention and decoder contracts, abort handling, and relay tensor validation.
-  Kernel and CUDA Graph parity cases in `test_core.py` are marked `accelerator`.
+  attention and decoder contracts, abort handling, relay tensor validation, and
+  AR async decode committing the same frames as synchronous decode.
+  Kernel, CUDA Graph and seeded-sampler async decode parity cases in
+  `test_core.py` are marked `accelerator`.
 
 - `unit_test/preprocessing/`: Reference-audio cache identity, bit-exact cached
   resampling, audio-source resolution (including declared G.711 bytes getting

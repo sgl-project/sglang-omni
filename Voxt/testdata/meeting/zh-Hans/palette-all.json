@@ -58,6 +58,11 @@
         "title": "词典"
       },
       {
+        "id": "go/snippets",
+        "group": "前往",
+        "title": "片段"
+      },
+      {
         "id": "go/logs",
         "group": "前往",
         "title": "日志"
@@ -117,6 +122,11 @@
         "id": "go/settings/storage",
         "group": "设置",
         "title": "存储"
+      },
+      {
+        "id": "go/settings/experimental",
+        "group": "设置",
+        "title": "实验功能"
       },
       {
         "id": "go/settings/about",

@@ -20,6 +20,7 @@ from sglang_omni.models.moss_tts.sampling_kernels import (
     multinomial_with_seed_and_token_ids,
     seeded_gumbel_argmax,
 )
+from sglang_omni.models.moss_tts.sampling_npu import multinomial_with_seed_npu
 
 if TYPE_CHECKING:
     from sglang_omni.models.moss_tts.request_builders import MossTTSSGLangRequestData
@@ -104,6 +105,10 @@ def sample_default_audio_tokens(
 
     if scores.device.type == "cuda" and output is not None:
         return seeded_gumbel_argmax(scores, seeds, positions, output)
+    else:
+        pass
+    if scores.device.type == "npu":
+        return multinomial_with_seed_npu(scores, seeds, positions)
     else:
         pass
     return multinomial_with_seed(scores, seeds, positions).view(-1).long()
@@ -211,7 +216,12 @@ class MossTTSDelayAudioGraphSampler(nn.Module):
             torch.full_like(delay_logits, _NEG_INF),
             delay_logits,
         )
-        sampled_control = multinomial_with_seed_and_token_ids(
+        control_sampler = (
+            multinomial_with_seed_npu
+            if masked_control_logits.device.type == "npu"
+            else multinomial_with_seed_and_token_ids
+        )
+        sampled_control = control_sampler(
             masked_control_logits,
             seeds,
             generation_steps * self.num_channels,
@@ -344,8 +354,21 @@ class MossTTSDelayMixedGraphSampler(nn.Module):
         text_logits: torch.Tensor,
         audio_logits: torch.Tensor,
         batch: DelayGraphBatch,
+        *,
+        text_rows: torch.Tensor | None = None,
     ) -> DelaySamplingOutput:
-        batch_size = int(text_logits.shape[0])
+        """Static Delay step, optionally sampling text on a row subset.
+
+        ``text_rows`` compacts the full-vocabulary text draw to the rows that
+        can actually consume it: a row with ``delayed <= n_vq`` at this step
+        has its text token fixed by the Delay FSM, so drawing one for it is
+        dead work. The caller proves that property on the host from the Delay
+        countdown (it advances one step per decode step after the first
+        ``delay_slot`` row), so rows omitted here never read ``sampled_text``.
+        Rows listed in ``text_rows`` keep the unmodified checkpoint masking,
+        Hash32 inputs, original token IDs and FP64 Gumbel-max rule.
+        """
+        batch_size = int(batch.delay_state.shape[0])
         seeds = batch.seeds
         generation_steps = batch.generation_steps
         audio_lengths, delayed, is_audio = batch.delay_state.unbind(dim=1)
@@ -371,26 +394,50 @@ class MossTTSDelayMixedGraphSampler(nn.Module):
         is_audio = is_audio & ~is_audio_eos
         sampling_text_mask = delayed > self.n_vq
 
-        text_logits = text_logits.float()
-        text_logits = text_logits.masked_fill(
-            (~is_audio).unsqueeze(1) & self.text_excluded_mask, _NEG_INF
+        if text_rows is None:
+            row_is_audio = is_audio
+            row_steps = generation_steps
+            row_seeds = seeds
+        else:
+            text_rows = text_rows.to(torch.long).reshape(-1)
+            if int(text_rows.numel()) != int(text_logits.shape[0]):
+                raise ValueError(
+                    "MOSS-TTS mixed sampler text rows must match the text logits rows"
+                )
+            else:
+                pass
+            row_is_audio = is_audio[text_rows]
+            row_steps = generation_steps[text_rows]
+            row_seeds = seeds[text_rows]
+        masked_text_logits = text_logits.float().masked_fill(
+            (~row_is_audio).unsqueeze(1) & self.text_excluded_mask, _NEG_INF
         )
-        text_logits = text_logits.masked_fill(
-            is_audio.unsqueeze(1) & self.text_audio_only_mask, _NEG_INF
+        masked_text_logits = masked_text_logits.masked_fill(
+            row_is_audio.unsqueeze(1) & self.text_audio_only_mask, _NEG_INF
         )
-        text_logits = text_logits.masked_fill(
-            (generation_steps == 0).unsqueeze(1) & self.text_delay_slot_mask,
+        masked_text_logits = masked_text_logits.masked_fill(
+            (row_steps == 0).unsqueeze(1) & self.text_delay_slot_mask,
             _NEG_INF,
         )
-        text_logits = text_logits.masked_fill(
-            (generation_steps <= self.n_vq).unsqueeze(1) & self.text_im_end_mask,
+        masked_text_logits = masked_text_logits.masked_fill(
+            (row_steps <= self.n_vq).unsqueeze(1) & self.text_im_end_mask,
             _NEG_INF,
         )
-        sampled_text = sample_default_text_tokens(
-            text_logits,
-            seeds=seeds,
-            positions=generation_steps * self.num_channels,
+        sampled_rows = sample_default_text_tokens(
+            masked_text_logits,
+            seeds=row_seeds,
+            positions=row_steps * self.num_channels,
         )
+        if text_rows is None:
+            sampled_text = sampled_rows
+        else:
+            sampled_text = torch.full(
+                (batch_size,),
+                self.pad_token_id,
+                dtype=torch.long,
+                device=text_logits.device,
+            )
+            sampled_text.index_copy_(0, text_rows, sampled_rows)
         next_text = torch.where(sampling_text_mask, sampled_text, next_text)
         is_audio = (is_audio | (next_text == self.audio_start_token_id)) & (
             next_text != self.im_end_token_id
@@ -472,7 +519,10 @@ def sample_default_text_tokens(
         pass
     probs = torch.softmax(scores, dim=-1)
     probs = torch.nan_to_num(probs, nan=0.0, posinf=0.0, neginf=0.0)
-    sampled = multinomial_with_seed(scores, seeds, positions).view(-1)
+    if scores.device.type == "npu":
+        sampled = multinomial_with_seed_npu(scores, seeds, positions)
+    else:
+        sampled = multinomial_with_seed(scores, seeds, positions).view(-1)
     fallback = probs.sum(dim=-1) <= 0
     return torch.where(fallback, torch.argmax(logits, dim=-1), sampled)
 
@@ -507,6 +557,9 @@ def sample_default_audio_tokens_with_fallback(
     scores = scores.masked_fill(remove_scattered, _NEG_INF)
     probs = torch.softmax(scores, dim=-1)
     probs = torch.nan_to_num(probs, nan=0.0, posinf=0.0, neginf=0.0)
-    sampled = multinomial_with_seed(scores, seeds, positions).view(-1)
+    if scores.device.type == "npu":
+        sampled = multinomial_with_seed_npu(scores, seeds, positions)
+    else:
+        sampled = multinomial_with_seed(scores, seeds, positions).view(-1)
     fallback = probs.sum(dim=-1) <= 0
     return torch.where(fallback, torch.argmax(logits, dim=-1), sampled)

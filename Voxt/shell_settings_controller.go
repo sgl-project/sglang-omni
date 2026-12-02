@@ -106,6 +106,8 @@ func (a *app) settingsChanged(old, new settings.Settings) {
 	}
 	if old.Privacy.KeepHistory != new.Privacy.KeepHistory {
 		a.loadTrayRecent() // the Reopen card list exists only with history on
+		a.keepSessions()   // history off: the saved sessions go at once
+		a.overlaySync()
 	}
 	if old.Updates.BetaOn(a.version) != new.Updates.BetaOn(a.version) {
 		a.applyBeta() // updates.go
@@ -114,8 +116,9 @@ func (a *app) settingsChanged(old, new settings.Settings) {
 		a.syncTrees() // appenhance.go
 	}
 	if !reflect.DeepEqual(old.Features, new.Features) {
-		a.syncHotkeys()   // session_hotkeys.go
-		a.buildTrayMenu() // the shortcuts it shows
+		a.syncHotkeys()          // session_hotkeys.go
+		a.buildTrayMenu()        // the shortcuts it shows
+		a.meetingDetectChanged() // meeting_detect.go: Detect meetings, the hidden Meetings
 	}
 	if !slices.Equal(old.Audio.Devices, new.Audio.Devices) {
 		a.buildTrayMenu() // the microphone it checks
@@ -168,8 +171,10 @@ func (a *app) loadSettingsForm() {
 	f.dock, f.copyResult = general.Dock, general.CopyResult
 	appearance := a.appearanceSettingsModel()
 	f.theme, f.scale, f.reduceMotion, f.sidebar = appearance.Theme, appearance.Scale, appearance.ReduceMotion, appearance.Sidebar
+	f.opening, f.openingSpeed = appearance.Opening, float64(appearance.OpeningLength)
 	a.loadAppearancePreview() // settings_appearance_controller.go
 	f.strictShortcuts, f.returnFinishes = s.Features.StrictShortcuts, s.Features.ReturnFinishes
+	f.sessionsOn = s.Features.SessionsOn
 	f.keepHistory, f.keepAudio, f.logText = s.Privacy.KeepHistory, s.Privacy.KeepAudio, s.Privacy.LogText
 	f.sendWindow, f.sendClipboard = s.Privacy.SendWindow, s.Privacy.SendClipboardImage
 	f.sendClipboardWithSelection = s.Privacy.SendClipboardImageWithSelection
@@ -290,6 +295,10 @@ func (a *app) settingsDialogModel(now time.Time) settingsDialogViewState {
 		a.lastSettings = "storage"
 		section := a.storageSettingsModel()
 		state.Storage = &section
+	case "experimental":
+		a.lastSettings = "experimental"
+		section := a.experimentalSettingsModel()
+		state.Experimental = &section
 	case "about":
 		a.lastSettings = "about"
 		section := a.aboutSettingsModel()

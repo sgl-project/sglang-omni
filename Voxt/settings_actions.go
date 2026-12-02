@@ -19,6 +19,8 @@ type settingsAppearanceActions interface {
 	setInterfaceScale(scale float64)
 	setSidebarChoice(choice string)
 	setReduceMotion(on bool)
+	setOpening(on bool)
+	setOpeningLength(ms int)
 	setPaletteColor(color string) // "#0d9384"
 }
 
@@ -37,9 +39,12 @@ type settingsPrivacyActions interface {
 type settingsMeetingActions interface {
 	setMeetingCaptureMode(captureMode string)
 	setMeetingHideFromSharing(hideFromSharing bool)
+	setMeetingDetect(detect bool)
+	setMeetingAutoStart(auto bool)
 	setMeetingASR(speechModelID string)
 	setMeetingLanguage(languageCode string)
 	setMeetingLLM(languageModelID string)
+	setMeetingTranslateTarget(languageCode string)
 	autosaveMeetingCorrectionStyle(changed, focused bool)
 	resetMeetingCorrectionStyle()
 }
@@ -57,6 +62,8 @@ type settingsStorageActions interface {
 	resetSettings()
 	askErase()
 	eraseAll()
+	exportLibrary()
+	importLibrary()
 	setStorageModelBackup(on bool)
 }
 
@@ -70,10 +77,18 @@ type shortcutPresetActions interface {
 
 type settingsShortcutsActions interface {
 	shortcutPresetActions
+	keyRecorderActions
 	openShortcutPermissions()
 	openShortcutFeature(path string)
 	setStrictShortcuts(on bool)
 	setReturnFinishes(on bool)
+}
+
+type settingsExperimentalActions interface {
+	keyRecorderActions
+	openShortcutFeature(path string)
+	setSessionKeys(slot int, keys string)
+	setSessionsOn(on bool)
 }
 
 type keyRecorderActions interface {
