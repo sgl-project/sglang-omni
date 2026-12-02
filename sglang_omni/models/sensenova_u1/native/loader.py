@@ -118,9 +118,9 @@ def build_spanning_device_map(
     if not stage_owns_visible_devices():
         raise RuntimeError(
             f"SenseNova-U1 weights need {resident_bytes / 2**30:.1f} GiB, more than "
-            f"{first_device} holds, and this stage shares its visible devices with "
-            "other stages. Reserve the stage's devices for its own process before "
-            "spanning them."
+            f"{first_device} holds. Spanning works only outside an Omni stage, such "
+            "as under sglang generate, because a stage shares its visible devices "
+            "with other stages."
         )
     else:
         pass

@@ -515,7 +515,7 @@ def test_spanning_needs_the_stage_to_own_its_visible_devices(
     if narrowed == "true":
         assert {device.index for device in build().values()} == {0, 1}
     else:
-        with pytest.raises(RuntimeError, match="shares its visible devices"):
+        with pytest.raises(RuntimeError, match="only outside an Omni stage"):
             build()
 
 
