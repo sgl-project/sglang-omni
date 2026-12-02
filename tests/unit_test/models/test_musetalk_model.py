@@ -132,6 +132,26 @@ def test_an_avatar_missing_a_frames_latents_is_refused(tmp_path):
         PreparedAvatar.load(tmp_path, 64)
 
 
+class RunsOnLoad:
+    def __init__(self, marker: Path) -> None:
+        self.marker = marker
+
+    def __reduce__(self):
+        return (Path.touch, (self.marker,))
+
+
+def test_an_avatar_whose_boxes_name_a_function_is_refused_and_the_function_does_not_run(
+    tmp_path,
+):
+    """A box file that named a function ran it when the stage loaded the avatar."""
+    write_avatar(tmp_path)
+    with open(tmp_path / "coords.pkl", "wb") as out:
+        pickle.dump([RunsOnLoad(tmp_path / "ran")], out)
+    with pytest.raises(pickle.UnpicklingError, match="plain integers"):
+        PreparedAvatar.load(tmp_path, 64)
+    assert not (tmp_path / "ran").exists()
+
+
 class StubModel:
     device = torch.device("cpu")
     dtype = torch.float32

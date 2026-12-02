@@ -7,10 +7,24 @@ from __future__ import annotations
 import pickle
 from dataclasses import dataclass
 from pathlib import Path
+from typing import NoReturn
 
 import numpy as np
 import torch
 from PIL import Image
+
+
+class BoxUnpickler(pickle.Unpickler):
+    def find_class(self, module: str, name: str) -> NoReturn:
+        # note (ratish): A prepared avatar is a directory people pass on, and a pickle that names a class or a function runs it while it loads.
+        raise pickle.UnpicklingError(
+            f"an avatar's boxes are lists of plain integers, as the preparation writes them, and this file names {module}.{name}"
+        )
+
+
+def load_boxes(path: Path) -> list[tuple[int, int, int, int]]:
+    with open(path, "rb") as source:
+        return [tuple(int(v) for v in box) for box in BoxUnpickler(source).load()]
 
 
 @dataclass(kw_only=True)
@@ -32,10 +46,8 @@ class PreparedAvatar:
             Image.open(directory / "full_imgs" / name).convert("RGB") for name in names
         ]
         masks = [Image.open(directory / "mask" / name).convert("L") for name in names]
-        with open(directory / "coords.pkl", "rb") as source:
-            face_boxes = [tuple(int(v) for v in box) for box in pickle.load(source)]
-        with open(directory / "mask_coords.pkl", "rb") as source:
-            crop_boxes = [tuple(int(v) for v in box) for box in pickle.load(source)]
+        face_boxes = load_boxes(directory / "coords.pkl")
+        crop_boxes = load_boxes(directory / "mask_coords.pkl")
         latents = torch.cat(
             torch.load(directory / "latents.pt", map_location="cpu", weights_only=True)
         )
