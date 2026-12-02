@@ -35,3 +35,16 @@ func (a *app) setSessionsOn(on bool) {
 	a.buildTrayMenu() // its session list comes and goes with the switch
 	a.overlaySync()
 }
+
+// setMeetingEchoCancel turns a meeting microphone's echo cancelling on or
+// off (Settings → Experimental); a meeting's microphone reads it as it
+// starts.
+func (a *app) setMeetingEchoCancel(on bool) {
+	a.updateSettings(func(s *settings.Settings) { s.Features.Meeting.EchoCancel = on })
+}
+
+// setMeetingEchoRaw turns the raw copy of an echo-cancelled meeting
+// microphone (mic.raw.wav) on or off; a meeting reads it as it starts.
+func (a *app) setMeetingEchoRaw(on bool) {
+	a.updateSettings(func(s *settings.Settings) { s.Features.Meeting.EchoRaw = on })
+}

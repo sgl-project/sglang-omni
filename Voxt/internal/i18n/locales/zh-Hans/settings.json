@@ -298,5 +298,9 @@
   "Exported the library to %s": "资料库已导出到 %s",
   "Experimental": "实验功能",
   "Sessions (experimental)": "会话（实验功能）",
+  "Meeting echo cancellation (experimental)": "会议回声消除（实验功能）",
+  "While a meeting records the system's sound, removes it from the microphone, which hears the speakers play it, so the other side is not transcribed twice. Headphones have no echo. Your voice can come out quieter while both sides speak. Takes effect when a meeting starts or resumes.": "会议录系统声音时，扬声器放出的声音会被麦克风录进去。打开后会把它从麦克风里去掉，对方的话就不会被转录两遍。戴耳机时没有回声。双方同时说话时，你的声音可能会变小。会议开始或继续时生效。",
+  "Also keep the microphone as heard": "同时保留原始麦克风",
+  "Each meeting folder also keeps mic.raw.wav, the microphone before its echo is removed, to compare with mic.wav. It takes as much space again as the microphone's recording. Takes effect when a meeting starts.": "每场会议的文件夹里额外保存 mic.raw.wav，即去回声之前的麦克风录音，用来和 mic.wav 对比。会多占一份和麦克风录音一样大的空间。会议开始时生效。",
   "The language live translation (the meeting window's ⋯ menu) writes in. Automatic follows Translate.": "实时翻译（会议浮窗的 ⋯ 菜单）译成的语言。自动时和“翻译”一样。"
 }

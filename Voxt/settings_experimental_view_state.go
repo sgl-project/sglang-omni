@@ -20,6 +20,10 @@ type settingsExperimentalViewState struct {
 	// SessionsUnsaved: sessions are on with Privacy's history off, so
 	// they end when Voxt quits.
 	SessionsUnsaved bool `json:"sessions_unsaved,omitempty"`
+	// EchoCancel and EchoRaw: a meeting's microphone has the system's
+	// echo removed, and also keeps a copy as heard (features.meeting).
+	EchoCancel bool `json:"echo_cancel,omitempty"`
+	EchoRaw    bool `json:"echo_raw,omitempty"`
 }
 
 type settingsExperimentalStateInput struct {
@@ -32,6 +36,8 @@ func buildSettingsExperimentalViewState(translator *i18n.Translator, input setti
 	state := settingsExperimentalViewState{
 		SessionsOn:      input.Features.SessionsOn,
 		SessionsUnsaved: input.Features.SessionsOn && !input.KeepHistory,
+		EchoCancel:      input.Features.Meeting.EchoCancel,
+		EchoRaw:         input.Features.Meeting.EchoRaw,
 	}
 	for i, id := range hotkey.Sessions {
 		if id != hotkey.SessionNext {

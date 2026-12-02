@@ -10,7 +10,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 )
 
-// sourceMicRaw is the archive's mic.raw.wav (Config.MicRaw): the
+// sourceMicRaw is the archive's mic.raw.wav (Manager.micRaw): the
 // microphone as heard, before its echo was cancelled. A file, not a
 // track: never transcribed, played or shown.
 const sourceMicRaw = Source("mic.raw")
@@ -66,9 +66,12 @@ func (m *Manager) runTrack(ctx context.Context, src Source, audio session.Audio)
 	// so the PCM goes through a queue to a goroutine of its own.
 	pcm := newPCMQueue()
 	// The microphone cancels the echo of the system's sound (while that
-	// track records); with MicRaw, mic.raw.wav keeps it as heard.
-	echoCancel := src == SourceMic && !m.cfg.Settings().NoEchoCancel
-	micRaw := src == SourceMic && m.cfg.MicRaw
+	// track records) when the settings say so; with the meeting's micRaw,
+	// mic.raw.wav keeps it as heard.
+	echoCancel := src == SourceMic && m.cfg.Settings().EchoCancel
+	m.mu.Lock()
+	micRaw := src == SourceMic && m.micRaw
+	m.mu.Unlock()
 	pumped := make(chan struct{})
 	go func() {
 		defer close(pumped)

@@ -475,3 +475,43 @@ func TestExperimentalSessionsSettings(t *testing.T) {
 		t.Errorf("zh-Hans: %q", firstTexts(tt))
 	}
 }
+
+// TestExperimentalEchoSettings: Settings → Experimental has the meeting
+// echo cancellation switch, off by default, and under it, only while it is
+// on, the switch that keeps the microphone as heard; in Chinese too.
+func TestExperimentalEchoSettings(t *testing.T) {
+	a, _, tt := newTestApp(t)
+	a.navigate("/settings/experimental")
+	scrollToText(tt, "Meeting echo cancellation (experimental)")
+	if m := a.settings.Get().Features.Meeting; m.EchoCancel || m.EchoRaw {
+		t.Fatalf("echo cancellation is off by default: %+v", m)
+	}
+	if has(tt, "Also keep the microphone as heard") {
+		t.Fatalf("the raw switch shows with cancellation off: %q", firstTexts(tt))
+	}
+	if err := tt.ClickControl("Meeting echo cancellation (experimental)"); err != nil {
+		t.Fatal(err)
+	}
+	frames(tt)
+	if !a.settings.Get().Features.Meeting.EchoCancel {
+		t.Fatal("the switch did not turn echo cancellation on")
+	}
+	scrollToText(tt, "Also keep the microphone as heard")
+	if err := tt.ClickControl("Also keep the microphone as heard"); err != nil {
+		t.Fatal(err)
+	}
+	frames(tt)
+	if m := a.settings.Get().Features.Meeting; !m.EchoCancel || !m.EchoRaw {
+		t.Fatalf("the raw switch: %+v", m)
+	}
+	a.updateSettings(func(s *settings.Settings) { s.General.Language = "zh-Hans" })
+	frames(tt)
+	if !has(tt, "同时保留原始麦克风") {
+		t.Errorf("zh-Hans: %q", firstTexts(tt))
+	}
+	a.updateSettings(func(s *settings.Settings) { s.Features.Meeting.EchoCancel = false })
+	frames(tt)
+	if has(tt, "同时保留原始麦克风") {
+		t.Errorf("the raw switch shows with cancellation off: %q", firstTexts(tt))
+	}
+}

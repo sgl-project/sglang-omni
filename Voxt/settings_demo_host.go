@@ -48,6 +48,7 @@ func (host *meetingDemoHost) resetSettingsDemo(fixture meetingDemoFixture) {
 		}
 		if experimental := state.Experimental; experimental != nil {
 			host.settingsForm.sessionsOn = experimental.SessionsOn
+			host.settingsForm.echoCancel, host.settingsForm.echoRaw = experimental.EchoCancel, experimental.EchoRaw
 		}
 		if overlay := state.Overlay; overlay != nil {
 			host.settingsForm.ovStyle = overlayForm{
@@ -169,6 +170,12 @@ func (host *meetingDemoHost) setSessionKeys(slot int, keys string) {
 }
 
 func (host *meetingDemoHost) setSessionsOn(on bool) { host.record("setSessionsOn %t", on) }
+
+func (host *meetingDemoHost) setMeetingEchoCancel(on bool) {
+	host.record("setMeetingEchoCancel %t", on)
+}
+
+func (host *meetingDemoHost) setMeetingEchoRaw(on bool) { host.record("setMeetingEchoRaw %t", on) }
 
 func (host *meetingDemoHost) setSendWindow(on bool) { host.record("setSendWindow %t", on) }
 func (host *meetingDemoHost) setSendClipboardImage(on bool) {

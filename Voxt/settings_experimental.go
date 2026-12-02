@@ -14,6 +14,8 @@ type settingsExperimentalLocalUI struct {
 	sessionsOn     bool
 	sessions       [4]keyRow
 	sessionEditing [4]bool
+	echoCancel     bool
+	echoRaw        bool
 }
 
 func experimentalSettings(c *ui.Context, state settingsExperimentalViewState, actions settingsExperimentalActions, local *settingsExperimentalLocalUI) {
@@ -57,5 +59,17 @@ func experimentalSettings(c *ui.Context, state settingsExperimentalViewState, ac
 		if len(slot.Problems) > 0 {
 			problemLines(c, slot.Problems)
 		}
+	}
+	settingRow(c, "ex-echo", i18n.T("Meeting echo cancellation (experimental)"), i18n.T("While a meeting records the system's sound, removes it from the microphone, which hears the speakers play it, so the other side is not transcribed twice. Headphones have no echo. Your voice can come out quieter while both sides speak. Takes effect when a meeting starts or resumes."), func() {
+		if ui.Switch(c.Key("ex-echo-switch"), &local.echoCancel).Label(i18n.T("Meeting echo cancellation (experimental)")).Changed() {
+			actions.setMeetingEchoCancel(local.echoCancel)
+		}
+	})
+	if state.EchoCancel {
+		settingRowUnder(c, "ex-echo-raw", i18n.T("Also keep the microphone as heard"), i18n.T("Each meeting folder also keeps mic.raw.wav, the microphone before its echo is removed, to compare with mic.wav. It takes as much space again as the microphone's recording. Takes effect when a meeting starts."), func() {
+			if ui.Switch(c.Key("ex-echo-raw-switch"), &local.echoRaw).Label(i18n.T("Also keep the microphone as heard")).Changed() {
+				actions.setMeetingEchoRaw(local.echoRaw)
+			}
+		})
 	}
 }

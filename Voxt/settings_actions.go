@@ -89,6 +89,8 @@ type settingsExperimentalActions interface {
 	openShortcutFeature(path string)
 	setSessionKeys(slot int, keys string)
 	setSessionsOn(on bool)
+	setMeetingEchoCancel(on bool)
+	setMeetingEchoRaw(on bool)
 }
 
 type keyRecorderActions interface {

@@ -171,6 +171,7 @@ func (a *app) loadSettingsForm() {
 	a.loadAppearancePreview() // settings_appearance_controller.go
 	f.strictShortcuts, f.returnFinishes = s.Features.StrictShortcuts, s.Features.ReturnFinishes
 	f.sessionsOn = s.Features.SessionsOn
+	f.echoCancel, f.echoRaw = s.Features.Meeting.EchoCancel, s.Features.Meeting.EchoRaw
 	f.keepHistory, f.keepAudio, f.logText = s.Privacy.KeepHistory, s.Privacy.KeepAudio, s.Privacy.LogText
 	f.sendWindow, f.sendClipboard = s.Privacy.SendWindow, s.Privacy.SendClipboardImage
 	f.sendClipboardWithSelection = s.Privacy.SendClipboardImageWithSelection

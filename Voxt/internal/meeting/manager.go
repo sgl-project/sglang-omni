@@ -46,6 +46,7 @@ type Manager struct {
 	subs          []func(Snapshot)
 	releaseModels func()
 	problems      problemState
+	micRaw        bool // mic.raw.wav for the whole meeting: EchoCancel and EchoRaw at Start
 	// summarizing holds the meetings whose transcript is being corrected
 	// and summarized after they ended (Summarizing).
 	summarizing map[string]bool
@@ -148,9 +149,11 @@ func (m *Manager) Start(ctx context.Context, req StartRequest) (string, error) {
 	if runCtx.Err() != nil {
 		return fail(runCtx.Err())
 	}
+	s := m.cfg.Settings()
 	m.mu.Lock()
 	m.seq = row.Seq
 	m.archive = newArchive(audioDir)
+	m.micRaw = s.EchoCancel && s.EchoRaw
 	m.runCtx = runCtx
 	m.trackFails = map[Source]int{}
 	m.problems.reset()
