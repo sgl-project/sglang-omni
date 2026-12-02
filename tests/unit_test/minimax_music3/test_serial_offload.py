@@ -9,14 +9,17 @@ import shutil
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Literal
 
 import pytest
 import torch
+from sglang.srt.arg_groups.overrides import resolution_result
 from sglang.srt.managers.schedule_batch import Req, ScheduleBatch
 from sglang.srt.mem_cache.prefill_budget import PrefillBudget
+from sglang.srt.model_executor.cuda_graph_config import Backend
 from sglang.srt.runtime_context import get_context
 from sglang.srt.sampling.sampling_params import SamplingParams
 
@@ -28,6 +31,14 @@ except ModuleNotFoundError as failure:
     else:
         configure_subprocess = None
         torch_memory_saver = None
+
+try:
+    from torch_memory_saver.testing_utils import get_and_print_gpu_memory
+except ModuleNotFoundError as failure:
+    if failure.name not in ("torch_memory_saver", "torch_memory_saver.testing_utils"):
+        raise
+    else:
+        get_and_print_gpu_memory = None
 
 from sglang_omni.models.minimax_music3.acoustic import (
     AcousticStreamState,
@@ -49,13 +60,21 @@ from sglang_omni.platforms import current_platform
 from sglang_omni.scheduling.generation_batch_policy import (
     build_generation_batch_overrides,
 )
-from sglang_omni.scheduling.stage_residency import StageResidency
+from sglang_omni.scheduling.sglang_backend.server_args_builder import (
+    build_sglang_server_args,
+)
+from sglang_omni.scheduling.stage_residency import (
+    StageResidency,
+    require_offload_memory_saver,
+)
 from sglang_omni.scheduling.weight_cache import (
     CHUNK_BYTES,
     SHARD_BYTES,
     RuntimeWeights,
     StagingRing,
+    writable_cache_directory,
 )
+from tests.unit_test.fixtures.mini_checkpoint import write_mini_llama_checkpoint
 
 
 @pytest.mark.parametrize("enable_serial_offload", [False, True])
@@ -111,14 +130,21 @@ def test_offload_enforces_one_cfg_pair_and_preserves_graph_selection(
         assert overrides["disable_overlap_schedule"] is False
 
 
-def test_offload_keeps_decode_eager_where_graphs_cannot_replay_after_remap(
+@pytest.mark.parametrize(
+    ("graph_survives_remap", "decode_backend"),
+    [(True, Backend.FULL), (False, Backend.DISABLED)],
+)
+def test_offload_resolves_decode_eager_where_graphs_cannot_replay_after_remap(
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    graph_survives_remap: bool,
+    decode_backend: str,
 ) -> None:
     """An explicit graph backend outranks disable_cuda_graph in SGLang, so it re-enabled capture."""
     monkeypatch.setattr(
         current_platform,
         "supports_graph_replay_after_memory_remap",
-        lambda: False,
+        lambda: graph_survives_remap,
         raising=False,
     )
     builder = MiniMaxMusic3EngineBuilder(
@@ -126,21 +152,22 @@ def test_offload_keeps_decode_eager_where_graphs_cannot_replay_after_remap(
     )
     overrides = build_generation_batch_overrides(
         server_args_overrides={
-            "disable_cuda_graph": False,
             "cuda_graph_backend_decode": "full",
-            "cuda_graph_backend_prefill": "full",
             "cuda_graph_config": {"decode": {"backend": "full"}},
         },
         **builder.generation_defaults(dtype="bfloat16"),
     )
-
     builder.adjust_overrides(overrides)
 
-    assert overrides["disable_cuda_graph"] is True
-    assert "cuda_graph_backend_decode" not in overrides
-    assert "cuda_graph_backend_prefill" not in overrides
-    assert "cuda_graph_config" not in overrides
-    assert overrides["enable_memory_saver"] is True
+    server_args = build_sglang_server_args(
+        write_mini_llama_checkpoint(tmp_path),
+        context_length=2048,
+        device="cuda",
+        **overrides,
+    )
+
+    cuda_graph_config = resolution_result(server_args, "cuda_graph_config")
+    assert cuda_graph_config.decode.backend == decode_backend
 
 
 def test_offload_refuses_a_breakable_acoustic_graph_that_cannot_replay_after_remap(
@@ -254,21 +281,48 @@ def test_residency_cycles_restore_values_without_replacing_tied_parameters() -> 
         assert torch.equal(parameter, expected)
 
 
+MEMORY_SAVER_DEVICES = [
+    pytest.param(
+        "cuda",
+        marks=pytest.mark.skipif(
+            not torch.cuda.is_available() or torch_memory_saver is None,
+            reason="CUDA and torch_memory_saver are required",
+        ),
+    ),
+    pytest.param(
+        "xpu",
+        marks=pytest.mark.skipif(
+            not torch.xpu.is_available() or get_and_print_gpu_memory is None,
+            reason="Intel XPU and torch_memory_saver are required",
+        ),
+    ),
+]
+
+
 @pytest.mark.accelerator
-@pytest.mark.skipif(
-    not torch.cuda.is_available() or torch_memory_saver is None,
-    reason="CUDA and torch_memory_saver are required",
-)
+@pytest.mark.parametrize("device_type", MEMORY_SAVER_DEVICES)
 @pytest.mark.parametrize("source", ["ram", "mmap"])
-def test_cuda_cycles_release_physical_memory_and_replay_graph_without_recapture(
-    tmp_path: Path, source: Literal["ram", "mmap"]
+def test_offload_cycles_release_physical_memory_and_keep_weight_addresses(
+    tmp_path: Path, device_type: str, source: Literal["ram", "mmap"]
 ) -> None:
-    run_memory_saver_subprocess("run_cuda_offload_cycles", str(tmp_path), source)
+    if source == "mmap":
+        try:
+            writable_cache_directory(str(tmp_path))
+        except ValueError:
+            pytest.skip("the runtime weight cache needs non-tmpfs storage")
+    else:
+        pass
+    run_memory_saver_subprocess(
+        device_type, "run_offload_cycles", device_type, str(tmp_path), source
+    )
 
 
-def run_memory_saver_subprocess(function_name: str, *arguments: str) -> None:
+def run_memory_saver_subprocess(
+    device_type: str, function_name: str, *arguments: str
+) -> None:
+    """XPU hooks the allocator in-process; only CUDA needs the preload library."""
     assert configure_subprocess is not None
-    with configure_subprocess():
+    with configure_subprocess() if device_type == "cuda" else nullcontext():
         process = subprocess.run(
             [
                 sys.executable,
@@ -286,8 +340,21 @@ def run_memory_saver_subprocess(function_name: str, *arguments: str) -> None:
     assert process.returncode == 0, process.stdout + process.stderr
 
 
-def run_cuda_offload_cycles(cache_dir: str, source: Literal["ram", "mmap"]) -> None:
-    device = torch.device("cuda:0")
+def device_used_bytes(device: torch.device) -> int:
+    """XPU reads the saver's committed pages: mem_get_info misses unmapped ones there."""
+    if device.type == "xpu":
+        return get_and_print_gpu_memory("offload cycle", device.index)
+    else:
+        free_bytes, total_bytes = torch.cuda.mem_get_info(device)
+        return total_bytes - free_bytes
+
+
+def run_offload_cycles(
+    device_type: str, cache_dir: str, source: Literal["ram", "mmap"]
+) -> None:
+    device = torch.device(device_type, 0)
+    require_offload_memory_saver(device, "test")
+    device_module = torch.get_device_module(device)
     tag = f"test_music3_{source}"
     with torch_memory_saver.region(tag=tag, enable_cpu_backup=False):
         model = torch.nn.Linear(4096, 4096, bias=False).to(device)
@@ -303,31 +370,39 @@ def run_cuda_offload_cycles(cache_dir: str, source: Literal["ram", "mmap"]) -> N
         cache_dir=cache_dir,
         staging_ring=staging_ring,
     )
+    replays_graph = current_platform.supports_graph_replay_after_memory_remap()
     inputs = torch.ones((2, 4096), device=device)
-    graph = torch.cuda.CUDAGraph()
-    capture_stream = torch.cuda.Stream()
-    capture_stream.wait_stream(torch.cuda.current_stream())
-    with torch.cuda.stream(capture_stream), torch.no_grad():
-        model(inputs)
-    capture_stream.synchronize()
-    with torch.cuda.graph(graph), torch.no_grad():
-        output = model(inputs)
-    graph.replay()
-    torch.cuda.synchronize()
-    expected_output = output.clone()
+    if replays_graph:
+        capture_stream = device_module.Stream()
+        capture_stream.wait_stream(device_module.current_stream())
+        with device_module.stream(capture_stream), torch.no_grad():
+            model(inputs)
+        capture_stream.synchronize()
+        with (
+            current_platform.get_device_graph_backend(device).capture() as graph,
+            torch.no_grad(),
+        ):
+            output = model(inputs)
+        graph.replay()
+        device_module.synchronize()
+        expected_output = output.clone()
+    else:
+        pass
     for _ in range(3):
-        torch.cuda.synchronize()
-        free_before, _ = torch.cuda.mem_get_info(device)
+        device_module.synchronize()
+        used_before = device_used_bytes(device)
         residency.sleep()
-        free_after, _ = torch.cuda.mem_get_info(device)
-        assert free_after - free_before >= model.weight.nbytes
+        assert used_before - device_used_bytes(device) >= model.weight.nbytes
         assert model.weight.device == device
         assert model.weight.data_ptr() == address
         residency.wake()
         assert torch.equal(model.weight, expected)
-        graph.replay()
-        torch.cuda.synchronize()
-        assert torch.equal(output, expected_output)
+        if replays_graph:
+            graph.replay()
+            device_module.synchronize()
+            assert torch.equal(output, expected_output)
+        else:
+            pass
 
 
 def test_ar_abort_releases_only_its_owner_before_handoff() -> None:
@@ -492,16 +567,17 @@ def test_acoustic_compute_requires_a_completed_handoff() -> None:
 
 
 @pytest.mark.accelerator
-@pytest.mark.skipif(
-    not torch.cuda.is_available() or torch_memory_saver is None,
-    reason="CUDA and torch_memory_saver are required",
-)
-def test_sleep_waits_for_compute_on_another_cuda_stream() -> None:
-    run_memory_saver_subprocess("run_sleep_with_concurrent_compute")
+@pytest.mark.parametrize("device_type", MEMORY_SAVER_DEVICES)
+def test_sleep_waits_for_compute_on_another_stream(device_type: str) -> None:
+    run_memory_saver_subprocess(
+        device_type, "run_sleep_with_concurrent_compute", device_type
+    )
 
 
-def run_sleep_with_concurrent_compute() -> None:
-    device = torch.device("cuda:0")
+def run_sleep_with_concurrent_compute(device_type: str) -> None:
+    device = torch.device(device_type, 0)
+    require_offload_memory_saver(device, "test")
+    device_module = torch.get_device_module(device)
     with torch_memory_saver.region(tag="test_music3_stream", enable_cpu_backup=False):
         model = torch.nn.Linear(256, 256, bias=False).to(device)
     expected = model.weight.detach().cpu().clone()
@@ -513,12 +589,16 @@ def run_sleep_with_concurrent_compute() -> None:
     )
     residency.sleep()
     residency.wake()
-    compute_stream = torch.cuda.Stream(device=device)
-    completed = torch.cuda.Event()
-    with torch.cuda.stream(compute_stream):
-        torch.cuda._sleep(
-            10_000_000
-        )  # noqa: leading-underscore  # upstream CUDA test API
+    compute_stream = device_module.Stream(device=device)
+    completed = device_module.Event()
+    with device_module.stream(compute_stream):
+        if device.type == "cuda":
+            torch.cuda._sleep(
+                10_000_000
+            )  # noqa: leading-underscore  # upstream CUDA test API
+        else:
+            busy = torch.randn((8192, 8192), device=device)
+            busy @ busy
         output = model(torch.eye(256, device=device))
         completed.record()
 
