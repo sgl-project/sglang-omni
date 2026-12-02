@@ -89,3 +89,4 @@ report	fix	symptom	level	check
 #4573	#4573	Muting a chat call before the detection hold elapses restarts the wait on every unmute	L	TestChatHoldSurvivesMute
 #4573	#4573	Transcribe shows a Meetings hint while the meeting confirmation card already asks the same decision	L	TestMeetingsHintWithPendingCard
 #4573	#4573	The detected-meeting card has no direct action to persistently stop detection	L	TestMeetingDetectOff
+#4926	#4926	Rewrite card says "Recognising…" while the spoken instruction is polished, and nothing when the polish fails	L	TestRewriteCardSaysThePolish
