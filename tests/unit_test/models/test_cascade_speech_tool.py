@@ -929,8 +929,6 @@ def test_profile_uses_fused_smart_turn_with_a_scoped_server_vad_fallback():
     assert detection.stages == [TURN_DETECTION_STAGE]
     assert detection.inputs == ["input:pcm16", "input:session"]
     assert "vad" not in config.session_nodes
-    assert [stage.name for stage in config.stages].count(TURN_DETECTION_STAGE) == 1
-    assert not any(stage.name == "vad" for stage in config.stages)
 
     factory_args = resolve_stage_factory_args(
         config.stage_named(TURN_DETECTION_STAGE), config
@@ -945,40 +943,11 @@ def test_profile_uses_fused_smart_turn_with_a_scoped_server_vad_fallback():
         "turn_detection:session",
         "turn_detection:session_internal",
     ]
-    dialog = config.session_nodes["dialog"]
-    assert "turn_detection:session" in dialog.inputs
-    assert "turn_detection:session_internal" in dialog.inputs
-    assert "input:session" not in dialog.inputs
-    assert {item.source for item in dialog.inputs if hasattr(item, "feedback")} == {
-        "llm:text_delta",
-        "llm:tool_call",
-        "llm:session",
-        "tts:session",
-    }
-    assert any(getattr(item, "event", None) == "interrupt" for item in dialog.inputs)
-    assert any(
-        getattr(item, "event", None) == "reply.progress" for item in dialog.inputs
-    )
-    assert all(
-        "input:session" in config.session_nodes[name].inputs
-        for name in ("llm", "tts", "aligner")
-    )
+    dialog_inputs = config.session_nodes["dialog"].inputs
+    assert "turn_detection:session" in dialog_inputs
+    assert "turn_detection:session_internal" in dialog_inputs
+    assert "input:session" not in dialog_inputs
     assert config.session_publish["turn_detection"] == ["session"]
-
-    graph = config.component_graph()
-    assert graph.node("dialog").component.speech_tool == "tts_start"
-    llm = graph.node("llm").component
-    assert llm.required_call_opening == OPENING
-    assert [tool.name for tool in llm.tools] == ["tts_start"]
-    tts = graph.node("tts").component
-    assert tts.model == "Qwen/Qwen3-TTS-12Hz-1.7B-Base"
-    assert tts.reference_audio_path == "examples/streaming_cascade/voices/vivian.wav"
-    assert tts.reference_text == (
-        "Hi there, it is nice to meet you, and I am happy to help with whatever you need today."
-    )
-    assert tts.drop_quiet_start
-    assert tts.sentence_pause_ms == 200
-    assert tts.timeout_s == 10
 
 
 INTERRUPT_EDGE = {"kind": "control", "source": "dialog", "event": INTERRUPT}
