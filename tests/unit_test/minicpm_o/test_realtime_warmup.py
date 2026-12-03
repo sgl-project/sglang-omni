@@ -41,8 +41,11 @@ def test_warmup_uses_ephemeral_sampling_override_and_closes_session() -> None:
     original_sampling = config.sampling.model_dump()
     deployment = build_realtime_deployment(client, config)
     assert deployment.warmup is not None
-    asyncio.run(deployment.warmup(30.0))
-    request, _, _ = client.opened[0]
+    asyncio.run(deployment.warmup(45.0))
+    request, session_limits, _ = client.opened[0]
+    assert session_limits is not None
+    assert session_limits.operation_timeout_s == 45.0
+    assert deployment.adapter_factory().limits.operation_timeout_s == 30.0
     assert request.params["force_listen_count"] == 0
     assert request.params["listen_prob_scale"] == 0.0
     assert request.params["max_new_tokens_per_unit"] == 2
