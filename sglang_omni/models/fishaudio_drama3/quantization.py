@@ -17,7 +17,7 @@ from sglang.srt.layers.quantization.base_config import (
     QuantizationConfig,
     QuantizeMethodBase,
 )
-from sglang.srt.layers.quantization.fp8 import Fp8Config, Fp8MoEMethod
+from sglang.srt.layers.quantization.fp8 import Fp8Config
 from sglang.srt.layers.quantization.gptq.gptq import (
     GPTQMarlinConfig,
     GPTQMarlinLinearMethod,
@@ -93,10 +93,8 @@ class ExpertFp8Config(QuantizationConfig):
     def get_quant_method(
         self, layer: torch.nn.Module, prefix: str
     ) -> QuantizeMethodBase | None:
-        # The interface passes the layer prefix; the choice here depends on the
-        # layer type alone.
         if isinstance(layer, FusedMoE):
-            return Fp8MoEMethod(self.expert_fp8_config)
+            return self.expert_fp8_config.get_quant_method(layer, prefix)
         elif isinstance(layer, LinearBase):
             return UnquantizedLinearMethod()
         else:
