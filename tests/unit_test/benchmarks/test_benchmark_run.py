@@ -360,13 +360,22 @@ def test_a_cold_run_warms_up_by_default_and_fingerprints_the_server_while_it_is_
         return [], 1.0
 
     async def fake_measure_repeat(
-        benchmark, loaded, options, *, model, concurrency, warmup, repeat, session=None
+        benchmark,
+        loaded,
+        options,
+        *,
+        model,
+        concurrency,
+        warmup,
+        repeat,
+        session=None,
+        output_dir=None,
     ):
         events.append(f"c{concurrency} timed")
         return make_repeat_result(repeat, 0.4), []
 
     @contextmanager
-    def fake_managed_server(options, model, output_dir):
+    def fake_managed_server(options, model, output_dir, *, slots=None):
         events.append("start")
         yield
         events.append("stop")
@@ -904,3 +913,28 @@ def test_an_option_the_benchmark_cannot_honor_is_refused_before_loading(
     monkeypatch.setattr(TranscribeDiarizeTask, "load", must_not_load)
     with pytest.raises(ValueError, match="takes no"):
         benchmark_run.run(benchmark_id, options)
+
+
+def test_a_limit_the_serve_config_sets_wins_over_the_load_size(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Sizing the server to the load must not shrink a max_running_requests the config chose."""
+    serve_config = tmp_path / "server.yaml"
+    serve_config.write_text(
+        "stages:\n  asr:\n    engine:\n      max_running_requests: 64\n"
+    )
+    launched: dict[str, object] = {}
+
+    @contextmanager
+    def fake_managed_omni_server(**settings):
+        launched.update(settings)
+        yield
+
+    monkeypatch.setattr(benchmark_run, "managed_omni_server", fake_managed_omni_server)
+    options = RunOptions(base_url="http://127.0.0.1:0", serve_config=str(serve_config))
+
+    with benchmark_run.managed_server(options, "model", tmp_path, slots=16):
+        pass
+
+    assert launched["max_running_requests"] is None
+    assert launched["cuda_graph_max_bs"] == 16

@@ -17,6 +17,7 @@ from urllib.parse import urlsplit
 
 import aiohttp
 import requests
+import yaml
 from pydantic import JsonValue
 
 from benchmarks.benchmarker.asr_profiling import (
@@ -111,6 +112,20 @@ def served_model(options: RunOptions) -> str:
             return models[0]
 
 
+def config_sets(serve_config: str, key: str) -> bool:
+    """Whether the serve config sets key at any depth."""
+
+    def holds(node: object) -> bool:
+        if isinstance(node, dict):
+            return key in node or any(holds(child) for child in node.values())
+        elif isinstance(node, list):
+            return any(holds(child) for child in node)
+        else:
+            return False
+
+    return holds(yaml.safe_load(Path(serve_config).read_text()))
+
+
 @contextmanager
 def managed_server(
     options: RunOptions,
@@ -137,9 +152,15 @@ def managed_server(
         host=address.hostname,
         log_file=output_dir / f"server_{log_index}.log",
         server_config=options.serve_config,
-        # note (wilsonzheng0327): None keeps the config's own limits.
-        max_running_requests=slots,
-        cuda_graph_max_bs=slots,
+        # note (wilsonzheng0327): None keeps the config's own limits, and a limit the config sets itself wins over the load's size.
+        **{
+            limit: (
+                None
+                if slots is None or config_sets(options.serve_config, limit)
+                else slots
+            )
+            for limit in ("max_running_requests", "cuda_graph_max_bs")
+        },
         timeout=options.server_timeout_s,
         # note (wilsonzheng0327): waiting for the release also ends every other process on the GPU.
         wait_for_gpu_release=False,
