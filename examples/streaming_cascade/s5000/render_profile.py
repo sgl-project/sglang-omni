@@ -140,6 +140,7 @@ def main():
 
     aligner = config["session_nodes"]["aligner"]
     if args.alignment_url:
+        aligner["method"] = "forced"
         aligner["alignment_url"] = args.alignment_url
     else:
         aligner["method"] = "asr"
