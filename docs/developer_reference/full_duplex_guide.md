@@ -220,6 +220,7 @@ The cascade composes independent speech recognition, language model and speech s
 | `qwen3-asr-qwen3-tts-base-clone` | Qwen3-ASR-1.7B on 8002 | Qwen3-4B-Instruct-2507 on 8000 | Qwen3-TTS-12Hz-1.7B-Base on 8005, cloning `reference_zh.wav` in the profile directory, with Smart Turn v3.2 turn detection | 1 | Alignment worker on 8010 |
 | `qwen3-asr-inkling-2-mini-vivian-tts-tool` (benchmark and CI) | Qwen3-ASR-1.7B on 8002 | Inkling-2-Mini with DSpark on 8003, from {ref}`a venv of its own <inkling-2-mini-the-default-chat-model>`, its reasoning kept out of the speech, speaking through `tts_start` ([speaking through a tool](#speaking-through-a-tool)) | Qwen3-TTS-12Hz-1.7B-Base on 8005, cloning `voices/vivian.wav` with its transcript | 2: the language model on GPU 0, both speech models on GPU 1 | Alignment worker on 8010 |
 | `qwen3-asr-inkling-2-mini-vivian-tts-tool-musetalk` | As above | As above | As above, with a `speech_video` node running the [`speech_video` stage](#stage-speech_video), MuseTalk 1.5 in process, and publishing `jpeg_frame` | 2, as above, the `speech_video` stage on GPU 1 | Alignment worker on 8010 |
+| `qwen3-asr-inkling-2-mini-vivian-tts-tool-liveavatar` | As above | As above | As above, with a `liveavatar` node running the [`liveavatar` stage](#stage-liveavatar), Live Avatar in process, and publishing `jpeg_frame` | 7: the `liveavatar` stage on GPUs 0–4, the language model on GPU 5, both speech models on GPU 6 | Alignment worker on 8010 |
 | `qwen3-asr-qwen3.8-27b-vivian-tts-tool` (rollback) | Qwen3-ASR-1.7B on 8002 | Qwen3.8-27B on 8003, thinking off, speaking through `tts_start` ([speaking through a tool](#speaking-through-a-tool)) | Qwen3-TTS-12Hz-1.7B-Base on 8005, cloning `voices/vivian.wav` with its transcript | 2: the language model on GPU 0, both speech models on GPU 1; one H200 with {ref}`other memory fractions <a-live-demo-of-the-reference-profile>` | Alignment worker on 8010 |
 | `qwen3-asr-qwen3.8-27b-vivian-screen` | As above | Qwen3.8-27B on 8003, thinking off, writing what the user should read between `<screen>` and `</screen>` | As above | 2, as above | Alignment worker on 8010 |
 | `qwen3-asr-qwen3.8-27b-vivian-styles` | Qwen3-ASR-1.7B on 8002 | Qwen3.8-27B on 8003, thinking off, starting every reply with a style tag such as `[calm]`, held to the styles by a `regex` | Qwen3-TTS-12Hz-1.7B-Base on 8005, cloning `voices/vivian.wav`, or the Vivian recording of the reply's style, with its transcript ([speaking styles](#speaking-styles)) | 2, as above | Alignment worker on 8010 |
@@ -1782,6 +1783,30 @@ sgl-omni serve --config examples/streaming_cascade/profiles/qwen3-asr-inkling-2-
 ```
 
 The cascade playground draws the frames in place of the orb.
+
+(stage-liveavatar)=
+
+**Stage `liveavatar`**
+
+
+Declared as `liveavatar: {stages: [liveavatar], inputs: ["input:pcm16", "tts:pcm_f32le", "tts:session", {kind: control, source: dialog, event: interrupt}]}` with `session_publish: {liveavatar: [jpeg_frame]}`; it publishes the same `jpeg_frame` port as the [`speech_video` stage](#stage-speech_video) and places, renders and cuts replies on the user's audio clock the same way, from one reference picture instead of a prepared avatar. The stage runs Live Avatar (`Alibaba-Quark/LiveAvatar`, Apache 2.0): Wan2.2-S2V-14B (`Wan-AI/Wan2.2-S2V-14B`) with the `Quark-Vision/Live-Avatar` LoRA merged and its linear layers in FP8, the Wan2.1 VAE through SGLang's `AutoencoderKLWan`, wav2vec2 audio features and the UMT5 prompt encoding. Each 480 ms chunk is one causal block of three latent frames, denoised in four steps against the KV cache of the blocks before it and an attention sink of the reference picture, then decoded to 12 frames. The stage process starts one child process on each of the five GPUs of `runtime_gpu_ids` in the authors' layout: four each run one denoising step of every block and pass it on, and the fifth decodes and encodes the JPEGs, so five blocks are in flight. The first block of a Session and of its second clip fill the attention sink, the second from the first block's clean first frame, so `prime_chunks` silent blocks render when a Session opens. The DiT's caches move on with every block rendered ahead, so an interrupt cuts a reply at the next block to render rather than taking chunks back. The stage serves one Session at a time. [Live Avatar](../cookbook/liveavatar.md) covers launching the profile.
+
+| Option | Type | Default | Effect |
+| --- | --- | --- | --- |
+| `image` | string | required | The reference picture, scaled by its short side and cropped at its center. |
+| `prompt` | string | required | What the video shows. |
+| `speech_sample_rate_hz` | integer > 0 | required | The rate of the speech node's `pcm_f32le` audio; 24000 for `openai_speech`. |
+| `width`, `height` | multiples of 64 | 384, 704 | The frame size. |
+| `render_lead_ms` | number ≥ 0 | `2400` | How far past the frame the node has reached a reply starts. |
+| `tail_ms` | number ≥ 0 | `0` | Blocks keep rendering this long past a reply. |
+| `prime_chunks` | integer ≥ 0 | `5` | Silent blocks rendered when a Session opens. |
+
+`qwen3-asr-inkling-2-mini-vivian-tts-tool-liveavatar` is the bundled profile; it sets `max_output_lead_ms: 2400`, since a block is sent to the GPUs no earlier than that lead ahead of the user's audio:
+
+```bash
+sgl-omni serve --config examples/streaming_cascade/profiles/qwen3-asr-inkling-2-mini-vivian-tts-tool-liveavatar/launch.yaml \
+  --liveavatar.factory.image /path/to/portrait.jpg --liveavatar.factory.prompt "<what the video shows>" --enable-realtime
+```
 
 (compatibility-and-constraints)=
 
