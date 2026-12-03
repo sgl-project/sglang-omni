@@ -336,6 +336,7 @@ def make_abortable_req(request_id: str, **attributes):
         "session": None,
         "cache_request_handle": None,
         "kv": ReqKvInfo(),
+        "inflight_steps": 0,
     }
     values.update(attributes)
     req = SimpleNamespace(**values)
@@ -355,6 +356,25 @@ def make_abortable_req(request_id: str, **attributes):
     req.update_finish_state = update_finish_state
     req.finish_outside_step = finish_outside_step
     return req
+
+
+def bind_step_launch(scheduler: OmniScheduler) -> None:
+    """Give a scheduler double what the borrowed step launch reads."""
+    scheduler.metrics_reporter = SimpleNamespace(
+        record_scheduler_active=lambda now_ns: None
+    )
+    scheduler.scripted_scheduler_hook = None
+    scheduler.profiler_manager = SimpleNamespace(
+        _profile_batch_predicate=lambda batch: None  # noqa: leading-underscore  # upstream name
+    )
+    scheduler.invariant_checker = SimpleNamespace(run=lambda phase, batch=None: None)
+
+
+def launchable_batch(**fields) -> SimpleNamespace:
+    """A batch double that takes a step launch's in-flight count."""
+    batch = SimpleNamespace(**fields)
+    batch.add_inflight_step = partial(ScheduleBatch.add_inflight_step, batch)
+    return batch
 
 
 def bind_request_retirer(
@@ -663,7 +683,9 @@ def test_omni_scheduler_run_batch_failure_emits_error_and_aborts(monkeypatch) ->
     scheduler.prefill_start_done = set()
     scheduler.prefill_end_done = set()
 
-    batch = SimpleNamespace(
+    bind_step_launch(scheduler)
+    batch = launchable_batch(
+        forward_mode=ForwardMode.DECODE,
         reqs=[
             make_abortable_req(
                 "req-1",
@@ -1511,35 +1533,42 @@ def test_omni_scheduler_custom_runner_stamps_upstream_launch_metadata() -> None:
     scheduler.forward_ct = 0
     scheduler._sched_idled = True  # noqa: leading-underscore  # production name
     scheduler.processed_tokens_counter = 0
+    bind_step_launch(scheduler)
 
-    def batch(extend_num_tokens: int | None):
-        return SimpleNamespace(
+    def batch(extend_num_tokens: int | None, forward_mode: ForwardMode):
+        return launchable_batch(
             reqs=[
                 SimpleNamespace(
-                    rid="r", omni_data=SimpleNamespace(), inflight_middle_chunks=0
+                    rid="r",
+                    omni_data=SimpleNamespace(),
+                    inflight_middle_chunks=0,
+                    inflight_steps=0,
                 )
             ],
             is_prefill_only=False,
             is_extend_in_batch=False,
             extend_num_tokens=extend_num_tokens,
             spec_algorithm=SpeculativeAlgorithm.NONE,
+            forward_mode=forward_mode,
         )
 
-    sync_batch = batch(extend_num_tokens=7)
+    sync_batch = batch(extend_num_tokens=7, forward_mode=ForwardMode.EXTEND)
     scheduler.run_batch(sync_batch)
     assert scheduler.forward_ct == 1, "sync run_batch must advance forward_ct"
     assert sync_batch.forward_iter == 1
     assert isinstance(sync_batch.launch_ts, float)
     assert sync_batch.after_idle_gap is True
     assert scheduler.processed_tokens_counter == 7
+    assert sync_batch.reqs[0].inflight_steps == 1
 
-    async_batch = batch(extend_num_tokens=None)
+    async_batch = batch(extend_num_tokens=5, forward_mode=ForwardMode.DECODE)
     scheduler.run_batch_launch(async_batch)
     assert scheduler.forward_ct == 2, "async launch must advance forward_ct"
     assert async_batch.forward_iter == 2
     assert async_batch.launch_ts >= sync_batch.launch_ts
     assert async_batch.after_idle_gap is False
     assert scheduler.processed_tokens_counter == 7
+    assert async_batch.reqs[0].inflight_steps == 1
 
 
 def test_omni_scheduler_resolve_drops_retracted_req() -> None:
@@ -1982,11 +2011,13 @@ def test_stream_builder_failure_preserves_other_requests(
             ]
 
     scheduler.stream_output_builder = build_stream
+    bind_step_launch(scheduler)
     requests = [
         make_abortable_req(request_id, omni_data=SGLangARRequestData(), output_ids=[7])
         for request_id in ("bad", "good")
     ]
-    batch = SimpleNamespace(
+    batch = launchable_batch(
+        forward_mode=ForwardMode.DECODE,
         reqs=requests,
         batch_is_full=True,
         is_prefill_only=False,
