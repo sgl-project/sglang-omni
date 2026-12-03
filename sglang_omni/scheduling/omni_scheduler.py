@@ -48,7 +48,6 @@ from sglang.srt.managers.schedule_batch import (
     ScheduleBatch,
     retract_all,
 )
-from sglang.srt.managers.schedule_policy import PrefillAdder
 from sglang.srt.managers.scheduler import (
     TEST_RETRACT,
     TEST_RETRACT_NO_PREFILL_BS,
@@ -135,7 +134,6 @@ from sglang_omni.proto.admin import (
 from sglang_omni.proto.request import StagePayload
 from sglang_omni.proto.session import find_session_operation
 from sglang_omni.scheduling.beam_search import (
-    BeamPrefillAdder,
     OmniBeamCoordinator,
     beam_hypotheses,
     install_encoder_beam_tail,
@@ -3094,12 +3092,6 @@ class OmniScheduler(Generic[RequestDataT]):
             default=now_s,
         )
         return now_s - oldest_enqueue_s < self.prefill_coalesce_wait_s
-
-    def get_prefill_adder_class(self) -> type[PrefillAdder]:
-        if self.beam_coordinator is not None and self.beam_coordinator.has_live_groups:
-            return BeamPrefillAdder
-        else:
-            return _Upstream.get_prefill_adder_class(self)
 
     def get_new_batch_prefill(self, running_batch: ScheduleBatch) -> NextBatchPlan:
         if not self.enable_plain_fallback:

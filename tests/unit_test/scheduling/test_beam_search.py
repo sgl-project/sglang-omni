@@ -9,8 +9,9 @@ import pytest
 import torch
 from sglang.srt.beam_search.beam_group import BeamGroupState, BeamResult
 from sglang.srt.managers import schedule_policy
+from sglang.srt.managers import scheduler as upstream_scheduler
 from sglang.srt.managers.schedule_batch import ReqKvInfo
-from sglang.srt.managers.schedule_policy import AddReqResult, PrefillAdder
+from sglang.srt.managers.schedule_policy import PrefillAdder
 from sglang.srt.sampling.sampling_params import SamplingParams
 from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
 from transformers import (
@@ -24,13 +25,13 @@ from transformers import (
 from sglang_omni.models.whisper_asr.beam_rules import WhisperBeamLogitRules
 from sglang_omni.scheduling import beam_search
 from sglang_omni.scheduling.beam_search import (
-    BeamPrefillAdder,
     OmniBeamCoordinator,
     OmniBeamGroup,
     append_encoder_beam_tail,
     select_beam_candidates,
     strip_encoder_beam_tail,
 )
+from sglang_omni.scheduling.omni_scheduler import OmniScheduler
 from sglang_omni.scheduling.types import BeamLogitRules, BeamSearchSettings
 from sglang_omni.serve.openai_errors import generation_error_status_code
 from tests.unit_test.fixtures.pipeline_fakes import DenseModelConfig
@@ -416,33 +417,48 @@ def admission_candidate(beam_width: int | None) -> SimpleNamespace:
 )
 def test_prefill_admission_keeps_rows_for_the_member_rows_of_admitted_leaders(
     monkeypatch: pytest.MonkeyPatch,
+    single_gpu_runtime: None,
     free_rows: int,
     running_widths: list[int],
     candidate_widths: list[int | None],
     admitted: int,
 ) -> None:
-    def add_one_req(adder, req, has_chunked_req, truncation_align_size):
-        adder.can_run_list.append(req)
-        return AddReqResult.CONTINUE
-
-    monkeypatch.setattr(PrefillAdder, "add_one_req", add_one_req)
-    adder = object.__new__(BeamPrefillAdder)
-    adder.can_run_list = []
-    adder.running_batch = SimpleNamespace(
+    monkeypatch.setattr(
+        upstream_scheduler,
+        "get_parallel",
+        lambda: SimpleNamespace(pp_max_micro_batch_size=64),
+    )
+    coordinator = make_coordinator()
+    coordinator.attach_group(
+        make_leader(),
+        BeamSearchSettings(beam_width=2, diversity_rate=0.0, logit_rules=None),
+    )
+    running_batch = SimpleNamespace(
         reqs=[admission_candidate(width) for width in running_widths]
     )
-    adder.tree_cache = SimpleNamespace(
-        req_to_token_pool=SimpleNamespace(available_size=lambda: free_rows)
+    scheduler = SimpleNamespace(
+        enable_plain_fallback=False,
+        session_bridge=None,
+        beam_coordinator=coordinator,
+        running_batch=running_batch,
+        req_to_token_pool=SimpleNamespace(available_size=lambda: free_rows),
     )
     candidates = [admission_candidate(width) for width in candidate_widths]
+    can_run_list: list[SimpleNamespace] = []
 
     for req in candidates:
-        if adder.add_one_req(req, False, None) != AddReqResult.CONTINUE:
+        if len(can_run_list) >= OmniScheduler.get_num_allocatable_reqs(
+            scheduler,
+            len(running_batch.reqs),
+            None if req.beam_group is None else req.beam_group.beam_width,
+            running_batch=running_batch,
+            admitted_reqs=can_run_list,
+        ):
             break
         else:
-            pass
+            can_run_list.append(req)
 
-    assert [id(req) for req in adder.can_run_list] == [
+    assert [id(req) for req in can_run_list] == [
         id(req) for req in candidates[:admitted]
     ]
 
@@ -470,22 +486,15 @@ def running_request(
     )
 
 
-def test_priority_preemption_skips_beam_leaders_and_admits_the_preempting_request(
+def test_priority_preemption_skips_beam_leaders(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Priority preemption released a running beam leader like any request, which left its member rows held and requeued a group that cannot be rebuilt."""
-
-    def add_one_req(adder, req, has_chunked_req, truncation_align_size):
-        adder.can_run_list.append(req)
-        return AddReqResult.CONTINUE
-
-    monkeypatch.setattr(PrefillAdder, "add_one_req", add_one_req)
     monkeypatch.setattr(
         schedule_policy,
         "get_schedule",
         lambda: SimpleNamespace(schedule_low_priority_values_first=False),
     )
-    free_rows = [1]
     released_indices: list[int] = []
     # The newest request is preempted first, so the leader would be the first pick.
     leader = running_request(
@@ -495,10 +504,11 @@ def test_priority_preemption_skips_beam_leaders_and_admits_the_preempting_reques
         wait_queue_entry_time=2.0,
     )
     greedy = running_request(beam_group=None, wait_queue_entry_time=1.0)
+    request_retirer = SimpleNamespace()
 
-    def release_req(index: int, remaining: int) -> None:
+    def release_req(index: int, remaining: int, retirer: SimpleNamespace) -> None:
+        assert retirer is request_retirer
         released_indices.append(index)
-        free_rows[0] += 1
 
     def filter_batch(keep_indices: list[int]) -> None:
         running_batch.reqs = [running_batch.reqs[index] for index in keep_indices]
@@ -506,20 +516,17 @@ def test_priority_preemption_skips_beam_leaders_and_admits_the_preempting_reques
     running_batch = SimpleNamespace(
         reqs=[leader, greedy], release_req=release_req, filter_batch=filter_batch
     )
-    adder = object.__new__(BeamPrefillAdder)
-    adder.can_run_list = []
+    adder = object.__new__(PrefillAdder)
+    adder.chunked_req_waits = False
     adder.preempt_list = []
     adder.running_batch = running_batch
-    adder.tree_cache = SimpleNamespace(
-        req_to_token_pool=SimpleNamespace(available_size=lambda: free_rows[0])
-    )
+    adder.request_retirer = request_retirer
     adder.token_to_kv_pool_allocator = SimpleNamespace(
         request_slot_reserve=lambda **kwargs: 0
     )
     adder.memory_budget = SimpleNamespace(remaining_total=0, total_offset=0)
     adder.new_token_ratio = 1.0
     adder.priority_scheduling_preemption_threshold = 0
-    queued = admission_candidate(None)
     urgent = SimpleNamespace(
         beam_group=None,
         priority=10,
@@ -529,14 +536,11 @@ def test_priority_preemption_skips_beam_leaders_and_admits_the_preempting_reques
         kv=SimpleNamespace(holds_kv=False, req_pool_idx=None),
     )
 
-    assert adder.add_one_req(queued, False, None) == AddReqResult.CONTINUE
     assert adder.preempt_to_schedule(urgent)
-    assert adder.add_one_req(urgent, False, None) == AddReqResult.CONTINUE
 
     assert released_indices == [1]
     assert running_batch.reqs == [leader]
     assert adder.preempt_list == [greedy]
-    assert adder.can_run_list == [queued, urgent]
 
 
 def test_aborting_a_group_frees_its_member_rows_before_the_leader_releases(
