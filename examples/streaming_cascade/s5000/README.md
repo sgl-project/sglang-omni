@@ -68,3 +68,11 @@ from first PCM to the first aligned anchor was 1.85 s and 1.61 s,
 respectively. Generated spans vary between runs. Both anchor medians
 exceeded the browser's 500 ms hold, so initial highlighting may still
 start after audio.
+
+A Chromium replay of the deployed shorter-opening variant displayed text
+738 ms before the first PCM event and queued the first PCM 501 ms after
+it arrived. The first visible highlight followed the worklet queue push
+by 1.30 s. The browser received 50 forced-aligned anchors and completed
+the story. The initial highlight still lagged because its timing arrived
+after playback had started. These are browser event times and model
+alignment outputs, rather than human-labeled acoustic timing errors.
