@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
+from sglang.multimodal_gen.runtime.entrypoints.openai import video_cancel
 
 from sglang_omni.native_generation import ROUTE_PREFIXES, media
 from sglang_omni.serve.stage_routes import (
@@ -29,6 +30,8 @@ def native(monkeypatch):
     from sglang.multimodal_gen.runtime import scheduler_client, server_args
 
     args = SimpleNamespace(
+        cancel_endpoint=None,
+        dp_size=1,
         enable_metrics=False,
         prompt_enhancer_config=None,
         scheduler_endpoints=[],
@@ -131,6 +134,21 @@ def test_routes_that_cannot_start_fail_the_stage_start(native, tmp_path):
             server.start(timeout=30)
     # The scheduler client that started closed again.
     assert native.events == ["build", "initialize", "close"]
+
+
+def test_video_cancels_reach_the_cancel_channel_while_the_routes_serve(native):
+    """A video job deleted through the stage's routes never reaches the replica drivers."""
+    with tempfile.TemporaryDirectory() as socket_dir:
+        socket_path = os.path.join(socket_dir, "cancel")
+        native.args.cancel_endpoint = f"ipc://{socket_path}"
+
+        async def check(client, app):
+            with pytest.raises(video_cancel.CancelDeliveryError):
+                video_cancel.publish_cancel("video-1")
+
+        serve(native.build(), check)
+        video_cancel.publish_cancel("video-1")
+        assert not os.path.exists(socket_path)
 
 
 def test_in_flight_native_request_fails_when_the_scheduler_is_lost(native):

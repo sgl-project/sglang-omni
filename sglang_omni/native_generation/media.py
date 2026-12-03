@@ -23,6 +23,7 @@ from urllib.parse import unquote, urlparse
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
+from sglang.multimodal_gen.runtime.entrypoints.openai import video_cancel
 from starlette.types import Receive, Scope, Send
 
 from sglang_omni.native_generation import ROUTE_PREFIXES
@@ -226,6 +227,12 @@ class NativeMediaApp:
         # A failure before serving still releases what started.
         try:
             watch = asyncio.create_task(self.watch_scheduler())
+            if self.server_args.cancel_endpoint is not None:
+                video_cancel.start_cancel_publisher(
+                    self.server_args.cancel_endpoint, self.server_args.dp_size
+                )
+            else:
+                pass
             config = self.server_args.prompt_enhancer_config
             enhancer = None if config is None else PromptEnhancer.from_file(config)
             app.state.prompt_enhancer = enhancer
@@ -242,6 +249,7 @@ class NativeMediaApp:
                 await enhancer.close()
             else:
                 pass
+            video_cancel.stop_cancel_publisher()
             async_scheduler_client.close()
 
     async def police_request(self, request: Request) -> None:
