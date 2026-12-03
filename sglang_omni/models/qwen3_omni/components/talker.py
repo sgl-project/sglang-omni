@@ -346,8 +346,11 @@ class Qwen3OmniMoeTalkerSparseMoeBlock(Qwen3OmniMoeThinkerTextSparseMoeBlock):
         shared_output = shared_output * torch.sigmoid(shared_gate)
 
         # --- Routed experts (no all-reduce yet) ---
-        router_logits, _ = self.gate(linear_hidden_states)
-        topk_output = self.topk(linear_hidden_states, router_logits)
+        if hidden_states.shape[0] > 0:
+            router_logits, _ = self.gate(linear_hidden_states)
+            topk_output = self.topk(linear_hidden_states, router_logits)
+        else:
+            topk_output = self.topk.empty_topk_output(hidden_states.device)
         routed_output = self.experts(linear_hidden_states, topk_output)
 
         final_hidden_states = routed_output + shared_output
