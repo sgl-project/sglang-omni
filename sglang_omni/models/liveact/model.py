@@ -23,6 +23,7 @@ from sglang_omni.models.liveact.encoders import (
     clip_features,
     text_context,
 )
+from sglang_omni.models.liveact.fp8_kernels import quantize_linears, supports_fp8
 from sglang_omni.models.liveact.node import FPS
 from sglang_omni.models.liveact.tempo import tempo
 from sglang_omni.models.liveact.transformer import (
@@ -136,8 +137,15 @@ class LiveActModel:
                 }
             )
         self.transformer.load_state_dict(state, assign=True)
+        del state
         self.transformer.freqs = self.transformer.freqs.to(device)
         self.transformer.eval().requires_grad_(False)
+        if supports_fp8(device):
+            # Note (Junnan Li): the authors' real-time setup runs the transformer's linear layers in FP8, as these blocks do on Hopper and later GPUs.
+            for block in self.transformer.blocks:
+                quantize_linears(block)
+        else:
+            pass
         self.forward = self.transformer
         self.vae = AutoencoderKLWan()
         self.vae.load_state_dict(
