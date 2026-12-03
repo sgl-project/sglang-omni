@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
 import sglang_omni.models.nemotron_voicechat.engine_builder as engine_builder
@@ -121,3 +123,25 @@ def test_duplex_stages_capture_decode_graphs_only_on_cuda(
     assert on_cuda["disable_cuda_graph"] is False
     assert on_cuda["cuda_graph_backend_prefill"] == CudaGraphBackend.DISABLED
     assert off_cuda["disable_cuda_graph"] is True
+
+
+@pytest.mark.parametrize(
+    "builder_class",
+    [engine_builder.NemotronVoiceChatTalkerEngineBuilder, TalkerBuilder],
+)
+def test_talker_keeps_one_full_kv_pool(
+    monkeypatch: pytest.MonkeyPatch, builder_class: type
+) -> None:
+    raw_server_args = SimpleNamespace()
+    declarations: list[tuple[str, bool]] = []
+
+    def record_override(
+        server_args: SimpleNamespace, source: str, *, disable_hybrid_swa_memory: bool
+    ) -> None:
+        assert server_args is raw_server_args
+        declarations.append((source, disable_hybrid_swa_memory))
+
+    monkeypatch.setattr(engine_builder, "override_server_args", record_override)
+    builder_class().customize_server_args(raw_server_args)
+
+    assert declarations == [("sglang_omni.nemotron_voicechat.talker_kv", True)]
