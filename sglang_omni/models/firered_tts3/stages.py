@@ -33,6 +33,24 @@ from sglang_omni.utils.checkpoint import resolve_checkpoint
 from sglang_omni.utils.device import resolve_concrete_device
 from sglang_omni.utils.json import JsonValue
 
+# note (siju-samuel): MUSA and NPU expose an accelerator runtime but no FireRedTTS3
+# measurements, so they keep failing the engine stages as they did on CUDA-only gates.
+SERVING_DEVICE_TYPES = frozenset({"cuda", "xpu"})
+
+
+def require_serving_device(device: torch.device, *, stage_name: str) -> None:
+    """Reject an engine-stage placement on a device FireRedTTS3 is not served on."""
+    if (
+        device.type not in SERVING_DEVICE_TYPES
+        or not torch.get_device_module(device).is_available()
+    ):
+        raise RuntimeError(
+            f"FireRedTTS3 {stage_name} requires an available device of type "
+            f"{sorted(SERVING_DEVICE_TYPES)}, got {device}"
+        )
+    else:
+        pass
+
 
 def create_preprocessing_executor(
     model_path: str, *, n_timesteps: int, max_patches: int, max_concurrency: int
@@ -138,10 +156,7 @@ def create_talker_executor(
     gpu_id: int | None = None,
     server_args_overrides: dict[str, JsonValue] | None = None,
 ) -> OmniScheduler[FireRedTTS3SGLangRequestData]:
-    if not torch.cuda.is_available():
-        raise RuntimeError("FireRedTTS3 talker requires CUDA")
-    else:
-        pass
+    require_serving_device(resolve_concrete_device(device, gpu_id), stage_name="talker")
     return FireRedTTS3EngineBuilder(
         n_timesteps=n_timesteps,
         max_patches=max_patches,
@@ -184,11 +199,8 @@ def create_vocoder_executor(
     cold_cuda_graph_batch_sizes: list[int] | None,
     warmup_on_init: bool,
 ) -> FireRedTTS3StreamingVocoder:
-    if not torch.cuda.is_available():
-        raise RuntimeError("FireRedTTS3 vocoder requires CUDA")
-    else:
-        pass
     resolved_device = resolve_concrete_device(device, gpu_id)
+    require_serving_device(resolved_device, stage_name="vocoder")
     checkpoint_directory = str(resolve_checkpoint(model_path))
     checkpoint_config = load_checkpoint_hf_config(checkpoint_directory)
     if checkpoint_config is None:
