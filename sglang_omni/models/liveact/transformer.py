@@ -158,7 +158,9 @@ class SelfAttention(nn.Module):
                 torch.cat([cache[:, 2 * fs : 3 * fs], cache[:, m : m + 4 * fs]], dim=1)
             )
             high = self.compress(
-                torch.cat([cache[:, 3 * fs : m], cache[:, m + 4 * fs : m + 6 * fs]], dim=1)
+                torch.cat(
+                    [cache[:, 3 * fs : m], cache[:, m + 4 * fs : m + 6 * fs]], dim=1
+                )
             )
             cache[:, 2 * fs : 3 * fs].copy_(low)
             cache[:, 3 * fs : 4 * fs].copy_(high)
@@ -307,7 +309,11 @@ class Block(nn.Module):
         if not skip_audio:
             fs = grid[1] * grid[2]
             frames = x.shape[1] // fs
-            rank = 0 if self.self_attn.group is None else dist.get_rank(self.self_attn.group)
+            rank = (
+                0
+                if self.self_attn.group is None
+                else dist.get_rank(self.self_attn.group)
+            )
             x_a = self.audio_cross_attn(
                 self.norm_x(x), audio, frames, start // fs + rank * frames
             )

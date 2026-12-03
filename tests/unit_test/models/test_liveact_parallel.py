@@ -114,9 +114,13 @@ def test_two_ranks_split_by_heads_match_one_before_the_memory_updates():
         process.join(60)
     whole = run_blocks(tiny_transformer(), HEADS)
     # Note (Junnan Li): Blocks 0 and 1 read the same caches on one GPU and two; block 2 compresses the memory by the two-GPU rule.
-    same = max((a.float() - b.float()).abs().max().item() for a, b in zip(whole[:6], split[:6]))
+    same = max(
+        (a.float() - b.float()).abs().max().item() for a, b in zip(whole[:6], split[:6])
+    )
     assert same < 1e-2
-    assert (whole[6].float() - split[6].float()).abs().max().item() > 10 * max(same, 1e-3)
+    assert (whole[6].float() - split[6].float()).abs().max().item() > 10 * max(
+        same, 1e-3
+    )
 
 
 def test_the_two_gpu_memory_rule_compresses_each_gpus_own_frames(monkeypatch):

@@ -11,6 +11,7 @@ import torch.distributed as dist
 import torch.nn.functional as F
 from diffusers import AutoencoderKLWan
 from diffusers.loaders.single_file_utils import convert_wan_vae_to_diffusers
+from diffusers.models.autoencoders.autoencoder_kl_wan import WanCausalConv3d
 from huggingface_hub import snapshot_download
 from PIL import Image
 from safetensors.torch import load_file
@@ -156,6 +157,10 @@ class LiveActModel:
             else:
                 pass
         self.decoder = self.vae.decoder
+        self.decode_convs = sum(
+            isinstance(module, WanCausalConv3d) for module in self.decoder.modules()
+        )
+        self.decode_cache: list[torch.Tensor | str | None] = []
         self.latent_mean = torch.tensor(
             self.vae.config.latents_mean, dtype=torch.bfloat16, device=device
         ).view(1, -1, 1, 1, 1)
@@ -182,7 +187,9 @@ class LiveActModel:
         else:
             pass
         self.rank = 0 if group is None else dist.get_rank(group)
-        heads = config["num_heads"] // (1 if group is None else dist.get_world_size(group))
+        heads = config["num_heads"] // (
+            1 if group is None else dist.get_world_size(group)
+        )
         self.cache = {
             step: {
                 layer: {
@@ -313,19 +320,18 @@ class LiveActModel:
     def decode(self, latent: torch.Tensor, first: bool) -> torch.Tensor:
         # Note (Junnan Li): The decoder's causal cache runs on across a Session's blocks, so a block decodes its own latents once, as the whole video would decode, where the authors decode the last three latents of the block before again.
         if first:
-            self.vae.clear_cache()
+            self.decode_cache = [None] * self.decode_convs
         else:
             pass
         latent = latent[None] / self.latent_inv_std + self.latent_mean
         x = self.vae.post_quant_conv(latent)
         frames = []
         for index in range(x.shape[2]):
-            self.vae._conv_idx = [0]
             frames.append(
                 self.decoder(
                     x[:, :, index : index + 1],
-                    feat_cache=self.vae._feat_map,
-                    feat_idx=self.vae._conv_idx,
+                    feat_cache=self.decode_cache,
+                    feat_idx=[0],
                     first_chunk=first and index == 0,
                 )
             )
