@@ -147,6 +147,14 @@ class LiveActModel:
             )
         )
         self.vae.to(device, dtype=torch.bfloat16).eval().requires_grad_(False)
+        # Note (Junnan Li): cuDNN runs the decoder's 3D convolutions faster on channels-last weights.
+        for module in self.vae.decoder.modules():
+            if isinstance(module, torch.nn.Conv3d):
+                module.weight.data = module.weight.data.to(
+                    memory_format=torch.channels_last_3d
+                )
+            else:
+                pass
         self.decoder = self.vae.decoder
         self.latent_mean = torch.tensor(
             self.vae.config.latents_mean, dtype=torch.bfloat16, device=device
@@ -324,7 +332,7 @@ class LiveActModel:
         return torch.cat(frames, dim=2).clamp_(-1, 1)
 
     @torch.no_grad()
-    def render(self, restart: bool, speech: np.ndarray) -> np.ndarray | None:
+    def render(self, restart: bool, speech: np.ndarray) -> torch.Tensor | None:
         if restart:
             self.generator.manual_seed(self.seed)
             blocks = [0, 1]
@@ -339,8 +347,8 @@ class LiveActModel:
             return None
         else:
             pass
-        frames = ((video[0].float().permute(1, 2, 3, 0) + 1.0) * 127.5).clamp(0, 255)
-        return frames.to(torch.uint8).cpu().numpy()
+        frames = ((video[0].float() + 1.0) * 127.5).clamp(0, 255)
+        return frames.to(torch.uint8).transpose(0, 1)
 
 
 __all__ = [

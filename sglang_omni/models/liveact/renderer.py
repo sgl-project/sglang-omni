@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
-import io
 import logging
 import socket
 import time
@@ -13,6 +12,7 @@ import torch
 import torch.distributed as dist
 import torch.multiprocessing as mp
 from PIL import Image
+from torchvision.io import encode_jpeg
 
 from sglang_omni.models.liveact.model import (
     DEFAULT_PROMPT,
@@ -92,26 +92,22 @@ class LiveActRenderer:
         # Note (Junnan Li): The other GPUs' processes run every chunk's steps with this one.
         self.followers = followers
         self.geometry = GEOMETRY
-        self.pool = ThreadPoolExecutor(max_workers=CHUNK_FRAMES)
         # Note (Junnan Li): A thread's first chunk on the GPU pays its setup, so every chunk runs on the one thread the warm-up primed.
         self.device_thread = ThreadPoolExecutor(max_workers=1)
         self.idle_picture = b""
 
-    def frames(self, first_frame: int, speech: np.ndarray) -> np.ndarray:
+    def frames(self, first_frame: int, speech: np.ndarray) -> list[bytes]:
         with device_guard(self.model.device):
             # Note (Junnan Li): The model's caches hold one Session, whose first chunk is its frame 0.
             for conn in self.followers:
                 conn.send((first_frame == 0, speech))
-            return self.model.render(first_frame == 0, speech)
-
-    def encode(self, frame: np.ndarray) -> bytes:
-        out = io.BytesIO()
-        Image.fromarray(frame).save(out, format="JPEG", quality=JPEG_QUALITY)
-        return out.getvalue()
+            frames = self.model.render(first_frame == 0, speech)
+            # Note (Junnan Li): nvJPEG encodes a chunk's 32 frames on the GPU in a few ms, where PIL takes about 100 ms on the CPU.
+            jpegs = encode_jpeg(list(frames), quality=JPEG_QUALITY)
+            return [jpeg.cpu().numpy().tobytes() for jpeg in jpegs]
 
     def render(self, first_frame: int, speech: np.ndarray) -> list[bytes]:
-        frames = self.device_thread.submit(self.frames, first_frame, speech).result()
-        return list(self.pool.map(self.encode, frames))
+        return self.device_thread.submit(self.frames, first_frame, speech).result()
 
 
 def create_scheduler(
