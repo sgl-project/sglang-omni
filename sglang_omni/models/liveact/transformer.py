@@ -52,9 +52,11 @@ def rope_apply(
     # Note (Junnan Li): the authors' complex float64 product, written out in real numbers, which torch.compile fuses and does not with complex ones.
     real, imag = x[0].to(torch.float64).reshape(s, n, -1, 2).unbind(-1)
     cos, sin = table.unbind(-1)
-    return torch.stack(
-        [real * cos - imag * sin, real * sin + imag * cos], dim=-1
-    ).flatten(2).unsqueeze(0)
+    return (
+        torch.stack([real * cos - imag * sin, real * sin + imag * cos], dim=-1)
+        .flatten(2)
+        .unsqueeze(0)
+    )
 
 
 def attention(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor) -> torch.Tensor:
