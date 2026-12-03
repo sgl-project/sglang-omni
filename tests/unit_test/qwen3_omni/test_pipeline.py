@@ -1245,7 +1245,6 @@ def test_qwen_thinker_cuda_graph_capture_lifecycle(
     has_draft: bool,
 ) -> None:
     from sglang.srt.arg_groups import model_override_base
-    from sglang.srt.utils import hf_transformers_utils
 
     from sglang_omni.model_runner import thinker_model_runner
     from sglang_omni.models.qwen3_omni import bootstrap, request_builders
@@ -1346,9 +1345,7 @@ def test_qwen_thinker_cuda_graph_capture_lifecycle(
         "init_sglang_cuda_graphs",
         fake_init_sglang_cuda_graphs,
     )
-    monkeypatch.setattr(
-        hf_transformers_utils, "get_tokenizer", lambda *a, **k: object()
-    )
+    monkeypatch.setattr(bootstrap, "get_tokenizer", lambda *a, **k: object())
     ordinary_request_builder = Mock()
     ordinary_result_adapter = Mock()
     ordinary_stream_builder = Mock()
@@ -1461,7 +1458,6 @@ def test_qwen_thinker_enables_and_attests_breakable_prefill_graphs(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from sglang.srt.arg_groups import model_override_base
-    from sglang.srt.utils import hf_transformers_utils
 
     from sglang_omni.models.qwen3_omni import bootstrap, request_builders
     from sglang_omni.models.qwen3_omni import (
@@ -1538,9 +1534,7 @@ def test_qwen_thinker_enables_and_attests_breakable_prefill_graphs(
         lambda runner, *, operator_selected: events.append("attest")
         or attest_calls.append((runner, operator_selected)),
     )
-    monkeypatch.setattr(
-        hf_transformers_utils, "get_tokenizer", lambda *a, **k: object()
-    )
+    monkeypatch.setattr(bootstrap, "get_tokenizer", lambda *a, **k: object())
     monkeypatch.setattr(
         request_builders,
         "make_thinker_scheduler_adapters",
@@ -1587,8 +1581,6 @@ def test_qwen_thinker_enables_and_attests_breakable_prefill_graphs(
 def test_qwen_talker_enables_and_attests_breakable_prefill_graphs(
     monkeypatch: pytest.MonkeyPatch, prefill_backend: str, execution_mode: str
 ) -> None:
-    from sglang.srt.utils import hf_transformers_utils
-
     from sglang_omni.models.qwen3_omni import (
         bootstrap,
         request_builders,
@@ -1671,9 +1663,7 @@ def test_qwen_talker_enables_and_attests_breakable_prefill_graphs(
             (runner, operator_selected, len(graph_init_samplers))
         ),
     )
-    monkeypatch.setattr(
-        hf_transformers_utils, "get_tokenizer", lambda *a, **k: object()
-    )
+    monkeypatch.setattr(bootstrap, "get_tokenizer", lambda *a, **k: object())
     ordinary_request_builder = Mock()
     ordinary_result_adapter = Mock()
     ordinary_chunk_handler = Mock()
@@ -3435,7 +3425,7 @@ def test_a_linear_block_thinker_applies_repetition_penalty_in_verify_on_cuda(
         "sglang_omni.scheduling.bootstrap.create_sglang_infrastructure",
         Mock(return_value=(worker, None, None, None, model_config)),
     )
-    monkeypatch.setattr("sglang.srt.utils.hf_transformers_utils.get_tokenizer", Mock())
+    monkeypatch.setattr(qwen_bootstrap, "get_tokenizer", Mock())
     monkeypatch.setattr(
         "sglang_omni.models.qwen3_omni.thinker_model_runner.Qwen3OmniThinkerModelRunner",
         lambda *args, **kwargs: SimpleNamespace(

@@ -590,7 +590,7 @@ def test_fish_direct_builder_resolves_tokenizer_invariants(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
-        "sglang.srt.utils.hf_transformers_utils.attach_additional_stop_token_ids",
+        "sglang_omni.models.fishaudio_s2_pro.request_builders.attach_additional_stop_token_ids",
         attach_recording_stop_token_ids,
     )
     tokenizer = RecordingFishTokenizer()
@@ -610,7 +610,7 @@ def test_fish_scheduler_reuses_caller_supplied_im_end_token_id(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
-        "sglang.srt.utils.hf_transformers_utils.attach_additional_stop_token_ids",
+        "sglang_omni.models.fishaudio_s2_pro.request_builders.attach_additional_stop_token_ids",
         attach_recording_stop_token_ids,
     )
     tokenizer = RecordingFishTokenizer()

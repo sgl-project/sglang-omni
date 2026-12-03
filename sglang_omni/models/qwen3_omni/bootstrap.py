@@ -5,6 +5,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Literal
 
+from sglang.srt.hf_transformers import get_tokenizer
+
 from sglang_omni.models.qwen3_omni.components.talker_prefill import TalkerPrefillBuilder
 from sglang_omni.models.qwen3_omni.talker_session import QwenTalkerSessionAdapter
 from sglang_omni.models.qwen3_omni.thinker_session import QwenThinkerSessionAdapter
@@ -41,7 +43,6 @@ def create_thinker_scheduler(
     # Note (Junnan Li): The engine, runner and scheduler imports stay in the factory: this module is imported by the platform layer before a device exists.
     from sglang.srt.arg_groups.model_override_base import resolved_view
     from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
-    from sglang.srt.utils.hf_transformers_utils import get_tokenizer
 
     from sglang_omni.model_runner.thinker_model_runner import ThinkerModelRunner
     from sglang_omni.models.qwen3_omni.request_builders import (
@@ -268,8 +269,6 @@ def create_talker_scheduler(
 ) -> "QwenTalkerScheduler":
     """Create the Qwen talker scheduler."""
     del speech_enabled
-    from sglang.srt.utils.hf_transformers_utils import get_tokenizer
-
     from sglang_omni.models.qwen3_omni.request_builders import (
         make_talker_scheduler_adapters,
     )

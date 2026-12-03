@@ -608,10 +608,7 @@ def test_bootstrap_advertises_seed_only_for_supported_dspark_worker(
     monkeypatch.setattr(
         "sglang_omni.scheduling.bootstrap.create_sglang_infrastructure", infrastructure
     )
-    monkeypatch.setattr(
-        "sglang.srt.utils.hf_transformers_utils.get_tokenizer",
-        Mock(return_value=tokenizer),
-    )
+    monkeypatch.setattr(bootstrap_module, "get_tokenizer", Mock(return_value=tokenizer))
     monkeypatch.setattr(
         "sglang_omni.models.minicpm_o.thinker_model_runner.MiniCPMOThinkerModelRunner",
         Mock(return_value=runner),
@@ -669,7 +666,8 @@ def test_linear_drafts_apply_repetition_penalty_in_verify_on_cuda(
         Mock(return_value=(Mock(), None, None, None, model_config)),
     )
     monkeypatch.setattr(
-        "sglang.srt.utils.hf_transformers_utils.get_tokenizer",
+        bootstrap_module,
+        "get_tokenizer",
         Mock(return_value=Mock(convert_tokens_to_ids=Mock(return_value=1))),
     )
     monkeypatch.setattr(
