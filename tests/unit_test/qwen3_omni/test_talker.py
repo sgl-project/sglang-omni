@@ -18,6 +18,7 @@ from sglang.srt.managers.scheduler_components.request_list import (
     IndexedReqList,
     ListKind,
 )
+from sglang.srt.managers.scheduler_components.request_retirer import RequestRetirer
 from sglang.srt.mem_cache.allocator.token import TokenToKVPoolAllocator
 from sglang.srt.mem_cache.cache_init_params import CacheInitParams
 from sglang.srt.mem_cache.memory_pool import MHATokenToKVPool, ReqToTokenPool
@@ -1198,6 +1199,14 @@ def row_readiness_scheduler(
     scheduler.request_admission_lock = threading.RLock()
     scheduler.abort_callback = None
     scheduler.session_bridge = None
+    scheduler.request_retirer = RequestRetirer(
+        tree_cache=scheduler.tree_cache,
+        beam_coordinator=SimpleNamespace(retire_group=lambda req: None),
+        hisparse_coordinator=None,
+        uocr_runtime=None,
+        send_abort_output=lambda abort_req, req: None,
+        stream_output=lambda reqs, return_logprob: None,
+    )
     scheduler.scheduler_thread_id = None
     scheduler.tp_size = 1
     scheduler.inbox = queue.Queue()
