@@ -5,7 +5,10 @@ from __future__ import annotations
 import collections
 import gc
 import importlib
+import json
 import pickle
+import subprocess
+import sys
 import threading
 import time
 import weakref
@@ -16,6 +19,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import partial
+from pathlib import Path
 from queue import Empty, Queue
 from types import SimpleNamespace
 from typing import Literal
@@ -90,7 +94,9 @@ from sglang_omni.scheduling.types import (
     SchedulerRequest,
 )
 from sglang_omni.serve.openai_errors import is_bad_request_error
+from tests.unit_test.fixtures.accelerator import require_cuda
 from tests.unit_test.fixtures.pipeline_fakes import DenseModelConfig
+from tests.unit_test.fixtures.tiny_speculative_session import create_tiny_checkpoints
 from tests.unit_test.pipeline.helpers import run_scheduler
 
 
@@ -6433,3 +6439,32 @@ def test_prefill_end_emission_skips_when_no_request_is_pending(
     scheduler.emit_prefill_end_for_batch(batch)
     assert emitted == ["r2"]
     assert scheduler.prefill_end_done == {"r1", "r2"}
+
+
+@pytest.mark.accelerator
+def test_a_request_is_in_one_list_at_each_step_and_in_none_after_it_finishes(
+    tmp_path: Path,
+) -> None:
+    require_cuda()
+    if torch.cuda.get_device_capability()[0] != 9:
+        pytest.skip("the FA3 tiny engine requires Hopper")
+    else:
+        pass
+    target_dir, _ = create_tiny_checkpoints(tmp_path)
+    result_path = tmp_path / "list-kinds.json"
+    script = (
+        "import json, sys; "
+        "from tests.unit_test.fixtures.tiny_speculative_session import run_tiny_request_lists; "
+        'open(sys.argv[2], "w").write(json.dumps(run_tiny_request_lists(sys.argv[1])))'
+    )
+    subprocess.run(
+        [sys.executable, "-c", script, str(target_dir), str(result_path)],
+        check=True,
+        timeout=240,
+    )
+    list_kinds_by_step = json.loads(result_path.read_text())
+    assert list_kinds_by_step[0] == ["WAITING"]
+    assert ["CHUNKED"] in list_kinds_by_step
+    assert ["DECODING"] in list_kinds_by_step
+    assert all(len(list_kinds) == 1 for list_kinds in list_kinds_by_step[:-1])
+    assert list_kinds_by_step[-1] == []

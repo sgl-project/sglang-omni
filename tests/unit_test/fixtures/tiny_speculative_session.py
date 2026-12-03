@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""A tiny text session adapter, tiny Qwen3 target and draft checkpoints, and the engine run that drives them."""
+"""A tiny text session adapter, tiny Qwen3 target and draft checkpoints, and the engine runs that drive them."""
 
 import json
 from collections.abc import Iterable
@@ -237,6 +237,105 @@ def session_payload(
         ),
         {"token_ids": token_ids},
     )
+
+
+def run_tiny_request_lists(target_path: str) -> list[list[str]]:
+    """Drive one request through a two-chunk prefill, decode and finish; return the kinds of the lists holding it after enqueue and after each step."""
+    server_args = build_sglang_server_args(
+        target_path,
+        context_length=128,
+        max_running_requests=4,
+        max_total_tokens=256,
+        max_prefill_tokens=128,
+        chunked_prefill_size=4,
+        mem_fraction_static=0.1,
+        dtype="bfloat16",
+        attention_backend="fa3",
+        sampling_backend="pytorch",
+        disable_radix_cache=True,
+        enable_mixed_chunk=False,
+        enable_unified_memory=False,
+        page_size=1,
+        skip_tokenizer_init=True,
+        disable_cuda_graph=True,
+        enable_torch_compile=False,
+    )
+    (
+        tp_worker,
+        tree_cache,
+        req_to_token_pool,
+        token_to_kv_pool_allocator,
+        model_config,
+    ) = create_sglang_infrastructure(server_args, 0)
+    built_requests: list[Req] = []
+
+    def build_request(payload: StagePayload) -> SGLangARRequestData:
+        sampling_params = SamplingParams(
+            temperature=0, top_k=1, max_new_tokens=3, ignore_eos=True
+        )
+        sampling_params.normalize(None)
+        request = Req(
+            payload.request_id,
+            "",
+            payload.data["token_ids"],
+            sampling_params,
+            vocab_size=32,
+        )
+        request.tokenizer = None
+        built_requests.append(request)
+        return SGLangARRequestData(req=request, stage_payload=payload)
+
+    scheduler = OmniScheduler(
+        tp_worker,
+        tree_cache,
+        req_to_token_pool,
+        token_to_kv_pool_allocator,
+        server_args,
+        model_config,
+        model_runner=ModelRunner(tp_worker, SGLangOutputProcessor()),
+        request_builder=build_request,
+        result_adapter=lambda request_data: request_data.stage_payload,
+        enable_async_decode=False,
+    )
+
+    def holding_list_kinds() -> list[str]:
+        return [
+            kind.name
+            for kind, request_list in scheduler.request_lists().items()
+            if built_requests[0] in request_list
+        ]
+
+    active_stage_token = set_active_stage("tiny")
+    list_kinds_by_step: list[list[str]] = []
+    with torch.inference_mode():
+        scheduler.process_input_requests(
+            [
+                StagePayload(
+                    "lists", OmniRequest(None), {"token_ids": [3, 4, 5, 6, 7, 8]}
+                )
+            ]
+        )
+        list_kinds_by_step.append(holding_list_kinds())
+        for _ in range(20):
+            batch = scheduler.get_next_batch_to_run()
+            scheduler.cur_batch = batch
+            if batch is not None:
+                scheduler.process_batch_result(batch, scheduler.run_batch(batch))
+            else:
+                pass
+            scheduler.last_batch = batch
+            list_kinds_by_step.append(holding_list_kinds())
+            if not list_kinds_by_step[-1]:
+                break
+            else:
+                pass
+    message_types = []
+    while not scheduler.outbox.empty():
+        message_types.append(scheduler.outbox.get_nowait().type)
+    assert "result" in message_types and "error" not in message_types
+    scheduler.stop()
+    reset_active_stage(active_stage_token)
+    return list_kinds_by_step
 
 
 def run_tiny_sessions(
