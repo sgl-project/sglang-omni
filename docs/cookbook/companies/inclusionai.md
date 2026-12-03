@@ -1,6 +1,6 @@
 # InclusionAI
 
-Ming and LLaDA models from inclusionAI (StepFun).
+Ming, LLaDA and Duo models from inclusionAI (StepFun).
 
 ```{toctree}
 ---
@@ -14,4 +14,5 @@ titlesonly: true
 ../ming3_asr.md
 ../ming3_audio.md
 ../ming3_tts.md
+../duo.md
 ```

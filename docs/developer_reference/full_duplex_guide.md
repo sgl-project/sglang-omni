@@ -23,6 +23,7 @@ Then add what the strategy needs:
 | Native: MiniCPM-o | `uv pip install onnx einops` (the `minicpm-o` extra) | `hf download openbmb/MiniCPM-o-4_5` |
 | Native: PersonaPlex | `pyloudnorm`, only for recorded voice prompts | `hf download nvidia/personaplex-7b-v1` (gated: accept the license and `hf auth login` first) |
 | Native: Nemotron VoiceChat | None | `hf download nvidia/NVIDIA-NemotronLabs-VoiceChat-11B` (the tokenizer comes from `nvidia/NVIDIA-Nemotron-Nano-9B-v2`; see [Nemotron VoiceChat](../cookbook/nemotron_voicechat.md)) |
+| Native: Duo | None | `inclusionAI/Duo-1.0-distill`, `inclusionAI/Duo-1.0-causal-base` and `Qwen/Qwen3-ASR-1.7B`; see [Duo](../cookbook/duo.md) |
 | Turn-based: Qwen3-Omni | None | `hf download Qwen/Qwen3-Omni-30B-A3B-Instruct` |
 | Cascaded | `uv pip install websockets httpx`, the dependencies of [Qwen3-ASR](../cookbook/qwen3_asr.md) and [Qwen3-TTS](../cookbook/qwen3_tts.md), and a separate venv for the {ref}`forced-alignment worker <the-forced-alignment-worker>` | The profile's models; see [Streaming Cascade](#streaming-cascade) |
 
@@ -172,23 +173,7 @@ The whole session is one response, and every unit brings 80 ms of agent audio, s
 
 [Duo](https://huggingface.co/inclusionAI/Duo-1.0-distill) is a full-duplex audio-video model: it watches the user's camera and hears their speech, and generates a talking video of an agent with stereo audio, 17 frames (about 708 ms) at a time. Three models run each block: Intent (a Qwen3-VL) plans the reply, Realization (a diffusion transformer, four denoising steps) generates the block's video and audio latents, and the Codec decodes them. Speech reaches Intent as text from a Qwen3-ASR service the server starts itself. The default deployment takes eight H200s and serves one conversation at a time.
 
-Duo-1.0-distill holds the Realization adapters of the four-step deployment and runs over the Intent, Realization backbone and Codec of Duo-1.0-causal-base. The speech recognizer is Qwen3-ASR-1.7B, which Duo-1.0-causal-base also ships under `speech/`, so that folder can be left out. Download the three, about 155 GB:
-
-```bash
-hf download inclusionAI/Duo-1.0-causal-base --exclude "speech/*"
-hf download inclusionAI/Duo-1.0-distill
-hf download Qwen/Qwen3-ASR-1.7B
-```
-
-The server reads the releases as they are downloaded: it merges the Intent adapter with its trained tokens into Intent, and the Realization adapters into the backbone, while it loads them, so no prepared copy is written. Releases downloaded with `--local-dir` are named by path: `--model-path` for Duo-1.0-distill, `--base_model_path` for Duo-1.0-causal-base and `--asr_model_path` for the recognizer.
-
-```bash
-SGLANG_OMNI_STARTUP_TIMEOUT=3600 SGLANG_OMNI_WARMUP_TIMEOUT=1800 \
-sgl-omni serve --model-path inclusionAI/Duo-1.0-distill \
-  --enable-realtime --port 8000
-```
-
-The stage loads Intent, Realization and the Codec one after another, about 17 minutes on eight H200s, and reports no startup progress in between, so the default 600-second startup deadline ends the start; `SGLANG_OMNI_STARTUP_TIMEOUT` raises it. A warmup session takes about 7 minutes, most of it compiling kernels for the first block, and `SGLANG_OMNI_WARMUP_TIMEOUT` raises its 600-second deadline.
+[Duo](../cookbook/duo.md) covers its downloads, launch and the playground. The stage settings:
 
 | Setting | Default | Meaning |
 |---|---|---|
