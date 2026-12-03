@@ -16,6 +16,7 @@ from sglang_omni.models.duo.config import (
     ASR_SERVICE,
     DUO_ARCHITECTURE,
     DUO_STAGE,
+    DuoFactoryArgs,
     DuoPipelineConfig,
     EntryClass,
 )
@@ -97,8 +98,16 @@ class WarmupSessionClient(FakeSessionClient):
         return chunk.seq
 
 
-def build_adapter(coordinator: FakeSessionClient) -> DuoAdapter:
-    return DuoAdapter(Client(coordinator), SessionLimits(), width=WIDTH, height=HEIGHT)
+def build_adapter(
+    coordinator: FakeSessionClient, *, has_default_reference: bool = True
+) -> DuoAdapter:
+    return DuoAdapter(
+        Client(coordinator),
+        SessionLimits(),
+        width=WIDTH,
+        height=HEIGHT,
+        has_default_reference=has_default_reference,
+    )
 
 
 def encoded_image(size: tuple[int, int]) -> tuple[bytes, str]:
@@ -177,6 +186,7 @@ def test_deployment_grants_seventeen_frame_units_audio_and_a_jpeg_frame_port() -
     assert capabilities.unit_start_sample(3) == 34000
     adapter = deployment.adapter_factory()
     assert (adapter.width, adapter.height) == (WIDTH, HEIGHT)
+    assert not adapter.has_default_reference
     negotiation = SessionNegotiation(
         model="duo", capabilities=capabilities, limits=deployment.limits
     )
@@ -213,6 +223,54 @@ def test_session_request_carries_description_reference_and_seed() -> None:
     assert adapter.kv_reset_generation == 3
     default_params = adapter.open_request({}).params
     assert "seed" not in default_params and default_params["sample_id"] == "realtime"
+
+
+def test_a_session_without_a_reference_takes_the_default_or_is_refused() -> None:
+    params = build_adapter(FakeSessionClient()).open_request(session()).params
+    assert "reference_image" not in params
+    adapter = build_adapter(FakeSessionClient(), has_default_reference=False)
+    with pytest.raises(ProtocolError) as exc_info:
+        adapter.open_request(session())
+    assert exc_info.value.code == "invalid_request"
+    assert exc_info.value.param == "session.sglang.model_options.reference_image"
+    assert "--duo.factory.reference_image" in str(exc_info.value)
+    reference_bytes, reference_base64 = encoded_image((WIDTH, HEIGHT))
+    request = adapter.open_request(session(reference_image=reference_base64))
+    assert request.params["reference_image"] == reference_bytes
+
+
+def test_a_default_reference_reaches_the_adapter(tmp_path: Path) -> None:
+    reference = tmp_path / "portrait.png"
+    reference.write_bytes(encoded_image((WIDTH, HEIGHT))[0])
+    config = DuoPipelineConfig(model_path="/models/Duo-1.0-distill")
+    config.stage_named(DUO_STAGE).factory = DuoFactoryArgs(
+        reference_image=str(reference)
+    )
+    deployment = create_realtime_deployment(Client(FakeSessionClient()), config)
+    assert deployment.adapter_factory().has_default_reference
+
+
+@pytest.mark.parametrize(
+    ("content", "match"),
+    [
+        (None, "not a JPEG or PNG"),
+        (b"jpeg", "not a JPEG or PNG"),
+        (
+            encoded_image((HEIGHT, WIDTH))[0],
+            f"is {HEIGHT}x{WIDTH}, not {WIDTH}x{HEIGHT}",
+        ),
+    ],
+)
+def test_a_default_reference_that_does_not_fit_fails_the_start(
+    tmp_path: Path, content: bytes | None, match: str
+) -> None:
+    reference = tmp_path / "portrait.png"
+    if content is not None:
+        reference.write_bytes(content)
+    else:
+        pass
+    with pytest.raises(ValidationError, match=match):
+        DuoFactoryArgs(reference_image=str(reference))
 
 
 def test_block_media_belongs_to_the_unit_that_generated_the_block() -> None:
@@ -319,6 +377,9 @@ def test_default_warmup_is_silence_over_a_gray_frame_of_the_video_size() -> None
     coordinator = WarmupSessionClient()
     config = DuoPipelineConfig(model_path="/models/Duo-1.0-distill", warmup_blocks=2)
     asyncio.run(warm_up(Client(coordinator), config, 1.0))
+    ((request, _, _),) = coordinator.opened
+    with Image.open(io.BytesIO(request.params["reference_image"])) as reference:
+        assert reference.size == (WIDTH, HEIGHT)
     units = [chunk for chunk in coordinator.appended if chunk.payload]
     assert [unit.seq for unit in units] == [0, 1]
     for unit in units:

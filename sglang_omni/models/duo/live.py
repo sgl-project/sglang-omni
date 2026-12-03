@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 import httpx
 import numpy as np
 import torch
-from PIL import Image, ImageOps
+from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field
 
 from sglang_omni.audio.wav import pcm16_wav
@@ -58,7 +58,7 @@ class Description(BaseModel):
 
 
 class SessionSettings(BaseModel):
-    """What a session fixes when it opens; with no reference image, its first camera frame is the reference."""
+    """What a session fixes when it opens."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -130,6 +130,7 @@ class LiveDuoSessionHooks(SessionHooks):
         height: int,
         width: int,
         max_blocks: int,
+        default_reference: np.ndarray | None = None,
     ) -> None:
         self.planner = planner
         self.realization = realization
@@ -138,6 +139,7 @@ class LiveDuoSessionHooks(SessionHooks):
         self.height = height
         self.width = width
         self.max_blocks = max_blocks
+        self.default_reference = default_reference
         # Note (Junnan Li): Realization shares the Codec's GPUs, so a block's decode runs while the next block's ASR and Intent run and must end before its Realization starts.
         self.decode_executor = ThreadPoolExecutor(
             max_workers=1, thread_name_prefix="duo-decode"
@@ -146,9 +148,12 @@ class LiveDuoSessionHooks(SessionHooks):
         self.sessions: dict[SessionIdentity, DuoSession] = {}
 
     def open(self, session_identity: SessionIdentity, request: OmniRequest) -> None:
-        self.sessions[session_identity] = DuoSession(
-            settings=SessionSettings.model_validate(request.params)
-        )
+        settings = SessionSettings.model_validate(request.params)
+        if settings.reference_image is None and self.default_reference is None:
+            raise ValueError("A Duo session needs a reference image")
+        else:
+            pass
+        self.sessions[session_identity] = DuoSession(settings=settings)
 
     def attach_output_stream(
         self, session_identity: SessionIdentity, emit: ChunkEmitter
@@ -156,18 +161,12 @@ class LiveDuoSessionHooks(SessionHooks):
         self.sessions[session_identity].emit = emit
 
     @torch.inference_mode()
-    def start(
-        self, session_identity: SessionIdentity, session: DuoSession, frame: np.ndarray
-    ) -> None:
+    def start(self, session_identity: SessionIdentity, session: DuoSession) -> None:
         """Encode the reference and open Intent and Realization, at the session's first unit."""
         if session.settings.reference_image is not None:
             reference_rgb = decode_frame(session.settings.reference_image)
-        elif frame.shape != (self.height, self.width, 3):
-            reference_rgb = np.asarray(
-                ImageOps.fit(Image.fromarray(frame), (self.width, self.height))
-            )
         else:
-            reference_rgb = frame
+            reference_rgb = self.default_reference
         if reference_rgb.shape != (self.height, self.width, 3):
             raise ValueError(
                 f"The reference must be {self.width}x{self.height}, got {reference_rgb.shape[1]}x{reference_rgb.shape[0]}"
@@ -255,7 +254,7 @@ class LiveDuoSessionHooks(SessionHooks):
         started = time.monotonic()
         frames = np.stack([decode_frame(image) for image in images])
         if session.reference is None:
-            self.start(context.session_identity, session, frames[0])
+            self.start(context.session_identity, session)
         else:
             pass
         user_text = ""

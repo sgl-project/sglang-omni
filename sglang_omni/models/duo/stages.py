@@ -13,7 +13,7 @@ from sglang.multimodal_gen.runtime.platforms import AttentionBackendEnum
 from sglang.multimodal_gen.runtime.server_args import ServerArgs, set_global_server_args
 
 from sglang_omni.models.duo.intent_planner import IntentPlanner
-from sglang_omni.models.duo.live import LiveDuoSessionHooks, QwenASR
+from sglang_omni.models.duo.live import LiveDuoSessionHooks, QwenASR, decode_frame
 from sglang_omni.models.duo.media import DuoCodecs
 from sglang_omni.models.duo.media_parallel import ParallelDuoCodecs
 from sglang_omni.models.duo.realization_loading import read_realization_checkpoint
@@ -54,6 +54,7 @@ def create_duo_session_scheduler(
     max_blocks: int,
     asr_port: int,
     asr_model_name: str,
+    reference_image: str | None = None,
 ) -> SessionScheduler:
     # Note (Junnan Li): The placements index the stage's native runtime GPU group; without one, every worker shares the stage GPU.
     devices = (
@@ -118,6 +119,11 @@ def create_duo_session_scheduler(
             height=height,
             width=width,
             max_blocks=max_blocks,
+            default_reference=(
+                None
+                if reference_image is None
+                else decode_frame(Path(reference_image).read_bytes())
+            ),
         ),
         max_open_sessions=1,
         max_concurrency=1,

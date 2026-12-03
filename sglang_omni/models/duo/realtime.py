@@ -108,7 +108,12 @@ def model_options_of(session: SessionConfiguration) -> ModelOptions:
 
 
 def build_session_request(
-    options: ModelOptions, seed: int | None, *, width: int, height: int
+    options: ModelOptions,
+    seed: int | None,
+    *,
+    width: int,
+    height: int,
+    has_default_reference: bool,
 ) -> OmniRequest:
     params: dict[str, object] = {
         "description": options.description.model_dump(),
@@ -143,6 +148,12 @@ def build_session_request(
             )
         else:
             params["reference_image"] = reference_image
+    elif not has_default_reference:
+        raise ProtocolError(
+            "invalid_request",
+            f"a reference image is required: send {REFERENCE_IMAGE} or start the server with --duo.factory.reference_image",
+            REFERENCE_IMAGE,
+        )
     else:
         pass
     if seed is not None:
@@ -204,7 +215,13 @@ class DuoOutputConverter:
 
 class DuoAdapter(CoordinatorAdapter):
     def __init__(
-        self, client: Client, limits: SessionLimits, *, width: int, height: int
+        self,
+        client: Client,
+        limits: SessionLimits,
+        *,
+        width: int,
+        height: int,
+        has_default_reference: bool,
     ) -> None:
         super().__init__(
             client,
@@ -217,6 +234,7 @@ class DuoAdapter(CoordinatorAdapter):
         self.kv_reset_generation = 0
         self.width = width
         self.height = height
+        self.has_default_reference = has_default_reference
 
     def open_request(self, session: SessionConfiguration) -> OmniRequest:
         options = model_options_of(session)
@@ -226,6 +244,7 @@ class DuoAdapter(CoordinatorAdapter):
             session.get("sglang", {}).get("sampling", {}).get("seed"),
             width=self.width,
             height=self.height,
+            has_default_reference=self.has_default_reference,
         )
 
     def unit_index_of(self, output: OutputChunk) -> int:
@@ -291,7 +310,11 @@ def create_realtime_deployment(
             ),
         ),
         adapter_factory=lambda: DuoAdapter(
-            client, session_limits, width=factory.width, height=factory.height
+            client,
+            session_limits,
+            width=factory.width,
+            height=factory.height,
+            has_default_reference=factory.reference_image is not None,
         ),
         limits=runtime_limits_for_pipeline(pipeline_config),
         session_limits=session_limits,
@@ -305,11 +328,9 @@ async def warm_up(
 ) -> None:
     """Run one session before the server reports ready, so the first conversation compiles no kernel; without a sample it is silence over a gray frame."""
     factory = pipeline_config.stage_named(DUO_STAGE).factory
+    gray = io.BytesIO()
+    Image.new("RGB", (factory.width, factory.height), "gray").save(gray, format="JPEG")
     if pipeline_config.warmup_sample_directory is None:
-        gray = io.BytesIO()
-        Image.new("RGB", (factory.width, factory.height), "gray").save(
-            gray, format="JPEG"
-        )
         frames = [gray.getvalue()]
         audio = b""
     else:
@@ -332,7 +353,11 @@ async def warm_up(
         WARMUP_SESSION_MODEL,
         capabilities,
         lambda: DuoAdapter(
-            client, session_limits, width=factory.width, height=factory.height
+            client,
+            session_limits,
+            width=factory.width,
+            height=factory.height,
+            has_default_reference=factory.reference_image is not None,
         ),
         deployment.limits,
     )
@@ -348,7 +373,16 @@ async def warm_up(
 
     drain_task = asyncio.create_task(drain(Drained))
     try:
-        await runtime.update({}, "warmup-configure")
+        await runtime.update(
+            {
+                "sglang": {
+                    "model_options": {
+                        "reference_image": base64.b64encode(gray.getvalue()).decode()
+                    }
+                }
+            },
+            "warmup-configure",
+        )
         for block in range(pipeline_config.warmup_blocks):
             for frame_index in range(FRAMES_PER_BLOCK):
                 frame = block * FRAMES_PER_BLOCK + frame_index

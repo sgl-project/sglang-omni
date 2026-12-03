@@ -162,6 +162,9 @@ class Session:
     asr: FakeASR = field(default_factory=FakeASR)
     emitted: list[TimedChunk] = field(default_factory=list)
     cancelled: threading.Event = field(default_factory=threading.Event)
+    default_reference: np.ndarray | None = field(
+        default_factory=lambda: np.full((HEIGHT, WIDTH, 3), 5, dtype=np.uint8)
+    )
 
     def __post_init__(self) -> None:
         self.codecs.release_decode.set()
@@ -173,6 +176,7 @@ class Session:
             height=HEIGHT,
             width=WIDTH,
             max_blocks=3,
+            default_reference=self.default_reference,
         )
 
     def open(self, **params: object) -> None:
@@ -187,7 +191,6 @@ class Session:
         block: int,
         *,
         frames: int = FRAMES_PER_BLOCK,
-        frame_size: tuple[int, int] = (WIDTH, HEIGHT),
         pcm: bytes = UNIT_PCM,
         is_eos: bool = False,
     ) -> None:
@@ -200,7 +203,7 @@ class Session:
                 (
                     {
                         "pcm": pcm,
-                        "images": [frame_image(block + 1, frame_size)] * frames,
+                        "images": [frame_image(block + 1)] * frames,
                     }
                     if frames
                     else pcm
@@ -255,7 +258,7 @@ def test_block_media_is_emitted_when_its_decode_ends() -> None:
     assert session.planner.closed == session.realization.closed == session.codecs.closed
 
 
-def test_first_camera_frame_is_the_reference_and_opens_the_models_once() -> None:
+def test_default_reference_is_encoded_once_and_opens_the_models_once() -> None:
     session = Session()
     session.open(description={"appearance": "a pilot"}, seed=7)
     session.append(0)
@@ -264,7 +267,7 @@ def test_first_camera_frame_is_the_reference_and_opens_the_models_once() -> None
 
     assert len(session.codecs.references) == 1
     assert session.codecs.references[0].shape == (HEIGHT, WIDTH, 3)
-    assert int(session.codecs.references[0][0, 0, 0]) == 1
+    assert int(session.codecs.references[0][0, 0, 0]) == 5
     assert session.planner.opened == [
         {
             "appearance": "a pilot",
@@ -278,16 +281,17 @@ def test_first_camera_frame_is_the_reference_and_opens_the_models_once() -> None
     assert second.reference is None and second.shared_h50 is None
 
 
-def test_first_camera_frame_of_another_size_is_cropped_to_the_video_size() -> None:
-    session = Session()
-    session.open()
-    session.append(0, frame_size=(640, 480))
-    session.hooks.close(IDENTITY)
-    (reference,) = session.codecs.references
-    assert reference.shape == (HEIGHT, WIDTH, 3) and int(reference[0, 0, 0]) == 1
+def test_session_without_a_reference_or_a_default_is_refused_at_open() -> None:
+    session = Session(default_reference=None)
+    with pytest.raises(ValueError, match="needs a reference image"):
+        session.open()
+    assert IDENTITY not in session.hooks.sessions
+    session.open(reference_image=frame_image(200))
+    session.append(0)
+    assert int(session.codecs.references[0][0, 0, 0]) == 200
 
 
-def test_reference_image_replaces_the_first_frame_and_must_match_the_size() -> None:
+def test_session_reference_replaces_the_default_and_must_match_the_size() -> None:
     session = Session()
     session.open(reference_image=frame_image(200))
     session.append(0)

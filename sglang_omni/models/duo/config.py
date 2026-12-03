@@ -9,7 +9,8 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import ClassVar
 
-from pydantic import Field, field_validator
+from PIL import Image
+from pydantic import Field, field_validator, model_validator
 
 from sglang_omni.config.schema import (
     FactoryArgs,
@@ -46,6 +47,31 @@ class DuoFactoryArgs(FactoryArgs):
         description="Blocks of generated media Realization attends to, the current one included; 0 keeps every block the KV window fits.",
     )
     max_blocks: int = Field(default=360, ge=1)
+    reference_image: str | None = Field(
+        default=None,
+        description="A JPEG or PNG of the video size that a session without its own reference_image takes as the agent's portrait.",
+    )
+
+    @model_validator(mode="after")
+    def reference_image_fits(self) -> "DuoFactoryArgs":
+        if self.reference_image is None:
+            return self
+        else:
+            pass
+        try:
+            with Image.open(self.reference_image) as image:
+                image.load()
+                size = image.size
+        except OSError as exc:
+            raise ValueError(
+                f"reference_image {self.reference_image} is not a JPEG or PNG that decodes: {exc}"
+            ) from exc
+        if size != (self.width, self.height):
+            raise ValueError(
+                f"reference_image {self.reference_image} is {size[0]}x{size[1]}, not {self.width}x{self.height}"
+            )
+        else:
+            return self
 
 
 class DuoStageConfig(StageConfig):
