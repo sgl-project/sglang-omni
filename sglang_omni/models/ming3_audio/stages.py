@@ -172,7 +172,7 @@ def prepare_draft_checkpoint(
     draft_checkpoint = materialize_draft_checkpoint(
         draft_model_path, None if revision is None else str(revision)
     )
-    # note (evanderfff123-boop): fold accepted KDA inputs from a power-of-two ring covering twice the draft block instead of keeping per-draft-token state snapshots.
+    # note (evanderfff123-boop): fold accepted KDA inputs from a power-of-two ring holding one verify window, folded at every commit, instead of keeping per-draft-token state snapshots.
     if overrides.setdefault("enable_linear_replayssm_spec", True):
         dflash_block_size = overrides.get("speculative_dflash_block_size")
         num_draft_tokens = overrides.get("speculative_num_draft_tokens")
@@ -187,7 +187,7 @@ def prepare_draft_checkpoint(
             )
             draft_width = int(draft_config["dflash_config"]["block_size"])
         overrides.setdefault(
-            "linear_replayssm_cache_len", 2 ** (2 * draft_width - 1).bit_length()
+            "linear_replayssm_cache_len", 2 ** (draft_width - 1).bit_length()
         )
     else:
         pass
