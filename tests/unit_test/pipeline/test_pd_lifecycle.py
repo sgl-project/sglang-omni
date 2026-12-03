@@ -188,7 +188,7 @@ def prefill_handoff_batch(scheduler):
     scheduler.req_to_token_pool.req_to_token[req.kv.req_pool_idx, :3] = torch.tensor(
         [1, 2, 3]
     )
-    batch = SimpleNamespace(reqs=[req], batch_is_full=True)
+    batch = SimpleNamespace(reqs=[req], batch_is_full=True, chunked_req=None)
     scheduler.first_emit_done.add(req.rid)
     scheduler.prefill_start_done.add(req.rid)
     scheduler.prefill_end_done.add(req.rid)

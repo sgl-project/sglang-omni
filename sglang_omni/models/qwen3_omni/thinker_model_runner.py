@@ -276,13 +276,7 @@ class Qwen3OmniThinkerModelRunner(ThinkerModelRunner):
             return False
         else:
             pass
-
-        middle_chunks = getattr(req, "inflight_middle_chunks", None)
-        return (
-            isinstance(middle_chunks, Integral)
-            and not isinstance(middle_chunks, bool)
-            and middle_chunks >= 0
-        )
+        return True
 
     def classify_prefill(
         self,

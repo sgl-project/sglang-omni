@@ -1165,9 +1165,7 @@ def make_thinker_stream_output_builder(
     def _build_stream_output(
         request_id: str, req_data: SGLangARRequestData, req_output: RequestOutput
     ) -> list[OutgoingMessage]:
-        # note (ratish): a middle chunk of a chunked prefill samples a token the
-        # request discards; streaming it would put a prompt row into the answer
-        if req_data.req.inflight_middle_chunks > 0 or req_output.data is None:
+        if req_output.data is None:
             return []
         else:
             pass

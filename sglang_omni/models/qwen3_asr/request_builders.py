@@ -619,7 +619,7 @@ def make_qwen3_asr_stream_output_builder(
         req_output: RequestOutput | SimpleNamespace,
     ) -> list[OutgoingMessage]:
         req = req_data.req
-        if req is None or req.inflight_middle_chunks > 0:
+        if req is None:
             return token_stream_builder(request_id, req_data, req_output)
         else:
             pass

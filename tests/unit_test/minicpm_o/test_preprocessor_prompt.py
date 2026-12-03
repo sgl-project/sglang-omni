@@ -309,15 +309,18 @@ def test_speech_request_prefills_its_text() -> None:
     thinker_request = SimpleNamespace(
         stage_payload=result,
         extra_model_outputs={},
-        req=SimpleNamespace(inflight_middle_chunks=1),
+        req=SimpleNamespace(),
     )
     # The six-token prompt prefills in two chunks, one hidden row per token.
-    for rows, middle_chunks in ((range(0, 4), 1), (range(4, 6), 0)):
-        thinker_request.req.inflight_middle_chunks = middle_chunks
+    for rows, chunked_request in (
+        (range(0, 4), thinker_request.req),
+        (range(4, 6), None),
+    ):
         runner.post_process_outputs(
             None,
             SimpleNamespace(
-                requests=[SimpleNamespace(request_id="speech", data=thinker_request)]
+                requests=[SimpleNamespace(request_id="speech", data=thinker_request)],
+                chunked_request=chunked_request,
             ),
             {
                 "speech": SimpleNamespace(

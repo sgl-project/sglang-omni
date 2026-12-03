@@ -449,7 +449,7 @@ class ThinkerModelRunner(ModelRunner):
             else:
                 pass
 
-            if req.inflight_middle_chunks == 0:
+            if req is not schedule_batch.chunked_req:
                 req.omni_model_inputs = None
                 req._omni_consumed = None  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
                 req._omni_mm_positions = None  # noqa: leading-underscore  # upstream spelling, or the public name is already taken

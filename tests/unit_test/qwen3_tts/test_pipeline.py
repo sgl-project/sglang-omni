@@ -131,7 +131,7 @@ from sglang_omni.scheduling.speaker_cache import (
     get_speaker_artifact_cache,
 )
 from sglang_omni.scheduling.streaming_simple_scheduler import StreamingSimpleScheduler
-from sglang_omni.scheduling.types import RequestOutput
+from sglang_omni.scheduling.types import RequestOutput, SchedulerOutput
 from sglang_omni.serve.openai_api import extract_model_info_stage_data
 from sglang_omni.serve.openai_errors import is_bad_request_error
 from sglang_omni.utils import cuda_staging
@@ -9638,17 +9638,14 @@ def test_qwen3_tts_collect_codes_excludes_semantic_eos(
     requests = [
         SimpleNamespace(
             request_id="active",
-            data=Qwen3TTSSGLangRequestData(
-                req=SimpleNamespace(inflight_middle_chunks=0)
-            ),
+            data=Qwen3TTSSGLangRequestData(req=SimpleNamespace()),
         ),
         SimpleNamespace(
             request_id="eos",
-            data=Qwen3TTSSGLangRequestData(
-                req=SimpleNamespace(inflight_middle_chunks=0)
-            ),
+            data=Qwen3TTSSGLangRequestData(req=SimpleNamespace()),
         ),
     ]
+    scheduler_output = SimpleNamespace(requests=requests, chunked_request=None)
 
     runner.collect_codes(result, forward_batch, schedule_batch, requests)
 
@@ -9657,7 +9654,7 @@ def test_qwen3_tts_collect_codes_excludes_semantic_eos(
 
     runner.post_process_outputs(
         result,
-        SimpleNamespace(requests=requests),
+        scheduler_output,
         {
             "active": RequestOutput("active", data=7),
             "eos": RequestOutput("eos", data=42),
@@ -9670,7 +9667,7 @@ def test_qwen3_tts_collect_codes_excludes_semantic_eos(
     assert requests[1].data.output_codes == []
     assert len(requests[1].data.pending_feedback_queue) == 0
 
-    runner.post_process_outputs(result, SimpleNamespace(requests=requests), {})
+    runner.post_process_outputs(result, scheduler_output, {})
     assert len(requests[0].data.output_codes) == 1
 
 
@@ -9751,7 +9748,6 @@ def test_qwen3_tts_steady_decode_reports_cuda_graph_ready(
     data = SimpleNamespace(
         req=SimpleNamespace(
             sampling_params=SimpleNamespace(repetition_penalty=1.0),
-            inflight_middle_chunks=0,
         ),
         output_codes=[],
         pending_feedback_queue=[torch.ones(4)],
@@ -9768,7 +9764,7 @@ def test_qwen3_tts_steady_decode_reports_cuda_graph_ready(
     )
 
     output = runner.execute(
-        SimpleNamespace(requests=[request], batch_data=schedule_batch)
+        SchedulerOutput(requests=[request], batch_data=schedule_batch)
     )
 
     assert output.can_run_cuda_graph is True

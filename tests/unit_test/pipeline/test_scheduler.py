@@ -93,6 +93,7 @@ from sglang_omni.scheduling.threaded_simple_scheduler import ThreadedSimpleSched
 from sglang_omni.scheduling.types import (
     ModelRunnerOutput,
     RequestOutput,
+    SchedulerOutput,
     SchedulerRequest,
 )
 from sglang_omni.serve.openai_errors import is_bad_request_error
@@ -698,13 +699,11 @@ def test_omni_scheduler_run_batch_failure_emits_error_and_aborts(monkeypatch) ->
                 "req-1",
                 omni_data=SimpleNamespace(),
                 kv=ReqKvInfo(req_pool_idx=1),
-                inflight_middle_chunks=0,
             ),
             make_abortable_req(
                 "req-2",
                 omni_data=SimpleNamespace(),
                 kv=ReqKvInfo(req_pool_idx=2),
-                inflight_middle_chunks=0,
             ),
         ],
         batch_is_full=True,
@@ -1548,7 +1547,6 @@ def test_omni_scheduler_custom_runner_stamps_upstream_launch_metadata() -> None:
                 SimpleNamespace(
                     rid="r",
                     omni_data=SimpleNamespace(),
-                    inflight_middle_chunks=0,
                     inflight_steps=0,
                 )
             ],
@@ -1957,15 +1955,56 @@ def test_omni_scheduler_emit_stream_output_skips_aborted_requests() -> None:
 
     sched_output = SimpleNamespace(
         requests=[
-            SimpleNamespace(request_id="req-live", data=None),
+            SimpleNamespace(request_id="req-live", data=SimpleNamespace(req=object())),
             SimpleNamespace(request_id="req-aborted", data=None),
-        ]
+        ],
+        chunked_request=None,
     )
     mr_output = SimpleNamespace(outputs={"req-live": object(), "req-aborted": object()})
 
     scheduler.emit_stream_output(sched_output, mr_output)
 
     assert scheduler.outbox.get_nowait().request_id == "req-live"
+    assert scheduler.outbox.empty()
+
+
+@pytest.mark.parametrize(
+    ("forward_mode", "streamed"),
+    [
+        (ForwardMode.EXTEND, ["req-complete"]),
+        (ForwardMode.DECODE, ["req-complete", "req-chunked"]),
+    ],
+)
+def test_omni_scheduler_emit_stream_output_skips_a_prompt_chunk_before_the_last(
+    forward_mode: ForwardMode, streamed: list[str]
+) -> None:
+    """A prompt chunk before the last one streams nothing, while a decode batch's leftover chunked request still streams."""
+    scheduler = object.__new__(OmniScheduler)
+    scheduler.outbox = Queue()
+    scheduler.aborted_request_ids = set()
+    scheduler.first_emit_done = set()
+    scheduler.stream_output_builder = lambda rid, data, output: [
+        SimpleNamespace(request_id=rid, type="stream")
+    ]
+    complete = SchedulerRequest(
+        request_id="req-complete", data=SimpleNamespace(req=object())
+    )
+    chunked = SchedulerRequest(
+        request_id="req-chunked", data=SimpleNamespace(req=object())
+    )
+    sched_output = SchedulerOutput(
+        requests=[complete, chunked],
+        batch_data=SimpleNamespace(
+            forward_mode=forward_mode, chunked_req=chunked.data.req
+        ),
+    )
+    mr_output = SimpleNamespace(
+        outputs={"req-complete": object(), "req-chunked": object()}
+    )
+
+    scheduler.emit_stream_output(sched_output, mr_output)
+
+    assert [scheduler.outbox.get_nowait().request_id for _ in streamed] == streamed
     assert scheduler.outbox.empty()
 
 
@@ -2023,6 +2062,8 @@ def test_stream_builder_failure_preserves_other_requests(
         make_abortable_req(request_id, omni_data=SGLangARRequestData(), output_ids=[7])
         for request_id in ("bad", "good")
     ]
+    for request in requests:
+        request.omni_data.req = request
     batch = launchable_batch(
         forward_mode=ForwardMode.DECODE,
         reqs=requests,
@@ -2169,9 +2210,10 @@ def test_omni_scheduler_emit_stream_output_enqueues_the_step_together(
     monkeypatch.setattr(omni_scheduler_module, "put_messages", recording_put_messages)
     sched_output = SimpleNamespace(
         requests=[
-            SimpleNamespace(request_id="req-a", data=None),
-            SimpleNamespace(request_id="req-b", data=None),
-        ]
+            SimpleNamespace(request_id="req-a", data=SimpleNamespace(req=object())),
+            SimpleNamespace(request_id="req-b", data=SimpleNamespace(req=object())),
+        ],
+        chunked_request=None,
     )
     mr_output = SimpleNamespace(outputs={"req-a": object(), "req-b": object()})
 
@@ -3414,7 +3456,8 @@ def test_omni_scheduler_fish_abort_during_step_suppresses_chunk_and_result() -> 
     assert cleaned == []
 
     sched_output = SimpleNamespace(
-        requests=[SimpleNamespace(request_id="req-fish", data=data)]
+        requests=[SimpleNamespace(request_id="req-fish", data=data)],
+        chunked_request=None,
     )
     mr_output = SimpleNamespace(outputs={"req-fish": object()})
     scheduler.emit_stream_output(sched_output, mr_output)
@@ -5252,7 +5295,7 @@ def test_spec_overlap_orders_launch_consumption_and_shared_reads(
     for index in range(2):
         batch = SimpleNamespace(
             index=index,
-            reqs=[SimpleNamespace(inflight_middle_chunks=0)],
+            reqs=[SimpleNamespace()],
             forward_mode=forward_mode,
             spec_algorithm=SpeculativeAlgorithm.DFLASH,
             grammar_needs_sync=lambda: False,
@@ -5317,10 +5360,7 @@ def test_spec_overlap_runs_decode_batches_below_the_minimum_synchronously(
     With the minimum at 3, A's prefill is consumed before A's first decode is chosen, and that decode right after its launch. B and C's prefill brings the decode set to the minimum, so it overlaps, and so does the decode of A, B and C. That round finishes B and C after D's prefill launches, so only A and D are left and D's prefill is consumed before their decode is chosen. E's prefill brings the set back to the minimum. Round 7 finishes D, so batch 9 holds A and E; round 8 finishes A, and batch 9 still launches before round 8 is consumed.
     """
     events: list[str] = []
-    requests = {
-        name: SimpleNamespace(inflight_middle_chunks=0, omni_data=name)
-        for name in "ABCDE"
-    }
+    requests = {name: SimpleNamespace(omni_data=name) for name in "ABCDE"}
     for request in requests.values():
         request.finished = lambda request=request: request.omni_data is None
     finished_by_round = {3: "BC", 7: "D", 8: "A"}
@@ -5413,7 +5453,7 @@ def test_spec_overlap_sets_the_prefill_drain_apart_from_the_decode_minimum(
     The drain alone consumes the prefill before batch 1 is selected and still overlaps both decodes. The decode minimum alone consumes the prefill after the next launch and each decode right after its own launch. Before this change, either setting turned on both.
     """
     events: list[str] = []
-    request = SimpleNamespace(inflight_middle_chunks=0, omni_data="A")
+    request = SimpleNamespace(omni_data="A")
     request.finished = lambda: False
     batches = []
     for index, forward_mode in enumerate(
@@ -5526,7 +5566,7 @@ def multimodal_prefill_request(request_id: str, prompt_token_ids: list[int]) -> 
 def test_spec_overlap_final_prefill_chunk_releases_multimodal_inputs(
     spec_prefill_scheduler: OmniScheduler, chunk_count: int
 ) -> None:
-    """Pending chunk accounting must survive batch filtering and release only each request's final prompt inputs."""
+    """A pending chunk's snapshot survives batch filtering, and only each request's final chunk releases its prompt inputs."""
     runner = object.__new__(ThinkerModelRunner)
     runner.embed_tokens = torch.nn.Embedding(16, 4)
     runner.image_token_id = 8
@@ -5548,6 +5588,7 @@ def test_spec_overlap_final_prefill_chunk_releases_multimodal_inputs(
             prefix_lens=[0] * len(requests) if index == 0 else [index],
             enable_overlap=True,
             device="cpu",
+            chunked_req=request if index < chunk_count - 1 else None,
         )
         batches.append(batch)
     selected_batches = iter([*batches, None])
@@ -5559,16 +5600,10 @@ def test_spec_overlap_final_prefill_chunk_releases_multimodal_inputs(
             scheduler.last_batch.reqs.clear()
         else:
             pass
-        batch = next(selected_batches)
-        if batch is not None and batch.forward_iter < chunk_count - 1:
-            request.inflight_middle_chunks += 1
-        else:
-            pass
-        return batch
+        return next(selected_batches)
 
     def launch(batch: ScheduleBatch) -> GenerationBatchResult:
         is_middle_chunk = batch.forward_iter < chunk_count - 1
-        assert request.inflight_middle_chunks == int(is_middle_chunk)
         forward_batch = SimpleNamespace(
             input_ids=torch.tensor(
                 [
@@ -5582,10 +5617,6 @@ def test_spec_overlap_final_prefill_chunk_releases_multimodal_inputs(
         runner.inject_multimodal_embeds(forward_batch, batch)
         assert (request.omni_model_inputs is not None) == is_middle_chunk
         assert complete_request.omni_model_inputs is None
-        if batch.forward_iter > 0:
-            assert list(complete_request.output_ids) == [7]
-        else:
-            pass
         return GenerationBatchResult(next_token_ids=torch.tensor([7] * len(batch.reqs)))
 
     scheduler.get_next_batch_to_run = select_batch
@@ -5593,7 +5624,6 @@ def test_spec_overlap_final_prefill_chunk_releases_multimodal_inputs(
     scheduler.event_loop_spec_overlap()
     scheduler.resolve_pending_async()
     assert not scheduler.result_queue
-    assert request.inflight_middle_chunks == 0
     assert list(request.output_ids) == [7]
     assert list(complete_request.output_ids) == [7]
     assert request.omni_model_inputs is None
@@ -5613,14 +5643,14 @@ def test_legacy_overlap_loop_refuses_direct_calls() -> None:
 def test_spec_overlap_abort_finds_a_chunk_owned_only_by_the_pending_snapshot(
     spec_prefill_scheduler: OmniScheduler,
 ) -> None:
-    """Filtering the original batch must not hide an in-flight chunk from cancellation or lose its accounting."""
+    """Filtering the original batch must not hide an in-flight chunk from cancellation or commit its placeholder token."""
     scheduler = spec_prefill_scheduler
     request = multimodal_prefill_request("cancelled", [8, 1])
-    request.inflight_middle_chunks = 1
     batch = ScheduleBatch(
         reqs=[request],
         forward_mode=ForwardMode.EXTEND,
         spec_algorithm=SpeculativeAlgorithm.DFLASH,
+        chunked_req=request,
     )
     scheduler.result_queue.append(
         (batch.copy(), GenerationBatchResult(next_token_ids=torch.tensor([7])))
@@ -5637,7 +5667,6 @@ def test_spec_overlap_abort_finds_a_chunk_owned_only_by_the_pending_snapshot(
     scheduler.resolve_pending_async()
 
     assert not scheduler.result_queue
-    assert request.inflight_middle_chunks == 0
     assert not request.output_ids
     assert request.to_finish.to_json()["type"] == "abort"
     scheduler.token_to_kv_pool_allocator.free.assert_not_called()

@@ -192,7 +192,8 @@ def test_retraction_restores_the_resolved_launch_before_a_newer_launch(
     requests = [SchedulerRequest(request_id="retracted", data=request_data)]
     result = SimpleNamespace(next_token_ids=torch.ones(1, dtype=torch.long))
 
-    def launch_step(result, requests) -> LaunchedAcousticStep:
+    def launch_step(result, requests, chunked_request) -> LaunchedAcousticStep:
+        assert chunked_request is None
         torch.rand(1, generator=generator)
         request_data.launched_latents += 1
         request_data.latent_history = request_data.latent_history + 1

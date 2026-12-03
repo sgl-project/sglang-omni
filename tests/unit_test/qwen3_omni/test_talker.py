@@ -2009,7 +2009,6 @@ def test_qwen_model_runner_and_code_predictor_tensor_contracts() -> None:
             "video": torch.empty(0, dtype=torch.long),
             "audio": torch.tensor([1]),
         },
-        inflight_middle_chunks=0,
     )
     input_embeds, _, _ = runner.inject_multimodal_embeds(
         SimpleNamespace(
@@ -2017,7 +2016,7 @@ def test_qwen_model_runner_and_code_predictor_tensor_contracts() -> None:
             extend_seq_lens_cpu=[3],
             extend_prefix_lens_cpu=[0],
         ),
-        SimpleNamespace(reqs=[req]),
+        SimpleNamespace(reqs=[req], chunked_req=None),
     )
 
     assert (

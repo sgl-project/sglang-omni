@@ -204,7 +204,7 @@ class OmniPrefillScheduler(PDKVLifecycle):
     ) -> None:
         retained = []
         for req in batch.reqs:
-            if id(req) not in sampled or req.inflight_middle_chunks > 0:
+            if id(req) not in sampled or req is batch.chunked_req:
                 retained.append(req)
                 continue
             else:

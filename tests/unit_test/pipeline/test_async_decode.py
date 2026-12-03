@@ -1824,7 +1824,7 @@ def test_async_prefill_rejects_partial_or_special_batches(unsupported_state):
         decoding_reqs=[],
         is_prefill_only=False,
         return_logprob=False,
-        reqs=[types.SimpleNamespace(inflight_middle_chunks=0, beam_group=None)],
+        reqs=[types.SimpleNamespace(beam_group=None)],
     )
     assert scheduler.is_async_prefill_batch(batch)
     setattr(batch, unsupported_state, True)
@@ -1848,8 +1848,8 @@ def test_async_prefill_runs_a_beam_leader_synchronously():
         is_prefill_only=False,
         return_logprob=False,
         reqs=[
-            types.SimpleNamespace(inflight_middle_chunks=0, beam_group=None),
-            types.SimpleNamespace(inflight_middle_chunks=0, beam_group="group"),
+            types.SimpleNamespace(beam_group=None),
+            types.SimpleNamespace(beam_group="group"),
         ],
     )
     assert not scheduler.is_async_prefill_batch(batch)

@@ -3443,9 +3443,15 @@ class OmniScheduler(Generic[RequestDataT]):
         else:
             pass
         step_messages: list[OutgoingMessage] = []
+        # note (ratish): a prompt chunk before the last one samples a token the request discards.
+        chunked_request = sched_output.chunked_request
         for sched_req in sched_output.requests:
             rid = sched_req.request_id
-            if rid in skip_rids or rid in self.aborted_request_ids:
+            if (
+                rid in skip_rids
+                or rid in self.aborted_request_ids
+                or sched_req.data.req is chunked_request
+            ):
                 continue
             else:
                 pass
@@ -5130,17 +5136,6 @@ class OmniScheduler(Generic[RequestDataT]):
                 and self.batch_is_decode(batch)
                 and len(batch.reqs) < self.async_decode_min_batch_size
             )
-            # note (YzXiao): only result processing decrements inflight_middle_chunks; prefill hooks use it to recognize the final chunk.
-            consume_before_launch = (
-                has_pending_result
-                and batch is not None
-                and any(request.inflight_middle_chunks > 0 for request in batch.reqs)
-            )
-            if consume_before_launch:
-                pending_batch, pending_result = self.result_queue.popleft()
-                self.process_batch_result(pending_batch, pending_result)
-            else:
-                pass
 
             if batch is not None:
                 result = self.run_batch(batch)
@@ -5160,7 +5155,7 @@ class OmniScheduler(Generic[RequestDataT]):
                     True  # noqa: leading-underscore  # native scheduler contract
                 )
 
-            if has_pending_result and not consume_before_launch:
+            if has_pending_result:
                 pending_batch, pending_result = self.result_queue.popleft()
                 self.process_batch_result(pending_batch, pending_result)
             else:
@@ -5197,9 +5192,7 @@ class OmniScheduler(Generic[RequestDataT]):
     def is_async_prefill_batch(self, batch: ScheduleBatch) -> bool:
         """Whether a prefill may launch without waiting for its sampled tokens.
 
-        Only whole-prompt extends qualify: a chunked or mixed batch carries
-        in-flight chunk counters the runner reads at forward time, and the
-        lagged result processing would expose them one iteration late.
+        Only whole-prompt extends qualify, never a chunked or mixed batch.
         """
         if not self.async_prefill or self.session_bridge is not None:
             return False
@@ -5216,7 +5209,6 @@ class OmniScheduler(Generic[RequestDataT]):
             and not batch.decoding_reqs
             and not batch.is_prefill_only
             and not batch.return_logprob
-            and all(req.inflight_middle_chunks <= 0 for req in batch.reqs)
             # A beam leader's first selection must land before the next forward resolves its inputs.
             and all(req.beam_group is None for req in batch.reqs)
         )
