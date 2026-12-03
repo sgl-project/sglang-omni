@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import math
+
 import numpy as np
 import torch
 import torch.nn as nn
@@ -94,8 +95,7 @@ def apply_rope(x: torch.Tensor, rope: torch.Tensor) -> torch.Tensor:
 def attention(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor) -> torch.Tensor:
     b, s, _ = q.shape
     q, k, v = (
-        t.view(t.shape[0], t.shape[1], NUM_HEADS, -1).transpose(1, 2)
-        for t in (q, k, v)
+        t.view(t.shape[0], t.shape[1], NUM_HEADS, -1).transpose(1, 2) for t in (q, k, v)
     )
     return F.scaled_dot_product_attention(q, k, v).transpose(1, 2).reshape(b, s, -1)
 
@@ -130,7 +130,9 @@ class SelfAttention(Attention):
         k = self.norm_k(self.k(x)).view(b, s, NUM_HEADS, -1)
         return self.o(
             attention(
-                apply_rope(q, rope).flatten(2), apply_rope(k, rope).flatten(2), self.v(x)
+                apply_rope(q, rope).flatten(2),
+                apply_rope(k, rope).flatten(2),
+                self.v(x),
             )
         )
 
@@ -153,7 +155,9 @@ class Block(nn.Module):
         self.norm2 = nn.LayerNorm(DIM, eps=eps, elementwise_affine=False)
         self.norm3 = nn.LayerNorm(DIM, eps=eps)
         self.ffn = nn.Sequential(
-            nn.Linear(DIM, FFN_DIM), nn.GELU(approximate="tanh"), nn.Linear(FFN_DIM, DIM)
+            nn.Linear(DIM, FFN_DIM),
+            nn.GELU(approximate="tanh"),
+            nn.Linear(FFN_DIM, DIM),
         )
         self.modulation = nn.Parameter(torch.randn(1, 6, DIM) / DIM**0.5)
 

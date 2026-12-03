@@ -45,8 +45,13 @@ def official_rope(x, f, h, w):
     """FlashHead's precompute_freqs_cis_3d and rope_apply on one sample."""
 
     def freqs_cis(dim, end=1024):
-        freqs = 1.0 / (10000.0 ** (torch.arange(0, dim, 2)[: (dim // 2)].double() / dim))
-        return torch.polar(torch.ones(end, dim // 2, dtype=torch.float64), torch.outer(torch.arange(end), freqs))
+        freqs = 1.0 / (
+            10000.0 ** (torch.arange(0, dim, 2)[: (dim // 2)].double() / dim)
+        )
+        return torch.polar(
+            torch.ones(end, dim // 2, dtype=torch.float64),
+            torch.outer(torch.arange(end), freqs),
+        )
 
     dim = x.shape[3]
     freqs = torch.cat(
@@ -134,7 +139,9 @@ def test_the_renderer_starts_a_session_from_the_portrait_and_carries_its_state()
     model = StubModel()
     picture = Image.fromarray(np.full((512, 512, 3), 200, dtype=np.uint8))
     renderer = FlashHeadRenderer(model, picture, GEOMETRY)
-    assert np.asarray(Image.open(io.BytesIO(renderer.idle_picture))).mean() == pytest.approx(200, abs=1)
+    assert np.asarray(
+        Image.open(io.BytesIO(renderer.idle_picture))
+    ).mean() == pytest.approx(200, abs=1)
     loud = np.ones(GEOMETRY.window_samples, dtype=np.float32)
     state, first = renderer.render(None, loud)
     _, second = renderer.render(state, loud)

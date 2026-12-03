@@ -152,7 +152,9 @@ class ScriptedRenderer:
         else:
             pass
         call = len(self.windows)
-        return f"s{call}", [f"w{call}:{k}".encode() for k in range(GEOMETRY.chunk_frames)]
+        return f"s{call}", [
+            f"w{call}:{k}".encode() for k in range(GEOMETRY.chunk_frames)
+        ]
 
 
 class Clock:
