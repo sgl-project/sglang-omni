@@ -53,13 +53,17 @@ class FlashHeadRenderer:
         self.audio_start = self.audio_end - model.frames
         # Note (Junnan Li): A thread's first chunk on the GPU pays hundreds of ms of setup, so every chunk runs on the one thread the warm-up primed.
         self.device_thread = ThreadPoolExecutor(max_workers=1)
-        self.idle_picture = encode_jpeg(
-            ((self.portrait[0, :, 0].float() + 1) * 127.5)
-            .clamp(0, 255)
-            .to(torch.uint8)
-            .cpu(),
-            quality=JPEG_QUALITY,
-        ).numpy().tobytes()
+        self.idle_picture = (
+            encode_jpeg(
+                ((self.portrait[0, :, 0].float() + 1) * 127.5)
+                .clamp(0, 255)
+                .to(torch.uint8)
+                .cpu(),
+                quality=JPEG_QUALITY,
+            )
+            .numpy()
+            .tobytes()
+        )
 
     def draw(
         self, state: FlashHeadState | None, speech: np.ndarray
