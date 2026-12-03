@@ -114,6 +114,10 @@ def serving_bag(monkeypatch):
     serving = SimpleNamespace(weight_version=None)
     monkeypatch.setattr(omni_scheduler_module, "get_serving", lambda: serving)
     monkeypatch.setattr(sglang_scheduler_module, "get_serving", lambda: serving)
+    observability = SimpleNamespace(enable_metrics=False)
+    monkeypatch.setattr(
+        sglang_scheduler_module, "get_observability", lambda: observability
+    )
 
 
 @pytest.fixture

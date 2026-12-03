@@ -5050,6 +5050,7 @@ class OmniScheduler(Generic[RequestDataT]):
         # (which is mostly Python-side dispatch into many small CUDA kernels)
         # slows ~600x, dropping audio QPS from >10 to <0.5.
         while self.running:
+            self.increment_scheduler_iterations()
             self.process_admin_requests()
             recv_reqs = self.recv_requests()
             recv_reqs.extend(self.take_deferred_request_payloads())
@@ -5095,6 +5096,7 @@ class OmniScheduler(Generic[RequestDataT]):
         """
         self.enable_skip_finishing_decode = True
         while self.running:
+            self.increment_scheduler_iterations()
             self.process_admin_requests()
             received_requests = self.recv_requests()
             if not self.running:
@@ -5493,6 +5495,7 @@ class OmniScheduler(Generic[RequestDataT]):
         else:
             pass
         while self.running:
+            self.increment_scheduler_iterations()
             self.process_admin_requests()
             recv_reqs = self.recv_requests()
             recv_reqs.extend(self.take_deferred_request_payloads())

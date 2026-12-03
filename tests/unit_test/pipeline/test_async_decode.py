@@ -44,6 +44,14 @@ from tests.unit_test.fakes import FakeExecutionBridge
 STUB_DEVICE = torch.device("cpu")
 
 
+@pytest.fixture(autouse=True)
+def observability_bag(monkeypatch):
+    observability = types.SimpleNamespace(enable_metrics=False)
+    monkeypatch.setattr(
+        "sglang.srt.managers.scheduler.get_observability", lambda: observability
+    )
+
+
 class StubRunner(ModelRunner):
     """ModelRunner with mocked sub-steps; exercises only execute_launch/resolve."""
 
