@@ -10,6 +10,7 @@ from typing import Callable
 
 import torch
 import torch.nn as nn
+from sglang.kernels.ops.attention.flash_attention_v3 import flash_attn_with_kvcache
 from torch import Tensor
 from torch.nn import functional as F
 from transformers import PreTrainedModel
@@ -161,8 +162,6 @@ def cuda_kvcache_attention(
     else:
         pass
     if fast_ar_uses_fa3(device_index):
-        from sgl_kernel.flash_attn import flash_attn_with_kvcache
-
         return flash_attn_with_kvcache(
             q=q,
             k_cache=k_cache,
