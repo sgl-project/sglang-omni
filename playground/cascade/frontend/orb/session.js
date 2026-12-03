@@ -87,7 +87,21 @@ export function playingTextEnd(text, progress, playedMs) {
 }
 
 // Keep punctuation and whitespace in place when marking the current word.
-export function currentCaptionWord(pending) {
+export function currentCaptionWord(pending, reply = null) {
+  let remaining = pending;
+  if (reply) {
+    const heardUnits = reply.text.length - pending.length;
+    const upcoming = reply.progress.reduce((next, point) => {
+      if (!point.aligned || point.audioMs <= reply.playedMs) return next;
+      const end = codeUnitOffset(reply.text, point.textEnd) - heardUnits;
+      return end > 0 ? Math.min(next, end) : next;
+    }, Infinity);
+    if (Number.isFinite(upcoming)) {
+      remaining = pending.slice(0, upcoming);
+      const start = remaining.search(/[\p{L}\p{N}]/u);
+      return start < 0 ? null : { start, end: remaining.trimEnd().length };
+    }
+  }
   for (const { index, segment, isWordLike } of WORDS.segment(pending)) {
     if (isWordLike) return { start: index, end: index + segment.length };
   }

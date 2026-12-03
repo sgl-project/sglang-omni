@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { DuplexSession, heardTextEnd, playingTextEnd, registerPluginRenderer } from "./session.js";
+import { currentCaptionWord, DuplexSession, heardTextEnd, playingTextEnd, registerPluginRenderer } from "./session.js";
 
 const PROGRESS = [
   { textEnd: 2, audioMs: 400 },
@@ -354,4 +354,19 @@ test("forced alignment waits for actual word boundaries after the span estimate"
   assert.equal(playingTextEnd("One two go", progress, 550), 3);
   assert.equal(playingTextEnd("One two go", progress, 609), 3);
   assert.equal(playingTextEnd("One two go", progress, 710), 10);
+});
+
+
+test("active caption uses the aligned Chinese boundary instead of the browser word break", () => {
+  const reply = {
+    text: "小兔子救了小狗",
+    playedMs: 200,
+    progress: [
+      { textEnd: 1, audioMs: 300, aligned: true },
+      { textEnd: 2, audioMs: 550, aligned: true },
+    ],
+  };
+  assert.deepEqual(currentCaptionWord(reply.text, reply), { start: 0, end: 1 });
+  reply.playedMs = 350;
+  assert.deepEqual(currentCaptionWord(reply.text.slice(1), reply), { start: 0, end: 1 });
 });

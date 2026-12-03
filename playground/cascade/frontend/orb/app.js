@@ -295,7 +295,7 @@ function renderHeard() {
     : { heard: "", pending: "" };
   const reply = session?.reply(id);
   const word = reply?.playedMs > 0 && reply.progress.some(point => point.audioMs > reply.playedMs)
-    ? currentCaptionWord(pending)
+    ? currentCaptionWord(pending, reply)
     : null;
   const key = JSON.stringify([id, heard, pending, word]);
   if (ui.caption.dataset.key === key) return;
