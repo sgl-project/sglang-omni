@@ -294,7 +294,7 @@ def test_verify_rows_count_the_drafts_before_them(dtype: torch.dtype) -> None:
 def test_target_distribution_matches_the_native_sampler(
     dtype: torch.dtype, is_compiled: bool, is_all_greedy: bool
 ) -> None:
-    """Verification preserves the head-dtype rounding of the plain sampler's distribution."""
+    """Verification draws from the plain sampler's distribution on the fp32 logits the talker hands both."""
     require_cuda()
     torch.manual_seed(21)
     device = torch.device("cuda")
@@ -320,6 +320,7 @@ def test_target_distribution_matches_the_native_sampler(
     logits = (torch.randn(4, SAMPLER_VOCAB_SIZE, device=device) * 3).to(dtype)
     logits[3].zero_()
     logits[3, SAMPLER_VOCAB_SIZE - 2] = ROUNDING_TIE_LOGIT
+    logits = logits.float()
     native_distribution = sample_native_distribution(
         logits, histories, state, is_all_greedy=is_all_greedy
     )

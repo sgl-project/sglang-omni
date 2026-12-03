@@ -86,7 +86,8 @@ def nucleus(
     need_top_filtering: bool = True,
 ) -> torch.Tensor:
     """The distribution SGLang's sampler draws from: tempered softmax, top-k, top-p."""
-    # note (0xtoward): the plain sampler writes scaled logits and probabilities in the head dtype.
+    # note (ratish): equals the plain sampler on the fp32 logits the talker hands it; SGLang no
+    # longer rounds a half-precision input after the temperature division, and this line does.
     tempered = torch.softmax(
         (logits / temperatures.unsqueeze(1)).to(logits.dtype), dim=-1
     )
@@ -188,7 +189,7 @@ def target_probabilities(
         eos_masked=eos_masked.reshape(-1),
         eos_id=state.eos_id,
     )
-    # note (0xtoward): keep the head dtype through the plain sampler's temperature and probability rounding.
+    # note (ratish): shaping can promote; the sampler's arithmetic runs in the dtype of the target logits.
     shaped = shaped.to(target_logits.dtype)
     return nucleus(
         shaped,

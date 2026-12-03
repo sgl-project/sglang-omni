@@ -897,6 +897,8 @@ class ExactVerifyExecutor(TargetVerifyExecutor):
     accept_function: BlockAccept = staticmethod(accept_block)
     accept_graphs: ExactAcceptGraphs | None = None
     kv_graphs: DraftKvInjectionGraphs | None = None
+    # note (ratish): the talker's plain draws sample from fp32 logits, so the verify's target
+    # is computed from the same fp32 values; a head-dtype target differs from them in rounding.
     target_logits_dtype: torch.dtype = torch.float32
 
     def accept_and_finalize(
@@ -1052,9 +1054,6 @@ class MiniCPMOTalkerDSparkWorker(DSparkWorkerV2):
             model_runner=self.model_runner,
             kv_injector=self._kv_injector,  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
             tp_sync=self._tp_sync,  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
-        )
-        self.exact_verify_executor.target_logits_dtype = (
-            self.target_worker.model_runner.model.head_code.weight.dtype
         )
         self._verify_executor = (
             self.exact_verify_executor
