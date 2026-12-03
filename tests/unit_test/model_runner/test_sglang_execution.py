@@ -56,13 +56,10 @@ def test_plain_decode_selects_its_backend_inside_an_existing_context(
         runner: NativeModelRunner,
         forward_batch: SimpleNamespace,
         pp_proxy_tensors: None,
-        reinit_attn_backend: bool,
-        split_forward_count: int,
     ) -> ModelRunnerOutput:
         assert runner is plain_runner
         assert forward_batch is batch
         assert pp_proxy_tensors is None
-        assert not reinit_attn_backend and split_forward_count == 1
         assert get_attn_backend() is plain_runner.attn_backend
         assert batch.attn_backend is plain_runner.attn_backend
         return expected_output

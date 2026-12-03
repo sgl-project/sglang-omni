@@ -537,8 +537,6 @@ class SGLModelRunner(ModelRunner):
         self,
         forward_batch: ForwardBatch,
         pp_proxy_tensors: PPProxyTensors | None,
-        reinit_attn_backend: bool = False,
-        split_forward_count: int = 1,
     ) -> ModelRunnerOutput:
         if (
             self.plain_decode_runner is not None
@@ -553,15 +551,11 @@ class SGLModelRunner(ModelRunner):
                 return self.plain_decode_runner._forward_raw(  # noqa: leading-underscore  # native forward interface
                     forward_batch,
                     pp_proxy_tensors,
-                    reinit_attn_backend,
-                    split_forward_count,
                 )
         else:
             return super()._forward_raw(  # noqa: leading-underscore  # native forward interface
                 forward_batch,
                 pp_proxy_tensors,
-                reinit_attn_backend,
-                split_forward_count,
             )
 
     def __init__(
