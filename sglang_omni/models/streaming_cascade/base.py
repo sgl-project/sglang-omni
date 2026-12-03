@@ -481,9 +481,15 @@ async def sentences(
     max_words: int,
     min_clause_words: int = 0,
     min_cjk_clause_chars: int = 0,
+    first_cjk_clause_chars: int | None = None,
 ) -> AsyncIterator[tuple[str, bool]]:
     """The reply text cut into the spans sent to speech, each with its own spacing so the spans join back to the text, and whether the span ends its sentence rather than at a cut by max_words."""
     pending = ""
+    clause_chars = (
+        min_cjk_clause_chars
+        if first_cjk_clause_chars is None
+        else first_cjk_clause_chars
+    )
     async for text in texts(inputs):
         pending += text
         while (
@@ -491,21 +497,23 @@ async def sentences(
                 pending,
                 max_words,
                 min_clause_words,
-                min_cjk_clause_chars=min_cjk_clause_chars,
+                min_cjk_clause_chars=clause_chars,
             )
         ) is not None:
             yield pending[:end], end == first_sentence_end(pending, False)
             pending = pending[end:]
+            clause_chars = min_cjk_clause_chars
     while pending:
         end = speech_span_end(
             pending,
             max_words,
             min_clause_words,
-            min_cjk_clause_chars=min_cjk_clause_chars,
+            min_cjk_clause_chars=clause_chars,
             is_complete=True,
         )
         yield pending[:end], end == first_sentence_end(pending, True)
         pending = pending[end:]
+        clause_chars = min_cjk_clause_chars
 
 
 def blank_screen_blocks(text: str) -> str:
