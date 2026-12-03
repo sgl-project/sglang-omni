@@ -4235,10 +4235,7 @@ class OmniScheduler(Generic[RequestDataT]):
                     req.finish_outside_step(FINISH_ABORT())
                 else:
                     pass
-                self.request_retirer.release(
-                    req,
-                    checkpoint=self.disaggregation_mode == DisaggregationMode.DECODE,
-                )
+                self.release_aborted_waiting_request(req)
                 detach_request_data(req)
         if not running_abort:
             self.run_abort_callback(request_id)
@@ -5036,6 +5033,12 @@ class OmniScheduler(Generic[RequestDataT]):
         else:
             pass
         self.request_retirer.release(req, checkpoint=True)
+
+    def release_aborted_waiting_request(self, req: Req) -> None:
+        self.request_retirer.release(
+            req,
+            checkpoint=self.disaggregation_mode == DisaggregationMode.DECODE,
+        )
 
     # note (0xtoward): with autograd on, writes to reused buffers leak every step.
     @DynamicGradMode()
