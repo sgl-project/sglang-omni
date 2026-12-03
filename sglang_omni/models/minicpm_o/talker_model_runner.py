@@ -208,7 +208,6 @@ class TalkerSampleGraphs:
         state: TalkerSlotState,
         sampler: Sampler,
         batch_sizes: list[int],
-        logits_dtype: torch.dtype,
         backend: DeviceGraphBackend,
     ) -> None:
         self.state = state
@@ -216,8 +215,9 @@ class TalkerSampleGraphs:
         self.batch_sizes = sorted(set(batch_sizes))
         largest_batch_size = self.batch_sizes[-1]
         device = state.seeds.device
+        # note (ratish): the sampler folds the temperature into its softmax; fp32 logits keep that rounding fixed.
         self.logits = torch.zeros(
-            largest_batch_size, state.vocab, dtype=logits_dtype, device=device
+            largest_batch_size, state.vocab, dtype=torch.float32, device=device
         )
         self.rows = torch.full(
             (largest_batch_size,), state.spare, dtype=torch.long, device=device
@@ -348,7 +348,6 @@ class MiniCPMOTalkerModelRunner(ModelRunner):
                 self.slot_state,
                 self.tp_worker.model_runner.sampler,
                 [int(batch_size) for batch_size in decode_graphs.capture_bs],
-                self.model.head_code.weight.dtype,
                 backend,
             )
         except Exception:
