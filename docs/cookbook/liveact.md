@@ -1,6 +1,6 @@
 # SoulX-LiveAct
 
-[SoulX-LiveAct](https://github.com/Soul-AILab/SoulX-LiveAct) animates one portrait from speech with an autoregressive video diffusion model, an audio-driven Wan2.1 I2V 14B that keeps a KV cache and a compressed memory of the frames before. In SGLang-Omni it runs in process as the `liveact` stage of a streaming cascade: the stage reads the agent's reply audio and publishes one 416x720 JPEG per frame at 20 fps on the `jpeg_frame` port, in chunks of 1.6 s.
+[SoulX-LiveAct](https://github.com/Soul-AILab/SoulX-LiveAct) animates one portrait from speech with an autoregressive video diffusion model, an audio-driven Wan2.1 I2V 14B that keeps a KV cache and a compressed memory of the frames before. In SGLang-Omni it runs in process as the `liveact` stage of a streaming cascade: the stage reads the agent's reply audio and publishes one JPEG per frame at 20 fps on the `jpeg_frame` port, in chunks of 1.6 s.
 
 ```text
 input:pcm16 -> vad -> asr -> dialog -> llm (Inkling-2-Mini) -> tts (Qwen3-TTS) -> speech_video (SoulX-LiveAct) -> jpeg_frame
@@ -18,7 +18,7 @@ The bundled profile `qwen3-asr-inkling-2-mini-vivian-tts-tool-liveact` runs on 3
 |---|---|---|
 | GPU 0 | Inkling-2-Mini (`chat`, port 8003) | 67.2 GB |
 | GPU 1 | Qwen3-ASR-1.7B (`asr`, port 8002), Qwen3-TTS-12Hz-1.7B-Base (`tts`, port 8005) | 23.5 GB |
-| GPU 2 | the `liveact` stage | MEMORY_LIVEACT |
+| GPU 2 | the `liveact` stage at 512x512 | 73.4 GB |
 
 Build the Inkling-2-Mini venv once and download the cascade checkpoints, as in the [Full-Duplex Guide](../developer_reference/full_duplex_guide.md#streaming-cascade), and the LiveAct weights:
 
@@ -47,14 +47,14 @@ Start the forced-alignment worker on GPU 1 and wait until `curl http://127.0.0.1
 PYTHONPATH=. aligner-venv/bin/python examples/streaming_cascade/alignment_worker.py --model Qwen/Qwen3-ForcedAligner-0.6B --device cuda:1 --language English --port 8010
 ```
 
-Then start the cascade from the repository root with a portrait image; the stage crops it to 416x720 around its center:
+Then start the cascade from the repository root with a portrait image; the stage crops it to the frame size around its center:
 
 ```bash
 sgl-omni serve --config examples/streaming_cascade/profiles/qwen3-asr-inkling-2-mini-vivian-tts-tool-liveact/launch.yaml \
   --liveact.factory.image /path/to/portrait.png --enable-realtime --port 8765
 ```
 
-The server starts the `chat`, `asr` and `tts` services in order, reusing a service already answering on its port, then the cascade. The `liveact` stage loads the model, encodes the prompt and the portrait once, compiles the transformer with `torch.compile` and renders three warm-up chunks; it was ready in about STARTUP_WARM with a warm compile cache and about STARTUP_COLD cold. To run without the alignment worker, append `--session_nodes.aligner.method asr --session_nodes.aligner.alignment_url ""`.
+The server starts the `chat`, `asr` and `tts` services in order, reusing a service already answering on its port, then the cascade. The `liveact` stage loads the model, encodes the prompt and the portrait once, compiles the transformer with `torch.compile` and renders three warm-up chunks; it was ready in about 2.5 minutes with a warm compile cache and about 8 minutes cold. To run without the alignment worker, append `--session_nodes.aligner.method asr --session_nodes.aligner.alignment_url ""`.
 
 Check readiness in another terminal:
 
@@ -87,17 +87,25 @@ Set these under `stages.liveact` in `launch.yaml`, or on the command line as `--
 | `prompt` | `一个人在说话` | default | The text prompt, encoded once at start. |
 | `render_lead_ms` | `1600` | `1650` | How far past the current frame a reply starts, which gives its first chunk time to render. |
 | `tail_ms` | `0` | `400` | Rendering continues this long after a reply so the mouth closes before the picture holds. |
-| `width`, `height` | `416`, `720` | `416`, `720` | Output frame size, multiples of 16; the authors use 416x720 and 512x512. |
+| `width`, `height` | `416`, `720` | `512`, `512` | Output frame size, multiples of 16; the authors use 416x720 and 512x512. |
 | `gpu` | `0` | `2` | GPU of the stage process. |
 
 The pipeline option `max_output_lead_ms` (3000 in the bundled profile) bounds how far ahead of real time a reply's audio is delivered and its chunks render; a 1.6 s chunk needs it above the chunk plus its render time. The `jpeg_frame` port advertises `reply_media_wait_ms = 1600 + 100 + render_lead_ms` (3350 ms in the bundled profile), the latest time a reply's first frame is due; the playground holds a reply's audio at most that long.
 
 ## Performance
 
-PERFORMANCE_TABLE
+Measured on one H100 with the bundled profile's stage alone, over the authors' example speech:
+
+| Metric | Value |
+|---|---|
+| Render time per 1.6 s chunk (32 frames, 512x512) | p50 2810 ms, p95 2818 ms |
+| A Session's first chunk (two blocks) | 4276 ms |
+| Stage memory | 73.4 GB |
+
+One H100 renders at 0.57x real time, so a reply's frames fall behind its voice and the playground holds the audio for at most `reply_media_wait_ms`; the authors run the model in real time on two GPUs.
 
 ## Troubleshooting
 
 - **Startup fails without an image.** `image` has no default; without `--liveact.factory.image`, the `liveact` stage fails to start and the error names the missing argument.
-- **The stage runs out of memory.** The model takes about 38 GB and its KV cache about 40 GB at 416x720, so the stage needs a GPU of its own with 80 GB.
+- **The stage runs out of memory.** The model takes about 38 GB and its KV cache about 35 GB at 512x512 and 40 GB at 416x720, so 416x720 does not fit one 80 GB GPU.
 - **A second conversation is refused.** The stage holds one Session, since the model's caches hold one, so a second Session is rejected with `admission_rejected` while the first is open.
