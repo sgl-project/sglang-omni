@@ -21,6 +21,7 @@ from sglang.srt.managers.schedule_batch import Req, ScheduleBatch
 from sglang.srt.managers.schedule_policy import AddReqResult, PrefillAdder
 from sglang.srt.runtime_context import get_memory, get_parallel, get_schedule
 from sglang.srt.sampling.sampling_params import SamplingParams
+from sglang.srt.utils.common import async_h2d
 
 from sglang_omni.scheduling.types import (
     MAX_BEAM_LENGTH_PENALTY,
@@ -161,21 +162,29 @@ class BeamRepetitionPenalty:
         self, penalty: float, prompt_token_ids: Sequence[int], device: torch.device
     ) -> None:
         self.penalty = penalty
-        self.prompt_token_ids = torch.tensor(
-            list(prompt_token_ids), dtype=torch.int64, device=device
-        )
+        # note (zhumengzhiren): kept on the host, so the first step drops ids past the vocabulary without a boolean mask on the device, which waits for the stream.
+        self.prompt_token_ids = [int(token_id) for token_id in prompt_token_ids]
+        self.device = device
         # [rows, vocab]: the tokens each row's sequence holds, made at the first step, when the vocabulary size is known.
         self.seen: torch.Tensor | None = None
 
     def apply(self, logprobs: torch.Tensor) -> None:
         """Penalize log-probs [rows, vocab] in place; with the kernels' rule a negative value is multiplied and a positive one divided."""
         if self.seen is None:
+            vocab_size = logprobs.shape[-1]
+            in_vocabulary_token_ids = [
+                token_id for token_id in self.prompt_token_ids if token_id < vocab_size
+            ]
             self.seen = torch.zeros(
-                logprobs.shape, dtype=torch.bool, device=logprobs.device
+                logprobs.shape, dtype=torch.bool, device=self.device
             )
-            self.seen[
-                :, self.prompt_token_ids[self.prompt_token_ids < logprobs.shape[-1]]
-            ] = True
+            self.seen.index_fill_(
+                1,
+                async_h2d(
+                    in_vocabulary_token_ids, dtype=torch.int64, device=self.device
+                ),
+                True,
+            )
         else:
             pass
         penalized = torch.where(
@@ -188,10 +197,8 @@ class BeamRepetitionPenalty:
     ) -> None:
         """Follow the survivors: row i continues row parent_indices[i] with next_token_ids[i]."""
         self.seen = self.seen[parent_indices]
-        self.seen[
-            torch.arange(next_token_ids.shape[0], device=next_token_ids.device),
-            next_token_ids,
-        ] = True
+        # note (zhumengzhiren): scatter_ passes True to the kernel, where an indexed assignment of True copies it to the device and waits for the stream.
+        self.seen.scatter_(1, next_token_ids.unsqueeze(1), True)
 
 
 class OmniBeamGroup(BeamGroup):

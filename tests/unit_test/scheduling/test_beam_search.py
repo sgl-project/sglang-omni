@@ -713,7 +713,7 @@ def test_attached_group_carries_the_repetition_penalty_and_the_decoder_prompt(
 
     penalty = leader.beam_group.repetition_penalty
     assert penalty.penalty == 1.3
-    assert penalty.prompt_token_ids.tolist() == [8, 9]
+    assert penalty.prompt_token_ids == [8, 9]
 
 
 def admission_candidate(beam_width: int | None) -> SimpleNamespace:
