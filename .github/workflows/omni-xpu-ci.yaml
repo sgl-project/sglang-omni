@@ -306,6 +306,7 @@ jobs:
               tests/unit_test/firered_tts3/test_request_builders.py \
               tests/unit_test/firered_tts3/test_vocoder.py \
               tests/unit_test/ming3_tts/test_ming3_tts_runtime.py \
+              tests/unit_test/model_runner/test_base_hooks.py \
               tests/unit_test/dots_tts/test_flow_head.py \
               tests/unit_test/dots_tts/test_tail.py \
               tests/unit_test/ming3_audio/test_talker.py \
