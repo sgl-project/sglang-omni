@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Session value validation and stage state ownership without worker processes."""
 
+import json
 import queue
 import threading
 from array import array
@@ -21,9 +22,11 @@ from sglang.srt.managers.scheduler_components.request_list import (
     IndexedReqList,
     ListKind,
 )
+from sglang.srt.mem_cache.allocator.swa import SWATokenToKVPoolAllocator
 from sglang.srt.mem_cache.allocator.token import TokenToKVPoolAllocator
 from sglang.srt.mem_cache.base_prefix_cache import MatchPrefixParams, MatchResult
 from sglang.srt.mem_cache.memory_pool import MHATokenToKVPool
+from sglang.srt.mem_cache.swa_memory_pool import SWAKVPool
 from sglang.srt.runtime_context import get_context
 from sglang.srt.sampling.sampling_params import SamplingParams
 from sglang.srt.session.session_controller import Session
@@ -31,6 +34,7 @@ from sglang.srt.session.streaming_session import SessionSlot, StreamingSession
 from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
 
 from sglang_omni.admission import ContextExhaustedError, QueueFullError
+from sglang_omni.profiler.event_recorder import get_recorder
 from sglang_omni.proto import OmniRequest, StagePayload
 from sglang_omni.proto.session import (
     MSGPACK_BIN32_HEADER_GROWTH,
@@ -956,6 +960,70 @@ def test_ar_bridge_binds_the_native_request_and_hands_an_aborted_unit_to_the_ada
     adapter.on_abort.assert_called_once_with(identity, unit)
     assert order == ["model", "native"]
     assert bridge.sessions[identity.id].unit is None
+
+
+def test_session_kv_snapshot_reports_the_window_cursor_of_a_sliding_window_session(
+    tmp_path: Path,
+) -> None:
+    """A completed unit's KV snapshot on a sliding-window session reports the window eviction cursor the session record holds, not 0."""
+    identity = SessionIdentity("sliding-window")
+    kv_pool = SWAKVPool(
+        size=64,
+        size_swa=32,
+        page_size=1,
+        dtype=torch.float32,
+        head_num=1,
+        head_dim=4,
+        swa_attention_layer_ids=[0],
+        full_attention_layer_ids=[1],
+        device="cpu",
+    )
+    allocator = SWATokenToKVPoolAllocator(
+        size=64,
+        size_swa=32,
+        page_size=1,
+        dtype=torch.float32,
+        device="cpu",
+        kvcache=kv_pool,
+        need_sort=False,
+    )
+    record = ReqKvInfo(req_pool_idx=0, kv_committed_len=20, kv_allocated_len=20)
+    record.set_evicted_seqlen("swa", 12)
+    scheduler = Mock()
+    scheduler.token_to_kv_pool_allocator = allocator
+    scheduler.tree_cache = SimpleNamespace(
+        session_records=lambda: {identity.id: record},
+        evictable_size=lambda: 0,
+    )
+    bridge = ARSessionBridge(scheduler, ARSessionAdapter())
+    unit = SessionUnit(
+        request_id="unit",
+        session_identity=identity,
+        stages=("thinker",),
+        chunk=TimedChunk("audio", 0, 1000, 0, b""),
+    )
+    bridge.sessions[identity.id] = BridgeSession(session_identity=identity, unit=unit)
+    bridge.units_by_request_id["unit"] = unit
+    event_dir = tmp_path / "events"
+    recorder = get_recorder()
+    recorder.stop(wait=True)
+    recorder.start("session-kv-snapshot", str(event_dir), "thinker")
+    try:
+        bridge.complete("unit")
+    finally:
+        recorder.stop(wait=True)
+
+    [snapshot] = [
+        event["metadata"]
+        for path in sorted(event_dir.glob("events_*.jsonl"))
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if line
+        for event in [json.loads(line)]
+        if event["event_name"] == "session_kv_snapshot"
+    ]
+    assert snapshot["session_logical_length"] == 20
+    assert snapshot["session_swa_evicted_length"] == 12
+    assert snapshot["session_window_kv_positions"] == 8
 
 
 NATIVE_SESSION_ID = "native"

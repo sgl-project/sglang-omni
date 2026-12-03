@@ -18,7 +18,7 @@ from sglang.srt.managers.io_struct import (
 )
 from sglang.srt.managers.schedule_batch import FINISH_ABORT, Req
 from sglang.srt.managers.scheduler_components.request_list import IndexedReqList
-from sglang.srt.mem_cache.unified_cache.components import ComponentType
+from sglang.srt.mem_cache.base_prefix_cache import window_sub_pool_of
 from sglang.srt.session.session_controller import Session, SessionController
 from sglang.srt.utils.common import ceil_align
 
@@ -60,7 +60,7 @@ logger = logging.getLogger(__name__)
 class SessionKV(RetainedKV, Protocol):
     holds_kv: bool
 
-    def get_evicted_seqlen(self, component_type: ComponentType) -> int:
+    def get_evicted_seqlen(self, sub_pool: str) -> int:
         pass
 
 
@@ -811,7 +811,7 @@ class ARSessionBridge:
                 session_swa_evicted_length = (
                     0
                     if record is None
-                    else int(record.get_evicted_seqlen(ComponentType.SWA))
+                    else int(record.get_evicted_seqlen(window_sub_pool_of(allocator)))
                 )
                 recorder.emit(
                     request_id=request_id,
