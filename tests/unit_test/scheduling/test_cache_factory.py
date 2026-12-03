@@ -39,7 +39,12 @@ def test_factory_selects_evict_heap_only_for_lru() -> None:
         ):
             return create_tree_cache(
                 None,
-                Mock(spec=BaseTokenToKVPoolAllocator, device="cpu", storage=None),
+                Mock(
+                    spec=BaseTokenToKVPoolAllocator,
+                    device="cpu",
+                    storage=None,
+                    page_size=1,
+                ),
                 1,
                 None,
             )
@@ -65,7 +70,12 @@ def test_factory_passes_the_eviction_policy_config_to_the_strategy() -> None:
     ):
         cache = create_tree_cache(
             None,
-            Mock(spec=BaseTokenToKVPoolAllocator, device="cpu", storage=None),
+            Mock(
+                spec=BaseTokenToKVPoolAllocator,
+                device="cpu",
+                storage=None,
+                page_size=1,
+            ),
             1,
             None,
         )
@@ -100,7 +110,13 @@ def test_factory_serves_hybrid_state_pools_from_the_unified_cache() -> None:
     ):
         cache = create_tree_cache(
             hybrid_pool,
-            Mock(spec=BaseTokenToKVPoolAllocator, device="cpu", storage=None, size=8),
+            Mock(
+                spec=BaseTokenToKVPoolAllocator,
+                device="cpu",
+                storage=None,
+                size=8,
+                page_size=1,
+            ),
             1,
             None,
         )
@@ -154,7 +170,13 @@ def test_factory_preserves_window_eviction_capability() -> None:
     ):
         ordinary_cache = create_tree_cache(
             None,
-            Mock(spec=BaseTokenToKVPoolAllocator, device="cpu", storage=None, size=8),
+            Mock(
+                spec=BaseTokenToKVPoolAllocator,
+                device="cpu",
+                storage=None,
+                size=8,
+                page_size=1,
+            ),
             1,
             None,
         )
