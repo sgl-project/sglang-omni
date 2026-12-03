@@ -3621,3 +3621,17 @@ def test_incremental_chinese_speech_cuts_at_a_complete_clause():
         speech_span_end("从前，后来才有一只小兔子", 10, 5, min_cjk_clause_chars=6)
         is None
     )
+
+
+@pytest.mark.asyncio
+async def test_shorter_opening_chinese_clause_applies_only_once():
+    async def stream():
+        yield text_chunk("从前啊，有只兔子，在森林里遇见小狗。", 1)
+
+    spans = [
+        span
+        async for span, _ in sentences(
+            stream(), max_words=24, min_cjk_clause_chars=6, first_cjk_clause_chars=3
+        )
+    ]
+    assert spans == ["从前啊，", "有只兔子，在森林里遇见小狗。"]
