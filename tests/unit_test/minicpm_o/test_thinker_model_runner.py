@@ -33,6 +33,7 @@ from sglang_omni.models.minicpm_o.native_config import (
 )
 from sglang_omni.models.minicpm_o.native_thinker_model_runner import (
     MiniCPMOThinkerModelRunner as DuplexThinkerModelRunner,
+    suppress_per_request_hidden,
 )
 from sglang_omni.models.minicpm_o.payload_types import MiniCPMOPipelineState
 from sglang_omni.models.minicpm_o.request_builders import build_sglang_thinker_request
@@ -58,10 +59,16 @@ from sglang_omni.proto.streams import (
 )
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
 from sglang_omni.scheduling.sglang_backend.ar_session import ARSessionPreparation
+from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
 from sglang_omni.scheduling.sglang_backend.request_data import (
     EmbeddingSpan,
     SGLangARRequestData,
     ThinkerRequest,
+)
+from sglang_omni.scheduling.types import (
+    RequestOutput,
+    SchedulerOutput,
+    SchedulerRequest,
 )
 from sglang_omni.speculative.seeded_dspark import SeededDSparkWorker
 
@@ -2084,3 +2091,274 @@ def test_mixed_decode_tail_prefill_rows_follow_the_batch_span() -> None:
     assert torch.equal(rows[:3], runner.embed_tokens(torch.tensor([5, 6, 9])))
     assert torch.equal(rows[3], span_rows[2])
     assert (tail_request.prefix_len, tail_request.extend_end) == (100, 104)
+
+
+def reference_duplex_post_process_outputs(
+    runner: DuplexThinkerModelRunner,
+    scheduler_output: SchedulerOutput,
+    outputs: dict[str, RequestOutput],
+) -> None:
+    for scheduler_request in scheduler_output.requests:
+        request_output = outputs[scheduler_request.request_id]
+        data = scheduler_request.data
+        sampled_token_id = int(request_output.data)
+        special_tokens = runner.resolve_special_tokens(data)
+        pending_token_id = data.pending_unit_token
+        if pending_token_id is not None and data.generation_steps >= 2:
+            hidden_state = request_output.extra["hidden_states"]
+            hidden_state = (
+                hidden_state.reshape(-1, hidden_state.shape[-1])[-1]
+                .detach()
+                .clone()
+            )
+            data.talker_conditions.append(
+                (
+                    pending_token_id,
+                    hidden_state.to("cpu"),
+                    pending_token_id == special_tokens.turn_eos,
+                )
+            )
+        else:
+            pass
+        if sampled_token_id in special_tokens.chunk_terminators:
+            data.pending_unit_token = None
+        else:
+            if data.generation_steps > 0:
+                data.generated_unit_ids.append(sampled_token_id)
+            else:
+                pass
+            data.pending_unit_token = sampled_token_id
+
+
+def make_duplex_post_process_requests(
+    row_specs: list[tuple[int, int | None]],
+) -> list[SchedulerRequest]:
+    requests: list[SchedulerRequest] = []
+    for index, (generation_steps, pending_token_id) in enumerate(row_specs):
+        state = session_state()
+        data = DuplexUnitRequestData(
+            req=SimpleNamespace(tokenizer=duplex_tokenizer()),
+            thinker_state=state,
+            unit_token_index=0,
+            generation_steps=generation_steps,
+            pending_unit_token=pending_token_id,
+        )
+        requests.append(SchedulerRequest(request_id=f"req-{index}", data=data))
+    return requests
+
+
+@pytest.mark.parametrize(
+    "dtype",
+    [torch.bfloat16, torch.float16, torch.float32],
+)
+@pytest.mark.parametrize(
+    "layout",
+    ["decode_2d", "decode_3d", "extend"],
+)
+def test_duplex_post_process_batches_hidden_d2h_bitwise_and_non_aliasing(
+    monkeypatch: pytest.MonkeyPatch,
+    dtype: torch.dtype,
+    layout: str,
+) -> None:
+    hidden_dim = 16
+    row_specs: list[tuple[int, int | None]] = [
+        (0, None),
+        (1, PLAIN_TOKEN_ID),
+        (2, PLAIN_TOKEN_ID),
+        (3, None),
+        (3, SPECIAL_TOKENS.turn_eos),
+        (4, THIRD_TOKEN_ID),
+        (2, None),
+        (5, OTHER_TOKEN_ID),
+    ]
+    sampled_ids = [
+        SPECIAL_TOKENS.listen,
+        OTHER_TOKEN_ID,
+        OTHER_TOKEN_ID,
+        PLAIN_TOKEN_ID,
+        SPECIAL_TOKENS.chunk_eos,
+        PLAIN_TOKEN_ID,
+        SPECIAL_TOKENS.listen,
+        THIRD_TOKEN_ID,
+    ]
+    num_requests = len(row_specs)
+    generator = torch.Generator().manual_seed(20261203)
+    if layout == "decode_2d":
+        base_hidden = torch.randn(
+            (num_requests, hidden_dim), generator=generator
+        ).to(dtype=dtype)
+        extend_lens = None
+        is_extend = False
+    elif layout == "decode_3d":
+        base_hidden = torch.randn(
+            (num_requests, 2, hidden_dim), generator=generator
+        ).to(dtype=dtype)
+        extend_lens = None
+        is_extend = False
+    else:
+        extend_lens = [1, 3, 2, 1, 4, 2, 1, 3]
+        base_hidden = torch.randn(
+            (sum(extend_lens), hidden_dim), generator=generator
+        ).to(dtype=dtype)
+        is_extend = True
+
+    ref_hidden_buf = base_hidden.clone()
+    cand_hidden_buf = base_hidden.clone().requires_grad_(True)
+    next_token_tensor = torch.tensor(sampled_ids, dtype=torch.long)
+
+    ref_requests = make_duplex_post_process_requests(row_specs)
+    cand_requests = make_duplex_post_process_requests(row_specs)
+    batch_data = SimpleNamespace(
+        reqs=[SimpleNamespace() for _ in range(num_requests)],
+        forward_mode=SimpleNamespace(is_extend=lambda: is_extend),
+        extend_lens=extend_lens,
+    )
+    ref_sched_out = SchedulerOutput(requests=ref_requests, batch_data=batch_data)
+    cand_sched_out = SchedulerOutput(requests=cand_requests, batch_data=batch_data)
+
+    ref_result = SimpleNamespace(
+        next_token_ids=next_token_tensor.clone(),
+        logits_output=SimpleNamespace(hidden_states=ref_hidden_buf),
+    )
+    cand_result = SimpleNamespace(
+        next_token_ids=next_token_tensor.clone(),
+        logits_output=SimpleNamespace(hidden_states=cand_hidden_buf),
+    )
+
+    ref_proc = SGLangOutputProcessor(capture_hidden=True)
+    ref_outputs = ref_proc.process(ref_result, ref_sched_out)
+    runner = duplex_runner(SPECIAL_TOKENS)
+    reference_duplex_post_process_outputs(runner, ref_sched_out, ref_outputs)
+
+    cand_proc = SGLangOutputProcessor(
+        capture_hidden=True, should_emit_hidden=suppress_per_request_hidden
+    )
+    cpu_transfer_shapes: list[tuple[int, ...]] = []
+    original_to = torch.Tensor.to
+
+    def counting_to(
+        tensor: torch.Tensor, *args: object, **kwargs: object
+    ) -> torch.Tensor:
+        if args and args[0] == "cpu":
+            cpu_transfer_shapes.append(tuple(tensor.shape))
+        elif kwargs.get("device") == "cpu":
+            cpu_transfer_shapes.append(tuple(tensor.shape))
+        else:
+            pass
+        return original_to(tensor, *args, **kwargs)
+
+    monkeypatch.setattr(torch.Tensor, "to", counting_to)
+    cand_outputs = cand_proc.process(cand_result, cand_sched_out)
+    runner.post_process_outputs(cand_result, cand_sched_out, cand_outputs)
+
+    assert cpu_transfer_shapes == [(4, hidden_dim)]
+    for request_output in cand_outputs.values():
+        assert request_output.extra is None
+
+    storage_ptrs: list[int] = []
+    source_storage_ptr = cand_hidden_buf.untyped_storage().data_ptr()
+    snapshots_before_overwrite: list[torch.Tensor] = []
+
+    for ref_req, cand_req in zip(ref_requests, cand_requests, strict=True):
+        ref_data = ref_req.data
+        cand_data = cand_req.data
+        assert cand_data.pending_unit_token == ref_data.pending_unit_token
+        assert cand_data.generated_unit_ids == ref_data.generated_unit_ids
+        assert len(cand_data.talker_conditions) == len(ref_data.talker_conditions)
+        for (ref_tok, ref_h, ref_end), (cand_tok, cand_h, cand_end) in zip(
+            ref_data.talker_conditions, cand_data.talker_conditions, strict=True
+        ):
+            assert cand_tok == ref_tok
+            assert cand_end == ref_end
+            assert cand_h.device.type == "cpu"
+            assert cand_h.dtype == dtype
+            assert cand_h.shape == (hidden_dim,)
+            assert cand_h.is_contiguous()
+            assert not cand_h.requires_grad
+            assert torch.equal(cand_h, ref_h)
+            assert (
+                cand_h.untyped_storage().size()
+                == hidden_dim * cand_h.element_size()
+            )
+            ptr = cand_h.untyped_storage().data_ptr()
+            assert ptr != source_storage_ptr
+            storage_ptrs.append(ptr)
+            snapshots_before_overwrite.append(cand_h.clone())
+
+    assert len(storage_ptrs) == 4
+    assert len(set(storage_ptrs)) == 4
+
+    cand_hidden_buf.detach().fill_(-999.0)
+    emitted_after = [
+        cond[1]
+        for cand_req in cand_requests
+        for cond in cand_req.data.talker_conditions
+    ]
+    for before, after in zip(snapshots_before_overwrite, emitted_after, strict=True):
+        assert torch.equal(after, before)
+
+
+def test_duplex_post_process_skips_d2h_on_inactive_rows_and_stages_host_tokens(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runner = duplex_runner(SPECIAL_TOKENS)
+    states = [session_state() for _ in range(4)]
+    logits = unit_logits(*([{PLAIN_TOKEN_ID: 1.0}] * len(states)))
+    sample_requests = [
+        unit_request(state, generation_step=1) for state in states
+    ]
+
+    device_token_ids = runner.sample_next_token_ids(
+        SimpleNamespace(next_token_logits=logits),
+        None,
+        None,
+        sample_requests,
+    )
+    batch_result = SimpleNamespace(
+        next_token_ids=device_token_ids,
+        logits_output=SimpleNamespace(hidden_states=torch.randn(4, 8)),
+    )
+    runner.post_decode(batch_result, None, SimpleNamespace(), sample_requests)
+    staged_host_ids = runner.resolve_host_token_ids(batch_result)
+    assert staged_host_ids is not None
+    assert staged_host_ids.device.type == "cpu"
+    assert staged_host_ids.tolist() == [PLAIN_TOKEN_ID] * 4
+    assert (
+        staged_host_ids.untyped_storage().data_ptr()
+        != device_token_ids.untyped_storage().data_ptr()
+    )
+
+    inactive_requests = make_duplex_post_process_requests(
+        [(0, None), (1, PLAIN_TOKEN_ID), (3, None), (1, SPECIAL_TOKENS.turn_eos)]
+    )
+    sched_out = SchedulerOutput(
+        requests=inactive_requests,
+        batch_data=SimpleNamespace(
+            reqs=[SimpleNamespace() for _ in range(4)],
+            forward_mode=SimpleNamespace(is_extend=lambda: False),
+            extend_lens=None,
+        ),
+    )
+    proc = SGLangOutputProcessor(
+        capture_hidden=True, should_emit_hidden=suppress_per_request_hidden
+    )
+    outputs = proc.process(batch_result, sched_out, host_token_ids=staged_host_ids)
+
+    cpu_transfers: list[int] = []
+    original_to = torch.Tensor.to
+
+    def counting_to(
+        tensor: torch.Tensor, *args: object, **kwargs: object
+    ) -> torch.Tensor:
+        if (args and args[0] == "cpu") or kwargs.get("device") == "cpu":
+            cpu_transfers.append(1)
+        else:
+            pass
+        return original_to(tensor, *args, **kwargs)
+
+    monkeypatch.setattr(torch.Tensor, "to", counting_to)
+    runner.post_process_outputs(batch_result, sched_out, outputs)
+
+    assert cpu_transfers == []
+    for req in inactive_requests:
+        assert req.data.talker_conditions == []
