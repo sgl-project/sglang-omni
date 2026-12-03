@@ -124,7 +124,7 @@ def test_the_flashhead_profile_is_the_inkling_profile_with_a_speech_video_node_o
     assert "speech_video" in config.session_graph().reading_nodes("tts", PCM_F32)
     (port,) = config.session_ports().plugin_output
     assert (port.params["width"], port.params["height"]) == (512, 512)
-    assert port.params["reply_media_wait_ms"] == 960 + 200
+    assert port.params["reply_media_wait_ms"] == 960 + 350
 
 
 def test_only_the_streaming_cascade_offers_the_flashhead_stage():

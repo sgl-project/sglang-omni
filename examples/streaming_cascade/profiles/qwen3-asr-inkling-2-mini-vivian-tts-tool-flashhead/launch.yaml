@@ -10,7 +10,7 @@ stages:
       speech_sample_rate_hz: 24000
       chunk_ms: 960
       # Note (Junnan Li): A chunk's render time on GPU 1, which the speech models share.
-      render_lead_ms: 200
+      render_lead_ms: 350
       # Note (Junnan Li): The mouth closes before the picture holds.
       tail_ms: 200
 
