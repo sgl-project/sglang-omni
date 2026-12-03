@@ -40,7 +40,7 @@
         "heading": "",
         "meeting": {
           "id": "meeting-interrupted",
-          "title": "Untitled meeting",
+          "title": "Meeting at 15:04",
           "snippet": "System audio only",
           "status_code": "interrupted",
           "status_label": "Interrupted",
@@ -74,7 +74,7 @@
         "heading": "",
         "meeting": {
           "id": "meeting-finishing",
-          "title": "Untitled meeting",
+          "title": "Meeting at 15:04",
           "snippet": "Microphone and system audio",
           "status_code": "finishing",
           "status_label": "Finishing",
@@ -104,7 +104,7 @@
         "heading": "",
         "meeting": {
           "id": "meeting-failed",
-          "title": "Untitled meeting",
+          "title": "Meeting at 15:04",
           "snippet": "Microphone only",
           "status_code": "failed",
           "status_label": "Failed",
@@ -119,7 +119,7 @@
         "heading": "",
         "meeting": {
           "id": "meeting-page-6",
-          "title": "Untitled meeting",
+          "title": "Meeting at 15:04",
           "snippet": "Microphone and system audio",
           "status_code": "done",
           "status_label": "",
@@ -134,7 +134,7 @@
         "heading": "",
         "meeting": {
           "id": "meeting-page-7",
-          "title": "Untitled meeting",
+          "title": "Meeting at 15:04",
           "snippet": "Microphone and system audio",
           "status_code": "done",
           "status_label": "",
@@ -153,7 +153,7 @@
         "heading": "",
         "meeting": {
           "id": "meeting-page-8",
-          "title": "Untitled meeting",
+          "title": "Meeting at 15:04",
           "snippet": "Microphone and system audio",
           "status_code": "done",
           "status_label": "",
@@ -168,7 +168,7 @@
         "heading": "",
         "meeting": {
           "id": "meeting-page-9",
-          "title": "Untitled meeting",
+          "title": "Meeting at 15:04",
           "snippet": "Microphone and system audio",
           "status_code": "done",
           "status_label": "",
@@ -183,7 +183,7 @@
         "heading": "",
         "meeting": {
           "id": "meeting-page-10",
-          "title": "Untitled meeting",
+          "title": "Meeting at 15:04",
           "snippet": "Microphone and system audio",
           "status_code": "done",
           "status_label": "",
@@ -198,7 +198,7 @@
         "heading": "",
         "meeting": {
           "id": "meeting-page-11",
-          "title": "Untitled meeting",
+          "title": "Meeting at 15:04",
           "snippet": "Microphone and system audio",
           "status_code": "done",
           "status_label": "",
@@ -213,7 +213,7 @@
         "heading": "",
         "meeting": {
           "id": "meeting-page-12",
-          "title": "Untitled meeting",
+          "title": "Meeting at 15:04",
           "snippet": "Microphone and system audio",
           "status_code": "done",
           "status_label": "",
@@ -228,7 +228,7 @@
         "heading": "",
         "meeting": {
           "id": "meeting-page-13",
-          "title": "Untitled meeting",
+          "title": "Meeting at 15:04",
           "snippet": "Microphone and system audio",
           "status_code": "done",
           "status_label": "",
@@ -243,7 +243,7 @@
         "heading": "",
         "meeting": {
           "id": "meeting-page-14",
-          "title": "Untitled meeting",
+          "title": "Meeting at 15:04",
           "snippet": "Microphone and system audio",
           "status_code": "done",
           "status_label": "",
@@ -258,7 +258,7 @@
         "heading": "",
         "meeting": {
           "id": "meeting-page-15",
-          "title": "Untitled meeting",
+          "title": "Meeting at 15:04",
           "snippet": "Microphone and system audio",
           "status_code": "done",
           "status_label": "",
@@ -273,7 +273,7 @@
         "heading": "",
         "meeting": {
           "id": "meeting-page-16",
-          "title": "Untitled meeting",
+          "title": "Meeting at 15:04",
           "snippet": "Microphone and system audio",
           "status_code": "done",
           "status_label": "",
@@ -288,7 +288,7 @@
         "heading": "",
         "meeting": {
           "id": "meeting-page-17",
-          "title": "Untitled meeting",
+          "title": "Meeting at 15:04",
           "snippet": "Microphone and system audio",
           "status_code": "done",
           "status_label": "",
@@ -303,7 +303,7 @@
         "heading": "",
         "meeting": {
           "id": "meeting-page-18",
-          "title": "Untitled meeting",
+          "title": "Meeting at 15:04",
           "snippet": "Microphone and system audio",
           "status_code": "done",
           "status_label": "",
@@ -318,7 +318,7 @@
         "heading": "",
         "meeting": {
           "id": "meeting-page-19",
-          "title": "Untitled meeting",
+          "title": "Meeting at 15:04",
           "snippet": "Microphone and system audio",
           "status_code": "done",
           "status_label": "",

@@ -121,3 +121,4 @@ Meeting detection	M	TestMacE2EMeetingDetectLive	Requires a prepared real Zoom mi
 Meeting detection	L	TestChatHoldSurvivesMute	Real Lark microphone ownership while muted and a shorter hold still require a joined call in docs/manual-test.md
 Meeting detection	L	TestMeetingsHintWithPendingCard	none
 Meeting detection	L	TestMeetingDetectOff	none
+Meeting summary types out	L	TestMeetingSummaryTypesOutOnce	The pace is checked on screenshots only

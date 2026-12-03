@@ -92,6 +92,13 @@ func (m *Manager) runFinalize(ctx context.Context, mt store.Meeting) {
 	m.state = StateDone
 	m.snap.State = StateDone
 	m.resetAfterDone()
+	if auto {
+		// Set with Done, so the view that Done rebuilds already sees it.
+		if m.summarizing == nil {
+			m.summarizing = map[string]bool{}
+		}
+		m.summarizing[meetingID] = true
+	}
 	s := m.snap
 	m.mu.Unlock()
 	m.notify(s)
@@ -127,6 +134,15 @@ func (m *Manager) finalizeProgress(id string) func(float64) {
 	}
 }
 
+// Summarizing reports whether the meeting that just ended is still having
+// its transcript corrected and its summary written; it turns false, whether
+// the summary came or failed, before Config.Updated runs.
+func (m *Manager) Summarizing(id string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.summarizing[id]
+}
+
 // correctAndSummarize corrects the transcript, then summarizes it; a
 // correction that fails leaves the summary to the recognised text.
 func (m *Manager) correctAndSummarize(ctx context.Context, id string) {
@@ -137,6 +153,9 @@ func (m *Manager) correctAndSummarize(ctx context.Context, id string) {
 	if err := m.GenerateMeetingSummary(ctx, id); err != nil {
 		m.warn("summary: " + err.Error())
 	}
+	m.mu.Lock()
+	delete(m.summarizing, id) // before Updated, so its rebuild sees the end
+	m.mu.Unlock()
 	if m.cfg.Updated != nil {
 		m.cfg.Updated(id)
 	}

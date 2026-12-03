@@ -157,7 +157,7 @@ func TestMeetingGroupAndDuration(t *testing.T) {
 			t.Errorf("meetingDuration(%d) = %q, want %q", ms, got, want)
 		}
 	}
-	// An untitled meeting's header says "Untitled meeting", so the line under it keeps the date.
+	// A meeting without a title is named by its start time, so the line under it keeps the date.
 	if got, want := meetingMeta(translator, store.Meeting{CreatedAt: now, DurationMS: 6 * 60_000}), "2026-11-08 23:00 · 6 min · Microphone and system audio"; got != want {
 		t.Errorf("meetingMeta = %q, want %q", got, want)
 	}
@@ -176,7 +176,7 @@ func TestMeetingDetailOpensLanguageModels(t *testing.T) {
 	a.navigate("/meetings")
 	a.openMeetingDetail("m-llm")
 	frames(tt)
-	if _, ok := tt.Find("Untitled meeting"); !ok {
+	if _, ok := tt.Find("Meeting at " + time.Date(2026, 11, 8, 10, 0, 0, 0, time.UTC).Local().Format("15:04")); !ok {
 		t.Fatalf("no title (%q)", firstTexts(tt))
 	}
 	if _, ok := tt.Find("Ask about this meeting"); ok {

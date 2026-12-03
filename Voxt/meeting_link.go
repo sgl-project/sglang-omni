@@ -28,8 +28,9 @@ const meetingLogSource = "meeting"
 type meetingState struct {
 	meetMgr            *meeting.Manager
 	meetSnap           meeting.Snapshot
-	meetingUI          *meetingSettingsUI // settings_meeting.go
-	meetingDetectState                    // meeting_detect.go
+	meetSummarizing    func(id string) bool // meetMgr.Summarizing; tests set their own
+	meetingUI          *meetingSettingsUI   // settings_meeting.go
+	meetingDetectState                      // meeting_detect.go
 	// savedNotice is the meeting "Meeting saved" was last shown for: a
 	// meeting kept from its question says it once, after its final pass.
 	savedNotice string
@@ -76,6 +77,7 @@ func (a *app) openMeetings() {
 		},
 		Updated: func(id string) { a.post(func() { a.meetingUpdated(id) }) },
 	})
+	a.meetSummarizing = a.meetMgr.Summarizing
 	a.meetMgr.Subscribe(func(s meeting.Snapshot) {
 		a.post(func() { a.meetingChanged(s) })
 	})
