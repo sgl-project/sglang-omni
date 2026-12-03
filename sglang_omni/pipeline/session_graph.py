@@ -86,6 +86,12 @@ class SessionGraphRunner(CoordinatorSessions):
             else:
                 pass
             self.release_hold(graph, output.turn)
+        elif event == INTERRUPT:
+            self.apply_output_control(
+                graph.session_identity,
+                output_chunk(output),
+                authoritative_interrupt=True,
+            )
         elif output.format == MESSAGES or event == TURN_STARTED:
             if (
                 output.turn is not None
@@ -101,13 +107,17 @@ class SessionGraphRunner(CoordinatorSessions):
                     pass
             else:
                 pass
-        elif event in (YIELD_OUTPUT, RESUME_OUTPUT, INTERRUPT):
+        elif event in (YIELD_OUTPUT, RESUME_OUTPUT):
             self.apply_output_control(graph.session_identity, output_chunk(output))
         else:
             pass
 
     def apply_output_control(
-        self, session_identity: SessionIdentity, event: TimedChunk
+        self,
+        session_identity: SessionIdentity,
+        event: TimedChunk,
+        *,
+        authoritative_interrupt: bool = False,
     ) -> bool:
         graph = self.graphs.get(session_identity.id)
         command = control_type(event)
@@ -123,7 +133,9 @@ class SessionGraphRunner(CoordinatorSessions):
             pass
         turn = event.turn
         if command == INTERRUPT:
-            if turn in graph.interrupted_output:
+            if turn in graph.interrupted_output or (
+                not authoritative_interrupt and turn != graph.active_reply_turn
+            ):
                 return False
             else:
                 self.fence_presentation(graph, turn)

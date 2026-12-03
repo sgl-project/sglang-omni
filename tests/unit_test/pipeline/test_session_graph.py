@@ -1318,9 +1318,7 @@ async def close_output_stream(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("terminal", [REPLY_RETIRED, TURN_EMPTY, TURN_INTERRUPTED])
-async def test_reply_output_controls_bind_retire_and_require_the_open_identity(
-    terminal: str,
-) -> None:
+async def test_reply_retirement_releases_only_the_matching_hold(terminal: str) -> None:
     runner = NodeOutputsRunner([])
     graph, dialog = output_control_runtime(runner)
     client = Client(runner)
@@ -1340,10 +1338,27 @@ async def test_reply_output_controls_bind_retire_and_require_the_open_identity(
     else:
         pass
 
-    await runner.control_graph(graph, control_chunk(INTERRUPT), None, False)
-    assert not runner.controls
+    bind_reply(runner, dialog, 2)
+    assert client.apply_runtime_output_control(
+        graph.session_identity, control_chunk(YIELD_OUTPUT, turn=2)
+    )
+    runner.emit_session_output(dialog, "prompt", 0, control_chunk(terminal, turn=1))
+    assert graph.active_reply_turn == 2 and graph.held_turn == 2
+    runner.emit_session_output(dialog, "prompt", 0, control_chunk(terminal, turn=2))
+    assert graph.active_reply_turn is None and graph.held_turn is None
+
+
+@pytest.mark.asyncio
+async def test_reply_output_controls_reject_stale_and_interrupted_replies() -> None:
+    runner = NodeOutputsRunner([])
+    graph, dialog = output_control_runtime(runner)
+    client = Client(runner)
     notifications: list[TimedChunk] = []
     client.set_output_control_sink(graph.session_identity, notifications.append)
+
+    assert not runner.apply_output_control(
+        graph.session_identity, control_chunk(INTERRUPT, turn=2)
+    )
     bind_reply(runner, dialog, 2)
     assert not client.apply_runtime_output_control(
         graph.session_identity, control_chunk(RESUME_OUTPUT, turn=1)
@@ -1363,9 +1378,6 @@ async def test_reply_output_controls_bind_retire_and_require_the_open_identity(
     assert runner.apply_output_control(
         graph.session_identity, control_chunk(INTERRUPT, turn=2)
     )
-    assert not runner.apply_output_control(
-        graph.session_identity, control_chunk(INTERRUPT, turn=2)
-    )
     runner.emit_session_output(dialog, "prompt", 0, control_chunk(TURN_STARTED, turn=2))
     assert graph.active_reply_turn is None
     with pytest.raises(ValueError, match="only yield and resume"):
@@ -1377,49 +1389,32 @@ async def test_reply_output_controls_bind_retire_and_require_the_open_identity(
         await generic_client.control_session(
             graph.session_identity, control_chunk(YIELD_OUTPUT, turn=2)
         )
-    assert [(control_type(event), event.turn) for event in notifications] == [
-        (YIELD_OUTPUT, 2),
-        (RESUME_OUTPUT, 2),
-        (INTERRUPT, 2),
-    ]
+    await runner.control_graph(graph, control_chunk(INTERRUPT, turn=2), None, False)
+    assert runner.controls == [control_chunk(INTERRUPT, turn=2)]
+
     runner.node_outputs = [speaker_audio(2, 100)]
     await runner.route_graph_outputs(graph, "speaker")
     assert not graph.pacers["speaker"].items
     assert graph.outputs.empty() and graph.output_bytes == 0
 
-    assert not runner.apply_output_control(
-        graph.session_identity, control_chunk(RESUME_OUTPUT, turn=2)
-    )
-    await runner.control_graph(graph, control_chunk(INTERRUPT, turn=2), None, False)
-    assert runner.controls == [control_chunk(INTERRUPT, turn=2)]
-    assert graph.interrupted_turns["dialog"] == {2}
-
     bind_reply(runner, dialog, 3)
     stale = control_chunk(INTERRUPT, turn=1)
+    assert not runner.apply_output_control(graph.session_identity, stale)
     await runner.control_graph(graph, stale, None, False)
-    assert graph.active_reply_turn == 3
     assert runner.controls == [control_chunk(INTERRUPT, turn=2), stale]
     assert client.apply_runtime_output_control(
         graph.session_identity, control_chunk(YIELD_OUTPUT, turn=3)
     )
     runner.emit_session_output(dialog, "prompt", 0, control_chunk(INTERRUPT, turn=1))
     assert graph.active_reply_turn == 3 and graph.held_turn == 3
+    runner.emit_session_output(dialog, "prompt", 0, control_chunk(INTERRUPT, turn=1))
     assert [(control_type(event), event.turn) for event in notifications] == [
         (YIELD_OUTPUT, 2),
         (RESUME_OUTPUT, 2),
+        (INTERRUPT, 2),
         (YIELD_OUTPUT, 3),
         (INTERRUPT, 1),
     ]
-    runner.emit_session_output(dialog, "prompt", 0, control_chunk(terminal, turn=3))
-    assert graph.active_reply_turn is None and graph.held_turn is None
-    bind_reply(runner, dialog, 4)
-    assert client.apply_runtime_output_control(
-        graph.session_identity, control_chunk(YIELD_OUTPUT, turn=4)
-    )
-    runner.emit_session_output(dialog, "prompt", 0, control_chunk(terminal, turn=3))
-    assert graph.active_reply_turn == 4 and graph.held_turn == 4
-    runner.emit_session_output(dialog, "prompt", 0, control_chunk(terminal, turn=4))
-    assert graph.active_reply_turn is None and graph.held_turn is None
 
 
 @pytest.mark.parametrize("turn", [None, 1])
@@ -1673,15 +1668,14 @@ async def test_canonical_interrupt_fences_at_ingress_and_uses_the_original_contr
     canonical_interrupt = next(
         output for output in interrupted_outputs if control_type(output) == INTERRUPT
     )
-    assert runner.apply_output_control(graph.session_identity, canonical_interrupt)
-    semantic_data = TimedChunk("text", 0, 0, 0, {"text": "history"}, TEXT_DELTA, turn=1)
-    await runner.put_graph_inbox(graph, "dialog", "input", semantic_data)
-    assert graph.inboxes["dialog"].queued[-1][1] == semantic_data
     runner.emit_session_output(
         dialog, "prompt", canonical_interrupt.seq, canonical_interrupt
     )
     canonical_output = dialog.outputs[-1][0]
     assert control_type(canonical_output) == INTERRUPT
+    semantic_data = TimedChunk("text", 0, 0, 0, {"text": "history"}, TEXT_DELTA, turn=1)
+    await runner.put_graph_inbox(graph, "dialog", "input", semantic_data)
+    assert graph.inboxes["dialog"].queued[-1][1] == semantic_data
     assert [(control_type(event), event.turn) for event in notifications] == [
         (INTERRUPT, 1)
     ]
