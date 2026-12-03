@@ -261,12 +261,13 @@ def run_check_approval(output_path: Path) -> int:
     metadata = extract_pull_request_metadata(event_payload)
 
     if event_name == "pull_request":
+        # note (0xtoward): all self-hosted PR workflows now trigger on pull_request_target; fail closed if pull_request still runs.
         append_github_outputs(
-            output_path, {"approved": "true", "head_sha": metadata.head_sha}
+            output_path, {"approved": "false", "head_sha": metadata.head_sha}
         )
         print(
             f"pull_request event for PR #{metadata.pull_number} "
-            f"({metadata.head_sha[:12]}) is approved."
+            f"({metadata.head_sha[:12]}) is not approved; use pull_request_target."
         )
         return 0
     else:
