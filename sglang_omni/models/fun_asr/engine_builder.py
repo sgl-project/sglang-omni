@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING
 
 from sglang.srt.managers.mm_schedule import init_mm_embedding_cache
-from sglang.srt.mem_cache.allocation_sizing import get_alloc_reserve_per_decode
+from sglang.srt.mem_cache.allocation_sizing import get_decode_reserve
 from sglang.srt.server_args import ServerArgs
 from sglang.srt.speculative.base_spec_worker import BaseSpecWorker
 from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
@@ -249,11 +249,11 @@ class FunASREngineBuilder(AsrEngineBuilder[request_builders.FunASRRequestData]):
         # note (wilsonzheng0327): the reserve was sized before the server args resolved.
         if self.speculative_worker_class is None:
             pass
-        elif get_alloc_reserve_per_decode() != self.speculative_reserve_tokens:
+        elif get_decode_reserve() != self.speculative_reserve_tokens:
             raise RuntimeError(
                 f"{self.model_name} sized its context for a "
                 f"{self.speculative_reserve_tokens}-token speculative reserve, but "
-                f"the scheduler reserves {get_alloc_reserve_per_decode()}"
+                f"the scheduler reserves {get_decode_reserve()}"
             )
         else:
             pass

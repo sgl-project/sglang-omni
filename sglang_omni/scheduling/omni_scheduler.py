@@ -56,7 +56,7 @@ from sglang.srt.managers.scheduler import (
 from sglang.srt.managers.scheduler import Scheduler as _Upstream
 from sglang.srt.managers.scheduler import validate_input_length
 from sglang.srt.managers.utils import allocate_distinct_stream
-from sglang.srt.mem_cache.allocation_sizing import get_alloc_reserve_per_decode
+from sglang.srt.mem_cache.allocation_sizing import get_decode_reserve
 from sglang.srt.mem_cache.allocator import BaseTokenToKVPoolAllocator
 from sglang.srt.mem_cache.allocator.swa import PureSWATokenToKVPoolAllocator
 from sglang.srt.mem_cache.base_prefix_cache import BasePrefixCache
@@ -1050,7 +1050,7 @@ class OmniScheduler(Generic[RequestDataT]):
             self.session_bridge = ARSessionBridge(
                 self,
                 self.session_adapter,
-                speculative_reserve_tokens=get_alloc_reserve_per_decode(),
+                speculative_reserve_tokens=get_decode_reserve(),
                 draft_kv=self.session_draft_kv,
             )
         self.dllm_manager = SimpleNamespace(any_staging_reqs=lambda: False)
@@ -2414,7 +2414,7 @@ class OmniScheduler(Generic[RequestDataT]):
             0
             if self.draft_worker is None
             or (self.enable_plain_fallback and decode_path == "plain")
-            else get_alloc_reserve_per_decode()
+            else get_decode_reserve()
         )
         required_tokens = input_len + max_new_tokens + speculative_reserve_tokens
         # note (ZaneZhang-67): the bridge prices physical PureSWA growth but does not include speculative draft reserves.
@@ -2513,7 +2513,7 @@ class OmniScheduler(Generic[RequestDataT]):
             if (
                 required_tokens
                 <= self.max_req_len
-                < required_tokens + get_alloc_reserve_per_decode()
+                < required_tokens + get_decode_reserve()
             ):
                 fallback_reason = "speculative_kv_reserve"
             else:

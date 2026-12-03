@@ -706,9 +706,7 @@ def test_speculative_session_append_clamps_by_reserve_and_exhausts_context(
     expected_new_tokens: int | None,
 ) -> None:
     """Speculative session appends clamp max_new_tokens by the draft reserve and emit ContextExhaustedError once input plus reserve no longer fits."""
-    monkeypatch.setattr(
-        omni_scheduler_module, "get_alloc_reserve_per_decode", lambda: 16
-    )
+    monkeypatch.setattr(omni_scheduler_module, "get_decode_reserve", lambda: 16)
     request_id = "append-spec"
     identity = SessionIdentity("session-spec")
     sampling_params = SamplingParams(

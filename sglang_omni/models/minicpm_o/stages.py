@@ -12,7 +12,7 @@ from tempfile import TemporaryDirectory
 import numpy as np
 import torch
 from sglang.srt.arg_groups.model_override_base import resolved_view
-from sglang.srt.mem_cache.allocation_sizing import get_alloc_reserve_per_decode
+from sglang.srt.mem_cache.allocation_sizing import get_decode_reserve
 from sglang.srt.server_args import ServerArgs
 from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
 from transformers import AutoConfig, AutoTokenizer
@@ -553,7 +553,7 @@ def create_decode_executor(model_path: str) -> StreamingDetokenizeScheduler:
 def speculative_reserve_tokens(server_args: ServerArgs) -> int:
     """KV slots SGLang reserves past a request's tokens at each speculative step, for a chain draft."""
     cfg = resolved_view(server_args)
-    # note (wilsonzheng0327): get_alloc_reserve_per_decode needs the published config,
+    # note (wilsonzheng0327): get_decode_reserve needs the published config,
     # which exists only once the worker starts; this is its page-size-1 or top-1 case,
     # and the thinker checks the two agree once its scheduler is built.
     return 2 * max(
@@ -695,10 +695,10 @@ def create_sglang_thinker_executor_from_config(
     )
     if speculative_algorithm.is_none():
         pass
-    elif get_alloc_reserve_per_decode() != speculative_reserve:
+    elif get_decode_reserve() != speculative_reserve:
         raise RuntimeError(
             f"MiniCPM-o thinker sized its context for a {speculative_reserve}-token "
-            f"speculative reserve, but the scheduler reserves {get_alloc_reserve_per_decode()}"
+            f"speculative reserve, but the scheduler reserves {get_decode_reserve()}"
         )
     else:
         pass

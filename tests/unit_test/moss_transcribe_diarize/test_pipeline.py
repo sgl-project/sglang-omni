@@ -571,7 +571,7 @@ def test_factory_overlaps_a_draft_unless_plain_fallback_is_on(
     """
     calls = stub_factory_env(monkeypatch, want_cuda_graph=False)
     monkeypatch.setattr(engine_builder.current_platform, "is_cuda", lambda: True)
-    monkeypatch.setattr(engine_builder, "get_alloc_reserve_per_decode", lambda: 16)
+    monkeypatch.setattr(engine_builder, "get_decode_reserve", lambda: 16)
     monkeypatch.setattr(
         engine_factory,
         "build_generation_batch_overrides",
