@@ -50,8 +50,6 @@ AUDIO_GAIN = 3.0
 VAE_STRIDE = (4, 8, 8)
 WINDOW_FRAMES = (MEMORY_LATENTS + BLOCK_LATENTS - 1) * VAE_STRIDE[0] + 1
 FEATURE_REACH = 2
-OVERLAP_LATENTS = 3
-OVERLAP_FRAMES = 9
 TIMESTEPS = (1000.0, 937.5, 833.33333333, 0.0)
 AUDIO_STEPS = (1, 2)
 DEFAULT_PROMPT = "一个人在说话"
@@ -149,6 +147,7 @@ class LiveActModel:
             )
         )
         self.vae.to(device, dtype=torch.bfloat16).eval().requires_grad_(False)
+        self.decoder = self.vae.decoder
         self.latent_mean = torch.tensor(
             self.vae.config.latents_mean, dtype=torch.bfloat16, device=device
         ).view(1, -1, 1, 1, 1)
@@ -230,10 +229,10 @@ class LiveActModel:
                 dim=1,
             )[0]
         self.blocks = 0
-        self.previous: torch.Tensor | None = None
 
     def compile(self) -> None:
         self.forward = torch.compile(self.transformer)
+        self.decoder = torch.compile(self.vae.decoder, dynamic=False)
 
     @torch.no_grad()
     def audio_features(self, speech: np.ndarray) -> torch.Tensor:
@@ -265,7 +264,7 @@ class LiveActModel:
             shape, generator=self.generator, dtype=torch.bfloat16, device=self.device
         )
 
-    def run_block(self, block: int, audio: torch.Tensor) -> torch.Tensor:
+    def run_block(self, block: int, audio: torch.Tensor) -> torch.Tensor | None:
         first = min(block, 1)
         start = (0, MEMORY_LATENTS)[first]
         end = start + (MEMORY_LATENTS, BLOCK_LATENTS)[first]
@@ -295,22 +294,31 @@ class LiveActModel:
             after = self.timesteps[step + 1][0] / 1000
             latent = (1 - after) * x0 + self.randn(x0.shape) * after
         if self.rank != 0:
-            # Note (Junnan Li): The first GPU decodes the frames; the others keep the latents for the next block.
-            self.previous = latent
+            # Note (Junnan Li): The first GPU decodes the frames.
             return None
-        elif first == 0:
-            video = self.decode(latent)
         else:
-            assert self.previous is not None
-            video = self.decode(
-                torch.concat([self.previous[:, -OVERLAP_LATENTS:], latent], dim=1)
-            )[:, :, OVERLAP_FRAMES:]
-        self.previous = latent
-        return video
+            return self.decode(latent, first == 0)
 
-    def decode(self, latent: torch.Tensor) -> torch.Tensor:
+    def decode(self, latent: torch.Tensor, first: bool) -> torch.Tensor:
+        # Note (Junnan Li): The decoder's causal cache runs on across a Session's blocks, so a block decodes its own latents once, as the whole video would decode, where the authors decode the last three latents of the block before again.
+        if first:
+            self.vae.clear_cache()
+        else:
+            pass
         latent = latent[None] / self.latent_inv_std + self.latent_mean
-        return self.vae.decode(latent).sample.clamp_(-1, 1)
+        x = self.vae.post_quant_conv(latent)
+        frames = []
+        for index in range(x.shape[2]):
+            self.vae._conv_idx = [0]
+            frames.append(
+                self.decoder(
+                    x[:, :, index : index + 1],
+                    feat_cache=self.vae._feat_map,
+                    feat_idx=self.vae._conv_idx,
+                    first_chunk=first and index == 0,
+                )
+            )
+        return torch.cat(frames, dim=2).clamp_(-1, 1)
 
     @torch.no_grad()
     def render(self, restart: bool, speech: np.ndarray) -> np.ndarray | None:
