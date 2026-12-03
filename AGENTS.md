@@ -12,7 +12,7 @@ Do not claim a speedup without real accelerator measurements. Theory, microbench
 
 Measure end-to-end changes with interleaved A/B runs on fresh servers using the same hardware, single-device concurrency, and a quality check. Do not split low per-GPU concurrency across multiple servers and report the sum as single-GPU concurrency.
 
-Use the repository benchmark runbooks under `docs/developer_reference/` and record every field in [CONTRIBUTING.md](CONTRIBUTING.md).
+Use the repository benchmark runbooks under `docs/developer_reference/` and record every field in [CONTRIBUTING.md](CONTRIBUTING.md), including startup time, memory overhead, and any low-concurrency regression.
 
 ## Checks
 
