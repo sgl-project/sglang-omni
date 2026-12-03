@@ -116,6 +116,7 @@ from sglang_omni.scheduling.beam_search import (
     install_encoder_beam_tail,
     strip_encoder_beam_tail,
 )
+from sglang_omni.scheduling.bootstrap import resolve_speculative_async_decode
 from sglang_omni.scheduling.generation_batch_policy import (
     CudaGraphBackend,
     get_prefill_cuda_graph_backend,
@@ -529,6 +530,10 @@ class OmniScheduler(Generic[RequestDataT]):
         self.pp_size = get_parallel().pp_size
         self.attn_cp_size = get_parallel().attn_cp_size
         self.page_size = get_schedule().page_size
+        if tp_worker.speculative_worker is not None:
+            enable_async_decode = resolve_speculative_async_decode(enable_async_decode)
+        else:
+            pass
         self.enable_overlap = enable_overlap or (
             tp_worker.speculative_worker is not None and enable_async_decode
         )

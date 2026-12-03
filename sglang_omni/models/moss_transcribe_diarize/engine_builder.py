@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import logging
 import sys
 from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Callable
@@ -47,8 +46,6 @@ if TYPE_CHECKING:
     )
 else:
     pass
-
-logger = logging.getLogger(__name__)
 
 # Request slots baked into each full prefill graph; larger prefill batches
 # replay eagerly, so this covers the coalesced admission bursts of a C32 load.
@@ -290,17 +287,9 @@ class MossTranscribeDiarizeEngineBuilder(
             self.speculative_worker_class = draft_worker_class(
                 self.draft_checkpoint.name
             )
-            # note (Zhenning Guo, siju-samuel): async decode under a draft means speculative overlap, which is on by default; plain fallback needs the synchronous verify loop and XPU refuses overlap, so either keeps it off.
+            # note (Zhenning Guo): async decode under a draft means speculative overlap, which is on by default; plain fallback needs the synchronous verify loop, so it keeps overlap off.
             if self.enable_async_decode is None:
-                self.enable_async_decode = not (
-                    self.enable_plain_fallback or current_platform.is_xpu()
-                )
-            elif self.enable_async_decode and current_platform.is_xpu():
-                logger.info(
-                    f"{self.model_name} decodes its draft synchronously on Intel XPU, "
-                    "where speculative overlap is unsupported"
-                )
-                self.enable_async_decode = False
+                self.enable_async_decode = not self.enable_plain_fallback
             else:
                 pass
             # note (Zhenning Guo): under overlap a prefill's first token otherwise waits for the verify round launched after it, so by default every prefill is drained, whatever the batch size.

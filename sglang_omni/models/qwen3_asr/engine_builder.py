@@ -444,14 +444,6 @@ class Qwen3ASREngineBuilder(AsrEngineBuilder[Qwen3ASRRequestData]):
             )
             overrides["speculative_draft_model_path"] = self.draft_checkpoint.name
             overrides["speculative_draft_model_revision"] = None
-            if current_platform.is_xpu() and self.enable_async_decode:
-                logger.info(
-                    f"{self.model_name} decodes its draft synchronously on Intel XPU, "
-                    "where speculative overlap is unsupported"
-                )
-                self.enable_async_decode = False
-            else:
-                pass
             # note (wilsonzheng0327): async decode under a draft is speculative overlap, which SGLang turns on through its overlap scheduler.
             overrides["disable_overlap_schedule"] = not self.enable_async_decode
             overrides["enable_mixed_chunk"] = False
