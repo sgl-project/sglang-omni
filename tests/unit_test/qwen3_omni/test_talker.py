@@ -1215,7 +1215,7 @@ def row_readiness_scheduler(
     scheduler.pending_request_builds = {}
     scheduler.pending_request_admissions = {}
     scheduler.backlogged_request_build_payloads = deque()
-    scheduler.waiting_queue = []
+    scheduler.waiting_queue = IndexedReqList(ListKind.WAITING)
     scheduler.pending_stream_ingress = {}
     scheduler.deferred_request_payloads = {}
     scheduler.dirty_deferred_request_ids = set()
@@ -1968,7 +1968,7 @@ def test_abort_filters_subsequent_stream_messages_via_recv_requests() -> None:
     scheduler.pending_stream_ingress = {}
     scheduler.deferred_request_payloads = {}
     scheduler.dirty_deferred_request_ids = set()
-    scheduler.waiting_queue = []
+    scheduler.waiting_queue = IndexedReqList(ListKind.WAITING)
 
     stream_chunk_calls: list[Any] = []
     stream_done_calls: list[str] = []
