@@ -193,7 +193,7 @@ class ModelRunner(Generic[RequestDataInput]):
     speculative_verify_takes_logits_hooks: bool = False
     # True when the model's sampled DFlash or DSpark verify draws without the request seed.
     speculative_ignores_request_seed: bool = False
-    # True when the model's sampled DSpark verify filters the target distribution by min_p.
+    # True when the model's sampled DFlash or DSpark verify filters the target distribution by min_p.
     speculative_verify_applies_min_p: bool = False
     # True when apply_speculative_min_p drops each sampled verify row's tokens below min_p.
     # It is exact only when top_p is 1, so a request with a lower top_p is still refused.
