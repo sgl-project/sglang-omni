@@ -487,6 +487,7 @@ class SessionBridge(InteractionAdapter):
                     self.response_item_id,
                     output.payload["text_end"],
                     output.payload["audio_ms"],
+                    aligned=output.payload.get("aligned", False),
                 )
             ]
         else:

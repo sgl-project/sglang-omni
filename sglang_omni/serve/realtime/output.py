@@ -43,6 +43,7 @@ class ResponseProgress(ResponseEvent):
     item_id: str
     text_end: int
     audio_ms: float
+    aligned: bool = False
 
 
 @dataclass(frozen=True)

@@ -75,7 +75,7 @@ export function playingTextEnd(text, progress, playedMs) {
     else if (point.audioMs > playedMs && point.textEnd > start.textEnd && (next === null || point.textEnd < next.textEnd)) next = point;
   }
   const startUnits = codeUnitOffset(text, start.textEnd);
-  if (next === null || next.textEnd <= start.textEnd) return startUnits;
+  if (next === null || next.aligned || next.textEnd <= start.textEnd) return startUnits;
   // note (luojiaxuan): Only the two ends of the stretch are timed, so the caption takes its words as evenly paced between them; a stretch whose end is not timed yet waits at its start.
   const reached = codeUnitOffset(text, Math.floor(start.textEnd + ((next.textEnd - start.textEnd) * (playedMs - start.audioMs)) / (next.audioMs - start.audioMs)));
   let end = startUnits;
@@ -428,7 +428,7 @@ export class DuplexSession {
       case "sglang.response.progress": {
         const reply = this.reply(event.response_id);
         if (reply && !reply.stopped && (reply.status === null || reply.status === "completed")) {
-          reply.progress.push({ textEnd: event.text_end, audioMs: event.audio_ms });
+          reply.progress.push({ textEnd: event.text_end, audioMs: event.audio_ms, aligned: event.aligned === true });
           this.advanceCaption(reply);
         }
         this.emit("progress", event.response_id);
