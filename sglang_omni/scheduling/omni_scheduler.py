@@ -745,7 +745,6 @@ class OmniScheduler(Generic[RequestDataT]):
 
         # Feature flags (all disabled)
         self.enable_lora = False
-        self.enable_pdmux = False
         self.enable_metrics = server_args.enable_metrics
         self.enable_trace = False
         self.enable_hierarchical_cache = False
@@ -1109,7 +1108,6 @@ class OmniScheduler(Generic[RequestDataT]):
                 speculative_reserve_tokens=get_decode_reserve(),
                 draft_kv=self.session_draft_kv,
             )
-        self.dllm_manager = SimpleNamespace(any_staging_reqs=lambda: False)
         self.load_snapshot_writer = None
         self.kv_events_publisher = SimpleNamespace(
             emit_kv_metrics=lambda: None,
