@@ -180,6 +180,14 @@ class NodeInbox:
     wake: asyncio.Event = field(default_factory=asyncio.Event)
 
 
+@dataclass
+class CanonicalInterrupt:
+    """The output fence snapshot and delivery task for one owner interrupt."""
+
+    task: asyncio.Task[None] | None = None
+    delivered_audio_ms: dict[str, float] = field(default_factory=dict)
+
+
 @dataclass(kw_only=True)
 class SessionGraphRuntime:
     """One open of a session graph: one node session per node, routed by format.
@@ -207,17 +215,11 @@ class SessionGraphRuntime:
     pacers: dict[str, DeliveryPacer] = field(default_factory=dict)
     # note (Junnan Li): Interrupted reply IDs remain fenced until the graph closes; late tools may outlive later replies.
     interrupted_turns: dict[str, set[int]] = field(default_factory=dict)
-    output_interrupted_turns: set[int] = field(default_factory=set)
-    output_holds: set[int] = field(default_factory=set)
+    presentation_interrupted_turns: set[int] = field(default_factory=set)
+    held_turn: int | None = None
     active_reply_turn: int | None = None
     output_control_sink: OutputControlSink | None = None
-    control_tasks_by_output: dict[tuple[str, int], asyncio.Task[None]] = field(
-        default_factory=dict
-    )
-    control_delivery_tasks: dict[str, asyncio.Task[None]] = field(default_factory=dict)
-    interruption_audio_ms: dict[tuple[str, int], float] = field(default_factory=dict)
-    started_interrupts: set[tuple[str, int]] = field(default_factory=set)
-    delivered_interrupts: set[tuple[str, int]] = field(default_factory=set)
+    canonical_interrupts: dict[int, CanonicalInterrupt] = field(default_factory=dict)
     client_sequences: dict[str, dict[int, int]] = field(default_factory=dict)
     pending_input_done: dict[int, int] = field(default_factory=dict)
     output_end_ms: float = 0.0
@@ -258,14 +260,6 @@ class CoordinatorSessions:
         self.session_stream_handlers: dict[str, SessionStreamHandler] = {}
         self.session_cleanup_tasks: set[asyncio.Task[None]] = set()
         self.session_close_wake: asyncio.Event = asyncio.Event()
-
-    def observe_graph_output(
-        self,
-        graph_identity: SessionIdentity,
-        node_name: str,
-        output: OutputChunk,
-    ) -> bool:
-        return False
 
     def set_output_control_sink(
         self, session_identity: SessionIdentity, sink: OutputControlSink | None
@@ -640,13 +634,47 @@ class CoordinatorSessions:
             kind=kind,
         )
         event = control_type(chunk)
-        if event in OUTPUT_CONTROL_TYPES:
+        should_observe = (
+            event == REPLY_RETIRED
+            or event in OUTPUT_CONTROL_TYPES
+            or chunk.format == MESSAGES
+            or event in (TURN_STARTED, TURN_EMPTY, TURN_INTERRUPTED)
+        )
+        if should_observe:
             graph_node = self.graph_node_associations.get(session.session_identity)
-            if graph_node is not None:
-                graph_identity, node_name = graph_node
-                is_consumed = self.observe_graph_output(
-                    graph_identity, node_name, output
-                )
+            graph = (
+                self.graphs.get(graph_node[0].id) if graph_node is not None else None
+            )
+            observer = getattr(self, "observe_graph_output", None)
+            is_reply_owner = (
+                graph is not None
+                and graph_node is not None
+                and graph.session_identity == graph_node[0]
+                and graph.graph.reply_owner == graph_node[1]
+                and observer is not None
+            )
+        else:
+            graph_node = None
+            graph = None
+            observer = None
+            is_reply_owner = False
+        if event == REPLY_RETIRED:
+            if is_reply_owner:
+                observer(graph, graph_node[1], output)
+            else:
+                pass
+            return
+        elif event in (YIELD_OUTPUT, RESUME_OUTPUT):
+            if is_reply_owner:
+                observer(graph, graph_node[1], output)
+            else:
+                pass
+            return
+        else:
+            pass
+        if event in OUTPUT_CONTROL_TYPES:
+            if is_reply_owner:
+                is_consumed = observer(graph, graph_node[1], output)
             else:
                 is_consumed = event != INTERRUPT
             if event != INTERRUPT or is_consumed:
@@ -654,21 +682,12 @@ class CoordinatorSessions:
             else:
                 pass
         elif chunk.format == MESSAGES or event in (
-            INTERRUPT,
             TURN_STARTED,
-            TURN_DONE,
             TURN_EMPTY,
             TURN_INTERRUPTED,
-            REPLY_RETIRED,
         ):
-            graph_node = self.graph_node_associations.get(session.session_identity)
-            if graph_node is not None:
-                graph_identity, node_name = graph_node
-                self.observe_graph_output(graph_identity, node_name, output)
-                if event == REPLY_RETIRED:
-                    return
-                else:
-                    pass
+            if is_reply_owner:
+                observer(graph, graph_node[1], output)
             else:
                 pass
         else:
@@ -797,6 +816,10 @@ class CoordinatorSessions:
         only holds the appends after it. A graph orders the client's
         controls and sends its node control edges' events at once.
         """
+        if control_type(event) in (YIELD_OUTPUT, RESUME_OUTPUT):
+            raise ValueError("output controls are internal to the session runtime")
+        else:
+            pass
         graph = self.graphs.get(session_identity.id)
         if graph is not None and graph.session_identity == session_identity:
             await self.control_graph(graph, event, stages, should_preempt)
@@ -806,8 +829,6 @@ class CoordinatorSessions:
         session = self.get_session(session_identity)
         if session.is_closing or session.is_closed:
             raise RuntimeError("session is closing")
-        elif control_type(event) in (YIELD_OUTPUT, RESUME_OUTPUT):
-            return
         elif control_type(event) == INTERRUPT and session.pacer is not None:
             session.output_bytes -= session.pacer.purge(event.turn)
         else:

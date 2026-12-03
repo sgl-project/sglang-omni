@@ -14,6 +14,7 @@ from dataclasses import replace
 from sglang_omni.admission import QueueFullError
 from sglang_omni.pipeline.session_delivery import DeliveryPacer
 from sglang_omni.pipeline.sessions import (
+    CanonicalInterrupt,
     CoordinatorSessions,
     NodeInbox,
     SessionGraphRuntime,
@@ -72,17 +73,11 @@ class SessionGraphRunner(CoordinatorSessions):
 
     def observe_graph_output(
         self,
-        graph_identity: SessionIdentity,
+        graph: SessionGraphRuntime,
         node_name: str,
         output: OutputChunk,
     ) -> bool:
-        graph = self.graphs.get(graph_identity.id)
-        if (
-            graph is None
-            or graph.session_identity != graph_identity
-            or graph.is_closing
-            or graph.graph.reply_owner != node_name
-        ):
+        if graph.is_closing or graph.graph.reply_owner != node_name:
             return False
         else:
             pass
@@ -92,16 +87,23 @@ class SessionGraphRunner(CoordinatorSessions):
                 graph.active_reply_turn = None
             else:
                 pass
+            self.release_output_hold(graph, output.turn)
             return True
+        elif event in (TURN_EMPTY, TURN_INTERRUPTED):
+            if graph.active_reply_turn == output.turn:
+                graph.active_reply_turn = None
+            else:
+                pass
+            self.release_output_hold(graph, output.turn)
+            return False
         elif output.format == MESSAGES or event == TURN_STARTED:
             if (
                 output.turn is not None
-                and output.turn not in graph.output_interrupted_turns
+                and output.turn not in graph.presentation_interrupted_turns
                 and not self.is_interrupted(graph, node_name, output)
             ):
                 if (
                     graph.active_reply_turn is None
-                    or graph.active_reply_turn == output.turn
                     or output.turn > graph.active_reply_turn
                 ):
                     graph.active_reply_turn = output.turn
@@ -111,19 +113,26 @@ class SessionGraphRunner(CoordinatorSessions):
                 pass
         elif event in OUTPUT_CONTROL_TYPES:
             if event == INTERRUPT:
-                accepted = self.apply_output_control(
-                    graph_identity,
-                    output_chunk(output),
-                    source_node=node_name,
-                    output_seq=output.seq,
+                self.apply_output_control(
+                    graph.session_identity, output_chunk(output), source_node=node_name
                 )
-                return not accepted
+                return False
             else:
-                self.apply_output_control(graph_identity, output_chunk(output))
+                self.apply_output_control(graph.session_identity, output_chunk(output))
                 return True
         else:
             pass
         return False
+
+    def release_output_hold(self, graph: SessionGraphRuntime, turn: int | None) -> None:
+        if turn is not None and graph.held_turn == turn:
+            graph.held_turn = None
+            now = asyncio.get_running_loop().time()
+            for pacer in graph.pacers.values():
+                pacer.resume(turn, now)
+            graph.output_wake.set()
+        else:
+            pass
 
     def apply_output_control(
         self,
@@ -131,9 +140,8 @@ class SessionGraphRunner(CoordinatorSessions):
         event: TimedChunk,
         *,
         source_node: str | None = None,
-        output_seq: int | None = None,
     ) -> bool:
-        """Apply one fixed output command without waiting for graph delivery."""
+        """Apply a reply-scoped output command without waiting for delivery."""
         graph = self.graphs.get(graph_identity.id)
         command = control_type(event)
         if (
@@ -148,77 +156,53 @@ class SessionGraphRunner(CoordinatorSessions):
         else:
             pass
         turn = event.turn
-        if (
-            command == INTERRUPT
-            and source_node == graph.graph.reply_owner
-            and turn in graph.output_interrupted_turns
-        ):
-            targets = graph.graph.control_targets(graph.graph.reply_owner, INTERRUPT)
-            pending_targets = [
-                (target, edge)
-                for target, edge in targets
-                if (target, turn) not in graph.delivered_interrupts
-                and (target, turn) not in graph.started_interrupts
-            ]
-            if pending_targets and output_seq is not None:
-                task = self.schedule_node_control_delivery(
-                    graph, source_node, pending_targets, event
-                )
-                graph.control_tasks_by_output[(source_node, output_seq)] = task
-                return True
-            else:
-                return False
-        elif graph.active_reply_turn != turn:
+        if command in (YIELD_OUTPUT, RESUME_OUTPUT) and graph.active_reply_turn != turn:
             return False
         else:
             pass
         if command == YIELD_OUTPUT:
-            if turn in graph.output_holds:
+            if graph.held_turn is not None:
                 return False
             else:
-                graph.output_holds.add(turn)
+                graph.held_turn = turn
             now = asyncio.get_running_loop().time()
             for pacer in graph.pacers.values():
                 pacer.pause(turn, now)
             self.retain_held_outputs(graph, turn)
             graph.output_wake.set()
         elif command == RESUME_OUTPUT:
-            if turn not in graph.output_holds:
+            if graph.held_turn != turn:
                 return False
             else:
-                graph.output_holds.remove(turn)
-            now = asyncio.get_running_loop().time()
-            for pacer in graph.pacers.values():
-                pacer.resume(turn, now)
-            graph.output_wake.set()
-        elif turn in graph.output_interrupted_turns:
-            return False
+                self.release_output_hold(graph, turn)
         else:
-            graph.output_holds.discard(turn)
-            targets = graph.graph.control_targets(graph.graph.reply_owner, INTERRUPT)
-            graph.output_interrupted_turns.add(turn)
-            for target, _ in targets:
-                self.fence_control_edge_now(graph, target, event)
-            for name in graph.pacers:
-                graph.interrupted_turns.setdefault(name, set()).add(turn)
-                graph.output_bytes -= graph.pacers[name].purge(turn)
-            self.purge_graph_outputs(graph, turn)
-            graph.open_turns.discard(turn)
-            graph.eos_wake.set()
-            graph.active_reply_turn = None
-            graph.output_wake.set()
-            self.notify_output_control(graph, event)
-            if source_node is not None and output_seq is not None:
-                pending_targets = [
+            if source_node is None and graph.active_reply_turn != turn:
+                return False
+            else:
+                pass
+            delivery = graph.canonical_interrupts.setdefault(turn, CanonicalInterrupt())
+            if turn not in graph.presentation_interrupted_turns:
+                self.fence_presentation(graph, event)
+                self.notify_output_control(graph, event)
+            else:
+                pass
+            if source_node == graph.graph.reply_owner and delivery.task is None:
+                targets = graph.graph.control_targets(source_node, INTERRUPT)
+                fenced_targets = [
                     (target, edge)
                     for target, edge in targets
-                    if (target, turn) not in graph.delivered_interrupts
-                    and (target, turn) not in graph.started_interrupts
+                    if self.fence_control_edge_now(graph, target, event)
                 ]
-                task = self.schedule_node_control_delivery(
-                    graph, source_node, pending_targets, event
+                delivery.task = self.schedule_node_control_delivery(
+                    graph,
+                    source_node,
+                    fenced_targets,
+                    event,
+                    delivery.delivered_audio_ms,
                 )
-                graph.control_tasks_by_output[(source_node, output_seq)] = task
+                graph.active_reply_turn = (
+                    None if graph.active_reply_turn == turn else graph.active_reply_turn
+                )
             else:
                 pass
             return True
@@ -248,22 +232,37 @@ class SessionGraphRunner(CoordinatorSessions):
                 queued.append(item)
             else:
                 output, _, _ = item
-                if output.turn == turn and self.is_presentation_output(output):
+                if output.turn == turn and self.is_presentation_output(
+                    graph, item[2], output
+                ):
                     graph.retained_outputs.append(item)
                 else:
                     queued.append(item)
         for item in queued:
             graph.outputs.put_nowait(item)
 
-    def purge_graph_outputs(self, graph: SessionGraphRuntime, turn: int) -> None:
+    def purge_queued_outputs(
+        self, graph: SessionGraphRuntime, turn: int, target: str | None = None
+    ) -> None:
+        """Drop a target's unread data, or only presentation output when unscoped."""
         queued: list[tuple[OutputChunk, int, str] | None] = []
         while not graph.outputs.empty():
             item = graph.outputs.get_nowait()
             if item is None:
                 queued.append(item)
             else:
-                output, size, _ = item
-                if is_interrupted_reply(output, turn):
+                output, size, name = item
+                if target is None:
+                    should_drop = output.turn == turn and self.is_presentation_output(
+                        graph, name, output
+                    )
+                else:
+                    should_drop = (
+                        name == target
+                        and output.turn == turn
+                        and control_type(output) is None
+                    )
+                if should_drop:
                     graph.output_bytes -= size
                     self.resolve_terminal_handoff(graph, output, False)
                 else:
@@ -273,19 +272,54 @@ class SessionGraphRunner(CoordinatorSessions):
         retained: deque[tuple[OutputChunk, int, str]] = deque()
         while graph.retained_outputs:
             item = graph.retained_outputs.popleft()
-            output, size, _ = item
-            if is_interrupted_reply(output, turn):
+            output, size, name = item
+            if target is None:
+                should_drop = output.turn == turn and self.is_presentation_output(
+                    graph, name, output
+                )
+            else:
+                should_drop = (
+                    name == target
+                    and output.turn == turn
+                    and control_type(output) is None
+                )
+            if should_drop:
                 graph.output_bytes -= size
                 self.resolve_terminal_handoff(graph, output, False)
             else:
                 retained.append(item)
         graph.retained_outputs = retained
 
-    def is_presentation_output(self, output: OutputChunk) -> bool:
+    def fence_presentation(self, graph: SessionGraphRuntime, event: TimedChunk) -> None:
+        turn = event.turn
+        assert turn is not None
+        delivery = graph.canonical_interrupts[turn]
+        if turn in graph.presentation_interrupted_turns:
+            return
+        else:
+            pass
+        audio_ms = {
+            name: pacer.delivered_ms(turn) for name, pacer in graph.pacers.items()
+        }
+        graph.presentation_interrupted_turns.add(turn)
+        if graph.held_turn == turn:
+            graph.held_turn = None
+        else:
+            pass
+        for name, pacer in graph.pacers.items():
+            graph.output_bytes -= pacer.purge(turn)
+        self.purge_queued_outputs(graph, turn)
+        graph.output_wake.set()
+        delivery.delivered_audio_ms = audio_ms
+
+    def is_presentation_output(
+        self, graph: SessionGraphRuntime, name: str, output: OutputChunk
+    ) -> bool:
         event = control_type(output)
-        return (
-            output.kind == "data" and (output.format in AUDIO_FORMATS or event is None)
-        ) or event == TURN_DONE
+        return name in graph.pacers and (
+            (output.kind == "data" and output.format in AUDIO_FORMATS)
+            or event == TURN_DONE
+        )
 
     def resolve_terminal_handoff(
         self, graph: SessionGraphRuntime, output: OutputChunk, was_handed_off: bool
@@ -302,32 +336,19 @@ class SessionGraphRunner(CoordinatorSessions):
         source_node: str,
         fenced_targets: list[tuple[str, ControlEdge]],
         event: TimedChunk,
+        delivered_audio_ms: dict[str, float],
     ) -> asyncio.Task[None]:
-        previous = graph.control_delivery_tasks.get(source_node)
-        if control_type(event) == INTERRUPT and event.turn is not None:
-            for target, _ in fenced_targets:
-                graph.started_interrupts.add((target, event.turn))
-        else:
-            pass
-
         async def deliver() -> None:
-            if previous is not None:
-                await previous
-            else:
-                pass
-            await self.deliver_node_control(graph, source_node, fenced_targets, event)
+            await self.deliver_node_control(
+                graph, source_node, fenced_targets, event, delivered_audio_ms
+            )
 
         task = asyncio.create_task(deliver())
-        graph.control_delivery_tasks[source_node] = task
         graph.tasks.append(task)
 
         def completed(completed_task: asyncio.Task[None]) -> None:
             if completed_task in graph.tasks:
                 graph.tasks.remove(completed_task)
-            else:
-                pass
-            if graph.control_delivery_tasks.get(source_node) is completed_task:
-                graph.control_delivery_tasks.pop(source_node)
             else:
                 pass
             if completed_task.cancelled() or graph.is_closing:
@@ -358,8 +379,7 @@ class SessionGraphRunner(CoordinatorSessions):
             pass
         event_type = control_type(event)
         if event_type in (YIELD_OUTPUT, RESUME_OUTPUT):
-            self.apply_output_control(graph.session_identity, event)
-            return
+            raise ValueError("output controls are internal to the session runtime")
         elif event_type == INTERRUPT:
             if graph.graph.reply_owner is not None:
                 if event.turn is None:
@@ -378,6 +398,14 @@ class SessionGraphRunner(CoordinatorSessions):
         else:
             pass
         targets = graph.graph.control_targets(GRAPH_INPUT, control_type(event))
+        if event_type == INTERRUPT and graph.graph.reply_owner is not None:
+            targets = [
+                (target, edge)
+                for target, edge in targets
+                if target == graph.graph.reply_owner
+            ]
+        else:
+            pass
         if not targets:
             raise ValueError(
                 f"no node takes the control {control_type(event)!r} from {GRAPH_INPUT!r}"
@@ -400,43 +428,25 @@ class SessionGraphRunner(CoordinatorSessions):
     ) -> None:
         """Fence the event at the target, then deliver it to the target's owners."""
         event_type = control_type(event)
-        key = (
-            (target, event.turn)
-            if event_type == INTERRUPT and event.turn is not None
-            else None
-        )
-        if key is not None and (
-            key in graph.delivered_interrupts or key in graph.started_interrupts
+        if (
+            event_type == INTERRUPT
+            and target == graph.graph.reply_owner
+            and edge.source == GRAPH_INPUT
         ):
-            return
-        else:
-            if (
-                event_type == INTERRUPT
-                and target == graph.graph.reply_owner
-                and edge.source == GRAPH_INPUT
-            ):
-                pass
-            else:
-                if not self.fence_control_edge_now(graph, target, event):
-                    return
-                else:
-                    pass
-        if key is not None:
-            graph.started_interrupts.add(key)
-        else:
             pass
+        else:
+            if not self.fence_control_edge_now(graph, target, event):
+                return
+            else:
+                pass
         if event_type == INTERRUPT and target in graph.pacers:
-            await self.report_delivered(graph, target, event.turn)
+            audio_ms = graph.pacers[target].delivered_ms(event.turn)
+            await self.report_delivered(graph, target, event.turn, audio_ms)
         else:
             pass
         await self.deliver_control_edge(
             graph, target, edge, event, should_preempt=should_preempt
         )
-        if key is not None:
-            graph.started_interrupts.discard(key)
-            graph.delivered_interrupts.add(key)
-        else:
-            pass
 
     def fence_control_edge_now(
         self, graph: SessionGraphRuntime, target: str, event: TimedChunk
@@ -466,11 +476,8 @@ class SessionGraphRunner(CoordinatorSessions):
             ) - sum(pending.encoded_bytes for pending in kept)
             node.pending = kept
             if target in graph.pacers:
-                graph.interruption_audio_ms.setdefault(
-                    (target, event.turn), graph.pacers[target].delivered_ms(event.turn)
-                )
                 graph.output_bytes -= graph.pacers[target].purge(event.turn)
-                self.purge_graph_outputs(graph, event.turn)
+                self.purge_queued_outputs(graph, event.turn, target)
             else:
                 pass
             graph.output_wake.set()
@@ -519,7 +526,11 @@ class SessionGraphRunner(CoordinatorSessions):
         )
 
     async def report_delivered(
-        self, graph: SessionGraphRuntime, name: str, turn: int | None
+        self,
+        graph: SessionGraphRuntime,
+        name: str,
+        turn: int | None,
+        audio_ms: float | None = None,
     ) -> None:
         """Send the readers of a paced node's controls the audio of an interrupted turn the connection took."""
         if turn is None:
@@ -532,8 +543,10 @@ class SessionGraphRunner(CoordinatorSessions):
                 0,
                 {
                     "type": REPLY_DELIVERED,
-                    "audio_ms": graph.interruption_audio_ms.pop(
-                        (name, turn), graph.pacers[name].delivered_ms(turn)
+                    "audio_ms": (
+                        graph.pacers[name].delivered_ms(turn)
+                        if audio_ms is None
+                        else audio_ms
                     ),
                 },
                 format=SESSION_CONTROL,
@@ -737,9 +750,10 @@ class SessionGraphRunner(CoordinatorSessions):
     def is_interrupted(
         self, graph: SessionGraphRuntime, target: str, chunk: TimedChunk
     ) -> bool:
-        return any(
-            is_interrupted_reply(chunk, turn)
-            for turn in graph.interrupted_turns.get(target, ())
+        return (
+            chunk.turn is not None
+            and chunk.turn in graph.interrupted_turns.get(target, ())
+            and is_interrupted_reply(chunk, chunk.turn)
         )
 
     async def put_graph_inbox(
@@ -925,10 +939,7 @@ class SessionGraphRunner(CoordinatorSessions):
             else:
                 pass
             chunk = output_chunk(output)
-            if any(
-                is_interrupted_reply(chunk, turn)
-                for turn in graph.interrupted_turns.get(name, ())
-            ):
+            if self.is_interrupted(graph, name, chunk):
                 continue
             else:
                 pass
@@ -947,31 +958,30 @@ class SessionGraphRunner(CoordinatorSessions):
             else:
                 await delivery
                 delivery = None
-            prestarted_delivery = graph.control_tasks_by_output.pop(
-                (name, output.seq), None
+            canonical = (
+                graph.canonical_interrupts.get(chunk.turn)
+                if name == graph.graph.reply_owner
+                and control_type(chunk) == INTERRUPT
+                and chunk.turn is not None
+                else None
             )
-            if prestarted_delivery is not None:
-                delivery = prestarted_delivery
+            if canonical is not None and canonical.task is not None:
+                delivery = canonical.task
             else:
                 fenced_targets = []
                 for target, edge in control_targets:
-                    key = (
-                        (target, chunk.turn)
-                        if control_type(chunk) == INTERRUPT and chunk.turn is not None
-                        else None
-                    )
-                    if key is not None and (
-                        key in graph.delivered_interrupts
-                        or key in graph.started_interrupts
-                    ):
-                        continue
-                    elif self.fence_control_edge_now(graph, target, chunk):
+                    if self.fence_control_edge_now(graph, target, chunk):
                         fenced_targets.append((target, edge))
                     else:
                         pass
                 if fenced_targets:
+                    delivered_audio_ms = {
+                        target: graph.pacers[target].delivered_ms(chunk.turn)
+                        for target, _ in fenced_targets
+                        if target in graph.pacers and chunk.turn is not None
+                    }
                     delivery = self.schedule_node_control_delivery(
-                        graph, name, fenced_targets, chunk
+                        graph, name, fenced_targets, chunk, delivered_audio_ms
                     )
                 else:
                     pass
@@ -990,19 +1000,13 @@ class SessionGraphRunner(CoordinatorSessions):
                 for reader in readers:
                     await self.put_graph_inbox(graph, reader, name, chunk)
                     # Note (ruoyu): The chunk passed the fence before a full edge held it, and the interrupt may have landed during the wait.
-                    if any(
-                        is_interrupted_reply(chunk, turn)
-                        for turn in graph.interrupted_turns.get(name, ())
-                    ):
+                    if self.is_interrupted(graph, name, chunk):
                         break
                     else:
                         pass
             else:
                 pass
-            if any(
-                is_interrupted_reply(chunk, turn)
-                for turn in graph.interrupted_turns.get(name, ())
-            ):
+            if self.is_interrupted(graph, name, chunk):
                 continue
             else:
                 pass
@@ -1030,27 +1034,21 @@ class SessionGraphRunner(CoordinatorSessions):
         name: str,
         fenced_targets: list[tuple[str, ControlEdge]],
         chunk: TimedChunk,
+        delivered_audio_ms: dict[str, float],
     ) -> None:
         """Deliver node `name`'s fenced control to its targets' owners in edge order; a failure outside a close fails the graph."""
         try:
             for target, edge in fenced_targets:
-                key = (
-                    (target, chunk.turn)
-                    if control_type(chunk) == INTERRUPT and chunk.turn is not None
-                    else None
-                )
-                if key is not None and key in graph.delivered_interrupts:
-                    continue
-                elif control_type(chunk) == INTERRUPT and target in graph.pacers:
-                    await self.report_delivered(graph, target, chunk.turn)
+                if control_type(chunk) == INTERRUPT and target in graph.pacers:
+                    await self.report_delivered(
+                        graph,
+                        target,
+                        chunk.turn,
+                        delivered_audio_ms.get(target),
+                    )
                 else:
                     pass
                 await self.deliver_control_edge(graph, target, edge, chunk)
-                if key is not None:
-                    graph.started_interrupts.discard(key)
-                    graph.delivered_interrupts.add(key)
-                else:
-                    pass
         except Exception as error:
             if graph.is_closing:
                 pass
@@ -1109,51 +1107,49 @@ class SessionGraphRunner(CoordinatorSessions):
             pacer.unsent.extend(pacer.release(loop.time()))
             while pacer.unsent:
                 # Note (Junnan Li): A released chunk waits in the pacer, where an interrupt still drops it, until the client's queue has room.
-                if graph.outputs.full():
-                    if pacer.has_ready_unsent():
-                        await asyncio.sleep(FULL_QUEUE_RETRY_S)
-                        continue
-                    else:
-                        break
-                else:
-                    pass
                 ready_output = pacer.pop_ready_unsent()
                 if ready_output is None:
                     break
                 else:
-                    output, size = ready_output
+                    pass
+                if graph.outputs.full():
+                    pacer.unsent.appendleft(ready_output)
+                    await asyncio.sleep(FULL_QUEUE_RETRY_S)
+                    continue
+                else:
+                    pass
+                output, size = ready_output
                 if self.is_output_interrupted(graph, name, output):
                     graph.output_bytes -= size
                     continue
                 else:
                     pass
-                if control_type(output) == TURN_DONE:
+                handoff = None
+                if (
+                    control_type(output) == TURN_DONE
+                    and graph.graph.reply_owner is not None
+                ):
                     handoff = loop.create_future()
-                    is_published = await self.publish_graph_output(
-                        graph, name, output, size, terminal_handoff=handoff
-                    )
-                    if is_published:
-                        was_handed_off = await handoff
-                        if was_handed_off:
-                            for reader in graph.graph.reading_nodes(
-                                name, output.format
-                            ):
-                                await self.put_graph_inbox(
-                                    graph, reader, name, output_chunk(output)
-                                )
-                            self.return_turn_end(graph.nodes[name], output)
-                        else:
-                            pass
-                    else:
-                        pass
                 else:
-                    is_published = await self.publish_graph_output(
-                        graph, name, output, size
-                    )
-                    if is_published:
-                        self.return_turn_end(graph.nodes[name], output)
+                    pass
+                published = await self.publish_graph_output(
+                    graph, name, output, size, terminal_handoff=handoff
+                )
+                if published and handoff is not None:
+                    published = await handoff
+                else:
+                    pass
+                if published:
+                    if control_type(output) == TURN_DONE:
+                        for reader in graph.graph.reading_nodes(name, output.format):
+                            await self.put_graph_inbox(
+                                graph, reader, name, output_chunk(output)
+                            )
                     else:
                         pass
+                    self.return_turn_end(graph.nodes[name], output)
+                else:
+                    pass
             await pacer.wait()
 
     async def publish_graph_output(
@@ -1172,6 +1168,11 @@ class SessionGraphRunner(CoordinatorSessions):
             session_identity=graph.session_identity,
             input_seq=max(graph.next_input - 1, 0),
         )
+        if graph.graph.reply_owner is None:
+            published = replace(published, seq=graph.next_output)
+            graph.next_output += 1
+        else:
+            pass
         if graph.is_closing:
             if terminal_handoff is not None:
                 terminal_handoff.set_result(False)
@@ -1191,20 +1192,6 @@ class SessionGraphRunner(CoordinatorSessions):
             graph.terminal_handoffs[id(published)] = terminal_handoff
         else:
             pass
-        if output.turn in graph.output_holds and self.is_presentation_output(published):
-            graph.retained_outputs.append((published, size, name))
-        else:
-            await graph.outputs.put((published, size, name))
-            if graph.is_closing:
-                self.resolve_terminal_handoff(graph, published, False)
-                return False
-            elif published.turn is not None and self.is_output_interrupted(
-                graph, name, published
-            ):
-                self.purge_graph_outputs(graph, published.turn)
-                return False
-            else:
-                pass
         if event == TURN_QUEUED:
             graph.open_turns.add(output.turn)
         elif event in (TURN_DONE, TURN_EMPTY, TURN_INTERRUPTED):
@@ -1215,18 +1202,56 @@ class SessionGraphRunner(CoordinatorSessions):
                 pass
         else:
             pass
+        if (
+            graph.graph.reply_owner is not None
+            and graph.held_turn == output.turn
+            and self.is_presentation_output(graph, name, published)
+        ):
+            graph.retained_outputs.append((published, size, name))
+        else:
+            await graph.outputs.put((published, size, name))
+            if graph.is_closing:
+                self.resolve_terminal_handoff(graph, published, False)
+                return False
+            elif self.is_output_interrupted(graph, name, published):
+                if (
+                    graph.graph.reply_owner is not None
+                    and published.turn is not None
+                    and name in graph.pacers
+                    and published.turn in graph.presentation_interrupted_turns
+                ):
+                    self.purge_queued_outputs(graph, published.turn)
+                elif published.turn is not None:
+                    self.purge_queued_outputs(graph, published.turn, name)
+                else:
+                    pass
+                return False
+            else:
+                pass
+            if (
+                graph.graph.reply_owner is not None
+                and graph.held_turn == published.turn
+                and self.is_presentation_output(graph, name, published)
+            ):
+                self.retain_held_outputs(graph, graph.held_turn)
+            else:
+                pass
         graph.output_wake.set()
         return True
 
     def is_output_interrupted(
         self, graph: SessionGraphRuntime, name: str, output: OutputChunk
     ) -> bool:
-        return any(
-            is_interrupted_reply(output, turn)
-            for turn in graph.output_interrupted_turns
-        ) or any(
-            is_interrupted_reply(output, turn)
-            for turn in graph.interrupted_turns.get(name, ())
+        return (
+            output.kind == "data"
+            and control_type(output) is None
+            and name in graph.pacers
+            and self.is_interrupted(graph, name, output)
+        ) or (
+            name in graph.pacers
+            and output.turn is not None
+            and output.turn in graph.presentation_interrupted_turns
+            and self.is_presentation_output(graph, name, output)
         )
 
     def reserve_graph_output(
@@ -1281,6 +1306,7 @@ class SessionGraphRunner(CoordinatorSessions):
                     for identity in graph.nodes.values()
                 )
                 or any(pacer.items for pacer in graph.pacers.values())
+                or graph.retained_outputs
             ):
                 if asyncio.get_running_loop().time() >= deadline:
                     raise TimeoutError("Session graph did not drain after EOS")
@@ -1296,7 +1322,7 @@ class SessionGraphRunner(CoordinatorSessions):
     ) -> None:
         output = OutputChunk(
             session_identity=graph.session_identity,
-            seq=graph.next_output,
+            seq=graph.next_output if graph.graph.reply_owner is None else 0,
             input_seq=chunk.seq,
             modality=chunk.modality,
             t_start_ms=chunk.t_start_ms,
@@ -1315,48 +1341,26 @@ class SessionGraphRunner(CoordinatorSessions):
             graph.outputs.put_nowait(
                 (output, self.reserve_graph_output(graph, name, output), name)
             )
+            if graph.graph.reply_owner is None:
+                graph.next_output += 1
+            else:
+                pass
             graph.output_wake.set()
 
     def pop_graph_output(
         self, graph: SessionGraphRuntime
     ) -> tuple[OutputChunk, int, str] | None:
-        index = 0
-        while index < len(graph.retained_outputs):
-            item = graph.retained_outputs[index]
-            output, size, name = item
-            if self.is_output_interrupted(graph, name, output):
-                del graph.retained_outputs[index]
-                graph.output_bytes -= size
-                self.resolve_terminal_handoff(graph, output, False)
-            elif output.turn in graph.output_holds and self.is_presentation_output(
-                output
-            ):
-                index += 1
-            else:
-                del graph.retained_outputs[index]
-                return item
-        queued: list[tuple[OutputChunk, int, str]] = []
-        selected: tuple[OutputChunk, int, str] | None = None
-        while not graph.outputs.empty():
-            item = graph.outputs.get_nowait()
-            if item is None:
-                continue
-            else:
-                output, size, name = item
-            if self.is_output_interrupted(graph, name, output):
-                graph.output_bytes -= size
-                self.resolve_terminal_handoff(graph, output, False)
-            elif output.turn in graph.output_holds and self.is_presentation_output(
-                output
-            ):
-                graph.retained_outputs.append(item)
-            elif selected is None:
-                selected = item
-            else:
-                queued.append(item)
-        for item in queued:
-            graph.outputs.put_nowait(item)
-        return selected
+        if (
+            graph.graph.reply_owner is not None
+            and graph.held_turn is None
+            and graph.retained_outputs
+        ):
+            return graph.retained_outputs.popleft()
+        else:
+            try:
+                return graph.outputs.get_nowait()
+            except asyncio.QueueEmpty:
+                return None
 
     async def graph_outputs(
         self, graph: SessionGraphRuntime
@@ -1389,8 +1393,10 @@ class SessionGraphRunner(CoordinatorSessions):
                     graph.output_bytes -= size
                     self.resolve_terminal_handoff(graph, output, False)
                     continue
-                elif output.turn in graph.output_holds and self.is_presentation_output(
-                    output
+                elif (
+                    graph.graph.reply_owner is not None
+                    and graph.held_turn == output.turn
+                    and self.is_presentation_output(graph, name, output)
                 ):
                     graph.retained_outputs.append((output, size, name))
                     continue
@@ -1401,12 +1407,15 @@ class SessionGraphRunner(CoordinatorSessions):
                     graph.pacers[name].sent(output)
                 else:
                     pass
-                handed_output = replace(output, seq=graph.next_output)
-                graph.next_output += 1
+                if graph.graph.reply_owner is None:
+                    handed_output = output
+                else:
+                    handed_output = replace(output, seq=graph.next_output)
+                    graph.next_output += 1
                 self.resolve_terminal_handoff(graph, output, True)
                 if control_type(output) in (TURN_DONE, TURN_EMPTY, TURN_INTERRUPTED):
                     graph.open_turns.discard(output.turn)
-                    graph.output_holds.discard(output.turn)
+                    self.release_output_hold(graph, output.turn)
                     graph.eos_wake.set()
                     if graph.active_reply_turn == output.turn:
                         graph.active_reply_turn = None
@@ -1454,14 +1463,15 @@ class SessionGraphRunner(CoordinatorSessions):
         """Stop input, close the nodes downstream first (`nodes` holds them upstream first), then stop routing."""
         graph.is_closing = True
         graph.output_wake.set()
-        graph.output_holds.clear()
+        graph.held_turn = None
         graph.retained_outputs.clear()
         graph.active_reply_turn = None
-        graph.output_interrupted_turns.clear()
+        graph.presentation_interrupted_turns.clear()
         for pacer in graph.pacers.values():
             pacer.items.clear()
             pacer.unsent.clear()
-            pacer.paused_at.clear()
+            pacer.paused_at = None
+            pacer.paused_turn = None
             pacer.wake.set()
         for handoff in graph.terminal_handoffs.values():
             if not handoff.done():
@@ -1502,11 +1512,7 @@ class SessionGraphRunner(CoordinatorSessions):
         graph.outputs.put_nowait(None)
         graph.output_wake.set()
         graph.output_control_sink = None
-        graph.control_tasks_by_output.clear()
-        graph.control_delivery_tasks.clear()
-        graph.started_interrupts.clear()
-        graph.delivered_interrupts.clear()
-        graph.interruption_audio_ms.clear()
+        graph.canonical_interrupts.clear()
         self.graphs.pop(graph.session_identity.id, None)
         for identity in graph.nodes.values():
             self.graph_node_associations.pop(identity, None)
