@@ -239,7 +239,7 @@ The session profile serves Qwen3-Omni as a turn-based realtime voice assistant o
 
 ## Speculative Decoding
 
-The thinker can verify tokens proposed by SpeechSpec's DFlash draft [`yuekai/qwen3_omni_30b_a3b_instruct_dflash_block8`](https://huggingface.co/yuekai/qwen3_omni_30b_a3b_instruct_dflash_block8) or EAGLE3 draft [`yuekai/qwen3_omni_30b_a3b_instruct_eagle3_audio`](https://huggingface.co/yuekai/qwen3_omni_30b_a3b_instruct_eagle3_audio) on a text-only server or in the session profile.
+The thinker can verify tokens proposed by SpeechSpec's DFlash draft [`yuekai/qwen3_omni_30b_a3b_instruct_dflash_block8`](https://huggingface.co/yuekai/qwen3_omni_30b_a3b_instruct_dflash_block8) or EAGLE3 draft [`yuekai/qwen3_omni_30b_a3b_instruct_eagle3_audio`](https://huggingface.co/yuekai/qwen3_omni_30b_a3b_instruct_eagle3_audio).
 
 ```bash
 # DFlash: one 8-token block per step
@@ -273,7 +273,7 @@ sgl-omni serve \
 - **Overlap trade-offs.** Overlap can improve decode throughput, but prefill-heavy workloads or short outputs may have higher TTFT and lower throughput. The table below shows both on one H200.
 - **Prefill boundary.** Set `SGLANG_DISABLE_CONSECUTIVE_PREFILL_OVERLAP=1` before launch to process the previous prefill batch's result before launching the next consecutive prefill batch. This can lower TTFT at a throughput cost; decode rounds still follow `async_decode_min_batch_size`.
 - **Execution failure.** A failure during speculative overlap stops the pipeline and fails pending requests.
-- **Speech output.** A request server needs `--text-only` with a draft. The session profile keeps speech output with either draft.
+- **Speech output.** The commands above serve text only; drop `--text-only` to also serve speech. The draft speeds up the thinker only; the talker decodes without one and sets the pace, so speech requests gain little: on two H100s DFlash gave 4–8% more throughput on SeedTTS at 4–8 requests, while on open-ended spoken answers it was even on throughput and first audio p50 came 8–49 ms later. A talker that reads the thinker's final layer is unsupported with a draft; `Qwen/Qwen3-Omni-30B-A3B-Instruct` reads layer 24 of 48.
 - **Sessions.** The session profile takes either draft with synchronous decoding. The draft's 8,192-token context bounds the whole conversation, so add `--thinker.factory.max_seq_len 8192 --preprocessing.factory.max_seq_len 8192` to the session command along with the draft flags above.
 
 DFlash against the same server without a draft, on one H200 with SGLang 0.5.23, streamed text, serial preprocessing and the prefix cache off (`python -m benchmarks.eval.speculative_sweep` with `examples/configs/qwen3_omni_dflash.yaml` before it set `max_concurrency: 4`). Each cell is the throughput ratio, then the first-text p95 difference. MMMU uses its first 200 samples and MMSU the 2,000 samples of `zhaochenyang20/mmsu-ci-2000`. Each cell is the mean of 4 runs; MMMU at 8 and 16 requests is the mean of 8 runs over two rounds. The synchronous row sets `enable_async_decode: false`, the overlap row `enable_async_decode: true`, and the default row also `prefill_drain_below_batch_size: 4096`, which drains every prefill at these loads.

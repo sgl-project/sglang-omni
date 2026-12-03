@@ -50,7 +50,6 @@ def thinker_length_penalty(sched_req: SchedulerRequest) -> float:
 class MiniCPMOThinkerModelRunner(ThinkerModelRunner):
     """Run the thinker and accumulate hidden states for speech conditioning."""
 
-    supports_speculative_async_decode = True
     speculative_verify_takes_logits_hooks = True
     speculative_ignores_request_seed = True
 
