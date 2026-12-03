@@ -75,3 +75,24 @@ The service command takes the checkpoint by its repository id; for a local copy,
 - `speaker` streams each reply's text and 24 kHz speech from the speech server.
 
 Per-session options go in `session.sglang.nodes.policy`, for example `{"language": "zh", "voice": "chelsie", "fallback_s": 1.5}`; `instructions` replaces the system prompt. A session may set only the tuning options a node lists in `session_fields`; its address, model, credentials and limits stay as the server declared them.
+
+## Native full duplex
+
+The same server also serves the model natively on `/v1/realtime`, with no Session graph and no second process: the model itself decides, unit by unit, when to speak and when to stop. The capabilities report `"interaction": "native"` and `"native_full_duplex": true`, with 200 ms units. It needs a checkpoint trained to answer the action question at every unit; use [adventists-ai/Sophon-Realtime-4B-Flash-Preview](https://huggingface.co/adventists-ai/Sophon-Realtime-4B-Flash-Preview):
+
+```bash
+sgl-omni serve --model-path adventists-ai/Sophon-Realtime-4B-Flash-Preview --enable-realtime --port 8000 \
+  --thinker.gpu_memory_fraction 0.18 --thinker.engine.mem_fraction_static 0.16 \
+  --tts_engine.gpu_memory_fraction 0.14 --tts_engine.engine.mem_fraction_static 0.12 \
+  --vocoder.gpu_memory_fraction 0.06 --duplex.language en
+```
+
+- While the assistant is idle, the model hears the last 2 s of the user's side at every unit and answers whether to take the turn now. The evidence accumulates over units (`evidence_decay` 0.5, `evidence_bound` 1.0), and the reply starts once it reaches the bound.
+- The model is asked only within `listen_s` (3 s) of the user's voice, so silence and noise alone never make it speak. After an utterance of at least 0.3 s, `fallback_s` (2 s) of silence makes it answer even if it has not judged the turn finished; 0 turns the fallback off.
+- While a reply plays, the model judges, on the user's side since the reply started, whether to keep talking or stop and listen (`barge_in: model`, `stop_decay` 0.5, `stop_bound` 1.2), and only when that side had voice in the last second. `barge_in: energy` stops at the onset of the user's voice instead. Speech within 2 s of a reply's start merges the two utterances.
+- Each reply hears the conversation as in the Session cascade above, bounded to 15 s of the user's latest audio and 60 s of history so that a prompt fits the thinker's context.
+- The client should cancel echo: with loudspeakers and no echo cancellation, the model hears its own voice over the reply and may stop.
+
+Options are `--duplex.<field>` on the command line (`language`, `voice`, `system_prompt`, `evidence_bound`, `listen_s`, `fallback_s`, `barge_in`, `max_sessions`, …); a Session's `instructions` replace the system prompt, and `session.sglang.voice` and `session.sglang.sampling` set the voice and the reply sampling.
+
+Each session asks the thinker at every unit while the user talks, so a GPU holds fewer native sessions than cascade ones. `max_sessions` defaults to 3: on an H100 shared with another job, eight sessions fell behind real time and three kept up. A connection beyond it gets HTTP 503 and can retry.
