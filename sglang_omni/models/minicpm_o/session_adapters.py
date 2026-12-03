@@ -44,7 +44,12 @@ from sglang_omni.models.minicpm_o.thinker_state import (
     ReplyUnit,
 )
 from sglang_omni.proto.request import OmniRequest, StagePayload
-from sglang_omni.proto.session import OutputChunk, SessionIdentity, TimedChunk
+from sglang_omni.proto.session import (
+    OutputChunk,
+    SessionIdentity,
+    SessionLimits,
+    TimedChunk,
+)
 from sglang_omni.proto.streams import (
     CONTROL,
     INTERRUPT,
@@ -1044,7 +1049,7 @@ def build_realtime_deployment(
     client: Client, config: MiniCPMODuplexPipelineConfig
 ) -> RealtimeDeployment:
 
-    def factory() -> RealtimeAdapter:
+    def factory(session_limits: SessionLimits | None = None) -> RealtimeAdapter:
         return RealtimeAdapter(
             client,
             request_builder=lambda session: OmniRequest(
@@ -1068,6 +1073,7 @@ def build_realtime_deployment(
             output_converter=OutputConverter(),
             input_sample_rate_hz=SAMPLE_RATE,
             atomic_consumption=True,
+            limits=session_limits,
         )
 
     capabilities = Capabilities(
@@ -1093,10 +1099,19 @@ def build_realtime_deployment(
         function_names=(DELEGATE_FUNCTION_NAME,),
     )
     limits = runtime_limits_for_pipeline(config)
+
+    async def warmup(timeout_seconds: float) -> None:
+        await warm_up_minicpm_session(
+            capabilities,
+            partial(factory, SessionLimits(operation_timeout_s=timeout_seconds)),
+            limits,
+            timeout_seconds,
+        )
+
     return RealtimeDeployment(
         capabilities,
         factory,
         limits=limits,
         max_connections=config.max_sessions,
-        warmup=partial(warm_up_minicpm_session, capabilities, factory, limits),
+        warmup=warmup,
     )
