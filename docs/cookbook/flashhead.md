@@ -16,8 +16,8 @@ The bundled profile `qwen3-asr-inkling-2-mini-vivian-tts-tool-flashhead` runs on
 
 | GPU | Runs | Measured memory |
 |---|---|---|
-| GPU 0 | Inkling-2-Mini (`chat`, port 8003) | TBD_MEM0 |
-| GPU 1 | Qwen3-ASR-1.7B (`asr`, port 8002), Qwen3-TTS-12Hz-1.7B-Base (`tts`, port 8005), the `flashhead` stage | TBD_MEM1 |
+| GPU 0 | Inkling-2-Mini (`chat`, port 8003) | 64.4 GB |
+| GPU 1 | Qwen3-ASR-1.7B (`asr`, port 8002), Qwen3-TTS-12Hz-1.7B-Base (`tts`, port 8005), the `flashhead` stage | 35.3 GB, of which 12.2 GB is the stage |
 
 Build the Inkling-2-Mini venv once and download the cascade checkpoints, as in the [Full-Duplex Guide](../developer_reference/full_duplex_guide.md#streaming-cascade):
 
@@ -55,7 +55,7 @@ sgl-omni serve --config examples/streaming_cascade/profiles/qwen3-asr-inkling-2-
   --flashhead.factory.portrait /path/to/portrait.png --enable-realtime --port 8765
 ```
 
-The server starts the `chat`, `asr` and `tts` services in order, reusing a service already answering on its port, then the cascade. The `flashhead` stage compiles the transformer and the VAE with `torch.compile` and renders four warm-up chunks; it was ready in about TBD_WARM s with a warm compile cache and about TBD_COLD s cold. To run without the alignment worker, append `--session_nodes.aligner.method asr --session_nodes.aligner.alignment_url ""`.
+The server starts the `chat`, `asr` and `tts` services in order, reusing a service already answering on its port, then the cascade. The `flashhead` stage compiles the transformer and the VAE with `torch.compile` and renders four warm-up chunks; it was ready in about 16 s with a warm compile cache and about 95 s cold. To run without the alignment worker, append `--session_nodes.aligner.method asr --session_nodes.aligner.alignment_url ""`.
 
 Check readiness in another terminal:
 
@@ -86,12 +86,12 @@ Set these under `stages.flashhead` in `launch.yaml`, or on the command line as `
 | `portrait` | required | none | The portrait image. |
 | `speech_sample_rate_hz` | required | `24000` | Sample rate of the `tts` node's `pcm_f32le` audio; 24000 for `openai_speech`. |
 | `chunk_ms` | `960` | `960` | New video per render call, a multiple of 320 ms: FlashHead generates the chunk after the previous chunk's last 9 frames, 1 + 8k frames in all. |
-| `render_lead_ms` | `chunk_ms` | `TBD_LEAD` | How far past the current frame a reply starts, which gives its first chunk time to render. |
+| `render_lead_ms` | `chunk_ms` | `350` | How far past the current frame a reply starts, which gives its first chunk time to render. |
 | `tail_ms` | `0` | `200` | Rendering continues this long after a reply so the mouth closes before the picture holds. |
 | `max_open_sessions` | `1` | `1` | Sessions the stage holds; its one renderer draws one chunk at a time. |
 | `gpu` | `0` | `1` | GPU of the stage process. |
 
-The output is 512×512. The `jpeg_frame` port advertises `reply_media_wait_ms = chunk_ms + render_lead_ms` (TBD_WAIT ms in the bundled profile), the latest time a reply's first frame is due; the playground holds a reply's audio at most that long.
+The output is 512×512. The `jpeg_frame` port advertises `reply_media_wait_ms = chunk_ms + render_lead_ms` (1310 ms in the bundled profile), the latest time a reply's first frame is due; the playground holds a reply's audio at most that long.
 
 ## Performance
 
@@ -99,8 +99,9 @@ Measured on 2× H100 with the bundled profile, the `flashhead` stage sharing GPU
 
 | Metric | Value |
 |---|---|
-| Render time per 960 ms chunk (24 frames) | TBD_RENDER |
-| First frame after the reply's first audio | TBD_FIRST |
+| Render time per 960 ms chunk (24 frames) | p50 85 ms, p95 86 ms, max 329 ms |
+| Render time of a reply's first chunk, beside TTS | p50 331 ms, max 339 ms |
+| First frame after the reply's first audio | 298–415 ms |
 
 ## Troubleshooting
 
