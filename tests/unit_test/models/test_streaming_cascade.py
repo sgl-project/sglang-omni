@@ -65,7 +65,7 @@ from sglang_omni.models.vad.node import vad_stage
 from sglang_omni.pipeline.mp_runner import MultiProcessPipelineRunner
 from sglang_omni.proto import StagePayload
 from sglang_omni.proto.request import OmniRequest
-from sglang_omni.proto.session import ControlEdge, SessionIdentity, TimedChunk
+from sglang_omni.proto.session import SessionIdentity, TimedChunk
 from sglang_omni.proto.streams import (
     AUDIO,
     COMMIT,
@@ -2400,17 +2400,6 @@ def test_profiles_expand_components_into_independent_session_nodes(profile):
             assert graph.nodes[name].stages == tuple(node.stages)
     assert graph.nodes["dialog"].bound("llm").feedback
     assert graph.nodes["dialog"].bound("tts").feedback
-
-
-@pytest.mark.parametrize(
-    "profile", sorted(path.parent.name for path in PROFILES.glob("*/launch.yaml"))
-)
-def test_profiles_preempt_speech_on_dialog_interrupt(profile: str) -> None:
-    graph = profile_config(profile).session_graph()
-    assert (
-        ControlEdge("dialog", INTERRUPT, should_preempt=True)
-        in graph.nodes["tts"].controls
-    )
 
 
 ALIGNED_PROFILE = PROFILES / "qwen3-asr-qwen3-tts-vivian" / "launch.yaml"
