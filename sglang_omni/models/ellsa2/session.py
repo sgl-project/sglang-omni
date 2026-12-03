@@ -533,8 +533,6 @@ def create_scheduler(
     data_path: str,
     style: str,
     speech_sample_rate_hz: int,
-    encoder_attn_implementation: str,
-    cudnn_attention: bool = False,
     kv_batch: bool = True,
     cuda_graphs: bool = True,
     max_open_sessions: int = DEFAULT_MAX_OPEN_SESSIONS,
@@ -545,9 +543,8 @@ def create_scheduler(
         model_path=model_path,
         data_path=data_path,
         style=style,
-        encoder_attn_implementation=encoder_attn_implementation,
+        encoder_attn_implementation="sdpa",
         device=resolve_concrete_device(device, gpu_id),
-        cudnn_attention=cudnn_attention,
     )
     return SessionScheduler(
         MotionHooks(
