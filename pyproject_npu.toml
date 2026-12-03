@@ -132,8 +132,10 @@ override-dependencies = [
 # Shared by the installer and image builds. This metadata does not install SGLang.
 [tool.sglang-omni.npu]
 sglang-version = "0.5.23"
-base-image-a3 = "lmsysorg/sglang:v0.5.23-cann9.1.0-a3@sha256:dd3b73ce2368c8e404947059f0290c1a898664dd116e33da765ed0b9efc0e9e9"
-base-image-950 = "lmsysorg/sglang:v0.5.23-cann9.1.0-950@sha256:8a7d0b1dab849d2c6d441e5eab7a4e298bfbe8ba09a68e415ccf7bd6957fdad7"
+# note (cocoa-liu): Pin the CANN 9.2 nightly recipe separately from Omni's supported SGLang Python release.
+sglang-base-ref = "063b1e1688358d467db17f20170ba4f0dd9c299b"
+base-image-a3 = "lmsysorg/sglang:main-cann9.2.0-a3@sha256:a1eaab145123df6bf8a335d5c6d7dad77ffda6e2b199afa67998e0a52af185d4"
+base-image-950 = "lmsysorg/sglang:main-cann9.2.0-950@sha256:6cd0f99b1fd90099c4c1cba91d9d26505f425b516b6ebf0d273b2f456fadedb1"
 
 [tool.pytest.ini_options]
 pythonpath = ["."]

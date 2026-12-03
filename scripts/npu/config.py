@@ -20,17 +20,24 @@ def read_config(root: Path = ROOT) -> tuple[dict, list[dict]]:
     version = config["sglang-version"]
     if not re.fullmatch(r"\d+\.\d+\.\d+", version):
         raise ValueError("sglang-version must be a numeric X.Y.Z release")
+    base_ref = config["sglang-base-ref"]
+    if re.fullmatch(r"v\d+\.\d+\.\d+", base_ref):
+        image_tag = base_ref
+    elif re.fullmatch(r"[0-9a-f]{40}", base_ref):
+        image_tag = "main"
+    else:
+        raise ValueError("sglang-base-ref must be a release tag or full commit SHA")
     matrix = []
     for device in ("a3", "950"):
         image = config[f"base-image-{device}"]
         match = re.fullmatch(
-            rf"[^\s@]+:v{re.escape(version)}-cann(\d+\.\d+\.\d+)-{device}"
+            rf"[^\s@]+:{re.escape(image_tag)}-cann(\d+\.\d+\.\d+)-{device}"
             r"@sha256:[0-9a-f]{64}",
             image,
         )
         if not match:
             raise ValueError(
-                f"base-image-{device} must pin SGLang {version}, {device} and a digest"
+                f"base-image-{device} must pin SGLang {image_tag}, {device} and a digest"
             )
         matrix.append({"device": device, "cann": match[1]})
     if matrix[0]["cann"] != matrix[1]["cann"]:
@@ -43,7 +50,13 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_mutually_exclusive_group(required=True)
     modes.add_argument(
-        "--get", choices=["sglang-version", "base-image-a3", "base-image-950"]
+        "--get",
+        choices=[
+            "sglang-version",
+            "sglang-base-ref",
+            "base-image-a3",
+            "base-image-950",
+        ],
     )
     modes.add_argument("--matrix", action="store_true")
     args = parser.parse_args()

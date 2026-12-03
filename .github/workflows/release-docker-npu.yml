@@ -98,8 +98,8 @@ jobs:
         if: matrix.device == '910b'
         id: prepare
         run: |
-          sglang_version=$(python scripts/npu/config.py --get sglang-version)
-          echo "sglang_tag=v$sglang_version" >> "$GITHUB_OUTPUT"
+          sglang_ref=$(python scripts/npu/config.py --get sglang-base-ref)
+          echo "sglang_tag=$sglang_ref" >> "$GITHUB_OUTPUT"
           bash scripts/npu/prepare_sglang_a2.sh .cache/sglang-910b
       - name: Build the SGLang 910B base
         if: matrix.device == '910b'

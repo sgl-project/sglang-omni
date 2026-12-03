@@ -28,8 +28,13 @@ def config_root(tmp_path):
     "old,new",
     [
         (
+            f'sglang-base-ref = "{CONFIG["sglang-base-ref"]}"',
+            'sglang-base-ref = "v99.0.0"',
+        ),
+        (CONFIG["sglang-base-ref"], "main"),
+        (
             f'sglang-version = "{CONFIG["sglang-version"]}"',
-            'sglang-version = "99.0.0"',
+            'sglang-version = "main"',
         ),
         (f'cann{MATRIX[1]["cann"]}-950', "cann99.0.0-950"),
         ("-a3@sha256:", "-950@sha256:"),

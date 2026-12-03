@@ -10,6 +10,13 @@ ARG PIP_INDEX_URL=https://pypi.org/simple
 
 COPY . /workspace/sglang-omni
 WORKDIR /workspace/sglang-omni
+
+# note (cocoa-liu): The CANN 9.2 bases track SGLang main; retain Omni's supported Python APIs while keeping their NPU runtime packages.
+RUN sglang_version=$(python3 scripts/npu/config.py --get sglang-version) && \
+    git -C /sgl-workspace/sglang fetch origin tag "v${sglang_version}" && \
+    git -C /sgl-workspace/sglang checkout --force "v${sglang_version}" && \
+    cp /sgl-workspace/sglang/python/pyproject_npu.toml /sgl-workspace/sglang/python/pyproject.toml && \
+    python3 -m pip install --no-deps -e /sgl-workspace/sglang/python
 RUN bash scripts/npu/install_npu.sh \
         --install-system-deps --with-qwen-tts --no-editable --skip-device-check \
     && python -m pip freeze --all > /workspace/python-packages.txt \
