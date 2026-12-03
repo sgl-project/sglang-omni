@@ -14,12 +14,12 @@ Install SGLang-Omni by following [Installation](../get_started/installation.md).
 
 The bundled profile `qwen3-asr-inkling-2-mini-vivian-tts-tool-liveavatar` runs on 7× H100:
 
-| GPU | Runs | Measured memory |
-|---|---|---|
-| GPUs 0–3 | The `liveavatar` stage's DiT, one denoising step of every block on each GPU | TBD |
-| GPU 4 | The `liveavatar` stage's VAE decoder and JPEG encoder | TBD |
-| GPU 5 | Inkling-2-Mini (`chat`, port 8003) | TBD |
-| GPU 6 | Qwen3-ASR-1.7B (`asr`, port 8002), Qwen3-TTS-12Hz-1.7B-Base (`tts`, port 8005), the alignment worker | TBD |
+| GPU | Runs |
+|---|---|
+| GPUs 0–3 | The `liveavatar` stage's DiT, one denoising step of every block on each GPU |
+| GPU 4 | The `liveavatar` stage's VAE decoder and JPEG encoder |
+| GPU 5 | Inkling-2-Mini (`chat`, port 8003) |
+| GPU 6 | Qwen3-ASR-1.7B (`asr`, port 8002), Qwen3-TTS-12Hz-1.7B-Base (`tts`, port 8005), the alignment worker |
 
 Build the Inkling-2-Mini venv once and download the cascade checkpoints, as in the [Full-Duplex Guide](../developer_reference/full_duplex_guide.md#streaming-cascade):
 
@@ -63,7 +63,7 @@ sgl-omni serve --config examples/streaming_cascade/profiles/qwen3-asr-inkling-2-
   --enable-realtime --port 8765
 ```
 
-The server starts the `chat`, `asr` and `tts` services in order, reusing a service already answering on its port, then the cascade. The `liveavatar` stage starts one process per GPU, loads the weights, encodes the prompt and the picture, compiles the DiT and the decoder with `torch.compile` and renders two warm-up Sessions; TBD.
+The server starts the `chat`, `asr` and `tts` services in order, reusing a service already answering on its port, then the cascade. The `liveavatar` stage starts one process per GPU, loads the weights, encodes the prompt and the picture, compiles the DiT and the decoder with `torch.compile` and renders two warm-up Sessions; on five H100s it loaded in about 80 s and warmed up in about 280 s with a warm compile cache.
 
 Check readiness in another terminal:
 
@@ -103,14 +103,17 @@ Set these under `stages.liveavatar` in `launch.yaml`, or on the command line as 
 
 ## Performance
 
-Measured on H100s with the bundled profile:
+Measured on five H100s with the stage's layout, 70 s of speech fed one 480 ms block at a time:
 
 | Metric | Value |
 |---|---|
-| TBD | TBD |
+| Latency per block, from its audio to its 12 JPEGs | p50 985 ms, p95 994 ms |
+| First block of a Session | 2.23 s |
+| Throughput at full speed | 42.4 fps |
 
 ## Troubleshooting
 
 - **Startup fails without a picture or a prompt.** `image` and `prompt` have no default; the `liveavatar` stage fails to start and the error names the missing argument.
 - **The stage takes long to start.** Loading 14B parameters on every GPU and compiling take minutes on a first start; the weights should already be in the Hugging Face cache, and `SGLANG_OMNI_STARTUP_TIMEOUT` raises the launcher's 600 s limit between startup steps.
+- **The picture stops when the client stops sending audio.** The stage's clock is the user's audio, so a client that stops streaming its microphone stops the frames, and a reply that arrives afterwards is not drawn; keep sending audio, silence included, for as long as the conversation is open.
 - **A second conversation is refused.** The stage serves one Session at a time, so a second Session is rejected with `admission_rejected` while the first is open.
