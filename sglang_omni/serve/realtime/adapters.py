@@ -119,7 +119,6 @@ class CoordinatorAdapter(InteractionAdapter):
         self.output_reader_task = asyncio.create_task(self.read_session_outputs())
 
     def unit_index_of(self, output: OutputChunk) -> int | None:
-        """The unit a data output belongs to, for a producer that finishes a unit's output after later units arrived; output of a unit that already succeeded is then published as it arrives. None keeps the unit the pipeline stamps, the latest input it accepted, and drops output of a unit that already succeeded."""
         return None
 
     def reset_unit_outputs(self) -> None:

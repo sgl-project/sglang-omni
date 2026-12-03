@@ -1,6 +1,7 @@
 // Voice page for a /v1/realtime session (native full duplex or turn based), proxied by playground/realtime/app.py.
-import { DuplexSession } from "./session.js";
+import { DuplexSession, registerPluginRenderer } from "./session.js";
 import { Camera } from "./camera.js";
+import { JPEG_FRAME, VideoFrameView, jpegFrameRenderer } from "./video_frame.js";
 import { Orb } from "./orb.js";
 import { Settings } from "./settings.js";
 
@@ -71,9 +72,8 @@ let lastSpokeAt = 0;
 let lastModelLoudAt = -Infinity;
 let lastMicLoudAt = -Infinity;
 let warnTimer = null;
-// Generated frames are shown at outputOffsetMs + their output time; the first waits out the audio's jitter buffer.
-let outputOffsetMs = null;
-const videoTimers = new Set();
+const videoView = new VideoFrameView(ui.agentVideo, { now: () => performance.now() });
+registerPluginRenderer(JPEG_FRAME, jpegFrameRenderer(videoView));
 // The camera is offered only when the server declares image input in
 // session.updated; window.DEMO_CAMERA = false hides it even then.
 const OFFER_CAMERA = window.DEMO_CAMERA !== false;
@@ -143,7 +143,6 @@ function setButtons() {
   ui.cameraOn.hidden = !camera.active;
   ui.cameraOff.hidden = camera.active;
   ui.selfView.hidden = !camera.active;
-  ui.orb.hidden = !ui.agentVideo.hidden;
   settings.lock(call);
 }
 
@@ -207,6 +206,8 @@ function render(now) {
   const state = mood(micLevel, modelLevel, now);
   if (state.mood === "speaking") lastSpokeAt = now;
   orb.frame(now, state.level, state.mood);
+  videoView.draw();
+  ui.orb.hidden = !ui.agentVideo.hidden;
   if (ui.statusLine.textContent !== state.line) ui.statusLine.textContent = state.line;
   ui.caption.dataset.fade = String(!(session && session.responseOpen) && now - lastSpokeAt > CAPTION_FADE_MS);
   requestAnimationFrame(render);
@@ -316,25 +317,8 @@ async function startCamera() {
   }
 }
 
-function showVideo(src, tStartMs) {
-  const now = performance.now();
-  // A frame that arrives after its time moves the clock instead of being skipped, as the audio's buffer does after an underrun.
-  if (outputOffsetMs === null || outputOffsetMs + tStartMs < now) outputOffsetMs = now + JITTER_MS - tStartMs;
-  const timer = setTimeout(() => {
-    videoTimers.delete(timer);
-    ui.agentVideo.src = src;
-    if (ui.agentVideo.hidden) {
-      ui.agentVideo.hidden = false;
-      setButtons();
-    }
-  }, outputOffsetMs + tStartMs - now);
-  videoTimers.add(timer);
-}
-
 function clearVideo() {
-  videoTimers.forEach((timer) => clearTimeout(timer));
-  videoTimers.clear();
-  outputOffsetMs = null;
+  videoView.reset();
   ui.agentVideo.hidden = true;
 }
 
@@ -461,9 +445,6 @@ function sessionListeners(activeSession) {
       renderTranscript();
     },
     text: renderTranscript,
-    video: ({ src, tStartMs }) => {
-      if (session === activeSession && tStartMs !== null) showVideo(src, tStartMs);
-    },
     unit: (unit) => {
       // The model stopped talking (a unit without audio): what is still queued was
       // generated before that decision, keep at most one unit of it.

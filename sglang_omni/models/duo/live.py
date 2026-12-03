@@ -40,7 +40,7 @@ logger = logging.getLogger(__name__)
 
 VIDEO = "video"
 AUDIO = "audio"
-JPEG = "jpeg"
+JPEG_FRAME = "jpeg_frame"
 PCM16 = "pcm16"
 RESET_REALIZATION_KV = "reset_realization_kv"
 PCM16_BYTES_PER_SAMPLE = 2
@@ -356,7 +356,7 @@ class LiveDuoSessionHooks(SessionHooks):
                     FRAME_MS,
                     block,
                     frame,
-                    format=JPEG,
+                    format=JPEG_FRAME,
                 )
             )
         session.emit(TimedChunk(AUDIO, start_ms, BLOCK_MS, block, pcm, PCM16))

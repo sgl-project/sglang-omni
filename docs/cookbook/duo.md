@@ -43,7 +43,7 @@ Check readiness in another terminal:
 curl -fS http://localhost:8000/v1/realtime/capabilities
 ```
 
-The server is ready when the response contains `"native_full_duplex":true`, `"native_unit_ms":708` and `"output_modalities":["audio","video"]`.
+The server is ready when the response contains `"native_full_duplex":true`, `"native_unit_ms":708` and the `jpeg_frame` port under `plugin_output_ports`.
 
 ## Talk to Duo
 

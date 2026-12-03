@@ -19,7 +19,7 @@ from sglang_omni.models.duo.config import (
     DuoPipelineConfig,
     EntryClass,
 )
-from sglang_omni.models.duo.live import AUDIO, RESET_REALIZATION_KV, VIDEO
+from sglang_omni.models.duo.live import AUDIO, JPEG_FRAME, RESET_REALIZATION_KV, VIDEO
 from sglang_omni.models.duo.realtime import (
     DuoAdapter,
     DuoOutputConverter,
@@ -36,10 +36,9 @@ from sglang_omni.serve.realtime.negotiation import SessionNegotiation
 from sglang_omni.serve.realtime.output import (
     AudioDelta,
     AudioFinished,
+    PluginChunk,
     ResponseFinished,
     ResponseStarted,
-    VideoDelta,
-    VideoFinished,
 )
 from sglang_omni.serve.realtime.schema import SessionConfiguration
 from sglang_omni.serve.realtime.types import ProtocolError
@@ -115,7 +114,17 @@ def session(**model_options: object) -> SessionConfiguration:
 def output(
     modality: str, payload: bytes, t_start_ms: float, *, eos: bool = False
 ) -> OutputChunk:
-    return OutputChunk(IDENTITY, 0, 0, modality, t_start_ms, FRAME_MS, payload, eos=eos)
+    return OutputChunk(
+        IDENTITY,
+        0,
+        0,
+        modality,
+        t_start_ms,
+        FRAME_MS,
+        payload,
+        JPEG_FRAME if modality == VIDEO else None,
+        eos,
+    )
 
 
 def test_config_resolves_and_places_the_release_profile() -> None:
@@ -147,7 +156,7 @@ def test_asr_service_follows_its_model_and_the_port() -> None:
     assert [service.port for service in rebuilt.services] == [19001]
 
 
-def test_deployment_grants_seventeen_frame_units_and_audio_video_output() -> None:
+def test_deployment_grants_seventeen_frame_units_audio_and_a_jpeg_frame_port() -> None:
     deployment = create_realtime_deployment(Client(FakeSessionClient()), CONFIG)
     capabilities = deployment.capabilities
     granted = capabilities.to_granted_capabilities()
@@ -155,8 +164,14 @@ def test_deployment_grants_seventeen_frame_units_and_audio_video_output() -> Non
     assert granted["native_unit_ms"] == 708
     assert granted["native_unit_samples"] == {"numerator": 34000, "denominator": 3}
     assert granted["output_audio_format"]["channels"] == 2
-    assert granted["output_modalities"] == ["audio", "video"]
-    assert granted["output_video_format"] == {"type": "image/jpeg"}
+    assert granted["output_modalities"] == ["audio"]
+    assert granted["plugin_output_ports"] == [
+        {
+            "modality": "video",
+            "format": "jpeg_frame",
+            "params": {"fps": 24, "width": WIDTH, "height": HEIGHT},
+        }
+    ]
     assert granted["input_image_format"]["max_frames_per_unit"] == FRAMES_PER_BLOCK
     assert granted["hot_model_options"] == ["kv_reset_generation"]
     assert capabilities.unit_start_sample(3) == 34000
@@ -166,7 +181,7 @@ def test_deployment_grants_seventeen_frame_units_and_audio_video_output() -> Non
         model="duo", capabilities=capabilities, limits=deployment.limits
     )
     config, _ = negotiation.negotiate({}, "CREATED", {})
-    assert config["output_modalities"] == ["audio", "video"]
+    assert config["output_modalities"] == ["audio"]
 
 
 def test_session_request_carries_description_reference_and_seed() -> None:
@@ -224,13 +239,13 @@ def test_media_of_a_succeeded_block_is_published_while_later_units_run() -> None
         adapter.is_closing = True
         # Note (Junnan Li): Block 1's frame arrives stamped with input 2, the latest input the pipeline accepted.
         coordinator.outputs.put_nowait(
-            OutputChunk(IDENTITY, 0, 2, VIDEO, BLOCK_MS, FRAME_MS, b"frame")
+            OutputChunk(IDENTITY, 0, 2, VIDEO, BLOCK_MS, FRAME_MS, b"frame", JPEG_FRAME)
         )
         coordinator.outputs.put_nowait(None)
         await adapter.read_session_outputs()
 
     asyncio.run(read())
-    assert [type(event) for event, _ in published] == [ResponseStarted, VideoDelta]
+    assert [type(event) for event, _ in published] == [ResponseStarted, PluginChunk]
     assert all(unit is None for _, unit in published)
 
 
@@ -285,10 +300,9 @@ def test_a_session_is_one_response_of_timed_frames_and_audio() -> None:
     response_id, item_id = "session-o1", "session-o1-message"
     assert events == [
         ResponseStarted(response_id),
-        VideoDelta(response_id, item_id, b"frame", "image/jpeg", BLOCK_MS, FRAME_MS),
+        PluginChunk(response_id, VIDEO, JPEG_FRAME, BLOCK_MS, FRAME_MS, b"frame"),
         AudioDelta(response_id, item_id, b"\0\0\0\0", BLOCK_MS, FRAME_MS),
         AudioDelta(response_id, item_id, b"\1\0\1\0", 2 * BLOCK_MS, FRAME_MS),
-        VideoFinished(response_id, item_id),
         AudioFinished(response_id, item_id),
         ResponseFinished(
             response_id,
@@ -297,7 +311,6 @@ def test_a_session_is_one_response_of_timed_frames_and_audio() -> None:
             True,
             "completed",
             "input_audio_ended",
-            has_video=True,
         ),
     ]
 

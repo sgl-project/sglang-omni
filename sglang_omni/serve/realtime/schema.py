@@ -30,7 +30,6 @@ MAX_EVENT_ID_LENGTH = 256
 Interaction = Literal["native", "turn_based"]
 TailPolicy = Literal["flush", "pad", "reject"]
 PartialStyle = Literal["append_only", "revising"]
-VideoFrameFormat = Literal["image/jpeg", "image/png"]
 
 
 class AudioFormat(TypedDict):
@@ -55,10 +54,6 @@ class ImageFormat(TypedDict):
 class UnitSamples(TypedDict):
     numerator: int
     denominator: int
-
-
-class VideoFormat(TypedDict):
-    type: VideoFrameFormat
 
 
 class TurnDetectionConfig(TypedDict, total=False):
@@ -185,7 +180,6 @@ class GrantedCapabilities(TypedDict, total=False):
     input_image_format: ImageFormat
     input_audio_format: AudioFormat
     output_audio_format: AudioFormat
-    output_video_format: VideoFormat
     native_unit_ms: int
     native_unit_samples: UnitSamples
     first_unit_ms: int

@@ -4,7 +4,6 @@ from dataclasses import dataclass
 from typing import Literal
 
 from sglang_omni.proto.session import ChunkPayload, OutputChunk
-from sglang_omni.serve.realtime.schema import VideoFrameFormat
 
 ResponseStatus = Literal["completed", "cancelled", "failed", "incomplete"]
 
@@ -41,22 +40,6 @@ class AudioDelta(ResponseEvent):
 
 
 @dataclass(frozen=True)
-class VideoDelta(ResponseEvent):
-    """One encoded frame, shown from t_start_ms on the clock of the response's audio."""
-
-    item_id: str
-    frame: bytes
-    format: VideoFrameFormat
-    t_start_ms: float
-    duration_ms: float
-
-
-@dataclass(frozen=True)
-class VideoFinished(ResponseEvent):
-    item_id: str
-
-
-@dataclass(frozen=True)
 class ResponseProgress(ResponseEvent):
     """The reply text's first text_end characters have audio, ending audio_ms after the reply's first sample."""
 
@@ -86,7 +69,6 @@ class ResponseFinished(ResponseEvent):
     status: ResponseStatus
     reason: str
     usage: dict[str, int | float | None] | None = None
-    has_video: bool = False
 
 
 @dataclass(frozen=True)
@@ -150,8 +132,6 @@ OutputEvent = (
     | ResponseProgress
     | ResponseHeard
     | AudioFinished
-    | VideoDelta
-    | VideoFinished
     | ResponseFinished
     | TurnFailure
     | SpeechStarted

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Serves Duo over /v1/realtime: 17 camera frames and their audio in per unit, generated video frames and stereo audio out."""
+"""Serves Duo over /v1/realtime: 17 camera frames and their audio in per unit, stereo audio and jpeg_frame video out."""
 
 from __future__ import annotations
 
@@ -21,14 +21,22 @@ from sglang_omni.models.duo.block_spec import (
     BLOCK_OUTPUT_SAMPLES,
     FRAME_MS,
     FRAMES_PER_BLOCK,
+    FRAMES_PER_SECOND,
     INPUT_SAMPLE_RATE_HZ,
     OUTPUT_AUDIO_CHANNELS,
     OUTPUT_SAMPLE_RATE_HZ,
 )
 from sglang_omni.models.duo.config import DUO_STAGE, DuoPipelineConfig
-from sglang_omni.models.duo.live import AUDIO, RESET_REALIZATION_KV, VIDEO, Description
+from sglang_omni.models.duo.live import (
+    AUDIO,
+    JPEG_FRAME,
+    RESET_REALIZATION_KV,
+    VIDEO,
+    Description,
+)
 from sglang_omni.proto.request import OmniRequest
 from sglang_omni.proto.session import OutputChunk, SessionLimits, TimedChunk
+from sglang_omni.proto.streams import PluginPort
 from sglang_omni.serve.realtime.adapters import CoordinatorAdapter
 from sglang_omni.serve.realtime.control import Closed, Drained, Failure
 from sglang_omni.serve.realtime.manager import (
@@ -39,10 +47,9 @@ from sglang_omni.serve.realtime.output import (
     AudioDelta,
     AudioFinished,
     OutputEvent,
+    PluginChunk,
     ResponseFinished,
     ResponseStarted,
-    VideoDelta,
-    VideoFinished,
 )
 from sglang_omni.serve.realtime.runtime import SessionRuntime
 from sglang_omni.serve.realtime.schema import SessionConfiguration
@@ -161,16 +168,7 @@ class DuoOutputConverter:
             pass
         item_id = self.response_id + "-message"
         if output.modality == VIDEO:
-            events.append(
-                VideoDelta(
-                    self.response_id,
-                    item_id,
-                    output.payload,
-                    "image/jpeg",
-                    output.t_start_ms,
-                    output.duration_ms,
-                )
-            )
+            events.append(PluginChunk.from_output(output, self.response_id))
         elif output.modality == AUDIO and output.payload:
             events.append(
                 AudioDelta(
@@ -187,7 +185,6 @@ class DuoOutputConverter:
             # Note (Junnan Li): The pipeline joins the last block's audio with the end marker that follows it, so the end marker can carry audio.
             events.extend(
                 [
-                    VideoFinished(self.response_id, item_id),
                     AudioFinished(self.response_id, item_id),
                     ResponseFinished(
                         self.response_id,
@@ -196,7 +193,6 @@ class DuoOutputConverter:
                         True,
                         "completed",
                         "input_audio_ended",
-                        has_video=True,
                     ),
                 ]
             )
@@ -272,8 +268,7 @@ def create_realtime_deployment(
             input_sample_rate_hz=INPUT_SAMPLE_RATE_HZ,
             output_sample_rate_hz=OUTPUT_SAMPLE_RATE_HZ,
             output_audio_channels=OUTPUT_AUDIO_CHANNELS,
-            output_modalities=("audio", "video"),
-            max_granted_modalities=2,
+            output_modalities=("audio",),
             input_modalities=("audio", "image"),
             max_image_bytes=MAX_FRAME_BYTES,
             image_frames_per_unit=(FRAMES_PER_BLOCK,),
@@ -283,6 +278,17 @@ def create_realtime_deployment(
             sampling_parameters=("seed",),
             model_options=tuple(ModelOptions.model_fields),
             hot_model_options=("kv_reset_generation",),
+            plugin_output_ports=(
+                PluginPort(
+                    VIDEO,
+                    JPEG_FRAME,
+                    {
+                        "fps": FRAMES_PER_SECOND,
+                        "width": factory.width,
+                        "height": factory.height,
+                    },
+                ),
+            ),
         ),
         adapter_factory=lambda: DuoAdapter(
             client, session_limits, width=factory.width, height=factory.height

@@ -30,14 +30,13 @@ from sglang_omni.serve.realtime.schema import (
     PartialStyle,
     SessionConfiguration,
     TailPolicy,
-    VideoFrameFormat,
 )
 
 DEFAULT_SAMPLE_RATE_HZ = 16000
 PCM16_BYTES_PER_SAMPLE = 2
 MS_PER_SECOND = 1000
 MAX_BUFFERED_INPUT_S = 60
-SUPPORTED_OUTPUT_MODALITIES = frozenset({"text", "audio", "video"})
+SUPPORTED_OUTPUT_MODALITIES = frozenset({"text", "audio"})
 
 
 class ProtocolError(ValueError):
@@ -135,7 +134,6 @@ class Capabilities:
     # note (Junnan Li): Frame cap per unit, indexed by the session's max_slice_nums minus one.
     image_frames_per_unit: tuple[int, ...] = (1,)
     default_max_slice_nums: int = 1
-    output_video_format: VideoFrameFormat = "image/jpeg"
     # Note (Junnan Li): Keys of sglang.model_options the deployment's model defines; the adapter owns their values. The hot ones may change while the session is OPEN.
     model_options: tuple[str, ...] = ()
     hot_model_options: tuple[str, ...] = ()
@@ -274,10 +272,6 @@ class Capabilities:
 
         if self.voices:
             granted["voices"] = list(self.voices)
-        else:
-            pass
-        if "video" in self.output_modalities:
-            granted["output_video_format"] = dict(type=self.output_video_format)
         else:
             pass
         if self.plugin_output_ports:

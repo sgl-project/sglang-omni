@@ -4,6 +4,8 @@ import test from "node:test";
 import vm from "node:vm";
 
 import { DuplexSession, registerPluginRenderer } from "./session.js";
+// The jpeg_frame renderer is the cascade page's module, served under this page's path by playground/realtime/app.py.
+import { JPEG_FRAME, VideoFrameView, jpegFrameRenderer } from "../../../cascade/frontend/orb/video_frame.js";
 
 const appSource = readFileSync(new URL("./app.js", import.meta.url), "utf8").replace(/^import .+;$/gm, "");
 const workletSource = readFileSync(new URL("./worklet.js", import.meta.url), "utf8");
@@ -17,6 +19,10 @@ function createApp({ actualSampleRate, loadModule = async () => {}, sessionOptio
   let microphoneRequests = 0;
   const context = vm.createContext({
     DuplexSession,
+    registerPluginRenderer,
+    JPEG_FRAME,
+    VideoFrameView,
+    jpegFrameRenderer,
     window: { DEMO_WS_URL: "ws://localhost/v1/realtime", addEventListener() {} },
     location: { search: "" },
     URLSearchParams,
@@ -525,17 +531,19 @@ test("a stop's mute does not carry into the next session", async () => {
   assert.notEqual(app.run("mood(0, 0, performance.now()).line"), "Muted until you speak");
 });
 
-test("a video deployment gets every frame of a unit before the audio that completes it, and its frames are shown", async () => {
+const JPEG_FRAME_PORT = { modality: "video", format: "jpeg_frame", params: { fps: 24, width: 576, height: 768 } };
+
+test("a video deployment gets every frame of a unit before the audio that completes it", async () => {
   const sent = [];
-  const shown = [];
-  const session = new DuplexSession({ transport: (event) => sent.push(event), now: () => 0, listeners: { video: (frame) => shown.push(frame) } });
+  const session = new DuplexSession({ transport: (event) => sent.push(event), now: () => 0 });
   const unitSamples = { numerator: 34000, denominator: 3 };
   await session.handle({ type: "session.created", session: { id: "duo" } });
   await session.handle({ type: "session.updated", session: { sglang: { granted: {
     interaction: "native",
     input_audio_format: { type: "audio/pcm", rate: 16000 },
     input_modalities: ["audio", "image"],
-    output_modalities: ["audio", "video"],
+    output_modalities: ["audio"],
+    plugin_output_ports: [JPEG_FRAME_PORT],
     native_unit_ms: 708,
     native_unit_samples: unitSamples,
     input_image_format: { types: ["image/jpeg"], max_bytes: 524288, max_frames_per_unit: 17, max_slice_nums: 1 },
@@ -563,7 +571,24 @@ test("a video deployment gets every frame of a unit before the audio that comple
     }
   }
   assert.ok(frames >= 3 * 17 && audioSamples >= 3 * 11333);
+});
 
-  await session.handle({ type: "sglang.response.video.delta", delta: "AA==", format: "image/jpeg", sglang: { media_time: { t_start_ms: 1000 / 24, duration_ms: 1000 / 24 } } });
-  assert.deepEqual(shown, [{ src: "data:image/jpeg;base64,AA==", tStartMs: 1000 / 24 }]);
+test("jpeg_frame chunks are drawn on their own clock and a new session starts without the old frames", async () => {
+  const app = createApp();
+  await app.connect();
+  const socket = app.sockets.at(-1);
+  socket.open();
+  socket.receive({ type: "session.updated", session: { sglang: { granted: { interaction: "native", native_unit_ms: 708, input_audio_format: { rate: 16000 }, output_audio_format: { rate: 32000, channels: 2 }, plugin_output_ports: [JPEG_FRAME_PORT] } } } });
+  const frame = (name, tStartMs) => ({ type: "sglang.output_chunk", response_id: "duo-o1", modality: "video", format: "jpeg_frame", t_start_ms: tStartMs, duration_ms: 1000 / 24, payload_b64: Buffer.from(name).toString("base64") });
+  socket.receive(frame("first", 0));
+  socket.receive(frame("second", 1000 / 24));
+  await app.settled();
+  assert.equal(Buffer.from(app.run("videoView.due()")).toString(), "first");
+  assert.equal(app.run("videoView.due()"), null);
+  app.advance(1000 / 24);
+  assert.equal(Buffer.from(app.run("videoView.due()")).toString(), "second");
+  socket.receive(frame("late", 2000 / 24));
+  await socket.close();
+  app.advance(1000);
+  assert.equal(app.run("videoView.due()"), null);
 });

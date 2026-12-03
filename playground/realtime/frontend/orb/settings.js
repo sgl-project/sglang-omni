@@ -243,10 +243,9 @@ export class Settings {
     const image = this.capabilities && this.capabilities.input_image_format;
     if (image && this.state.sliceNums) extension.max_slice_nums = Math.min(parseInt(this.state.sliceNums, 10), image.max_slice_nums || 1);
     const textOnly = this.offersTextOnly && this.state.output === "text" && this.capabilities && (this.capabilities.output_modalities || []).includes("text");
-    const outputs = (this.capabilities && this.capabilities.output_modalities) || [];
     return {
       instructions: this.editableInstructions ? (this.state.prompt || "").trim() : "",
-      outputModalities: textOnly ? ["text"] : outputs.includes("video") ? ["audio", "video"] : ["audio"],
+      outputModalities: textOnly ? ["text"] : ["audio"],
       extension,
       turnDetection: this.turnDetection(),
     };

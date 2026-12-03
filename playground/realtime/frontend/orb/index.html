@@ -85,7 +85,7 @@
       color: var(--warning); font-size: .86rem; line-height: 1.45; text-align: center; z-index: 3;
     }
 
-    .agent-video { width: min(80vw, 46dvh, 420px); aspect-ratio: 3 / 4; object-fit: contain; border-radius: 18px; background: #000; box-shadow: var(--shadow); }
+    .agent-video { width: min(80vw, 46dvh, 420px); aspect-ratio: 3 / 4; border-radius: 18px; background: #000; box-shadow: var(--shadow); }
     .agent-video[hidden], .orb[hidden] { display: none; }
 
     /* Camera self view */
@@ -183,7 +183,7 @@
       <video id="cameraPreview" muted playsinline autoplay aria-label="Camera preview"></video>
       <span id="frameCount"></span>
     </div>
-    <img id="agentVideo" class="agent-video" alt="Generated video" hidden>
+    <canvas id="agentVideo" class="agent-video" aria-label="Generated video" hidden></canvas>
     <button id="orb" class="orb" type="button" aria-label="Start conversation">
       <canvas id="orbCanvas" aria-hidden="true"></canvas>
     </button>

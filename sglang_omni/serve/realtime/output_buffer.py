@@ -20,8 +20,6 @@ from sglang_omni.serve.realtime.output import (
     ResponseStatus,
     TextDelta,
     TextFinished,
-    VideoDelta,
-    VideoFinished,
 )
 from sglang_omni.serve.realtime.types import (
     PCM16_BYTES_PER_SAMPLE,
@@ -41,8 +39,6 @@ def envelope_size_bytes(envelope: Envelope) -> int:
     event = envelope.event
     if isinstance(event, AudioDelta):
         return math.ceil(len(event.pcm) / 3) * 4 + ENVELOPE_BYTES
-    elif isinstance(event, VideoDelta):
-        return math.ceil(len(event.frame) / 3) * 4 + ENVELOPE_BYTES
     elif isinstance(
         event, (TextDelta, TextFinished, ResponseFinished, InputTranscription)
     ):
@@ -67,8 +63,6 @@ class ResponseState:
     is_text_done_sent: bool = False
     is_audio_done_sent: bool = False
     is_audio_visible: bool = False
-    is_video_done_sent: bool = False
-    is_video_visible: bool = False
 
 
 class OutputBuffer:
@@ -124,22 +118,8 @@ class OutputBuffer:
             and "audio" not in modalities
         ):
             return
-        elif (
-            isinstance(event, (VideoDelta, VideoFinished)) and "video" not in modalities
-        ):
-            return
-        elif isinstance(event, (TextDelta, TextFinished)) and modalities == ("video",):
-            return
         elif isinstance(event, ResponseFinished) and "audio" not in modalities:
             event = replace(event, has_audio=False)
-        else:
-            pass
-        if (
-            isinstance(event, ResponseFinished)
-            and event.has_video
-            and "video" not in modalities
-        ):
-            event = replace(event, has_video=False)
         else:
             pass
         if isinstance(event, ResponseStarted):
@@ -152,8 +132,6 @@ class OutputBuffer:
                 AudioDelta,
                 ResponseProgress,
                 AudioFinished,
-                VideoDelta,
-                VideoFinished,
                 ResponseFinished,
             ),
         ):
@@ -190,9 +168,7 @@ class OutputBuffer:
                         (envelope, size_bytes)
                         for envelope, size_bytes in self.queued_envelopes
                         if not (
-                            isinstance(
-                                envelope.event, (AudioDelta, VideoDelta, PluginChunk)
-                            )
+                            isinstance(envelope.event, (AudioDelta, PluginChunk))
                             and envelope.event.response_id == event.response_id
                         )
                     )
@@ -241,7 +217,6 @@ class OutputBuffer:
             if (
                 not response_state.is_text_done_sent
                 and response_state.output_modalities
-                and response_state.output_modalities != ("video",)
             ):
                 closing_events.append(
                     TextFinished(response_id, item_id, response_state.text)
@@ -255,13 +230,6 @@ class OutputBuffer:
                 closing_events.append(AudioFinished(response_id, item_id))
             else:
                 pass
-            if (
-                response_state.is_video_visible
-                and not response_state.is_video_done_sent
-            ):
-                closing_events.append(VideoFinished(response_id, item_id))
-            else:
-                pass
             closing_events.append(
                 ResponseFinished(
                     response_id,
@@ -270,7 +238,6 @@ class OutputBuffer:
                     response_state.is_audio_visible,
                     status,
                     reason,
-                    has_video=response_state.is_video_visible,
                 )
             )
             for closing_event in closing_events:
@@ -294,10 +261,6 @@ class OutputBuffer:
             self.responses[event.response_id].is_audio_done_sent = True
         elif isinstance(event, AudioDelta):
             self.responses[event.response_id].is_audio_visible = True
-        elif isinstance(event, VideoFinished):
-            self.responses[event.response_id].is_video_done_sent = True
-        elif isinstance(event, VideoDelta):
-            self.responses[event.response_id].is_video_visible = True
         else:
             pass
 
@@ -319,8 +282,7 @@ class OutputBuffer:
             or (
                 envelope.is_control
                 and isinstance(
-                    envelope.event,
-                    (TextFinished, AudioFinished, VideoFinished, ResponseFinished),
+                    envelope.event, (TextFinished, AudioFinished, ResponseFinished)
                 )
             )
         )

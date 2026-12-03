@@ -400,7 +400,7 @@ export class DuplexSession {
           const format = { ...IMAGE_DEFAULTS, ...(this.granted[IMAGE.FORMAT_FIELD] || {}) };
           const types = Array.isArray(format.types) && format.types.length ? format.types : IMAGE_DEFAULTS.types;
           // A deployment that answers with video watches the camera at its own frame rate, every frame a unit takes.
-          const framesPerUnit = (this.granted.output_modalities || []).includes("video") ? format.max_frames_per_unit : null;
+          const framesPerUnit = (this.granted.plugin_output_ports || []).some((port) => port.modality === "video") ? format.max_frames_per_unit : null;
           this.image = { format: types[0], maxBytes: format.max_bytes, maxShortSide: IMAGE_DEFAULTS.max_short_side, framesPerUnit };
         } else {
           this.image = null;
@@ -445,11 +445,6 @@ export class DuplexSession {
         const unitId = extension.unit_id || "unknown";
         this.unitAudio.set(unitId, (this.unitAudio.get(unitId) || 0) + bytes.byteLength / 2);
         this.emit("audio", { bytes, responseId: event.response_id || this.responseId });
-        break;
-      }
-      case "sglang.response.video.delta": {
-        const media = extension.media_time || {};
-        this.emit("video", { src: `data:${event.format || "image/jpeg"};base64,${event.delta || ""}`, tStartMs: media.t_start_ms ?? null });
         break;
       }
       case "response.output_text.delta":
