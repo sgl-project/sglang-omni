@@ -54,7 +54,7 @@ Per step, for each group with `k = beam_width` rows (one row at the leader's pre
 
 Selection is a fixed-shape tensor function with no host sync, like sglang's `joint_select`; the group state machine commits on the host after the step's D2H, where early stopping is decided.
 
-Repetition penalty: with `repetition_penalty` other than 1, step 1's log-probs are penalized as TensorRT-LLM's beam search (its penalty layer turns the logits into log-probs first when `beam_width > 1`) and HF's `RepetitionPenaltyLogitsProcessor` in beam search do: a token already in the row's sequence, decoder prompt included, has its log-prob multiplied by the penalty, and the row is not renormalized. Each row's set of tokens is a device bool mask, gathered by parent index on every step like the timestamp state.
+Repetition penalty: with `repetition_penalty` other than 1, step 1's log-probs are penalized as TensorRT-LLM's beam search (its penalty layer turns the logits into log-probs first when `beam_width > 1`) and HF's `RepetitionPenaltyLogitsProcessor` in beam search do: a token already in the row's sequence, decoder prompt included, has its log-prob multiplied by the penalty, and the row is not renormalized. The penalty comes before the suppress and timestamp rules, the order in which HF runs its processors, so the rule that forces a timestamp compares penalized scores. Each row's set of tokens is a device bool mask, gathered by parent index on every step like the timestamp state.
 
 Omni's greedy path does not apply `begin_suppress_tokens` today, while HF and openai-whisper do. The beam path applies it for parity; fixing greedy is a separate change.
 

@@ -340,6 +340,65 @@ def test_masked_candidates_never_become_hypotheses(max_new_tokens: int) -> None:
         ), seed
 
 
+@pytest.mark.parametrize("repetition_penalty", [1.3, 2.0])
+def test_timestamp_rules_see_the_penalized_scores(repetition_penalty: float) -> None:
+    """With timestamps and a repetition penalty the N-best equals Hugging Face generate's, which penalizes the log-probs before the suppress and timestamp rules run, so the rule that forces a timestamp compares penalized scores."""
+    config = SimpleNamespace(
+        eos_token_id=EOS_TOKEN_ID,
+        bos_token_id=0,
+        no_timestamps_token_id=NO_TIMESTAMPS_TOKEN_ID,
+        max_initial_timestamp_index=None,
+    )
+    for seed, beam_width, max_new_tokens in itertools.product(range(6), (2, 4), (5, 9)):
+        model = make_model(seed)
+        rules = WhisperBeamLogitRules(
+            suppress_token_ids=[],
+            begin_suppress_token_ids=[EOS_TOKEN_ID],
+            timestamp_params={
+                "segment_timestamps": True,
+                "timestamp_begin_id": TIMESTAMP_BEGIN_ID,
+                "no_timestamps_token_id": NO_TIMESTAMPS_TOKEN_ID,
+                "eos_token_id": EOS_TOKEN_ID,
+                "max_initial_timestamp_index": None,
+                "__req__": SimpleNamespace(output_ids=[]),
+            },
+        )
+        _, results = run_beam_search(
+            model,
+            beam_width=beam_width,
+            max_new_tokens=max_new_tokens,
+            logit_rules=rules,
+            repetition_penalty=repetition_penalty,
+        )
+        expected = [
+            (tokens, score)
+            for tokens, score in hugging_face_n_best(
+                model,
+                beam_width=beam_width,
+                max_new_tokens=max_new_tokens,
+                logits_processor=LogitsProcessorList(
+                    [
+                        SuppressTokensAtBeginLogitsProcessor(
+                            [EOS_TOKEN_ID], begin_index=len(PROMPT)
+                        ),
+                        WhisperTimeStampLogitsProcessor(
+                            config, begin_index=len(PROMPT)
+                        ),
+                    ]
+                ),
+                repetition_penalty=repetition_penalty,
+            )
+            if score > HUGGING_FACE_UNREACHED_SCORE
+        ]
+        case = f"seed={seed} beam_width={beam_width} max_new_tokens={max_new_tokens}"
+        assert [result.tokens for result in results] == [
+            tokens for tokens, _ in expected
+        ], case
+        assert [result.beam_score for result in results] == pytest.approx(
+            [score for _, score in expected], abs=1e-5
+        ), case
+
+
 def test_diversity_rate_ranks_by_parent_beam_index_and_returns_raw_logprobs() -> None:
     """Diversity ranks a candidate by its parent beam's index; a bonus by rank within the parent picked other survivors. The cumulative log-probs stay raw."""
     candidate_logprobs = torch.tensor(

@@ -575,19 +575,21 @@ class OmniBeamCoordinator(BeamCoordinator):
     def candidate_logprobs(
         group: OmniBeamGroup, logits: torch.Tensor
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Each frontier row's top 2 * beam_width tokens by log_softmax(logits), after the group's masks and repetition penalty; like Hugging Face and TensorRT-LLM's beam search, neither renormalizes."""
+        """Each frontier row's top 2 * beam_width tokens by log_softmax(logits), after the group's repetition penalty and masks; like Hugging Face and TensorRT-LLM's beam search, neither renormalizes."""
         scores = logits.to(torch.float32, copy=True)
         log_normalizers = torch.logsumexp(scores, dim=-1, keepdim=True)
+        if group.repetition_penalty is not None:
+            # note (zhumengzhiren): Hugging Face penalizes the log-probs before the suppress and timestamp rules, so the rule that forces a timestamp compares penalized scores.
+            scores -= log_normalizers
+            log_normalizers.zero_()
+            group.repetition_penalty.apply(scores)
+        else:
+            pass
         if group.logit_rules is not None:
             group.logit_rules.mask_scores(scores, group.num_generated)
         else:
             pass
-        logprobs = scores - log_normalizers
-        if group.repetition_penalty is not None:
-            group.repetition_penalty.apply(logprobs)
-        else:
-            pass
-        candidates = logprobs.topk(group.num_candidates, dim=-1)
+        candidates = (scores - log_normalizers).topk(group.num_candidates, dim=-1)
         return candidates.values, candidates.indices
 
     def select_group_step(
