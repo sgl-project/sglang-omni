@@ -14,7 +14,7 @@ from torch import nn
 
 from sglang_omni.model_runner.prefill_inputs import get_omni_prefill_inputs
 from sglang_omni.models.ming3_tts import stages
-from sglang_omni.models.ming3_tts.acoustic import FLOW_STEPS, AcousticInputs
+from sglang_omni.models.ming3_tts.acoustic import FLOW_STEPS, AcousticInputs, normalize
 from sglang_omni.models.ming3_tts.kernels import cfg_solver_step
 from sglang_omni.models.ming3_tts.model_runner import (
     LaunchedAcousticStep,
@@ -31,6 +31,7 @@ from sglang_omni.models.ming3_tts.stages import read_reference_audio
 from sglang_omni.models.ming3_tts.vocoder import DecoderGraphs
 from sglang_omni.modules.ming_audio.flow.cfm import get_epss_timesteps
 from sglang_omni.modules.ming_audio.flow.flow_loss import FlowLoss
+from sglang_omni.modules.ming_audio.flow.modules import RMSNorm
 from sglang_omni.modules.ming_audio.vae.configuration_audio_vae import AudioVAEconfig
 from sglang_omni.modules.ming_audio.vae.modeling_audio_vae import AudioVAE
 from sglang_omni.platforms import current_platform
@@ -249,6 +250,31 @@ def test_fused_flow_head_tracks_the_module_forward() -> None:
         .mean()
     )
     assert feedback_error < 0.05 * reference.feedback_embeddings.float().abs().mean()
+
+
+@pytest.mark.accelerator
+def test_fused_norm_matches_the_module_norm_and_keeps_its_input() -> None:
+    require_cuda()
+    device = torch.device("cuda", torch.cuda.current_device())
+    width = FLOW_CONFIG["hidden_size"]
+    generator = torch.Generator(device=device).manual_seed(11)
+    norm = RMSNorm(width, eps=1e-6).to(device=device, dtype=torch.bfloat16)
+    signs = torch.randint(0, 2, (width,), device=device, generator=generator) * 2 - 1
+    exponents = torch.randint(-1, 2, (width,), device=device, generator=generator)
+    norm.weight.data.copy_(signs * torch.pow(2.0, exponents))
+    states = torch.randn(
+        (4, 3, width), device=device, dtype=torch.bfloat16, generator=generator
+    )
+    original = states.clone()
+
+    with torch.no_grad():
+        fused = normalize(norm, states)
+        reference = norm(states).float()
+
+    assert torch.equal(states, original)
+    _, exponent = torch.frexp(reference)
+    ulp = torch.ldexp(torch.ones_like(reference), exponent - 8)
+    assert ((fused.float() - reference).abs() <= ulp).all()
 
 
 def make_audio_vae(device: torch.device) -> AudioVAE:
