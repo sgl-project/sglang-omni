@@ -386,32 +386,6 @@ func TestEarlyCleanChainedAliasesAreNormalizedOnce(t *testing.T) {
 	}
 }
 
-func TestEarlyCleanLargeGlossary(t *testing.T) {
-	terms := make([]store.Term, 31)
-	for i := range terms {
-		terms[i] = store.Term{Term: fmt.Sprintf("Term%02d", i), Enabled: true}
-	}
-	first := strings.Repeat("一", 295) + "Term00"
-	full := first + strings.Repeat("二", 293) + "Term30"
-	model := &fakeLLM{text: "clean"}
-	r := newEarlyUnitRun(t, model, terms)
-	r.hearPiece(first)
-	output := r.cleanUpFirst(full)
-	if output.err != nil {
-		t.Fatal(output.err)
-	}
-	reqs := model.requests()
-	if len(reqs) != 2 {
-		t.Fatalf("%d requests, want the 2 whole-text requests", len(reqs))
-	}
-	for i, req := range reqs {
-		message := req.Messages[len(req.Messages)-1].Content
-		if req.InputChars != 600 || !strings.Contains(message, "- Term00") || !strings.Contains(message, "- Term30") {
-			t.Errorf("request %d lacks the whole-text length or glossary: InputChars %d, message %q", i+1, req.InputChars, message)
-		}
-	}
-}
-
 func TestEarlyCleanLeavesUnfinishedPartsForStop(t *testing.T) {
 	first := strings.Repeat("一", 301)
 	full := first + strings.Repeat("二", 299)

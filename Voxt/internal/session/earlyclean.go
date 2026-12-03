@@ -158,8 +158,8 @@ const earlyCleanAfter = 45 * time.Second
 // earlyPieces says whether stretches sooner are worth it: the head start
 // puts them before the live text, and a Final has less left to recognise.
 // The live session decodes every stretch with the dictionary it prefilled
-// once, so a dictionary of any size; a larger glossary only leaves their
-// clean-up to Stop (earlyClean.work).
+// once, so a dictionary of any size; with a larger glossary, each stretch's
+// request carries the terms its own text mentions (compose.Build).
 func (r *run) earlyPieces() bool {
 	return r.head.enabled.Load() && r.head.under == 0 && !r.settings.Audio.LiveResult
 }
@@ -253,12 +253,6 @@ func (e *earlyClean) work() {
 	r.m.mu.Unlock()
 	if client == nil {
 		return // no clean-up at all: the text goes on as recognised
-	}
-	// Later text can add terms to a large glossary, so only whole-text
-	// clean-up can give every part the same prompt.
-	if len(r.glossary()) > compose.GlossaryAllUpTo {
-		e.stop()
-		return
 	}
 	thinkOffUnder := r.thinkOffUnder(llmInfo.ID)
 	next := 0
