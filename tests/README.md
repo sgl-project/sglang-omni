@@ -21,6 +21,11 @@ tests/
     │   ├── test_fdb_*.py
     │   ├── test_dataset_regressions.py
     │   └── test_runtime_metrics.py
+    ├── ci/
+    │   ├── test_ci_stage_suggestion.py
+    │   ├── test_ensure_hf_models.py
+    │   ├── test_pr_description.py
+    │   └── test_pr_labeler.py
     ├── cli/
     │   └── test_sglang_backend.py
     ├── client/

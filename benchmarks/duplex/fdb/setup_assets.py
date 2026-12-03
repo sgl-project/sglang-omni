@@ -9,12 +9,13 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import zipfile
 from importlib.metadata import PackageNotFoundError, requires, version
 from pathlib import Path
 
 from huggingface_hub import hf_hub_download, model_info, snapshot_download
-from huggingface_hub.errors import GatedRepoError
+from huggingface_hub.errors import GatedRepoError, LocalEntryNotFoundError
 from packaging.requirements import Requirement
 
 from benchmarks.duplex.fdb.common import (
@@ -31,6 +32,11 @@ from benchmarks.duplex.fdb.common import (
 )
 from benchmarks.duplex.reference_core import V10_REFERENCE_FILES
 from benchmarks.duplex.run_artifacts import file_sha256
+from benchmarks.duplex.v10_dataset import (
+    ANNOTATION_FILES,
+    DECLARED_COUNTS,
+    SUBSET_TASKS,
+)
 from benchmarks.duplex.v10_dataset import SUBSETS as V10_SUBSETS
 from benchmarks.duplex.v15_dataset import SUBSETS
 from benchmarks.metrics.speaker_similarity_assets import (
@@ -235,6 +241,30 @@ def setup_scoring_venv(settings: Settings) -> None:
         pass
 
 
+def candor_subset_ready(snapshot_directory: Path, subset: str) -> bool:
+    subset_directory = snapshot_directory / subset
+    if not subset_directory.is_dir():
+        return False
+    else:
+        pass
+    expected_count = DECLARED_COUNTS[subset]
+    required_files = ("input.wav", ANNOTATION_FILES[SUBSET_TASKS[subset]])
+    valid_samples = 0
+    for entry in subset_directory.iterdir():
+        if not entry.is_dir():
+            continue
+        else:
+            pass
+        if all(
+            (entry / filename).is_file() and (entry / filename).stat().st_size > 0
+            for filename in required_files
+        ):
+            valid_samples += 1
+        else:
+            pass
+    return valid_samples >= expected_count
+
+
 def setup_dataset(
     step: str, dataset: Path, revision_file: Path, subsets: tuple[str, ...]
 ) -> None:
@@ -243,22 +273,64 @@ def setup_dataset(
     checksum_lines: list[str] = []
     for subset in sorted(subsets):
         if subset in CANDOR_SUBSETS:
+            # note (0xtoward): read prefetched gated CANDOR snapshots offline before hitting the Hub API.
+            snapshot: Path | None = None
             try:
-                snapshot = Path(
+                cached_snapshot = Path(
                     snapshot_download(
                         CANDOR_REPO_ID,
                         repo_type="dataset",
                         revision=CANDOR_REVISION,
                         allow_patterns=f"{subset}/*",
+                        local_files_only=True,
                     )
                 )
-            except GatedRepoError as error:
+            except LocalEntryNotFoundError:
+                cached_snapshot = None
+            if cached_snapshot is not None and candor_subset_ready(
+                cached_snapshot, subset
+            ):
+                snapshot = cached_snapshot
+            else:
+                try:
+                    snapshot = Path(
+                        snapshot_download(
+                            CANDOR_REPO_ID,
+                            repo_type="dataset",
+                            revision=CANDOR_REVISION,
+                            allow_patterns=f"{subset}/*",
+                        )
+                    )
+                except GatedRepoError as error:
+                    raise SystemExit(
+                        f"ERROR: {CANDOR_REPO_ID} is gated; accept its license on the "
+                        "Hugging Face Hub and export HF_TOKEN for that account."
+                    ) from error
+            if not candor_subset_ready(snapshot, subset):
                 raise SystemExit(
-                    f"ERROR: {CANDOR_REPO_ID} is gated; accept its license on the "
-                    "Hugging Face Hub and export HF_TOKEN for that account."
-                ) from error
-            if not (dataset / subset).is_dir():
-                shutil.copytree(snapshot / subset, dataset / subset)
+                    f"ERROR: CANDOR subset {subset} at {snapshot / subset} is incomplete."
+                )
+            else:
+                pass
+            target_subset = dataset / subset
+            if not candor_subset_ready(dataset, subset):
+                staging_root = Path(tempfile.mkdtemp(prefix=f".{subset}.", dir=dataset))
+                try:
+                    staged_subset = staging_root / subset
+                    shutil.copytree(snapshot / subset, staged_subset)
+                    if not candor_subset_ready(staging_root, subset):
+                        raise SystemExit(
+                            f"ERROR: staged CANDOR subset {subset} at {staged_subset} is incomplete."
+                        )
+                    else:
+                        pass
+                    if target_subset.exists():
+                        shutil.rmtree(target_subset)
+                    else:
+                        pass
+                    staged_subset.rename(target_subset)
+                finally:
+                    shutil.rmtree(staging_root, ignore_errors=True)
             else:
                 pass
             checksum_lines.append(f"{CANDOR_REPO_ID}@{CANDOR_REVISION}  ./{subset}\n")
