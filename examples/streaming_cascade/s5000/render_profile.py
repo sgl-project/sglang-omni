@@ -24,6 +24,7 @@ def main():
     parser.add_argument("--thinking", action="store_true")
     parser.add_argument("--smart-turn", type=Path)
     parser.add_argument("--alignment-url")
+    parser.add_argument("--min-cjk-clause-chars", type=int, default=0)
     parser.add_argument(
         "--prefetch-next",
         action="store_true",
@@ -145,6 +146,13 @@ def main():
 
     if args.prefetch_next:
         config["session_nodes"]["tts"]["prefetch_next"] = True
+
+    if args.min_cjk_clause_chars < 0:
+        parser.error("--min-cjk-clause-chars must be nonnegative")
+    if args.min_cjk_clause_chars:
+        config["session_nodes"]["tts"]["min_cjk_clause_chars"] = (
+            args.min_cjk_clause_chars
+        )
 
     aligner = config["session_nodes"]["aligner"]
     if args.alignment_url:

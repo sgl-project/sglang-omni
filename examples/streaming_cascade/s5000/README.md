@@ -42,3 +42,18 @@ python examples/streaming_cascade/s5000/smoke_realtime.py \
 The smoke checks first-turn audio, interruption, same-session follow-up
 audio and heard-prefix reporting. It can save the received audio with
 `--output-dir`.
+
+For a Chinese playback experiment, run the ForcedAligner worker in a
+separate environment and add `--alignment-url http://127.0.0.1:8010
+--min-cjk-clause-chars 6` to the speech profile command. With forced
+alignment, the client uses aligned boundaries as they arrive. Until those
+boundaries arrive, the client can use the short-span timing estimate.
+The playground holds initial audio for at most 500 ms waiting for a
+timing anchor.
+
+Use `--prefetch-next` to enable the optional one-span lookahead. Compare
+with the same profile and this flag omitted. Run the same two WAVs and
+pass `--trace-timing` to record caption anchor arrival and simulated
+playback underruns. In four alternating single-S5000 Chinese story and
+barge-in trials per variant, both variants passed and neither recorded
+a simulated underrun. Prefetch remains opt-in.
