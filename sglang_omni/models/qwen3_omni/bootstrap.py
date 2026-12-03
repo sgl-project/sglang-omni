@@ -311,16 +311,6 @@ def create_talker_scheduler(
         defer_cuda_graph_capture=want_cuda_graph,
         enable_prefill_input_embeds=prefill_graph_backend == CudaGraphBackend.BREAKABLE,
     )
-    # Note:(Chenchen Hong) align the talker vocab to the codec vocab: post1 sizes
-    # the repetition-penalty orchestrator from model_config.vocab_size (the
-    # thinker text vocab), which mismatches the talker's codec-vocab logits.
-    _codec_vocab_size = model_config.hf_config.talker_config.text_config.vocab_size
-    model_config.vocab_size = _codec_vocab_size
-    _runner_cfg = model_worker.model_runner.model_config
-    if _runner_cfg is not model_config:
-        _runner_cfg.vocab_size = _codec_vocab_size
-    else:
-        pass
     model_worker.model_runner.model.sampler = model_worker.model_runner.sampler
     if want_cuda_graph:
         # note (ratish): capture after binding the sampler so decode graphs record it.

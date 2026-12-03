@@ -256,6 +256,11 @@ class ModelWorker:
             model_config.head_dim = int(text_cfg.head_dim)
             model_config.v_head_dim = model_config.head_dim
             model_config.vocab_size = int(text_cfg.vocab_size)
+        elif arch == "Qwen3OmniTalker":
+            # Note:(Chenchen Hong) align the talker vocab to the codec vocab: post1 sizes
+            # the repetition-penalty orchestrator from model_config.vocab_size (the
+            # thinker text vocab), which mismatches the talker's codec-vocab logits.
+            model_config.vocab_size = int(text_cfg.vocab_size)
         else:
             pass
 
