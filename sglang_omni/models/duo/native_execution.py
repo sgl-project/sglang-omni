@@ -39,7 +39,7 @@ class ChunkedLayerKV(LayerKV):
             if spans and sum(stop - start for start, stop in spans) == length:
                 selected.append(chunk)
             elif spans:
-                # Copy partial chunks so eviction can release their original storage.
+                # Note (Junnan Li): A partial chunk is copied so eviction can release its original storage.
                 selected.append(
                     tuple(
                         torch.cat(

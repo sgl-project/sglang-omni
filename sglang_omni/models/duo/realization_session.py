@@ -55,7 +55,6 @@ class RealizationArguments:
     flow_shift: float
     height: int
     width: int
-    # Note (Junnan Li): Each rank takes the position policy from the checkpoint it loads.
     rope: str = ""
     seed: int = 0
 
@@ -253,7 +252,7 @@ class RealizationMediaSession(BudgetMediaSession):
                 )
             else:
                 pass
-        # note (kemiao): Reject invalid predictions before clean KV can be committed.
+        # Note (Junnan Li): An invalid prediction must fail before its clean KV can be committed.
         finite = torch.stack(
             [*finite_predictions, *(torch.isfinite(value).all() for value in state)]
         )

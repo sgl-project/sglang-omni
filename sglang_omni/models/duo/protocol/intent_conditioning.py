@@ -76,13 +76,7 @@ def serialize(
     generation: bool = False,
     context_mode: str = "full_gt",
 ) -> dict[str, object]:
-    """Serialize causal Intent input and select exactly the Realization conditioning rows.
-
-    Selected: static Assistant description, shared speech cue, Assistant body
-    for each block. User video/text remains Intent context, not a selected h50
-    span. ChatML delimiters, timestamps and the virtual initial wait are omitted
-    from the selected matrix. Each body stops before its closing delimiter.
-    """
+    """Serialize causal Intent input and select its Realization rows: the Assistant description, the speech cue and each block's Assistant body before its closing delimiter."""
     if context_mode not in ("full_gt", "closed_loop"):
         raise ValueError("Unknown Intent context mode")
     else:
@@ -174,7 +168,6 @@ def serialize(
         else:
             pass
 
-    # Explicit fragment boundaries make the selected token spans unambiguous.
     append(
         encoded(
             "<|im_start|>system\n"
@@ -211,7 +204,6 @@ def serialize(
             patches.append(spec["patches"])
             video = visual_payload(b, spec)
             user = body_ids(canonical, b, "user", mode, tokenizer)
-            # Keep the original encoded fragments intact; annotations never retokenize.
             prefix = encoded("<|im_start|>user\n" + video)
             pad = tokenizer.convert_tokens_to_ids("<|video_pad|>")
             offset = len(input_token_ids)
@@ -318,7 +310,6 @@ def body_ids(
     mode: str,
     tokenizer: PreTrainedTokenizerBase,
 ) -> list[int]:
-    # Only the clock changes. Keep natural IDs and the original emotion placement.
     input_token_ids = speech_ids(canonical, block, role, mode)
     if not input_token_ids:
         input_token_ids = encode_protocol(
@@ -399,8 +390,7 @@ def emotion(
             "commit_ms" if role == "user" else "assistant_target_commit_ms"
         )
         if role == "assistant" and mode == "planning":
-            # Move the existing emotion attachment with the token(s) that the
-            # original serializer put immediately after it, not to every block.
+            # Note (Junnan Li): The Duo release attaches an emotion only to the tokens right after it, not to every block.
             candidates = [
                 t["start_ms"]
                 for t in canonical["text_tokens"]

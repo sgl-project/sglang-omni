@@ -136,7 +136,6 @@ def run_realization_rank(
                     command.session_id, command.block, command.conditioning
                 )
                 metrics["worker_seconds"] = time.monotonic() - started
-                # Note (Junnan Li): Every rank holds the gathered latents; only rank 0 returns them.
                 if rank == 0:
                     reply = RankReply(
                         video_latent=video_latent,
@@ -162,7 +161,6 @@ def run_realization_rank(
         connection.send(RankReply(error=traceback.format_exc()))
         raise
     finally:
-        # Note (Junnan Li): Captured graphs hold NCCL buffers, so sessions release them before the process group is destroyed.
         if realization is not None:
             for session_id in tuple(realization.sessions):
                 realization.close(session_id)

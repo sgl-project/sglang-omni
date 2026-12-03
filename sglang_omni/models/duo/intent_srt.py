@@ -162,12 +162,11 @@ class IntentH50Worker:
             merged_intent_weights(Path(model_path), adapter, adapter_config)
         )
         self.model.set_eagle3_layers_to_capture([49])
-        # Match the training model's residual/deepstack ordering.
+        # Note (Junnan Li): The Intent adapter was trained with the HF residual and deepstack order.
         self.model.model.use_hf_deepstack_order = True
         init_mm_embedding_cache(0)
         init_sglang_cuda_graphs(self.worker)
         self.requests: dict[str, Req] = {}
-        # Session usage counts KV storage across all TP ranks.
         self.bytes_per_token = (
             2
             * self.model_config.num_hidden_layers
@@ -371,7 +370,7 @@ class IntentH50Worker:
             batch.prepare_for_decode()
             decode_positions.fill_(next_position + index)
             output, graph = self.forward(batch, decode_positions)
-            # Capture H50 before the next graph replay overwrites its output buffer.
+            # Note (Junnan Li): The next graph replay overwrites the output buffer that holds this H50.
             token_hidden = output.hidden_states[:1].clone()
             token_ready.synchronize()
             token = int(host_token[0])

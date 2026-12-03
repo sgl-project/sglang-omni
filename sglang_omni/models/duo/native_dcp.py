@@ -375,7 +375,6 @@ class NativeDCPRealization(nn.Module):
         if timestep_projections is not None:
             block_adaln = timestep_projections.blocks
         elif get_tp_world_size() > 1:
-            # Match native Realization: combine the tiny per-layer AdaLN gathers.
             local_adaln = torch.stack(
                 [
                     block.adaln_proj.project_local(adaln_input)

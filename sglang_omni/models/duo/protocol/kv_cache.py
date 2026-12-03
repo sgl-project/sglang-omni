@@ -60,7 +60,7 @@ class LayerKV:
                 pass
             offset += length
         if not selected and self.chunks:
-            # Preserve shape/device without retaining the dropped tensor storage.
+            # Note (Junnan Li): An empty clone keeps the shape and device without holding the dropped storage.
             selected.append(tuple(t[:, :0].clone().detach() for t in self.chunks[0]))
         else:
             pass

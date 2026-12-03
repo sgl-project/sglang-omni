@@ -427,14 +427,6 @@ def prepare_sequence(
             )
             sequence_cursor = audio_slice.stop
 
-        # Physical row order for one TRAINING conversation:
-        # [reference][shared h50: description + cue][clean A/V 0...n-1]
-        # [Assistant h50 0][noisy A/V 0][Assistant h50 1][noisy A/V 1]...
-        # Each A/V group stores video rows first, then both audio channels.
-        # In INFERENCE, clean rows contain only generated blocks 0...k-1;
-        # selected={k} adds only the current noisy block. User media is never
-        # present in this sequence. Visibility is defined by masks.visible,
-        # independently of this storage order.
         if layout == "plain":
             for group in text_groups:
                 add_text(group)

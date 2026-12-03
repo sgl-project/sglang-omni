@@ -99,7 +99,7 @@ def build_positions(metadata: dict[str, object], *, rope: str) -> torch.Tensor:
         frames, height, width = group["video_shape"]
         hg, wg = spatial_axis((height, width))
         video = positions[vs].view(frames, -1, 3)
-        # Preserve historical FP32 time rounding before FP64 storage.
+        # Note (Junnan Li): Times round through FP32 before FP64 storage, as in the Duo release.
         video[:, :, 0] = torch.tensor(
             [s[0] * 0.04 for s in group["video_spans"]], device="cpu"
         )[:, None]

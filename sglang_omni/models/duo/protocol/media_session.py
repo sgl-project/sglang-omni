@@ -150,10 +150,7 @@ class MediaSession:
 
 
 class BudgetMediaSession(MediaSession):
-    """Training-budget rolling KV; normal sliding only evicts complete blocks.
-
-    Retained KV keeps its original historical context.
-    """
+    """Rolling KV under the training budget; sliding evicts only complete blocks."""
 
     def __init__(
         self,
@@ -168,5 +165,4 @@ class BudgetMediaSession(MediaSession):
         self.index: dict[str, object] | None = None
 
     def window_start(self, block: int) -> int:
-        # A shorter current body can free space, but evicted blocks stay gone.
         return max(self.start, causal_start(self.index, block, self.args.max_seq_len))

@@ -242,7 +242,6 @@ class DuoCodecs:
                 else:
                     pass
         self.device = torch.device(device)
-        # Note (Junnan Li): Audio decodes on its own stream and thread while the video tiles decode.
         self.audio_decode_stream: torch.cuda.Stream | None = (
             torch.cuda.Stream(device=self.device) if load_audio else None
         )

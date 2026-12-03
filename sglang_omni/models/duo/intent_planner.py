@@ -28,7 +28,6 @@ from sglang_omni.models.duo.protocol.intent_tokens import prepare_tokenizer
 from sglang_omni.utils.connection import find_available_port
 
 RANK_REPLY_TIMEOUT_S = 600
-# Note (Junnan Li): The video processor sizes of the Duo release's Intent.
 INTENT_SHORTEST_EDGE = 1024
 INTENT_LONGEST_EDGE = 16384
 

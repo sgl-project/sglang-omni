@@ -200,7 +200,6 @@ class Capabilities:
         else:
             start_sample = self.unit_start_sample(first_unit_index)
             end_sample = start_sample + byte_count // PCM16_BYTES_PER_SAMPLE
-            # Note (Junnan Li): The last unit whose first sample is at or before end_sample.
             end_unit_index = math.ceil((end_sample + 1) / self.native_unit_samples) - 1
             return (
                 end_unit_index - first_unit_index,
@@ -260,7 +259,6 @@ class Capabilities:
             )
         else:
             pass
-        # Note (Junnan Li): A format without channels is mono.
         if self.output_audio_channels != 1:
             granted["output_audio_format"]["channels"] = self.output_audio_channels
         else:

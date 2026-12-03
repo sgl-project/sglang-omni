@@ -195,7 +195,6 @@ def load_native_realization(
     adapters = {
         name: torch.empty(size, dtype=torch.float32) for name, size in stored.items()
     }
-    # Note (Junnan Li): Each rank reads the whole adapter checkpoint itself, without collectives across the serving group.
     dcp.load({"models": {"generator": adapters}}, storage_reader=reader, no_dist=True)
 
     mapping = get_param_names_mapping(backbone.param_names_mapping)

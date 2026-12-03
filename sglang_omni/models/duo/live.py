@@ -44,7 +44,6 @@ JPEG = "jpeg"
 PCM16 = "pcm16"
 RESET_REALIZATION_KV = "reset_realization_kv"
 PCM16_BYTES_PER_SAMPLE = 2
-# Note (Junnan Li): The Duo release transcribes the user's audio in one-second windows.
 ASR_WINDOW_BYTES = INPUT_SAMPLE_RATE_HZ * PCM16_BYTES_PER_SAMPLE
 ASR_TIMEOUT_S = 60
 REFERENCE_CACHE_ENTRIES = 2
@@ -164,7 +163,6 @@ class LiveDuoSessionHooks(SessionHooks):
         if session.settings.reference_image is not None:
             reference_rgb = decode_frame(session.settings.reference_image)
         elif frame.shape != (self.height, self.width, 3):
-            # Note (Junnan Li): A camera seldom has the video's size, so its first frame is cropped around the center to the video's aspect and scaled to it.
             reference_rgb = np.asarray(
                 ImageOps.fit(Image.fromarray(frame), (self.width, self.height))
             )
@@ -225,7 +223,6 @@ class LiveDuoSessionHooks(SessionHooks):
                 f"Each unit requires {FRAMES_PER_BLOCK} frames, got {len(images)}"
             )
         else:
-            # Note (Junnan Li): The input ended inside a block; a block without its 17 frames is not generated.
             payload.data = None
         if chunk.eos:
             self.wait_for_decode(session)
