@@ -192,6 +192,7 @@ function render(now) {
   videoView.draw();
   if (!ui.avatarView.hidden && !ui.orb.hidden) ui.orb.hidden = true;
   motionView.draw();
+  if (!ui.motionView.hidden && !ui.orb.hidden) ui.orb.hidden = true;
   if (ui.statusLine.textContent !== state.line) ui.statusLine.textContent = state.line;
   ui.caption.dataset.fade = String(!(session && session.responseOpen) && now - lastSpokeAt > CAPTION_FADE_MS);
   requestAnimationFrame(render);
@@ -427,6 +428,7 @@ async function connect() {
   mediaGate.clear();
   videoView.reset();
   motionView.reset();
+  ui.motionView.hidden = true;
   ui.avatarView.hidden = true;
   ui.orb.hidden = false;
   setButtons();
