@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Base-runner _install_sampling_seeds: wire a request seed to the sampler."""
+"""Base-runner install_sampling_seeds: wire a request seed to the sampler."""
 
 from __future__ import annotations
 
