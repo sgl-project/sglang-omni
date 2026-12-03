@@ -4935,12 +4935,16 @@ class WhisperBeamTranscriptionClient(SuccessfulTranscriptionClient):
                     cum_logprob=-1.25,
                     score=-0.25,
                     finish_reason="stop",
+                    token_ids=[50364, 10, 20, 50424],
+                    token_logprobs=[-0.1, -0.4, -0.5, -0.25],
                 ),
                 TranscriptHypothesis(
                     text="<|0.00|>hello, there.<|1.20|>",
                     cum_logprob=-2.5,
                     score=-0.42,
                     finish_reason="stop",
+                    token_ids=[50364, 10, 11, 20, 50424],
+                    token_logprobs=[-0.2, -0.6, -0.7, -0.5, -0.5],
                 ),
             ],
         )
@@ -4979,12 +4983,16 @@ def test_transcription_returns_the_n_best_in_sglext(beam_width: int) -> None:
                 "cum_logprob": -1.25,
                 "score": -0.25,
                 "finish_reason": "stop",
+                "token_ids": [50364, 10, 20, 50424],
+                "token_logprobs": [-0.1, -0.4, -0.5, -0.25],
             },
             {
                 "text": "hello, there.",
                 "cum_logprob": -2.5,
                 "score": -0.42,
                 "finish_reason": "stop",
+                "token_ids": [50364, 10, 11, 20, 50424],
+                "token_logprobs": [-0.2, -0.6, -0.7, -0.5, -0.5],
             },
         ]
     }
@@ -4994,6 +5002,35 @@ def test_transcription_returns_the_n_best_in_sglext(beam_width: int) -> None:
     assert extra_params["beam_search_diversity_mode"] == "rank"
     assert extra_params["beam_search_length_penalty"] == 0.0
     assert extra_params["beam_search_early_stopping"] == "true"
+
+
+def test_client_default_result_builder_decodes_n_best_token_logprobs() -> None:
+    stage_result = {
+        "text": "hello",
+        "n_best": [
+            {
+                "text": "hello",
+                "cum_logprob": -0.5,
+                "score": -0.25,
+                "finish_reason": "stop",
+                "token_ids": [101, 50257],
+                "token_logprobs": [-0.3, -0.2],
+            }
+        ],
+    }
+
+    chunk = Client.default_result_builder("transcription-2", stage_result)
+
+    assert chunk.n_best == [
+        TranscriptHypothesis(
+            text="hello",
+            cum_logprob=-0.5,
+            score=-0.25,
+            finish_reason="stop",
+            token_ids=[101, 50257],
+            token_logprobs=[-0.3, -0.2],
+        )
+    ]
 
 
 @pytest.mark.parametrize(

@@ -9,7 +9,12 @@ from typing import Literal
 
 import torch
 from sglang.srt.beam_search import batch_tail
-from sglang.srt.beam_search.beam_group import BeamGroup, BeamGroupState, CompletedBeam
+from sglang.srt.beam_search.beam_group import (
+    BeamGroup,
+    BeamGroupState,
+    BeamResult,
+    CompletedBeam,
+)
 from sglang.srt.beam_search.coordinator import BeamCoordinator
 from sglang.srt.beam_search.fork import MEMBER_LENGTH_MARGIN
 from sglang.srt.beam_search.history import BeamNode
@@ -42,6 +47,46 @@ def compact_by_slot(
     return compacted[:size]
 
 
+class OmniSelectResult(SelectResult):
+    """One expansion step's fixed-shape outputs, including each candidate's single-step log-prob."""
+
+    next_token_logprobs: torch.Tensor
+    fin_token_logprobs: torch.Tensor
+
+
+class OmniFinalSelect(FinalSelect):
+    """Top beam_width candidates of a length-terminated step, with single-step log-probs."""
+
+    token_logprobs: torch.Tensor
+
+
+class OmniBeamNode(BeamNode):
+    """One generated token and its single-step log-prob along a beam path."""
+
+    token_logprob: float = 0.0
+
+
+class OmniBeamResult(BeamResult):
+    """One output sequence of a finished beam group, with per-token log-probs."""
+
+    token_logprobs: list[float]
+
+
+def materialize_beam(leaf: BeamNode | None) -> tuple[list[int], list[float]]:
+    """Walk leaf to root and return token IDs and single-step log-probs in generation order."""
+    tokens: list[int] = []
+    token_logprobs: list[float] = []
+    node = leaf
+    while node is not None:
+        assert isinstance(node, OmniBeamNode)
+        tokens.append(node.token)
+        token_logprobs.append(node.token_logprob)
+        node = node.parent
+    tokens.reverse()
+    token_logprobs.reverse()
+    return tokens, token_logprobs
+
+
 def rank_beam_candidates(
     cumulative_logprobs: torch.Tensor,
     candidate_logprobs: torch.Tensor,
@@ -49,13 +94,13 @@ def rank_beam_candidates(
     beam_width: int,
     diversity_rate: float,
     diversity_mode: DiversityMode = "parent",
-) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     """Rank the frontier's candidates and keep the best 2 * beam_width.
 
-    candidate_logprobs and candidate_token_ids hold each frontier row's top 2 * beam_width tokens, best first. The ranking adds a diversity bonus; the returned cumulative log-probs do not. With diversity_mode "parent" the bonus is diversity_rate * the index of the candidate's parent row, which is the parent beam's rank since frontier rows follow the previous step's ranking. With "rank" it is diversity_rate * (rank within parent % beam_width).
+    candidate_logprobs and candidate_token_ids hold each frontier row's top 2 * beam_width tokens, best first. The ranking adds a diversity bonus; the returned step and cumulative log-probs do not. With diversity_mode "parent" the bonus is diversity_rate * the index of the candidate's parent row, which is the parent beam's rank since frontier rows follow the previous step's ranking. With "rank" it is diversity_rate * (rank within parent % beam_width).
 
     Returns:
-        Token ids, parent rows, and raw cumulative log-probs, in ranking order.
+        Token ids, parent rows, raw cumulative log-probs, and single-step log-probs, in ranking order.
     """
     candidates_per_row = candidate_logprobs.shape[1]
     if diversity_mode == "parent":
@@ -74,6 +119,7 @@ def rank_beam_candidates(
         candidate_token_ids.reshape(-1)[order],
         order // candidates_per_row,
         cumulative.reshape(-1)[order],
+        candidate_logprobs.reshape(-1)[order],
     )
 
 
@@ -85,12 +131,12 @@ def select_beam_candidates(
     beam_width: int,
     diversity_rate: float,
     diversity_mode: DiversityMode = "parent",
-) -> SelectResult:
+) -> OmniSelectResult:
     """One beam step with Hugging Face generate's rules: the first beam_width non-stop candidates survive, and a stop candidate finishes only within the top beam_width ranks.
 
     A candidate the logit rules masked to -inf neither survives nor finishes. Slots left without a survivor repeat the first survivor at -inf, so their rows keep decoding but never rank.
     """
-    token_ids, parent_rows, cumulative = rank_beam_candidates(
+    token_ids, parent_rows, cumulative, step_logprobs = rank_beam_candidates(
         cumulative_logprobs,
         candidate_logprobs,
         candidate_token_ids,
@@ -117,7 +163,7 @@ def select_beam_candidates(
     is_padding = torch.arange(beam_width, device=token_ids.device) >= num_survivors
     next_tokens = compact_by_slot(token_ids, survivor_slots, beam_width)
     parent_idx = compact_by_slot(parent_rows, survivor_slots, beam_width)
-    return SelectResult(
+    return OmniSelectResult(
         next_tokens=torch.where(is_padding, next_tokens[:1], next_tokens),
         parent_idx=torch.where(is_padding, parent_idx[:1], parent_idx),
         new_cum_logprobs=compact_by_slot(
@@ -128,6 +174,10 @@ def select_beam_candidates(
         fin_parent_idx=compact_by_slot(parent_rows, finished_slots, beam_width),
         fin_cum_logprobs=compact_by_slot(cumulative, finished_slots, beam_width),
         num_finished=is_finished.long().sum(),
+        next_token_logprobs=compact_by_slot(
+            step_logprobs, survivor_slots, beam_width
+        ).masked_fill(is_padding, -math.inf),
+        fin_token_logprobs=compact_by_slot(step_logprobs, finished_slots, beam_width),
     )
 
 
@@ -138,9 +188,9 @@ def select_final_beam_candidates(
     beam_width: int,
     diversity_rate: float,
     diversity_mode: DiversityMode = "parent",
-) -> FinalSelect:
+) -> OmniFinalSelect:
     """The step that reaches max_new_tokens: the top beam_width candidates finish, and the group's commit drops the masked ones."""
-    token_ids, parent_rows, cumulative = rank_beam_candidates(
+    token_ids, parent_rows, cumulative, step_logprobs = rank_beam_candidates(
         cumulative_logprobs,
         candidate_logprobs,
         candidate_token_ids,
@@ -148,10 +198,11 @@ def select_final_beam_candidates(
         diversity_rate,
         diversity_mode,
     )
-    return FinalSelect(
+    return OmniFinalSelect(
         tokens=token_ids[:beam_width],
         parent_idx=parent_rows[:beam_width],
         cum_logprobs=cumulative[:beam_width],
+        token_logprobs=step_logprobs[:beam_width],
     )
 
 
@@ -261,20 +312,39 @@ class OmniBeamGroup(BeamGroup):
                 self.beam_score(worst.cum_logprob, worst.num_tokens)
             )
 
+    def finalize(self) -> list[OmniBeamResult]:
+        """Materialize the top beam_width sequences and per-token log-probs, best score first."""
+        assert self.state == BeamGroupState.FINISHED
+        results: list[OmniBeamResult] = []
+        for beam in self.completed:
+            tokens, token_logprobs = materialize_beam(beam.leaf)
+            results.append(
+                OmniBeamResult(
+                    tokens=tokens,
+                    cum_logprob=beam.cum_logprob,
+                    beam_score=self.beam_score(beam.cum_logprob, beam.num_tokens),
+                    matched_token=beam.matched_token,
+                    token_logprobs=token_logprobs,
+                )
+            )
+        results.sort(key=lambda result: result.beam_score, reverse=True)
+        return results[: self.beam_width]
+
     def _commit_step(  # noqa: leading-underscore  # SGLang BeamGroup commit hook
-        self, sel: SelectResult
+        self, sel: OmniSelectResult
     ) -> bool:
         num_survivors = int(sel.num_survivors)
         num_finished = int(sel.num_finished)
         generated_length = self.num_committed + 1
-        for token_id, parent_row, cumulative_logprob in zip(
+        for token_id, parent_row, cumulative_logprob, token_logprob in zip(
             sel.fin_tokens[:num_finished].tolist(),
             sel.fin_parent_idx[:num_finished].tolist(),
             sel.fin_cum_logprobs[:num_finished].tolist(),
+            sel.fin_token_logprobs[:num_finished].tolist(),
         ):
             self.completed.append(
                 CompletedBeam(
-                    BeamNode(token_id, self.leaves[parent_row]),
+                    OmniBeamNode(token_id, self.leaves[parent_row], token_logprob),
                     cumulative_logprob,
                     generated_length,
                     matched_token=token_id,
@@ -284,9 +354,11 @@ class OmniBeamGroup(BeamGroup):
         survivor_cumulative_logprobs = sel.new_cum_logprobs[:num_survivors].tolist()
         # The next step's parent indices name rows, so every row stays a leaf, the -inf repeats included.
         self.leaves = [
-            BeamNode(token_id, self.leaves[parent_row])
-            for token_id, parent_row in zip(
-                sel.next_tokens.tolist(), sel.parent_idx.tolist()
+            OmniBeamNode(token_id, self.leaves[parent_row], token_logprob)
+            for token_id, parent_row, token_logprob in zip(
+                sel.next_tokens.tolist(),
+                sel.parent_idx.tolist(),
+                sel.next_token_logprobs.tolist(),
             )
         ]
         self.num_committed = generated_length
@@ -302,7 +374,7 @@ class OmniBeamGroup(BeamGroup):
             return False
 
     def _commit_final(  # noqa: leading-underscore  # SGLang BeamGroup commit hook
-        self, sel: FinalSelect
+        self, sel: OmniFinalSelect
     ) -> bool:
         generated_length = self.num_committed + 1
         parent_rows = sel.parent_idx.tolist()
@@ -310,20 +382,25 @@ class OmniBeamGroup(BeamGroup):
             self.leaves
         ), "beam commit consumed an unsynced or misordered step"
         candidates = list(
-            zip(sel.tokens.tolist(), parent_rows, sel.cum_logprobs.tolist())
+            zip(
+                sel.tokens.tolist(),
+                parent_rows,
+                sel.cum_logprobs.tolist(),
+                sel.token_logprobs.tolist(),
+            )
         )
         allowed_candidates = [
-            (token_id, parent_row, cumulative_logprob)
-            for token_id, parent_row, cumulative_logprob in candidates
+            (token_id, parent_row, cumulative_logprob, token_logprob)
+            for token_id, parent_row, cumulative_logprob, token_logprob in candidates
             if cumulative_logprob > -math.inf
         ]
         # As in select_beam_candidates, masked candidates count only when the rules masked every one.
-        for token_id, parent_row, cumulative_logprob in (
+        for token_id, parent_row, cumulative_logprob, token_logprob in (
             allowed_candidates or candidates
         ):
             self.completed.append(
                 CompletedBeam(
-                    BeamNode(token_id, self.leaves[parent_row]),
+                    OmniBeamNode(token_id, self.leaves[parent_row], token_logprob),
                     cumulative_logprob,
                     generated_length,
                     matched_token=(
@@ -338,11 +415,12 @@ class OmniBeamGroup(BeamGroup):
         return True
 
 
-def beam_hypotheses(group: BeamGroup) -> list[BeamHypothesis]:
+def beam_hypotheses(group: OmniBeamGroup) -> list[BeamHypothesis]:
     """The finished group's N-best, best first."""
     return [
         BeamHypothesis(
             token_ids=list(result.tokens),
+            token_logprobs=list(result.token_logprobs),
             cumulative_logprob=result.cum_logprob,
             score=result.beam_score,
             finish_reason="stop" if result.matched_token is not None else "length",
