@@ -24,6 +24,7 @@ from unittest.mock import Mock
 import pytest
 import sglang.srt.managers.scheduler as sglang_scheduler_module
 import sglang.srt.managers.scheduler_components.batch_result_processor as batch_result_processor_module
+import sglang.srt.managers.scheduler_components.request_retirer as request_retirer_module
 import torch
 from sglang.srt.disaggregation.mode import DisaggregationMode
 from sglang.srt.environ import envs
@@ -44,6 +45,7 @@ from sglang.srt.managers.scheduler_components.request_list import (
     ListKind,
     move,
 )
+from sglang.srt.managers.scheduler_components.request_retirer import RequestRetirer
 from sglang.srt.mem_cache.allocator.paged import PagedTokenToKVPoolAllocator
 from sglang.srt.mem_cache.allocator.swa import PureSWATokenToKVPoolAllocator
 from sglang.srt.mem_cache.base_prefix_cache import (
@@ -330,10 +332,15 @@ def make_abortable_req(request_id: str, **attributes):
         "grammar": None,
         "beam_group": None,
         "owner_list": None,
+        "session": None,
+        "cache_request_handle": None,
+        "kv": ReqKvInfo(),
     }
     values.update(attributes)
     req = SimpleNamespace(**values)
     req.finished = lambda: req.finished_reason is not None
+    req.get_mm_token_counts = lambda: (0, 0, 0)
+    req.release_mm_inputs_on_abort = lambda: None
 
     def update_finish_state() -> None:
         if req.finished() or req.to_finish is None:
@@ -341,8 +348,26 @@ def make_abortable_req(request_id: str, **attributes):
         req.finished_reason = req.to_finish
         req.to_finish = None
 
+    def finish_outside_step(reason) -> None:
+        req.finished_reason = reason
+
     req.update_finish_state = update_finish_state
+    req.finish_outside_step = finish_outside_step
     return req
+
+
+def bind_request_retirer(
+    scheduler: OmniScheduler, *, beam_coordinator: SimpleNamespace | None = None
+) -> None:
+    scheduler.request_retirer = RequestRetirer(
+        tree_cache=scheduler.tree_cache,
+        beam_coordinator=beam_coordinator
+        or SimpleNamespace(retire_group=lambda req: None),
+        hisparse_coordinator=None,
+        uocr_runtime=None,
+        send_abort_output=lambda abort_req, req: None,
+        stream_output=lambda reqs, return_logprob: None,
+    )
 
 
 @pytest.mark.parametrize(
@@ -602,7 +627,7 @@ def test_omni_scheduler_run_batch_failure_emits_error_and_aborts(monkeypatch) ->
             # note (Richard Wang): the coordinator's abort echo can land mid release
             scheduler.abort(req.rid)
 
-    monkeypatch.setattr(omni_scheduler_module, "release_kv_cache", release_kv_cache)
+    monkeypatch.setattr(request_retirer_module, "release_kv_cache", release_kv_cache)
 
     class BoomModelRunner:
         def execute(self, sched_output):
@@ -628,6 +653,7 @@ def test_omni_scheduler_run_batch_failure_emits_error_and_aborts(monkeypatch) ->
     scheduler.dirty_deferred_request_ids = {"req-1"}
     scheduler.abort_callback = None
     scheduler.tree_cache = tree_cache
+    bind_request_retirer(scheduler)
     scheduler.waiting_queue = []
     scheduler.last_batch = None
     scheduler.forward_ct = 0
@@ -916,21 +942,21 @@ def retract_scheduler(
     def record_retract(
         *,
         reqs: list[SimpleNamespace],
-        req_to_token_pool: Mock,
-        token_to_kv_pool_allocator: Mock,
         tree_cache: Mock,
-        hisparse_coordinator: None,
-    ) -> None:
-        assert req_to_token_pool is scheduler.req_to_token_pool
-        assert token_to_kv_pool_allocator is scheduler.token_to_kv_pool_allocator
+        request_retirer: RequestRetirer,
+        offload_kv: bool,
+    ) -> list[SimpleNamespace]:
         assert tree_cache is scheduler.tree_cache
-        assert hisparse_coordinator is None
+        assert request_retirer is scheduler.request_retirer
+        assert not offload_kv
         released_batches.append(list(reqs))
+        return []
 
     monkeypatch.setattr(omni_scheduler_module, "retract_all", record_retract)
     scheduler.req_to_token_pool = Mock()
     scheduler.token_to_kv_pool_allocator = Mock()
     scheduler.tree_cache = Mock()
+    bind_request_retirer(scheduler)
     scheduler.hisparse_coordinator = None
     scheduler.async_pending = None
     scheduler.result_queue = deque()
@@ -1642,7 +1668,7 @@ def test_omni_scheduler_abort_propagates_immediate_kv_cleanup_failure(
     def fail_release(_req, _cache, *, checkpoint) -> None:
         raise RuntimeError("kv cleanup failed")
 
-    monkeypatch.setattr(omni_scheduler_module, "release_kv_cache", fail_release)
+    monkeypatch.setattr(request_retirer_module, "release_kv_cache", fail_release)
     scheduler = object.__new__(OmniScheduler)
     scheduler.abort_callback = None
     scheduler.aborted_request_ids = set()
@@ -1656,6 +1682,7 @@ def test_omni_scheduler_abort_propagates_immediate_kv_cleanup_failure(
     scheduler.inbox = Queue()
     scheduler.waiting_queue = []
     scheduler.tree_cache = object()
+    bind_request_retirer(scheduler)
 
     req = make_abortable_req(
         "req-fail",
@@ -1681,7 +1708,7 @@ def test_immediate_abort_frees_a_beam_group_before_the_leader_kv(
     """Freeing the member rows reads the leader's KV lengths, so the group goes first."""
     events: list[str] = []
     monkeypatch.setattr(
-        omni_scheduler_module,
+        request_retirer_module,
         "release_kv_cache",
         lambda req, _cache, *, checkpoint: events.append(f"release {req.rid}"),
     )
@@ -1699,8 +1726,10 @@ def test_immediate_abort_frees_a_beam_group_before_the_leader_kv(
     scheduler.waiting_queue = []
     scheduler.tree_cache = object()
     scheduler.beam_coordinator = SimpleNamespace(
-        abort_group=lambda req: events.append(f"abort group {req.rid}")
+        abort_group=lambda req: events.append(f"abort group {req.rid}"),
+        retire_group=lambda req: None,
     )
+    bind_request_retirer(scheduler, beam_coordinator=scheduler.beam_coordinator)
     req = make_abortable_req(
         "beam-req",
         omni_data=SimpleNamespace(),
@@ -1724,7 +1753,7 @@ def test_omni_scheduler_abort_marks_running_request_for_finish(monkeypatch) -> N
     cleaned: list[str] = []
     release_calls: list[str] = []
     monkeypatch.setattr(
-        omni_scheduler_module,
+        request_retirer_module,
         "release_kv_cache",
         lambda req, _cache, *, checkpoint: release_calls.append(req.rid),
     )
@@ -1807,10 +1836,14 @@ def test_omni_scheduler_abort_cleans_queued_request_immediately(monkeypatch) -> 
     scheduler.prefill_end_done = set()
     scheduler.inbox = Queue()
 
-    req = SimpleNamespace(rid="req-wait", beam_group=None)
+    scheduler.disaggregation_mode = DisaggregationMode.NULL
+    scheduler.tree_cache = SimpleNamespace(finish=lambda handle, outcome: None)
+    bind_request_retirer(scheduler)
+    req = make_abortable_req("req-wait")
     request_data = SimpleNamespace(req=req)
     req.omni_data = request_data
-    scheduler.waiting_queue = [req]
+    scheduler.waiting_queue = IndexedReqList(ListKind.WAITING)
+    move([req], scheduler.waiting_queue)
     scheduler.running_batch = SimpleNamespace(reqs=[], batch_is_full=False)
     scheduler.cur_batch = None
     scheduler.last_batch = None
@@ -1818,7 +1851,7 @@ def test_omni_scheduler_abort_cleans_queued_request_immediately(monkeypatch) -> 
 
     scheduler.abort("req-wait")
 
-    assert scheduler.waiting_queue == []
+    assert list(scheduler.waiting_queue) == []
     assert cleaned == ["req-wait"]
     assert req.omni_data is None
     assert request_data.req is req
@@ -1837,7 +1870,9 @@ def test_omni_scheduler_abort_treats_retracted_alias_as_waiting_owned() -> None:
     scheduler.prefill_start_done = set()
     scheduler.prefill_end_done = set()
     scheduler.inbox = Queue()
-    scheduler.tree_cache = None
+    scheduler.disaggregation_mode = DisaggregationMode.NULL
+    scheduler.tree_cache = SimpleNamespace(finish=lambda handle, outcome: None)
+    bind_request_retirer(scheduler)
 
     req = make_abortable_req(
         "req-retracted",
@@ -1853,7 +1888,8 @@ def test_omni_scheduler_abort_treats_retracted_alias_as_waiting_owned() -> None:
         input_ids=torch.tensor([20, 21]),
         batch_is_full=True,
     )
-    scheduler.waiting_queue = [req]
+    scheduler.waiting_queue = IndexedReqList(ListKind.WAITING)
+    move([req], scheduler.waiting_queue)
     scheduler.running_batch = SimpleNamespace(reqs=[], batch_is_full=False)
     scheduler.cur_batch = None
     scheduler.last_batch = stale_batch
@@ -1861,7 +1897,7 @@ def test_omni_scheduler_abort_treats_retracted_alias_as_waiting_owned() -> None:
 
     scheduler.abort("req-retracted")
 
-    assert scheduler.waiting_queue == []
+    assert list(scheduler.waiting_queue) == []
     assert stale_batch.reqs == [req, other_req]
     assert stale_batch.req_pool_indices.tolist() == [10, 11]
     assert stale_batch.input_ids.tolist() == [20, 21]
@@ -3234,8 +3270,9 @@ def test_plain_fallback_retracts_active_rows_before_touching_parked_kv(
     scheduler.req_to_token_pool = Mock()
     scheduler.token_to_kv_pool_allocator = Mock()
     scheduler.tree_cache = Mock()
+    bind_request_retirer(scheduler)
     scheduler.hisparse_coordinator = None
-    release_parked_requests = Mock()
+    release_parked_requests = Mock(return_value=[])
     monkeypatch.setattr(omni_scheduler_module, "retract_all", release_parked_requests)
     monkeypatch.setattr(
         scheduler,
@@ -3249,7 +3286,9 @@ def test_plain_fallback_retracts_active_rows_before_touching_parked_kv(
 
     assert scheduler.update_running_batch(active_batch) is active_batch
 
-    active_batch.release_req.assert_called_once_with(1, 1, offload_kv=False)
+    active_batch.release_req.assert_called_once_with(
+        1, 1, scheduler.request_retirer, offload_kv=False
+    )
     native_update.assert_called_once_with(scheduler, active_batch)
     assert active_batch.reqs == [request]
     if last_row_fits:

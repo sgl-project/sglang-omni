@@ -61,12 +61,12 @@ from sglang.srt.managers.scheduler_components.request_list import (
     ListKind,
     move,
 )
+from sglang.srt.managers.scheduler_components.request_retirer import RequestRetirer
 from sglang.srt.managers.utils import allocate_distinct_stream
 from sglang.srt.mem_cache.allocation_sizing import get_decode_reserve
 from sglang.srt.mem_cache.allocator import BaseTokenToKVPoolAllocator
 from sglang.srt.mem_cache.allocator.swa import PureSWATokenToKVPoolAllocator
 from sglang.srt.mem_cache.base_prefix_cache import BasePrefixCache
-from sglang.srt.mem_cache.common import release_kv_cache
 from sglang.srt.mem_cache.memory_pool import (
     HybridReqToTokenPool,
     MHATokenToKVPool,
@@ -1187,8 +1187,17 @@ class OmniScheduler(Generic[RequestDataT]):
             _stream_output_generation=lambda reqs, return_logprob, **_kwargs: self.stream_output(
                 reqs, return_logprob
             ),
+            release_detokenize_state=lambda req: None,
         )
         self.init_beam_coordinator()
+        self.request_retirer = RequestRetirer(
+            tree_cache=self.tree_cache,
+            beam_coordinator=self.beam_coordinator,
+            hisparse_coordinator=self.hisparse_coordinator,
+            uocr_runtime=self.uocr_runtime,
+            send_abort_output=self.send_abort_output,
+            stream_output=self.output_streamer.stream_output,
+        )
         self.batch_result_processor = SchedulerBatchResultProcessor(
             is_generation=self.is_generation,
             disaggregation_mode=self.disaggregation_mode,
@@ -2732,7 +2741,10 @@ class OmniScheduler(Generic[RequestDataT]):
             while len(remaining_indices) > 1:
                 request_index = remaining_indices.pop()
                 batch.release_req(
-                    request_index, len(remaining_indices), offload_kv=False
+                    request_index,
+                    len(remaining_indices),
+                    self.request_retirer,
+                    offload_kv=False,
                 )
                 retracted_requests.append(batch.reqs[request_index])
                 if batch.check_decode_mem(selected_indices=remaining_indices):
@@ -2740,15 +2752,21 @@ class OmniScheduler(Generic[RequestDataT]):
                 else:
                     pass
             batch.filter_batch(keep_indices=remaining_indices)
+            reqs_to_abort: list[Req] = []
             if len(remaining_indices) == 1 and not batch.check_decode_mem():
                 parked_rows = list(parked_requests.values())
-                self.retract_parked_decode_requests(parked_rows)
+                reqs_to_abort = self.retract_parked_decode_requests(parked_rows)
                 retracted_requests.extend(parked_rows)
             else:
                 pass
 
             for request in retracted_requests:
-                self._add_request_to_queue(request, is_retracted=True)
+                if request in reqs_to_abort:
+                    self.request_retirer.abort_retracted(
+                        request, reason=request.to_finish
+                    )
+                else:
+                    self._add_request_to_queue(request, is_retracted=True)
             updated_batch = _Upstream.update_running_batch(self, batch)
             if retracted_requests:
                 batch.batch_is_full = False
@@ -2775,13 +2793,12 @@ class OmniScheduler(Generic[RequestDataT]):
                 pass
             return updated_batch
 
-    def retract_parked_decode_requests(self, requests: list[Req]) -> None:
-        retract_all(
+    def retract_parked_decode_requests(self, requests: list[Req]) -> list[Req]:
+        """Retract the parked path's requests; return the ones to abort."""
+        reqs_to_abort = retract_all(
             reqs=requests,
-            req_to_token_pool=self.req_to_token_pool,
-            token_to_kv_pool_allocator=self.token_to_kv_pool_allocator,
             tree_cache=self.tree_cache,
-            hisparse_coordinator=self.hisparse_coordinator,
+            request_retirer=self.request_retirer,
             offload_kv=False,
         )
         parked_path = "plain" if self.decode_path == "spec" else "spec"
@@ -2789,6 +2806,7 @@ class OmniScheduler(Generic[RequestDataT]):
             running_batch=ScheduleBatch(reqs=[], batch_is_full=False),
             chunked_reqs=self.decode_batch_states[parked_path].chunked_reqs,
         )
+        return reqs_to_abort
 
     def select_next_decode_path(self, *, force_other_path: bool = False) -> None:
         """Weight speculative turns by live rows, with at most two before plain."""
@@ -4133,17 +4151,18 @@ class OmniScheduler(Generic[RequestDataT]):
                 self.backlogged_request_build_payloads.extend(retained)
             else:
                 pass
-            waiting_queue = []
-            for req in self.waiting_queue:
-                if req.rid == request_id:
-                    if req.beam_group is not None:
-                        self.beam_coordinator.retire_group(req)
-                    else:
-                        pass
-                    detach_request_data(req)
+            for req in [r for r in self.waiting_queue if r.rid == request_id]:
+                # note (ratish): omni reports its own aborts, so the queued request
+                # is released without the retirer's abort output.
+                if req.finished_reason is None:
+                    req.finish_outside_step(FINISH_ABORT())
                 else:
-                    waiting_queue.append(req)
-            self.waiting_queue = waiting_queue
+                    pass
+                self.request_retirer.release(
+                    req,
+                    checkpoint=self.disaggregation_mode == DisaggregationMode.DECODE,
+                )
+                detach_request_data(req)
         if not running_abort:
             self.run_abort_callback(request_id)
         else:
@@ -4800,12 +4819,11 @@ class OmniScheduler(Generic[RequestDataT]):
         ]
         # Clearing reqs under an attached beam tail would fail the tail's row check at the next batch mutation.
         strip_encoder_beam_tail(self.running_batch)
-        retract_all(
+        reqs_to_abort = retract_all(
             reqs=retracted_requests,
-            req_to_token_pool=self.req_to_token_pool,
-            token_to_kv_pool_allocator=self.token_to_kv_pool_allocator,
             tree_cache=self.tree_cache,
-            hisparse_coordinator=self.hisparse_coordinator,
+            request_retirer=self.request_retirer,
+            offload_kv=False,
         )
         self.running_batch.reqs = []
         self.running_batch.batch_is_full = False
@@ -4815,7 +4833,10 @@ class OmniScheduler(Generic[RequestDataT]):
             state.last_batch = None
             state.pending_chunked_abort_request = None
         for request in retracted_requests:
-            self._add_request_to_queue(request)
+            if request in reqs_to_abort:
+                self.request_retirer.abort_retracted(request, reason=request.to_finish)
+            else:
+                self._add_request_to_queue(request)
         return len(retracted_requests)
 
     def flush_cache(self, empty_cache: bool = True) -> bool:
@@ -4942,7 +4963,7 @@ class OmniScheduler(Generic[RequestDataT]):
             return
         else:
             pass
-        release_kv_cache(req, self.tree_cache, checkpoint=True)
+        self.request_retirer.release(req, checkpoint=True)
 
     # note (0xtoward): with autograd on, writes to reused buffers leak every step.
     @DynamicGradMode()
