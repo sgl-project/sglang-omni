@@ -501,21 +501,15 @@ class SGLModelRunner(ModelRunner):
             plain_decode_runner = copy.copy(self)
             plain_decode_runner.spec_algorithm = SpeculativeAlgorithm.NONE
             plain_decode_runner.plain_decode_runner = None
+            # note (ratish): the decode capture first releases the graphs of the runner
+            # it holds, and the copy still holds the target's verify graphs.
+            plain_decode_runner.decode_cuda_graph_runner = None
             attention_backends = build_attention_backends(
                 model_runner=plain_decode_runner
             )
             plain_decode_runner.attn_backend = attention_backends.attn_backend
-            plain_decode_runner.decode_attn_backend = (
-                attention_backends.decode_attn_backend
-            )
-            plain_decode_runner.decode_attn_backend_group = (
-                attention_backends.decode_attn_backend_group
-            )
-            plain_decode_runner.kv_index_translator.bind_and_verify_backends(
-                [
-                    plain_decode_runner.attn_backend,
-                    plain_decode_runner.decode_attn_backend,
-                ]
+            plain_decode_runner.runner_ids.bind_and_verify_backends(
+                [plain_decode_runner.attn_backend]
             )
             plain_decode_runner.eager_runner = EagerRunner(
                 plain_decode_runner, run_warmup=False
