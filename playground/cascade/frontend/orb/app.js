@@ -1,9 +1,25 @@
 // Voice page for a /v1/realtime session (native full duplex or turn based), proxied by playground/realtime/app.py.
-import { DuplexSession } from "./session.js";
+import { currentCaptionWord, DuplexSession } from "./session.js";
 import { Orb } from "./orb.js";
 import { Settings } from "./settings.js";
 
 const JITTER_MS = 300;
+// The cascade reports its first timing anchor after synthesizing a short span.
+const CAPTION_ANCHOR_TIMEOUT_MS = 1500;
+let captionPreroll = null;
+
+function finishCaptionPreroll(play) {
+  if (!captionPreroll) return;
+  const { timer, chunks } = captionPreroll;
+  captionPreroll = null;
+  clearTimeout(timer);
+  if (play) chunks.forEach(pushPlaybackAudio);
+}
+
+function pushPlaybackAudio({ samples, responseId }) {
+  session.queued(responseId, (samples.length * 1000) / playbackContext.sampleRate);
+  playbackNode.port.postMessage({ type: "push", samples, responseId }, [samples.buffer]);
+}
 const STATUS_POLL_MS = 5000;
 const SESSION_CAP_S = window.DEMO_SESSION_CAP_S || 600;
 // RMS below the floor reads as silence; above it the level rises to 1 at about -14 dBFS.
@@ -251,43 +267,45 @@ function renderTranscript() {
   renderHeard();
 }
 
-// The caption shows the latest reply, the part already heard set apart from the rest; a cut reply keeps only the heard part.
-// The screen shows the blocks a played progress point has passed, so it follows playback too.
+// The live caption follows playback. Screen blocks wait for their timed anchors.
 function renderHeard() {
   const screen = session ? session.screen : "";
   ui.screen.hidden = !screen;
   if (ui.screen.textContent !== screen) ui.screen.textContent = screen;
   const id = session && session.lastReplyId;
-  const reply = id && session.reply(id);
-  if (!reply || !reply.text) return;
-  const parts = session.captionParts(id);
-  const key = `${id}:${parts.heard.length}:${parts.pending.length}`;
+  const { heard, pending } = session
+    ? session.captionParts(id)
+    : { heard: "", pending: "" };
+  const reply = session?.reply(id);
+  const word = reply?.playedMs > 0 && reply.progress.some(point => point.audioMs > reply.playedMs)
+    ? currentCaptionWord(pending)
+    : null;
+  const key = JSON.stringify([id, heard, pending, word]);
   if (ui.caption.dataset.key === key) return;
-  const sameReply = (ui.caption.dataset.key || "").startsWith(`${id}:`);
+  const sameReply = ui.caption.dataset.reply === id;
+  if (!sameReply) ui.caption.scrollTop = 0;
+  ui.caption.dataset.reply = id ?? "";
   ui.caption.dataset.key = key;
-  const heard = document.createElement("span");
-  heard.className = "heard";
-  heard.textContent = parts.heard;
-  const pending = document.createElement("span");
-  pending.className = "pending";
-  pending.textContent = parts.pending;
-  ui.caption.replaceChildren(heard, pending);
-  // Before the server reports progress the whole reply counts as heard, so the caption stays at its start, where playback starts.
-  const lineHeight = parseFloat(getComputedStyle(ui.caption).lineHeight);
-  let heardBottom;
-  if (reply.progress.length || reply.keptEnd !== null) {
-    heardBottom = heard.getBoundingClientRect().bottom - ui.caption.getBoundingClientRect().top + ui.caption.scrollTop;
+  const spoken = document.createElement("span");
+  spoken.textContent = heard;
+  const upcoming = document.createElement("span");
+  upcoming.className = "caption-pending";
+  const active = document.createElement("span");
+  active.className = "caption-active";
+  if (word) {
+    active.textContent = pending.slice(word.start, word.end);
+    upcoming.append(pending.slice(0, word.start), active, pending.slice(word.end));
   } else {
-    heardBottom = 0;
+    upcoming.textContent = pending;
   }
-  // The line after the heard one stays in view too, unless only two lines fit: then the heard line is the last one, clear of both fades.
-  const lookahead = ui.caption.clientHeight >= 3 * lineHeight ? lineHeight : 0;
-  const lineTop = Math.ceil((heardBottom + lookahead - ui.caption.clientHeight) / lineHeight) * lineHeight;
-  const maxTop = ui.caption.scrollHeight - ui.caption.clientHeight;
-  const top = Math.min(Math.max(0, lineTop), maxTop);
-  ui.caption.scrollTo({ top, behavior: sameReply ? "smooth" : "auto" });
-  ui.caption.dataset.above = String(top > 0);
-  ui.caption.dataset.below = String(lookahead > 0 && top < maxTop - 1);
+  ui.caption.replaceChildren(spoken, upcoming);
+  // Follow the word being played. Generated text ahead of audio must not
+  // scroll the active line out of view.
+  if (word) {
+    const overrun = active.getBoundingClientRect().bottom - ui.caption.getBoundingClientRect().bottom;
+    if (overrun > 0) ui.caption.scrollTop += overrun;
+  }
+  ui.caption.dataset.above = String(ui.caption.scrollTop > 0);
 }
 
 function setSheet(open) {
@@ -345,7 +363,10 @@ function pcm16ToFloat(bytes, sourceRate, targetRate) {
 function sessionListeners() {
   return {
     state: (state) => {
-      if (state === "closed" || state === "error") stopInput();
+      if (state === "closed" || state === "error") {
+        finishCaptionPreroll(false);
+        stopInput();
+      }
       setButtons();
     },
     granted: async () => {
@@ -368,10 +389,26 @@ function sessionListeners() {
         if (mutedQuietMs < UNMUTE_QUIET_MS) return;
         mutedResponse = false;
       }
-      playbackNode.port.postMessage({ type: "push", samples, responseId }, [samples.buffer]);
+      const chunk = { samples, responseId };
+      if (captionPreroll && captionPreroll.id === responseId) {
+        captionPreroll.chunks.push(chunk);
+        captionPreroll.timer ??= setTimeout(
+          () => finishCaptionPreroll(true), CAPTION_ANCHOR_TIMEOUT_MS,
+        );
+      } else {
+        pushPlaybackAudio(chunk);
+      }
     },
     response: ({ open, id, status }) => {
-      if (open) mutedResponse = false;
+      if (open) {
+        finishCaptionPreroll(false);
+        mutedResponse = false;
+        if (session.turnBased && session.granted.supports_truncate) {
+          captionPreroll = { id, chunks: [], timer: null };
+        }
+      } else if (captionPreroll?.id === id) {
+        finishCaptionPreroll(status === "completed");
+      }
       awaitingAudio = open;
       setButtons();
       // A cancelled reply stops now; a completed one plays out what is buffered.
@@ -379,7 +416,12 @@ function sessionListeners() {
       renderTranscript();
     },
     text: renderTranscript,
-    progress: renderHeard,
+    progress: (id) => {
+      if (captionPreroll?.id === id && session.reply(id)?.progress.length) {
+        finishCaptionPreroll(true);
+      }
+      renderHeard();
+    },
     played: renderHeard,
     drained: () => {},
     warning: (message) => warn(message),
@@ -521,6 +563,7 @@ async function stopInput() {
 }
 
 async function closeNow() {
+  finishCaptionPreroll(false);
   await stopInput();
   if (playbackNode) playbackNode.port.postMessage({ type: "clear" });
   if (session && isOpen()) session.close();
@@ -529,6 +572,7 @@ async function closeNow() {
 }
 
 function interrupt() {
+  finishCaptionPreroll(false);
   mutedResponse = true;
   mutedQuietMs = 0;
   if (session) session.cancelReply();

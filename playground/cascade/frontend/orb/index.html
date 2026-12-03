@@ -75,16 +75,16 @@
     .orb.has-gl::before { display: none; }
     .status-line { min-height: 1.3em; color: var(--muted); font-size: .9rem; text-align: center; }
     .caption {
-      --above: 0em; --below: 0em;
+      --above: 0em;
       width: min(560px, 100%); min-height: 3.3em; margin: -12px 0 0; color: var(--text); font-size: 1.05rem; line-height: 1.65; text-align: center;
       overflow: hidden; transition: opacity 500ms ease;
-      -webkit-mask-image: linear-gradient(transparent, #000 var(--above), #000 calc(100% - var(--below)), transparent);
-      mask-image: linear-gradient(transparent, #000 var(--above), #000 calc(100% - var(--below)), transparent);
+      -webkit-mask-image: linear-gradient(transparent, #000 var(--above), #000);
+      mask-image: linear-gradient(transparent, #000 var(--above), #000);
     }
+    .caption-pending { color: var(--muted); }
+    .caption-active { color: #17142d; background: #d9ceff; border-radius: .2em; }
     .caption[data-above="true"] { --above: 1.2em; }
-    .caption[data-below="true"] { --below: 1.2em; }
     .caption[data-fade="true"] { opacity: .3; }
-    .caption .pending { color: var(--faint); }
     .screen {
       width: min(560px, 100%); max-height: 30dvh; margin: -12px 0 0; padding: 12px 16px; overflow-y: auto;
       border: 1px solid var(--border); border-radius: 12px; background: var(--surface); color: var(--text);

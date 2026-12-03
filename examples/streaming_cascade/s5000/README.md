@@ -1,0 +1,44 @@
+# Running the speech cascade on a single S5000
+
+The profile generator adapts the upstream speech and speech-tool examples to
+local snapshots on a single MUSA GPU. Run the commands from the repository
+root in a MUSA environment with compatible SGLang, Torch and Omni dependencies.
+
+```bash
+python examples/streaming_cascade/s5000/render_profile.py speech \
+  --thinking --chat-model-name Qwen/Qwen3-8B --chat-port 8008 \
+  --chat "$CHAT_MODEL_PATH" --chat-memory-fraction 0.42 \
+  --asr "$ASR_MODEL_PATH" --tts "$TTS_MODEL_PATH" \
+  --smart-turn "$SMART_TURN_ONNX" --output /tmp/speech.yaml
+sgl-omni serve --config /tmp/speech.yaml --enable-realtime --host 127.0.0.1 --port 8765
+```
+
+For this example use a Qwen3-8B checkpoint, Qwen3-ASR-1.7B,
+Qwen3-TTS-12Hz-1.7B-Base and the Smart Turn v3.2 ONNX model. The Qwen3
+reasoning parser separates the thinking stream from the spoken answer.
+Omit the thinking options and use the upstream profile's chat model for
+a non-thinking run. The profile defaults to ASR-backed alignment for
+interrupted playback. Pass `--alignment-url` to use a running forced
+alignment worker.
+
+Launch the playground in another terminal:
+
+```bash
+python playground/cascade/app.py --api-base http://127.0.0.1:8765 --port 8090
+```
+
+Open http://127.0.0.1:8090 and allow microphone access. The page displays
+generated text as it arrives and follows playback to highlight the current
+word. Word timing is estimated between server-provided span endpoints. When
+port forwarding, use a localhost browser origin for microphone access.
+
+Run a two-turn interruption smoke with two 16 kHz mono PCM16 WAV files:
+
+```bash
+python examples/streaming_cascade/s5000/smoke_realtime.py \
+  first.wav followup.wav --url http://127.0.0.1:8090 --require-heard
+```
+
+The smoke checks first-turn audio, interruption, same-session follow-up
+audio and heard-prefix reporting. It can save the received audio with
+`--output-dir`.

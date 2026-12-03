@@ -446,18 +446,35 @@ def sentence_end(text: str, max_words: int, *, is_complete: bool = False) -> int
     return words[count - 1].end()
 
 
+def speech_span_end(
+    text: str, max_words: int, min_clause_words: int, *, is_complete: bool = False
+) -> int | None:
+    """Prefer a stable clause boundary when incremental speech is enabled."""
+    end = sentence_end(text, max_words, is_complete=is_complete)
+    if not min_clause_words:
+        return end
+
+    prefix = text[:end]
+    for count, word in enumerate(re.finditer(r"\S+(?=\s)", prefix), 1):
+        if count >= min_clause_words and CLAUSE_END.search(word.group()):
+            return word.end()
+    return end
+
+
 async def sentences(
-    inputs: AsyncIterator[TimedChunk], max_words: int
+    inputs: AsyncIterator[TimedChunk], max_words: int, min_clause_words: int = 0
 ) -> AsyncIterator[tuple[str, bool]]:
     """The reply text cut into the spans sent to speech, each with its own spacing so the spans join back to the text, and whether the span ends its sentence rather than at a cut by max_words."""
     pending = ""
     async for text in texts(inputs):
         pending += text
-        while (end := sentence_end(pending, max_words)) is not None:
+        while (
+            end := speech_span_end(pending, max_words, min_clause_words)
+        ) is not None:
             yield pending[:end], end == first_sentence_end(pending, False)
             pending = pending[end:]
     while pending:
-        end = sentence_end(pending, max_words, is_complete=True)
+        end = speech_span_end(pending, max_words, min_clause_words, is_complete=True)
         yield pending[:end], end == first_sentence_end(pending, True)
         pending = pending[end:]
 

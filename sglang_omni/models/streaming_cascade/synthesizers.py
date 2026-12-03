@@ -140,6 +140,7 @@ class OpenAISpeechSynthesizerConfig(ComponentConfig):
     language: str = ""
     supported_languages: tuple[str, ...] = QWEN3_TTS_LANGUAGES
     max_sentence_words: int = Field(default=24, gt=0)
+    min_clause_words: int = Field(default=0, ge=0)
     drop_quiet_start: bool = False
     sentence_pause_ms: float = Field(default=0, ge=0)
     skip_screen_blocks: bool = False
@@ -457,7 +458,9 @@ class OpenAISpeechSynthesizer(TurnSpeaker):
         follows_sentence_end = True
         delta_styles: list[tuple[int, str | None]] = []
         async for span, ends_sentence in sentences(
-            self.follow_deltas(deltas, delta_styles), self.config.max_sentence_words
+            self.follow_deltas(deltas, delta_styles),
+            self.config.max_sentence_words,
+            self.config.min_clause_words,
         ):
             reply_text += span
             if self.config.skip_screen_blocks:

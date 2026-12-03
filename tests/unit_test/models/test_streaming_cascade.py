@@ -32,6 +32,7 @@ from sglang_omni.models.streaming_cascade.base import (
     messages_of,
     sentence_end,
     sentences,
+    speech_span_end,
     text_chunk,
     transcript_chunk,
 )
@@ -305,6 +306,15 @@ async def test_sentences_split_after_an_abbreviation():
 async def test_a_long_sentence_is_cut_into_spans_of_at_least_half_the_cap(reply, spans):
     """A sentence one word past the cap left its last word to be synthesized alone, which sometimes ran the speech model to its length limit."""
     assert await spans_of(*(word + " " for word in reply.split()), max_words=6) == spans
+
+
+def test_incremental_speech_cuts_complete_clause_before_sentence():
+    clause = "At the edge of town,"
+    sentence = clause + " a rabbit waited."
+    assert speech_span_end(clause, 10, 5) is None
+    assert speech_span_end(clause + " ", 10, 5) == len(clause)
+    assert speech_span_end(sentence, 10, 0, is_complete=True) == len(sentence)
+    assert speech_span_end(sentence, 10, 5, is_complete=True) == len(clause)
 
 
 def test_a_long_sentence_is_cut_once_its_rest_cannot_be_shorter_than_half_the_cap():

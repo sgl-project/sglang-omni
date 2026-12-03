@@ -113,6 +113,7 @@ class PlaybackProcessor extends AudioWorkletProcessor {
     if (this.queuedSamples === 0) return null;
     const chunk = this.queue[0];
     if (chunk.responseId !== this.playingId) {
+      this.report(false);
       this.playingId = chunk.responseId;
       this.playingSamples = 0;
     }

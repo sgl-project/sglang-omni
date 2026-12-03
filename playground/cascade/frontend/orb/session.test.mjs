@@ -178,13 +178,46 @@ test("late updates after a cut neither erase the heard text nor restore cancelle
   assert.deepEqual(session.captionParts("resp_0"), { heard: "I’m", pending: "" });
 });
 
-test("a completed reply keeps the heard part and the rest", () => {
-  const { session } = openSession();
-  session.handle({ type: "response.done", response: { id: "resp_0", status: "completed" } });
+test("an audio caption waits for timing and reveals only what has played", () => {
+  const { session } = openSession("One, two, three.", []);
+  assert.deepEqual(session.captionParts("resp_0"), { heard: "", pending: "One, two, three." });
+  session.queued("resp_0", 2000);
   session.played("resp_0", 600, false);
-  assert.deepEqual(session.captionParts("resp_0"), { heard: "One", pending: ", two, three." });
+  assert.equal(session.captionParts("resp_0").heard, "");
+  session.handle({ type: "sglang.response.progress", response_id: "resp_0", text_end: 9, audio_ms: 1600 });
+  assert.equal(session.captionParts("resp_0").heard, "One");
+  session.handle({ type: "sglang.response.progress", response_id: "resp_0", text_end: 1, audio_ms: 800 });
+  assert.equal(session.captionParts("resp_0").heard, "One");
+  session.handle({ type: "response.done", response: { id: "resp_0", status: "completed" } });
+  assert.equal(session.captionParts("resp_0").heard, "One");
   session.played("resp_0", 2000, false);
-  assert.deepEqual(session.captionParts("resp_0"), { heard: "One, two,", pending: " three." });
+  assert.deepEqual(session.captionParts("resp_0"), { heard: "One, two, three.", pending: "" });
+});
+
+test("completion after audio drains still reveals the untimed tail", () => {
+  const { session } = openSession();
+  session.queued("resp_0", 2000);
+  session.played("resp_0", 2000, false);
+  assert.equal(session.captionParts("resp_0").heard, "One, two,");
+  session.handle({ type: "response.done", response: { id: "resp_0", status: "completed" } });
+  assert.equal(session.captionParts("resp_0").heard, "One, two, three.");
+});
+
+test("CJK words become visible as their estimated audio plays", () => {
+  const { session } = openSession("今天非常开心。", [{ textEnd: 7, audioMs: 1000 }]);
+  session.played("resp_0", 300, false);
+  assert.equal(session.captionParts("resp_0").heard, "今天");
+  session.played("resp_0", 600, false);
+  assert.equal(session.captionParts("resp_0").heard, "今天非常");
+  session.played("resp_0", 1000, false);
+  assert.equal(session.captionParts("resp_0").heard, "今天非常开心。");
+});
+
+test("a text-only reply remains visible before any audio or timing", () => {
+  const session = new DuplexSession({ outputModalities: ["text"], now: () => 0 });
+  session.handle({ type: "response.created", response: { id: "resp_0" } });
+  session.handle({ type: "response.output_text.delta", response_id: "resp_0", delta: "Text only." });
+  assert.deepEqual(session.captionParts("resp_0"), { heard: "Text only.", pending: "" });
 });
 
 // The caption parts with each run of spaces left by a screen block read as one space.
@@ -209,14 +242,14 @@ test("a screen block stays out of the caption, heard or still to play, and the s
 
 test("the caption waits for a tag still arriving instead of showing it", () => {
   const { session } = openSession("Look here <scr", [], { skipsScreenBlocks: true });
-  assert.deepEqual(captionWords(session, "resp_0"), { heard: "Look here", pending: "" });
+  assert.deepEqual(captionWords(session, "resp_0"), { heard: "", pending: "Look here" });
 });
 
 test("the screen shows a reply's blocks once a progress point past them has played, so it never runs ahead of the audio", () => {
   const { session } = openSession("Here. <screen>a</screen>", [{ textEnd: 24, audioMs: 400 }], { skipsScreenBlocks: true });
   session.played("resp_0", 400, false);
   assert.equal(session.screen, "a");
-  // The text arrives before the first progress event, and the caption shows it whole until then.
+  // The text arrives before the first progress event and stays hidden until playback.
   const text = "Run this. <screen>lsof -i :8080</screen> Then check.";
   session.handle({ type: "response.created", response: { id: "resp_1" } });
   session.handle({ type: "response.output_audio_transcript.delta", response_id: "resp_1", delta: text });
