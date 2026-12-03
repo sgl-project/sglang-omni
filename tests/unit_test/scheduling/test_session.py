@@ -6,6 +6,7 @@ import threading
 from array import array
 from collections import deque
 from dataclasses import asdict, dataclass, replace
+from pathlib import Path
 from types import MethodType, SimpleNamespace
 from typing import Literal
 from unittest.mock import Mock
@@ -64,6 +65,7 @@ from tests.unit_test.fixtures.session_pipeline import (
     compute_registered,
     operation_metadata,
 )
+from tests.unit_test.fixtures.tiny_speculative_session import run_tiny_engine
 
 
 @dataclass
@@ -1178,3 +1180,41 @@ def test_ar_bridge_refuses_a_rewind_that_does_not_land_between_units(
     assert session.committed_origin_len == prompt_length
     assert record.kv_committed_len == prompt_length + COMMITTED_PAST_PROMPT
     assert bridge.sessions[NATIVE_SESSION_ID].embedding_spans == embedding_spans
+
+
+@pytest.mark.accelerator
+def test_cancelling_a_queued_turn_leaves_the_session_row_with_its_slot(
+    tmp_path: Path,
+) -> None:
+    """A turn cancelled while queued after a refused admission leaves the slot's row held and the free rows unchanged, and the close returns every row and slot."""
+    observations = run_tiny_engine(tmp_path, "run_tiny_session_cancel", "queued")
+    assert observations == {
+        "was_queued": True,
+        "slot_keeps_its_row": True,
+        "free_rows_unchanged": True,
+        "pools_restored": True,
+    }
+
+
+@pytest.mark.accelerator
+def test_cancelling_a_running_turn_takes_it_out_of_every_list(tmp_path: Path) -> None:
+    """A running turn cancelled leaves every request list, and its row and slots are freed once."""
+    observations = run_tiny_engine(tmp_path, "run_tiny_session_cancel", "running")
+    assert observations == {
+        "was_running": True,
+        "in_no_list": True,
+        "pools_restored": True,
+    }
+
+
+@pytest.mark.accelerator
+def test_closing_a_session_after_cancelling_its_retracted_turn_is_not_deferred(
+    tmp_path: Path,
+) -> None:
+    """A turn retracted under KV pressure and then cancelled is finished, so its session closes at once."""
+    observations = run_tiny_engine(tmp_path, "run_tiny_session_cancel", "retracted")
+    assert observations == {
+        "was_retracted": True,
+        "close_not_deferred": True,
+        "pools_restored": True,
+    }

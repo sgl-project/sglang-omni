@@ -2,9 +2,12 @@
 """A tiny text session adapter, tiny Qwen3 target and draft checkpoints, and the engine runs that drive them."""
 
 import json
+import subprocess
+import sys
 from collections.abc import Iterable
 from pathlib import Path
 
+import pytest
 import torch
 from safetensors.torch import save_file
 from sglang.srt.managers.schedule_batch import Req
@@ -36,6 +39,7 @@ from sglang_omni.scheduling.sglang_backend.server_args_builder import (
     build_sglang_server_args,
 )
 from sglang_omni.scheduling.types import RequestOutput
+from tests.unit_test.fixtures.accelerator import require_cuda
 
 SPECULATIVE_SERVER_ARGS: dict[str, dict[str, int]] = {
     "DFLASH": {"speculative_num_draft_tokens": 4},
@@ -239,8 +243,20 @@ def session_payload(
     )
 
 
-def run_tiny_request_lists(target_path: str) -> list[list[str]]:
-    """Drive one request through a two-chunk prefill, decode and finish; return the kinds of the lists holding it after enqueue and after each step."""
+def plain_payload(
+    request_id: str, token_ids: list[int], max_new_tokens: int
+) -> StagePayload:
+    return StagePayload(
+        request_id,
+        OmniRequest(None, params={"max_new_tokens": max_new_tokens}),
+        {"token_ids": token_ids},
+    )
+
+
+def create_tiny_plain_scheduler(
+    target_path: str, built_requests: list[Req]
+) -> OmniScheduler:
+    """Build a non-session scheduler over the tiny target with four-token prefill chunks; each built request is appended to built_requests."""
     server_args = build_sglang_server_args(
         target_path,
         context_length=128,
@@ -267,11 +283,13 @@ def run_tiny_request_lists(target_path: str) -> list[list[str]]:
         token_to_kv_pool_allocator,
         model_config,
     ) = create_sglang_infrastructure(server_args, 0)
-    built_requests: list[Req] = []
 
     def build_request(payload: StagePayload) -> SGLangARRequestData:
         sampling_params = SamplingParams(
-            temperature=0, top_k=1, max_new_tokens=3, ignore_eos=True
+            temperature=0,
+            top_k=1,
+            max_new_tokens=payload.request.params["max_new_tokens"],
+            ignore_eos=True,
         )
         sampling_params.normalize(None)
         request = Req(
@@ -285,7 +303,7 @@ def run_tiny_request_lists(target_path: str) -> list[list[str]]:
         built_requests.append(request)
         return SGLangARRequestData(req=request, stage_payload=payload)
 
-    scheduler = OmniScheduler(
+    return OmniScheduler(
         tp_worker,
         tree_cache,
         req_to_token_pool,
@@ -298,6 +316,12 @@ def run_tiny_request_lists(target_path: str) -> list[list[str]]:
         enable_async_decode=False,
     )
 
+
+def run_tiny_request_lists(target_path: str) -> list[list[str]]:
+    """Drive one request through a two-chunk prefill, decode and finish; return the kinds of the lists holding it after enqueue and after each step."""
+    built_requests: list[Req] = []
+    scheduler = create_tiny_plain_scheduler(target_path, built_requests)
+
     def holding_list_kinds() -> list[str]:
         return [
             kind.name
@@ -309,11 +333,7 @@ def run_tiny_request_lists(target_path: str) -> list[list[str]]:
     list_kinds_by_step: list[list[str]] = []
     with torch.inference_mode():
         scheduler.process_input_requests(
-            [
-                StagePayload(
-                    "lists", OmniRequest(None), {"token_ids": [3, 4, 5, 6, 7, 8]}
-                )
-            ]
+            [plain_payload("lists", [3, 4, 5, 6, 7, 8], 3)]
         )
         list_kinds_by_step.append(holding_list_kinds())
         for _ in range(20):
@@ -338,13 +358,51 @@ def run_tiny_request_lists(target_path: str) -> list[list[str]]:
     return list_kinds_by_step
 
 
-def run_tiny_sessions(
+def run_tiny_immediate_abort(target_path: str) -> dict[str, int]:
+    """Abort a decoding request with immediate cleanup between its decode launch and its result; return its token counts and the pool counts against the start."""
+    built_requests: list[Req] = []
+    scheduler = create_tiny_plain_scheduler(target_path, built_requests)
+    initial_free_slot_count = scheduler.token_to_kv_pool_allocator.available_size()
+    initial_free_request_row_count = scheduler.req_to_token_pool.available_size()
+    active_stage_token = set_active_stage("tiny")
+    with torch.inference_mode():
+        scheduler.process_input_requests([plain_payload("abort", [3, 4, 5, 6], 8)])
+        request = built_requests[0]
+        while request not in scheduler.running_reqs:
+            batch = scheduler.get_next_batch_to_run()
+            scheduler.cur_batch = batch
+            scheduler.process_batch_result(batch, scheduler.run_batch(batch))
+            scheduler.last_batch = batch
+        batch = scheduler.get_next_batch_to_run()
+        assert batch.forward_mode.is_decode()
+        scheduler.cur_batch = batch
+        batch_result = scheduler.run_batch(batch)
+        output_count_at_abort = len(request.output_ids)
+        scheduler.abort("abort", defer_running_cleanup=False)
+        scheduler.process_batch_result(batch, batch_result)
+        scheduler.last_batch = batch
+        output_count_after_result = len(request.output_ids)
+        scheduler.cur_batch = scheduler.get_next_batch_to_run()
+        assert scheduler.cur_batch is None
+    scheduler.stop()
+    reset_active_stage(active_stage_token)
+    return {
+        "output_count_at_abort": output_count_at_abort,
+        "output_count_after_result": output_count_after_result,
+        "free_slot_count_change": scheduler.token_to_kv_pool_allocator.available_size()
+        - initial_free_slot_count,
+        "free_request_row_count_change": scheduler.req_to_token_pool.available_size()
+        - initial_free_request_row_count,
+    }
+
+
+def create_tiny_session_scheduler(
     target_path: str,
     speculative_algorithm: str | None,
     draft_path: str | None,
     captured: bool,
-) -> dict[str, list[int]]:
-    """Drive two sessions through appends, a history cut, a rewind, a cancel and a reset; return each completed turn's output ids by request id."""
+) -> tuple[OmniScheduler, TinyTextAdapter]:
+    """Build a streaming-session scheduler over the tiny target and its text adapter."""
     server_args = build_sglang_server_args(
         target_path,
         context_length=128,
@@ -396,6 +454,22 @@ def run_tiny_sessions(
         session_adapter=adapter,
         enable_async_decode=False,
     )
+    return scheduler, adapter
+
+
+def run_tiny_sessions(
+    target_path: str,
+    speculative_algorithm: str | None,
+    draft_path: str | None,
+    captured: bool,
+) -> dict[str, list[int]]:
+    """Drive two sessions through appends, a history cut, a rewind, a cancel and a reset; return each completed turn's output ids by request id."""
+    scheduler, adapter = create_tiny_session_scheduler(
+        target_path, speculative_algorithm, draft_path, captured
+    )
+    tree_cache = scheduler.tree_cache
+    token_to_kv_pool_allocator = scheduler.token_to_kv_pool_allocator
+    req_to_token_pool = scheduler.req_to_token_pool
     initial_free_slot_count = token_to_kv_pool_allocator.available_size()
     initial_free_request_row_count = req_to_token_pool.available_size()
     output_ids_by_request_id: dict[str, list[int]] = {}
@@ -488,3 +562,154 @@ def run_tiny_sessions(
     scheduler.stop()
     reset_active_stage(active_stage_token)
     return output_ids_by_request_id
+
+
+def run_tiny_session_cancel(target_path: str, placement: str) -> dict[str, bool]:
+    """Cancel a second session turn while it is queued after a refused admission, running, or retracted under KV pressure; return what the pools and lists show."""
+    scheduler, _ = create_tiny_session_scheduler(target_path, None, None, False)
+    bridge = scheduler.session_bridge
+    tree_cache = scheduler.tree_cache
+    token_to_kv_pool_allocator = scheduler.token_to_kv_pool_allocator
+    req_to_token_pool = scheduler.req_to_token_pool
+    initial_free_slot_count = token_to_kv_pool_allocator.available_size()
+    initial_free_request_row_count = req_to_token_pool.available_size()
+    finished_request_ids: set[str] = set()
+    observations: dict[str, bool] = {}
+
+    def run_step() -> None:
+        scheduler.process_input_requests([])
+        batch = scheduler.get_next_batch_to_run()
+        scheduler.cur_batch = batch
+        if batch is not None:
+            scheduler.process_batch_result(batch, scheduler.run_batch(batch))
+        else:
+            pass
+        scheduler.last_batch = batch
+        while not scheduler.outbox.empty():
+            message = scheduler.outbox.get_nowait()
+            if message.type == "result":
+                finished_request_ids.add(message.request_id)
+            else:
+                pass
+
+    def is_listed(request: Req) -> bool:
+        return any(
+            request in request_list
+            for request_list in scheduler.request_lists().values()
+        )
+
+    active_stage_token = set_active_stage("tiny")
+    with torch.inference_mode():
+        for session_id in ("a", "b"):
+            bridge.apply_operation(
+                StagePayload("open", OmniRequest(None), {}),
+                SessionOperation("open", SessionIdentity(session_id), ("tiny",)),
+            )
+        scheduler.process_input_requests(
+            [
+                session_payload("a", "a0", [1, 2, 3, 4], 3),
+                session_payload("b", "b0", [5, 6, 7], 3),
+            ]
+        )
+        while not {"a0", "b0"} <= finished_request_ids:
+            run_step()
+        scheduler.process_input_requests(
+            [
+                session_payload("a", "a1", [8, 9], 8),
+                session_payload("b", "b1", [10, 11], 8),
+            ]
+        )
+        requests = [
+            bridge.units_by_request_id[request_id].session_request
+            for request_id in ("a1", "b1")
+        ]
+        if placement == "queued":
+            held_slots = token_to_kv_pool_allocator.alloc(
+                token_to_kv_pool_allocator.available_size()
+            )
+            run_step()
+            token_to_kv_pool_allocator.free(held_slots)
+            cancelled_request = requests[0]
+            observations["was_queued"] = cancelled_request in scheduler.waiting_queue
+            session_row = tree_cache.session_records()["a"].req_pool_idx
+            free_request_rows = list(req_to_token_pool.free_slots)
+            scheduler.abort(cancelled_request.rid)
+            observations["slot_keeps_its_row"] = (
+                tree_cache.session_records()["a"].req_pool_idx == session_row
+            )
+            observations["free_rows_unchanged"] = (
+                list(req_to_token_pool.free_slots) == free_request_rows
+            )
+        elif placement == "running":
+            run_step()
+            run_step()
+            cancelled_request = requests[0]
+            observations["was_running"] = cancelled_request in scheduler.running_reqs
+            scheduler.abort(cancelled_request.rid)
+            observations["in_no_list"] = not is_listed(cancelled_request)
+        else:
+            while not all(request in scheduler.running_reqs for request in requests):
+                run_step()
+            held_slots = token_to_kv_pool_allocator.alloc(
+                token_to_kv_pool_allocator.available_size() - 1
+            )
+            run_step()
+            token_to_kv_pool_allocator.free(held_slots)
+            retracted_requests = [
+                request for request in requests if request in scheduler.waiting_queue
+            ]
+            observations["was_retracted"] = len(retracted_requests) == 1
+            cancelled_request = retracted_requests[0]
+            session_id = bridge.units_by_request_id[
+                cancelled_request.rid
+            ].session_identity.id
+            scheduler.abort(cancelled_request.rid)
+            bridge.close_session(bridge.sessions[session_id])
+            observations["close_not_deferred"] = (
+                session_id not in tree_cache.session_records()
+                and session_id not in bridge.sessions
+            )
+        for _ in range(100):
+            if any(
+                is_listed(request)
+                for request in requests
+                if request is not cancelled_request
+            ):
+                run_step()
+            else:
+                break
+        for session in list(bridge.sessions.values()):
+            bridge.close_session(session)
+        observations["pools_restored"] = (
+            token_to_kv_pool_allocator.available_size() == initial_free_slot_count
+            and req_to_token_pool.available_size() == initial_free_request_row_count
+            and not tree_cache.session_records()
+        )
+    scheduler.stop()
+    reset_active_stage(active_stage_token)
+    return observations
+
+
+def run_tiny_engine(
+    directory: Path, run_name: str, *arguments: str
+) -> list[list[str]] | dict[str, int] | dict[str, bool]:
+    """Run one of this module's engine runs over fresh tiny checkpoints in a fresh interpreter on Hopper; return its JSON result."""
+    require_cuda()
+    if torch.cuda.get_device_capability()[0] != 9:
+        pytest.skip("the FA3 tiny engine requires Hopper")
+    else:
+        pass
+    target_dir, _ = create_tiny_checkpoints(directory)
+    result_path = directory / f"{run_name}.json"
+    # note (ratish): a process publishes one runtime context, so each engine run boots in its own interpreter.
+    script = (
+        "import json, sys; "
+        f"from tests.unit_test.fixtures.tiny_speculative_session import {run_name}; "
+        f'open(sys.argv[1], "w").write(json.dumps({run_name}(*sys.argv[2:])))'
+    )
+    subprocess.run(
+        [sys.executable, "-c", script, str(result_path), str(target_dir), *arguments],
+        check=True,
+        timeout=240,
+    )
+    return json.loads(result_path.read_text())
