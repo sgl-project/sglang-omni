@@ -18,6 +18,7 @@ from sglang.srt.mem_cache.common import checkpoint_kv_cache
 from sglang.srt.mem_cache.memory_pool import ReqToTokenPool
 from sglang.srt.mem_cache.unified_cache.components import ComponentType
 from sglang.srt.mem_cache.unified_radix_cache import UnifiedRadixCache
+from sglang.test.tree_slots import tree_slots_of
 from transformers import PreTrainedTokenizerBase
 
 from sglang_omni.models.minicpm_o.components import preprocessor as preprocessor_mod
@@ -464,7 +465,7 @@ def test_speech_prefill_advances_by_chunk_in_its_own_cache_namespace() -> None:
                 8, torch.float32, "cpu", None, False
             ),
             page_size=1,
-            tree_components=(ComponentType.FULL,),
+            tree_slots=tree_slots_of((ComponentType.FULL,)),
         )
     )
     first.kv.req_pool_idx = 0
