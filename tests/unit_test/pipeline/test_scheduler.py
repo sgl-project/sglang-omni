@@ -40,10 +40,14 @@ from sglang.srt.managers.scheduler_components.batch_result_processor import (
 )
 from sglang.srt.mem_cache.allocator.paged import PagedTokenToKVPoolAllocator
 from sglang.srt.mem_cache.allocator.swa import PureSWATokenToKVPoolAllocator
+from sglang.srt.mem_cache.allocator.token import TokenToKVPoolAllocator
 from sglang.srt.mem_cache.base_prefix_cache import (
     CacheRequestHandle,
     CacheRequestOutcome,
 )
+from sglang.srt.mem_cache.cache_init_params import CacheInitParams
+from sglang.srt.mem_cache.memory_pool import ReqToTokenPool
+from sglang.srt.mem_cache.radix_cache import RadixCache
 from sglang.srt.model_executor.forward_batch_info import ForwardMode
 from sglang.srt.runtime_context import get_context
 from sglang.srt.sampling.sampling_params import SamplingParams
@@ -5501,3 +5505,347 @@ def test_prefill_end_emission_skips_when_no_request_is_pending(
     scheduler.emit_prefill_end_for_batch(batch)
     assert emitted == ["r2"]
     assert scheduler.prefill_end_done == {"r1", "r2"}
+
+
+def test_prepared_replay_abort_defers_native_request_cleanup() -> None:
+    """An admitted replay request remains owned by the executing batch on abort."""
+    request = Req(
+        rid="prepared-replay-abort",
+        origin_input_text="",
+        origin_input_ids=array("q", [1, 2, 3]),
+        sampling_params=SamplingParams(max_new_tokens=8),
+    )
+    request.output_ids.extend([4, 5])
+    request.omni_data = SGLangARRequestData(req=request)
+    request._omni_terminal_claimed = (
+        False  # noqa: leading-underscore  # scheduler admission field
+    )
+    request.is_retracted = False
+    request.kv.req_pool_idx = 1
+    request.kv.kv_allocated_len = 4
+    request.kv.kv_committed_len = 4
+    data = request.omni_data
+    scheduler = SimpleNamespace(
+        running_batch=SimpleNamespace(reqs=[]),
+        cur_batch=SimpleNamespace(reqs=[request]),
+        last_batch=None,
+        pending_batches=lambda: [],
+    )
+    assert OmniScheduler.mark_running_request_aborted(scheduler, request.rid)
+    assert request.to_finish is not None
+    assert request.finished_reason is None
+    assert request.omni_data is data
+    assert request.kv.req_pool_idx == 1
+    assert request.kv.kv_allocated_len == request.kv.kv_committed_len == 4
+    assert list(request.output_ids) == [4, 5]
+
+
+def test_replay_batch_rejects_decode_entry_before_any_forward() -> None:
+    """A replay re-entry cannot treat a decode row as the restored prompt."""
+    request = SimpleNamespace(rid="wrong-replay-mode")
+    batch = SimpleNamespace(
+        reqs=[request],
+        forward_mode=ForwardMode.DECODE,
+        spec_algorithm=SimpleNamespace(is_none=lambda: True),
+    )
+    scheduler = SimpleNamespace(enable_overlap=False, enable_async_decode=False)
+    with pytest.raises(ValueError, match="begin with prompt restoration"):
+        OmniScheduler.run_replay_batch(scheduler, batch, [request])
+
+
+@pytest.mark.parametrize("retained_patches", [1, 3])
+@pytest.mark.parametrize("has_running_request", [False, True])
+def test_replay_batch_commits_only_final_generation(
+    retained_patches: int,
+    has_running_request: bool,
+) -> None:
+    """Restoration must not turn retained patches into additional generation commits."""
+    request = SimpleNamespace(rid="replay", finished=lambda: False)
+    batch = SimpleNamespace(
+        reqs=[request],
+        seq_lens=torch.tensor([3]),
+        forward_mode=ForwardMode.EXTEND,
+        spec_algorithm=SimpleNamespace(is_none=lambda: True),
+    )
+    events = []
+    cursor = [0]
+    merged = []
+    result = object()
+
+    def advance(native_request):
+        assert native_request is request
+        cursor[0] += 1
+        return cursor[0] == retained_patches
+
+    def generate(native_batch):
+        assert native_batch is batch
+        events.append("generate")
+        return result
+
+    scheduler = SimpleNamespace(
+        enable_overlap=False,
+        enable_async_decode=False,
+        aborted_request_ids=set(),
+        model_runner=SimpleNamespace(
+            execute_replay=lambda output: events.append("restore"),
+            prepare_replay_patch=lambda native_request: 4,
+            advance_request_replay=advance,
+        ),
+        build_sched_output=lambda native_batch: native_batch,
+        commit_replay_prefill=lambda native_batch: events.append("checkpoint"),
+        prepare_replay_decode=lambda native_batch, tokens: events.append("decode"),
+        running_batch=SimpleNamespace(
+            is_empty=lambda: not has_running_request,
+            merge_batch=merged.append,
+        ),
+        _run_batch=generate,
+    )
+    actual = OmniScheduler.run_replay_batch(scheduler, batch, [request])
+    assert actual is result
+    assert events == ["restore", "checkpoint"] + [
+        operation
+        for _ in range(retained_patches - 1)
+        for operation in ("decode", "restore")
+    ] + ["decode", "generate"]
+    if has_running_request:
+        assert merged == [batch]
+    else:
+        assert scheduler.running_batch is batch
+        assert merged == []
+
+
+def test_replay_admission_holds_queue_lock_until_parked_requests_restore(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A cancellation cannot inspect the temporary queue and resurrect a parked row."""
+    ordinary = SimpleNamespace(rid="ordinary")
+    replay = SimpleNamespace(rid="replay")
+    lock = threading.RLock()
+    scheduler = SimpleNamespace(
+        model_runner=SimpleNamespace(
+            supports_kv_replay=True,
+            request_replay_active=lambda request: request is replay,
+        ),
+        waiting_queue=[ordinary, replay],
+        request_admission_lock=lock,
+    )
+
+    def cancel_parked_if_unlocked():
+        acquired = lock.acquire(blocking=False)
+        if acquired:
+            try:
+                scheduler.waiting_queue = [
+                    request
+                    for request in scheduler.waiting_queue
+                    if request is not ordinary
+                ]
+            finally:
+                lock.release()
+        else:
+            pass
+        return acquired
+
+    def admit(self, running_batch):
+        assert self.waiting_queue == [replay]
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            assert executor.submit(cancel_parked_if_unlocked).result(timeout=5) is False
+        self.waiting_queue = []
+        return NextBatchPlan(batch_to_run=None, running_batch=running_batch)
+
+    monkeypatch.setattr(
+        sglang_scheduler_module.Scheduler, "get_new_batch_prefill", admit
+    )
+    OmniScheduler.get_coalesced_batch_prefill(scheduler, SimpleNamespace())
+    with lock:
+        scheduler.waiting_queue = [
+            request for request in scheduler.waiting_queue if request is not ordinary
+        ]
+    assert scheduler.waiting_queue == []
+
+
+@pytest.mark.parametrize("fail_admission", [False, True])
+def test_replay_admission_isolates_request_and_restores_waiting_queue(
+    monkeypatch: pytest.MonkeyPatch,
+    fail_admission: bool,
+) -> None:
+    """Replay admission must not mix or lose ordinary queued requests on failure."""
+    ordinary = SimpleNamespace(rid="ordinary")
+    replay = SimpleNamespace(rid="replay")
+    running = SimpleNamespace()
+    scheduler = SimpleNamespace(
+        model_runner=SimpleNamespace(
+            supports_kv_replay=True,
+            request_replay_active=lambda request: request is replay,
+        ),
+        waiting_queue=[ordinary, replay],
+        request_admission_lock=threading.RLock(),
+    )
+
+    def admit(self, running_batch):
+        assert running_batch is running
+        assert self.waiting_queue == [replay]
+        if fail_admission:
+            raise RuntimeError("admission failed")
+        else:
+            self.waiting_queue = []
+            return NextBatchPlan(batch_to_run=None, running_batch=running)
+
+    monkeypatch.setattr(
+        sglang_scheduler_module.Scheduler, "get_new_batch_prefill", admit
+    )
+    if fail_admission:
+        with pytest.raises(RuntimeError, match="admission failed"):
+            OmniScheduler.get_coalesced_batch_prefill(scheduler, running)
+        assert scheduler.waiting_queue == [ordinary, replay]
+    else:
+        OmniScheduler.get_coalesced_batch_prefill(scheduler, running)
+        assert scheduler.waiting_queue == [ordinary]
+
+
+def test_kv_replay_cancellation_after_prompt_forward_stops_before_decode() -> None:
+    """An abort arriving during prompt restoration must not launch replay decode."""
+    request = SimpleNamespace(rid="cancel-replay", finished=lambda: False)
+    aborted = set()
+
+    def restore(scheduler_output):
+        aborted.add(request.rid)
+
+    scheduler = SimpleNamespace(
+        enable_overlap=False,
+        enable_async_decode=False,
+        aborted_request_ids=aborted,
+        model_runner=SimpleNamespace(execute_replay=restore),
+        build_sched_output=lambda batch: object(),
+    )
+    batch = SimpleNamespace(
+        reqs=[request],
+        forward_mode=ForwardMode.EXTEND,
+        spec_algorithm=SimpleNamespace(is_none=lambda: True),
+    )
+    with pytest.raises(RuntimeError, match="cancelled during prompt restoration"):
+        OmniScheduler.run_replay_batch(scheduler, batch, [request])
+
+
+@pytest.mark.parametrize(
+    ("replay_token_id", "exhaust_capacity"), [(4, False), (9, False), (4, True)]
+)
+def test_replay_decode_prepares_native_batch_without_output_commit(
+    monkeypatch: pytest.MonkeyPatch,
+    replay_token_id: int,
+    exhaust_capacity: bool,
+) -> None:
+    """Replay must allocate through native preparation without appending outputs."""
+    request = Req(
+        rid="decode-replay",
+        origin_input_text="",
+        origin_input_ids=array("q", [1, 2, 3]),
+        sampling_params=SamplingParams(max_new_tokens=8),
+    )
+    request.output_ids.extend([4, 5])
+    request.kv.kv_committed_len = 3
+    request.kv.kv_allocated_len = 3
+    batch = ScheduleBatch(reqs=[request], batch_is_full=False)
+    batch.spec_algorithm = SpeculativeAlgorithm.NONE
+    batch.enable_overlap = False
+    batch.sampling_info = SimpleNamespace(
+        penalizer_orchestrator=SimpleNamespace(is_required=False)
+    )
+    batch.seq_lens = torch.tensor([3])
+    batch.seq_lens_cpu = torch.tensor([3])
+    batch.orig_seq_lens = torch.tensor([3], dtype=torch.int32)
+    batch.model_config = SimpleNamespace(is_encoder_decoder=False)
+    batch.hisparse_coordinator = None
+    allocator = TokenToKVPoolAllocator(16, torch.float32, "cpu", None, False)
+    request_pool = ReqToTokenPool(2, 16, "cpu", enable_memory_saver=False)
+    request_pool.alloc([request])
+    prompt_slots = allocator.alloc(3)
+    request_pool.write((request.kv.req_pool_idx, slice(0, 3)), prompt_slots)
+    cache = RadixCache(
+        CacheInitParams(
+            disable=True,
+            req_to_token_pool=request_pool,
+            token_to_kv_pool_allocator=allocator,
+            page_size=1,
+        )
+    )
+    batch.device = "cpu"
+    batch.req_to_token_pool = request_pool
+    batch.token_to_kv_pool_allocator = allocator
+    batch.tree_cache = cache
+    batch.req_pool_indices = torch.tensor([request.kv.req_pool_idx])
+    batch.req_pool_indices_cpu = [request.kv.req_pool_idx]
+    available_before = allocator.available_size()
+    monkeypatch.setattr(
+        "sglang.srt.managers.schedule_batch.get_exec",
+        lambda: SimpleNamespace(mamba=SimpleNamespace(enable_mamba_extra_buffer=False)),
+    )
+    monkeypatch.setattr(
+        "sglang.srt.mem_cache.allocation.get_parallel",
+        lambda: SimpleNamespace(dcp_enabled=False),
+    )
+    if exhaust_capacity:
+        occupied_slots = allocator.alloc(available_before)
+        assert allocator.available_size() == 0
+        with pytest.raises(RuntimeError, match="Out of memory"):
+            OmniScheduler.prepare_replay_decode(None, batch, torch.tensor([4]))
+        assert allocator.available_size() == 0
+        assert batch.seq_lens.tolist() == [3]
+        assert request.kv.kv_committed_len == 3
+        assert request.kv.kv_allocated_len == 3
+        allocator.free(torch.cat((prompt_slots, occupied_slots)))
+    elif replay_token_id == 9:
+        with pytest.raises(ValueError, match="match retained history"):
+            OmniScheduler.prepare_replay_decode(
+                None, batch, torch.tensor([replay_token_id])
+            )
+        assert allocator.available_size() == available_before
+        assert batch.seq_lens.tolist() == [3]
+        assert request.kv.kv_committed_len == 3
+        allocator.free(prompt_slots)
+    else:
+        OmniScheduler.prepare_replay_decode(
+            None, batch, torch.tensor([replay_token_id])
+        )
+        assert allocator.available_size() == available_before - 1
+        assert (
+            request_pool.req_to_token[request.kv.req_pool_idx, 3].item()
+            == batch.out_cache_loc.item()
+        )
+        assert batch.forward_mode == ForwardMode.DECODE
+        assert batch.seq_lens.tolist() == [4]
+        assert request.kv.kv_committed_len == 4
+        assert batch.input_ids.tolist() == [4]
+        allocator.free(torch.cat((prompt_slots, batch.out_cache_loc)))
+    assert list(request.output_ids) == [4, 5]
+    request_pool.free(request)
+    assert allocator.available_size() == 16
+    assert request_pool.available_size() == 2
+
+
+def test_replay_prompt_commit_preserves_generated_outputs_and_counters() -> None:
+    """KV restoration must checkpoint native ownership without emitting a token."""
+    request = Req(
+        rid="replay-prompt",
+        origin_input_text="",
+        origin_input_ids=array("q", [1, 2, 3]),
+        sampling_params=SamplingParams(max_new_tokens=8),
+    )
+    request.output_ids.extend([4, 5])
+    request.extend_end = 3
+    committed_outputs = request.output_ids
+    checkpoints = []
+    scheduler = SimpleNamespace(
+        tree_cache=SimpleNamespace(
+            checkpoint=lambda native_request, *, up_to: checkpoints.append(
+                (native_request.rid, up_to)
+            )
+        )
+    )
+    batch = SimpleNamespace(forward_mode=ForwardMode.EXTEND, reqs=[request])
+
+    omni_scheduler_module.OmniScheduler.commit_replay_prefill(scheduler, batch)
+
+    assert request.prefix_len == 3
+    assert checkpoints == [("replay-prompt", 3)]
+    assert request.output_ids is committed_outputs
+    assert list(request.output_ids) == [4, 5]

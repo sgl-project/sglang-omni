@@ -25,6 +25,8 @@ _CONFIG_MODEL_TYPE_TO_ARCH = {
     "dots_tts": "DotsTTSForConditionalGeneration",
     "qwen3_tts": "Qwen3TTSForConditionalGeneration",
     "voxtral_tts": "VoxtralTTSForConditionalGeneration",
+    "voxcpm": "voxcpm",
+    "voxcpm2": "voxcpm2",
     "zonos2": "Zonos2ForCausalLM",
     "personaplex": "PersonaPlexForCausalLM",
 }

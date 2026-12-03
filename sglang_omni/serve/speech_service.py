@@ -91,6 +91,10 @@ class TTSParams(RequiredTTSParams, total=False):
     token_count: int
     duration_tokens: int
     seed: int
+    cfg_value: float
+    inference_timesteps: int
+    min_len: int
+    streaming_prefix_len: int
     prepend_silence: bool
     condition_buckets: dict[str, int | None]
     condition_values: dict[str, float | None]
@@ -1223,6 +1227,22 @@ def build_tts_params(
         pass
     if request.seed is not None:
         tts_params["seed"] = request.seed
+    else:
+        pass
+    if request.cfg_value is not None:
+        tts_params["cfg_value"] = request.cfg_value
+    else:
+        pass
+    if request.inference_timesteps is not None:
+        tts_params["inference_timesteps"] = request.inference_timesteps
+    else:
+        pass
+    if request.min_len is not None:
+        tts_params["min_len"] = request.min_len
+    else:
+        pass
+    if request.streaming_prefix_len is not None:
+        tts_params["streaming_prefix_len"] = request.streaming_prefix_len
     else:
         pass
     if request.prepend_silence is not None:

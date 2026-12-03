@@ -241,6 +241,10 @@ Community & Resources
    developer_reference/full_duplex_guide.md
    developer_reference/tts_bench.md
    developer_reference/tts_model_integration.md
+   design/voxcpm_m0_status.md
+   design/voxcpm_m0_evaluation_report.md
+   design/voxcpm_retraction_followup.md
+   design/voxcpm_numerical_followup.md
    developer_reference/asr_bench.md
    developer_reference/omni_offline_bench.md
    developer_reference/rl_admin_control.md

@@ -122,6 +122,14 @@ def state_builder(req):
     return req.omni_data.stage_payload.to_dict(), None, list(req.origin_input_ids)
 
 
+def test_pd_rejects_projected_request_data_without_legacy_attribute() -> None:
+    """Projected-input PD refusal must rely on the typed request data contract."""
+    request = prefill_req()
+    request.omni_data.input_embeds_are_projected = True
+    with pytest.raises(NotImplementedError, match="projected input embeddings"):
+        continuation_from_req(request, "transfer", state_builder)
+
+
 def make_continuation() -> DecodeContinuation:
     return continuation_from_req(prefill_req(), "transfer-1", state_builder)
 

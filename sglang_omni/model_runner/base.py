@@ -169,6 +169,23 @@ class ModelRunner(Generic[RequestDataInput]):
 
     # note(YzXiao): opt in when next-round inputs are ready before CPU result collection and pending outputs retain their own storage.
     supports_speculative_async_decode: bool = False
+    supports_kv_replay: bool = False
+
+    def begin_request_replay(self, request: Req) -> None:
+        """Mark retained model history for scheduler-owned restoration."""
+        raise NotImplementedError("this runner does not support KV replay")
+
+    def request_replay_active(self, request: Req) -> bool:
+        """Return whether this request needs isolated synchronous restoration."""
+        return False
+
+    def prepare_replay_patch(self, request: Req) -> int:
+        """Restore retained model inputs and return their committed token ID."""
+        raise NotImplementedError("this runner does not support KV replay")
+
+    def advance_request_replay(self, request: Req) -> bool:
+        """Advance retained history; return true when normal generation can resume."""
+        raise NotImplementedError("this runner does not support KV replay")
 
     # What applies repetition_penalty exactly in speculative verify: the model's own draft worker, or apply_speculative_repetition_penalty on SGLang's verify rows. None refuses a request that sets it.
     speculative_repetition_penalty_owner: (
@@ -428,6 +445,42 @@ class ModelRunner(Generic[RequestDataInput]):
             dtype,
             realloc_on_grow=True,
         )
+
+    def execute_replay(
+        self, scheduler_output: SchedulerOutput
+    ) -> GenerationBatchResult:
+        """Run scheduler-prepared KV restoration without committing generation."""
+        schedule_batch = scheduler_output.batch_data
+        if schedule_batch is None:
+            raise ValueError("replay requires a scheduler-prepared batch")
+        else:
+            pass
+        with self.execution_context(schedule_batch, isolate_sampling=True):
+            built = self.build_forward_batch(scheduler_output)
+            assert built is not None
+            forward_batch, schedule_batch, is_prefill = built
+            if is_prefill:
+                self.retained_prefill_input_embeds = None
+                self.before_prefill(
+                    forward_batch, schedule_batch, scheduler_output.requests
+                )
+                result = self.custom_prefill_forward(
+                    forward_batch, schedule_batch, scheduler_output.requests
+                )
+            else:
+                self.before_decode(
+                    forward_batch,
+                    schedule_batch,
+                    scheduler_output.requests,
+                    is_lookahead=False,
+                )
+                result = self.custom_replay_decode_forward(
+                    forward_batch, schedule_batch, scheduler_output.requests
+                )
+            if result is None:
+                raise NotImplementedError("KV replay requires a custom model forward")
+            else:
+                return result
 
     def execute(self, scheduler_output: SchedulerOutput) -> ModelRunnerOutput:
         """Full synchronous pipeline: build → prepare → forward → post →
@@ -1097,6 +1150,15 @@ class ModelRunner(Generic[RequestDataInput]):
         Return a batch result when the subclass owns the forward path for this
         batch, or None to use the standard tp_worker forward path.
         """
+        return None
+
+    def custom_replay_decode_forward(
+        self,
+        forward_batch: ForwardBatch | None,
+        schedule_batch: ScheduleBatch,
+        requests: list[SchedulerRequest],
+    ) -> GenerationBatchResult | None:
+        """Run an explicitly opted-in decode forward without generation."""
         return None
 
     def post_prefill(

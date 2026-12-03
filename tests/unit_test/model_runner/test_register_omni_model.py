@@ -24,4 +24,6 @@ def test_register_omni_model_skips_unimportable(monkeypatch):
     runner_mod.SGLModelRunner.register_omni_model(object())
 
     assert "MossTTSDelaySGLangModel" in registry.models
+    assert "VoxCPMSGLangModel" in registry.models
+    assert "VoxCPM2SGLangModel" in registry.models
     assert "HiggsMultimodalQwen3ForConditionalGeneration" not in registry.models

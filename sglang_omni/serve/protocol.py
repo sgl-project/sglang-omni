@@ -504,6 +504,11 @@ class CreateSpeechRequest(BaseModel):
     condition_buckets: dict[str, int | None] | None = None
     condition_values: dict[str, float | None] | None = None
 
+    cfg_value: float | None = Field(default=None, ge=0.0)
+    inference_timesteps: int | None = Field(default=None, gt=0)
+    min_len: int | None = Field(default=None, ge=0)
+    streaming_prefix_len: int | None = Field(default=None, gt=0)
+
     # Per-stage overrides (sglang-omni specific)
     stage_params: dict[str, dict[str, object]] | None = None
 

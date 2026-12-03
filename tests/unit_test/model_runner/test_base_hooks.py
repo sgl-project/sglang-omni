@@ -111,6 +111,9 @@ def make_runner(calls: list[str], *, custom_result):
             calls.append("custom_decode")
             return custom_result
 
+        def custom_replay_decode_forward(self, forward_batch, schedule_batch, requests):
+            return self.custom_decode_forward(forward_batch, schedule_batch, requests)
+
         def post_prefill(self, result, forward_batch, schedule_batch, requests):
             del result, forward_batch, schedule_batch, requests
             calls.append("post_prefill")
@@ -143,6 +146,48 @@ def make_runner(calls: list[str], *, custom_result):
         forward_batch_generation=standard_forward,
     )
     return runner
+
+
+@pytest.mark.parametrize("is_prefill", [True, False])
+def test_execute_replay_does_not_commit_or_collect_generation(
+    monkeypatch: pytest.MonkeyPatch, is_prefill: bool
+) -> None:
+    """Restoring KV must not sample, publish, collect audio or advance generation."""
+    install_fake_forward_batch_module(monkeypatch)
+    calls: list[str] = []
+    result = SimpleNamespace(logits_output=None, next_token_ids=None)
+    runner = make_runner(calls, custom_result=result)
+    scheduler_output = make_scheduler_output(is_prefill=is_prefill)
+
+    def reject_generation(*arguments, **keywords):
+        raise AssertionError("replay must not enter a generation commit hook")
+
+    runner.sample_next_token_ids = reject_generation
+    runner.ensure_next_token_ids = reject_generation
+    runner.publish_next_tokens = reject_generation
+    runner.finalize = reject_generation
+    actual = runner.execute_replay(scheduler_output)
+
+    assert actual is result
+    assert result.next_token_ids is None
+    assert scheduler_output.requests[0].data.generation_steps == 0
+    assert calls == (
+        ["before_prefill", "custom_prefill"]
+        if is_prefill
+        else ["before_decode", "custom_decode"]
+    )
+
+
+def test_execute_replay_rejects_implicit_standard_generation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A missing custom replay forward must not fall back to a sampling worker."""
+    install_fake_forward_batch_module(monkeypatch)
+    calls: list[str] = []
+    runner = make_runner(calls, custom_result=None)
+    with pytest.raises(NotImplementedError, match="custom model forward"):
+        runner.execute_replay(make_scheduler_output(is_prefill=False))
+    assert calls == ["before_decode", "custom_decode"]
 
 
 def test_resolve_deferred_prefill_inputs_materializes_staged_ids():

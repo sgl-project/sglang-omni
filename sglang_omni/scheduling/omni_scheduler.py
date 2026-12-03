@@ -58,7 +58,7 @@ from sglang.srt.mem_cache.allocation_sizing import get_alloc_reserve_per_decode
 from sglang.srt.mem_cache.allocator import BaseTokenToKVPoolAllocator
 from sglang.srt.mem_cache.allocator.swa import PureSWATokenToKVPoolAllocator
 from sglang.srt.mem_cache.base_prefix_cache import BasePrefixCache
-from sglang.srt.mem_cache.common import release_kv_cache
+from sglang.srt.mem_cache.common import checkpoint_kv_cache, release_kv_cache
 from sglang.srt.mem_cache.memory_pool import HybridReqToTokenPool, ReqToTokenPool
 from sglang.srt.runtime_context import get_model, get_parallel, get_serving, get_spec
 from sglang.srt.server_args import ServerArgs
@@ -2624,6 +2624,30 @@ class OmniScheduler(Generic[RequestDataT]):
         #
         # Upstream passes running_batch in and expects a NextBatchPlan back,
         # so the coalesce hold-off returns an empty plan rather than None.
+        runner = self.model_runner
+        if runner is not None and getattr(runner, "supports_kv_replay", False):
+            with self.request_admission_lock:
+                replay_requests = [
+                    request
+                    for request in self.waiting_queue
+                    if runner.request_replay_active(request)
+                ]
+                if replay_requests:
+                    selected = replay_requests[0]
+                    parked = [
+                        request
+                        for request in self.waiting_queue
+                        if request is not selected
+                    ]
+                    self.waiting_queue = [selected]
+                    try:
+                        return _Upstream.get_new_batch_prefill(self, running_batch)
+                    finally:
+                        self.waiting_queue = parked + self.waiting_queue
+                else:
+                    pass
+        else:
+            pass
         waiting = self.prefill_coalesce_waiting_requests(running_batch)
         if waiting is None:
             return _Upstream.get_new_batch_prefill(self, running_batch)
@@ -2677,6 +2701,19 @@ class OmniScheduler(Generic[RequestDataT]):
 
     def run_batch(self, batch, pp_proxy_tensors=None):
         try:
+            runner = self.model_runner
+            if runner is not None and getattr(runner, "supports_kv_replay", False):
+                replay_requests = [
+                    request
+                    for request in batch.reqs
+                    if runner.request_replay_active(request)
+                ]
+                if replay_requests:
+                    return self.run_replay_batch(batch, replay_requests)
+                else:
+                    pass
+            else:
+                pass
             return self._run_batch(batch, pp_proxy_tensors)
         except Exception as exc:
             if self.enable_overlap:
@@ -2685,6 +2722,116 @@ class OmniScheduler(Generic[RequestDataT]):
             else:
                 self.handle_batch_failure(batch, exc)
                 return _FAILED_BATCH_RESULT
+
+    def run_replay_batch(
+        self, batch: ScheduleBatch, replay_requests: list[Req]
+    ) -> GenerationBatchResult:
+        if (
+            self.enable_overlap
+            or self.enable_async_decode
+            or not batch.spec_algorithm.is_none()
+        ):
+            raise ValueError(
+                "KV replay requires synchronous non-speculative scheduling"
+            )
+        elif len(replay_requests) != 1 or len(batch.reqs) != 1:
+            raise ValueError("KV replay admission must isolate one request")
+        elif not batch.forward_mode.is_extend():
+            raise ValueError("KV replay must begin with prompt restoration")
+        else:
+            pass
+        request = replay_requests[0]
+        if request.rid in self.aborted_request_ids or request.finished():
+            raise RuntimeError("request cancelled before KV replay")
+        else:
+            pass
+        self.model_runner.execute_replay(self.build_sched_output(batch))
+        if request.rid in self.aborted_request_ids or request.finished():
+            raise RuntimeError("request cancelled during prompt restoration")
+        else:
+            pass
+        self.commit_replay_prefill(batch)
+        while True:
+            if request.rid in self.aborted_request_ids or request.finished():
+                raise RuntimeError("request cancelled during KV replay")
+            else:
+                pass
+            token_id = self.model_runner.prepare_replay_patch(request)
+            token_ids = torch.tensor(
+                [token_id], device=batch.seq_lens.device, dtype=torch.long
+            )
+            self.prepare_replay_decode(batch, token_ids)
+            if self.model_runner.advance_request_replay(request):
+                break
+            else:
+                self.model_runner.execute_replay(self.build_sched_output(batch))
+        if request.rid in self.aborted_request_ids or request.finished():
+            raise RuntimeError("request cancelled before resuming generation")
+        else:
+            pass
+        result = self._run_batch(batch)
+        if self.running_batch.is_empty():
+            self.running_batch = batch
+        else:
+            self.running_batch.merge_batch(batch)
+        return result
+
+    def prepare_replay_decode(
+        self, batch: ScheduleBatch, replay_token_ids: torch.Tensor
+    ) -> None:
+        """Allocate one native decode position without committing an output token."""
+        if not batch.spec_algorithm.is_none() or batch.enable_overlap:
+            raise ValueError("KV replay requires synchronous non-speculative decode")
+        elif batch.sampling_info.penalizer_orchestrator.is_required:
+            raise ValueError("KV replay must not update sampling penalty history")
+        elif replay_token_ids.shape != (len(batch.reqs),):
+            raise ValueError("replay token IDs must match the scheduler batch")
+        elif replay_token_ids.dtype != torch.long:
+            raise ValueError("replay token IDs must use the native integer dtype")
+        elif replay_token_ids.device != batch.seq_lens.device:
+            raise ValueError("replay token IDs must share the batch device")
+        else:
+            pass
+        lengths = batch.seq_lens_cpu.tolist()
+        retained_token_ids = replay_token_ids.tolist()
+        for request, sequence_length, token_id in zip(
+            batch.reqs, lengths, retained_token_ids, strict=True
+        ):
+            if request.finished():
+                raise ValueError("finished requests cannot replay KV")
+            elif request.kv.kv_committed_len != sequence_length:
+                raise ValueError("replay cursor must match committed KV length")
+            elif sequence_length < len(request.origin_input_ids):
+                raise ValueError("decode replay requires the complete restored prompt")
+            elif sequence_length >= len(request.origin_input_ids) + len(
+                request.output_ids
+            ):
+                raise ValueError("replay cannot consume beyond retained history")
+            elif (
+                token_id
+                != request.output_ids[sequence_length - len(request.origin_input_ids)]
+            ):
+                raise ValueError(
+                    "replay token must match retained history at the KV cursor"
+                )
+            else:
+                pass
+        batch.input_ids = replay_token_ids
+        batch.prepare_for_decode()
+
+    def commit_replay_prefill(self, batch: ScheduleBatch) -> None:
+        """Checkpoint restored prompt KV without committing generated outputs."""
+        if not batch.forward_mode.is_extend():
+            raise ValueError("prompt replay commit requires an extend batch")
+        else:
+            pass
+        for request in batch.reqs:
+            if request.finished():
+                raise ValueError("finished requests cannot commit restored prompt KV")
+            else:
+                pass
+        for request in batch.reqs:
+            checkpoint_kv_cache(request, self.tree_cache)
 
     def process_batch_result(self, batch, result) -> None:
         if self.enable_overlap and batch.forward_mode.is_extend():
@@ -4150,6 +4297,13 @@ class OmniScheduler(Generic[RequestDataT]):
             )  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
             if self.model_runner is not None:
                 self.model_runner.on_request_retracted(req.rid)
+                if getattr(self.model_runner, "supports_kv_replay", False):
+                    if self.enable_overlap or self.enable_async_decode:
+                        raise ValueError("KV replay requires synchronous scheduling")
+                    else:
+                        self.model_runner.begin_request_replay(req)
+                else:
+                    pass
             else:
                 pass
         else:
