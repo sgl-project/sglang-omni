@@ -219,6 +219,7 @@ The cascade composes independent speech recognition, language model and speech s
 | --- | --- | --- | --- | --- | --- |
 | `qwen3-asr-qwen3-tts-base-clone` | Qwen3-ASR-1.7B on 8002 | Qwen3-4B-Instruct-2507 on 8000 | Qwen3-TTS-12Hz-1.7B-Base on 8005, cloning `reference_zh.wav` in the profile directory, with Smart Turn v3.2 turn detection | 1 | Alignment worker on 8010 |
 | `qwen3-asr-inkling-2-mini-vivian-tts-tool` (benchmark and CI) | Qwen3-ASR-1.7B on 8002 | Inkling-2-Mini with DSpark on 8003, from {ref}`a venv of its own <inkling-2-mini-the-default-chat-model>`, its reasoning kept out of the speech, speaking through `tts_start` ([speaking through a tool](#speaking-through-a-tool)) | Qwen3-TTS-12Hz-1.7B-Base on 8005, cloning `voices/vivian.wav` with its transcript | 2: the language model on GPU 0, both speech models on GPU 1 | Alignment worker on 8010 |
+| `qwen3-asr-inkling-2-mini-vivian-tts-tool-musetalk` | As above | As above | As above, with a `speech_video` node running the [`speech_video` stage](#stage-speech_video), MuseTalk 1.5 in process, and publishing `jpeg_frame` | 2, as above, the `speech_video` stage on GPU 1 | Alignment worker on 8010 |
 | `qwen3-asr-qwen3.8-27b-vivian-tts-tool` (rollback) | Qwen3-ASR-1.7B on 8002 | Qwen3.8-27B on 8003, thinking off, speaking through `tts_start` ([speaking through a tool](#speaking-through-a-tool)) | Qwen3-TTS-12Hz-1.7B-Base on 8005, cloning `voices/vivian.wav` with its transcript | 2: the language model on GPU 0, both speech models on GPU 1; one H200 with {ref}`other memory fractions <a-live-demo-of-the-reference-profile>` | Alignment worker on 8010 |
 | `qwen3-asr-qwen3.8-27b-vivian-screen` | As above | Qwen3.8-27B on 8003, thinking off, writing what the user should read between `<screen>` and `</screen>` | As above | 2, as above | Alignment worker on 8010 |
 | `qwen3-asr-qwen3.8-27b-vivian-styles` | Qwen3-ASR-1.7B on 8002 | Qwen3.8-27B on 8003, thinking off, starting every reply with a style tag such as `[calm]`, held to the styles by a `regex` | Qwen3-TTS-12Hz-1.7B-Base on 8005, cloning `voices/vivian.wav`, or the Vivian recording of the reply's style, with its transcript ([speaking styles](#speaking-styles)) | 2, as above | Alignment worker on 8010 |
@@ -788,6 +789,20 @@ The benchmark client keeps its 80 ms input pacing up to about 128 sessions in on
 **MiniCPM-o 4.5 on one H100**
 
 On one H100 80 GB, a short v1.5 cohort (128 sessions of at most 16 s) met a strict gate, under 1% late units with no failed session, at 4 concurrent sessions in five runs, with a unit-lag p95 of about 420 ms. 8 sessions passed once and failed once, 16 failed, and 32 or more ran out of memory. The server ran `--max_sessions 64` with explicit memory budgets at commit `3ae4c24`; [#2869](https://github.com/sgl-project/sglang-omni/pull/2869) has the commands and the full record.
+
+(qwen3-omni-on-one-h200)=
+
+**Qwen3-Omni on one H200**
+
+On one H200 (143,771 MiB), the Qwen3-Omni session graph (`examples/qwen3_omni/session_h200.yaml` with `max_sessions` 160) at commit `376ad68c6` plus [#3623](https://github.com/sgl-project/sglang-omni/pull/3623) met the targets at N=112 and N=128 on v1.5 with the `turn-based` profile, four sessions per slot, after an unscored N=128 warm-up. Two runs recorded each level twice: in the run with 4 recorder processes all four repeats met the targets; in the run with one recorder process, one N=128 repeat had 4 input pacing violations and the other three met them. N=128 averaged 105–114 open sessions with an RTF p90 of 0.86–0.88; the delivery pacer, which sends reply audio at most 1 s ahead of real time, keeps RTF near 0.8 for as long as generation outpaces playback.
+
+The targets do not cover playback. At N=128, 13–20% of replies underrun at the default 80 ms reserve and first audio p90 is 1.1–1.7 s; at N=64 no reply underruns. The same level does better the later it runs after the warm-up, so record levels in a symmetric order such as 112, 128, 128, 112.
+
+Above N=128 the limit is the talker's KV admission, not memory: the session capacity check reserves the talker's `max_new_tokens` (4096) for every reply in flight, and at every refusal 128–129 talker replies were in flight while 1.1–6.6% of the talker pool was in use. [#4007](https://github.com/sgl-project/sglang-omni/pull/4007) changes that reservation, so this limit holds until it lands.
+
+`nvidia-smi` read 137,052–137,062 MiB on an idle fresh server and a steady peak of 141,406–141,640 MiB at N=112 and N=128, leaving 2,131–2,365 MiB free. Most of the 4,588 MiB growth is code2wav (+2,014) and the thinker's `thinker_relay` CUDA-IPC pool (+1,340 at the first request).
+
+In the 4-process run, each level was split over 4 recorder processes with disjoint `--sample-id` sets, each pinned to its own cores, and merged into one run directory for `report`; they still share the container's 20-core CPU quota with the server. A client on a separate RunPod pod was limited by the network between the pods (about 100 Mbit/s of reply audio, against 142–183 Mbit/s co-located), so those runs did not measure the server. [#3488](https://github.com/sgl-project/sglang-omni/pull/3488) has the per-level tables and the full record.
 
 (turn-latency)=
 
@@ -1732,6 +1747,42 @@ Declared as `turn_detection: {stages: [turn_detection], inputs: ["input:pcm16", 
 
 Declared as `asr: {stages: [asr], inputs: ["input:pcm16"]}`; runs Nemotron 3.5 streaming ASR on the GPU set by `stages.asr.gpu` (default 0) and produces the running `text` a `running_transcript` node reads.
 
+(stage-speech_video)=
+
+**Stage `speech_video`**
+
+
+Declared as `speech_video: {stages: [speech_video], inputs: ["input:pcm16", "tts:pcm_f32le", "tts:session", {kind: control, source: dialog, event: interrupt}]}` with `session_publish: {speech_video: [jpeg_frame]}`; a GPU stage that animates a talking head from the agent's reply audio and publishes it on the port `("video", "jpeg_frame", {"fps", "reply_media_wait_ms", "chunk_ms", "width", "height"})`: one JPEG per frame at the configured size, stamped on the Session input timeline, with the turn of the reply audio it shows; an empty payload keeps the previous picture. The user's audio is only the node's clock: while the agent is silent the node publishes empty frames as it arrives, the Session's first one carrying the idle picture. A reply starts on the first frame `render_lead_ms` past the frame the node has reached, once a chunk of it and the look-ahead arrived, its turn ended, or its audio stopped arriving for a chunk's time; its chunks render from there as soon as the audio their window reads is in, no further ahead of the user's audio than `max_output_lead_ms`, the lead the reply's audio is delivered with, and keep rendering `tail_ms` past it. An interrupt cuts the reply at the frames the client has not shown: chunks rendered ahead from the reply's start on are taken back and the next reply starts there. The frames rendered past the cut carry no turn, so the frames that close the mouth reach the client while the cut reply's own frames are dropped. `reply_media_wait_ms` is `chunk_ms + lookahead_ms + render_lead_ms`, the latest a reply's first frame is due; the cascade playground holds the reply's audio for that frame at most that long.
+
+The stage runs MuseTalk 1.5 (`TMElyralab/MuseTalk`, MIT) in its own process on the GPU of `stages.speech_video.gpu` (default 0), with its weights from the Hugging Face repositories `TMElyralab/MuseTalk` (`musetalkV15/`), `stabilityai/sd-vae-ft-mse` and `openai/whisper-tiny`. Each chunk takes the steps of MuseTalk's realtime inference: Whisper-tiny features of the chunk's window (one second before the chunk, the chunk and the 80 ms after it, as a frame's features reach two frames to each side), one UNet step per frame on the avatar frame's latents, the VAE decoder, and the face blended back into the avatar frame through its mask. The UNet and the VAE decoder are compiled with `torch.compile` while the stage starts. The avatar's frames follow the Session's frames, so its own loop continues from chunk to chunk; the picture while the agent is silent is the avatar's first frame with its mouth redrawn from silence, and a Session's first chunk fades in from it. An error rendering or publishing a chunk fails that chunk's Session; the stage's other Sessions go on. [MuseTalk](../cookbook/musetalk.md) covers avatar preparation and launching the profile.
+
+The avatar is a directory prepared once from a portrait video, an image or a directory of PNG frames, holding what MuseTalk's realtime mode writes with `preparation: True`: `full_imgs/`, `mask/`, `coords.pkl`, `mask_coords.pkl` and `latents.pt`. Prepare it on a GPU with
+
+```bash
+python -m sglang_omni.models.musetalk.prepare /path/to/portrait.mp4 /path/to/prepared/avatar
+```
+
+which runs MuseTalk's preparation in-process: the S3FD face detector, the DWPose landmarks, the BiSeNet face parser and the SD VAE encoder, with weights from their releases. The stage scales the avatar to `width` once at start.
+
+| Option | Type | Default | Effect |
+| --- | --- | --- | --- |
+| `avatar_dir` | string | required | The prepared avatar. |
+| `speech_sample_rate_hz` | integer > 0 | required | The rate of the speech node's `pcm_f32le` audio; 24000 for `openai_speech`. |
+| `render_lead_ms` | number ≥ 0 | `chunk_ms` | How far past the frame the node has reached a reply starts, so a reply's first frame is rendered when it is due. |
+| `width`, `height` | integers | 512, 512 | The frame size the port advertises; the avatar scaled to `width` must be `height` high. |
+| `chunk_ms` | number > 0 | `200` | A whole number of 40 ms frames. |
+| `tail_ms` | number ≥ 0 | `0` | Chunks keep rendering this long past a reply, so the mouth settles before the picture holds. |
+| `max_open_sessions` | integer ≥ 1 | `1` | Sessions the stage holds; its one renderer draws one chunk at a time. |
+
+`qwen3-asr-inkling-2-mini-vivian-tts-tool-musetalk` is the bundled profile; it serves one Session at a time:
+
+```bash
+sgl-omni serve --config examples/streaming_cascade/profiles/qwen3-asr-inkling-2-mini-vivian-tts-tool-musetalk/launch.yaml \
+  --speech_video.factory.avatar_dir /path/to/prepared/avatar --enable-realtime
+```
+
+The cascade playground draws the frames in place of the orb.
+
 (compatibility-and-constraints)=
 
 ### Compatibility and Constraints
@@ -1978,6 +2029,8 @@ A new kind of output, such as an image asset, motion frames, video frames or rob
 A node declares the formats it publishes beyond its audio as `PluginPort(modality, format, params)` values in the `plugin_output` of its `SessionPorts`, such as `PluginPort("motion", "smplx_motion", {"fps": 25})`; a stage-route node's are those of its `StageGroup.ports`, and a node of a `kind` declares none. The framework does not read `params`: they tell a client how to render the format. The pipeline's `session_ports()` lists, once each, the ports whose format their node publishes; a port its node does not publish reaches neither the graph nor the client.
 
 The node stamps a plugin stream's chunks on the Session input timeline, as such a stream, body motion or avatar video, also runs while the user speaks. A graph lists the published streams as `(node, format)` in `plugin_streams`; a `shared_timeline` graph keeps their `t_start_ms` and moves no clock by them, so a reply's start neither shifts them nor waits for them and `turn.done` never waits for them. A chunk carries the turn of the reply it shows, or none while the node listens; once a turn's interrupt reaches the node on a control edge, the Session drops the turn's chunks the node still publishes.
+
+A port whose frames show each reply, such as a talking avatar's, also declares `"reply_media_wait_ms"` in its `params`. The server times nothing by it: it tells a client that the frames of a reply carry the reply's `response_id`, and how long the reply's audio can wait for them. The cascade playground holds a reply's audio until a renderer shows the reply's first frame of such a port, or until the port's `reply_media_wait_ms` passes from the reply's first audio without one, so the voice starts with the picture when the frame shows within the wait, and without it once the wait has passed; the first word waits the node's visual latency. With several such ports the first frame any of them shows starts the audio, and the wait is the longest of theirs. A hidden page draws no frame, so it holds no audio: the held replies play when the page becomes hidden, and a reply that opens while it is hidden plays on arrival. An interrupt or a hang-up drops the held audio with the reply's frames. `playground/cascade/frontend/orb/reply_media_gate.js` implements it, and a renderer of such a format calls `mediaGate.shown(responseId)` when it shows a reply's first frame. The page's session trace keeps what ended each held reply's wait, as a `reply_media.release` row whose `cause` is `frame`, `wait` or `hidden`. A node sets `reply_media_wait_ms` from its visual latency, a block of the reply's audio and the block's compute, so a reply whose picture is late keeps its voice waiting no longer than the node ever needs.
 
 `/v1/session` forwards every published chunk as it is. `/v1/realtime` projects a chunk of a plugin output port as `{"type": "sglang.output_chunk", "response_id": str | null, "modality", "format", "t_start_ms", "duration_ms", "payload": <JSON>}`, with a bytes payload in `"payload_b64"` instead of `"payload"`; `response_id` is that of the reply of the chunk's turn, and the chunks of a cancelled reply are dropped. A published format with neither a projection nor a port fails the session. A Session with plugin ports lists them as `{"modality", "format", "params"}` under `plugin_output_ports`, in `session.sglang.granted` of `session.updated` and at the top level of the capabilities response; a Session without any sends no such key.
 
