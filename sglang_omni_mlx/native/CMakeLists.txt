@@ -540,8 +540,6 @@ target_compile_options(audio_chunk_test PRIVATE -Wall -Wextra)
 set_target_properties(audio_chunk_test PROPERTIES
   BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path")
 
-# Shared DFlash draft cache-trim and bookkeeping checks on a small non-zero
-# target without a checkpoint download; run by mac-ci's native job.
 add_executable(dflash_draft_test EXCLUDE_FROM_ALL tests/dflash_draft_test.cpp)
 target_link_libraries(dflash_draft_test PRIVATE common)
 target_compile_options(dflash_draft_test PRIVATE -Wall -Wextra)
