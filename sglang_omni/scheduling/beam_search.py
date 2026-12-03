@@ -25,6 +25,7 @@ from sglang_omni.scheduling.types import (
     BeamHypothesis,
     BeamLogitRules,
     BeamSearchSettings,
+    DiversityMode,
 )
 
 
@@ -41,21 +42,29 @@ def rank_beam_candidates(
     cumulative_logprobs: torch.Tensor,
     candidate_logprobs: torch.Tensor,
     candidate_token_ids: torch.Tensor,
+    beam_width: int,
     diversity_rate: float,
+    diversity_mode: DiversityMode = "parent",
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Rank the frontier's candidates and keep the best 2 * beam_width.
 
-    candidate_logprobs and candidate_token_ids hold each frontier row's top 2 * beam_width tokens, best first. The ranking adds diversity_rate * the index of the candidate's parent row, which is the parent beam's rank since frontier rows follow the previous step's ranking; the returned cumulative log-probs do not.
+    candidate_logprobs and candidate_token_ids hold each frontier row's top 2 * beam_width tokens, best first. The ranking adds a diversity bonus; the returned cumulative log-probs do not. With diversity_mode "parent" the bonus is diversity_rate * the index of the candidate's parent row, which is the parent beam's rank since frontier rows follow the previous step's ranking. With "rank" it is diversity_rate * (rank within parent % beam_width).
 
     Returns:
         Token ids, parent rows, and raw cumulative log-probs, in ranking order.
     """
     candidates_per_row = candidate_logprobs.shape[1]
-    frontier_row_indices = torch.arange(
-        cumulative_logprobs.shape[0], device=candidate_logprobs.device
-    )
+    if diversity_mode == "parent":
+        bonus_index = torch.arange(
+            cumulative_logprobs.shape[0], device=candidate_logprobs.device
+        )[:, None]
+    else:
+        bonus_index = (
+            torch.arange(candidates_per_row, device=candidate_logprobs.device)
+            % beam_width
+        )
     cumulative = cumulative_logprobs[:, None] + candidate_logprobs
-    ranking_scores = cumulative + diversity_rate * frontier_row_indices[:, None]
+    ranking_scores = cumulative + diversity_rate * bonus_index
     order = ranking_scores.reshape(-1).topk(candidates_per_row).indices
     return (
         candidate_token_ids.reshape(-1)[order],
@@ -71,6 +80,7 @@ def select_beam_candidates(
     stop_token_ids: torch.Tensor,
     beam_width: int,
     diversity_rate: float,
+    diversity_mode: DiversityMode = "parent",
 ) -> SelectResult:
     """One beam step with Hugging Face generate's rules: the first beam_width non-stop candidates survive, and a stop candidate finishes only within the top beam_width ranks.
 
@@ -80,7 +90,9 @@ def select_beam_candidates(
         cumulative_logprobs,
         candidate_logprobs,
         candidate_token_ids,
+        beam_width,
         diversity_rate,
+        diversity_mode,
     )
     is_allowed = cumulative > -math.inf
     # note (zhumengzhiren): if the rules masked every candidate, all of them count, so the group still ends with a hypothesis.
@@ -121,13 +133,16 @@ def select_final_beam_candidates(
     candidate_token_ids: torch.Tensor,
     beam_width: int,
     diversity_rate: float,
+    diversity_mode: DiversityMode = "parent",
 ) -> FinalSelect:
     """The step that reaches max_new_tokens: the top beam_width candidates finish, and the group's commit drops the masked ones."""
     token_ids, parent_rows, cumulative = rank_beam_candidates(
         cumulative_logprobs,
         candidate_logprobs,
         candidate_token_ids,
+        beam_width,
         diversity_rate,
+        diversity_mode,
     )
     return FinalSelect(
         tokens=token_ids[:beam_width],
@@ -148,6 +163,7 @@ class OmniBeamGroup(BeamGroup):
         diversity_rate: float,
         logit_rules: BeamLogitRules | None,
         device: torch.device,
+        diversity_mode: DiversityMode = "parent",
     ) -> None:
         super().__init__(
             beam_width=beam_width,
@@ -156,6 +172,7 @@ class OmniBeamGroup(BeamGroup):
             device=device,
         )
         self.diversity_rate = diversity_rate
+        self.diversity_mode = diversity_mode
         self.logit_rules = logit_rules
         self.stop_token_id_set = frozenset(stop_token_ids)
 
@@ -444,6 +461,7 @@ class OmniBeamCoordinator(BeamCoordinator):
             diversity_rate=settings.diversity_rate,
             logit_rules=settings.logit_rules,
             device=self.req_to_token_pool.device,
+            diversity_mode=settings.diversity_mode,
         )
         group.leader = req
         group.prompt_len = len(req.origin_input_ids)
@@ -496,6 +514,7 @@ class OmniBeamCoordinator(BeamCoordinator):
                 candidate_token_ids,
                 group.beam_width,
                 group.diversity_rate,
+                group.diversity_mode,
             )
             group.advance_final_frontier(final_selection, tick)
             return final_selection.tokens, None
@@ -507,6 +526,7 @@ class OmniBeamCoordinator(BeamCoordinator):
                 group.stop_token_ids,
                 group.beam_width,
                 group.diversity_rate,
+                group.diversity_mode,
             )
             group.advance_frontier(selection, tick)
             if group.logit_rules is not None:

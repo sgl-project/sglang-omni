@@ -28,6 +28,7 @@ from sglang_omni.scheduling.beam_search import (
     OmniBeamGroup,
     append_encoder_beam_tail,
     select_beam_candidates,
+    select_final_beam_candidates,
     strip_encoder_beam_tail,
 )
 from sglang_omni.scheduling.types import BeamLogitRules, BeamSearchSettings
@@ -259,10 +260,45 @@ def test_diversity_rate_ranks_by_parent_beam_index_and_returns_raw_logprobs() ->
         diversity_rate=0.2,
     )
 
+    by_rank = select_beam_candidates(
+        torch.zeros(2),
+        candidate_logprobs,
+        candidate_token_ids,
+        stop_token_ids,
+        beam_width=2,
+        diversity_rate=0.2,
+        diversity_mode="rank",
+    )
+
     assert without_bonus.next_tokens.tolist() == [10, 20]
     assert with_bonus.next_tokens.tolist() == [20, 21]
     assert with_bonus.parent_idx.tolist() == [1, 1]
     assert with_bonus.new_cum_logprobs.tolist() == pytest.approx([-0.15, -0.25])
+    # diversity_mode "rank" keeps the rule #4331 gave, rate * (rank within parent % beam_width).
+    assert by_rank.next_tokens.tolist() == [11, 21]
+    assert by_rank.parent_idx.tolist() == [0, 1]
+    assert by_rank.new_cum_logprobs.tolist() == pytest.approx([-0.20, -0.25])
+
+
+def test_final_step_ranks_by_the_requested_diversity_mode() -> None:
+    """The step that reaches max_new_tokens ranks with the same bonus as every other step."""
+    candidate_logprobs = torch.tensor(
+        [[-0.10, -0.20, -3.0, -4.0], [-0.15, -0.25, -3.0, -4.0]]
+    )
+    candidate_token_ids = torch.tensor([[10, 11, 12, 13], [20, 21, 22, 23]])
+
+    def final(mode: str) -> list[int]:
+        return select_final_beam_candidates(
+            torch.zeros(2),
+            candidate_logprobs,
+            candidate_token_ids,
+            beam_width=2,
+            diversity_rate=0.2,
+            diversity_mode=mode,
+        ).tokens.tolist()
+
+    assert final("parent") == [20, 21]
+    assert final("rank") == [11, 21]
 
 
 def test_only_stops_in_the_top_beam_width_ranks_finish() -> None:
@@ -380,6 +416,7 @@ def test_attached_leader_samples_greedily_and_leaves_finishing_to_its_group(
     assert coordinator.has_live_groups
     assert group.leader is leader and group.prompt_len == 10
     assert group.max_new_tokens == 20 and group.diversity_rate == 0.3
+    assert group.diversity_mode == "parent"
     assert group.stop_token_ids.tolist() == [EOS_TOKEN_ID]
     assert leader.sampling_params.top_k == 1
     assert leader.sampling_params.ignore_eos
