@@ -57,6 +57,7 @@ const mediaGate = new ReplyMediaGate({
   post: (message, transfer) => {
     // note (ratish): A reply's first audio reaching the playback is the start of its voice, from which the avatar's frames are timed.
     if (message.type === "push") videoView.voiceStarted(message.responseId);
+    if (message.type === "push") motionView.voiceStarted(message.responseId);
     playbackNode.port.postMessage(message, transfer);
   },
   record: (event) => session.record("local", event),

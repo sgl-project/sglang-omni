@@ -99,10 +99,21 @@ export class MotionView {
 
   push(event) {
     if (event.response_id && this.dropped.has(event.response_id)) return;
-    if (this.originMs === null) this.originMs = this.now() - event.t_start_ms;
+    const responseId = event.response_id || null;
+    // Note (Junnan Li): A reply's motion is timed from the start of its voice, so a reply whose audio the page held or whose first block came late moves with its voice rather than with the first chunk's arrival.
+    if (this.originMs === null || (responseId && !this.timed.has(responseId))) {
+      this.originMs = ((responseId && this.voiceStartedAtMs.get(responseId)) ?? this.now()) - event.t_start_ms;
+      for (const entry of this.queue) entry.atMs = this.originMs + entry.startMs;
+      this.timed.add(responseId);
+    }
     decodeFrames(event.payload_b64).forEach((frame, index) => {
-      this.queue.push({ atMs: this.originMs + event.t_start_ms + (index * 1000) / MOTION_FPS, frame, responseId: event.response_id });
+      const startMs = event.t_start_ms + (index * 1000) / MOTION_FPS;
+      this.queue.push({ atMs: this.originMs + startMs, startMs, frame, responseId });
     });
+  }
+
+  voiceStarted(responseId) {
+    if (!this.voiceStartedAtMs.has(responseId)) this.voiceStartedAtMs.set(responseId, this.now());
   }
 
   due() {
@@ -127,6 +138,8 @@ export class MotionView {
   reset() {
     this.queue = [];
     this.originMs = null;
+    this.timed = new Set();
+    this.voiceStartedAtMs = new Map();
     this.shown = new Set();
     this.dropped = new Set();
   }

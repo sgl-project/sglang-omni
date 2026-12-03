@@ -180,6 +180,24 @@ test("with the ELLSA 2 motion port, the page queues a reply's motion frames and 
   assert.equal(app.run('motionView.queue.filter((entry) => entry.responseId === "resp_1").length'), 0);
 });
 
+test("with the ELLSA 2 motion port, a reply's audio waits for its first motion frame, and the motion after it is timed from the voice", async () => {
+  const motion = { modality: "motion", format: "smplh_flame_motion", params: { fps: 30, timeline: "input", follows_replies: true, reply_media_wait_ms: 1000 } };
+  const app = createApp({ instructions: "", outputModalities: ["audio"], extension: {}, turnDetection: null });
+  const { socket } = await firstSessionUpdate(app);
+  socket.receive({ type: "session.updated", session: { sglang: { granted: { input_audio_format: { rate: 16000 }, output_audio_format: { rate: 24000 }, plugin_output_ports: [motion] } } } });
+  socket.receive({ type: "response.created", response: { id: "resp_1" } });
+  socket.receive({ type: "response.output_audio.delta", response_id: "resp_1", item_id: "item_1", delta: Buffer.alloc(480).toString("base64") });
+  await app.settled();
+  const pushes = () => app.posted.filter((message) => message.type === "push" && message.responseId === "resp_1");
+  assert.equal(pushes().length, 0);
+  const frames = Buffer.from(new Float32Array(24 * 264).buffer).toString("base64");
+  socket.receive({ type: "sglang.output_chunk", response_id: "resp_1", modality: "motion", format: "smplh_flame_motion", t_start_ms: 800, duration_ms: 800, payload_b64: frames });
+  await app.settled();
+  app.run("motionView.due()");
+  assert.equal(pushes().length, 1);
+  assert.equal(app.run('motionView.voiceStartedAtMs.get("resp_1")'), app.clock.ms);
+});
+
 // A call whose Session has a drawn port that follows replies, after the first audio of resp_1 arrived; pushes() lists the replies whose audio reached the playback.
 async function callWithReplyAudio() {
   registerPluginRenderer("test_frame", () => {});
