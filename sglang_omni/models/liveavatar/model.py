@@ -15,6 +15,8 @@ import torch.nn.functional as F
 from diffusers.models.normalization import AdaLayerNorm
 from huggingface_hub import snapshot_download
 from safetensors.torch import load_file
+from torch.distributed import ProcessGroup
+from torch.distributed import _functional_collectives as funcol
 from torch.nn.attention import SDPBackend, sdpa_kernel
 from transformers import (
     AutoTokenizer,
@@ -324,6 +326,58 @@ class StepCache:
         return self.layers[0].k.shape[1]
 
 
+@dataclass(frozen=True)
+class Shard:
+    group: ProcessGroup | None = None
+    size: int = 1
+    rank: int = 0
+
+    @property
+    def heads(self) -> slice:
+        width = HEADS // self.size
+        return slice(self.rank * width, (self.rank + 1) * width)
+
+    def split(self, x: torch.Tensor, dim: int) -> torch.Tensor:
+        if self.size == 1:
+            return x
+        else:
+            pad = -x.shape[dim] % self.size
+        shape = list(x.shape)
+        shape[dim] = pad
+        return torch.cat([x, x.new_zeros(shape)], dim=dim).chunk(self.size, dim=dim)[
+            self.rank
+        ]
+
+    def exchange(self, x: torch.Tensor) -> torch.Tensor:
+        return funcol.all_to_all_single(x.contiguous(), None, None, self.group)
+
+    def to_heads(self, x: torch.Tensor) -> torch.Tensor:
+        if self.size == 1:
+            return x
+        else:
+            b, s, n, d = x.shape
+        parts = self.exchange(
+            x.view(b, s, self.size, n // self.size, d).permute(2, 0, 1, 3, 4)
+        )
+        return parts.permute(1, 0, 2, 3, 4).reshape(b, self.size * s, n // self.size, d)
+
+    def to_tokens(self, x: torch.Tensor) -> torch.Tensor:
+        if self.size == 1:
+            return x
+        else:
+            b, s, h, d = x.shape
+        parts = self.exchange(
+            x.view(b, self.size, s // self.size, h, d).permute(1, 0, 2, 3, 4)
+        )
+        return parts.permute(1, 2, 0, 3, 4).reshape(b, s // self.size, self.size * h, d)
+
+    def gather(self, x: torch.Tensor, length: int) -> torch.Tensor:
+        if self.size == 1:
+            return x
+        else:
+            return funcol.all_gather_tensor(x.contiguous(), 1, self.group)[:, :length]
+
+
 class SelfAttention(nn.Module):
     def __init__(self) -> None:
         super().__init__()
@@ -564,14 +618,24 @@ class LiveAvatarDiT(nn.Module):
         x: torch.Tensor,
         local: torch.Tensor,
         glob: torch.Tensor,
+        offset: int,
+        frame_tokens: int,
     ) -> torch.Tensor:
-        frames = local.shape[1]
-        hidden = x.reshape(frames, -1, DIM)
-        hidden = self.audio_injector.injector_adain_layers[index](
-            hidden, temb=glob[0, :, 0]
+        pieces = []
+        end = min(offset + x.shape[1], local.shape[1] * frame_tokens)
+        for frame in range(offset // frame_tokens, -(-end // frame_tokens)):
+            low = max(offset, frame * frame_tokens) - offset
+            high = min(end, (frame + 1) * frame_tokens) - offset
+            hidden = self.audio_injector.injector_adain_layers[index](
+                x[:, low:high], temb=glob[0, frame : frame + 1, 0]
+            )
+            pieces.append(
+                self.audio_injector.injector[index](hidden, local[0, frame : frame + 1])
+            )
+        out = torch.cat(pieces, dim=1)
+        return torch.cat(
+            [(x[:, : out.shape[1]] + out).to(x.dtype), x[:, out.shape[1] :]], dim=1
         )
-        out = self.audio_injector.injector[index](hidden, local[0])
-        return (x + out.reshape(1, -1, DIM)).to(x.dtype)
 
     def cond_rotation(
         self, rope: RopeTable, grid: Grid, ref_frame: int
@@ -642,6 +706,7 @@ class LiveAvatarDiT(nn.Module):
         sin: torch.Tensor,
         cond_cos: torch.Tensor,
         cond_sin: torch.Tensor,
+        shard: Shard,
     ) -> torch.Tensor:
         frames = latents.shape[1]
         audio = torch.cat(
@@ -658,14 +723,19 @@ class LiveAvatarDiT(nn.Module):
         x = x + self.trainable_cond_mask.weight[0].to(x.dtype)
         e, noisy, _ = self.time_modulation(t, frames)
         tokens = x.shape[1]
+        x = shard.split(x, 1)
+        offset = shard.rank * x.shape[1]
+        cos, sin = shard.split(cos, 0), shard.split(sin, 0)
         injected = dict(zip(AUDIO_INJECT_LAYERS, range(len(AUDIO_INJECT_LAYERS))))
         for index, (block, layer) in enumerate(zip(self.blocks, layers)):
 
             def attend(attn: SelfAttention, y: torch.Tensor) -> torch.Tensor:
                 q, k, v = attn.qkv(y)
-                k = rope_apply(k, cos, sin).type_as(v)
-                layer.k[:, slot : slot + tokens] = k
-                layer.v[:, slot : slot + tokens] = v
+                q = shard.to_heads(rope_apply(q, cos, sin).type_as(v))
+                k = shard.to_heads(rope_apply(k, cos, sin).type_as(v))
+                v = shard.to_heads(v)
+                layer.k[:, slot : slot + tokens] = k[:, :tokens]
+                layer.v[:, slot : slot + tokens] = v[:, :tokens]
                 keys = torch.cat(
                     [
                         layer.k[:, :active],
@@ -674,15 +744,17 @@ class LiveAvatarDiT(nn.Module):
                     dim=1,
                 )
                 values = torch.cat([layer.v[:, :active], layer.cond_v], dim=1)
-                out = attention(rope_apply(q, cos, sin).type_as(v), keys, values)
+                out = shard.to_tokens(attention(q, keys, values))
                 return attn.o(out.flatten(2))
 
             x = block(x, noisy, context, attend)
             if index in injected:
-                x = self.inject_audio(injected[index], x, local, glob)
+                x = self.inject_audio(
+                    injected[index], x, local, glob, offset, rows * cols
+                )
             else:
                 pass
-        x = self.head(x, e, frames)
+        x = self.head(shard.gather(x, tokens), e, frames)
         return (
             x[0]
             .view(frames, rows, cols, 1, 2, 2, LATENT_CHANNELS)
@@ -823,6 +895,7 @@ __all__ = [
     "Grid",
     "LiveAvatarDiT",
     "RopeTable",
+    "Shard",
     "StepCache",
     "encode_prompt",
     "load_dit",

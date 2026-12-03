@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
+import threading
+
 import numpy as np
 import torch
 
@@ -7,6 +9,7 @@ from sglang_omni.models.liveavatar.model import (
     HEAD_DIM,
     FramePacker,
     RopeTable,
+    Shard,
     quantize_fp8,
     rope_apply,
     rope_params,
@@ -105,3 +108,40 @@ def test_fp8_quantization_scales_by_the_tensors_largest_value():
     assert quantized.dtype == torch.float8_e4m3fn
     assert torch.isclose(inverse, torch.tensor(2.0 / 448.0))
     assert torch.allclose(quantized.float() * inverse, x.float(), rtol=0.07)
+
+
+class ThreadShard(Shard):
+    def exchange(self, x: torch.Tensor) -> torch.Tensor:
+        sends, barrier = self.group
+        sends[self.rank] = x
+        barrier.wait()
+        received = torch.stack([send[self.rank] for send in sends])
+        barrier.wait()
+        return received
+
+
+def test_the_ulysses_exchange_gives_each_gpu_every_token_of_its_heads_and_back():
+    size, heads, tokens = 4, 8, 10
+    full = torch.randn(1, tokens, heads, 3)
+    group = ([None] * size, threading.Barrier(size))
+    results = {}
+
+    def run(rank: int) -> None:
+        shard = ThreadShard(group, size, rank)
+        per_head = shard.to_heads(shard.split(full, 1))
+        results[rank] = (per_head, shard.to_tokens(per_head))
+
+    threads = [threading.Thread(target=run, args=(rank,)) for rank in range(size)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    width = heads // size
+    for rank in range(size):
+        per_head, _ = results[rank]
+        assert torch.equal(
+            per_head[:, :tokens], full[:, :, rank * width : (rank + 1) * width]
+        )
+        assert not per_head[:, tokens:].any()
+    back = torch.cat([results[rank][1] for rank in range(size)], dim=1)
+    assert torch.equal(back[:, :tokens], full)

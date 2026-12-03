@@ -21,9 +21,9 @@ LOOKAHEAD_MS = 240.0
 # Note (Junnan Li): the authors' real-time 720*400 area for a portrait reference such as their examples/fashion_blogger.jpg.
 DEFAULT_WIDTH = 384
 DEFAULT_HEIGHT = 704
-# Note (Junnan Li): a block takes about 1.4 s through the four denoising GPUs and the decoder, so a reply starts that far ahead.
-RENDER_LEAD_MS = 2400.0
-# Note (Junnan Li): a Session's first block and its second clip's first block (the fifth) also fill the attention sink, so primers render them before the first reply.
+# Note (Junnan Li): a block takes about 0.6 s through the DiT and the decoder, and a reply's first block also waits for its audio and look-ahead from the speech node.
+RENDER_LEAD_MS = 1600.0
+# Note (Junnan Li): the first block of a Session's second clip (the fifth) refills the attention sink and is slow, so primers render it before the first reply.
 PRIME_CHUNKS = 5
 
 

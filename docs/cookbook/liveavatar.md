@@ -14,12 +14,12 @@ Install SGLang-Omni by following [Installation](../get_started/installation.md).
 
 The bundled profile `qwen3-asr-inkling-2-mini-vivian-tts-tool-liveavatar` runs on 7× H100:
 
-| GPU | Runs |
-|---|---|
-| GPUs 0–3 | The `liveavatar` stage's DiT, one denoising step of every block on each GPU |
-| GPU 4 | The `liveavatar` stage's VAE decoder and JPEG encoder |
-| GPU 5 | Inkling-2-Mini (`chat`, port 8003) |
-| GPU 6 | Qwen3-ASR-1.7B (`asr`, port 8002), Qwen3-TTS-12Hz-1.7B-Base (`tts`, port 8005), the alignment worker |
+| GPU | Runs | Measured memory |
+|---|---|---|
+| GPUs 0–3 | The `liveavatar` stage's DiT, its 40 attention heads split over the four GPUs | 39.1 GB each, 40.6 GB on GPU 0 with wav2vec2 |
+| GPU 4 | The `liveavatar` stage's VAE decoder and JPEG encoder | 8.9 GB |
+| GPU 5 | Inkling-2-Mini (`chat`, port 8003) | 66.3 GB |
+| GPU 6 | Qwen3-ASR-1.7B (`asr`, port 8002), Qwen3-TTS-12Hz-1.7B-Base (`tts`, port 8005), the alignment worker | 25.3 GB |
 
 Build the Inkling-2-Mini venv once and download the cascade checkpoints, as in the [Full-Duplex Guide](../developer_reference/full_duplex_guide.md#streaming-cascade):
 
@@ -63,7 +63,7 @@ sgl-omni serve --config examples/streaming_cascade/profiles/qwen3-asr-inkling-2-
   --enable-realtime --port 8765
 ```
 
-The server starts the `chat`, `asr` and `tts` services in order, reusing a service already answering on its port, then the cascade. The `liveavatar` stage starts one process per GPU, loads the weights, encodes the prompt and the picture, compiles the DiT and the decoder with `torch.compile` and renders two warm-up Sessions; on five H100s it loaded in about 80 s and warmed up in about 280 s with a warm compile cache.
+The server starts the `chat`, `asr` and `tts` services in order, reusing a service already answering on its port, then the cascade. The `liveavatar` stage starts one process per GPU, loads the weights, encodes the prompt and the picture, fills the attention sink, compiles the DiT and the decoder with `torch.compile` and renders two warm-up Sessions; on five H100s it loaded in about 80 s and warmed up in about 130 s with a warm compile cache.
 
 Check readiness in another terminal:
 
@@ -95,11 +95,11 @@ Set these under `stages.liveavatar` in `launch.yaml`, or on the command line as 
 | `prompt` | required | none | What the video shows, as the authors' examples word it. |
 | `speech_sample_rate_hz` | required | `24000` | Sample rate of the `tts` node's `pcm_f32le` audio; 24000 for `openai_speech`. |
 | `width`, `height` | `384`, `704` | `384`, `704` | Frame size, multiples of 64. |
-| `render_lead_ms` | `2400` | `2400` | How far past the current frame a reply starts, which covers a block's time through the GPUs. |
+| `render_lead_ms` | `1600` | `1600` | How far past the current frame a reply starts, which covers a block's time through the GPUs. |
 | `tail_ms` | `0` | `480` | Rendering continues this long after a reply so the mouth closes before the picture holds. |
-| `prime_chunks` | `5` | `5` | Silent blocks a Session renders before its first reply, through the slow first and fifth blocks that fill the attention sink. |
+| `prime_chunks` | `5` | `5` | Silent blocks a Session renders before its first reply, through the slow fifth block that refills the attention sink. |
 
-`runtime_gpu_ids` lists the stage's five GPUs: four run one denoising step each and the last decodes. The pipeline's `max_output_lead_ms`, 2400 in the profile, must cover a block's 480 ms and its time through the GPUs, since a block is sent to the GPUs no earlier than that lead ahead of the user's audio. The `jpeg_frame` port advertises `reply_media_wait_ms = 480 + 240 + render_lead_ms` (3120 ms in the bundled profile), the latest time a reply's first frame is due; the playground holds a reply's audio at most that long.
+`runtime_gpu_ids` lists the stage's GPUs: the last decodes and the others split the DiT's 40 attention heads, so their number divides 40. The pipeline's `max_output_lead_ms`, 1600 in the profile, must cover a block's 480 ms and its time through the GPUs, since a block is sent to the GPUs no earlier than that lead ahead of the user's audio. The `jpeg_frame` port advertises `reply_media_wait_ms = 480 + 240 + render_lead_ms` (2320 ms in the bundled profile), the latest time a reply's first frame is due; the playground holds a reply's audio at most that long.
 
 ## Performance
 
@@ -107,9 +107,13 @@ Measured on five H100s with the stage's layout, 70 s of speech fed one 480 ms bl
 
 | Metric | Value |
 |---|---|
-| Latency per block, from its audio to its 12 JPEGs | p50 985 ms, p95 994 ms |
-| First block of a Session | 2.23 s |
-| Throughput at full speed | 42.4 fps |
+| Latency per block, from its audio to its 12 JPEGs | p50 469 ms, p95 471 ms |
+| First block of a Session | 0.88 s |
+| Throughput at full speed | 42.5 fps |
+| Through the profile: a reply's first frame after its first audio | 1.53–1.70 s |
+| Through the profile: a reply's audio held for its first frame | 1.65–1.82 s; none waited out `reply_media_wait_ms` |
+| Through the profile: an interrupted reply's last frame | 0.07 s before the interrupt reached the client |
+| The profile's start, all services and the stage with a cold compile cache | 970 s |
 
 ## Troubleshooting
 

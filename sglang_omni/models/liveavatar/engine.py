@@ -11,7 +11,7 @@ import socket
 import threading
 import time
 import traceback
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import Future
 from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
@@ -26,10 +26,13 @@ from PIL import Image
 from safetensors.torch import load_file
 
 from sglang_omni.models.liveavatar.model import (
+    AUDIO_DIM,
     AUDIO_FEATURE_HZ,
+    AUDIO_LAYERS,
     AUDIO_SAMPLE_RATE_HZ,
     BLOCK_FRAMES,
     DTYPE,
+    HEADS,
     LATENT_CHANNELS,
     MOTION_FRAMES,
     REF_DISTANCE,
@@ -42,6 +45,7 @@ from sglang_omni.models.liveavatar.model import (
     Grid,
     LiveAvatarDiT,
     RopeTable,
+    Shard,
     StepCache,
     encode_prompt,
     load_dit,
@@ -60,7 +64,6 @@ DECODER_PRIME_LATENTS = 7
 SHIFT = 3.0
 TRAIN_TIMESTEPS = 1000
 HEADER = 4
-JPEG_THREADS = 12
 
 
 @dataclass(frozen=True)
@@ -177,13 +180,14 @@ class Denoiser:
         context: torch.Tensor,
         ref: torch.Tensor,
         motion: torch.Tensor,
-        steps: list[int],
         device: torch.device,
+        shard: Shard,
     ) -> None:
         self.settings = settings
         self.model = model
         self.forward = torch.compile(model) if settings.compile else model
         self.device = device
+        self.shard = shard
         self.grid = settings.grid
         self.rope = RopeTable(device)
         with torch.no_grad(), torch.autocast("cuda", dtype=DTYPE):
@@ -191,23 +195,32 @@ class Denoiser:
         self.first_ref = ref
         self.ref = ref
         self.motion = motion
-        self.steps = steps
         tokens = BLOCKS_PER_CLIP * BLOCK_FRAMES * self.grid.frame_tokens
-        self.caches = {step: StepCache(tokens, device) for step in steps}
+        self.caches = [StepCache(tokens, device, shard.heads) for _ in range(STEPS)]
         scheduler = FlowMatchEulerDiscreteScheduler(
             num_train_timesteps=TRAIN_TIMESTEPS, shift=SHIFT
         )
         scheduler.set_timesteps(STEPS, device=device)
         self.timesteps = scheduler.timesteps
         self.sigmas = scheduler.sigmas
-        self.rngs: dict[int, random.Random] = {}
+        self.rngs: list[random.Random] = []
+        # Note (Junnan Li): the first clip's sink depends only on the reference and the prompt, so it is filled once and every Session starts from it.
+        with torch.no_grad(), torch.autocast("cuda", dtype=DTYPE):
+            for step in range(STEPS):
+                self.prefill(step)
+        self.first_sink = [
+            [(layer.cond_k, layer.cond_v) for layer in cache.layers]
+            for cache in self.caches
+        ]
 
     def reset(self) -> None:
         self.ref = self.first_ref
-        self.rngs = {
-            step: random.Random(self.settings.seed * STEPS + step)
-            for step in self.steps
-        }
+        self.rngs = [
+            random.Random(self.settings.seed * STEPS + step) for step in range(STEPS)
+        ]
+        for cache, sink in zip(self.caches, self.first_sink):
+            for layer, (cond_k, cond_v) in zip(cache.layers, sink):
+                layer.cond_k, layer.cond_v = cond_k, cond_v
 
     def prefill(self, step: int) -> None:
         self.model.prefill(
@@ -257,11 +270,31 @@ class Denoiser:
             sin,
             cond_cos,
             cond_sin,
+            self.shard,
         )
         # Note (Junnan Li): FlowMatchEulerDiscreteScheduler.step for this step, which each GPU takes on its own.
         return (
             latents.float() + (self.sigmas[step + 1] - self.sigmas[step]) * prediction
         ).to(prediction.dtype)
+
+    def block(
+        self, latents: torch.Tensor, audio: torch.Tensor, block: int
+    ) -> torch.Tensor:
+        clip, index = divmod(block, BLOCKS_PER_CLIP)
+        if block == BLOCKS_PER_CLIP:
+            self.ref = self.own_ref
+            for step in range(STEPS):
+                self.prefill(step)
+        else:
+            pass
+        for step in range(STEPS):
+            latents = self.denoise(step, latents, audio, block)
+        if block == 0:
+            # Note (Junnan Li): the first block's clean first frame becomes the sink from the second clip on, as in the authors' streaming code.
+            self.own_ref = latents[None, :, 0:1].contiguous()
+        else:
+            pass
+        return latents
 
 
 class Decoder:
@@ -282,7 +315,7 @@ class Decoder:
         self.vae.reset()
         self.vae.decode(self.motion[:, :, :DECODER_PRIME_LATENTS])
 
-    def frames(self, latents: torch.Tensor, block: int) -> np.ndarray:
+    def frames(self, latents: torch.Tensor, block: int) -> torch.Tensor:
         image = self.decode(latents[None])[:, :, -FRAMES_PER_BLOCK:]
         if block == 0:
             image = image[:, :, FIRST_BLOCK_DROPPED_FRAMES:]
@@ -295,14 +328,7 @@ class Decoder:
             )
         else:
             pass
-        return (
-            ((image[0].float() + 1) * 127.5)
-            .clamp(0, 255)
-            .to(torch.uint8)
-            .permute(1, 2, 3, 0)
-            .cpu()
-            .numpy()
-        )
+        return ((image[0].float() + 1) * 127.5).clamp(0, 255).to(torch.uint8)
 
 
 def encode_jpeg(frame: np.ndarray, quality: int) -> bytes:
@@ -326,15 +352,16 @@ class Rank:
         self.results = results
         self.device = torch.device("cuda", settings.devices[rank])
         self.grid = settings.grid
+        self.denoisers = len(settings.devices) - 1
+        self.is_decoder = rank == self.denoisers
         self.latent_shape = (
             LATENT_CHANNELS,
             BLOCK_FRAMES,
             self.grid.rows * 2,
             self.grid.cols * 2,
         )
-        self.audio_shape = (1, 25, 1024, FRAMES_PER_BLOCK)
-        self.gloo = dist.new_group(backend="gloo", timeout=timedelta(days=7))
-        self.is_decoder = rank == STEPS
+        self.audio_shape = (1, AUDIO_LAYERS, AUDIO_DIM, FRAMES_PER_BLOCK)
+        self.group = dist.new_group(list(range(self.denoisers)))
         ref, motion = reference_latents(settings, vae, self.device)
         context = self.share_context()
         if self.is_decoder:
@@ -343,16 +370,19 @@ class Rank:
             del vae
             model = load_dit(self.device, fp8=settings.fp8)
             self.denoiser = Denoiser(
-                settings, model, context, ref, motion, [rank], self.device
+                settings,
+                model,
+                context,
+                ref,
+                motion,
+                self.device,
+                Shard(self.group, self.denoisers, rank),
             )
         if rank == 0:
             self.audio = AudioFeatures(self.device)
             self.index = feature_index(settings)
         else:
             pass
-        self.pending_ref: list = []
-        self.owes_ref = False
-        self.tag = -1
         torch.cuda.empty_cache()
 
     def share_context(self) -> torch.Tensor:
@@ -370,88 +400,6 @@ class Rank:
         dist.broadcast(context, src=0)
         return context
 
-    def send(
-        self, header: list[int], latents: torch.Tensor, audio: torch.Tensor
-    ) -> None:
-        dst = self.rank + 1
-        dist.send(torch.tensor(header, dtype=torch.int64, device=self.device), dst)
-        dist.send(latents.contiguous(), dst)
-        if dst < STEPS:
-            dist.send(audio, dst)
-        else:
-            pass
-
-    def receive(self) -> tuple[list[int], torch.Tensor, torch.Tensor | None]:
-        src = self.rank - 1
-        header = torch.empty(HEADER, dtype=torch.int64, device=self.device)
-        dist.recv(header, src)
-        latents = torch.empty(self.latent_shape, dtype=DTYPE, device=self.device)
-        dist.recv(latents, src)
-        audio = None
-        if not self.is_decoder:
-            audio = torch.empty(self.audio_shape, dtype=DTYPE, device=self.device)
-            dist.recv(audio, src)
-        else:
-            pass
-        return header.tolist(), latents, audio
-
-    def receive_ref(self) -> None:
-        cpu = torch.empty((1, LATENT_CHANNELS, 1, *self.latent_shape[2:]), dtype=DTYPE)
-        dist.recv(cpu, src=STEPS - 1, group=self.gloo, tag=self.tag % (1 << 30))
-        self.denoiser.ref = cpu.to(self.device)
-        self.owes_ref = False
-
-    def reset(self, tag: int) -> None:
-        if self.is_decoder:
-            self.decoder.reset()
-        else:
-            if self.rank < STEPS - 1 and self.owes_ref:
-                # Note (Junnan Li): the previous Session's first block sent a sink this rank never needed, so it is still on the wire.
-                self.receive_ref()
-            else:
-                pass
-            for work, _ in self.pending_ref:
-                work.wait()
-            self.pending_ref = []
-            self.denoiser.reset()
-        self.tag = tag
-        self.owes_ref = False
-
-    def step(
-        self, latents: torch.Tensor, audio: torch.Tensor, block: int
-    ) -> torch.Tensor:
-        denoiser = self.denoiser
-        clip, index = divmod(block, BLOCKS_PER_CLIP)
-        if index == 0 and clip in (0, 1):
-            if clip == 1 and self.rank < STEPS - 1:
-                self.receive_ref()
-            elif clip == 1:
-                denoiser.ref = self.own_ref
-            else:
-                pass
-            denoiser.prefill(self.rank)
-        else:
-            pass
-        latents = denoiser.denoise(self.rank, latents, audio, block)
-        if block == 0 and self.rank == STEPS - 1:
-            # Note (Junnan Li): the first block's clean first frame becomes the sink from the second clip on, as in the authors' streaming code.
-            self.own_ref = latents[None, :, 0:1].contiguous()
-            cpu = self.own_ref.cpu()
-            for peer in range(STEPS - 1):
-                self.pending_ref.append(
-                    (
-                        dist.isend(
-                            cpu, dst=peer, group=self.gloo, tag=self.tag % (1 << 30)
-                        ),
-                        cpu,
-                    )
-                )
-        elif block == 0:
-            self.owes_ref = True
-        else:
-            pass
-        return latents
-
     def encode_speech(self, speech: np.ndarray) -> torch.Tensor:
         features = self.audio(speech)
         index = torch.tensor(
@@ -467,23 +415,36 @@ class Rank:
 
     def run(self) -> None:
         with torch.no_grad(), torch.autocast("cuda", dtype=DTYPE):
-            if self.rank == 0:
-                self.run_first()
-            elif self.is_decoder:
+            if self.is_decoder:
                 self.run_decoder()
             else:
-                self.run_middle()
+                self.run_denoiser()
 
-    def run_first(self) -> None:
+    def run_denoiser(self) -> None:
+        header = torch.empty(HEADER, dtype=torch.int64, device=self.device)
+        audio = torch.empty(self.audio_shape, dtype=DTYPE, device=self.device)
         noise = None
         while True:
-            job = self.jobs.get()
-            if job is None:
+            if self.rank == 0:
+                job = self.jobs.get()
+                tag, block, job_id, speech = (
+                    job if job is not None else (-1, -1, -1, None)
+                )
+                header.copy_(torch.tensor([tag, block, job_id, 0]))
+                if job is not None:
+                    audio = self.encode_speech(speech)
+                else:
+                    pass
+            else:
+                pass
+            dist.broadcast(header, src=0, group=self.group)
+            tag, block, job_id, _ = header.tolist()
+            if block < 0:
                 return
             else:
-                tag, block, job_id, speech = job
+                dist.broadcast(audio, src=0, group=self.group)
             if block == 0:
-                self.reset(tag)
+                self.denoiser.reset()
             else:
                 pass
             clip, index = divmod(block, BLOCKS_PER_CLIP)
@@ -491,33 +452,38 @@ class Rank:
                 noise = block_noise(self.settings, clip, self.device)
             else:
                 pass
-            audio = self.encode_speech(speech)
-            latents = noise[:, index * BLOCK_FRAMES : (index + 1) * BLOCK_FRAMES]
-            latents = self.step(latents.contiguous(), audio, block)
-            self.send([tag, block, job_id, 0], latents, audio)
-
-    def run_middle(self) -> None:
-        while True:
-            (tag, block, job_id, _), latents, audio = self.receive()
-            if block == 0:
-                self.reset(tag)
+            latents = self.denoiser.block(
+                noise[
+                    :, index * BLOCK_FRAMES : (index + 1) * BLOCK_FRAMES
+                ].contiguous(),
+                audio,
+                block,
+            )
+            if self.rank == 0:
+                dist.send(header, self.denoisers)
+                dist.send(latents.contiguous(), self.denoisers)
             else:
                 pass
-            latents = self.step(latents, audio, block)
-            self.send([tag, block, job_id, 0], latents, audio)
 
     def run_decoder(self) -> None:
-        encoder = ThreadPoolExecutor(max_workers=JPEG_THREADS)
+        from torchvision.io import encode_jpeg as nvjpeg
+
         quality = self.settings.jpeg_quality
+        header = torch.empty(HEADER, dtype=torch.int64, device=self.device)
+        latents = torch.empty(self.latent_shape, dtype=DTYPE, device=self.device)
         while True:
-            (tag, block, job_id, _), latents, _ = self.receive()
+            dist.recv(header, 0)
+            dist.recv(latents, 0)
+            tag, block, job_id, _ = header.tolist()
             if block == 0:
-                self.reset(tag)
+                self.decoder.reset()
             else:
                 pass
             frames = self.decoder.frames(latents, block)
-            jpegs = list(encoder.map(lambda frame: encode_jpeg(frame, quality), frames))
-            self.results.put((job_id, jpegs, None))
+            jpegs = nvjpeg(list(frames.permute(1, 0, 2, 3)), quality=quality)
+            self.results.put(
+                (job_id, [bytes(jpeg.cpu().numpy()) for jpeg in jpegs], None)
+            )
 
 
 def free_port() -> int:
@@ -558,10 +524,10 @@ def run_rank(
 
 class LiveAvatarEngine:
     def __init__(self, settings: EngineSettings, startup_timeout_s: float) -> None:
-        world = STEPS + 1
-        if len(settings.devices) != world:
+        world = len(settings.devices)
+        if world < 2 or HEADS % (world - 1):
             raise ValueError(
-                f"Live Avatar runs four denoising GPUs and a decoding GPU, {world} in all, not {len(settings.devices)}"
+                f"Live Avatar splits its {HEADS} attention heads over the GPUs before the last, which decodes; {world} GPUs do not"
             )
         else:
             pass
