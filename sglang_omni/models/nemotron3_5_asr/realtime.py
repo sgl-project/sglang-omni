@@ -85,6 +85,7 @@ def create_realtime_deployment(
     *,
     native_unit_ms: int = 20,
 ) -> RealtimeDeployment:
+    # note (celestial-micha): The first Ascend audio window can compile kernels and exceed the generic session operation timeout.
     session_limits = SessionLimits(
         operation_timeout_s=REALTIME_OPERATION_TIMEOUT_S,
         idle_timeout_s=REALTIME_IDLE_TIMEOUT_S,
