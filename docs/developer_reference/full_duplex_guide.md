@@ -220,6 +220,7 @@ The cascade composes independent speech recognition, language model and speech s
 | `qwen3-asr-qwen3-tts-base-clone` | Qwen3-ASR-1.7B on 8002 | Qwen3-4B-Instruct-2507 on 8000 | Qwen3-TTS-12Hz-1.7B-Base on 8005, cloning `reference_zh.wav` in the profile directory, with Smart Turn v3.2 turn detection | 1 | Alignment worker on 8010 |
 | `qwen3-asr-inkling-2-mini-vivian-tts-tool` (benchmark and CI) | Qwen3-ASR-1.7B on 8002 | Inkling-2-Mini with DSpark on 8003, from {ref}`a venv of its own <inkling-2-mini-the-default-chat-model>`, its reasoning kept out of the speech, speaking through `tts_start` ([speaking through a tool](#speaking-through-a-tool)) | Qwen3-TTS-12Hz-1.7B-Base on 8005, cloning `voices/vivian.wav` with its transcript | 2: the language model on GPU 0, both speech models on GPU 1 | Alignment worker on 8010 |
 | `qwen3-asr-inkling-2-mini-vivian-tts-tool-musetalk` | As above | As above | As above, with a `speech_video` node running the [`speech_video` stage](#stage-speech_video), MuseTalk 1.5 in process, and publishing `jpeg_frame` | 2, as above, the `speech_video` stage on GPU 1 | Alignment worker on 8010 |
+| `qwen3-asr-inkling-2-mini-vivian-tts-tool-flashhead` | As above | As above | As above, with a `speech_video` node running the [`flashhead` stage](#stage-flashhead), FlashHead Lite in process, and publishing `jpeg_frame` | 2, as above, the `flashhead` stage on GPU 1 | Alignment worker on 8010 |
 | `qwen3-asr-qwen3.8-27b-vivian-tts-tool` (rollback) | Qwen3-ASR-1.7B on 8002 | Qwen3.8-27B on 8003, thinking off, speaking through `tts_start` ([speaking through a tool](#speaking-through-a-tool)) | Qwen3-TTS-12Hz-1.7B-Base on 8005, cloning `voices/vivian.wav` with its transcript | 2: the language model on GPU 0, both speech models on GPU 1; one H200 with {ref}`other memory fractions <a-live-demo-of-the-reference-profile>` | Alignment worker on 8010 |
 | `qwen3-asr-qwen3.8-27b-vivian-screen` | As above | Qwen3.8-27B on 8003, thinking off, writing what the user should read between `<screen>` and `</screen>` | As above | 2, as above | Alignment worker on 8010 |
 | `qwen3-asr-qwen3.8-27b-vivian-styles` | Qwen3-ASR-1.7B on 8002 | Qwen3.8-27B on 8003, thinking off, starting every reply with a style tag such as `[calm]`, held to the styles by a `regex` | Qwen3-TTS-12Hz-1.7B-Base on 8005, cloning `voices/vivian.wav`, or the Vivian recording of the reply's style, with its transcript ([speaking styles](#speaking-styles)) | 2, as above | Alignment worker on 8010 |
@@ -1782,6 +1783,31 @@ sgl-omni serve --config examples/streaming_cascade/profiles/qwen3-asr-inkling-2-
 ```
 
 The cascade playground draws the frames in place of the orb.
+
+(stage-flashhead)=
+
+**Stage `flashhead`**
+
+
+Declared as `speech_video: {stages: [flashhead], inputs: ["input:pcm16", "tts:pcm_f32le", "tts:session", {kind: control, source: dialog, event: interrupt}]}` with `session_publish: {speech_video: [jpeg_frame]}`; the node places, renders ahead, interrupts and publishes as the [`speech_video` stage](#stage-speech_video) does, on the same port, with no look-ahead, so `reply_media_wait_ms` is `chunk_ms + render_lead_ms`.
+
+The stage runs SoulX-FlashHead Lite (`Soul-AILab/SoulX-FlashHead`, Apache 2.0) in its own process on the GPU of `stages.flashhead.gpu` (default 0), with its weights from the Hugging Face repositories `Soul-AILab/SoulX-FlashHead-1_3B` (`Model_Lite/` and `VAE_LTX/`, the LTX-Video 0.9 VAE under OpenRAIL-M) and `facebook/wav2vec2-base-960h`. Each chunk takes the steps of FlashHead's streaming mode: wav2vec 2.0 features of the last 8 s of speech, resampled to 25 fps, five frames of them around each frame; four denoising steps of the 1.3B transformer over the chunk's frames after the previous chunk's last 9, whose latents it holds fixed; the LTX VAE decoder; and the colors matched to the portrait's. The latents of the chunk's last 9 frames and the noise generator carry the Session to its next chunk, and an interrupt that takes back chunks rendered ahead restores them. The transformer and the VAE are compiled with `torch.compile` while the stage starts. The picture while the agent is silent is the portrait. [FlashHead](../cookbook/flashhead.md) covers launching the profile.
+
+| Option | Type | Default | Effect |
+| --- | --- | --- | --- |
+| `portrait` | string | required | The portrait image; scaled to cover 512×512 and center-cropped. |
+| `speech_sample_rate_hz` | integer > 0 | required | The rate of the speech node's `pcm_f32le` audio; 24000 for `openai_speech`. |
+| `render_lead_ms` | number ≥ 0 | `chunk_ms` | How far past the frame the node has reached a reply starts, so a reply's first frame is rendered when it is due. |
+| `chunk_ms` | number > 0 | `960` | A multiple of 320 ms. |
+| `tail_ms` | number ≥ 0 | `0` | Chunks keep rendering this long past a reply, so the mouth settles before the picture holds. |
+| `max_open_sessions` | integer ≥ 1 | `1` | Sessions the stage holds; its one renderer draws one chunk at a time. |
+
+`qwen3-asr-inkling-2-mini-vivian-tts-tool-flashhead` is the bundled profile; it serves one Session at a time:
+
+```bash
+sgl-omni serve --config examples/streaming_cascade/profiles/qwen3-asr-inkling-2-mini-vivian-tts-tool-flashhead/launch.yaml \
+  --flashhead.factory.portrait /path/to/portrait.png --enable-realtime
+```
 
 (compatibility-and-constraints)=
 
