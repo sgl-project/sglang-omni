@@ -3609,3 +3609,15 @@ def test_node_stages_admit_max_sessions_and_refuse_the_next(flags, admitted):
     finally:
         for session in sessions:
             dialog.close_session(session, dialog.open_sessions[session])
+
+
+def test_incremental_chinese_speech_cuts_at_a_complete_clause():
+    clause = "从前有一只小兔子，"
+    assert speech_span_end(clause, 10, 5, min_cjk_clause_chars=6) is None
+    assert speech_span_end(
+        clause + "住在森林里。", 10, 5, min_cjk_clause_chars=6
+    ) == len(clause)
+    assert (
+        speech_span_end("从前，后来才有一只小兔子", 10, 5, min_cjk_clause_chars=6)
+        is None
+    )

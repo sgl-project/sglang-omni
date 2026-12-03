@@ -42,6 +42,8 @@ SENTENCE_END = re.compile(r"[.!?;。！？；…]+[\"')\]”’」』）]*$")
 # Note (Junnan Li): CJK text has no spaces between sentences, so a sentence also ends inside a word once its punctuation run is followed by more text.
 CJK_SENTENCE_END = re.compile(r"[。！？；…]+[\"')\]”’」』）]*(?=\S)")
 # note (luojiaxuan): A word ending in a comma, colon or dash ends a clause, where a sentence too long for one speech request is cut when the cut may fall there.
+CJK_CLAUSE_END = re.compile(r"[，、：]+[\"')\]”’」』）]*(?=\S)")
+HAN_CHARACTER = re.compile(r"[\u3400-\u9fff]")
 CLAUSE_END = re.compile(r"[,:，、：—–]+[\"')\]”’」』）]*$")
 # note (Haoling Pu): a reply puts what the user should read, not hear, between <screen> and </screen>; a block still being written runs to the end of the text.
 SCREEN_BLOCK = re.compile(
@@ -447,10 +449,23 @@ def sentence_end(text: str, max_words: int, *, is_complete: bool = False) -> int
 
 
 def speech_span_end(
-    text: str, max_words: int, min_clause_words: int, *, is_complete: bool = False
+    text: str,
+    max_words: int,
+    min_clause_words: int,
+    *,
+    min_cjk_clause_chars: int = 0,
+    is_complete: bool = False,
 ) -> int | None:
     """Prefer a stable clause boundary when incremental speech is enabled."""
     end = sentence_end(text, max_words, is_complete=is_complete)
+    if min_cjk_clause_chars:
+        for boundary in CJK_CLAUSE_END.finditer(text[:end]):
+            if (
+                len(HAN_CHARACTER.findall(text[: boundary.start()]))
+                >= min_cjk_clause_chars
+            ):
+                end = boundary.end()
+                break
     if not min_clause_words:
         return end
 
@@ -462,19 +477,33 @@ def speech_span_end(
 
 
 async def sentences(
-    inputs: AsyncIterator[TimedChunk], max_words: int, min_clause_words: int = 0
+    inputs: AsyncIterator[TimedChunk],
+    max_words: int,
+    min_clause_words: int = 0,
+    min_cjk_clause_chars: int = 0,
 ) -> AsyncIterator[tuple[str, bool]]:
     """The reply text cut into the spans sent to speech, each with its own spacing so the spans join back to the text, and whether the span ends its sentence rather than at a cut by max_words."""
     pending = ""
     async for text in texts(inputs):
         pending += text
         while (
-            end := speech_span_end(pending, max_words, min_clause_words)
+            end := speech_span_end(
+                pending,
+                max_words,
+                min_clause_words,
+                min_cjk_clause_chars=min_cjk_clause_chars,
+            )
         ) is not None:
             yield pending[:end], end == first_sentence_end(pending, False)
             pending = pending[end:]
     while pending:
-        end = speech_span_end(pending, max_words, min_clause_words, is_complete=True)
+        end = speech_span_end(
+            pending,
+            max_words,
+            min_clause_words,
+            min_cjk_clause_chars=min_cjk_clause_chars,
+            is_complete=True,
+        )
         yield pending[:end], end == first_sentence_end(pending, True)
         pending = pending[end:]
 

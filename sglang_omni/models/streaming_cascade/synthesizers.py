@@ -144,6 +144,7 @@ class OpenAISpeechSynthesizerConfig(ComponentConfig):
     supported_languages: tuple[str, ...] = QWEN3_TTS_LANGUAGES
     max_sentence_words: int = Field(default=24, gt=0)
     min_clause_words: int = Field(default=0, ge=0)
+    min_cjk_clause_chars: int = Field(default=0, ge=0)
     prefetch_next: bool = False
     drop_quiet_start: bool = False
     sentence_pause_ms: float = Field(default=0, ge=0)
@@ -489,6 +490,7 @@ class OpenAISpeechSynthesizer(TurnSpeaker):
             self.follow_deltas(deltas, delta_styles),
             self.config.max_sentence_words,
             self.config.min_clause_words,
+            self.config.min_cjk_clause_chars,
         ):
             text_start = len(reply_text)
             reply_text += span
