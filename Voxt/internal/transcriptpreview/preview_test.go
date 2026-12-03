@@ -99,7 +99,9 @@ func TestPageSanitizesTranscriptInBrowser(t *testing.T) {
 	if err := os.WriteFile(path, []byte(page), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	// A cold headless Chrome next to the other packages' tests (go test
+	// ./...) took up to 24 s on the CI runner, and past 30 s once.
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	command := exec.CommandContext(ctx, browser, "--headless", "--disable-gpu", "--no-first-run",
 		"--no-default-browser-check", "--user-data-dir="+filepath.Join(dir, "profile"),
