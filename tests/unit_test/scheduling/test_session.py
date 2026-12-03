@@ -962,6 +962,58 @@ def test_ar_bridge_binds_the_native_request_and_hands_an_aborted_unit_to_the_ada
     assert bridge.sessions[identity.id].unit is None
 
 
+def test_a_session_history_at_its_capacity_fills_the_request_row_exactly() -> None:
+    """A session cuts its history two tokens before the request size check requires."""
+    identity = SessionIdentity("native")
+    adapter = ARSessionAdapter()
+    adapter.bind_request = Mock()
+    adapter.plan_history_cut = Mock(return_value=None)
+    scheduler = Mock(max_req_len=100)
+    scheduler.model_config.vocab_size = 100
+    native = scheduler.session_controller.get.return_value
+    native.session_id = identity.id
+    native.turns = {}
+    native.create_req.return_value = Mock(origin_input_ids=[10, 20, 30], to_finish=None)
+    bridge = ARSessionBridge(scheduler, adapter)
+    bridge.sessions[identity.id] = BridgeSession(session_identity=identity)
+    payload = StagePayload("unit", OmniRequest(None), {})
+    bridge.accept(
+        payload,
+        SessionOperation(
+            "append", identity, ("thinker",), TimedChunk("text", 0, 0, 0, {})
+        ),
+    )
+    request = Req("unit", "", [30], SamplingParams(max_new_tokens=4), vocab_size=100)
+    request.tokenizer = Mock()
+    bridge.create_session_request(payload, SGLangARRequestData(req=request))
+    history_capacity = adapter.plan_history_cut.call_args.args[3]
+
+    size_check = SimpleNamespace(
+        draft_worker=None,
+        max_req_len=100,
+        max_total_num_tokens=1024,
+        page_size=1,
+        token_to_kv_pool_allocator=None,
+        model_config=SimpleNamespace(context_len=128),
+    )
+    with get_context().override_server_args():
+        errors = [
+            OmniScheduler.request_kv_capacity_error(
+                size_check,
+                Req(
+                    "joined",
+                    "",
+                    [0] * (history_length + 1),
+                    SamplingParams(max_new_tokens=4),
+                    vocab_size=100,
+                ),
+            )
+            for history_length in (history_capacity, history_capacity + 1)
+        ]
+    assert errors[0] is None
+    assert errors[1] is not None
+
+
 def test_session_kv_snapshot_reports_the_window_cursor_of_a_sliding_window_session(
     tmp_path: Path,
 ) -> None:

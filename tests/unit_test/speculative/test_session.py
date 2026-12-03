@@ -315,7 +315,7 @@ def test_session_capacity_reserves_a_draft_block_for_each_pending_append(
     pools.append("b", "b1", [4, 5, 6], 4)
     expected_refusal = "session KV capacity exhausted" if reserve_tokens else None
     assert pools.bridge.check_session_capacity("b1") == expected_refusal
-    assert pools.adapter.history_capacities == [56 - reserve_tokens] * 2
+    assert pools.adapter.history_capacities == [58 - reserve_tokens] * 2
 
 
 @pytest.mark.parametrize(
