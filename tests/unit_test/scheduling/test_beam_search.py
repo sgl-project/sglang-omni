@@ -27,6 +27,7 @@ from sglang_omni.scheduling.beam_search import (
     OmniBeamCoordinator,
     OmniBeamGroup,
     append_encoder_beam_tail,
+    beam_hypotheses,
     select_beam_candidates,
     strip_encoder_beam_tail,
 )
@@ -114,7 +115,9 @@ def run_beam_search(
         else:
             pass
         tick += 1
-    return group, group.finalize()
+    results = group.finalize()
+    group.final_results = results
+    return group, results
 
 
 def hugging_face_n_best(
@@ -152,8 +155,22 @@ def hugging_face_n_best(
     return hypotheses
 
 
+def sequence_token_logprobs(
+    model: GPT2LMHeadModel, generated_tokens: list[int]
+) -> list[float]:
+    sequence = list(PROMPT) + generated_tokens
+    with torch.no_grad():
+        logits = model(torch.tensor([sequence[:-1]])).logits[0]
+        logprobs = torch.log_softmax(logits.float(), dim=-1)
+    first_generated_position = len(PROMPT) - 1
+    return [
+        float(logprobs[first_generated_position + step_index, token_id])
+        for step_index, token_id in enumerate(generated_tokens)
+    ]
+
+
 def test_beam_search_matches_hugging_face_generate() -> None:
-    """The N-best, its order and its length-normalized scores equal Hugging Face generate(num_beams=k, num_return_sequences=k)."""
+    """The N-best, its order, its per-token log-probs and its length-normalized scores equal Hugging Face generate(num_beams=k, num_return_sequences=k)."""
     stopped_early = 0
     hit_length_limit = 0
     for seed, beam_width, max_new_tokens in itertools.product(range(6), (2, 4), (5, 9)):
@@ -161,6 +178,7 @@ def test_beam_search_matches_hugging_face_generate() -> None:
         group, results = run_beam_search(
             model, beam_width=beam_width, max_new_tokens=max_new_tokens
         )
+        hypotheses = beam_hypotheses(group)
         expected = hugging_face_n_best(
             model, beam_width=beam_width, max_new_tokens=max_new_tokens
         )
@@ -171,6 +189,18 @@ def test_beam_search_matches_hugging_face_generate() -> None:
         assert [result.beam_score for result in results] == pytest.approx(
             [score for _, score in expected], abs=1e-5
         ), case
+        assert len(hypotheses) == len(results), case
+        for hypothesis in hypotheses:
+            expected_token_logprobs = sequence_token_logprobs(
+                model, hypothesis.token_ids
+            )
+            assert len(hypothesis.token_logprobs) == len(hypothesis.token_ids), case
+            assert hypothesis.token_logprobs == pytest.approx(
+                expected_token_logprobs, abs=1e-5
+            ), case
+            assert sum(hypothesis.token_logprobs) == pytest.approx(
+                hypothesis.cumulative_logprob, abs=1e-5
+            ), case
         if group.num_committed < max_new_tokens:
             stopped_early += 1
         else:
@@ -204,9 +234,10 @@ def test_masked_candidates_never_become_hypotheses(max_new_tokens: int) -> None:
                 "__req__": SimpleNamespace(output_ids=[]),
             },
         )
-        _, results = run_beam_search(
+        group, results = run_beam_search(
             model, beam_width=5, max_new_tokens=max_new_tokens, logit_rules=rules
         )
+        hypotheses = beam_hypotheses(group)
         expected = [
             (tokens, score)
             for tokens, score in hugging_face_n_best(
@@ -233,10 +264,14 @@ def test_masked_candidates_never_become_hypotheses(max_new_tokens: int) -> None:
         assert [result.beam_score for result in results] == pytest.approx(
             [score for _, score in expected], abs=1e-5
         ), seed
+        for hypothesis in hypotheses:
+            assert hypothesis.token_logprobs == pytest.approx(
+                sequence_token_logprobs(model, hypothesis.token_ids), abs=1e-5
+            ), seed
 
 
 def test_diversity_rate_reorders_candidates_but_returns_raw_logprobs() -> None:
-    """rate * (rank_within_parent % beam_width) only ranks candidates; the cumulative log-probs stay raw."""
+    """rate * (rank_within_parent % beam_width) only ranks candidates; step and cumulative log-probs stay raw."""
     candidate_logprobs = torch.tensor(
         [[-0.10, -0.20, -3.0, -4.0], [-0.15, -0.25, -3.0, -4.0]]
     )
@@ -263,6 +298,54 @@ def test_diversity_rate_reorders_candidates_but_returns_raw_logprobs() -> None:
     assert with_bonus.next_tokens.tolist() == [11, 21]
     assert with_bonus.parent_idx.tolist() == [0, 1]
     assert with_bonus.new_cum_logprobs.tolist() == pytest.approx([-0.20, -0.25])
+    assert with_bonus.next_token_logprobs.tolist() == pytest.approx([-0.20, -0.25])
+
+
+def test_step_token_logprobs_preserve_confident_tokens_at_deep_cumulative_logprob() -> (
+    None
+):
+    """Confident tokens at large negative cumulative log-probs keep full float32 precision instead of cancelling to zero."""
+    group = OmniBeamGroup(
+        beam_width=2,
+        stop_token_ids=[EOS_TOKEN_ID],
+        max_new_tokens=2,
+        diversity_rate=0.0,
+        logit_rules=None,
+        device=torch.device("cpu"),
+    )
+    step_one = select_beam_candidates(
+        torch.tensor([0.0], dtype=torch.float32),
+        torch.tensor([[-180.0, -185.0, -190.0, -195.0]], dtype=torch.float32),
+        torch.tensor([[10, 11, 12, 13]]),
+        group.stop_token_ids,
+        beam_width=2,
+        diversity_rate=0.0,
+    )
+    group.advance_frontier(step_one, tick=0)
+    group.commit_pending()
+
+    confident_logprob = -4e-6
+    step_two = beam_search.select_final_beam_candidates(
+        group.frontier_cum_logprobs,
+        torch.tensor(
+            [[confident_logprob, -1.0, -2.0, -3.0], [-0.5, -1.5, -2.5, -3.5]],
+            dtype=torch.float32,
+        ),
+        torch.tensor([[EOS_TOKEN_ID, 12, 13, 14], [EOS_TOKEN_ID, 12, 13, 14]]),
+        beam_width=2,
+        diversity_rate=0.0,
+    )
+    group.advance_final_frontier(step_two, tick=1)
+    group.commit_pending()
+    group.final_results = group.finalize()
+
+    hypotheses = beam_hypotheses(group)
+    assert hypotheses[0].token_ids == [10, EOS_TOKEN_ID]
+    assert hypotheses[0].token_logprobs[1] == pytest.approx(confident_logprob, rel=1e-6)
+
+    # Aborted groups set final_results to an empty list without clearing completed.
+    group.final_results = []
+    assert beam_hypotheses(group) == []
 
 
 def test_only_stops_in_the_top_beam_width_ranks_finish() -> None:
