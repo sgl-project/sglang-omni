@@ -251,10 +251,13 @@ class LiveActModel:
             features.transpose(1, 2), size=length, align_corners=True, mode="linear"
         ).transpose(1, 2)
         hidden, _ = self.audio_encoder.feature_projection(features)
-        layers = self.audio_encoder.encoder(
-            hidden, output_hidden_states=True
-        ).hidden_states
-        embedding = torch.stack(layers[1:], dim=1)[0].transpose(0, 1)
+        encoder = self.audio_encoder.encoder
+        hidden = encoder.layer_norm(hidden + encoder.pos_conv_embed(hidden))
+        layers = []
+        for layer in encoder.layers:
+            hidden = layer(hidden)
+            layers.append(hidden)
+        embedding = torch.stack(layers, dim=1)[0].transpose(0, 1)
         reach = torch.arange(-FEATURE_REACH, FEATURE_REACH + 1)
         centers = torch.arange(WINDOW_FRAMES)[:, None] + reach[None]
         return embedding[centers.clamp(0, embedding.shape[0] - 1)][None]
