@@ -129,6 +129,16 @@ class DeliveryPacer:
         else:
             return False
 
+    def is_held(self, output: OutputChunk) -> bool:
+        return (
+            self.paused_turn is not None
+            and output.turn == self.paused_turn
+            and (
+                (output.kind == "data" and output.format in AUDIO_FORMATS)
+                or control_type(output) == TURN_DONE
+            )
+        )
+
     def pause(self, turn: int, now: float) -> None:
         if self.paused_turn == turn:
             return
@@ -142,15 +152,15 @@ class DeliveryPacer:
     def resume(self, turn: int, now: float) -> None:
         if self.paused_turn != turn:
             return
-        elif self.clock_turn == turn and self.paused_at is not None:
-            self.reply_started_at += now - self.paused_at
-            self.paused_turn = None
-            self.paused_at = None
-            self.wake.set()
         else:
-            self.paused_turn = None
-            self.paused_at = None
-            self.wake.set()
+            pass
+        if self.clock_turn == turn and self.paused_at is not None:
+            self.reply_started_at += now - self.paused_at
+        else:
+            pass
+        self.paused_turn = None
+        self.paused_at = None
+        self.wake.set()
 
     def sent(self, output: OutputChunk) -> None:
         """Count an output handed to the client toward its turn's delivered audio."""
@@ -191,9 +201,7 @@ class DeliveryPacer:
             is_reply_audio = output.kind == "data" and output.format in AUDIO_FORMATS
             if held and (is_reply_audio or control_type(output) == TURN_DONE):
                 held.append((output, size))
-            elif self.paused_turn == output.turn and (
-                is_reply_audio or control_type(output) == TURN_DONE
-            ):
+            elif self.is_held(output):
                 held.append((output, size))
             elif is_reply_audio and not self.is_input_ended:
                 if output.turn != self.clock_turn:
@@ -262,19 +270,14 @@ class DeliveryPacer:
         loop = asyncio.get_running_loop()
         if self.items and not self.wake.is_set():
             output, _ = self.items[0]
-            is_paused_item = self.paused_turn == output.turn and (
-                (output.kind == "data" and output.format in AUDIO_FORMATS)
-                or control_type(output) == TURN_DONE
-            )
-            if is_paused_item:
+            if self.is_held(output):
                 await self.wake.wait()
-            elif control_type(output) == TURN_DONE:
-                due_ms = self.released_end_ms + self.lead_ms
+                return
             else:
-                due_ms = output.t_start_ms + min(output.duration_ms, MIN_SLICE_MS)
-            if is_paused_item:
-                pass
-            else:
+                if control_type(output) == TURN_DONE:
+                    due_ms = self.released_end_ms + self.lead_ms
+                else:
+                    due_ms = output.t_start_ms + min(output.duration_ms, MIN_SLICE_MS)
                 delay_s = (
                     self.reply_started_at
                     + (due_ms - self.reply_start_ms - self.lead_ms) / 1000

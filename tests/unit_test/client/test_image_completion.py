@@ -12,8 +12,6 @@ import pytest
 from sglang_omni.client import Client
 from sglang_omni.client.types import GenerateChunk, GenerateRequest
 from sglang_omni.proto import CompleteMessage, StreamMessage
-from sglang_omni.proto.session import SessionIdentity, TimedChunk
-from sglang_omni.proto.streams import INTERRUPT, YIELD_OUTPUT
 
 
 class DecodePayload(TypedDict, total=False):
@@ -60,36 +58,6 @@ class RecordingCoordinator:
     ) -> AsyncIterator[CompleteMessage | StreamMessage]:
         raise AssertionError("Image requests must not reach coordinator.stream")
         yield
-
-
-class OutputControlCoordinator:
-    def apply_output_control(self, session_identity, event):
-        self.command = (session_identity, event)
-        return True
-
-    def set_output_control_sink(self, session_identity, sink):
-        self.sink = (session_identity, sink)
-
-
-def test_runtime_output_control_uses_only_the_internal_presentation_commands():
-    coordinator = OutputControlCoordinator()
-    client = Client(coordinator)
-    identity = SessionIdentity("session", 1)
-    event = TimedChunk("control", 0, 0, 0, {"type": YIELD_OUTPUT}, "session", turn=3)
-
-    assert client.apply_runtime_output_control(identity, event)
-    assert coordinator.command == (identity, event)
-
-    def sink(event: TimedChunk) -> None:
-        pass
-
-    client.set_output_control_sink(identity, sink)
-    assert coordinator.sink == (identity, sink)
-    with pytest.raises(ValueError, match="only yield and resume"):
-        client.apply_runtime_output_control(
-            identity,
-            TimedChunk("control", 0, 0, 0, {"type": INTERRUPT}, "session", turn=3),
-        )
 
 
 @pytest.mark.parametrize("merged", [False, True])

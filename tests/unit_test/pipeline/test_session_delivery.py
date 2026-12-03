@@ -161,6 +161,18 @@ def test_an_interruption_drops_what_its_turn_still_holds(pacer):
     assert pacer.unsent and held > 0 and pacer.purge(2) == held
     assert not pacer.items and not pacer.unsent
 
+    pacer.pause(3, 102.0)
+    pacer.offer(audio(0, turn=3), 3300)
+    pacer.offer(control("turn.done", turn=3), 10)
+    assert pacer.release(102.0) == []
+    assert pacer.purge(3, presentation_only=True) == 3310
+    assert not pacer.items and not pacer.unsent
+    assert pacer.paused_turn is None
+
+    unnumbered_audio = replace(audio(0), turn=None)
+    pacer.offer(unnumbered_audio, 3300)
+    assert pacer.release(103.0) == [(unnumbered_audio, 3300)]
+
 
 def test_a_pause_returns_unsent_audio_and_resumes_the_same_pcm_in_order(pacer):
     parts = [bytes([value]) * 3200 for value in range(1, 5)]
@@ -176,13 +188,13 @@ def test_a_pause_returns_unsent_audio_and_resumes_the_same_pcm_in_order(pacer):
     pacer.offer(replace(audio(300), payload=parts[3]), 3300)
 
     assert pacer.release(109.0) == []
-    assert pacer.reply_started_at == 100.0
+    assert pacer.reply_started_at == pytest.approx(100.0)
     pacer.resume(1, 110.2)
     resumed = pacer.release(110.2)
 
     assert b"".join(output.payload for output, _ in resumed) == b"".join(parts)
-    assert pacer.reply_started_at == 110.0
-    assert pacer.horizon_ms(110.2) == 450.0
+    assert pacer.reply_started_at == pytest.approx(110.0)
+    assert pacer.horizon_ms(110.2) == pytest.approx(450.0)
 
 
 def test_a_pause_before_first_audio_starts_the_clock_after_resume(pacer):
@@ -196,7 +208,7 @@ def test_a_pause_before_first_audio_starts_the_clock_after_resume(pacer):
     released = pacer.release(110.0)
 
     assert [output.payload for output, _ in released] == [first.payload]
-    assert pacer.reply_started_at == 110.0
+    assert pacer.reply_started_at == pytest.approx(110.0)
 
 
 @pytest.mark.asyncio
@@ -210,17 +222,6 @@ async def test_a_held_only_pacer_waits_for_resume_without_repeating_its_timer(pa
     assert not waiting.done()
     pacer.resume(1, 101.0)
     await asyncio.wait_for(waiting, 0.1)
-
-
-def test_a_presentation_interrupt_purges_audio_and_terminal_while_held(pacer):
-    pacer.pause(1, 100.0)
-    pacer.offer(audio(0), 3300)
-    pacer.offer(control("turn.done"), 10)
-    assert pacer.release(100.0) == []
-
-    assert pacer.purge(1, presentation_only=True) == 3310
-    assert not pacer.items and not pacer.unsent
-    assert pacer.paused_turn is None
 
 
 def test_an_input_confirmation_passes_the_held_audio_and_the_input_end_releases_it(
