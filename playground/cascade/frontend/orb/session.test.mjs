@@ -370,3 +370,16 @@ test("active caption uses the aligned Chinese boundary instead of the browser wo
   reply.playedMs = 350;
   assert.deepEqual(currentCaptionWord(reply.text.slice(1), reply), { start: 0, end: 1 });
 });
+
+test("a future aligned span cannot extend the current fallback highlight", () => {
+  const text = "First words. Later.";
+  const reply = {
+    text,
+    playedMs: 100,
+    progress: [
+      { textEnd: 12, audioMs: 1300 },
+      { textEnd: 18, audioMs: 1900, aligned: true },
+    ],
+  };
+  assert.deepEqual(currentCaptionWord(text, reply), { start: 0, end: 5 });
+});

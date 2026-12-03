@@ -88,16 +88,19 @@ export function playingTextEnd(text, progress, playedMs) {
 
 // Keep punctuation and whitespace in place when marking the current word.
 export function currentCaptionWord(pending, reply = null) {
-  let remaining = pending;
   if (reply) {
     const heardUnits = reply.text.length - pending.length;
     const upcoming = reply.progress.reduce((next, point) => {
-      if (!point.aligned || point.audioMs <= reply.playedMs) return next;
+      if (point.audioMs <= reply.playedMs) return next;
       const end = codeUnitOffset(reply.text, point.textEnd) - heardUnits;
-      return end > 0 ? Math.min(next, end) : next;
-    }, Infinity);
-    if (Number.isFinite(upcoming)) {
-      remaining = pending.slice(0, upcoming);
+      if (end <= 0 || (next && next.end < end)) return next;
+      if (next && next.end === end && next.aligned) return next;
+      return { end, aligned: point.aligned };
+    }, null);
+    // A word in a later aligned span cannot describe the intervening
+    // untimed span. Use browser segmentation until its anchors arrive.
+    if (upcoming?.aligned) {
+      const remaining = pending.slice(0, upcoming.end);
       const start = remaining.search(/[\p{L}\p{N}]/u);
       return start < 0 ? null : { start, end: remaining.trimEnd().length };
     }
