@@ -518,6 +518,21 @@ class SessionBridge(InteractionAdapter):
     def finish_response(
         self, status: str, reason: str, output: OutputChunk
     ) -> list[OutputEvent]:
+        known_response = self.turn_responses.get(output.turn)
+        if known_response is not None and (
+            self.response_id != known_response or self.response_turn != output.turn
+        ):
+            return []
+        elif (
+            self.response_id is not None
+            and output.turn is not None
+            and (self.response_turn != output.turn)
+        ):
+            return []
+        elif self.response_id is None and output.turn in self.turn_responses:
+            return []
+        else:
+            pass
         events = self.start_response(output.turn)
         ids = (self.response_id, self.response_item_id)
         events.append(TextFinished(*ids, self.response_text))

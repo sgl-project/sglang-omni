@@ -302,6 +302,31 @@ async def test_reply_progress_maps_to_the_open_response_of_its_turn():
 
 
 @pytest.mark.asyncio
+async def test_a_late_terminal_cannot_duplicate_or_finish_a_newer_response():
+    h = Harness()
+    await h.open()
+    h.client.control(TURN_STARTED, turn=1)
+    h.client.emit(TEXT, TEXT_DELTA, {"text": "First."}, turn=1)
+    h.client.control(TURN_DONE, turn=1)
+    h.client.control(TURN_INTERRUPTED, turn=1)
+    h.client.control(TURN_STARTED, turn=2)
+    h.client.emit(TEXT, TEXT_DELTA, {"text": "Second."}, turn=2)
+    h.client.control(TURN_INTERRUPTED, turn=1)
+    h.client.control(TURN_DONE, turn=2)
+    await settle()
+
+    assert [event for event in h.published if isinstance(event, ResponseFinished)] == [
+        ResponseFinished("resp_0", "item_0", "First.", False, "completed", "stop"),
+        ResponseFinished("resp_1", "item_1", "Second.", False, "completed", "stop"),
+    ]
+    assert [event for event in h.published if isinstance(event, ResponseStarted)] == [
+        ResponseStarted("resp_0"),
+        ResponseStarted("resp_1"),
+    ]
+    await h.bridge.close()
+
+
+@pytest.mark.asyncio
 async def test_reply_heard_maps_to_the_ended_response_of_its_turn():
     h = Harness()
     await h.open()

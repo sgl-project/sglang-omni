@@ -12,17 +12,11 @@ from multiprocessing.queues import Queue
 import pytest
 
 from sglang_omni.admission import QueueFullError
-from sglang_omni.client.client import Client
 from sglang_omni.config.schema import SessionControlEdgeConfig
 from sglang_omni.pipeline.coordinator import Coordinator
 from sglang_omni.pipeline.session_delivery import DeliveryPacer
 from sglang_omni.pipeline.session_graph import SessionGraphRunner
-from sglang_omni.pipeline.sessions import (
-    CoordinatorSessions,
-    NodeInbox,
-    Session,
-    SessionGraphRuntime,
-)
+from sglang_omni.pipeline.sessions import NodeInbox, Session, SessionGraphRuntime
 from sglang_omni.pipeline.types import SessionOutputBudgetError
 from sglang_omni.proto import OmniRequest, StagePayload
 from sglang_omni.proto.session import (
@@ -46,12 +40,14 @@ from sglang_omni.proto.streams import (
     MESSAGES,
     PCM16,
     REPLY_DELIVERED,
-    REPLY_RETIRED,
+    REPLY_PROGRESS,
     RESUME_OUTPUT,
-    SESSION_CONTROL,
-    SESSION_CONTROL_INTERNAL,
+    SPEECH_STARTED,
+    SPEECH_STOPPED,
+    TEXT_DELTA,
+    TRANSCRIPT_FORMAT,
     TURN_DONE,
-    TURN_EMPTY,
+    TURN_QUEUED,
     YIELD_OUTPUT,
     control_type,
 )
@@ -61,6 +57,7 @@ from sglang_omni.scheduling.session import (
     SessionHooks,
     SessionScheduler,
 )
+from tests.unit_test.fixtures.cascade_fakes import build, drain
 from tests.unit_test.fixtures.session_outputs import control_chunk
 from tests.unit_test.fixtures.session_pipeline import (
     VAD_FACTORY,
@@ -559,53 +556,10 @@ async def test_a_node_control_reaches_its_readers_but_never_the_client(tmp_path)
 class NodeOutputsRunner(SessionGraphRunner):
     """Graph routing over one node whose outputs are given; node controls are recorded."""
 
-    def __init__(
-        self, node_outputs: list[OutputChunk], *, block_controls: bool = False
-    ) -> None:
+    def __init__(self, node_outputs: list[OutputChunk]) -> None:
         super().__init__()
         self.node_outputs = node_outputs
-        self.block_controls = block_controls
         self.controls: list[TimedChunk] = []
-        self.control_started = asyncio.Event()
-        self.control_release = asyncio.Event()
-        self.returned_turn_ends: list[OutputChunk] = []
-        self.output_published = asyncio.Event()
-        self.terminal_published = asyncio.Event()
-        self.terminal_returned = asyncio.Event()
-
-    async def close_session(self, session_identity: SessionIdentity) -> None:
-        self.sessions.pop(session_identity.id, None)
-
-    def return_turn_end(
-        self, session_identity: SessionIdentity, output: OutputChunk
-    ) -> None:
-        self.returned_turn_ends.append(output)
-        if control_type(output) == TURN_DONE:
-            self.terminal_returned.set()
-        else:
-            pass
-
-    async def publish_graph_output(
-        self,
-        graph: SessionGraphRuntime,
-        name: str,
-        output: OutputChunk,
-        size: int,
-        *,
-        terminal_handoff: asyncio.Future[bool] | None = None,
-    ) -> bool:
-        published = await super().publish_graph_output(
-            graph, name, output, size, terminal_handoff=terminal_handoff
-        )
-        if published:
-            self.output_published.set()
-            if control_type(output) == TURN_DONE:
-                self.terminal_published.set()
-            else:
-                pass
-        else:
-            pass
-        return published
 
     async def session_outputs(self, session_identity):
         for output in self.node_outputs:
@@ -622,76 +576,6 @@ class NodeOutputsRunner(SessionGraphRunner):
         preempted_request_ids=(),
     ):
         self.controls.append(event)
-        if self.block_controls:
-            self.control_started.set()
-            await self.control_release.wait()
-        else:
-            pass
-
-
-def priority_output_runtime(
-    runner: SessionGraphRunner,
-    *,
-    include_sessions: bool = False,
-    include_interrupt_edge: bool = True,
-    include_speaker_input_interrupt_edge: bool = False,
-) -> SessionGraphRuntime:
-    graph_identity = SessionIdentity("priority", 1)
-    node_identities = {
-        "speaker": SessionIdentity("priority:speaker", 1),
-        "dialog": SessionIdentity("priority:dialog", 1),
-    }
-    interrupt_controls = (
-        (ControlEdge("dialog", INTERRUPT, should_preempt=True),)
-        if include_interrupt_edge
-        else ()
-    )
-    speaker_input_interrupt = (
-        (ControlEdge("input", INTERRUPT),)
-        if include_speaker_input_interrupt_edge
-        else ()
-    )
-    graph_definition = SessionGraph(
-        nodes={
-            "speaker": SessionNode(
-                ("speaker",),
-                ("input",),
-                controls=interrupt_controls + speaker_input_interrupt,
-            ),
-            "dialog": SessionNode(
-                ("dialog",),
-                ("input", "speaker:session"),
-                controls=(ControlEdge("input", INTERRUPT),),
-            ),
-        },
-        publish={"speaker": (PCM16, "session"), "dialog": ("text_delta",)},
-        reply_owner="dialog",
-    )
-    runtime_nodes = node_identities if include_sessions else {}
-    graph = SessionGraphRuntime(
-        session_identity=graph_identity,
-        graph=graph_definition,
-        nodes=runtime_nodes,
-        limits=SessionLimits(),
-        inboxes={name: NodeInbox() for name in node_identities},
-        outputs=asyncio.Queue(),
-        pacers={"speaker": DeliveryPacer(250, asyncio.Event())},
-        client_sequences={name: {} for name in node_identities},
-    )
-    runner.graphs[graph_identity.id] = graph
-    if include_sessions:
-        for name, identity in node_identities.items():
-            runner.sessions[identity.id] = Session(
-                session_identity=identity,
-                request=OmniRequest(None),
-                stages=(name,),
-                bindings={},
-                limits=SessionLimits(),
-                is_node=True,
-            )
-    else:
-        pass
-    return graph
 
 
 def reply_runtime(sessions: SessionGraphRunner) -> SessionGraphRuntime:
@@ -1322,22 +1206,6 @@ def speaker_audio(turn: int, t_start_ms: float) -> OutputChunk:
     )
 
 
-def graph_control_output(
-    identity: SessionIdentity, event: str, turn: int
-) -> OutputChunk:
-    return OutputChunk(
-        identity,
-        0,
-        0,
-        CONTROL,
-        0,
-        0,
-        {"type": event},
-        SESSION_CONTROL,
-        turn=turn,
-    )
-
-
 def paced_speaker_runtime(runner: SessionGraphRunner) -> SessionGraphRuntime:
     """A paced speaker the client interrupts and a listener reads controls from, beside a dialog; both the speaker and the dialog publish, and the speaker's node session is registered."""
     nodes = {
@@ -1374,437 +1242,365 @@ def paced_speaker_runtime(runner: SessionGraphRunner) -> SessionGraphRuntime:
     )
 
 
+def output_control_runtime(
+    runner: SessionGraphRunner, *, max_output_chunks: int = 4
+) -> tuple[SessionGraphRuntime, Session]:
+    graph = paced_speaker_runtime(runner)
+    nodes = dict(graph.graph.nodes)
+    speaker = nodes["speaker"]
+    nodes["speaker"] = replace(
+        speaker,
+        controls=speaker.controls + (ControlEdge("dialog", INTERRUPT),),
+    )
+    graph.graph = replace(graph.graph, nodes=nodes, reply_owner="dialog")
+    graph.outputs = asyncio.Queue(maxsize=max_output_chunks)
+    runner.graphs[graph.session_identity.id] = graph
+    dialog_identity = graph.nodes["dialog"]
+    dialog = Session(
+        session_identity=dialog_identity,
+        request=OmniRequest(None),
+        stages=("dialog",),
+        bindings={},
+        limits=SessionLimits(),
+        is_node=True,
+    )
+    runner.sessions[dialog_identity.id] = dialog
+    runner.graph_node_associations[dialog_identity] = (
+        graph.session_identity,
+        "dialog",
+    )
+    return graph, dialog
+
+
+def bind_reply(runner: SessionGraphRunner, dialog: Session, turn: int) -> None:
+    runner.emit_session_output(
+        dialog,
+        "prompt",
+        0,
+        TimedChunk("text", 0, 0, turn, {"messages": []}, MESSAGES, turn=turn),
+    )
+
+
+def leave_graph_open(monkeypatch, runner: SessionGraphRunner) -> None:
+    async def close_graph(graph: SessionGraphRuntime) -> None:
+        return None
+
+    monkeypatch.setattr(runner, "close_graph", close_graph)
+
+
 @pytest.mark.asyncio
-async def test_yield_keeps_later_audio_and_terminal_until_resume():
+async def test_reply_output_controls_bind_retire_and_require_the_open_identity():
     runner = NodeOutputsRunner([])
-    graph = priority_output_runtime(runner)
-    graph.active_reply_turn = 1
-    control_events: list[TimedChunk] = []
-    runner.set_output_control_sink(graph.session_identity, control_events.append)
-    audio_one = speaker_audio(1, 0)
-    unrelated = graph_control_output(graph.session_identity, TURN_STARTED, 2)
-    audio_one_size = runner.reserve_graph_output(graph, "speaker", audio_one)
-    unrelated_size = runner.reserve_graph_output(graph, "dialog", unrelated)
-    graph.outputs.put_nowait((audio_one, audio_one_size, "speaker"))
-    graph.outputs.put_nowait((unrelated, unrelated_size, "dialog"))
+    graph, dialog = output_control_runtime(runner)
+    notifications: list[TimedChunk] = []
+    runner.set_output_control_sink(graph.session_identity, notifications.append)
 
-    yield_event = TimedChunk(
-        CONTROL, 0, 0, 0, {"type": YIELD_OUTPUT}, SESSION_CONTROL, turn=1
+    bind_reply(runner, dialog, 1)
+    assert graph.active_reply_turn == 1
+    before_retire = len(dialog.outputs)
+    runner.emit_session_output(
+        dialog, "prompt", 0, control_chunk("reply.retired", turn=1)
     )
-    client = Client(runner)
-    assert client.apply_runtime_output_control(graph.session_identity, yield_event)
-    outputs = runner.graph_outputs(graph)
-    eligible = await collect(outputs, 1)
-    assert control_type(eligible[0]) == TURN_STARTED
-    assert eligible[0].seq == 0
-    assert graph.output_bytes == audio_one_size
-    pending_audio = asyncio.create_task(anext(outputs))
-    await asyncio.sleep(0)
-    assert not pending_audio.done()
+    assert graph.active_reply_turn is None
+    assert len(dialog.outputs) == before_retire
 
-    audio_two = speaker_audio(1, 100)
-    terminal = graph_control_output(graph.session_identity, TURN_DONE, 1)
-    audio_two_size = runner.reserve_graph_output(graph, "speaker", audio_two)
-    terminal_size = runner.reserve_graph_output(graph, "speaker", terminal)
-    assert await runner.publish_graph_output(
-        graph, "speaker", audio_two, audio_two_size
+    await runner.control_graph(graph, control_chunk(INTERRUPT), None, False)
+    assert not runner.controls
+    bind_reply(runner, dialog, 2)
+    assert not runner.apply_output_control(
+        graph.session_identity, control_chunk(RESUME_OUTPUT, turn=1)
     )
-    assert await runner.publish_graph_output(graph, "speaker", terminal, terminal_size)
-    assert graph.output_bytes == audio_one_size + audio_two_size + terminal_size
-    assert not pending_audio.done()
+    assert runner.apply_output_control(
+        graph.session_identity, control_chunk(YIELD_OUTPUT, turn=2)
+    )
+    assert not runner.apply_output_control(
+        graph.session_identity, control_chunk(YIELD_OUTPUT, turn=2)
+    )
+    assert runner.apply_output_control(
+        graph.session_identity, control_chunk(RESUME_OUTPUT, turn=2)
+    )
+    assert not runner.apply_output_control(
+        graph.session_identity, control_chunk(RESUME_OUTPUT, turn=2)
+    )
+    assert runner.apply_output_control(
+        graph.session_identity, control_chunk(INTERRUPT, turn=2)
+    )
+    assert not runner.apply_output_control(
+        graph.session_identity, control_chunk(RESUME_OUTPUT, turn=2)
+    )
+    await runner.control_graph(graph, control_chunk(INTERRUPT, turn=2), None, False)
+    assert not runner.controls
 
-    resume_event = replace(yield_event, payload={"type": RESUME_OUTPUT})
-    assert client.apply_runtime_output_control(graph.session_identity, resume_event)
-    handed = [await asyncio.wait_for(pending_audio, OUTPUT_TIMEOUT_S)]
-    handed += await collect(outputs, 2)
-    assert [item.payload for item in handed] == [
-        audio_one.payload,
-        audio_two.payload,
-        terminal.payload,
+    bind_reply(runner, dialog, 3)
+    stale = control_chunk(INTERRUPT, turn=1)
+    await runner.control_graph(graph, stale, None, False)
+    assert graph.active_reply_turn == 3
+    assert runner.controls == [stale]
+    assert runner.apply_output_control(
+        graph.session_identity, control_chunk(YIELD_OUTPUT, turn=3)
+    )
+    runner.emit_session_output(dialog, "prompt", 0, control_chunk(INTERRUPT, turn=1))
+    assert graph.active_reply_turn == 3 and graph.held_turn == 3
+    assert [(control_type(event), event.turn) for event in notifications] == [
+        (YIELD_OUTPUT, 2),
+        (RESUME_OUTPUT, 2),
+        (INTERRUPT, 2),
+        (YIELD_OUTPUT, 3),
+        (INTERRUPT, 1),
     ]
-    assert [item.seq for item in handed] == [1, 2, 3]
-    assert [control_type(item) for item in handed].count(TURN_DONE) == 1
-    assert [control_type(event) for event in control_events] == [
-        YIELD_OUTPUT,
-        RESUME_OUTPUT,
-    ]
-    assert graph.output_bytes == 0
-    await outputs.aclose()
+    reopened = replace(graph, session_identity=SessionIdentity("graph", 2))
+    runner.graphs[graph.session_identity.id] = reopened
+    assert not runner.apply_output_control(
+        graph.session_identity, control_chunk(YIELD_OUTPUT, turn=3)
+    )
+    assert reopened.held_turn is None
 
 
 @pytest.mark.asyncio
-async def test_terminal_handoff_and_canonical_interrupt_keep_the_next_reply_live():
-    runner = NodeOutputsRunner([], block_controls=True)
-    graph = priority_output_runtime(runner, include_sessions=True)
-    graph.active_reply_turn = 1
-    graph.open_turns.add(1)
-    owner_identity = graph.nodes["dialog"]
-    owner_session = runner.sessions[owner_identity.id]
-    runner.graph_node_associations[owner_identity] = (graph.session_identity, "dialog")
-    control_events: list[TimedChunk] = []
-    runner.set_output_control_sink(graph.session_identity, control_events.append)
-    audio = OutputChunk(
-        graph.session_identity, 0, 0, AUDIO, 0, 100, bytes(3200), PCM16, turn=1
-    )
-    done = graph_control_output(graph.session_identity, TURN_DONE, 1)
-    unrelated = OutputChunk(
-        graph.session_identity,
-        0,
-        0,
-        "text",
-        0,
-        0,
-        {"text": "other reply"},
-        "text_delta",
-        turn=2,
-    )
-    confirmation = OutputChunk(
-        graph.session_identity,
-        0,
-        0,
-        AUDIO,
-        0,
-        100,
-        None,
-        PCM16,
-        kind="input_done",
-    )
-    runner.node_outputs = [audio, done]
-    graph.pacers["speaker"].end_input()
-    await runner.route_graph_outputs(graph, "speaker")
-    delivery = asyncio.create_task(runner.deliver_paced_outputs(graph, "speaker"))
-    await runner.terminal_published.wait()
-    held_bytes = graph.output_bytes
+async def test_yield_keeps_new_media_and_terminal_in_fifo_until_resume(monkeypatch):
+    runner = NodeOutputsRunner([])
+    graph, dialog = output_control_runtime(runner, max_output_chunks=2)
+    bind_reply(runner, dialog, 1)
+    leave_graph_open(monkeypatch, runner)
+    notifications: list[TimedChunk] = []
+    runner.set_output_control_sink(graph.session_identity, notifications.append)
 
-    output_sizes: list[int] = []
-    for name, output in (("dialog", unrelated), ("speaker", confirmation)):
-        size = runner.reserve_graph_output(graph, name, output)
-        output_sizes.append(size)
-        graph.outputs.put_nowait((output, size, name))
-    assert graph.output_bytes == held_bytes + sum(output_sizes)
-
-    yield_event = TimedChunk(
-        CONTROL,
-        0,
-        0,
-        0,
-        {"type": YIELD_OUTPUT},
-        SESSION_CONTROL,
-        turn=1,
-    )
-    with pytest.raises(ValueError, match="internal"):
-        await CoordinatorSessions().control_session(graph.session_identity, yield_event)
-    client = Client(runner)
-    assert client.apply_runtime_output_control(graph.session_identity, yield_event)
-    assert runner.controls == []
-    assert graph.output_bytes == held_bytes + sum(output_sizes)
-
+    first_pcm = b"a" * 3200
+    first = replace(speaker_audio(1, 0), payload=first_pcm)
+    graph.outputs.put_nowait((first, 10, "speaker"))
+    graph.output_bytes = 10
     outputs = runner.graph_outputs(graph)
-    eligible = await collect(outputs, 2)
-    assert [(item.kind, item.format, item.turn) for item in eligible] == [
-        ("data", "text_delta", 2),
-        ("input_done", PCM16, None),
-    ]
-    assert [item.seq for item in eligible] == [0, 1]
-    assert graph.output_bytes == held_bytes
-    pending_audio = asyncio.create_task(anext(outputs))
-    await asyncio.sleep(0)
-    assert not pending_audio.done()
-    assert not runner.returned_turn_ends
-    assert not any(
-        control_type(chunk) == TURN_DONE
-        for _, chunk, _ in graph.inboxes["dialog"].queued
-    )
-
-    resume_event = replace(yield_event, payload={"type": RESUME_OUTPUT})
-    assert client.apply_runtime_output_control(graph.session_identity, resume_event)
-    assert runner.controls == []
-    handed = [await asyncio.wait_for(pending_audio, OUTPUT_TIMEOUT_S)]
-    handed += await collect(outputs, 1)
-    assert [item.seq for item in handed] == [2, 3]
-    assert [item.payload for item in handed] == [
-        audio.payload,
-        done.payload,
-    ]
-    assert [control_type(item) for item in handed].count(TURN_DONE) == 1
-    assert [control_type(event) for event in control_events] == [
-        YIELD_OUTPUT,
-        RESUME_OUTPUT,
-    ]
-    await runner.terminal_returned.wait()
-    assert graph.active_reply_turn is None
-    assert graph.open_turns == set()
-    assert [control_type(chunk) for _, chunk, _ in graph.inboxes["dialog"].queued] == [
-        TURN_DONE
-    ]
-
-    interrupt = control_chunk(INTERRUPT, turn=1)
-    runner.emit_session_output(owner_session, "request", 0, interrupt)
-    canonical = owner_session.outputs[-1][0]
-    runner.node_outputs = [canonical]
-    routing = asyncio.create_task(runner.route_graph_outputs(graph, "dialog"))
-    await asyncio.wait_for(runner.control_started.wait(), OUTPUT_TIMEOUT_S)
-    assert len(runner.controls) == 1
-    assert (control_type(runner.controls[0]), runner.controls[0].turn) == (
-        INTERRUPT,
-        1,
-    )
-    delivered = [
-        chunk
-        for _, chunk, _ in graph.inboxes["dialog"].queued
-        if control_type(chunk) == REPLY_DELIVERED
-    ]
-    assert [chunk.payload for chunk in delivered] == [
-        {"type": REPLY_DELIVERED, "audio_ms": 100}
-    ]
-    runner.control_release.set()
-    await asyncio.wait_for(routing, OUTPUT_TIMEOUT_S)
-
-    next_reply = TimedChunk(CONTROL, 0, 0, 0, {"messages": []}, MESSAGES, turn=2)
-    runner.emit_session_output(owner_session, "request", 1, next_reply)
-    runner.node_outputs = [owner_session.outputs[-1][0]]
-    await runner.route_graph_outputs(graph, "dialog")
-    next_audio = speaker_audio(2, 0)
-    runner.node_outputs = [next_audio]
-    await runner.route_graph_outputs(graph, "speaker")
-    [handed_next_reply] = await collect(outputs, 1)
-    assert (handed_next_reply.turn, handed_next_reply.seq) == (2, 4)
-
-    stale_interrupt = control_chunk(INTERRUPT, turn=1)
-    runner.emit_session_output(owner_session, "request", 2, stale_interrupt)
-    runner.node_outputs = [owner_session.outputs[-1][0]]
-    await runner.route_graph_outputs(graph, "dialog")
-    late_audio = speaker_audio(1, 100)
-    late_audio_size = runner.reserve_graph_output(graph, "speaker", late_audio)
-    assert not await runner.publish_graph_output(
-        graph, "speaker", late_audio, late_audio_size
-    )
-    assert graph.active_reply_turn == 2
-    assert len(runner.controls) == 1
-    assert [control_type(event) for event in control_events] == [
-        YIELD_OUTPUT,
-        RESUME_OUTPUT,
-        INTERRUPT,
-    ]
+    handed = await anext(outputs)
+    assert handed.payload == first_pcm and handed.seq == 0
     assert graph.output_bytes == 0
+
+    assert runner.apply_output_control(
+        graph.session_identity, control_chunk(YIELD_OUTPUT, turn=1)
+    )
+    pacer = graph.pacers["speaker"]
+    pacer.is_input_ended = True
+    second_pcm = b"b" * 3200
+    second = replace(speaker_audio(1, 100), payload=second_pcm)
+    done = reply_output("session", {"type": TURN_DONE}, 1)
+    pacer.offer(second, 11)
+    pacer.offer(done, 12)
+    graph.output_bytes += 23
+    assert pacer.release(asyncio.get_running_loop().time()) == []
+    assert runner.apply_output_control(
+        graph.session_identity, control_chunk(RESUME_OUTPUT, turn=1)
+    )
+    delivery = asyncio.create_task(runner.deliver_paced_outputs(graph, "speaker"))
+    resumed = await collect(outputs, 2)
+
+    assert [output.payload for output in resumed[:1]] == [second_pcm]
+    assert control_type(resumed[1]) == TURN_DONE
+    assert [output.seq for output in resumed] == [1, 2]
+    assert pacer.delivered_ms(1) == 200
+    assert graph.output_bytes == 0
+    assert not graph.pending_terminals
+    await wait_until(lambda: len(runner.controls) == 1)
+    assert control_type(runner.controls[0]) == TURN_DONE
+    assert [control_type(event) for event in notifications] == [
+        YIELD_OUTPUT,
+        RESUME_OUTPUT,
+    ]
     delivery.cancel()
     await asyncio.gather(delivery, return_exceptions=True)
     await outputs.aclose()
 
 
 @pytest.mark.asyncio
-async def test_client_output_controls_reach_the_sink_while_graph_publication_is_blocked():
+async def test_yield_retains_unread_audio_prefix_and_terminal_before_resume(
+    monkeypatch,
+):
     runner = NodeOutputsRunner([])
-    graph = priority_output_runtime(
-        runner, include_sessions=True, include_speaker_input_interrupt_edge=True
-    )
-    graph.active_reply_turn = 1
-    client = Client(runner)
-    sink_events: list[TimedChunk] = []
-    client.set_output_control_sink(graph.session_identity, sink_events.append)
-    graph.outputs = asyncio.Queue(maxsize=1)
-    unrelated = reply_output("text_delta", {"text": "other"}, 2)
-    unrelated_size = runner.reserve_graph_output(graph, "dialog", unrelated)
-    graph.outputs.put_nowait((unrelated, unrelated_size, "dialog"))
-    pending_audio = speaker_audio(1, 100)
-    pending_size = runner.reserve_graph_output(graph, "speaker", pending_audio)
+    graph, dialog = output_control_runtime(runner, max_output_chunks=4)
+    bind_reply(runner, dialog, 1)
+    leave_graph_open(monkeypatch, runner)
+    notifications: list[TimedChunk] = []
+    runner.set_output_control_sink(graph.session_identity, notifications.append)
     pacer = graph.pacers["speaker"]
-    pacer.end_input()
-    pacer.offer(pending_audio, pending_size)
-    publishing = asyncio.create_task(runner.deliver_paced_outputs(graph, "speaker"))
-    await asyncio.sleep(0)
-    assert not publishing.done()
-    assert not pacer.unsent
-    yield_event = TimedChunk(
-        CONTROL, 0, 0, 0, {"type": YIELD_OUTPUT}, SESSION_CONTROL, turn=1
+    pacer.is_input_ended = True
+    pcm_a = b"a" * 3200
+    pcm_b = b"b" * 3200
+    audio_a = replace(speaker_audio(1, 0), payload=pcm_a)
+    audio_b = replace(speaker_audio(1, 200), payload=pcm_b)
+    done = reply_output("session", {"type": TURN_DONE}, 1)
+    for output, size in ((audio_a, 10), (audio_b, 11), (done, 12)):
+        pacer.offer(output, size)
+    else:
+        pass
+    unrelated = reply_output("text_delta", {"text": "next"}, 9)
+    graph.outputs.put_nowait((unrelated, 13, "dialog"))
+    graph.output_bytes = 46
+    delivery = asyncio.create_task(runner.deliver_paced_outputs(graph, "speaker"))
+    await wait_until(
+        lambda: graph.outputs.qsize() == 4 and "speaker" in graph.pending_terminals
     )
-    resume_event = replace(yield_event, payload={"type": RESUME_OUTPUT})
-    assert client.apply_runtime_output_control(graph.session_identity, yield_event)
-    assert graph.held_turn == 1
-    assert sink_events == [yield_event]
-    outputs = runner.graph_outputs(graph)
-    [handed_unrelated] = await collect(outputs, 1)
-    assert handed_unrelated.payload == unrelated.payload
-    await asyncio.wait_for(runner.output_published.wait(), OUTPUT_TIMEOUT_S)
-    assert client.apply_runtime_output_control(graph.session_identity, resume_event)
-    [handed_audio] = await collect(outputs, 1)
-    assert handed_audio.payload == pending_audio.payload
-    assert sink_events == [yield_event, resume_event]
 
-    graph.active_reply_turn = 2
-    unrelated = reply_output("text_delta", {"text": "next"}, 3)
-    unrelated_size = runner.reserve_graph_output(graph, "dialog", unrelated)
-    graph.outputs.put_nowait((unrelated, unrelated_size, "dialog"))
-    interrupted_audio = speaker_audio(2, 0)
-    interrupted_size = runner.reserve_graph_output(graph, "speaker", interrupted_audio)
-    blocked_publish = asyncio.create_task(
-        runner.publish_graph_output(
-            graph, "speaker", interrupted_audio, interrupted_size
-        )
+    assert runner.apply_output_control(
+        graph.session_identity, control_chunk(YIELD_OUTPUT, turn=1)
     )
-    await asyncio.sleep(0)
-    assert not blocked_publish.done()
-    pending_history = TimedChunk(
-        "text", 0, 0, 0, {"text": "history data"}, "text_delta", turn=2
+    assert graph.outputs.qsize() == 1
+    assert len(graph.retained_outputs) == 3
+    outputs = runner.graph_outputs(graph)
+    handed_unrelated = await anext(outputs)
+    assert handed_unrelated.payload == {"text": "next"}
+    assert handed_unrelated.seq == 0
+    assert graph.output_bytes == 33
+
+    assert runner.apply_output_control(
+        graph.session_identity, control_chunk(RESUME_OUTPUT, turn=1)
     )
-    await runner.put_graph_inbox(graph, "dialog", "speaker", pending_history)
-    interrupt = TimedChunk(
-        CONTROL, 0, 0, 0, {"type": INTERRUPT}, SESSION_CONTROL, turn=2
-    )
-    await runner.control_graph(graph, interrupt, None, False)
-    assert [chunk.payload for _, chunk, _ in graph.inboxes["dialog"].queued] == [
-        pending_history.payload,
-        {"type": REPLY_DELIVERED, "audio_ms": 0.0},
-    ]
-    assert [control_type(event) for event in runner.controls] == [INTERRUPT, INTERRUPT]
-    [handed_next] = await collect(outputs, 1)
-    assert handed_next.payload == unrelated.payload
-    assert not await asyncio.wait_for(blocked_publish, OUTPUT_TIMEOUT_S)
-    assert graph.outputs.empty() and not graph.retained_outputs
-    assert sink_events == [yield_event, resume_event, interrupt]
+    resumed = await collect(outputs, 3)
+    assert [output.payload for output in resumed[:2]] == [pcm_a, pcm_b]
+    assert control_type(resumed[2]) == TURN_DONE
+    assert [output.seq for output in resumed] == [1, 2, 3]
+    assert pacer.delivered_ms(1) == 200
     assert graph.output_bytes == 0
-    publishing.cancel()
-    await asyncio.gather(publishing, return_exceptions=True)
+    assert not graph.retained_outputs and not graph.pending_terminals
+    await wait_until(lambda: len(runner.controls) == 1)
+    assert control_type(runner.controls[0]) == TURN_DONE
+    assert [control_type(event) for event in notifications] == [
+        YIELD_OUTPUT,
+        RESUME_OUTPUT,
+    ]
+    delivery.cancel()
+    await asyncio.gather(delivery, return_exceptions=True)
     await outputs.aclose()
 
 
 @pytest.mark.asyncio
-async def test_owner_ingress_registers_replies_and_ignores_stale_turn_controls():
+async def test_canonical_interrupt_fences_at_ingress_and_uses_the_original_control_edge(
+    monkeypatch,
+):
     runner = NodeOutputsRunner([])
-    graph = priority_output_runtime(runner, include_sessions=True)
-    owner_identity = graph.nodes["dialog"]
-    owner_session = runner.sessions[owner_identity.id]
-    runner.graph_node_associations[owner_identity] = (graph.session_identity, "dialog")
-    sink_events: list[TimedChunk] = []
-    runner.set_output_control_sink(graph.session_identity, sink_events.append)
-    await runner.control_graph(
-        graph,
-        TimedChunk(CONTROL, 0, 0, 0, {"type": INTERRUPT}, SESSION_CONTROL),
-        None,
-        False,
+    graph, dialog = output_control_runtime(runner, max_output_chunks=4)
+    leave_graph_open(monkeypatch, runner)
+    notifications: list[TimedChunk] = []
+    runner.set_output_control_sink(graph.session_identity, notifications.append)
+    dialog_component = build({"kind": "dialog"})
+    question = TimedChunk(
+        "text", 0, 0, 0, {"text": "question", "is_final": True}, TRANSCRIPT_FORMAT
     )
+    reply_text = TimedChunk(
+        "text", 0, 0, 0, {"text": "One two. Three four."}, TEXT_DELTA, turn=1
+    )
+    dialog_outputs = await drain(dialog_component, [question, reply_text])
+    await dialog_component.control(
+        control_chunk(REPLY_PROGRESS, turn=1, text_end=8, audio_ms=1000)
+    )
+    await dialog_component.control(
+        control_chunk(REPLY_PROGRESS, turn=1, text_end=20, audio_ms=2000)
+    )
+    for output in dialog_outputs:
+        runner.emit_session_output(dialog, "prompt", output.seq, output)
+        if control_type(output) == TURN_QUEUED:
+            assert graph.active_reply_turn is None
+        else:
+            pass
+    else:
+        pass
+
+    pacer = graph.pacers["speaker"]
+    pacer.is_input_ended = True
+    audio = replace(speaker_audio(1, 0), duration_ms=2300)
+    done = reply_output("session", {"type": TURN_DONE}, 1)
+    pacer.offer(audio, 10)
+    pacer.offer(done, 12)
+    graph.output_bytes = 22
+    delivery = asyncio.create_task(runner.deliver_paced_outputs(graph, "speaker"))
+    await wait_until(
+        lambda: graph.outputs.qsize() == 2 and "speaker" in graph.pending_terminals
+    )
+    outputs = runner.graph_outputs(graph)
+    handed_audio, handed_done = await collect(outputs, 2)
+    assert handed_audio.payload == audio.payload
+    assert control_type(handed_done) == TURN_DONE
     assert graph.active_reply_turn is None
+    assert not graph.pending_terminals
+    assert pacer.delivered_ms(1) == 2300
 
-    def prompt(turn: int) -> TimedChunk:
-        return TimedChunk(CONTROL, 0, 0, 0, {"messages": []}, MESSAGES, turn=turn)
+    for text in ("one", "two", "three", "four"):
+        unrelated = reply_output("text_delta", {"text": text}, 9)
+        graph.outputs.put_nowait((unrelated, 13, "dialog"))
+    else:
+        pass
+    graph.output_bytes = 52
 
-    runner.emit_session_output(owner_session, "request", 0, prompt(1))
-    assert graph.active_reply_turn == 1
-    assert Client(runner).apply_runtime_output_control(
-        graph.session_identity,
-        TimedChunk(CONTROL, 0, 0, 0, {"type": YIELD_OUTPUT}, SESSION_CONTROL, turn=1),
-    )
-    retired = TimedChunk(
-        CONTROL,
-        0,
-        0,
-        0,
-        {"type": REPLY_RETIRED},
-        SESSION_CONTROL_INTERNAL,
-        turn=1,
-    )
-    runner.emit_session_output(owner_session, "request", 0, retired)
-    assert graph.active_reply_turn is None
-    assert graph.held_turn is None
-    assert graph.pacers["speaker"].paused_turn is None
-
-    runner.emit_session_output(owner_session, "request", 0, prompt(2))
-    interrupt = TimedChunk(
-        CONTROL, 0, 0, 0, {"type": INTERRUPT}, SESSION_CONTROL, turn=2
-    )
-    assert runner.apply_output_control(graph.session_identity, interrupt)
-    assert graph.active_reply_turn is None
-    runner.emit_session_output(owner_session, "request", 0, prompt(3))
-    assert graph.active_reply_turn == 3
-
-    stale_identity = SessionIdentity(graph.session_identity.id, 0)
-    stale_resume = TimedChunk(
-        CONTROL, 0, 0, 0, {"type": RESUME_OUTPUT}, SESSION_CONTROL, turn=3
-    )
-    assert not runner.apply_output_control(stale_identity, stale_resume)
-    assert not runner.apply_output_control(
-        graph.session_identity, replace(stale_resume, turn=2)
-    )
-    assert not runner.apply_output_control(graph.session_identity, interrupt)
-
-    assert graph.active_reply_turn == 3
-    assert sink_events == [interrupt]
-
-    assert Client(runner).apply_runtime_output_control(
-        graph.session_identity,
-        TimedChunk(CONTROL, 0, 0, 0, {"type": YIELD_OUTPUT}, SESSION_CONTROL, turn=3),
-    )
-    runner.emit_session_output(owner_session, "request", 0, replace(retired, turn=3))
-    assert graph.active_reply_turn is None
-    assert graph.held_turn is None
-    assert graph.pacers["speaker"].paused_turn is None
-    runner.emit_session_output(owner_session, "request", 0, prompt(4))
-    assert graph.active_reply_turn == 4
-    assert Client(runner).apply_runtime_output_control(
-        graph.session_identity,
-        TimedChunk(CONTROL, 0, 0, 0, {"type": YIELD_OUTPUT}, SESSION_CONTROL, turn=4),
+    interrupted_outputs = await drain(dialog_component, [control_chunk(SPEECH_STARTED)])
+    canonical_interrupt = next(
+        output for output in interrupted_outputs if control_type(output) == INTERRUPT
     )
     runner.emit_session_output(
-        owner_session,
-        "request",
-        0,
-        TimedChunk(CONTROL, 0, 0, 0, {"type": TURN_EMPTY}, SESSION_CONTROL, turn=4),
+        dialog, "prompt", canonical_interrupt.seq, canonical_interrupt
     )
-    assert graph.active_reply_turn is None
-    assert graph.held_turn is None
-    assert graph.pacers["speaker"].paused_turn is None
-    assert all(
-        control_type(output) != REPLY_RETIRED for output, _ in owner_session.outputs
-    )
-    await runner.close_graph(graph)
+    assert [(control_type(event), event.turn) for event in notifications] == [
+        (INTERRUPT, 1)
+    ]
+    assert graph.active_reply_turn is None and graph.held_turn is None
+    assert graph.interrupted_output[1]["speaker"] == 2300
+    assert graph.outputs.qsize() == 4
+    assert graph.output_bytes == 52
 
+    runner.node_outputs = [speaker_audio(1, 100)]
+    await runner.route_graph_outputs(graph, "speaker")
+    runner.node_outputs = [canonical_interrupt]
+    await runner.route_graph_outputs(graph, "dialog")
+    assert not graph.interrupted_output
+    await wait_until(lambda: len(runner.controls) == 2)
+    assert [control_type(event) for event in runner.controls] == [
+        TURN_DONE,
+        INTERRUPT,
+    ]
+    assert runner.controls[-1].turn == 1
+    assert [
+        (source, chunk.payload) for source, chunk, _ in graph.inboxes["listener"].queued
+    ] == [
+        ("speaker", {"type": TURN_DONE}),
+        ("speaker", {"type": REPLY_DELIVERED, "audio_ms": 2300.0}),
+    ]
 
-@pytest.mark.asyncio
-async def test_close_clears_held_output_sink_associations_and_owned_tasks():
-    runner = NodeOutputsRunner([])
-    graph = priority_output_runtime(runner, include_sessions=True)
-    sink_events: list[TimedChunk] = []
-    runner.set_output_control_sink(graph.session_identity, sink_events.append)
-    for name, identity in graph.nodes.items():
-        runner.graph_node_associations[identity] = (graph.session_identity, name)
-    graph.held_turn = 1
-    graph.active_reply_turn = 2
-    assert runner.apply_output_control(
-        graph.session_identity, control_chunk(INTERRUPT, turn=2)
-    )
-    output = graph_control_output(graph.session_identity, TURN_DONE, 1)
-    graph.retained_outputs.append((output, 20, "speaker"))
-    graph.output_bytes = 20
-    handoff = asyncio.get_running_loop().create_future()
-    graph.terminal_handoffs[id(output)] = handoff
-    pacer = graph.pacers["speaker"]
-    pacer.pause(1, asyncio.get_running_loop().time())
-    release = asyncio.Event()
-
-    async def wait_for_release() -> None:
-        await release.wait()
-
-    waiting = asyncio.create_task(wait_for_release())
-    graph.tasks.append(waiting)
-
-    await runner.finish_graph_close(graph)
-
-    assert graph.is_closing
-    assert graph.held_turn is None and not graph.retained_outputs
-    assert not graph.canonical_interrupts
-    assert graph.output_control_sink is None
-    assert handoff.result() is False
-    assert waiting.cancelled()
+    handed = await collect(outputs, 4)
+    assert [output.payload for output in handed] == [
+        {"text": "one"},
+        {"text": "two"},
+        {"text": "three"},
+        {"text": "four"},
+    ]
     assert graph.output_bytes == 0
-    assert all(
-        identity not in runner.graph_node_associations
-        for identity in graph.nodes.values()
+
+    delivered = graph.inboxes["listener"].queued[-1][1]
+    next_outputs = await drain(
+        dialog_component,
+        [
+            delivered,
+            control_chunk(SPEECH_STOPPED),
+            TimedChunk(
+                "text",
+                0,
+                0,
+                0,
+                {"text": "next", "is_final": True},
+                TRANSCRIPT_FORMAT,
+            ),
+        ],
     )
+    next_prompt = next(output for output in next_outputs if output.format == MESSAGES)
+    assert next_prompt.turn == 2
+    assert next_prompt.payload["messages"][-2]["content"] == "One two. Three four.…"
+    assert next_prompt.payload["messages"][-1]["content"] == "next"
+    runner.emit_session_output(dialog, "prompt", next_prompt.seq, next_prompt)
+    assert graph.active_reply_turn == 2
+
+    delivery.cancel()
+    await asyncio.gather(delivery, return_exceptions=True)
+    await outputs.aclose()
 
 
 @pytest.mark.asyncio
 async def test_an_interrupt_drops_the_turn_output_the_client_has_not_taken():
-    """A target interrupt drops its unread audio; unrelated outputs and published controls stay queued."""
+    """Output of an interrupted turn still queued for a slow client reached it after the interrupt, and reply.delivered came from the queued audio, not from what the client took. A turn.done already published stays for the client."""
     runner = NodeOutputsRunner([])
     graph = paced_speaker_runtime(runner)
     pacer = graph.pacers["speaker"]
@@ -1831,6 +1627,7 @@ async def test_an_interrupt_drops_the_turn_output_the_client_has_not_taken():
     taken += await collect(outputs, graph.outputs.qsize())
     delivery.cancel()
     await asyncio.gather(delivery, return_exceptions=True)
+    # Note (ruoyu): A seq is given when the output is published, so the dropped audio leaves seq 2 unseen.
     assert taken == [
         replace(output, session_identity=graph.session_identity, seq=seq)
         for seq, output in (
