@@ -32,7 +32,7 @@ def rope_params(max_seq_len: int, dim: int, theta: float = 10000) -> torch.Tenso
         torch.arange(max_seq_len),
         1.0 / torch.pow(theta, torch.arange(0, dim, 2).to(torch.float64).div(dim)),
     )
-    return torch.polar(torch.ones_like(freqs), freqs)
+    return torch.view_as_real(torch.polar(torch.ones_like(freqs), freqs))
 
 
 def rope_apply(
@@ -42,7 +42,6 @@ def rope_apply(
     f0, f1, f2 = freqs.split([c - 2 * (c // 3), c // 3, c // 3], dim=1)
     _, h, w = grid
     f = s // (h * w)
-    x0 = torch.view_as_complex(x[0].to(torch.float64).reshape(s, n, -1, 2))
     table = torch.cat(
         [
             f0[start_frame : start_frame + f].view(f, 1, 1, -1).expand(f, h, w, -1),
@@ -50,8 +49,13 @@ def rope_apply(
             f2[:w].view(1, 1, w, -1).expand(f, h, w, -1),
         ],
         dim=-1,
-    ).reshape(s, 1, -1)
-    return torch.view_as_real(x0 * table).flatten(2).unsqueeze(0)
+    ).reshape(s, 1, -1, 2)
+    # Note (Junnan Li): the authors' complex float64 product, written out in real numbers, which torch.compile fuses and does not with complex ones.
+    real, imag = x[0].to(torch.float64).reshape(s, n, -1, 2).unbind(-1)
+    cos, sin = table.unbind(-1)
+    return torch.stack(
+        [real * cos - imag * sin, real * sin + imag * cos], dim=-1
+    ).flatten(2).unsqueeze(0)
 
 
 def attention(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor) -> torch.Tensor:
@@ -421,7 +425,7 @@ class LiveActTransformer(nn.Module):
             audio_window, vae_scale, intermediate_dim, output_dim, context_tokens
         )
         d = dim // num_heads
-        # Note (Junnan Li): complex, so it stays off the module's buffers, which a dtype cast would turn real; built on the CPU as the module may be built on the meta device.
+        # Note (Junnan Li): float64, so it stays off the module's buffers, which the model's dtype cast would round; built on the CPU as the module may be built on the meta device.
         with torch.device("cpu"):
             self.freqs = torch.cat(
                 [
