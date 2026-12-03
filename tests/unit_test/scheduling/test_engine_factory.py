@@ -755,3 +755,68 @@ def test_builder_forwards_placement_fraction_to_bootstrap(
         )
 
     assert create_infrastructure.call_args.kwargs["total_gpu_memory_fraction"] == 0.52
+
+
+class ModelWorkerReached(Exception):
+    def __init__(self, server_args: Any) -> None:
+        from sglang.srt.arg_groups.overrides import resolution_result
+
+        super().__init__("model worker reached")
+        self.disable_overlap_schedule = resolution_result(
+            server_args, "disable_overlap_schedule"
+        )
+
+
+@pytest.mark.parametrize(
+    ("decodes_draft_synchronously", "enable_async_decode", "overlaps"),
+    [(True, True, False), (False, True, True), (True, False, False)],
+)
+def test_a_draft_stage_decodes_synchronously_where_the_platform_has_no_speculative_overlap(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    decodes_draft_synchronously: bool,
+    enable_async_decode: bool,
+    overlaps: bool,
+) -> None:
+    """The draft worker is built for overlap or for the synchronous verify loop, so the platform's choice reaches its server args, and the scheduler resolves the same choice."""
+    from sglang.srt.server_args import ServerArgs
+
+    import sglang_omni.model_runner.model_worker as model_worker_module
+    from sglang_omni.scheduling import bootstrap
+
+    def reach_model_worker(*, server_args: Any, **kwargs: Any) -> None:
+        raise ModelWorkerReached(server_args)
+
+    monkeypatch.setattr(
+        bootstrap.current_platform,
+        "decodes_draft_synchronously",
+        lambda: decodes_draft_synchronously,
+    )
+    monkeypatch.setattr(
+        bootstrap,
+        "get_context",
+        lambda: SimpleNamespace(is_config_namespace_published=lambda namespace: False),
+    )
+    monkeypatch.setattr(model_worker_module, "ModelWorker", reach_model_worker)
+    server_args = ServerArgs(
+        model_path="dummy",
+        speculative_algorithm="DFLASH",
+        speculative_draft_model_path="draft",
+    )
+
+    with (
+        caplog.at_level("INFO", logger=bootstrap.__name__),
+        pytest.raises(ModelWorkerReached) as reached,
+    ):
+        bootstrap.create_sglang_infrastructure(
+            server_args,
+            0,
+            supports_speculative_decoding=True,
+            enable_async_decode=enable_async_decode,
+        )
+
+    assert reached.value.disable_overlap_schedule is not overlaps
+    assert bootstrap.resolve_speculative_async_decode(enable_async_decode) is overlaps
+    assert ("decodes its draft synchronously" in caplog.text) is (
+        enable_async_decode and not overlaps
+    )

@@ -876,7 +876,7 @@ def write_dflash_checkpoint(directory: Path, *, non_causal: bool) -> None:
 def test_qwen3_asr_dflash_build_overlaps_by_default_and_cleans_resources(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, non_causal: bool, platform: str
 ) -> None:
-    """DFlash must run speculative overlap by default except on XPU, whose scheduler refuses it at startup, turn the prefill hold during decode off by default, and release its temporary checkpoint after both successful and failed builds."""
+    """DFlash must run speculative overlap by default, turn the prefill hold during decode off by default, and release its temporary checkpoint after both successful and failed builds."""
     # note (WilsonZheng0327): Only DFlash tests require the Triton-dependent worker.
     from sglang_omni.speculative.dflash_draft import ReducedVocabularyDFlashWorker
 
@@ -936,15 +936,14 @@ def test_qwen3_asr_dflash_build_overlaps_by_default_and_cleans_resources(
         recorded.infra_kwargs[-1]["speculative_worker_class"]
         is ReducedVocabularyDFlashWorker
     )
-    overlaps = platform != "xpu"
-    assert recorded.infra_kwargs[-1]["enable_async_decode"] is overlaps
-    assert scheduler.enable_async_decode is overlaps
+    assert recorded.infra_kwargs[-1]["enable_async_decode"] is True
+    assert scheduler.enable_async_decode is True
     assert scheduler.async_prefill is False
     assert scheduler.prefill_coalesce_after_builds_during_decode is False
     assert scheduler.async_decode_min_batch_size == 2
     assert recorded.adapter_kwargs["greedy_only"] is (platform == "npu")
     assert recorded.build_kwargs["enable_mixed_chunk"] is False
-    assert recorded.build_kwargs["disable_overlap_schedule"] is not overlaps
+    assert recorded.build_kwargs["disable_overlap_schedule"] is False
     assert not recorded.build_kwargs.get("disable_cuda_graph", False)
     assert len(recorded.graph_init_calls) == 1
     assert len(recorded.attest_calls) == 1

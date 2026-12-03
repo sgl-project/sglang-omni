@@ -683,18 +683,6 @@ def create_sglang_thinker_executor_from_config(
         f"mem_fraction_static={resolved_view(server_args).mem_fraction_static} "
         f"pre_load_avail_mem={avail_gpu_mem(gpu_id)} pid={os.getpid()}"
     )
-    if (
-        enable_async_decode
-        and speculative_algorithm.is_some()
-        and current_platform.is_xpu()
-    ):
-        logger.info(
-            "MiniCPM-o thinker decodes its draft synchronously on Intel XPU, "
-            "where speculative overlap is unsupported"
-        )
-        enable_async_decode = False
-    else:
-        pass
     scheduler = create_thinker_scheduler(
         server_args,
         gpu_id,
