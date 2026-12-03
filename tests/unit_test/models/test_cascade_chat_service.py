@@ -7,6 +7,7 @@ import runpy
 from types import SimpleNamespace
 
 import pytest
+from sglang.srt.entrypoints.openai.chat_encoding_adapters import OPENAI_CHAT_WIRE
 from sglang.srt.entrypoints.openai.protocol import ChatCompletionRequest, Function, Tool
 from sglang.srt.entrypoints.openai.serving_chat import OpenAIServingChat
 from sglang.srt.function_call.function_call_parser import FunctionCallParser
@@ -225,6 +226,7 @@ async def test_a_completion_continues_the_call_its_assistant_message_left_open(
             {},
             created=0,
             flush=position == len(completion),
+            wire=OPENAI_CHAT_WIRE,
         )
         async for event in events:
             delta = json.loads(event.removeprefix("data: "))["choices"][0]["delta"]

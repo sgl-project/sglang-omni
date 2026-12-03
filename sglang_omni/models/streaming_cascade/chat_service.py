@@ -10,7 +10,7 @@ import re
 import runpy
 from collections.abc import AsyncIterator, Sequence
 
-from sglang.srt.entrypoints.openai import serving_inkling
+from sglang.srt.entrypoints.openai import chat_encoding_adapters, serving_inkling
 from sglang.srt.entrypoints.openai.protocol import (
     ChatCompletionRequest,
     FunctionResponse,
@@ -68,6 +68,8 @@ class StreamingQwen3CoderDetector(Qwen3CoderDetector):
         self.pending = ""
         # The parameters the schema of the function being called declares.
         self.parameters: dict[str, object] = {}
+        # The schema that encloses them, which resolves the references of a string union.
+        self.parameters_schema: dict[str, object] = {}
 
     def parse_streaming_increment(
         self, new_text: str, tools: list[Tool]
@@ -128,8 +130,10 @@ class StreamingQwen3CoderDetector(Qwen3CoderDetector):
             self.json_started = False
             self.current_func_name = text[len(self.tool_call_prefix) : name_end]
             # The three methods with a leading underscore below are the SGLang detector's own.
-            self.parameters = self._get_arguments_config(  # noqa: leading-underscore
-                self.current_func_name, tools
+            self.parameters, self.parameters_schema = (
+                self._get_arguments_config(  # noqa: leading-underscore
+                    self.current_func_name, tools
+                )
             )
             calls.append(
                 ToolCallItem(
@@ -161,7 +165,7 @@ class StreamingQwen3CoderDetector(Qwen3CoderDetector):
             position, tag_length = value_end
             raw = rest[:position].removeprefix("\n").removesuffix("\n")
             value = self._convert_param_value(  # noqa: leading-underscore
-                raw, name, config, self.current_func_name
+                raw, name, config, self.current_func_name, self.parameters_schema
             )
             calls.append(
                 self.arguments(
@@ -490,6 +494,9 @@ async def stream_continued_call(
     created: int,
     continuous_usage_stats: bool = False,
     flush: bool = False,
+    wire: chat_encoding_adapters.ChatWireResponse = (
+        chat_encoding_adapters.OPENAI_CHAT_WIRE
+    ),
 ) -> AsyncIterator[str]:
     """SGLang's streamed tool call parsing, which first reads the call that a continued assistant message opened and left open, so the completion streams as that call's arguments rather than as text; the cascade's openai_chat node sends such a message with required_call_opening."""
     final_message = request.messages[-1]
@@ -516,9 +523,10 @@ async def stream_continued_call(
         content,
         request,
         has_tool_calls,
-        created,
-        continuous_usage_stats,
-        flush,
+        created=created,
+        continuous_usage_stats=continuous_usage_stats,
+        flush=flush,
+        wire=wire,
     ):
         yield chunk
 
