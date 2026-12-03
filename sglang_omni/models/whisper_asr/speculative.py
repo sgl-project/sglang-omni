@@ -844,7 +844,8 @@ class WhisperSpeculativeWorker(BaseSpecWorker):
         step = copy.copy(batch)
         step.forward_mode = forward_mode
         step.input_ids = token_ids.reshape(-1)
-        step.out_cache_loc = slots.reshape(-1)
+        # note (ratish): one column of the slot table is a strided view, and the KV write reads locations by flat offset.
+        step.out_cache_loc = slots.reshape(-1).contiguous()
         step.seq_lens = batch.seq_lens + offset
         step.seq_lens_cpu = batch.seq_lens_cpu + offset
         step.seq_lens_sum = int(step.seq_lens_cpu.sum())
