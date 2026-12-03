@@ -303,7 +303,7 @@ def test_a_failed_reply_ends_its_response_and_the_session_listens_on() -> None:
 def test_silence_and_noise_alone_never_make_the_model_speak() -> None:
     async def scenario() -> None:
         backend = FakeBackend([FINISHED] * 40)
-        session = Session(backend, language="en", listen_s=1.0)
+        session = Session(backend, language="en", listen_s=1.0, fallback_s=0.0)
         await session.open()
         # No voice yet: the model is not asked.
         await session.feed(2.0, voiced=False)
@@ -315,5 +315,24 @@ def test_silence_and_noise_alone_never_make_the_model_speak() -> None:
         await session.feed(2.0, voiced=False)
         assert len(backend.asked_seconds) == 7
         assert session.of(ResponseStarted) == []
+
+    asyncio.run(scenario())
+
+
+def test_a_quiet_user_gets_a_fallback_reply() -> None:
+    async def scenario() -> None:
+        backend = FakeBackend([WAITING] * 40)
+        session = Session(backend, language="en", fallback_s=1.0)
+        await session.open()
+        # A short blip of noise is not an utterance.
+        await session.feed(0.2, voiced=True)
+        await session.feed(1.6, voiced=False)
+        assert session.of(ResponseStarted) == []
+        # After an utterance, the model answers once the user has been quiet for fallback_s.
+        await session.feed(0.6, voiced=True)
+        await session.feed(0.8, voiced=False)
+        assert session.of(ResponseStarted) == []
+        await session.feed(0.4, voiced=False)
+        assert len(session.of(ResponseStarted)) == 1
 
     asyncio.run(scenario())

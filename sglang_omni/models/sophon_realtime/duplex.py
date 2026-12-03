@@ -68,6 +68,8 @@ MERGE_WINDOW_MS = 2000.0
 FRAME_MS = FRAME_SAMPLES * 1000 / INPUT_SAMPLE_RATE_HZ
 # While a reply plays, the model judges only units within this long of the user's voice
 SPEAKING_LISTEN_MS = 1000.0
+# The voice an utterance needs before the silence after it makes a fallback reply
+FALLBACK_MIN_VOICE_MS = 300.0
 
 
 class SophonDuplexAdapter(InteractionAdapter):
@@ -97,6 +99,7 @@ class SophonDuplexAdapter(InteractionAdapter):
         # Input time of the last voiced frame, and whether the user spoke since the last reply started
         self.last_voice_ms = -1e9
         self.is_voice_heard = False
+        self.heard_voice_ms = 0.0
         self.input_ms = 0.0
         self.history: list[Exchange] = []
         self.link = ReplyLink()
@@ -213,6 +216,7 @@ class SophonDuplexAdapter(InteractionAdapter):
                 end_ms = (start + FRAME_SAMPLES - samples.size) * 1000 / INPUT_SAMPLE_RATE_HZ
                 self.last_voice_ms = self.input_ms + end_ms
                 self.is_voice_heard = True
+                self.heard_voice_ms += FRAME_MS
             else:
                 pass
         self.voiced_ms = 0.0
@@ -227,10 +231,19 @@ class SophonDuplexAdapter(InteractionAdapter):
             self.end_reply()
         else:
             pass
+        quiet_ms = self.input_ms - self.last_voice_ms
         if (
-            not self.is_voice_heard
-            or self.input_ms - self.last_voice_ms > self.options.listen_s * 1000
+            self.is_voice_heard
+            and self.options.fallback_s > 0
+            and quiet_ms >= self.options.fallback_s * 1000
+            and self.heard_voice_ms >= FALLBACK_MIN_VOICE_MS
         ):
+            # The user spoke and has been quiet for fallback_s: the model answers even if it has not judged the turn finished.
+            await self.start_reply(fallback=True)
+            return
+        else:
+            pass
+        if not self.is_voice_heard or quiet_ms > self.options.listen_s * 1000:
             # Silence and noise alone never make the model speak, and cost no question.
             self.evidence.reset()
             return
@@ -245,10 +258,11 @@ class SophonDuplexAdapter(InteractionAdapter):
         else:
             pass
 
-    async def start_reply(self) -> None:
+    async def start_reply(self, fallback: bool = False) -> None:
         assert self.emit is not None
         self.turns += 1
         self.is_voice_heard = False
+        self.heard_voice_ms = 0.0
         self.evidence.reset()
         self.stop_evidence.reset()
         user, self.listened = self.listened, np.zeros(0, np.float32)
@@ -276,7 +290,10 @@ class SophonDuplexAdapter(InteractionAdapter):
             temperature=self.temperature,
             top_p=self.top_p,
         )
-        logger.info(f"turn {reply.turn}: the model judged the user finished")
+        if fallback:
+            logger.info(f"turn {reply.turn}: the user has been quiet for {self.options.fallback_s} s -> fallback")
+        else:
+            logger.info(f"turn {reply.turn}: the model judged the user finished")
         await self.emit(ResponseStarted(self.response_id(reply)))
         self.reply_task = asyncio.create_task(self.stream(reply, request))
 

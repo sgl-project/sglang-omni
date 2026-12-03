@@ -29,6 +29,8 @@ class SophonDuplexOptions(BaseModel):
     evidence_bound: float = Field(default=1.0, gt=0)
     # While idle the model judges only within listen_s of the user's voice: silence and noise alone never make it speak.
     listen_s: float = Field(default=3.0, gt=0)
+    # After the user's voice, this long a silence makes the model answer even if it has not judged the turn finished; 0 turns it off.
+    fallback_s: float = Field(default=2.0, ge=0)
     # What stops a reply that is playing: "model" asks the action question every unit while speaking; "energy" is the onset of the user's voice.
     barge_in: Literal["model", "energy"] = "model"
     stop_decay: float = Field(default=0.5, ge=0, lt=1)
