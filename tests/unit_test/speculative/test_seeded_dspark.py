@@ -12,6 +12,7 @@ import torch
 from sglang.srt.managers.utils import GenerationBatchResult
 from sglang.srt.model_executor.forward_batch_info import ForwardMode
 from sglang.srt.models.dspark import VanillaMarkov
+from sglang.srt.runtime_context import get_context
 from sglang.srt.server_args import ServerArgs
 from sglang.srt.speculative.dflash_info_v2 import DFlashDraftInputV2
 from sglang.srt.speculative.dspark_components.dspark_draft import DraftBlockProposer
@@ -462,7 +463,7 @@ def test_prewarm_covers_single_and_changing_decode_batches(
     verifier.verify_block = torch.compile(
         seeded_dspark.verify_draft_block, dynamic=True, fullgraph=True, backend=counter
     )
-    with DynamicGradMode():
+    with get_context().override_server_args(), DynamicGradMode():
         assert worker.prewarm_sampling() is parent.return_value
         warmed = counter.frame_count
         assert warmed >= 4
