@@ -441,6 +441,25 @@ def test_qwen3_asr_defaults_attention_to_triton_on_consumer_rdna(
     assert queried_gpu_ids == ([1, 1] if is_rocm else [])
 
 
+def test_qwen3_asr_cpu_stage_keeps_cpu_attention_default_on_consumer_rdna(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A Qwen3-ASR stage placed on cpu on a consumer RDNA host was given the GPU-only Triton attention backend."""
+    monkeypatch.setattr(qwen3_asr_builder.current_platform, "is_rocm", lambda: True)
+    monkeypatch.setattr(qwen3_asr_builder, "is_gfx95_supported", lambda: False)
+    fake_gcn_arch_name(monkeypatch, "gfx1201")
+    builder = make_engine_builder(mm_attention_backend="triton_attn")
+    builder.device = "cpu"
+    builder.gpu_id = 0
+
+    overrides = build_generation_batch_overrides(
+        **builder.generation_defaults(dtype="bfloat16")
+    )
+
+    assert overrides.get("attention_backend") is None
+    assert overrides.get("enable_lean_attention") is None
+
+
 def test_qwen3_asr_torch_mps_uses_eager_native_profile() -> None:
     builder = make_engine_builder()
     builder.device = "mps"

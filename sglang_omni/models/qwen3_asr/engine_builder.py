@@ -182,6 +182,9 @@ class Qwen3ASREngineBuilder(AsrEngineBuilder[Qwen3ASRRequestData]):
     def uses_torch_mps(self) -> bool:
         return self.device is not None and torch.device(self.device).type == "mps"
 
+    def uses_cpu(self) -> bool:
+        return self.device is not None and torch.device(self.device).type == "cpu"
+
     def generation_defaults(self, *, dtype: str) -> GenerationDefaults:
 
         if self.uses_torch_mps():
@@ -240,10 +243,15 @@ class Qwen3ASREngineBuilder(AsrEngineBuilder[Qwen3ASRRequestData]):
             pass
         # note (estella-z99): the ROCm attention default is AITER, whose CK kernels
         # fail to compile for consumer RDNA, and Triton's Lean decode kernel exceeds
-        # its LDS once decode graphs for batch 16 and above are captured.
-        if current_platform.is_rocm() and torch.cuda.get_device_properties(
-            self.gpu_id
-        ).gcnArchName.startswith(CONSUMER_RDNA_GCN_ARCH_PREFIXES):
+        # its LDS once decode graphs for batch 16 and above are captured. A stage
+        # placed on cpu keeps the CPU attention default.
+        if (
+            current_platform.is_rocm()
+            and not self.uses_cpu()
+            and torch.cuda.get_device_properties(self.gpu_id).gcnArchName.startswith(
+                CONSUMER_RDNA_GCN_ARCH_PREFIXES
+            )
+        ):
             defaults["attention_backend"] = "triton"
             defaults["enable_lean_attention"] = False
         else:
