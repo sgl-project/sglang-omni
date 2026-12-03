@@ -27,7 +27,7 @@ from sglang.kernels.ops.attention.flash_attention_v4_sm120 import (
 from sglang.kernels.ops.attention.flash_attention_v4_sm120 import (
     flash_attn_with_kvcache as fa4_flash_attn_with_kvcache,
 )
-from sglang.srt.utils.common import is_pin_memory_available
+from sglang.srt.utils import is_pin_memory_available
 from sglang.srt.utils.custom_op import register_custom_op
 
 from sglang_omni.models.fun_cosyvoice3.causal_conv import FusedConvPositionEmbedding

@@ -48,6 +48,7 @@ from sglang.srt.runtime_context import get_exec, get_parallel, get_schedule
 from sglang.srt.sampling.sampling_batch_info import SamplingBatchInfo
 from sglang.srt.server_args import ServerArgs
 from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
+from sglang.srt.utils import get_available_gpu_memory
 from torch import nn
 
 from sglang_omni.model_runner.prefill_inputs import get_omni_prefill_inputs
@@ -212,8 +213,6 @@ def filter_weights_by_prefix(
 
 def free_gpu_memory_bytes(device: str, gpu_id: int) -> int:
     """Currently free GPU memory in bytes, min-reduced across the world group."""
-    from sglang.srt.utils.common import get_available_gpu_memory
-
     world_group = get_parallel().world_group
     free_gib = get_available_gpu_memory(
         device,
@@ -405,8 +404,6 @@ class OmniKVCacheConfigurator(KVCacheConfigurator):
         total_memory: int,
     ) -> int:
         """Profile colocated KV headroom from this stage's load-time delta."""
-        from sglang.srt.utils.common import get_available_gpu_memory
-
         world_group = get_parallel().world_group
         post_model_load_memory = get_available_gpu_memory(
             self.device,

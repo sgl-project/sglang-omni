@@ -528,7 +528,7 @@ class MossTTSDelaySGLangModel(torch.nn.Module):
             from sglang.srt.layers.logits_processor import (
                 should_apply_lm_head_quant_method,
             )
-            from sglang.srt.utils.common import use_intel_amx_backend
+            from sglang.srt.utils import use_intel_amx_backend
         except ImportError:
             return False
         for head in self.lm_heads[1:]:
