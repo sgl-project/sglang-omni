@@ -78,7 +78,9 @@ class AdmissionScheduler:
         )
         self.session_controller = SessionController(self.tree_cache)
         self.max_running_requests = request_rows
-        self.beam_coordinator = SimpleNamespace(pending_member_rows=lambda batch: 0)
+        self.beam_coordinator = SimpleNamespace(
+            pending_member_rows=lambda batch: 0, pending_member_rows_of=lambda reqs: 0
+        )
         self.running_batch = ScheduleBatch(reqs=[], batch_is_full=False)
         self.waiting_queue: list[Req] = []
         self.session_bridge = ARSessionBridge(self, adapter=None)
@@ -132,6 +134,7 @@ class AdmissionScheduler:
                 num_held_rows=sum(
                     admitted.kv.holds_kv for admitted in admitted_requests
                 ),
+                admitted_reqs=admitted_requests,
             ):
                 break
             else:

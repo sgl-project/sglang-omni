@@ -21,7 +21,7 @@ import time
 import types
 from array import array
 from collections import deque
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor
 from concurrent.futures import wait as wait_futures
 from dataclasses import dataclass
@@ -2940,6 +2940,7 @@ class OmniScheduler(Generic[RequestDataT]):
         beam_width: int | None = None,
         running_batch: ScheduleBatch | None = None,
         num_held_rows: int = 0,
+        admitted_reqs: Sequence[Req] = (),
     ) -> int:
         if self.enable_plain_fallback:
             other_request_identities = {
@@ -2963,11 +2964,16 @@ class OmniScheduler(Generic[RequestDataT]):
                 beam_width=beam_width,
                 running_batch=running_batch,
                 num_held_rows=num_held_rows,
+                admitted_reqs=admitted_reqs,
             )
         else:
             # note (ratish): the bridge counts every queued borrower below, so the rows admitted borrowers already hold stay out of the free count.
             free_request_rows = _Upstream.get_num_allocatable_reqs(
-                self, running_bs, beam_width=beam_width, running_batch=running_batch
+                self,
+                running_bs,
+                beam_width=beam_width,
+                running_batch=running_batch,
+                admitted_reqs=admitted_reqs,
             )
             # note (Junnan Li): A unit whose session slot holds a request row reuses that row, so it does not count against the free rows.
             per_batch_limit = get_parallel().pp_max_micro_batch_size - running_bs
