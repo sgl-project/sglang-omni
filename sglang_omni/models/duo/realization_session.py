@@ -26,7 +26,7 @@ from sglang_omni.models.duo.protocol import intent_conditioning
 from sglang_omni.models.duo.protocol.budget import (
     ROLLING_MEDIA_CACHE_POLICY,
     budget_index,
-    cost,
+    padded_rows,
 )
 from sglang_omni.models.duo.protocol.media_session import (
     BudgetMediaSession,
@@ -306,9 +306,7 @@ class RealizationMediaSession(BudgetMediaSession):
             current_rows=current.length,
             h50_rows=current.refiner_text.shape[1],
             media_window_start_block=self.start,
-            training_equivalent_rows=cost(self.index, self.start, block + 1)[
-                "padded_rows"
-            ],
+            window_rows=padded_rows(self.index, self.start, block + 1),
         )
         self.pending_commit = (current, values)
         return latent, metrics

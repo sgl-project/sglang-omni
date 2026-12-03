@@ -8,7 +8,7 @@ import math
 from dataclasses import dataclass
 from fractions import Fraction
 
-VIDEO_MODES = ("old", "sana_1_4", "duo_2_5", "duo_5_17")
+VIDEO_MODE = "duo_5_17"
 FPS = 24
 SAMPLE_RATE = 32000
 AUDIO_HOP = 800
@@ -18,7 +18,6 @@ AUDIO_HOP = 800
 class VideoSpec:
     name: str
     frame_spans: tuple[int, ...]
-    delayed: bool = False
 
     @property
     def frames(self) -> int:
@@ -51,35 +50,18 @@ class VideoSpec:
             audio_sample_rate=SAMPLE_RATE,
             audio_hop=AUDIO_HOP,
             audio_latents_per_block=self.audio_latents,
-            posterior=(
-                "sample"
-                if self.name == "old"
-                else "deterministic_tae" if self.name == "sana_1_4" else "mean"
-            ),
-            normalization=(
-                "tae_normalized" if self.name == "sana_1_4" else "duo_channel_mean_std"
-            ),
-            decode_policy={
-                "old": "raw_window_last4",
-                "sana_1_4": "anchor_continuous_kv4",
-                "duo_2_5": "typed_history4_crop17_22",
-                "duo_5_17": "exact_delay_eof_last_two",
-            }[self.name],
+            posterior="mean",
+            normalization="duo_channel_mean_std",
+            decode_policy="exact_delay_eof_last_two",
         )
 
 
-def spec(mode: str = "old") -> VideoSpec:
-    if mode not in VIDEO_MODES:
-        raise ValueError(f"Unknown video codec {mode!r}; choose {VIDEO_MODES}")
+def spec(mode: str) -> VideoSpec:
+    if mode != VIDEO_MODE:
+        raise ValueError(f"Unknown video codec {mode!r}; only {VIDEO_MODE} is served")
     else:
         pass
-    return VideoSpec(
-        mode,
-        {"old": (4,), "sana_1_4": (4,), "duo_2_5": (1, 4), "duo_5_17": (1, 4, 4, 4, 4)}[
-            mode
-        ],
-        mode == "duo_5_17",
-    )
+    return VideoSpec(mode, (1, 4, 4, 4, 4))
 
 
 def contains(block: dict[str, object], milliseconds: float) -> bool:

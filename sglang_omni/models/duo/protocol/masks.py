@@ -8,20 +8,12 @@ Ported from the Duo release (inclusionAI/Duo) torchtitan/models/duo_realization/
 def visible(
     q: dict[str, object],
     k: dict[str, object],
-    mode: str = "causal",
     refiner: bool = False,
 ) -> bool:
     if q["sample"] != k["sample"]:
         return False
     elif q["kind"] == "padding" or k["kind"] == "padding":
         return q["kind"] == k["kind"] == "padding"
-    elif mode == "bidirectional":
-        if q["kind"] == "clean" or k["kind"] == "clean":
-            raise ValueError("Bidirectional input contains a clean answer copy")
-        else:
-            return True
-    elif mode != "causal":
-        raise ValueError(mode)
     elif refiner:
         return k["kind"] == "shared" or (
             q["kind"] == k["kind"] == "text" and q["block"] == k["block"]

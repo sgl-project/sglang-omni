@@ -1,20 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Training-equivalent, deterministic inference windows over a session index.
+"""Deterministic inference windows over a session index.
 
 Ported from the Duo release (inclusionAI/Duo) data/inference_budget.py, data/inference_options.py and data/dataloader_window.py.
 """
 
 from sglang_omni.models.duo.protocol.codec_spec import spec
 
-POLICY = "training_equivalent_window_v1"
 ROLLING_MEDIA_CACHE_POLICY = "window_evict_persistent_kv_v1"
-STAT_KEYS = (
-    "packed_rows",
-    "valid_video_weight",
-    "valid_audio_weight",
-    "target_blocks",
-    "supervised_seconds",
-)
 
 
 def conditioning_shared_sections(value: dict[str, object]) -> list[str]:
@@ -25,26 +17,6 @@ def conditioning_shared_sections(value: dict[str, object]) -> list[str]:
         return ["assistant_description"]
     else:
         raise ValueError("Unknown conditioning layout: " + str(layout))
-
-
-def window_stats(index: dict[str, object], start: int, stop: int) -> dict[str, object]:
-    blocks = index["blocks"][start:stop]
-    if not 0 <= start < stop <= len(index["blocks"]):
-        raise ValueError("Invalid training window")
-    else:
-        pass
-    stats = {k: sum(b[k] for b in blocks) for k in STAT_KEYS if k != "target_blocks"}
-    stats["packed_rows"] += index["shared_rows"]
-    return dict(
-        stats,
-        target_blocks=stop - start,
-        start=start,
-        stop=stop,
-        start_ms=blocks[0]["start_ms"],
-        end_ms=blocks[-1]["end_ms"],
-        frame_start=blocks[0]["frame_start"],
-        frame_stop=blocks[-1]["frame_stop"],
-    )
 
 
 def budget_index(
@@ -107,14 +79,18 @@ def budget_index(
         version=1,
         shared_rows=area + sum(g["end"] - g["start"] for g in shared),
         blocks=rows,
-        policy=POLICY,
     )
 
 
-def cost(index: dict[str, object], start: int, stop: int) -> dict[str, object]:
-    value = window_stats(index, start, stop)
-    value["padded_rows"] = (value["packed_rows"] + 127) // 128 * 128
-    return value
+def padded_rows(index: dict[str, object], start: int, stop: int) -> int:
+    if not 0 <= start < stop <= len(index["blocks"]):
+        raise ValueError("Invalid inference window")
+    else:
+        pass
+    rows = index["shared_rows"] + sum(
+        block["packed_rows"] for block in index["blocks"][start:stop]
+    )
+    return (rows + 127) // 128 * 128
 
 
 def causal_start(index: dict[str, object], block: int, budget: int) -> int:
@@ -122,13 +98,13 @@ def causal_start(index: dict[str, object], block: int, budget: int) -> int:
         raise ValueError("Invalid inference budget/block")
     elif budget == 0:
         return 0
-    elif cost(index, block, block + 1)["padded_rows"] > budget:
+    elif padded_rows(index, block, block + 1) > budget:
         raise ValueError(
             "max_seq_len cannot fit reference, shared h50 and one complete block"
         )
     else:
         pass
     start = block
-    while start and cost(index, start - 1, block + 1)["padded_rows"] <= budget:
+    while start and padded_rows(index, start - 1, block + 1) <= budget:
         start -= 1
     return start

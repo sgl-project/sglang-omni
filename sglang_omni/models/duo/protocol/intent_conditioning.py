@@ -202,7 +202,19 @@ def serialize(
             spec = visuals["user", k]
             grids.append(spec["grid"])
             patches.append(spec["patches"])
-            video = visual_payload(b, spec)
+            t, h, w = spec["grid"]
+            count = h * w // spec["merge"] ** 2
+            if t != (b["frame_stop"] - b["frame_start"] + 1) // 2 or count < 1:
+                raise ValueError("Invalid codec-block visual grid")
+            else:
+                pass
+            video = "".join(
+                f"<{min(b['frame_start'] + 2 * j + 1, b['frame_stop'] - 1) / FPS:.1f} seconds>"
+                + "<|vision_start|>"
+                + "<|video_pad|>" * count
+                + "<|vision_end|>"
+                for j in range(t)
+            )
             user = body_ids(canonical, b, "user", mode, tokenizer)
             prefix = encoded("<|im_start|>user\n" + video)
             pad = tokenizer.convert_tokens_to_ids("<|video_pad|>")
@@ -351,22 +363,6 @@ def visual_patch(processor: ProcessorMixin, rgb: np.ndarray) -> dict[str, object
         patches=result["pixel_values_videos"].cpu().contiguous(),
         grid=grid,
         merge=int(processor.video_processor.merge_size),
-    )
-
-
-def visual_payload(block: dict[str, object], spec: dict[str, object]) -> str:
-    t, h, w = spec["grid"]
-    count = h * w // spec["merge"] ** 2
-    if t != (block["frame_stop"] - block["frame_start"] + 1) // 2 or count < 1:
-        raise ValueError("Invalid codec-block visual grid")
-    else:
-        pass
-    return "".join(
-        f"<{min(block['frame_start'] + 2 * j + 1, block['frame_stop'] - 1) / FPS:.1f} seconds>"
-        + "<|vision_start|>"
-        + "<|video_pad|>" * count
-        + "<|vision_end|>"
-        for j in range(t)
     )
 
 

@@ -196,31 +196,6 @@ def block_seed(seed: int, sample_id: str, block: int) -> int:
     )
 
 
-def session_stats(session: dict[str, object]) -> dict[str, object]:
-    rows = (
-        len(session["h50"])
-        + session["reference"].shape[-2] * session["reference"].shape[-1] // 4
-    )
-    video_weight = audio_weight = seconds = 0.0
-    for block in session["blocks"]:
-        block_media = block["assistant"]
-        rows += 2 * sum(media_rows(block_media))
-        video_weight += float(block_media["video_weight"].sum()) * (
-            block_media["video"].shape[-2] * block_media["video"].shape[-1] // 4
-        )
-        audio_weight += float(block_media["audio_weight"].sum()) * 2
-        seconds += (block["end_ms"] - block["start_ms"]) / 1000
-    return dict(
-        packed_rows=rows,
-        padded_rows=math.ceil(rows / 128) * 128,
-        target_blocks=len(session["blocks"]),
-        valid_video_weight=video_weight,
-        valid_audio_weight=audio_weight,
-        supervised_seconds=seconds,
-        duration_ms=session["blocks"][-1]["end_ms"] - session["blocks"][0]["start_ms"],
-    )
-
-
 def prepare_sequence(
     sessions: list[tuple[dict[str, object], bool]],
     *,
@@ -229,16 +204,10 @@ def prepare_sequence(
     position_builder: Callable[[dict[str, object]], torch.Tensor],
     sample_seeds: list[int] | None = None,
     target_blocks: list[set[int]] | None = None,
-    layout: str = "compact",
-    inference_mode: str | None = None,
 ) -> dict[str, object]:
     """Materialize deterministic CPU tensors; retain only small noise recipes."""
-    if (
-        not sessions
-        or layout not in ("compact", "plain")
-        or inference_mode not in (None, "bidirectional")
-    ):
-        raise ValueError("Invalid sessions/layout")
+    if not sessions:
+        raise ValueError("Invalid sessions")
     else:
         pass
     if sample_seeds is not None and (
@@ -303,14 +272,7 @@ def prepare_sequence(
             raise ValueError("Invalid generated clean prefix")
         else:
             pass
-        if inference_mode == "bidirectional":
-            if clean_count != 0 or selected != set(range(block_count)):
-                raise ValueError(
-                    "Joint inference requires every noisy block and no clean copies"
-                )
-            else:
-                pass
-        elif clean_count < block_count and selected != {clean_count}:
+        if clean_count < block_count and selected != {clean_count}:
             raise ValueError("Inference selects exactly the next block")
         else:
             pass
@@ -427,30 +389,32 @@ def prepare_sequence(
             )
             sequence_cursor = audio_slice.stop
 
-        if layout == "plain":
-            for group in text_groups:
-                add_text(group)
-        else:
-            pass
         add_media(-1, "reference")
-        if layout == "compact":
-            for group in shared:
-                add_text(group)
-        else:
-            pass
+        for group in shared:
+            add_text(group)
         for block_index in range(clean_count):
             add_media(block_index, "clean")
         for block_index in range(block_count):
-            if layout == "compact":
-                add_text(plans[block_index])
-            else:
-                pass
+            add_text(plans[block_index])
             if block_index in selected:
                 add_media(block_index, "noisy")
             else:
                 pass
         sample_lens.append(sequence_cursor - start)
         h50_cursor += len(h50)
+        packed_rows = (
+            len(h50)
+            + session["reference"].shape[-2] * session["reference"].shape[-1] // 4
+        )
+        video_weight = audio_weight = seconds = 0.0
+        for block in session["blocks"]:
+            block_media = block["assistant"]
+            packed_rows += 2 * sum(media_rows(block_media))
+            video_weight += float(block_media["video_weight"].sum()) * (
+                block_media["video"].shape[-2] * block_media["video"].shape[-1] // 4
+            )
+            audio_weight += float(block_media["audio_weight"].sum()) * 2
+            seconds += (block["end_ms"] - block["start_ms"]) / 1000
         infos.append(
             dict(
                 sample_id=session["sample_id"],
@@ -462,11 +426,13 @@ def prepare_sequence(
                 end_ms=session["blocks"][-1]["end_ms"],
                 text_rows=len(h50),
                 sequence_rows=sequence_cursor - start,
-                **{
-                    k: v
-                    for k, v in session_stats(session).items()
-                    if k != "target_blocks"
-                },
+                packed_rows=packed_rows,
+                padded_rows=math.ceil(packed_rows / 128) * 128,
+                valid_video_weight=video_weight,
+                valid_audio_weight=audio_weight,
+                supervised_seconds=seconds,
+                duration_ms=session["blocks"][-1]["end_ms"]
+                - session["blocks"][0]["start_ms"],
             )
         )
     live_rows = sequence_cursor

@@ -26,18 +26,6 @@ def make_position_builder(rope: str) -> Callable[[dict[str, object]], torch.Tens
     return partial(build_positions, rope=validate_rope(rope))
 
 
-def spatial_axis(dim: tuple[int, int]) -> list[torch.Tensor]:
-    area = math.sqrt(dim[0] * dim[1])
-    return [
-        (
-            (1 - d / area) / 2
-            + torch.arange(d // 2, dtype=torch.float64, device="cpu") * 2 / area
-        )
-        * 32
-        for d in dim
-    ]
-
-
 def build_positions(metadata: dict[str, object], *, rope: str) -> torch.Tensor:
     """Build CPU [rows,3] coordinates from unscaled sequence metadata."""
     validate_rope(rope)
@@ -80,7 +68,15 @@ def build_positions(metadata: dict[str, object], *, rope: str) -> torch.Tensor:
     for group in metadata["media"]:
         vs, aus = slice(*group["video_rows"]), slice(*group["audio_rows"])
         frames, height, width = group["video_shape"]
-        hg, wg = spatial_axis((height, width))
+        area = math.sqrt(height * width)
+        hg, wg = [
+            (
+                (1 - d / area) / 2
+                + torch.arange(d // 2, dtype=torch.float64, device="cpu") * 2 / area
+            )
+            * 32
+            for d in (height, width)
+        ]
         video = positions[vs].view(frames, -1, 3)
         # Note (Junnan Li): Times round through FP32 before FP64 storage, as in the Duo release.
         video[:, :, 0] = torch.tensor(

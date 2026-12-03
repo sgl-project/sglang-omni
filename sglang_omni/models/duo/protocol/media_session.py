@@ -80,7 +80,7 @@ class MediaSession:
         self.shared: dict[str, object] | None = None
         self.next_block = 0
         self.failed = False
-        self.geometry = spec(cache.get("codec", {}).get("mode", "old"))
+        self.geometry = spec(cache["codec"]["mode"])
 
     def position(self, block: int) -> dict[str, object]:
         row = self.observations["blocks"][block]

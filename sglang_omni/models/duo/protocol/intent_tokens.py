@@ -33,13 +33,9 @@ def resolve_chunk_token(
     manifest = json.loads(path.read_text()) if path.is_file() else None
     requested = args.intent_chunk_token
     if manifest is None:
-        if geometry.name not in ("old", "sana_1_4"):
-            raise ValueError(
-                "New codec modes require the adapted Intent protocol_manifest.json"
-            )
-        else:
-            pass
-        token = requested or "<chunk_160>"
+        raise ValueError(
+            "New codec modes require the adapted Intent protocol_manifest.json"
+        )
     else:
         declared = manifest.get("chunk_tokens", {})
         choices = {v["text"]: v for v in declared.values()}
@@ -82,10 +78,7 @@ def resolve_chunk_token(
             else:
                 pass
         key = next(key for key, value in declared.items() if value["text"] == token)
-        allowed_ms = {4: {"160", "166", "167"}, 5: {"208"}, 17: {"708"}}[
-            geometry.frames
-        ]
-        if key not in allowed_ms:
+        if key != "708":
             raise ValueError("Intent chunk clock differs from selected codec")
         else:
             pass
