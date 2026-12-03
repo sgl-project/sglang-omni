@@ -289,14 +289,14 @@ class FakeModel:
     def __init__(self) -> None:
         self.restarts: list[bool] = []
 
-    def render(self, restart: bool, speech: np.ndarray) -> np.ndarray:
+    def render(self, restart: bool, speech: np.ndarray) -> torch.Tensor:
         self.restarts.append(restart)
-        return np.zeros((GEOMETRY.chunk_frames, 8, 8, 3), dtype=np.uint8)
+        return torch.zeros((GEOMETRY.chunk_frames, 3, 8, 8), dtype=torch.uint8)
 
 
 def test_a_sessions_first_chunk_restarts_the_model_and_its_later_chunks_continue_it():
     model = FakeModel()
-    renderer = LiveActRenderer(model)
+    renderer = LiveActRenderer(model, [])
     window = np.zeros(GEOMETRY.window_samples, dtype=np.float32)
     for first_frame in (0, 32, 64, 0, 32):
         pictures = renderer.render(first_frame, window)
