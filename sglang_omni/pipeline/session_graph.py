@@ -1374,10 +1374,6 @@ class SessionGraphRunner(CoordinatorSessions):
                     else:
                         pass
                     item = await graph.outputs.get()
-                    if item is None:
-                        break
-                    else:
-                        pass
                 else:
                     while True:
                         graph.output_wake.clear()
@@ -1392,10 +1388,10 @@ class SessionGraphRunner(CoordinatorSessions):
                             else:
                                 pass
                         break
-                    if item is None:
-                        break
-                    else:
-                        pass
+                if item is None:
+                    break
+                else:
+                    pass
                 output, size, name = item
                 if graph.is_closing:
                     graph.output_bytes -= size
