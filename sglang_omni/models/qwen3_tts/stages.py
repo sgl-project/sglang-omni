@@ -42,7 +42,11 @@ from sglang_omni.models.qwen3_tts.streaming_vocoder import (
 )
 from sglang_omni.models.weight_loader import load_weights_by_prefix
 from sglang_omni.platforms import current_platform
-from sglang_omni.proto.admin import ADMIN_MODEL_INFO
+from sglang_omni.proto.admin import (
+    ADMIN_CACHE_STATS,
+    ADMIN_MODEL_INFO,
+    PrefixCacheStatsData,
+)
 from sglang_omni.proto.request import StagePayload
 from sglang_omni.scheduling.threaded_simple_scheduler import ThreadedSimpleScheduler
 from sglang_omni.utils.checkpoint import resolve_checkpoint as _resolve_checkpoint
@@ -245,7 +249,7 @@ class Qwen3TTSPreprocessingModelInfo(TypedDict):
 class Qwen3TTSPreprocessingAdminResult(TypedDict):
     success: bool
     message: str
-    data: Qwen3TTSPreprocessingModelInfo | UnsupportedAdminData
+    data: Qwen3TTSPreprocessingModelInfo | PrefixCacheStatsData | UnsupportedAdminData
 
 
 class Qwen3TTSPreprocessingScheduler(
@@ -256,7 +260,7 @@ class Qwen3TTSPreprocessingScheduler(
     def admin(
         self, action: str, payload: dict[str, object] | None = None
     ) -> Qwen3TTSPreprocessingAdminResult:
-        """Report the reference encoders for model_info; skip every other action."""
+        """Report reference encoder model info and prefix-cache availability."""
         # note (Haoling Pu): payload is part of the stage admin contract.
         if action == ADMIN_MODEL_INFO:
             return {
@@ -264,6 +268,8 @@ class Qwen3TTSPreprocessingScheduler(
                 "message": "ok",
                 "data": {"reference_encoders": qwen3_tts_reference_encoder_stats()},
             }
+        elif action == ADMIN_CACHE_STATS:
+            return {"success": True, "message": "ok", "data": {"prefix_cache": None}}
         else:
             return {
                 "success": True,

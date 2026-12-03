@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import gc
+import subprocess
 import sys
+import textwrap
 import threading
 import weakref
 from types import FrameType
@@ -42,19 +44,55 @@ def test_stage_output_cache_evicts_on_byte_buffer_size() -> None:
 def test_stage_cache_flush_clears_live_caches_without_keeping_dead_caches() -> None:
     registry = StageCacheRegistry()
     with stage_cache_scope(registry):
-        cache = StageOutputCache()
+        cache = StageOutputCache(max_size=1)
         unused_cache = StageOutputCache()
     unused_cache_ref = weakref.ref(unused_cache)
     del unused_cache
     gc.collect()
     assert unused_cache_ref() is None
 
+    cache.put("evicted", b"old")
     cache.put("key", b"output")
+    before = registry.cache_stats()
+    [(cache_id, counters)] = before.items()
+    assert counters == {
+        "hits": None,
+        "misses": None,
+        "merged": None,
+        "evictions": 1,
+        "entries": 1,
+        "bytes": 6,
+    }
     cache.clear = Mock(wraps=cache.clear)
     assert registry.clear() == []
     cache.clear.assert_called_once_with()
     assert cache.get("key") is None
     assert cache.current_bytes == 0
+    assert registry.cache_stats() == {cache_id: {**counters, "entries": 0, "bytes": 0}}
+
+
+def test_module_caches_keep_process_scope_when_imported_inside_a_stage() -> None:
+    script = textwrap.dedent(
+        """
+        from importlib import import_module
+
+        from sglang_omni.scheduling.stage_cache import (
+            PROCESS_STAGE_CACHES,
+            StageCacheRegistry,
+            stage_cache_scope,
+        )
+
+        stage_caches = StageCacheRegistry()
+        with stage_cache_scope(stage_caches):
+            import_module("sglang_omni.scheduling.speaker_cache")
+            import_module("sglang_omni.models.zonos2.components.text_frontend")
+
+        assert stage_caches.cache_stats() == {}
+        names = {cache_id.split(":")[0] for cache_id in PROCESS_STAGE_CACHES.cache_stats()}
+        assert {"speaker_artifacts", "normalized_text"} <= names, names
+        """
+    )
+    subprocess.run([sys.executable, "-c", script], check=True)
 
 
 @pytest.mark.parametrize("capacity", ["max_size", "max_bytes"])

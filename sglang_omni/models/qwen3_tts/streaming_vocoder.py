@@ -42,7 +42,11 @@ from sglang_omni.profiler.event_recorder import (
     get_recorder,
 )
 from sglang_omni.proto import StagePayload
-from sglang_omni.proto.admin import ADMIN_MODEL_INFO
+from sglang_omni.proto.admin import (
+    ADMIN_CACHE_STATS,
+    ADMIN_MODEL_INFO,
+    PrefixCacheStatsData,
+)
 from sglang_omni.scheduling.message import IncomingMessage, OutgoingMessage
 from sglang_omni.scheduling.pipeline_state import build_usage
 from sglang_omni.scheduling.streaming_vocoder import (
@@ -149,7 +153,7 @@ class UnsupportedAdminData(TypedDict):
 class VocoderAdminResult(TypedDict):
     success: bool
     message: str
-    data: VocoderModelInfo | UnsupportedAdminData
+    data: VocoderModelInfo | PrefixCacheStatsData | UnsupportedAdminData
 
 
 @dataclass
@@ -1413,7 +1417,7 @@ class Qwen3TTSStreamingVocoderScheduler(
     def admin(
         self, action: str, payload: dict[str, object] | None = None
     ) -> VocoderAdminResult:
-        """Report the Codec state for model_info; skip every other action."""
+        """Report codec model info and prefix-cache availability."""
         # note (Haoling Pu): payload is part of the stage admin contract.
         if action == ADMIN_MODEL_INFO:
             return {
@@ -1421,6 +1425,8 @@ class Qwen3TTSStreamingVocoderScheduler(
                 "message": "ok",
                 "data": {"codec_state": self.codec_state_stats()},
             }
+        elif action == ADMIN_CACHE_STATS:
+            return {"success": True, "message": "ok", "data": {"prefix_cache": None}}
         else:
             return {
                 "success": True,

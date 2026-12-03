@@ -13,6 +13,8 @@ from typing import Literal
 from unittest import mock
 
 import pytest
+from sglang.srt.managers.scheduler_components.metrics_reporter import PrefillStats
+from sglang.srt.observability.metrics_collector import QueueCount
 from sglang.srt.runtime_context import get_context
 
 from sglang_omni.pipeline.control_plane import deserialize_message, serialize_message
@@ -29,8 +31,13 @@ from sglang_omni.proto import (
     ProfilerStopMessage,
     parse_message,
 )
-from sglang_omni.proto.admin import ADMIN_FLUSH_CACHE
+from sglang_omni.proto.admin import (
+    ADMIN_CACHE_STATS,
+    ADMIN_FLUSH_CACHE,
+    SerializedAdminResult,
+)
 from sglang_omni.scheduling import omni_scheduler as scheduler_module
+from sglang_omni.scheduling.message import IncomingMessage
 from sglang_omni.scheduling.stage_cache import (
     StageCacheRegistry,
     StageOutputCache,
@@ -477,6 +484,114 @@ def test_omni_scheduler_flush_cache_has_upstream_idle_compat_fields() -> None:
     ]
 
 
+def test_prefix_cache_stats_accumulate_reported_prefills_across_flush() -> None:
+    scheduler = build_idle_cache_scheduler([])
+    reporter = object.__new__(scheduler_module.OmniSchedulerMetricsReporter)
+    reporter.is_stats_logging_rank = False
+    reporter.current_scheduler_metrics_enabled = False
+    scheduler.metrics_reporter = reporter
+
+    def prefix_stats() -> dict[str, int | float | None]:
+        return scheduler.run_admin_action(ADMIN_CACHE_STATS)["data"]["prefix_cache"]
+
+    def report(new_tokens: int, cached_tokens: int) -> None:
+        reporter.report_prefill_stats(
+            batch=None,
+            prefill_stats=PrefillStats(
+                log_input_tokens=new_tokens,
+                log_hit_tokens=cached_tokens,
+                log_replay_tokens=3,
+                new_token_ratio=0.5,
+                num_running_reqs=QueueCount(),
+                num_new_seqs=1,
+            ),
+            can_run_cuda_graph=False,
+        )
+
+    assert prefix_stats() == {"new_tokens": 0, "cached_tokens": 0, "cached_share": None}
+    report(new_tokens=7, cached_tokens=9)
+    report(new_tokens=8, cached_tokens=0)
+    before = {"new_tokens": 15, "cached_tokens": 9, "cached_share": 0.375}
+    assert prefix_stats() == before
+    with get_context().override_server_args():
+        assert scheduler.flush_cache(empty_cache=False) is True
+    assert prefix_stats() == before
+    report(new_tokens=12, cached_tokens=0)
+    assert prefix_stats() == {
+        "new_tokens": 27,
+        "cached_tokens": 9,
+        "cached_share": 0.25,
+    }
+
+
+def test_prefix_cache_stats_follow_tp_scheduler_admin_broadcast(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    schedulers: list[scheduler_module.OmniScheduler] = []
+    broadcast_messages: list[IncomingMessage] = []
+    for rank in range(2):
+        scheduler = object.__new__(scheduler_module.OmniScheduler)
+        scheduler.running = True
+        scheduler.scheduler_thread_id = threading.get_ident()
+        scheduler.tp_size = 2
+        scheduler.is_entry_rank = rank == 0
+        scheduler.tp_group = SimpleNamespace(rank=rank, ranks=[0, 1])
+        scheduler.tp_cpu_group = None
+        scheduler.poll_request_timeout_aborts = lambda: ()
+        scheduler.inbox = queue.Queue()
+        scheduler.idle_wait_message = None
+        scheduler.admin_queue = queue.Queue()
+        scheduler.tp_admin_waiters = deque()
+        scheduler.tp_admin_results = deque()
+        reporter = object.__new__(scheduler_module.OmniSchedulerMetricsReporter)
+        reporter.prefix_cache_new_tokens = 4
+        reporter.prefix_cache_cached_tokens = 12
+        scheduler.metrics_reporter = reporter
+        schedulers.append(scheduler)
+
+    def broadcast(
+        messages: list[IncomingMessage], rank: int, group: None, *, src: int
+    ) -> list[IncomingMessage]:
+        if rank == src:
+            broadcast_messages.extend(messages)
+        return broadcast_messages
+
+    monkeypatch.setattr(scheduler_module, "broadcast_pyobj", broadcast)
+
+    async def run() -> None:
+        pending = [
+            asyncio.create_task(
+                asyncio.to_thread(
+                    scheduler.admin, ADMIN_CACHE_STATS, {"_admin_timeout_s": 5}
+                )
+            )
+            for scheduler in schedulers
+        ]
+
+        async def process() -> None:
+            while any(scheduler.admin_queue.empty() for scheduler in schedulers):
+                await asyncio.sleep(0)
+            for scheduler in schedulers:
+                assert scheduler.process_admin_requests() == 1
+                assert scheduler.recv_requests() == []
+
+        await asyncio.wait_for(process(), timeout=5)
+        expected = {
+            "success": True,
+            "message": "ok",
+            "data": {
+                "prefix_cache": {
+                    "new_tokens": 4,
+                    "cached_tokens": 12,
+                    "cached_share": 0.75,
+                }
+            },
+        }
+        assert await asyncio.gather(*pending) == [expected, expected]
+
+    asyncio.run(run())
+
+
 def test_omni_scheduler_abort_pause_ends_each_dropped_request() -> None:
     from sglang_omni.admission import AdminDroppedRequestError
     from sglang_omni.scheduling.omni_scheduler import OmniScheduler
@@ -719,6 +834,11 @@ def test_flush_cache_reports_colocated_stages_and_preserves_active_ar_work(
         ar_scheduler.deferred_request_payloads = {}
         ar_scheduler.async_pending = None
         ar_scheduler.result_queue = deque()
+        ar_scheduler.metrics_reporter.prefix_cache_stats = lambda: {
+            "new_tokens": 2,
+            "cached_tokens": 6,
+            "cached_share": 0.75,
+        }
         if active_work == "request":
             ar_scheduler._engine_paused = True  # noqa: leading-underscore  # SGLang
             ar_scheduler.waiting_queue = [
@@ -751,31 +871,55 @@ def test_flush_cache_reports_colocated_stages_and_preserves_active_ar_work(
                 process_cache_owner="encoder",
             )
 
-        operation = asyncio.create_task(coordinator.admin(ADMIN_FLUSH_CACHE))
-        await asyncio.sleep(0)
-        assert {name for name, _, _ in control_plane.submitted} == stages.keys()
-        stage_tasks = [
-            asyncio.create_task(stages[name].handle_message(message))
-            for name, _, message in control_plane.submitted
-        ]
+        async def run_cache_admin(action: str) -> dict[str, SerializedAdminResult]:
+            control_plane.submitted.clear()
+            operation = asyncio.create_task(coordinator.admin(action))
+            await asyncio.sleep(0)
+            assert {name for name, _, _ in control_plane.submitted} == stages.keys()
+            stage_tasks = [
+                asyncio.create_task(stages[name].handle_message(message))
+                for name, _, message in control_plane.submitted
+            ]
 
-        async def run_scheduler_actions() -> None:
-            while ar_scheduler.admin_queue.empty():
-                await asyncio.sleep(0)
-            with get_context().override_server_args():
-                ar_scheduler.process_admin_requests()
+            async def run_scheduler_actions() -> None:
+                while ar_scheduler.admin_queue.empty():
+                    await asyncio.sleep(0)
+                with get_context().override_server_args():
+                    ar_scheduler.process_admin_requests()
 
-        await asyncio.wait_for(run_scheduler_actions(), timeout=5)
-        await asyncio.gather(*stage_tasks)
-        for stage in stages.values():
-            (stage_reply,) = stage.control_plane.completions
-            coordinator.handle_admin_result(stage_reply.result)
-        response = await operation
+            await asyncio.wait_for(run_scheduler_actions(), timeout=5)
+            await asyncio.gather(*stage_tasks)
+            for stage in stages.values():
+                stage_reply = stage.control_plane.completions.pop()
+                coordinator.handle_admin_result(stage_reply.result)
+            response = await operation
+            assert response["action"] == action
+            assert response["success"] is (
+                action == ADMIN_CACHE_STATS or active_work == "none"
+            )
+            return {result["stage"]: result for result in response["results"]}
 
-        stage_results = {result["stage"]: result for result in response["results"]}
+        snapshots = await run_cache_admin(ADMIN_CACHE_STATS)
+        assert snapshots["thinker"]["data"]["prefix_cache"] == {
+            "new_tokens": 2,
+            "cached_tokens": 6,
+            "cached_share": 0.75,
+        }
+        assert snapshots["encoder"]["data"]["prefix_cache"] is None
+        assert "process_caches" not in snapshots["thinker"]["data"]
+        (shared_snapshot,) = snapshots["encoder"]["data"]["process_caches"].values()
+        assert shared_snapshot["bytes"] == len(b"shared output")
+        for snapshot in snapshots.values():
+            (stage_snapshot,) = snapshot["data"]["stage_caches"].values()
+            assert stage_snapshot["bytes"] == len(b"stage output")
+            assert snapshot["data"]["process_cache_owner"] == "encoder"
+        shared_cache.clear.assert_not_called()
+        assert not reset_calls
+
+        stage_results = await run_cache_admin(ADMIN_FLUSH_CACHE)
         assert stage_results.keys() == stages.keys()
         thinker = stage_results["thinker"]
-        assert response["success"] is thinker["success"] is (active_work == "none")
+        assert thinker["success"] is (active_work == "none")
         assert thinker["data"]["prefix_cache"] == (
             "flushed" if active_work == "none" else "busy"
         )

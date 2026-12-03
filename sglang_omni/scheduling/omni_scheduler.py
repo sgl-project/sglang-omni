@@ -55,6 +55,10 @@ from sglang.srt.managers.scheduler import (
 )
 from sglang.srt.managers.scheduler import Scheduler as _Upstream
 from sglang.srt.managers.scheduler import validate_input_length
+from sglang.srt.managers.scheduler_components.metrics_reporter import (
+    PrefillStats,
+    SchedulerMetricsReporter,
+)
 from sglang.srt.managers.utils import allocate_distinct_stream
 from sglang.srt.mem_cache.allocation_sizing import get_alloc_reserve_per_decode
 from sglang.srt.mem_cache.allocator import BaseTokenToKVPoolAllocator
@@ -66,6 +70,7 @@ from sglang.srt.mem_cache.memory_pool import (
     MHATokenToKVPool,
     ReqToTokenPool,
 )
+from sglang.srt.observability.metrics_collector import DPCooperationInfo
 from sglang.srt.runtime_context import get_model, get_parallel, get_serving, get_spec
 from sglang.srt.server_args import ServerArgs
 from sglang.srt.session.session_controller import SessionController
@@ -96,6 +101,7 @@ from sglang_omni.profiler.event_recorder import (
 )
 from sglang_omni.profiler.event_recorder import get_active_stage as _get_active_stage
 from sglang_omni.proto.admin import (
+    ADMIN_CACHE_STATS,
     ADMIN_CONTINUE_GENERATION,
     ADMIN_DESTROY_WEIGHTS_UPDATE_GROUP,
     ADMIN_FLUSH_CACHE,
@@ -106,6 +112,7 @@ from sglang_omni.proto.admin import (
     ADMIN_UPDATE_WEIGHTS_FROM_DISTRIBUTED,
     ADMIN_UPDATE_WEIGHTS_FROM_TENSOR,
     ADMIN_WEIGHTS_CHECKER,
+    PrefixCacheStats,
 )
 from sglang_omni.proto.request import StagePayload
 from sglang_omni.proto.session import find_session_operation
@@ -158,6 +165,37 @@ class RequiredAdminActionResult(TypedDict):
 class AdminActionResult(RequiredAdminActionResult, total=False):
     data: dict[str, object] | WeightCheckResult
     error: str | None
+
+
+@dataclass(kw_only=True)
+class OmniSchedulerMetricsReporter(SchedulerMetricsReporter):
+    """Retain the prefill log counters across flushes and metrics resets."""
+
+    prefix_cache_new_tokens: int = 0
+    prefix_cache_cached_tokens: int = 0
+
+    def report_prefill_stats(
+        self,
+        batch: ScheduleBatch | None,
+        prefill_stats: PrefillStats,
+        can_run_cuda_graph: bool,
+        dp_cooperation_info: DPCooperationInfo | None = None,
+    ) -> None:
+        super().report_prefill_stats(
+            batch, prefill_stats, can_run_cuda_graph, dp_cooperation_info
+        )
+        self.prefix_cache_new_tokens += prefill_stats.log_input_tokens
+        self.prefix_cache_cached_tokens += prefill_stats.log_hit_tokens
+
+    def prefix_cache_stats(self) -> PrefixCacheStats:
+        new_tokens = self.prefix_cache_new_tokens
+        cached_tokens = self.prefix_cache_cached_tokens
+        total_tokens = new_tokens + cached_tokens
+        return {
+            "new_tokens": new_tokens,
+            "cached_tokens": cached_tokens,
+            "cached_share": cached_tokens / total_tokens if total_tokens else None,
+        }
 
 
 TorchProfiler = current_platform.get_torch_profiler()
@@ -1063,6 +1101,15 @@ class OmniScheduler(Generic[RequestDataT]):
             publish_kv_events=lambda: None,
         )
         self.device_module = torch.get_device_module(self.device)
+
+    def init_metrics_reporter(self) -> None:
+        self.metrics_reporter: OmniSchedulerMetricsReporter = (
+            OmniSchedulerMetricsReporter(
+                scheduler=self,
+                metrics_collector_context=self.metrics_collector_context,
+                metrics_collector=self.metrics_collector,
+            )
+        )
 
     def init_upstream_scheduler_components(self) -> None:
         """Install the scheduler components required by upstream hot paths."""
@@ -4152,7 +4199,7 @@ class OmniScheduler(Generic[RequestDataT]):
         self, action: str, payload: dict[str, object] | None = None
     ) -> AdminActionResult:
         payload = dict(payload or {})
-        if action == ADMIN_FLUSH_CACHE:
+        if action in (ADMIN_FLUSH_CACHE, ADMIN_CACHE_STATS):
             scheduler_thread_id = self.scheduler_thread_id
             if not self.running or scheduler_thread_id is None:
                 return {
@@ -4327,6 +4374,12 @@ class OmniScheduler(Generic[RequestDataT]):
         payload = dict(payload or {})
         if action in (ADMIN_TORCH_PROFILER_START, ADMIN_TORCH_PROFILER_STOP):
             return self.run_torch_profiler_admin(action, payload)
+        elif action == ADMIN_CACHE_STATS:
+            return {
+                "success": True,
+                "message": "ok",
+                "data": {"prefix_cache": self.metrics_reporter.prefix_cache_stats()},
+            }
         elif action == ADMIN_FLUSH_CACHE:
             if (
                 self.active_request_ids()

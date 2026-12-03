@@ -25,7 +25,7 @@ from sglang_omni.models.minicpm_o.components.token2wav.vocoder import (
 )
 from sglang_omni.models.weight_loader import resolve_dtype, resolve_model_path
 from sglang_omni.preprocessing.cache_key import hash_bytes, reference_path_cache_key
-from sglang_omni.scheduling.stage_cache import register_stage_cache
+from sglang_omni.scheduling.stage_cache import StageCacheStats, register_stage_cache
 from sglang_omni.utils.channels_last_conv import is_channels_last_conv_device
 
 logger = logging.getLogger(__name__)
@@ -157,7 +157,7 @@ class MiniCPMOCode2Wav(nn.Module):
         self.reference_executor = ThreadPoolExecutor(
             max_workers=reference_workers, thread_name_prefix="minicpmo-reference"
         )
-        register_stage_cache(self)
+        register_stage_cache(self, "prompt_cache")
         self.sample_rate = OUTPUT_SAMPLE_RATE
         self.eval()
         if enable_dit_torch_compile:
@@ -422,6 +422,17 @@ class MiniCPMOCode2Wav(nn.Module):
             else:
                 self.prompt_cache.clear()
                 return True
+
+    def cache_stats(self) -> StageCacheStats:
+        with self.reference_lock:
+            return {
+                "hits": None,
+                "misses": None,
+                "merged": None,
+                "evictions": None,
+                "entries": len(self.prompt_cache),
+                "bytes": None,
+            }
 
     def close_reference_pool(self) -> None:
         """Drain reference preparation and reject later submissions."""

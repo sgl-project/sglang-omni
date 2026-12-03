@@ -15,6 +15,7 @@ from sglang_omni.scheduling.reference_encoder import (
     ReferenceEncodeService,
     TensorReferenceEncodeHook,
 )
+from sglang_omni.scheduling.stage_cache import StageCacheRegistry, stage_cache_scope
 
 
 class FirstWaveGate:
@@ -146,7 +147,9 @@ def test_same_key_concurrent_single_flight() -> None:
             return super().encode_one(item)
 
     hook = GatedHook()
-    service = ReferenceEncodeService(hook, max_items=16, max_bytes=1024)
+    registry = StageCacheRegistry()
+    with stage_cache_scope(registry):
+        service = ReferenceEncodeService(hook, max_items=16, max_bytes=1024)
     results: list[torch.Tensor | None] = [None] * worker_count
     errors: list[Exception] = []
 
@@ -177,6 +180,11 @@ def test_same_key_concurrent_single_flight() -> None:
     assert stats["merged"] == 7
     assert stats["hits"] == 0
     assert stats["entries"] == 1
+    (counters,) = registry.cache_stats().values()
+    assert counters == {
+        name: stats[name]
+        for name in ("hits", "misses", "merged", "evictions", "entries", "bytes")
+    }
 
 
 def test_cache_hit_returns_loaded_artifact() -> None:
@@ -262,7 +270,9 @@ def test_exception_propagates_to_all_waiters_and_does_not_poison() -> None:
 
 def test_lru_eviction_respects_max_bytes() -> None:
     hook = TensorHook()
-    service = ReferenceEncodeService(hook, max_items=16, max_bytes=16)
+    registry = StageCacheRegistry()
+    with stage_cache_scope(registry):
+        service = ReferenceEncodeService(hook, max_items=16, max_bytes=16)
 
     service.get_or_encode("a")
     service.get_or_encode("b")
@@ -272,6 +282,12 @@ def test_lru_eviction_respects_max_bytes() -> None:
     assert hook.calls["b"] == 1
     assert hook.calls["a"] == 2
     assert service.stats()["evictions"] >= 1
+    [(cache_id, counters)] = registry.cache_stats().items()
+    assert counters["hits"] == 1
+    assert counters["misses"] == 3
+    assert counters["evictions"] == 2
+    assert registry.clear() == []
+    assert registry.cache_stats() == {cache_id: {**counters, "entries": 0, "bytes": 0}}
 
 
 def test_constructor_rejects_nonpositive_capacity() -> None:

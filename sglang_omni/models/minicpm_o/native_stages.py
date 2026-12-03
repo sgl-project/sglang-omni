@@ -63,7 +63,7 @@ from sglang_omni.scheduling.session import (
     SessionAppend,
     SessionScheduler,
 )
-from sglang_omni.scheduling.stage_cache import register_stage_cache
+from sglang_omni.scheduling.stage_cache import StageCacheStats, register_stage_cache
 from sglang_omni.scheduling.stage_kv_budget import stage_kv_cache_budget
 from sglang_omni.utils.device import resolve_concrete_device
 from sglang_omni.utils.gpu_memory import format_bytes_gib, get_gpu_device_info
@@ -113,12 +113,23 @@ class PerceptionHooks(BatchedSessionHooks):
         self.reference_embeds_cache: OrderedDict[str, torch.Tensor] = OrderedDict()
         self.reference_cache_lock: threading.Lock = threading.Lock()
         self.states: dict[SessionIdentity, MiniCPMOPerceptionState] = {}
-        register_stage_cache(self)
+        register_stage_cache(self, "reference_embeds_cache")
 
     def clear(self) -> None:
         """Drop cached reference embeddings. Open sessions retain their embeddings."""
         with self.reference_cache_lock:
             self.reference_embeds_cache.clear()
+
+    def cache_stats(self) -> StageCacheStats:
+        with self.reference_cache_lock:
+            return {
+                "hits": None,
+                "misses": None,
+                "merged": None,
+                "evictions": None,
+                "entries": len(self.reference_embeds_cache),
+                "bytes": None,
+            }
 
     def reference_embeds(self, reference_audio: bytes) -> torch.Tensor:
         """The thinker embeddings of one reference audio, encoded once per distinct reference."""

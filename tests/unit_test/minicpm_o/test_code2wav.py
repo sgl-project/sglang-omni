@@ -1184,12 +1184,22 @@ def test_flush_refuses_reserved_speaker_prompts_then_clears_them_after_release(
     model.prefetch_reference("req-a", b"a")
     drain_reference_worker(model)
 
+    (counters,) = registry.cache_stats().values()
+    assert counters == {
+        "hits": None,
+        "misses": None,
+        "merged": None,
+        "evictions": None,
+        "entries": 1,
+        "bytes": None,
+    }
     assert registry.clear() == ["MiniCPMOCode2Wav"]
     model.prepare_references([b"a"])
     fake_token2wav.prepare_prompt.assert_called_once()
 
     model.release_reference("req-a")
     assert registry.clear() == []
+    assert tuple(registry.cache_stats().values()) == ({**counters, "entries": 0},)
     model.prepare_references([b"a"])
     assert fake_token2wav.prepare_prompt.call_count == 2
 

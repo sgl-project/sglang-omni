@@ -14,7 +14,7 @@ from sglang_omni.config import (
     StageConfig,
 )
 from sglang_omni.pipeline.mp_runner import MultiProcessPipelineRunner
-from sglang_omni.proto.admin import ADMIN_FLUSH_CACHE
+from sglang_omni.proto.admin import ADMIN_CACHE_STATS, ADMIN_FLUSH_CACHE
 from tests.unit_test.fixtures.pipeline_fakes import fake_factory_path
 
 
@@ -58,7 +58,9 @@ async def test_replicated_multistage_process_dispatch_stream_and_shutdown(
             )
             for replica_id in range(2)
         ]
+        before = await runner.coordinator.admin(ADMIN_CACHE_STATS)
         flush_result = await runner.coordinator.admin(ADMIN_FLUSH_CACHE)
+        after = await runner.coordinator.admin(ADMIN_CACHE_STATS)
     finally:
         await runner.stop()
 
@@ -91,6 +93,21 @@ async def test_replicated_multistage_process_dispatch_stream_and_shutdown(
             for name in stage_names
             if "busy_process_caches" in flushed_stages[name]
         } == owners
+    assert before["success"] and after["success"]
+    for snapshot, entries in ((before, 1), (after, 0)):
+        stages = {result["stage"] for result in snapshot["results"]}
+        assert stages == flushed_stages.keys()
+        for result in snapshot["results"]:
+            stage_name = result["stage"]
+            marker, _ = stage_name.split("@")
+            data = result["data"]
+            [(cache_id, counters)] = data["stage_caches"].items()
+            assert cache_id.startswith(f"{marker}:")
+            assert counters["entries"] == entries
+            assert data["prefix_cache"] is None
+            owner = data["process_cache_owner"]
+            assert owner == flushed_stages[stage_name]["process_cache_owner"]
+            assert ("process_caches" in data) is (stage_name == owner)
     assert all(not process.is_alive() for process in processes)
     assert [process.exitcode for process in processes] == [0, 0]
     assert list(tmp_path.iterdir()) == []

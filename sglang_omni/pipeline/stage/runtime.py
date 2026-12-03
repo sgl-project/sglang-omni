@@ -69,7 +69,7 @@ from sglang_omni.proto import (
     StreamMessage,
     SubmitMessage,
 )
-from sglang_omni.proto.admin import ADMIN_FLUSH_CACHE
+from sglang_omni.proto.admin import ADMIN_CACHE_STATS, ADMIN_FLUSH_CACHE
 from sglang_omni.proto.messages import StreamChunkBatchMessage
 from sglang_omni.proto.request import RoutedPayloads
 from sglang_omni.proto.session import SessionOperation, find_session_operation
@@ -1458,6 +1458,8 @@ class Stage:
                 result = self.admin_result_from_outcome(operation, outcome)
             if operation.action == ADMIN_FLUSH_CACHE:
                 return await asyncio.to_thread(self.flush_stage_caches, result)
+            elif operation.action == ADMIN_CACHE_STATS:
+                return await asyncio.to_thread(self.snapshot_stage_caches, result)
             else:
                 return result
         except Exception as exc:
@@ -1499,6 +1501,22 @@ class Stage:
             )
             result.message = result.error
             result.success = False
+        else:
+            pass
+        return result
+
+    def snapshot_stage_caches(self, result: AdminResult) -> AdminResult:
+        """Add stage caches and report process caches once, under their owner."""
+        if result.success and result.data.pop("unsupported", False):
+            result.data.pop("skipped", None)
+            result.message = "ok"
+        else:
+            pass
+        result.data.setdefault("prefix_cache", None)
+        result.data["stage_caches"] = self.stage_caches.cache_stats()
+        result.data["process_cache_owner"] = self.process_cache_owner
+        if self.name == self.process_cache_owner:
+            result.data["process_caches"] = PROCESS_STAGE_CACHES.cache_stats()
         else:
             pass
         return result

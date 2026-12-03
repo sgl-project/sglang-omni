@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from typing_extensions import TypedDict
 
 ADMIN_FLUSH_CACHE = "flush_cache"
+ADMIN_CACHE_STATS = "cache_stats"
 ADMIN_MODEL_INFO = "model_info"
 ADMIN_PAUSE_GENERATION = "pause_generation"
 ADMIN_CONTINUE_GENERATION = "continue_generation"
@@ -42,6 +43,18 @@ class AdminResponse(TypedDict):
 
 class AdminErrorResponse(TypedDict):
     detail: AdminResponse
+
+
+class PrefixCacheStats(TypedDict):
+    """Lifetime totals for the new and cached token fields of prefill logs."""
+
+    new_tokens: int
+    cached_tokens: int
+    cached_share: float | None
+
+
+class PrefixCacheStatsData(TypedDict):
+    prefix_cache: PrefixCacheStats | None
 
 
 @dataclass

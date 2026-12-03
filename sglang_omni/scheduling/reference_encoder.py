@@ -165,7 +165,12 @@ class ReferenceEncodeService(Generic[InputT, ArtifactT, StoredT, RawInputT]):
         else:
             pass
         self._hook = hook  # noqa: leading-underscore
-        self.cache = StageOutputCache(max_size=max_items, max_bytes=max_bytes)
+        self.cache = StageOutputCache(
+            max_size=max_items,
+            max_bytes=max_bytes,
+            name="reference_encodings",
+            counter_source=self.stats,
+        )
         self.timeout_s = float(timeout_s)
         self.log_prefix = log_prefix
         self.lock = threading.Lock()

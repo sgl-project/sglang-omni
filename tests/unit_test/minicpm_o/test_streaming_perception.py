@@ -594,7 +594,17 @@ def test_flush_reencodes_reference_without_discarding_open_session_embeddings() 
     hooks.open(first_session, request)
     first_embeddings = hooks.states[first_session].prefix_embeds
 
+    (counters,) = registry.cache_stats().values()
+    assert counters == {
+        "hits": None,
+        "misses": None,
+        "merged": None,
+        "evictions": None,
+        "entries": 1,
+        "bytes": None,
+    }
     assert registry.clear() == []
+    assert tuple(registry.cache_stats().values()) == ({**counters, "entries": 0},)
     second_session = SessionIdentity("second")
     hooks.open(second_session, request)
     assert encoder.forward.call_count == 2

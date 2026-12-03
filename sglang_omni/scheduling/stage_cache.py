@@ -4,34 +4,58 @@ from __future__ import annotations
 import logging
 import threading
 from collections import OrderedDict
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Generator, Generic, Protocol
-from weakref import WeakSet
+from weakref import WeakKeyDictionary, WeakMethod
 
 import torch
-from typing_extensions import TypeVar
+from typing_extensions import TypedDict, TypeVar
 
 logger = logging.getLogger(__name__)
 
 
-class FlushableStageCache(Protocol):
+class StageCacheStats(TypedDict):
+    """Lifetime counters and current occupancy. Unavailable values are null."""
+
+    hits: int | None
+    misses: int | None
+    merged: int | None
+    evictions: int | None
+    entries: int
+    bytes: int | None
+
+
+class CacheCounterSource(Protocol):
+    def __call__(self) -> Mapping[str, int | float]: ...
+
+
+class RegisteredStageCache(Protocol):
     def clear(self) -> bool | None:
         """Drop cached values, returning False if active work owns them."""
+
+    def cache_stats(self) -> StageCacheStats:
+        """Read a snapshot of the cache."""
 
 
 class StageCacheRegistry:
     """Track caches without extending their lifetime."""
 
     def __init__(self) -> None:
-        self.caches: WeakSet[FlushableStageCache] = WeakSet()
+        self.caches: WeakKeyDictionary[RegisteredStageCache, str] = WeakKeyDictionary()
+        self.next_cache_id: int = 1
         self.lock: threading.Lock = threading.Lock()
 
-    def register(self, cache: FlushableStageCache) -> None:
+    def register(self, cache: RegisteredStageCache, name: str | None = None) -> None:
         with self.lock:
-            self.caches.add(cache)
+            if cache not in self.caches:
+                cache_name = name or type(cache).__name__
+                self.caches[cache] = f"{cache_name}:{self.next_cache_id}"
+                self.next_cache_id += 1
+            else:
+                pass
 
     def clear(self) -> list[str]:
         """Clear live caches and return the names of any that refused."""
@@ -40,6 +64,12 @@ class StageCacheRegistry:
         return sorted(
             type(cache).__name__ for cache in caches if cache.clear() is False
         )
+
+    def cache_stats(self) -> dict[str, StageCacheStats]:
+        """Read live caches keyed by stable, registry-local cache IDs."""
+        with self.lock:
+            caches = list(self.caches.items())
+        return {cache_id: cache.cache_stats() for cache, cache_id in caches}
 
 
 PROCESS_STAGE_CACHES = StageCacheRegistry()
@@ -58,8 +88,8 @@ def stage_cache_scope(registry: StageCacheRegistry) -> Generator[None, None, Non
         STAGE_CACHE_REGISTRY.reset(token)
 
 
-def register_stage_cache(cache: FlushableStageCache) -> None:
-    STAGE_CACHE_REGISTRY.get().register(cache)
+def register_stage_cache(cache: RegisteredStageCache, name: str | None = None) -> None:
+    STAGE_CACHE_REGISTRY.get().register(cache, name)
 
 
 @dataclass
@@ -158,6 +188,9 @@ class StageOutputCache(Generic[CacheInput]):
         cache_device: torch.device | str | None = None,
         size_fn: Callable[[CacheInput], int] | None = None,
         pin_memory: bool = False,
+        *,
+        name: str | None = None,
+        counter_source: CacheCounterSource | None = None,
     ) -> None:
         if max_size is not None and max_size < 0:
             raise ValueError("max_size must be non-negative")
@@ -186,7 +219,10 @@ class StageOutputCache(Generic[CacheInput]):
         self.eviction_count = 0
         self.size_fn = size_fn or value_size_bytes
         self.lock = threading.Lock()
-        register_stage_cache(self)
+        self.counter_source = (
+            WeakMethod(counter_source) if counter_source is not None else None
+        )
+        register_stage_cache(self, name)
 
     def get(self, key: str | None) -> object | None:
         if key is None:
@@ -234,6 +270,24 @@ class StageOutputCache(Generic[CacheInput]):
         with self.lock:
             self.cache.clear()
             self.current_bytes = 0
+
+    def cache_stats(self) -> StageCacheStats:
+        """Read occupancy and eviction totals with optional wrapper counters."""
+        counter_source = self.counter_source() if self.counter_source else None
+        # The wrapper acquires its own lock and may read this cache under it.
+        counters = counter_source() if counter_source is not None else {}
+        hits = counters.get("hits")
+        misses = counters.get("misses")
+        merged = counters.get("merged")
+        with self.lock:
+            return {
+                "hits": int(hits) if hits is not None else None,
+                "misses": int(misses) if misses is not None else None,
+                "merged": int(merged) if merged is not None else None,
+                "evictions": self.eviction_count,
+                "entries": len(self.cache),
+                "bytes": self.current_bytes,
+            }
 
     def remove_if_same(self, key: str | None, expected_data: object) -> bool:
         """Remove a key only if it still holds the observed object."""

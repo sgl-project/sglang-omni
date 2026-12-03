@@ -36,7 +36,12 @@ from sglang_omni.config.topology import (
 )
 from sglang_omni.pipeline.stage_workers import StageLaunchConfig, StageWorkerProcessSpec
 from sglang_omni.profiler.event_recorder import get_recorder
-from sglang_omni.proto.admin import ADMIN_FLUSH_CACHE, AdminResponse, AdminResult
+from sglang_omni.proto.admin import (
+    ADMIN_CACHE_STATS,
+    ADMIN_FLUSH_CACHE,
+    AdminResponse,
+    AdminResult,
+)
 from sglang_omni.serve import launcher
 from sglang_omni.serve.openai_api import ServerStatus
 from sglang_omni.serve.protocol import (
@@ -1361,6 +1366,56 @@ def test_flush_cache_route_reports_stage_outcomes(
     assert response.status_code == (400 if busy else 200)
     assert response.json() == ({"detail": admin_response} if busy else admin_response)
     admin.assert_awaited_once_with(ADMIN_FLUSH_CACHE)
+
+
+@pytest.mark.parametrize("success", [True, False])
+def test_cache_stats_route_uses_the_admin_response_schema(
+    success: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SGLANG_OMNI_ADMIN_KEY", "admin-key")
+    message = "ok" if success else "cache snapshot failed"
+    data = {
+        "prefix_cache": {"new_tokens": 4, "cached_tokens": 6, "cached_share": 0.6},
+        "stage_caches": {},
+        "process_cache_owner": "thinker",
+        "process_caches": {},
+    }
+    result = AdminResult(
+        op_id="snapshot-operation",
+        action=ADMIN_CACHE_STATS,
+        stage="thinker",
+        success=success,
+        message=message,
+        data=data if success else {},
+        error=None if success else message,
+    )
+    admin_response: AdminResponse = {
+        "op_id": result.op_id,
+        "action": result.action,
+        "success": success,
+        "message": message,
+        "results": [result.to_dict()],
+    }
+    admin = AsyncMock(return_value=admin_response)
+    app = FastAPI()
+    app.state.client = SimpleNamespace(admin=admin)
+    launcher.mount_profiler_routes(app, RecordingProfilerControl(), profiler_dir=None)
+    with TestClient(app) as client:
+        assert client.get("/cache_stats").status_code == 401
+        assert client.post("/cache_stats").status_code == 405
+        response = client.get(
+            "/cache_stats", headers={"Authorization": "Bearer admin-key"}
+        )
+        operation = client.get("/openapi.json").json()["paths"]["/cache_stats"]["get"]
+    assert response.status_code == (200 if success else 400)
+    expected_body = admin_response if success else {"detail": admin_response}
+    assert response.json() == expected_body
+    assert "requestBody" not in operation
+    schemas = {"200": "AdminResponse", "400": "AdminErrorResponse"}
+    for status, schema_name in schemas.items():
+        schema = operation["responses"][status]["content"]["application/json"]["schema"]
+        assert schema["$ref"] == f"#/components/schemas/{schema_name}"
+    admin.assert_awaited_once_with(ADMIN_CACHE_STATS)
 
 
 @pytest.mark.parametrize(
