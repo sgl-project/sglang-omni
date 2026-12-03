@@ -93,7 +93,6 @@ class SessionPools:
         self.max_req_len = CONTEXT_TOKENS
         self.max_running_requests = 4
         self.waiting_queue: list[Req] = []
-        self.chunked_req = None
         self.adapter = TinyTextAdapter(
             DraftSessionKV(self.target, rotary_table(10000.0))
         )

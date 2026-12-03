@@ -55,6 +55,12 @@ from sglang.srt.managers.scheduler import (
 )
 from sglang.srt.managers.scheduler import Scheduler as _Upstream
 from sglang.srt.managers.scheduler import validate_input_length
+from sglang.srt.managers.scheduler_components.request_list import (
+    IndexedReqList,
+    KeyedReqList,
+    ListKind,
+    move,
+)
 from sglang.srt.managers.utils import allocate_distinct_stream
 from sglang.srt.mem_cache.allocation_sizing import get_decode_reserve
 from sglang.srt.mem_cache.allocator import BaseTokenToKVPoolAllocator
@@ -301,8 +307,8 @@ class DecodeBatchState:
     """Batch ownership retained while the other decode path runs."""
 
     running_batch: ScheduleBatch
+    chunked_reqs: IndexedReqList
     last_batch: ScheduleBatch | None = None
-    chunked_request: Req | None = None
     pending_chunked_abort_request: Req | None = None
 
 
@@ -385,6 +391,7 @@ class OmniScheduler(Generic[RequestDataT]):
     enable_plain_fallback: bool = False
     speculative_steps_since_plain: int = 0
     decode_batch_states: dict[Literal["plain", "spec"], DecodeBatchState] | None = None
+    chunked_req = _Upstream.chunked_req
 
     def __init__(
         self,
@@ -633,8 +640,13 @@ class OmniScheduler(Generic[RequestDataT]):
         self.token_to_kv_pool_allocator = token_to_kv_pool_allocator
 
         # Batch state
-        self.waiting_queue: list = []
+        self.waiting_queue = IndexedReqList(
+            ListKind.WAITING,
+            abort=self._abort_waiting,  # noqa: leading-underscore  # upstream scheduler contract
+        )
         self.running_batch = ScheduleBatch(reqs=[], batch_is_full=False)
+        self.running_reqs = KeyedReqList(ListKind.DECODING)
+        self.prefill_launched_reqs = KeyedReqList(ListKind.PREFILL_LAUNCHED)
         self.cur_batch = None
         self.last_batch = None
         # Async decode (one-step lookahead): the launched-but-not-resolved
@@ -663,7 +675,10 @@ class OmniScheduler(Generic[RequestDataT]):
             self.chunked_prefill_size = None
         else:
             pass
-        self.chunked_req = None
+        self.chunked_reqs = IndexedReqList(
+            ListKind.CHUNKED,
+            abort=self._abort_chunked,  # noqa: leading-underscore  # upstream scheduler contract
+        )
         self._pending_chunked_abort_req = None  # noqa: leading-underscore
         self.is_mixed_chunk = (
             self.chunked_prefill_size is not None and get_schedule().enable_mixed_chunk
@@ -765,9 +780,16 @@ class OmniScheduler(Generic[RequestDataT]):
                 )
             else:
                 self.decode_batch_states = {
-                    "spec": DecodeBatchState(running_batch=self.running_batch),
+                    "spec": DecodeBatchState(
+                        running_batch=self.running_batch,
+                        chunked_reqs=self.chunked_reqs,
+                    ),
                     "plain": DecodeBatchState(
-                        running_batch=ScheduleBatch(reqs=[], batch_is_full=False)
+                        running_batch=ScheduleBatch(reqs=[], batch_is_full=False),
+                        chunked_reqs=IndexedReqList(
+                            ListKind.CHUNKED,
+                            abort=self._abort_chunked,  # noqa: leading-underscore  # upstream scheduler contract
+                        ),
                     ),
                 }
                 if not server_args.disable_cuda_graph:
@@ -841,6 +863,13 @@ class OmniScheduler(Generic[RequestDataT]):
         self.abort_on_priority_when_disabled = False
 
         # Upstream processing mode; explicit Prefill remains NULL, Decode overrides.
+        self.disagg_prefill_bootstrap_queue = None
+        self.disagg_prefill_transfer_queue = IndexedReqList(
+            ListKind.PD_SENDING,
+            abort=self._abort_prefill_transfer,  # noqa: leading-underscore  # upstream scheduler contract
+        )
+        self.disagg_decode_prealloc_queue = None
+        self.disagg_decode_transfer_queue = None
         self.disaggregation_mode = self.initial_disaggregation_mode()
         self.is_hybrid_ssm = isinstance(req_to_token_pool, HybridReqToTokenPool)
         self.offload_tags: set = set()
@@ -2261,7 +2290,7 @@ class OmniScheduler(Generic[RequestDataT]):
                 self.beam_coordinator.attach_group(req, beam_search)
             else:
                 pass
-            self.waiting_queue.extend(row_data.req for row_data in request_rows)
+            move([row_data.req for row_data in request_rows], self.waiting_queue)
             enqueued_unit = self.active_session_unit(req_id)
             if enqueued_unit is not None:
                 enqueued_unit.is_enqueued = True
@@ -2757,7 +2786,8 @@ class OmniScheduler(Generic[RequestDataT]):
         )
         parked_path = "plain" if self.decode_path == "spec" else "spec"
         self.decode_batch_states[parked_path] = DecodeBatchState(
-            running_batch=ScheduleBatch(reqs=[], batch_is_full=False)
+            running_batch=ScheduleBatch(reqs=[], batch_is_full=False),
+            chunked_reqs=self.decode_batch_states[parked_path].chunked_reqs,
         )
 
     def select_next_decode_path(self, *, force_other_path: bool = False) -> None:
@@ -2766,8 +2796,8 @@ class OmniScheduler(Generic[RequestDataT]):
         assert decode_batch_states is not None
         decode_batch_states[self.decode_path] = DecodeBatchState(
             running_batch=self.running_batch,
+            chunked_reqs=self.chunked_reqs,
             last_batch=self.last_batch,
-            chunked_request=self.chunked_req,
             pending_chunked_abort_request=self._pending_chunked_abort_req,  # noqa: leading-underscore  # upstream scheduler contract
         )
         path_requests: dict[str, set[int]] = {"plain": set(), "spec": set()}
@@ -2779,10 +2809,7 @@ class OmniScheduler(Generic[RequestDataT]):
                     )
                 else:
                     pass
-            if state.chunked_request is not None:
-                path_requests[path].add(id(state.chunked_request))
-            else:
-                pass
+            path_requests[path].update(id(request) for request in state.chunked_reqs)
         for request in self.waiting_queue:
             if not request.finished():
                 path_requests[request.omni_data.decode_path].add(id(request))
@@ -2812,7 +2839,7 @@ class OmniScheduler(Generic[RequestDataT]):
         selected_batch_state = decode_batch_states[self.decode_path]
         self.running_batch = selected_batch_state.running_batch
         self.last_batch = selected_batch_state.last_batch
-        self.chunked_req = selected_batch_state.chunked_request
+        self.chunked_reqs = selected_batch_state.chunked_reqs
         self._pending_chunked_abort_req = (
             selected_batch_state.pending_chunked_abort_request
         )  # noqa: leading-underscore  # upstream scheduler contract
@@ -2992,20 +3019,24 @@ class OmniScheduler(Generic[RequestDataT]):
             return self.get_coalesced_batch_prefill(running_batch)
         else:
             with self.request_admission_lock:
-                parked_requests = [
-                    request
-                    for request in self.waiting_queue
-                    if request.omni_data.decode_path != self.decode_path
-                ]
-                self.waiting_queue = [
-                    request
-                    for request in self.waiting_queue
-                    if request.omni_data.decode_path == self.decode_path
-                ]
+                path_queue = IndexedReqList(
+                    ListKind.WAITING,
+                    abort=self._abort_waiting,  # noqa: leading-underscore  # upstream scheduler contract
+                )
+                move(
+                    [
+                        request
+                        for request in self.waiting_queue
+                        if request.omni_data.decode_path == self.decode_path
+                    ],
+                    path_queue,
+                )
+                waiting_queue, self.waiting_queue = self.waiting_queue, path_queue
                 try:
                     return self.get_coalesced_batch_prefill(running_batch)
                 finally:
-                    self.waiting_queue = parked_requests + self.waiting_queue
+                    self.waiting_queue = waiting_queue
+                    move(list(path_queue), waiting_queue)
 
     def get_coalesced_batch_prefill(
         self, running_batch: ScheduleBatch
@@ -3466,10 +3497,6 @@ class OmniScheduler(Generic[RequestDataT]):
             # note (Richard Wang): session cancel needs this, and abort skips it once claimed
             if req.to_finish is None and not req.finished():
                 req.to_finish = FINISH_ABORT()
-            else:
-                pass
-            if req is self.chunked_req:
-                self.chunked_req = None
             else:
                 pass
         for req in reqs:
@@ -4655,9 +4682,7 @@ class OmniScheduler(Generic[RequestDataT]):
                 batch.batch_is_full = False
             else:
                 pass
-        self.chunked_req = None
         for state in (self.decode_batch_states or {}).values():
-            state.chunked_request = None
             state.pending_chunked_abort_request = None
         return request_ids
 
@@ -4785,11 +4810,9 @@ class OmniScheduler(Generic[RequestDataT]):
         self.running_batch.reqs = []
         self.running_batch.batch_is_full = False
         self.last_batch = None
-        self.chunked_req = None
         for state in (self.decode_batch_states or {}).values():
             state.running_batch = ScheduleBatch(reqs=[], batch_is_full=False)
             state.last_batch = None
-            state.chunked_request = None
             state.pending_chunked_abort_request = None
         for request in retracted_requests:
             self._add_request_to_queue(request)
@@ -5121,9 +5144,9 @@ class OmniScheduler(Generic[RequestDataT]):
                     yield state.last_batch
                 else:
                     pass
-                if state.chunked_request is not None:
+                if state.chunked_reqs:
                     yield ScheduleBatch(
-                        reqs=[state.chunked_request], batch_is_full=False
+                        reqs=list(state.chunked_reqs), batch_is_full=False
                     )
                 else:
                     pass

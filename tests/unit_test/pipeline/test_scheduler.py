@@ -38,6 +38,12 @@ from sglang.srt.managers.scheduler import GenerationBatchResult
 from sglang.srt.managers.scheduler_components.batch_result_processor import (
     SchedulerBatchResultProcessor,
 )
+from sglang.srt.managers.scheduler_components.request_list import (
+    IndexedReqList,
+    KeyedReqList,
+    ListKind,
+    move,
+)
 from sglang.srt.mem_cache.allocator.paged import PagedTokenToKVPoolAllocator
 from sglang.srt.mem_cache.allocator.swa import PureSWATokenToKVPoolAllocator
 from sglang.srt.mem_cache.base_prefix_cache import (
@@ -323,6 +329,7 @@ def make_abortable_req(request_id: str, **attributes):
         "return_logprob": False,
         "grammar": None,
         "beam_group": None,
+        "owner_list": None,
     }
     values.update(attributes)
     req = SimpleNamespace(**values)
@@ -655,7 +662,8 @@ def test_omni_scheduler_run_batch_failure_emits_error_and_aborts(monkeypatch) ->
         req.omni_data.req = req
     scheduler.running_batch = batch
     scheduler.cur_batch = batch
-    scheduler.chunked_req = failed_reqs[1]
+    scheduler.chunked_reqs = IndexedReqList(ListKind.CHUNKED)
+    move([failed_reqs[1]], scheduler.chunked_reqs)
     init_sync_request_build_state(scheduler)
 
     result = scheduler.run_batch(batch)
@@ -745,7 +753,7 @@ def requeue_scheduler() -> OmniScheduler:
     scheduler.abort_on_priority_when_disabled = False
     scheduler.rust_server = None
     scheduler.max_queued_requests = None
-    scheduler.waiting_queue = []
+    scheduler.waiting_queue = IndexedReqList(ListKind.WAITING)
     scheduler.enable_hicache_storage = False
     scheduler.enable_lmcache = False
     scheduler.enable_hierarchical_cache = False
@@ -764,6 +772,7 @@ def history_request(
         is_retracted=is_retracted,
         omni_data=data,
         time_stats=SimpleNamespace(set_wait_queue_entry_time=lambda: None),
+        owner_list=None,
     )
 
 
@@ -794,7 +803,7 @@ def test_retracted_request_history_gets_its_own_storage_before_requeue(
         scheduler, fresh
     )  # noqa: leading-underscore  # production name
 
-    assert scheduler.waiting_queue == [retracted, fresh]
+    assert list(scheduler.waiting_queue) == [retracted, fresh]
     assert retracted_request_ids == [retracted.rid]
     history = retracted.omni_data.decode_input_embeds
     assert torch.equal(torch.stack(history), expected)
@@ -821,7 +830,7 @@ def test_retracted_request_without_history_is_requeued_untouched() -> None:
         scheduler, retracted, is_retracted=True
     )  # noqa: leading-underscore  # production name
 
-    assert scheduler.waiting_queue == [retracted]
+    assert list(scheduler.waiting_queue) == [retracted]
     assert retracted.omni_data.decode_input_embeds == []
 
 
@@ -846,13 +855,14 @@ def test_retracted_request_with_model_owned_data_is_requeued(
         is_retracted=True,
         omni_data=data_cls(),
         time_stats=SimpleNamespace(set_wait_queue_entry_time=lambda: None),
+        owner_list=None,
     )
 
     OmniScheduler._add_request_to_queue(
         scheduler, retracted, is_retracted=True
     )  # noqa: leading-underscore  # production name
 
-    assert scheduler.waiting_queue == [retracted]
+    assert list(scheduler.waiting_queue) == [retracted]
     assert retracted.omni_data.decode_input_embeds == []
     assert retracted.omni_data.prefill_input_embeds is None
 
@@ -868,6 +878,7 @@ def retractable_request(
         time_stats=SimpleNamespace(set_wait_queue_entry_time=lambda: None),
         finished=lambda: is_finished,
         beam_group=None,
+        owner_list=None,
     )
 
 
@@ -930,7 +941,11 @@ def retract_scheduler(
         tree_cache=scheduler.tree_cache,
     )
     scheduler.last_batch = last_batch
-    scheduler.chunked_req = chunked_request
+    scheduler.chunked_reqs = IndexedReqList(ListKind.CHUNKED)
+    if chunked_request is not None:
+        move([chunked_request], scheduler.chunked_reqs)
+    else:
+        pass
     return scheduler, released_batches
 
 
@@ -951,7 +966,7 @@ def test_retract_releases_a_request_cut_between_its_extends(
     assert OmniScheduler.retract_running_requests(scheduler) == 1
 
     assert released_batches == [[chunked_request]]
-    assert scheduler.waiting_queue == [chunked_request]
+    assert list(scheduler.waiting_queue) == [chunked_request]
     assert scheduler.last_batch is None
     assert scheduler.chunked_req is None
 
@@ -976,7 +991,7 @@ def test_retract_releases_and_requeues_each_unfinished_request_once(
 
     retracted_requests = [decoding_request, prefilled_request, chunked_request]
     assert released_batches == [retracted_requests]
-    assert scheduler.waiting_queue == retracted_requests
+    assert list(scheduler.waiting_queue) == retracted_requests
     assert scheduler.running_batch.reqs == []
     assert not scheduler.running_batch.batch_is_full
     assert scheduler.last_batch is None
@@ -1017,7 +1032,7 @@ def test_retract_pause_ends_beam_requests_and_requeues_the_rest(
         ("beam", AdminDroppedRequestError)
     ]
     assert released_batches == [[greedy_request]]
-    assert scheduler.waiting_queue == [greedy_request]
+    assert list(scheduler.waiting_queue) == [greedy_request]
     assert len(stripped) == 1 and stripped[0] is running_batch
     assert running_batch.reqs == []
 
@@ -1037,7 +1052,7 @@ def test_retract_takes_only_the_running_batch_after_a_decode_step(
     assert OmniScheduler.retract_running_requests(scheduler) == 1
 
     assert released_batches == [[decoding_request]]
-    assert scheduler.waiting_queue == [decoding_request]
+    assert list(scheduler.waiting_queue) == [decoding_request]
     assert scheduler.last_batch is None
 
 
@@ -1057,7 +1072,7 @@ def enqueue_limit_scheduler(monkeypatch):
     scheduler.abort_on_priority_when_disabled = False
     scheduler.rust_server = None
     scheduler.max_queued_requests = 1
-    scheduler.waiting_queue = []
+    scheduler.waiting_queue = IndexedReqList(ListKind.WAITING)
     scheduler.enable_hicache_storage = False
     scheduler.enable_lmcache = False
     scheduler.enable_hierarchical_cache = False
@@ -1090,6 +1105,7 @@ def admission_req(rid: str, token_ids: list[int]) -> SimpleNamespace:
             wait_queue_entry_time=0.0,
             trace_ctx=SimpleNamespace(abort=lambda *, abort_info: None),
         ),
+        owner_list=None,
     )
 
 
@@ -1132,7 +1148,7 @@ def test_enqueue_built_request_rejects_a_prompt_without_tokens(monkeypatch) -> N
     assert reject.type == "error"
     assert is_bad_request_error(RuntimeError(str(reject.data)))
     assert aborts == ["req-empty"]
-    assert scheduler.waiting_queue == []
+    assert list(scheduler.waiting_queue) == []
     assert "scheduler_queue_enter" not in events
 
 
@@ -1167,7 +1183,7 @@ def test_enqueue_built_request_admits_an_empty_session_append_with_history(
         ),
     )
 
-    assert scheduler.waiting_queue == [session_request]
+    assert list(scheduler.waiting_queue) == [session_request]
     assert unit.is_enqueued
     assert scheduler.outbox.empty()
     assert aborts == []
@@ -1220,7 +1236,7 @@ def test_enqueue_built_request_reports_a_full_session_capacity_as_overload(
     assert not ContextExhaustedError.matches(RuntimeError(str(reject.data)))
     assert released == ["req-append"]
     assert aborts == ["req-append"]
-    assert scheduler.waiting_queue == []
+    assert list(scheduler.waiting_queue) == []
 
 
 def test_process_input_requests_rejects_before_build_when_waiting_queue_is_full() -> (
@@ -3044,7 +3060,7 @@ def plain_fallback_scheduler() -> tuple[OmniScheduler[SGLangARRequestData], Req,
     scheduler.running_batch = ScheduleBatch(reqs=[request], batch_is_full=False)
     scheduler.last_batch = scheduler.running_batch
     scheduler.cur_batch = None
-    scheduler.chunked_req = None
+    scheduler.chunked_reqs = IndexedReqList(ListKind.CHUNKED)
     scheduler._pending_chunked_abort_req = (
         None  # noqa: leading-underscore  # upstream scheduler contract
     )
@@ -3052,10 +3068,12 @@ def plain_fallback_scheduler() -> tuple[OmniScheduler[SGLangARRequestData], Req,
     scheduler.result_queue = deque()
     scheduler.decode_batch_states = {
         "spec": omni_scheduler_module.DecodeBatchState(
-            running_batch=scheduler.running_batch
+            running_batch=scheduler.running_batch,
+            chunked_reqs=scheduler.chunked_reqs,
         ),
         "plain": omni_scheduler_module.DecodeBatchState(
-            running_batch=ScheduleBatch(reqs=[], batch_is_full=False)
+            running_batch=ScheduleBatch(reqs=[], batch_is_full=False),
+            chunked_reqs=IndexedReqList(ListKind.CHUNKED),
         ),
     }
     plain_request = Req(
@@ -3067,7 +3085,8 @@ def plain_fallback_scheduler() -> tuple[OmniScheduler[SGLangARRequestData], Req,
     plain_request.omni_data = SGLangARRequestData(
         req=plain_request, decode_path="plain"
     )
-    scheduler.waiting_queue = [plain_request]
+    scheduler.waiting_queue = IndexedReqList(ListKind.WAITING)
+    move([plain_request], scheduler.waiting_queue)
     init_sync_request_build_state(scheduler)
     return scheduler, request, plain_request
 
@@ -3094,7 +3113,7 @@ def test_plain_fallback_weights_sparse_traffic_without_starvation(
     assert "plain" in selected_paths
     assert "spec" in selected_paths
     assert selected_paths.count("plain") == (5 if speculative_rows == 1 else 3)
-    scheduler.waiting_queue.remove(plain_request)
+    move([plain_request], KeyedReqList(ListKind.PREFILL_LAUNCHED))
     scheduler.select_next_decode_path()
     assert scheduler.decode_path == "spec"
 
@@ -3129,10 +3148,12 @@ def test_plain_fallback_does_not_idle_on_a_blocked_path(
         scheduler.decode_batch_states = {
             "plain": omni_scheduler_module.DecodeBatchState(
                 running_batch=scheduler.running_batch,
+                chunked_reqs=scheduler.chunked_reqs,
                 last_batch=scheduler.last_batch,
             ),
             "spec": omni_scheduler_module.DecodeBatchState(
-                running_batch=ScheduleBatch(reqs=[], batch_is_full=False)
+                running_batch=ScheduleBatch(reqs=[], batch_is_full=False),
+                chunked_reqs=IndexedReqList(ListKind.CHUNKED),
             ),
         }
     else:
@@ -3188,7 +3209,9 @@ def test_plain_fallback_retracts_active_rows_before_touching_parked_kv(
     parked_request.kv.req_pool_idx = 2
     parked_batch = ScheduleBatch(reqs=[parked_request], batch_is_full=False)
     scheduler.decode_batch_states["plain"] = omni_scheduler_module.DecodeBatchState(
-        running_batch=parked_batch, last_batch=parked_batch
+        running_batch=parked_batch,
+        chunked_reqs=IndexedReqList(ListKind.CHUNKED),
+        last_batch=parked_batch,
     )
     scheduler.waiting_queue = []
 
@@ -4154,7 +4177,7 @@ def test_omni_scheduler_distinguishes_queue_enter_from_prefill_start(
     )
     scheduler = object.__new__(OmniScheduler)
     scheduler.outbox = Queue()
-    scheduler.waiting_queue = []
+    scheduler.waiting_queue = IndexedReqList(ListKind.WAITING)
     scheduler.pending_stream_ingress = {}
     scheduler.deferred_request_payloads = {}
     scheduler.dirty_deferred_request_ids = set()
@@ -4173,6 +4196,7 @@ def test_omni_scheduler_distinguishes_queue_enter_from_prefill_start(
         sampling_params=SimpleNamespace(max_new_tokens=1, min_new_tokens=0),
         output_ids=[],
         priority=None,
+        owner_list=None,
     )
     scheduler.request_builder = lambda payload: SimpleNamespace(
         req=req,
@@ -4186,7 +4210,7 @@ def test_omni_scheduler_distinguishes_queue_enter_from_prefill_start(
     names = [event["event_name"] for event in events]
     assert "scheduler_queue_enter" in names
     assert "scheduler_prefill_start" not in names
-    assert scheduler.waiting_queue == [req]
+    assert list(scheduler.waiting_queue) == [req]
 
     batch = SimpleNamespace(reqs=[req], is_prefill_only=True, is_extend_in_batch=False)
     scheduler.emit_prefill_start_for_batch(batch)
@@ -4208,7 +4232,7 @@ def scheduler_with_build_pool(monkeypatch, builder) -> OmniScheduler:
     )
     scheduler = object.__new__(OmniScheduler)
     scheduler.outbox = Queue()
-    scheduler.waiting_queue = []
+    scheduler.waiting_queue = IndexedReqList(ListKind.WAITING)
     scheduler.pending_stream_ingress = {}
     scheduler.deferred_request_payloads = {}
     scheduler.dirty_deferred_request_ids = set()
@@ -4237,6 +4261,7 @@ def built_request(request_id: str) -> SimpleNamespace:
         sampling_params=SimpleNamespace(max_new_tokens=1, min_new_tokens=0),
         output_ids=[],
         priority=None,
+        owner_list=None,
     )
     return SimpleNamespace(
         req=req, enforce_request_limits=False, beam_search=None, max_new_tokens=1
@@ -4254,7 +4279,7 @@ def test_a_fast_request_build_joins_the_waiting_queue_in_the_same_iteration(
     finally:
         scheduler.request_build_executor.shutdown()
 
-    assert scheduler.waiting_queue == [built.req]
+    assert list(scheduler.waiting_queue) == [built.req]
     assert scheduler.pending_request_builds == {}
 
 
@@ -4273,7 +4298,7 @@ def test_a_slow_request_build_does_not_hold_the_loop(monkeypatch) -> None:
         elapsed = time.monotonic() - started
 
         assert elapsed < 0.5
-        assert scheduler.waiting_queue == []
+        assert list(scheduler.waiting_queue) == []
         assert "req-slow" in scheduler.pending_request_builds
 
         release.set()
@@ -4283,7 +4308,7 @@ def test_a_slow_request_build_does_not_hold_the_loop(monkeypatch) -> None:
         release.set()
         scheduler.request_build_executor.shutdown()
 
-    assert scheduler.waiting_queue == [built.req]
+    assert list(scheduler.waiting_queue) == [built.req]
 
 
 def scheduler_with_early_builds(monkeypatch, builder) -> OmniScheduler:
@@ -4333,7 +4358,7 @@ def test_an_early_request_build_starts_on_arrival_and_the_loop_takes_it(
         scheduler.request_build_executor.shutdown()
 
     assert build_calls == ["req-early"]
-    assert scheduler.waiting_queue == [built.req]
+    assert list(scheduler.waiting_queue) == [built.req]
     assert scheduler.early_request_build_futures == {}
 
 
@@ -4409,7 +4434,6 @@ def allow_weight_updates(scheduler: OmniScheduler, update_weights_from_disk) -> 
     )
     scheduler.cur_batch = None
     scheduler.last_batch = None
-    scheduler.chunked_req = None
     scheduler.decode_batch_states = {}
     scheduler.decode_path = "spec"
 
@@ -4444,7 +4468,7 @@ def test_a_weight_update_sees_an_early_build_the_loop_has_not_taken(
     if abort_all_requests:
         assert result["success"] is True
         assert len(weight_updates) == 1
-        assert scheduler.waiting_queue == []
+        assert list(scheduler.waiting_queue) == []
     else:
         assert result["success"] is False
         assert result["data"]["active_request_ids"] == ["req-early"]
@@ -5949,7 +5973,7 @@ def test_omni_scheduler_prepares_custom_request_token_budget() -> None:
     """Preserves upstream max_new_tokens clamping for custom request builders."""
     scheduler = object.__new__(OmniScheduler)
     scheduler.outbox = Queue()
-    scheduler.waiting_queue = []
+    scheduler.waiting_queue = IndexedReqList(ListKind.WAITING)
     scheduler.pending_stream_ingress = {}
     scheduler.deferred_request_payloads = {}
     scheduler.dirty_deferred_request_ids = set()
@@ -5970,6 +5994,7 @@ def test_omni_scheduler_prepares_custom_request_token_budget() -> None:
         sampling_params=sampling_params,
         output_ids=[],
         priority=None,
+        owner_list=None,
     )
     req_data = SimpleNamespace(
         req=req, max_new_tokens=10, enforce_request_limits=True, beam_search=None
@@ -5978,7 +6003,7 @@ def test_omni_scheduler_prepares_custom_request_token_budget() -> None:
 
     scheduler.process_input_requests([new_stage_payload("req-ok")])
 
-    assert scheduler.waiting_queue == [req]
+    assert list(scheduler.waiting_queue) == [req]
     assert req.omni_data is req_data
     assert req.sampling_params.max_new_tokens == 2
     assert req_data.max_new_tokens == 2
@@ -5990,7 +6015,7 @@ def test_omni_scheduler_clamps_request_to_strict_prefill_budget() -> None:
     """Clamp requests that pass the surface KV check but cannot be prefetched."""
     scheduler = object.__new__(OmniScheduler)
     scheduler.outbox = Queue()
-    scheduler.waiting_queue = []
+    scheduler.waiting_queue = IndexedReqList(ListKind.WAITING)
     scheduler.pending_stream_ingress = {}
     scheduler.deferred_request_payloads = {}
     scheduler.dirty_deferred_request_ids = set()
@@ -6015,6 +6040,7 @@ def test_omni_scheduler_clamps_request_to_strict_prefill_budget() -> None:
         sampling_params=sampling_params,
         output_ids=[],
         priority=None,
+        owner_list=None,
     )
     req_data = SimpleNamespace(
         req=req,
@@ -6039,7 +6065,7 @@ def test_omni_scheduler_clamps_request_to_strict_prefill_budget() -> None:
         paged_input_tokens + req.sampling_params.max_new_tokens + scheduler.page_size
         < scheduler.max_total_num_tokens
     )
-    assert scheduler.waiting_queue == [req]
+    assert list(scheduler.waiting_queue) == [req]
     assert scheduler.outbox.empty()
 
 
@@ -6175,7 +6201,7 @@ def test_omni_scheduler_leaves_request_budget_unchanged_without_opt_in() -> None
     """Keeps existing OmniScheduler users on their original request semantics."""
     scheduler = object.__new__(OmniScheduler)
     scheduler.outbox = Queue()
-    scheduler.waiting_queue = []
+    scheduler.waiting_queue = IndexedReqList(ListKind.WAITING)
     scheduler.pending_stream_ingress = {}
     scheduler.deferred_request_payloads = {}
     scheduler.dirty_deferred_request_ids = set()
@@ -6196,6 +6222,7 @@ def test_omni_scheduler_leaves_request_budget_unchanged_without_opt_in() -> None
         sampling_params=sampling_params,
         output_ids=[],
         priority=None,
+        owner_list=None,
     )
     req_data = SimpleNamespace(
         req=req,
@@ -6207,7 +6234,7 @@ def test_omni_scheduler_leaves_request_budget_unchanged_without_opt_in() -> None
 
     scheduler.process_input_requests([new_stage_payload("req-original")])
 
-    assert scheduler.waiting_queue == [req]
+    assert list(scheduler.waiting_queue) == [req]
     assert req.sampling_params.max_new_tokens == 3
     assert req_data.max_new_tokens == 3
     assert scheduler.outbox.empty()

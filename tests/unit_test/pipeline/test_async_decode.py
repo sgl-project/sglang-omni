@@ -22,6 +22,11 @@ from unittest import mock
 import pytest
 import torch
 from sglang.srt.managers.scheduler import Scheduler
+from sglang.srt.managers.scheduler_components.request_list import (
+    IndexedReqList,
+    ListKind,
+    move,
+)
 
 from sglang_omni.model_runner.base import ModelRunner
 from sglang_omni.model_runner.sglang_execution import SGLangExecutionBridge
@@ -737,7 +742,7 @@ def new_scheduler_for_async_loop():
     s.pending_request_builds = {}
     s.pending_request_admissions = {}
     s.model_runner = None
-    s.chunked_req = None
+    s.chunked_reqs = IndexedReqList(ListKind.CHUNKED)
     s.is_mixed_chunk = False
     s.page_size = 1
     s.running_batch = types.SimpleNamespace(batch_is_full=False)
@@ -894,7 +899,11 @@ def test_pending_decode_drain_order_for_prefill(
     s.is_mixed_chunk = is_mixed_chunk
     s.running_batch.batch_is_full = batch_is_full
     s.waiting_queue = [object()] if prefill_source == "waiting" else []
-    s.chunked_req = object() if prefill_source == "chunked" else None
+    s.chunked_reqs = (
+        chunked_request_list(DFReq("chunked"))
+        if prefill_source == "chunked"
+        else chunked_request_list()
+    )
     s.batch_is_decode = lambda batch: False
     s.resolve_and_process = lambda *args: events.append("resolve")
     s.process_batch_result = lambda batch, result: None
@@ -997,6 +1006,8 @@ def test_full_running_batch_with_a_finished_request_drains_before_the_mixed_pref
 
 
 class DFReq:
+    owner_list = None
+
     def __init__(self, name):
         self.name = name
         self.done = False
@@ -1004,6 +1015,12 @@ class DFReq:
 
     def finished(self):
         return self.done
+
+
+def chunked_request_list(*requests: DFReq) -> IndexedReqList:
+    chunked_reqs = IndexedReqList(ListKind.CHUNKED)
+    move(list(requests), chunked_reqs)
+    return chunked_reqs
 
 
 class DFBatch:
@@ -1473,7 +1490,11 @@ def test_lookahead_continues_when_no_prefill_is_expected(
     )
     s.running_batch = RunningBatch(2, batch_is_full=batch_is_full)
     s.waiting_queue = [object()] if has_waiting else []
-    s.chunked_req = object() if has_chunked_request else None
+    s.chunked_reqs = (
+        chunked_request_list(DFReq("chunked"))
+        if has_chunked_request
+        else chunked_request_list()
+    )
     schedule_once(s, events, FakeBatch(2), is_decode=True)
 
     s.event_loop_async_decode()
@@ -1497,7 +1518,7 @@ def test_a_chunked_request_resolves_first_even_with_nothing_waiting() -> None:
     events: list[str] = []
     s = scaffold_resolve_before_prefill(events, async_pending=in_flight_step())
     s.waiting_queue = []
-    s.chunked_req = object()
+    s.chunked_reqs = chunked_request_list(DFReq("chunked"))
     schedule_once(s, events, FakeBatch(1), is_decode=False)
 
     s.event_loop_async_decode()
@@ -1750,7 +1771,12 @@ def test_the_prediction_defers_exactly_when_upstream_defers(
             id="min-free-slots-delay",
         ),
         pytest.param(
-            {"chunked_req": object(), "waiting_queue": []}, True, id="chunked"
+            {
+                "chunked_reqs": chunked_request_list(DFReq("chunked")),
+                "waiting_queue": [],
+            },
+            True,
+            id="chunked",
         ),
     ],
 )
@@ -1786,7 +1812,7 @@ def test_async_prefill_rejects_partial_or_special_batches(unsupported_state):
     scheduler = object.__new__(OmniScheduler)
     scheduler.async_prefill = True
     scheduler.session_bridge = None
-    scheduler.chunked_req = None
+    scheduler.chunked_reqs = chunked_request_list()
     batch = types.SimpleNamespace(
         forward_mode=types.SimpleNamespace(
             is_extend=lambda: True,
@@ -1809,7 +1835,7 @@ def test_async_prefill_runs_a_beam_leader_synchronously():
     scheduler = object.__new__(OmniScheduler)
     scheduler.async_prefill = True
     scheduler.session_bridge = None
-    scheduler.chunked_req = None
+    scheduler.chunked_reqs = chunked_request_list()
     batch = types.SimpleNamespace(
         forward_mode=types.SimpleNamespace(
             is_extend=lambda: True,

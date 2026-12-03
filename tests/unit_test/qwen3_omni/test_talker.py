@@ -14,6 +14,10 @@ import pytest
 import sglang.srt.managers.schedule_batch as schedule_batch_module
 import torch
 from sglang.srt.managers.schedule_batch import FINISH_ABORT, Req, ScheduleBatch
+from sglang.srt.managers.scheduler_components.request_list import (
+    IndexedReqList,
+    ListKind,
+)
 from sglang.srt.mem_cache.allocator.token import TokenToKVPoolAllocator
 from sglang.srt.mem_cache.cache_init_params import CacheInitParams
 from sglang.srt.mem_cache.memory_pool import MHATokenToKVPool, ReqToTokenPool
@@ -1094,6 +1098,7 @@ def test_process_input_requests_builds_at_the_one_chunk_start() -> None:
                 origin_input_ids_unpadded=origin_input_ids,
                 sampling_params=SimpleNamespace(max_new_tokens=0),
                 priority=None,
+                owner_list=None,
             ),
             thinker_chunks_done=False,
             pending_text_queue=deque(),
@@ -1801,7 +1806,7 @@ def build_state_machine_scheduler(
     scheduler.dirty_deferred_request_ids = set()
     scheduler.aborted_request_ids = set()
     scheduler.aborted_request_id_order = deque()
-    scheduler.waiting_queue = []
+    scheduler.waiting_queue = IndexedReqList(ListKind.WAITING)
     scheduler.request_builder = request_builder_stub
     scheduler.request_admission_lock = threading.RLock()
     scheduler.request_build_executor = None
@@ -1833,6 +1838,7 @@ def test_process_input_requests_partial_build_state_machine() -> None:
                 origin_input_ids_unpadded=origin_input_ids,
                 sampling_params=SimpleNamespace(max_new_tokens=0),
                 priority=None,
+                owner_list=None,
             ),
             thinker_chunks_done=captured_done,
             pending_text_queue=deque(),
@@ -1904,7 +1910,7 @@ def test_process_input_requests_keeps_deferred_when_below_threshold() -> None:
     OmniScheduler.process_input_requests(scheduler, [payload])
 
     assert "rid-stay" in scheduler.deferred_request_payloads
-    assert scheduler.waiting_queue == []
+    assert list(scheduler.waiting_queue) == []
 
 
 def test_deferred_request_payload_ignores_chunks_when_partial_disabled() -> None:

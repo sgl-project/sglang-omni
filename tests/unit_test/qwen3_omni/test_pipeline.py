@@ -20,6 +20,10 @@ import torch
 import typer
 from PIL import Image
 from sglang.srt.arg_groups.overrides import resolution_result
+from sglang.srt.managers.scheduler_components.request_list import (
+    IndexedReqList,
+    ListKind,
+)
 from sglang.srt.multimodal.mrope_rope_index import get_rope_index_qwen3_omni
 from tokenizers.normalizers import NFC
 
@@ -3018,7 +3022,7 @@ def test_speech_talker_clamps_frames_to_the_context_a_long_prompt_leaves() -> No
     )
     scheduler = object.__new__(OmniScheduler)
     scheduler.outbox = Queue()
-    scheduler.waiting_queue = []
+    scheduler.waiting_queue = IndexedReqList(ListKind.WAITING)
     scheduler.pending_stream_ingress = {}
     scheduler.deferred_request_payloads = {}
     scheduler.dirty_deferred_request_ids = set()
@@ -3036,7 +3040,7 @@ def test_speech_talker_clamps_frames_to_the_context_a_long_prompt_leaves() -> No
         scheduler.process_input_requests([new_stage_payload(talker.req.rid)])
 
     assert scheduler.outbox.empty()
-    assert scheduler.waiting_queue == [talker.req]
+    assert list(scheduler.waiting_queue) == [talker.req]
     assert talker.max_new_tokens == (
         scheduler.max_req_len - len(talker.req.origin_input_ids) - 1
     )

@@ -15,6 +15,10 @@ import pytest
 import torch
 from sglang.srt.managers.io_struct import SessionParams, TokenizedGenerateReqInput
 from sglang.srt.managers.schedule_batch import Req, ReqKvInfo
+from sglang.srt.managers.scheduler_components.request_list import (
+    IndexedReqList,
+    ListKind,
+)
 from sglang.srt.mem_cache.allocator.token import TokenToKVPoolAllocator
 from sglang.srt.mem_cache.base_prefix_cache import MatchPrefixParams, MatchResult
 from sglang.srt.mem_cache.memory_pool import MHATokenToKVPool
@@ -747,11 +751,10 @@ def test_speculative_session_append_clamps_by_reserve_and_exhausts_context(
     scheduler.prefill_start_done = set()
     scheduler.prefill_end_done = set()
     scheduler.backlogged_request_build_payloads = deque()
-    scheduler.waiting_queue = []
+    scheduler.waiting_queue = IndexedReqList(ListKind.WAITING)
     scheduler.running_batch = SimpleNamespace(reqs=[], batch_is_full=False)
     scheduler.cur_batch = None
     scheduler.last_batch = None
-    scheduler.chunked_req = None
     scheduler._pending_chunked_abort_req = (
         None  # noqa: leading-underscore  # upstream scheduler contract
     )
@@ -819,7 +822,7 @@ def test_speculative_session_append_clamps_by_reserve_and_exhausts_context(
         scheduler.session_controller.get.return_value.abort_req.assert_called_once()
     else:
         assert scheduler.outbox.empty()
-        assert scheduler.waiting_queue == [request]
+        assert list(scheduler.waiting_queue) == [request]
         assert request.sampling_params.max_new_tokens == expected_new_tokens
         assert req_data.max_new_tokens == expected_new_tokens
         assert unit.is_enqueued is True

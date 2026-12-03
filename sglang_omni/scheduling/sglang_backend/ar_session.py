@@ -17,6 +17,7 @@ from sglang.srt.managers.io_struct import (
     TokenizedGenerateReqInput,
 )
 from sglang.srt.managers.schedule_batch import FINISH_ABORT, Req
+from sglang.srt.managers.scheduler_components.request_list import IndexedReqList
 from sglang.srt.mem_cache.unified_cache.components import ComponentType
 from sglang.srt.session.session_controller import Session, SessionController
 from sglang.srt.utils.common import ceil_align
@@ -98,8 +99,7 @@ class BridgeScheduler(Protocol):
     req_to_token_pool: RequestToTokenPool
     token_to_kv_pool_allocator: TokenToKVPoolAllocator
     model_config: ModelVocabulary
-    waiting_queue: list[Req]
-    chunked_req: Req | None
+    waiting_queue: IndexedReqList
     max_running_requests: int
     max_req_len: int
 
@@ -663,11 +663,6 @@ class ARSessionBridge:
                     self.drain()
                     session_request.finished_reason = FINISH_ABORT()
                     self.bridge_scheduler.release_request_kv_cache(session_request)
-                    # note (Junnan Li): Batch selection must filter rows and tensors together.
-                    if self.bridge_scheduler.chunked_req is session_request:
-                        self.bridge_scheduler.chunked_req = None
-                    else:
-                        pass
                     if session_request.omni_data is not None:
                         self.bridge_scheduler.run_abort_callback(request_id)
                         session_request.omni_data = None
@@ -748,7 +743,7 @@ class ARSessionBridge:
         return capacity_message
 
     def count_row_reusing_requests(
-        self, waiting_queue: list[Req], free_request_rows: int
+        self, waiting_queue: IndexedReqList, free_request_rows: int
     ) -> int:
         """Count queued units that reuse their slot's row, up to the first request no free row is left for."""
         records = self.bridge_scheduler.tree_cache.session_records()

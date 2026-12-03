@@ -12,6 +12,11 @@ from types import SimpleNamespace
 from unittest import mock
 
 import pytest
+from sglang.srt.managers.scheduler_components.request_list import (
+    IndexedReqList,
+    KeyedReqList,
+    ListKind,
+)
 
 from sglang_omni.pipeline.control_plane import deserialize_message, serialize_message
 from sglang_omni.pipeline.coordinator import Coordinator
@@ -429,12 +434,20 @@ def test_omni_scheduler_flush_cache_has_upstream_idle_compat_fields() -> None:
         ),
     )
     scheduler.running_batch = EmptyBatch()
-    scheduler.chunked_req = None
+    scheduler.running_reqs = KeyedReqList(ListKind.DECODING)
+    scheduler.prefill_launched_reqs = KeyedReqList(ListKind.PREFILL_LAUNCHED)
+    scheduler.chunked_reqs = IndexedReqList(ListKind.CHUNKED)
+    scheduler.disagg_prefill_bootstrap_queue = None
+    scheduler.disagg_prefill_transfer_queue = IndexedReqList(ListKind.PD_SENDING)
+    scheduler.disagg_decode_prealloc_queue = None
+    scheduler.disagg_decode_transfer_queue = None
+    scheduler.dllm_config = None
+    scheduler.decode_offload_manager = None
     scheduler.last_batch = None
     scheduler.cur_batch = None
     scheduler.enable_overlap = False
     scheduler.pp_size = 1
-    scheduler.waiting_queue = []
+    scheduler.waiting_queue = IndexedReqList(ListKind.WAITING)
     scheduler.grammar_manager = SimpleNamespace(
         grammar_queue=[], clear=lambda: reset_calls.append("grammar")
     )
