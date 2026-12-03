@@ -54,7 +54,7 @@ patch --batch --forward --fuzz=0 --reject-file=- "$dockerfile" <<'PATCH'
      cd /sgl-workspace/sglang/python && rm -rf pyproject.toml && mv pyproject_npu.toml pyproject.toml && \
      ${PIP_INSTALL} -v -e .[all_npu]
 
-@@ -209,12 +212,36 @@
+@@ -209,12 +212,33 @@
      ldconfig; \
      ldconfig -p | grep libmmpa.so
 
@@ -90,12 +90,16 @@ patch --batch --forward --fuzz=0 --reject-file=- "$dockerfile" <<'PATCH'
 +bash build.sh -a attentions
 +bash build.sh -a memory-saver
 +python3 setup.py --arch-version 2201 --ops all --artifact wheel --jobs "$(nproc)"
-+BUILD_KERNEL
-+
-+RUN set -eux; \
-+    cd /tmp/sgl-kernel-npu/output; \
++cd /tmp/sgl-kernel-npu/output
      ${PIP_INSTALL} \
          ./sgl_kernel_npu*.whl \
          ./deep_ep*.whl \
+@@ -224,5 +248,6 @@
+     ln -sf deep_ep/deep_ep_cpp*.so; \
+     cd /; \
+     rm -rf /tmp/sgl-kernel-npu
++BUILD_KERNEL
+
+ CMD ["/bin/bash"]
 PATCH
 mv -- "$dockerfile" npu.Dockerfile
