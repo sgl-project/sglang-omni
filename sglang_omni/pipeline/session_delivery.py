@@ -147,8 +147,15 @@ class DeliveryPacer:
         )
 
     def pop_ready_unsent(self) -> Budgeted | None:
+        held_media = False
         for index, (output, size) in enumerate(self.unsent):
             if self.is_pause_held(output):
+                held_media = True
+                continue
+            elif held_media and (
+                (output.kind == "data" and output.format in AUDIO_FORMATS)
+                or control_type(output) == TURN_DONE
+            ):
                 continue
             else:
                 del self.unsent[index]
@@ -190,13 +197,11 @@ class DeliveryPacer:
         self.wake.clear()
         released: list[Budgeted] = []
         held: deque[Budgeted] = deque()
-        pause_held = False
         for output, size in self.items:
             is_reply_audio = output.kind == "data" and output.format in AUDIO_FORMATS
             if self.is_pause_held(output):
                 held.append((output, size))
-                pause_held = True
-            elif pause_held and (is_reply_audio or control_type(output) == TURN_DONE):
+            elif held and (is_reply_audio or control_type(output) == TURN_DONE):
                 held.append((output, size))
             elif is_reply_audio and not self.is_input_ended:
                 if output.turn != self.clock_turn:
@@ -273,7 +278,7 @@ class DeliveryPacer:
             else:
                 pass
             if control_type(output) == TURN_DONE:
-                due_ms = self.released_end_ms
+                due_ms = self.released_end_ms + self.lead_ms
             else:
                 due_ms = output.t_start_ms + min(output.duration_ms, MIN_SLICE_MS)
             delay_s = (

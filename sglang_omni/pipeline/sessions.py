@@ -186,6 +186,7 @@ class CanonicalInterrupt:
 
     task: asyncio.Task[None] | None = None
     delivered_audio_ms: dict[str, float] = field(default_factory=dict)
+    routed: bool = False
 
 
 @dataclass(kw_only=True)
@@ -215,7 +216,6 @@ class SessionGraphRuntime:
     pacers: dict[str, DeliveryPacer] = field(default_factory=dict)
     # note (Junnan Li): Interrupted reply IDs remain fenced until the graph closes; late tools may outlive later replies.
     interrupted_turns: dict[str, set[int]] = field(default_factory=dict)
-    presentation_interrupted_turns: set[int] = field(default_factory=set)
     held_turn: int | None = None
     active_reply_turn: int | None = None
     output_control_sink: OutputControlSink | None = None
@@ -271,6 +271,14 @@ class CoordinatorSessions:
             raise ValueError("an output control sink is already registered")
         else:
             graph.output_control_sink = sink
+
+    def observe_graph_output(
+        self,
+        graph: SessionGraphRuntime,
+        node_name: str,
+        output: OutputChunk,
+    ) -> bool:
+        return False
 
     def owned_session_task(
         self, coroutine: Coroutine[None, None, None]
@@ -634,62 +642,34 @@ class CoordinatorSessions:
             kind=kind,
         )
         event = control_type(chunk)
-        should_observe = (
-            event == REPLY_RETIRED
-            or event in OUTPUT_CONTROL_TYPES
+        private_output = event in (YIELD_OUTPUT, RESUME_OUTPUT, REPLY_RETIRED)
+        should_observe = private_output or (
+            event in OUTPUT_CONTROL_TYPES
             or chunk.format == MESSAGES
             or event in (TURN_STARTED, TURN_EMPTY, TURN_INTERRUPTED)
         )
+        observer_consumed = False
         if should_observe:
-            graph_node = self.graph_node_associations.get(session.session_identity)
-            graph = (
-                self.graphs.get(graph_node[0].id) if graph_node is not None else None
-            )
-            observer = getattr(self, "observe_graph_output", None)
-            is_reply_owner = (
-                graph is not None
-                and graph_node is not None
-                and graph.session_identity == graph_node[0]
-                and graph.graph.reply_owner == graph_node[1]
-                and observer is not None
-            )
-        else:
-            graph_node = None
-            graph = None
-            observer = None
-            is_reply_owner = False
-        if event == REPLY_RETIRED:
-            if is_reply_owner:
-                observer(graph, graph_node[1], output)
+            association = self.graph_node_associations.get(session.session_identity)
+            if association is not None:
+                graph_identity, node_name = association
+                graph = self.graphs.get(graph_identity.id)
+                if (
+                    graph is not None
+                    and graph.session_identity == graph_identity
+                    and graph.graph.reply_owner == node_name
+                ):
+                    observer_consumed = self.observe_graph_output(
+                        graph, node_name, output
+                    )
+                else:
+                    pass
             else:
                 pass
-            return
-        elif event in (YIELD_OUTPUT, RESUME_OUTPUT):
-            if is_reply_owner:
-                observer(graph, graph_node[1], output)
-            else:
-                pass
-            return
         else:
             pass
-        if event in OUTPUT_CONTROL_TYPES:
-            if is_reply_owner:
-                is_consumed = observer(graph, graph_node[1], output)
-            else:
-                is_consumed = event != INTERRUPT
-            if event != INTERRUPT or is_consumed:
-                return
-            else:
-                pass
-        elif chunk.format == MESSAGES or event in (
-            TURN_STARTED,
-            TURN_EMPTY,
-            TURN_INTERRUPTED,
-        ):
-            if is_reply_owner:
-                observer(graph, graph_node[1], output)
-            else:
-                pass
+        if private_output or (event in OUTPUT_CONTROL_TYPES and observer_consumed):
+            return
         else:
             pass
         size = wire_size(output.to_dict())
