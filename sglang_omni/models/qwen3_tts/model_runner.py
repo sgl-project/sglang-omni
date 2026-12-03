@@ -221,7 +221,6 @@ class Qwen3TTSModelRunner(ModelRunner):
             return
         else:
             pass
-        self.validate_seeded_sampling_supported(sampling_info)
         sampling_info.sampling_seed = self.model.semantic_sampling_seed_tensor[
             : len(requests)
         ]

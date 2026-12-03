@@ -54,7 +54,6 @@ if TYPE_CHECKING:
         CaptureHiddenMode,
         ForwardBatch,
     )
-    from sglang.srt.sampling.sampling_batch_info import SamplingBatchInfo
 
     from sglang_omni.models.dots_tts.model_runner import DotsFlowLaunchBuf
     from sglang_omni.models.personaplex.model_runner import PersonaPlexFrameBatch
@@ -1406,7 +1405,6 @@ class ModelRunner(Generic[RequestDataInput]):
             # equal across TP ranks and with masked user seeds.
             sampling_info.sampling_seed = None
         elif sampling_info.sampling_seed is not None:
-            self.validate_seeded_batch(sampling_info)
             return
         else:
             pass
@@ -1415,7 +1413,6 @@ class ModelRunner(Generic[RequestDataInput]):
             return
         else:
             pass
-        self.validate_seeded_batch(sampling_info)
         for sp in sampling_params:
             if sp.sampling_seed is not None and not (
                 0 <= sp.sampling_seed <= SAMPLING_SEED_MASK
@@ -1451,32 +1448,6 @@ class ModelRunner(Generic[RequestDataInput]):
         ).to(sampling_info.device, non_blocking=True)
         self.sampling_seed_batch_key = batch_key
         self.sampling_seed_batch_tensor = sampling_info.sampling_seed
-
-    def validate_seeded_batch(self, sampling_info: SamplingBatchInfo) -> None:
-        """Refuse a seeded min_p batch unless this runner's sampler applies min_p to it."""
-        if sampling_info.need_min_p_sampling:
-            # note (wilsonzheng0327): imported here, as model_worker does, so that runners
-            # without an SGLang model runner, such as the Torch-MPS ones, never load it.
-            from sglang_omni.model_runner.sglang_model_runner import (
-                PyTorchSeededSampler,
-            )
-
-            if isinstance(self.tp_worker.model_runner.sampler, PyTorchSeededSampler):
-                pass
-            else:
-                self.validate_seeded_sampling_supported(sampling_info)
-        else:
-            pass
-
-    @staticmethod
-    def validate_seeded_sampling_supported(sampling_info: SamplingBatchInfo) -> None:
-        if sampling_info.need_min_p_sampling:
-            raise ValueError(
-                "SGLang seeded sampling does not support min_p yet; set min_p=0 "
-                "or omit request seed"
-            )
-        else:
-            pass
 
     @staticmethod
     def enable_sampler_logprobs(forward_batch: ForwardBatch, batch_size: int) -> None:

@@ -476,7 +476,6 @@ class MiniCPMOTalkerModelRunner(ModelRunner):
             sched_req.data.req.sampling_params.sampling_seed is not None
             for sched_req in requests
         ):
-            self.validate_seeded_sampling_supported(sampling_info)
             sampling_info.sampling_seed = self.slot_state.seeds[rows]
         else:
             pass
