@@ -10,11 +10,10 @@ import yaml
 from PIL import Image
 
 from sglang_omni.config.manager import ConfigManager
+from sglang_omni.models.liveavatar.formats import JPEG_FRAME, VIDEO
 from sglang_omni.models.liveavatar.node import LIVEAVATAR_STAGE
 from sglang_omni.models.liveavatar.renderer import reference_picture
-from sglang_omni.models.liveavatar.session import PipelinedVideoHooks
-from sglang_omni.models.musetalk.formats import JPEG_FRAME, VIDEO
-from sglang_omni.models.musetalk.session import ChunkGeometry
+from sglang_omni.models.liveavatar.session import ChunkGeometry, PipelinedVideoHooks
 from sglang_omni.models.qwen3_omni.config import Qwen3OmniSessionPipelineConfig
 from sglang_omni.proto import OmniRequest, StagePayload
 from sglang_omni.proto.session import SessionIdentity, TimedChunk

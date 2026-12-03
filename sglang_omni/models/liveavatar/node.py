@@ -4,7 +4,7 @@ from __future__ import annotations
 from pydantic import Field
 
 from sglang_omni.config.schema import FactoryArgs, StageConfig
-from sglang_omni.models.musetalk.formats import jpeg_frame_port
+from sglang_omni.models.liveavatar.formats import jpeg_frame_port
 from sglang_omni.proto.streams import (
     PCM16,
     SESSION_INPUT_SAMPLE_RATE_HZ,
