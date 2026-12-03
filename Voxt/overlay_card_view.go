@@ -3,6 +3,7 @@ package main
 // The answer card's widget tree, drawn from its cached DTO and UI-local state.
 
 import (
+	"fmt"
 	"math"
 	"time"
 
@@ -384,7 +385,37 @@ func cardBody(context *ui.Context, sessionID string, card *sessionCardViewState,
 		ui.Column(context.Key("ov-card-clip")).Height(bodyHeight).Shrink(0).Margin(layout.CardRuleGap, -layout.CardInset, 0, 0).ClipY().Children(blocks)
 		return
 	}
-	ui.Scroll(context.Key("ov-card-body")).Height(bodyHeight).Shrink(0).Margin(layout.CardRuleGap, -layout.CardInset, 0, 0).TrackScroll(scroll).Children(blocks)
+	body := ui.Scroll(context.Key("ov-card-body")).Height(bodyHeight).Shrink(0).Margin(layout.CardRuleGap, -layout.CardInset, 0, 0).TrackScroll(scroll).Children(blocks)
+	// MyGo draws a scroll bar only under the pointer or while dragged, so a
+	// long translation looked cut off (#4930): the body shows its thumb
+	// where MyGo's goes.
+	// The layout sets MaxY after this build: build once more to place the
+	// thumb whenever the text or the body changed, as a streaming answer does.
+	n, last := sessionCardBlockCount(card), 0
+	if n > 0 {
+		last = len(sessionCardBlockAt(card, n-1).Text)
+	}
+	thumbKey := fmt.Sprintf("%s/%g/%d/%d", key, bodyHeight, n, last)
+	if local.Overlay.cardThumbKey != thumbKey {
+		local.Overlay.cardThumbKey = thumbKey
+		context.AnimationFrame()
+	}
+	if top, height, ok := cardScrollThumb(bodyHeight, scroll.Y, scroll.MaxY); ok {
+		width := float32(6) // MyGo's default scroll bar width
+		ui.Box(context.Key("ov-card-thumb")).AttachTo(body, ui.AnchorTopRight, ui.AnchorTopRight).Top(top).Right(3).
+			Size(width, height).Radius(width / 2).Background(context.Theme().Scrollbar)
+	}
+}
+
+// cardScrollThumb is where the thumb of a body bodyHeight high, scrolled
+// y of maxY, goes from its top, as MyGo places its own (scrollThumb).
+func cardScrollThumb(bodyHeight, y, maxY float32) (top, height float32, ok bool) {
+	inner := bodyHeight - 4
+	if maxY <= 0 || inner <= 0 {
+		return 0, 0, false
+	}
+	height = min(max(inner*bodyHeight/(bodyHeight+maxY), 24), inner)
+	return 2 + max(0, min((inner-height)*y/maxY, inner-height)), height, true
 }
 
 func cardBlockView(context *ui.Context, sessionID string, card *sessionCardViewState, block sessionCardBlock, index, width int, actions sessionOverlayActions, local sessionOverlayLocal, onMeasured func([]sessionOverlayMeasurement)) {

@@ -23,6 +23,10 @@ export function registerPluginRenderer(format, render) {
   pluginRenderers.set(format, render);
 }
 
+export function drawsPluginFormat(format) {
+  return pluginRenderers.has(format);
+}
+
 export function base64ToBytes(encoded) {
   const binary = atob(encoded);
   const bytes = new Uint8Array(binary.length);
@@ -211,6 +215,11 @@ export class DuplexSession {
     return Boolean(this.granted) && this.granted.skips_screen_blocks === true;
   }
 
+  // The plugin output ports the server granted; a Session without any sends no such key.
+  get pluginOutputPorts() {
+    return this.granted.plugin_output_ports || [];
+  }
+
   // Input PCM rate the server granted; the microphone is resampled to it.
   get inputRate() {
     const format = this.granted && this.granted.input_audio_format;
@@ -300,7 +309,7 @@ export class DuplexSession {
     this.emit("state", this.state);
   }
 
-  // Everything this session sent and received, audio included, for replaying a report offline.
+  // Everything this session sent and received, audio included and plugin payloads by their size, for replaying a report offline.
   exportTrace() {
     return JSON.stringify({ session_id: this.sessionId, granted: this.granted, close_reason: this.closeReason, trace: this.trace });
   }
@@ -320,7 +329,11 @@ export class DuplexSession {
   }
 
   handle(event) {
-    this.record("receive", event);
+    // note (ratish): A plugin chunk is traced with the size of its payload, as the pictures of a call would otherwise stay in memory until it ends.
+    if (event.type === "sglang.output_chunk" && event.payload_b64) {
+      const { payload_b64: payload, ...traced } = event;
+      this.record("receive", { ...traced, payload_b64_length: payload.length });
+    } else this.record("receive", event);
     const extension = event.sglang || {};
     switch (event.type) {
       case "session.created": {

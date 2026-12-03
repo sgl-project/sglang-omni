@@ -46,6 +46,9 @@ type Manager struct {
 	subs          []func(Snapshot)
 	releaseModels func()
 	problems      problemState
+	// summarizing holds the meetings whose transcript is being corrected
+	// and summarized after they ended (Summarizing).
+	summarizing map[string]bool
 }
 
 // NewManager returns a meeting manager from cfg.
