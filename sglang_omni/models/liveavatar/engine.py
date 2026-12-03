@@ -145,16 +145,13 @@ class Vae:
 
 
 def reference_latents(
-    settings: EngineSettings, device: torch.device
+    settings: EngineSettings, vae: Vae, device: torch.device
 ) -> tuple[torch.Tensor, torch.Tensor]:
     pixels = torch.from_numpy(settings.picture).permute(2, 0, 1).float() / 255.0
     pixels = (pixels * 2 - 1.0)[None, :, None].to(device=device, dtype=DTYPE)
-    vae = Vae(device)
     with torch.no_grad(), torch.autocast("cuda", dtype=DTYPE):
         ref = vae.encode(pixels)
         motion = vae.encode(pixels.repeat(1, 1, MOTION_FRAMES, 1, 1))
-    del vae
-    torch.cuda.empty_cache()
     return ref, motion
 
 
@@ -302,9 +299,13 @@ class Denoiser:
 
 class Decoder:
     def __init__(
-        self, settings: EngineSettings, motion: torch.Tensor, device: torch.device
+        self,
+        settings: EngineSettings,
+        vae: Vae,
+        motion: torch.Tensor,
+        device: torch.device,
     ) -> None:
-        self.vae = Vae(device)
+        self.vae = vae
         self.decode = (
             torch.compile(self.vae.decode) if settings.compile else self.vae.decode
         )
@@ -343,6 +344,7 @@ class Rank:
         settings: EngineSettings,
         jobs: mp.Queue,
         results: mp.Queue,
+        vae: Vae,
     ) -> None:
         self.rank = rank
         self.settings = settings
@@ -360,11 +362,12 @@ class Rank:
         )
         self.audio_shape = (1, AUDIO_LAYERS, AUDIO_DIM, FRAMES_PER_BLOCK)
         self.group = dist.new_group(list(range(self.denoisers)))
-        ref, motion = reference_latents(settings, self.device)
+        ref, motion = reference_latents(settings, vae, self.device)
         context = self.share_context()
         if self.is_decoder:
-            self.decoder = Decoder(settings, motion, self.device)
+            self.decoder = Decoder(settings, vae, motion, self.device)
         else:
+            del vae
             model = load_dit(self.device, fp8=settings.fp8)
             self.denoiser = Denoiser(
                 settings,
@@ -499,6 +502,8 @@ def run_rank(
 ) -> None:
     torch.cuda.set_device(settings.devices[rank])
     try:
+        # Note (Junnan Li): SGLang's Wan VAE looks up its own sequence-parallel group when torch.distributed is up, so it is built before the process group.
+        vae = Vae(torch.device("cuda", settings.devices[rank]))
         dist.init_process_group(
             "nccl",
             init_method=f"tcp://127.0.0.1:{port}",
@@ -507,7 +512,8 @@ def run_rank(
             timeout=timedelta(days=7),
             device_id=torch.device("cuda", settings.devices[rank]),
         )
-        worker = Rank(rank, settings, jobs, results)
+        worker = Rank(rank, settings, jobs, results, vae)
+        del vae
         dist.barrier()
         results.put(("ready", rank, None))
         worker.run()
