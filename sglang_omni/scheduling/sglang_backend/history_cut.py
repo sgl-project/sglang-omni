@@ -22,6 +22,9 @@ class RetainedKV(Protocol):
     kv_committed_len: int
     kv_allocated_len: int
 
+    def set_row_len(self, end: int) -> None:
+        pass
+
 
 class RequestRows(Protocol):
     req_to_token: torch.Tensor

@@ -63,6 +63,9 @@ class SessionKV(RetainedKV, Protocol):
     def get_evicted_seqlen(self, sub_pool: str) -> int:
         pass
 
+    def truncate_committed(self, end: int) -> None:
+        pass
+
 
 class SessionTreeCache(SessionRows, Protocol):
     def session_records(self) -> Mapping[str, SessionKV]:
