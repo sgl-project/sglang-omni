@@ -49,7 +49,9 @@ const correctPrompt = correctionRequest + "\n\n" + DefaultCorrectionStyle + "\n\
 // exhaust the service's output limit on degenerate text. Services without
 // such a field see no change (applyThinking), and a service that rejects
 // the field gets the request retried without it (OpenAI.chat's relax).
-var correctionThinking = &llm.Thinking{Mode: llm.ThinkEffort, Effort: "low"}
+// It is a cap: a preset whose settings turn thinking off (DeepSeek's)
+// keeps it off rather than reasoning at low effort.
+var correctionThinking = &llm.Thinking{Mode: llm.ThinkEffort, Effort: "low", Cap: true}
 
 // CorrectTranscript has the language model correct a stored meeting's
 // lines in place: their times, speakers and order stay. A line the
