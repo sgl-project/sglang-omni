@@ -541,3 +541,32 @@ func TestTranscribeLeavesAnIdleRewriteCardOpen(t *testing.T) {
 		t.Fatalf("the Rewrite card after the transcription: open %v shown %v", a.box.open, a.box.shown)
 	}
 }
+
+// TestTranslateWithoutCardLeavesTheRewriteCard: with Translate's card
+// off, a translation spoken while a Rewrite card is open types into the
+// app in front; the Rewrite card stays open as it was (wall 177). It
+// used to close the card, as any session but Transcribe did.
+func TestTranslateWithoutCardLeavesTheRewriteCard(t *testing.T) {
+	set, keys, _ := fileSetup(t, "good morning", &fakeChat{text: "早上好。"})
+	a := newSessionApp(t, script(t), func(s *settings.Settings) {
+		set(s)
+		s.Features.Translate.ShowCard = false
+	}, keys)
+	a.boxIn(textEditApp)
+	if !a.box.open {
+		t.Fatal("no Rewrite card")
+	}
+	tap(a, "translate/0", textEditApp)
+	a.pump("recording", func() bool { return a.sess.Kind == store.KindTranslate && a.sess.State == session.Recording })
+	if !a.box.open || !a.box.shown {
+		t.Fatalf("the Rewrite card while translating: open %v shown %v", a.box.open, a.box.shown)
+	}
+	tap(a, "translate/0", textEditApp)
+	a.pump("the translation's end", func() bool { return a.sess.State.Ended() })
+	if p := a.pasted(); len(p) != 1 || p[0].Text != "早上好。" {
+		t.Fatalf("pasted %+v", p)
+	}
+	if !a.box.open || !a.box.shown {
+		t.Fatalf("the Rewrite card after the translation: open %v shown %v", a.box.open, a.box.shown)
+	}
+}
