@@ -65,9 +65,7 @@ func (a *app) openMeetings() {
 			return chat, err
 		},
 		LLMIsLocal: a.languageModelIsLocal,
-		MainLanguage: func() string {
-			return uitext.LangLabel(a.prefs.General.MainLanguage)
-		},
+		MainLanguage: a.meetingSummaryLanguage,
 		Context:         a.meetingTranscriptContext,
 		SystemCaptureOK: a.systemCaptureOK,
 		Warn: func(msg string) {
@@ -381,4 +379,12 @@ func (a *app) meetingDiscard() {
 func (a *app) meetingFailed(what, msg string, err error) {
 	a.toast(msg)
 	a.logs.Append(core.LogEntry{Time: time.Now(), Source: meetingLogSource, Level: core.SeverityWarning, Message: what + ": " + err.Error()})
+}
+
+// meetingSummaryLanguage names the language a meeting's summary and
+// follow-up answers are written in: the main language, which "Same as the
+// app" makes the app's. Left empty, the prompt asked for the transcript's
+// language and an English meeting got a Chinese summary (12-03).
+func (a *app) meetingSummaryLanguage() string {
+	return uitext.LangLabel(session.MainLanguage(a.prefs, i18n.Locale()))
 }

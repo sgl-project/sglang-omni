@@ -6,9 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
-	"unicode"
 
-	"github.com/sgl-project/sglang-omni/Voxt/internal/lang"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
 
@@ -38,7 +36,7 @@ func (m *Manager) GenerateMeetingSummary(ctx context.Context, meetingID string) 
 	}
 	record := TranscriptRecord(live, names)
 	tpl := m.cfg.Settings().Prompt
-	mainLang := m.mainLanguage(live)
+	mainLang := m.mainLanguage()
 	if activeID == meetingID {
 		m.mu.Lock()
 		m.state = StateFinishing
@@ -110,94 +108,16 @@ func segmentSourceToMeeting(src store.SegmentSource) Source {
 	return SourceMic
 }
 
-// transcriptLanguage stands in for an unset main language when the
-// transcript's language cannot be told from its text (#4011).
+// transcriptLanguage stands in for an unset main language, so a meeting
+// held in Chinese is not summarized in a fixed English (#4011).
 const transcriptLanguage = "the language most of the transcript is in"
 
-// mainLanguage is the language summaries and follow-up answers are written
-// in: the user's main language, else the meeting's spoken language, else
-// the one most of the transcript is in, named. Left to the model, an
-// English meeting with "Same as the app" got a Chinese summary (12-03):
-// the prompt's Chinese examples pulled it there.
-func (m *Manager) mainLanguage(segs []Segment) string {
+// mainLanguage is the language summaries and follow-up answers are written in.
+func (m *Manager) mainLanguage() string {
 	if m.cfg.MainLanguage != nil {
 		if v := strings.TrimSpace(m.cfg.MainLanguage()); v != "" {
 			return v
 		}
 	}
-	if m.cfg.Settings != nil {
-		if l, ok := lang.Lookup(m.cfg.Settings().Lang); ok {
-			return l.Name
-		}
-	}
-	if code := writtenLanguage(segs); code != "" {
-		if l, ok := lang.Lookup(code); ok {
-			return l.Name
-		}
-	}
 	return transcriptLanguage
-}
-
-// englishWords are common English words; Latin text without enough of
-// them may be French or Spanish, which writtenLanguage leaves unnamed.
-var englishWords = map[string]bool{
-	"the": true, "and": true, "to": true, "of": true, "a": true, "is": true, "it": true,
-	"that": true, "we": true, "you": true, "i": true, "in": true, "for": true, "this": true,
-	"on": true, "be": true, "so": true, "do": true, "have": true, "will": true, "are": true,
-}
-
-// writtenLanguage is the language most of segs is written in, "zh", "ja",
-// "ko" or "en", by script: one Han, kana or Hangul character counts as one
-// word. "" when no language has most of the text, or Latin text does not
-// read as English.
-func writtenLanguage(segs []Segment) string {
-	var han, kana, hangul, latin, english int
-	for _, seg := range segs {
-		word := false
-		var w strings.Builder
-		flush := func() {
-			if word {
-				latin++
-				if englishWords[strings.ToLower(w.String())] {
-					english++
-				}
-			}
-			word = false
-			w.Reset()
-		}
-		for _, r := range seg.Text {
-			switch {
-			case unicode.Is(unicode.Han, r):
-				flush()
-				han++
-			case unicode.In(r, unicode.Hiragana, unicode.Katakana):
-				flush()
-				kana++
-			case unicode.Is(unicode.Hangul, r):
-				flush()
-				hangul++
-			case unicode.IsLetter(r) || (word && r == '\''):
-				word = true
-				w.WriteRune(r)
-			default:
-				flush()
-			}
-		}
-		flush()
-	}
-	cjk := han + kana + hangul
-	total := cjk + latin
-	switch {
-	case total == 0:
-		return ""
-	case 2*cjk > total && 5*kana >= cjk:
-		return "ja"
-	case 2*cjk > total && 2*hangul > cjk:
-		return "ko"
-	case 2*cjk > total && 2*han > cjk:
-		return "zh"
-	case 2*latin > total && 10*english >= latin:
-		return "en"
-	}
-	return ""
 }
