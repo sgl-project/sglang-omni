@@ -27,6 +27,8 @@ class SophonDuplexOptions(BaseModel):
     # Evidence = decay * evidence + P(take the turn) at every unit while idle; the model speaks once it reaches bound.
     evidence_decay: float = Field(default=0.5, ge=0, lt=1)
     evidence_bound: float = Field(default=1.0, gt=0)
+    # While idle the model judges only within listen_s of the user's voice: silence and noise alone never make it speak.
+    listen_s: float = Field(default=3.0, gt=0)
     # What stops a reply that is playing: "model" asks the action question every unit while speaking; "energy" is the onset of the user's voice.
     barge_in: Literal["model", "energy"] = "model"
     stop_decay: float = Field(default=0.5, ge=0, lt=1)
@@ -35,7 +37,8 @@ class SophonDuplexOptions(BaseModel):
     # Audio the history keeps, the user's and the replies', so a reply's prompt fits the thinker's context
     history_seconds: float = Field(default=60.0, ge=0)
     assistant_audio: bool = True
-    max_sessions: int = Field(default=8, ge=1)
+    # Every session asks the thinker at each 200 ms unit while the user talks; three kept up in real time on a shared H100, eight did not.
+    max_sessions: int = Field(default=3, ge=1)
 
 
 @dataclass(kw_only=True)

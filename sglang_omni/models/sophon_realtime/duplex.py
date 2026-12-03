@@ -66,6 +66,8 @@ MIN_WINDOW_SECONDS = 0.4
 # Speech this soon after a reply was asked for continues the user's utterance: the reply is dropped
 MERGE_WINDOW_MS = 2000.0
 FRAME_MS = FRAME_SAMPLES * 1000 / INPUT_SAMPLE_RATE_HZ
+# While a reply plays, the model judges only units within this long of the user's voice
+SPEAKING_LISTEN_MS = 1000.0
 
 
 class SophonDuplexAdapter(InteractionAdapter):
@@ -92,6 +94,9 @@ class SophonDuplexAdapter(InteractionAdapter):
         self.voiced_ms = 0.0
         self.is_quiet_seen = False
         self.is_last_voiced = False
+        # Input time of the last voiced frame, and whether the user spoke since the last reply started
+        self.last_voice_ms = -1e9
+        self.is_voice_heard = False
         self.input_ms = 0.0
         self.history: list[Exchange] = []
         self.link = ReplyLink()
@@ -152,6 +157,10 @@ class SophonDuplexAdapter(InteractionAdapter):
         """While a reply plays: the model judges, on what the user's side sent since the reply started, whether to stop and listen."""
         if self.options.barge_in == "energy":
             return self.heard_onset(samples)
+        elif not self.note_voice(samples, idle=False, within_ms=SPEAKING_LISTEN_MS):
+            # No voice over the reply: nothing to judge, the evidence decays.
+            self.stop_evidence.update(0.0)
+            return False
         else:
             window = self.listened[-int(self.options.window_s * INPUT_SAMPLE_RATE_HZ) :]
             if window.size < MIN_WINDOW_SECONDS * INPUT_SAMPLE_RATE_HZ:
@@ -181,12 +190,31 @@ class SophonDuplexAdapter(InteractionAdapter):
                 pass
         return False
 
+    def note_voice(self, samples: np.ndarray, idle: bool, within_ms: float) -> bool:
+        """Note the voiced frames of a unit; whether the user's side had voice within the last within_ms."""
+        for start in range(0, samples.size - FRAME_SAMPLES + 1, FRAME_SAMPLES):
+            voiced, _ = self.vad.is_voiced(
+                samples[start : start + FRAME_SAMPLES], idle=idle
+            )
+            if voiced:
+                end_ms = (start + FRAME_SAMPLES - samples.size) * 1000 / INPUT_SAMPLE_RATE_HZ
+                self.last_voice_ms = self.input_ms + end_ms
+            else:
+                pass
+        return self.input_ms - self.last_voice_ms <= within_ms
+
     def track_noise(self, samples: np.ndarray) -> None:
-        """The energy VAD learns the noise floor while no reply plays."""
+        """The energy VAD learns the noise floor while no reply plays, and notes the user's voice."""
         for start in range(0, samples.size - FRAME_SAMPLES + 1, FRAME_SAMPLES):
             self.is_last_voiced, _ = self.vad.is_voiced(
                 samples[start : start + FRAME_SAMPLES], idle=True
             )
+            if self.is_last_voiced:
+                end_ms = (start + FRAME_SAMPLES - samples.size) * 1000 / INPUT_SAMPLE_RATE_HZ
+                self.last_voice_ms = self.input_ms + end_ms
+                self.is_voice_heard = True
+            else:
+                pass
         self.voiced_ms = 0.0
 
     async def judge(self) -> None:
@@ -197,6 +225,15 @@ class SophonDuplexAdapter(InteractionAdapter):
                 -int(PRE_ROLL_SECONDS * INPUT_SAMPLE_RATE_HZ) :
             ]
             self.end_reply()
+        else:
+            pass
+        if (
+            not self.is_voice_heard
+            or self.input_ms - self.last_voice_ms > self.options.listen_s * 1000
+        ):
+            # Silence and noise alone never make the model speak, and cost no question.
+            self.evidence.reset()
+            return
         else:
             pass
         window = self.listened[-int(self.options.window_s * INPUT_SAMPLE_RATE_HZ) :]
@@ -211,6 +248,7 @@ class SophonDuplexAdapter(InteractionAdapter):
     async def start_reply(self) -> None:
         assert self.emit is not None
         self.turns += 1
+        self.is_voice_heard = False
         self.evidence.reset()
         self.stop_evidence.reset()
         user, self.listened = self.listened, np.zeros(0, np.float32)
@@ -330,6 +368,8 @@ class SophonDuplexAdapter(InteractionAdapter):
         reply = self.reply
         assert reply is not None
         task, self.reply_task = self.reply_task, None
+        # Speech that stops a reply opens the user's next utterance.
+        self.is_voice_heard = self.is_voice_heard or reason == "turn_detected"
         if task is not None and not task.done():
             task.cancel()
             await self.backend.abort(self.request_id)

@@ -141,7 +141,7 @@ def test_the_model_decides_when_to_speak() -> None:
         asked = len(backend.asked_seconds)
         await session.feed(1.6, voiced=False)
         assert len(backend.asked_seconds) == asked
-        await session.feed(0.6, voiced=False)
+        await session.feed(0.6, voiced=True)
         assert len(backend.asked_seconds) > asked
         assert session.adapter.history[-1].text == REPLY_TEXT
         assert session.adapter.history[-1].audio is not None
@@ -152,9 +152,12 @@ def test_the_model_decides_when_to_speak() -> None:
 def test_speech_over_a_reply_stops_it_and_keeps_what_was_played() -> None:
     async def scenario() -> None:
         hold = asyncio.Event()
-        backend = FakeBackend([FINISHED] * 3, hold=hold, hold_at=15, reply_seconds=6.0)
+        backend = FakeBackend(
+            [WAITING] + [FINISHED] * 3, hold=hold, hold_at=15, reply_seconds=6.0
+        )
         session = Session(backend, language="en", barge_in="energy")
         await session.open()
+        await session.feed(0.2, voiced=True)
         await session.feed(0.6, voiced=False)
         assert len(session.of(ResponseStarted)) == 1
         # Past the merge window, the user talks over the reply.
@@ -176,9 +179,12 @@ def test_speech_over_a_reply_stops_it_and_keeps_what_was_played() -> None:
 def test_the_model_stops_the_reply_when_the_user_talks_over_it() -> None:
     async def scenario() -> None:
         hold = asyncio.Event()
-        backend = FakeBackend([FINISHED] * 3, hold=hold, hold_at=15, reply_seconds=6.0)
+        backend = FakeBackend(
+            [WAITING] + [FINISHED] * 3, hold=hold, hold_at=15, reply_seconds=6.0
+        )
         session = Session(backend, language="en")
         await session.open()
+        await session.feed(0.2, voiced=True)
         await session.feed(0.6, voiced=False)
         # Voice over the reply that the model judges a back-channel or noise does not stop it.
         await session.feed(2.0, voiced=True)
@@ -225,15 +231,17 @@ def test_speech_right_after_a_reply_starts_merges_the_utterances() -> None:
 def test_client_cancel_and_truncate() -> None:
     async def scenario() -> None:
         hold = asyncio.Event()
-        backend = FakeBackend([FINISHED] * 3, hold=hold)
+        backend = FakeBackend([WAITING] + [FINISHED] * 3, hold=hold)
         session = Session(backend, language="en")
         await session.open()
+        await session.feed(0.2, voiced=True)
         await session.feed(0.6, voiced=False)
         await session.adapter.cancel()
         assert session.of(ResponseFinished)[-1].reason == "client_cancelled"
 
         backend.hold = None
-        backend.answers.extend([FINISHED] * 3)
+        backend.answers.extend([WAITING] + [FINISHED] * 3)
+        await session.feed(0.2, voiced=True)
         await session.feed(0.6, voiced=False)
         await session.feed(2.4, voiced=False)
         finished = session.of(ResponseFinished)[-1]
@@ -249,12 +257,13 @@ def test_client_cancel_and_truncate() -> None:
 
 def test_session_instructions_and_sampling() -> None:
     async def scenario() -> None:
-        backend = FakeBackend([FINISHED] * 3)
+        backend = FakeBackend([WAITING] + [FINISHED] * 3)
         session = Session(backend, language="zh")
         await session.open(
             instructions="Be brief.",
             sglang={"sampling": {"temperature": 0.3}, "voice": "brand"},
         )
+        await session.feed(0.2, voiced=True)
         await session.feed(0.6, voiced=False)
         request = backend.requests[0]
         assert request.messages[0] == {"role": "system", "content": "Be brief."}
@@ -275,16 +284,36 @@ def test_a_failed_reply_ends_its_response_and_the_session_listens_on() -> None:
             yield ReplyPiece()
 
     async def scenario() -> None:
-        backend = FailingBackend([FINISHED] * 3)
+        backend = FailingBackend([WAITING] + [FINISHED] * 3)
         session = Session(backend, language="en")
         await session.open()
+        await session.feed(0.2, voiced=True)
         await session.feed(0.6, voiced=False)
-        await session.feed(0.4, voiced=False)
+        await session.feed(0.4, voiced=True)
         finished = session.of(ResponseFinished)
         assert [(event.status, event.reason) for event in finished] == [
             ("failed", "error")
         ]
         assert session.adapter.reply is None
-        assert len(backend.asked_seconds) == 5
+        assert len(backend.asked_seconds) == 6
+
+    asyncio.run(scenario())
+
+
+def test_silence_and_noise_alone_never_make_the_model_speak() -> None:
+    async def scenario() -> None:
+        backend = FakeBackend([FINISHED] * 40)
+        session = Session(backend, language="en", listen_s=1.0)
+        await session.open()
+        # No voice yet: the model is not asked.
+        await session.feed(2.0, voiced=False)
+        assert backend.asked_seconds == []
+        assert session.of(ResponseStarted) == []
+        # Once the user has spoken, the model judges until listen_s after the voice.
+        backend.answers = deque([WAITING] * 40)
+        await session.feed(0.4, voiced=True)
+        await session.feed(2.0, voiced=False)
+        assert len(backend.asked_seconds) == 7
+        assert session.of(ResponseStarted) == []
 
     asyncio.run(scenario())
