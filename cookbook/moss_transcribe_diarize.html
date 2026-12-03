@@ -1102,51 +1102,39 @@ ready without it.</p>
 <section id="benchmarking">
 <h2>Benchmarking<a class="headerlink" href="#benchmarking" title="Link to this heading">#</a></h2>
 <p>Thanks to the Moss team for providing the benchmark datasets, we prepare movies800times, aishell4_long, and googletime as benchmark datasets for multi-speaker ASR. movies800times is a short-sequence dataset with 800 dialog clips, aishell4_long with googletime are long-sequence dataset of long-form meeting audio, and English podcasts. These datasets are right now under private license, and you can contact the Moss team for access.</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="c1"># Short-sequence ASR / diarization</span>
-python<span class="w"> </span>-m<span class="w"> </span>benchmarks.eval.benchmark_asr_transcribe_diarize<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--dataset<span class="w"> </span>movies800times<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--concurrency<span class="w"> </span><span class="m">16</span><span class="w"> </span><span class="se">\</span>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="c1"># Start the server once; the benchmarks below run against it.</span>
+sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>OpenMOSS-Team/MOSS-Transcribe-Diarize<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--asr.engine.max_running_requests<span class="w"> </span><span class="m">16</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--asr.engine.cuda_graph_max_bs<span class="w"> </span><span class="m">16</span><span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--mem-fraction-static<span class="w"> </span><span class="m">0</span>.80<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--mem-fraction-static<span class="w"> </span><span class="m">0</span>.80
+
+<span class="c1"># Short-sequence ASR / diarization</span>
+python<span class="w"> </span>-m<span class="w"> </span>benchmarks<span class="w"> </span>run<span class="w"> </span>asr/movies800times<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--concurrency<span class="w"> </span><span class="m">16</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--output-dir<span class="w"> </span>results/moss_transcribe_diarize_movies800times
 
 <span class="c1"># note (Xinyu): Add one dedicated request-event profiling pass after the measured</span>
 <span class="c1"># evaluation. This pass is excluded from reported accuracy and speed metrics.</span>
-python<span class="w"> </span>-m<span class="w"> </span>benchmarks.eval.benchmark_asr_transcribe_diarize<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--dataset<span class="w"> </span>movies800times<span class="w"> </span><span class="se">\</span>
+python<span class="w"> </span>-m<span class="w"> </span>benchmarks<span class="w"> </span>run<span class="w"> </span>asr/movies800times<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--concurrency<span class="w"> </span><span class="m">16</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--profile-events<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--profile-event-dir<span class="w"> </span>/tmp/moss_td_bench_profile<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--profile-dir<span class="w"> </span>/tmp/moss_td_bench_profile<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--output-dir<span class="w"> </span>results/moss_transcribe_diarize_movies800times_profile
 
-<span class="c1"># Long-sequence ASR / diarization</span>
-python<span class="w"> </span>-m<span class="w"> </span>benchmarks.eval.benchmark_asr_transcribe_diarize<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--dataset<span class="w"> </span>aishell4_long<span class="w"> </span><span class="se">\</span>
+<span class="c1"># Long-sequence ASR / diarization (sends a 65536 token budget, with an 1800 s timeout)</span>
+python<span class="w"> </span>-m<span class="w"> </span>benchmarks<span class="w"> </span>run<span class="w"> </span>asr/aishell4-long<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--concurrency<span class="w"> </span><span class="m">16</span><span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--asr.engine.max_running_requests<span class="w"> </span><span class="m">16</span><span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--asr.engine.cuda_graph_max_bs<span class="w"> </span><span class="m">16</span><span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--mem-fraction-static<span class="w"> </span><span class="m">0</span>.80<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--max-new-tokens<span class="w"> </span><span class="m">65536</span><span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--request-timeout-s<span class="w"> </span><span class="m">1800</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--output-dir<span class="w"> </span>results/moss_transcribe_diarize_aishell4_long
 
-<span class="c1"># Long-sequence English podcast ASR / diarization</span>
-python<span class="w"> </span>-m<span class="w"> </span>benchmarks.eval.benchmark_asr_transcribe_diarize<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--dataset<span class="w"> </span>googletime<span class="w"> </span><span class="se">\</span>
+<span class="c1"># Long-sequence English podcast ASR / diarization (same budget and timeout)</span>
+python<span class="w"> </span>-m<span class="w"> </span>benchmarks<span class="w"> </span>run<span class="w"> </span>asr/googletime<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--concurrency<span class="w"> </span><span class="m">16</span><span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--asr.engine.max_running_requests<span class="w"> </span><span class="m">16</span><span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--asr.engine.cuda_graph_max_bs<span class="w"> </span><span class="m">16</span><span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--mem-fraction-static<span class="w"> </span><span class="m">0</span>.80<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--max-new-tokens<span class="w"> </span><span class="m">65536</span><span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--request-timeout-s<span class="w"> </span><span class="m">1800</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--output-dir<span class="w"> </span>results/moss_transcribe_diarize_googletime
 </pre></div>
 </div>
 <p><code class="docutils literal notranslate"><span class="pre">--profile-events</span></code> starts request-level event recording through the serve
 profiler endpoints, runs one extra pass, and adds its <code class="docutils literal notranslate"><span class="pre">stage_breakdown</span></code>,
-<code class="docutils literal notranslate"><span class="pre">hop_breakdown</span></code>, and speed metrics under <code class="docutils literal notranslate"><span class="pre">profile</span></code> in both
-<code class="docutils literal notranslate"><span class="pre">transcribe_diarize_results.json</span></code> and <code class="docutils literal notranslate"><span class="pre">transcribe_diarize_speed_results.json</span></code>.
+<code class="docutils literal notranslate"><span class="pre">hop_breakdown</span></code>, and speed metrics under the load’s <code class="docutils literal notranslate"><span class="pre">profile</span></code> in <code class="docutils literal notranslate"><span class="pre">results.json</span></code>.
 The event directory is a server-side path, so report generation requires the
 benchmark process to see the same filesystem. For router or DP deployments,
 pass every worker serve URL with a comma-separated <code class="docutils literal notranslate"><span class="pre">--profile-urls</span></code> value.</p>
@@ -1252,7 +1240,7 @@ pass every worker serve URL with a comma-separated <code class="docutils literal
 <li><p><strong>RTF mean</strong> — Average ratio of processing time to input audio duration per request. <code class="docutils literal notranslate"><span class="pre">&lt;1</span></code> is faster than real time.</p></li>
 <li><p><strong>audio_s/s</strong> — Total seconds of input audio processed divided by total benchmark wall-clock time.</p></li>
 </ul>
-<p>To reproduce the results, follow the commands above or the entry point in <a class="reference external" href="https://github.com/sgl-project/sglang-omni/blob/main/benchmarks/eval/benchmark_asr_transcribe_diarize.py"><code class="docutils literal notranslate"><span class="pre">benchmark_asr_transcribe_diarize.py</span></code></a>.</p>
+<p>To reproduce the results, follow the commands above. <code class="docutils literal notranslate"><span class="pre">python</span> <span class="pre">-m</span> <span class="pre">benchmarks</span> <span class="pre">list</span> <span class="pre">-v</span></code> shows each benchmark’s dataset and defaults.</p>
 </section>
 </section>
 <section id="acknowledgments">
