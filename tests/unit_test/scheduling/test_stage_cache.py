@@ -2,14 +2,22 @@
 
 from __future__ import annotations
 
+import gc
 import sys
 import threading
+import weakref
 from types import FrameType
+from unittest.mock import Mock
 
 import pytest
 import torch
 
-from sglang_omni.scheduling.stage_cache import StageOutputCache, value_size_bytes
+from sglang_omni.scheduling.stage_cache import (
+    StageCacheRegistry,
+    StageOutputCache,
+    stage_cache_scope,
+    value_size_bytes,
+)
 
 
 def fixed_size(_value: object) -> int:
@@ -29,6 +37,24 @@ def test_stage_output_cache_evicts_on_byte_buffer_size() -> None:
     cache.put("b", {"payload": b"y" * 800})
     assert cache.get("a") is None
     assert cache.get("b") is not None
+
+
+def test_stage_cache_flush_clears_live_caches_without_keeping_dead_caches() -> None:
+    registry = StageCacheRegistry()
+    with stage_cache_scope(registry):
+        cache = StageOutputCache()
+        unused_cache = StageOutputCache()
+    unused_cache_ref = weakref.ref(unused_cache)
+    del unused_cache
+    gc.collect()
+    assert unused_cache_ref() is None
+
+    cache.put("key", b"output")
+    cache.clear = Mock(wraps=cache.clear)
+    assert registry.clear() == []
+    cache.clear.assert_called_once_with()
+    assert cache.get("key") is None
+    assert cache.current_bytes == 0
 
 
 @pytest.mark.parametrize("capacity", ["max_size", "max_bytes"])

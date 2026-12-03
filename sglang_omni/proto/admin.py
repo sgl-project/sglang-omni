@@ -5,8 +5,10 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import TypedDict
 
+from typing_extensions import TypedDict
+
+ADMIN_FLUSH_CACHE = "flush_cache"
 ADMIN_MODEL_INFO = "model_info"
 ADMIN_PAUSE_GENERATION = "pause_generation"
 ADMIN_CONTINUE_GENERATION = "continue_generation"
@@ -36,6 +38,10 @@ class AdminResponse(TypedDict):
     success: bool
     message: str
     results: list[SerializedAdminResult]
+
+
+class AdminErrorResponse(TypedDict):
+    detail: AdminResponse
 
 
 @dataclass

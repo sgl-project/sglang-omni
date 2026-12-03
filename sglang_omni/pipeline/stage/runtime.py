@@ -69,6 +69,7 @@ from sglang_omni.proto import (
     StreamMessage,
     SubmitMessage,
 )
+from sglang_omni.proto.admin import ADMIN_FLUSH_CACHE
 from sglang_omni.proto.messages import StreamChunkBatchMessage
 from sglang_omni.proto.request import RoutedPayloads
 from sglang_omni.proto.session import SessionOperation, find_session_operation
@@ -78,6 +79,11 @@ from sglang_omni.scheduling.message import (
     OutgoingMessage,
     ResultOwningScheduler,
     StageScheduler,
+)
+from sglang_omni.scheduling.stage_cache import (
+    PROCESS_STAGE_CACHES,
+    StageCacheRegistry,
+    stage_cache_scope,
 )
 from sglang_omni.serve.stage_routes import StageHttpServer, StageRoutesError
 from sglang_omni.utils.process import name_native_thread
@@ -191,6 +197,8 @@ class Stage:
         process_failure_callback: ProcessFailureCallback | None = None,
         torch_profiler_owner: bool = False,
         torch_profiler_process_has_owner: bool = False,
+        stage_caches: StageCacheRegistry | None = None,
+        process_cache_owner: str | None = None,
     ) -> None:
         self.process_failure_callback: ProcessFailureCallback | None = (
             process_failure_callback
@@ -206,6 +214,8 @@ class Stage:
         self.control_plane = control_plane
         self.input_handler = input_handler or DirectInput()
         self.scheduler = scheduler
+        self.stage_caches: StageCacheRegistry = stage_caches or StageCacheRegistry()
+        self.process_cache_owner: str = process_cache_owner or name
         # Resolved once, so stages whose scheduler owns nothing route as before.
         self.result_owner = (
             scheduler if isinstance(scheduler, ResultOwningScheduler) else None
@@ -385,8 +395,12 @@ class Stage:
                     else:
                         pass
 
+            def run_scheduler_with_cache_scope() -> None:
+                with stage_cache_scope(self.stage_caches):
+                    _run_scheduler()
+
             self.scheduler_thread = threading.Thread(
-                target=_run_scheduler,
+                target=run_scheduler_with_cache_scope,
                 name=f"scheduler-{self.name}",
                 daemon=True,
             )
@@ -1427,23 +1441,25 @@ class Stage:
         try:
             handler = getattr(self.scheduler, "admin", None)
             if handler is None:
-                return self.admin_result(
+                result = self.admin_result(
                     operation,
                     success=True,
                     message="stage does not support admin operations",
                     data={"skipped": True, "unsupported": True},
                 )
             else:
-                pass
-            action = operation.action
-            payload = dict(operation.payload)
-            loop = asyncio.get_running_loop()
-            outcome = await loop.run_in_executor(None, lambda: handler(action, payload))
-            if inspect.isawaitable(outcome):
-                outcome = await outcome
+                outcome = await asyncio.get_running_loop().run_in_executor(
+                    None, handler, operation.action, dict(operation.payload)
+                )
+                if inspect.isawaitable(outcome):
+                    outcome = await outcome
+                else:
+                    pass
+                result = self.admin_result_from_outcome(operation, outcome)
+            if operation.action == ADMIN_FLUSH_CACHE:
+                return await asyncio.to_thread(self.flush_stage_caches, result)
             else:
-                pass
-            return self.admin_result_from_outcome(operation, outcome)
+                return result
         except Exception as exc:
             logger.exception(
                 "Stage %s admin operation failed: action=%s",
@@ -1456,6 +1472,36 @@ class Stage:
                 message=str(exc),
                 error=str(exc),
             )
+
+    def flush_stage_caches(self, result: AdminResult) -> AdminResult:
+        """Clear stage caches and let one stage clear process-wide caches."""
+        if result.data.pop("unsupported", False):
+            result.data.pop("skipped", None)
+            result.data["prefix_cache"] = "not_applicable"
+            result.message = "ok"
+        else:
+            result.data.setdefault("prefix_cache", "failed")
+
+        busy_stage_caches = self.stage_caches.clear()
+        result.data["busy_stage_caches"] = busy_stage_caches
+        result.data["process_cache_owner"] = self.process_cache_owner
+        busy_process_caches: list[str] = []
+        if self.name == self.process_cache_owner:
+            busy_process_caches = PROCESS_STAGE_CACHES.clear()
+            result.data["busy_process_caches"] = busy_process_caches
+        else:
+            pass
+        busy_caches = busy_stage_caches + busy_process_caches
+        if busy_caches:
+            cache_error = f"cached values still in use: {', '.join(busy_caches)}"
+            result.error = (
+                f"{result.error}; {cache_error}" if result.error else cache_error
+            )
+            result.message = result.error
+            result.success = False
+        else:
+            pass
+        return result
 
     def admin_result_from_outcome(
         self, operation: AdminOperation, outcome: object

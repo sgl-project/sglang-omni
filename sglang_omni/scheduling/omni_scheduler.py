@@ -98,6 +98,7 @@ from sglang_omni.profiler.event_recorder import get_active_stage as _get_active_
 from sglang_omni.proto.admin import (
     ADMIN_CONTINUE_GENERATION,
     ADMIN_DESTROY_WEIGHTS_UPDATE_GROUP,
+    ADMIN_FLUSH_CACHE,
     ADMIN_INIT_WEIGHTS_UPDATE_GROUP,
     ADMIN_MODEL_INFO,
     ADMIN_PAUSE_GENERATION,
@@ -4151,7 +4152,19 @@ class OmniScheduler(Generic[RequestDataT]):
         self, action: str, payload: dict[str, object] | None = None
     ) -> AdminActionResult:
         payload = dict(payload or {})
-        if self.should_enqueue_admin():
+        if action == ADMIN_FLUSH_CACHE:
+            scheduler_thread_id = self.scheduler_thread_id
+            if not self.running or scheduler_thread_id is None:
+                return {
+                    "success": False,
+                    "message": "scheduler thread is not running",
+                    "error": "scheduler thread is not running",
+                }
+            elif threading.get_ident() != scheduler_thread_id:
+                return self.enqueue_admin(action, payload)
+            else:
+                pass
+        elif self.should_enqueue_admin():
             return self.enqueue_admin(action, payload)
         else:
             pass
@@ -4314,6 +4327,26 @@ class OmniScheduler(Generic[RequestDataT]):
         payload = dict(payload or {})
         if action in (ADMIN_TORCH_PROFILER_START, ADMIN_TORCH_PROFILER_STOP):
             return self.run_torch_profiler_admin(action, payload)
+        elif action == ADMIN_FLUSH_CACHE:
+            if (
+                self.active_request_ids()
+                or self.async_pending is not None
+                or self.previous_pending_decode is not None
+                or not self.flush_cache(empty_cache=False)
+            ):
+                message = "prefix cache busy with active requests or retained sessions"
+                return {
+                    "success": False,
+                    "message": message,
+                    "error": message,
+                    "data": {"prefix_cache": "busy"},
+                }
+            else:
+                return {
+                    "success": True,
+                    "message": "ok",
+                    "data": {"prefix_cache": "flushed"},
+                }
         elif action == ADMIN_MODEL_INFO:
             return self.admin_model_info()
         else:

@@ -9,9 +9,11 @@ import threading
 import time
 from collections import deque
 from types import SimpleNamespace
+from typing import Literal
 from unittest import mock
 
 import pytest
+from sglang.srt.runtime_context import get_context
 
 from sglang_omni.pipeline.control_plane import deserialize_message, serialize_message
 from sglang_omni.pipeline.coordinator import Coordinator
@@ -27,7 +29,13 @@ from sglang_omni.proto import (
     ProfilerStopMessage,
     parse_message,
 )
+from sglang_omni.proto.admin import ADMIN_FLUSH_CACHE
 from sglang_omni.scheduling import omni_scheduler as scheduler_module
+from sglang_omni.scheduling.stage_cache import (
+    StageCacheRegistry,
+    StageOutputCache,
+    stage_cache_scope,
+)
 from tests.unit_test.fixtures.pipeline_fakes import (
     FakeRelay,
     FakeScheduler,
@@ -404,24 +412,20 @@ def test_tensor_update_failure_keeps_engine_paused(failure_mode: str) -> None:
     assert scheduler.prompt_cache_epoch == 0
 
 
-def test_omni_scheduler_flush_cache_has_upstream_idle_compat_fields() -> None:
-    from sglang.srt.runtime_context import get_context
-
-    from sglang_omni.scheduling.omni_scheduler import OmniScheduler
-
+def build_idle_cache_scheduler(
+    reset_calls: list[str],
+) -> scheduler_module.OmniScheduler:
     class EmptyBatch:
         reqs: list = []
 
         def is_empty(self) -> bool:
             return True
 
-    reset_calls: list[str] = []
-    scheduler = object.__new__(OmniScheduler)
+    scheduler = object.__new__(scheduler_module.OmniScheduler)
     scheduler.device = "cuda"
     scheduler.session_adapter = None
     scheduler.tree_cache = SimpleNamespace(reset=lambda: reset_calls.append("tree"))
-    OmniScheduler.init_upstream_compat_flags(
-        scheduler,
+    scheduler.init_upstream_compat_flags(
         SimpleNamespace(
             enable_hisparse=False,
             enable_priority_scheduling=False,
@@ -454,9 +458,14 @@ def test_omni_scheduler_flush_cache_has_upstream_idle_compat_fields() -> None:
         is_stats_logging_rank=False,
     )
     scheduler.draft_worker = None
+    return scheduler
 
+
+def test_omni_scheduler_flush_cache_has_upstream_idle_compat_fields() -> None:
+    reset_calls: list[str] = []
+    scheduler = build_idle_cache_scheduler(reset_calls)
     with get_context().override_server_args():
-        assert OmniScheduler.flush_cache_after_update(scheduler) is True
+        assert scheduler.flush_cache_after_update() is True
     assert scheduler.device_module is not None
     assert reset_calls == [
         "tree",
@@ -670,6 +679,116 @@ def test_stage_admin_dispatches_to_scheduler() -> None:
         assert isinstance(result_msg, AdminResultMessage)
         assert result_msg.result.success is True
         assert result_msg.result.data["action"] == "pause_generation"
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("active_work", ["none", "request", "session"])
+def test_flush_cache_reports_colocated_stages_and_preserves_active_ar_work(
+    active_work: Literal["none", "request", "session"], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An AR refusal preserves its pools while every stage reports its own outcome."""
+
+    async def run() -> None:
+        coordinator = Coordinator(
+            "inproc://complete",
+            "inproc://abort",
+            entry_stage="encoder",
+        )
+        control_plane = RecordingCoordinatorControlPlane()
+        coordinator.control_plane = control_plane
+        coordinator.running = True
+
+        process_caches = StageCacheRegistry()
+        monkeypatch.setattr(runtime_mod, "PROCESS_STAGE_CACHES", process_caches)
+        with stage_cache_scope(process_caches):
+            shared_cache = StageOutputCache()
+        shared_cache.put("key", b"shared output")
+        shared_cache.clear = mock.Mock(wraps=shared_cache.clear)
+
+        reset_calls: list[str] = []
+        ar_scheduler = build_idle_cache_scheduler(reset_calls)
+        ar_scheduler.running = True
+        ar_scheduler.scheduler_thread_id = threading.get_ident()
+        ar_scheduler.tp_size = 1
+        ar_scheduler.admin_queue = queue.Queue()
+        ar_scheduler.request_admission_lock = threading.Lock()
+        ar_scheduler.pending_request_builds = {}
+        ar_scheduler.pending_request_admissions = {}
+        ar_scheduler.backlogged_request_build_payloads = []
+        ar_scheduler.deferred_request_payloads = {}
+        ar_scheduler.async_pending = None
+        ar_scheduler.result_queue = deque()
+        if active_work == "request":
+            ar_scheduler._engine_paused = True  # noqa: leading-underscore  # SGLang
+            ar_scheduler.waiting_queue = [
+                SimpleNamespace(rid="queued", kv=SimpleNamespace(holds_kv=False))
+            ]
+        elif active_work == "session":
+            ar_scheduler.session_bridge = SimpleNamespace(sessions={"retained": None})
+        else:
+            pass
+
+        stages: dict[str, Stage] = {}
+        stage_output_caches: list[StageOutputCache] = []
+        for stage_name in ("encoder", "thinker"):
+            registry = StageCacheRegistry()
+            with stage_cache_scope(registry):
+                cache = StageOutputCache()
+            cache.put("key", b"stage output")
+            stage_output_caches.append(cache)
+            coordinator.register_stage(stage_name, f"inproc://{stage_name}")
+            stages[stage_name] = Stage(
+                name=stage_name,
+                role="single",
+                get_next=lambda request_id, output: None,
+                gpu_id=None,
+                endpoints={},
+                control_plane=RecordingStageControlPlane(),
+                relay=FakeRelay(),
+                scheduler=ar_scheduler if stage_name == "thinker" else FakeScheduler(),
+                stage_caches=registry,
+                process_cache_owner="encoder",
+            )
+
+        operation = asyncio.create_task(coordinator.admin(ADMIN_FLUSH_CACHE))
+        await asyncio.sleep(0)
+        assert {name for name, _, _ in control_plane.submitted} == stages.keys()
+        stage_tasks = [
+            asyncio.create_task(stages[name].handle_message(message))
+            for name, _, message in control_plane.submitted
+        ]
+
+        async def run_scheduler_actions() -> None:
+            while ar_scheduler.admin_queue.empty():
+                await asyncio.sleep(0)
+            with get_context().override_server_args():
+                ar_scheduler.process_admin_requests()
+
+        await asyncio.wait_for(run_scheduler_actions(), timeout=5)
+        await asyncio.gather(*stage_tasks)
+        for stage in stages.values():
+            (stage_reply,) = stage.control_plane.completions
+            coordinator.handle_admin_result(stage_reply.result)
+        response = await operation
+
+        stage_results = {result["stage"]: result for result in response["results"]}
+        assert stage_results.keys() == stages.keys()
+        thinker = stage_results["thinker"]
+        assert response["success"] is thinker["success"] is (active_work == "none")
+        assert thinker["data"]["prefix_cache"] == (
+            "flushed" if active_work == "none" else "busy"
+        )
+        assert bool(reset_calls) is (active_work == "none")
+        assert stage_results["encoder"]["success"] is True
+        assert stage_results["encoder"]["data"]["prefix_cache"] == "not_applicable"
+        assert all(cache.get("key") is None for cache in stage_output_caches)
+        assert all(
+            result["data"]["process_cache_owner"] == "encoder"
+            for result in stage_results.values()
+        )
+        assert shared_cache.get("key") is None
+        shared_cache.clear.assert_called_once_with()
 
     asyncio.run(run())
 

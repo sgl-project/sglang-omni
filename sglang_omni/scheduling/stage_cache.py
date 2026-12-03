@@ -5,13 +5,61 @@ import logging
 import threading
 from collections import OrderedDict
 from collections.abc import Callable
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import Generic
+from typing import Generator, Generic, Protocol
+from weakref import WeakSet
 
 import torch
 from typing_extensions import TypeVar
 
 logger = logging.getLogger(__name__)
+
+
+class FlushableStageCache(Protocol):
+    def clear(self) -> bool | None:
+        """Drop cached values, returning False if active work owns them."""
+
+
+class StageCacheRegistry:
+    """Track caches without extending their lifetime."""
+
+    def __init__(self) -> None:
+        self.caches: WeakSet[FlushableStageCache] = WeakSet()
+        self.lock: threading.Lock = threading.Lock()
+
+    def register(self, cache: FlushableStageCache) -> None:
+        with self.lock:
+            self.caches.add(cache)
+
+    def clear(self) -> list[str]:
+        """Clear live caches and return the names of any that refused."""
+        with self.lock:
+            caches = list(self.caches)
+        return sorted(
+            type(cache).__name__ for cache in caches if cache.clear() is False
+        )
+
+
+PROCESS_STAGE_CACHES = StageCacheRegistry()
+STAGE_CACHE_REGISTRY: ContextVar[StageCacheRegistry] = ContextVar(
+    "stage_cache_registry", default=PROCESS_STAGE_CACHES
+)
+
+
+@contextmanager
+def stage_cache_scope(registry: StageCacheRegistry) -> Generator[None, None, None]:
+    """Associate cache construction with the stage that owns this scope."""
+    token = STAGE_CACHE_REGISTRY.set(registry)
+    try:
+        yield
+    finally:
+        STAGE_CACHE_REGISTRY.reset(token)
+
+
+def register_stage_cache(cache: FlushableStageCache) -> None:
+    STAGE_CACHE_REGISTRY.get().register(cache)
 
 
 @dataclass
@@ -138,6 +186,7 @@ class StageOutputCache(Generic[CacheInput]):
         self.eviction_count = 0
         self.size_fn = size_fn or value_size_bytes
         self.lock = threading.Lock()
+        register_stage_cache(self)
 
     def get(self, key: str | None) -> object | None:
         if key is None:

@@ -36,6 +36,7 @@ from sglang_omni.config.topology import (
 )
 from sglang_omni.pipeline.stage_workers import StageLaunchConfig, StageWorkerProcessSpec
 from sglang_omni.profiler.event_recorder import get_recorder
+from sglang_omni.proto.admin import ADMIN_FLUSH_CACHE, AdminResponse, AdminResult
 from sglang_omni.serve import launcher
 from sglang_omni.serve.openai_api import ServerStatus
 from sglang_omni.serve.protocol import (
@@ -1321,12 +1322,54 @@ class RecordingProfilerControl:
         self.calls.append("stop")
 
 
+@pytest.mark.parametrize("busy", [False, True])
+def test_flush_cache_route_reports_stage_outcomes(
+    busy: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("SGLANG_OMNI_ADMIN_KEY", raising=False)
+    message = (
+        "prefix cache busy with active requests or retained sessions" if busy else "ok"
+    )
+    result = AdminResult(
+        op_id="flush-operation",
+        action=ADMIN_FLUSH_CACHE,
+        stage="thinker",
+        success=not busy,
+        message=message,
+        data={
+            "prefix_cache": "busy" if busy else "flushed",
+            "busy_stage_caches": [],
+            "process_cache_owner": "thinker",
+            "busy_process_caches": [],
+        },
+        error=message if busy else None,
+    )
+    admin_response: AdminResponse = {
+        "op_id": result.op_id,
+        "action": result.action,
+        "success": result.success,
+        "message": result.message,
+        "results": [result.to_dict()],
+    }
+    admin = AsyncMock(return_value=admin_response)
+    app = FastAPI()
+    app.state.client = SimpleNamespace(admin=admin)
+    launcher.mount_profiler_routes(app, RecordingProfilerControl(), profiler_dir=None)
+    with TestClient(app) as client:
+        response = client.post("/flush_cache")
+        assert client.get("/flush_cache").status_code == 405
+    assert response.status_code == (400 if busy else 200)
+    assert response.json() == ({"detail": admin_response} if busy else admin_response)
+    admin.assert_awaited_once_with(ADMIN_FLUSH_CACHE)
+
+
 @pytest.mark.parametrize(
     "path",
     [
         "/start_profile",
         "/stop_profile",
         "/start_request_profile",
+        "/flush_cache",
         "/stop_request_profile",
     ],
 )
