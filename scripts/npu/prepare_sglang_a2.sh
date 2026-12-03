@@ -85,7 +85,7 @@ patch --batch --forward --fuzz=0 --reject-file=- "$dockerfile" <<'PATCH'
 +SOC_PATCH
 +source /usr/local/Ascend/ascend-toolkit/set_env.sh
 +export TORCH_DEVICE_BACKEND_AUTOLOAD=0
-+export LD_LIBRARY_PATH="${ASCEND_HOME_PATH}/runtime/lib64/stub:${ASCEND_HOME_PATH}/$(arch)-linux/devlib:${LD_LIBRARY_PATH}"
++export LD_LIBRARY_PATH="${ASCEND_HOME_PATH}/runtime/lib64/stub:${LD_LIBRARY_PATH}:${ASCEND_HOME_PATH}/$(arch)-linux/devlib"
 +bash build.sh -a deepep Ascend910B1
 +bash build.sh -a attentions
 +bash build.sh -a memory-saver
