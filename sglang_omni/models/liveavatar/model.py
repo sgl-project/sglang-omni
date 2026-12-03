@@ -225,50 +225,66 @@ def rope_params(positions: int, dim: int) -> torch.Tensor:
 class RopeTable:
     def __init__(self, device: torch.device) -> None:
         third = HEAD_DIM // 6
+        # Note (Junnan Li): Live Avatar keeps its RoPE table in complex half precision, so the rotation is rounded the same way.
         self.parts = [
-            rope_params(ROPE_POSITIONS, HEAD_DIM - 4 * third),
-            rope_params(ROPE_POSITIONS, 2 * third),
-            rope_params(ROPE_POSITIONS, 2 * third),
+            (part.real.to(device), part.imag.to(device))
+            for part in (
+                rope_params(ROPE_POSITIONS, dim).to(torch.complex32).to(torch.complex64)
+                for dim in (HEAD_DIM - 4 * third, 2 * third, 2 * third)
+            )
         ]
         self.device = device
+        self.indices: dict[tuple[int, int, int], torch.Tensor] = {}
+
+    def axis(
+        self, part: int, start: int, length: int, size: int
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        cos, sin = self.parts[part]
+        if start >= 0 and length == size:
+            return cos[start : start + length], sin[start : start + length]
+        else:
+            key = (start, length, size)
+        if key not in self.indices:
+            first, last = (
+                (start, size + start - 1) if start >= 0 else (-start, -size - start + 1)
+            )
+            self.indices[key] = torch.tensor(
+                np.linspace(first, last, length).astype(int), device=self.device
+            )
+        else:
+            pass
+        index = self.indices[key]
+        return cos[index], sin[index] if start >= 0 else -sin[index]
 
     def group(
         self,
         start: tuple[int, int, int],
         end: tuple[int, int, int],
         size: tuple[int, int, int],
-    ) -> torch.Tensor:
-        (f_o, h_o, w_o), (f, h, w), (t_f, t_h, t_w) = start, end, size
-        seq_f, seq_h, seq_w = f - f_o, h - h_o, w - w_o
-        if f_o >= 0:
-            frames = self.parts[0][
-                np.linspace(f_o, t_f + f_o - 1, seq_f).astype(int).tolist()
-            ]
-        else:
-            frames = self.parts[0][
-                np.linspace(-f_o, -t_f - f_o + 1, seq_f).astype(int).tolist()
-            ].conj()
-        rows = self.parts[1][
-            np.linspace(h_o, t_h + h_o - 1, seq_h).astype(int).tolist()
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        lengths = [stop - first for first, stop in zip(start, end)]
+        axes = [
+            self.axis(part, first, length, extent)
+            for part, (first, length, extent) in enumerate(zip(start, lengths, size))
         ]
-        cols = self.parts[2][
-            np.linspace(w_o, t_w + w_o - 1, seq_w).astype(int).tolist()
-        ]
-        return torch.cat(
-            [
-                frames.view(seq_f, 1, 1, -1).expand(seq_f, seq_h, seq_w, -1),
-                rows.view(1, seq_h, 1, -1).expand(seq_f, seq_h, seq_w, -1),
-                cols.view(1, 1, seq_w, -1).expand(seq_f, seq_h, seq_w, -1),
-            ],
-            dim=-1,
-        ).reshape(seq_f * seq_h * seq_w, -1)
+        shapes = [(-1, 1, 1), (1, -1, 1), (1, 1, -1)]
+        return tuple(
+            torch.cat(
+                [
+                    table[k].view(*shape, table[k].shape[-1]).expand(*lengths, -1)
+                    for table, shape in zip(axes, shapes)
+                ],
+                dim=-1,
+            ).reshape(-1, sum(table[k].shape[-1] for table in axes))
+            for k in (0, 1)
+        )
 
-    def rotation(self, groups: list[torch.Tensor]) -> tuple[torch.Tensor, torch.Tensor]:
-        # Note (Junnan Li): Live Avatar keeps its RoPE table in complex half precision, so the rotation is rounded the same way.
-        freqs = torch.cat(groups).to(torch.complex32).to(torch.complex64)
+    def rotation(
+        self, groups: list[tuple[torch.Tensor, torch.Tensor]]
+    ) -> tuple[torch.Tensor, torch.Tensor]:
         return (
-            freqs.real.contiguous().to(self.device),
-            freqs.imag.contiguous().to(self.device),
+            torch.cat([cos for cos, _ in groups]),
+            torch.cat([sin for _, sin in groups]),
         )
 
 
