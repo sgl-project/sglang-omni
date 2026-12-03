@@ -289,11 +289,12 @@ async def replay(arguments: argparse.Namespace) -> None:
                     event_type == "sglang.response.progress" and arguments.trace_timing
                 ):
                     LOGGER.info(
-                        "anchor response=%s received_s=%.3f text_end=%d audio_ms=%.1f",
+                        "anchor response=%s received_s=%.3f text_end=%d audio_ms=%.1f aligned=%s",
                         event["response_id"],
                         now_seconds - start_seconds,
                         event["text_end"],
                         event["audio_ms"],
+                        event.get("aligned", False),
                     )
                 elif event_type == "response.output_audio_transcript.done":
                     replies[event["response_id"]].text = event["transcript"]
