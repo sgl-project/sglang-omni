@@ -64,8 +64,8 @@ func (a *app) openMeetings() {
 			chat, _, err := a.local.LLM(ctx, id)
 			return chat, err
 		},
-		LLMIsLocal: a.languageModelIsLocal,
-		MainLanguage: a.meetingSummaryLanguage,
+		LLMIsLocal:      a.languageModelIsLocal,
+		MainLanguage:    a.meetingSummaryLanguage,
 		Context:         a.meetingTranscriptContext,
 		SystemCaptureOK: a.systemCaptureOK,
 		Warn: func(msg string) {
