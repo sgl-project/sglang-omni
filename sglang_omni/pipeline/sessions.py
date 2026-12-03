@@ -36,13 +36,29 @@ from sglang_omni.proto.session import (
     TimedChunk,
     wire_size,
 )
-from sglang_omni.proto.streams import INTERRUPT, TURN_DONE, control_type
+from sglang_omni.proto.streams import (
+    INTERRUPT,
+    MESSAGES,
+    OUTPUT_CONTROL_TYPES,
+    REPLY_RETIRED,
+    RESUME_OUTPUT,
+    TURN_DONE,
+    TURN_EMPTY,
+    TURN_INTERRUPTED,
+    TURN_STARTED,
+    YIELD_OUTPUT,
+    control_type,
+)
 
 logger = logging.getLogger(__name__)
 
 
 class SessionStreamHandler(Protocol):
     def __call__(self, message: StreamMessage) -> None: ...
+
+
+class OutputControlSink(Protocol):
+    def __call__(self, event: TimedChunk) -> None: ...
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -184,10 +200,24 @@ class SessionGraphRuntime:
     limits: SessionLimits
     inboxes: dict[str, NodeInbox]
     outputs: asyncio.Queue[tuple[OutputChunk, int, str] | None]
+    retained_outputs: deque[tuple[OutputChunk, int, str]] = field(default_factory=deque)
+    terminal_handoffs: dict[int, asyncio.Future[bool]] = field(default_factory=dict)
+    output_wake: asyncio.Event = field(default_factory=asyncio.Event)
     output_bytes: int = 0
     pacers: dict[str, DeliveryPacer] = field(default_factory=dict)
     # note (Junnan Li): Interrupted reply IDs remain fenced until the graph closes; late tools may outlive later replies.
     interrupted_turns: dict[str, set[int]] = field(default_factory=dict)
+    output_interrupted_turns: set[int] = field(default_factory=set)
+    output_holds: set[int] = field(default_factory=set)
+    active_reply_turn: int | None = None
+    output_control_sink: OutputControlSink | None = None
+    control_tasks_by_output: dict[tuple[str, int], asyncio.Task[None]] = field(
+        default_factory=dict
+    )
+    control_delivery_tasks: dict[str, asyncio.Task[None]] = field(default_factory=dict)
+    interruption_audio_ms: dict[tuple[str, int], float] = field(default_factory=dict)
+    started_interrupts: set[tuple[str, int]] = field(default_factory=set)
+    delivered_interrupts: set[tuple[str, int]] = field(default_factory=set)
     client_sequences: dict[str, dict[int, int]] = field(default_factory=dict)
     pending_input_done: dict[int, int] = field(default_factory=dict)
     output_end_ms: float = 0.0
@@ -220,11 +250,33 @@ class CoordinatorSessions:
         self.session_unavailable_stages: set[str] = set()
         self.sessions: dict[str, Session] = {}
         self.graphs: dict[str, SessionGraphRuntime] = {}
+        self.graph_node_associations: dict[
+            SessionIdentity, tuple[SessionIdentity, str]
+        ] = {}
         self.session_route: Callable[[], list[str]] | None = None
         self.session_graph: SessionGraph | None = None
         self.session_stream_handlers: dict[str, SessionStreamHandler] = {}
         self.session_cleanup_tasks: set[asyncio.Task[None]] = set()
         self.session_close_wake: asyncio.Event = asyncio.Event()
+
+    def observe_graph_output(
+        self,
+        graph_identity: SessionIdentity,
+        node_name: str,
+        output: OutputChunk,
+    ) -> bool:
+        return False
+
+    def set_output_control_sink(
+        self, session_identity: SessionIdentity, sink: OutputControlSink | None
+    ) -> None:
+        graph = self.graphs.get(session_identity.id)
+        if graph is None or graph.session_identity != session_identity:
+            raise ValueError("stale session reference")
+        elif sink is not None and graph.output_control_sink is not None:
+            raise ValueError("an output control sink is already registered")
+        else:
+            graph.output_control_sink = sink
 
     def owned_session_task(
         self, coroutine: Coroutine[None, None, None]
@@ -587,6 +639,40 @@ class CoordinatorSessions:
             turn=chunk.turn,
             kind=kind,
         )
+        event = control_type(chunk)
+        if event in OUTPUT_CONTROL_TYPES:
+            graph_node = self.graph_node_associations.get(session.session_identity)
+            if graph_node is not None:
+                graph_identity, node_name = graph_node
+                is_consumed = self.observe_graph_output(
+                    graph_identity, node_name, output
+                )
+            else:
+                is_consumed = event != INTERRUPT
+            if event != INTERRUPT or is_consumed:
+                return
+            else:
+                pass
+        elif chunk.format == MESSAGES or event in (
+            INTERRUPT,
+            TURN_STARTED,
+            TURN_DONE,
+            TURN_EMPTY,
+            TURN_INTERRUPTED,
+            REPLY_RETIRED,
+        ):
+            graph_node = self.graph_node_associations.get(session.session_identity)
+            if graph_node is not None:
+                graph_identity, node_name = graph_node
+                self.observe_graph_output(graph_identity, node_name, output)
+                if event == REPLY_RETIRED:
+                    return
+                else:
+                    pass
+            else:
+                pass
+        else:
+            pass
         size = wire_size(output.to_dict())
         if (
             len(session.outputs) >= session.limits.max_output_chunks
@@ -720,6 +806,8 @@ class CoordinatorSessions:
         session = self.get_session(session_identity)
         if session.is_closing or session.is_closed:
             raise RuntimeError("session is closing")
+        elif control_type(event) in (YIELD_OUTPUT, RESUME_OUTPUT):
+            return
         elif control_type(event) == INTERRUPT and session.pacer is not None:
             session.output_bytes -= session.pacer.purge(event.turn)
         else:
