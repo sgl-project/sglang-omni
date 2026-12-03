@@ -79,6 +79,7 @@ from sglang_omni.proto.streams import (
     REPLY_DELIVERED,
     REPLY_HEARD,
     REPLY_PROGRESS,
+    REPLY_RETIRED,
     REPLY_SENTENCE,
     SEGMENTATION_MODE,
     SESSION_CONTROL,
@@ -98,6 +99,7 @@ from sglang_omni.proto.streams import (
     SessionPorts,
     control_type,
 )
+from sglang_omni.proto.tools import ToolCall, tool_call_chunk
 from sglang_omni.scheduling.message import IncomingMessage
 from sglang_omni.scheduling.session import SessionScheduler
 from sglang_omni.serve.speech_service import SpeechRequestValidator
@@ -157,6 +159,75 @@ async def test_speech_over_a_reply_makes_the_dialog_interrupt_before_turn_interr
         INTERRUPT,
         TURN_INTERRUPTED,
     ]
+
+
+@pytest.mark.asyncio
+async def test_a_named_dialog_interrupt_ends_the_reply_it_names():
+    dialog = build({"kind": "dialog"})
+    outputs = await drain(
+        dialog,
+        [
+            transcript_chunk("question", True),
+            text_chunk("First answer.", 1),
+            lambda: dialog.control(control_chunk(INTERRUPT, turn=1)),
+        ],
+    )
+    assert [
+        (control_type(output), output.turn)
+        for output in outputs
+        if control_type(output) in (INTERRUPT, TURN_INTERRUPTED)
+    ] == [(INTERRUPT, 1), (TURN_INTERRUPTED, 1)]
+
+
+@pytest.mark.asyncio
+async def test_a_stale_named_interrupt_does_not_cancel_the_newer_reply():
+    dialog = build({"kind": "dialog"})
+    outputs = await drain(
+        dialog,
+        [
+            transcript_chunk("first question", True),
+            text_chunk("First answer.", 1),
+            control_chunk(TURN_DONE, turn=1),
+            transcript_chunk("second question", True),
+            text_chunk("Second answer.", 2),
+            lambda: dialog.control(control_chunk(INTERRUPT, turn=1)),
+            text_chunk(" Still speaking.", 2),
+            control_chunk(TURN_DONE, turn=2),
+        ],
+    )
+    assert dialog.reply is None
+    assert dialog.messages[2].content == "First answer."
+    assert dialog.messages[-1].content == "Second answer. Still speaking."
+    assert not any(
+        control_type(output) in (INTERRUPT, TURN_INTERRUPTED) for output in outputs
+    )
+
+
+@pytest.mark.asyncio
+async def test_an_unannounced_silent_speech_tool_reply_retires_before_follow_up():
+    dialog = build({"kind": "dialog", "speech_tool": "tts_start"})
+    outputs = await drain(
+        dialog,
+        [
+            transcript_chunk("question", True),
+            tool_call_chunk(
+                [ToolCall(id="call_1", name="unknown_tool", arguments={})], 1
+            ),
+            text_chunk("", 2),
+            control_chunk(TURN_DONE, turn=2),
+        ],
+    )
+    assert any(
+        output.format == SESSION_CONTROL_INTERNAL
+        and control_type(output) == REPLY_RETIRED
+        and output.turn == 2
+        for output in outputs
+    )
+    assert any(output.format == MESSAGES and output.turn == 2 for output in outputs)
+    assert not any(
+        control_type(output) in (TURN_QUEUED, TURN_STARTED) and output.turn == 2
+        for output in outputs
+    )
 
 
 @pytest.mark.asyncio
@@ -1370,9 +1441,9 @@ def test_a_client_cancel_while_the_dialog_interrupts_its_reply_keeps_the_interru
 
 
 def test_the_profile_dialog_waits_for_the_audio_its_synthesizer_delivered():
-    assert profile_config(
-        "qwen3-asr-qwen3.8-27b-vivian-tts-tool"
-    ).component_graph().delivery_reporters("dialog") == ["tts"]
+    config = profile_config("qwen3-asr-qwen3.8-27b-vivian-tts-tool")
+    assert config.component_graph().delivery_reporters("dialog") == ["tts"]
+    assert config.session_graph().reply_owner == "dialog"
 
 
 def test_profile_graph_turns_formats_and_ports():

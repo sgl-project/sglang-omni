@@ -71,6 +71,7 @@ class DeliveryPacer:
         self.reply_start_ms = 0.0
         self.reply_started_at = -math.inf
         self.clock_turn: int | None = None
+        self.paused_at: dict[int, float] = {}
         self.is_input_ended = False
         # Note (Junnan Li): The audio of the latest turn handed to the client, so an interrupt can say how much of its reply left the server.
         self.sent_turn: int | None = None
@@ -94,6 +95,7 @@ class DeliveryPacer:
         if turn is None:
             return 0
         else:
+            self.paused_at.pop(turn, None)
             dropped = 0
             for queue in (self.items, self.unsent):
                 kept = [
@@ -108,6 +110,39 @@ class DeliveryPacer:
                 queue.extend(kept)
             self.wake.set()
             return dropped
+
+    def pause(self, turn: int, now: float) -> None:
+        if turn not in self.paused_at:
+            self.paused_at[turn] = now
+            self.wake.set()
+        else:
+            pass
+
+    def resume(self, turn: int, now: float) -> None:
+        paused_at = self.paused_at.pop(turn, None)
+        if paused_at is not None and self.clock_turn == turn:
+            self.reply_started_at += now - paused_at
+        else:
+            pass
+        self.wake.set()
+
+    def is_pause_held(self, output: OutputChunk) -> bool:
+        return output.turn in self.paused_at and (
+            (output.kind == "data" and output.format in AUDIO_FORMATS)
+            or control_type(output) == TURN_DONE
+        )
+
+    def pop_ready_unsent(self) -> Budgeted | None:
+        for index, (output, size) in enumerate(self.unsent):
+            if self.is_pause_held(output):
+                continue
+            else:
+                del self.unsent[index]
+                return output, size
+        return None
+
+    def has_ready_unsent(self) -> bool:
+        return any(not self.is_pause_held(output) for output, _ in self.unsent)
 
     def sent(self, output: OutputChunk) -> None:
         """Count an output handed to the client toward its turn's delivered audio."""
@@ -146,7 +181,16 @@ class DeliveryPacer:
         held: deque[Budgeted] = deque()
         for output, size in self.items:
             is_reply_audio = output.kind == "data" and output.format in AUDIO_FORMATS
-            if held and (is_reply_audio or control_type(output) == TURN_DONE):
+            if self.is_pause_held(output):
+                held.append((output, size))
+            elif (
+                held
+                and (is_reply_audio or control_type(output) == TURN_DONE)
+                and (
+                    not any(self.is_pause_held(held_output) for held_output, _ in held)
+                    or output.turn in self.paused_at
+                )
+            ):
                 held.append((output, size))
             elif is_reply_audio and not self.is_input_ended:
                 if output.turn != self.clock_turn:
@@ -213,12 +257,38 @@ class DeliveryPacer:
 
     async def wait(self) -> None:
         loop = asyncio.get_running_loop()
-        if self.items and not self.wake.is_set():
-            output, _ = self.items[0]
-            if control_type(output) == TURN_DONE:
+        if self.has_ready_unsent():
+            return
+        elif self.unsent:
+            await self.wake.wait()
+        elif self.items and not self.wake.is_set():
+            output = next(
+                (
+                    candidate
+                    for candidate, _ in self.items
+                    if not self.is_pause_held(candidate)
+                ),
+                None,
+            )
+            if output is None:
+                await self.wake.wait()
+            elif control_type(output) == TURN_DONE:
                 due_ms = self.released_end_ms + self.lead_ms
+                delay_s = (
+                    self.reply_started_at
+                    + (due_ms - self.reply_start_ms - self.lead_ms) / 1000
+                    - loop.time()
+                )
+                timer = loop.call_later(max(delay_s, 0), self.wake.set)
+                await self.wake.wait()
+                timer.cancel()
             else:
-                due_ms = output.t_start_ms + min(output.duration_ms, MIN_SLICE_MS)
+                pass
+            if output is None or control_type(output) == TURN_DONE:
+                return
+            else:
+                pass
+            due_ms = output.t_start_ms + min(output.duration_ms, MIN_SLICE_MS)
             delay_s = (
                 self.reply_started_at
                 + (due_ms - self.reply_start_ms - self.lead_ms) / 1000
