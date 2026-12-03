@@ -230,7 +230,7 @@ for response formats and other ASR models.
 | `temperature` | float | `0.0` | Sampling temperature; defaults to greedy decoding. A negative value returns HTTP 422 |
 | `beam_width` | int | `1` | Beam search width, 1 to 16; above 1 the response carries the N-best (see [Beam Search](#beam-search)) |
 | `beam_search_diversity_rate` | float | `0.0` | Ranking-only diversity bonus for beam search |
-| `beam_search_length_penalty` | float | `1.0` | Beam search length penalty; `0` ranks hypotheses by their raw log-probability |
+| `beam_search_length_penalty` | float | `1.0` | Beam search length penalty, from -10 to 10; `0` ranks hypotheses by their raw log-probability |
 | `beam_search_early_stopping` | string | `false` | When beam search stops: `false`, `true` or `never` |
 
 The serving route selects the internal `task` from the endpoint (`transcribe`

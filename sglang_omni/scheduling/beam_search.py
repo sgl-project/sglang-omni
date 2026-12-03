@@ -22,6 +22,7 @@ from sglang.srt.runtime_context import get_memory, get_parallel, get_schedule
 from sglang.srt.sampling.sampling_params import SamplingParams
 
 from sglang_omni.scheduling.types import (
+    MAX_BEAM_LENGTH_PENALTY,
     MAX_BEAM_WIDTH,
     BeamHypothesis,
     BeamLogitRules,
@@ -442,9 +443,14 @@ class OmniBeamCoordinator(BeamCoordinator):
                 "beam_width > 1 needs a finite beam_search_diversity_rate, "
                 f"got {settings.diversity_rate}."
             )
-        elif not math.isfinite(settings.length_penalty):
+        elif not (
+            -MAX_BEAM_LENGTH_PENALTY
+            <= settings.length_penalty
+            <= MAX_BEAM_LENGTH_PENALTY
+        ):
             return (
-                "beam_width > 1 needs a finite beam_search_length_penalty, "
+                "beam_width > 1 needs a beam_search_length_penalty from "
+                f"{-MAX_BEAM_LENGTH_PENALTY:g} to {MAX_BEAM_LENGTH_PENALTY:g}, "
                 f"got {settings.length_penalty}."
             )
         elif conflicts:

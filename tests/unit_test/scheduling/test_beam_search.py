@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import itertools
+import math
 from types import SimpleNamespace
 
 import pytest
@@ -459,15 +460,48 @@ def test_beam_requests_are_rejected_on_a_speculative_server_as_a_caller_error(
     assert make_coordinator().beam_request_error(make_leader(), settings) is None
 
 
-def test_beam_requests_need_a_finite_length_penalty(single_gpu_runtime: None) -> None:
+@pytest.mark.parametrize(
+    "length_penalty", [float("inf"), float("nan"), 1000.0, -1000.0, 10.5]
+)
+def test_beam_requests_need_a_bounded_length_penalty(
+    single_gpu_runtime: None, length_penalty: float
+) -> None:
+    """At three tokens 3 ** 1000.0 overflows and 3 ** -1000.0 is 0.0, so a finished beam's score would raise mid-decode."""
     settings = BeamSearchSettings(
-        beam_width=5, diversity_rate=0.0, logit_rules=None, length_penalty=float("inf")
+        beam_width=5,
+        diversity_rate=0.0,
+        logit_rules=None,
+        length_penalty=length_penalty,
     )
 
     error = make_coordinator().beam_request_error(make_leader(), settings)
 
-    assert error == "beam_width > 1 needs a finite beam_search_length_penalty, got inf."
+    assert error == (
+        "beam_width > 1 needs a beam_search_length_penalty from -10 to 10, "
+        f"got {length_penalty}."
+    )
     assert generation_error_status_code(ValueError(error)) == 400
+
+
+@pytest.mark.parametrize("length_penalty", [-10.0, 10.0])
+def test_the_largest_length_penalties_score_at_the_full_context(
+    single_gpu_runtime: None, length_penalty: float
+) -> None:
+    settings = BeamSearchSettings(
+        beam_width=5,
+        diversity_rate=0.0,
+        logit_rules=None,
+        length_penalty=length_penalty,
+    )
+    coordinator = make_coordinator()
+    leader = make_leader()
+
+    assert coordinator.beam_request_error(leader, settings) is None
+    coordinator.attach_group(leader, settings)
+    group = leader.beam_group
+    for num_tokens in (1, 3, coordinator.max_req_len):
+        score = group.beam_score(-5.0, num_tokens)
+        assert math.isfinite(score) and score < 0.0
 
 
 def test_attached_leader_samples_greedily_and_leaves_finishing_to_its_group(

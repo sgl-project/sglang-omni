@@ -105,6 +105,8 @@ class SpecTokensDetailsDict(TypedDict):
 
 
 MAX_BEAM_WIDTH = 16
+# A finished beam scores cum_logprob / num_tokens ** length_penalty in Python floats; within +-10 that power stays finite and nonzero for any context length below 1e30 tokens.
+MAX_BEAM_LENGTH_PENALTY = 10.0
 
 
 class BeamLogitRules(Protocol):
