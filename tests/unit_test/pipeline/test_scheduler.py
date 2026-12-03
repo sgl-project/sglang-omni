@@ -166,6 +166,14 @@ def init_sync_request_build_state(scheduler: OmniScheduler) -> None:
         )
 
 
+def init_request_limit_state(scheduler: OmniScheduler) -> None:
+    scheduler.disaggregation_mode = DisaggregationMode.NULL
+    scheduler.tree_cache = SimpleNamespace(
+        supports_prefix_sharing=lambda: True,
+        window_checkpoint_interval=lambda: 0,
+    )
+
+
 def init_terminal_output_state(scheduler: OmniScheduler) -> None:
     scheduler.request_admission_lock = threading.RLock()
     scheduler.is_entry_rank = True
@@ -2642,7 +2650,7 @@ def test_speculative_reserve_rejection_names_the_reserve(monkeypatch) -> None:
             session=None,
         )
 
-    assert scheduler.request_kv_capacity_error(request(34)) is None
+    assert scheduler.request_kv_capacity_error(request(35)) is None
     message = scheduler.request_kv_capacity_error(request(40))
     assert "16-token speculative decoding reserve" in message
     assert "Lower max_tokens" in message
@@ -2717,12 +2725,12 @@ def test_streaming_pure_swa_uses_context_instead_of_physical_kv_limit(
 
     assert (
         scheduler.request_kv_capacity_error(
-            request(3404, streaming=True), session_capacity_checked=True
+            request(3405, streaming=True), session_capacity_checked=True
         )
         is None
     )
     context_error = scheduler.request_kv_capacity_error(
-        request(8191, streaming=True), session_capacity_checked=True
+        request(8192, streaming=True), session_capacity_checked=True
     )
     assert context_error.startswith("context_exhausted:")
     assert ContextExhaustedError.matches(ValueError(context_error))
@@ -2730,8 +2738,8 @@ def test_streaming_pure_swa_uses_context_instead_of_physical_kv_limit(
     assert "context_capacity=8191" in context_error
 
     for kv_error in (
-        scheduler.request_kv_capacity_error(request(3404, streaming=False)),
-        scheduler.request_kv_capacity_error(request(3404, streaming=True)),
+        scheduler.request_kv_capacity_error(request(3405, streaming=False)),
+        scheduler.request_kv_capacity_error(request(3405, streaming=True)),
     ):
         assert "thinker KV cache" in kv_error
         assert "kv_capacity=3404" in kv_error
@@ -2739,10 +2747,38 @@ def test_streaming_pure_swa_uses_context_instead_of_physical_kv_limit(
     scheduler.draft_worker = SimpleNamespace()
     monkeypatch.setattr(omni_scheduler_module, "get_decode_reserve", lambda: 16)
     speculative_error = scheduler.request_kv_capacity_error(
-        request(3404, streaming=True), session_capacity_checked=True
+        request(3405, streaming=True), session_capacity_checked=True
     )
     assert "thinker KV cache" in speculative_error
     assert "kv_capacity=3404" in speculative_error
+
+
+@pytest.mark.usefixtures("published_config")
+def test_unset_max_tokens_is_accepted_for_every_admitted_prompt_length() -> None:
+    scheduler = object.__new__(OmniScheduler)
+    scheduler.model_config = SimpleNamespace(context_len=64)
+    scheduler.max_req_len = scheduler.model_config.context_len - 1
+    scheduler.max_req_input_len = scheduler.max_req_len - 1
+    scheduler.max_new_tokens_limit = None
+    scheduler.page_size = 1
+    scheduler.max_total_num_tokens = 1024
+    init_sync_request_build_state(scheduler)
+    init_request_limit_state(scheduler)
+
+    for input_tokens in range(1, scheduler.max_req_input_len):
+        req = SimpleNamespace(
+            rid=f"req-{input_tokens}",
+            origin_input_ids=[0] * input_tokens,
+            sampling_params=SimpleNamespace(max_new_tokens=None, min_new_tokens=0),
+        )
+        req_data = SimpleNamespace(req=req, max_new_tokens=None)
+
+        assert scheduler.prepare_request_limits(req_data) is None
+        assert scheduler.request_kv_capacity_error(req) is None
+        assert req_data.max_new_tokens > 0
+        assert (
+            input_tokens + req_data.max_new_tokens <= scheduler.model_config.context_len
+        )
 
 
 VERIFY_GRAPH_MAX_BATCH_SIZE = 8
@@ -3109,7 +3145,7 @@ def test_plain_fallback_admission_preserves_sampling_contract(
 
 @pytest.mark.parametrize(
     ("max_new_tokens", "expected_path"),
-    [(34, "spec"), (35, "plain"), (50, "plain"), (51, "spec")],
+    [(35, "spec"), (36, "plain"), (51, "plain"), (52, "spec")],
 )
 def test_plain_fallback_accepts_requests_without_room_for_draft_reserve(
     monkeypatch: pytest.MonkeyPatch,
@@ -3144,7 +3180,7 @@ def test_plain_fallback_accepts_requests_without_room_for_draft_reserve(
     capacity_error = scheduler.request_kv_capacity_error(
         request, decode_path=request_data.decode_path
     )
-    if max_new_tokens <= 50:
+    if max_new_tokens <= 51:
         assert capacity_error is None
     else:
         assert "KV cache" in capacity_error
@@ -6088,6 +6124,7 @@ def test_omni_scheduler_prepares_custom_request_token_budget() -> None:
     scheduler.page_size = 1
     scheduler.max_total_num_tokens = 128
     init_sync_request_build_state(scheduler)
+    init_request_limit_state(scheduler)
 
     sampling_params = SimpleNamespace(max_new_tokens=10, min_new_tokens=0)
     req = SimpleNamespace(
@@ -6108,8 +6145,8 @@ def test_omni_scheduler_prepares_custom_request_token_budget() -> None:
 
     assert list(scheduler.waiting_queue) == [req]
     assert req.omni_data is req_data
-    assert req.sampling_params.max_new_tokens == 2
-    assert req_data.max_new_tokens == 2
+    assert req.sampling_params.max_new_tokens == 4
+    assert req_data.max_new_tokens == 4
     assert scheduler.outbox.empty()
 
 
@@ -6130,8 +6167,9 @@ def test_omni_scheduler_clamps_request_to_strict_prefill_budget() -> None:
     scheduler.page_size = 4
     scheduler.max_total_num_tokens = 24
     init_sync_request_build_state(scheduler)
+    init_request_limit_state(scheduler)
 
-    requested_max_new_tokens = 14
+    requested_max_new_tokens = 15
     sampling_params = SimpleNamespace(
         max_new_tokens=requested_max_new_tokens,
         min_new_tokens=0,
@@ -6157,7 +6195,7 @@ def test_omni_scheduler_clamps_request_to_strict_prefill_budget() -> None:
 
     input_tokens = len(req.origin_input_ids)
     paged_input_tokens = 12
-    assert input_tokens + requested_max_new_tokens == scheduler.max_req_len
+    assert input_tokens + requested_max_new_tokens - 1 == scheduler.max_req_len
     assert (
         paged_input_tokens + requested_max_new_tokens + scheduler.page_size
         >= scheduler.max_total_num_tokens
@@ -6196,8 +6234,8 @@ def test_omni_scheduler_rejects_custom_request_over_context() -> None:
     scheduler.prefill_start_done = set()
     scheduler.prefill_end_done = set()
     scheduler.inbox = Queue()
-    scheduler.tree_cache = None
     init_sync_request_build_state(scheduler)
+    init_request_limit_state(scheduler)
 
     req = SimpleNamespace(
         rid="req-long",
@@ -6232,7 +6270,12 @@ def test_omni_scheduler_follower_rejections_do_not_emit_errors(monkeypatch) -> N
     """Request-limit and KV-capacity rejections are entry-rank emissions only."""
     monkeypatch.setattr(
         "sglang.srt.runtime_context.get_schedule",
-        lambda: SimpleNamespace(mem_fraction_static=0.85, max_total_tokens=None),
+        lambda: SimpleNamespace(
+            mem_fraction_static=0.85,
+            max_total_tokens=None,
+            chunked_prefill_size=None,
+            disable_overlap_schedule=False,
+        ),
     )
     scheduler = object.__new__(OmniScheduler)
     scheduler.outbox = Queue()
@@ -6251,7 +6294,6 @@ def test_omni_scheduler_follower_rejections_do_not_emit_errors(monkeypatch) -> N
     scheduler.prefill_start_done = set()
     scheduler.prefill_end_done = set()
     scheduler.inbox = Queue()
-    scheduler.tree_cache = None
     scheduler.max_req_len = 6
     scheduler.max_req_input_len = 5
     scheduler.max_new_tokens_limit = None
@@ -6260,6 +6302,7 @@ def test_omni_scheduler_follower_rejections_do_not_emit_errors(monkeypatch) -> N
     scheduler.model_config = SimpleNamespace(context_len=7)
     scheduler.server_args = SimpleNamespace(mem_fraction_static=0.85)
     init_sync_request_build_state(scheduler)
+    init_request_limit_state(scheduler)
 
     over_context_req = SimpleNamespace(
         rid="req-long",
@@ -6284,14 +6327,14 @@ def test_omni_scheduler_follower_rejections_do_not_emit_errors(monkeypatch) -> N
         rid="req-kv",
         origin_input_ids=[1, 2, 3],
         origin_input_ids_unpadded=[1, 2, 3],
-        sampling_params=SimpleNamespace(max_new_tokens=4, min_new_tokens=0),
+        sampling_params=SimpleNamespace(max_new_tokens=5, min_new_tokens=0),
         output_ids=[],
     )
     scheduler.request_builder = lambda payload: SimpleNamespace(
         req=over_kv_req,
         enforce_request_limits=False,
         beam_search=None,
-        max_new_tokens=4,
+        max_new_tokens=5,
     )
 
     scheduler.process_input_requests([new_stage_payload("req-kv")])

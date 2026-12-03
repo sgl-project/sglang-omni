@@ -20,6 +20,7 @@ import torch
 import typer
 from PIL import Image
 from sglang.srt.arg_groups.overrides import resolution_result
+from sglang.srt.disaggregation.mode import DisaggregationMode
 from sglang.srt.managers.scheduler_components.request_list import (
     IndexedReqList,
     ListKind,
@@ -3034,6 +3035,11 @@ def test_speech_talker_clamps_frames_to_the_context_a_long_prompt_leaves() -> No
     scheduler.page_size = 1
     scheduler.max_total_num_tokens = 2 * checkpoint_context
     init_sync_request_build_state(scheduler)
+    scheduler.disaggregation_mode = DisaggregationMode.NULL
+    scheduler.tree_cache = SimpleNamespace(
+        supports_prefix_sharing=lambda: True,
+        window_checkpoint_interval=lambda: 0,
+    )
     scheduler.request_builder = lambda payload: talker
 
     with get_context().override_server_args():
@@ -3042,7 +3048,7 @@ def test_speech_talker_clamps_frames_to_the_context_a_long_prompt_leaves() -> No
     assert scheduler.outbox.empty()
     assert list(scheduler.waiting_queue) == [talker.req]
     assert talker.max_new_tokens == (
-        scheduler.max_req_len - len(talker.req.origin_input_ids) - 1
+        scheduler.max_req_len - len(talker.req.origin_input_ids) + 1
     )
 
 

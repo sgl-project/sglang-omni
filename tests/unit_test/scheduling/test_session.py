@@ -14,6 +14,7 @@ from unittest.mock import Mock
 import msgpack
 import pytest
 import torch
+from sglang.srt.disaggregation.mode import DisaggregationMode
 from sglang.srt.managers.io_struct import SessionParams, TokenizedGenerateReqInput
 from sglang.srt.managers.schedule_batch import Req, ReqKvInfo
 from sglang.srt.managers.scheduler_components.request_list import (
@@ -23,6 +24,7 @@ from sglang.srt.managers.scheduler_components.request_list import (
 from sglang.srt.mem_cache.allocator.token import TokenToKVPoolAllocator
 from sglang.srt.mem_cache.base_prefix_cache import MatchPrefixParams, MatchResult
 from sglang.srt.mem_cache.memory_pool import MHATokenToKVPool
+from sglang.srt.runtime_context import get_context
 from sglang.srt.sampling.sampling_params import SamplingParams
 from sglang.srt.session.session_controller import Session
 from sglang.srt.session.streaming_session import SessionSlot, StreamingSession
@@ -700,8 +702,8 @@ def test_context_exhaustion_releases_append_unit() -> None:
 @pytest.mark.parametrize(
     ("input_length", "requested_new_tokens", "expected_new_tokens"),
     [
-        (7700, 2048, 474),
-        (8173, 2048, 1),
+        (7700, 2048, 476),
+        (8173, 2048, 3),
         (8174, 2048, None),
     ],
 )
@@ -790,8 +792,12 @@ def test_speculative_session_append_clamps_by_reserve_and_exhausts_context(
         16384, torch.float32, "cpu", kv_pool, False
     )
     scheduler.req_to_token_pool = SimpleNamespace(free_slots=[0, 1, 2, 3])
+    scheduler.disaggregation_mode = DisaggregationMode.NULL
     scheduler.tree_cache = SimpleNamespace(
-        session_records=lambda: {}, evictable_size=lambda: 0
+        session_records=lambda: {},
+        evictable_size=lambda: 0,
+        supports_prefix_sharing=lambda: True,
+        window_checkpoint_interval=lambda: 0,
     )
     scheduler.session_controller = Mock()
     bridge = ARSessionBridge(scheduler, Mock(), speculative_reserve_tokens=16)
@@ -805,12 +811,13 @@ def test_speculative_session_append_clamps_by_reserve_and_exhausts_context(
         enforce_request_limits=True,
         max_new_tokens=requested_new_tokens,
     )
-    OmniScheduler.enqueue_built_request(
-        scheduler,
-        StagePayload(request_id, OmniRequest(None), {}),
-        False,
-        req_data,
-    )
+    with get_context().override_server_args():
+        OmniScheduler.enqueue_built_request(
+            scheduler,
+            StagePayload(request_id, OmniRequest(None), {}),
+            False,
+            req_data,
+        )
 
     if expected_new_tokens is None:
         assert not scheduler.waiting_queue

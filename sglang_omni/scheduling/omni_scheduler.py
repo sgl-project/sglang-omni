@@ -2425,7 +2425,7 @@ class OmniScheduler(Generic[RequestDataT]):
                 0,
                 self.max_req_len
                 - len(req.origin_input_ids)
-                - 1
+                + 1
                 - speculative_reserve_tokens,
             )
             if int(req.sampling_params.max_new_tokens) > available_new_tokens:
@@ -2516,7 +2516,8 @@ class OmniScheduler(Generic[RequestDataT]):
             or (self.enable_plain_fallback and decode_path == "plain")
             else get_decode_reserve()
         )
-        required_tokens = input_len + max_new_tokens + speculative_reserve_tokens
+        # note (ratish): the last sampled token is never forwarded, so it takes no row slot.
+        required_tokens = input_len + max_new_tokens - 1 + speculative_reserve_tokens
         # note (ZaneZhang-67): the bridge prices physical PureSWA growth but does not include speculative draft reserves.
         use_logical_context_limit = (
             self.draft_worker is None
@@ -2607,8 +2608,10 @@ class OmniScheduler(Generic[RequestDataT]):
             and self.draft_worker is not None
             and fallback_reason is None
         ):
-            required_tokens = len(request.origin_input_ids) + int(
-                request.sampling_params.max_new_tokens or 0
+            required_tokens = (
+                len(request.origin_input_ids)
+                + int(request.sampling_params.max_new_tokens or 0)
+                - 1
             )
             if (
                 required_tokens
