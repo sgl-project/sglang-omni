@@ -321,7 +321,7 @@ class BeamPrefillAdder(PrefillAdder):
             for running in self.running_batch.reqs
             if running.beam_group is not None and running not in self.preempt_list
         ]
-        # note (zhumengzhiren): SGLang 0.5.23 preempts any running request outside preempt_list, so the leaders sit there for the call.
+        # note (zhumengzhiren): priority preemption must not pick a beam leader, so the leaders sit in preempt_list for the call.
         self.preempt_list.extend(beam_leaders)
         try:
             preempted = super().preempt_to_schedule(req)

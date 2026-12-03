@@ -296,7 +296,7 @@ class MossTranscribeDiarizeEngineBuilder(
             else:
                 pass
             overrides["disable_overlap_schedule"] = not self.enable_async_decode
-            # note (wilsonzheng0327): on SGLang 0.5.23 the compiled path makes each DFlash verify step about four times slower, while decode without a draft still gains from it.
+            # note (wilsonzheng0327): the compiled path made each DFlash verify step about four times slower, while decode without a draft still gains from it.
             overrides["enable_torch_compile"] = False
 
     def customize_server_args(self, server_args: ServerArgs) -> None:

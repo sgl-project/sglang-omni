@@ -263,7 +263,7 @@ class ArkasrEngineBuilder(AsrEngineBuilder[ArkASRRequestData]):
             else:
                 pass
             overrides["disable_overlap_schedule"] = not self.enable_async_decode
-            # note (wilsonzheng0327): on SGLang 0.5.23 the compiled path makes each DFlash verify step several times slower (no gain at c1 despite 6.8 accepted tokens), while decode without a draft still gains from it.
+            # note (wilsonzheng0327): the compiled path made each DFlash verify step several times slower (no gain at c1 despite 6.8 accepted tokens), while decode without a draft still gains from it.
             overrides["enable_torch_compile"] = False
             if not has_context_length_override:
                 draft_config = json.loads(

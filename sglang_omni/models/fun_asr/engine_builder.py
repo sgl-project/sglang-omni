@@ -192,7 +192,7 @@ class FunASREngineBuilder(AsrEngineBuilder[request_builders.FunASRRequestData]):
             # note (wilsonzheng0327): async decode under a draft means speculative
             # overlap, which this runner has not opted into.
             self.enable_async_decode = False
-            # note (wilsonzheng0327): on SGLang 0.5.23 the compiled path makes the draft half as fast as no draft at concurrency 1, while without a draft it still speeds up concurrency 1 by about 17%.
+            # note (wilsonzheng0327): the compiled path made the draft half as fast as no draft at concurrency 1, while without a draft it still speeds up concurrency 1 by about 17%.
             overrides["enable_torch_compile"] = False
             # note (wilsonzheng0327): the context fits a 30 s clip and the full budget
             # exactly, and a draft request must stay two verify widths below the context.

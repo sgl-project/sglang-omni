@@ -726,7 +726,7 @@ def test_unservable_speculative_settings_are_refused_before_the_engine_starts(
 def test_torch_compile_is_turned_off_only_under_the_draft(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, with_draft: bool
 ) -> None:
-    """On SGLang 0.5.23 compile made the draft about four times slower at concurrency 1, while it still speeds up decode without a draft."""
+    """Compile made the draft about four times slower at concurrency 1, while it still speeds up decode without a draft."""
     monkeypatch.setattr(engine_builder.current_platform, "is_cuda", lambda: True)
     monkeypatch.setattr(engine_builder.current_platform, "is_npu", lambda: False)
     write_speculators_config(tmp_path)

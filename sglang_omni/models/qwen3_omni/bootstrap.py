@@ -179,8 +179,8 @@ def create_thinker_scheduler(
         ).is_eagle3()
         and current_platform.is_cuda()
     ):
-        # note (wilsonzheng0327): SGLang 0.5.23's EAGLE verify ignores min_p; its main applies it
-        # since sgl-project/sglang#52184, so drop this mask when the pin moves past it.
+        # note (wilsonzheng0327): EAGLE verify does not apply min_p; drop this mask once
+        # eagle_sample filters by min_ps.
         model_runner.speculative_verify_masks_min_p = True
     else:
         pass

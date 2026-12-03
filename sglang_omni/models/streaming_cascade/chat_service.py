@@ -57,7 +57,7 @@ def json_string_body(text: str) -> str:
 class StreamingQwen3CoderDetector(Qwen3CoderDetector):
     """Qwen3CoderDetector whose streamed calls release a string argument as the model writes it.
 
-    note (Jingwen): SGLang 0.5.23's detector holds a parameter until its closing tag, so the text of a tts_start call reached the cascade in one piece 1.05 s into the completion; released as it is written, its first sentence was complete at 0.59 s. The calls are the same as the detector's for any way the text is cut into pieces, and only streaming changes.
+    note (Jingwen): the parent detector holds a parameter until its closing tag, so the text of a tts_start call reached the cascade in one piece 1.05 s into the completion; released as it is written, its first sentence was complete at 0.59 s. The calls are the same as the detector's for any way the text is cut into pieces, and only streaming changes.
     """
 
     def __init__(self) -> None:
@@ -501,7 +501,7 @@ async def stream_continued_call(
     """SGLang's streamed tool call parsing, which first reads the call that a continued assistant message opened and left open, so the completion streams as that call's arguments rather than as text; the cascade's openai_chat node sends such a message with required_call_opening."""
     final_message = request.messages[-1]
     opening = ""
-    # Note (wenyao): SGLang 0.5.23 shows the prompt only to response-template parsers, so the qwen3_coder detector gets the opening in front of the first delta instead.
+    # Note (wenyao): only response-template parsers see the prompt, so the qwen3_coder detector gets the opening in front of the first delta instead.
     if (
         index not in parser_dict
         and request.continue_final_message

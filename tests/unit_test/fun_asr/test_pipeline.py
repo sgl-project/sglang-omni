@@ -506,7 +506,7 @@ def test_the_context_reserve_follows_the_served_draft_width(
 def test_torch_compile_is_turned_off_only_under_the_draft(
     monkeypatch, tmp_path: Path, with_draft: bool
 ) -> None:
-    """On SGLang 0.5.23 compile made the draft half as fast as no draft at concurrency 1, while without a draft it still speeds up concurrency 1."""
+    """Compile made the draft half as fast as no draft at concurrency 1, while without a draft it still speeds up concurrency 1."""
     monkeypatch.setattr(fun_asr_builder.current_platform, "is_cuda", lambda: True)
     write_speculators_config(tmp_path)
     overrides: dict[str, object] = {"enable_torch_compile": True}
