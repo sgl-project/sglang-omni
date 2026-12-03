@@ -423,8 +423,7 @@ class ARSessionBridge:
     def rewind_streaming_session(self, session_id: str, kept_token_count: int) -> None:
         """Rewind the native session to its first kept_token_count tokens, a prefix of the last unit's prompt that ends between units: the last request's generated tokens, the session's committed array lengths, its KV record and the retained spans shrink together, so the next unit extends the kept tokens without a re-prefill."""
         native_session = self.bridge_scheduler.session_controller.get(session_id)
-        [last_request_node] = native_session.req_nodes.values()
-        last_request = last_request_node.req
+        [last_request] = native_session.turns.values()
         session = self.sessions[session_id]
         # note (ruoyu): The shared token array may still hold an aborted append's tokens until the next create_req trims it, so the finished prompt's length is the committed one.
         committed_token_count = native_session.committed_origin_len

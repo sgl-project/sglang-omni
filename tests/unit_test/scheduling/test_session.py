@@ -920,7 +920,7 @@ def test_ar_bridge_binds_the_native_request_and_hands_an_aborted_unit_to_the_ada
     scheduler.model_config.vocab_size = 100
     native = scheduler.session_controller.get.return_value
     native.session_id = identity.id
-    native.req_nodes = {}
+    native.turns = {}
     native.abort_req.side_effect = lambda: order.append("native")
     native_request = Mock(origin_input_ids=[10, 20, 30], to_finish=None)
     native.create_req.return_value = native_request
@@ -1170,8 +1170,8 @@ def test_ar_bridge_refuses_a_rewind_that_does_not_land_between_units(
     with pytest.raises(ValueError):
         bridge.prepare_unit(unit, payload)
 
-    [last_request_node] = session.req_nodes.values()
-    assert list(last_request_node.req.output_ids) == SECOND_UNIT_OUTPUT_IDS
+    [last_request] = session.turns.values()
+    assert list(last_request.output_ids) == SECOND_UNIT_OUTPUT_IDS
     assert session.committed_origin_len == prompt_length
     assert record.kv_committed_len == prompt_length + COMMITTED_PAST_PROMPT
     assert bridge.sessions[NATIVE_SESSION_ID].embedding_spans == embedding_spans
