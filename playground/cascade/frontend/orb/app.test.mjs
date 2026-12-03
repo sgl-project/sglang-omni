@@ -5,7 +5,7 @@ import vm from "node:vm";
 
 import { ReplyMediaGate } from "./reply_media_gate.js";
 import { DuplexSession, drawsPluginFormat, registerPluginRenderer } from "./session.js";
-import { MotionView, SMPLH_FLAME_MOTION, smplhFlameMotionRenderer } from "./smplh_flame_motion.js";
+import { MotionView, PLAYOUT_DELAY_MS, SMPLH_FLAME_MOTION, smplhFlameMotionRenderer } from "./smplh_flame_motion.js";
 import { JPEG_FRAME, VideoFrameView, jpegFrameRenderer } from "./video_frame.js";
 
 const appSource = readFileSync(new URL("./app.js", import.meta.url), "utf8").replace(/^import .+;$/gm, "");
@@ -32,6 +32,7 @@ function createApp(sessionOptions) {
     VideoFrameView,
     jpegFrameRenderer,
     MotionView,
+    PLAYOUT_DELAY_MS,
     SMPLH_FLAME_MOTION,
     smplhFlameMotionRenderer,
     window: { DEMO_WS_URL: "ws://localhost/v1/realtime", addEventListener() {} },
@@ -193,6 +194,9 @@ test("with the ELLSA 2 motion port, a reply's audio waits for its first motion f
   const frames = Buffer.from(new Float32Array(24 * 264).buffer).toString("base64");
   socket.receive({ type: "sglang.output_chunk", response_id: "resp_1", modality: "motion", format: "smplh_flame_motion", t_start_ms: 800, duration_ms: 800, payload_b64: frames });
   await app.settled();
+  app.run("motionView.due()");
+  assert.equal(pushes().length, 0);
+  app.clock.ms += app.run("PLAYOUT_DELAY_MS");
   app.run("motionView.due()");
   assert.equal(pushes().length, 1);
   assert.equal(app.run('motionView.voiceStartedAtMs.get("resp_1")'), app.clock.ms);

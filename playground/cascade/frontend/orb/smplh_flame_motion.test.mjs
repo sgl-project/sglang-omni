@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import { bytesToBase64 } from "./session.js";
-import { FEATURES_PER_FRAME, MotionView, SMPLH_PARENTS, jointPositions, smplxFrame } from "./smplh_flame_motion.js";
+import { FEATURES_PER_FRAME, MotionView, PLAYOUT_DELAY_MS, SMPLH_PARENTS, jointPositions, smplxFrame } from "./smplh_flame_motion.js";
 import { POSE_FEATURES, ROOT_TRANSLATION } from "./smplx_body.js";
 
 const noBody = () => Promise.resolve({ ok: false, text: async () => "no SMPL-X model" });
@@ -30,20 +30,56 @@ test("a bent elbow moves the wrist and the hand after it, not the shoulder", () 
   assert.notDeepEqual(bent[24], rest[24]);
 });
 
-test("frames play on the media clock, and a reply's first chunk that comes before its voice is shown on arrival, once", () => {
+test("frames play a playout delay after the first block arrives, and a reply's first chunk that comes before its voice is shown that delay after it arrives, once", () => {
   let now = 1000;
   const shown = [];
   const view = new MotionView(null, { fetchBody: noBody, now: () => now, onReplyShown: (id) => shown.push(id) });
   view.push(chunk(0, 24));
-  now = 1100;
+  now = 1000 + PLAYOUT_DELAY_MS - 1;
+  assert.equal(view.due(), null);
+  now = 1000 + PLAYOUT_DELAY_MS;
   assert.equal(view.due()[0], 0);
   now = 1300;
   view.push(chunk(800, 24, "resp_1", (index) => (index === 0 ? 0.5 : 0)));
+  view.due();
+  assert.deepEqual(shown, []);
+  now = 1300 + PLAYOUT_DELAY_MS;
   assert.equal(view.due()[0], 0.5);
   assert.deepEqual(shown, ["resp_1"]);
-  now = 1400;
+  now = 1400 + PLAYOUT_DELAY_MS;
   view.due();
   assert.deepEqual(shown, ["resp_1"]);
+});
+
+test("a listening block that comes after its first frame was due moves the clock back, so the body holds once and then plays every frame in turn", () => {
+  let now = 0;
+  const view = new MotionView(null, { fetchBody: noBody, now: () => now });
+  view.push(chunk(0, 24, null, (index, frame) => (index === 0 ? frame : 0)));
+  now = 800 + PLAYOUT_DELAY_MS + 60;
+  view.push(chunk(800, 24, null, (index, frame) => (index === 0 ? 24 + frame : 0)));
+  assert.equal(view.due()[0], 23);
+  now += PLAYOUT_DELAY_MS - 1;
+  assert.equal(view.due(), null);
+  const shown = [];
+  for (let frame = 0; frame < 24; frame += 1) {
+    now = 800 + PLAYOUT_DELAY_MS + 60 + PLAYOUT_DELAY_MS + (frame * 1000) / 30 + 0.01;
+    shown.push(view.due()[0]);
+  }
+  assert.deepEqual(shown, Array.from({ length: 24 }, (_, frame) => 24 + frame));
+  now = 1600 + 2 * PLAYOUT_DELAY_MS + 60;
+  view.push(chunk(1600, 24, null, (index, frame) => (index === 0 ? 48 + frame : 0)));
+  now += 1;
+  assert.equal(view.due()[0], 48);
+});
+
+test("a late block of a reply keeps the reply's clock, which follows its voice", () => {
+  let now = 0;
+  const view = new MotionView(null, { fetchBody: noBody, now: () => now });
+  view.voiceStarted("resp_1");
+  view.push(chunk(0, 24, "resp_1"));
+  now = 900;
+  view.push(chunk(800, 24, "resp_1", (index, frame) => (index === 0 ? 24 + frame : 0)));
+  assert.equal(view.due()[0], 24 + 3);
 });
 
 test("a reply's motion is timed from the start of its voice, not from its first chunk's arrival", () => {
@@ -73,6 +109,7 @@ test("a later reply is timed from its own voice, so a late first block of the Se
 test("an interrupted reply's motion freezes on its last shown pose: its frames not yet due and later chunks of it are dropped", () => {
   let now = 1000;
   const view = new MotionView(null, { fetchBody: noBody, now: () => now });
+  view.voiceStarted("resp_1");
   view.push(chunk(0, 24, "resp_1", () => 0.25));
   now = 1000 + 400;
   assert.equal(view.due()[0], 0.25);
@@ -111,12 +148,13 @@ test("without the SMPL-X model, or with a body it cannot draw, the motion is dra
     const target = canvas();
     const view = new MotionView(target, { fetchBody, now: () => now, onReplyShown: (id) => shown.push(id) });
     view.push(chunk(0, 24, "resp_1"));
+    now = PLAYOUT_DELAY_MS;
     view.draw();
     assert.deepEqual(shown, ["resp_1"]);
     assert.equal(target.hidden, true);
     await new Promise((resolve) => setImmediate(resolve));
     assert.equal(view.renderer, null);
-    now = 100;
+    now = PLAYOUT_DELAY_MS + 100;
     view.draw();
     assert.equal(target.hidden, false);
     assert.ok(target.calls.includes("stroke"));
