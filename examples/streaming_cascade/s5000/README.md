@@ -33,13 +33,27 @@ profile.
 python examples/streaming_cascade/alignment_worker.py --model "$ALIGNER_MODEL_PATH" --device cpu --port 8010
 ```
 
+In the MUSA image, use `--device musa:0` to run the worker on the visible S5000.
+The worker can share the card with ASR, chat and TTS if the profile leaves
+enough VRAM. In an alternating replay of eight recorded Chinese speech
+segments on a single S5000, the CPU worker's warm request medians were
+129–181 ms and the MUSA worker's were 90–103 ms. The two workers returned
+identical text and audio intervals for all eight segments.
+
 Qwen3-TTS streams PCM. With timed speech the cascade collects one synthesized
-span, aligns its words on CPU, and sends their start and end offsets before
-that span's PCM. Text continues to stream from the LLM while the next span is
+span, sends it to the alignment worker, and publishes the resulting word start
+and end offsets before that span's PCM. Text continues to stream from the LLM while the next span is
 synthesized and aligned. Completing the first span adds latency before audio
 can start. A shorter first clause can reduce the wait in Chinese replies.
 An oversized span or alignment failure falls back to playing the original
 audio with span-end progress.
+
+To start an unpunctuated Chinese opening earlier, install `rjieba` in the
+cascade environment and add `--first-cjk-span-max-chars 8` to the profile
+command. The cascade prefers an earlier sentence or clause boundary. When a
+continuous run of Han characters exceeds the limit, it chooses a word
+boundary within eight characters and tries to keep short phrases together.
+The default is disabled and the limit applies to the first spoken span only.
 
 Launch the playground in another terminal:
 

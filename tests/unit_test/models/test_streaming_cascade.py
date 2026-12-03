@@ -3635,3 +3635,61 @@ async def test_shorter_opening_chinese_clause_applies_only_once():
         )
     ]
     assert spans == ["从前啊，", "有只兔子，在森林里遇见小狗。"]
+
+
+@pytest.mark.asyncio
+async def test_first_chinese_span_cap_uses_a_word_boundary_before_text_finishes():
+    pytest.importorskip("rjieba")
+    delta_yielded = False
+
+    async def stream():
+        nonlocal delta_yielded
+        yield text_chunk("从前有只小兔子", 1)
+        yield text_chunk("在森林", 1)
+        delta_yielded = True
+        yield text_chunk("里发现被困的小狗。", 1)
+
+    spans = sentences(stream(), 24, 6, first_cjk_span_max_chars=7)
+    first, ends_sentence = await anext(spans)
+    assert (first, ends_sentence) == ("从前有只小兔子", False)
+    assert not delta_yielded
+    assert [span async for span in spans] == [("在森林里发现被困的小狗。", True)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("opening", "expected"),
+    [
+        ("从前啊，有只兔子住在森林深处。", ["从前啊，", "有只兔子住在森林深处。"]),
+        (
+            "<screen>这是一段供用户阅读不该播报的内容。</screen>从前有只小兔子在森林里。",
+            [
+                "<screen>这是一段供用户阅读不该播报的内容。",
+                "</screen>从前有只小兔子",
+                "在森林里。",
+            ],
+        ),
+        ("I know a tale about a rabbit.", ["I know a tale about a rabbit."]),
+    ],
+)
+async def test_first_chinese_span_cap_preserves_punctuation_and_screen_offsets(
+    opening, expected
+):
+    pytest.importorskip("rjieba")
+
+    async def stream():
+        yield text_chunk(opening, 1)
+
+    spans = [
+        span
+        async for span, _ in sentences(
+            stream(),
+            24,
+            6,
+            first_cjk_clause_chars=3,
+            first_cjk_span_max_chars=7,
+            skip_screen_blocks=True,
+        )
+    ]
+    assert spans == expected
+    assert "".join(spans) == opening

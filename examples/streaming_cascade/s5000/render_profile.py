@@ -31,6 +31,7 @@ def main():
     )
     parser.add_argument("--min-cjk-clause-chars", type=int, default=0)
     parser.add_argument("--first-cjk-clause-chars", type=int)
+    parser.add_argument("--first-cjk-span-max-chars", type=int, default=0)
     parser.add_argument(
         "--prefetch-next",
         action="store_true",
@@ -166,6 +167,12 @@ def main():
             parser.error("--first-cjk-clause-chars must be nonnegative")
         config["session_nodes"]["tts"]["first_cjk_clause_chars"] = (
             args.first_cjk_clause_chars
+        )
+    if args.first_cjk_span_max_chars < 0:
+        parser.error("--first-cjk-span-max-chars must be nonnegative")
+    if args.first_cjk_span_max_chars:
+        config["session_nodes"]["tts"]["first_cjk_span_max_chars"] = (
+            args.first_cjk_span_max_chars
         )
 
     aligner = config["session_nodes"]["aligner"]

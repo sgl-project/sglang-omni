@@ -24,6 +24,7 @@ from sglang_omni.models.streaming_cascade.base import (
     audio_chunk,
     bearer_headers,
     blank_screen_blocks,
+    cjk_opening_segmenter,
     control_chunk,
     iterate,
     probe_models,
@@ -192,6 +193,7 @@ class OpenAISpeechSynthesizerConfig(ComponentConfig):
     min_clause_words: int = Field(default=0, ge=0)
     min_cjk_clause_chars: int = Field(default=0, ge=0)
     first_cjk_clause_chars: int | None = Field(default=None, ge=0)
+    first_cjk_span_max_chars: int = Field(default=0, ge=0)
     prefetch_next: bool = False
     timing_alignment_url: str = Field(default="", pattern=r"^(https?://[^/]+.*)?$")
     timing_alignment_timeout_s: float = Field(default=2, gt=0)
@@ -202,6 +204,8 @@ class OpenAISpeechSynthesizerConfig(ComponentConfig):
 
 
 async def probe_speech_service(config: OpenAISpeechSynthesizerConfig) -> None:
+    if config.first_cjk_span_max_chars:
+        await asyncio.to_thread(cjk_opening_segmenter(), "分词")
     await probe_openai_service(config)
     if config.timing_alignment_url:
         await probe_models(
@@ -558,6 +562,8 @@ class OpenAISpeechSynthesizer(TurnSpeaker):
             self.config.min_clause_words,
             self.config.min_cjk_clause_chars,
             self.config.first_cjk_clause_chars,
+            first_cjk_span_max_chars=self.config.first_cjk_span_max_chars,
+            skip_screen_blocks=self.config.skip_screen_blocks,
         ):
             text_start = len(reply_text)
             reply_text += span
