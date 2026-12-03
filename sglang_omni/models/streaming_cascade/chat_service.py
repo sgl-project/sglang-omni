@@ -198,9 +198,8 @@ class StreamingQwen3CoderDetector(Qwen3CoderDetector):
         if isinstance(schema, dict) and ("anyOf" in schema or "oneOf" in schema):
             return False
         else:
-            return (
-                self._get_param_type(schema) in STRING_TYPES
-            )  # noqa: leading-underscore
+            inferred_type = self._get_param_type(schema)  # noqa: leading-underscore
+            return inferred_type in STRING_TYPES
 
     def consume_string_value(self, text: str, calls: list[ToolCallItem]) -> bool:
         value_end = self.value_end(text)
