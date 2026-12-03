@@ -2802,7 +2802,7 @@ def test_a_verify_that_cannot_sample_refuses_a_sampled_request(
     top_k: int,
     refused: bool,
 ) -> None:
-    """On XPU, DFlash verify without its sampling kernel or a sampling candidate selector, and EAGLE-family verify, commit argmax, so a sampled request would silently decode greedily; other platforms keep admitting it."""
+    """On XPU, DFlash verify without its sampling kernel or a sampling candidate selector, and EAGLE-family verify, commit argmax, so a sampled request would silently decode greedily; its refusal names XPU and serving without the draft, and other platforms keep admitting it."""
     monkeypatch.setattr(
         omni_scheduler_module,
         "is_dflash_sampling_verify_available",
@@ -2844,9 +2844,15 @@ def test_a_verify_that_cannot_sample_refuses_a_sampled_request(
 
     if refused:
         assert "temperature" in error
+        assert "Intel XPU" in error
+        assert "--<stage>.engine.disable_speculative_decoding true" in error
         assert_refusal_is_a_caller_error(error)
     else:
         assert error is None
+    request.sampling_params.frequency_penalty = 0.5
+    penalty_error = scheduler.speculative_request_error(request, request_data)
+    assert "frequency_penalty" in penalty_error
+    assert ("disable_speculative_decoding" in penalty_error) is refused
 
 
 @pytest.mark.parametrize(
