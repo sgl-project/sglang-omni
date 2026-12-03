@@ -71,15 +71,18 @@ SAMPLING_FIELDS = {
 UPDATE_KEYS = frozenset({"nodes", "instructions", "sampling", "turn_detection"})
 
 
-def implicit_input_formats(kind: str, source: str) -> frozenset[str]:
-    """Formats included when a component input gives only the source name."""
-    component_kind = COMPONENTS.kind(kind)
-    formats = component_kind.consumes | {SESSION_CONTROL}
-    if component_kind.config_cls is DialogConfig:
-        formats -= {PCM16}
-    else:
-        pass
-    return formats - {IMAGE_FRAME} if source == GRAPH_INPUT else formats
+def default_input_formats(target_kind: str, source: str) -> frozenset[str]:
+    """Formats selected when an input edge gives only the source name."""
+    component_kind = COMPONENTS.kind(target_kind)
+    # note (Yuheng Chen): Each tuple is (input_format, should_exclude). A true flag removes that format from bare inputs.
+    exclusions = (
+        (PCM16, component_kind.config_cls is DialogConfig),
+        (IMAGE_FRAME, source == GRAPH_INPUT),
+    )
+    excluded_formats = {
+        input_format for input_format, should_exclude in exclusions if should_exclude
+    }
+    return (component_kind.consumes | {SESSION_CONTROL}) - excluded_formats
 
 
 class CascadeSessionNodeConfig(SessionNodeConfig):
@@ -176,7 +179,7 @@ class NodeSettings(BaseModel):
         for entry in self.data_inputs:
             source, format = parse_input(entry)
             formats = (
-                implicit_input_formats(self.component.kind, source)
+                default_input_formats(self.component.kind, source)
                 if format is None
                 else frozenset({format})
             )
@@ -298,7 +301,7 @@ class ComponentGraphConfig(BaseModel):
                 source, format = parse_input(entry)
                 if source not in names:
                     sources[source] = sources.get(source, frozenset()) | (
-                        implicit_input_formats(node.component.kind, source)
+                        default_input_formats(node.component.kind, source)
                         if format is None
                         else {format}
                     )
@@ -718,7 +721,7 @@ class StreamingCascadePipelineConfig(AudioSessionPipelineConfig):
                     accepted_formats = (None,)
                 else:
                     accepted_formats = tuple(
-                        sorted(implicit_input_formats(node.kind, source))
+                        sorted(default_input_formats(node.kind, source))
                     )
                 for accepted_format in accepted_formats:
                     selected = (
