@@ -24,6 +24,11 @@ def main():
     parser.add_argument("--thinking", action="store_true")
     parser.add_argument("--smart-turn", type=Path)
     parser.add_argument("--alignment-url")
+    parser.add_argument(
+        "--prefetch-next",
+        action="store_true",
+        help="Start the next speech request after the current one emits PCM",
+    )
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
 
@@ -137,6 +142,9 @@ def main():
 
     if args.mode == "speech":
         config["session_nodes"]["tts"].update(max_sentence_words=10, min_clause_words=5)
+
+    if args.prefetch_next:
+        config["session_nodes"]["tts"]["prefetch_next"] = True
 
     aligner = config["session_nodes"]["aligner"]
     if args.alignment_url:
