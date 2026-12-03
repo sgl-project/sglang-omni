@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 
 from sglang.srt.arg_groups.model_override_base import resolved_view
-from sglang.srt.server_args import ServerArgs
+from sglang.srt.server_args import ServerArgs, reject_removed_kwargs
 
 from sglang_omni.scheduling.generation_batch_policy import CudaGraphBackend
 from sglang_omni.utils.gpu_compat import apply_torch_compile_cache_env
@@ -133,6 +133,7 @@ def build_sglang_server_args(
         kwargs["attention_backend"] = "triton"
     else:
         pass
+    reject_removed_kwargs(ServerArgs, kwargs)
     server_args = ServerArgs(**kwargs)
     server_args.resolve_once()
     resolved = resolved_view(server_args)
