@@ -24,6 +24,11 @@ from sglang_omni.config.session_audio import (
     StageGroup,
     validate_fused_endpoint_graph,
 )
+from sglang_omni.models.liveact.node import (
+    LIVEACT_STAGE,
+    LiveActStageConfig,
+    liveact_stage,
+)
 from sglang_omni.models.musetalk.node import (
     SPEECH_VIDEO_STAGE,
     SpeechVideoStageConfig,
@@ -659,11 +664,13 @@ class StreamingCascadePipelineConfig(AudioSessionPipelineConfig):
             NEMOTRON_ASR_MODEL_PATH,
         ),
         StageGroup(lambda: [speech_video_stage()], None, None),
+        StageGroup(lambda: [liveact_stage()], None, None),
     )
     stage_config_types: ClassVar[dict[str, type[StageConfig]]] = {
         **AudioSessionPipelineConfig.stage_config_types,
         **Nemotron3_5ASRPipelineConfig.stage_config_types,
         SPEECH_VIDEO_STAGE: SpeechVideoStageConfig,
+        LIVEACT_STAGE: LiveActStageConfig,
     }
     timeout_s: float = Field(default=120, gt=0, allow_inf_nan=False)
     max_sessions: int = Field(default=NODE_STAGE_MAX_OPEN_SESSIONS, ge=1)
@@ -818,6 +825,8 @@ class StreamingCascadePipelineConfig(AudioSessionPipelineConfig):
             return {
                 "max_output_lead_ms": self.max_output_lead_ms,
             }
+        elif stage_name == LIVEACT_STAGE:
+            return {"max_output_lead_ms": self.max_output_lead_ms}
         else:
             return super().stage_factory_kwargs(stage_name)
 
@@ -828,6 +837,8 @@ class StreamingCascadePipelineConfig(AudioSessionPipelineConfig):
             return self.component_graph().ports(self.unit_ms)
         elif node.stages[0] == SPEECH_VIDEO_STAGE:
             return self.stage_named(SPEECH_VIDEO_STAGE).session_ports()
+        elif node.stages[0] == LIVEACT_STAGE:
+            return self.stage_named(LIVEACT_STAGE).session_ports()
         else:
             return super().node_ports(name, node)
 
