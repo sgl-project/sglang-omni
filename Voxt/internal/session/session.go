@@ -200,6 +200,10 @@ type Snapshot struct {
 	// dictionary's aliases replaced), from Composing on; "" when nothing
 	// was said (a selection to translate).
 	Spoken string
+	// Polishing: Rewrite's spoken instruction goes through Transcribe's
+	// clean-up first and Raw is still as heard (wall 162). PolishFailed:
+	// that clean-up failed, so the instruction went as heard.
+	Polishing, PolishFailed bool
 	// Selection is the selected text read when the shortcut fired
 	// (Translate, Rewrite; "" for none), SelectionVia how ("ax", "copy").
 	Selection, SelectionVia string

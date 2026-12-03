@@ -75,6 +75,13 @@ test("a registered renderer draws sglang.output_chunk of its format and other fo
   assert.equal(session.state, "ready");
 });
 
+test("the trace keeps the size of a plugin chunk's payload in place of the payload", () => {
+  const { session } = openSession();
+  const chunk = { type: "sglang.output_chunk", response_id: "resp_0", modality: "video", format: "jpeg_frame", t_start_ms: 80, duration_ms: 40 };
+  session.handle({ ...chunk, payload_b64: "cGljdHVyZQ==" });
+  assert.deepEqual(session.trace.at(-1).event, { ...chunk, payload_b64_length: 12 });
+});
+
 test("an interruption freezes the heard text where the truncate cuts the reply", () => {
   const { session, sent } = openSession();
   session.played("resp_0", 600, false);
