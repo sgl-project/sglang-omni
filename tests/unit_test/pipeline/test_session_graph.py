@@ -1375,6 +1375,64 @@ def paced_speaker_runtime(runner: SessionGraphRunner) -> SessionGraphRuntime:
 
 
 @pytest.mark.asyncio
+async def test_yield_keeps_later_audio_and_terminal_until_resume():
+    runner = NodeOutputsRunner([])
+    graph = priority_output_runtime(runner)
+    graph.active_reply_turn = 1
+    control_events: list[TimedChunk] = []
+    runner.set_output_control_sink(graph.session_identity, control_events.append)
+    audio_one = speaker_audio(1, 0)
+    unrelated = graph_control_output(graph.session_identity, TURN_STARTED, 2)
+    audio_one_size = runner.reserve_graph_output(graph, "speaker", audio_one)
+    unrelated_size = runner.reserve_graph_output(graph, "dialog", unrelated)
+    graph.outputs.put_nowait((audio_one, audio_one_size, "speaker"))
+    graph.outputs.put_nowait((unrelated, unrelated_size, "dialog"))
+
+    yield_event = TimedChunk(
+        CONTROL, 0, 0, 0, {"type": YIELD_OUTPUT}, SESSION_CONTROL, turn=1
+    )
+    client = Client(runner)
+    assert client.apply_runtime_output_control(graph.session_identity, yield_event)
+    outputs = runner.graph_outputs(graph)
+    eligible = await collect(outputs, 1)
+    assert control_type(eligible[0]) == TURN_STARTED
+    assert eligible[0].seq == 0
+    assert graph.output_bytes == audio_one_size
+    pending_audio = asyncio.create_task(anext(outputs))
+    await asyncio.sleep(0)
+    assert not pending_audio.done()
+
+    audio_two = speaker_audio(1, 100)
+    terminal = graph_control_output(graph.session_identity, TURN_DONE, 1)
+    audio_two_size = runner.reserve_graph_output(graph, "speaker", audio_two)
+    terminal_size = runner.reserve_graph_output(graph, "speaker", terminal)
+    assert await runner.publish_graph_output(
+        graph, "speaker", audio_two, audio_two_size
+    )
+    assert await runner.publish_graph_output(graph, "speaker", terminal, terminal_size)
+    assert graph.output_bytes == audio_one_size + audio_two_size + terminal_size
+    assert not pending_audio.done()
+
+    resume_event = replace(yield_event, payload={"type": RESUME_OUTPUT})
+    assert client.apply_runtime_output_control(graph.session_identity, resume_event)
+    handed = [await asyncio.wait_for(pending_audio, OUTPUT_TIMEOUT_S)]
+    handed += await collect(outputs, 2)
+    assert [item.payload for item in handed] == [
+        audio_one.payload,
+        audio_two.payload,
+        terminal.payload,
+    ]
+    assert [item.seq for item in handed] == [1, 2, 3]
+    assert [control_type(item) for item in handed].count(TURN_DONE) == 1
+    assert [control_type(event) for event in control_events] == [
+        YIELD_OUTPUT,
+        RESUME_OUTPUT,
+    ]
+    assert graph.output_bytes == 0
+    await outputs.aclose()
+
+
+@pytest.mark.asyncio
 async def test_terminal_handoff_and_canonical_interrupt_keep_the_next_reply_live():
     runner = NodeOutputsRunner([], block_controls=True)
     graph = priority_output_runtime(runner, include_sessions=True)
