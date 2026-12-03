@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Measure turn-based latency over the native /v1/realtime protocol with server or semantic VAD.
 
-Streams one 16 kHz mono PCM16 WAV at real time, N turns in one session, and
-reports per turn, from the moment the client sent the last speech sample:
-speech_stopped, first text delta, first audio delta, input transcription
-completed and response.done, plus reply audio seconds (24 kHz PCM16), the
-user transcript and the reply text. Output is JSON lines.
+Streams 16 kHz mono PCM16 WAVs at real time, N turns in one session, and reports per turn, from the moment the client sent the last speech sample: speech_stopped, response.created, first text delta, first audio delta, the arrival of 100 ms and 300 ms of reply audio, the reply's first sglang.output_chunk (such as an avatar's jpeg_frame), input transcription completed and response.done, plus reply audio seconds (24 kHz PCM16), the user transcript, the reply text and the turn's WAV path. Output is JSON lines.
 """
 
 import argparse
@@ -29,6 +25,7 @@ PACKET_BYTES = INPUT_SAMPLE_RATE * PACKET_MS // 1000 * 2
 RECV_TIMEOUT_S = 180
 MAX_FRAME_BYTES = 16 * 1024 * 1024
 IGNORED_EVENTS = ("sglang.unit.done", "sglang.input_audio.accepted")
+JITTER_BUFFER_SIZES_MS = (100, 300)
 # Note (evanderfan): the last speech frame can end past the WAV, so the detector's wait alone left the turn open.
 SILENCE_MARGIN_MS = 2 * PACKET_MS
 
@@ -82,14 +79,15 @@ class RealtimeClient:
             if turn_detection_type == "semantic_vad"
             else {"type": "server_vad", "silence_duration_ms": silence_duration_ms}
         )
-        await self.send(
-            "session.update",
-            session={
-                "instructions": instructions,
-                "output_modalities": ["text", "audio"],
-                "audio": {"input": {"turn_detection": turn_detection}},
-            },
-        )
+        session = {
+            "output_modalities": ["text", "audio"],
+            "audio": {"input": {"turn_detection": turn_detection}},
+        }
+        if instructions:
+            session["instructions"] = instructions
+        else:
+            pass
+        await self.send("session.update", session=session)
         return await self.wait_for("session.updated")
 
     async def stream_audio(self, pcm: bytes) -> None:
@@ -151,6 +149,7 @@ def read_pcm16(path: str, silence_s: float) -> bytes:
 async def measure_turn(client: RealtimeClient, pcm: bytes, turn: int) -> dict:
     marks: dict[str, float] = {}
     audio_bytes = 0
+    turn_response_id: str | None = None
     transcript = ""
     text = ""
     sender = asyncio.create_task(client.stream_audio(pcm))
@@ -164,11 +163,28 @@ async def measure_turn(client: RealtimeClient, pcm: bytes, turn: int) -> dict:
             elif kind == "input_audio_buffer.speech_stopped":
                 marks["speech_stopped"] = now
                 marks["speech_end"] = client.sent_time_of(event["audio_end_ms"])
+            elif kind == "response.created":
+                marks.setdefault("response_created", now)
+                turn_response_id = event["response"]["id"]
             elif kind == "response.output_text.delta":
                 marks.setdefault("first_text", now)
             elif kind == "response.output_audio.delta":
                 marks.setdefault("first_audio", now)
                 audio_bytes += len(base64.b64decode(event["delta"]))
+                for buffer_ms in JITTER_BUFFER_SIZES_MS:
+                    if audio_bytes >= OUTPUT_BYTES_PER_SECOND * buffer_ms // 1000:
+                        marks.setdefault(f"audio_{buffer_ms}ms", now)
+                    else:
+                        pass
+            elif kind == "sglang.output_chunk":
+                # Note (wenyao): idle frames carry no response_id, and the previous reply's tail frames carry its id (SessionBridge.on_plugin_chunk).
+                if (
+                    turn_response_id is not None
+                    and event["response_id"] == turn_response_id
+                ):
+                    marks.setdefault("first_frame", now)
+                else:
+                    pass
             elif kind == "conversation.item.input_audio_transcription.completed":
                 transcript = event["transcript"]
                 marks["transcript"] = now
@@ -192,8 +208,11 @@ async def measure_turn(client: RealtimeClient, pcm: bytes, turn: int) -> dict:
         name: round((marks[name] - base) * 1000) if name in marks else None
         for name in (
             "speech_stopped",
+            "response_created",
             "first_text",
             "first_audio",
+            *(f"audio_{buffer_ms}ms" for buffer_ms in JITTER_BUFFER_SIZES_MS),
+            "first_frame",
             "transcript",
             "done",
         )
@@ -201,8 +220,16 @@ async def measure_turn(client: RealtimeClient, pcm: bytes, turn: int) -> dict:
     return {
         "turn": turn,
         "speech_end_to_stopped_ms": since_speech_end_ms["speech_stopped"],
+        "speech_end_to_response_created_ms": since_speech_end_ms["response_created"],
         "speech_end_to_first_text_ms": since_speech_end_ms["first_text"],
         "speech_end_to_first_audio_ms": since_speech_end_ms["first_audio"],
+        **{
+            f"speech_end_to_audio_{buffer_ms}ms_ms": since_speech_end_ms[
+                f"audio_{buffer_ms}ms"
+            ]
+            for buffer_ms in JITTER_BUFFER_SIZES_MS
+        },
+        "speech_end_to_first_frame_ms": since_speech_end_ms["first_frame"],
         "speech_end_to_transcript_ms": since_speech_end_ms["transcript"],
         "speech_end_to_done_ms": since_speech_end_ms["done"],
         "audio_s": round(audio_bytes / OUTPUT_BYTES_PER_SECOND, 2),
@@ -213,7 +240,7 @@ async def measure_turn(client: RealtimeClient, pcm: bytes, turn: int) -> dict:
 
 async def run(
     url: str,
-    audio: str,
+    audio_paths: list[str],
     turns: int,
     instructions: str,
     silence_s: float,
@@ -221,7 +248,9 @@ async def run(
     turn_detection_type: TurnDetectionType = "server_vad",
     eagerness: Eagerness = "medium",
 ) -> None:
-    pcm = read_pcm16(audio, silence_s)
+    clips = [
+        (audio_path, read_pcm16(audio_path, silence_s)) for audio_path in audio_paths
+    ]
     async with websockets.connect(url, max_size=MAX_FRAME_BYTES) as websocket:
         client = RealtimeClient(websocket)
         created = await client.recv()
@@ -238,10 +267,10 @@ async def run(
         else:
             pass
         for turn in range(turns):
-            print(
-                json.dumps(await measure_turn(client, pcm, turn), ensure_ascii=False),
-                flush=True,
-            )
+            audio_path, pcm = clips[turn % len(clips)]
+            result = await measure_turn(client, pcm, turn)
+            result["audio"] = audio_path
+            print(json.dumps(result, ensure_ascii=False), flush=True)
         await client.send("session.close")
         await client.wait_for("session.closed")
 
@@ -249,7 +278,12 @@ async def run(
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--url", default="ws://127.0.0.1:8000/v1/realtime")
-    parser.add_argument("--audio", required=True)
+    parser.add_argument(
+        "--audio",
+        nargs="+",
+        required=True,
+        help="WAVs the turns play in order, starting over after the last.",
+    )
     parser.add_argument("--turns", type=int, default=3)
     parser.add_argument(
         "--silence-s",
@@ -278,6 +312,7 @@ def main() -> None:
     parser.add_argument(
         "--instructions",
         default="Answer in one spoken English sentence of at most 25 words.",
+        help="Session instructions; an empty string keeps the server's own system prompt.",
     )
     arguments = parser.parse_args()
     required_silence_s = (
