@@ -39,6 +39,7 @@ from sglang_omni.proto.session import (
 from sglang_omni.proto.streams import (
     INTERRUPT,
     MESSAGES,
+    REPLY_RETIRED,
     RESUME_OUTPUT,
     TURN_DONE,
     TURN_EMPTY,
@@ -637,7 +638,7 @@ class CoordinatorSessions:
         private_output = event in (
             YIELD_OUTPUT,
             RESUME_OUTPUT,
-            "reply.retired",
+            REPLY_RETIRED,
         )
         should_observe = kind == "data" and (
             private_output
@@ -789,6 +790,10 @@ class CoordinatorSessions:
         only holds the appends after it. A graph orders the client's
         controls and sends its node control edges' events at once.
         """
+        if control_type(event) in (YIELD_OUTPUT, RESUME_OUTPUT):
+            raise ValueError("yield and resume are internal output controls")
+        else:
+            pass
         graph = self.graphs.get(session_identity.id)
         if graph is not None and graph.session_identity == session_identity:
             await self.control_graph(graph, event, stages, should_preempt)

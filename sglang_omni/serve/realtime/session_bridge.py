@@ -518,19 +518,16 @@ class SessionBridge(InteractionAdapter):
     def finish_response(
         self, status: str, reason: str, output: OutputChunk
     ) -> list[OutputEvent]:
-        known_response = self.turn_responses.get(output.turn)
-        if known_response is not None and (
-            self.response_id != known_response or self.response_turn != output.turn
-        ):
-            return []
-        elif (
-            self.response_id is not None
-            and output.turn is not None
-            and (self.response_turn != output.turn)
-        ):
-            return []
-        elif self.response_id is None and output.turn in self.turn_responses:
-            return []
+        if output.turn is not None:
+            known_response = self.turn_responses.get(output.turn)
+            if known_response is not None and (
+                self.response_id != known_response or self.response_turn != output.turn
+            ):
+                return []
+            elif self.response_id is not None and self.response_turn != output.turn:
+                return []
+            else:
+                pass
         else:
             pass
         events = self.start_response(output.turn)

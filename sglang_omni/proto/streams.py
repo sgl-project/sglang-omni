@@ -49,6 +49,7 @@ CONFIGURE = "configure"  # settings change; answered with CONFIGURED
 INTERRUPT = "interrupt"  # stop the reply of the chunk's turn, or the open reply
 YIELD_OUTPUT = "yield_output"
 RESUME_OUTPUT = "resume_output"
+REPLY_RETIRED = "reply.retired"
 # {"t_ms": float}; the listener heard the interrupted reply up to here
 TRUNCATE = "truncate"
 SPEECH_STARTED = "speech.started"  # {"t_ms": float}
