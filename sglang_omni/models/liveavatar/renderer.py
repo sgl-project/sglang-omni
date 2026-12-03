@@ -25,8 +25,7 @@ from sglang_omni.models.liveavatar.node import (
     PRIME_CHUNKS,
     RENDER_LEAD_MS,
 )
-from sglang_omni.models.liveavatar.session import PipelinedVideoHooks
-from sglang_omni.models.musetalk.session import ChunkGeometry
+from sglang_omni.models.liveavatar.session import ChunkGeometry, PipelinedVideoHooks
 from sglang_omni.proto.streams import SESSION_INPUT_SAMPLE_RATE_HZ
 from sglang_omni.scheduling.session import DEFAULT_MAX_CONCURRENCY, SessionScheduler
 
