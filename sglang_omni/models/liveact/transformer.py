@@ -370,15 +370,16 @@ class LiveActTransformer(nn.Module):
             audio_window, vae_scale, intermediate_dim, output_dim, context_tokens
         )
         d = dim // num_heads
-        # Note (Junnan Li): complex, so it stays off the module's buffers, which a dtype cast would turn real.
-        self.freqs = torch.cat(
-            [
-                rope_params(1024, d - 4 * (d // 6)),
-                rope_params(1024, 2 * (d // 6)),
-                rope_params(1024, 2 * (d // 6)),
-            ],
-            dim=1,
-        )
+        # Note (Junnan Li): complex, so it stays off the module's buffers, which a dtype cast would turn real; built on the CPU as the module may be built on the meta device.
+        with torch.device("cpu"):
+            self.freqs = torch.cat(
+                [
+                    rope_params(1024, d - 4 * (d // 6)),
+                    rope_params(1024, 2 * (d // 6)),
+                    rope_params(1024, 2 * (d // 6)),
+                ],
+                dim=1,
+            )
 
     def embed_context(self, text: torch.Tensor, clip: torch.Tensor) -> torch.Tensor:
         text = torch.cat(
