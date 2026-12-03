@@ -553,10 +553,10 @@ func TestHeadStartLateCandidateDoesNotDisplaceCompleted(t *testing.T) {
 			if !ok || len(final.parts) != 1 {
 				t.Fatalf("final cleanup plan %+v, %v", final, ok)
 			}
-			if r.head.find(final.parts[0].req) != nil {
+			if r.head.find(final.parts[0].partAsk) != nil {
 				t.Fatal("the case unexpectedly became an exact request match")
 			}
-			if selected, _, changes := r.head.near(final.parts[0].req, final.parts[0].text); selected != earlier || len(changes) != 0 {
+			if selected, _, changes := r.head.near(final.parts[0].partAsk); selected != earlier || len(changes) != 0 {
 				t.Fatalf("selected call %p with %d repairs, want the completed call %p with none", selected, len(changes), earlier)
 			}
 			type partResult struct {
@@ -565,7 +565,7 @@ func TestHeadStartLateCandidateDoesNotDisplaceCompleted(t *testing.T) {
 			}
 			result := make(chan partResult, 1)
 			go func() {
-				resp, err := r.askPart(r.ctx, final.parts[0].req, final.parts[0].text)
+				resp, err := r.askPart(r.ctx, final.parts[0].partAsk)
 				result <- partResult{resp: resp, err: err}
 			}()
 			select {
@@ -655,15 +655,15 @@ func TestHeadStartLateExactFailureRecovery(t *testing.T) {
 		plan, lateHead, late := prepareLateHeadCall(t, r, model, transcript)
 		late.sendDelta(t, "private speculative fragment")
 		var streamed strings.Builder
-		request := plan.parts[0].req
-		request.OnDelta = func(delta string) { streamed.WriteString(delta) }
+		request := plan.parts[0].partAsk
+		request.req.OnDelta = func(delta string) { streamed.WriteString(delta) }
 		type partResult struct {
 			resp llm.Response
 			err  error
 		}
 		finished := make(chan partResult, 1)
 		go func() {
-			resp, err := r.askPart(r.ctx, request, plan.parts[0].text)
+			resp, err := r.askPart(r.ctx, request)
 			finished <- partResult{resp: resp, err: err}
 		}()
 		select {

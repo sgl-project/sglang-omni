@@ -58,9 +58,18 @@ type headStart struct {
 }
 
 type headPart struct {
-	req   llm.Request
-	text  string
+	partAsk
 	reuse *headCall
+}
+
+// partAsk is a part's request, with what the head start knows the part
+// by: its text, and its own messages, without the turns of the
+// conversation the request joins (earlyclean.go), which grow while the
+// recording goes on.
+type partAsk struct {
+	req  llm.Request
+	own  []llm.Message
+	text string
 }
 
 type headPlan struct {
@@ -82,8 +91,7 @@ func (p headPlan) hasFresh() bool {
 // closed; the answer so far goes to onDelta, or is kept until a request
 // takes the call.
 type headCall struct {
-	req    llm.Request
-	text   string // the part's
+	partAsk
 	late   bool
 	cancel context.CancelFunc
 	done   chan struct{}
@@ -216,7 +224,7 @@ func (h *headStart) normalize(live string) (heard, cleaned string, ok bool) {
 func (h *headStart) prepare(cleaned string) (headPlan, bool, bool) {
 	r := h.r
 	plan := headPlan{}
-	rest, ok := r.earlyCleanup().rest(cleaned)
+	rest, turns, ok := r.earlyCleanup().rest(cleaned)
 	if _, whole := snippet.Whole(cleaned, r.snippets); whole || !ok || strings.TrimSpace(rest) == "" {
 		return plan, false, true
 	}
@@ -226,8 +234,8 @@ func (h *headStart) prepare(cleaned string) (headPlan, bool, bool) {
 	}
 	plan.rest = rest
 	for _, part := range parts[:min(len(parts), partsTogether)] {
-		req := r.partRequest(cleaned, part, nil, nil)
-		plan.parts = append(plan.parts, headPart{req: req, text: part.Text, reuse: h.find(req)})
+		ask := r.partRequest(cleaned, part, turns, nil, nil)
+		plan.parts = append(plan.parts, headPart{partAsk: ask, reuse: h.find(ask)})
 	}
 	return plan, true, false
 }
@@ -277,7 +285,7 @@ func (h *headStart) submit(plan headPlan, late bool) {
 	for _, part := range plan.parts {
 		call := part.reuse
 		if call == nil {
-			call = h.start(part.req, part.text, late)
+			call = h.start(part.partAsk, late)
 		}
 		calls = append(calls, call)
 	}
@@ -303,10 +311,11 @@ func (h *headStart) send(text string) bool {
 	return true
 }
 
-func (h *headStart) start(req llm.Request, text string, late bool) *headCall {
+func (h *headStart) start(ask partAsk, late bool) *headCall {
 	r := h.r
 	ctx, cancel := context.WithCancel(r.currentLLMContext())
-	c := &headCall{req: req, text: text, late: late, cancel: cancel, done: make(chan struct{})}
+	c := &headCall{partAsk: ask, late: late, cancel: cancel, done: make(chan struct{})}
+	req := ask.req
 	req.OnDelta = c.add
 	go func() {
 		defer close(c.done)
@@ -332,10 +341,10 @@ func (h *headStart) all() []*headCall {
 	return calls
 }
 
-// find is the call that asks the same as req, nil for none.
-func (h *headStart) find(req llm.Request) *headCall {
+// find is the call that asks the same as ask, nil for none.
+func (h *headStart) find(ask partAsk) *headCall {
 	calls := h.all()
-	i := slices.IndexFunc(calls, func(c *headCall) bool { return h.sameRequest(c.req, req) })
+	i := slices.IndexFunc(calls, func(c *headCall) bool { return h.sameRequest(c.partAsk, ask) })
 	if i < 0 {
 		return nil
 	}
@@ -369,10 +378,11 @@ func (h *headStart) drop() {
 	}
 }
 
-// near is a call for a part that says what text says but for a few words
+// near is a call for a part that says what ask's says but for a few words
 // at most, and the words its answer must be put right for; nil for none.
-func (h *headStart) near(req llm.Request, text string) (*headCall, []spokenWord, []headChange) {
-	last := len(req.Messages) - 1
+func (h *headStart) near(ask partAsk) (*headCall, []spokenWord, []headChange) {
+	own, text := ask.own, ask.text
+	last := len(own) - 1
 	type match struct {
 		call    *headCall
 		old     []spokenWord
@@ -382,8 +392,8 @@ func (h *headStart) near(req llm.Request, text string) (*headCall, []spokenWord,
 	}
 	var exact, repaired []match
 	for _, c := range h.all() {
-		if len(c.req.Messages) != last+1 || last < 0 || !slices.Equal(c.req.Messages[:last], req.Messages[:last]) || !h.sameThinking(c.req, req) ||
-			strings.Replace(c.req.Messages[last].Content, c.text, text, 1) != req.Messages[last].Content {
+		if len(c.own) != last+1 || last < 0 || !slices.Equal(c.own[:last], own[:last]) || !h.sameThinking(c.req, ask.req) ||
+			strings.Replace(c.own[last].Content, c.text, text, 1) != own[last].Content {
 			continue
 		}
 		done, err := h.callError(c)
@@ -428,9 +438,10 @@ func (h *headStart) near(req llm.Request, text string) (*headCall, []spokenWord,
 
 // askPart asks for one part's clean-up, with the answer a head start has
 // under way when there is one for it. Goroutine-safe.
-func (r *run) askPart(ctx context.Context, req llm.Request, text string) (llm.Response, error) {
+func (r *run) askPart(ctx context.Context, ask partAsk) (llm.Response, error) {
 	h := &r.head
-	if c := h.find(req); c != nil && (!c.late || !h.failedLate(c)) {
+	req := ask.req
+	if c := h.find(ask); c != nil && (!c.late || !h.failedLate(c)) {
 		r.logf("debug", "the language model was asked about this part ahead of the final text")
 		if !c.late {
 			return c.join(req.OnDelta)
@@ -450,8 +461,8 @@ func (r *run) askPart(ctx context.Context, req llm.Request, text string) (llm.Re
 			return resp, err
 		}
 	}
-	if c, old, changes := h.near(req, text); c != nil {
-		if resp, err, ok := h.reuse(c, old, changes, req, text); ok {
+	if c, old, changes := h.near(ask); c != nil {
+		if resp, err, ok := h.reuse(c, old, changes, ask); ok {
 			return resp, err
 		}
 	}
@@ -462,11 +473,11 @@ func (r *run) askPart(ctx context.Context, req llm.Request, text string) (llm.Re
 	return resp, err
 }
 
-// reuse is c's answer put right for text, and false when text must be
-// asked about. An answer that cannot be put right is found out only once
-// it is there: with changes to place, text is asked about meanwhile, and
-// the first answer counts.
-func (h *headStart) reuse(c *headCall, old []spokenWord, changes []headChange, req llm.Request, text string) (llm.Response, error, bool) {
+// reuse is c's answer put right for ask's text, and false when that must
+// be asked about. An answer that cannot be put right is found out only
+// once it is there: with changes to place, ask is asked meanwhile, and the
+// first answer counts.
+func (h *headStart) reuse(c *headCall, old []spokenWord, changes []headChange, ask partAsk) (llm.Response, error, bool) {
 	right := func() (llm.Response, bool) {
 		if c.err != nil {
 			return llm.Response{}, false
@@ -488,7 +499,7 @@ func (h *headStart) reuse(c *headCall, old []spokenWord, changes []headChange, r
 		resp, ok := right()
 		return resp, nil, ok
 	}
-	fresh := h.start(req, text, false)
+	fresh := h.start(ask, false)
 	defer fresh.cancel()
 	select {
 	case <-c.done:
@@ -497,7 +508,7 @@ func (h *headStart) reuse(c *headCall, old []spokenWord, changes []headChange, r
 		}
 	case <-fresh.done:
 	}
-	resp, err := fresh.join(req.OnDelta)
+	resp, err := fresh.join(ask.req.OnDelta)
 	return resp, err, true
 }
 
@@ -538,16 +549,26 @@ func (c *headCall) add(delta string) {
 	c.held.WriteString(delta)
 }
 
-// partRequest is the request for a part of text's clean-up.
-func (r *run) partRequest(text string, p compose.Part, think *llm.Thinking, onDelta func(string)) llm.Request {
-	req := llm.Request{Messages: llmMessages(p.Output), Skill: llm.SkillTranscribeEnhance, Thinking: think, InputChars: utf8.RuneCountInString(text), OnDelta: onDelta}
-	return r.m.cfg.llmDeadlines(req, utf8.RuneCountInString(p.Text), r.llmFloor(r.m.cfg.LLMTimeout))
+// partRequest is the request for a part of text's clean-up: the next
+// message of the conversation of turns when there are any (the stretches
+// cleaned while the recording went on, earlyclean.go), else the part's
+// own request.
+func (r *run) partRequest(text string, p compose.Part, turns []llm.Message, think *llm.Thinking, onDelta func(string)) partAsk {
+	own := llmMessages(p.Output)
+	msgs := own
+	if len(turns) > 0 {
+		msgs = inConversation(own, p.Language, turns)
+	}
+	req := llm.Request{Messages: msgs, Skill: llm.SkillTranscribeEnhance, Thinking: think, InputChars: utf8.RuneCountInString(text), OnDelta: onDelta}
+	return partAsk{req: r.m.cfg.llmDeadlines(req, utf8.RuneCountInString(p.Text), r.llmFloor(r.m.cfg.LLMTimeout)), own: own, text: p.Text}
 }
 
-// sameRequest says whether a and b ask the service the same: the same
-// messages, with the same thinking.
-func (h *headStart) sameRequest(a, b llm.Request) bool {
-	return slices.Equal(a.Messages, b.Messages) && h.sameThinking(a, b)
+// sameRequest says whether a and b ask the service about the same: the
+// same messages of their own, with the same thinking. The turns of the
+// conversation they join do not count: an answer asked with fewer turns,
+// while a stretch was still being cleaned, is taken.
+func (h *headStart) sameRequest(a, b partAsk) bool {
+	return slices.Equal(a.own, b.own) && h.sameThinking(a.req, b.req)
 }
 
 // sameThinking says whether the service's setting gives a and b the same
