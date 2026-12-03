@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 import torch
+from sglang.srt.disaggregation.mode import DisaggregationMode
 from sglang.srt.managers.scheduler import Scheduler as _Upstream
 from sglang.srt.mem_cache.allocator.swa import (
     PureSWATokenToKVPoolAllocator,
@@ -645,8 +646,6 @@ def test_missing_binding_releases_before_comm_takes_ownership():
 
 
 def test_memory_pressure_fails_one_request_without_upstream_rebootstrap():
-    from sglang.srt.disaggregation.utils import DisaggregationMode
-
     scheduler = decode_scheduler()
     scheduler.disaggregation_mode = DisaggregationMode.DECODE
     scheduler.new_token_ratio_tracker = SimpleNamespace(current=0.5)

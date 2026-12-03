@@ -32,7 +32,7 @@ from typing import Callable, Generic, Literal
 import sglang.srt.runtime_context as runtime_context
 import torch
 from sglang.srt.configs.model_config import ModelConfig
-from sglang.srt.disaggregation.utils import DisaggregationMode
+from sglang.srt.disaggregation.mode import DisaggregationMode
 from sglang.srt.environ import envs
 from sglang.srt.layers.dp_attention import get_dp_tp_group
 from sglang.srt.layers.logits_processor import LogitsProcessorOutput
@@ -890,8 +890,6 @@ class OmniScheduler(Generic[RequestDataT]):
         self.prefill_end_done: set[str] = set()
 
     def initial_disaggregation_mode(self) -> DisaggregationMode:
-        from sglang.srt.disaggregation.utils import DisaggregationMode
-
         return DisaggregationMode.NULL
 
     def bind_model_runner(self, model_runner: ModelRunner[RequestDataT]) -> None:

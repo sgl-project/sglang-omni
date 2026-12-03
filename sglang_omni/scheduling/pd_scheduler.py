@@ -12,6 +12,7 @@ from contextlib import nullcontext
 from typing import Callable
 from uuid import uuid4
 
+from sglang.srt.disaggregation.mode import DisaggregationMode
 from sglang.srt.managers.schedule_batch import FINISH_ABORT, Req, ScheduleBatch
 from sglang.srt.managers.scheduler import Scheduler as _Upstream
 from sglang.srt.mem_cache.allocator.swa import (
@@ -367,8 +368,6 @@ class OmniDecodeScheduler(PDKVLifecycle):
         return self.pd_receiver.suspend_reservations()
 
     def initial_disaggregation_mode(self):
-        from sglang.srt.disaggregation.utils import DisaggregationMode
-
         return DisaggregationMode.DECODE
 
     def get_next_batch_to_run(self):

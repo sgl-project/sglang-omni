@@ -25,7 +25,7 @@ import pytest
 import sglang.srt.managers.scheduler as sglang_scheduler_module
 import sglang.srt.managers.scheduler_components.batch_result_processor as batch_result_processor_module
 import torch
-from sglang.srt.disaggregation.utils import DisaggregationMode
+from sglang.srt.disaggregation.mode import DisaggregationMode
 from sglang.srt.environ import envs
 from sglang.srt.managers.schedule_batch import (
     FINISH_LENGTH,
@@ -685,8 +685,6 @@ def test_omni_scheduler_run_batch_failure_emits_error_and_aborts(monkeypatch) ->
 
 
 def test_upstream_queue_limit_abort_is_translated_to_omni_output() -> None:
-    from sglang.srt.disaggregation.utils import DisaggregationMode
-
     scheduler = object.__new__(OmniScheduler)
     scheduler.outbox = Queue()
     scheduler.is_entry_rank = True
@@ -740,8 +738,6 @@ def test_upstream_queue_limit_abort_is_translated_to_omni_output() -> None:
 
 
 def requeue_scheduler() -> OmniScheduler:
-    from sglang.srt.disaggregation.utils import DisaggregationMode
-
     scheduler = object.__new__(OmniScheduler)
     scheduler.disaggregation_mode = DisaggregationMode.NULL
     scheduler.enable_priority_scheduling = False
@@ -1045,8 +1041,6 @@ def test_retract_takes_only_the_running_batch_after_a_decode_step(
 
 
 def enqueue_limit_scheduler(monkeypatch):
-    from sglang.srt.disaggregation.utils import DisaggregationMode
-
     events: list[str] = []
     monkeypatch.setattr(
         omni_scheduler_module,
