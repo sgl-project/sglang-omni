@@ -16,12 +16,17 @@ from sglang_omni.models.qwen3_omni.config import (
     Qwen3OmniSpeechPipelineConfig,
     Variants,
 )
+from sglang_omni.mps.runtime import MpsPipelineRuntime
 from sglang_omni.pipeline.mp_runner import apply_cpu_thread_plan, build_stage_groups
 from sglang_omni.pipeline.runtime_config import prepare_pipeline_runtime
 from sglang_omni.pipeline.stage_workers import patched_spawn_env
 from sglang_omni.utils import cpu
 from tests.unit_test.fixtures.pipeline_fakes import FakeMpContext
+from tests.unit_test.mps.test_mps_manager import FakeControlClient
+from tests.unit_test.mps.test_mps_runtime import FakeDeviceInfo, gpu_uuid
 from tests.unit_test.pipeline.helpers import build_compiled_process_topology
+
+EXAMPLE_CONFIG_DIR = Path(__file__).resolve().parents[3] / "examples" / "configs"
 
 
 def make_stage(config, name: str):
@@ -152,6 +157,69 @@ def test_colocated_topology_is_opt_in_and_uses_one_gpu() -> None:
     for stage_name in ("image_encoder", "audio_encoder", "thinker", "talker_ar"):
         assert make_stage(config, stage_name).process == stage_name
     assert make_stage(config, "code2wav").process == "talker_ar"
+
+
+@pytest.mark.parametrize(
+    ("config_name", "mps_mode"),
+    [
+        ("qwen3_omni_colocated_h100_bf16.yaml", "auto"),
+        ("qwen3_omni_colocated_h100_fp8.yaml", "auto"),
+        ("qwen3_omni_colocated_h200.yaml", "off"),
+        ("qwen3_omni_colocated_h20.yaml", "off"),
+        ("qwen3_omni_colocated_gfx950_bf16.yaml", "off"),
+    ],
+)
+def test_h100_colocated_configs_share_the_gpu_with_a_low_priority_thinker(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    config_name: str,
+    mps_mode: str,
+) -> None:
+    monkeypatch.setattr(
+        "sglang_omni.pipeline.runtime_config.visible_device_count", lambda: 1
+    )
+    monkeypatch.delenv("CUDA_MPS_CLIENT_PRIORITY", raising=False)
+    config = ConfigManager.from_file(str(EXAMPLE_CONFIG_DIR / config_name)).config
+    config.endpoints = EndpointsConfig(base_path=str(tmp_path))
+    prep = prepare_pipeline_runtime(config)
+    try:
+        groups = build_stage_groups(
+            config,
+            ctx=FakeMpContext(),
+            stages_cfg=prep.stages_cfg,
+            endpoints=prep.endpoints,
+            placement_plan=prep.placement_plan,
+            process_plan=prep.process_plan,
+            replica_topology=prep.replica_topology,
+        )
+    finally:
+        prep.runtime_dir.close()
+    process_specs = {
+        spec.process_name: spec for group in groups for spec in group.process_specs
+    }
+    with patched_spawn_env(process_specs["thinker"]):
+        assert os.environ["CUDA_MPS_CLIENT_PRIORITY"] == "1"
+    with patched_spawn_env(process_specs["talker_ar"]):
+        assert "CUDA_MPS_CLIENT_PRIORITY" not in os.environ
+
+    assert config.mps == mps_mode
+    runtime = MpsPipelineRuntime.create(
+        mode=config.mps,
+        process_specs=process_specs.values(),
+        device_info=FakeDeviceInfo(),
+        client=FakeControlClient(),
+        state_root=tmp_path / "mps",
+    )
+    if mps_mode == "off":
+        assert runtime is None
+    else:
+        assert list(runtime.plans) == [gpu_uuid(0)]
+        assert sorted(runtime.plans[gpu_uuid(0)].client_process_names) == [
+            "audio_encoder",
+            "image_encoder",
+            "talker_ar",
+            "thinker",
+        ]
 
 
 def test_factory_kwargs_follow_whether_code2wav_shares_the_talker_process() -> None:
