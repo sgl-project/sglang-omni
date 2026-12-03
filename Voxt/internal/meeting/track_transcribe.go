@@ -24,7 +24,11 @@ type TrackASR struct {
 	Lang      string
 	Prompt    string
 	Hints     []string
-	VAD       vad.ModelStream // optional Silero for Speech
+	VAD       vad.ModelStream // optional Silero stream for Speech / Cutter
+	VADModel  vad.Model       // optional Silero model opened per live track
+	// Script is the script Chinese is written in, "zh-Hans" or "zh-Hant"
+	// ("": the speech model's), whatever Lang leaves to the model.
+	Script string
 }
 
 type trackTranscriber struct {
@@ -35,8 +39,11 @@ type trackTranscriber struct {
 	path     LivePath
 	live     *Live
 	cutter   Cutter
+	closeVAD func()
 	file     asr.FileTranscriber
 	fileReq  asr.FileRequest
+	silero   bool   // the live detector is Silero: it decides Quiet (noteSpeech)
+	script   string // TrackASR.Script
 	pcmBytes int64
 	timeBase time.Duration
 
@@ -54,12 +61,27 @@ func (m *Manager) newTrackTranscriber(ctx context.Context, src Source, job strin
 	if err != nil {
 		return nil, err
 	}
-	tr := &trackTranscriber{mgr: m, src: src, job: job}
+	tr := &trackTranscriber{mgr: m, src: src, job: job, script: ta.Script}
+	vadStream := ta.VAD
+	if vadStream == nil {
+		vadModel := ta.VADModel
+		if vadModel == nil {
+			vadModel = m.cfg.VAD
+		}
+		if vadModel != nil {
+			if ms, err := vadModel.Open(ctx); err == nil {
+				vadStream = ms
+				tr.closeVAD = ms.Close
+			}
+		}
+	}
+	tr.silero = vadStream != nil
 	path := PickLivePath(ta.Caps)
 	tr.path = path
 	switch path {
 	case LivePathStream:
 		if ta.Streamer == nil {
+			tr.closeVADStream()
 			return nil, fmt.Errorf("meeting: stream ASR missing for %s", src)
 		}
 		live := &Live{
@@ -67,18 +89,21 @@ func (m *Manager) newTrackTranscriber(ctx context.Context, src Source, job strin
 			Streamer: ta.Streamer,
 			Req:      ta.StreamReq,
 			Source:   src,
-			Speech:   NewSpeech(asr.SampleRate, ta.VAD),
+			Speech:   NewSpeech(asr.SampleRate, vadStream),
 			OnCommit: tr.emit,
 		}
 		if err := live.Open(ctx); err != nil {
+			tr.closeVADStream()
 			return nil, err
 		}
 		tr.live = live
 	default:
 		if ta.File == nil {
+			tr.closeVADStream()
 			return nil, fmt.Errorf("meeting: file ASR missing for %s", src)
 		}
-		tr.file = ta.File
+		tr.cutter.SetModel(vadStream)
+		tr.file = scriptedFile{ta.File, ta.Script}
 		tr.fileReq = asr.FileRequest{
 			SampleRate: asr.SampleRate,
 			Lang:       ta.Lang,
@@ -102,10 +127,14 @@ func (tr *trackTranscriber) refreshTimeBase() {
 func (tr *trackTranscriber) onPCM(ctx context.Context, pcm []byte) error {
 	tr.pcmBytes += int64(len(pcm))
 	if tr.live != nil {
+		was := tr.live.spoke()
 		if err := tr.live.Push(ctx, pcm); err != nil {
 			return err
 		}
-		tr.mgr.updateLive(tr.src, tr.live.LiveText(), tr.owner)
+		if tr.silero && tr.live.spoke() != was {
+			tr.mgr.noteSpeech()
+		}
+		tr.mgr.updateLive(tr.src, inScript(tr.live.LiveText(), "", tr.script), tr.owner)
 		return nil
 	}
 	for _, u := range tr.cutter.Push(pcm) {
@@ -121,7 +150,15 @@ func (tr *trackTranscriber) onPCM(ctx context.Context, pcm []byte) error {
 	return nil
 }
 
+func (tr *trackTranscriber) closeVADStream() {
+	if tr.closeVAD != nil {
+		tr.closeVAD()
+		tr.closeVAD = nil
+	}
+}
+
 func (tr *trackTranscriber) finish(ctx context.Context) error {
+	defer tr.closeVADStream()
 	if tr.live != nil {
 		tr.mgr.updateLive(tr.src, "", tr.owner)
 		return tr.live.Finish(ctx)
@@ -139,6 +176,7 @@ func (tr *trackTranscriber) finish(ctx context.Context) error {
 }
 
 func (tr *trackTranscriber) emit(seg Segment) {
+	seg.Text = inScript(seg.Text, "", tr.script)
 	seg.Start += tr.timeBase
 	seg.End += tr.timeBase
 	if seg.Source == SourceMic {

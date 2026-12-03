@@ -20,6 +20,8 @@ func (a *app) boxVoiceLine() string {
 	b := &a.box
 	if b.session != "" && a.sess.ID == b.session && a.sess.State.Live() {
 		switch {
+		case a.sess.Polishing:
+			return i18n.T("Polishing the instruction…") // what was heard shows above it until then
 		case a.sess.State == session.Recording, a.sess.State == session.Recognizing && a.sess.Partial != "":
 			return a.sess.Partial // the live text stays while the last of it is recognised (VX-141)
 		case a.sess.State == session.Recognizing:

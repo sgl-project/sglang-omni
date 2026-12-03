@@ -1,6 +1,8 @@
 // Voice page for a /v1/realtime session (native full duplex or turn based), proxied by playground/realtime/app.py.
-import { DuplexSession, registerPluginRenderer } from "./session.js";
+import { DuplexSession, drawsPluginFormat, registerPluginRenderer } from "./session.js";
+import { ReplyMediaGate } from "./reply_media_gate.js";
 import { SMPLH_FLAME_MOTION, MotionView, smplhFlameMotionRenderer } from "./smplh_flame_motion.js";
+import { JPEG_FRAME, VideoFrameView, jpegFrameRenderer } from "./video_frame.js";
 import { Orb } from "./orb.js";
 import { Settings } from "./settings.js";
 
@@ -22,7 +24,7 @@ const INTERRUPT_WINDOW_MS = 1500;
 const MODEL_HOLD_MS = 700;
 const MIC_HOLD_MS = 400;
 
-const ids = ["brandName", "statusPill", "statusText", "transcriptBtn", "traceBtn", "themeBtn", "warning", "orb", "orbCanvas", "statusLine", "caption", "screen", "note", "startBtn", "dock", "muteBtn", "micOn", "micOff", "interruptBtn", "endBtn", "hint", "sheet", "sheetClose", "transcript", "settingsBtn", "settingsPanel", "settingsClose", "settingsForm", "settingsLocked", "presetRow", "setPreset", "setPrompt", "voiceRow", "setVoice", "voicePreview", "voiceInfo", "voiceFile", "voiceNameRow", "setVoiceName", "outputRow", "setOutput", "setMic", "turnRow", "setTurnType", "silenceRow", "setSilence", "eagernessRow", "setEagerness", "advanced", "greedyRow", "setGreedy", "samplingFields", "sliceRow", "setSlices", "settingsReset", "motionView"];
+const ids = ["brandName", "statusPill", "statusText", "transcriptBtn", "traceBtn", "themeBtn", "warning", "orb", "orbCanvas", "statusLine", "caption", "screen", "note", "startBtn", "dock", "muteBtn", "micOn", "micOff", "interruptBtn", "endBtn", "hint", "sheet", "sheetClose", "transcript", "settingsBtn", "settingsPanel", "settingsClose", "settingsForm", "settingsLocked", "presetRow", "setPreset", "setPrompt", "voiceRow", "setVoice", "voicePreview", "voiceInfo", "voiceFile", "voiceNameRow", "setVoiceName", "outputRow", "setOutput", "setMic", "turnRow", "setTurnType", "silenceRow", "setSilence", "eagernessRow", "setEagerness", "advanced", "greedyRow", "setGreedy", "samplingFields", "sliceRow", "setSlices", "settingsReset", "avatarView", "motionView"];
 const ui = Object.fromEntries(ids.map((id) => [id, document.getElementById(id)]));
 
 function wsUrl() {
@@ -51,7 +53,18 @@ let captureNode = null;
 let micAnalyser = null;
 let playbackContext = null;
 let playbackNode = null;
-const motionView = new MotionView(ui.motionView);
+const mediaGate = new ReplyMediaGate({
+  post: (message, transfer) => {
+    // note (ratish): A reply's first audio reaching the playback is the start of its voice, from which the avatar's frames are timed.
+    if (message.type === "push") videoView.voiceStarted(message.responseId);
+    playbackNode.port.postMessage(message, transfer);
+  },
+  record: (event) => session.record("local", event),
+  isPageHidden: () => document.hidden,
+});
+const videoView = new VideoFrameView(ui.avatarView, { now: () => performance.now(), onReplyShown: (responseId) => mediaGate.shown(responseId) });
+registerPluginRenderer(JPEG_FRAME, jpegFrameRenderer(videoView));
+const motionView = new MotionView(ui.motionView, { now: () => performance.now(), onReplyShown: (responseId) => mediaGate.shown(responseId) });
 registerPluginRenderer(SMPLH_FLAME_MOTION, smplhFlameMotionRenderer(motionView));
 let playbackAnalyser = null;
 let playbackRate = 24000;
@@ -175,6 +188,8 @@ function render(now) {
   const state = mood(micLevel, modelLevel, now);
   if (state.mood === "speaking") lastSpokeAt = now;
   orb.frame(now, state.level, state.mood);
+  videoView.draw();
+  if (!ui.avatarView.hidden && !ui.orb.hidden) ui.orb.hidden = true;
   motionView.draw();
   if (ui.statusLine.textContent !== state.line) ui.statusLine.textContent = state.line;
   ui.caption.dataset.fade = String(!(session && session.responseOpen) && now - lastSpokeAt > CAPTION_FADE_MS);
@@ -354,6 +369,8 @@ function sessionListeners() {
     },
     granted: async () => {
       sessionStart = performance.now();
+      // Note (Junnan Li): Follow before the await, as a reply's audio may arrive while the playback starts.
+      mediaGate.follow(session.pluginOutputPorts, drawsPluginFormat);
       await ensurePlayback(session.outputRate);
       setButtons();
       // One tap starts everything: the microphone follows the grant.
@@ -372,15 +389,19 @@ function sessionListeners() {
         if (mutedQuietMs < UNMUTE_QUIET_MS) return;
         mutedResponse = false;
       }
-      playbackNode.port.postMessage({ type: "push", samples, responseId }, [samples.buffer]);
+      mediaGate.audio(samples, responseId);
     },
     response: ({ open, id, status }) => {
       if (open) mutedResponse = false;
+      if (open) mediaGate.open(id);
       awaitingAudio = open;
       setButtons();
       // A cancelled reply stops now; a completed one plays out what is buffered.
-      if (playbackNode && !open) playbackNode.port.postMessage({ type: status === "cancelled" ? "cancel" : "flush", responseId: id });
-      if (!open && status === "cancelled") motionView.drop(id);
+      if (playbackNode && !open) mediaGate.end(id, status);
+      if (!open && status === "cancelled") {
+        videoView.drop(id);
+        motionView.drop(id);
+      }
       renderTranscript();
     },
     text: renderTranscript,
@@ -402,7 +423,11 @@ async function connect() {
   renderTranscript();
   warn("");
   if (playbackNode) playbackNode.port.postMessage({ type: "reset" });
+  mediaGate.clear();
+  videoView.reset();
   motionView.reset();
+  ui.avatarView.hidden = true;
+  ui.orb.hidden = false;
   setButtons();
   let activeSocket = null;
   try {
@@ -448,6 +473,7 @@ async function connect() {
       if (CLOSE_MESSAGES[event.code]) warn(CLOSE_MESSAGES[event.code], true);
       if (event.code === 4429) remoteBusy = true;
       if (playbackNode) playbackNode.port.postMessage({ type: "reset" });
+      mediaGate.clear();
       setButtons();
       pollStatus();
     });
@@ -529,6 +555,7 @@ async function stopInput() {
 async function closeNow() {
   await stopInput();
   if (playbackNode) playbackNode.port.postMessage({ type: "clear" });
+  mediaGate.clear();
   if (session && isOpen()) session.close();
   else if (socket) socket.close();
   setButtons();
@@ -539,6 +566,7 @@ function interrupt() {
   mutedQuietMs = 0;
   if (session) session.cancelReply();
   if (playbackNode) playbackNode.port.postMessage({ type: "clear" });
+  mediaGate.clear();
   setButtons();
 }
 
@@ -573,6 +601,9 @@ document.addEventListener("keydown", (event) => {
     setSheet(false);
     setPanel(false);
   }
+});
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) mediaGate.pageHidden();
 });
 try {
   const saved = localStorage.getItem("theme");
