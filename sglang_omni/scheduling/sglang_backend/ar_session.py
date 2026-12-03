@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import logging
 from array import array
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Protocol
 
@@ -193,6 +193,12 @@ class ARSessionAdapter:
 
     def on_abort(self, session_identity: SessionIdentity, unit: "SessionUnit") -> None:
         """Take what an aborted unit generated before its native request is dropped."""
+
+    def prepare_builds(
+        self,
+        units: Sequence[tuple[SessionIdentity, TimedChunk, StagePayload]],
+    ) -> None:
+        """Precompute independent per-session work before units build sequentially."""
 
     def build(
         self,

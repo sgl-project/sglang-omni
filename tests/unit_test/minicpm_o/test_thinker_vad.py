@@ -3,6 +3,11 @@
 
 from __future__ import annotations
 
+import threading
+import time
+from types import SimpleNamespace
+from unittest.mock import Mock
+
 import numpy as np
 import torch
 
@@ -14,6 +19,21 @@ from sglang_omni.audio.vad import (
     SileroSpeechModel,
     StatelessVAD,
 )
+from sglang_omni.models.minicpm_o.native_config import (
+    MAX_DRAIN_UNITS,
+    MiniCPMODuplexSampling,
+    MiniCPMODuplexWindow,
+)
+from sglang_omni.models.minicpm_o.session_adapters import ThinkerAdapter
+from sglang_omni.models.minicpm_o.special_tokens import REQUIRED_SPECIAL_TOKENS
+from sglang_omni.models.minicpm_o.thinker_state import MiniCPMOThinkerSessionState
+from sglang_omni.proto.request import OmniRequest, StagePayload
+from sglang_omni.proto.session import SessionIdentity, TimedChunk
+from sglang_omni.proto.streams import CONTROL, INTERRUPT, SESSION_CONTROL
+from sglang_omni.scheduling.sglang_backend.ar_session import ARSessionAdapter
+
+HEAD_DIM = 128
+ROPE_THETA = 1_000_000.0
 
 
 class RecordingOnnxSession:
@@ -172,3 +192,206 @@ def test_silero_onnx_fast_path_matches_wrapper_bitwise_and_resets() -> None:
     assert fallback_raw.calls == 1
     fallback_model.reset()
     assert fallback_raw.resets == 1
+
+
+class ScriptedSleepingSpeechModel:
+    """Thread-recording fake speech model with deterministic per-call frame probabilities."""
+
+    def __init__(self, frame_delay_s: float = 0.005) -> None:
+        self.frame_delay_s = frame_delay_s
+        self.call_count = 0
+        self.reset_count = 0
+        self.active_threads = 0
+        self.max_concurrent_on_this_instance = 0
+        self.observed_threads: set[int] = set()
+        self.guard = threading.Lock()
+        self.recurrent_bias = 0.0
+
+    def predict(self, frame: np.ndarray, sample_rate: int) -> float:
+        assert sample_rate == VAD_SAMPLE_RATE
+        tid = threading.get_ident()
+        with self.guard:
+            self.active_threads += 1
+            self.max_concurrent_on_this_instance = max(
+                self.max_concurrent_on_this_instance, self.active_threads
+            )
+            self.observed_threads.add(tid)
+            self.call_count += 1
+        if self.frame_delay_s > 0:
+            time.sleep(self.frame_delay_s)
+        else:
+            pass
+        level = float(np.abs(frame).mean())
+        prob = min(1.0, level + self.recurrent_bias)
+        self.recurrent_bias = min(0.05, self.recurrent_bias + 0.001)
+        with self.guard:
+            self.active_threads -= 1
+        return prob
+
+    def reset(self) -> None:
+        self.reset_count += 1
+        self.recurrent_bias = 0.0
+
+
+def make_thinker_adapter() -> ThinkerAdapter:
+    tokenizer = Mock(unk_token_id=0, bad_token_ids=[])
+    mapping = dict(
+        zip(REQUIRED_SPECIAL_TOKENS, range(1, len(REQUIRED_SPECIAL_TOKENS) + 1))
+    )
+    tokenizer.convert_tokens_to_ids.side_effect = mapping.__getitem__
+    tokenizer.decode.return_value = "hi"
+    angles = torch.outer(
+        torch.arange(256, dtype=torch.float32),
+        1.0
+        / ROPE_THETA ** (torch.arange(0, HEAD_DIM, 2, dtype=torch.float32) / HEAD_DIM),
+    )
+    return ThinkerAdapter(
+        tokenizer,
+        128,
+        window=MiniCPMODuplexWindow(),
+        rotary_embedding=SimpleNamespace(
+            head_size=HEAD_DIM,
+            rotary_dim=HEAD_DIM,
+            is_neox_style=True,
+            cos_sin_cache=torch.cat((angles.cos(), angles.sin()), dim=-1),
+        ),
+    )
+
+
+def register_test_session(
+    adapter: ThinkerAdapter,
+    identity: SessionIdentity,
+    model: ScriptedSleepingSpeechModel,
+) -> None:
+    adapter.states[identity] = MiniCPMOThinkerSessionState(
+        sampling=MiniCPMODuplexSampling(),
+        speech_detector=StatelessVAD(model=model),
+    )
+
+
+def make_unit_inputs(
+    adapter: ThinkerAdapter,
+    identity: SessionIdentity,
+    seq: int,
+    amplitude: int,
+) -> tuple[TimedChunk, StagePayload]:
+    pcm = (np.full(2048, amplitude, dtype="<i2")).tobytes()
+    chunk = TimedChunk(
+        modality="audio",
+        t_start_ms=seq * 1000,
+        duration_ms=1000,
+        seq=seq,
+        payload=pcm,
+    )
+    payload = StagePayload(
+        request_id=f"{identity.id}-{seq}",
+        request=OmniRequest(inputs=None),
+        data={
+            "token_ids": [adapter.special.unit, 40],
+            "input_embeds": torch.zeros((0, 8), dtype=torch.float32),
+            "embedding_spans": [],
+        },
+    )
+    return chunk, payload
+
+
+def test_parallel_prepare_builds_matches_sequential_trajectory_and_invariants() -> None:
+    sessions = [SessionIdentity(f"sess-{idx}") for idx in range(4)]
+
+    prescored_adapter = make_thinker_adapter()
+    sequential_adapter = make_thinker_adapter()
+    prescored_models = {s: ScriptedSleepingSpeechModel() for s in sessions}
+    sequential_models = {
+        s: ScriptedSleepingSpeechModel(frame_delay_s=0.0) for s in sessions
+    }
+
+    for s in sessions:
+        register_test_session(prescored_adapter, s, prescored_models[s])
+        register_test_session(sequential_adapter, s, sequential_models[s])
+
+    interrupt_event = TimedChunk(
+        CONTROL, 0, 0, 0, {"type": INTERRUPT}, format=SESSION_CONTROL
+    )
+    for adapter in (prescored_adapter, sequential_adapter):
+        adapter.control(sessions[0], interrupt_event)
+        adapter.control(sessions[1], interrupt_event)
+        adapter.states[sessions[2]].drain_units_left = 2
+
+    batch_prescored: list[tuple[SessionIdentity, TimedChunk, StagePayload]] = []
+    batch_sequential: list[tuple[SessionIdentity, TimedChunk, StagePayload]] = []
+    script = [
+        (sessions[0], 0, 25000),
+        (sessions[0], 1, 25000),
+        (sessions[1], 0, 0),
+        (sessions[2], 0, 0),
+        (sessions[3], 0, 25000),
+    ]
+    for s, seq, amp in script:
+        c1, p1 = make_unit_inputs(prescored_adapter, s, seq, amp)
+        c2, p2 = make_unit_inputs(sequential_adapter, s, seq, amp)
+        batch_prescored.append((s, c1, p1))
+        batch_sequential.append((s, c2, p2))
+
+    prescored_adapter.prepare_builds(batch_prescored)
+
+    assert prescored_models[sessions[0]].call_count == 4
+    assert prescored_models[sessions[3]].call_count == 0
+    all_worker_threads: set[int] = set()
+    for s in (sessions[0], sessions[1], sessions[2]):
+        assert prescored_models[s].max_concurrent_on_this_instance == 1
+        all_worker_threads.update(prescored_models[s].observed_threads)
+    assert len(all_worker_threads) >= 2
+
+    for (s, c1, p1), (_, c2, p2) in zip(batch_prescored, batch_sequential, strict=True):
+        built_pre = prescored_adapter.build(s, c1, p1)
+        built_seq = sequential_adapter.build(s, c2, p2)
+        assert built_pre.hears_user is built_seq.hears_user
+        assert built_pre.is_listen_forced is built_seq.is_listen_forced
+        assert torch.equal(built_pre.input_ids, built_seq.input_ids)
+        st_pre = prescored_adapter.states[s]
+        st_seq = sequential_adapter.states[s]
+        assert st_pre.is_listen_held is st_seq.is_listen_held
+        assert st_pre.drain_units_left == st_seq.drain_units_left
+
+    assert (
+        prescored_models[sessions[0]].call_count
+        == sequential_models[sessions[0]].call_count
+        == 4
+    )
+
+    caller_tid = threading.get_ident()
+    single_model = ScriptedSleepingSpeechModel(frame_delay_s=0.0)
+    single_sess = SessionIdentity("sess-single")
+    register_test_session(prescored_adapter, single_sess, single_model)
+    prescored_adapter.states[single_sess].drain_units_left = 1
+    single_chunk, single_payload = make_unit_inputs(
+        prescored_adapter, single_sess, 0, 0
+    )
+    prescored_adapter.prepare_builds([(single_sess, single_chunk, single_payload)])
+    assert single_model.observed_threads == {caller_tid}
+    assert prescored_adapter.states[single_sess].prescored_vad is not None
+
+    prescored_adapter.prepare_builds([(single_sess, single_chunk, single_payload)])
+    assert single_model.call_count == 4
+
+    prescored_adapter.control(single_sess, interrupt_event)
+    assert prescored_adapter.states[single_sess].prescored_vad is None
+    finishing_req_data = prescored_adapter.build(
+        single_sess, single_chunk, single_payload
+    )
+    assert single_model.call_count == 8
+
+    c_next, p_next = make_unit_inputs(prescored_adapter, single_sess, 1, 0)
+    prescored_adapter.prepare_builds([(single_sess, c_next, p_next)])
+    assert prescored_adapter.states[single_sess].prescored_vad is not None
+    # note (0xtoward): The unit was built right after an interrupt; a reply that ends its own turn is not an interrupted one.
+    finishing_req_data.is_interrupted = False
+    finishing_req_data.output_ids = [prescored_adapter.special.turn_eos]
+    prescored_adapter.result(single_sess, finishing_req_data)
+    assert prescored_adapter.states[single_sess].prescored_vad is None
+    assert prescored_adapter.states[single_sess].drain_units_left == MAX_DRAIN_UNITS
+
+    class DummyAdapter(ARSessionAdapter):
+        pass
+
+    DummyAdapter().prepare_builds([(single_sess, single_chunk, single_payload)])

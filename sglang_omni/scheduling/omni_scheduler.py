@@ -1589,6 +1589,30 @@ class OmniScheduler(Generic[RequestDataT]):
         recv_reqs, rejected = self.stage_request_build_payloads(recv_reqs)
         for payload in rejected:
             self.reject_queue_full(payload)
+        if (
+            self.session_bridge is not None
+            and recv_reqs
+            and not self.waiting_queue_is_full()
+        ):
+            with self.request_admission_lock:
+                skipped_build_ids = (
+                    self.aborted_request_ids
+                    | set(self.pending_request_builds)
+                    | set(self.pending_request_admissions)
+                )
+            units_to_prepare = [
+                (session_unit.session_identity, session_unit.chunk, payload)
+                for payload in recv_reqs
+                if payload.request_id not in skipped_build_ids
+                and (session_unit := self.active_session_unit(payload.request_id))
+                is not None
+            ]
+            if units_to_prepare:
+                self.session_bridge.adapter.prepare_builds(units_to_prepare)
+            else:
+                pass
+        else:
+            pass
         for payload in recv_reqs:
             req_id = payload.request_id
             with self.request_admission_lock:

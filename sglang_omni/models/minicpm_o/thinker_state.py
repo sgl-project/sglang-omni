@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 
 import torch
 
-from sglang_omni.audio.vad import StatelessVAD
+from sglang_omni.audio.vad import ScoredFrame, StatelessVAD
 from sglang_omni.models.minicpm_o.native_config import MiniCPMODuplexSampling
 from sglang_omni.scheduling.sglang_backend.history_cut import HistoryCut
 from sglang_omni.scheduling.sglang_backend.request_data import (
@@ -52,6 +52,7 @@ class MiniCPMOThinkerSessionState:
     refill_embedding_spans: list[EmbeddingSpan] = field(default_factory=list)
     # note (0xtoward): Session position of each retained finished unit's <unit>; the first ends the system prompt and reference audio, which always stay.
     unit_starts: list[int] = field(default_factory=list)
+    prescored_vad: tuple[int, list[ScoredFrame]] | None = None
 
     def drop_units(
         self, drop_order: Iterable[int], next_unit_start: int, target_start: int
