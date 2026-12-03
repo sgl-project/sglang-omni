@@ -338,25 +338,30 @@ test("forced alignment waits for actual word boundaries after the span estimate"
 });
 
 
-test("exact intervals group Chinese words and leave silence unhighlighted", () => {
+test("highlight sweeps through a Chinese word and holds across its short gap", () => {
   const { session } = openSession("😀今天开心。", []);
   const reply = session.reply("resp_0");
   for (const [text_start, text_end, audio_start_ms, audio_ms] of [
-    [1, 2, 150, 250], [2, 3, 250, 350],
+    [1, 2, 150, 250], [2, 3, 260, 360],
     [3, 4, 500, 550], [4, 5, 690, 800],
   ]) {
     session.handle({ type: "sglang.response.progress", response_id: "resp_0", aligned: true,
       text_start, text_end, audio_start_ms, audio_ms, span_text_end: 6 });
   }
   for (const [ms, expected] of [
-    [1, null], [149, null], [150, { start: 2, end: 4 }],
-    [250, { start: 2, end: 4 }], [350, null],
-    [501, { start: 4, end: 5 }], [600, null], [700, { start: 5, end: 6 }],
+    [1, null], [149, null], [150, { start: 2, end: 4, fill: 0 }],
+    [200, { start: 2, end: 4, fill: 0.25 }],
+    [250, { start: 2, end: 4, fill: 0.5 }],
+    [255, { start: 2, end: 4, fill: 0.5 }],
+    [260, { start: 2, end: 4, fill: 0.5 }],
+    [310, { start: 2, end: 4, fill: 0.75 }], [360, null],
+    [525, { start: 4, end: 5, fill: 0.5 }],
+    [600, null], [690, { start: 5, end: 6, fill: 0 }],
   ]) {
     session.played("resp_0", ms, false);
     assert.deepEqual(currentCaptionWord(reply), expected);
     if (ms === 250) assert.equal(session.captionParts("resp_0").heard, "😀");
-    if (ms === 350) assert.equal(session.captionParts("resp_0").heard, "😀今天");
+    if (ms === 360) assert.equal(session.captionParts("resp_0").heard, "😀今天");
   }
   session.played("resp_0", 730, true);
   assert.equal(currentCaptionWord(reply), null);
@@ -373,5 +378,27 @@ test("legacy or future anchors cannot guess a current word", () => {
   };
   assert.equal(currentCaptionWord(reply), null);
   reply.playedMs = 700;
-  assert.deepEqual(currentCaptionWord(reply), { start: 7, end: 12 });
+  assert.deepEqual(currentCaptionWord(reply), { start: 7, end: 12, fill: 0 });
+});
+
+test("an opening single character sweeps without flashing the next word", () => {
+  const { session } = openSession("小兔子灰灰。", []);
+  const reply = session.reply("resp_0");
+  for (const [index, start, end] of [
+    [0, 560, 800], [1, 800, 960], [2, 960, 1120], [3, 1120, 1280], [4, 1280, 1440],
+  ]) {
+    session.handle({ type: "sglang.response.progress", response_id: "resp_0", aligned: true,
+      text_start: index, text_end: index + 1, audio_start_ms: start,
+      audio_ms: end, span_text_end: 6 });
+  }
+  for (const [ms, expected] of [
+    [559, null], [560, { start: 0, end: 1, fill: 0 }],
+    [680, { start: 0, end: 1, fill: 0.5 }],
+    [800, { start: 1, end: 3, fill: 0 }], [880, { start: 1, end: 3, fill: 0.25 }],
+    [960, { start: 1, end: 3, fill: 0.5 }], [1040, { start: 1, end: 3, fill: 0.75 }],
+    [1120, { start: 3, end: 5, fill: 0 }],
+  ]) {
+    session.played("resp_0", ms, false);
+    assert.deepEqual(currentCaptionWord(reply), expected);
+  }
 });

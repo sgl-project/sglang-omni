@@ -55,6 +55,7 @@ let captureNode = null;
 let micAnalyser = null;
 let playbackContext = null;
 let playbackNode = null;
+let activeCaption = null;
 let playbackClock = null;
 const playbackTransitions = [];
 const mediaGate = new ReplyMediaGate({
@@ -261,6 +262,7 @@ function renderTranscript() {
   if (!paragraphs.length) {
     ui.transcript.innerHTML = '<p class="empty">What the model says will appear here.</p>';
     ui.caption.textContent = "";
+    activeCaption = null;
     delete ui.caption.dataset.key;
     ui.screen.hidden = true;
     ui.screen.textContent = "";
@@ -285,8 +287,12 @@ function renderHeard() {
     ? session.captionParts(id)
     : { heard: "", pending: "" };
   const word = currentCaptionWord(session?.reply(id));
-  const key = JSON.stringify([id, heard, pending, word]);
-  if (ui.caption.dataset.key === key) return;
+  const key = JSON.stringify([id, heard, pending, word?.start, word?.end]);
+  const fill = word ? `${(word.fill * 100).toFixed(1)}%` : "";
+  if (ui.caption.dataset.key === key) {
+    if (activeCaption) activeCaption.style.setProperty("--caption-fill", fill);
+    return;
+  }
   const sameReply = ui.caption.dataset.reply === id;
   if (!sameReply) ui.caption.scrollTop = 0;
   ui.caption.dataset.reply = id ?? "";
@@ -294,14 +300,16 @@ function renderHeard() {
   const spoken = document.createElement("span");
   const upcoming = document.createElement("span");
   upcoming.className = "caption-pending";
-  const active = document.createElement("span");
-  active.className = "caption-active";
+  activeCaption = null;
   if (word) {
+    activeCaption = document.createElement("span");
+    activeCaption.className = "caption-active";
+    activeCaption.style.setProperty("--caption-fill", fill);
     const text = heard + pending;
     const spokenEnd = Math.min(heard.length, word.start);
     spoken.textContent = text.slice(0, spokenEnd);
-    active.textContent = text.slice(word.start, word.end);
-    upcoming.append(text.slice(spokenEnd, word.start), active, text.slice(word.end));
+    activeCaption.textContent = text.slice(word.start, word.end);
+    upcoming.append(text.slice(spokenEnd, word.start), activeCaption, text.slice(word.end));
   } else {
     spoken.textContent = heard;
     upcoming.textContent = pending;
@@ -309,8 +317,8 @@ function renderHeard() {
   ui.caption.replaceChildren(spoken, upcoming);
   // Follow the word being played. Generated text ahead of audio must not
   // scroll the active line out of view.
-  if (word) {
-    const overrun = active.getBoundingClientRect().bottom - ui.caption.getBoundingClientRect().bottom;
+  if (activeCaption) {
+    const overrun = activeCaption.getBoundingClientRect().bottom - ui.caption.getBoundingClientRect().bottom;
     if (overrun > 0) ui.caption.scrollTop += overrun;
   }
   ui.caption.dataset.above = String(ui.caption.scrollTop > 0);

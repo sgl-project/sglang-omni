@@ -83,7 +83,21 @@
       mask-image: linear-gradient(transparent, #000 var(--above), #000);
     }
     .caption-pending { color: var(--muted); }
-    .caption-active { color: #17142d; background: #d9ceff; border-radius: .2em; }
+    .caption-active { color: var(--text); }
+    @supports (background-clip: text) {
+      .caption-active {
+        --caption-fill: 0%;
+        --caption-feather: min(14%, var(--caption-fill), calc(100% - var(--caption-fill)));
+        background: linear-gradient(90deg,
+          var(--text) calc(var(--caption-fill) - var(--caption-feather)),
+          var(--muted) calc(var(--caption-fill) + var(--caption-feather)));
+        background-clip: text;
+        color: transparent;
+      }
+    }
+    @media (forced-colors: active) {
+      .caption-active { background: none; color: CanvasText; }
+    }
     .caption[data-above="true"] { --above: 1.2em; }
     .caption[data-fade="true"] { opacity: .3; }
     .screen {

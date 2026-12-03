@@ -78,6 +78,7 @@ export function playingTextEnd(text, progress, playedMs, groupWords = false) {
 // Backend word intervals are half-open and offsets are Unicode code points.
 // Pending text may have arrived before its timing or may still be streaming.
 const captionWords = new Intl.Segmenter("zh", { granularity: "word" });
+const MAX_WORD_GAP_MS = 80;
 
 function timedWordRange(text, point, progress) {
   const start = codeUnitOffset(text, point.textStart);
@@ -91,16 +92,18 @@ function timedWordRange(text, point, progress) {
   if (!word?.isWordLike || !/^\p{Script=Han}{2,}$/u.test(word.segment)) return { start, end };
   const first = [...span.slice(0, word.index)].length;
   let previousEnd = null;
+  let nextStartMs = null;
   for (let offset = first; offset < first + word.segment.length; offset++) {
     const char = progress.find(p => p.spanTextEnd === spanEnd && p.aligned
       && p.textStart === offset && p.textEnd === offset + 1
       && Number.isFinite(p.audioStartMs) && p.audioStartMs < p.audioMs);
-    if (!char || (previousEnd !== null && char.audioStartMs - previousEnd > 80)) {
+    if (!char || (previousEnd !== null && char.audioStartMs - previousEnd > MAX_WORD_GAP_MS)) {
       return { start, end };
     }
+    if (offset === point.textEnd) nextStartMs = char.audioStartMs;
     previousEnd = char.audioMs;
   }
-  return { start: word.index, end: word.index + word.segment.length };
+  return { start: word.index, end: word.index + word.segment.length, nextStartMs };
 }
 
 export function currentCaptionWord(reply) {
@@ -111,14 +114,20 @@ export function currentCaptionWord(reply) {
     if (!point.aligned || !Number.isInteger(point.textStart)
       || point.textStart < 0 || point.textStart >= point.textEnd || point.textEnd > textLength
       || !Number.isFinite(point.audioStartMs) || point.audioStartMs < 0
-      || point.audioStartMs >= point.audioMs
-      || reply.playedMs < point.audioStartMs || reply.playedMs >= point.audioMs) continue;
-    const word = timedWordRange(reply.text, point, reply.progress);
-    if (word.start >= (reply.captionEnd ?? 0)) return word;
-    return {
-      start: codeUnitOffset(reply.text, point.textStart),
-      end: codeUnitOffset(reply.text, point.textEnd),
-    };
+      || point.audioStartMs >= point.audioMs || reply.playedMs < point.audioStartMs
+      || reply.playedMs - point.audioMs >= MAX_WORD_GAP_MS) continue;
+    const start = codeUnitOffset(reply.text, point.textStart);
+    const end = codeUnitOffset(reply.text, point.textEnd);
+    const group = timedWordRange(reply.text, point, reply.progress);
+    const word = group.start >= (reply.captionEnd ?? 0) ? group : { start, end };
+    const elapsed = (reply.playedMs - point.audioStartMs) / (point.audioMs - point.audioStartMs);
+    // Keep the completed part of a grouped word visible during a short gap
+    // between its characters. The fill resumes with the next character.
+    if (elapsed < 1 || (Number.isFinite(word.nextStartMs) && reply.playedMs < word.nextStartMs)) {
+      const fill = (start - word.start + Math.min(1, elapsed) * (end - start))
+        / (word.end - word.start);
+      return { start: word.start, end: word.end, fill };
+    }
   }
   return null;
 }
