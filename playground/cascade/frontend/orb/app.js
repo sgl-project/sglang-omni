@@ -6,7 +6,6 @@ import { Orb } from "./orb.js";
 import { Settings } from "./settings.js";
 
 const JITTER_MS = 300;
-// The cascade reports its first timing anchor after synthesizing a short span.
 function pushPlaybackAudio({ samples, responseId }) {
   mediaGate.audio(samples, responseId);
 }
@@ -56,6 +55,8 @@ let captureNode = null;
 let micAnalyser = null;
 let playbackContext = null;
 let playbackNode = null;
+let playbackClock = null;
+const playbackTransitions = [];
 const mediaGate = new ReplyMediaGate({
   post: (message, transfer) => {
     // note (ratish): A reply's first audio reaching the playback is the start of its voice, from which the avatar's frames are timed.
@@ -185,6 +186,7 @@ function turnMood(micLevel, modelLevel, now) {
 }
 
 function render(now) {
+  syncPlaybackClock();
   const micLevel = muted ? 0 : levelOf(micAnalyser);
   const modelLevel = levelOf(playbackAnalyser);
   if (modelLevel > MODEL_TALK_LEVEL) lastModelLoudAt = now;
@@ -325,6 +327,7 @@ async function ensurePlayback(rate) {
     return;
   }
   if (playbackContext) await playbackContext.close().catch(() => {});
+  resetPlaybackClock();
   playbackRate = rate;
   playbackContext = new AudioContext({ sampleRate: rate, latencyHint: "interactive" });
   await playbackContext.audioWorklet.addModule("worklet.js");
@@ -332,8 +335,14 @@ async function ensurePlayback(rate) {
     outputChannelCount: [1],
     processorOptions: { initialSamples: Math.max(1, Math.round(playbackContext.sampleRate * JITTER_MS / 1000)) },
   });
+  const context = playbackContext;
+  const hasOutputClock = typeof context.getOutputTimestamp === "function";
   playbackNode.port.onmessage = ({ data }) => {
-    if (data.type === "played" && session) session.played(data.responseId, (data.samples * 1000) / playbackContext.sampleRate, data.cut);
+    if (!session || playbackContext !== context) return;
+    if (data.type === "playback-clock" && hasOutputClock) playbackTransitions.push(data);
+    if (data.type === "played" && (!hasOutputClock || data.cut)) {
+      session.played(data.responseId, data.samples * 1000 / context.sampleRate, data.cut);
+    }
   };
   playbackNode.connect(playbackContext.destination);
   // A side tap for the orb; it measures exactly what reaches the speaker.
@@ -341,6 +350,34 @@ async function ensurePlayback(rate) {
   playbackAnalyser.fftSize = 2048;
   playbackNode.connect(playbackAnalyser);
   await playbackContext.resume();
+}
+
+function resetPlaybackClock() {
+  playbackClock = null;
+  playbackTransitions.length = 0;
+}
+
+function syncPlaybackClock() {
+  if (!session || playbackContext?.state !== "running"
+    || (!playbackClock && !playbackTransitions.length)) return;
+  const { contextTime, performanceTime } = playbackContext.getOutputTimestamp();
+  if (!(performanceTime > 0) || !Number.isFinite(contextTime)) return;
+  const outputTime = contextTime + (performance.now() - performanceTime) / 1000;
+  // Worklet transitions map output frames to reply PCM through each underrun.
+  const rate = playbackContext.sampleRate;
+  while (playbackTransitions[0]?.contextTime <= outputTime) {
+    const transition = playbackTransitions.shift();
+    playbackClock = transition.running ? transition : null;
+    if (!transition.running) {
+      session.played(transition.responseId, transition.samples * 1000 / rate, false);
+    }
+  }
+  if (!playbackClock) return;
+  const reply = session.reply(playbackClock.responseId);
+  if (!reply || reply.stopped) return;
+  const playedMs = playbackClock.samples * 1000 / rate
+    + (outputTime - playbackClock.contextTime) * 1000;
+  session.played(playbackClock.responseId, Math.min(playedMs, reply.queuedMs), false);
 }
 
 function rmsOf(samples) {
@@ -429,6 +466,7 @@ async function connect() {
   session = null;
   renderTranscript();
   warn("");
+  resetPlaybackClock();
   if (playbackNode) playbackNode.port.postMessage({ type: "reset" });
   mediaGate.clear();
   videoView.reset();
@@ -478,6 +516,7 @@ async function connect() {
       await stopInput();
       if (CLOSE_MESSAGES[event.code]) warn(CLOSE_MESSAGES[event.code], true);
       if (event.code === 4429) remoteBusy = true;
+      resetPlaybackClock();
       if (playbackNode) playbackNode.port.postMessage({ type: "reset" });
       mediaGate.clear();
       setButtons();

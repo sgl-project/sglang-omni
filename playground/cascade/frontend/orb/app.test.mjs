@@ -112,6 +112,55 @@ function createApp(sessionOptions) {
   };
 }
 
+test("captions follow device time and stop advancing through a playback underrun", async () => {
+  const page = createApp();
+  await page.run(`
+    let outputTime = 1.05;
+    const samples = [];
+    const reply = { queuedMs: 600 };
+    AudioContext.prototype.getOutputTimestamp = () => ({
+      contextTime: outputTime,
+      performanceTime: performance.now() - 10,
+    });
+    AudioContext.prototype.state = "running";
+    session = {
+      reply: () => reply,
+      played: (id, ms, cut) => samples.push([id, Math.round(ms), cut]),
+    };
+    ensurePlayback(24000);
+  `);
+  assert.deepEqual(JSON.parse(page.run(`
+    playbackNode.port.onmessage({ data: {
+      type: "playback-clock", responseId: "reply", running: true,
+      samples: 0, contextTime: 1,
+    } });
+    playbackNode.port.onmessage({ data: {
+      type: "playback-clock", responseId: "reply", running: false,
+      samples: 2400, contextTime: 1.1,
+    } });
+    playbackNode.port.onmessage({ data: {
+      type: "played", responseId: "reply", samples: 2400, cut: false,
+    } });
+    syncPlaybackClock();
+    outputTime = 1.2;
+    syncPlaybackClock();
+    outputTime = 1.3;
+    syncPlaybackClock();
+    playbackNode.port.onmessage({ data: {
+      type: "playback-clock", responseId: "reply", running: true,
+      samples: 2400, contextTime: 1.3,
+    } });
+    syncPlaybackClock();
+    playbackNode.port.onmessage({ data: {
+      type: "played", responseId: "reply", samples: 3000, cut: true,
+    } });
+    JSON.stringify(samples);
+  `)), [
+    ["reply", 60, false], ["reply", 100, false], ["reply", 110, false],
+    ["reply", 125, true],
+  ]);
+});
+
 async function firstSessionUpdate(app) {
   await app.connect();
   const socket = app.sockets.at(-1);

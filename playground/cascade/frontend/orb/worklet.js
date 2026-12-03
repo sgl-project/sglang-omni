@@ -57,9 +57,10 @@ class PlaybackProcessor extends AudioWorkletProcessor {
     this.lastSample = 0;
     this.fadeRemaining = 0;
     this.fadeLength = Math.max(1, Math.round(sampleRate * 0.01));
-    // Report the first PCM sample, then refresh the caption clock about every 20 ms.
+    // Keep periodic reports for clients without a device output clock.
     this.playingId = null;
     this.playingSamples = 0;
+    this.clockRunning = false;
     this.reportEvery = Math.max(1, Math.round(sampleRate * 0.02));
     this.sinceReport = 0;
     this.port.onmessage = ({ data }) => {
@@ -84,6 +85,7 @@ class PlaybackProcessor extends AudioWorkletProcessor {
   }
 
   drop() {
+    this.reportClock(false, 0);
     this.queue = [];
     this.headOffset = 0;
     this.queuedSamples = 0;
@@ -96,9 +98,22 @@ class PlaybackProcessor extends AudioWorkletProcessor {
     this.sinceReport = 0;
   }
 
+  reportClock(running, index) {
+    if (running === this.clockRunning) return;
+    this.clockRunning = running;
+    this.port.postMessage({
+      type: "playback-clock",
+      responseId: this.playingId,
+      samples: this.playingSamples,
+      contextTime: (currentFrame + index) / sampleRate,
+      running,
+    });
+  }
+
   // Drops every queued sample of one response; audio of a later response keeps its place.
   cancel(responseId) {
     const samples = this.playingId === responseId ? this.playingSamples : 0;
+    if (this.playingId === responseId) this.reportClock(false, 0);
     this.port.postMessage({ type: "played", responseId, samples, cut: true });
     if (this.queue.length && this.queue[0].responseId === responseId) {
       this.headOffset = 0;
@@ -109,14 +124,16 @@ class PlaybackProcessor extends AudioWorkletProcessor {
     if (this.queuedSamples === 0) this.started = false;
   }
 
-  takeSample() {
+  takeSample(index) {
     if (this.queuedSamples === 0) return null;
     const chunk = this.queue[0];
     if (chunk.responseId !== this.playingId) {
+      this.reportClock(false, index);
       this.report(false);
       this.playingId = chunk.responseId;
       this.playingSamples = 0;
     }
+    if (!this.clockRunning) this.reportClock(true, index);
     this.playingSamples += 1;
     const value = chunk[this.headOffset];
     this.headOffset += 1;
@@ -137,9 +154,10 @@ class PlaybackProcessor extends AudioWorkletProcessor {
         value = this.lastSample * (this.fadeRemaining / this.fadeLength);
         this.fadeRemaining -= 1;
       } else if (this.started) {
-        const next = this.takeSample();
+        const next = this.takeSample(index);
         if (next === null) {
           this.started = false;
+          this.reportClock(false, index);
           this.report(false);
         } else {
           value = next;
