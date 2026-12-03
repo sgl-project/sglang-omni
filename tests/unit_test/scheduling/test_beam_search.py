@@ -32,6 +32,7 @@ from sglang_omni.scheduling.beam_search import (
 )
 from sglang_omni.scheduling.types import BeamLogitRules, BeamSearchSettings
 from sglang_omni.serve.openai_errors import generation_error_status_code
+from tests.unit_test.fixtures.pipeline_fakes import DenseModelConfig
 
 EOS_TOKEN_ID = 3
 PROMPT = [5, 7, 9]
@@ -45,7 +46,7 @@ def make_coordinator(
     *, spec_algorithm: SpeculativeAlgorithm = SpeculativeAlgorithm.NONE
 ) -> OmniBeamCoordinator:
     return OmniBeamCoordinator(
-        model_config=SimpleNamespace(vocab_size=16),
+        model_config=DenseModelConfig(vocab_size=16),
         spec_algorithm=spec_algorithm,
         dllm_enabled=False,
         max_req_len=64,
