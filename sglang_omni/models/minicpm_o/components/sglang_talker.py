@@ -153,8 +153,9 @@ class MiniCPMOTalkerForCausalLM(nn.Module):
             pass
 
         logits = self.head_code(hidden_states)
+        # note (ratish): sglang's sampler divides and softmaxes in the logits' own dtype, so the prefill draw and the eager decode draw get fp32 logits, as the sample graphs do.
         return LogitsProcessorOutput(
-            next_token_logits=logits,
+            next_token_logits=logits.float(),
             hidden_states=(
                 hidden_states
                 if captured_hidden_states is None
