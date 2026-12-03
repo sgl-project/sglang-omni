@@ -160,9 +160,9 @@ class NativeMediaApp:
     and stats routes without Omni's admin key, and the action websocket stays
     out. The app reuses the native scheduler client and video job shutdown,
     and starts no native broker, since nothing in Omni sends offline jobs
-    through one. Its lifespan starts the scheduler client and the prompt
-    enhancer before the stage reports ready, so a failure to start fails the
-    stage with its cause.
+    through one. Its lifespan starts the scheduler client, the video cancel
+    publisher and the prompt enhancer before the stage reports ready, so a
+    failure to start fails the stage with its cause.
 
     A request in flight fails with 503 as soon as a native scheduler socket
     closes, which happens when its process exits, because native SGLang before
