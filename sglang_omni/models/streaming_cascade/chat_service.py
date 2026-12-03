@@ -68,7 +68,7 @@ class StreamingQwen3CoderDetector(Qwen3CoderDetector):
         self.pending = ""
         # The parameters the schema of the function being called declares.
         self.parameters: dict[str, object] = {}
-        # The schema that encloses them, which resolves the references of a string union.
+        # note (ratish): the schema that encloses them, which resolves the references of a string union.
         self.parameters_schema: dict[str, object] = {}
 
     def parse_streaming_increment(
