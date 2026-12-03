@@ -34,6 +34,9 @@ class MotionFactoryArgs(FactoryArgs):
     speech_sample_rate_hz: int | None = Field(default=None, gt=0)
     encoder_attn_implementation: Literal["sdpa", "flash_attention_2"] = "sdpa"
     cudnn_attention: bool = False
+    # Note (Junnan Li): Off runs the reference's path for parity checks; the batched path matches the reference's codes only in distribution.
+    kv_batch: bool = True
+    cuda_graphs: bool = True
     max_open_sessions: int | None = Field(default=None, ge=1)
 
 
