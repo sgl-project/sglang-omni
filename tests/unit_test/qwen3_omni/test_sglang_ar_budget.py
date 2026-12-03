@@ -450,6 +450,7 @@ def make_hybrid_configurator(
     configurator.is_hybrid_swa = False
     configurator.model_config = SimpleNamespace(hf_config=SimpleNamespace())
     configurator.extra_mamba_cache_bytes_per_req = 0
+    configurator.extra_mamba_cache_bytes_per_request_row = 0
     return configurator
 
 
