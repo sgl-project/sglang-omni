@@ -65,7 +65,16 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.exact_sha }}
+          ref: ${{ inputs.exact_sha || (github.event_name == 'pull_request_target' && 'MISSING_EXACT_SHA_UNDER_PULL_REQUEST_TARGET' || github.sha) }}
+          persist-credentials: false
+          allow-unsafe-pr-checkout: ${{ github.event_name == 'pull_request_target' }}
+
+      - name: Verify checked-out commit SHA
+        if: ${{ github.event_name == 'pull_request_target' }}
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ inputs.exact_sha }}
+        run: test -n "${EXPECTED_SHA}" && test "$(git -c safe.directory="${PWD}" rev-parse HEAD)" = "${EXPECTED_SHA}"
 
       - uses: ./.github/actions/omni-setup
         with:
@@ -181,7 +190,16 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.exact_sha }}
+          ref: ${{ inputs.exact_sha || (github.event_name == 'pull_request_target' && 'MISSING_EXACT_SHA_UNDER_PULL_REQUEST_TARGET' || github.sha) }}
+          persist-credentials: false
+          allow-unsafe-pr-checkout: ${{ github.event_name == 'pull_request_target' }}
+
+      - name: Verify checked-out commit SHA
+        if: ${{ github.event_name == 'pull_request_target' }}
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ inputs.exact_sha }}
+        run: test -n "${EXPECTED_SHA}" && test "$(git -c safe.directory="${PWD}" rev-parse HEAD)" = "${EXPECTED_SHA}"
 
       - uses: ./.github/actions/omni-setup
         with:
@@ -251,7 +269,16 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.exact_sha }}
+          ref: ${{ inputs.exact_sha || (github.event_name == 'pull_request_target' && 'MISSING_EXACT_SHA_UNDER_PULL_REQUEST_TARGET' || github.sha) }}
+          persist-credentials: false
+          allow-unsafe-pr-checkout: ${{ github.event_name == 'pull_request_target' }}
+
+      - name: Verify checked-out commit SHA
+        if: ${{ github.event_name == 'pull_request_target' }}
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ inputs.exact_sha }}
+        run: test -n "${EXPECTED_SHA}" && test "$(git -c safe.directory="${PWD}" rev-parse HEAD)" = "${EXPECTED_SHA}"
 
       - uses: ./.github/actions/omni-setup
         with:

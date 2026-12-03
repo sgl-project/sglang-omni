@@ -24,6 +24,7 @@ tests/
     ├── ci/
     │   ├── test_ci_stage_suggestion.py
     │   ├── test_ensure_hf_models.py
+    │   ├── test_pr_ci_approval.py
     │   ├── test_pr_description.py
     │   └── test_pr_labeler.py
     ├── cli/
