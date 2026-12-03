@@ -33,6 +33,7 @@ class Reply:
     played_seconds: float = 0.0
     is_playing: bool = False
     heard_characters: int | None = None
+    playback_underruns: int = 0
 
     def advance_playback(self, now_seconds: float, audio_bytes_per_second: int) -> None:
         received_seconds = len(self.audio) / audio_bytes_per_second
@@ -43,6 +44,8 @@ class Reply:
                 self.played_seconds + now_seconds - self.playback_clock_seconds,
             )
             self.is_playing = self.played_seconds < received_seconds
+            if not self.is_playing and self.status is None:
+                self.playback_underruns += 1
         elif received_seconds - self.played_seconds >= PLAYBACK_BUFFER_SECONDS:
             self.is_playing = True
             self.playback_started_seconds = self.playback_started_seconds or now_seconds
@@ -282,6 +285,16 @@ async def replay(arguments: argparse.Namespace) -> None:
                     else:
                         reply.audio.extend(audio)
                     reply.advance_playback(now_seconds, audio_bytes_per_second)
+                elif (
+                    event_type == "sglang.response.progress" and arguments.trace_timing
+                ):
+                    LOGGER.info(
+                        "anchor response=%s received_s=%.3f text_end=%d audio_ms=%.1f",
+                        event["response_id"],
+                        now_seconds - start_seconds,
+                        event["text_end"],
+                        event["audio_ms"],
+                    )
                 elif event_type == "response.output_audio_transcript.done":
                     replies[event["response_id"]].text = event["transcript"]
                 elif event_type == "sglang.response.heard":
@@ -401,6 +414,12 @@ async def replay(arguments: argparse.Namespace) -> None:
     else:
         pass
 
+    if arguments.trace_timing:
+        LOGGER.info(
+            "simulated_playback_underruns first=%d second=%d",
+            first_reply.playback_underruns,
+            second_reply.playback_underruns,
+        )
     LOGGER.info(
         "PASS cascade_realtime first_audio_latency_s=%s first_audio_bytes=%d second_audio_bytes=%d heard_characters=%s",
         first_audio_latency_seconds,
@@ -425,6 +444,7 @@ def main() -> None:
     parser.add_argument("--expect-second-reply")
     parser.add_argument("--require-heard", action="store_true")
     parser.add_argument("--output-dir", type=Path)
+    parser.add_argument("--trace-timing", action="store_true")
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     asyncio.run(replay(parser.parse_args()))
 
