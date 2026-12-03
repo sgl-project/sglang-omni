@@ -29,10 +29,11 @@ from sglang.srt.layers.linear import RowParallelLinear
 from sglang.srt.layers.logits_processor import LogitsProcessorOutput
 from sglang.srt.layers.quantization.unquant import get_bf16_gemm_backend
 from sglang.srt.layers.sampler import multinomial_with_seed
+from sglang.srt.layers.utils.common import add_prefix
 from sglang.srt.model_executor.forward_context import get_token_to_kv_pool
 from sglang.srt.runtime_context import get_context, get_exec, get_parallel, get_schedule
 from sglang.srt.server_args import ServerArgs
-from sglang.srt.utils import add_prefix, is_pin_memory_available
+from sglang.srt.utils import is_pin_memory_available
 from torch import nn
 
 from sglang_omni.models.qwen3_omni.components.talker import (  # noqa: E501

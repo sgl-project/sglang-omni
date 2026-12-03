@@ -11,6 +11,7 @@ import torch.nn as nn
 from sglang.srt.distributed.parallel_state import GroupCoordinator
 from sglang.srt.layers.logits_processor import LogitsProcessorOutput
 from sglang.srt.layers.quantization.base_config import QuantizationConfig
+from sglang.srt.layers.utils.common import add_prefix
 from sglang.srt.managers.mm_utils import (
     MultiModalityDataPaddingPatternMultimodalTokens,
     prepare_mm_inputs,
@@ -22,7 +23,6 @@ from sglang.srt.managers.schedule_batch import (
 )
 from sglang.srt.model_executor.forward_batch_info import ForwardBatch
 from sglang.srt.models.nemotron_h import NemotronHForCausalLM
-from sglang.srt.utils import add_prefix
 
 from sglang_omni.models.nemotron_transcribe.checkpoint_contract import (
     classify_checkpoint_name,

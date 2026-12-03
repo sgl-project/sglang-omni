@@ -16,6 +16,7 @@ from sglang.srt.layers.logits_processor import (
 )
 from sglang.srt.layers.quantization.base_config import QuantizationConfig
 from sglang.srt.layers.utils import PPMissingLayer, get_layer_id
+from sglang.srt.layers.utils.common import add_prefix
 from sglang.srt.layers.vocab_parallel_embedding import (
     ParallelLMHead,
     VocabParallelEmbedding,
@@ -28,7 +29,6 @@ from sglang.srt.model_executor.forward_batch_info import (
 from sglang.srt.model_loader.weight_utils import default_weight_loader
 from sglang.srt.models.qwen3 import Qwen3Attention, Qwen3Model
 from sglang.srt.runtime_context import get_parallel, get_schedule
-from sglang.srt.utils import add_prefix
 from transformers import PretrainedConfig, Qwen3Config
 
 from sglang_omni.models.moss_tts.channel_embedding import ChannelEmbeddingTables
