@@ -53,6 +53,7 @@ func waveform(c *ui.Context, levels []float64, heard bool, look pillLook) {
 	if !heard {
 		fill.From, fill.To = ovInk(c, 0.34), ovInk(c, 0.28)
 	}
+	light := ovLight(c)
 	ui.Row(c.Key("ov-wave")).Width(layout.WaveSlotW).Height(layout.RowH).Shrink(0).Center().Children(func() {
 		ui.Box(c).Width(layout.WaveW).Height(layout.RowH).Shrink(0).Label(i18n.T("Input level")).Draw(func(p *ui.Painter, r ui.Rect) {
 			bars, phase := wave.at(p)
@@ -62,6 +63,10 @@ func waveform(c *ui.Context, levels []float64, heard bool, look pillLook) {
 					h += float32(layout.WaveIdle(i, v, phase))
 				}
 				bar := ui.Rect{X: r.X + float32(i)*(layout.WaveBarW+layout.WaveBarGap), Y: r.Y + (r.H-h)/2, W: layout.WaveBarW, H: h}
+				if light {
+					lightBar(p, bar, fill, i, len(bars))
+					continue
+				}
 				if g := layout.WaveGlow(v); g > 0 && heard {
 					p.Shadow(bar, layout.WaveBarR, 0, 0, 3, 0, mark.Alpha(float32(g)))
 				}
@@ -69,6 +74,25 @@ func waveform(c *ui.Context, levels []float64, heard bool, look pillLook) {
 			}
 		})
 	})
+}
+
+// note (luojiaxuan): lightBar draws bar i of n on the light face: thinner than the dark
+// face's, in the middle of its room, without the glow, and fading out over
+// the three bars at either end (waveEdge).
+func lightBar(p *ui.Painter, bar ui.Rect, fill ui.LinearGradient, i, n int) {
+	bar.X += bar.W * 0.15
+	bar.W *= 0.7
+	edge := waveEdge(i, n)
+	p.FillGradient(bar, ui.LinearGradient{From: fill.From.Alpha(edge), To: fill.To.Alpha(edge), Angle: fill.Angle}, bar.W/2)
+}
+
+// note (luojiaxuan): waveEdge is how strong bar i of n is: full but for the three bars at
+// either end, which fade out towards the edge.
+func waveEdge(i, n int) float32 {
+	if e := min(i, n-1-i); e < 3 {
+		return 0.35 + 0.2*float32(e)
+	}
+	return 1
 }
 
 // overlayLoader is the working pill's loader in the waveform's place,
@@ -87,7 +111,12 @@ func overlayLoader(c *ui.Context, label string, look pillLook, w float32) {
 				scale, alpha = layout.LoaderDot(look.phase - float64(i)*0.12)
 			}
 			d := float32(5 * scale)
-			ui.Box(c).Size(d, d).Radius(d / 2).Background(ovInk(c, float32(alpha))).Shrink(0)
+			dot := ovInk(c, float32(alpha))
+			if ovLight(c) {
+				// note (luojiaxuan): The light face's dots are its marks' colour.
+				dot = tok(c.Theme()).OverlayMark.Alpha(float32(alpha))
+			}
+			ui.Box(c).Size(d, d).Radius(d / 2).Background(dot).Shrink(0)
 		}
 	})
 }

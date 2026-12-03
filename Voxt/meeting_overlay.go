@@ -163,6 +163,7 @@ func meetingOverlayBar(c *ui.Context, state meetingOverlayViewState, model meeti
 			color = ovText2(c)
 		}
 		ui.Box(c).Size(layout.IconSlot, rowHeight).Shrink(0).Center().Children(func() {
+			ovBadge(c, layout.IconSlot, rowHeight, ovBadgeD)
 			ui.Icon(c, meetingIcon.Linear).Size(layout.IconSize, layout.IconSize).TextColor(color).Shrink(0).Label(state.StatusText)
 		})
 		if model.ShowExpanded && state.Live {
@@ -174,17 +175,29 @@ func meetingOverlayBar(c *ui.Context, state meetingOverlayViewState, model meeti
 		if state.Paused {
 			ui.Text(c, i18n.T("Paused")).FontSize(12).FixedLineHeight(layout.LineH).TextColor(ovText2(c)).SingleLine().Shrink(0).Translate(0, -1.5)
 		} else {
+			// note (luojiaxuan): The light face rules the expanded bar into its parts.
+			ruled := model.ShowExpanded && ovLight(c)
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
 				if state.ShowMicrophone {
 					meetingWave(c.Key("mt-wave-mic"), icons.VoxtMicrophone, i18n.T("Microphone"), state.MicrophoneLevels)
+				}
+				if ruled && state.ShowMicrophone && state.ShowSystem {
+					meetingBarRule(c)
 				}
 				if state.ShowSystem {
 					meetingWave(c.Key("mt-wave-system"), icons.VolumeLoud, i18n.T("System audio"), state.SystemLevels)
 				}
 			})
+			if ruled {
+				meetingBarRule(c)
+			}
+		}
+		timeColor := ovText2(c)
+		if ovLight(c) && !state.Paused {
+			timeColor = ovText(c)
 		}
 		ui.Box(c).Grow(1).MinWidth(meetingTimeW).Height(rowHeight).Center().Children(func() {
-			ui.Text(c, state.ElapsedText).FontSize(12).FontFeatures("tnum").FixedLineHeight(layout.LineH).TextColor(ovText2(c)).SingleLine().Shrink(0).Translate(0, -0.75)
+			ui.Text(c, state.ElapsedText).FontSize(12).FontFeatures("tnum").FixedLineHeight(layout.LineH).TextColor(timeColor).SingleLine().Shrink(0).Translate(0, -0.75)
 		})
 		ui.Row(c.Key("mt-actions")).Gap(meetingOvActionGap).AlignItems(ui.Center).Shrink(0).Children(func() {
 			if state.Live {
@@ -192,13 +205,13 @@ func meetingOverlayBar(c *ui.Context, state meetingOverlayViewState, model meeti
 				if state.Paused {
 					label, icon = i18n.T("Resume meeting"), icons.Play.Bold
 				}
-				if meetingOverlayButton(c.Key("mt-pause"), label, icon, 14) {
+				if meetingOverlayKey(c.Key("mt-pause"), label, icon, 14) {
 					local.menu = meetingMenuNone
 					actions.meetingPauseResume()
 				}
 			}
 			if state.Live || state.Starting { // a start that hangs can be ended
-				if meetingOverlayButton(c.Key("mt-end"), i18n.T("End meeting"), icons.Stop.Bold, 14) {
+				if meetingOverlayKey(c.Key("mt-end"), i18n.T("End meeting"), icons.Stop.Bold, 14) {
 					local.menu = meetingMenuNone
 					if state.Starting {
 						actions.meetingFinish() // a start that hangs: nothing recorded to keep
@@ -228,9 +241,36 @@ func meetingOverlayButton(c *ui.Context, label string, icon *ui.SVG, iconSize fl
 		background = ovInk(c, 0.1)
 	}
 	b.Background(background)
+	color := ovText(c)
+	if ovLight(c) {
+		color = ovInk(c, 0.62)
+	}
 	return b.Children(func() {
-		ui.Icon(c, icon).Size(iconSize, iconSize).TextColor(ovText(c))
+		ui.Icon(c, icon).Size(iconSize, iconSize).TextColor(color)
 	}).Clicked()
+}
+
+// note (luojiaxuan): meetingOverlayKey is Pause or End: on the light face a key, the mark's
+// colour on a white square with a hairline; on the dark face a plain
+// button (meetingOverlayButton).
+func meetingOverlayKey(c *ui.Context, label string, icon *ui.SVG, iconSize float32) bool {
+	if !ovLight(c) {
+		return meetingOverlayButton(c, label, icon, iconSize)
+	}
+	b := ui.ButtonBase(c).Size(layout.CardBtn, layout.CardBtn).Radius(6).Center().Shrink(0).Label(label).Tooltip(label)
+	background := ui.RGB(255, 255, 255)
+	if b.Hovered() {
+		background = tok(c.Theme()).Accent.Alpha(0.1)
+	}
+	b.Background(background).Border(1, ovInk(c, 0.1))
+	return b.Children(func() {
+		ui.Icon(c, icon).Size(iconSize-2, iconSize-2).TextColor(tok(c.Theme()).OverlayMark)
+	}).Clicked()
+}
+
+// note (luojiaxuan): meetingBarRule is a hairline between the light face's bar's parts.
+func meetingBarRule(c *ui.Context) {
+	ui.Box(c).Size(1, layout.CardIcon).Shrink(0).Background(ovCardRule(c))
 }
 
 func meetingModeCapsule(c *ui.Context, state meetingOverlayViewState, actions meetingOverlayActions, local *meetingOverlayLocalUI) {
@@ -240,6 +280,13 @@ func meetingModeCapsule(c *ui.Context, state meetingOverlayViewState, actions me
 	background, line := ovInk(c, 0.08), ovInk(c, 0.1)
 	if open || button.Hovered() {
 		background, line = ovInk(c, 0.16), ovInk(c, 0.18)
+	}
+	if ovLight(c) {
+		// note (luojiaxuan): The light face's mode is a white menu button.
+		background, line = ui.RGB(255, 255, 255), ovInk(c, 0.12)
+		if open || button.Hovered() {
+			background = ovInk(c, 0.05)
+		}
 	}
 	button.Background(background).Border(1, line)
 	chevron := icons.AltArrowDown
@@ -259,12 +306,22 @@ func meetingModeCapsule(c *ui.Context, state meetingOverlayViewState, actions me
 func meetingWave(c *ui.Context, icon icons.Icon, label string, levels []float64) {
 	const scaleX, scaleY = 0.6, 0.7
 	bars := layout.WaveBars(levels)
+	light := ovLight(c)
+	iconColor := ovText2(c)
+	if light {
+		// note (luojiaxuan): The light face draws each source's icon in its waveform's colour.
+		iconColor = tok(c.Theme()).OverlayMark
+	}
 	ui.Row(c).Gap(4).AlignItems(ui.Center).Shrink(0).Label(label).Children(func() {
-		ui.Icon(c, icon.Linear).Size(12, 12).TextColor(ovText2(c)).Shrink(0)
+		ui.Icon(c, icon.Linear).Size(12, 12).TextColor(iconColor).Shrink(0)
 		ui.Row(c).Height(layout.WaveBarMaxH * scaleY).Gap(layout.WaveBarGap * scaleX).AlignItems(ui.Center).Shrink(0).Children(func() {
-			for _, value := range bars {
+			for index, value := range bars {
 				height := (layout.WaveBarMinH + (layout.WaveBarMaxH-layout.WaveBarMinH)*float32(value)) * scaleY
-				ui.Box(c).Width(layout.WaveBarW*scaleX).Height(height).Radius(layout.WaveBarR).Gradient(tok(c.Theme()).OverlayMark.Alpha(0.98), tok(c.Theme()).OverlayMark.Alpha(0.8), 180).Shrink(0)
+				edge := float32(1)
+				if light {
+					edge = waveEdge(index, len(bars))
+				}
+				ui.Box(c).Width(layout.WaveBarW*scaleX).Height(height).Radius(layout.WaveBarR).Gradient(tok(c.Theme()).OverlayMark.Alpha(0.98*edge), tok(c.Theme()).OverlayMark.Alpha(0.8*edge), 180).Shrink(0)
 			}
 		})
 	})
@@ -306,15 +363,19 @@ func meetingOverlayTranscript(c *ui.Context, rows []meetingOverlayTranscriptRow,
 			ui.Text(c, i18n.T("Listening…")).FontSize(layout.CardTextSize).TextColor(ovText2(c))
 			return
 		}
-		meetingOverlayLine(c, rows[row.Index])
+		meetingOverlayLine(c, rows[row.Index], row.Index > 0)
 	})
 }
 
-func meetingOverlayLine(c *ui.Context, row meetingOverlayTranscriptRow) {
+func meetingOverlayLine(c *ui.Context, row meetingOverlayTranscriptRow, after bool) {
 	ui.Column(c).Gap(2).Shrink(0).Children(func() {
+		if row.First && after && ovLight(c) {
+			// note (luojiaxuan): The light face rules a speaker's turn off from the one before.
+			ui.Box(c).Absolute().Left(0).Right(0).Top(-meetingOvRowGap / 2).Height(1).Background(ovCardRule(c))
+		}
 		if row.First {
 			whoColor := ovText2(c)
-			if row.Me {
+			if row.Me && !ovLight(c) {
 				whoColor = ovText(c)
 			}
 			ui.Text(c, row.Who).FontSize(11).FontWeight(600).TextColor(whoColor)

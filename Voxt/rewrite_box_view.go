@@ -130,7 +130,7 @@ func rewriteBoxView(context *ui.Context, state rewriteBoxViewState, actions rewr
 			if state.ShowTip && len(state.Thumbnails) == 0 { // a picture needs the room
 				ui.Row(context.Key("box-tip")).Shrink(0).Padding(6, 8, 6, 8).Gap(8).Radius(6).Background(ovInk(context, 0.06)).AlignItems(ui.Center).Children(func() {
 					ui.Text(context, i18n.T("Speak or type what to do. Paste or drop images to go with it.")).FontSize(12).TextColor(ovText2(context)).Grow(1).MinWidth(0)
-					if cardCapsule(context.Key("box-got-it"), i18n.T("Got it"), "") {
+					if cardPrimary(context.Key("box-got-it"), i18n.T("Got it"), "") {
 						actions.dismissTip()
 					}
 				})
@@ -464,8 +464,18 @@ func boxSendButton(context *ui.Context, enabled, enterSends bool) bool {
 	case button.Hovered():
 		background, line = ovInk(context, 0.22), ovInk(context, 0.18)
 	}
+	ink := ovInk(context, alpha)
+	if ovLight(context) && enabled {
+		// note (luojiaxuan): The light face fills Send with the accent, as its other primary buttons (cardPrimary).
+		theme := context.Theme()
+		background, ink = theme.Accent, theme.AccentText
+		if button.Hovered() {
+			background = theme.AccentHover
+		}
+		line = background
+	}
 	button.Background(background).Border(1, line)
 	return button.Children(func() {
-		ui.Text(context, i18n.T("Send")).FontSize(12).FontWeight(600).TextColor(ovInk(context, alpha)).SingleLine()
+		ui.Text(context, i18n.T("Send")).FontSize(12).FontWeight(600).TextColor(ink).SingleLine()
 	}).Clicked()
 }

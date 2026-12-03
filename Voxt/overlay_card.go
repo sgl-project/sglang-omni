@@ -48,7 +48,7 @@ func sessionCardPreviewKey(sessionID string, card *sessionCardViewState, blockIn
 }
 
 func newSessionOverlayPreviewRequest(context *ui.Context, sessionID string, card *sessionCardViewState, block sessionCardBlock, blockIndex int, textColor uiColor, bodyHeight float32, width int) sessionOverlayPreviewRequest {
-	text, _, _ := sessionCardBlockText(block, width)
+	text, _, _ := sessionCardBlockText(block, width, context.Theme().Dark)
 	background := tok(context.Theme()).OverlayOpaque
 	return sessionOverlayPreviewRequest{
 		key: sessionCardPreviewKey(sessionID, card, blockIndex), text: text,
@@ -74,7 +74,9 @@ func sessionCardBlockAt(card *sessionCardViewState, index int) sessionCardBlock 
 // sessionCardBlockText maps a block to its draw metrics at the card's
 // resolved width (layout.CardSize.Width: the fill size follows the work
 // area, so the step alone does not say how wide the card is).
-func sessionCardBlockText(block sessionCardBlock, width int) (text, title, quote ovSized) {
+// note (luojiaxuan): dark is the face's (settings.Overlay.Dark): the light face titles an
+// answer larger.
+func sessionCardBlockText(block sessionCardBlock, width int, dark bool) (text, title, quote ovSized) {
 	// The text keeps CardPadX on both sides; the scroller's room
 	// (CardInset) is in the card's padding, right of the text.
 	bodyWidth := float32(width - 2*layout.CardPadX)
@@ -90,6 +92,10 @@ func sessionCardBlockText(block sessionCardBlock, width int) (text, title, quote
 		text = ovSized{block.Text, layout.BubbleTextSize, 500, inner, ""}
 		if block.Title != "" {
 			title = ovSized{block.Title, layout.BubbleTitleSize, 600, 0, ""}
+			if !dark && !block.User {
+				// note (luojiaxuan): The light face's answer has a title, not a label.
+				title.size, title.weight = layout.CardTitleSize, 700
+			}
 		}
 		if block.Quote != "" {
 			quote = ovSized{block.Quote, quoteSize, 0, inner, ""}

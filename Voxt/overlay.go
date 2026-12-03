@@ -145,12 +145,12 @@ func sessionOverlayView(
 }
 
 // note (luojiaxuan): overlayTheme is the HUD's theme: the light one in Voxt's blue
-// (overlayBlue), or with dark (settings.Overlay.Dark) the dark variant of
-// palette.
+// (overlayBlue, as it is: a palette's accent is toned down for text on
+// white), or with dark (settings.Overlay.Dark) the dark variant of palette.
 func overlayTheme(palette string, dark bool) *ui.Theme {
 	if !dark {
 		theme := *ui.LightTheme()
-		styleTheme(&theme, overlayBlue)
+		styleThemeTokens(&theme, overlayLightTokens)
 		return &theme
 	}
 	theme := *ui.DarkTheme()
@@ -160,3 +160,5 @@ func overlayTheme(palette string, dark bool) *ui.Theme {
 
 // note (luojiaxuan): overlayBlue is the light face's accent.
 const overlayBlue = "#0a78f2"
+
+var overlayLightTokens = makeTokens(false, paletteColors{accent: ui.Hex(overlayBlue), background: lightGreys[0]})

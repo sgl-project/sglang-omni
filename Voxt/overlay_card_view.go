@@ -135,10 +135,17 @@ func cardHeader(context *ui.Context, card *sessionCardViewState, top bool, actio
 	if card.Conversation {
 		icon = icons.VoxtTranscribe
 	}
-	ui.Icon(context, icon.Bold).Size(layout.CardIcon, layout.CardIcon).TextColor(tok(context.Theme()).OverlayMark).Opacity(ovCardIconA(card)).Shrink(0).Label(sessionCardKindLabel(card.Kind))
+	ui.Box(context).Size(layout.CardIcon, layout.CardIcon).Shrink(0).Center().Children(func() {
+		ovBadge(context, layout.CardIcon, layout.CardIcon, cardBadgeD)
+		ui.Icon(context, icon.Bold).Size(layout.CardIcon, layout.CardIcon).TextColor(tok(context.Theme()).OverlayMark).Opacity(ovCardIconA(card)).Shrink(0).Label(sessionCardKindLabel(card.Kind))
+	})
 	if card.Conversation {
 		cardWave(context, card.Levels[:], animation.Wave, card.Recording, card.Heard, animation.Motion, animation.Phase)
 		ui.Spacer(context)
+		if ovLight(context) && (card.CanStopAnswer || card.CanUseTranscript || card.CanStop || card.CanFollowUp || card.CanRetry) {
+			// note (luojiaxuan): The light face parts what was heard from what to do next.
+			ui.Box(context).Size(1, layout.CardIcon).Shrink(0).Background(ovCardRule(context))
+		}
 	} else {
 		if !sessionCardLanguageCapsule(card) {
 			ui.Text(context, card.Title).FontSize(layout.CardTitleSize).FontWeight(600).TextColor(ovInk(context, 1)).SingleLine().Ellipsis("…").MinWidth(0).Shrink(1)
@@ -161,23 +168,23 @@ func cardHeader(context *ui.Context, card *sessionCardViewState, top bool, actio
 	}
 	switch {
 	case card.CanStopAnswer:
-		if cardCapsule(context.Key("ov-card-stop-answer"), i18n.T("Stop"), i18n.T("Stop writing and keep the text so far")) {
+		if cardPrimary(context.Key("ov-card-stop-answer"), i18n.T("Stop"), i18n.T("Stop writing and keep the text so far")) {
 			actions.stopLLM()
 		}
 	case card.CanUseTranscript:
-		if cardCapsule(context.Key("ov-card-use-transcript"), i18n.T("Use transcript"), "") {
+		if cardPrimary(context.Key("ov-card-use-transcript"), i18n.T("Use transcript"), "") {
 			actions.skipLLM()
 		}
 	case card.CanStop:
-		if cardCapsule(context.Key("ov-card-stop"), i18n.T("Done"), i18n.T("Stop recording the follow-up")) {
+		if cardPrimary(context.Key("ov-card-stop"), i18n.T("Done"), i18n.T("Stop recording the follow-up")) {
 			actions.stopSession()
 		}
 	case card.CanFollowUp:
-		if cardCapsule(context.Key("ov-card-continue"), i18n.T("Continue"), card.FollowTooltip) {
+		if cardPrimary(context.Key("ov-card-continue"), i18n.T("Continue"), card.FollowTooltip) {
 			actions.followUpAnswer("")
 		}
 	case card.CanRetry:
-		if cardCapsule(context.Key("ov-card-retry"), i18n.T("Try again"), "") {
+		if cardPrimary(context.Key("ov-card-retry"), i18n.T("Try again"), "") {
 			actions.retryAnswer("")
 		}
 	}
@@ -233,78 +240,6 @@ func sessionCardLanguageCapsule(card *sessionCardViewState) bool {
 	return card.Kind == "translate" && !card.Failed
 }
 
-func cardIconButton(context *ui.Context, label, tip string, icon icons.Icon, enabled bool) bool {
-	button := ui.ButtonBase(context).Size(layout.CardBtn, layout.CardBtn).Radius(layout.CardBtn / 2).Center().Shrink(0).Label(label).Disabled(!enabled)
-	if tip != "" {
-		button.Tooltip(tip)
-	}
-	hover := enabled && button.Hovered()
-	background, line := ovInk(context, 0.08), ovInk(context, 0)
-	switch {
-	case !enabled:
-		background = ovInk(context, 0.04)
-	case hover:
-		background, line = ovInk(context, 0.16), ovInk(context, 0.18)
-	}
-	button.Background(background).Border(1, line)
-	alpha := float32(0.92)
-	if !enabled {
-		alpha = 0.42 * 0.92
-	}
-	return button.Children(func() {
-		ui.Icon(context, icon.Linear).Size(layout.CardBtnIcon, layout.CardBtnIcon).TextColor(ovInk(context, alpha))
-	}).Clicked()
-}
-
-func cardCapsule(context *ui.Context, label, tip string) bool {
-	button := ui.ButtonBase(context).Height(layout.CardBtn).Padding(0, 10-layout.Border).Radius(layout.CardBtn / 2).Center().Shrink(0).Label(label)
-	if tip != "" {
-		button.Tooltip(tip)
-	}
-	background, line := ovInk(context, 0.08), ovInk(context, 0.1)
-	if button.Hovered() {
-		background, line = ovInk(context, 0.16), ovInk(context, 0.18)
-	}
-	button.Background(background).Border(1, line)
-	return button.Children(func() {
-		ui.Text(context, label).FontSize(11).FontWeight(600).TextColor(ovInk(context, 0.94)).SingleLine()
-	}).Clicked()
-}
-
-func cardLanguage(context *ui.Context, card *sessionCardViewState, actions sessionOverlayActions, local sessionOverlayLocal, top bool) {
-	open := local.Card.langOpen && !local.Card.thinkMenu && card.CanLanguage
-	button := ui.ButtonBase(context.Key("ov-card-lang")).Height(layout.CardBtn).Padding(0, 10-layout.Border).Radius(layout.CardBtn / 2).Shrink(0).
-		Label(i18n.T("Translate into")).Disabled(!card.CanLanguage).Checked(open)
-	line, background := ovInk(context, 0.12), ovInk(context, 0.08)
-	switch {
-	case open:
-		line, background = tok(context.Theme()).Accent.Alpha(0.5), ovInk(context, 0.14)
-	case card.CanLanguage && button.Hovered():
-		line = tok(context.Theme()).Accent.Alpha(0.28)
-	}
-	button.Background(background).Border(1, line)
-	alpha := float32(1)
-	if !card.CanLanguage && !card.Busy {
-		alpha = 0.6
-	}
-	chevron := icons.AltArrowDown
-	if open && !top {
-		chevron = icons.AltArrowUp
-	}
-	defer func() {
-		if button.Clicked() {
-			actions.toggleLangMenu()
-		}
-	}()
-	button.Children(func() {
-		ui.Row(context).Gap(6).AlignItems(ui.Center).Children(func() {
-			ui.Text(context, card.LanguageLabel).FontSize(11).FontWeight(600).TextColor(ovInk(context, 0.92*alpha)).
-				SingleLine().Ellipsis("…").MaxWidth(layout.CardLangMaxW).MinWidth(0)
-			ui.Icon(context, chevron.Bold).Size(10, 10).TextColor(ovInk(context, 0.72*alpha)).Shrink(0)
-		})
-	})
-}
-
 // cardWave draws a conversation's waveform in the card's header: the
 // waveform's bars at 84 % by 82 %, gliding as the pill's do (glide, the
 // bars at a time; nil: the levels' own); still, quiet heights until the
@@ -318,6 +253,7 @@ func cardWave(context *ui.Context, levels []float64, glide func(time.Time) layou
 		glide = nil
 	}
 	wave := newWaveDraw(context, levels, glide, phase)
+	light := ovLight(context)
 	ui.Box(context.Key("ov-card-wave")).Width(layout.CardWaveW).Height(layout.CardIcon).Shrink(0).Label(i18n.T("Input level")).Draw(func(p *ui.Painter, r ui.Rect) {
 		bars, phase := wave.at(p)
 		for index, level := range bars {
@@ -330,7 +266,12 @@ func cardWave(context *ui.Context, levels []float64, glide func(time.Time) layou
 			}
 			x := r.X + float32(index)*(layout.WaveBarW+layout.WaveBarGap)*scaleX
 			bar := ui.Rect{X: x, Y: r.Y + (r.H-height)/2, W: layout.WaveBarW * scaleX, H: height}
-			p.FillGradient(bar, ui.LinearGradient{From: mark.Alpha(0.98), To: mark.Alpha(0.8), Angle: 180}, layout.WaveBarR)
+			fill := ui.LinearGradient{From: mark.Alpha(0.98), To: mark.Alpha(0.8), Angle: 180}
+			if light {
+				lightBar(p, bar, fill, index, len(bars))
+				continue
+			}
+			p.FillGradient(bar, fill, layout.WaveBarR)
 		}
 	})
 }
@@ -420,7 +361,7 @@ func cardScrollThumb(bodyHeight, y, maxY float32) (top, height float32, ok bool)
 }
 
 func cardBlockView(context *ui.Context, sessionID string, card *sessionCardViewState, block sessionCardBlock, index, width int, actions sessionOverlayActions, local sessionOverlayLocal, onMeasured func([]sessionOverlayMeasurement)) {
-	text, _, _ := sessionCardBlockText(block, width)
+	text, _, _ := sessionCardBlockText(block, width, !ovLight(context))
 	gap := sessionCardBlockGap(block, index)
 	switch {
 	case block.Kind == sessionCardBubble:
@@ -453,15 +394,20 @@ func cardBlockView(context *ui.Context, sessionID string, card *sessionCardViewS
 // the pointer, shows a Copy icon right of it, in the room the bubble
 // leaves, so the icon never covers the text.
 func cardBubbleView(context *ui.Context, sessionID string, card *sessionCardViewState, block sessionCardBlock, index int, gap float32, width int, actions sessionOverlayActions, local sessionOverlayLocal, onMeasured func([]sessionOverlayMeasurement)) {
-	text, title, quote := sessionCardBlockText(block, width)
+	light := ovLight(context)
+	text, title, quote := sessionCardBlockText(block, width, !light)
 	justify := ui.Start
 	background, line := ovInk(context, 0.06), ovInk(context, 0.08)
 	titleAlpha, textAlpha := float32(0.64), float32(0.92)
+	if light {
+		// note (luojiaxuan): The light face draws an answer as a white card under a dark title.
+		background, line, titleAlpha = ui.RGB(255, 255, 255), ovInk(context, 0.07), 0.92
+	}
 	if block.User {
 		justify, background, line, titleAlpha = ui.End, ovInk(context, 0.14), ovInk(context, 0.16), 0.7
-		if !context.Theme().Dark {
+		if light {
 			// note (luojiaxuan): The light face tints what the user said with the accent.
-			background, line = context.Theme().Accent.Alpha(0.14), context.Theme().Accent.Alpha(0.2)
+			background, line = context.Theme().Accent.Alpha(0.14), ui.Transparent
 		}
 	}
 	if block.Live {
@@ -469,7 +415,7 @@ func cardBubbleView(context *ui.Context, sessionID string, card *sessionCardView
 		if block.User {
 			textAlpha = 0.84
 			if block.Preview {
-				textAlpha = ovPreviewAlpha
+				textAlpha = ovPreviewA(context)
 			}
 		} else {
 			titleAlpha = 0.54
@@ -491,12 +437,15 @@ func cardBubbleView(context *ui.Context, sessionID string, card *sessionCardView
 	row.Children(func() {
 		column := ui.Column(context.Key("bubble")).Width(text.wrap+2*layout.BubblePadX).Shrink(0).Padding(layout.BubblePadY-layout.Border, layout.BubblePadX-layout.Border).Gap(layout.BubbleTitleGap).
 			Radius(layout.BubbleRadius).Background(background).Border(1, line)
+		if light && !block.User {
+			column.Shadow(0, 1, 4, 0, ui.RGBA(0, 0, 0, 0.06))
+		}
 		if block.User {
 			column.AlignItems(ui.End)
 		}
 		column.Children(func() {
 			if block.Title != "" {
-				ui.Text(context, block.Title).FontSize(layout.BubbleTitleSize).FontWeight(600).TextColor(ovInk(context, titleAlpha)).SingleLine().Ellipsis("…").MaxWidth(text.wrap)
+				ui.Text(context, block.Title).FontSize(title.size).FontWeight(title.weight).TextColor(ovInk(context, titleAlpha)).SingleLine().Ellipsis("…").MaxWidth(text.wrap)
 			}
 			textColor := ovInk(context, textAlpha)
 			request := newSessionOverlayPreviewRequest(context, sessionID, card, block, index, textColor, 0, width)

@@ -148,7 +148,7 @@ func sessionOverlayLayoutFor(state *sessionOverlayViewState, input sessionOverla
 			width = min(max(card.Frame.W, layout.AnswerW), layout.CardFillW(input.WorkArea, input.Overlay.Margin))
 		}
 		bodyMax := sessionOverlayCardBodyMax(card, input.WorkArea.Height, input.Overlay.Margin)
-		body, streamHeight, exact := sessionOverlayCardBodyHeight(state.SessionID, card, measureHeight, input.PreviewHeights, bodyMax, input.Memory.StreamHeight, width)
+		body, streamHeight, exact := sessionOverlayCardBodyHeight(state.SessionID, card, measureHeight, input.PreviewHeights, bodyMax, input.Memory.StreamHeight, width, input.Overlay.Dark)
 		chrome := layout.CardChrome + sessionCardSessionsHeight(card) + sessionCardAttachmentHeight(card)
 		if card.Message != "" {
 			chrome += layout.CardMsgGap + layout.CardMsgH
@@ -216,8 +216,8 @@ func sessionOverlayLayoutFor(state *sessionOverlayViewState, input sessionOverla
 	return model
 }
 
-func sessionOverlayBlockHeight(card *sessionCardViewState, block sessionCardBlock, measureHeight func(ovSized) (float32, bool), previewHeight, width int) (float32, bool) {
-	text, title, quote := sessionCardBlockText(block, width)
+func sessionOverlayBlockHeight(card *sessionCardViewState, block sessionCardBlock, measureHeight func(ovSized) (float32, bool), previewHeight, width int, dark bool) (float32, bool) {
+	text, title, quote := sessionCardBlockText(block, width, dark)
 	height, exact := measureHeight(text)
 	if previewHeight > 0 {
 		height, exact = float32(previewHeight), true
@@ -261,7 +261,7 @@ func sessionOverlayCardBodyMax(card *sessionCardViewState, workAreaHeight int, m
 	return limit
 }
 
-func sessionOverlayCardBodyHeight(sessionID string, card *sessionCardViewState, measureHeight func(ovSized) (float32, bool), previewHeights map[string]int, bodyMax int, previousStreamHeight float32, width int) (int, float32, bool) {
+func sessionOverlayCardBodyHeight(sessionID string, card *sessionCardViewState, measureHeight func(ovSized) (float32, bool), previewHeights map[string]int, bodyMax int, previousStreamHeight float32, width int, dark bool) (int, float32, bool) {
 	var height float32
 	exact := true
 	streamHeight := previousStreamHeight
@@ -272,7 +272,7 @@ func sessionOverlayCardBodyHeight(sessionID string, card *sessionCardViewState, 
 			blockIndex = -1
 		}
 		previewHeight := previewHeights[sessionCardPreviewKey(sessionID, card, blockIndex)]
-		blockHeight, ok := sessionOverlayBlockHeight(card, block, measureHeight, previewHeight, width)
+		blockHeight, ok := sessionOverlayBlockHeight(card, block, measureHeight, previewHeight, width, dark)
 		height += sessionCardBlockGap(block, index) + blockHeight
 		exact = exact && ok
 	}
@@ -318,7 +318,7 @@ func sessionOverlayTexts(state *sessionOverlayViewState, layoutState sessionOver
 		}
 	case ovAnswer:
 		for index := 0; index < sessionCardBlockCount(state.Card); index++ {
-			text, title, quote := sessionCardBlockText(sessionCardBlockAt(state.Card, index), layoutState.Width)
+			text, title, quote := sessionCardBlockText(sessionCardBlockAt(state.Card, index), layoutState.Width, layoutState.DarkFace)
 			texts = append(texts, text)
 			if title.text != "" {
 				texts = append(texts, title)

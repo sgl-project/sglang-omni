@@ -175,7 +175,12 @@ func tok(t *ui.Theme) *tokens {
 
 // styleTheme puts the tokens into th, MyGo's theme.
 func styleTheme(th *ui.Theme, palette string) {
-	k := paletteTokens(palette, th.Dark)
+	styleThemeTokens(th, paletteTokens(palette, th.Dark))
+}
+
+// note (luojiaxuan): styleThemeTokens puts k into th: styleTheme's, for tokens that are
+// not a palette's (the light overlay's exact blue, overlayTheme).
+func styleThemeTokens(th *ui.Theme, k *tokens) {
 	th.Background = k.Bg
 	th.Surface = k.G[2]
 	th.SurfaceHover = k.G[3]

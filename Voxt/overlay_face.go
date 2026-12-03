@@ -22,7 +22,7 @@ import (
 func ovText(c *ui.Context) ui.Color      { return tok(c.Theme()).OverlayText }
 func ovText2(c *ui.Context) ui.Color     { return tok(c.Theme()).OverlayText2 }
 func ovIcon(c *ui.Context) ui.Color      { return tok(c.Theme()).OverlayIcon }
-func ovLiveColor(c *ui.Context) ui.Color { return ovInk(c, ovLiveAlpha) }
+func ovLiveColor(c *ui.Context) ui.Color { return ovInk(c, ovLiveA(c)) }
 
 // note (luojiaxuan): ovInk is the face's ink at alpha a: white on the dark face, near-black on
 // the light one, for translucent text, fills and hairlines.
@@ -33,6 +33,39 @@ func ovInk(c *ui.Context, a float32) ui.Color { return tok(c.Theme()).OverlayInk
 // than the result, yet bright enough to read a long recording by (60 %
 // tired the eyes).
 const ovLiveAlpha, ovPreviewAlpha = 0.85, 0.75
+
+// note (luojiaxuan): ovLiveA and ovPreviewA are ovLiveAlpha and ovPreviewAlpha on c's face:
+// on the light one near-black ink at those read grey, so both are stronger.
+func ovLiveA(c *ui.Context) float32 {
+	if ovLight(c) {
+		return 0.96
+	}
+	return ovLiveAlpha
+}
+
+func ovPreviewA(c *ui.Context) float32 {
+	if ovLight(c) {
+		return 0.86
+	}
+	return ovPreviewAlpha
+}
+
+// note (luojiaxuan): ovLight is whether the face is the light one (overlayTheme). The light
+// face sets its marks on a soft accent disc (ovBadge), fills its primary
+// buttons with the accent (cardPrimary) and leaves its icon buttons bare.
+func ovLight(c *ui.Context) bool { return !c.Theme().Dark }
+
+// note (luojiaxuan): ovBadge is the light face's disc, d wide, behind a mark centred in a
+// box w by h: the first of the box's children. The dark face has none.
+func ovBadge(c *ui.Context, w, h, d float32) {
+	if ovLight(c) {
+		ui.Box(c).Absolute().Left((w-d)/2).Top((h-d)/2).Size(d, d).Radius(d / 2).Background(tok(c.Theme()).Accent.Alpha(0.12))
+	}
+}
+
+// note (luojiaxuan): ovBadgeD is the disc behind the pill's icon, a little narrower than
+// the row: it reaches into the padding and the gap, not the row's height.
+const ovBadgeD = layout.RowH - 2
 
 // faceStyle gives e, the face, its radius and translucent fill, hairline and
 // shadow. Give it children.
@@ -67,6 +100,10 @@ func overlayPill(c *ui.Context, state *sessionOverlayViewState, look pillLook, a
 	col := ui.Column(c).Fill().AlignItems(ui.Center).Justify(ui.Center).Padding(layout.PillPadY-layout.Border, layout.PillPadX-layout.Border)
 	if text != "" || look.lines {
 		col.Padding(layout.LivePadY-layout.Border, layout.LivePadX-layout.Border).Gap(layout.LiveGap)
+		if ovLight(c) {
+			// note (luojiaxuan): The light face starts the row where the text starts.
+			col.AlignItems(ui.Start)
+		}
 	}
 	if look.lines {
 		col.Justify(ui.Start) // the row stays put as the lines under it grow
@@ -84,6 +121,7 @@ func overlayPill(c *ui.Context, state *sessionOverlayViewState, look pillLook, a
 				startingIcon(c, pill, look)
 			} else {
 				ui.Box(c).Size(layout.IconSlot, layout.RowH).Shrink(0).Center().Children(func() {
+					ovBadge(c, layout.IconSlot, layout.RowH, ovBadgeD)
 					ui.Icon(c, overlayKindIcon(pill.Kind).Bold).Size(layout.IconSize, layout.IconSize).TextColor(ovIcon(c)).Shrink(0).Label(pill.Title)
 				})
 			}
@@ -97,7 +135,7 @@ func overlayPill(c *ui.Context, state *sessionOverlayViewState, look pillLook, a
 				overlayLoader(c, pill.WorkingLabel, look, loader)
 			}
 			if pill.CanSkip {
-				skip = cardCapsule(c.Key("ov-skip"), pill.SkipLabel, pill.SkipTooltip)
+				skip = cardPrimary(c.Key("ov-skip"), pill.SkipLabel, pill.SkipTooltip)
 			}
 			if pill.CanThink && pill.ThinkingLabel != "" {
 				thinkClicked = cardCapsule(c.Key("ov-think"), pill.ThinkingLabel, "")
@@ -226,7 +264,7 @@ func liveLines(c *ui.Context, l *linesScroll, id, text string, preview bool) {
 	ui.Scroll(c).Width(layout.LinesTextW).MaxHeight(layout.LinesMax * layout.LineH).Shrink(0).TrackScroll(&l.st).Label(text).Children(func() {
 		color := ovText(c)
 		if preview {
-			color = ovText(c).Alpha(ovPreviewAlpha)
+			color = ovText(c).Alpha(ovPreviewA(c))
 		}
 		ui.Text(c, text).FontSize(layout.LiveSize).FontWeight(layout.LiveWeight).TextColor(color).Shrink(0)
 	})
@@ -244,14 +282,18 @@ func liveLine(c *ui.Context, text string, width float32, motion, preview bool) {
 	target := width - measure(text)
 	if target > 0 {
 		target /= 2
+		if ovLight(c) {
+			// note (luojiaxuan): The light face starts it where its row starts.
+			target = 0
+		}
 	}
 	x := target
 	if motion {
 		x = box.AnimateTo("x", target, ui.Animation{Duration: 180 * time.Millisecond, Ease: ui.EaseOut})
 	}
-	alpha := float32(ovLiveAlpha)
+	alpha := ovLiveA(c)
 	if preview {
-		alpha = ovPreviewAlpha
+		alpha = ovPreviewA(c)
 	}
 	shown, at, spans := text, x, []ui.Span{{Text: text, Size: layout.LiveSize, Weight: layout.LiveWeight, Color: ovInk(c, alpha)}}
 	if x < 0 {
