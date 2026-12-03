@@ -588,6 +588,6 @@ def prepare_sequence(
             padding_rows=padded_rows - live_rows,
             groups=groups,
             refiner_groups=refiner_groups,
-            layout=layout,
+            layout="compact",
         ),
     )
