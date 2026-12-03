@@ -32,6 +32,15 @@ TOOLS = [
                     "count": {"type": "integer"},
                     "loud": {"type": "boolean"},
                     "tags": {"type": "array", "items": {"type": "string"}},
+                    "style": {
+                        "anyOf": [
+                            {"type": "string"},
+                            {
+                                "type": "object",
+                                "properties": {"mood": {"type": "string"}},
+                            },
+                        ]
+                    },
                 },
             },
         ),
@@ -74,6 +83,7 @@ COMPLETIONS = [
             ("tags", '["a", "b"]'),
         ],
     ),
+    call("tts_start", [("style", '{"mood": "calm"}'), ("text", "After a union.")]),
     call("tts_start", [("text", "first"), ("unknown", "not in the schema")]),
     call("get_weather", [("city", "a tool that was not offered")]),
     call("silent", []),

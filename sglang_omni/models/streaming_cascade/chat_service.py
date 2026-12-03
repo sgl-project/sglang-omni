@@ -194,7 +194,13 @@ class StreamingQwen3CoderDetector(Qwen3CoderDetector):
             return False
 
     def is_string(self, schema: object) -> bool:
-        return self._get_param_type(schema) in STRING_TYPES  # noqa: leading-underscore
+        # note (ratish): a union with a string member also infers as a string, and its value becomes an object or array at the end tag when it decodes as one.
+        if isinstance(schema, dict) and ("anyOf" in schema or "oneOf" in schema):
+            return False
+        else:
+            return (
+                self._get_param_type(schema) in STRING_TYPES
+            )  # noqa: leading-underscore
 
     def consume_string_value(self, text: str, calls: list[ToolCallItem]) -> bool:
         value_end = self.value_end(text)
