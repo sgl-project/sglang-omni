@@ -39,8 +39,6 @@ from sglang_omni.proto.session import (
 from sglang_omni.proto.streams import (
     INTERRUPT,
     MESSAGES,
-    OUTPUT_CONTROL_TYPES,
-    REPLY_RETIRED,
     RESUME_OUTPUT,
     TURN_DONE,
     TURN_EMPTY,
@@ -57,8 +55,7 @@ class SessionStreamHandler(Protocol):
     def __call__(self, message: StreamMessage) -> None: ...
 
 
-class OutputControlSink(Protocol):
-    def __call__(self, event: TimedChunk) -> None: ...
+OutputControlSink = Callable[[TimedChunk], None]
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -180,15 +177,6 @@ class NodeInbox:
     wake: asyncio.Event = field(default_factory=asyncio.Event)
 
 
-@dataclass
-class CanonicalInterrupt:
-    """The output fence snapshot and delivery task for one owner interrupt."""
-
-    task: asyncio.Task[None] | None = None
-    delivered_audio_ms: dict[str, float] = field(default_factory=dict)
-    routed: bool = False
-
-
 @dataclass(kw_only=True)
 class SessionGraphRuntime:
     """One open of a session graph: one node session per node, routed by format.
@@ -210,16 +198,18 @@ class SessionGraphRuntime:
     inboxes: dict[str, NodeInbox]
     outputs: asyncio.Queue[tuple[OutputChunk, int, str] | None]
     retained_outputs: deque[tuple[OutputChunk, int, str]] = field(default_factory=deque)
-    terminal_handoffs: dict[int, asyncio.Future[bool]] = field(default_factory=dict)
+    pending_terminals: dict[str, tuple[int | None, asyncio.Future[bool]]] = field(
+        default_factory=dict
+    )
     output_wake: asyncio.Event = field(default_factory=asyncio.Event)
     output_bytes: int = 0
     pacers: dict[str, DeliveryPacer] = field(default_factory=dict)
     # note (Junnan Li): Interrupted reply IDs remain fenced until the graph closes; late tools may outlive later replies.
     interrupted_turns: dict[str, set[int]] = field(default_factory=dict)
-    held_turn: int | None = None
     active_reply_turn: int | None = None
+    held_turn: int | None = None
+    interrupted_output: dict[int, dict[str, float]] = field(default_factory=dict)
     output_control_sink: OutputControlSink | None = None
-    canonical_interrupts: dict[int, CanonicalInterrupt] = field(default_factory=dict)
     client_sequences: dict[str, dict[int, int]] = field(default_factory=dict)
     pending_input_done: dict[int, int] = field(default_factory=dict)
     output_end_ms: float = 0.0
@@ -261,25 +251,6 @@ class CoordinatorSessions:
         self.session_cleanup_tasks: set[asyncio.Task[None]] = set()
         self.session_close_wake: asyncio.Event = asyncio.Event()
 
-    def set_output_control_sink(
-        self, session_identity: SessionIdentity, sink: OutputControlSink | None
-    ) -> None:
-        graph = self.graphs.get(session_identity.id)
-        if graph is None or graph.session_identity != session_identity:
-            raise ValueError("stale session reference")
-        elif sink is not None and graph.output_control_sink is not None:
-            raise ValueError("an output control sink is already registered")
-        else:
-            graph.output_control_sink = sink
-
-    def observe_graph_output(
-        self,
-        graph: SessionGraphRuntime,
-        node_name: str,
-        output: OutputChunk,
-    ) -> bool:
-        return False
-
     def owned_session_task(
         self, coroutine: Coroutine[None, None, None]
     ) -> asyncio.Task[None]:
@@ -294,6 +265,27 @@ class CoordinatorSessions:
             task.exception()
         else:
             pass
+
+    def set_output_control_sink(
+        self, session_identity: SessionIdentity, sink: OutputControlSink | None
+    ) -> None:
+        graph = self.graphs.get(session_identity.id)
+        if graph is None or graph.session_identity != session_identity:
+            raise ValueError("stale session reference")
+        elif graph.graph.reply_owner is None:
+            raise ValueError("session graph has no supported reply owner")
+        elif sink is not None and graph.output_control_sink is not None:
+            raise ValueError("an output control sink is already registered")
+        else:
+            graph.output_control_sink = sink
+
+    def observe_graph_output(
+        self,
+        graph: SessionGraphRuntime,
+        node_name: str,
+        output: OutputChunk,
+    ) -> None:
+        pass
 
     def reject_session_metadata(self, request: object) -> None:
         if (
@@ -642,13 +634,16 @@ class CoordinatorSessions:
             kind=kind,
         )
         event = control_type(chunk)
-        private_output = event in (YIELD_OUTPUT, RESUME_OUTPUT, REPLY_RETIRED)
-        should_observe = private_output or (
-            event in OUTPUT_CONTROL_TYPES
-            or chunk.format == MESSAGES
-            or event in (TURN_STARTED, TURN_EMPTY, TURN_INTERRUPTED)
+        private_output = event in (
+            YIELD_OUTPUT,
+            RESUME_OUTPUT,
+            "reply.retired",
         )
-        observer_consumed = False
+        should_observe = kind == "data" and (
+            private_output
+            or event in (INTERRUPT, TURN_STARTED, TURN_EMPTY, TURN_INTERRUPTED)
+            or chunk.format == MESSAGES
+        )
         if should_observe:
             association = self.graph_node_associations.get(session.session_identity)
             if association is not None:
@@ -659,16 +654,14 @@ class CoordinatorSessions:
                     and graph.session_identity == graph_identity
                     and graph.graph.reply_owner == node_name
                 ):
-                    observer_consumed = self.observe_graph_output(
-                        graph, node_name, output
-                    )
+                    self.observe_graph_output(graph, node_name, output)
                 else:
                     pass
             else:
                 pass
         else:
             pass
-        if private_output or (event in OUTPUT_CONTROL_TYPES and observer_consumed):
+        if private_output:
             return
         else:
             pass
@@ -796,10 +789,6 @@ class CoordinatorSessions:
         only holds the appends after it. A graph orders the client's
         controls and sends its node control edges' events at once.
         """
-        if control_type(event) in (YIELD_OUTPUT, RESUME_OUTPUT):
-            raise ValueError("output controls are internal to the session runtime")
-        else:
-            pass
         graph = self.graphs.get(session_identity.id)
         if graph is not None and graph.session_identity == session_identity:
             await self.control_graph(graph, event, stages, should_preempt)

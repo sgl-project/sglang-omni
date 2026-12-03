@@ -49,7 +49,6 @@ CONFIGURE = "configure"  # settings change; answered with CONFIGURED
 INTERRUPT = "interrupt"  # stop the reply of the chunk's turn, or the open reply
 YIELD_OUTPUT = "yield_output"
 RESUME_OUTPUT = "resume_output"
-OUTPUT_CONTROL_TYPES = frozenset({YIELD_OUTPUT, RESUME_OUTPUT, INTERRUPT})
 # {"t_ms": float}; the listener heard the interrupted reply up to here
 TRUNCATE = "truncate"
 SPEECH_STARTED = "speech.started"  # {"t_ms": float}
@@ -70,7 +69,6 @@ CONFIGURED = "configured"  # {"nodes": {name: kind}}
 REPLY_PROGRESS = "reply.progress"
 # {"audio_ms": float}; an interrupt stopped the reply after audio_ms of its audio reached the client
 REPLY_DELIVERED = "reply.delivered"
-REPLY_RETIRED = "reply.retired"
 # {"text_end": int}; after the client's truncate, the history keeps the cut reply's first text_end characters, sent again whenever the cut moves
 REPLY_HEARD = "reply.heard"
 # {"language"?: str}; the synthesizer starts the audio of the reply's next sentence, spoken in language when it tags one

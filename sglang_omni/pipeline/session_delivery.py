@@ -71,8 +71,6 @@ class DeliveryPacer:
         self.reply_start_ms = 0.0
         self.reply_started_at = -math.inf
         self.clock_turn: int | None = None
-        self.paused_turn: int | None = None
-        self.paused_at: float | None = None
         self.is_input_ended = False
         # Note (Junnan Li): The audio of the latest turn handed to the client, so an interrupt can say how much of its reply left the server.
         self.sent_turn: int | None = None
@@ -80,6 +78,8 @@ class DeliveryPacer:
         # note (luojiaxuan): Where the released audio of released_turn ends on its reply's timeline; its turn.done leaves once the client has played that far.
         self.released_turn: int | None = None
         self.released_end_ms = 0.0
+        self.paused_turn: int | None = None
+        self.paused_at: float | None = None
 
     def offer(self, output: OutputChunk, size: int) -> int:
         """Queue an output; returns the budgeted bytes a turn.interrupted dropped from its turn."""
@@ -91,76 +91,66 @@ class DeliveryPacer:
         self.wake.set()
         return dropped
 
-    def purge(self, turn: int | None) -> int:
+    def purge(self, turn: int | None, *, presentation_only: bool = False) -> int:
         """Drop the held and the unsent chunks of the turn; returns their budgeted bytes."""
         if turn is None:
             return 0
         else:
-            if self.paused_turn == turn:
-                self.paused_turn = None
-                self.paused_at = None
-            else:
-                pass
             dropped = 0
             for queue in (self.items, self.unsent):
                 kept = [
                     (output, size)
                     for output, size in queue
-                    if not is_interrupted_reply(output, turn)
+                    if not self.is_purgeable(output, turn, presentation_only)
                 ]
                 dropped += sum(size for _, size in queue) - sum(
                     size for _, size in kept
                 )
                 queue.clear()
                 queue.extend(kept)
+            if self.paused_turn == turn:
+                self.paused_turn = None
+                self.paused_at = None
+            else:
+                pass
             self.wake.set()
             return dropped
 
+    def is_purgeable(
+        self, output: OutputChunk, turn: int, presentation_only: bool
+    ) -> bool:
+        if not presentation_only:
+            return is_interrupted_reply(output, turn)
+        elif output.turn == turn and (
+            (output.kind == "data" and output.format in AUDIO_FORMATS)
+            or control_type(output) == TURN_DONE
+        ):
+            return True
+        else:
+            return False
+
     def pause(self, turn: int, now: float) -> None:
-        if self.paused_turn is None:
+        if self.paused_turn == turn:
+            return
+        else:
             self.paused_turn = turn
             self.paused_at = now
+            self.items.extendleft(reversed(self.unsent))
+            self.unsent.clear()
             self.wake.set()
-        else:
-            pass
 
     def resume(self, turn: int, now: float) -> None:
-        if self.paused_turn == turn and self.paused_at is not None:
-            if self.clock_turn == turn:
-                self.reply_started_at += now - self.paused_at
-            else:
-                pass
+        if self.paused_turn != turn:
+            return
+        elif self.clock_turn == turn and self.paused_at is not None:
+            self.reply_started_at += now - self.paused_at
             self.paused_turn = None
             self.paused_at = None
+            self.wake.set()
         else:
-            pass
-        self.wake.set()
-
-    def is_pause_held(self, output: OutputChunk) -> bool:
-        return (
-            self.paused_turn is not None
-            and output.turn == self.paused_turn
-            and (
-                (output.kind == "data" and output.format in AUDIO_FORMATS)
-                or control_type(output) == TURN_DONE
-            )
-        )
-
-    def pop_ready_unsent(self) -> Budgeted | None:
-        held_media = False
-        for index, (output, size) in enumerate(self.unsent):
-            if self.is_pause_held(output):
-                held_media = True
-                continue
-            elif held_media and (
-                (output.kind == "data" and output.format in AUDIO_FORMATS)
-                or control_type(output) == TURN_DONE
-            ):
-                continue
-            else:
-                del self.unsent[index]
-                return output, size
-        return None
+            self.paused_turn = None
+            self.paused_at = None
+            self.wake.set()
 
     def sent(self, output: OutputChunk) -> None:
         """Count an output handed to the client toward its turn's delivered audio."""
@@ -199,9 +189,11 @@ class DeliveryPacer:
         held: deque[Budgeted] = deque()
         for output, size in self.items:
             is_reply_audio = output.kind == "data" and output.format in AUDIO_FORMATS
-            if self.is_pause_held(output):
+            if held and (is_reply_audio or control_type(output) == TURN_DONE):
                 held.append((output, size))
-            elif held and (is_reply_audio or control_type(output) == TURN_DONE):
+            elif self.paused_turn == output.turn and (
+                is_reply_audio or control_type(output) == TURN_DONE
+            ):
                 held.append((output, size))
             elif is_reply_audio and not self.is_input_ended:
                 if output.turn != self.clock_turn:
@@ -268,28 +260,28 @@ class DeliveryPacer:
 
     async def wait(self) -> None:
         loop = asyncio.get_running_loop()
-        if self.unsent:
-            await self.wake.wait()
-        elif self.items and not self.wake.is_set():
-            output = self.items[0][0]
-            if self.is_pause_held(output):
+        if self.items and not self.wake.is_set():
+            output, _ = self.items[0]
+            is_paused_item = self.paused_turn == output.turn and (
+                (output.kind == "data" and output.format in AUDIO_FORMATS)
+                or control_type(output) == TURN_DONE
+            )
+            if is_paused_item:
                 await self.wake.wait()
-                return
-            else:
-                pass
-            if control_type(output) == TURN_DONE:
+            elif control_type(output) == TURN_DONE:
                 due_ms = self.released_end_ms + self.lead_ms
             else:
                 due_ms = output.t_start_ms + min(output.duration_ms, MIN_SLICE_MS)
-            delay_s = (
-                self.reply_started_at
-                + (due_ms - self.reply_start_ms - self.lead_ms) / 1000
-                - loop.time()
-            )
-            timer = loop.call_later(max(delay_s, 0), self.wake.set)
-            try:
+            if is_paused_item:
+                pass
+            else:
+                delay_s = (
+                    self.reply_started_at
+                    + (due_ms - self.reply_start_ms - self.lead_ms) / 1000
+                    - loop.time()
+                )
+                timer = loop.call_later(max(delay_s, 0), self.wake.set)
                 await self.wake.wait()
-            finally:
                 timer.cancel()
         else:
             await self.wake.wait()

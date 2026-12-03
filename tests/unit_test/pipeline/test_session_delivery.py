@@ -146,22 +146,6 @@ def test_a_turns_done_waits_until_the_client_has_played_its_audio(pacer):
     assert pacer.release(100.4) == []
     assert labels(pacer.release(100.5)) == ["turn.done"]
 
-    ordered = DeliveryPacer(100, asyncio.Event())
-    ordered.offer(audio(0, turn=1), 3300)
-    ordered.unsent.extend(ordered.release(10))
-    ordered.offer(audio(100, turn=1), 3300)
-    assert ordered.release(10) == []
-    ordered.offer(audio(0, turn=2), 3300)
-    assert ordered.release(10) == []
-    assert [item.turn for item, _ in ordered.items] == [1, 2]
-    ordered.pause(1, 10)
-    ordered.unsent.append((audio(0, turn=2), 3300))
-    assert ordered.pop_ready_unsent() is None
-    ordered.unsent.append((control("speech.stopped"), 10))
-    ready_control = ordered.pop_ready_unsent()
-    assert ready_control is not None
-    assert control_type(ready_control[0]) == "speech.stopped"
-
 
 def test_an_interruption_drops_what_its_turn_still_holds(pacer):
     offer_reply(pacer, 10)
@@ -176,16 +160,67 @@ def test_an_interruption_drops_what_its_turn_still_holds(pacer):
     held = sum(size for _, size in pacer.items + pacer.unsent)
     assert pacer.unsent and held > 0 and pacer.purge(2) == held
     assert not pacer.items and not pacer.unsent
-    pacer.lead_ms = 100
-    pacer.offer(audio(0, turn=3), 3300)
-    pacer.unsent.extend(pacer.release(102.0))
-    pacer.pause(3, 102.1)
-    pacer.offer(audio(100, turn=3), 3300)
-    assert pacer.release(102.2) == []
-    held = sum(size for _, size in pacer.items + pacer.unsent)
-    assert pacer.purge(3) == held
-    pacer.resume(3, 200)
-    assert not pacer.items and not pacer.unsent and pacer.paused_turn is None
+
+
+def test_a_pause_returns_unsent_audio_and_resumes_the_same_pcm_in_order(pacer):
+    parts = [bytes([value]) * 3200 for value in range(1, 5)]
+    for index, payload in enumerate(parts[:3]):
+        pacer.offer(replace(audio(index * 100), payload=payload), 3300)
+    else:
+        pass
+    previously_released = pacer.release(100.0)
+    pacer.unsent.extend(previously_released)
+    pacer.pause(1, 100.2)
+    assert not pacer.unsent
+    assert list(pacer.items)[0] == previously_released[0]
+    pacer.offer(replace(audio(300), payload=parts[3]), 3300)
+
+    assert pacer.release(109.0) == []
+    assert pacer.reply_started_at == 100.0
+    pacer.resume(1, 110.2)
+    resumed = pacer.release(110.2)
+
+    assert b"".join(output.payload for output, _ in resumed) == b"".join(parts)
+    assert pacer.reply_started_at == 110.0
+    assert pacer.horizon_ms(110.2) == 450.0
+
+
+def test_a_pause_before_first_audio_starts_the_clock_after_resume(pacer):
+    pacer.pause(3, 100.0)
+    first = replace(audio(0, turn=3), payload=b"a" * 3200)
+    pacer.offer(first, 3300)
+
+    assert pacer.release(105.0) == []
+    assert pacer.clock_turn is None
+    pacer.resume(3, 110.0)
+    released = pacer.release(110.0)
+
+    assert [output.payload for output, _ in released] == [first.payload]
+    assert pacer.reply_started_at == 110.0
+
+
+@pytest.mark.asyncio
+async def test_a_held_only_pacer_waits_for_resume_without_repeating_its_timer(pacer):
+    pacer.pause(1, 100.0)
+    pacer.offer(audio(0), 3300)
+    assert pacer.release(100.0) == []
+
+    waiting = asyncio.create_task(pacer.wait())
+    await asyncio.sleep(0)
+    assert not waiting.done()
+    pacer.resume(1, 101.0)
+    await asyncio.wait_for(waiting, 0.1)
+
+
+def test_a_presentation_interrupt_purges_audio_and_terminal_while_held(pacer):
+    pacer.pause(1, 100.0)
+    pacer.offer(audio(0), 3300)
+    pacer.offer(control("turn.done"), 10)
+    assert pacer.release(100.0) == []
+
+    assert pacer.purge(1, presentation_only=True) == 3310
+    assert not pacer.items and not pacer.unsent
+    assert pacer.paused_turn is None
 
 
 def test_an_input_confirmation_passes_the_held_audio_and_the_input_end_releases_it(
@@ -211,79 +246,6 @@ def test_a_horizon_below_one_sample_holds_the_whole_chunk(pacer):
     assert [item.t_start_ms for item, _ in pacer.items] == [LEAD_MS]
     ((head, _),) = pacer.release(100.001)
     assert (head.duration_ms, len(head.payload)) == (1, 32)
-
-
-def test_pause_and_resume_preserve_unsent_and_queued_pcm(pacer):
-    first_payload = bytes(range(256)) * 25
-    second_payload = bytes((173, 0)) * 1600
-    first = output(0, 200, first_payload, "pcm16")
-    second = output(200, 100, second_payload, "pcm16")
-    pacer.lead_ms = 100
-    pacer.offer(first, len(first_payload))
-    pacer.offer(control("speech.stopped", turn=None), 10)
-    pacer.offer(confirmation(7, 300), 30)
-    pacer.unsent.extend(pacer.release(10))
-
-    pacer.pause(1, 10.1)
-    pacer.offer(second, len(second_payload))
-    assert pacer.release(20) == []
-
-    available = [item for item, _ in iter(pacer.pop_ready_unsent, None)]
-    assert [control_type(item) or item.kind for item in available] == [
-        "speech.stopped",
-        "input_done",
-    ]
-    assert pacer.pop_ready_unsent() is None
-
-    pacer.resume(1, 20.1)
-    pacer.unsent.extend(pacer.release(20.1))
-    pacer.unsent.extend(pacer.release(20.2))
-    audio = [
-        item for item, _ in iter(pacer.pop_ready_unsent, None) if item.format == "pcm16"
-    ]
-
-    assert [item.t_start_ms for item in audio] == [0, 100, 200]
-    assert b"".join(item.payload for item in audio) == first_payload + second_payload
-    assert sum(len(item.payload) for item in audio) == len(first_payload) + len(
-        second_payload
-    )
-
-
-@pytest.mark.parametrize("pause_before_first_audio", [False, True])
-def test_pause_adjusts_the_pacing_clock_only_after_audio_started(
-    pause_before_first_audio,
-):
-    pacer = DeliveryPacer(100, asyncio.Event())
-    if pause_before_first_audio:
-        pacer.pause(1, 10)
-        pacer.offer(audio(0), 3300)
-        assert pacer.release(10.5) == []
-        assert pacer.clock_turn is None
-        pacer.resume(1, 20.5)
-        assert len(pacer.release(20.5)) == 1
-    else:
-        pacer.offer(audio(0), 3300)
-        pacer.unsent.extend(pacer.release(10))
-        pacer.pause(1, 10.1)
-        pacer.offer(audio(100), 3300)
-        assert pacer.release(20) == []
-        pacer.resume(1, 20.1)
-        assert pacer.horizon_ms(20.1) == 200
-        assert len(pacer.release(20.1)) == 1
-    assert pacer.clock_turn == 1
-
-
-@pytest.mark.asyncio
-async def test_a_held_only_pacer_waits_for_resume_without_busy_polling(pacer):
-    pacer.pause(1, 10)
-    pacer.offer(audio(0), 3300)
-    assert pacer.release(10) == []
-    waiter = asyncio.create_task(pacer.wait())
-    await asyncio.sleep(0)
-    assert not waiter.done()
-
-    pacer.resume(1, 20)
-    await asyncio.wait_for(waiter, OUTPUT_TIMEOUT_S)
 
 
 QWEN_CHUNK_BYTES = 6400
@@ -343,7 +305,7 @@ def test_input_end_coalesces_audio_within_realtime_budgets(release_before_eos):
 
 
 @pytest.mark.asyncio
-async def test_the_pacer_wakes_when_held_audio_or_terminal_may_leave():
+async def test_the_pacer_wakes_when_the_held_audio_may_leave():
     pacer = DeliveryPacer(50, asyncio.Event())
     loop = asyncio.get_running_loop()
     pacer.offer(control("turn.started"), 10)
@@ -355,18 +317,6 @@ async def test_the_pacer_wakes_when_held_audio_or_terminal_may_leave():
     assert 0.03 <= waited_s < 0.5
     (slice_,) = pacer.release(loop.time())
     assert slice_[0].t_start_ms == 50 and slice_[0].duration_ms >= 40
-
-    terminal_pacer = DeliveryPacer(50, asyncio.Event())
-    terminal_started_at = loop.time()
-    terminal_pacer.offer(output(0, 50, bytes(1600), "pcm16"), 1700)
-    assert labels(terminal_pacer.release(terminal_started_at)) == ["pcm16"]
-    terminal_pacer.offer(control("turn.done"), 10)
-    assert terminal_pacer.release(terminal_started_at) == []
-    terminal_wait_started_at = loop.time()
-    await asyncio.wait_for(terminal_pacer.wait(), OUTPUT_TIMEOUT_S)
-    terminal_waited_s = loop.time() - terminal_wait_started_at
-    assert 0.03 <= terminal_waited_s < 0.5
-    assert labels(terminal_pacer.release(loop.time())) == ["turn.done"]
 
 
 async def receive_reply(outputs) -> list[tuple[OutputChunk, float]]:

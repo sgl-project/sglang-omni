@@ -24,15 +24,12 @@ from sglang_omni.models.streaming_cascade.base import (
 from sglang_omni.proto.session import TimedChunk
 from sglang_omni.proto.streams import (
     COMMIT,
-    CONTROL,
     INTERRUPT,
     MAX_HISTORY_CHARS,
     REPLY_DELIVERED,
     REPLY_HEARD,
     REPLY_PROGRESS,
-    REPLY_RETIRED,
     REPLY_TRUNCATED,
-    SESSION_CONTROL_INTERNAL,
     SPEECH_ERROR,
     SPEECH_STARTED,
     SPEECH_STOPPED,
@@ -421,14 +418,13 @@ class Dialog(StreamComponent):
             self.respond_to_waiting()
 
     async def control(self, event: TimedChunk) -> None:
-        if control_type(event) == INTERRUPT:
-            if self.reply is not None and (
-                event.turn is None or event.turn == self.reply_turn
-            ):
-                self.interrupt_reply()
-                self.respond_to_waiting()
-            else:
-                pass
+        if (
+            control_type(event) == INTERRUPT
+            and self.reply is not None
+            and (event.turn is None or event.turn == self.reply_turn)
+        ):
+            self.interrupt_reply()
+            self.respond_to_waiting()
         elif control_type(event) == REPLY_PROGRESS:
             boundary = (
                 int(event.payload["text_end"]),
@@ -770,17 +766,7 @@ class Dialog(StreamComponent):
         if self.announced_turn == self.reply_turn:
             self.emit(control_chunk(TURN_EMPTY, turn=self.reply_turn))
         else:
-            self.emit(
-                TimedChunk(
-                    CONTROL,
-                    0,
-                    0,
-                    0,
-                    {"type": REPLY_RETIRED},
-                    format=SESSION_CONTROL_INTERNAL,
-                    turn=self.reply_turn,
-                )
-            )
+            self.emit(control_chunk("reply.retired", turn=self.reply_turn))
 
     def follow_up(self) -> None:
         """Prompt the model again after a call was refused or its speech failed, with no turn announced, since the utterance has no spoken answer yet."""
