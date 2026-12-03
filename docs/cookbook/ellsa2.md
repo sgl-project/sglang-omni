@@ -104,12 +104,10 @@ Measured on H100s with the profile, a 5.9 s question over `/v1/realtime` and `/v
 | Metric | Value |
 |---|---|
 | Latency per 0.8 s block, one Session, stage alone | 101–105 ms |
-| Sessions within the 0.8 s block, stage alone on an idle host | 8 |
+| Sessions within the 0.8 s block, stage alone | 8 |
 | Extra wait before a reply's audio for its first motion frame | 139–828 ms |
 | The interrupted reply's last motion after a barge-in / the closing motion | 0.10 s / 0.90 s |
 | Posed vertices against the reference's SMPL-X rendering | max 6.7e-7 m over 1800 recorded frames |
-
-When another heavy job shares the host, 7 Sessions is the safe value.
 
 ## Troubleshooting
 
