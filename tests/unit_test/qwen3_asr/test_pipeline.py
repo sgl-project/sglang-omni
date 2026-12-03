@@ -439,6 +439,50 @@ def test_qwen3_asr_applies_platform_attention_defaults_on_consumer_rdna(
     assert queried_gpu_ids == [1, 1]
 
 
+@pytest.mark.parametrize(
+    ("is_xpu", "expected_backend"), [(True, "intel_xpu"), (False, None)]
+)
+def test_qwen3_asr_defaults_attention_to_intel_xpu_only_on_xpu(
+    monkeypatch: pytest.MonkeyPatch, is_xpu: bool, expected_backend: str | None
+) -> None:
+    monkeypatch.setattr(qwen3_asr_builder.current_platform, "is_cuda", lambda: False)
+    monkeypatch.setattr(qwen3_asr_builder.current_platform, "is_xpu", lambda: is_xpu)
+
+    defaults = make_engine_builder(mm_attention_backend="sdpa").generation_defaults(
+        dtype="bfloat16"
+    )
+
+    assert defaults.get("attention_backend") == expected_backend
+
+
+def test_qwen3_asr_xpu_default_skips_cpu_stages(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(qwen3_asr_builder.current_platform, "is_cuda", lambda: False)
+    monkeypatch.setattr(qwen3_asr_builder.current_platform, "is_xpu", lambda: True)
+    builder = make_engine_builder(mm_attention_backend="sdpa")
+    builder.device = "cpu"
+
+    defaults = builder.generation_defaults(dtype="bfloat16")
+
+    assert defaults.get("attention_backend") is None
+
+
+def test_qwen3_asr_explicit_attention_backend_overrides_xpu_default(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(qwen3_asr_builder.current_platform, "is_cuda", lambda: False)
+    monkeypatch.setattr(qwen3_asr_builder.current_platform, "is_xpu", lambda: True)
+    builder = make_engine_builder(mm_attention_backend="sdpa")
+
+    overrides = build_generation_batch_overrides(
+        **builder.generation_defaults(dtype="bfloat16"),
+        server_args_overrides={"attention_backend": "triton"},
+    )
+
+    assert overrides["attention_backend"] == "triton"
+
+
 def test_qwen3_asr_torch_mps_uses_eager_native_profile() -> None:
     builder = make_engine_builder()
     builder.device = "mps"
