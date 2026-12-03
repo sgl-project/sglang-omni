@@ -14,6 +14,7 @@ from sglang_omni.proto.session import (
     DEFAULT_IDLE_TIMEOUT_S,
     DEFAULT_SESSION_UPDATE_TIMEOUT_S,
 )
+from sglang_omni.proto.streams import PluginPort
 from sglang_omni.serve.realtime.constants import (
     CLOSE_REASON_CONTEXT_LIMIT,
     CLOSE_REASON_INTERNAL,
@@ -138,6 +139,8 @@ class Capabilities:
     # Note (Junnan Li): Keys of sglang.model_options the deployment's model defines; the adapter owns their values. The hot ones may change while the session is OPEN.
     model_options: tuple[str, ...] = ()
     hot_model_options: tuple[str, ...] = ()
+    # Note (Junnan Li): Only the ports the protocol does not interpret; reply audio is the granted output format above.
+    plugin_output_ports: tuple[PluginPort, ...] = ()
 
     def __post_init__(self) -> None:
         if self.interaction not in get_args(Interaction):
@@ -275,6 +278,12 @@ class Capabilities:
             pass
         if "video" in self.output_modalities:
             granted["output_video_format"] = dict(type=self.output_video_format)
+        else:
+            pass
+        if self.plugin_output_ports:
+            granted["plugin_output_ports"] = [
+                port.to_dict() for port in self.plugin_output_ports
+            ]
         else:
             pass
         if "image" in self.input_modalities:

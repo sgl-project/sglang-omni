@@ -35,6 +35,9 @@ type Generation struct {
 	Verbosity     string // OpenAI's text verbosity: "low", "medium", "high"
 	KeepAlive     string // Ollama's keep_alive ("5m")
 	IncludeUsage  *bool  // oMLX's stream_options.include_usage; nil: Voxt's (on)
+	// PromptCache marks the system prompt for the service's prompt cache
+	// (the Messages API).
+	PromptCache bool
 	// ExtraBody is applied to the body last as a JSON merge patch (RFC
 	// 7386): its keys win, an object merges into the body's, null removes.
 	ExtraBody map[string]any
@@ -48,6 +51,33 @@ type Thinking struct {
 	// ExposeReasoning: OpenRouter returns the reasoning, which it
 	// otherwise leaves out.
 	ExposeReasoning bool
+	// Cap: a request's Thinking is only an upper bound. Where the
+	// preset's settings already think less (ThinkOff, an effort below
+	// low, or Voxt's default with an ExtraBody that disables it), the
+	// request keeps them instead of raising thinking to this level.
+	Cap bool
+}
+
+// thinksOff says whether p's own settings turn thinking off or keep it
+// below low.
+func thinksOff(p Preset) bool {
+	switch p.Generation.Thinking.Mode {
+	case ThinkOff:
+		return true
+	case ThinkEffort:
+		e := p.Generation.Thinking.Effort
+		return e == "none" || e == "minimal"
+	case ThinkDefault:
+		if t, _ := p.ExtraBody["thinking"].(map[string]any); t["type"] == "disabled" {
+			return true
+		}
+		if p.ExtraBody["reasoning_effort"] == "none" { // Gemini's
+			return true
+		}
+		on, ok := p.ExtraBody["enable_thinking"].(bool)
+		return ok && !on
+	}
+	return false
 }
 
 // Thinking modes and response formats.

@@ -12,7 +12,7 @@ package main
 //   - hotkey.status only: no hotkey.configure;
 //   - browser.url only for browsers already running, by pid, three times;
 //     once app.configure lists the app's Chromium browsers, one without a
-//     page tree gets AXManualAccessibility, as in the app (an attribute,
+//     page tree gets its accessibility activation request, as in the app (an attribute,
 //     no change of the app in front).
 //   - app.icons draws icons: no window, no focus.
 //
@@ -563,7 +563,7 @@ func TestMacHelperCaptureFile(t *testing.T) {
 		p := params
 		p.MaxSeconds = 1
 		c := record(t, h, "mt-max", p, 0, 0)
-		if c.err != nil || c.result.Reason != proto.CaptureMaxSeconds || math.Abs(c.result.Seconds-1) > 0.15 {
+		if c.err != nil || c.result.Reason != proto.CaptureMaxSeconds || c.result.Samples != 16000 || c.result.Seconds != 1 {
 			t.Errorf("maxSeconds: %+v %v", c.result, c.err)
 		}
 		c.checkFrames(t)

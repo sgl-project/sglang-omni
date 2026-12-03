@@ -34,11 +34,14 @@ type sessionOverlayLocalUI struct {
 	lines         linesScroll
 	cardScroll    ui.ScrollState
 	cardScrollKey string
-	cardThumbs    []*ui.Bitmap
-	cardPreviews  []answerInputPreview
-	bubbleCopied  string
-	bubbleSeq     int
-	langScroll    ui.ScrollState
+	// cardThumbKey is the body and text that asked for a frame to place its thumb in.
+	cardThumbKey string
+	cardThumbs   []*ui.Bitmap
+	cardPreviews []answerInputPreview
+	bubbleCopied string
+	cardResizing bool // a resize handle of the answer card is held
+	bubbleSeq    int
+	langScroll   ui.ScrollState
 	// mdCard and mdBubble are how the card's and its bubbles' Markdown
 	// renders (overlay_card_markdown.go).
 	mdCard, mdBubble markdown.Options
@@ -126,9 +129,10 @@ func sessionOverlayView(
 	ui.Column(context).Fill().Padding(layout.Pad).Children(func() {
 		switch state.Mode {
 		case ovAnswer:
-			faceStyle(context, ui.Column(context.Key("ov-face")), layoutState.Radius, layoutState.Alpha).Children(func() {
+			face := faceStyle(context, ui.Column(context.Key("ov-face")), layoutState.Radius, layoutState.Alpha).Children(func() {
 				overlayCard(context, state, layoutState, actions, local, animation, onMeasured)
 			})
+			actions.cardHovered(face.Hovered())
 		case ovNotice:
 			overlayNotice(context, state.Notice, layoutState.Radius, layoutState.Alpha, actions)
 		default:

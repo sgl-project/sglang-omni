@@ -15,6 +15,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store/sqlitestore"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/vad"
 )
 
 func rateSamples(d time.Duration) int {
@@ -327,6 +328,10 @@ func TestManagerFinalizeReleasesRecordingHoldBeforeMTD(t *testing.T) {
 	if err := mgr.Finish(ctx, id); err != nil {
 		t.Fatal(err)
 	}
+	// It ended at once with nothing heard: it asks, and the user keeps it.
+	if err := mgr.Save(ctx, id); err != nil {
+		t.Fatal(err)
+	}
 	select {
 	case <-called:
 	case <-time.After(10 * time.Second):
@@ -592,5 +597,67 @@ func TestFinalizeDropsMicEcho(t *testing.T) {
 	}
 	if len(sys) != 2 || sys[0] != echo {
 		t.Fatalf("system segments %q", sys)
+	}
+}
+
+type emptySpeechModel struct{ calls int }
+
+func (m *emptySpeechModel) Speech(context.Context, []byte, int) ([]vad.Segment, error) {
+	m.calls++
+	return nil, nil
+}
+func (m *emptySpeechModel) Open(context.Context) (vad.ModelStream, error) { return nil, nil }
+
+// #4683: when Silero succeeds with zero speech regions on a noisy track, the
+// final pass trusts it instead of falling back to energy VAD and sending the
+// noise to ASR.
+func TestFinalizeTrustsEmptySileroOnNoiseTrack(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	db, err := sqlitestore.Open(ctx, filepath.Join(root, "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	meetDir := filepath.Join(root, "meetings", "m-noise")
+	if err := os.MkdirAll(meetDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Loud audio that energy VAD would classify as speech, but Silero rejects.
+	writeWAV(t, meetDir, "mic.wav", tonePCM(rateSamples(5*time.Second)))
+	mt, err := db.Meetings().CreateMeeting(ctx, store.Meeting{
+		ID: "m-noise", CreatedAt: time.Now(), Status: store.MeetingDone,
+		Mode: store.MeetingModeRecording, Audio: "m-noise", DurationMS: 5000,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = db.Meetings().AppendSegments(ctx, mt.Seq, []store.MeetingSegment{
+		{Source: store.SegmentMic, Text: "fabricated live gibberish", StartMS: 0, EndMS: 5000},
+	})
+	micASR := &seqFileASR{texts: []string{"Subtitles by the Amara.org community"}}
+	silero := &emptySpeechModel{}
+	cfg := meeting.Config{
+		Store:    db.Meetings(),
+		Dir:      filepath.Join(root, "meetings"),
+		Settings: func() settings.Meeting { return settings.Meeting{} },
+		Privacy:  func() settings.Privacy { return settings.Privacy{KeepHistory: true} },
+		VAD:      silero,
+		ASR: func(context.Context, meeting.Source) (meeting.TrackASR, error) {
+			return meeting.TrackASR{Caps: micASR.Caps(), File: micASR}, nil
+		},
+	}
+	if err := meeting.FinalizePass(ctx, cfg, mt, nil); err != nil {
+		t.Fatal(err)
+	}
+	if silero.calls != 1 || micASR.n != 0 {
+		t.Fatalf("silero calls=%d asr calls=%d, want 1 and 0", silero.calls, micASR.n)
+	}
+	_, segs, err := db.Meetings().Meeting(ctx, "m-noise")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(segs) != 0 {
+		t.Fatalf("noise track kept segments %+v, want empty", segs)
 	}
 }

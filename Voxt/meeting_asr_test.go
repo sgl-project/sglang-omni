@@ -13,7 +13,9 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/meeting"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/models"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/vad"
 )
 
 type meetingDiarizerFake struct{ fakeTranscriptions }
@@ -151,6 +153,37 @@ func TestMeetingDiarizerLanguageGate(t *testing.T) {
 	}
 }
 
+// A meeting writes Chinese in the script its spoken language names, else
+// dictation's (#4534); left to the model, in the Chinese the user reads.
+func TestMeetingScript(t *testing.T) {
+	for _, c := range []struct {
+		main, meet string
+		reads      []string
+		want       string
+	}{
+		{"zh-Hans", "", nil, "zh-Hans"},
+		{"zh-Hant", "", nil, "zh-Hant"},
+		{"zh-Hans", "zh-Hant", nil, "zh-Hant"},
+		{"zh-Hans", "ja", nil, ""},
+		{"", "", []string{"zh-Hans-US", "en-US"}, "zh-Hans"}, // the user's Mac, an English Voxt
+		{"en", "", []string{"en-US", "zh-Hant-TW"}, "zh-Hant"},
+		{"", "", []string{"en-US"}, ""},
+		{"", "en", []string{"zh-Hans-CN"}, ""},
+	} {
+		var s settings.Settings
+		s.General.MainLanguage, s.Features.Meeting.Lang = c.main, c.meet
+		if got := meetingScript(s, "en", c.reads); got != c.want {
+			t.Errorf("main %q, meeting %q, reads %q: script %q, want %q", c.main, c.meet, c.reads, got, c.want)
+		}
+	}
+	a, _, _ := newTestApp(t)
+	a.local = &fakeLocal{ASRP: &fakeTranscriptions{}}
+	a.prefs.General.MainLanguage = "zh-Hant"
+	if ta, err := a.meetingTrackASR(context.Background(), meeting.SourceMic); err != nil || ta.Script != "zh-Hant" {
+		t.Fatalf("track: script %q, %v", ta.Script, err)
+	}
+}
+
 // meetingGateLocal lists MTD and Qwen3-ASR 1.7B (and System dictation
 // with withSystem) and keeps the id it opened, for the Automatic
 // language-gate tests.
@@ -241,4 +274,45 @@ func TestMeetingTrackASRLanguageGate(t *testing.T) {
 			t.Errorf("opened %s, want System dictation", l.opened)
 		}
 	})
+}
+
+type fakeTrackVADModel struct {
+	opens, closes int
+}
+
+func (m *fakeTrackVADModel) Speech(context.Context, []byte, int) ([]vad.Segment, error) {
+	return nil, nil
+}
+func (m *fakeTrackVADModel) Open(context.Context) (vad.ModelStream, error) {
+	m.opens++
+	return &fakeTrackVADStream{m: m}, nil
+}
+
+type fakeTrackVADStream struct{ m *fakeTrackVADModel }
+
+func (s *fakeTrackVADStream) Feed([]byte) ([]float64, error) { return []float64{0.05}, nil }
+func (s *fakeTrackVADStream) Chunk() int                     { return 512 }
+func (s *fakeTrackVADStream) Threshold() float64             { return 0.5 }
+func (s *fakeTrackVADStream) Close()                         { s.m.closes++ }
+
+type fakeVADASR struct {
+	fakeTranscriptions
+	model vad.Model
+}
+
+func (f *fakeVADASR) VAD() vad.Model { return f.model }
+
+// #4683: meetingTrackASR passes the speech model's vad.Model (Silero) into
+// TrackASR.VADModel instead of failing a type assertion to vad.ModelStream.
+func TestMeetingTrackASRWiresVADModel(t *testing.T) {
+	a, _, _ := newTestApp(t)
+	model := &fakeTrackVADModel{}
+	a.local = &fakeLocal{ASRP: &fakeVADASR{model: model}}
+	ta, err := a.meetingTrackASR(context.Background(), meeting.SourceMic)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ta.VADModel != model {
+		t.Fatalf("TrackASR.VADModel = %v, want %v", ta.VADModel, model)
+	}
 }
