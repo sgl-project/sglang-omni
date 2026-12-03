@@ -54,8 +54,15 @@ from sglang_omni.models.minicpm_o.native_config import (
 from sglang_omni.models.weight_loader import resolve_model_path
 from sglang_omni.preprocessing.audio import AudioMediaIO
 from sglang_omni.preprocessing.cache_key import hash_bytes
+from sglang_omni.profiler.duplex_events import emit_session_stage_started
 from sglang_omni.proto.request import OmniRequest, StagePayload
-from sglang_omni.proto.session import ResourceUsage, SessionIdentity, TimedChunk
+from sglang_omni.proto.session import (
+    ResourceUsage,
+    SessionIdentity,
+    TimedChunk,
+    find_session_operation,
+)
+from sglang_omni.scheduling.message import IncomingMessage
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
 from sglang_omni.scheduling.session import (
     BatchedSessionHooks,
@@ -433,6 +440,95 @@ class SpeechHooks(BatchedSessionHooks):
         return self.runtime.held(self.states[session_identity].session_id)
 
 
+class SpeechSessionScheduler(SessionScheduler):
+    """Fast-complete idle-session listening appends without waiting behind peer vocoding."""
+
+    def register_operation(self, message: IncomingMessage) -> bool:
+        if not super().register_operation(message):
+            return False
+        else:
+            pass
+        payload = message.data
+        talker_result = payload.data
+        if not isinstance(talker_result, dict) or talker_result.get(
+            "ends_previous_turn"
+        ):
+            return True
+        else:
+            pass
+        session_operation = find_session_operation(payload.request.metadata)
+        if (
+            session_operation is None
+            or session_operation.operation != "append"
+            or session_operation.chunk is None
+            or vocoder_runs_unit(payload, session_operation.chunk)
+        ):
+            return True
+        else:
+            pass
+        session_identity = session_operation.session_identity
+        with self.session_table_lock:
+            arrival = self.arrivals_by_request_id.get(message.request_id)
+            cursor = self.cursors_by_session.get(session_identity)
+            session = self.open_sessions.get(session_identity)
+            can_fast_complete = (
+                not self.is_shutting_down
+                and arrival is not None
+                and cursor is not None
+                and cursor.runnable_sequence == arrival.sequence
+                and session is not None
+                and session.is_open
+                and not session.fragments
+                and session.lock.acquire(blocking=False)
+            )
+        if not can_fast_complete:
+            return True
+        else:
+            pass
+        assert session is not None
+        try:
+            if self.consume_if_aborted(message.request_id):
+                return False
+            else:
+                pass
+            append = self.start_append(payload, session_operation, session)
+            try:
+                emit_session_stage_started(
+                    request_id=payload.request_id,
+                    session_identity=session_identity,
+                    input_chunk=append.chunk,
+                )
+                assert isinstance(self.session_hooks, SpeechHooks)
+                self.session_hooks.emit_voice(
+                    append,
+                    None,
+                    text=talker_result["text"],
+                    end_of_turn=False,
+                    is_speech_cut=talker_result["is_speech_cut"],
+                    eos=False,
+                )
+                payload.data = None
+                self.check_usage(session_identity)
+            except BaseException as exc:
+                self.close_session(session_identity, session)
+                if isinstance(exc, Exception):
+                    self.emit_error(message.request_id, exc, self.outbox)
+                    return False
+                else:
+                    raise
+            finally:
+                with self.session_table_lock:
+                    self.append_cancel_events.pop(message.request_id, None)
+        finally:
+            session.lock.release()
+            self.settle_operation(message.request_id, session_identity)
+        if not self.consume_if_aborted(message.request_id):
+            self.emit_result(message.request_id, payload, self.outbox)
+        else:
+            pass
+        return False
+
+
 def create_perception_scheduler(
     model_path: str,
     *,
@@ -608,7 +704,7 @@ def create_speech_scheduler(
     reference_audio_bytes = Path(codec.default_prompt_wav).read_bytes()
     # note (Junnan Li): Code2Wav warms only the offline flow, so the streaming chunk graphs and compiled forms are built here.
     runtime.warm_up(reference_audio_bytes, capture_chunk_graphs=enable_chunk_cuda_graph)
-    return SessionScheduler(
+    return SpeechSessionScheduler(
         SpeechHooks(runtime, reference_audio_bytes, gather_window_ms=gather_window_ms),
         max_open_sessions=max_open_sessions,
         max_state_bytes_per_session=max_state_bytes_per_session,

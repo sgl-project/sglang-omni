@@ -27,7 +27,10 @@ from sglang_omni.models.minicpm_o.native_config import (
     DEFAULT_SPEECH_SETTINGS,
     DEFAULT_SPEECH_STATE_BYTES_PER_SESSION,
 )
-from sglang_omni.models.minicpm_o.native_stages import SpeechHooks
+from sglang_omni.models.minicpm_o.native_stages import (
+    SpeechHooks,
+    SpeechSessionScheduler,
+)
 from sglang_omni.proto.session import SessionIdentity, TimedChunk
 from sglang_omni.scheduling.session import (
     SessionAppend,
@@ -536,3 +539,95 @@ def test_speech_after_the_model_ends_its_turn_stays_in_that_turn_until_a_new_rep
     ]
     assert chunks[3].payload["is_speech_cut"] is True
     assert chunks[4].payload["pcm"] == fresh_chunks[0].payload["pcm"]
+
+
+def test_speech_scheduler_fast_completes_idle_listening_units_while_preserving_session_order() -> (
+    None
+):
+    runtime = MiniCPMOVocoderRuntime(
+        FakeCode2Wav(),
+        max_state_bytes_per_session=DEFAULT_SPEECH_STATE_BYTES_PER_SESSION,
+        max_open_sessions=3,
+    )
+    entered = threading.Event()
+    release = threading.Event()
+    original_stream_batch = runtime.token2wav.stream_batch
+
+    def blocking_stream_batch(
+        chunks: list[StreamChunk],
+    ) -> list[tuple[bytes, StreamCaches]]:
+        entered.set()
+        assert release.wait(timeout=5)
+        return original_stream_batch(chunks)
+
+    runtime.token2wav.stream_batch = blocking_stream_batch
+    scheduler = SpeechSessionScheduler(
+        speech_hooks(runtime), max_open_sessions=3, batch_sessions=True
+    )
+    worker = threading.Thread(target=scheduler.start)
+    worker.start()
+    try:
+        for open_msg in opens("a", "b"):
+            scheduler.inbox.put(open_msg)
+        for _ in range(2):
+            assert scheduler.outbox.get(timeout=5).type == "result"
+
+        speak_a = message("a0", "append", "a", 0)
+        speak_a.data.data = dict(
+            text="hello",
+            codec_tokens=list(SPEAKING_TOKENS),
+            talker_conditions=[object()],
+            is_listen=False,
+            end_of_turn=False,
+            speech_turn_start=True,
+            is_speech_cut=False,
+            ends_previous_turn=False,
+        )
+        scheduler.inbox.put(speak_a)
+        assert entered.wait(timeout=5)
+
+        # Session a's follow-up listening unit must wait behind a0; session b is idle and must finish immediately.
+        listen_a1 = message("a1", "append", "a", 1)
+        listen_a1.data.data = dict(
+            text="",
+            codec_tokens=[],
+            talker_conditions=[],
+            is_listen=True,
+            end_of_turn=False,
+            speech_turn_start=False,
+            is_speech_cut=False,
+            ends_previous_turn=False,
+        )
+        listen_b0 = message("b0", "append", "b", 0)
+        listen_b0.data.data = dict(
+            text="",
+            codec_tokens=[],
+            talker_conditions=[],
+            is_listen=True,
+            end_of_turn=False,
+            speech_turn_start=True,
+            is_speech_cut=False,
+            ends_previous_turn=False,
+        )
+        scheduler.inbox.put(listen_a1)
+        scheduler.inbox.put(listen_b0)
+
+        first_out = scheduler.outbox.get(timeout=1)
+        second_out = scheduler.outbox.get(timeout=1)
+        assert (first_out.request_id, first_out.type) == ("b0", "stream")
+        assert first_out.data["payload"]["pcm"] == b""
+        assert (second_out.request_id, second_out.type) == ("b0", "result")
+        assert scheduler.outbox.empty()
+
+        release.set()
+        remaining = [scheduler.outbox.get(timeout=5) for _ in range(4)]
+        assert [(item.request_id, item.type) for item in remaining] == [
+            ("a0", "stream"),
+            ("a0", "result"),
+            ("a1", "stream"),
+            ("a1", "result"),
+        ]
+    finally:
+        release.set()
+        scheduler.stop()
+        worker.join(timeout=5)

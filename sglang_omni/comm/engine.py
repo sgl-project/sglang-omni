@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 from collections.abc import Mapping
 from contextlib import suppress
 from dataclasses import dataclass
@@ -44,8 +45,21 @@ from sglang_omni.proto import (
     StagePayload,
 )
 from sglang_omni.relay.base import Relay, RelayOperation
+from sglang_omni.relay.shm import ShmRelay
 
 logger = logging.getLogger(__name__)
+
+INLINE_HOST_PAYLOAD_ENV = "SGLANG_OMNI_INLINE_HOST_PAYLOAD"
+
+
+def inline_host_payload_env_override() -> bool | None:
+    value = os.getenv(INLINE_HOST_PAYLOAD_ENV)
+    if value is None or value == "":
+        return None
+    elif value.lower() in {"0", "false", "no", "off"}:
+        return False
+    else:
+        return True
 
 
 class KVTransferCancelled(RuntimeError):
@@ -144,6 +158,10 @@ class CommEngine:
         queue_size = int(cfg["send_queue_size"]) if "send_queue_size" in cfg else 1024
         self.ack_timeout_s = (
             float(cfg["ack_timeout_s"]) if "ack_timeout_s" in cfg else 30.0
+        )
+        self.inline_host_payload = bool(cfg.get("inline_host_payload", True))
+        self.inline_host_payload_max_bytes = (
+            int(cfg.get("inline_host_payload_max_kb", 64)) * 1024
         )
         self.send_queue_size = queue_size
         self.send_queues: dict[str, asyncio.Queue[PayloadSendJob | StreamSendJob]] = {}
@@ -1008,6 +1026,10 @@ class CommEngine:
                 queue.task_done()
                 del job
 
+    def is_inline_host_payload_enabled(self) -> bool:
+        override = inline_host_payload_env_override()
+        return self.inline_host_payload if override is None else override
+
     async def run_payload_send(self, job: PayloadSendJob, queue_key: str) -> None:
         object_id: str | None = None
         send_start = _comm_now_ns()
@@ -1015,6 +1037,53 @@ class CommEngine:
         control_ms = -1.0
         try:
             write_start = _comm_now_ns()
+            inline_ref = (
+                stage_io.try_pack_inline_host_payload(
+                    job.request_id,
+                    job.payload,
+                    from_stage=job.from_stage,
+                    to_stage=job.to_stage,
+                    max_bytes=self.inline_host_payload_max_bytes,
+                )
+                if job.transport is TransportKind.SHM
+                and isinstance(job.relay, ShmRelay)
+                and self.is_inline_host_payload_enabled()
+                else None
+            )
+            if inline_ref is not None:
+                write_ms = _comm_elapsed_ms(write_start)
+                control_start = _comm_now_ns()
+                await job.control_plane.send_to_stage(
+                    job.to_stage,
+                    job.target_endpoint,
+                    DataReadyMessage(
+                        request_id=job.request_id,
+                        from_stage=job.from_stage,
+                        to_stage=job.to_stage,
+                        data_ref=inline_ref.to_dict(),
+                        replica_bindings=job.replica_bindings,
+                    ),
+                )
+                control_ms = _comm_elapsed_ms(control_start)
+                _comm_trace(
+                    "comm_payload_send",
+                    request_id=job.request_id,
+                    from_stage=job.from_stage,
+                    to_stage=job.to_stage,
+                    transport="shm_inline",
+                    bytes=len(inline_ref.header or b"") + inline_ref.buffer.length,
+                    queue_key=queue_key,
+                    queue_wait_ms=round(
+                        (send_start - job.enqueued_ns) / 1_000_000.0, 6
+                    ),
+                    write_ms=round(write_ms, 6),
+                    control_send_ms=round(control_ms, 6),
+                    elapsed_ms=round(_comm_elapsed_ms(send_start), 6),
+                )
+                job.ready.set_result(inline_ref)
+                return
+            else:
+                pass
             data_ref, op = await stage_io.write_payload(
                 job.relay,
                 job.request_id,

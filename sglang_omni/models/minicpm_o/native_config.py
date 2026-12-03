@@ -14,6 +14,7 @@ from sglang_omni.config import (
 )
 
 PKG = "sglang_omni.models.minicpm_o.native_stages"
+ROUTING_PKG = "sglang_omni.models.minicpm_o.routing"
 DEFAULT_MAX_SESSIONS = 2
 DEFAULT_SPEECH_STATE_BYTES_PER_SESSION = 2 << 30
 THINKER_CONTEXT_LENGTH = 8192
@@ -44,6 +45,9 @@ def stages() -> list[StageConfig]:
             gpu_memory_fraction=THINKER_GPU_MEMORY_FRACTION,
             factory_path=f"{PKG}.create_thinker_scheduler",
             next="talker",
+            project_payload={
+                "talker": f"{ROUTING_PKG}.project_duplex_thinker_to_talker"
+            },
             # note (Junnan Li): Compiling every decode graph batch size adds minutes to startup.
             # note (wilsonzheng0327): the duplex thinker's engine builder serves no draft, so the
             # registry's default MiniCPM-o draft must stay off this stage.
@@ -58,6 +62,9 @@ def stages() -> list[StageConfig]:
             gpu_memory_fraction=0.15,
             factory_path="sglang_omni.models.minicpm_o.stages.create_sglang_session_talker_executor_from_config",
             next="speech",
+            project_payload={
+                "speech": f"{ROUTING_PKG}.project_duplex_talker_to_speech"
+            },
             engine=EngineArgs(enable_torch_compile=False),
         ),
         StageConfig(

@@ -4,9 +4,11 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import replace
 
 from sglang_omni.models.minicpm_o.payload_types import MiniCPMOPipelineState
 from sglang_omni.proto.request import OmniRequest, StagePayload
+from sglang_omni.proto.session import SESSION_METADATA_KEY
 
 IMAGE_STAGE = "image_encoder"
 AUDIO_STAGE = "audio_encoder"
@@ -304,3 +306,71 @@ def has_encoder_model_input(stage_name: str, stage_inputs: object) -> bool:
     else:
         pass
     return False
+
+
+def strip_duplex_append_chunk_payload(request: OmniRequest) -> OmniRequest:
+    """Shallow-copy request metadata with append chunk audio/media stripped."""
+    metadata = request.metadata
+    if not isinstance(metadata, dict):
+        return replace(request)
+    else:
+        pass
+    session_op = metadata.get(SESSION_METADATA_KEY)
+    if not isinstance(session_op, dict) or session_op.get("operation") != "append":
+        return replace(request, metadata=dict(metadata))
+    else:
+        pass
+    chunk_dict = session_op.get("chunk")
+    if not isinstance(chunk_dict, dict):
+        return replace(request, metadata=dict(metadata))
+    else:
+        pass
+    raw_payload = chunk_dict.get("payload")
+    stripped_payload = b"" if raw_payload == b"" else None
+    slim_chunk = {**chunk_dict, "payload": stripped_payload}
+    slim_session_op = {**session_op, "chunk": slim_chunk}
+    slim_metadata = {**metadata, SESSION_METADATA_KEY: slim_session_op}
+    return replace(request, metadata=slim_metadata)
+
+
+def project_duplex_thinker_to_talker(payload: StagePayload) -> StagePayload:
+    """Drop raw input audio from chunk metadata before forwarding to talker."""
+    slim_request = strip_duplex_append_chunk_payload(payload.request)
+    if isinstance(payload.data, dict):
+        slim_data: object = {
+            key: list(value) if isinstance(value, list) else value
+            for key, value in payload.data.items()
+        }
+    else:
+        slim_data = payload.data
+    return StagePayload(
+        request_id=payload.request_id,
+        request=slim_request,
+        data=slim_data,
+    )
+
+
+def project_duplex_talker_to_speech(payload: StagePayload) -> StagePayload:
+    """Drop raw input audio and talker_conditions hidden states before speech."""
+    slim_request = strip_duplex_append_chunk_payload(payload.request)
+    if isinstance(payload.data, dict):
+        slim_data_dict = {
+            key: list(value) if isinstance(value, list) else value
+            for key, value in payload.data.items()
+        }
+        conditions = slim_data_dict.get("talker_conditions")
+        if isinstance(conditions, list):
+            slim_data_dict["talker_conditions"] = [
+                (token_id, None, ends_turn)
+                for token_id, hidden_state, ends_turn in conditions
+            ]
+        else:
+            pass
+        slim_data: object = slim_data_dict
+    else:
+        slim_data = payload.data
+    return StagePayload(
+        request_id=payload.request_id,
+        request=slim_request,
+        data=slim_data,
+    )

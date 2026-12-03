@@ -31,6 +31,7 @@ class DataKind(str, Enum):
 
 class DataLayout(str, Enum):
     PACKED_TENSORS = "packed_tensors"
+    INLINE_BYTES = "inline_bytes"
     RAW_TENSOR = "raw_tensor"
     PAGED = "paged"
     BUCKETED = "bucketed"

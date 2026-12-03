@@ -2,6 +2,8 @@
 """MiniCPM-o unit conversion for the shared session runtime."""
 
 from array import array
+from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 
 import torch
@@ -10,7 +12,7 @@ from sglang.srt.managers.schedule_batch import Req
 from sglang.srt.sampling.sampling_params import SamplingParams
 from transformers import PreTrainedTokenizerBase
 
-from sglang_omni.audio.vad import StatelessVAD
+from sglang_omni.audio.vad import ScoredFrame, StatelessVAD
 from sglang_omni.client.client import Client
 from sglang_omni.models.minicpm_o.components.code2wav import OUTPUT_SAMPLE_RATE
 from sglang_omni.models.minicpm_o.components.streaming_perception import (
@@ -68,6 +70,25 @@ from sglang_omni.serve.realtime.types import Capabilities, samples_to_ms
 
 # note (ruoyu): A client's truncate follows its stop within a unit or two; this many listen units after a reply's last spoken unit, a cut would re-feed more audio than any stop needs, so the reply is no longer cut.
 TRUNCATE_WINDOW_UNITS = 10
+VAD_PRESCORE_WORKERS = 8
+VAD_PRESCORE_EXECUTOR = ThreadPoolExecutor(
+    max_workers=VAD_PRESCORE_WORKERS,
+    thread_name_prefix="minicpmo-thinker-vad",
+)
+
+
+def score_chunk_vad(
+    state: MiniCPMOThinkerSessionState, chunk: TimedChunk
+) -> list[ScoredFrame]:
+    pcm = chunk.payload["pcm"] if isinstance(chunk.payload, dict) else chunk.payload
+    return state.speech_detector.score(
+        pcm, round(chunk.t_start_ms * SAMPLE_RATE / 1000)
+    )
+
+
+def reset_speech_detector(state: MiniCPMOThinkerSessionState) -> None:
+    state.speech_detector.reset()
+    state.prescored_vad = None
 
 
 def keep_through_unit_of(event: TimedChunk) -> int | None:
@@ -121,7 +142,7 @@ class ThinkerAdapter(ARSessionAdapter):
             state.is_interrupt_pending = True
             state.is_listen_held = True
             # note (luojiaxuan): The detector hears no unit between holds, so each hold starts it afresh.
-            state.speech_detector.reset()
+            reset_speech_detector(state)
             state.drain_units_left = 0
             state.is_latest_reply_ended = True
             self.cut_reply(state, keep_through_unit_of(event))
@@ -208,6 +229,46 @@ class ThinkerAdapter(ARSessionAdapter):
         )
         return payload
 
+    def prepare_builds(
+        self,
+        units: Sequence[tuple[SessionIdentity, TimedChunk, StagePayload]],
+    ) -> None:
+        seen_sessions: set[SessionIdentity] = set()
+        to_score: list[tuple[MiniCPMOThinkerSessionState, TimedChunk]] = []
+        for session_identity, chunk, payload in units:
+            del payload
+            if session_identity in seen_sessions:
+                continue
+            else:
+                seen_sessions.add(session_identity)
+            state = self.states.get(session_identity)
+            if state is None:
+                continue
+            elif not (state.is_listen_held or state.drain_units_left > 0):
+                continue
+            elif (
+                state.prescored_vad is not None and state.prescored_vad[0] == chunk.seq
+            ):
+                continue
+            else:
+                state.prescored_vad = None
+                to_score.append((state, chunk))
+        if not to_score:
+            return
+        elif len(to_score) == 1:
+            state, chunk = to_score[0]
+            state.prescored_vad = (chunk.seq, score_chunk_vad(state, chunk))
+        else:
+            futures = [
+                VAD_PRESCORE_EXECUTOR.submit(score_chunk_vad, state, chunk)
+                for state, chunk in to_score
+            ]
+            scored_lists = [future.result() for future in futures]
+            for (state, chunk), scored_frames in zip(
+                to_score, scored_lists, strict=True
+            ):
+                state.prescored_vad = (chunk.seq, scored_frames)
+
     def build(
         self,
         session_identity: SessionIdentity,
@@ -218,17 +279,16 @@ class ThinkerAdapter(ARSessionAdapter):
         plan: PerceptionStepPlan = payload.data
         is_interrupted = state.is_interrupt_pending
         state.is_interrupt_pending = False
+        prescored = state.prescored_vad
+        state.prescored_vad = None
         if state.is_listen_held or state.drain_units_left > 0:
-            pcm = (
-                chunk.payload["pcm"]
-                if isinstance(chunk.payload, dict)
-                else chunk.payload
-            )
+            if prescored is not None and prescored[0] == chunk.seq:
+                scored_frames = prescored[1]
+            else:
+                scored_frames = score_chunk_vad(state, chunk)
             hears_user = any(
                 state.speech_detector.step(frame, in_speech=False) is not None
-                for frame in state.speech_detector.score(
-                    pcm, round(chunk.t_start_ms * SAMPLE_RATE / 1000)
-                )
+                for frame in scored_frames
             )
         else:
             hears_user = False
@@ -380,7 +440,7 @@ class ThinkerAdapter(ARSessionAdapter):
         is_turn_ending = data.is_interrupted or ends_own_turn
         if ends_own_turn:
             state.drain_units_left = MAX_DRAIN_UNITS
-            state.speech_detector.reset()
+            reset_speech_detector(state)
         else:
             pass
         if data.generated_unit_ids and data.is_turn_ended_at_start:

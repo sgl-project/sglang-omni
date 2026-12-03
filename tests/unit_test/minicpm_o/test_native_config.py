@@ -676,3 +676,230 @@ def test_each_duplex_session_optimization_turns_off_alone(
     native_stages.MiniCPMOVocoderRuntime.return_value.warm_up.assert_called_once_with(
         b"reference", capture_chunk_graphs=captures_chunk_graphs
     )
+
+
+def test_duplex_stages_project_slim_thinker_and_talker_results() -> None:
+    import copy
+
+    import torch
+
+    from sglang_omni.models.minicpm_o.native_stages import vocoder_runs_unit
+    from sglang_omni.models.minicpm_o.routing import (
+        project_duplex_talker_to_speech,
+        project_duplex_thinker_to_talker,
+    )
+    from sglang_omni.pipeline.stage.runtime import Stage
+    from sglang_omni.proto.request import OmniRequest, StagePayload
+    from sglang_omni.proto.session import (
+        SESSION_METADATA_KEY,
+        SessionIdentity,
+        SessionOperation,
+        TimedChunk,
+        find_session_operation,
+    )
+
+    config = MiniCPMODuplexPipelineConfig(model_path="unused")
+    assert config.stage_named("thinker").project_payload == {
+        "talker": (
+            "sglang_omni.models.minicpm_o.routing.project_duplex_thinker_to_talker"
+        )
+    }
+    assert config.stage_named("talker").project_payload == {
+        "speech": (
+            "sglang_omni.models.minicpm_o.routing.project_duplex_talker_to_speech"
+        )
+    }
+
+    identity = SessionIdentity(id="sess-1")
+    hidden_0 = torch.arange(8, dtype=torch.bfloat16)
+    hidden_1 = torch.arange(8, 16, dtype=torch.bfloat16)
+
+    for raw_chunk_payload, expected_chunk_payload, eos_flag, duration_ms in (
+        (b"\x01\x02" * 16000, None, False, 1000),
+        ({"pcm": b"\x03\x04" * 16000, "frames": [b"jpeg"]}, None, False, 1000),
+        (b"", b"", True, 0),
+    ):
+        chunk = TimedChunk(
+            modality="audio",
+            t_start_ms=2000,
+            duration_ms=duration_ms,
+            seq=2,
+            payload=raw_chunk_payload,
+            format="pcm_s16le_16k_mono",
+            eos=eos_flag,
+            turn=1,
+        )
+        operation = SessionOperation(
+            session_identity=identity,
+            operation="append",
+            stages=("perception", "thinker", "talker", "speech"),
+            chunk=chunk,
+        )
+        original_payload = StagePayload(
+            request_id="req-sess-1-2",
+            request=OmniRequest(
+                inputs=None,
+                params={"talker_temperature": 0.8},
+                metadata={
+                    "trace": "keep-me",
+                    SESSION_METADATA_KEY: operation.to_dict(),
+                },
+            ),
+            data={
+                "text": "hello",
+                "is_listen": False,
+                "hears_user": False,
+                "end_of_turn": False,
+                "is_interrupted": False,
+                "ends_previous_turn": False,
+                "is_speech_cut": False,
+                "speech_turn_start": True,
+                "codec_tokens": [101, 102, 103],
+                "talker_conditions": [
+                    (42, hidden_0, False),
+                    (99, hidden_1, True),
+                ],
+            },
+        )
+        snapshot_metadata = copy.deepcopy(original_payload.request.metadata)
+        snapshot_text = original_payload.data["text"]
+        snapshot_tokens = list(original_payload.data["codec_tokens"])
+
+        to_talker = project_duplex_thinker_to_talker(original_payload)
+        assert Stage.is_isolated_projected_payload(
+            original_payload, to_talker, projector_present=True
+        )
+        talker_op = find_session_operation(to_talker.request.metadata)
+        assert talker_op is not None and talker_op.chunk is not None
+        assert talker_op.chunk.payload == expected_chunk_payload
+        assert talker_op.chunk.modality == chunk.modality
+        assert talker_op.chunk.t_start_ms == chunk.t_start_ms
+        assert talker_op.chunk.duration_ms == chunk.duration_ms
+        assert talker_op.chunk.seq == chunk.seq
+        assert talker_op.chunk.format == chunk.format
+        assert talker_op.chunk.eos is chunk.eos
+        assert talker_op.chunk.turn == chunk.turn
+        assert to_talker.request.metadata["trace"] == "keep-me"
+        assert to_talker.request.params == {"talker_temperature": 0.8}
+        assert len(to_talker.data["talker_conditions"]) == 2
+        assert to_talker.data["talker_conditions"][0][1] is hidden_0
+        assert to_talker.data["talker_conditions"][1][1] is hidden_1
+
+        to_talker.data["text"] = "mutated"
+        to_talker.data["codec_tokens"].append(999)
+        assert original_payload.request.metadata == snapshot_metadata
+        assert original_payload.data["text"] == snapshot_text
+        assert original_payload.data["codec_tokens"] == snapshot_tokens
+
+        to_speech = project_duplex_talker_to_speech(original_payload)
+        assert Stage.is_isolated_projected_payload(
+            original_payload, to_speech, projector_present=True
+        )
+        speech_op = find_session_operation(to_speech.request.metadata)
+        assert speech_op is not None and speech_op.chunk is not None
+        assert speech_op.chunk.payload == expected_chunk_payload
+        assert speech_op.chunk.seq == chunk.seq
+        assert speech_op.chunk.eos is chunk.eos
+        assert speech_op.chunk.turn == chunk.turn
+        assert to_speech.data["talker_conditions"] == [
+            (42, None, False),
+            (99, None, True),
+        ]
+        for key in (
+            "text",
+            "is_listen",
+            "hears_user",
+            "end_of_turn",
+            "is_interrupted",
+            "ends_previous_turn",
+            "is_speech_cut",
+            "speech_turn_start",
+            "codec_tokens",
+        ):
+            assert to_speech.data[key] == original_payload.data[key]
+
+        assert original_payload.request.metadata == snapshot_metadata
+        assert original_payload.data["talker_conditions"][0][1] is hidden_0
+        assert original_payload.data["talker_conditions"][1][1] is hidden_1
+
+    base_chunk = TimedChunk(
+        modality="audio",
+        t_start_ms=0,
+        duration_ms=1000,
+        seq=0,
+        payload=b"\x00" * 32000,
+    )
+    eos_chunk = TimedChunk(
+        modality="audio",
+        t_start_ms=1000,
+        duration_ms=0,
+        seq=1,
+        payload=b"",
+        eos=True,
+    )
+    for case_chunk, case_data in (
+        (
+            base_chunk,
+            {
+                "is_listen": True,
+                "talker_conditions": [],
+                "codec_tokens": [],
+                "end_of_turn": False,
+            },
+        ),
+        (
+            base_chunk,
+            {
+                "is_listen": False,
+                "talker_conditions": [(42, hidden_0, False)],
+                "codec_tokens": [],
+                "end_of_turn": False,
+            },
+        ),
+        (
+            base_chunk,
+            {
+                "is_listen": False,
+                "talker_conditions": [],
+                "codec_tokens": [7, 8],
+                "end_of_turn": False,
+            },
+        ),
+        (
+            base_chunk,
+            {
+                "is_listen": True,
+                "talker_conditions": [],
+                "codec_tokens": [],
+                "end_of_turn": True,
+            },
+        ),
+        (
+            eos_chunk,
+            {
+                "is_listen": True,
+                "talker_conditions": [],
+                "codec_tokens": [],
+                "end_of_turn": False,
+            },
+        ),
+    ):
+        op = SessionOperation(
+            session_identity=identity,
+            operation="append",
+            stages=("perception", "thinker", "talker", "speech"),
+            chunk=case_chunk,
+        )
+        case_payload = StagePayload(
+            request_id="req-vocoder-check",
+            request=OmniRequest(
+                inputs=None, metadata={SESSION_METADATA_KEY: op.to_dict()}
+            ),
+            data=case_data,
+        )
+        slim_payload = project_duplex_talker_to_speech(case_payload)
+        slim_op = find_session_operation(slim_payload.request.metadata)
+        assert slim_op is not None and slim_op.chunk is not None
+        assert vocoder_runs_unit(slim_payload, slim_op.chunk) is vocoder_runs_unit(
+            case_payload, case_chunk
+        )
