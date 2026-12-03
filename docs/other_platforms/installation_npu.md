@@ -35,17 +35,17 @@ Use an ARM64 Linux host with Docker and Ascend A3 devices.
 
 Pull the image matching your hardware from Huawei Cloud SWR:
 
-- **Release:** use `v<version>-cann9.0.0-a3` for deployments, replacing
+- **Release:** use `v<version>-cann9.1.0-a3` for deployments, replacing
   `v<version>` with a published version tag.
-- **Development:** use `main-cann9.0.0-a3` for the latest published development
+- **Development:** use `main-cann9.1.0-a3` for the latest published development
   build. Scheduled or manual publications update this rolling tag.
 
 ```bash
 # Release (replace v<version> with a published version):
-# IMAGE=swr.cn-southwest-2.myhuaweicloud.com/base_image/dockerhub/lmsysorg/sglang-omni:v<version>-cann9.0.0-a3
+# IMAGE=swr.cn-southwest-2.myhuaweicloud.com/base_image/dockerhub/lmsysorg/sglang-omni:v<version>-cann9.1.0-a3
 
 # Development (A3):
-IMAGE=swr.cn-southwest-2.myhuaweicloud.com/base_image/dockerhub/lmsysorg/sglang-omni:main-cann9.0.0-a3
+IMAGE=swr.cn-southwest-2.myhuaweicloud.com/base_image/dockerhub/lmsysorg/sglang-omni:main-cann9.1.0-a3
 
 docker pull "$IMAGE"
 ```
@@ -94,15 +94,15 @@ Use an ARM64 Linux host with Docker and Ascend A2 / 910B devices.
 
 **1. Pull the image**
 
-Use `v<version>-cann9.0.0-910b` for a release, or
-`main-cann9.0.0-910b` for the latest published development build.
+Use `v<version>-cann9.1.0-910b` for a release, or
+`main-cann9.1.0-910b` for the latest published development build.
 
 ```bash
 # Release (replace v<version> with a published version):
-# IMAGE=swr.cn-southwest-2.myhuaweicloud.com/base_image/dockerhub/lmsysorg/sglang-omni:v<version>-cann9.0.0-910b
+# IMAGE=swr.cn-southwest-2.myhuaweicloud.com/base_image/dockerhub/lmsysorg/sglang-omni:v<version>-cann9.1.0-910b
 
 # Development (A2 / 910B):
-IMAGE=swr.cn-southwest-2.myhuaweicloud.com/base_image/dockerhub/lmsysorg/sglang-omni:main-cann9.0.0-910b
+IMAGE=swr.cn-southwest-2.myhuaweicloud.com/base_image/dockerhub/lmsysorg/sglang-omni:main-cann9.1.0-910b
 
 docker pull "$IMAGE"
 ```
@@ -234,7 +234,7 @@ installation and do not run this stack upgrade inside those containers.
 The helper script `scripts/npu/install_npu_torchcodec.sh` automatically installs:
 * **Audio codec:** `ffmpeg`
 * **CANN 9.1.0 stack:** `toolkit`, `A3-ops`, `nnal`
-* **PyTorch 2.11 stack:** `torch`, `torchvision`, `torchaudio`, `torch_npu`, `torchcodec`
+* **PyTorch 2.10 stack:** `torch`, `torchvision`, `torchaudio`, `torch_npu`, `torchcodec`
 
 To run the installation:
 

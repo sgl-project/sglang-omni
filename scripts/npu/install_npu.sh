@@ -285,6 +285,15 @@ except ImportError:
         "sgl-kernel-npu is not installed. Select a compatible release from:\n"
         f"    {SGL_KERNEL_NPU_URL}"
     )
+else:
+    try:
+        from sgl_kernel_npu.operators.moe import moe_gating_top_k  # noqa: F401
+        from sgl_kernel_npu.operators.sample import row_argmax  # noqa: F401
+    except ImportError:
+        errors.append(
+            "sgl-kernel-npu lacks the operators package SGLang 1.0.0 imports. "
+            f"Install 2026.11.0.post8 or later from:\n    {SGL_KERNEL_NPU_URL}"
+        )
 
 if torch is not None and torch_npu is not None:
     if major_minor(torch.__version__) != major_minor(torch_npu.__version__):
