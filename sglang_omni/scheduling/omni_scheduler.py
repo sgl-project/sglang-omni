@@ -1156,8 +1156,7 @@ class OmniScheduler(Generic[RequestDataT]):
             hisparse_coordinator=self.hisparse_coordinator,
             enable_hisparse=self.enable_hisparse,
         )
-        # note (ratish): omni holds decode rows outside running_batch (the other
-        # decode path, the talker's excluded rows), so the launch check reads them too.
+        # note (ratish): omni holds decode rows outside running_batch, so the launch check reads those batches too.
         self.invariant_checker = SchedulerInvariantChecker(
             disaggregation_mode=self.disaggregation_mode,
             page_size=self.logical_page_size,
@@ -1167,7 +1166,10 @@ class OmniScheduler(Generic[RequestDataT]):
             pool_stats_observer=self.pool_stats_observer,
             get_request_lists=self.request_lists,
             get_chunked_req=lambda: self.chunked_req,
-            get_running_batches=lambda: (self.running_batch, *self.pending_batches()),
+            get_running_batches=lambda: (
+                self.running_batch,
+                *self.held_decode_batches(),
+            ),
             get_pp_mbs=lambda: (),
             get_skip_idle_pool_checks=lambda: (
                 self.enable_hisparse
@@ -5209,6 +5211,15 @@ class OmniScheduler(Generic[RequestDataT]):
             # A beam leader's first selection must land before the next forward resolves its inputs.
             and all(req.beam_group is None for req in batch.reqs)
         )
+
+    def held_decode_batches(self) -> Iterable[ScheduleBatch]:
+        """Decode batches kept outside running_batch, whose live requests are in the decoding list."""
+        # note (ratish): a parked path's prefill batch and chunked requests sit in other lists and stay out.
+        for decode_path, state in (self.decode_batch_states or {}).items():
+            if decode_path != self.decode_path:
+                yield state.running_batch
+            else:
+                pass
 
     def pending_batches(self) -> Iterable[ScheduleBatch]:
         """Expose submitted batches to request lookup and cancellation."""

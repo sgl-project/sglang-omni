@@ -223,6 +223,14 @@ class QwenTalkerScheduler(OmniScheduler[SGLangARRequestData]):
         else:
             pass
 
+    def held_decode_batches(self) -> Iterator[ScheduleBatch]:
+        """Rows excluded from the current step are still decode rows."""
+        yield from super().held_decode_batches()
+        if self.excluded_batch is not None:
+            yield self.excluded_batch
+        else:
+            pass
+
     def merge_excluded_rows(self, batch: ScheduleBatch) -> int:
         """Merge the rows excluded from the step back into the batch; returns how many there were."""
         excluded_batch = self.excluded_batch

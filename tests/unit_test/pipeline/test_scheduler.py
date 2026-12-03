@@ -6597,14 +6597,22 @@ def test_every_request_has_no_step_in_flight_after_each_result_with_an_abort(
 def test_the_launch_check_counts_decode_rows_held_outside_the_running_batch(
     monkeypatch,
 ) -> None:
+    """A parked path's prefill batch and chunked request are reported as decode rows in the wrong list."""
     scheduler = construct_omni_scheduler(monkeypatch)
-    parked_request = Req("parked", "", [1, 2], SamplingParams(max_new_tokens=4))
+    parked_request, prefill_request, chunked_request = (
+        Req(request_id, "", [1, 2], SamplingParams(max_new_tokens=4))
+        for request_id in ("parked", "parked-prefill", "parked-chunked")
+    )
     move([parked_request], scheduler.running_reqs)
+    move([prefill_request], scheduler.prefill_launched_reqs)
+    parked_chunked_reqs = IndexedReqList(ListKind.CHUNKED)
+    move([chunked_request], parked_chunked_reqs)
     scheduler.decode_path = "spec"
     scheduler.decode_batch_states = {
         "plain": DecodeBatchState(
             running_batch=ScheduleBatch(reqs=[parked_request], batch_is_full=False),
-            chunked_reqs=IndexedReqList(ListKind.CHUNKED),
+            chunked_reqs=parked_chunked_reqs,
+            last_batch=ScheduleBatch(reqs=[prefill_request], batch_is_full=False),
         )
     }
     with envs.SGLANG_ENABLE_RUNNING_REQS_CHECK.override(True):

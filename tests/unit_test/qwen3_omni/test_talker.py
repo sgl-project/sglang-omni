@@ -1310,6 +1310,11 @@ def test_row_without_text_is_excluded_and_rejoins_with_its_kv(
     assert scheduler.token_to_kv_pool_allocator.available_size() == free_slots - 2
     assert waiting_request.kv.kv_committed_len == 3
     assert scheduler.excluded_row_steps == 0
+    assert [
+        request.rid
+        for held_batch in scheduler.held_decode_batches()
+        for request in held_batch.reqs
+    ] == ["second"]
 
     scheduler.process_batch_result(decode_batch, None)
 
