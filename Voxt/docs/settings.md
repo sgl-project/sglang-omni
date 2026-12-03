@@ -184,6 +184,7 @@ Paths are JSON paths in the document; "Default" is a fresh install's value. Type
 | `overlay.showTime` | bool | `false` | | Show recording time |
 | `overlay.hideLiveText` | bool | `false` | | Show live text (inverted) |
 | `overlay.liveLines` | bool | `true` | `false` = one line that scrolls | Live text layout |
+| `overlay.dark` | bool | `false` | `false` = the light face: white, Voxt's blue for the icon, the waveforms and what you said; `true` = the dark face | Colours |
 
 ### Shortcuts (each feature's page)
 

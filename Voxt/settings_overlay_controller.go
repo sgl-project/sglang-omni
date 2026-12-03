@@ -35,6 +35,10 @@ func (a *app) loadOverlayForm() {
 	if o.LiveLines {
 		f.liveLayout = 1
 	}
+	f.colors = 0
+	if o.Dark {
+		f.colors = 1
+	}
 }
 
 // overlayEdited applies the controls: at once to the overlay and the

@@ -46,10 +46,12 @@ func (w waveDraw) at(p *ui.Painter) (layout.Wave, float64) {
 // the first audio.
 func waveform(c *ui.Context, levels []float64, heard bool, look pillLook) {
 	wave := newWaveDraw(c, levels, look.wave, look.phase)
-	// Voxt's fill: white, 98 % at the top to 80 % at the bottom.
-	fill := ui.LinearGradient{From: ui.RGBA(255, 255, 255, 0.98), To: ui.RGBA(255, 255, 255, 0.8), Angle: 180}
+	// note (luojiaxuan): Voxt's fill: the mark (white on the dark face), 98 % at the top to
+	// 80 % at the bottom.
+	mark := tok(c.Theme()).OverlayMark
+	fill := ui.LinearGradient{From: mark.Alpha(0.98), To: mark.Alpha(0.8), Angle: 180}
 	if !heard {
-		fill.From, fill.To = ui.RGBA(255, 255, 255, 0.34), ui.RGBA(255, 255, 255, 0.28)
+		fill.From, fill.To = ovInk(c, 0.34), ovInk(c, 0.28)
 	}
 	ui.Row(c.Key("ov-wave")).Width(layout.WaveSlotW).Height(layout.RowH).Shrink(0).Center().Children(func() {
 		ui.Box(c).Width(layout.WaveW).Height(layout.RowH).Shrink(0).Label(i18n.T("Input level")).Draw(func(p *ui.Painter, r ui.Rect) {
@@ -61,7 +63,7 @@ func waveform(c *ui.Context, levels []float64, heard bool, look pillLook) {
 				}
 				bar := ui.Rect{X: r.X + float32(i)*(layout.WaveBarW+layout.WaveBarGap), Y: r.Y + (r.H-h)/2, W: layout.WaveBarW, H: h}
 				if g := layout.WaveGlow(v); g > 0 && heard {
-					p.Shadow(bar, layout.WaveBarR, 0, 0, 3, 0, ui.RGBA(255, 255, 255, float32(g)))
+					p.Shadow(bar, layout.WaveBarR, 0, 0, 3, 0, ovInk(c, float32(g)))
 				}
 				p.FillGradient(bar, fill, layout.WaveBarR)
 			}
@@ -85,7 +87,7 @@ func overlayLoader(c *ui.Context, label string, look pillLook, w float32) {
 				scale, alpha = layout.LoaderDot(look.phase - float64(i)*0.12)
 			}
 			d := float32(5 * scale)
-			ui.Box(c).Size(d, d).Radius(d / 2).Background(ui.RGBA(255, 255, 255, float32(alpha))).Shrink(0)
+			ui.Box(c).Size(d, d).Radius(d / 2).Background(ovInk(c, float32(alpha))).Shrink(0)
 		}
 	})
 }

@@ -56,6 +56,7 @@ type sessionOverlayLayout struct {
 	Width, Height int
 	Radius, Alpha float32
 	Palette       string
+	DarkFace      bool // note (luojiaxuan): settings.Overlay.Dark
 	ShowTime      bool
 	LiveLines     bool
 	Top           bool
@@ -109,7 +110,7 @@ func sessionOverlayView(
 	onMeasured func([]sessionOverlayMeasurement),
 	onReveal func(),
 ) {
-	context.SetTheme(overlayTheme(layoutState.Palette))
+	context.SetTheme(overlayTheme(layoutState.Palette, layoutState.DarkFace))
 	defer context.Root().Background(ui.Transparent)
 	sessionOverlayMeasure(context, state, layoutState, onMeasured)
 	if layoutState.Reveal && onReveal != nil {
@@ -143,9 +144,19 @@ func sessionOverlayView(
 	})
 }
 
-// overlayTheme is the HUD's theme: the dark variant of palette.
-func overlayTheme(palette string) *ui.Theme {
+// note (luojiaxuan): overlayTheme is the HUD's theme: the light one in Voxt's blue
+// (overlayBlue), or with dark (settings.Overlay.Dark) the dark variant of
+// palette.
+func overlayTheme(palette string, dark bool) *ui.Theme {
+	if !dark {
+		theme := *ui.LightTheme()
+		styleTheme(&theme, overlayBlue)
+		return &theme
+	}
 	theme := *ui.DarkTheme()
 	styleTheme(&theme, palette)
 	return &theme
 }
+
+// note (luojiaxuan): overlayBlue is the light face's accent.
+const overlayBlue = "#0a78f2"

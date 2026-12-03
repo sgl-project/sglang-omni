@@ -159,6 +159,7 @@ func (a *app) currentPillOverlayLayout() sessionOverlayLayout {
 	model.Radius = faceRadius(a.prefs.Overlay, a.pill.mode, a.pill.h)
 	model.Alpha = layout.FaceAlpha(a.prefs.Overlay)
 	model.Palette = a.prefs.Appearance.Palette
+	model.DarkFace = a.prefs.Overlay.Dark
 	model.ShowTime, model.LiveLines = a.prefs.Overlay.ShowTime, a.prefs.Overlay.LiveLines
 	model.Top = a.prefs.Overlay.Position == "top"
 	model.Reveal, model.Measured = a.pill.reveal, a.pill.textW
@@ -351,8 +352,7 @@ func (a *app) syncPillOverlayMaterial() {
 	if a.pill.win == nil {
 		return
 	}
-	style := mygo.VibrancyStyle{Top: layout.Pad, Right: layout.Pad, Bottom: layout.Pad, Left: layout.Pad,
-		Radius: float64(faceRadius(a.prefs.Overlay, a.pill.mode, a.pill.h)), Dark: true}
+	style := floatingVibrancyStyle(faceRadius(a.prefs.Overlay, a.pill.mode, a.pill.h), a.prefs.Overlay.Dark)
 	if style != a.pill.style {
 		a.pill.style = style
 		a.pill.win.SetVibrancyStyle(style)

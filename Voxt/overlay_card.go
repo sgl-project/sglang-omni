@@ -10,10 +10,8 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
 )
 
-var (
-	ovCardText = ui.RGBA(255, 255, 255, 0.9)
-	ovCardRule = ui.RGBA(255, 255, 255, 0.08)
-)
+func ovCardText(c *ui.Context) ui.Color { return ovInk(c, 0.9) }
+func ovCardRule(c *ui.Context) ui.Color { return ovInk(c, 0.08) }
 
 // answerCardUI is the card's view-local menu, quote and thumbnail state.
 type answerCardUI struct {
@@ -51,7 +49,7 @@ func sessionCardPreviewKey(sessionID string, card *sessionCardViewState, blockIn
 
 func newSessionOverlayPreviewRequest(context *ui.Context, sessionID string, card *sessionCardViewState, block sessionCardBlock, blockIndex int, textColor uiColor, bodyHeight float32, width int) sessionOverlayPreviewRequest {
 	text, _, _ := sessionCardBlockText(block, width)
-	background := ui.RGB(36, 36, 40)
+	background := tok(context.Theme()).OverlayOpaque
 	return sessionOverlayPreviewRequest{
 		key: sessionCardPreviewKey(sessionID, card, blockIndex), text: text,
 		textColor: textColor, link: context.Theme().Accent, background: background,
