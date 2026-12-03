@@ -23,7 +23,7 @@ Choose [Docker](#docker-recommended) for a prebuilt CUDA environment,
 
 **Prerequisites.** Use a CUDA-compatible NVIDIA driver, Docker, and the
 [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html).
-The image includes UCX, flash-attn, SGLang, and CUDA.
+The image includes UCX, SGLang, and CUDA.
 
 **Pull the image.**
 
