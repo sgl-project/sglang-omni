@@ -224,6 +224,14 @@ def free_gpu_memory_bytes(device: str, gpu_id: int) -> int:
     return int(free_gib * (1 << 30))
 
 
+def is_serving_stack_import_error(error: ImportError) -> bool:
+    """True when the failed import names a module of the serving stack itself."""
+    return error.name is not None and error.name.partition(".")[0] in (
+        "sglang",
+        "sglang_omni",
+    )
+
+
 class SeparateKVAllocationsPool(MHATokenToKVPool):
     """MHA pool for a compiled engine, with K and V in separate allocations."""
 
@@ -986,8 +994,13 @@ class SGLModelRunner(ModelRunner):
                 ModelRegistry.models[arch] = getattr(
                     importlib.import_module(module_path), attr
                 )
-            except Exception as exc:
-                logger.warning(f"sglang-omni: skipping model {arch} ({exc})")
+            except ImportError as exc:
+                # note (ratish): a model whose optional package is absent is skipped;
+                # a failed import of the serving stack itself must stop the boot.
+                if is_serving_stack_import_error(exc):
+                    raise
+                else:
+                    logger.warning(f"sglang-omni: skipping model {arch} ({exc})")
 
         try:
             from sglang_omni.models.ming_omni.registration import (
@@ -997,8 +1010,11 @@ class SGLModelRunner(ModelRunner):
 
             register_ming_hf_config()
             register_ming_model_registry()
-        except Exception as exc:
-            logger.warning(f"sglang-omni: skipping Ming-Omni registration ({exc})")
+        except ImportError as exc:
+            if is_serving_stack_import_error(exc):
+                raise
+            else:
+                logger.warning(f"sglang-omni: skipping Ming-Omni registration ({exc})")
 
     def init_kv_cache_configurator(
         self, draft_parallel_layout: DraftParallelLayout | None = None
