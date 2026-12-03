@@ -1,10 +1,10 @@
 package main
 
 // A fresh meeting summary types itself out: its title, then the text, then
-// the to-dos, at a steady pace. Before it arrives, the meeting's title and
-// time type out with a line that the summary is being written, so the wait
-// after a meeting reads as work in progress. A summary types once per run;
-// an older one shows at once.
+// the to-dos, at a steady pace. While the meeting manager writes it, the
+// meeting's title and time type out with a line that the summary is being
+// written, so the wait after a meeting reads as work in progress. A summary
+// types once per run; an older one shows at once.
 
 import (
 	"time"
@@ -21,9 +21,6 @@ const (
 	summaryTypeRate = 45.0
 	// summaryFresh is how recent a summary must be to type out.
 	summaryFresh = 2 * time.Minute
-	// summaryPendingFor is how long after a meeting ends Voxt shows that
-	// the summary is on its way.
-	summaryPendingFor = 3 * time.Minute
 )
 
 type summaryTyping struct {
@@ -51,8 +48,7 @@ func (a *app) applySummaryTyping(view *meetingDetailViewState, stored store.Meet
 		if key == "" {
 			t.done[stored.ID] = true
 		}
-	case view.CanUseLLM && stored.Status == store.MeetingDone && !a.prefs.Features.Meeting.NoAutoSummary &&
-		!stored.EndedAt.IsZero() && now.Sub(stored.EndedAt) < summaryPendingFor:
+	case view.CanUseLLM && a.meetSummarizing != nil && a.meetSummarizing(stored.ID):
 		view.Summary.Pending = true
 		key = "pending:" + stored.ID
 	}

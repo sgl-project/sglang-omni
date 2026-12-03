@@ -65,15 +65,27 @@ func TestMeetingSummaryTypesOutOnce(t *testing.T) {
 		t.Fatal("an old summary typed out")
 	}
 
+	summarizing := true
+	a.meetSummarizing = func(id string) bool { return id == "m3" && summarizing }
 	pending := &meetingDetailViewState{ID: "m3", Title: "周会", Meta: "今天 10:00", CanUseLLM: true}
 	a.mv.detail = &meetingDetail{id: "m3", meeting: store.Meeting{ID: "m3", Status: store.MeetingDone, EndedAt: f.clock()}}
 	a.mv.detailView = pending
 	a.applySummaryTyping(pending, a.mv.detail.meeting)
 	if !pending.Summary.Pending || !pending.Summary.Typing {
-		t.Fatalf("a just-ended meeting shows no pending summary: %+v", pending.Summary)
+		t.Fatalf("a meeting being summarized shows no pending summary: %+v", pending.Summary)
 	}
 	f.advance(5 * time.Second)
 	if got := a.mv.detailView.Summary.Shown; got != summaryTypeTotal(*pending) {
 		t.Fatalf("pending title typed %d of %d", got, summaryTypeTotal(*pending))
+	}
+
+	// The summary failed (a wrong API key fails in a second): the rebuild
+	// that Updated runs shows "No summary yet.", not the pending line.
+	summarizing = false
+	failed := &meetingDetailViewState{ID: "m3", Title: "周会", Meta: "今天 10:00", CanUseLLM: true}
+	a.mv.detailView = failed
+	a.applySummaryTyping(failed, a.mv.detail.meeting)
+	if failed.Summary.Pending || failed.Summary.Typing {
+		t.Fatalf("a failed summary still shows as being written: %+v", failed.Summary)
 	}
 }
