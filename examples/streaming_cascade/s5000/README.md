@@ -54,6 +54,9 @@ command. The cascade prefers an earlier sentence or clause boundary. When a
 continuous run of Han characters exceeds the limit, it chooses a word
 boundary within eight characters and tries to keep short phrases together.
 The default is disabled and the limit applies to the first spoken span only.
+To bound later unpunctuated Chinese spans as well, add
+`--max-cjk-span-chars 14`. The first spoken span uses that limit unless
+`--first-cjk-span-max-chars` supplies a separate limit.
 
 Launch the playground in another terminal:
 

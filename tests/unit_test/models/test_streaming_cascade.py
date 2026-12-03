@@ -2,6 +2,7 @@
 """Cascade component protocols, configuration and launch profiles."""
 
 import asyncio
+from contextlib import aclosing
 import base64
 import io
 import json
@@ -3654,6 +3655,73 @@ async def test_first_chinese_span_cap_uses_a_word_boundary_before_text_finishes(
     assert (first, ends_sentence) == ("从前有只小兔子", False)
     assert not delta_yielded
     assert [span async for span in spans] == [("在森林里发现被困的小狗。", True)]
+
+
+@pytest.mark.asyncio
+async def test_short_comma_prefix_does_not_disable_chinese_opening_cap():
+    pytest.importorskip("rjieba")
+    opening = "好的，我将为你讲述一个关于魔法图书馆的奇幻故事。"
+    finish = asyncio.Event()
+
+    async def stream():
+        for start in range(0, 16, 2):
+            yield text_chunk(opening[start : start + 2], 1)
+        await finish.wait()
+        yield text_chunk(opening[16:], 1)
+
+    async with aclosing(
+        sentences(
+            stream(),
+            24,
+            min_cjk_clause_chars=6,
+            first_cjk_clause_chars=3,
+            first_cjk_span_max_chars=10,
+        )
+    ) as spans:
+        first, ends_sentence = await asyncio.wait_for(anext(spans), timeout=1)
+        assert first.startswith("好的，")
+        assert 3 <= len(first.rstrip("，")) <= 11
+        assert first in opening and not ends_sentence
+        finish.set()
+        assert first + "".join([span async for span, _ in spans]) == opening
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first_cap", [0, 7, 14])
+async def test_chinese_span_cap_releases_multiple_spans_before_eof(first_cap):
+    pytest.importorskip("rjieba")
+    reply = (
+        "从前有只小兔子在森林深处寻找藏起来的小狗豆豆后来终于找到朋友最后高高兴兴回家"
+    )
+    finish = asyncio.Event()
+
+    async def stream():
+        for start in range(0, len(reply), 2):
+            yield text_chunk(reply[start : start + 2], 1)
+        await finish.wait()
+        yield text_chunk("。", 1)
+
+    later_cap = 10
+    async with aclosing(
+        sentences(
+            stream(),
+            24,
+            first_cjk_span_max_chars=first_cap,
+            max_cjk_span_chars=later_cap,
+        )
+    ) as spans:
+        opening, second = [
+            await asyncio.wait_for(anext(spans), timeout=1) for _ in range(2)
+        ]
+        assert not opening[1] and not second[1]
+        assert len(opening[0]) == (first_cap or later_cap)
+        assert 0 < len(second[0]) <= later_cap
+        finish.set()
+        tail = [span async for span in spans]
+
+    assert tail[-1][1]
+    assert all(0 < len(span.rstrip("。")) <= later_cap for span, _ in tail)
+    assert "".join(span for span, _ in [opening, second, *tail]) == reply + "。"
 
 
 @pytest.mark.asyncio
