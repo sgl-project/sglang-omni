@@ -57,3 +57,14 @@ pass `--trace-timing` to record caption anchor arrival and simulated
 playback underruns. In four alternating single-S5000 Chinese story and
 barge-in trials per variant, both variants passed and neither recorded
 a simulated underrun. Prefetch remains opt-in.
+
+With `min_cjk_clause_chars: 6`, the optional
+`session_nodes.tts.first_cjk_clause_chars: 3` allows an earlier natural
+break only at the beginning of a reply. On three alternating pairs of
+the same Chinese story and interruption inputs, all six replays passed.
+Median time from end of user speech to first PCM was 5.58 s with a common
+threshold and 4.64 s with the shorter opening threshold. Median time
+from first PCM to the first aligned anchor was 1.85 s and 1.61 s,
+respectively. Generated spans vary between runs. Both anchor medians
+exceeded the browser's 500 ms hold, so initial highlighting may still
+start after audio.
