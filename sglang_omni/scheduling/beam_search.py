@@ -441,7 +441,7 @@ class OmniBeamCoordinator(BeamCoordinator):
         group = OmniBeamGroup(
             beam_width=settings.beam_width,
             stop_token_ids=self._collect_stop_token_ids(  # noqa: leading-underscore  # SGLang BeamCoordinator helper
-                req, user_params
+                req, user_params, vocab_size=self.model_config.vocab_size
             ),
             max_new_tokens=max_new_tokens,
             diversity_rate=settings.diversity_rate,
