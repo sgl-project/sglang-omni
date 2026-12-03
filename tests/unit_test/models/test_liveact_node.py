@@ -233,7 +233,7 @@ class FakeModel:
 
 def test_a_sessions_first_chunk_restarts_the_model_and_its_later_chunks_continue_it():
     model = FakeModel()
-    renderer = LiveActRenderer(model)
+    renderer = LiveActRenderer(model, [])
     window = np.zeros(GEOMETRY.window_samples, dtype=np.float32)
     for first_frame in (0, 32, 64, 0, 32):
         pictures = renderer.render(first_frame, window)

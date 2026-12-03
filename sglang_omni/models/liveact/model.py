@@ -7,6 +7,7 @@ from pathlib import Path
 
 import numpy as np
 import torch
+import torch.distributed as dist
 import torch.nn.functional as F
 from diffusers import AutoencoderKLWan
 from diffusers.loaders.single_file_utils import convert_wan_vae_to_diffusers
@@ -91,6 +92,7 @@ class LiveActModel:
         height: int,
         prompt: str = DEFAULT_PROMPT,
         seed: int = 42,
+        group: dist.ProcessGroup | None = None,
     ) -> None:
         self.device = device
         self.width = width
@@ -168,12 +170,17 @@ class LiveActModel:
             width // (PATCH_SIZE[2] * VAE_STRIDE[2])
         )
         cache_tokens = self.frame_tokens * (MEMORY_LATENTS + BLOCK_LATENTS)
-        heads = config["num_heads"]
+        if group is not None:
+            self.transformer.parallelize(group)
+        else:
+            pass
+        self.rank = 0 if group is None else dist.get_rank(group)
+        heads = config["num_heads"] // (1 if group is None else dist.get_world_size(group))
         self.cache = {
             step: {
                 layer: {
                     name: torch.zeros(
-                        [1, cache_tokens, heads, config["dim"] // heads],
+                        [1, cache_tokens, heads, config["dim"] // config["num_heads"]],
                         dtype=torch.bfloat16,
                         device=device,
                     )
@@ -287,7 +294,11 @@ class LiveActModel:
             x0 = latent + (-noise) * (timestep[0] / 1000 - 0.0)
             after = self.timesteps[step + 1][0] / 1000
             latent = (1 - after) * x0 + self.randn(x0.shape) * after
-        if first == 0:
+        if self.rank != 0:
+            # Note (Junnan Li): The first GPU decodes the frames; the others keep the latents for the next block.
+            self.previous = latent
+            return None
+        elif first == 0:
             video = self.decode(latent)
         else:
             assert self.previous is not None
@@ -302,7 +313,7 @@ class LiveActModel:
         return self.vae.decode(latent).sample.clamp_(-1, 1)
 
     @torch.no_grad()
-    def render(self, restart: bool, speech: np.ndarray) -> np.ndarray:
+    def render(self, restart: bool, speech: np.ndarray) -> np.ndarray | None:
         if restart:
             self.generator.manual_seed(self.seed)
             blocks = [0, 1]
@@ -313,6 +324,10 @@ class LiveActModel:
             for block in blocks:
                 video = self.run_block(block, audio)
         self.blocks = blocks[-1]
+        if video is None:
+            return None
+        else:
+            pass
         frames = ((video[0].float().permute(1, 2, 3, 0) + 1.0) * 127.5).clamp(0, 255)
         return frames.to(torch.uint8).cpu().numpy()
 
