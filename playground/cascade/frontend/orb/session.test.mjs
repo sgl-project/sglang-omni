@@ -342,3 +342,16 @@ test("a local interrupt cancels the open reply of a turn-based server only", () 
   native.session.cancelReply();
   assert.equal(native.cancels(), 0);
 });
+
+test("forced alignment waits for actual word boundaries after the span estimate", () => {
+  const progress = [
+    { textEnd: 10, audioMs: 720 },
+    { textEnd: 3, audioMs: 510, aligned: true },
+    { textEnd: 7, audioMs: 610, aligned: true },
+    { textEnd: 10, audioMs: 710, aligned: true },
+  ];
+  assert.equal(playingTextEnd("One two go", progress, 500), 0);
+  assert.equal(playingTextEnd("One two go", progress, 550), 3);
+  assert.equal(playingTextEnd("One two go", progress, 609), 3);
+  assert.equal(playingTextEnd("One two go", progress, 710), 10);
+});
