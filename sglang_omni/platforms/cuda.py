@@ -73,6 +73,7 @@ class CUDAOmniPlatform(CudaDeviceMixin, OmniPlatform):
         return True
 
     def supports_paged_fa3(self, device: torch.device) -> bool:
+        # note (ratish): the architecture is the process's one, as SGLang caches it, not this device's; a host that mixes GPU generations is outside this check.
         return device.type == "cuda" and HAS_FA3_WHEEL and _is_fa3_supported()
 
     def get_stage_process_env(
