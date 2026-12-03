@@ -10,15 +10,20 @@ import torch
 from sglang.srt.arg_groups.overrides import resolution_result
 from sglang.srt.platforms.device_mixin import DeviceMixin, PlatformEnum
 from sglang.srt.platforms.interface import SRTPlatform
+from sglang.srt.platforms.mps import MpsDeviceMixin
+from sglang.srt.platforms.musa import MusaDeviceMixin
+from sglang.srt.platforms.npu import NPUDeviceMixin
 from sglang.srt.platforms.rocm import RocmSRTPlatform
 from sglang.srt.platforms.xpu import XpuSRTPlatform
 
 import sglang_omni.platforms as platforms
 import sglang_omni.platforms.xpu as xpu_platform
 from sglang_omni.pipeline.stage_workers import StageLaunchConfig
+from sglang_omni.platforms.apple import AppleOmniPlatform
 from sglang_omni.platforms.cpu import CPUOmniPlatform
 from sglang_omni.platforms.cuda import CUDAOmniPlatform
 from sglang_omni.platforms.interface import OmniPlatform
+from sglang_omni.platforms.musa import MUSAOmniPlatform
 from sglang_omni.platforms.npu import NPUOmniPlatform
 from sglang_omni.platforms.rocm import ROCMOmniPlatform
 from sglang_omni.platforms.xpu import XPUOmniPlatform
@@ -373,3 +378,25 @@ def test_cpu_cuda_rocm_xpu_and_musa_implement_the_shared_device_operations() -> 
         assert (
             type(platform).get_available_memory is not DeviceMixin.get_available_memory
         ), platform_type
+
+
+@pytest.mark.parametrize(
+    ("platform_type", "device_class"),
+    [
+        (NPUOmniPlatform, NPUDeviceMixin),
+        (MUSAOmniPlatform, MusaDeviceMixin),
+        (AppleOmniPlatform, MpsDeviceMixin),
+    ],
+)
+def test_npu_musa_and_apple_platforms_take_their_device_class_operations(
+    platform_type: type[OmniPlatform], device_class: type[DeviceMixin]
+) -> None:
+    platform = platform_type()
+
+    assert isinstance(platform, device_class)
+    assert type(platform).empty_cache is device_class.empty_cache
+    assert type(platform).synchronize is device_class.synchronize
+    assert (
+        platform.get_torch_distributed_backend_str()
+        == device_class().get_torch_distributed_backend_str()
+    )
