@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import sys
 from contextlib import nullcontext
-from importlib.machinery import ModuleSpec
 from types import ModuleType, SimpleNamespace
 
 import pytest
@@ -265,13 +264,11 @@ def test_cuda_platform_runs_paged_fa3_only_where_its_wheel_is_installed(
     """A card FA3 supports takes the SDPA path on a host without the FA3 wheel."""
     platform = CUDAOmniPlatform()
     monkeypatch.setattr(cuda_platform, "_is_fa3_supported", lambda: True)
-    monkeypatch.setattr(cuda_platform, "find_spec", lambda name: None)
+    monkeypatch.setattr(cuda_platform, "HAS_FA3_WHEEL", False)
 
     assert platform.supports_paged_fa3(torch.device("cuda", 0)) is False
 
-    monkeypatch.setattr(
-        cuda_platform, "find_spec", lambda name: ModuleSpec(name, loader=None)
-    )
+    monkeypatch.setattr(cuda_platform, "HAS_FA3_WHEEL", True)
 
     assert platform.supports_paged_fa3(torch.device("cuda", 0)) is True
     assert platform.supports_paged_fa3(torch.device("cpu")) is False

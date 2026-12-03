@@ -28,6 +28,9 @@ else:
 
 logger = logging.getLogger(__name__)
 
+# note (ratish): the FA3 kernels ship in a wheel published for Linux x86_64 only; its presence cannot change while the process lives.
+HAS_FA3_WHEEL = find_spec("sgl_fa3") is not None
+
 
 def is_h20_device() -> bool:
     """True only on NVIDIA H20 (word-boundary match so "H200" isn't caught)."""
@@ -70,12 +73,7 @@ class CUDAOmniPlatform(CudaDeviceMixin, OmniPlatform):
         return True
 
     def supports_paged_fa3(self, device: torch.device) -> bool:
-        # note (ratish): the FA3 kernels ship in a wheel published for Linux x86_64 only.
-        return (
-            device.type == "cuda"
-            and _is_fa3_supported()
-            and find_spec("sgl_fa3") is not None
-        )
+        return device.type == "cuda" and HAS_FA3_WHEEL and _is_fa3_supported()
 
     def get_stage_process_env(
         self,
