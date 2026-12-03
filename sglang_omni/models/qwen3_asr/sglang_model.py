@@ -46,11 +46,13 @@ def fused_asr_forward_prepare_native(
     attention: Qwen3Attention,
     positions: torch.Tensor,
     hidden_states: torch.Tensor,
+    forward_batch: ForwardBatch,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     if hidden_states.dtype != torch.bfloat16 or fused_qk_norm_rope is None:
         return attention._asr_unfused_forward_prepare_native(  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
             positions,
             hidden_states,
+            forward_batch,
         )
     else:
         pass

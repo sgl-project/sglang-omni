@@ -114,7 +114,7 @@ class MossNPUAttention(Qwen3Attention):
         hidden_states: torch.Tensor,
         forward_batch: ForwardBatch,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        return self.forward_prepare_native(positions, hidden_states)
+        return self.forward_prepare_native(positions, hidden_states, forward_batch)
 
 
 def as_qwen3_config(
