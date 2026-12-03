@@ -9,6 +9,7 @@ import pytest
 import torch
 from sglang.srt.beam_search.beam_group import BeamGroupState, BeamResult
 from sglang.srt.managers import schedule_policy
+from sglang.srt.managers.schedule_batch import ReqKvInfo
 from sglang.srt.managers.schedule_policy import AddReqResult, PrefillAdder
 from sglang.srt.sampling.sampling_params import SamplingParams
 from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
@@ -552,16 +553,14 @@ def test_aborting_a_group_frees_its_member_rows_before_the_leader_releases(
         free_rows=freed_rows.extend,
     )
     coordinator.token_to_kv_pool_allocator = SimpleNamespace(
-        free=lambda slots: freed_slots.extend(slots.tolist())
+        storage=None, free=lambda slots: freed_slots.extend(slots.tolist())
     )
     leader = make_leader()
     coordinator.attach_group(
         leader, BeamSearchSettings(beam_width=3, diversity_rate=0.0, logit_rules=None)
     )
     group = leader.beam_group
-    leader.kv = SimpleNamespace(
-        req_pool_idx=0, kv_committed_len=13, kv_allocated_len=13
-    )
+    leader.kv = ReqKvInfo(req_pool_idx=0, kv_committed_len=13, kv_allocated_len=13)
     group.member_rows = torch.tensor([5, 6])
     group.member_rows_cpu = torch.tensor([5, 6])
     group.all_rows = torch.tensor([0, 5, 6])
