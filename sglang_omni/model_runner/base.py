@@ -1400,7 +1400,12 @@ class ModelRunner(Generic[RequestDataInput]):
         seed; this keeps TP ranks in sync without mutating the public request seed.
         """
         sampling_info = forward_batch.sampling_info
-        if sampling_info.sampling_seed is not None:
+        if sampling_info.rows_with_seed is not None:
+            # note (ratish): the batch builder seeds unseeded rows from a per-process
+            # generator and keeps user seeds unmasked; replace them so the draws stay
+            # equal across TP ranks and with masked user seeds.
+            sampling_info.sampling_seed = None
+        elif sampling_info.sampling_seed is not None:
             self.validate_seeded_batch(sampling_info)
             return
         else:

@@ -46,6 +46,7 @@ def make_fb(sampling_seed=None, *, top_p=False, top_k=False, min_p=False, device
         sampling_info=SimpleNamespace(
             device=device,
             sampling_seed=sampling_seed,
+            rows_with_seed=None,
             need_top_p_sampling=top_p,
             need_top_k_sampling=top_k,
             need_min_p_sampling=min_p,
@@ -170,13 +171,15 @@ def sampling_info_for(
     top_p: float = 1.0,
     min_ps: list[float] | None = None,
     sampling_mask_rows: list[int] | None = None,
+    rows_with_seed: list[bool] | None = None,
+    device: str = "cuda",
 ) -> SamplingBatchInfo:
     min_ps = min_ps or [0.0] * rows
     return SamplingBatchInfo(
-        temperatures=torch.full((rows, 1), 0.9, device="cuda"),
-        top_ps=torch.full((rows,), top_p, device="cuda"),
-        top_ks=torch.full((rows,), top_k, dtype=torch.int32, device="cuda"),
-        min_ps=torch.tensor(min_ps, device="cuda"),
+        temperatures=torch.full((rows, 1), 0.9, device=device),
+        top_ps=torch.full((rows,), top_p, device=device),
+        top_ks=torch.full((rows,), top_k, dtype=torch.int32, device=device),
+        min_ps=torch.tensor(min_ps, device=device),
         is_all_greedy=False,
         is_any_greedy=False,
         need_top_p_sampling=top_p < 1.0,
@@ -186,14 +189,41 @@ def sampling_info_for(
         sampling_seed=(
             None
             if sampling_seeds is None
-            else torch.tensor(sampling_seeds, dtype=torch.long, device="cuda")
+            else torch.tensor(sampling_seeds, dtype=torch.long, device=device)
         ),
+        rows_with_seed=rows_with_seed,
         sampling_mask_batch_indices=(
             None
             if sampling_mask_rows is None
-            else torch.tensor(sampling_mask_rows, dtype=torch.long, device="cuda")
+            else torch.tensor(sampling_mask_rows, dtype=torch.long, device=device)
         ),
-        device="cuda",
+        device=device,
+    )
+
+
+def test_replaces_seeds_the_batch_builder_filled() -> None:
+    """Seeds the batch builder filled give way to masked user seeds and rank-shared unseeded seeds."""
+    seeds_by_rank = []
+    for filler_seed in (11, 12):
+        requests = [req(-1, "negative"), req(1 << 40, "wide"), req(None, "unseeded")]
+        forward_batch = SimpleNamespace(
+            sampling_info=sampling_info_for(
+                3,
+                [-1, 1 << 40, filler_seed],
+                rows_with_seed=[True, True, False],
+                device="cpu",
+            )
+        )
+        seed_runner().install_sampling_seeds(forward_batch, requests)
+        seeds_by_rank.append(forward_batch.sampling_info.sampling_seed.tolist())
+    assert (
+        seeds_by_rank[0]
+        == seeds_by_rank[1]
+        == [
+            resolve_row_seed(-1),
+            resolve_row_seed(1 << 40),
+            derive_sampling_seed("sglang-omni-unseeded-row", "unseeded"),
+        ]
     )
 
 
