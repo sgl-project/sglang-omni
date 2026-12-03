@@ -20,9 +20,7 @@ import torch
 import typer
 from PIL import Image
 from sglang.srt.arg_groups.overrides import resolution_result
-from sglang.srt.layers.rotary_embedding.mrope_rope_index import (
-    get_rope_index_qwen3_omni,
-)
+from sglang.srt.multimodal.mrope_rope_index import get_rope_index_qwen3_omni
 from tokenizers.normalizers import NFC
 
 import sglang_omni.models.qwen3_omni.bootstrap as qwen_bootstrap
