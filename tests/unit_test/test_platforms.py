@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import sys
 from contextlib import nullcontext
+from importlib.machinery import ModuleSpec
 from types import ModuleType, SimpleNamespace
 
 import pytest
@@ -17,6 +18,7 @@ from sglang.srt.platforms.rocm import RocmSRTPlatform
 from sglang.srt.platforms.xpu import XpuSRTPlatform
 
 import sglang_omni.platforms as platforms
+import sglang_omni.platforms.cuda as cuda_platform
 import sglang_omni.platforms.xpu as xpu_platform
 from sglang_omni.pipeline.stage_workers import StageLaunchConfig
 from sglang_omni.platforms.apple import AppleOmniPlatform
@@ -255,6 +257,25 @@ def test_npu_platform_serves_zonos2_bf16_without_torch_compile() -> None:
     platform = NPUOmniPlatform()
     assert platform.supports_fp8_moe() is False
     assert platform.enable_zonos2_torch_compile() is False
+
+
+def test_cuda_platform_runs_paged_fa3_only_where_its_wheel_is_installed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A card FA3 supports takes the SDPA path on a host without the FA3 wheel."""
+    platform = CUDAOmniPlatform()
+    monkeypatch.setattr(cuda_platform, "_is_fa3_supported", lambda: True)
+    monkeypatch.setattr(cuda_platform, "find_spec", lambda name: None)
+
+    assert platform.supports_paged_fa3(torch.device("cuda", 0)) is False
+
+    monkeypatch.setattr(
+        cuda_platform, "find_spec", lambda name: ModuleSpec(name, loader=None)
+    )
+
+    assert platform.supports_paged_fa3(torch.device("cuda", 0)) is True
+    assert platform.supports_paged_fa3(torch.device("cpu")) is False
+    assert OmniPlatform().supports_paged_fa3(torch.device("cuda", 0)) is False
 
 
 def test_a_platform_declines_a_device_that_is_not_its_own() -> None:

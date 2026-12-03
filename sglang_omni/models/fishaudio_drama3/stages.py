@@ -66,6 +66,7 @@ from sglang_omni.models.fishaudio_drama3.vocoder import (
 )
 from sglang_omni.models.fishaudio_drama3.window_graphs import WindowGraphDecoder
 from sglang_omni.models.fishaudio_s2_pro.stages import load_codec
+from sglang_omni.platforms import current_platform
 from sglang_omni.scheduling.audio_stream import WindowDecoder
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
 from sglang_omni.scheduling.reference_encoder import ReferenceEncodeService
@@ -82,48 +83,10 @@ MEMORY_PROBE_FRAME_COUNT = 128
 # note (Wenyao Gao): spacing of the non-streaming graph lengths, so a request
 # pads at most 7 frames.
 UTTERANCE_GRAPH_FRAME_STEP = 8
-# sglang 0.5.23 FA3 paged-KV kernel: SM 8.x/9.x, CUDA >= 12.3.
-FA3_COMPUTE_CAPABILITY_MAJORS = frozenset({8, 9})
-MINIMUM_FA3_CUDA_VERSION = (12, 3)
 # A hub codec names a full commit, so preprocessing and the vocoder load one file.
 HUB_CODEC_PATTERN = re.compile(
     r"(?P<repo_id>[^@\s]+/[^@\s]+)@(?P<revision>[0-9a-f]{40})"
 )
-
-
-def cuda_compute_capability(device: torch.device) -> tuple[int, int] | None:
-    try:
-        major, minor = torch.cuda.get_device_capability(device)
-        return major, minor
-    except (AssertionError, AttributeError, RuntimeError, ValueError):
-        return None
-
-
-def cuda_runtime_version() -> tuple[int, ...] | None:
-    version = getattr(torch.version, "cuda", None)
-    if not version:
-        return None
-    else:
-        pass
-    try:
-        return tuple(int(part) for part in version.split("."))
-    except ValueError:
-        return None
-
-
-def fa3_available(device: torch.device) -> bool:
-    """FA3's paged KV attention is available only on SM 8.x/9.x (sglang 0.5.23)."""
-    if device.type != "cuda":
-        return False
-    else:
-        pass
-    capability = cuda_compute_capability(device)
-    if capability is None or capability[0] not in FA3_COMPUTE_CAPABILITY_MAJORS:
-        return False
-    else:
-        pass
-    version = cuda_runtime_version()
-    return version is not None and version >= MINIMUM_FA3_CUDA_VERSION
 
 
 def incremental_decode_enabled(
@@ -500,7 +463,7 @@ def create_vocoder_executor(
         stream_decode=stream_decode,
         decode_dtype=decode_dtype,
         device=torch_device,
-        fa3_supported=fa3_available(torch_device),
+        fa3_supported=current_platform.supports_paged_fa3(torch_device),
     )
     if (
         stream_decode == "incremental"
