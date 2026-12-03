@@ -7,7 +7,7 @@ input:pcm16 -> turn_detection -> asr -> dialog -> llm (Qwen3-4B) -> tts (Qwen3-T
 input:pcm16 -----------------------------------------------------------------------> motion (ELLSA 2)
 ```
 
-The ELLSA 2 code and the `tsinghua-ee/ELLSA2` checkpoint are released under the Apache-2.0 license. The style clip the stage reads comes from the `tsinghua-ee/ELLSA2_data` dataset, whose clips are taken from Meta's Seamless Interaction dataset under CC BY-NC 4.0, so serving with it is for non-commercial use only. The SMPL-H, SMPL-X and FLAME body and face models that turn the motion into a mesh are not needed to serve and have their own non-commercial licenses.
+The ELLSA 2 code and the `tsinghua-ee/ELLSA2` checkpoint are released under the Apache-2.0 license. The style clip the stage reads comes from the `tsinghua-ee/ELLSA2_data` dataset, whose clips are taken from Meta's Seamless Interaction dataset under CC BY-NC 4.0, so serving with it is for non-commercial use only. The playground draws the motion on the SMPL-X body model, which you download yourself: SMPL-X is licensed by the Max Planck Society for non-commercial use only under the [SMPL-X model license](https://smpl-x.is.tue.mpg.de/modellicense.html), and SGLang-Omni does not ship it.
 
 ## Prerequisites
 
@@ -30,6 +30,14 @@ hf download Qwen/Qwen3-ASR-1.7B
 hf download Qwen/Qwen3-TTS-12Hz-1.7B-Base
 hf download Qwen/Qwen3-ForcedAligner-0.6B
 ```
+
+To see a body in the playground, download the SMPL-X NEUTRAL 2020 model, about 167 MB, into the Hugging Face cache of the machine that runs the playground. Downloading it means accepting the SMPL-X model license above.
+
+```bash
+hf download m-hamza-mughal/miburi-release-assets smplx_2020/smplx/SMPLX_NEUTRAL_2020.npz
+```
+
+Without it the playground draws the motion as a stick figure.
 
 The profile's `aligner` node uses a forced-alignment worker on port 8010, which runs from a venv of its own:
 
@@ -72,7 +80,7 @@ python playground/cascade/app.py --api-base http://127.0.0.1:8765 --port 8090
 
 Once the terminal prints `Running on`, open <http://localhost:8090> and click **Start talking**. If the server is remote, first run `ssh -N -L 8090:127.0.0.1:8090 USER@SERVER` on your own machine; open the page through `localhost`, or the browser will not grant microphone access.
 
-The playground draws the motion as a stick figure with a jaw bar beside the orb. The figure moves while you speak and while the agent replies. When a reply starts, the page holds its audio until the reply's first motion frame is due, at most 1000 ms, and times the reply's motion from the start of its voice. Speak over a reply to interrupt it: the audio stops, the reply's motion the page has not shown is dropped, and the motion that follows the cut, which carries no reply, closes the reply.
+When the first motion arrives, the page draws an SMPL-X body with the face's expression in place of the orb, posed in the browser with WebGL2 the way the reference renders ELLSA 2's SMPL-H pose and FLAME motion code: it fetches the body once from the playground, about 20 MB, and the browser keeps it for a day. The body moves while you speak and while the agent replies. Without the SMPL-X model, or in a browser without WebGL2, the page draws a stick figure and its console says why. When a reply starts, the page holds its audio until the reply's first motion frame is due, at most 1000 ms, and times the reply's motion from the start of its voice. Speak over a reply to interrupt it: the audio stops, the reply's motion the page has not shown is dropped, and the motion that follows the cut, which carries no reply, closes the reply.
 
 ## Stage options
 
@@ -99,9 +107,11 @@ Measured on H100s with the profile, a 5.9 s question over `/v1/realtime` and `/v
 | Sessions within the 0.8 s block, stage alone | 8 |
 | Extra wait before a reply's audio for its first motion frame | 139–828 ms |
 | The interrupted reply's last motion after a barge-in / the closing motion | 0.10 s / 0.90 s |
+| Posed vertices against the reference's SMPL-X rendering | max 6.7e-7 m over 1800 recorded frames |
 
 ## Troubleshooting
 
+- **The page draws a stick figure, not a body.** The playground found no SMPL-X model in its Hugging Face cache, and the browser console names the `hf download` command. Download the model on the machine that runs `playground/cascade/app.py`, with the same `HF_HOME`, and reload the page.
 - **The stage fails to start offline.** The stage downloads the checkpoint and the style clip from the Hub on first use; with `HF_HUB_OFFLINE=1`, download them first or pass local copies with `model_path` and `data_path`.
 - **A Session ends with an error.** An error while generating a block fails that block's Session; the stage keeps serving its other Sessions. Check the server log for the exception.
 - **A ninth conversation is refused.** The bundled profile holds 8 Sessions (`max_open_sessions: 8`), so a ninth Session is rejected with `admission_rejected` while eight are open.

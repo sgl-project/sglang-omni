@@ -2,7 +2,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import { bytesToBase64 } from "./session.js";
-import { FEATURES_PER_FRAME, MotionView, SMPLH_PARENTS, jointPositions } from "./smplh_flame_motion.js";
+import { FEATURES_PER_FRAME, MotionView, SMPLH_PARENTS, jointPositions, smplxFrame } from "./smplh_flame_motion.js";
+import { POSE_FEATURES, ROOT_TRANSLATION } from "./smplx_body.js";
+
+const noBody = () => Promise.resolve({ ok: false, text: async () => "no SMPL-X model" });
 
 function chunk(tStartMs, frames, responseId = null, fill = () => 0) {
   const values = new Float32Array(frames * FEATURES_PER_FRAME);
@@ -30,7 +33,7 @@ test("a bent elbow moves the wrist and the hand after it, not the shoulder", () 
 test("frames play on the media clock, and a reply's first chunk that comes before its voice is shown on arrival, once", () => {
   let now = 1000;
   const shown = [];
-  const view = new MotionView(null, { now: () => now, onReplyShown: (id) => shown.push(id) });
+  const view = new MotionView(null, { fetchBody: noBody, now: () => now, onReplyShown: (id) => shown.push(id) });
   view.push(chunk(0, 24));
   now = 1100;
   assert.equal(view.due()[0], 0);
@@ -45,7 +48,7 @@ test("frames play on the media clock, and a reply's first chunk that comes befor
 
 test("a reply's motion is timed from the start of its voice, not from its first chunk's arrival", () => {
   let now = 1000;
-  const view = new MotionView(null, { now: () => now });
+  const view = new MotionView(null, { fetchBody: noBody, now: () => now });
   view.push(chunk(0, 24));
   view.voiceStarted("resp_1");
   now = 1200;
@@ -57,7 +60,7 @@ test("a reply's motion is timed from the start of its voice, not from its first 
 
 test("a later reply is timed from its own voice, so a late first block of the Session delays no later reply", () => {
   let now = 0;
-  const view = new MotionView(null, { now: () => now });
+  const view = new MotionView(null, { fetchBody: noBody, now: () => now });
   view.voiceStarted("resp_1");
   now = 2000;
   view.push(chunk(0, 24, "resp_1"));
@@ -69,7 +72,7 @@ test("a later reply is timed from its own voice, so a late first block of the Se
 
 test("an interrupted reply's motion freezes on its last shown pose: its frames not yet due and later chunks of it are dropped", () => {
   let now = 1000;
-  const view = new MotionView(null, { now: () => now });
+  const view = new MotionView(null, { fetchBody: noBody, now: () => now });
   view.push(chunk(0, 24, "resp_1", () => 0.25));
   now = 1000 + 400;
   assert.equal(view.due()[0], 0.25);
@@ -80,4 +83,44 @@ test("an interrupted reply's motion freezes on its last shown pose: its frames n
   assert.equal(view.due(), null);
   now = 1000 + 1600;
   assert.equal(view.due()[0], 0.75);
+});
+
+test("a frame maps to SMPL-X as the reference renders it: body and hands keep their joints, the face takes the motion code", () => {
+  const frame = new Float32Array(FEATURES_PER_FRAME).map((_, index) => index + 1);
+  const smplx = smplxFrame(frame);
+  assert.equal(smplx.length, ROOT_TRANSLATION + 3);
+  assert.deepEqual([...smplx.subarray(0, 66)], [...frame.subarray(0, 66)]);
+  assert.deepEqual([...smplx.subarray(66, 75)], [156 + 103 + 1, 0, 0, 156 + 104 + 1, 156 + 105 + 1, 0, 156 + 106 + 1, 156 + 107 + 1, 0]);
+  assert.deepEqual([...smplx.subarray(75, POSE_FEATURES)], [...frame.subarray(66, 156)]);
+  assert.deepEqual([...smplx.subarray(POSE_FEATURES, ROOT_TRANSLATION)], [...frame.subarray(156, 256)]);
+  assert.deepEqual([...smplx.subarray(ROOT_TRANSLATION)], [0, 0, 0]);
+});
+
+function canvas() {
+  const calls = [];
+  const context = new Proxy({}, { get: (target, name) => (name in target ? target[name] : (...args) => calls.push(name)), set: (target, name, value) => { target[name] = value; return true; } });
+  return { calls, hidden: true, width: 640, height: 640, getContext: (type) => (type === "2d" ? context : null) };
+}
+
+test("without the SMPL-X model, or with a body it cannot draw, the motion is drawn as a stick figure after one console line, and a reply's first frame still releases its audio", async (t) => {
+  const info = t.mock.method(console, "info", () => {});
+  const body = () => Promise.resolve({ ok: true, arrayBuffer: async () => { throw new Error("unreadable body"); } });
+  for (const fetchBody of [noBody, body]) {
+    let now = 0;
+    const shown = [];
+    const target = canvas();
+    const view = new MotionView(target, { fetchBody, now: () => now, onReplyShown: (id) => shown.push(id) });
+    view.push(chunk(0, 24, "resp_1"));
+    view.draw();
+    assert.deepEqual(shown, ["resp_1"]);
+    assert.equal(target.hidden, true);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(view.renderer, null);
+    now = 100;
+    view.draw();
+    assert.equal(target.hidden, false);
+    assert.ok(target.calls.includes("stroke"));
+  }
+  assert.equal(info.mock.callCount(), 2);
+  assert.match(info.mock.calls[0].arguments[0], /stick figure: no SMPL-X model/);
 });

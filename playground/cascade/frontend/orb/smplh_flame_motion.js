@@ -1,4 +1,5 @@
 import { base64ToBytes } from "./session.js";
+import { EXPRESSION_FEATURES, MeshRenderer, POSE_FEATURES, ROOT_TRANSLATION, axisAngleToMatrix, multiply, parseBody } from "./smplx_body.js";
 
 export const SMPLH_FLAME_MOTION = "smplh_flame_motion";
 export const FEATURES_PER_FRAME = 264;
@@ -13,7 +14,7 @@ export const SMPLH_PARENTS = [
   21, 37, 38, 21, 40, 41, 21, 43, 44, 21, 46, 47, 21, 49, 50,
 ];
 
-// Note (Junnan Li): Hand-set rest offsets in meters (x to the body's left, y up, z forward): the SMPL-H model's own joints come only with its separately licensed model files.
+// Note (Junnan Li): Hand-set rest offsets in meters (x to the body's left, y up, z forward) stand in for the SMPL-H model's joints when the playground has no SMPL-X model to send.
 const LEFT_HAND = [
   [0.09, -0.01, 0.025], [0.035, 0, 0], [0.025, 0, 0],
   [0.095, -0.01, 0.005], [0.035, 0, 0], [0.027, 0, 0],
@@ -40,28 +41,21 @@ export function decodeFrames(payloadBase64) {
   return frames;
 }
 
-export function axisAngleToMatrix(x, y, z) {
-  const angle = Math.hypot(x, y, z);
-  if (angle < 1e-8) return [1, 0, 0, 0, 1, 0, 0, 0, 1];
-  const [u, v, w] = [x / angle, y / angle, z / angle];
-  const c = Math.cos(angle);
-  const s = Math.sin(angle);
-  const t = 1 - c;
-  return [
-    t * u * u + c, t * u * v - s * w, t * u * w + s * v,
-    t * u * v + s * w, t * v * v + c, t * v * w - s * u,
-    t * u * w - s * v, t * v * w + s * u, t * w * w + c,
-  ];
-}
+const SMPLH_BODY_FEATURES = 3 * 22;
+const SMPLH_HAND_FEATURES = 3 * 30;
+const SMPLX_HAND_START = 3 * 25;
+const MOTION_CODE = 3 * NUM_JOINTS;
 
-function multiply(a, b) {
-  const out = new Array(9);
-  for (let row = 0; row < 3; row += 1) {
-    for (let column = 0; column < 3; column += 1) {
-      out[row * 3 + column] = a[row * 3] * b[column] + a[row * 3 + 1] * b[3 + column] + a[row * 3 + 2] * b[6 + column];
-    }
-  }
-  return out;
+// Note (Junnan Li): This is the reference's SMPL-X rendering (evaluation/render.py, load_face): SMPL-H's body and hand joints keep their order, the jaw opens about x from motion code 103 and the eyes turn by 104 to 107.
+export function smplxFrame(frame) {
+  const smplx = new Float32Array(ROOT_TRANSLATION + 3);
+  smplx.set(frame.subarray(0, SMPLH_BODY_FEATURES));
+  smplx[SMPLH_BODY_FEATURES] = frame[MOTION_CODE + 103];
+  smplx.set(frame.subarray(MOTION_CODE + 104, MOTION_CODE + 106), SMPLH_BODY_FEATURES + 3);
+  smplx.set(frame.subarray(MOTION_CODE + 106, MOTION_CODE + 108), SMPLH_BODY_FEATURES + 6);
+  smplx.set(frame.subarray(SMPLH_BODY_FEATURES, SMPLH_BODY_FEATURES + SMPLH_HAND_FEATURES), SMPLX_HAND_START);
+  smplx.set(frame.subarray(MOTION_CODE, MOTION_CODE + EXPRESSION_FEATURES), POSE_FEATURES);
+  return smplx;
 }
 
 export function jointPositions(frame) {
@@ -90,14 +84,28 @@ export function jointPositions(frame) {
 
 // Note (Junnan Li): onReplyShown fires when a reply's first frame is due, so a media gate can start that reply's audio together with its motion.
 export class MotionView {
-  constructor(canvas, { now = () => performance.now(), onReplyShown = () => {} } = {}) {
+  constructor(canvas, { now = () => performance.now(), onReplyShown = () => {}, fetchBody = () => fetch("/api/smplx_body") } = {}) {
     this.canvas = canvas;
     this.now = now;
     this.onReplyShown = onReplyShown;
+    this.fetchBody = fetchBody;
+    this.renderer = undefined;
     this.reset();
   }
 
   push(event) {
+    if (this.renderer === undefined) {
+      this.renderer = this.fetchBody()
+        .then(async (response) => {
+          if (!response.ok) throw new Error(await response.text());
+          return MeshRenderer.create(this.canvas, parseBody(await response.arrayBuffer())) || Promise.reject(new Error("this browser has no WebGL2"));
+        })
+        .then((renderer) => (this.renderer = renderer))
+        .catch((error) => {
+          console.info(`ELLSA 2 motion is drawn as a stick figure: ${error.message}`);
+          this.renderer = null;
+        });
+    }
     if (event.response_id && this.dropped.has(event.response_id)) return;
     const responseId = event.response_id || null;
     // Note (Junnan Li): A reply's motion is timed from the start of its voice, so a reply whose audio the page held or whose first block came late moves with its voice rather than with the first chunk's arrival.
@@ -146,16 +154,20 @@ export class MotionView {
 
   draw() {
     const frame = this.due();
-    if (frame === null) return;
-    const positions = jointPositions(frame);
+    if (frame === null || this.renderer instanceof Promise) return;
     this.canvas.hidden = false;
+    if (this.renderer) {
+      this.renderer.draw(smplxFrame(frame));
+      return;
+    }
+    const positions = jointPositions(frame);
     const context = this.canvas.getContext("2d");
     const { width, height } = this.canvas;
     const scale = height / 1.6;
     const [rootX, rootY] = positions[0];
     context.clearRect(0, 0, width, height);
     context.strokeStyle = "#3f8f86";
-    context.lineWidth = 3;
+    context.lineWidth = 6;
     context.beginPath();
     for (let joint = 1; joint < NUM_JOINTS; joint += 1) {
       const [x, y] = positions[joint];
