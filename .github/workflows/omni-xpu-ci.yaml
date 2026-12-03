@@ -55,7 +55,7 @@ run-name: >-
 #     see omni-xpu-docker-release.yaml).
 
 on:
-  pull_request:
+  pull_request_target:
     types: [opened, labeled, synchronize, reopened, ready_for_review]
   workflow_dispatch:
 
