@@ -1118,9 +1118,9 @@ Under a draft on XPU:
   32 concurrent requests on B60.
 - DFlash drafts without a candidate selector, and EAGLE-family, STANDALONE and NGRAM drafts,
   verify greedily on XPU, so a request that samples (`temperature` above 0 with `top_k` other
-  than 1) under one of them returns HTTP 400 naming `temperature` rather than decoding greedily.
-  Serve without the draft to sample. DSpark drafts, and DFlash drafts with a candidate selector
-  such as MOSS-Transcribe-Diarize's `-dflash2`, sample as on CUDA.
+  than 1) under one of them returns HTTP 400 naming `temperature` and Intel XPU rather than
+  decoding greedily. Serve without the draft to sample. DSpark drafts, and DFlash drafts with a
+  candidate selector such as MOSS-Transcribe-Diarize's `-dflash2`, sample as on CUDA.
 - `repetition_penalty` is applied in the DFlash verify, as on CUDA.
 
 The table lists every draft run on XPU. Two drafts are refused there: Whisper's STANDALONE draft
