@@ -13,8 +13,8 @@ const settingsSource = readFileSync(new URL("../../../realtime/frontend/orb/sett
 const pageSource = readFileSync(new URL("./index.html", import.meta.url), "utf8");
 
 // The page with a settings panel that answers the given session options; locks records what the page asked the panel to lock
-// and panelOptions what it constructed the panel with.
-function createApp(sessionOptions) {
+// and panelOptions what it constructed the panel with; pageConfig adds the window.DEMO_* settings a deployment's config.js sets.
+function createApp(sessionOptions, pageConfig = {}) {
   const sockets = [];
   const posted = [];
   const locks = [];
@@ -30,7 +30,7 @@ function createApp(sessionOptions) {
     JPEG_FRAME,
     VideoFrameView,
     jpegFrameRenderer,
-    window: { DEMO_WS_URL: "ws://localhost/v1/realtime", addEventListener() {} },
+    window: { DEMO_WS_URL: "ws://localhost/v1/realtime", addEventListener() {}, ...pageConfig },
     location: { search: "" },
     URLSearchParams,
     performance: { now: () => clock.ms },
@@ -103,6 +103,7 @@ function createApp(sessionOptions) {
     posted,
     clock,
     run: (source) => vm.runInContext(source, context),
+    element: (id) => context.document.getElementById(id),
     hide: () => {
       context.document.hidden = true;
       documentListeners.visibilitychange();
@@ -241,4 +242,21 @@ test("with a jpeg_frame port, frames that arrive after a reply's voice started s
   }
   await app.settled();
   assert.equal(Buffer.from(app.run("videoView.due()")).toString(), "talk2");
+});
+
+test("the status counts a call up when the deployment sets no cap, and down to an ended call when it sets one", async () => {
+  for (const { pageConfig, runMs, label, open } of [
+    { pageConfig: {}, runMs: 660_000, label: "11:00", open: true },
+    { pageConfig: { DEMO_SESSION_CAP_S: 240 }, runMs: 240_000, label: "0:00", open: false },
+  ]) {
+    const app = createApp({ instructions: "", outputModalities: ["audio"], extension: {}, turnDetection: null }, pageConfig);
+    const { socket } = await firstSessionUpdate(app);
+    socket.receive({ type: "session.updated", session: { sglang: { granted: { input_audio_format: { rate: 16000 }, output_audio_format: { rate: 24000 } } } } });
+    await app.settled();
+    app.clock.ms += runMs;
+    app.run("tick()");
+    assert.equal(app.element("statusText").textContent, label);
+    assert.equal(app.run("sessionStart !== null"), open);
+    assert.equal(app.element("warning").textContent === "Session time limit reached. Start a new conversation to continue.", !open);
+  }
 });
