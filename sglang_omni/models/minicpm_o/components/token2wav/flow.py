@@ -34,7 +34,11 @@ from sglang_omni.models.minicpm_o.components.token2wav.conformer import (
 from sglang_omni.models.minicpm_o.components.token2wav.conformer_state import (
     ConformerState,
 )
-from sglang_omni.models.minicpm_o.components.token2wav.dit import DiT, DiTState
+from sglang_omni.models.minicpm_o.components.token2wav.dit import (
+    DiT,
+    DiTState,
+    StepModulation,
+)
 from sglang_omni.models.minicpm_o.components.token2wav.fixed_packed import (
     FixedPackedLayout,
     build_fixed_packed_layout,
@@ -215,6 +219,7 @@ class ChunkGraph:
     valid_frame_counts: torch.Tensor
     mel: torch.Tensor
     next_convolution_cache: torch.Tensor
+    step_modulations: tuple[StepModulation, ...] = ()
 
 
 class CausalConditionalCFM(torch.nn.Module):
@@ -244,6 +249,7 @@ class CausalConditionalCFM(torch.nn.Module):
         states: list[DiTState] | None = None,
         *,
         packed_valid_frames: int | None = None,
+        step_modulations: tuple[StepModulation, ...] | None = None,
     ) -> tuple[torch.Tensor, list[DiTState] | None]:
         t = t_span[0].expand(x.size(0))
         dt = t_span[1] - t_span[0]
@@ -303,8 +309,24 @@ class CausalConditionalCFM(torch.nn.Module):
                 if packed_layout is not None
                 else None
             )
+            use_chunk_modulations = (
+                step_modulations is not None
+                and type(self.estimator).forward_chunk is DiT.forward_chunk
+            )
+            use_forward_modulations = (
+                step_modulations is not None
+                and type(self.estimator).forward is DiT.forward
+            )
             for step in range(1, len(t_span)):
+                step_modulation = (
+                    step_modulations[step - 1] if step_modulations is not None else None
+                )
                 if states is not None:
+                    chunk_kwargs = (
+                        {"step_modulation": step_modulation}
+                        if use_chunk_modulations
+                        else {}
+                    )
                     derivative, next_state = self.estimator.forward_chunk(
                         torch.cat([x, x], dim=0),
                         paired_mu,
@@ -312,6 +334,7 @@ class CausalConditionalCFM(torch.nn.Module):
                         paired_speaker_embeddings,
                         paired_mel_conditioning,
                         states[step - 1],
+                        **chunk_kwargs,
                     )
                     next_states.append(next_state)
                     conditional, unconditional = derivative.chunk(2, dim=0)
@@ -336,6 +359,9 @@ class CausalConditionalCFM(torch.nn.Module):
                         paired_mel_conditioning,
                         packed_layout=packed_layout,
                         packed_graph=captured_packed,
+                        step_modulation=(
+                            step_modulation if use_forward_modulations else None
+                        ),
                     )
                 t = t + dt
                 if step < len(t_span) - 1:
@@ -361,7 +387,14 @@ class CausalConditionalCFM(torch.nn.Module):
         *,
         packed_layout: FixedPackedLayout | None = None,
         packed_graph: CapturedPackedDiTGraph | None = None,
+        step_modulation: StepModulation | None = None,
     ) -> torch.Tensor:
+        forward_kwargs = (
+            {"step_modulation": step_modulation}
+            if step_modulation is not None
+            and type(self.estimator).forward is DiT.forward
+            else {}
+        )
         derivative = self.estimator.forward(
             torch.cat([x, x], dim=0),
             paired_mask,
@@ -371,6 +404,7 @@ class CausalConditionalCFM(torch.nn.Module):
             paired_mel_conditioning,
             packed_layout=packed_layout,
             packed_graph=packed_graph,
+            **forward_kwargs,
         )
         conditional_derivative, unconditional_derivative = derivative.chunk(2, dim=0)
         guided_derivative = (
@@ -401,15 +435,28 @@ class CausalConditionalCFM(torch.nn.Module):
             noise_offsets = [0] * mu.size(0)
         else:
             pass
+        t_span = self.time_span(n_timesteps, mu.device, mu.dtype)
+        can_precompute = (
+            isinstance(self.estimator, DiT)
+            and type(self.estimator).prepare_step_modulations
+            is DiT.prepare_step_modulations
+            and (not mu.is_cuda or not torch.cuda.is_current_stream_capturing())
+        )
+        step_modulations = (
+            self.estimator.prepare_step_modulations(n_timesteps, t_span)
+            if can_precompute
+            else None
+        )
         return self.solve_euler(
             self.draw_noise(noise_offsets, mu.size(2), temperature),
-            self.time_span(n_timesteps, mu.device, mu.dtype),
+            t_span,
             mu,
             mask,
             speaker_embeddings,
             mel_conditioning,
             states,
             packed_valid_frames=packed_valid_frames,
+            step_modulations=step_modulations,
         )
 
     def draw_noise(
@@ -467,6 +514,9 @@ class CausalConditionalCFM(torch.nn.Module):
             device=device,
         )
         pool = torch.cuda.graph_pool_handle()
+        step_modulations = self.estimator.prepare_step_modulations(
+            steps, self.time_span(steps, device, activation_dtype)
+        )
         for stream_count in sorted(stream_counts, reverse=True):
             for frame_count in sorted(frame_counts, reverse=True):
                 guided_rows = 2 * stream_count
@@ -540,6 +590,7 @@ class CausalConditionalCFM(torch.nn.Module):
                         speaker_embeddings,
                         torch.zeros_like(mu),
                         states,
+                        step_modulations=step_modulations,
                     )
                     assert next_states is not None
                     return mel, torch.stack(
@@ -570,6 +621,7 @@ class CausalConditionalCFM(torch.nn.Module):
                         valid_frame_counts=valid_frame_counts,
                         mel=mel,
                         next_convolution_cache=next_convolution_cache,
+                        step_modulations=step_modulations,
                     )
                 )
         self.chunk_graphs.sort(

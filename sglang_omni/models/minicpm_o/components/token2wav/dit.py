@@ -4,8 +4,10 @@
 
 from __future__ import annotations
 
+import logging
 import math
 from collections.abc import Callable
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 
 import torch
@@ -36,6 +38,16 @@ from sglang_omni.utils.channels_last_conv import (
 
 TIMESTEP_MAX_PERIOD = 10000
 MIN_PACKED_BATCH_SIZE = 3
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True, kw_only=True)
+class StepModulation:
+    """Precomputed AdaLN modulations for one deterministic Euler step."""
+
+    blocks: tuple[torch.Tensor, ...]
+    final: torch.Tensor
 
 
 class MLP(torch.nn.Module):
@@ -438,12 +450,18 @@ class DiTBlock(nn.Module):
     def forward(
         self,
         x: torch.Tensor,
-        timestep_embedding: torch.Tensor,
+        timestep_embedding: torch.Tensor | None,
         attn_mask: torch.Tensor | None,
         convolution_state: ConvBlockState | None = None,
         attention_state: AttentionState | None = None,
         attention_window: torch.Tensor | None = None,
+        modulation: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, ConvBlockState | None, AttentionState | None]:
+        if modulation is None:
+            assert timestep_embedding is not None
+            raw_modulation = self.adaLN_modulation(timestep_embedding)
+        else:
+            raw_modulation = modulation
         (
             shift_msa,
             scale_msa,
@@ -454,7 +472,7 @@ class DiTBlock(nn.Module):
             shift_conv,
             scale_conv,
             gate_conv,
-        ) = self.adaLN_modulation(timestep_embedding).chunk(9, dim=-1)
+        ) = raw_modulation.chunk(9, dim=-1)
         attention, next_attention_state = self.attn(
             modulate(self.norm1(x), shift_msa, scale_msa),
             attn_mask,
@@ -514,9 +532,17 @@ class FinalLayer(nn.Module):
         self.linear = nn.Linear(hidden_size, out_channels, bias=True)
 
     def forward(
-        self, x: torch.Tensor, timestep_embedding: torch.Tensor
+        self,
+        x: torch.Tensor,
+        timestep_embedding: torch.Tensor | None,
+        modulation: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        shift, scale = self.adaLN_modulation(timestep_embedding).chunk(2, dim=-1)
+        if modulation is None:
+            assert timestep_embedding is not None
+            raw_modulation = self.adaLN_modulation(timestep_embedding)
+        else:
+            raw_modulation = modulation
+        shift, scale = raw_modulation.chunk(2, dim=-1)
         x = modulate(self.norm_final(x), shift, scale)
         x = self.linear(x)
         return x
@@ -560,7 +586,97 @@ class DiT(nn.Module):
             ]
         )
         self.final_layer = FinalLayer(hidden_size, self.out_channels)
+        self.step_modulation_cache: dict[
+            tuple[object, ...], tuple[StepModulation, ...]
+        ] = {}
+        self._register_load_state_dict_pre_hook(self.clear_step_modulations)  # noqa: leading-underscore  # upstream PyTorch nn.Module hook
         self.initialize_weights()
+
+    def clear_step_modulations(self, *unused: object) -> None:
+        self.step_modulation_cache.clear()
+
+    def time_parameter_modules(self) -> tuple[nn.Module, ...]:
+        return (
+            self.t_embedder,
+            *(block.adaLN_modulation for block in self.blocks),
+            self.final_layer.adaLN_modulation,
+        )
+
+    def time_weight_signature(
+        self,
+    ) -> tuple[tuple[int, torch.dtype, torch.device, int | None], ...]:
+        return tuple(
+            (
+                parameter.data_ptr(),
+                parameter.dtype,
+                parameter.device,
+                None if torch.is_inference(parameter) else parameter._version,  # noqa: leading-underscore  # upstream PyTorch tensor version API
+            )
+            for module in self.time_parameter_modules()
+            for parameter in module.parameters()
+        )
+
+    def prepare_step_modulations(
+        self, n_timesteps: int, t_span: torch.Tensor
+    ) -> tuple[StepModulation, ...]:
+        """Precompute per-Euler-step AdaLN modulations once for a schedule."""
+        device_type = t_span.device.type
+        autocast_enabled = torch.is_autocast_enabled(device_type)
+        autocast_dtype = (
+            torch.get_autocast_dtype(device_type) if autocast_enabled else None
+        )
+        cache_key = (
+            n_timesteps,
+            t_span.device,
+            t_span.dtype,
+            autocast_enabled,
+            autocast_dtype,
+            self.time_weight_signature(),
+        )
+        cached = self.step_modulation_cache.get(cache_key)
+        if cached is not None:
+            return cached
+        else:
+            pass
+        has_inference_weights = any(
+            torch.is_inference(parameter)
+            for module in self.time_parameter_modules()
+            for parameter in module.parameters()
+        )
+        mode_context = (
+            nullcontext() if has_inference_weights else torch.inference_mode(False)
+        )
+        with mode_context, torch.no_grad():
+            schedule = t_span.detach().clone()
+            t = schedule[0].expand(1)
+            dt = schedule[1] - schedule[0]
+            modulations: list[StepModulation] = []
+            for step in range(1, n_timesteps + 1):
+                timestep_embedding = self.t_embedder(t).unsqueeze(1)
+                blocks = tuple(
+                    block.adaLN_modulation(timestep_embedding).detach().contiguous()
+                    for block in self.blocks
+                )
+                final = (
+                    self.final_layer.adaLN_modulation(timestep_embedding)
+                    .detach()
+                    .contiguous()
+                )
+                modulations.append(StepModulation(blocks=blocks, final=final))
+                t = t + dt
+                if step < n_timesteps:
+                    dt = schedule[step + 1] - schedule[step]
+                else:
+                    pass
+        result = tuple(modulations)
+        self.step_modulation_cache[cache_key] = result
+        logger.info(
+            "MiniCPM-o DiT precomputed AdaLN step modulations: steps=%d depth=%d device=%s",
+            n_timesteps,
+            len(self.blocks),
+            t_span.device,
+        )
+        return result
 
     def initialize_weights(self) -> None:
 
@@ -609,14 +725,27 @@ class DiT(nn.Module):
         *,
         packed_layout: FixedPackedLayout | None = None,
         packed_graph: CapturedPackedDiTGraph | None = None,
+        step_modulation: StepModulation | None = None,
     ) -> torch.Tensor:
-        x, t = self.prepare_inputs(x, mu, t, speaker_embeddings, mel_conditioning)
         attn_mask = mask.bool()
-        if (
+        use_packed = (
             self.enable_variable_length
             and x.shape[0] >= MIN_PACKED_BATCH_SIZE
             and x.is_cuda
-        ):
+        )
+        if step_modulation is not None and not use_packed:
+            x = self.in_proj(
+                self.pack_inputs(x, mu, speaker_embeddings, mel_conditioning)
+            )
+            for block, block_modulation in zip(
+                self.blocks, step_modulation.blocks, strict=True
+            ):
+                x, _, _ = block(x, None, attn_mask, modulation=block_modulation)
+            return self.final_layer(x, None, step_modulation.final).transpose(1, 2)
+        else:
+            pass
+        x, t = self.prepare_inputs(x, mu, t, speaker_embeddings, mel_conditioning)
+        if use_packed:
             with torch.autocast(x.device.type, dtype=torch.bfloat16):
                 projected = self.in_proj(x).to(torch.bfloat16)
                 conditioning = t.to(torch.bfloat16)
@@ -666,13 +795,20 @@ class DiT(nn.Module):
         speaker_embeddings: torch.Tensor,
         mel_conditioning: torch.Tensor,
         state: DiTState,
+        *,
+        step_modulation: StepModulation | None = None,
     ) -> tuple[torch.Tensor, DiTState]:
         """Run one chunk against the streams' histories, masked only for ragged rows."""
-        timestep_embedding = self.t_embedder(t).unsqueeze(1)
+        timestep_embedding = (
+            None if step_modulation is not None else self.t_embedder(t).unsqueeze(1)
+        )
         x = self.in_proj(self.pack_inputs(x, mu, speaker_embeddings, mel_conditioning))
         next_convolution: list[torch.Tensor] = []
         next_attention: list[torch.Tensor] = []
         for index, block in enumerate(self.blocks):
+            block_modulation = (
+                step_modulation.blocks[index] if step_modulation is not None else None
+            )
             if state.attention is not None:
                 assert state.convolution is not None
                 first, second = state.convolution[index].split(
@@ -693,6 +829,7 @@ class DiT(nn.Module):
                     convolution_state,
                     None,
                     state.attention[index],
+                    block_modulation,
                 )
             else:
                 x, convolution_state, attention_state = block(
@@ -701,6 +838,8 @@ class DiT(nn.Module):
                     state.attention_mask,
                     ConvBlockState(),
                     AttentionState(),
+                    None,
+                    block_modulation,
                 )
                 assert attention_state is not None
                 assert attention_state.history is not None
@@ -716,7 +855,11 @@ class DiT(nn.Module):
                     dim=1,
                 )
             )
-        x = self.final_layer(x, timestep_embedding).transpose(1, 2)
+        x = self.final_layer(
+            x,
+            timestep_embedding,
+            step_modulation.final if step_modulation is not None else None,
+        ).transpose(1, 2)
         if state.attention is not None:
             next_attention_window = state.attention
         else:

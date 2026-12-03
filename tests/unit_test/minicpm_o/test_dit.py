@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import copy
 import math
+from unittest.mock import Mock
 
 import pytest
 import torch
@@ -17,8 +18,10 @@ from sglang_omni.models.minicpm_o.components.token2wav.dit import (
     CausalConvBlock,
     ConvBlockState,
     DiT,
+    DiTState,
     TimestepEmbedder,
 )
+from sglang_omni.models.minicpm_o.components.token2wav.flow import CausalConditionalCFM
 
 TIMESTEP_MAX_PERIOD = 10000
 TIMESTEP_SCALE = 1000
@@ -239,3 +242,132 @@ def test_streaming_attention_keeps_its_key_value_history_in_the_flow_dtype(
 
     assert state.history.dtype == dtype, "the streaming history keeps the flow dtype"
     assert state.history.shape[2] == 6, "the history holds both chunks"
+
+
+@pytest.mark.parametrize("batch_rows", [1, 3])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+def test_precomputed_step_modulations_match_dynamic_euler_and_skip_adaln(
+    batch_rows: int, dtype: torch.dtype
+) -> None:
+    torch.manual_seed(0)
+    channels = 8
+    steps = 5
+    dit = DiT(
+        in_channels=4 * channels,
+        out_channels=channels,
+        depth=2,
+        num_heads=2,
+        head_dim=16,
+        hidden_size=32,
+    )
+    for parameter in dit.parameters():
+        torch.nn.init.normal_(parameter, std=0.1)
+    decoder = CausalConditionalCFM(dit).to(dtype=dtype).eval()
+    mu = torch.randn(batch_rows, channels, 6, dtype=dtype)
+    mask = torch.ones(batch_rows, 1, 6, dtype=dtype)
+    speakers = torch.randn(batch_rows, channels, dtype=dtype)
+    conditioning = torch.randn_like(mu)
+    atol = 1e-5 if dtype == torch.float32 else 1e-2
+    rtol = 1e-5 if dtype == torch.float32 else 1e-2
+
+    with torch.inference_mode():
+        dynamic_decoder = copy.deepcopy(decoder)
+        noise = decoder.draw_noise([0] * batch_rows, 6, 1.0)
+        t_span = decoder.time_span(steps, mu.device, mu.dtype)
+        expected_dense, _ = decoder.solve_euler(
+            noise.clone(),
+            t_span,
+            mu,
+            mask,
+            speakers,
+            conditioning,
+            step_modulations=None,
+        )
+        actual_dense, _ = decoder(
+            mu, mask, speakers, conditioning, n_timesteps=steps
+        )
+        torch.testing.assert_close(actual_dense, expected_dense, rtol=rtol, atol=atol)
+
+        expected_chunk, expected_conv, expected_attn = decoder.forward_chunk(
+            mu, speakers, conditioning, n_timesteps=steps
+        )
+        # Warm cache already populated; subsequent chunk solves must not invoke t_embedder or adaLN_modulation.
+        dit.t_embedder.forward = Mock(wraps=dit.t_embedder.forward)
+        for block in dit.blocks:
+            block.adaLN_modulation.forward = Mock(
+                wraps=block.adaLN_modulation.forward
+            )
+        dit.final_layer.adaLN_modulation.forward = Mock(
+            wraps=dit.final_layer.adaLN_modulation.forward
+        )
+        actual_chunk, actual_conv, actual_attn = decoder.forward_chunk(
+            mu, speakers, conditioning, n_timesteps=steps
+        )
+        dit.t_embedder.forward.assert_not_called()
+        for block in dit.blocks:
+            block.adaLN_modulation.forward.assert_not_called()
+        dit.final_layer.adaLN_modulation.forward.assert_not_called()
+        cached_entries = next(iter(dit.step_modulation_cache.values()))
+        for entry in cached_entries:
+            assert type(entry.final) is torch.Tensor and entry.final.is_contiguous()
+            for block_mod in entry.blocks:
+                assert type(block_mod) is torch.Tensor and block_mod.is_contiguous()
+
+        # Verify dynamic reference equivalence on streaming chunk.
+        dynamic_noise = dynamic_decoder.draw_noise([0] * batch_rows, 6, 1.0)
+        ref_mel, ref_states = dynamic_decoder.solve_euler(
+            dynamic_noise,
+            t_span,
+            mu,
+            torch.ones_like(mu[:, :1]),
+            speakers,
+            conditioning,
+            [DiTState() for _ in range(steps)],
+            step_modulations=None,
+        )
+        assert ref_states is not None
+        torch.testing.assert_close(actual_chunk, ref_mel, rtol=rtol, atol=atol)
+        torch.testing.assert_close(
+            actual_conv,
+            torch.stack([state.convolution for state in ref_states]),
+            rtol=rtol,
+            atol=atol,
+        )
+        torch.testing.assert_close(
+            actual_attn,
+            torch.stack([state.attention for state in ref_states]),
+            rtol=rtol,
+            atol=atol,
+        )
+
+    # Verify load_state_dict invalidates cached modulations.
+    reloaded = DiT(
+        in_channels=4 * channels,
+        out_channels=channels,
+        depth=2,
+        num_heads=2,
+        head_dim=16,
+        hidden_size=32,
+    )
+    for parameter in reloaded.parameters():
+        torch.nn.init.normal_(parameter, std=0.2)
+    reloaded = reloaded.to(dtype=dtype).eval()
+    fresh_decoder = CausalConditionalCFM(copy.deepcopy(reloaded)).to(dtype=dtype).eval()
+    fresh_decoder.rand_noise.copy_(decoder.rand_noise)
+    decoder.estimator.load_state_dict(reloaded.state_dict(), strict=True)
+    with torch.inference_mode():
+        reloaded_actual, _ = decoder(
+            mu, mask, speakers, conditioning, n_timesteps=steps
+        )
+        reloaded_expected, _ = fresh_decoder.solve_euler(
+            fresh_decoder.draw_noise([0] * batch_rows, 6, 1.0),
+            fresh_decoder.time_span(steps, mu.device, mu.dtype),
+            mu,
+            mask,
+            speakers,
+            conditioning,
+            step_modulations=None,
+        )
+    torch.testing.assert_close(
+        reloaded_actual, reloaded_expected, rtol=rtol, atol=atol
+    )
