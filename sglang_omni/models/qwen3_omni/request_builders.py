@@ -83,8 +83,12 @@ class QwenThinkerRequest(ThinkerRequest):
         self,
         tree_cache: BasePrefixCache | None = None,
         cow_mamba: bool | None = None,
+        *,
+        defer_cow_slot: bool = False,
     ) -> None:
-        super().init_next_round_input(tree_cache, cow_mamba)
+        super().init_next_round_input(
+            tree_cache, cow_mamba, defer_cow_slot=defer_cow_slot
+        )
         multimodal_inputs = self.multimodal_inputs
         if not self.is_retracted or multimodal_inputs is None:
             return
