@@ -128,7 +128,11 @@ class TalkerSlotState:
         self.min_new_tokens[rows] = min_new_tokens.to(device)
         self.penalties[rows] = penalties.to(device)
         self.boundary_eos[rows] = boundary_eos.to(device)
-        if sampling_info.sampling_seed is None:
+        # note (ratish): with rows_with_seed set the batch builder filled the seeds from raw user seeds and per-process fillers; the talker's own are masked and equal across ranks.
+        if (
+            sampling_info.sampling_seed is None
+            or sampling_info.rows_with_seed is not None
+        ):
             self.seeds[rows] = seeds.to(device)
         else:
             # note (0xtoward): deterministic inference has already seeded every row.

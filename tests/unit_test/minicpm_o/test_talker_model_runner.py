@@ -339,14 +339,28 @@ def test_npu_sampling_skips_capture_with_decode_graphs_enabled(
     capture.assert_not_called()
 
 
-def test_reset_keeps_the_seeds_of_deterministic_inference() -> None:
+@pytest.mark.parametrize("is_builder_filled", [False, True])
+def test_reset_keeps_only_the_seeds_of_deterministic_inference(
+    is_builder_filled: bool,
+) -> None:
+    """A user seed in the batch makes the talker sample from raw and per-process seeds."""
     state = TalkerSlotState.allocate(
         SLOT_COUNT, VOCAB_SIZE, CODEC_EOS_ID, torch.device("cpu")
     )
-    requests = [make_talker_request(row, 1.0, SamplingParams()) for row in range(2)]
+    requests = [
+        make_talker_request(
+            row,
+            1.0,
+            SamplingParams(
+                sampling_seed=SEED if is_builder_filled and row == 0 else None
+            ),
+        )
+        for row in range(2)
+    ]
     rows = torch.tensor([3, 8])
     sampling_info = SimpleNamespace(
         sampling_seed=torch.tensor([42, 42]),
+        rows_with_seed=[True, False] if is_builder_filled else None,
         temperatures=torch.ones(len(requests), 1),
         top_ps=torch.ones(len(requests)),
         top_ks=torch.full((len(requests),), VOCAB_SIZE),
@@ -360,7 +374,13 @@ def test_reset_keeps_the_seeds_of_deterministic_inference() -> None:
         torch.zeros(len(requests), VOCAB_SIZE, dtype=torch.bool),
     )
 
-    assert state.seeds[rows].tolist() == [42, 42]
+    if is_builder_filled:
+        assert state.seeds[rows].tolist() == [
+            SEED,
+            rank_shared_unseeded_sampling_seed(requests[1], 1),
+        ]
+    else:
+        assert state.seeds[rows].tolist() == [42, 42]
 
 
 def test_a_reused_slot_penalizes_only_its_own_request_window() -> None:
