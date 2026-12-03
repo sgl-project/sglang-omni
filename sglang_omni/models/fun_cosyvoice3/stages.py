@@ -2588,6 +2588,16 @@ def create_vocoder_executor(
         or current_platform.get_device_graph_backend(device_obj) is None
     ):
         enable_flow_cuda_graph = False
+    elif (
+        enable_flow_cuda_graph
+        and enable_dit_torch_compile
+        and not current_platform.enable_compiled_dit_flow_graph()
+    ):
+        logger.info(
+            f"Fun-CosyVoice3 Flow graphs stay off on {device_obj}: they replay no "
+            "faster than the compiled DiT"
+        )
+        enable_flow_cuda_graph = False
     else:
         pass
 

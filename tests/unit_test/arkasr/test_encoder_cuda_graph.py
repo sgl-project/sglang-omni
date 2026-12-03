@@ -303,4 +303,3 @@ def test_capture_exit_failure_restores_stream_and_stays_eager(
     assert runner.captured_buckets == ()
     mel = torch.randn(1, 8, 40, device=device, dtype=encoder.dtype)
     assert runner.run(mel, [40]) is None
-

@@ -81,6 +81,11 @@ class XPUOmniPlatform(XpuDeviceMixin, OmniPlatform):
     def enable_zonos2_torch_compile(self) -> bool:
         return False
 
+    def enable_compiled_dit_flow_graph(self) -> bool:
+        # Note (polisettyvarma): on a B60 the graphs replay no faster than the
+        # compiled DiT, and capture adds ~55 s of startup and ~1.3 GiB.
+        return False
+
     def supports_fp8_moe(self) -> bool:
         return False
 

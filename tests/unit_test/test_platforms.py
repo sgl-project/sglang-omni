@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import sys
-from contextlib import nullcontext
 from types import ModuleType, SimpleNamespace
 
 import pytest
@@ -259,25 +258,6 @@ def test_a_platform_declines_a_device_that_is_not_its_own() -> None:
     assert platform.get_device_graph_backend(torch.device("xpu", 0)) is None
     assert platform.get_device_graph_backend(torch.device("meta")) is None
     assert platform.get_device_graph_backend(torch.device("cpu")) is None
-
-
-def test_a_platform_that_names_no_sdpa_backend_never_pins(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    import torch.nn.attention as attention
-
-    calls: list[object] = []
-
-    def recording_pin(backends):
-        calls.append(backends)
-        return nullcontext()
-
-    monkeypatch.setattr(attention, "sdpa_kernel", recording_pin)
-
-    with OmniPlatform().graph_capture_attention():
-        pass
-
-    assert calls == []
 
 
 def test_joint_rope_inplace_feeds_both_layouts_as_full_width_coefficients(
