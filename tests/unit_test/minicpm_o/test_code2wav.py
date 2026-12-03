@@ -36,7 +36,11 @@ from sglang_omni.models.minicpm_o.components.token2wav.hift_cuda_graph import (
 from sglang_omni.models.minicpm_o.components.token2wav.hift_layers import (
     SourceModuleHnNSF2,
 )
-from sglang_omni.models.minicpm_o.components.token2wav.vocoder import SpeakerPrompt
+from sglang_omni.models.minicpm_o.components.token2wav.vocoder import (
+    SpeakerPrompt,
+    StreamChunk,
+    Token2Wav,
+)
 from sglang_omni.models.minicpm_o.config import MiniCPMOSpeechPipelineConfig
 from sglang_omni.models.minicpm_o.payload_types import MiniCPMOPipelineState
 from sglang_omni.models.minicpm_o.routing import (
@@ -1271,3 +1275,123 @@ def test_code2wav_stage_batch_releases_its_references(
     scheduler.batch_fn([scheduler.inbox.get_nowait().data for _ in QUEUED_REFERENCES])
     model.prepare_references([b"a"])
     assert fake_token2wav.prepare_prompt.call_count == len(QUEUED_REFERENCES) + 1
+
+
+PRE_LOOKAHEAD_TOKENS = 3
+SPEAKER_EMBEDDING_WIDTH = 4
+STREAM_MEL_FRAMES = 4
+STREAM_WAVEFORM_SAMPLES = 16
+STREAM_MEL_CACHE_FRAMES = 2
+STREAM_SOURCE_CACHE_SAMPLES = 4
+STREAM_FLOW_STEPS = 5
+STREAM_CODEC_TOKENS = [1, 2, 3, 4]
+
+
+class AutocastProbingFlow:
+    """Flow boundary running a float16 linear layer on float32 inputs."""
+
+    def __init__(self) -> None:
+        self.pre_lookahead_len = PRE_LOOKAHEAD_TOKENS
+        self.linear = torch.nn.Linear(
+            SPEAKER_EMBEDDING_WIDTH, SPEAKER_EMBEDDING_WIDTH, dtype=torch.float16
+        )
+        self.autocast_states: list[tuple[bool, torch.dtype]] = []
+
+    def empty_cache(self) -> dict[str, torch.Tensor]:
+        return {
+            "estimator_attention_cache": torch.zeros(
+                1, 1, 1, 1, STREAM_MEL_CACHE_FRAMES, dtype=torch.float16
+            ),
+            "conformer_attention_cache": torch.zeros(
+                1, 1, 1, STREAM_MEL_CACHE_FRAMES, 1, dtype=torch.float16
+            ),
+        }
+
+    def setup_cache(
+        self,
+        prompt_tokens: torch.Tensor,
+        prompt_mels: torch.Tensor,
+        speaker_embedding: torch.Tensor,
+        *,
+        n_timesteps: int,
+    ) -> dict[str, torch.Tensor]:
+        self.autocast_states.append(
+            (
+                torch.is_autocast_enabled("cpu"),
+                torch.get_autocast_dtype("cpu"),
+            )
+        )
+        self.linear(speaker_embedding)
+        return self.empty_cache()
+
+    def inference_chunks(
+        self,
+        *,
+        token_ids: list[torch.Tensor],
+        speaker_embeddings: torch.Tensor,
+        caches: list[dict[str, torch.Tensor]],
+        is_last_chunk: list[bool],
+        n_timesteps: int,
+    ) -> list[tuple[torch.Tensor, dict[str, torch.Tensor]]]:
+        self.autocast_states.append(
+            (
+                torch.is_autocast_enabled("cpu"),
+                torch.get_autocast_dtype("cpu"),
+            )
+        )
+        self.linear(speaker_embeddings)
+        predicted_mel = torch.zeros(
+            len(token_ids), FAKE_MEL_BINS, STREAM_MEL_FRAMES, dtype=torch.float16
+        )
+        return [
+            (predicted_mel[index : index + 1], caches[index])
+            for index in range(len(token_ids))
+        ]
+
+
+class ZeroHiFTGenerator:
+    """Minimal HiFT boundary returning silence waveforms on CPU."""
+
+    def __call__(
+        self, mel: torch.Tensor, source_cache: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        rows = mel.shape[0]
+        return (
+            torch.zeros(rows, STREAM_WAVEFORM_SAMPLES, dtype=torch.float32),
+            torch.zeros(rows, 1, STREAM_WAVEFORM_SAMPLES, dtype=torch.float32),
+        )
+
+
+def test_streaming_vocoder_runs_float16_autocast_on_non_cuda_device() -> None:
+    speaker_prompt = fake_speaker_prompt(b"a")
+    flow = AutocastProbingFlow()
+    vocoder = Token2Wav.__new__(Token2Wav)
+    vocoder.device = torch.device("cpu")
+    vocoder.dtype = torch.float16
+    vocoder.n_timesteps = STREAM_FLOW_STEPS
+    vocoder.flow = flow
+    vocoder.hift = ZeroHiFTGenerator()
+    vocoder.mel_cache_len = STREAM_MEL_CACHE_FRAMES
+    vocoder.source_cache_len = STREAM_SOURCE_CACHE_SAMPLES
+    vocoder.speech_window = torch.ones(
+        2 * STREAM_SOURCE_CACHE_SAMPLES, dtype=torch.float32
+    )
+
+    caches = vocoder.open_stream(speaker_prompt)
+    batches = vocoder.stream_batch(
+        [
+            StreamChunk(
+                token_ids=STREAM_CODEC_TOKENS,
+                prompt=speaker_prompt,
+                caches=caches,
+                is_last_chunk=False,
+            )
+        ]
+    )
+
+    assert len(batches) == 1, "one stream chunk must return one decoded result"
+    assert len(batches[0][0]) > 0, "streaming chunk must emit non-empty PCM audio"
+    assert flow.autocast_states == [
+        (True, torch.float16),
+        (True, torch.float16),
+    ], "open_stream and stream_batch must enable CPU float16 autocast"
