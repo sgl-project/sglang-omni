@@ -373,48 +373,47 @@ jobs:
       - name: Install CPU test dependencies
         timeout-minutes: 10
         run: |
-          # note (0xtoward): rank Ubuntu mirrors with priority:N so apt uses the fastest healthy mirror without load-balancing onto degraded regional EC2 mirrors.
-          if [ -f /etc/apt/apt-mirrors.txt ]; then
-            default_mirror=$(awk 'NF {print $1; exit}' /etc/apt/apt-mirrors.txt)
-            best_mirror=""
-            best_speed=0
-            candidates=()
-            while IFS= read -r m; do
-              if [ -n "$m" ]; then
-                candidates+=("$m")
-              fi
-            done < <(
-              printf '%s\n' \
-                "$default_mirror" \
-                http://azure.archive.ubuntu.com/ubuntu/ \
-                http://archive.ubuntu.com/ubuntu/ \
-                | awk 'NF {sub(/\/+$/, ""); print $0 "/"}' \
-                | awk '!seen[$0]++'
-            )
-            for mirror in "${candidates[@]}"; do
-              speed=$(curl -4 -fsS --max-time 3 -o /dev/null -w '%{speed_download}' "${mirror}dists/noble/main/binary-amd64/Packages.xz" 2>/dev/null) || speed=0
-              speed_int=${speed%%.*}
-              speed_int=${speed_int:-0}
-              echo "Ubuntu mirror probe: ${mirror} -> ${speed_int} B/s"
-              if [ "$speed_int" -gt "$best_speed" ]; then
-                best_speed=$speed_int
-                best_mirror=$mirror
-              fi
-              if [ "$speed_int" -ge 5000000 ]; then
-                break
-              fi
-            done
-            if [ -n "$best_mirror" ]; then
-              printf '%s\n' "$best_mirror" "${candidates[@]}" \
-                | awk 'NF && !seen[$0]++ {printf "%s\tpriority:%d\n", $0, ++n}' \
-                | sudo tee /etc/apt/apt-mirrors.txt >/dev/null
-              echo "Using Ubuntu apt mirror: ${best_mirror} (${best_speed} B/s)"
-            fi
+          # note (0xtoward): regional Ubuntu mirrors can serve indexes fast while throttling package archives to 40-130 KB/s without tripping apt idle timeouts (actions/runner-images#14823, #15142), so prefer us.archive and bound download-only fetches per mirror before installing offline.
+          apt_sources_dir=$(mktemp -d)
+          trap 'rm -rf "$apt_sources_dir"' EXIT
+          apt_options=(
+            -o Acquire::ForceIPv4=true
+            -o Acquire::Retries=1
+            -o Acquire::http::Timeout=15
+            -o Acquire::https::Timeout=15
+            -o APT::Update::Error-Mode=any
+            -o DPkg::Lock::Timeout=30
+          )
+          if [ -f /etc/apt/sources.list.d/ubuntu.sources ]; then
+            sed 's|^URIs:.*|URIs: mirror+file:/etc/apt/apt-mirrors.txt|' /etc/apt/sources.list.d/ubuntu.sources > "$apt_sources_dir/ubuntu.sources"
+            apt_options+=(-o Dir::Etc::sourcelist=/dev/null -o "Dir::Etc::sourceparts=$apt_sources_dir")
+          else
+            :
           fi
-          sudo apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=3 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq
-          sudo DEBIAN_FRONTEND=noninteractive apt-get \
-            -o Acquire::ForceIPv4=true -o Acquire::Retries=3 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 \
-            install -y --no-install-recommends ffmpeg sox
+          downloaded=0
+          for mirror_spec in \
+            "55 http://us.archive.ubuntu.com/ubuntu/ http://archive.ubuntu.com/ubuntu/" \
+            "70 http://archive.ubuntu.com/ubuntu/" \
+            "70 https://mirrors.edge.kernel.org/ubuntu/ http://archive.ubuntu.com/ubuntu/"; do
+            read -r -a mirror_fields <<< "$mirror_spec"
+            timeout_seconds="${mirror_fields[0]}"
+            mirror_urls=("${mirror_fields[@]:1}")
+            printf '%s\n' "${mirror_urls[@]}" \
+              | awk '{printf "%s\tpriority:%d\n", $0, NR}' \
+              | sudo tee /etc/apt/apt-mirrors.txt >/dev/null
+            echo "Fetching Ubuntu apt packages with ${timeout_seconds}s timeout: ${mirror_urls[*]}"
+            if sudo timeout -k 10 "$timeout_seconds" apt-get -q "${apt_options[@]}" update \
+              && sudo timeout -k 10 "$timeout_seconds" apt-get -y -q -d --no-install-recommends "${apt_options[@]}" install ffmpeg sox; then
+              downloaded=1
+              break
+            else
+              echo "Ubuntu apt fetch failed or timed out after ${timeout_seconds}s on: ${mirror_urls[*]}"
+            fi
+          done
+          [ "$downloaded" -eq 1 ]
+          sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 apt-get \
+            -y -q --no-install-recommends --no-download "${apt_options[@]}" \
+            install ffmpeg sox
           uv venv --python 3.12
           python3 -c 'import tomllib; print("\n".join(tomllib.load(open("pyproject.toml", "rb"))["tool"]["uv"]["override-dependencies"]))' > "$RUNNER_TEMP/omni-overrides.txt"
           uv pip install --overrides "$RUNNER_TEMP/omni-overrides.txt" --find-links https://abetlen.github.io/llama-cpp-python/whl/cpu/llama-cpp-python/ \
