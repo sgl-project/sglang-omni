@@ -8,11 +8,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/models"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/omni"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/omni/omnitest"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/resident"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
 // fakeProcMemory makes procMemory read mem (by pid; a pid not there
@@ -99,10 +99,10 @@ func TestModelsMemory(t *testing.T) {
 	}
 	frames(tt)
 	englishRows := tt.Texts()
-	i18n.SetLocale("zh-Hans")
+	a.updateSettings(func(s *settings.Settings) { s.General.Language = "zh-Hans" })
 	frames(tt)
 	chineseRows := tt.Texts()
-	i18n.SetLocale("en")
+	a.updateSettings(func(s *settings.Settings) { s.General.Language = "en" })
 	frames(tt)
 
 	pm.set(pid, 1536<<20)
@@ -125,7 +125,7 @@ func TestModelsMemory(t *testing.T) {
 	if got := tt.Texts(); a.modelMem[models.ASRFast] != 1<<30 || !slices.Equal(got, englishRows) {
 		t.Errorf("second measurement: %v, before %q, after %q", a.modelMem, englishRows, got)
 	}
-	i18n.SetLocale("zh-Hans")
+	a.updateSettings(func(s *settings.Settings) { s.General.Language = "zh-Hans" })
 	frames(tt)
 	if got := tt.Texts(); !slices.Equal(got, chineseRows) {
 		t.Errorf("memory changed the Chinese simplified rows: before %q, after %q", chineseRows, got)

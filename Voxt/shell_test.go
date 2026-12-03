@@ -345,6 +345,15 @@ func TestProblemCards(t *testing.T) {
 	if !hasExact(tt, "No language model") || !has(tt, "Open Language models") {
 		t.Errorf("language model card: %+v", a.notices)
 	}
+	// The card follows the language.
+	a.updateSettings(func(s *settings.Settings) { s.General.Language = "zh-Hans" })
+	frames(tt)
+	zh := hasExact(tt, "没有语言模型")
+	a.updateSettings(func(s *settings.Settings) { s.General.Language = "en" })
+	frames(tt)
+	if !zh || !hasExact(tt, "No language model") {
+		t.Errorf("the card did not follow the language: zh %v, %q", zh, firstTexts(tt))
+	}
 	// The rail: a dot on Settings, which opens the cards.
 	a.setRail(true)
 	frames(tt)

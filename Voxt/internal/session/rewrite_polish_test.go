@@ -2,6 +2,7 @@ package session
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -125,4 +126,41 @@ func TestRewritePolishOnRetries(t *testing.T) {
 			t.Fatalf("end %s, card instruction %q", end.State, end.Raw)
 		}
 	})
+}
+
+// TestRewritePolishStates: the snapshot says while the instruction is
+// polished, with the words as heard, and whether the polish failed, so
+// the card can say both (wall 162).
+func TestRewritePolishStates(t *testing.T) {
+	for _, fail := range []bool{false, true} {
+		model := &fakeLLM{texts: []string{"Write a note about GLM.", `{"title":"GLM","content":"A note."}`}}
+		if fail {
+			model.texts, model.err, model.failOn = model.texts[1:], errors.New("down"), 1
+		}
+		h := newHarness(t, &fakeFile{text: "write a note about gom"}, model, func(c *Config, s *settings.Settings) {
+			c.Select = &fakeSelector{}
+			s.Features.Rewrite.PolishInstruction = true
+		})
+		id, err := h.m.Start(StartRequest{Kind: store.KindRewrite, Target: slack})
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.speak(id, 5)
+		end := h.rec.wait(t)
+		if end.State != Done || end.Polishing || end.PolishFailed != fail {
+			t.Fatalf("fail %t: end %s, polishing %t, polish failed %t", fail, end.State, end.Polishing, end.PolishFailed)
+		}
+		polishing := false
+		for _, s := range h.rec.all() {
+			if s.Polishing {
+				polishing = true
+				if s.Raw != "write a note about gom" {
+					t.Errorf("fail %t: while polishing the instruction is %q", fail, s.Raw)
+				}
+			}
+		}
+		if !polishing {
+			t.Errorf("fail %t: no snapshot said the instruction was being polished", fail)
+		}
+	}
 }

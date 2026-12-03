@@ -34,12 +34,14 @@ type sessionOverlayLocalUI struct {
 	lines         linesScroll
 	cardScroll    ui.ScrollState
 	cardScrollKey string
-	cardThumbs    []*ui.Bitmap
-	cardPreviews  []answerInputPreview
-	bubbleCopied  string
-	cardResizing  bool // a resize handle of the answer card is held
-	bubbleSeq     int
-	langScroll    ui.ScrollState
+	// cardThumbKey is the body and text that asked for a frame to place its thumb in.
+	cardThumbKey string
+	cardThumbs   []*ui.Bitmap
+	cardPreviews []answerInputPreview
+	bubbleCopied string
+	cardResizing bool // a resize handle of the answer card is held
+	bubbleSeq    int
+	langScroll   ui.ScrollState
 	// mdCard and mdBubble are how the card's and its bubbles' Markdown
 	// renders (overlay_card_markdown.go).
 	mdCard, mdBubble markdown.Options

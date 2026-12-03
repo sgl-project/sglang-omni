@@ -10,6 +10,7 @@ import (
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/compose"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/deliver"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/helpertest"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
@@ -351,6 +352,24 @@ func TestRewriteKeepsTheLiveTextWhileRecognising(t *testing.T) {
 	snap(a, session.Snapshot{ID: "r1", Kind: store.KindRewrite, State: session.Recognizing})
 	if got := a.boxVoiceLine(); got != i18n.T("Recognising…") {
 		t.Errorf("with nothing heard live the card shows %q", got)
+	}
+}
+
+// TestRewriteCardSaysThePolish: while Rewrite's spoken instruction goes
+// through Transcribe's clean-up, the card says so instead of
+// "Recognising…" (wall 162: the words as heard looked like no polish);
+// when the clean-up failed, the answer card says the instruction went as
+// heard.
+func TestRewriteCardSaysThePolish(t *testing.T) {
+	a, _, _ := newTestApp(t)
+	a.box = rewriteBox{open: true, shown: true, session: "r1"}
+	snap(a, session.Snapshot{ID: "r1", Kind: store.KindRewrite, State: session.Recognizing, Raw: "um make it polite", Polishing: true})
+	if got := a.boxVoiceLine(); got != i18n.T("Polishing the instruction…") {
+		t.Errorf("while the instruction is polished the card shows %q", got)
+	}
+	snap(a, session.Snapshot{ID: "r1", Kind: store.KindRewrite, State: session.Done, Card: true, Delivery: deliver.ReasonCard, Raw: "um make it polite", Result: "Dear team,", PolishFailed: true})
+	if !a.answer.open || a.answer.msg != i18n.T("The instruction could not be polished, so it was sent as heard.") {
+		t.Errorf("after a failed polish: answer open %v, message %q", a.answer.open, a.answer.msg)
 	}
 }
 
