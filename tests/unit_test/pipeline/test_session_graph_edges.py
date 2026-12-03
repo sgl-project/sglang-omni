@@ -861,22 +861,34 @@ async def test_batch_stops_at_an_ordered_control(tmp_path: Path) -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("limits", "should_batch_appends", "stall_reader"),
+    ("limits", "should_batch_appends", "stall_reader", "should_emit_data"),
     [
         pytest.param(
-            SessionLimits(max_output_chunks=2), True, False, id="receipt-count"
+            SessionLimits(max_output_chunks=2), True, False, False, id="receipt-count"
         ),
         pytest.param(
-            SessionLimits(max_output_bytes=256), True, False, id="receipt-bytes"
+            SessionLimits(max_output_bytes=256), True, False, False, id="receipt-bytes"
         ),
         pytest.param(
             SessionLimits(max_output_chunks=2, operation_timeout_s=1),
             True,
             True,
+            False,
             id="stalled-reader",
         ),
         pytest.param(
-            SessionLimits(max_output_chunks=2), False, True, id="batching-disabled"
+            SessionLimits(max_output_chunks=2),
+            False,
+            True,
+            False,
+            id="batching-disabled",
+        ),
+        pytest.param(
+            SessionLimits(max_output_chunks=1),
+            True,
+            True,
+            True,
+            id="first-receipt-full",
         ),
     ],
 )
@@ -885,11 +897,14 @@ async def test_receipts_respect_the_readers_output_budget(
     limits: SessionLimits,
     should_batch_appends: bool,
     stall_reader: bool,
+    should_emit_data: bool,
 ) -> None:
-    """Batched receipts can wait for room. Single receipts fail on overflow."""
+    """A batch used to wait for room even if its data filled the queue before its first receipt."""
+    input_count = 6
+    emit_every = input_count if should_emit_data else input_count + 1
     async with pipeline(tmp_path, names=["reader"]) as (coordinator, events, _):
         identity = await coordinator.open_route(
-            OmniRequest(None, {"emit_every": 99}),
+            OmniRequest(None, {"emit_every": emit_every}),
             stages=["reader"],
             limits=limits,
             session_id="reader",
@@ -899,24 +914,25 @@ async def test_receipts_respect_the_readers_output_budget(
         session = coordinator.get_session(identity)
         outputs = coordinator.session_outputs(identity)
         try:
-            for seq in range(6):
-                coordinator.enqueue_session_input(
-                    session,
-                    text_chunk("x", seq, turn=1),
-                    input_kind="inter_stage_chunk",
-                )
             async with asyncio.timeout(OUTPUT_TIMEOUT_S):
+                await coordinator.append_session(identity, text_chunk("x", 0, turn=1))
                 first = await anext(outputs)
                 assert (first.kind, first.input_seq) == ("input_done", 0)
+                for seq in range(1, input_count):
+                    coordinator.enqueue_session_input(
+                        session,
+                        text_chunk("x", seq, turn=1),
+                        input_kind="inter_stage_chunk",
+                    )
                 if stall_reader:
                     log = Log(events)
                     await wait_until(lambda: log.names("close") == ["reader"])
                     with pytest.raises(SessionOutputBudgetError):
                         await anext(outputs)
                 else:
-                    receipts = [await anext(outputs) for _ in range(5)]
+                    receipts = [await anext(outputs) for _ in range(1, input_count)]
                     assert [(out.kind, out.input_seq) for out in receipts] == [
-                        ("input_done", seq) for seq in range(1, 6)
+                        ("input_done", seq) for seq in range(1, input_count)
                     ]
         finally:
             await outputs.aclose()

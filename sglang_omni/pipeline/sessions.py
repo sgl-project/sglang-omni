@@ -650,7 +650,7 @@ class CoordinatorSessions:
         self, session: Session, inputs: Sequence[SessionOperationInput]
     ) -> None:
         loop = asyncio.get_running_loop()
-        for member in inputs:
+        for receipt_index, member in enumerate(inputs):
             receipt = replace(member.chunk, payload=None)
             deadline = loop.time() + session.limits.operation_timeout_s
             while not session.is_closing:
@@ -664,7 +664,7 @@ class CoordinatorSessions:
                     )
                 except SessionOutputBudgetError:
                     if (
-                        len(inputs) == 1
+                        receipt_index == 0
                         or not session.has_output_consumer
                         or not session.output_bytes
                     ):
