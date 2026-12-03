@@ -25,6 +25,7 @@ from sglang.srt.layers.rotary_embedding.mrope_rope_index import (
 )
 from tokenizers.normalizers import NFC
 
+import sglang_omni.models.qwen3_omni.bootstrap as qwen_bootstrap
 import sglang_omni.models.qwen3_omni.stages as qwen_stages
 from sglang_omni.cli.serve import (
     apply_tensor_parallel_engine_overrides,
@@ -75,6 +76,7 @@ from sglang_omni.preprocessing.audio import decode_audio_bytes
 from sglang_omni.preprocessing.resource_connector import MultiModalResourceConnector
 from sglang_omni.preprocessing.text import split_content_parts
 from sglang_omni.proto import OmniRequest, StagePayload
+from sglang_omni.scheduling.generation_batch_policy import CudaGraphBackend
 from sglang_omni.scheduling.message import IncomingMessage
 from sglang_omni.scheduling.sglang_backend.server_args_builder import (
     apply_encoder_mem_reserve,
@@ -309,6 +311,7 @@ def test_qwen_apply_thinker_result_preserves_empty_logprob_list() -> None:
         extra_model_outputs={},
         finish_reason=None,
         weight_version=None,
+        spec_tokens_details=None,
         output_token_logprobs=[],
     )
 
@@ -322,12 +325,15 @@ def test_qwen_apply_thinker_result_preserves_empty_logprob_list() -> None:
 
 def test_qwen_apply_thinker_result_omits_missing_optional_fields() -> None:
     state = Qwen3OmniPipelineState()
-    result = SimpleNamespace(output_ids=[8], extra_model_outputs={})
+    result = SimpleNamespace(
+        output_ids=[8], extra_model_outputs={}, spec_tokens_details=None
+    )
 
     thinker_out = apply_thinker_result(state, stage_name="thinker", result=result)
 
     assert "finish_reason" not in thinker_out
     assert "weight_version" not in thinker_out
+    assert "spec_tokens_details" not in thinker_out
     assert "output_token_logprobs" not in thinker_out
     assert state.thinker_out is thinker_out
     assert state.engine_outputs["thinker"] is thinker_out
@@ -1222,12 +1228,21 @@ def test_qwen_encoder_mem_reserve_routes_as_scheduler_group_value() -> None:
     assert make_stage(merged, "talker_ar").factory.encoder_mem_reserve is None
 
 
-@pytest.mark.parametrize("speech_enabled", [False, True])
-@pytest.mark.parametrize("execution_mode", ["request", "session"])
+@pytest.mark.parametrize(
+    ("speech_enabled", "execution_mode", "has_draft"),
+    [
+        (False, "request", False),
+        (True, "request", False),
+        (False, "session", False),
+        (True, "session", False),
+        (True, "session", True),
+    ],
+)
 def test_qwen_thinker_cuda_graph_capture_lifecycle(
     monkeypatch: pytest.MonkeyPatch,
     speech_enabled: bool,
     execution_mode: str,
+    has_draft: bool,
 ) -> None:
     from sglang.srt.arg_groups import model_override_base
     from sglang.srt.utils import hf_transformers_utils
@@ -1245,6 +1260,7 @@ def test_qwen_thinker_cuda_graph_capture_lifecycle(
     server_args = SimpleNamespace(
         enable_streaming_session=True,
         disable_cuda_graph=False,
+        speculative_algorithm=None,
         enable_return_hidden_states=False,
         return_hidden_states_mode=None,
         cuda_graph_config=SimpleNamespace(
@@ -1286,7 +1302,7 @@ def test_qwen_thinker_cuda_graph_capture_lifecycle(
         hf_config=SimpleNamespace(thinker_config=object()),
     )
     model_worker = SimpleNamespace(
-        speculative_worker=None,
+        speculative_worker=object() if has_draft else None,
         model_runner=FakeModelRunner(),
         model_config=model_config,
         # Real ModelWorker always carries this; init_sglang_cuda_graphs reads
@@ -1388,12 +1404,14 @@ def test_qwen_thinker_cuda_graph_capture_lifecycle(
         speech_enabled=speech_enabled,
         execution_mode=execution_mode,
         enable_async_decode=False,
+        prefill_drain_below_batch_size=3,
     )
 
     is_capturing = speech_enabled and execution_mode == "request"
     assert infrastructure_saw_graph_disabled == [False]
     assert infrastructure_kwargs[0]["enable_async_decode"] is False
     assert scheduler.enable_async_decode is False
+    assert scheduler.prefill_drain_below_batch_size == 3
     assert infrastructure_kwargs[0]["defer_cuda_graph_capture"] is is_capturing
     assert infrastructure_saw_return_hidden == [is_capturing]
     assert graph_init_workers == (
@@ -1411,6 +1429,7 @@ def test_qwen_thinker_cuda_graph_capture_lifecycle(
     assert make_adapters.call_args.kwargs["capture_prompt_hidden_states"] is (
         speech_enabled and execution_mode == "request"
     )
+    assert make_adapters.call_args.kwargs["is_speculative"] is has_draft
     make_stream_builder.assert_called_once_with(
         speech_enabled=speech_enabled,
         prompt_hidden_store=scheduler.model_runner.prompt_hidden_store,
@@ -1434,6 +1453,7 @@ def test_qwen_thinker_cuda_graph_capture_lifecycle(
         )
         assert scheduler.model_runner is session_runner.return_value
         assert scheduler.session_adapter is session_adapter.return_value
+        assert session_adapter.call_args.kwargs["is_speculative"] is has_draft
         assert session_adapter.return_value.outbox is scheduler.outbox
 
 
@@ -1455,6 +1475,7 @@ def test_qwen_thinker_enables_and_attests_breakable_prefill_graphs(
 
     server_args = SimpleNamespace(
         disable_cuda_graph=False,
+        speculative_algorithm=None,
         enable_return_hidden_states=False,
         return_hidden_states_mode=None,
         cuda_graph_config=SimpleNamespace(
@@ -1684,10 +1705,8 @@ def test_qwen_talker_enables_and_attests_breakable_prefill_graphs(
         execution_mode=execution_mode,
         operator_selected_prefill_backend=True,
         enable_partial_start=True,
-        enable_talker_start_topology=True,
     )
     assert scheduler.enable_partial_start is True
-    assert scheduler.enable_talker_start_topology is True
     if execution_mode == "request":
         assert getattr(scheduler, "session_adapter", None) is None
         assert scheduler.request_builder is ordinary_request_builder
@@ -2140,6 +2159,7 @@ def test_qwen_sglang_request_hashes_media_tokens_without_changing_mrope_ids(
             audio_token_id=audio_token_id,
         ),
         capture_prompt_hidden_states=False,
+        speaks=False,
     )
 
     pad_values = req_data.req.omni_model_inputs["pad_values"]
@@ -2196,6 +2216,7 @@ def test_qwen_sglang_request_records_mm_token_positions(
             audio_token_id=audio_token_id,
         ),
         capture_prompt_hidden_states=False,
+        speaks=False,
     )
 
     positions = (
@@ -3364,3 +3385,84 @@ def test_server_warmup_request_carries_an_image_and_a_second_of_audio(
     )
     assert (len(media.images), len(media.audios), len(media.videos)) == (1, 1, 0)
     assert len(audio) == sample_rate
+
+
+@pytest.mark.parametrize(
+    ("algorithm", "eagle_topk", "is_cuda", "penalty_owner", "masks_min_p"),
+    [
+        ("DFLASH", 1, True, "verify_logits", False),
+        ("EAGLE3", 1, True, "verify_logits", True),
+        ("EAGLE3", 4, True, None, True),
+        ("EAGLE3", 1, False, None, False),
+        ("DFLASH", 1, False, None, False),
+        (None, None, True, None, False),
+    ],
+    ids=[
+        "dflash",
+        "eagle3-chain",
+        "eagle3-tree",
+        "eagle3-off-cuda",
+        "dflash-off-cuda",
+        "no-draft",
+    ],
+)
+def test_a_linear_block_thinker_applies_repetition_penalty_in_verify_on_cuda(
+    monkeypatch: pytest.MonkeyPatch,
+    algorithm: str | None,
+    eagle_topk: int | None,
+    is_cuda: bool,
+    penalty_owner: str | None,
+    masks_min_p: bool,
+) -> None:
+    """DFlash and a topk-1 EAGLE3 chain verify one linear block per request; a wider EAGLE3 tree does not. EAGLE3 masks min_p on CUDA."""
+    server_args = SimpleNamespace(
+        disable_cuda_graph=True,
+        speculative_algorithm=algorithm,
+        speculative_eagle_topk=eagle_topk,
+    )
+    model_config = SimpleNamespace(
+        model_path="model", vocab_size=8, hf_config=SimpleNamespace(thinker_config=None)
+    )
+    worker = SimpleNamespace(speculative_worker=None)
+    monkeypatch.setattr(
+        "sglang.srt.arg_groups.model_override_base.resolved_view", lambda value: value
+    )
+    monkeypatch.setattr(
+        "sglang_omni.scheduling.generation_batch_policy.get_prefill_cuda_graph_backend",
+        lambda server_args: CudaGraphBackend.DISABLED,
+    )
+    monkeypatch.setattr(
+        "sglang_omni.scheduling.bootstrap.create_sglang_infrastructure",
+        Mock(return_value=(worker, None, None, None, model_config)),
+    )
+    monkeypatch.setattr("sglang.srt.utils.hf_transformers_utils.get_tokenizer", Mock())
+    monkeypatch.setattr(
+        "sglang_omni.models.qwen3_omni.thinker_model_runner.Qwen3OmniThinkerModelRunner",
+        lambda *args, **kwargs: SimpleNamespace(
+            speculative_repetition_penalty_owner=None,
+            speculative_verify_masks_min_p=False,
+            prompt_hidden_store=None,
+        ),
+    )
+    monkeypatch.setattr(
+        "sglang_omni.models.qwen3_omni.request_builders.make_thinker_scheduler_adapters",
+        Mock(return_value=(None, None)),
+    )
+    monkeypatch.setattr(
+        "sglang_omni.models.qwen3_omni.request_builders.make_thinker_stream_output_builder",
+        Mock(),
+    )
+    monkeypatch.setattr(
+        "sglang_omni.scheduling.omni_scheduler.OmniScheduler",
+        lambda **kwargs: SimpleNamespace(model_runner=kwargs["model_runner"]),
+    )
+    monkeypatch.setattr(
+        "sglang_omni.platforms.current_platform",
+        SimpleNamespace(is_cuda=lambda: is_cuda),
+    )
+
+    scheduler = qwen_bootstrap.create_thinker_scheduler(
+        server_args, enable_async_decode=False
+    )
+    assert scheduler.model_runner.speculative_repetition_penalty_owner == penalty_owner
+    assert scheduler.model_runner.speculative_verify_masks_min_p is masks_min_p

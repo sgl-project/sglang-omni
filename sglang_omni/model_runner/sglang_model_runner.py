@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import copy
 import dataclasses
 import functools
 import logging
@@ -22,10 +23,23 @@ from sglang.srt.layers.sampler import (
 from sglang.srt.mem_cache.kv_cache_configurator import KVCacheConfigurator
 from sglang.srt.mem_cache.memory_pool import KVCache, MHATokenToKVPool
 from sglang.srt.model_executor.cuda_graph_config import Backend as CudaGraphBackend
-from sglang.srt.model_executor.model_runner import ModelRunner
+from sglang.srt.model_executor.forward_batch_info import ForwardBatch, PPProxyTensors
+from sglang.srt.model_executor.forward_context import ForwardContext, forward_context
+from sglang.srt.model_executor.graph_memory_usage import (
+    replace_graph_memory_usage,
+    replace_graph_time_usage,
+)
+from sglang.srt.model_executor.model_runner import ModelRunner, ModelRunnerOutput
+from sglang.srt.model_executor.model_runner_components.attention_backend_setup import (
+    build_attention_backends,
+)
 from sglang.srt.model_executor.model_runner_components.layer_setup import (
     AttentionAndMoeLayers,
 )
+from sglang.srt.model_executor.runner.decode_cuda_graph_runner import (
+    DecodeCudaGraphRunner,
+)
+from sglang.srt.model_executor.runner.eager_runner import EagerRunner
 from sglang.srt.model_executor.runner.prefill_cuda_graph_runner import (
     PrefillCudaGraphRunner,
 )
@@ -33,6 +47,7 @@ from sglang.srt.platforms.interface import KVPoolKind
 from sglang.srt.runtime_context import get_exec, get_parallel, get_schedule
 from sglang.srt.sampling.sampling_batch_info import SamplingBatchInfo
 from sglang.srt.server_args import ServerArgs
+from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
 from torch import nn
 
 from sglang_omni.model_runner.prefill_inputs import get_omni_prefill_inputs
@@ -70,7 +85,80 @@ def install_prefill_runner_dispatch() -> None:
         _PREFILL_RUNNER_DISPATCH_DEFAULT = default_cls
 
 
-class FlashInferSeededSampler(Sampler):
+def drop_below_min_p(probs: torch.Tensor, min_ps: torch.Tensor) -> torch.Tensor:
+    """Zero each row's tokens below its min_p of the top probability, without renormalizing.
+
+    Top-p then sums the same higher-probability tokens, so top-k, top-p and min_p keep
+    the tokens they keep in either order.
+
+    Args:
+        probs: [rows, vocab].
+        min_ps: [rows]; 0 keeps every token.
+    """
+    floor = min_ps.view(-1, 1) * probs.amax(-1, keepdim=True)
+    return torch.where(probs >= floor, probs, 0.0)
+
+
+def draw_with_pytorch_backend(
+    probs: torch.Tensor,
+    sampling_info: SamplingBatchInfo,
+    positions: torch.Tensor,
+) -> tuple[torch.Tensor, _SamplingMaskCapture | None]:
+    """Draw and capture the mask as the PyTorch backend does, also for a seeded batch with min_p rows."""
+    capture_rows = sampling_info.sampling_mask_batch_indices
+    if sampling_info.sampling_seed is not None and sampling_info.need_min_p_sampling:
+        # note (wilsonzheng0327): the PyTorch backend asserts on min_p with a seed. Its
+        # min_p keeps the tokens at or above min_p of the top probability, and dropping
+        # the others first leaves the same tokens to its top-k and top-p cuts.
+        probs = drop_below_min_p(probs, sampling_info.min_ps)
+        need_min_p_sampling = False
+    else:
+        need_min_p_sampling = sampling_info.need_min_p_sampling
+    sample_result = top_k_top_p_min_p_sampling_from_probs_torch(
+        probs,
+        sampling_info.top_ks,
+        sampling_info.top_ps,
+        sampling_info.min_ps,
+        need_min_p_sampling,
+        sampling_info.sampling_seed,
+        positions,
+        return_filtered_probs=capture_rows is not None,
+    )
+    if capture_rows is None:
+        return sample_result, None
+    else:
+        pass
+    batch_next_token_ids, filtered_probs, token_ids, selected_weight = sample_result
+    return batch_next_token_ids, _SamplingMaskCapture(
+        weights=_select_sampling_mask_rows(filtered_probs, capture_rows),
+        token_ids=_select_sampling_mask_rows(token_ids, capture_rows),
+        selected_weight=_select_sampling_mask_rows(selected_weight, capture_rows),
+        batch_rows=capture_rows,
+    )
+
+
+class PyTorchSeededSampler(Sampler):
+    """The PyTorch backend's sampler, which also draws a seeded batch with min_p rows."""
+
+    def _sample_from_probs(  # noqa: leading-underscore
+        self,
+        probs: torch.Tensor,
+        sampling_info: SamplingBatchInfo,
+        positions: torch.Tensor,
+        simple_sampling_case: bool,
+    ) -> tuple[torch.Tensor, _SamplingMaskCapture | None]:
+        if (
+            sampling_info.sampling_seed is not None
+            and sampling_info.need_min_p_sampling
+        ):
+            return draw_with_pytorch_backend(probs, sampling_info, positions)
+        else:
+            return super()._sample_from_probs(  # noqa: leading-underscore
+                probs, sampling_info, positions, simple_sampling_case
+            )
+
+
+class FlashInferSeededSampler(PyTorchSeededSampler):
     def _sample_from_probs(  # noqa: leading-underscore
         self,
         probs: torch.Tensor,
@@ -90,34 +178,19 @@ class FlashInferSeededSampler(Sampler):
         # note (ratish): FlashInfer seeds a batch from its first row's seed and each
         # row's index, and with min_p it cuts top_p after renormalizing top_k, for every
         # row of the batch, so either batch takes the PyTorch backend's draw and mask.
-        capture_rows = sampling_info.sampling_mask_batch_indices
-        sample_result = top_k_top_p_min_p_sampling_from_probs_torch(
-            probs,
-            sampling_info.top_ks,
-            sampling_info.top_ps,
-            sampling_info.min_ps,
-            sampling_info.need_min_p_sampling,
-            sampling_info.sampling_seed,
-            positions,
-            return_filtered_probs=capture_rows is not None,
-        )
-        if capture_rows is None:
-            return sample_result, None
-        else:
-            pass
-        batch_next_token_ids, filtered_probs, token_ids, selected_weight = sample_result
-        return batch_next_token_ids, _SamplingMaskCapture(
-            weights=_select_sampling_mask_rows(filtered_probs, capture_rows),
-            token_ids=_select_sampling_mask_rows(token_ids, capture_rows),
-            selected_weight=_select_sampling_mask_rows(selected_weight, capture_rows),
-            batch_rows=capture_rows,
-        )
+        return draw_with_pytorch_backend(probs, sampling_info, positions)
 
 
 @functools.cache
 def register_flashinfer_seeded_sampler() -> None:
     """Make the FlashInfer backend build FlashInferSeededSampler, once per process."""
     register_sampler_backend("flashinfer", FlashInferSeededSampler)
+
+
+@functools.cache
+def register_pytorch_seeded_sampler() -> None:
+    """Make the PyTorch backend build PyTorchSeededSampler, once per process."""
+    register_sampler_backend("pytorch", PyTorchSeededSampler)
 
 
 def filter_weights_by_prefix(
@@ -377,8 +450,114 @@ class OmniKVCacheConfigurator(KVCacheConfigurator):
         return available_bytes
 
 
+class CFGCudaGraphRunner(DecodeCudaGraphRunner):
+    """Replay DLLM blocks once CFG padding is entirely in the cached prefix."""
+
+    def can_run_graph(self, forward_batch: ForwardBatch) -> bool:
+        if any(request.is_dllm_prefill() for request in forward_batch.reqs):
+            return False
+        elif any(
+            padding_length > prefix_length
+            for padding_length, prefix_length in zip(
+                forward_batch.dllm_left_pad_lens_cpu,
+                forward_batch.extend_prefix_lens_cpu,
+                strict=True,
+            )
+        ):
+            return False
+        else:
+            pass
+        return super().can_run_graph(forward_batch)
+
+    def load_batch(
+        self,
+        forward_batch: ForwardBatch,
+        pp_proxy_tensors: PPProxyTensors | None = None,
+    ) -> None:
+        backend = self.model_runner.attn_backend
+        # note (Anmuliar): The padded replay view omits model-specific CPU metadata.
+        backend.cfg_replay_batch = forward_batch
+        try:
+            super().load_batch(forward_batch, pp_proxy_tensors)
+        finally:
+            backend.cfg_replay_batch = None
+
+
 class SGLModelRunner(ModelRunner):
     """Thin wrapper to bootstrap SGLang ModelRunner from backend args."""
+
+    plain_decode_runner: SGLModelRunner | None = None
+
+    def init_plain_decode_graphs(self) -> None:
+        """Capture ordinary decode with shared weights and separate attention state."""
+        if self.plain_decode_runner is not None:
+            return
+        else:
+            plain_decode_runner = copy.copy(self)
+            plain_decode_runner.spec_algorithm = SpeculativeAlgorithm.NONE
+            plain_decode_runner.plain_decode_runner = None
+            attention_backends = build_attention_backends(
+                model_runner=plain_decode_runner
+            )
+            plain_decode_runner.attn_backend = attention_backends.attn_backend
+            plain_decode_runner.decode_attn_backend = (
+                attention_backends.decode_attn_backend
+            )
+            plain_decode_runner.decode_attn_backend_group = (
+                attention_backends.decode_attn_backend_group
+            )
+            plain_decode_runner.kv_index_translator.bind_and_verify_backends(
+                [
+                    plain_decode_runner.attn_backend,
+                    plain_decode_runner.decode_attn_backend,
+                ]
+            )
+            plain_decode_runner.eager_runner = EagerRunner(
+                plain_decode_runner, run_warmup=False
+            )
+            plain_decode_runner.init_decode_cuda_graph()
+            self.plain_decode_runner = plain_decode_runner
+            self.graph_memory_usage = replace_graph_memory_usage(
+                self.graph_memory_usage,
+                {"decode": plain_decode_runner.graph_memory_usage["decode"]},
+                phases=("decode",),
+            )
+            self.graph_time_usage = replace_graph_time_usage(
+                self.graph_time_usage,
+                {"decode": plain_decode_runner.graph_time_usage["decode"]},
+                phases=("decode",),
+            )
+
+    def _forward_raw(  # noqa: leading-underscore  # native forward interface
+        self,
+        forward_batch: ForwardBatch,
+        pp_proxy_tensors: PPProxyTensors | None,
+        reinit_attn_backend: bool = False,
+        split_forward_count: int = 1,
+    ) -> ModelRunnerOutput:
+        if (
+            self.plain_decode_runner is not None
+            and forward_batch.forward_mode.is_decode()
+            and forward_batch.spec_algorithm.is_none()
+        ):
+            forward_batch.attn_backend = self.plain_decode_runner.attn_backend
+            with forward_context(
+                ForwardContext(attn_backend=self.plain_decode_runner.attn_backend),
+                forward_batch=forward_batch,
+            ):
+                return self.plain_decode_runner._forward_raw(  # noqa: leading-underscore  # native forward interface
+                    forward_batch,
+                    pp_proxy_tensors,
+                    reinit_attn_backend,
+                    split_forward_count,
+                )
+        else:
+            return super()._forward_raw(  # noqa: leading-underscore  # native forward interface
+                forward_batch,
+                pp_proxy_tensors,
+                reinit_attn_backend,
+                split_forward_count,
+            )
 
     def __init__(
         self,
@@ -402,6 +581,7 @@ class SGLModelRunner(ModelRunner):
         self.prefill_graph_runner_class: type[PrefillCudaGraphRunner] | None = None
         self.register_omni_model()
         register_flashinfer_seeded_sampler()
+        register_pytorch_seeded_sampler()
 
         super().__init__(
             model_config=model_config,
@@ -564,6 +744,16 @@ class SGLModelRunner(ModelRunner):
         # driver so KV-pool profiling and later replicas see the freed memory.
         torch.cuda.empty_cache()
 
+    def _decode_cuda_graph_runner_cls(  # noqa: leading-underscore - SGLang hook
+        self,
+    ) -> type[DecodeCudaGraphRunner]:
+        if self.server_args.dllm_algorithm == "LowConfidenceCFG":
+            return CFGCudaGraphRunner
+        else:
+            return (
+                super()._decode_cuda_graph_runner_cls()
+            )  # noqa: leading-underscore - SGLang hook
+
     def init_cuda_graphs(self, capture_decode_cuda_graph: bool = True):
         """Re-verify shared weights and finish post-capture KV sizing.
 
@@ -688,7 +878,7 @@ class SGLModelRunner(ModelRunner):
     def weight_update_blocked_reason(self) -> str | None:
         ws = self.weight_share_config
         if ws is None:
-            return None
+            return getattr(self.model, "weight_update_blocked_reason", None)
         else:
             pass
         return (
@@ -763,6 +953,7 @@ class SGLModelRunner(ModelRunner):
             "HiggsMultimodalQwen3ForConditionalGeneration": "sglang_omni.models.higgs_tts.model:HiggsTTSModel",
             "Qwen3TTSTalker": "sglang_omni.models.qwen3_tts.sglang_model:Qwen3TTSTalker",
             "MiniCPMOTalkerForCausalLM": "sglang_omni.models.minicpm_o.components.sglang_talker:MiniCPMOTalkerForCausalLM",
+            "MiniCPMOTalkerDSparkDraftModel": "sglang_omni.models.minicpm_o.talker_dspark:MiniCPMOTalkerDSparkDraftModel",
             "MingTTSSGLangModel": "sglang_omni.models.ming_tts.sglang_model:MingTTSSGLangModel",
             "MossTTSDelaySGLangModel": "sglang_omni.models.moss_tts.sglang_model:MossTTSDelaySGLangModel",
             "MossTTSLocalSGLangModel": "sglang_omni.models.moss_tts_local.sglang_model:MossTTSLocalSGLangModel",
@@ -771,12 +962,14 @@ class SGLModelRunner(ModelRunner):
             "Zonos2SGLangModel": "sglang_omni.models.zonos2.sglang_model:Zonos2SGLangModel",
             "LLaDA2MoeModelLM": "sglang_omni.models.llada2_uni.components.thinker:LLaDA2MoeModelLM",
             "WhisperForConditionalGeneration": "sglang_omni.models.whisper_asr.sglang_model:WhisperForConditionalGeneration",
+            "WhisperDraftForCausalLM": "sglang_omni.models.whisper_asr.speculative:WhisperDraftForCausalLM",
             "Qwen3ASRForConditionalGeneration": "sglang_omni.models.qwen3_asr.sglang_model:Qwen3ASRForConditionalGeneration",
             "FunAsrNanoForConditionalGeneration": "sglang_omni.models.fun_asr.sglang_model:FunAsrNanoForConditionalGeneration",
             "ArkasrForConditionalGeneration": "sglang_omni.models.arkasr.sglang_model:ArkasrForConditionalGeneration",
             "HYV3SpeechForCausalLM": "sglang_omni.models.hy_simulmt.sglang_model:HYV3SpeechForCausalLM",
             "NemotronTranscribeForConditionalGeneration": "sglang_omni.models.nemotron_transcribe.sglang_model:NemotronTranscribeForConditionalGeneration",
             "DotsTTSForConditionalGeneration": "sglang_omni.models.dots_tts.sglang_model:DotsTTSSGLangModel",
+            "YuE2ForCausalLM": "sglang_omni.models.yue2.sglang_model:Yue2ARForCausalLM",
             "FunCosyVoice3SGLangModel": "sglang_omni.models.fun_cosyvoice3.sglang_model:FunCosyVoice3SGLangModel",
             "FunCosyVoice3DSparkDraftModel": "sglang_omni.models.fun_cosyvoice3.dspark_draft:FunCosyVoice3DSparkDraftModel",
             "NemotronVoiceChatForCausalLM": "sglang_omni.models.nemotron_voicechat.thinker:NemotronVoiceChatForCausalLM",
@@ -785,6 +978,7 @@ class SGLModelRunner(ModelRunner):
             "MiniCPMO": "sglang_omni.models.minicpm_o.components.sglang_thinker:MiniCPMOThinkerForCausalLM",
             "LlamaForCausalLMEagle3": "sglang_omni.speculative.eagle3_draft:OmniLlamaForCausalLMEagle3",
             "ReducedVocabularyDFlashDraftModel": "sglang_omni.speculative.dflash_draft:ReducedVocabularyDFlashDraftModel",
+            "ReducedVocabularyDSparkDraftModel": "sglang_omni.speculative.dspark_draft:ReducedVocabularyDSparkDraftModel",
         }
         for arch, path in sglang_omni_models.items():
             module_path, _, attr = path.partition(":")
