@@ -4,25 +4,30 @@ import VoxtKit
 /// The app's three tabs: Voice, History and Settings.
 public struct RootView: View {
     @ObservedObject var model: AppModel
+    @State private var tab = 0
 
     public init(model: AppModel) {
         self.model = model
     }
 
     public var body: some View {
-        TabView {
+        TabView(selection: $tab) {
             NavigationStack { VoiceView(model: model, session: model.session) }
                 .tabItem { Label(L("Voice"), systemImage: "mic") }
+                .tag(0)
             NavigationStack { HistoryView(model: model) }
                 .tabItem { Label(L("History"), systemImage: "clock") }
+                .tag(1)
             NavigationStack { SettingsView(model: model) }
                 .tabItem { Label(L("Settings"), systemImage: "gearshape") }
+                .tag(2)
         }
         .safeAreaInset(edge: .top, spacing: 0) {
             if let dictation = model.dictation {
-                KeyboardBanner(host: dictation)
+                KeyboardBanner(host: dictation, language: model.settings.general.language)
             }
         }
+        .environment(\.locale, model.uiLocale)
         .task { await model.loadCatalogues() }
     }
 }

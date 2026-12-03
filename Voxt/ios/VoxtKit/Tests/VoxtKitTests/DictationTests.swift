@@ -527,6 +527,78 @@ final class FakeInput: TextInput {
         #expect(KeyboardView.choice(for: CGSize(width: -80, height: 0)) == .transcribe)
         #expect(KeyboardView.choice(for: CGSize(width: 30, height: 0)) == .transcribe)
         #expect(KeyboardView.choice(for: CGSize(width: 60, height: -90)) == .translate)
+        #expect(KeyboardView.choice(for: .zero, startingFrom: .translate) == .translate)
+        #expect(KeyboardView.choice(for: CGSize(width: -30, height: 0), startingFrom: .translate) == .translate)
+        #expect(KeyboardView.choice(for: CGSize(width: -60, height: 0), startingFrom: .translate) == .transcribe)
+    }
+
+    @Test func selectingAModeAppliesToNextAndCurrentRecording() {
+        let s = Setup(state: Self.alive(.ready))
+        s.model.select(.translate)
+        #expect(s.model.preferredChoice == .translate && s.model.choice == .translate)
+        s.model.press()
+        #expect(s.model.stage == .choosing && s.model.choice == .translate)
+        s.model.select(.transcribe) // does not override while finger is choosing
+        #expect(s.model.preferredChoice == .transcribe && s.model.choice == .translate)
+        s.model.release()
+        #expect(s.model.stage == .listening && s.model.choice == .translate)
+        s.model.select(.transcribe) // switches active listening mode
+        #expect(s.model.choice == .transcribe)
+        s.model.finish()
+        #expect(!s.model.isRecording && s.channel!.command() == DictationCommand(id: 2, action: .stop, feature: .transcribe))
+        s.model.finish() // idle: nothing
+        #expect(s.channel!.command()?.id == 2)
+    }
+
+    @Test func cancellingWhileAwaitingStopDropsItImmediately() {
+        let s = Setup(state: Self.alive(.ready))
+        s.record(.translate)
+        s.handled(.recording)
+        s.model.finish()
+        #expect(s.model.status == .processing(translating: true))
+        // App has not flipped to processing yet; cancelProcessing cancels anyway.
+        s.model.cancelProcessing()
+        #expect(s.channel!.command()?.action == .cancel && s.model.status == .ready && !s.model.isRecording)
+    }
+
+    @Test func cancelProcessingNeverStartsARecordingIfAlreadyDoneOrExpired() {
+        let s = Setup(state: Self.alive(.processing, feature: .transcribe))
+        s.model.cancelProcessing()
+        #expect(s.channel!.command() == DictationCommand(id: 1, action: .cancel) && !s.model.isRecording)
+        // App finished right before the user tapped Cancel: refresh, never send .start.
+        try! s.channel!.publish(Self.alive(.done, resultID: 1, result: "Done."))
+        s.model.cancelProcessing()
+        #expect(s.channel!.command()?.id == 1 && !s.model.isRecording && s.model.stage == nil)
+        #expect(s.input.typed == ["Done."] && s.model.status == .ready)
+        // Heartbeat expired: refresh to .off, never open the app.
+        try! s.channel!.publish(DictationState(phase: .ready, aliveUntil: Date().addingTimeInterval(-1)))
+        s.model.cancelProcessing()
+        #expect(s.model.status == .off && s.opened.urls.isEmpty)
+    }
+
+    @Test func activateAppOpensOnlyWhenSessionIsOffline() {
+        let noAccess = Setup(channel: nil)
+        noAccess.model.activateApp()
+        #expect(noAccess.model.status == .needsFullAccess && noAccess.opened.urls.isEmpty)
+
+        let offline = Setup()
+        offline.model.activateApp()
+        #expect(offline.opened.urls == [DictationChannel.startURL] && !offline.model.isRecording)
+
+        // If the app became alive just before the tap, refresh without starting a recording.
+        try! offline.channel!.publish(Self.alive(.ready))
+        offline.model.activateApp()
+        #expect(offline.opened.urls.count == 1 && offline.model.status == .ready && !offline.model.isRecording)
+    }
+
+    @Test func keyboardFollowsAppLanguageThroughChannel() throws {
+        let channel = testChannel()
+        try channel.setLanguage("zh-Hans")
+        let s = Setup(channel: channel)
+        #expect(s.model.status == .off && s.model.language == "zh-Hans")
+        try channel.setLanguage("en")
+        s.model.refresh()
+        #expect(s.model.language == "en")
     }
 
     @Test func anAnswerFinishedOffScreenIsNotTypedOnReturn() {

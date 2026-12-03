@@ -1,4 +1,5 @@
 import Foundation
+import VoxtBridge
 import VoxtKit
 #if os(iOS)
 import UIKit
@@ -6,21 +7,40 @@ import UIKit
 import AppKit
 #endif
 
+/// Thread-safe holder for the active in-app UI language tag ("", "en", "zh-Hans").
+enum UILanguage {
+    private static let lock = NSLock()
+    private static var value = ""
+
+    static var current: String {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return value
+        }
+        set {
+            lock.lock()
+            value = newValue
+            lock.unlock()
+        }
+    }
+}
+
 /// A user-visible string: the literal English message is the key, its
 /// Simplified Chinese in Resources/zh-Hans.lproj (as internal/i18n's T on
 /// macOS). LocalizationTests checks that every L literal has both.
 func L(_ key: String) -> String {
-    Bundle.module.localizedString(forKey: key, value: key, table: nil)
+    AppLocalization.string(key, in: Bundle.module, language: UILanguage.current)
 }
 
 /// L with format arguments ("%@", "%d").
 func L(_ key: String, _ args: CVarArg...) -> String {
-    String(format: L(key), locale: Locale.current, arguments: args)
+    String(format: L(key), locale: AppLocalization.locale(for: UILanguage.current), arguments: args)
 }
 
 /// Whether the app shows Chinese (the language names follow it).
 var showsChinese: Bool {
-    Bundle.module.preferredLocalizations.first?.hasPrefix("zh") == true
+    AppLocalization.isChinese(UILanguage.current)
 }
 
 extension Feature {

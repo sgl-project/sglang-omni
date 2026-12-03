@@ -92,6 +92,8 @@ import Testing
         try keys.setKey("", for: "llm.openai")
         #expect(keys.key("llm.openai") == nil)
         #expect(KeyAccount.speech == "asr.remote")
+        #expect(KeyAccount.speech("openai") == "asr.remote")
+        #expect(KeyAccount.speech("aliyun") == "asr.aliyun")
     }
 
     @Test func recognizerLocales() {
@@ -111,8 +113,22 @@ import Testing
 
     @Test func remoteEngineSendsTheWAVThroughTheCore() async throws {
         let core = FakeCore()
-        let engine = RemoteSpeechEngine(core: core, endpoint: "", model: "", key: "k", scratch: scratchDirectory())
-        let text = try await engine.transcribe(SpeechInput(recording: Recording(samples: [0, 0]), language: "en", terms: []))
+        let keys = MemoryKeyStore([KeyAccount.speech("aliyun"): "sk-aliyun"])
+        var settings = AppSettings()
+        settings.speech.engine = .remote
+        settings.speech.preset = "aliyun"
+        settings.speech.endpoint = "https://dashscope-intl.aliyuncs.com"
+        settings.speech.model = "qwen3-asr-flash-realtime"
+        settings.speech.appID = "app-1"
+        let provider = settings.speech.provider(keys: keys)
+        #expect(provider == SpeechProvider(preset: "aliyun", endpoint: "https://dashscope-intl.aliyuncs.com",
+                                           model: "qwen3-asr-flash-realtime", key: "sk-aliyun", appID: "app-1"))
+        let engine = SessionEnvironment.speechEngine(core: core, scratch: scratchDirectory())(settings, keys)
+        let text = try await engine.transcribe(SpeechInput(recording: Recording(samples: [0, 0]), language: "zh", terms: []))
         #expect(text == "remote")
+        let req = try #require(core.speechRequests.last)
+        #expect(req.preset == "aliyun" && req.endpoint == "https://dashscope-intl.aliyuncs.com"
+                && req.model == "qwen3-asr-flash-realtime" && req.key == "sk-aliyun"
+                && req.appID == "app-1" && req.language == "zh")
     }
 }

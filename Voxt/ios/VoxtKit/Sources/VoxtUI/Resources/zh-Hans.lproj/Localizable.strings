@@ -38,6 +38,7 @@
 "Translate" = "翻译";
 "Rewrite" = "改写";
 "Languages" = "语言";
+"App language" = "界面语言";
 "Main language" = "主要语言";
 "Other languages I speak" = "我说的其他语言";
 "Your speech is recognised on this iPhone unless you choose a remote speech model. Text goes only to the language model you set up; API keys stay in this iPhone's Keychain." = "除非你选择远程语音识别模型，语音都在这台 iPhone 上识别。文本只发送给你设置的语言模型；API 密钥保存在这台 iPhone 的钥匙串中。";
@@ -62,7 +63,7 @@
 "Uses Apple's speech recognition. With \"Only on this iPhone\" the audio never leaves the device; a language the iPhone cannot recognise offline then fails instead. Voxt's own speech models on the iPhone come in a later version." = "使用 Apple 的语音识别。打开“仅在这台 iPhone 上”后，音频不会离开设备；iPhone 无法离线识别的语言会直接失败。Voxt 自己的设备端语音识别模型将在后续版本提供。";
 "Address, default https://api.openai.com/v1" = "地址，默认 https://api.openai.com/v1";
 "Model, default gpt-4o-mini-transcribe" = "模型，默认 gpt-4o-mini-transcribe";
-"Any OpenAI-compatible transcription API. The recording goes only to this service." = "任何兼容 OpenAI 的转录 API。录音只发送给这个服务。";
+"App ID (optional)" = "应用 ID（可不填）";
 "Clean up speech" = "整理语音";
 "Lists and paragraphs" = "列表和分段";
 "The language model removes fillers and false starts and fixes punctuation, without changing what you said." = "语言模型会去掉口头禅和说错重来的部分并修正标点，不改变你说的内容。";

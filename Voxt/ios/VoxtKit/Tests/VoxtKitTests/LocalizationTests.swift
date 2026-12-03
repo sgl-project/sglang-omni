@@ -1,5 +1,8 @@
 import Foundation
 import Testing
+import VoxtBridge
+@testable import VoxtKeyboard
+@testable import VoxtUI
 
 /// The iOS counterpart of internal/i18n's TestKeyParity: every L literal
 /// in VoxtUI (K in VoxtKeyboard) has an English and a Simplified Chinese
@@ -80,5 +83,28 @@ import Testing
         for value in zh.values {
             #expect(!value.contains("语音模型"), "speech models are 语音识别模型: \(value)")
         }
+    }
+
+    @Test func appLocalizationMatchesAndResolvesLanguages() {
+        #expect(AppLocalization.match("") == nil)
+        #expect(AppLocalization.match("zh") == "zh-Hans")
+        #expect(AppLocalization.match("zh_CN") == "zh-Hans")
+        #expect(AppLocalization.match("zh-Hans-CN") == "zh-Hans")
+        #expect(AppLocalization.match("zh-SG") == "zh-Hans")
+        #expect(AppLocalization.match("zh-TW") == nil)
+        #expect(AppLocalization.match("en-US") == "en")
+        #expect(AppLocalization.match("fr") == nil)
+
+        #expect(AppLocalization.resolve("zh-Hans", preferred: ["en-US"]) == "zh-Hans")
+        #expect(AppLocalization.resolve("en", preferred: ["zh-Hans-CN"]) == "en")
+        #expect(AppLocalization.resolve("", preferred: ["ja-JP", "zh-Hans-CN"]) == "zh-Hans")
+        #expect(AppLocalization.resolve("", preferred: ["fr-FR"]) == "en")
+        #expect(AppLocalization.isChinese("zh-Hans", preferred: ["en-US"]))
+        #expect(!AppLocalization.isChinese("en", preferred: ["zh-Hans-CN"]))
+        #expect(AppLocalization.displayName("en") == "English")
+        #expect(AppLocalization.displayName("zh-Hans") == "简体中文")
+        #expect(AppLocalization.displayName("xx") == "xx")
+        #expect(KeyboardView.localized("Transcribe", language: "zh-Hans") == "转录")
+        #expect(KeyboardView.localized("Transcribe", language: "en") == "Transcribe")
     }
 }

@@ -12,7 +12,7 @@ The features' logic is the macOS app's Go code, not a port of it. `voxtcore/` ca
 | Language models | `internal/llm` | the presets (OpenAI, Anthropic, Gemini, DeepSeek, Ollama, ... and any OpenAI-compatible server), retries and timeouts, the connection test, thinking stripped from answers |
 | Answers | `internal/compose` | `CleanOutput`, `CleanRewrite`, `ParseAnswer`: Translate asks again strictly when the answer looks untranslated; Rewrite from scratch answers with a title |
 | Snippets | `internal/snippet` | a trigger alone gives its text as saved; triggers inside speech are marked for the model and restored after it |
-| Remote speech | `internal/asr/openai` | any OpenAI-compatible `/v1/audio/transcriptions`, with the dictionary's terms as hints |
+| Remote speech | `internal/providers` (`internal/asr/*`) | OpenAI-compatible uploads and streaming providers (Aliyun Bailian Qwen3-ASR, Doubao, Zhipu GLM-ASR, StepFun, MiMo, Gemini), with dictionary terms as hints |
 | Languages | `internal/lang` | the language table with English and Chinese names |
 
 The steps follow `internal/session` (`run_transcribe.go`, `cleanup.go`, `write.go`, `snippets.go`); `voxtcore/process.go` names the function each one mirrors.
@@ -40,9 +40,9 @@ ios/
 The session (`VoxtKit/Session/VoiceSession.swift`) is the iOS counterpart of `internal/session`: idle → recording → recognising → composing → done or failed. The speech engines are behind `SpeechEngine`:
 
 - **On this iPhone**: Apple's speech recognition (`SFSpeechRecognizer`), with "Only on this iPhone" on by default, so the audio never leaves the device; a language the iPhone cannot recognise offline fails with a message instead of going to Apple.
-- **Remote speech service**: an OpenAI-compatible transcription API, through the Go core.
+- **Remote speech service**: built-in presets through the Go core (`OpenAI Transcribe`, `Aliyun Bailian ASR` including `qwen3-asr-flash-realtime`, `Doubao`, `Zhipu GLM-ASR`, `StepFun`, `Xiaomi MiMo`, `Google Gemini`), with connection testing.
 
-Keys stay in the Keychain (`llm.<preset>`, `asr.remote`, the macOS app's account names), readable after the first unlock and never synced off the device. Settings and history are JSON files in Application Support with file protection.
+Keys stay in the Keychain (`llm.<preset>`, `asr.remote` / `asr.<preset>`, the macOS app's account names), readable after the first unlock and never synced off the device. Settings and history are JSON files in Application Support with file protection.
 
 ## The Voxt keyboard
 
@@ -50,7 +50,7 @@ A keyboard extension cannot record, and has little memory, so the keyboard does 
 
 - **The app holds the microphone.** Opening Voxt turns the keyboard's session on (Settings → Voxt keyboard → Ready when Voxt opens): `DictationHost` (VoxtKit) keeps the microphone open in the background (the `audio` background mode; the microphone indicator shows) until the user turns it off or iOS ends the app. iOS lets an app in the background go on with audio it holds, not open it, which is why the app holds it between dictations; after a call or a route change it opens it again by itself.
 - **The keyboard asks, the app answers.** They share the App Group's container (`VoxtBridge`): the keyboard writes a command (start, stop with the feature, cancel), the app writes its state (ready, recording with the level, processing, done with the answer, failed with the app's message, and a heartbeat), and each posts a Darwin notification so that the other reads the file at once. The keyboard types each answer once, through its text field's proxy.
-- **Using it.** Press the button: recording starts at once. While the finger is down, sliding right chooses Translate; left, or not moving, Transcribe. Let go and speak; tap the button again to finish, or ✕ to cancel. Without a session (Voxt not opened since the phone started, or closed), the button opens Voxt, which turns one on.
+- **Using it.** Pick Transcribe or Translate in the top pill (or hold the button and slide right for Translate, left for Transcribe), tap to start speaking, and tap the live waveform pill or checkmark to finish (or ✕ to cancel). Without a session (Voxt not opened since the phone started, or closed), tap Open Voxt to turn one on.
 - **Setup.** Settings → General → Keyboard → Keyboards: add Voxt and allow Full Access, which the App Group needs. The keyboard reaches only the Voxt app.
 
 ## Build and run

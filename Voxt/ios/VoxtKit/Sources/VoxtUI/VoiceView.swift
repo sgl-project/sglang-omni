@@ -172,8 +172,10 @@ struct RecordButton: View {
 /// what was recognised.
 struct ResultCard: View {
     @ObservedObject var session: VoiceSession
+    @Environment(\.locale) private var locale
 
     var body: some View {
+        let _ = locale
         if session.state == .done, !session.result.isEmpty {
             VStack(alignment: .leading, spacing: 12) {
                 if !session.title.isEmpty {

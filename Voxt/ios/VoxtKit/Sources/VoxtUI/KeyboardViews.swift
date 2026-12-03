@@ -8,6 +8,7 @@ import UIKit
 /// microphone for the keyboard in every app.
 struct KeyboardBanner: View {
     @ObservedObject var host: DictationHost
+    var language = ""
 
     var body: some View {
         if host.active {

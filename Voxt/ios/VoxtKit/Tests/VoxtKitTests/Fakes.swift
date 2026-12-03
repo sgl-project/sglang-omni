@@ -98,8 +98,11 @@ final class FakeCore: CoreService, @unchecked Sendable {
     var hang = false
     private let lock = NSLock()
     private var received: [ProcessRequest] = []
+    private var receivedSpeech: [SpeechRequest] = []
     /// What process got; the session calls it off the main actor.
     var requests: [ProcessRequest] { lock.withLock { received } }
+    /// What transcribe got.
+    var speechRequests: [SpeechRequest] { lock.withLock { receivedSpeech } }
 
     func process(_ request: ProcessRequest) async throws -> ProcessResult {
         lock.withLock { received.append(request) }
@@ -116,11 +119,14 @@ final class FakeCore: CoreService, @unchecked Sendable {
     }
 
     func transcribe(_ request: SpeechRequest) async throws -> SpeechResult {
-        SpeechResult(text: "remote", latencyMillis: 1)
+        lock.withLock { receivedSpeech.append(request) }
+        return SpeechResult(text: "remote", latencyMillis: 1)
     }
 
     func testProvider(_ provider: CoreProvider) async throws -> TestResult { TestResult(latencyMillis: 1) }
+    func testSpeech(_ provider: SpeechProvider) async throws -> TestResult { TestResult(latencyMillis: 1) }
     func presets() async throws -> [Preset] { [] }
+    func speechPresets() async throws -> [SpeechPreset] { [] }
     func languages() async throws -> [Language] { [] }
 }
 

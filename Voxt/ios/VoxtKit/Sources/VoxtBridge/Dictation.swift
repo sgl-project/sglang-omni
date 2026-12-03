@@ -130,6 +130,11 @@ public final class DictationChannel: @unchecked Sendable {
 
     private var commandURL: URL { directory.appendingPathComponent("command.json") }
     private var stateURL: URL { directory.appendingPathComponent("state.json") }
+    private var languageURL: URL { directory.appendingPathComponent("language.json") }
+
+    private struct LanguagePreference: Codable {
+        var language: String
+    }
 
     func notificationName(_ signal: Signal) -> String { "\(name).dictation.\(signal.rawValue)" }
 
@@ -149,6 +154,18 @@ public final class DictationChannel: @unchecked Sendable {
 
     public func state() -> DictationState? {
         read(DictationState.self, from: stateURL)
+    }
+
+    /// Stores the app's UI language preference ("", "en", "zh-Hans") so the
+    /// keyboard extension follows it immediately, even when dictation is off.
+    public func setLanguage(_ tag: String) throws {
+        try write(LanguagePreference(language: tag), to: languageURL)
+        post(.state)
+    }
+
+    /// Reads the app's UI language preference, or "" when unset.
+    public func language() -> String {
+        read(LanguagePreference.self, from: languageURL)?.language ?? ""
     }
 
     /// Calls handler, on the main queue, whenever the other side posts

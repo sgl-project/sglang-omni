@@ -63,8 +63,9 @@ public struct SessionEnvironment: Sendable {
             case .onDevice:
                 return AppleSpeechEngine(requireOffline: settings.speech.requireOffline, scratch: scratch)
             case .remote:
-                return RemoteSpeechEngine(core: core, endpoint: settings.speech.endpoint, model: settings.speech.model,
-                                          key: keys.key(KeyAccount.speech), scratch: scratch)
+                return RemoteSpeechEngine(core: core, preset: settings.speech.preset, endpoint: settings.speech.endpoint,
+                                          model: settings.speech.model, key: keys.key(KeyAccount.speech(settings.speech.preset)),
+                                          appID: settings.speech.appID, scratch: scratch)
             }
         }
     }

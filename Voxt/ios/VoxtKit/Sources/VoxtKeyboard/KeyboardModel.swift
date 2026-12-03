@@ -13,10 +13,10 @@ public protocol TextInput: AnyObject {
 /// DictationHost) through the channel, shows the app's state and types
 /// each answer once.
 ///
-/// Pressing the button starts recording at once; while the finger is
-/// down it slides to choose the feature (left or where it was pressed
-/// transcribes, right translates). Recording goes on after the finger
-/// lifts, until a tap on the button finishes it. Without a live session
+/// Pressing the button starts recording at once for the selected mode
+/// (defaulting to transcribe); while the finger is down it can also slide
+/// left to transcribe or right to translate. Recording continues after the
+/// finger lifts until the user finishes or cancels. Without a live session
 /// in the app, a press opens the app, which turns one on.
 @MainActor
 public final class KeyboardModel: ObservableObject {
@@ -46,6 +46,10 @@ public final class KeyboardModel: ObservableObject {
     @Published public private(set) var stage: Stage?
     /// The feature the recording is for (the view sets it as the finger slides).
     @Published public var choice = DictationFeature.transcribe
+    /// The default feature selected in the mode pill before recording starts.
+    @Published public private(set) var preferredChoice = DictationFeature.transcribe
+    /// The UI language preference synced from the app ("", "en", "zh-Hans").
+    @Published public private(set) var language = ""
     /// The recent levels, oldest first, for the waveform.
     @Published public private(set) var levels: [Float] = []
     /// When the recording started, for its timer.
@@ -128,6 +132,12 @@ public final class KeyboardModel: ObservableObject {
             openApp(DictationChannel.startURL)
             return
         }
+        if awaitingStop != nil {
+            awaitingStop = nil
+            send(.cancel)
+            show(.ready)
+            return
+        }
         switch state.phase {
         case .processing:
             send(.cancel)
@@ -137,11 +147,20 @@ public final class KeyboardModel: ObservableObject {
             guard let id = send(.start) else { return }
             started = id
             stage = .choosing
-            choice = .transcribe
+            choice = preferredChoice
             note = ""
             levels = []
             startedAt = Date()
             show(.recording(0))
+        }
+    }
+
+    /// Selects the active feature from the mode switcher, applying immediately
+    /// when idle or while listening.
+    public func select(_ feature: DictationFeature) {
+        preferredChoice = feature
+        if stage != .choosing {
+            choice = feature
         }
     }
 
@@ -155,12 +174,54 @@ public final class KeyboardModel: ObservableObject {
         }
     }
 
-    /// Drops the recording.
+    /// Stops recording and has the app run the chosen feature.
+    public func finish() {
+        guard stage != nil else { return }
+        stage = nil
+        show(.processing(translating: choice == .translate))
+        awaitingStop = send(.stop, feature: choice)
+    }
+
+    /// Drops an active recording.
     public func cancel() {
         guard stage != nil else { return }
         stage = nil
         send(.cancel)
         show(.ready)
+    }
+
+    /// Cancels an in-flight stop or processing request without ever starting a
+    /// new recording or opening the app if processing already finished.
+    public func cancelProcessing() {
+        if awaitingStop != nil {
+            awaitingStop = nil
+            send(.cancel)
+            show(.ready)
+            return
+        }
+        guard let channel, let state = channel.state(), state.isAlive(at: Date()) else {
+            refresh()
+            return
+        }
+        if state.phase == .processing {
+            send(.cancel)
+        } else {
+            refresh()
+        }
+    }
+
+    /// Opens the Voxt app when no session is alive; otherwise refreshes state
+    /// without starting an orphaned recording.
+    public func activateApp() {
+        guard let channel else {
+            show(.needsFullAccess)
+            return
+        }
+        if let state = channel.state(), state.isAlive(at: Date()) {
+            refresh()
+            return
+        }
+        openApp(DictationChannel.startURL)
     }
 
     public func type(_ text: String) {
@@ -169,13 +230,6 @@ public final class KeyboardModel: ObservableObject {
 
     public func deleteBackward() {
         input.deleteBackward()
-    }
-
-    /// Stops recording and has the app run the chosen feature.
-    private func finish() {
-        stage = nil
-        show(.processing(translating: choice == .translate))
-        awaitingStop = send(.stop, feature: choice)
     }
 
     @discardableResult
@@ -205,6 +259,10 @@ public final class KeyboardModel: ObservableObject {
         guard let channel else {
             show(.needsFullAccess)
             return
+        }
+        let preferredLanguage = channel.language()
+        if language != preferredLanguage {
+            language = preferredLanguage
         }
         guard let state = channel.state() else {
             show(.off)

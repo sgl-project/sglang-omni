@@ -5,7 +5,7 @@ import VoxtBridge
 @testable import VoxtUI
 
 @MainActor
-@Suite struct AppModelTests {
+@Suite(.serialized) struct AppModelTests {
     func model(_ dir: URL, core: FakeCore = FakeCore(), keys: KeyStore = MemoryKeyStore(), saveDelay: Duration = .zero,
                recorder: FakeRecorder = FakeRecorder(), channel: DictationChannel? = nil) -> AppModel {
         AppModel(core: core, keys: keys, recorder: recorder, directory: dir, saveDelay: saveDelay, channel: channel,
@@ -85,6 +85,28 @@ import VoxtBridge
     @Test func languageNamesFallBackToTheCode() {
         let m = model(scratchDirectory())
         #expect(m.languageName("xx") == "xx")
+    }
+
+    @Test func appLanguagePersistsAndSyncsToKeyboard() async {
+        let previous = UILanguage.current
+        defer { UILanguage.current = previous }
+
+        let dir = scratchDirectory()
+        let channel = testChannel()
+        let m = model(dir, channel: channel)
+        await m.loadCatalogues()
+        m.settings.general.language = "zh-Hans"
+        #expect(UILanguage.current == "zh-Hans")
+        #expect(m.uiLocale.identifier == "zh-Hans")
+        #expect(channel.language() == "zh-Hans")
+        #expect(L("App language") == "界面语言")
+        await m.waitForSave()
+
+        let reloaded = model(dir, channel: channel)
+        #expect(reloaded.settings.general.language == "zh-Hans")
+        reloaded.settings.general.language = "en"
+        #expect(channel.language() == "en")
+        #expect(L("App language") == "App language")
     }
 }
 

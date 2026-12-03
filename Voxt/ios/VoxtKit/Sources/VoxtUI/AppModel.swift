@@ -9,12 +9,22 @@ import VoxtKit
 @MainActor
 public final class AppModel: ObservableObject {
     @Published public var settings: AppSettings {
+        willSet {
+            if newValue.general.language != settings.general.language {
+                UILanguage.current = newValue.general.language
+            }
+        }
         didSet {
             guard settings != oldValue else { return }
+            if settings.general.language != oldValue.general.language {
+                try? channel?.setLanguage(settings.general.language)
+                languages.sort { $0.displayName(chinese: showsChinese) < $1.displayName(chinese: showsChinese) }
+            }
             scheduleSave()
         }
     }
     @Published public private(set) var presets: [Preset] = []
+    @Published public private(set) var speechPresets: [SpeechPreset] = []
     @Published public private(set) var languages: [Language] = []
     @Published public private(set) var history: [HistoryEntry] = []
 
@@ -23,6 +33,7 @@ public final class AppModel: ObservableObject {
     public let dictation: DictationHost?
     let core: CoreService
     let keys: KeyStore
+    private let channel: DictationChannel?
     private let settingsStore: SettingsStore
     private let historyStore: HistoryStore
     private var pendingSave: Task<Void, Never>?
@@ -34,9 +45,12 @@ public final class AppModel: ObservableObject {
         self.saveDelay = saveDelay
         self.core = core
         self.keys = keys
+        self.channel = channel
         settingsStore = SettingsStore(directory: directory)
         historyStore = HistoryStore(directory: directory)
         let loaded = settingsStore.load()
+        UILanguage.current = loaded.general.language
+        try? channel?.setLanguage(loaded.general.language)
         settings = loaded
         let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("recordings")
         let env = SessionEnvironment(core: core, recorder: recorder, keys: keys, history: historyStore,
@@ -97,13 +111,17 @@ public final class AppModel: ObservableObject {
         await pendingSave?.value
     }
 
-    /// Loads what the core offers (presets, languages) once.
+    /// Loads what the core offers (presets, speech presets, languages) once.
     func loadCatalogues() async {
-        guard presets.isEmpty || languages.isEmpty else { return }
+        guard presets.isEmpty || speechPresets.isEmpty || languages.isEmpty else { return }
         async let presetList = try? core.presets()
+        async let speechPresetList = try? core.speechPresets()
         async let languageList = try? core.languages()
         if let list = await presetList {
             presets = list
+        }
+        if let list = await speechPresetList {
+            speechPresets = list
         }
         if let list = await languageList {
             languages = list.sorted { $0.displayName(chinese: showsChinese) < $1.displayName(chinese: showsChinese) }
@@ -123,6 +141,10 @@ public final class AppModel: ObservableObject {
     }
 
     var preset: Preset? { presets.first { $0.id == settings.languageModel.preset } }
+    var speechPreset: SpeechPreset? { speechPresets.first { $0.id == settings.speech.preset } }
+
+    /// Locale for SwiftUI's environment, matching settings.general.language.
+    var uiLocale: Locale { AppLocalization.locale(for: settings.general.language) }
 
     func languageName(_ code: String) -> String {
         languages.first { $0.code == code }?.displayName(chinese: showsChinese) ?? code

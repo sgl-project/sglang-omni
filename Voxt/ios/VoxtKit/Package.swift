@@ -32,7 +32,7 @@ let package = Package(
         ),
         .target(name: "VoxtBridge"),
         .target(name: "VoxtKit", dependencies: ["CVoxtCore", "VoxtBridge"]),
-        .target(name: "VoxtUI", dependencies: ["VoxtKit"], resources: [.process("Resources")]),
+        .target(name: "VoxtUI", dependencies: ["VoxtKit", "VoxtBridge"], resources: [.process("Resources")]),
         .target(name: "VoxtKeyboard", dependencies: ["VoxtBridge"], resources: [.process("Resources")]),
         .testTarget(name: "VoxtKitTests", dependencies: ["VoxtKit", "VoxtUI", "VoxtBridge", "VoxtKeyboard"]),
     ]

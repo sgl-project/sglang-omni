@@ -9,6 +9,9 @@ import Testing
         let presets = try await core.presets()
         #expect(presets.contains { $0.id == "openai" })
         #expect(!presets.contains { $0.id == "codex" })
+        let speechPresets = try await core.speechPresets()
+        #expect(speechPresets.contains { $0.id == "openai" })
+        #expect(speechPresets.first { $0.id == "aliyun" }?.models?.contains("qwen3-asr-flash-realtime") == true)
         let languages = try await core.languages()
         #expect(languages.first { $0.code == "zh" }?.chinese == "中文")
     }
