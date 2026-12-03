@@ -33,7 +33,11 @@ from sglang.srt.mem_cache.allocator.swa import (
 )
 from sglang.srt.mem_cache.allocator.token import TokenToKVPoolAllocator
 from sglang.srt.mem_cache.cache_init_params import CacheInitParams
-from sglang.srt.mem_cache.memory_pool import HybridReqToTokenPool, ReqToTokenPool
+from sglang.srt.mem_cache.memory_pool import (
+    HybridReqToTokenPool,
+    MHATokenToKVPool,
+    ReqToTokenPool,
+)
 from sglang.srt.mem_cache.unified_cache.components import ComponentType
 from sglang.srt.mem_cache.unified_radix_cache import UnifiedRadixCache
 from sglang.srt.runtime_context import get_context
@@ -77,7 +81,17 @@ def test_real_allocator_free_cannot_restore_a_concurrent_reservation(
 ):
     from sglang.srt.mem_cache.allocator.token import TokenToKVPoolAllocator
 
-    allocator = TokenToKVPoolAllocator(4, torch.float32, "cpu", None, False)
+    kv_pool = MHATokenToKVPool(
+        size=4,
+        page_size=1,
+        dtype=torch.float32,
+        head_num=1,
+        head_dim=8,
+        layer_num=1,
+        device="cpu",
+        enable_memory_saver=False,
+    )
+    allocator = TokenToKVPoolAllocator(4, torch.float32, "cpu", kv_pool, False)
     holder = SimpleNamespace(token_to_kv_pool_allocator=allocator)
     serialize_kv_allocator(allocator)
     assert type(holder.token_to_kv_pool_allocator) is TokenToKVPoolAllocator
@@ -829,7 +843,11 @@ def test_memory_pressure_fails_one_request_without_upstream_rebootstrap():
     scheduler.disaggregation_mode = DisaggregationMode.DECODE
     scheduler.new_token_ratio_tracker = SimpleNamespace(current=0.5)
     scheduler.enable_skip_finishing_decode = False
-    scheduler.tree_cache = SimpleNamespace(req_to_token_pool=SimpleNamespace())
+    scheduler.tree_cache = SimpleNamespace(
+        req_to_token_pool=SimpleNamespace(),
+        token_to_kv_pool_allocator=SimpleNamespace(state_slots=None),
+    )
+    bind_request_retirer(scheduler)
     scheduler.metrics_reporter = SimpleNamespace(enable_metrics=False)
     scheduler.server_args = SimpleNamespace()
     scheduler.abort = Mock()
@@ -839,7 +857,11 @@ def test_memory_pressure_fails_one_request_without_upstream_rebootstrap():
         filter_batch=lambda *, reqs_to_exclude: None,
         is_empty=lambda: False,
         check_decode_mem=lambda: False,
-        retract_decode=lambda: ([SimpleNamespace(rid="full")], 0.5, []),
+        retract_decode=lambda request_retirer: (
+            [SimpleNamespace(rid="full")],
+            0.5,
+            [],
+        ),
         prepare_for_decode=Mock(),
     )
     scheduler.update_running_batch(batch)
