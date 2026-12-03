@@ -87,8 +87,10 @@ class SessionGraphRunner(CoordinatorSessions):
                 pass
             self.release_hold(graph, output.turn)
         elif output.format == MESSAGES or event == TURN_STARTED:
-            if output.turn is not None and not self.is_interrupted(
-                graph, node_name, output_chunk(output)
+            if (
+                output.turn is not None
+                and output.turn not in graph.interrupted_output
+                and not self.is_interrupted(graph, node_name, output_chunk(output))
             ):
                 if (
                     graph.active_reply_turn is None
@@ -185,6 +187,15 @@ class SessionGraphRunner(CoordinatorSessions):
             )
         )
 
+    def is_presentation_interrupted(
+        self, graph: SessionGraphRuntime, name: str, output: OutputChunk
+    ) -> bool:
+        return (
+            output.turn is not None
+            and output.turn in graph.interrupted_output
+            and self.is_presentation_output(graph, name, output, output.turn)
+        )
+
     def filter_presentation_outputs(
         self, graph: SessionGraphRuntime, turn: int, *, retain: bool
     ) -> None:
@@ -276,7 +287,6 @@ class SessionGraphRunner(CoordinatorSessions):
             )
         else:
             pass
-        was_unscoped = False
         if control_type(event) == INTERRUPT and graph.graph.reply_owner is not None:
             owner = graph.graph.reply_owner
             if event.turn is None:
@@ -284,7 +294,6 @@ class SessionGraphRunner(CoordinatorSessions):
                     return
                 else:
                     event = replace(event, turn=graph.active_reply_turn)
-                    was_unscoped = True
             else:
                 pass
             if event.turn in graph.interrupted_turns.get(owner, set()):
@@ -294,12 +303,13 @@ class SessionGraphRunner(CoordinatorSessions):
         else:
             pass
         for target, edge in targets:
-            if was_unscoped and target == graph.graph.reply_owner:
-                await self.control_session(
-                    graph.nodes[target],
-                    event,
-                    should_preempt=edge.should_preempt or should_preempt,
-                    is_ordered=edge.source == GRAPH_INPUT,
+            if (
+                control_type(event) == INTERRUPT
+                and target == graph.graph.reply_owner
+                and edge.source == GRAPH_INPUT
+            ):
+                await self.deliver_control_edge(
+                    graph, target, edge, event, should_preempt=should_preempt
                 )
             else:
                 await self.control_edge(
@@ -843,14 +853,6 @@ class SessionGraphRunner(CoordinatorSessions):
                 continue
             else:
                 pass
-            if (
-                chunk.turn is not None
-                and chunk.turn in graph.interrupted_output
-                and self.is_presentation_output(graph, name, output, chunk.turn)
-            ):
-                continue
-            else:
-                pass
             is_published = self.is_client_output(graph, name, chunk)
             control_targets = graph.graph.control_targets(name, edge_event(chunk))
             pacer = graph.pacers.get(name)
@@ -922,7 +924,9 @@ class SessionGraphRunner(CoordinatorSessions):
                 continue
             else:
                 pass
-            if is_published and pacer is not None:
+            if is_published and self.is_presentation_interrupted(graph, name, output):
+                continue
+            elif is_published and pacer is not None:
                 size = self.reserve_graph_output(graph, name, output)
                 graph.output_bytes -= pacer.offer(output, size)
             elif is_published:
@@ -1020,11 +1024,7 @@ class SessionGraphRunner(CoordinatorSessions):
                     continue
                 else:
                     pass
-                if (
-                    output.turn is not None
-                    and output.turn in graph.interrupted_output
-                    and self.is_presentation_output(graph, name, output, output.turn)
-                ):
+                if self.is_presentation_interrupted(graph, name, output):
                     graph.output_bytes -= size
                     self.resolve_terminal_handoff(graph, name, output.turn, False)
                     continue
@@ -1191,11 +1191,7 @@ class SessionGraphRunner(CoordinatorSessions):
         try:
             while (item := await self.next_graph_output(graph)) is not None:
                 output, size, name = item
-                if (
-                    output.turn is not None
-                    and output.turn in graph.interrupted_output
-                    and self.is_presentation_output(graph, name, output, output.turn)
-                ):
+                if self.is_presentation_interrupted(graph, name, output):
                     graph.output_bytes -= size
                     self.resolve_terminal_handoff(graph, name, output.turn, False)
                     continue
