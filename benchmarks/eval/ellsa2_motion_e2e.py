@@ -121,9 +121,18 @@ class Record:
         if self.barge_in_s is not None:
             first, *later = list(self.audio)
             cut = [m[0] for m in self.motion if m[1] == first]
+            cut_end_ms = max((m[2] for m in self.motion if m[1] == first), default=0)
+            closing = [
+                m[0]
+                for m in self.motion
+                if m[1] is None and m[0] > self.barge_in_s and m[2] > cut_end_ms
+            ]
             barge_in = {
                 "interrupted_reply_last_motion_after_barge_in_s": (
                     round(max(cut) - self.barge_in_s, 3) if cut else None
+                ),
+                "closing_motion_after_barge_in_s": (
+                    round(min(closing) - self.barge_in_s, 3) if closing else None
                 ),
                 "later_replies_motion_blocks": [
                     replies[str(reply)]["motion_blocks"] for reply in later
@@ -156,6 +165,11 @@ class Record:
             checks["interrupted_reply_motion_stops_within_two_blocks"] = (
                 barge_in["interrupted_reply_last_motion_after_barge_in_s"] is not None
                 and barge_in["interrupted_reply_last_motion_after_barge_in_s"]
+                < 2 * BLOCK_MS / 1000 + 0.5
+            )
+            checks["closing_motion_without_a_turn_arrives_after_the_cut"] = (
+                barge_in["closing_motion_after_barge_in_s"] is not None
+                and barge_in["closing_motion_after_barge_in_s"]
                 < 2 * BLOCK_MS / 1000 + 0.5
             )
         else:
