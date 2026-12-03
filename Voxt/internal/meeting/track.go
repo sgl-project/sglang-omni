@@ -106,6 +106,9 @@ func (m *Manager) runTrack(ctx context.Context, src Source, audio session.Audio)
 				levels[src] = h[max(len(h)-session.Bars, 0):]
 				m.snap.Levels = levels
 				m.snap.Elapsed = m.timeline.Elapsed()
+				if src == SourceSystem {
+					m.noteSystemLevel(ev.Level)
+				}
 				if tr := m.tracks[src]; tr != nil && !tr.silero && tr.floor.heard(m.snap.Elapsed, ev.Level.RMS) {
 					m.heard = m.snap.Elapsed // no Silero on this track: its level over the room's floor
 				}

@@ -28,8 +28,17 @@ func (f *fake) cancelled(id string) bool {
 // of its own; one of each at a time.
 func (f *fake) startCapture(m proto.Message) {
 	system := m.Method == proto.MethodCaptureSystem
+	others := m.Method == proto.MethodCaptureOthers
 	var p proto.CaptureParams // capture.system's: the same without devices
-	if err := m.DecodeParams(&p); err != nil {
+	if others {
+		var o proto.OthersParams
+		if err := m.DecodeParams(&o); err != nil || len(o.Exclude) == 0 {
+			f.fail(m.ID, proto.CodeBadRequest, "capture.others needs an app to leave out")
+			return
+		}
+		p = proto.CaptureParams{LevelHz: o.LevelHz, MaxSeconds: o.MaxSeconds}
+		system = true
+	} else if err := m.DecodeParams(&p); err != nil {
 		f.fail(m.ID, proto.CodeBadRequest, "Bad params: %v", err)
 		return
 	}
@@ -67,7 +76,7 @@ func (f *fake) startCapture(m proto.Message) {
 			f.mu.Unlock()
 			close(done)
 		}()
-		f.capture(m.ID, p, system, stop)
+		f.capture(m.ID, p, system, others, stop)
 	}()
 }
 
@@ -116,7 +125,9 @@ func level(frame []byte) (rms, peak float64) {
 
 // capture records until capture.stop, job.cancel, maxSeconds or a fake
 // device's end.
-func (f *fake) capture(id string, p proto.CaptureParams, system bool, stop chan struct{}) {
+// others (capture.others) sends levels only, of the option others=PATH
+// (a recording, as pcm=) or of silence.
+func (f *fake) capture(id string, p proto.CaptureParams, system, others bool, stop chan struct{}) {
 	rate := p.SampleRate
 	if rate <= 0 {
 		rate = 16000
@@ -143,6 +154,9 @@ func (f *fake) capture(id string, p proto.CaptureParams, system bool, stop chan 
 		dev, recording = proto.CaptureDevice{ID: Speakers.UID, Channels: 1, SampleRate: 48000}, f.opts["system"]
 	}
 	src := &source{rate: rate}
+	if others {
+		recording, src.pcm = f.opts["others"], []byte{} // silence, not the tone
+	}
 	if path := recording; path != "" {
 		pcm, err := ReadPCM(path, rate)
 		if err != nil {
@@ -187,7 +201,9 @@ func (f *fake) capture(id string, p proto.CaptureParams, system bool, stop chan 
 		peak = math.Max(peak, pk)
 		seconds := float64(total+samples) / float64(rate)
 		f.notify(proto.MethodCaptureLevel, proto.LevelParams{Job: id, Seconds: seconds, RMS: rms, Peak: pk})
-		f.notify(proto.MethodCapturePCM, proto.PCMParams{Job: id, Seq: seq, Offset: total, Data: frame})
+		if !others {
+			f.notify(proto.MethodCapturePCM, proto.PCMParams{Job: id, Seq: seq, Offset: total, Data: frame})
+		}
 		if seq == 0 {
 			first = float64(time.Since(t0).Microseconds())/1000 + 1
 		}
@@ -217,6 +233,9 @@ func (f *fake) capture(id string, p proto.CaptureParams, system bool, stop chan 
 		if p.MaxSeconds > 0 && seconds >= p.MaxSeconds {
 			reason = proto.CaptureMaxSeconds
 		}
+	}
+	if others {
+		seq, total = 0, 0 // no capture.pcm went out
 	}
 	f.result(id, proto.CaptureResult{Device: dev.ID, Reason: reason, Frames: seq, Samples: total,
 		Seconds: float64(total) / float64(rate), Restarts: restarts, Peak: peak, FirstFrameMS: first, CPUSeconds: 0.001})

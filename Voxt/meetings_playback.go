@@ -46,12 +46,23 @@ func meetingSegment(c *ui.Context, row meetingSegmentViewState, highlight int, m
 	}
 	button.Children(func() {
 		ui.Text(c, row.TimeText).FontSize(px(t, fsCaption)).TextColor(colors.Text3).FontFeatures("tnum").Width(px(t, 40)).Shrink(0)
+		if row.Zone > 0 { // a video's line: a bar marks the block
+			ui.Box(c).Width(px(t, 2)).Radius(1).Background(colors.Line).Shrink(0).AlignSelf(ui.Stretch)
+		}
 		ui.Column(c).Grow(1).MinWidth(0).Gap(px(t, 2)).Children(func() {
 			speaker := ui.Text(c, row.Speaker).FontSize(px(t, fsCaption)).FontWeight(600).TextColor(colors.Text2)
 			if row.Me {
 				speaker.TextColor(colors.AccentInk)
 			}
-			ui.Text(c, row.Text)
+			text := ui.Text(c, row.Text)
+			switch {
+			case row.Ad:
+				speaker.TextColor(colors.Text3)
+				text.TextColor(colors.Text3)
+			case row.Zone > 0:
+				speaker.TextColor(colors.Text3)
+				text.TextColor(colors.Text2)
+			}
 			if row.Translation != "" {
 				// Apart from what was said: a bar, a label, then the text.
 				ui.Row(c).Gap(px(t, 8)).Margin(px(t, 2), 0, 0, 0).AlignItems(ui.Stretch).Children(func() {

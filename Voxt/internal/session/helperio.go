@@ -19,13 +19,19 @@ type Caller interface {
 type HelperAudio struct {
 	H      Caller
 	Method string // "": capture.start
+	// Exclude: capture.others' apps (Method proto.MethodCaptureOthers),
+	// whose sound its level leaves out.
+	Exclude []string
 }
 
 func (h HelperAudio) Record(ctx context.Context, id string, p proto.CaptureParams, fn func(AudioEvent)) (proto.CaptureResult, error) {
 	var out proto.CaptureResult
 	method, params := proto.MethodCaptureStart, any(p)
-	if h.Method == proto.MethodCaptureSystem {
+	switch h.Method {
+	case proto.MethodCaptureSystem:
 		method, params = h.Method, proto.SystemParams{SampleRate: p.SampleRate, FrameMS: p.FrameMS, LevelHz: p.LevelHz, MaxSeconds: p.MaxSeconds}
+	case proto.MethodCaptureOthers:
+		method, params = h.Method, proto.OthersParams{Exclude: h.Exclude, LevelHz: p.LevelHz, MaxSeconds: p.MaxSeconds}
 	}
 	raw, err := h.H.Call(ctx, id, method, params, func(m proto.Message) {
 		var ev AudioEvent

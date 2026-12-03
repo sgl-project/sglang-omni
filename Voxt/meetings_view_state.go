@@ -50,6 +50,21 @@ type meetingSegmentViewState struct {
 	Text        string `json:"text"`
 	Translation string `json:"translation"`
 	Source      string `json:"source"`
+	// Zone is the video zone the line is in (1-based; 0: none), Ad that the
+	// video's line was taken for an advertisement.
+	Zone int  `json:"zone,omitempty"`
+	Ad   bool `json:"ad,omitempty"`
+	// Block is the zone whose time the line falls in, whoever spoke: a
+	// remark made during the video stays inside the zone's block.
+	Block int `json:"block,omitempty"`
+}
+
+// meetingZoneViewState is a video zone: its lines show as one block.
+type meetingZoneViewState struct {
+	Number  int    `json:"number"`
+	Title   string `json:"title"` // "Video 05:12–12:40"
+	Lines   int    `json:"lines"`
+	StartMS int64  `json:"start_ms"`
 }
 
 type meetingPlaybackViewState struct {
@@ -81,6 +96,7 @@ type meetingDetailViewState struct {
 	Summary        meetingSummaryViewState   `json:"summary"`
 	Chat           []meetingChatViewState    `json:"chat"`
 	Segments       []meetingSegmentViewState `json:"segments"`
+	Zones          []meetingZoneViewState    `json:"zones,omitempty"`
 	Playback       meetingPlaybackViewState  `json:"playback"`
 }
 
@@ -206,8 +222,23 @@ func buildMeetingDetailViewState(translator *i18n.Translator, input meetingDetai
 	}
 	names := meetingViewSpeakerNameMap(stored.Speakers)
 	state.Segments = make([]meetingSegmentViewState, 0, len(input.Segments)+meetingLiveSegmentCap)
+	media := meeting.ParseMedia(stored.Media)
+	for _, z := range media.Zones {
+		state.Zones = append(state.Zones, meetingZoneViewState{Number: len(state.Zones) + 1, StartMS: z.StartMS,
+			Title: translator.T("Video %s–%s", meeting.FormatPlaybackTime(time.Duration(z.StartMS)*time.Millisecond),
+				meeting.FormatPlaybackTime(time.Duration(z.EndMS)*time.Millisecond))})
+	}
 	for _, segment := range input.Segments {
-		state.Segments = append(state.Segments, meetingSegmentViewStateFromStore(translator, segment, names))
+		row := meetingSegmentViewStateFromStore(translator, segment, names)
+		row.Block = media.Zone(store.SegmentSystem, segment.StartMS, segment.EndMS)
+		if row.Zone = media.Zone(segment.Source, segment.StartMS, segment.EndMS); row.Zone > 0 {
+			state.Zones[row.Zone-1].Lines++
+			row.Speaker, row.Me = translator.T("Video"), false
+			if row.Ad = media.Ad(segment.Source, segment.StartMS, segment.EndMS); row.Ad {
+				row.Speaker = translator.T("Ad")
+			}
+		}
+		state.Segments = append(state.Segments, row)
 	}
 	return state
 }

@@ -97,6 +97,8 @@ func (m *Manager) runFinalize(ctx context.Context, mt store.Meeting) {
 	m.notify(s)
 	if auto {
 		go m.correctAndSummarize(context.Background(), meetingID)
+	} else {
+		go m.writeZones(context.Background(), meetingID)
 	}
 }
 
@@ -130,9 +132,15 @@ func (m *Manager) finalizeProgress(id string) func(float64) {
 // correctAndSummarize corrects the transcript, then summarizes it; a
 // correction that fails leaves the summary to the recognised text.
 func (m *Manager) correctAndSummarize(ctx context.Context, id string) {
+	zoned := make(chan struct{})
+	go func() { // beside the correction: the summary reads both
+		defer close(zoned)
+		m.writeZones(ctx, id)
+	}()
 	if err := m.CorrectTranscript(ctx, id); err != nil {
 		m.warn("correct: " + err.Error())
 	}
+	<-zoned
 	m.dropCorrectOverlap()
 	if err := m.GenerateMeetingSummary(ctx, id); err != nil {
 		m.warn("summary: " + err.Error())

@@ -29,6 +29,7 @@ public enum Method {
     public static let captureStart = "capture.start"
     public static let captureStop = "capture.stop"
     public static let captureSystem = "capture.system"
+    public static let captureOthers = "capture.others"
     public static let hotkeyConfigure = "hotkey.configure"
     public static let hotkeyStatus = "hotkey.status"
     public static let hotkeyRecord = "hotkey.record"
@@ -70,7 +71,7 @@ public enum Method {
     /// Every request, in the order hello lists them.
     public static let requests = [
         hello, shutdown, jobCancel, permissionsStatus, permissionsRequest,
-        captureDevices, captureStart, captureStop, captureSystem, hotkeyConfigure, hotkeyStatus, hotkeyRecord, hotkeyCancelRecord,
+        captureDevices, captureStart, captureStop, captureSystem, captureOthers, hotkeyConfigure, hotkeyStatus, hotkeyRecord, hotkeyCancelRecord,
         appFrontmost, appList, appConfigure, appIcons, textFocus, textSelection, textPaste, textRead,
         browserURL, screenWindow, clipboardImage, outputWatch, outputMute, outputRelease, outputRecover, outputPlaying,
         speechRecognize, speechAudio, micWatch,

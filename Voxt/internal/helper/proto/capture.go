@@ -53,6 +53,20 @@ type SystemParams struct {
 	MaxSeconds float64 `json:"maxSeconds,omitempty"`
 }
 
+// OthersParams: capture.others, the level of the sound the Mac plays
+// without the apps in Exclude (bundle ids; an app's helpers, whose ids
+// start with the app's and a dot, go with it) nor VoxtNew's. It sends
+// capture.started, capture.level and capture.restarted (a new helper of an
+// excluded app appeared, or the output changed), never capture.pcm, and
+// runs beside one capture.start and one capture.system. A meeting compares
+// it with capture.system's level to tell sound from other apps (a video in
+// a browser) from the meeting app's.
+type OthersParams struct {
+	Exclude    []string `json:"exclude"`
+	LevelHz    int      `json:"levelHz,omitempty"`
+	MaxSeconds float64  `json:"maxSeconds,omitempty"`
+}
+
 // CaptureStartedParams: the job records. Until it comes the user's first
 // words are not being heard (200–400 ms after capture.start).
 // capture.system sends this when the output tap is running, even during

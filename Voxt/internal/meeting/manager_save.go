@@ -29,11 +29,12 @@ func (m *Manager) fileLocked(ctx context.Context, mt store.Meeting, elapsed time
 		s := m.snap
 		m.mu.Unlock()
 		m.notify(s)
-		if auto {
-			go func() {
+		go func() {
+			m.writeZones(context.Background(), meetingID)
+			if auto {
 				_ = m.GenerateMeetingSummary(context.Background(), meetingID)
-			}()
-		}
+			}
+		}()
 		return nil
 	}
 	m.state = StateFinishing

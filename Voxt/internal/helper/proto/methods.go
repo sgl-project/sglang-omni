@@ -25,6 +25,7 @@ const (
 	MethodCaptureStart   = "capture.start"   // request, job: records until capture.stop
 	MethodCaptureStop    = "capture.stop"    // request: ends a capture.start or capture.system, which answers first
 	MethodCaptureSystem  = "capture.system"  // request, job: records the sound the Mac plays (other apps') until capture.stop
+	MethodCaptureOthers  = "capture.others"  // request, job: capture.system's level without the given apps' sound, levels only, until capture.stop
 
 	MethodHotkeyConfigure    = "hotkey.configure"    // request: the bindings the event tap watches (replaces all)
 	MethodHotkeyStatus       = "hotkey.status"       // request: the tap's state and counters
@@ -140,6 +141,8 @@ func ParamsFor(method string) any {
 		return new(CaptureStopParams)
 	case MethodCaptureSystem:
 		return new(SystemParams)
+	case MethodCaptureOthers:
+		return new(OthersParams)
 	case MethodHotkeyConfigure:
 		return new(HotkeyConfigureParams)
 	case MethodHotkeyRecord:
@@ -221,7 +224,7 @@ func ResultFor(method string) any {
 		return new(PermissionsResult)
 	case MethodCaptureDevices:
 		return new(DevicesResult)
-	case MethodCaptureStart, MethodCaptureSystem:
+	case MethodCaptureStart, MethodCaptureSystem, MethodCaptureOthers:
 		return new(CaptureResult)
 	case MethodCaptureStop:
 		return new(CaptureStopResult)
@@ -275,7 +278,7 @@ var (
 	Requests = []string{
 		MethodHello, MethodShutdown, MethodJobCancel,
 		MethodPermissionsStatus, MethodPermissionsRequest,
-		MethodCaptureDevices, MethodCaptureStart, MethodCaptureStop, MethodCaptureSystem,
+		MethodCaptureDevices, MethodCaptureStart, MethodCaptureStop, MethodCaptureSystem, MethodCaptureOthers,
 		MethodHotkeyConfigure, MethodHotkeyStatus, MethodHotkeyRecord, MethodHotkeyCancelRecord,
 		MethodAppFrontmost, MethodAppList, MethodAppConfigure, MethodAppIcons,
 		MethodTextFocus, MethodTextSelection, MethodTextPaste, MethodTextRead,
@@ -292,5 +295,5 @@ var (
 
 // IsJob reports whether method is a long-running, cancellable job.
 func IsJob(method string) bool {
-	return method == MethodCaptureStart || method == MethodCaptureSystem || method == MethodSpeechRecognize
+	return method == MethodCaptureStart || method == MethodCaptureSystem || method == MethodCaptureOthers || method == MethodSpeechRecognize
 }

@@ -34,8 +34,15 @@ func (m *Manager) GenerateMeetingSummary(ctx context.Context, meetingID string) 
 	for _, row := range segs {
 		live = append(live, storeSegmentToMeeting(row))
 	}
-	record := TranscriptRecord(live, names)
+	md := ParseMedia(mt.Media)
+	record := mediaRecord(live, names, md)
 	tpl := m.cfg.Settings().Prompt
+	if len(md.Zones) > 0 {
+		if strings.TrimSpace(tpl) == "" {
+			tpl = DefaultSummaryPrompt
+		}
+		tpl += "\n\n" + videoRule
+	}
 	mainLang := m.mainLanguage()
 	if activeID == meetingID {
 		m.mu.Lock()

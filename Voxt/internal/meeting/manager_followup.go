@@ -31,7 +31,7 @@ func (m *Manager) AnswerMeetingFollowUp(ctx context.Context, meetingID, question
 	for _, row := range segs {
 		live = append(live, storeSegmentToMeeting(row))
 	}
-	record := TranscriptRecord(live, names)
+	record := mediaRecord(live, names, ParseMedia(mt.Media))
 	if strings.TrimSpace(record) == "" {
 		return fmt.Errorf("meeting: no transcript")
 	}

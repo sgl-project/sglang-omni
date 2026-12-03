@@ -47,6 +47,7 @@ func (a *app) openMeetings() {
 	a.meetMgr = meeting.NewManager(meeting.Config{
 		Mic:       session.HelperAudio{H: a.host.sup},
 		System:    session.HelperAudio{H: a.host.sup, Method: proto.MethodCaptureSystem},
+		Others:    a.meetingOthers,
 		Store:     a.lib.store.Meetings(),
 		Dir:       dir,
 		Settings:  func() settings.Meeting { return a.prefs.Features.Meeting },
@@ -178,18 +179,20 @@ func meetingModeFrom(s settings.Meeting) meeting.Mode {
 	}
 }
 
-func (a *app) startMeeting() { a.startMeetingThen(nil) }
+func (a *app) startMeeting() { a.startMeetingThen("", nil) }
 
-// startMeetingThen starts a meeting; failed, when not nil, also hears why
-// one did not start (the toast is the main window's, which may be closed).
-func (a *app) startMeetingThen(failed func(msg string, err error)) {
+// startMeetingThen starts a meeting held in app (a bundle id, "" when not
+// known); failed, when not nil, also hears why one did not start (the
+// toast is the main window's, which may be closed).
+func (a *app) startMeetingThen(app string, failed func(msg string, err error)) {
 	if a.meetMgr == nil {
 		return
 	}
+	app = a.nativeMeetingApp(app)
 	a.async(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
-		_, err := a.meetMgr.Start(ctx, meeting.StartRequest{Mode: meetingModeFrom(a.prefs.Features.Meeting)})
+		_, err := a.meetMgr.Start(ctx, meeting.StartRequest{Mode: meetingModeFrom(a.prefs.Features.Meeting), App: app})
 		if err != nil {
 			a.post(func() {
 				msg := meetingStartProblem(err)

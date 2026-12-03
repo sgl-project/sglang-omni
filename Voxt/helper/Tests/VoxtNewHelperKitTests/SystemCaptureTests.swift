@@ -14,6 +14,28 @@ final class SystemCaptureTests: XCTestCase {
         XCTAssertFalse(p.muted, "the user must still hear the call")
     }
 
+    func testOthersLeaveOutTheMeetingAppAndItsHelpers() {
+        let apps = ["com.microsoft.teams2"]
+        XCTAssertTrue(bundleBelongs("com.microsoft.teams2", to: apps))
+        XCTAssertTrue(bundleBelongs("com.microsoft.teams2.helper", to: apps))
+        XCTAssertFalse(bundleBelongs("com.microsoft.teams2helper", to: apps), "only the app's id and a dot")
+        XCTAssertFalse(bundleBelongs("com.google.Chrome", to: apps))
+        XCTAssertFalse(bundleBelongs(nil, to: apps))
+        XCTAssertFalse(bundleBelongs("com.google.Chrome", to: [""]), "an empty id leaves nothing out")
+    }
+
+    func testOthersRunBesideTheOtherTwo() throws {
+        var slots = CaptureSlots<Run>()
+        try slots.claim(Method.captureStart, job: "m", Run())
+        try slots.claim(Method.captureSystem, job: "s", Run())
+        try slots.claim(Method.captureOthers, job: "o", Run())
+        XCTAssertThrowsError(try slots.claim(Method.captureOthers, job: "o2", Run()))
+        let p = try JSONDecoder().decode(OthersParams.self, from: Data(#"{"exclude":["us.zoom.xos"],"levelHz":10}"#.utf8))
+        XCTAssertEqual(p.exclude, ["us.zoom.xos"])
+        XCTAssertEqual(p.capture.levelHz, 10)
+        XCTAssertNil(p.capture.devices)
+    }
+
     func testOneOfEachKind() throws {
         var slots = CaptureSlots<Run>()
         let mic = Run(), sys = Run()

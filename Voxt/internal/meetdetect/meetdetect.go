@@ -138,6 +138,17 @@ type Candidate struct {
 	Browser string // the browser's bundle id, for browser.url
 }
 
+// NativeApp is the bundle id of the native meeting app that id is, or that
+// id is a helper of; "" for anything else (a browser is never one).
+func NativeApp(id string) string {
+	for _, n := range native {
+		if id != "" && owns(n.bundle, id) {
+			return n.bundle
+		}
+	}
+	return ""
+}
+
 // owns reports whether a process with bundle id belongs to the app with
 // bundle id app: the app itself or a helper of it ("<app>.helper").
 func owns(app, id string) bool {
