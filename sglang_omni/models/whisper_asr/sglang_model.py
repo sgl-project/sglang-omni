@@ -30,15 +30,17 @@ from transformers.activations import ACT2FN
 from sglang_omni.models.whisper_asr.encoder_cuda_graph import (
     WhisperEncoderCudaGraphRunner,
 )
+from sglang_omni.platforms import current_platform
 
 if TYPE_CHECKING:
     from sglang.srt.managers.schedule_batch import MultimodalDataItem
 else:
     pass
 
-try:
-    from flash_attn.cute.interface import flash_attn_func
-except ImportError:
+# note (ratish): the FA4 kernels load cutlass at import, which only the CUDA build installs.
+if current_platform.is_cuda():
+    from sglang.kernels.ops.attention.flash_attn.cute.interface import flash_attn_func
+else:
     flash_attn_func = None
 
 try:

@@ -24,8 +24,7 @@ image for the tag to a digest; the size of the bump follows from whether
 torch, CUDA or Python moved, not from the SGLang version number.
 
 Omni mirrors these pins in `pyproject.toml`: `sglang`, `torch`,
-`torchvision`, `torchcodec`, `flashinfer_python[cu13]`, `flash-attn-4`,
-`kernels`, `numba`, `transformers`, and `torchaudio` when upstream moves it.
+`torchvision`, `torchcodec`, `flashinfer_python[cu13]`, `kernels`, `numba`, `transformers`, and `torchaudio` when upstream moves it.
 `sglang-kernel` is not pinned by Omni; it comes with the image. Every
 comment that says a pin matches the sglang stack marks a line to revisit.
 

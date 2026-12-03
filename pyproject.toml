@@ -39,7 +39,6 @@ dependencies = [
     "addict==2.4.0",         # sglang.multimodal_gen server_args; MiniMax DIT import
     "imageio==2.36.0",       # sglang.multimodal_gen vision utils; MiniMax DIT import
     "imageio-ffmpeg==0.5.1", # Pinned with the sglang diffusion extra
-    "flash-attn-4>=4.0.0b18; sys_platform != 'darwin' or platform_machine != 'arm64'",  # Required by sglang, pairs with cutlass-dsl 4.8.0
     "kernels>=0.14.1,<0.15; sys_platform != 'darwin' or platform_machine != 'arm64'",  # Match the pinned sglang stack
     "nixl-cu13>=1.1.0; sys_platform != 'darwin' or platform_machine != 'arm64'",  # CUDA 13 relay wheel; the generic nixl/-cu12 wheel breaks on cu130
     "mooncake-transfer-engine-cuda13>=0.3.10; sys_platform != 'darwin' or platform_machine != 'arm64'",  # CUDA 13 relay wheel; generic mooncake-transfer-engine pulls cu12 and breaks import mooncake on cu130
@@ -156,7 +155,7 @@ Repository = "https://github.com/sgl-project/sglang-omni"
 
 [tool.uv]
 # The dependency set pins CUDA-13-only wheels (mooncake-transfer-engine-cuda13,
-# nixl-cu13, flash-attn-4); without this, uv's universal resolution also
+# nixl-cu13); without this, uv's universal resolution also
 # solves for platforms those wheels do not support and fails.
 environments = [
     "sys_platform == 'linux'",

@@ -9,7 +9,7 @@ build-backend = "setuptools.build_meta"
 # torch_npu, triton-ascend, and memfabric are NOT pinned here and must be
 # installed manually before pip-installing sglang-omni.
 #
-# CUDA-only wheels (flashinfer, nixl-cu13, mooncake, flash-attn-4, cache-dit …)
+# CUDA-only wheels (flashinfer, nixl-cu13, mooncake, cache-dit …)
 # are dropped; the supported SGLang version is in tool.sglang-omni.npu below,
 # not in project.dependencies --
 # every published wheel pulls CUDA torch.
