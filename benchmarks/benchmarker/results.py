@@ -13,6 +13,8 @@ from pydantic import BaseModel, Field, JsonValue
 SCHEMA_VERSION = 3
 RESULTS_FILE = "results.json"
 REQUESTS_FILE = "requests.jsonl"
+# note (wilsonzheng0327): every reply as received, written before scoring.
+RAW_OUTPUTS_FILE = "raw_outputs.jsonl"
 
 
 class Stat(BaseModel):

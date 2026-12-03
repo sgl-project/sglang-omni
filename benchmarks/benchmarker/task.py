@@ -39,7 +39,8 @@ class LoadedSamples(Generic[SampleT]):
     unique_count: int
     dataset_id: str
     revision: str | None
-    language: str
+    # note (wilsonzheng0327): None sends no language, which only the transcribe-diarize benchmarks allow.
+    language: str | None
     # note (wilsonzheng0327): one input outside the measured set, for warming a cold server up.
     extra_sample: SampleT | None
 
@@ -93,3 +94,8 @@ class Benchmark:
     concurrency: tuple[int, ...] = (1, 2, 4, 8, 16, 32, 64)
     repeats: int = 3
     warmup: int = 0
+    # note (wilsonzheng0327): the token budget and timeout a benchmark sends when the run names none; None leaves them to the server and the task.
+    max_tokens: int | None = None
+    timeout_s: int | None = None
+    # note (wilsonzheng0327): a server this run starts gets max_running_requests and cuda_graph_max_bs equal to the load's concurrency, as the transcribe-diarize script set them; otherwise its config's.
+    sizes_server_to_load: bool = False

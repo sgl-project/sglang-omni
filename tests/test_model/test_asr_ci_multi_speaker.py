@@ -16,22 +16,20 @@ from pathlib import Path
 
 import pytest
 
-from benchmarks.eval.benchmark_asr_transcribe_diarize import (
-    AISHELL4_REPO_ID,
-    GOOGLETIME_REPO_ID,
-    MODEL_PATH,
-    run_eval,
-)
 from benchmarks.metrics._format import format_benchmark_dataset_label
 from benchmarks.metrics.transcribe_diarize_metrics import (
     print_diarization_accuracy_summary,
     print_diarization_speed_summary,
 )
 from benchmarks.tasks.transcribe_diarize import (
+    AISHELL4_REPO_ID,
+    GOOGLETIME_REPO_ID,
+    MODEL_PATH,
     MOVIES800_REPO_ID,
     build_evaluation_payload,
     build_long_audio_concat_sample,
     load_movies800_samples,
+    run_eval,
 )
 from tests.test_model.omni_router_utils import (
     CiRouterTopology,

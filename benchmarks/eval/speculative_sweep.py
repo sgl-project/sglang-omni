@@ -79,7 +79,7 @@ DRIVER_CLIENT_FLAGS = (
     "--output-dir",
     "--concurrencies",
     "--concurrency",
-    # note (wilsonzheng0327): the transcribe-diarize client's alias of --concurrency.
+    # note (wilsonzheng0327): the omni clients' name for --concurrency.
     "--max-concurrency",
     "--repeats",
     "--warmup",
@@ -87,11 +87,8 @@ DRIVER_CLIENT_FLAGS = (
     "--use-existing-server",
     "--dataset",
     "--lang",
-    # note (wilsonzheng0327): these send a leg's requests to another server, replay saved outputs instead of sending them, or move the result files the sweep reads.
+    # note (wilsonzheng0327): this sends a leg's requests to another server.
     "--base-url",
-    "--reuse-asr-results",
-    "--asr-results-file",
-    "--speed-results-file",
 )
 OMNI_DRIVER_CLIENT_FLAGS = (
     "--model",
