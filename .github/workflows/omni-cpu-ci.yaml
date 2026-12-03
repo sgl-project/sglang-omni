@@ -1,4 +1,8 @@
 name: CPU CI
+run-name: >-
+  ${{ (github.event_name == 'pull_request' || github.event_name == 'pull_request_target')
+      && format('CPU CI (PR #{0} @ {1})', github.event.pull_request.number, github.event.pull_request.head.sha)
+      || format('CPU CI ({0})', github.ref_name) }}
 
 # Per-PR Intel CPU CI for sglang-omni.
 #
@@ -49,9 +53,11 @@ concurrency:
   cancel-in-progress: true
 
 permissions:
+  actions: read
   contents: read
   checks: read
   pull-requests: read
+  statuses: read
 
 jobs:
   check-changes:
@@ -64,6 +70,8 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Determine run mode
         id: run-mode
@@ -79,9 +87,10 @@ jobs:
 
       - name: Detect file changes
         id: filter
-        if: ${{ github.event_name == 'pull_request' }}
+        if: ${{ github.event_name == 'pull_request' || github.event_name == 'pull_request_target' }}
         uses: dorny/paths-filter@v3
         with:
+          token: ${{ github.token }}
           filters: |
             cpu:
               - "sglang_omni/**/!(*.md)"
@@ -98,11 +107,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     outputs:
-      test_sha: ${{ steps.meta.outputs.test_sha }}
+      approved: ${{ steps.approval.outputs.approved }}
+      test_sha: ${{ github.event_name == 'pull_request_target' && (steps.approval.outputs.head_sha || 'MISSING_HEAD_SHA_UNDER_PULL_REQUEST_TARGET') || github.sha }}
       run_intel_cpu: ${{ github.event_name == 'workflow_dispatch' && 'true' || steps.plan.outputs.run_intel_cpu }}
     steps:
       - name: Fetch latest PR gate state
-        if: ${{ github.event_name == 'pull_request' }}
+        if: ${{ github.event_name == 'pull_request' || github.event_name == 'pull_request_target' }}
         id: pr
         uses: actions/github-script@v7
         with:
@@ -121,7 +131,7 @@ jobs:
             core.setOutput("is_selected", labels.includes("run-intel-cpu-ci"));
 
       - name: Log PR gate state
-        if: ${{ github.event_name == 'pull_request' }}
+        if: ${{ github.event_name == 'pull_request' || github.event_name == 'pull_request_target' }}
         run: |
           echo "PR labels: ${{ steps.pr.outputs.labels }}"
           echo "PR draft: ${{ steps.pr.outputs.draft }}"
@@ -135,6 +145,8 @@ jobs:
       - name: Checkout workflow scripts
         if: ${{ github.event_name == 'workflow_dispatch' || steps.pr.outputs.is_selected == 'true' }}
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Resolve CI stages
         if: ${{ steps.pr.outputs.is_selected == 'true' }}
@@ -147,19 +159,23 @@ jobs:
             --seed "${GITHUB_RUN_ID}" \
             --github-output "${GITHUB_OUTPUT}"
 
-      - name: Resolve tested commit
-        id: meta
-        shell: bash
+      - name: Check PR CI approval
+        id: approval
+        if: ${{ github.event_name == 'workflow_dispatch' || steps.plan.outputs.run_intel_cpu == 'true' }}
         env:
-          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-          TEST_SHA: ${{ github.sha }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python .github/scripts/pr_ci_approval.py check-approval --github-output "${GITHUB_OUTPUT}"
+
+      - name: Skip unapproved PR
+        if: ${{ (github.event_name == 'pull_request' || github.event_name == 'pull_request_target') && steps.plan.outputs.run_intel_cpu == 'true' && steps.approval.outputs.approved != 'true' }}
+        env:
+          HEAD_SHA: ${{ steps.approval.outputs.head_sha }}
         run: |
-          echo "test_sha=${TEST_SHA}" >> "${GITHUB_OUTPUT}"
-          echo "PR head SHA: ${HEAD_SHA}"
-          echo "Tested commit SHA: ${TEST_SHA}"
+          echo "::error::Commit ${HEAD_SHA} requires maintainer approval. Comment '/approve-ci ${HEAD_SHA:0:12}' (or '/approve-ci' / '/tag-and-rerun-ci') before running CPU CI."
+          exit 1
 
       - name: Check PR lint and mergeability
-        if: ${{ github.event_name == 'pull_request' && steps.plan.outputs.run_self_hosted == 'true' }}
+        if: ${{ (github.event_name == 'pull_request' || github.event_name == 'pull_request_target') && steps.approval.outputs.approved == 'true' && steps.plan.outputs.run_intel_cpu == 'true' }}
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: python .github/scripts/pr_ci_gate.py
@@ -171,7 +187,7 @@ jobs:
   cpu-ci:
     name: intel-cpu-ci (unit_test/cpu)
     needs: [check-changes, preflight]
-    if: ${{ needs.check-changes.outputs.run == 'true' && needs.preflight.result == 'success' && needs.preflight.outputs.run_intel_cpu == 'true' }}
+    if: ${{ needs.check-changes.outputs.run == 'true' && needs.preflight.result == 'success' && needs.preflight.outputs.approved == 'true' && needs.preflight.outputs.run_intel_cpu == 'true' }}
     runs-on: [self-hosted, intel-omni-spr]
     timeout-minutes: 90
     env:
@@ -185,10 +201,18 @@ jobs:
       - name: Checkout PR code
         uses: actions/checkout@v4
         with:
-          # Test the pinned commit. For pull requests, this is GitHub's merge
-          # commit containing the PR changes and the base used to start the run.
-          ref: ${{ needs.preflight.outputs.test_sha }}
+          # Test the verified commit resolved by preflight.
+          ref: ${{ github.event_name == 'pull_request_target' && (needs.preflight.outputs.test_sha || 'MISSING_HEAD_SHA_UNDER_PULL_REQUEST_TARGET') || needs.preflight.outputs.test_sha }}
           fetch-depth: 0
+          persist-credentials: false
+          allow-unsafe-pr-checkout: ${{ github.event_name == 'pull_request_target' }}
+
+      - name: Verify checked-out commit SHA
+        if: ${{ github.event_name == 'pull_request_target' }}
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ needs.preflight.outputs.test_sha }}
+        run: test -n "${EXPECTED_SHA}" && test "$(git -c safe.directory="${PWD}" rev-parse HEAD)" = "${EXPECTED_SHA}"
 
       - name: Build CPU docker image
         # Builds Omni on the pinned official SGLang Xeon image and runs the
@@ -285,6 +309,10 @@ jobs:
           echo "check-changes: ${{ needs.check-changes.result }}"
           echo "preflight:     ${{ needs.preflight.result }}"
           echo "cpu-ci:        ${{ needs.cpu-ci.result }}"
+          if [[ "${{ needs.preflight.outputs.run_intel_cpu }}" == "true" && "${{ needs.preflight.outputs.approved }}" != "true" ]]; then
+            echo "CPU CI requires maintainer approval (/approve-ci or /tag-and-rerun-ci) for this commit."
+            exit 1
+          fi
           # Jobs skipped by paths or labels are valid; failed jobs are not.
           if ${{ contains(needs.*.result, 'failure') }}; then
             echo "A required CPU CI job failed."

@@ -22,6 +22,8 @@ jobs:
       - name: Checkout CI label rules
         if: github.event.action == 'unlabeled'
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Find workflows the remaining labels no longer opt into
         if: github.event.action == 'unlabeled'
@@ -47,6 +49,18 @@ jobs:
             const activeStatuses = ['queued', 'in_progress', 'waiting', 'pending', 'requested'];
             const legacyOmniCiRunTitle =
               /^omni-ci pr=(?<prNumber>\d+) sha=(?<headSha>\S+) stage=(?<stageId>\S+) rerun=(?<rerunId>\S+)$/;
+            const pullRequestTargetRunTitle =
+              /\(PR #(?<prNumber>\d+) @ (?<headSha>[0-9a-f]{40})\)$/i;
+            const managedWorkflowNameByPath = {
+              '.github/workflows/omni-ci.yaml': 'Omni CI',
+              '.github/workflows/omni-cpu-ci.yaml': 'CPU CI',
+              '.github/workflows/omni-xpu-ci.yaml': 'XPU CI',
+              '.github/workflows/mac-metal-ci.yaml': 'Mac Metal CI',
+            };
+            const normalizeWorkflowPath = (workflowPath) =>
+              typeof workflowPath === 'string' ? workflowPath.split('@', 1)[0] : '';
+            const canonicalWorkflowName = (run) =>
+              managedWorkflowNameByPath[normalizeWorkflowPath(run.path)] || run.name;
 
             const action = context.payload.action;
             const currentHeadSha = pr.head.sha;
@@ -98,37 +112,57 @@ jobs:
               }
 
               const legacyRun = legacyOmniCiRun(run);
-              if (legacyRun?.prNumber === pr.number) {
-                return {
-                  headSha: legacyRun.headSha,
-                  reason: `legacy staged CI ${legacyRun.stageId}`,
-                };
+              if (legacyRun) {
+                if (legacyRun.prNumber === pr.number) {
+                  return {
+                    headSha: legacyRun.headSha,
+                    reason: `legacy staged CI ${legacyRun.stageId}`,
+                  };
+                }
+                return null;
               }
 
               const referencedPullRequests = run.pull_requests || [];
-              if (referencedPullRequests.some((referencedPr) => {
-                const sameNumber = referencedPr.number === pr.number;
-                const sameBaseRepo = !referencedPr.base?.repo?.full_name ||
-                  referencedPr.base.repo.full_name === repoFullName;
-                return sameNumber && sameBaseRepo;
-              })) {
-                return {
-                  headSha: run.head_sha || run.head_commit?.id,
-                  reason: 'pull_requests metadata',
-                };
+              if (referencedPullRequests.length > 0) {
+                if (referencedPullRequests.some((referencedPr) => {
+                  const sameNumber = referencedPr.number === pr.number;
+                  const sameBaseRepo = !referencedPr.base?.repo?.full_name ||
+                    referencedPr.base.repo.full_name === repoFullName;
+                  return sameNumber && sameBaseRepo;
+                })) {
+                  return {
+                    headSha: run.head_sha || run.head_commit?.id,
+                    reason: 'pull_requests metadata',
+                  };
+                }
+                return null;
               }
 
-              // Some pull_request runs are recorded against refs/pull/*/merge,
-              // so the PR number above is the primary match. Keep this fallback
-              // for older runs that do not expose pull_requests in the API.
+              const normalizedPath = normalizeWorkflowPath(run.path);
+              if (run.event === 'pull_request_target' &&
+                Object.prototype.hasOwnProperty.call(managedWorkflowNameByPath, normalizedPath)) {
+                const titledRun = pullRequestTargetRunTitle.exec(run.display_title || '');
+                if (titledRun?.groups) {
+                  if (Number(titledRun.groups.prNumber) === pr.number) {
+                    return {
+                      headSha: titledRun.groups.headSha,
+                      reason: 'managed pull_request_target run-name match',
+                    };
+                  }
+                  return null;
+                }
+              }
+
+              // Some PR runs do not populate pull_requests in the API (including
+              // pull_request_target runs from forks), so fall back to head repo + branch.
               const sameHeadRepo = prHeadRepoFullName &&
                 run.head_repository?.full_name === prHeadRepoFullName;
-              if (run.event === 'pull_request' &&
+              if ((run.event === 'pull_request' || run.event === 'pull_request_target') &&
                 sameHeadRepo &&
                 run.head_branch === pr.head.ref) {
                 return {
                   headSha: run.head_sha || run.head_commit?.id,
-                  reason: 'pull_request head branch fallback',
+                  reason: `${run.event} head branch fallback`,
                 };
               }
 
@@ -137,7 +171,7 @@ jobs:
 
             let cancelled = 0;
             for (const run of activeRuns) {
-              if (action === 'unlabeled' && !workflowsToCancel.has(run.name)) {
+              if (action === 'unlabeled' && !workflowsToCancel.has(canonicalWorkflowName(run))) {
                 continue;
               }
               const matchedRun = matchRunForPullRequest(run);

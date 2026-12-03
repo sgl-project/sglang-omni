@@ -9,6 +9,7 @@ permissions:
   pull-requests: write # Required to add labels and reactions
   actions: write       # Required to rerun workflows
   issues: write        # Required for comment reactions in some contexts
+  statuses: write      # Required to record per-commit CI approval
 
 jobs:
   slash_command:
@@ -16,7 +17,8 @@ jobs:
     # Use contains() since startsWith() can't handle leading whitespace/newlines
     if: >
       github.event.issue.pull_request &&
-      (contains(github.event.comment.body, '/tag-run-ci-label') ||
+      (contains(github.event.comment.body, '/approve-ci') ||
+       contains(github.event.comment.body, '/tag-run-ci-label') ||
        contains(github.event.comment.body, '/rerun-failed-ci') ||
        contains(github.event.comment.body, '/tag-and-rerun-ci'))
     runs-on: ubuntu-latest
@@ -27,6 +29,8 @@ jobs:
       # base-branch handler, never code from the commented PR.
       - name: Checkout code
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -44,7 +48,9 @@ jobs:
           PR_NUMBER: ${{ github.event.issue.number }}
           COMMENT_ID: ${{ github.event.comment.id }}
           COMMENT_BODY: ${{ github.event.comment.body }}
+          COMMENT_ACTION: ${{ github.event.action }}
           USER_LOGIN: ${{ github.event.comment.user.login }}
+          ACTOR_LOGIN: ${{ github.actor }}
           PYTHONPATH: ${{ github.workspace }}/.github/scripts
         run: |
           python scripts/ci/utils/slash_command_handler.py
