@@ -1,6 +1,6 @@
 # ELLSA 2
 
-[ELLSA 2](https://github.com/bytedance/SALMONN/tree/ELLSA2) generates a speaking agent's upper-body, hand and face motion from two audio streams, its own reply audio and the user's audio, so the agent also moves while it listens. In SGLang-Omni its Standalone generator runs in process as the `ellsa2_motion` stage of a streaming cascade: the stage reads the user's audio and the agent's reply audio and publishes 24 frames of 30 fps motion per 0.8 s block on the `smplh_flame_motion` port.
+[ELLSA 2](https://github.com/bytedance/SALMONN/tree/ELLSA2) generates a speaking agent's upper-body, hand and face motion from two audio streams, its own reply audio and the user's audio, so the agent also moves while it listens. In SGLang-Omni its Standalone generator runs in process as the `ellsa2_motion` stage of a streaming cascade: the stage reads the user's audio and the agent's reply audio, generates the ready blocks of all its Sessions as one batch from per-Session key and value caches, and publishes 24 frames of 30 fps motion per 0.8 s block on the `smplh_flame_motion` port.
 
 ```text
 input:pcm16 -> turn_detection -> asr -> dialog -> llm (Qwen3-4B) -> tts (Qwen3-TTS) -> motion (ELLSA 2) -> smplh_flame_motion
@@ -84,7 +84,7 @@ Set these under `stages.ellsa2_motion` in `launch.yaml`, or on the command line 
 | `data_path` | `tsinghua-ee/ELLSA2_data` | default | The dataset the style clip is read from, the Hub dataset or a local copy with `testset/style/` and `testset/style_flame/`. |
 | `style` | `r2d_00073` | default | The style clip whose first 612 frames every Session moves like. |
 | `speech_sample_rate_hz` | required | `24000` | Sample rate of the `tts` node's `pcm_f32le` audio; 24000 for `openai_speech`. |
-| `max_open_sessions` | `1` | `8` | Sessions the stage holds; its one worker generates their blocks in turn. |
+| `max_open_sessions` | `1` | `64` | Sessions the stage holds, and the most blocks one batch generates. |
 | `gpu` | `0` | `0` | GPU of the stage process. |
 
 The port advertises `reply_media_wait_ms = 1000`, the latest a reply's first motion frame is due; the playground holds a reply's audio at most that long.
@@ -95,8 +95,8 @@ Measured on H100s with the profile, a 5.9 s question over `/v1/realtime` and `/v
 
 | Metric | Value |
 |---|---|
-| Generation per 0.8 s block, one Session, stage alone | about 96 ms |
-| Sessions within the 0.8 s block, stage alone | 8 |
+| Sessions within the 0.8 s block, stage alone, p95 | 64 at 0.16 s, 128 at 0.23–0.43 s, 176 at about 0.6 s |
+| Stage memory per Session | about 155 MB |
 | Extra wait before a reply's audio for its first motion frame | 139–828 ms |
 | The interrupted reply's last motion after a barge-in / the closing motion | 0.10 s / 0.90 s |
 
@@ -104,4 +104,4 @@ Measured on H100s with the profile, a 5.9 s question over `/v1/realtime` and `/v
 
 - **The stage fails to start offline.** The stage downloads the checkpoint and the style clip from the Hub on first use; with `HF_HUB_OFFLINE=1`, download them first or pass local copies with `model_path` and `data_path`.
 - **A Session ends with an error.** An error while generating a block fails that block's Session; the stage keeps serving its other Sessions. Check the server log for the exception.
-- **A ninth conversation is refused.** The bundled profile holds 8 Sessions (`max_open_sessions: 8`), so a ninth Session is rejected with `admission_rejected` while eight are open.
+- **A conversation is refused.** The bundled profile holds 64 Sessions (`max_open_sessions: 64`), so a further Session is rejected with `admission_rejected` while 64 are open.
