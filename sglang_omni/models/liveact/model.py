@@ -11,12 +11,12 @@ import torch.distributed as dist
 import torch.nn.functional as F
 from diffusers import AutoencoderKLWan
 from diffusers.loaders.single_file_utils import convert_wan_vae_to_diffusers
-from diffusers.models.autoencoders.autoencoder_kl_wan import WanCausalConv3d
 from huggingface_hub import snapshot_download
 from PIL import Image
 from safetensors.torch import load_file
 from transformers import Wav2Vec2FeatureExtractor, Wav2Vec2Model
 
+from sglang_omni.models.liveact.decoder import StreamingDecoder
 from sglang_omni.models.liveact.encoders import (
     CLIP_FILE,
     T5_FILE,
@@ -156,11 +156,6 @@ class LiveActModel:
                 )
             else:
                 pass
-        self.decoder = self.vae.decoder
-        self.decode_convs = sum(
-            isinstance(module, WanCausalConv3d) for module in self.decoder.modules()
-        )
-        self.decode_cache: list[torch.Tensor | str | None] = []
         self.latent_mean = torch.tensor(
             self.vae.config.latents_mean, dtype=torch.bfloat16, device=device
         ).view(1, -1, 1, 1, 1)
@@ -187,6 +182,13 @@ class LiveActModel:
         else:
             pass
         self.rank = 0 if group is None else dist.get_rank(group)
+        self.decoder = StreamingDecoder(
+            self.vae,
+            self.latent_mean,
+            self.latent_inv_std,
+            height // VAE_STRIDE[1],
+            group,
+        )
         heads = config["num_heads"] // (
             1 if group is None else dist.get_world_size(group)
         )
@@ -247,7 +249,7 @@ class LiveActModel:
 
     def compile(self) -> None:
         self.forward = torch.compile(self.transformer)
-        self.decoder = torch.compile(self.vae.decoder, dynamic=False)
+        self.decoder.compile()
 
     @torch.no_grad()
     def audio_features(self, speech: np.ndarray) -> torch.Tensor:
@@ -311,31 +313,12 @@ class LiveActModel:
             x0 = latent + (-noise) * (timestep[0] / 1000 - 0.0)
             after = self.timesteps[step + 1][0] / 1000
             latent = (1 - after) * x0 + self.randn(x0.shape) * after
-        if self.rank != 0:
-            # Note (Junnan Li): The first GPU decodes the frames.
+        if self.rank >= self.decoder.parts:
             return None
         else:
-            return self.decode(latent, first == 0)
-
-    def decode(self, latent: torch.Tensor, first: bool) -> torch.Tensor:
-        # Note (Junnan Li): The decoder's causal cache runs on across a Session's blocks, so a block decodes its own latents once, as the whole video would decode, where the authors decode the last three latents of the block before again.
-        if first:
-            self.decode_cache = [None] * self.decode_convs
-        else:
             pass
-        latent = latent[None] / self.latent_inv_std + self.latent_mean
-        x = self.vae.post_quant_conv(latent)
-        frames = []
-        for index in range(x.shape[2]):
-            frames.append(
-                self.decoder(
-                    x[:, :, index : index + 1],
-                    feat_cache=self.decode_cache,
-                    feat_idx=[0],
-                    first_chunk=first and index == 0,
-                )
-            )
-        return torch.cat(frames, dim=2).clamp_(-1, 1)
+        video = self.decoder.decode(latent, first == 0)
+        return video if self.rank == 0 else None
 
     @torch.no_grad()
     def render(self, restart: bool, speech: np.ndarray) -> torch.Tensor | None:
