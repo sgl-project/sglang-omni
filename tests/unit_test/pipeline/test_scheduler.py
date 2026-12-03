@@ -20,7 +20,7 @@ from pathlib import Path
 from queue import Empty, Queue
 from types import SimpleNamespace
 from typing import Literal
-from unittest.mock import Mock
+from unittest.mock import MagicMock, Mock
 
 import pytest
 import sglang.srt.managers.scheduler as sglang_scheduler_module
@@ -29,6 +29,7 @@ import sglang.srt.managers.scheduler_components.request_retirer as request_retir
 import torch
 from sglang.srt.disaggregation.mode import DisaggregationMode
 from sglang.srt.environ import envs
+from sglang.srt.managers.io_struct import AbortReq
 from sglang.srt.managers.schedule_batch import (
     FINISH_LENGTH,
     NextBatchPlan,
@@ -120,6 +121,7 @@ def serving_bag(monkeypatch):
     serving = SimpleNamespace(weight_version=None)
     monkeypatch.setattr(omni_scheduler_module, "get_serving", lambda: serving)
     monkeypatch.setattr(sglang_scheduler_module, "get_serving", lambda: serving)
+    monkeypatch.setattr("sglang.srt.managers.utils.get_serving", lambda: serving)
     observability = SimpleNamespace(enable_metrics=False)
     monkeypatch.setattr(
         sglang_scheduler_module, "get_observability", lambda: observability
@@ -380,6 +382,7 @@ def make_abortable_req(request_id: str, **attributes):
         "cache_request_handle": None,
         "kv": ReqKvInfo(),
         "inflight_steps": 0,
+        "prefill_weight_versions": None,
     }
     values.update(attributes)
     req = SimpleNamespace(**values)
@@ -421,17 +424,38 @@ def launchable_batch(**fields) -> SimpleNamespace:
 
 
 def bind_request_retirer(
-    scheduler: OmniScheduler, *, beam_coordinator: SimpleNamespace | None = None
+    scheduler: OmniScheduler,
+    *,
+    beam_coordinator: SimpleNamespace | None = None,
+    sends_abort_output: bool = False,
 ) -> None:
+    """Give a scheduler double the retirer production builds; with sends_abort_output it reports aborts through the double's own channel."""
+    if sends_abort_output:
+        scheduler.output_streamer = SimpleNamespace(
+            release_detokenize_state=lambda req: None
+        )
+        send_abort_output = scheduler.send_abort_output
+    else:
+
+        def send_abort_output(abort_req: AbortReq, req: Req) -> None:
+            return None
+
     scheduler.request_retirer = RequestRetirer(
         tree_cache=scheduler.tree_cache,
         beam_coordinator=beam_coordinator
         or SimpleNamespace(retire_group=lambda req: None),
         hisparse_coordinator=None,
         uocr_runtime=None,
-        send_abort_output=lambda abort_req, req: None,
+        send_abort_output=send_abort_output,
         stream_output=lambda reqs, return_logprob: None,
     )
+
+
+def bind_queueing(scheduler: OmniScheduler) -> None:
+    """Give a scheduler double what the borrowed queueing of a request reads."""
+    scheduler.invariant_checker = Mock()
+    scheduler.enable_unified_cache_external_linker = False
+    scheduler.uocr_runtime = None
 
 
 @pytest.mark.parametrize(
@@ -806,11 +830,11 @@ def test_upstream_queue_limit_abort_is_translated_to_omni_output() -> None:
     )
     scheduler.send_to_detokenizer = omni_scheduler_module.NoOpSender()
     scheduler.ipc_channels = omni_scheduler_module.OmniIpcChannels(scheduler)
+    bind_queueing(scheduler)
+    bind_request_retirer(scheduler, sends_abort_output=True)
     trace_aborts: list[dict] = []
-    req = SimpleNamespace(
-        rid="req-over-limit",
-        release_mm_inputs_on_abort=Mock(),
-        session=None,
+    req = make_abortable_req(
+        "req-over-limit",
         cache_request_handle=CacheRequestHandle(rid="req-over-limit", attempt_id=0),
         priority=None,
         weight_version_events=[],
@@ -848,6 +872,7 @@ def requeue_scheduler() -> OmniScheduler:
     scheduler.enable_lmcache = False
     scheduler.enable_hierarchical_cache = False
     scheduler.processed_tokens_counter = 0
+    bind_queueing(scheduler)
     return scheduler
 
 
@@ -1176,6 +1201,9 @@ def enqueue_limit_scheduler(monkeypatch):
     scheduler.abort = lambda rid, *, defer_running_cleanup=True: aborts.append(rid)
     scheduler.send_to_detokenizer = omni_scheduler_module.NoOpSender()
     scheduler.ipc_channels = omni_scheduler_module.OmniIpcChannels(scheduler)
+    scheduler.tree_cache = Mock()
+    bind_queueing(scheduler)
+    bind_request_retirer(scheduler, sends_abort_output=True)
     scheduler.request_kv_capacity_error = lambda req, **_kwargs: None
     scheduler.initialize_request_stream_state = lambda req_data, payload: None
     scheduler.append_stream_chunk = lambda *args, **kwargs: None
@@ -1184,8 +1212,8 @@ def enqueue_limit_scheduler(monkeypatch):
 
 
 def admission_req(rid: str, token_ids: list[int]) -> SimpleNamespace:
-    return SimpleNamespace(
-        rid=rid,
+    return make_abortable_req(
+        rid,
         priority=None,
         weight_version_events=[],
         output_ids=[],
@@ -1195,7 +1223,6 @@ def admission_req(rid: str, token_ids: list[int]) -> SimpleNamespace:
             wait_queue_entry_time=0.0,
             trace_ctx=SimpleNamespace(abort=lambda *, abort_info: None),
         ),
-        owner_list=None,
     )
 
 
@@ -1466,9 +1493,8 @@ def test_upstream_kv_exhaustion_abort_is_translated_to_omni_output() -> None:
     scheduler.server_args = SimpleNamespace()
     scheduler.decode_offload_manager = None
     scheduler.token_to_kv_pool_allocator = SimpleNamespace(available_size=lambda: 0)
-    scheduler.tree_cache = SimpleNamespace(
-        req_to_token_pool=SimpleNamespace(mamba_allocator=None)
-    )
+    scheduler.tree_cache = Mock()
+    scheduler.tree_cache.token_to_kv_pool_allocator.state_slots = None
     scheduler.new_token_ratio_tracker = SimpleNamespace(current=0.5)
     scheduler.metrics_reporter = SimpleNamespace(
         num_retracted_reqs=0,
@@ -1481,13 +1507,15 @@ def test_upstream_kv_exhaustion_abort_is_translated_to_omni_output() -> None:
     )
     scheduler.send_to_detokenizer = omni_scheduler_module.NoOpSender()
     scheduler.ipc_channels = omni_scheduler_module.OmniIpcChannels(scheduler)
+    bind_request_retirer(
+        scheduler, beam_coordinator=scheduler.beam_coordinator, sends_abort_output=True
+    )
 
-    req = SimpleNamespace(
-        rid="req-kv-exhausted",
+    req = make_abortable_req(
+        "req-kv-exhausted",
         to_finish=omni_scheduler_module.FINISH_ABORT("decode KV exhausted"),
         weight_version_events=[],
         output_ids=[],
-        beam_group=None,
     )
 
     class ExhaustedBatch:
@@ -1507,7 +1535,7 @@ def test_upstream_kv_exhaustion_abort_is_translated_to_omni_output() -> None:
         def check_decode_mem(self) -> bool:
             return False
 
-        def retract_decode(self):
+        def retract_decode(self, request_retirer: RequestRetirer):
             self.reqs = []
             return [], 0.5, [req]
 
@@ -1526,8 +1554,6 @@ def test_upstream_kv_exhaustion_abort_is_translated_to_omni_output() -> None:
 
 
 def test_upstream_abort_translation_emits_only_on_entry_rank() -> None:
-    from sglang.srt.managers.io_struct import AbortReq
-
     scheduler = object.__new__(OmniScheduler)
     scheduler.outbox = Queue()
     scheduler.is_entry_rank = False
@@ -2843,7 +2869,11 @@ def test_speculative_step_lengths_survive_the_next_verify_replay() -> None:
     scheduler = object.__new__(OmniScheduler)
     scheduler.device = "cpu"
     scheduler.enable_overlap = False
-    scheduler.future_map = SimpleNamespace(spec_algo=SpeculativeAlgorithm.DSPARK)
+    scheduler.future_map = SimpleNamespace(
+        spec_algo=SpeculativeAlgorithm.DSPARK,
+        takes_deferred_relay=lambda batch: False,
+        flush_deferred_relay=lambda: None,
+    )
     draft_worker = FoldedAcceptDraftWorker(accepted_token_counts)
     scheduler.draft_worker = draft_worker
     scheduler.tp_worker = SimpleNamespace(
@@ -4093,10 +4123,14 @@ def tp_rank_scheduler(tp_rank: int, tp_size: int, placement: str) -> OmniSchedul
     )
     queued = [expired, fresh] if placement == "waiting" else []
     running = [expired, fresh] if placement == "running" else []
-    scheduler.waiting_queue = queued
+    scheduler.waiting_queue = IndexedReqList(ListKind.WAITING)
+    move(queued, scheduler.waiting_queue)
     scheduler.running_batch = SimpleNamespace(reqs=running, batch_is_full=False)
     scheduler.cur_batch = None
     scheduler.last_batch = None
+    scheduler.disaggregation_mode = DisaggregationMode.NULL
+    scheduler.tree_cache = Mock()
+    bind_request_retirer(scheduler)
     return scheduler
 
 
@@ -5589,7 +5623,7 @@ def spec_prefill_scheduler(
     scheduler = spec_overlap_scheduler
     scheduler.is_generation = True
     scheduler.token_to_kv_pool_allocator = Mock()
-    scheduler.tree_cache = Mock()
+    scheduler.tree_cache = MagicMock()
     scheduler.output_streamer = Mock()
     scheduler.batch_result_processor = SchedulerBatchResultProcessor(
         is_generation=True,
