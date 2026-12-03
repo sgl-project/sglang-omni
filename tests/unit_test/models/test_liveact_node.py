@@ -54,7 +54,10 @@ def test_a_cascade_with_the_liveact_stage_publishes_its_frames_on_the_input_time
     profile["stages"] = {
         LIVEACT_STAGE: {
             "gpu": 2,
-            "factory": {"speech_sample_rate_hz": SPEECH_RATE_HZ, "render_lead_ms": 2900},
+            "factory": {
+                "speech_sample_rate_hz": SPEECH_RATE_HZ,
+                "render_lead_ms": 2900,
+            },
         }
     }
     profile["session_nodes"]["speech_video"] = LIVEACT_NODE
