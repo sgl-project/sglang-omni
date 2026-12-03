@@ -480,20 +480,26 @@ class SpeechVideoHooks(SessionHooks):
             try:
                 jpegs = self.renderer.render(work.frame, work.speech)
                 with self.lock:
+                    session = work.session
+                    session.frame = work.frame + self.geometry.chunk_frames
+                    session.is_rendering = False
                     if self.is_open(work):
+                        # Note (Junnan Li): An interrupt that came while the chunk rendered is applied first: the frames it takes back are rendered again, and the ones it keeps lose the cut turn, which would drop them on their way to the client and leave a gap of up to a chunk.
+                        self.apply_interrupts(session)
+                        assert session.cursor is not None
+                        cut = session.replies.interrupted_turns
                         for index, turn in enumerate(work.turns):
-                            self.emit_frame(
-                                work.session,
-                                work.start + index * self.frame_samples,
-                                turn,
-                                jpegs[index],
-                            )
-                    else:
-                        pass
-                    work.session.frame = work.frame + self.geometry.chunk_frames
-                    work.session.is_rendering = False
-                    if self.is_open(work):
-                        self.advance(work.session)
+                            start = work.start + index * self.frame_samples
+                            if start < session.cursor:
+                                self.emit_frame(
+                                    session,
+                                    start,
+                                    None if turn in cut else turn,
+                                    jpegs[index],
+                                )
+                            else:
+                                pass
+                        self.advance(session)
                     else:
                         pass
                     self.wake.notify_all()
