@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from collections.abc import Mapping
 from importlib.util import find_spec
 from typing import TYPE_CHECKING
@@ -35,10 +36,6 @@ HAS_FA3_WHEEL = find_spec("sgl_fa3") is not None
 def is_h20_device() -> bool:
     """True only on NVIDIA H20 (word-boundary match so "H200" isn't caught)."""
     try:
-        import re
-
-        import torch
-
         if not torch.cuda.is_available():
             return False
         else:
