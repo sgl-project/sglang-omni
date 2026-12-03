@@ -13,6 +13,7 @@ import torch
 import torch.distributed as dist
 import torch.multiprocessing as mp
 from sglang.srt.dllm.config import DllmConfig
+from sglang.srt.managers.req_types import BaseFinishReason
 from sglang.srt.managers.schedule_batch import ReqKvInfo
 from sglang.srt.mem_cache.allocator.token import TokenToKVPoolAllocator
 from sglang.srt.mem_cache.cache_init_params import CacheInitParams
@@ -60,6 +61,9 @@ class ReqDouble:
 
     def finished(self) -> bool:
         return self.is_finished or self.finished_reason is not None
+
+    def finish_outside_step(self, reason: BaseFinishReason) -> None:
+        self.finished_reason = reason
 
 
 def make_scheduler(

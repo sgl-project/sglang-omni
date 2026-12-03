@@ -444,7 +444,7 @@ class ARSessionBridge:
             native_session.committed_unpadded_len = kept_token_count
             native_session.committed_fill_len = kept_token_count
             record = self.bridge_scheduler.tree_cache.session_records()[session_id]
-            record.kv_committed_len = min(record.kv_committed_len, kept_token_count)
+            record.truncate_committed(kept_token_count)
             session.embedding_spans = [
                 span for span in session.embedding_spans if span.end <= kept_token_count
             ]
@@ -661,7 +661,7 @@ class ARSessionBridge:
                 else:
                     self.bridge_scheduler.abort(request_id)
                     self.drain()
-                    session_request.finished_reason = FINISH_ABORT()
+                    session_request.finish_outside_step(FINISH_ABORT())
                     self.bridge_scheduler.release_request_kv_cache(session_request)
                     if session_request.omni_data is not None:
                         self.bridge_scheduler.run_abort_callback(request_id)
@@ -851,9 +851,8 @@ class ARSessionBridge:
                 )
                 if record is not None:
                     # note (ruiling): A verify can cache the final output token; plain decode recomputes it next turn, after any history cut, so both must retain the same prefix.
-                    record.kv_committed_len = min(
-                        record.kv_committed_len,
-                        len(request.origin_input_ids) + len(request.output_ids) - 1,
+                    record.truncate_committed(
+                        len(request.origin_input_ids) + len(request.output_ids) - 1
                     )
                 else:
                     pass

@@ -201,7 +201,7 @@ class OmniPrefillScheduler(PDKVLifecycle):
                 f"Prefill request {req.rid!r} terminated before KV handoff"
             )
             self.emit_request_error(req.rid, error)
-            req.finished_reason = FINISH_ABORT(str(error))
+            req.finish_outside_step(FINISH_ABORT(str(error)))
         return super().stream_output(reqs, return_logprob, skip_req)
 
     def handoff_prefilled_requests(
@@ -501,7 +501,7 @@ class OmniDecodeScheduler(PDKVLifecycle):
                 )
             except Exception as error:
                 logger.exception(f"PD first-token stream failed for {request.rid}")
-                request.finished_reason = FINISH_ABORT(str(error))
+                request.finish_outside_step(FINISH_ABORT(str(error)))
                 self.release_request_kv_cache(request)
                 self.emit_model_path_end_once(request.rid, status="error")
                 self.close_completed_request(request)

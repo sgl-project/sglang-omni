@@ -201,8 +201,7 @@ def cut_retained_kv(
         rows.free_kv_row(kv, [(tail_start, kv.kv_allocated_len)])
     else:
         pass
-    kv.kv_allocated_len = kept_length
-    kv.kv_committed_len = kept_length
+    kv.set_row_len(kept_length)
 
 
 def move_retained_kv(
