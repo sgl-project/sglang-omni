@@ -53,7 +53,7 @@ class ThinkerModelRunner(ModelRunner):
         self.audio_token_id = thinker_cfg.audio_token_id
         self.prompt_hidden_store: PromptHiddenStore | None = (
             PromptHiddenStore(
-                slot_count=sglang_model_runner.kv_index_translator.capture_token_capacity(
+                slot_count=sglang_model_runner.runner_ids.capture_token_capacity(
                     sglang_model_runner.max_token_pool_size
                 ),
                 hidden_size=thinker_cfg.text_config.hidden_size,

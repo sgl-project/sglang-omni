@@ -34,8 +34,8 @@ def test_prefill_hands_the_draft_its_kv_location_plan(
 ) -> None:
     """Draft workers ask the target prefill for its KV location plan; the adapter
     refused the keyword, so every draft failed on its first request."""
-    kv_location_plan = SimpleNamespace()
-    forward_batch = SimpleNamespace(kv_loc_plan=kv_location_plan)
+    iteration_ids = SimpleNamespace()
+    forward_batch = SimpleNamespace(iteration_ids=iteration_ids)
     monkeypatch.setattr(
         ForwardBatch,
         "init_new",
@@ -54,11 +54,11 @@ def test_prefill_hands_the_draft_its_kv_location_plan(
         is_prefill_only=False,
     )
 
-    planned = target_worker.forward_batch_generation(batch, return_kv_loc_plan=True)
+    planned = target_worker.forward_batch_generation(batch, return_iteration_ids=True)
     unplanned = target_worker.forward_batch_generation(batch)
 
-    assert planned.kv_loc_plan is kv_location_plan
-    assert unplanned.kv_loc_plan is None
+    assert planned.iteration_ids is iteration_ids
+    assert unplanned.iteration_ids is None
     assert planned.next_token_ids.tolist() == [7, 8]
 
 
@@ -132,6 +132,7 @@ def test_verify_rows_take_only_the_hooks_their_runner_opted_into(
         expert_distribution_metrics=None,
         routed_experts_output=None,
         indexer_topk_output=None,
+        kv_weight_version_record=None,
     )
     model_worker = SimpleNamespace(
         model_runner=SimpleNamespace(forward=lambda forward_batch: verify_output),
@@ -145,8 +146,8 @@ def test_verify_rows_take_only_the_hooks_their_runner_opted_into(
     target_worker.verify_requests = [SimpleNamespace(), SimpleNamespace()]
     verify_batch = SimpleNamespace(
         apply_deprecated_skip_attn_backend_init=lambda skip_attn_backend_init: None,
-        kv_loc_plan=None,
-        spec_info=SimpleNamespace(ragged_verify_layout=ragged_verify_layout),
+        iteration_ids=None,
+        ragged_verify_layout=ragged_verify_layout,
     )
 
     target_worker.forward_batch_generation(None, verify_batch, is_verify=True)
@@ -168,6 +169,7 @@ def test_an_eagle_verify_leaves_repetition_penalty_to_the_exact_one(
         expert_distribution_metrics=None,
         routed_experts_output=None,
         indexer_topk_output=None,
+        kv_weight_version_record=None,
     )
     model_worker = SimpleNamespace(
         model_runner=SimpleNamespace(forward=lambda forward_batch: verify_output),
@@ -182,8 +184,8 @@ def test_an_eagle_verify_leaves_repetition_penalty_to_the_exact_one(
     relaxed_penalty = torch.full((2, 5), 1.2)
     verify_batch = SimpleNamespace(
         apply_deprecated_skip_attn_backend_init=lambda skip_attn_backend_init: None,
-        kv_loc_plan=None,
-        spec_info=SimpleNamespace(ragged_verify_layout=None),
+        iteration_ids=None,
+        ragged_verify_layout=None,
         sampling_info=SimpleNamespace(acc_scaling_penalties=relaxed_penalty),
     )
 
@@ -204,6 +206,7 @@ def test_a_verify_masks_min_p_after_the_penalty_it_scales_by() -> None:
         expert_distribution_metrics=None,
         routed_experts_output=None,
         indexer_topk_output=None,
+        kv_weight_version_record=None,
     )
     model_worker = SimpleNamespace(
         model_runner=SimpleNamespace(forward=lambda forward_batch: verify_output),
@@ -217,8 +220,8 @@ def test_a_verify_masks_min_p_after_the_penalty_it_scales_by() -> None:
     target_worker.verify_requests = [SimpleNamespace(), SimpleNamespace()]
     verify_batch = SimpleNamespace(
         apply_deprecated_skip_attn_backend_init=lambda skip_attn_backend_init: None,
-        kv_loc_plan=None,
-        spec_info=SimpleNamespace(ragged_verify_layout=None),
+        iteration_ids=None,
+        ragged_verify_layout=None,
         sampling_info=SimpleNamespace(acc_scaling_penalties=None),
     )
 

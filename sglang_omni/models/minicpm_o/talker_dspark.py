@@ -976,7 +976,7 @@ class ExactVerifyExecutor(TargetVerifyExecutor):
             and hidden is not None
             and self.kv_graphs.write(
                 hidden=hidden,
-                cache_loc_2d=self.kv_injector.ids_for(verify_window.kv_loc_plan).view(
+                cache_loc_2d=self.kv_injector.ids_for(verify_window.iteration_ids).view(
                     verify_window.verify_cache_loc_2d.shape
                 ),
                 positions=verify_window.positions_2d.reshape(-1),

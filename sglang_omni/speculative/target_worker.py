@@ -65,7 +65,7 @@ class SpeculativeTargetWorker:
         skip_attn_backend_init: bool | None = None,
         *,
         capture_hidden_mode: CaptureHiddenMode | None = None,
-        return_kv_loc_plan: bool = False,
+        return_iteration_ids: bool = False,
     ) -> GenerationBatchResult:
         if pp_proxy_tensors is not None:
             raise ValueError("speculative decoding does not support pipeline parallel")
@@ -80,10 +80,7 @@ class SpeculativeTargetWorker:
             # note (wilsonzheng0327): a compact verify's graph epilogue copies the logits
             # before these hooks would run, so the scheduler admits under it only requests
             # whose hooks change nothing (speculative_request_error).
-            is_compact_verify = (
-                getattr(forward_batch.spec_info, "ragged_verify_layout", None)
-                is not None
-            )
+            is_compact_verify = forward_batch.ragged_verify_layout is not None
             if (
                 self.omni_runner is not None
                 and requests
@@ -132,7 +129,10 @@ class SpeculativeTargetWorker:
                 expert_distribution_metrics=output.expert_distribution_metrics,
                 routed_experts_output=output.routed_experts_output,
                 indexer_topk_output=output.indexer_topk_output,
-                kv_loc_plan=forward_batch.kv_loc_plan if return_kv_loc_plan else None,
+                iteration_ids=(
+                    None if not return_iteration_ids else forward_batch.iteration_ids
+                ),
+                kv_weight_version_record=output.kv_weight_version_record,
             )
         elif self.omni_runner is None:
             raise RuntimeError("the speculative target runner is not attached")
@@ -174,7 +174,7 @@ class SpeculativeTargetWorker:
                 pass
             # note (wilsonzheng0327): The draft writes its KV into the slots this
             # plan resolved for the target.
-            batch_result.kv_loc_plan = (
-                forward_batch.kv_loc_plan if return_kv_loc_plan else None
+            batch_result.iteration_ids = (
+                forward_batch.iteration_ids if return_iteration_ids else None
             )
             return batch_result
