@@ -35,6 +35,7 @@ from sglang.srt.configs.model_config import ModelConfig
 from sglang.srt.disaggregation.mode import DisaggregationMode
 from sglang.srt.environ import envs
 from sglang.srt.layers.cp.base import get_cp_strategy, is_cp_sharded_padded
+from sglang.srt.layers.cp.utils import from_cp_sharded
 from sglang.srt.layers.dp_attention import get_dp_tp_group
 from sglang.srt.layers.logits_processor import LogitsProcessorOutput
 from sglang.srt.layers.rotary_embedding.base import RotaryEmbedding
@@ -78,6 +79,7 @@ from sglang.srt.mem_cache.allocation_sizing import get_decode_reserve
 from sglang.srt.mem_cache.allocator import BaseTokenToKVPoolAllocator
 from sglang.srt.mem_cache.allocator.swa import PureSWATokenToKVPoolAllocator
 from sglang.srt.mem_cache.base_prefix_cache import BasePrefixCache
+from sglang.srt.mem_cache.kv_weight_version_tracker import KvWeightVersionTracker
 from sglang.srt.mem_cache.memory_pool import (
     HybridReqToTokenPool,
     MHATokenToKVPool,
@@ -1073,6 +1075,8 @@ class OmniScheduler(Generic[RequestDataT]):
         self.return_health_check_ipcs = []
         self.rust_server = None
         self.enable_overlap_mlx = False
+        # note (ratish): requests arrive through the inbox, never the upstream receiver.
+        self.request_receiver = types.SimpleNamespace(has_pending=lambda: False)
 
         # Instance state upstream's Scheduler.__init__ sets. We
         # borrow upstream methods rather than inheriting, so anything they read
@@ -1130,7 +1134,6 @@ class OmniScheduler(Generic[RequestDataT]):
         from sglang.srt.managers.scheduler_components.pool_stats_observer import (
             SchedulerPoolStatsObserver,
         )
-        from sglang.srt.runtime_context import get_parallel
 
         self.profiler_manager = SchedulerProfilerManager(
             get_forward_ct=lambda: self.forward_ct,
@@ -1149,18 +1152,11 @@ class OmniScheduler(Generic[RequestDataT]):
         )
         self.pool_stats_observer = SchedulerPoolStatsObserver(
             tree_cache=self.tree_cache,
+            storage=self._observed_storage(),  # noqa: leading-underscore  # upstream scheduler contract
             token_to_kv_pool_allocator=self.token_to_kv_pool_allocator,
-            req_to_token_pool=self.req_to_token_pool,
             session_controller=self.session_controller,
             hisparse_coordinator=self.hisparse_coordinator,
-            is_hybrid_swa=self.is_hybrid_swa,
-            is_hybrid_ssm=self.is_hybrid_ssm,
             enable_hisparse=self.enable_hisparse,
-            full_tokens_per_layer=self.full_tokens_per_layer,
-            swa_tokens_per_layer=self.swa_tokens_per_layer,
-            max_total_num_tokens=(
-                self.max_total_num_tokens * get_parallel().attn_dcp_size
-            ),
         )
         # note (ratish): omni holds decode rows outside running_batch (the other
         # decode path, the talker's excluded rows), so the launch check reads them too.
@@ -1187,7 +1183,6 @@ class OmniScheduler(Generic[RequestDataT]):
         self.gc_freezer = GCFreezer(
             freeze_on_idle_secs=get_device().gc_freeze_on_idle_secs
         )
-        empty_queue = types.SimpleNamespace(queue=[], retracted_queue=[])
         self.total_prefill_uncached_tokens = 0
         self.total_prefill_busy_us = 0
         self.decode_moment_totals: list[float] = [0.0] * 6
@@ -1195,10 +1190,15 @@ class OmniScheduler(Generic[RequestDataT]):
         self._prev_prefill_end_ts = None  # noqa: leading-underscore
         self._sched_idled = False  # noqa: leading-underscore
         self.init_load_publisher()
+        global_tokens = self.max_total_num_tokens * self.kv_shard_widening
+        if is_cp_sharded_padded():
+            global_tokens = from_cp_sharded(global_tokens)
+        else:
+            pass
         self.load_inquirer = SchedulerLoadInquirer(
             disaggregation_mode=self.disaggregation_mode,
             server_args=self.server_args,
-            max_total_num_tokens=self.max_total_num_tokens,
+            max_total_num_tokens=global_tokens,
             max_running_requests=self.max_running_requests,
             pool_stats_observer=self.pool_stats_observer,
             tp_worker=self.tp_worker,
@@ -1212,10 +1212,8 @@ class OmniScheduler(Generic[RequestDataT]):
             get_recent_cache_hit_rate=lambda: self.metrics_reporter.recent_cache_hit_rate,
             get_stats=lambda: self.metrics_reporter.stats,
             get_chunked_req=lambda: self.chunked_req,
-            get_disagg_prefill_bootstrap_queue=lambda: empty_queue,
-            get_disagg_prefill_inflight_queue=lambda: [],
-            get_disagg_decode_prealloc_queue=lambda: empty_queue,
-            get_disagg_decode_transfer_queue=lambda: empty_queue,
+            get_request_lists=self.request_lists,
+            get_disagg_decode_prealloc_queue=lambda: self.disagg_decode_prealloc_queue,
             get_spec_total_num_accept_tokens=lambda: (
                 self.metrics_reporter.spec_total_num_accept_tokens
             ),
@@ -1227,6 +1225,13 @@ class OmniScheduler(Generic[RequestDataT]):
             ),
             get_total_prefill_busy_us=lambda: self.total_prefill_busy_us,
             get_decode_moment_totals=lambda: self.decode_moment_totals,
+            get_waiting_storage_span=self.tree_cache.waiting_storage_span,
+        )
+        self.kv_weight_version_tracker = KvWeightVersionTracker.maybe_create(
+            server_args=self.server_args,
+            model_config=self.model_config,
+            allocator=self.token_to_kv_pool_allocator,
+            req_to_token_pool=self.req_to_token_pool,
         )
         self.output_streamer = types.SimpleNamespace(
             stream_output=self.stream_output,
@@ -1255,13 +1260,12 @@ class OmniScheduler(Generic[RequestDataT]):
         self.batch_result_processor = SchedulerBatchResultProcessor(
             is_generation=self.is_generation,
             disaggregation_mode=self.disaggregation_mode,
-            enable_overlap=self.enable_overlap,
-            enable_overlap_mlx=self.enable_overlap_mlx,
             model_config=self.model_config,
             token_to_kv_pool_allocator=self.token_to_kv_pool_allocator,
             tree_cache=self.tree_cache,
             hisparse_coordinator=self.hisparse_coordinator,
             req_to_token_pool=self.req_to_token_pool,
+            kv_weight_version_tracker=self.kv_weight_version_tracker,
             decode_offload_manager=self.decode_offload_manager,
             metrics_collector=self.metrics_collector,
             metrics_reporter=self.metrics_reporter,
@@ -1274,7 +1278,11 @@ class OmniScheduler(Generic[RequestDataT]):
             ),
             output_streamer=self.output_streamer,
             beam_coordinator=self.beam_coordinator,
+            request_retirer=self.request_retirer,
             abort_request=lambda request: self.abort(request.rid),
+            uocr_runtime=self.uocr_runtime,
+            prefill_launched_reqs=self.prefill_launched_reqs,
+            still_in_batch=self.still_in_batch,
         )
 
     def init_beam_coordinator(self) -> None:

@@ -5465,8 +5465,6 @@ def spec_prefill_scheduler(
     scheduler.batch_result_processor = SchedulerBatchResultProcessor(
         is_generation=True,
         disaggregation_mode=DisaggregationMode.NULL,
-        enable_overlap=True,
-        enable_overlap_mlx=False,
         model_config=SimpleNamespace(
             think_end_ids=None, self_opened_think_start_ids=None
         ),
@@ -5474,6 +5472,7 @@ def spec_prefill_scheduler(
         tree_cache=scheduler.tree_cache,
         hisparse_coordinator=None,
         req_to_token_pool=None,
+        kv_weight_version_tracker=None,
         decode_offload_manager=None,
         metrics_collector=None,
         metrics_reporter=Mock(),
@@ -5482,7 +5481,10 @@ def spec_prefill_scheduler(
         logprob_result_processor=None,
         output_streamer=scheduler.output_streamer,
         beam_coordinator=None,
+        request_retirer=Mock(),
         abort_request=scheduler.abort,
+        prefill_launched_reqs=KeyedReqList(ListKind.PREFILL_LAUNCHED),
+        still_in_batch=lambda req: True,
     )
     scheduler.process_batch_result = (
         scheduler.batch_result_processor.process_batch_result_prefill
