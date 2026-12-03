@@ -1372,6 +1372,7 @@ class RunningBatch:
         for req in self.reqs[:finished]:
             req.done = True
         self.batch_is_full = batch_is_full
+        self.is_prefill_only = False
 
     def is_empty(self) -> bool:
         return not self.reqs
