@@ -48,6 +48,7 @@ from sglang.srt.managers.scheduler_components.request_list import (
     move,
 )
 from sglang.srt.managers.scheduler_components.request_retirer import RequestRetirer
+from sglang.srt.managers.scheduler_components.state_check import CheckPhase
 from sglang.srt.mem_cache.allocator.paged import PagedTokenToKVPoolAllocator
 from sglang.srt.mem_cache.allocator.swa import PureSWATokenToKVPoolAllocator
 from sglang.srt.mem_cache.base_prefix_cache import (
@@ -80,7 +81,11 @@ from sglang_omni.scheduling.message import (
     OutgoingMessage,
     put_messages,
 )
-from sglang_omni.scheduling.omni_scheduler import OmniScheduler, PendingDecode
+from sglang_omni.scheduling.omni_scheduler import (
+    DecodeBatchState,
+    OmniScheduler,
+    PendingDecode,
+)
 from sglang_omni.scheduling.sglang_backend.request_data import SGLangARRequestData
 from sglang_omni.scheduling.simple_scheduler import SimpleScheduler
 from sglang_omni.scheduling.stage_cache import StageOutputCache
@@ -6458,3 +6463,31 @@ def test_an_immediate_abort_before_its_decode_result_gets_no_token_and_frees_onc
     assert counts["output_count_after_result"] == counts["output_count_at_abort"]
     assert counts["free_slot_count_change"] == 0
     assert counts["free_request_row_count_change"] == 0
+
+
+@pytest.mark.accelerator
+def test_every_request_has_no_step_in_flight_after_each_result_with_an_abort(
+    tmp_path: Path,
+) -> None:
+    inflight_steps_by_result = run_tiny_engine(tmp_path, "run_tiny_inflight_steps")
+    assert len(inflight_steps_by_result) >= 4
+    assert all(counts == [0, 0] for counts in inflight_steps_by_result)
+
+
+def test_the_launch_check_counts_decode_rows_held_outside_the_running_batch(
+    monkeypatch,
+) -> None:
+    scheduler = construct_omni_scheduler(monkeypatch)
+    parked_request = Req("parked", "", [1, 2], SamplingParams(max_new_tokens=4))
+    move([parked_request], scheduler.running_reqs)
+    scheduler.decode_path = "spec"
+    scheduler.decode_batch_states = {
+        "plain": DecodeBatchState(
+            running_batch=ScheduleBatch(reqs=[parked_request], batch_is_full=False),
+            chunked_reqs=IndexedReqList(ListKind.CHUNKED),
+        )
+    }
+    with envs.SGLANG_ENABLE_RUNNING_REQS_CHECK.override(True):
+        scheduler.invariant_checker.run(
+            CheckPhase.LAUNCH, ScheduleBatch(reqs=[], batch_is_full=False)
+        )

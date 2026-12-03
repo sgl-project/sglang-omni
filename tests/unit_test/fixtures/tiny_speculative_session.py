@@ -396,6 +396,43 @@ def run_tiny_immediate_abort(target_path: str) -> dict[str, int]:
     }
 
 
+def run_tiny_inflight_steps(target_path: str) -> list[list[int]]:
+    """Run two requests to their end, aborting one between its first decode launch and that result; return both requests' in-flight step counts after each processed result."""
+    built_requests: list[Req] = []
+    scheduler = create_tiny_plain_scheduler(target_path, built_requests)
+    active_stage_token = set_active_stage("tiny")
+    inflight_steps_by_result: list[list[int]] = []
+    with torch.inference_mode():
+        scheduler.process_input_requests(
+            [
+                plain_payload("kept", [3, 4, 5, 6, 7, 8], 4),
+                plain_payload("aborted", [9, 10, 11], 8),
+            ]
+        )
+        is_abort_pending = True
+        for _ in range(30):
+            batch = scheduler.get_next_batch_to_run()
+            scheduler.cur_batch = batch
+            if batch is None:
+                break
+            else:
+                batch_result = scheduler.run_batch(batch)
+            if is_abort_pending and batch.forward_mode.is_decode():
+                scheduler.abort("aborted")
+                is_abort_pending = False
+            else:
+                pass
+            scheduler.process_batch_result(batch, batch_result)
+            scheduler.last_batch = batch
+            inflight_steps_by_result.append(
+                [request.inflight_steps for request in built_requests]
+            )
+        assert not is_abort_pending
+    scheduler.stop()
+    reset_active_stage(active_stage_token)
+    return inflight_steps_by_result
+
+
 def create_tiny_session_scheduler(
     target_path: str,
     speculative_algorithm: str | None,
