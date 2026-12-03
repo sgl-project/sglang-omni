@@ -103,7 +103,7 @@ Measured on H100s with the profile, a 5.9 s question over `/v1/realtime` and `/v
 
 | Metric | Value |
 |---|---|
-| Sessions within the 0.8 s block, stage alone, p95 | 64 at 0.16 s, 128 at 0.23–0.43 s, 176 at about 0.6 s |
+| Sessions within the 0.8 s block, stage alone, p95 | 64 at 0.16 s, 128 at 0.23–0.27 s, 176 at 0.51–0.68 s |
 | Stage memory per Session | about 155 MB |
 | Extra wait before a reply's audio for its first motion frame | 139–828 ms |
 | The interrupted reply's last motion after a barge-in / the closing motion | 0.10 s / 0.90 s |
