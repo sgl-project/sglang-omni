@@ -22,7 +22,6 @@ from sglang_omni.models.duo.block_spec import (
     OUTPUT_SAMPLE_RATE_HZ,
 )
 from sglang_omni.models.duo.native_dcp import CachedTimestepModel, NativeDCPRealization
-from sglang_omni.models.duo.native_execution import NativeDCPOptions
 from sglang_omni.models.duo.protocol import intent_conditioning
 from sglang_omni.models.duo.protocol.budget import (
     ROLLING_MEDIA_CACHE_POLICY,
@@ -44,6 +43,8 @@ from sglang_omni.models.duo.realization_loading import (
 logger = logging.getLogger(__name__)
 
 DECODE_MODE = "duo_5_17"
+# Note (Junnan Li): The Realization workspace holds its KV window and the widest block appended to it: 2,218 media rows and at most max_new_tokens plan rows fit in 4,096.
+WORKSPACE_BLOCK_TOKENS = 4096
 
 
 @dataclass(kw_only=True)
@@ -348,7 +349,6 @@ class RealizationRank:
         rendezvous: str,
         kv_window_tokens: int,
         reference_window_chunks: int,
-        options: NativeDCPOptions,
     ) -> None:
         self.arguments = arguments
         self.device = device
@@ -363,7 +363,8 @@ class RealizationRank:
         )
         self.arguments.rope = checkpoint.rope
         self.model = load_native_realization(checkpoint, device=device)
-        self.model.configure_execution(options)
+        self.model.kv_workspace_tokens = kv_window_tokens + WORKSPACE_BLOCK_TOKENS
+        self.model.clear_execution_cache()
         torch.cuda.empty_cache()
         self.sessions: dict[str, RankSession] = {}
 

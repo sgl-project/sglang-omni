@@ -29,11 +29,7 @@ from sglang.multimodal_gen.runtime.models.dits.minimax_h3 import (
 from torch import nn
 from torch.nn import functional as F
 
-from sglang_omni.models.duo.native_execution import (
-    AttentionKVWorkspace,
-    ChunkedLayerKV,
-    NativeDCPOptions,
-)
+from sglang_omni.models.duo.native_execution import AttentionKVWorkspace, ChunkedLayerKV
 from sglang_omni.models.duo.protocol.adaln_timestep import build_adaln_timestep_indices
 from sglang_omni.models.duo.protocol.kv_cache import KVCache, LayerKV, commit_rows
 from sglang_omni.models.duo.protocol.masks import visible
@@ -105,17 +101,12 @@ class NativeDCPRealization(nn.Module):
         self.backbone = backbone
         self.role_embeddings = roles
         self.role_embedding_enabled = role_embedding
-        self.options = NativeDCPOptions()
+        self.kv_workspace_tokens = 0
         self.kv_workspaces = [AttentionKVWorkspace() for _ in backbone.blocks]
-
-    def configure_execution(self, options: NativeDCPOptions) -> None:
-        self.options = options
-        self.clear_execution_cache()
 
     def clear_execution_cache(self) -> None:
         self.kv_workspaces = [
-            AttentionKVWorkspace(self.options.kv_workspace_capacity_tokens)
-            for _ in self.backbone.blocks
+            AttentionKVWorkspace(self.kv_workspace_tokens) for _ in self.backbone.blocks
         ]
 
     def timestep_projections(self, times: torch.Tensor) -> TimestepProjections:

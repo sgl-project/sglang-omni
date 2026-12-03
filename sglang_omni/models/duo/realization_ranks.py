@@ -21,7 +21,6 @@ import torch.distributed as distributed
 import torch.multiprocessing as multiprocessing
 from sglang.srt.utils.common import freeze_gc
 
-from sglang_omni.models.duo.native_execution import NativeDCPOptions
 from sglang_omni.models.duo.realization_loading import RealizationCheckpoint
 from sglang_omni.models.duo.realization_session import (
     RealizationArguments,
@@ -83,7 +82,6 @@ def run_realization_rank(
     connection: Connection,
     kv_window_tokens: int,
     reference_window_chunks: int,
-    options: NativeDCPOptions,
 ) -> None:
     os.environ.update(
         RANK=str(rank),
@@ -116,7 +114,6 @@ def run_realization_rank(
             rendezvous=rendezvous,
             kv_window_tokens=kv_window_tokens,
             reference_window_chunks=reference_window_chunks,
-            options=options,
         )
         gc.collect()
         freeze_gc(f"Realization rank {rank}")
@@ -184,7 +181,6 @@ class RealizationRanks:
         devices: tuple[int, ...],
         kv_window_tokens: int,
         reference_window_chunks: int,
-        options: NativeDCPOptions,
     ) -> None:
         self.connections: list[Connection] = []
         self.workers: list[multiprocessing.Process] = []
@@ -206,7 +202,6 @@ class RealizationRanks:
                         child,
                         kv_window_tokens,
                         reference_window_chunks,
-                        options,
                     ),
                     daemon=True,
                 )

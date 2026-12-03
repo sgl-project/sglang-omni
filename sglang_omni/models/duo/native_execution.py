@@ -1,19 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Realization attention workspaces and execution options.
+"""Realization attention KV chunks and workspaces.
 
 Ported from the Duo release (inclusionAI/Duo).
 """
 
-from dataclasses import dataclass
-
 import torch
 
 from sglang_omni.models.duo.protocol.kv_cache import LayerKV
-
-
-@dataclass(kw_only=True)
-class NativeDCPOptions:
-    kv_workspace_capacity_tokens: int = 0
 
 
 class ChunkedLayerKV(LayerKV):

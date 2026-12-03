@@ -21,24 +21,6 @@ def validate_adaln_timestep(value: str) -> str:
     return value
 
 
-def checkpoint_adaln_timestep(identity: dict[str, object]) -> str:
-    settings = identity.get("h3", identity)
-    if not isinstance(settings, dict):
-        raise ValueError("Invalid checkpoint Realization configuration")
-    else:
-        pass
-    return validate_adaln_timestep(settings.get("adaln_timestep", "old"))
-
-
-def resolve_adaln_timestep(requested: str | None, identity: dict[str, object]) -> str:
-    """An explicit inference option overrides checkpoint provenance."""
-    return (
-        checkpoint_adaln_timestep(identity)
-        if requested is None
-        else validate_adaln_timestep(requested)
-    )
-
-
 def build_adaln_timestep_indices(
     sequence: RealizationSequence,
     times: torch.Tensor,

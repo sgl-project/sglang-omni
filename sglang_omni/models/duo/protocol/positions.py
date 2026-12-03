@@ -21,23 +21,6 @@ def validate_rope(rope: str) -> str:
     return rope
 
 
-def checkpoint_rope(identity: dict[str, object]) -> str:
-    """Only a missing field denotes the legacy policy; malformed values fail."""
-    settings = identity["h3"] if isinstance(identity.get("h3"), dict) else identity
-    return validate_rope(settings.get("rope", "old"))
-
-
-def resolve_rope(requested: str | None, saved: str) -> str:
-    saved = validate_rope(saved)
-    if requested is not None and validate_rope(requested) != saved:
-        raise ValueError(
-            f"RoPE mode differs: requested={requested}, checkpoint={saved}"
-        )
-    else:
-        pass
-    return saved
-
-
 def make_position_builder(rope: str) -> Callable[[dict[str, object]], torch.Tensor]:
     """A module-level, spawn-picklable CPU callback; no weights or CUDA state."""
     return partial(build_positions, rope=validate_rope(rope))

@@ -16,7 +16,6 @@ from sglang_omni.models.duo.intent_planner import IntentPlanner
 from sglang_omni.models.duo.live import LiveDuoSessionHooks, QwenASR
 from sglang_omni.models.duo.media import DuoCodecs
 from sglang_omni.models.duo.media_parallel import ParallelDuoCodecs
-from sglang_omni.models.duo.native_execution import NativeDCPOptions
 from sglang_omni.models.duo.realization_loading import read_realization_checkpoint
 from sglang_omni.models.duo.realization_ranks import RealizationRanks
 from sglang_omni.models.duo.realization_session import RealizationArguments
@@ -31,8 +30,6 @@ INTENT_ADAPTER_DIRECTORY = "intent_adapter"
 REALIZATION_STAGE = "dmd"
 # Note (Junnan Li): The base release also ships the speech recognizer under speech/, 6.1 GB the ASR service loads from asr_model_path instead.
 BASE_RELEASE_IGNORE_PATTERNS = ["speech/*"]
-# Note (Junnan Li): The Realization workspace holds its KV window and the widest block appended to it: 2,218 media rows and at most max_new_tokens plan rows fit in 4,096.
-REALIZATION_WORKSPACE_BLOCK_TOKENS = 4096
 
 
 def create_duo_session_scheduler(
@@ -102,10 +99,6 @@ def create_duo_session_scheduler(
         devices=tuple(devices[gpu] for gpu in realization_gpus),
         kv_window_tokens=realization_kv_window_tokens,
         reference_window_chunks=realization_reference_window_chunks,
-        options=NativeDCPOptions(
-            kv_workspace_capacity_tokens=realization_kv_window_tokens
-            + REALIZATION_WORKSPACE_BLOCK_TOKENS
-        ),
     )
     set_global_server_args(ServerArgs(model_path=codec_path))
     global_force_attn_backend(AttentionBackendEnum.TORCH_SDPA)

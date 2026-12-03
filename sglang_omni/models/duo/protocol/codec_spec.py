@@ -4,6 +4,7 @@
 Ported from the Duo release (inclusionAI/Duo) torchtitan/models/duo_realization/modules/codec_spec.py and media_clock.py.
 """
 
+import math
 from dataclasses import dataclass
 from fractions import Fraction
 
@@ -29,7 +30,7 @@ class VideoSpec:
 
     @property
     def audio_latents(self) -> int:
-        return ceil_fraction(Fraction(self.frames * SAMPLE_RATE, FPS * AUDIO_HOP))
+        return math.ceil(Fraction(self.frames * SAMPLE_RATE, FPS * AUDIO_HOP))
 
     def spans(self, frame_start: int) -> list[list[float]]:
         result = []
@@ -79,10 +80,6 @@ def spec(mode: str = "old") -> VideoSpec:
         ],
         mode == "duo_5_17",
     )
-
-
-def ceil_fraction(value: Fraction) -> int:
-    return -(-value.numerator // value.denominator)
 
 
 def contains(block: dict[str, object], milliseconds: float) -> bool:
