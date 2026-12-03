@@ -298,7 +298,9 @@ class OmniIpcChannels(Generic[RequestDataT]):
 class NoOpGrammarManager:
     """Stub — OmniScheduler never uses constrained decoding."""
 
-    grammar_queue: list = []
+    def __init__(self) -> None:
+        # note (ratish): the borrowed request_lists maps the grammar kind to this queue, and its readers expect a request list.
+        self.grammar_queue = IndexedReqList(ListKind.GRAMMAR)
 
     def has_waiting_grammars(self) -> bool:
         return False
