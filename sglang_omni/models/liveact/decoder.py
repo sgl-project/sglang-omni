@@ -6,12 +6,56 @@ from __future__ import annotations
 import torch
 import torch.distributed as dist
 import torch.distributed._functional_collectives as funcol
+import torch.nn.functional as F
 from diffusers import AutoencoderKLWan
 from diffusers.models.autoencoders.autoencoder_kl_wan import WanCausalConv3d
 
 # Note (Junnan Li): each up block runs six 3x3 convs, then one more after its 2x upsample or as the output conv, so 7 rows of each neighbour's band keep a GPU's own rows exact.
 HALO_ROWS = 7
 CACHE_FRAMES = 2
+
+
+class FrameStackedConv(torch.nn.Module):
+    """A causal 3x3x3 conv as one 2D conv over each frame's three input frames stacked on the channels."""
+
+    def __init__(self, conv: WanCausalConv3d) -> None:
+        super().__init__()
+        self.taps = conv.kernel_size[0]
+        weight = torch.cat(list(conv.weight.detach().unbind(2)), dim=1)
+        self.weight = torch.nn.Parameter(
+            weight.contiguous(memory_format=torch.channels_last), requires_grad=False
+        )
+        self.bias = conv.bias
+        self.spatial_padding = conv.kernel_size[1] // 2
+
+    def forward(
+        self, x: torch.Tensor, cache_x: torch.Tensor | None = None
+    ) -> torch.Tensor:
+        frames = x.shape[2]
+        if cache_x is not None:
+            x = torch.cat([cache_x, x], dim=2)
+        else:
+            pass
+        x = F.pad(x, (0, 0, 0, 0, self.taps - 1 - (x.shape[2] - frames), 0))
+        stacked = torch.cat(
+            [x[:, :, tap : tap + frames] for tap in range(self.taps)], dim=1
+        )
+        out = F.conv2d(
+            stacked[0].transpose(0, 1),
+            self.weight,
+            self.bias,
+            padding=self.spatial_padding,
+        )
+        return out.transpose(0, 1)[None]
+
+
+def stack_frames(module: torch.nn.Module) -> None:
+    """Swap every causal 3x3x3 conv under the module for a FrameStackedConv."""
+    for name, child in list(module.named_children()):
+        if isinstance(child, WanCausalConv3d) and child.kernel_size == (3, 3, 3):
+            setattr(module, name, FrameStackedConv(child))
+        else:
+            stack_frames(child)
 
 
 class StreamingDecoder:
@@ -28,9 +72,12 @@ class StreamingDecoder:
         self.latent_inv_std = latent_inv_std
         decoder = vae.decoder
         self.convs = sum(
-            isinstance(module, WanCausalConv3d) for module in decoder.modules()
+            isinstance(module, (WanCausalConv3d, FrameStackedConv))
+            for module in decoder.modules()
         )
         self.up_cache_start = 1 + 2 * len(decoder.mid_block.resnets)
+        # Note (Junnan Li): cuDNN's 2D convs run the 96-channel full-size layers about twice as fast as its 3D ones.
+        stack_frames(decoder)
         self.cache: list[torch.Tensor | str | None] = []
         self.rank = 0 if group is None else dist.get_rank(group)
         world = 1 if group is None else dist.get_world_size(group)
