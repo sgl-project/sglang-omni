@@ -406,6 +406,7 @@ function sessionListeners(activeSession) {
         node.port.onmessage = ({ data }) => {
           if (session !== activeSession || playbackNode !== node || data.type !== "status" || data.generation !== generation) return;
           const { droppedMs, rate, queueMs, targetMs, playedMs, buffering, underruns, outputRms, responseOpen } = data;
+          videoView.voiceAt(data.pushedMs - queueMs - (playbackContext.outputLatency || 0) * 1000, !buffering);
           activeSession.record("local", { type: "playback.status", generation, droppedMs, rate, queueMs, targetMs, playedMs, buffering, underruns, outputRms, responseOpen });
         };
         node.port.postMessage({ type: "reset", generation });
