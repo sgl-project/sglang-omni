@@ -12,6 +12,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+PULL_REQUEST_EVENTS = frozenset({"pull_request", "pull_request_target"})
+
 
 def _github_json(
     token: str,
@@ -144,9 +146,11 @@ def main() -> int:
     args = parser.parse_args()
 
     event_name = os.environ.get("GITHUB_EVENT_NAME")
-    if event_name != "pull_request":
+    if event_name not in PULL_REQUEST_EVENTS:
         print(f"{event_name} event bypasses PR lint/mergeability gate.")
         return 0
+    else:
+        pass
 
     token = os.environ.get("GITHUB_TOKEN")
     repo = os.environ.get("GITHUB_REPOSITORY")
