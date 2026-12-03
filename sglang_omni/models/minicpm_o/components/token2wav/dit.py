@@ -589,7 +589,9 @@ class DiT(nn.Module):
         self.step_modulation_cache: dict[
             tuple[object, ...], tuple[StepModulation, ...]
         ] = {}
-        self._register_load_state_dict_pre_hook(self.clear_step_modulations)  # noqa: leading-underscore  # upstream PyTorch nn.Module hook
+        self._register_load_state_dict_pre_hook(
+            self.clear_step_modulations
+        )  # noqa: leading-underscore  # upstream PyTorch nn.Module hook
         self.initialize_weights()
 
     def clear_step_modulations(self, *unused: object) -> None:
@@ -610,7 +612,9 @@ class DiT(nn.Module):
                 parameter.data_ptr(),
                 parameter.dtype,
                 parameter.device,
-                None if torch.is_inference(parameter) else parameter._version,  # noqa: leading-underscore  # upstream PyTorch tensor version API
+                (
+                    None if torch.is_inference(parameter) else parameter._version
+                ),  # noqa: leading-underscore  # upstream PyTorch tensor version API
             )
             for module in self.time_parameter_modules()
             for parameter in module.parameters()

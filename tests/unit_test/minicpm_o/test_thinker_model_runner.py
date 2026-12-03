@@ -33,6 +33,8 @@ from sglang_omni.models.minicpm_o.native_config import (
 )
 from sglang_omni.models.minicpm_o.native_thinker_model_runner import (
     MiniCPMOThinkerModelRunner as DuplexThinkerModelRunner,
+)
+from sglang_omni.models.minicpm_o.native_thinker_model_runner import (
     suppress_per_request_hidden,
 )
 from sglang_omni.models.minicpm_o.payload_types import MiniCPMOPipelineState
@@ -2107,9 +2109,7 @@ def reference_duplex_post_process_outputs(
         if pending_token_id is not None and data.generation_steps >= 2:
             hidden_state = request_output.extra["hidden_states"]
             hidden_state = (
-                hidden_state.reshape(-1, hidden_state.shape[-1])[-1]
-                .detach()
-                .clone()
+                hidden_state.reshape(-1, hidden_state.shape[-1])[-1].detach().clone()
             )
             data.talker_conditions.append(
                 (
@@ -2184,9 +2184,9 @@ def test_duplex_post_process_batches_hidden_d2h_bitwise_and_non_aliasing(
     num_requests = len(row_specs)
     generator = torch.Generator().manual_seed(20261203)
     if layout == "decode_2d":
-        base_hidden = torch.randn(
-            (num_requests, hidden_dim), generator=generator
-        ).to(dtype=dtype)
+        base_hidden = torch.randn((num_requests, hidden_dim), generator=generator).to(
+            dtype=dtype
+        )
         extend_lens = None
         is_extend = False
     elif layout == "decode_3d":
@@ -2276,10 +2276,7 @@ def test_duplex_post_process_batches_hidden_d2h_bitwise_and_non_aliasing(
             assert cand_h.is_contiguous()
             assert not cand_h.requires_grad
             assert torch.equal(cand_h, ref_h)
-            assert (
-                cand_h.untyped_storage().size()
-                == hidden_dim * cand_h.element_size()
-            )
+            assert cand_h.untyped_storage().size() == hidden_dim * cand_h.element_size()
             ptr = cand_h.untyped_storage().data_ptr()
             assert ptr != source_storage_ptr
             storage_ptrs.append(ptr)
@@ -2304,9 +2301,7 @@ def test_duplex_post_process_skips_d2h_on_inactive_rows_and_stages_host_tokens(
     runner = duplex_runner(SPECIAL_TOKENS)
     states = [session_state() for _ in range(4)]
     logits = unit_logits(*([{PLAIN_TOKEN_ID: 1.0}] * len(states)))
-    sample_requests = [
-        unit_request(state, generation_step=1) for state in states
-    ]
+    sample_requests = [unit_request(state, generation_step=1) for state in states]
 
     device_token_ids = runner.sample_next_token_ids(
         SimpleNamespace(next_token_logits=logits),

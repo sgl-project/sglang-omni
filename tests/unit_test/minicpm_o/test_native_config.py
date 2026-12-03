@@ -705,7 +705,9 @@ def test_duplex_stages_project_slim_thinker_and_talker_results() -> None:
         )
     }
     assert config.stage_named("talker").project_payload == {
-        "speech": ("sglang_omni.models.minicpm_o.routing.project_duplex_talker_to_speech")
+        "speech": (
+            "sglang_omni.models.minicpm_o.routing.project_duplex_talker_to_speech"
+        )
     }
 
     identity = SessionIdentity(id="sess-1")

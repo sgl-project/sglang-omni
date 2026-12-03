@@ -97,15 +97,16 @@ class ReferenceSileroOnnxWrapper:
             ],
             axis=1,
         )
-        out, self._state = (  # noqa: leading-underscore  # upstream silero_vad OnnxWrapper attribute
-            self.session.run(
-                None,
-                {
-                    "input": x_np,
-                    "state": self._state,  # noqa: leading-underscore  # upstream silero_vad OnnxWrapper attribute
-                    "sr": np.array(sr, dtype="int64"),
-                },
-            )
+        (
+            out,
+            self._state,
+        ) = self.session.run(  # noqa: leading-underscore  # upstream silero_vad OnnxWrapper attribute
+            None,
+            {
+                "input": x_np,
+                "state": self._state,  # noqa: leading-underscore  # upstream silero_vad OnnxWrapper attribute
+                "sr": np.array(sr, dtype="int64"),
+            },
         )
         self._context = x_np[  # noqa: leading-underscore  # upstream silero_vad OnnxWrapper attribute
             :, -SILERO_CONTEXT_SAMPLES_16K:

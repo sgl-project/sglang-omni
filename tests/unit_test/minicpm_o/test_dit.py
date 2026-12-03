@@ -283,9 +283,7 @@ def test_precomputed_step_modulations_match_dynamic_euler_and_skip_adaln(
             conditioning,
             step_modulations=None,
         )
-        actual_dense, _ = decoder(
-            mu, mask, speakers, conditioning, n_timesteps=steps
-        )
+        actual_dense, _ = decoder(mu, mask, speakers, conditioning, n_timesteps=steps)
         torch.testing.assert_close(actual_dense, expected_dense, rtol=rtol, atol=atol)
 
         expected_chunk, expected_conv, expected_attn = decoder.forward_chunk(
@@ -294,9 +292,7 @@ def test_precomputed_step_modulations_match_dynamic_euler_and_skip_adaln(
         # Warm cache already populated; subsequent chunk solves must not invoke t_embedder or adaLN_modulation.
         dit.t_embedder.forward = Mock(wraps=dit.t_embedder.forward)
         for block in dit.blocks:
-            block.adaLN_modulation.forward = Mock(
-                wraps=block.adaLN_modulation.forward
-            )
+            block.adaLN_modulation.forward = Mock(wraps=block.adaLN_modulation.forward)
         dit.final_layer.adaLN_modulation.forward = Mock(
             wraps=dit.final_layer.adaLN_modulation.forward
         )
@@ -368,6 +364,4 @@ def test_precomputed_step_modulations_match_dynamic_euler_and_skip_adaln(
             conditioning,
             step_modulations=None,
         )
-    torch.testing.assert_close(
-        reloaded_actual, reloaded_expected, rtol=rtol, atol=atol
-    )
+    torch.testing.assert_close(reloaded_actual, reloaded_expected, rtol=rtol, atol=atol)

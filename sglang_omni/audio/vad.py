@@ -81,9 +81,7 @@ def silero_context_samples(sample_rate: int) -> int:
     elif sample_rate == 8000:
         return SILERO_CONTEXT_SAMPLES_8K
     else:
-        raise ValueError(
-            f"Supported sampling rates: [8000, 16000], got {sample_rate}"
-        )
+        raise ValueError(f"Supported sampling rates: [8000, 16000], got {sample_rate}")
 
 
 def is_onnx_vad_wrapper(model: object) -> bool:
@@ -108,7 +106,7 @@ class SileroSpeechModel:
     def __init__(self, model: object | None = None) -> None:
         self.model = load_silero_stream() if model is None else model
         if is_onnx_vad_wrapper(self.model):
-            self.onnx_session: object | None = getattr(self.model, "session")
+            self.onnx_session: object | None = self.model.session
         else:
             self.onnx_session = None
         self.onnx_state = np.zeros(SILERO_STATE_SHAPE, dtype=np.float32)

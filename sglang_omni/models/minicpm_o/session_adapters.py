@@ -246,7 +246,9 @@ class ThinkerAdapter(ARSessionAdapter):
                 continue
             elif not (state.is_listen_held or state.drain_units_left > 0):
                 continue
-            elif state.prescored_vad is not None and state.prescored_vad[0] == chunk.seq:
+            elif (
+                state.prescored_vad is not None and state.prescored_vad[0] == chunk.seq
+            ):
                 continue
             else:
                 state.prescored_vad = None

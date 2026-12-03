@@ -352,9 +352,7 @@ def test_inline_payload_preserves_fifo_order_with_stream_chunk() -> None:
         delivered_refs: list[DataRef] = []
 
         class GatedControlPlane(RecordingStageControlPlane):
-            async def send_to_stage(
-                self, target: str, endpoint: str, msg: Any
-            ) -> None:
+            async def send_to_stage(self, target: str, endpoint: str, msg: Any) -> None:
                 if not first_entered.is_set():
                     first_entered.set()
                     await release_first.wait()

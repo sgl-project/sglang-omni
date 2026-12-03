@@ -731,9 +731,7 @@ def test_single_group_ragged_encoder_matches_each_stream_alone_across_rounds(
                 )
                 next_alone_caches.append(alone_cache)
                 batched_mel, batched_cache = together[row]
-                torch.testing.assert_close(
-                    batched_mel, alone_mel, rtol=1e-4, atol=1e-4
-                )
+                torch.testing.assert_close(batched_mel, alone_mel, rtol=1e-4, atol=1e-4)
                 for key in (
                     "conformer_convolution_cache",
                     "conformer_attention_cache",
@@ -744,4 +742,3 @@ def test_single_group_ragged_encoder_matches_each_stream_alone_across_rounds(
                         batched_cache[key], alone_cache[key], rtol=1e-4, atol=1e-4
                     )
             alone_caches = next_alone_caches
-

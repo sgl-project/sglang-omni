@@ -17,7 +17,6 @@
 from __future__ import annotations
 
 import math
-from collections import defaultdict
 from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import Literal
@@ -130,15 +129,15 @@ def extract_estimator_attention_cache(
             else:
                 pass
             if head_from_history > 0:
-                attention_cache[
-                    :, :, guidance_row, :, head_from_new:prompt_frames
-                ] = attention_window[
-                    :,
-                    :,
-                    window_row,
-                    :,
-                    padded_frames : padded_frames + head_from_history,
-                ]
+                attention_cache[:, :, guidance_row, :, head_from_new:prompt_frames] = (
+                    attention_window[
+                        :,
+                        :,
+                        window_row,
+                        :,
+                        padded_frames : padded_frames + head_from_history,
+                    ]
+                )
             else:
                 pass
             if tail_frames <= 0:
@@ -150,7 +149,9 @@ def extract_estimator_attention_cache(
                         :,
                         window_row,
                         :,
-                        padded_frames + history_count - tail_frames : padded_frames
+                        padded_frames
+                        + history_count
+                        - tail_frames : padded_frames
                         + history_count,
                     ]
                 )
