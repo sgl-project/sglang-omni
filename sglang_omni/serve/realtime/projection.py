@@ -215,7 +215,7 @@ def project_output(
             pass
         return server_event
     elif isinstance(event, ResponseProgress):
-        return dict(
+        server_event = dict(
             type="sglang.response.progress",
             response_id=event.response_id,
             item_id=event.item_id,
@@ -225,6 +225,22 @@ def project_output(
             audio_ms=event.audio_ms,
             **({"aligned": True} if event.aligned else {}),
         )
+        if (
+            event.aligned
+            and event.text_start is not None
+            and event.audio_start_ms is not None
+            and 0 <= event.text_start < event.text_end
+            and 0 <= event.audio_start_ms < event.audio_ms
+        ):
+            server_event.update(
+                text_start=event.text_start, audio_start_ms=event.audio_start_ms
+            )
+            if (
+                event.span_text_end is not None
+                and event.span_text_end >= event.text_end
+            ):
+                server_event["span_text_end"] = event.span_text_end
+        return server_event
     elif isinstance(event, ResponseHeard):
         return dict(
             type="sglang.response.heard",

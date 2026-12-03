@@ -34,6 +34,7 @@ class Reply:
     is_playing: bool = False
     heard_characters: int | None = None
     playback_underruns: int = 0
+    timed_intervals: int = 0
 
     def advance_playback(self, now_seconds: float, audio_bytes_per_second: int) -> None:
         received_seconds = len(self.audio) / audio_bytes_per_second
@@ -285,17 +286,31 @@ async def replay(arguments: argparse.Namespace) -> None:
                     else:
                         reply.audio.extend(audio)
                     reply.advance_playback(now_seconds, audio_bytes_per_second)
-                elif (
-                    event_type == "sglang.response.progress" and arguments.trace_timing
-                ):
-                    LOGGER.info(
-                        "anchor response=%s received_s=%.3f text_end=%d audio_ms=%.1f aligned=%s",
-                        event["response_id"],
-                        now_seconds - start_seconds,
-                        event["text_end"],
-                        event["audio_ms"],
-                        event.get("aligned", False),
-                    )
+                elif event_type == "sglang.response.progress":
+                    if "audio_start_ms" in event:
+                        reply = replies[event["response_id"]]
+                        sent_ms = len(reply.audio) * 1000 / audio_bytes_per_second
+                        if arguments.require_word_timing and not (
+                            event.get("aligned") is True
+                            and 0 <= event["text_start"] < event["text_end"]
+                            and sent_ms <= event["audio_start_ms"] < event["audio_ms"]
+                        ):
+                            raise RuntimeError(
+                                f"Invalid or late timing at {sent_ms:.1f} ms: {event}"
+                            )
+                        reply.timed_intervals += 1
+                    if arguments.trace_timing:
+                        LOGGER.info(
+                            "anchor response=%s received_s=%.3f text_start=%s text_end=%d "
+                            "audio_start_ms=%s audio_ms=%.1f aligned=%s",
+                            event["response_id"],
+                            now_seconds - start_seconds,
+                            event.get("text_start"),
+                            event["text_end"],
+                            event.get("audio_start_ms"),
+                            event["audio_ms"],
+                            event.get("aligned", False),
+                        )
                 elif event_type == "response.output_audio_transcript.done":
                     replies[event["response_id"]].text = event["transcript"]
                 elif event_type == "sglang.response.heard":
@@ -387,6 +402,10 @@ async def replay(arguments: argparse.Namespace) -> None:
         )
     elif arguments.require_heard and first_reply.heard_characters is None:
         raise RuntimeError("The server did not confirm playback truncation")
+    elif arguments.require_word_timing and not (
+        first_reply.timed_intervals and second_reply.timed_intervals
+    ):
+        raise RuntimeError("Expected word intervals in both audio replies")
     else:
         first_transcript, second_transcript = (
             transcripts[item_id] for item_id in user_item_ids
@@ -446,6 +465,11 @@ def main() -> None:
     parser.add_argument("--require-heard", action="store_true")
     parser.add_argument("--output-dir", type=Path)
     parser.add_argument("--trace-timing", action="store_true")
+    parser.add_argument(
+        "--require-word-timing",
+        action="store_true",
+        help="Require valid word intervals before their associated audio",
+    )
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     asyncio.run(replay(parser.parse_args()))
 

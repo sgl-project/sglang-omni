@@ -36,6 +36,7 @@ from sglang_omni.models.streaming_cascade.running_transcript import (
 from sglang_omni.models.streaming_cascade.synthesizers import (
     OpenAISpeechSynthesizer,
     OpenAISpeechSynthesizerConfig,
+    probe_speech_service,
 )
 from sglang_omni.proto.streams import (
     MESSAGES,
@@ -44,6 +45,7 @@ from sglang_omni.proto.streams import (
     REPLY_DELIVERED,
     REPLY_PROGRESS,
     REPLY_SENTENCE,
+    REPLY_WORD_TIMING,
     RUNNING_TEXT,
     SESSION_CONTROL,
     TEXT_DELTA,
@@ -205,7 +207,7 @@ COMPONENTS.register(
     sample_rate_hz=SPEECH_SAMPLE_RATE_HZ,
     ends_turns=True,
     optional=frozenset({TEXT_DELTA, TOOL_CALL}),
-    probe=probe_openai_service,
+    probe=probe_speech_service,
 )
 COMPONENTS.register(
     AlignmentConfig,
@@ -213,5 +215,7 @@ COMPONENTS.register(
     consumes=frozenset({TEXT_DELTA, PCM_F32, SESSION_CONTROL}),
     produces=frozenset({SESSION_CONTROL}),
     probe=probe_alignment_worker,
-    reads_events=frozenset({REPLY_PROGRESS, REPLY_DELIVERED, REPLY_SENTENCE, TRUNCATE}),
+    reads_events=frozenset(
+        {REPLY_PROGRESS, REPLY_DELIVERED, REPLY_SENTENCE, REPLY_WORD_TIMING, TRUNCATE}
+    ),
 )

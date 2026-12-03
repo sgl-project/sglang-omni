@@ -2,12 +2,14 @@
 """Ordering and cancellation of streaming speech prefetch."""
 
 import asyncio
+import json
 from collections.abc import AsyncGenerator, AsyncIterator
 
+import httpx
 import numpy as np
 import pytest
 
-from sglang_omni.models.streaming_cascade.base import text_chunk
+from sglang_omni.models.streaming_cascade.base import SPEECH_SAMPLE_RATE_HZ, text_chunk
 from sglang_omni.models.streaming_cascade.synthesizers import (
     OpenAISpeechSynthesizer,
     OpenAISpeechSynthesizerConfig,
@@ -17,17 +19,21 @@ from sglang_omni.proto.streams import (
     PCM_F32,
     REPLY_PROGRESS,
     REPLY_SENTENCE,
+    REPLY_WORD_TIMING,
     control_type,
 )
 
 
 class SpeechService(OpenAISpeechSynthesizer):
-    def __init__(self, *, prefetch_next: bool = False) -> None:
+    def __init__(
+        self, *, prefetch_next: bool = False, timing_alignment_url: str = ""
+    ) -> None:
         super().__init__(
             OpenAISpeechSynthesizerConfig(
                 base_url="http://speech.test/v1",
                 model="test-tts",
                 prefetch_next=prefetch_next,
+                timing_alignment_url=timing_alignment_url,
             )
         )
         self.allow_tail = {
@@ -138,4 +144,63 @@ async def test_cancel_closes_the_current_and_warmed_requests():
     finally:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
+        await synthesizer.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("worker_status", [200, 503])
+async def test_playback_word_times_use_spoken_text_and_precede_corresponding_pcm(
+    worker_status: int,
+):
+    received_text: list[str] = []
+
+    def align(request: httpx.Request) -> httpx.Response:
+        received_text.append(json.loads(request.content)["text"])
+        return httpx.Response(
+            worker_status,
+            json={
+                "boundaries": [
+                    {
+                        "text_start_chars": 0,
+                        "text_end_chars": len(received_text[-1]) - 1,
+                        "audio_start_samples": 0,
+                        "audio_end_samples": 2,
+                    }
+                ]
+            },
+        )
+
+    async def formatted_deltas() -> AsyncIterator[TimedChunk]:
+        yield text_chunk("😀 **First**. Second.", 1)
+
+    synthesizer = SpeechService(timing_alignment_url="http://align.test")
+    await synthesizer.alignment_client.aclose()
+    synthesizer.alignment_client = httpx.AsyncClient(
+        transport=httpx.MockTransport(align)
+    )
+    synthesizer.config.sentence_pause_ms = 50
+    for allow_tail in synthesizer.allow_tail.values():
+        allow_tail.set()
+    outputs: list[TimedChunk] = []
+    try:
+        await synthesizer.speak_reply(formatted_deltas(), 1, outputs.append)
+        assert received_text == ["First.", "Second."]
+        timings = [
+            (index, chunk.payload)
+            for index, chunk in enumerate(outputs)
+            if control_type(chunk) == REPLY_WORD_TIMING
+        ]
+        assert audio(outputs) == [1, 2, 0, 11, 12]
+        if worker_status == 503:
+            assert timings == []
+        else:
+            first, second = timings
+            assert outputs[first[0] + 1].format == PCM_F32
+            assert first[1]["text_start"] == 4
+            assert first[1]["text_end"] == 9
+            assert first[1]["audio_start_ms"] == 0
+            assert outputs[second[0] + 1].format == PCM_F32
+            assert second[1]["audio_start_ms"] == 50 + 2000 / SPEECH_SAMPLE_RATE_HZ
+            assert second[1]["audio_ms"] == 50 + 4000 / SPEECH_SAMPLE_RATE_HZ
+    finally:
         await synthesizer.close()

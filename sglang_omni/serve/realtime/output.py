@@ -38,12 +38,15 @@ class AudioDelta(ResponseEvent):
 
 @dataclass(frozen=True)
 class ResponseProgress(ResponseEvent):
-    """The reply text's first text_end characters have audio, ending audio_ms after the reply's first sample."""
+    """Reply-relative progress, optionally with a half-open aligned word interval."""
 
     item_id: str
     text_end: int
     audio_ms: float
     aligned: bool = False
+    text_start: int | None = None
+    audio_start_ms: float | None = None
+    span_text_end: int | None = None
 
 
 @dataclass(frozen=True)

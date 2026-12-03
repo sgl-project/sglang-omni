@@ -57,10 +57,10 @@ class PlaybackProcessor extends AudioWorkletProcessor {
     this.lastSample = 0;
     this.fadeRemaining = 0;
     this.fadeLength = Math.max(1, Math.round(sampleRate * 0.01));
-    // Samples played of the response now playing, reported about ten times a second.
+    // Report the first PCM sample, then refresh the caption clock about every 20 ms.
     this.playingId = null;
     this.playingSamples = 0;
-    this.reportEvery = Math.round(sampleRate / 10);
+    this.reportEvery = Math.max(1, Math.round(sampleRate * 0.02));
     this.sinceReport = 0;
     this.port.onmessage = ({ data }) => {
       if (data.type === "push" && data.samples) {
@@ -141,7 +141,10 @@ class PlaybackProcessor extends AudioWorkletProcessor {
         if (next === null) {
           this.started = false;
           this.report(false);
-        } else value = next;
+        } else {
+          value = next;
+          if (this.playingSamples === 1) this.report(false);
+        }
       }
       output[index] = value;
       this.lastSample = value;

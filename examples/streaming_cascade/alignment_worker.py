@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""A forced-alignment worker for the `forced` method of the cascade's alignment node: word ends of known text in its audio.
+"""A forced-alignment worker that finds the timestamps of known text in its audio.
 
 Each request is aligned in its `language`, a language name such as `English`
 or `Chinese`, or in the worker's `--language` when it names none.
@@ -9,6 +9,7 @@ import argparse
 import base64
 import binascii
 import logging
+import math
 import threading
 import unicodedata
 
@@ -25,7 +26,11 @@ from sglang_omni.models.streaming_cascade.alignment import (
     AlignmentBoundary,
     AlignmentResult,
 )
-from sglang_omni.models.streaming_cascade.numerals import spoken_text
+from sglang_omni.models.streaming_cascade.numerals import (
+    ENGLISH_NUMBER,
+    NUMBER,
+    spoken_text,
+)
 
 logger = logging.getLogger("alignment_worker")
 
@@ -37,6 +42,19 @@ class AlignmentRequest(BaseModel):
     sample_rate_hz: int = Field(gt=0, le=192000)
     audio_format: str
     language: str | None = Field(default=None, min_length=1, max_length=64)
+
+
+def numeral_starts(text: str, language: str) -> dict[int, int]:
+    """Map the last character used by spoken_text back to the numeral's start."""
+    pattern = ENGLISH_NUMBER if language == "English" else NUMBER
+    starts = {}
+    for match in pattern.finditer(text):
+        if language == "English" and match.group("range_start") is not None:
+            for group in ("range_start", "range_end"):
+                starts[match.end(group) - 1] = match.start(group)
+        else:
+            starts[match.end() - 1] = match.start()
+    return starts
 
 
 def create_app(model: str, device: str, default_language: str) -> FastAPI:
@@ -56,7 +74,9 @@ def create_app(model: str, device: str, default_language: str) -> FastAPI:
     def health() -> dict[str, str]:
         return {"status": "ready"}
 
-    @application.post("/align", response_model=AlignmentResult)
+    @application.post(
+        "/align", response_model=AlignmentResult, response_model_exclude_none=True
+    )
     def align(request: AlignmentRequest) -> AlignmentResult:
         try:
             pcm16 = base64.b64decode(request.audio, validate=True)
@@ -80,7 +100,9 @@ def create_app(model: str, device: str, default_language: str) -> FastAPI:
         else:
             language = request.language
         text, origin = spoken_text(request.text, language)
+        number_starts = numeral_starts(request.text, language)
         normalized_characters: list[str] = []
+        original_starts_chars: list[int] = []
         original_ends_chars: list[int] = []
         for cluster in regex.finditer(r"\X", text):
             characters = (
@@ -91,6 +113,8 @@ def create_app(model: str, device: str, default_language: str) -> FastAPI:
             for character in characters:
                 if aligner.aligner_processor.is_kept_char(character):
                     normalized_characters.append(character)
+                    start = origin[cluster.start()]
+                    original_starts_chars.append(number_starts.get(start, start))
                     original_ends_chars.append(origin[cluster.end() - 1] + 1)
                 else:
                     pass
@@ -103,6 +127,8 @@ def create_app(model: str, device: str, default_language: str) -> FastAPI:
             )[0]
         boundaries: list[AlignmentBoundary] = []
         normalized_end_chars = 0
+        group_start_chars: int | None = None
+        group_start_samples: int | None = None
         for token in result:
             if not token.text or not normalized_text.startswith(
                 token.text, normalized_end_chars
@@ -117,30 +143,52 @@ def create_app(model: str, device: str, default_language: str) -> FastAPI:
                 )
             else:
                 pass
+            if group_start_chars is None:
+                group_start_chars = original_starts_chars[normalized_end_chars]
+                if math.isfinite(token.start_time) and token.start_time >= 0:
+                    group_start_samples = round(
+                        token.start_time * request.sample_rate_hz
+                    )
             normalized_end_chars += len(token.text)
             # Note (Junnan Li): The aligner works in frames of its own, so a token may end a few milliseconds past the audio; that is the audio's end.
+            if not math.isfinite(token.end_time) or token.end_time < 0:
+                logger.warning("aligner token %r has an invalid end", token.text)
+                raise HTTPException(422, "Invalid alignment end")
             sample_end = min(
                 round(token.end_time * request.sample_rate_hz), len(samples)
             )
-            if sample_end < 0:
-                logger.warning(
-                    "aligner token %r ends before the audio starts", token.text
-                )
-                raise HTTPException(422, "Alignment precedes source audio")
-            else:
-                pass
             text_end_chars = original_ends_chars[normalized_end_chars - 1]
             if (
                 normalized_end_chars < len(original_ends_chars)
                 and original_ends_chars[normalized_end_chars] == text_end_chars
             ):
-                pass
-            else:
-                boundaries.append(
-                    AlignmentBoundary(
-                        text_end_chars=text_end_chars, audio_end_samples=sample_end
-                    )
+                continue
+            # English number-range expansion also inserts "to". It
+            # retains an end anchor at the dash but has no visible word span.
+            if not any(
+                c.isalnum() for c in request.text[group_start_chars:text_end_chars]
+            ):
+                group_start_chars = None
+            if boundaries and (
+                (
+                    group_start_chars is not None
+                    and group_start_chars < boundaries[-1].text_end_chars
                 )
+                or (
+                    group_start_samples is not None
+                    and group_start_samples < boundaries[-1].audio_end_samples
+                )
+            ):
+                group_start_chars = None
+            boundaries.append(
+                AlignmentBoundary(
+                    text_end_chars=text_end_chars,
+                    audio_end_samples=sample_end,
+                    text_start_chars=group_start_chars,
+                    audio_start_samples=group_start_samples,
+                )
+            )
+            group_start_chars = group_start_samples = None
         if normalized_end_chars != len(normalized_text):
             raise HTTPException(422, "Aligner tokens omit the end of the source text")
         else:

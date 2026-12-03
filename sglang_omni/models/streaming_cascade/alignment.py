@@ -43,6 +43,7 @@ from sglang_omni.proto.streams import (
     REPLY_DELIVERED,
     REPLY_PROGRESS,
     REPLY_SENTENCE,
+    REPLY_WORD_TIMING,
     TEXT_DELTA,
     TRUNCATE,
     chunk_language,
@@ -83,11 +84,25 @@ def spoken_units(text: str, language: str) -> list[NormalizedUnit]:
 
 
 class AlignmentBoundary(BaseModel):
-    """The first `text_end_chars` characters of the request text end `audio_end_samples` into its audio."""
+    """An end anchor and, when the aligner knows the start, a half-open word interval."""
 
     model_config = ConfigDict(extra="forbid", strict=True)
     text_end_chars: int = Field(gt=0)
     audio_end_samples: int = Field(ge=0)
+    text_start_chars: int | None = None
+    audio_start_samples: int | None = None
+
+    @model_validator(mode="after")
+    def keep_valid_interval(self) -> "AlignmentBoundary":
+        if not (
+            self.text_start_chars is not None
+            and self.audio_start_samples is not None
+            and 0 <= self.text_start_chars < self.text_end_chars
+            and 0 <= self.audio_start_samples < self.audio_end_samples
+        ):
+            self.text_start_chars = None
+            self.audio_start_samples = None
+        return self
 
 
 class AlignmentResult(BaseModel):
@@ -219,7 +234,8 @@ class SpokenReply:
 class Alignment(StreamComponent):
     """Turns the reply text, the reply audio and the synthesizer's sentence ends into `reply.progress` controls.
 
-    The synthesizer's `reply.progress` ends a sentence. A sentence cut off by
+    An unaligned `reply.progress` from the synthesizer ends a sentence.
+    Aligned word progress can arrive before that sentence's audio. A sentence cut off by
     an interruption never ends, so it reports nothing and counts as unheard,
     unless a transcription service hears it: the cut is the client's
     `truncate` position, never past the audio the graph delivered
@@ -301,6 +317,18 @@ class Alignment(StreamComponent):
             )
         elif event == REPLY_SENTENCE:
             self.reply_of(chunk.turn).sentence_language = chunk.payload.get("language")
+        elif event == REPLY_WORD_TIMING:
+            reply = self.reply_of(chunk.turn)
+            text_end = int(chunk.payload["text_end"])
+            audio_ms = float(chunk.payload["audio_ms"])
+            reply.word_ends.append((text_end, audio_ms))
+            progress(
+                emit,
+                reply.turn,
+                text_end,
+                audio_ms,
+                aligned=True,
+            )
         elif event == REPLY_PROGRESS:
             self.end_sentence(
                 self.reply_of(chunk.turn),
@@ -402,13 +430,37 @@ class Alignment(StreamComponent):
                 else:
                     pass
             else:
-                boundaries = await self.align(sentence)
-                if self.reply is not None and self.reply.turn == sentence.turn:
-                    self.reply.word_ends.extend(boundaries)
-                else:
-                    pass
-                for text_end, audio_ms in boundaries:
-                    progress(emit, sentence.turn, text_end, audio_ms, aligned=True)
+                boundaries = await request_alignment(
+                    self.client,
+                    self.config.alignment_url,
+                    sentence.text,
+                    sentence.samples,
+                    sentence.language,
+                )
+                for boundary in boundaries:
+                    text_end = sentence.start + boundary.text_end_chars
+                    audio_ms = (
+                        sentence.start_ms
+                        + boundary.audio_end_samples * 1000 / SPEECH_SAMPLE_RATE_HZ
+                    )
+                    if self.reply is not None and self.reply.turn == sentence.turn:
+                        self.reply.word_ends.append((text_end, audio_ms))
+                    text_start = boundary.text_start_chars
+                    audio_start = boundary.audio_start_samples
+                    progress(
+                        emit,
+                        sentence.turn,
+                        text_end,
+                        audio_ms,
+                        aligned=True,
+                        text_start=sentence.start + text_start
+                        if text_start is not None
+                        else None,
+                        audio_start_ms=sentence.start_ms
+                        + audio_start * 1000 / SPEECH_SAMPLE_RATE_HZ
+                        if audio_start is not None
+                        else None,
+                    )
 
     async def hear(self, heard: HeardAudio) -> int:
         """How many characters of the sentence's text its audio up to the cut says, by the transcript's strict prefix; 0 when a word end at or after the cut covers the sentence, or when the service fails or the first words differ."""
@@ -476,53 +528,59 @@ class Alignment(StreamComponent):
         )
         return matched
 
-    async def align(self, sentence: SentenceAudio) -> list[tuple[int, float]]:
-        """The word ends the worker finds in the sentence, as reply offsets; none when it fails, which leaves the sentence's own end."""
-        pcm16 = pcm16_bytes(sentence.samples)
-        if len(pcm16) > MAX_ALIGNMENT_AUDIO_BYTES:
-            logger.warning("sentence audio exceeds the alignment worker's limit")
-            return []
-        else:
-            pass
-        try:
-            response = await self.client.post(
-                f"{self.config.alignment_url.rstrip('/')}/align",
-                json=alignment_request(sentence.text, pcm16, sentence.language),
-            )
-        except httpx.TransportError as error:
-            logger.warning("alignment worker failed: %r", error)
-            return []
-        if response.status_code != 200:
-            logger.warning("alignment worker answered %s", response.status_code)
-            return []
-        else:
-            pass
-        try:
-            result = AlignmentResult.model_validate_json(response.content)
-        except ValidationError as error:
-            logger.warning("alignment worker sent an invalid result: %s", error)
-            return []
-        ends = [boundary.text_end_chars for boundary in result.boundaries]
-        samples = [boundary.audio_end_samples for boundary in result.boundaries]
-        if (
-            ends != sorted(ends)
-            or samples != sorted(samples)
-            or any(end > len(sentence.text) for end in ends)
-            or any(sample > len(sentence.samples) for sample in samples)
-        ):
-            logger.warning("alignment worker sent boundaries outside the sentence")
-            return []
-        else:
-            return [
-                (
-                    sentence.start + end,
-                    sentence.start_ms + sample * 1000 / SPEECH_SAMPLE_RATE_HZ,
-                )
-                for end, sample in zip(ends, samples)
-            ]
-
     async def close(self) -> None:
         await self.client.aclose()
+
+
+async def request_alignment(
+    client: httpx.AsyncClient,
+    alignment_url: str,
+    text: str,
+    samples: np.ndarray,
+    language: str | None,
+) -> list[AlignmentBoundary]:
+    """Find boundaries in 24 kHz PCM and keep end-only results from older workers."""
+    if not text or not len(samples):
+        return []
+    if samples.size * 2 > MAX_ALIGNMENT_AUDIO_BYTES:
+        logger.warning("sentence audio exceeds the alignment worker's limit")
+        return []
+    try:
+        response = await client.post(
+            f"{alignment_url.rstrip('/')}/align",
+            json=alignment_request(text, pcm16_bytes(samples), language),
+        )
+    except httpx.TransportError as error:
+        logger.warning("alignment worker failed: %r", error)
+        return []
+    if response.status_code != 200:
+        logger.warning("alignment worker answered %s", response.status_code)
+        return []
+    try:
+        result = AlignmentResult.model_validate_json(response.content)
+    except ValidationError as error:
+        logger.warning("alignment worker sent an invalid result: %s", error)
+        return []
+    text_end = audio_end = 0
+    for boundary in result.boundaries:
+        if not (
+            text_end <= boundary.text_end_chars <= len(text)
+            and audio_end <= boundary.audio_end_samples <= len(samples)
+        ):
+            logger.warning("alignment worker sent unordered or out-of-bounds ends")
+            return []
+        if (
+            boundary.text_start_chars is not None
+            and boundary.audio_start_samples is not None
+            and (
+                boundary.text_start_chars < text_end
+                or boundary.audio_start_samples < audio_end
+            )
+        ):
+            boundary.text_start_chars = None
+            boundary.audio_start_samples = None
+        text_end, audio_end = boundary.text_end_chars, boundary.audio_end_samples
+    return result.boundaries
 
 
 def progress(
@@ -532,8 +590,18 @@ def progress(
     audio_ms: float,
     *,
     aligned: bool = False,
+    text_start: int | None = None,
+    audio_start_ms: float | None = None,
 ) -> None:
-    timing = {"aligned": True} if aligned else {}
+    timing: dict[str, object] = {"aligned": True} if aligned else {}
+    if (
+        aligned
+        and text_start is not None
+        and audio_start_ms is not None
+        and 0 <= text_start < text_end
+        and 0 <= audio_start_ms < audio_ms
+    ):
+        timing.update(text_start=text_start, audio_start_ms=audio_start_ms)
     emit(
         control_chunk(
             REPLY_PROGRESS, turn=turn, text_end=text_end, audio_ms=audio_ms, **timing

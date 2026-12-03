@@ -62,56 +62,63 @@ const SCREEN_BLOCK = new RegExp(String.raw`<screen>[\s\S]*?(?:<\/screen>|$)|<\/s
 // The text of each screen block, without a tag still arriving at its end, and its closing tag when it has one.
 const SCREEN_TEXT = new RegExp(String.raw`<screen>([\s\S]*?)(?:(<\/screen>)|${SCREEN_TAG_ARRIVING}|$)`, "gi");
 
-const WORDS = new Intl.Segmenter(undefined, { granularity: "word" });
-
-// note (luojiaxuan): How far into a playing reply's text the caption has reached, in UTF-16 code
-// units: past the last progress point whose audio has played, then on through the stretch being
-// played to the last whole word its played share of audio reaches.
-export function playingTextEnd(text, progress, playedMs) {
-  let start = { textEnd: 0, audioMs: 0 };
-  let next = null;
-  for (const point of progress) {
-    if (point.audioMs <= playedMs && point.textEnd > start.textEnd) start = point;
-    else if (point.audioMs > playedMs && point.textEnd > start.textEnd && (next === null || point.textEnd < next.textEnd)) next = point;
-  }
-  const startUnits = codeUnitOffset(text, start.textEnd);
-  if (next === null || next.aligned || next.textEnd <= start.textEnd) return startUnits;
-  // note (luojiaxuan): Only the two ends of the stretch are timed, so the caption takes its words as evenly paced between them; a stretch whose end is not timed yet waits at its start.
-  const reached = codeUnitOffset(text, Math.floor(start.textEnd + ((next.textEnd - start.textEnd) * (playedMs - start.audioMs)) / (next.audioMs - start.audioMs)));
-  let end = startUnits;
-  for (const { index, segment, isWordLike } of WORDS.segment(text)) {
-    if (index + segment.length > reached) break;
-    if (isWordLike && index + segment.length > startUnits) end = index + segment.length;
-  }
-  return end;
+// A completed timing milestone reveals the text up to its end. Endpoint-only
+// milestones are useful here, even though they cannot identify an active word.
+export function playingTextEnd(text, progress, playedMs, groupWords = false) {
+  const offset = heardTextEnd(progress, playedMs);
+  const textEnd = codeUnitOffset(text, offset);
+  if (!groupWords) return textEnd;
+  const point = progress.find(p => p.textEnd === offset && p.audioMs <= playedMs
+    && p.aligned && Number.isInteger(p.textStart));
+  if (!point) return textEnd;
+  const word = timedWordRange(text, point, progress);
+  return word.end > textEnd ? word.start : textEnd;
 }
 
-// Keep punctuation and whitespace in place when marking the current word.
-export function currentCaptionWord(pending, reply = null) {
-  if (reply) {
-    const heardUnits = reply.text.length - pending.length;
-    const upcoming = reply.progress.reduce((next, point) => {
-      if (point.audioMs <= reply.playedMs) return next;
-      const end = codeUnitOffset(reply.text, point.textEnd) - heardUnits;
-      if (end <= 0 || (next && next.end < end)) return next;
-      if (next && next.end === end && next.aligned) return next;
-      return { end, aligned: point.aligned };
-    }, null);
-    // A word in a later aligned span cannot describe the intervening
-    // untimed span. Use browser segmentation until its anchors arrive.
-    if (upcoming?.aligned) {
-      const remaining = pending.slice(0, upcoming.end);
-      const start = remaining.search(/[\p{L}\p{N}]/u);
-      return start < 0 ? null : { start, end: remaining.trimEnd().length };
+// Backend word intervals are half-open and offsets are Unicode code points.
+// Pending text may have arrived before its timing or may still be streaming.
+const captionWords = new Intl.Segmenter("zh", { granularity: "word" });
+
+function timedWordRange(text, point, progress) {
+  const start = codeUnitOffset(text, point.textStart);
+  const end = codeUnitOffset(text, point.textEnd);
+  const spanEnd = point.spanTextEnd;
+  if (!Number.isInteger(spanEnd) || spanEnd < point.textEnd
+      || end - start !== 1 || !/\p{Script=Han}/u.test(text[start])) return { start, end };
+  const span = text.slice(0, codeUnitOffset(text, spanEnd));
+  if ([...span].length !== spanEnd) return { start, end };
+  const word = captionWords.segment(span).containing(start);
+  if (!word?.isWordLike || !/^\p{Script=Han}{2,}$/u.test(word.segment)) return { start, end };
+  const first = [...span.slice(0, word.index)].length;
+  let previousEnd = null;
+  for (let offset = first; offset < first + word.segment.length; offset++) {
+    const char = progress.find(p => p.spanTextEnd === spanEnd && p.aligned
+      && p.textStart === offset && p.textEnd === offset + 1
+      && Number.isFinite(p.audioStartMs) && p.audioStartMs < p.audioMs);
+    if (!char || (previousEnd !== null && char.audioStartMs - previousEnd > 80)) {
+      return { start, end };
     }
+    previousEnd = char.audioMs;
   }
-  for (const { index, segment, isWordLike } of WORDS.segment(pending)) {
-    if (!isWordLike) continue;
-    // The aligner may split a Chinese dictionary word into individual
-    // characters. Highlight only its first character until timing arrives.
-    const first = [...segment][0];
-    const width = /\p{Script=Han}/u.test(first) ? first.length : segment.length;
-    return { start: index, end: index + width };
+  return { start: word.index, end: word.index + word.segment.length };
+}
+
+export function currentCaptionWord(reply) {
+  if (!reply || reply.stopped || !(reply.playedMs > 0)) return null;
+  if (reply.status && reply.status !== "completed") return null;
+  const textLength = [...reply.text].length;
+  for (const point of reply.progress) {
+    if (!point.aligned || !Number.isInteger(point.textStart)
+      || point.textStart < 0 || point.textStart >= point.textEnd || point.textEnd > textLength
+      || !Number.isFinite(point.audioStartMs) || point.audioStartMs < 0
+      || point.audioStartMs >= point.audioMs
+      || reply.playedMs < point.audioStartMs || reply.playedMs >= point.audioMs) continue;
+    const word = timedWordRange(reply.text, point, reply.progress);
+    if (word.start >= (reply.captionEnd ?? 0)) return word;
+    return {
+      start: codeUnitOffset(reply.text, point.textStart),
+      end: codeUnitOffset(reply.text, point.textEnd),
+    };
   }
   return null;
 }
@@ -172,9 +179,8 @@ export class DuplexSession {
       && reply.playedMs + 0.01 >= reply.queuedMs;
     const end = !audioOutput || fullyPlayed
       ? reply.text.length
-      : playingTextEnd(reply.text, reply.progress, reply.playedMs);
-    // Late progress points can refine an estimate without taking away words
-    // that were already visible.
+      : playingTextEnd(reply.text, reply.progress, reply.playedMs + 0.01, true);
+    // Late progress cannot take away text that playback already completed.
     reply.captionEnd = Math.max(reply.captionEnd, end);
   }
 
@@ -210,8 +216,7 @@ export class DuplexSession {
       if (cut && reply.keptEnd !== null) {
         reachedEnd = reply.keptEnd;
       } else {
-        // note (Haoling Pu): the caption estimates timing between two points, so the card waits for a point that has played.
-        // note (Haoling Pu): the server sums audio_ms chunk by chunk and the player divides its sample count once, so a reply's last point can sit a rounding error, about 1e-11 ms, past the played ms; 0.01 ms is under one 24 kHz sample.
+        // 0.01 ms is below one 24 kHz sample and covers rounding in legacy endpoints.
         reachedEnd = heardTextEnd(reply.progress, reply.playedMs + 0.01);
       }
       const reached = codeUnitOffset(reply.text, reachedEnd);
@@ -449,8 +454,17 @@ export class DuplexSession {
       }
       case "sglang.response.progress": {
         const reply = this.reply(event.response_id);
-        if (reply && !reply.stopped && (reply.status === null || reply.status === "completed")) {
-          reply.progress.push({ textEnd: event.text_end, audioMs: event.audio_ms, aligned: event.aligned === true });
+        if (reply && !reply.stopped && (reply.status === null || reply.status === "completed")
+          && Number.isInteger(event.text_end) && event.text_end >= 0
+          && Number.isFinite(event.audio_ms) && event.audio_ms >= 0) {
+          reply.progress.push({
+            textStart: event.text_start,
+            textEnd: event.text_end,
+            spanTextEnd: event.span_text_end,
+            audioStartMs: event.audio_start_ms,
+            audioMs: event.audio_ms,
+            aligned: event.aligned === true,
+          });
           this.advanceCaption(reply);
         }
         this.emit("progress", event.response_id);

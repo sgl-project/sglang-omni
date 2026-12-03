@@ -33,6 +33,7 @@ from sglang_omni.proto.streams import (
     REPLY_HEARD,
     REPLY_PROGRESS,
     REPLY_TRUNCATED,
+    REPLY_WORD_TIMING,
     SESSION_CONTROL,
     SPEECH_ERROR,
     SPEECH_STARTED,
@@ -201,6 +202,7 @@ class SessionBridge(InteractionAdapter):
             TURN_INTERRUPTED: partial(self.finish_response, "cancelled", "interrupted"),
             CONFIGURED: self.on_configured,
             REPLY_PROGRESS: self.on_progress,
+            REPLY_WORD_TIMING: self.on_progress,
             REPLY_HEARD: self.on_heard,
         }
         self.session_identity: SessionIdentity | None = None
@@ -488,6 +490,9 @@ class SessionBridge(InteractionAdapter):
                     output.payload["text_end"],
                     output.payload["audio_ms"],
                     aligned=output.payload.get("aligned", False),
+                    text_start=output.payload.get("text_start"),
+                    audio_start_ms=output.payload.get("audio_start_ms"),
+                    span_text_end=output.payload.get("span_text_end"),
                 )
             ]
         else:

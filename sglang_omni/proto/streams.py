@@ -65,6 +65,8 @@ SPOKEN_TEXT_END = "spoken_text_end"
 CONFIGURED = "configured"  # {"nodes": {name: kind}}
 # {"text_end": int, "audio_ms": float}; the reply text's first text_end characters have audio, ending audio_ms after the reply's first sample
 REPLY_PROGRESS = "reply.progress"
+# A spoken word's reply-relative text and audio interval; paced with the PCM that follows it.
+REPLY_WORD_TIMING = "reply.word_timing"
 # {"audio_ms": float}; an interrupt stopped the reply after audio_ms of its audio reached the client
 REPLY_DELIVERED = "reply.delivered"
 # {"text_end": int}; after the client's truncate, the history keeps the cut reply's first text_end characters, sent again whenever the cut moves

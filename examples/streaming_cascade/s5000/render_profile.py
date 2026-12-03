@@ -24,7 +24,13 @@ def main():
     parser.add_argument("--thinking", action="store_true")
     parser.add_argument("--smart-turn", type=Path)
     parser.add_argument("--alignment-url")
+    parser.add_argument(
+        "--timed-speech",
+        action="store_true",
+        help="Align each synthesized span before sending its audio (requires --alignment-url)",
+    )
     parser.add_argument("--min-cjk-clause-chars", type=int, default=0)
+    parser.add_argument("--first-cjk-clause-chars", type=int)
     parser.add_argument(
         "--prefetch-next",
         action="store_true",
@@ -35,6 +41,8 @@ def main():
 
     if args.thinking and (args.mode != "speech" or not args.chat_model_name):
         parser.error("--thinking requires speech mode and --chat-model-name")
+    if args.timed_speech and not args.alignment_url:
+        parser.error("--timed-speech requires --alignment-url")
 
     profile_path = PROFILE_ROOT / PROFILES[args.mode] / "launch.yaml"
     config = yaml.safe_load(profile_path.read_text())
@@ -153,9 +161,17 @@ def main():
         config["session_nodes"]["tts"]["min_cjk_clause_chars"] = (
             args.min_cjk_clause_chars
         )
+    if args.first_cjk_clause_chars is not None:
+        if args.first_cjk_clause_chars < 0:
+            parser.error("--first-cjk-clause-chars must be nonnegative")
+        config["session_nodes"]["tts"]["first_cjk_clause_chars"] = (
+            args.first_cjk_clause_chars
+        )
 
     aligner = config["session_nodes"]["aligner"]
-    if args.alignment_url:
+    if args.timed_speech:
+        config["session_nodes"]["tts"]["timing_alignment_url"] = args.alignment_url
+    if args.alignment_url and not args.timed_speech:
         aligner["method"] = "forced"
         aligner["alignment_url"] = args.alignment_url
     else:

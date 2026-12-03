@@ -7,17 +7,6 @@ import { Settings } from "./settings.js";
 
 const JITTER_MS = 300;
 // The cascade reports its first timing anchor after synthesizing a short span.
-const CAPTION_ANCHOR_TIMEOUT_MS = 150;
-let captionPreroll = null;
-
-function finishCaptionPreroll(play) {
-  if (!captionPreroll) return;
-  const { timer, chunks } = captionPreroll;
-  captionPreroll = null;
-  clearTimeout(timer);
-  if (play) chunks.forEach(pushPlaybackAudio);
-}
-
 function pushPlaybackAudio({ samples, responseId }) {
   mediaGate.audio(samples, responseId);
 }
@@ -293,10 +282,7 @@ function renderHeard() {
   const { heard, pending } = session
     ? session.captionParts(id)
     : { heard: "", pending: "" };
-  const reply = session?.reply(id);
-  const word = reply?.playedMs > 0 && reply.progress.some(point => point.audioMs > reply.playedMs)
-    ? currentCaptionWord(pending, reply)
-    : null;
+  const word = currentCaptionWord(session?.reply(id));
   const key = JSON.stringify([id, heard, pending, word]);
   if (ui.caption.dataset.key === key) return;
   const sameReply = ui.caption.dataset.reply === id;
@@ -304,15 +290,18 @@ function renderHeard() {
   ui.caption.dataset.reply = id ?? "";
   ui.caption.dataset.key = key;
   const spoken = document.createElement("span");
-  spoken.textContent = heard;
   const upcoming = document.createElement("span");
   upcoming.className = "caption-pending";
   const active = document.createElement("span");
   active.className = "caption-active";
   if (word) {
-    active.textContent = pending.slice(word.start, word.end);
-    upcoming.append(pending.slice(0, word.start), active, pending.slice(word.end));
+    const text = heard + pending;
+    const spokenEnd = Math.min(heard.length, word.start);
+    spoken.textContent = text.slice(0, spokenEnd);
+    active.textContent = text.slice(word.start, word.end);
+    upcoming.append(text.slice(spokenEnd, word.start), active, text.slice(word.end));
   } else {
+    spoken.textContent = heard;
     upcoming.textContent = pending;
   }
   ui.caption.replaceChildren(spoken, upcoming);
@@ -381,7 +370,6 @@ function sessionListeners() {
   return {
     state: (state) => {
       if (state === "closed" || state === "error") {
-        finishCaptionPreroll(false);
         stopInput();
       }
       setButtons();
@@ -408,26 +396,13 @@ function sessionListeners() {
         if (mutedQuietMs < UNMUTE_QUIET_MS) return;
         mutedResponse = false;
       }
-      const chunk = { samples, responseId };
-      if (captionPreroll && captionPreroll.id === responseId) {
-        captionPreroll.chunks.push(chunk);
-        captionPreroll.timer ??= setTimeout(
-          () => finishCaptionPreroll(true), CAPTION_ANCHOR_TIMEOUT_MS,
-        );
-      } else {
-        pushPlaybackAudio(chunk);
-      }
+      pushPlaybackAudio({ samples, responseId });
     },
     response: ({ open, id, status }) => {
       if (open) {
-        finishCaptionPreroll(false);
         mutedResponse = false;
         mediaGate.open(id);
-        if (session.turnBased && session.granted.supports_truncate) {
-          captionPreroll = { id, chunks: [], timer: null };
-        }
-      } else if (captionPreroll?.id === id) {
-        finishCaptionPreroll(status === "completed");
+
       }
       awaitingAudio = open;
       setButtons();
@@ -437,12 +412,7 @@ function sessionListeners() {
       renderTranscript();
     },
     text: renderTranscript,
-    progress: (id) => {
-      if (captionPreroll?.id === id && session.reply(id)?.progress.length) {
-        finishCaptionPreroll(true);
-      }
-      renderHeard();
-    },
+    progress: renderHeard,
     played: renderHeard,
     drained: () => {},
     warning: (message) => warn(message),
@@ -589,7 +559,6 @@ async function stopInput() {
 }
 
 async function closeNow() {
-  finishCaptionPreroll(false);
   await stopInput();
   if (playbackNode) playbackNode.port.postMessage({ type: "clear" });
   mediaGate.clear();
@@ -599,7 +568,6 @@ async function closeNow() {
 }
 
 function interrupt() {
-  finishCaptionPreroll(false);
   mutedResponse = true;
   mutedQuietMs = 0;
   if (session) session.cancelReply();

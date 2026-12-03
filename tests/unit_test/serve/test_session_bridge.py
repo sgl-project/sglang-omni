@@ -26,6 +26,7 @@ from sglang_omni.proto.streams import (
     PCM_F32,
     REPLY_HEARD,
     REPLY_PROGRESS,
+    REPLY_WORD_TIMING,
     SESSION_CONTROL,
     SPEECH_STARTED,
     SPEECH_STOPPED,
@@ -291,12 +292,23 @@ async def test_reply_progress_maps_to_the_open_response_of_its_turn():
     h.client.control(TURN_STARTED, turn=3)
     h.client.emit(TEXT, TEXT_DELTA, {"text": "One, two."}, turn=3)
     h.client.control(REPLY_PROGRESS, turn=3, text_end=4, audio_ms=500.0)
+    h.client.control(
+        REPLY_WORD_TIMING,
+        turn=3,
+        text_start=5,
+        text_end=8,
+        audio_start_ms=600.0,
+        audio_ms=800.0,
+        span_text_end=12,
+        aligned=True,
+    )
     h.client.control(REPLY_PROGRESS, turn=2, text_end=9, audio_ms=900.0)
     h.client.control(TURN_DONE, turn=3)
     h.client.control(REPLY_PROGRESS, turn=3, text_end=9, audio_ms=1000.0)
     await settle()
     assert [event for event in h.published if isinstance(event, ResponseProgress)] == [
-        ResponseProgress("resp_0", "item_0", 4, 500.0)
+        ResponseProgress("resp_0", "item_0", 4, 500.0),
+        ResponseProgress("resp_0", "item_0", 8, 800.0, True, 5, 600.0, 12),
     ]
     await h.bridge.close()
 
