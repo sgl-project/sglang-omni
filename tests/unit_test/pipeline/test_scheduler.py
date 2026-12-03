@@ -5843,6 +5843,7 @@ def test_run_speculative_batch_overlap_runs_hooks_and_step_callback_in_forward_s
     draft_result = SimpleNamespace(
         extra_keep_alive_refs=None,
         next_draft_input=SimpleNamespace(dsa_topk_indices=None),
+        side_stream_done=None,
         copy_to_cpu=lambda *, return_logprob, return_hidden_states: events.append(
             ("copy_to_cpu", tuple(active_streams))
         ),
@@ -5900,6 +5901,7 @@ def test_run_speculative_batch_overlap_runs_hooks_and_step_callback_in_forward_s
     )
     scheduler.forward_stream_ctx = stream_scope("forward")
     scheduler.copy_stream_ctx = stream_scope("copy")
+    scheduler.enable_async_d2h_copy = False
     scheduler.record_batch_in_overlap = lambda recorded_batch: None
     scheduler.device_module = SimpleNamespace(Event=lambda: SimpleNamespace())
     scheduler.tp_worker = SimpleNamespace(speculative_target_worker=target_worker)

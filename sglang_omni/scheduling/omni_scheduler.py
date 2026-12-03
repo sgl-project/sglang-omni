@@ -3326,12 +3326,9 @@ class OmniScheduler(Generic[RequestDataT]):
                 _Upstream._relay_forward_payload(
                     self, batch, future_indices, result
                 )  # noqa: leading-underscore  # native scheduler contract
-                self.copy_stream.wait_stream(self.forward_stream)
-                with self.copy_stream_ctx:
-                    result.copy_to_cpu(
-                        return_logprob=batch.return_logprob,
-                        return_hidden_states=batch.return_hidden_states,
-                    )
+                _Upstream._copy_result_to_cpu(
+                    self, result, batch
+                )  # noqa: leading-underscore  # native scheduler contract
             batch.input_ids = None
             batch.spec_info = result.next_draft_input
             batch.spec_info.future_dsa_topk_indices_available = (
