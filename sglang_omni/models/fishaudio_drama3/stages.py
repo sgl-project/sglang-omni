@@ -472,9 +472,8 @@ def create_vocoder_executor(
         and torch_device.type == "cuda"
     ):
         logger.warning(
-            "Drama 3 vocoder: incremental decoding needs FA3 (SM 8.x/9.x); "
-            "falling back to overlap decoding on %s",
-            torch_device,
+            "Drama 3 vocoder: incremental decoding needs fp16 decoding and paged "
+            f"FA3, which this host or configuration lacks; falling back to overlap decoding on {torch_device}"
         )
     else:
         pass
