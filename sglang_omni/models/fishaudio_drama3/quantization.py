@@ -24,7 +24,6 @@ from sglang.srt.layers.quantization.gptq.gptq import (
     GPTQMarlinMoEMethod,
 )
 from sglang.srt.layers.quantization.unquant import UnquantizedLinearMethod
-from sglang.srt.layers.quantization.utils import replace_parameter
 
 QUANTIZATION_METHOD = "bsgemm-moe"
 EXPERT_WEIGHT_BLOCK_SIZE = [128, 128]
@@ -105,18 +104,6 @@ class ExpertFp8Config(QuantizationConfig):
 
     def get_scaled_act_names(self) -> list[str]:
         return []
-
-
-class ExpertMarlinMoEMethod(GPTQMarlinMoEMethod):
-    """GPTQ-Marlin routed experts with their scales in the activation dtype."""
-
-    def process_weights_after_loading(self, layer: torch.nn.Module) -> None:
-        super().process_weights_after_loading(layer)
-        assert isinstance(layer, FusedMoE)
-        # The scheme loads scales as fp16; the Marlin MoE kernel needs them in the
-        # activation dtype.
-        replace_parameter(layer, "w13_scales", layer.w13_scales.to(layer.params_dtype))
-        replace_parameter(layer, "w2_scales", layer.w2_scales.to(layer.params_dtype))
 
 
 class ExpertDenseInt4Config(QuantizationConfig):
@@ -220,7 +207,7 @@ class ExpertDenseInt4Config(QuantizationConfig):
     ) -> QuantizeMethodBase | None:
         module_name = ".".join(prefix.split(".")[-2:])
         if isinstance(layer, FusedMoE):
-            return ExpertMarlinMoEMethod(self.expert_config)
+            return GPTQMarlinMoEMethod(self.expert_config)
         elif (
             isinstance(layer, LinearBase)
             and module_name in self.quantized_dense_modules
