@@ -164,10 +164,19 @@ func TestEarlyCleanWhileRecording(t *testing.T) {
 	if len(reqs) != 4 {
 		t.Fatalf("%d requests", len(reqs))
 	}
+	// One conversation: each request, the tail's at Stop too, has the
+	// stretches before it and their answers as earlier turns (Transcribe
+	// sends no example, #4244).
+	answers := []string{"整理一。", "整理二。", "整理三。"}
 	for i, req := range reqs {
 		m := req.Messages
-		if len(m) != 2 || m[1].Content != compose.UserMessage(f.segs[i]) { // system and the segment: Transcribe sends no example (#4244)
-			t.Errorf("request %d cleaned %q, want segment %d", i+1, m[len(m)-1].Content, i+1)
+		if len(m) != 2+2*i || !hasTurnsNote(m[0].Content) || m[len(m)-1].Content != compose.UserMessage(f.segs[i]) {
+			t.Fatalf("request %d has %d messages and cleans %q, want the conversation's note, %d turns and segment %d", i+1, len(m), m[len(m)-1].Content, 2*i, i+1)
+		}
+		for j := range i {
+			if m[1+2*j] != (llm.Message{Role: llm.User, Content: compose.UserMessage(f.segs[j])}) || m[2+2*j] != (llm.Message{Role: llm.Assistant, Content: answers[j]}) {
+				t.Errorf("request %d's turn %d is %+v, %+v", i+1, j+1, m[1+2*j], m[2+2*j])
+			}
 		}
 	}
 }
