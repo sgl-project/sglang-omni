@@ -82,6 +82,7 @@ jobs:
             xpu:
               - 'sglang_omni/**'
               - 'tests/unit_test/xpu/**'
+              - 'tests/unit_test/minimax_music3/test_serial_offload.py'
               - 'tests/unit_test/ming3_tts/**'
               - 'tests/unit_test/dots_tts/**'
               - 'tests/unit_test/ming3_audio/**'
@@ -278,6 +279,8 @@ jobs:
             pip install --no-cache-dir pytest pytest-asyncio
           docker exec -w /workspace/sglang-omni-pr "${CONTAINER_NAME}" \
             pytest tests/unit_test/xpu/test_device_layer.py \
+              tests/unit_test/minimax_music3/test_serial_offload.py::test_offload_cycles_release_physical_memory_and_keep_weight_addresses \
+              tests/unit_test/minimax_music3/test_serial_offload.py::test_sleep_waits_for_compute_on_another_stream \
               tests/unit_test/ming3_tts/test_ming3_tts_runtime.py \
               tests/unit_test/dots_tts/test_flow_head.py \
               tests/unit_test/dots_tts/test_tail.py \
