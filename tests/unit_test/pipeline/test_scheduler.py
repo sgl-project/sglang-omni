@@ -51,14 +51,20 @@ from sglang.srt.managers.scheduler_components.request_retirer import RequestReti
 from sglang.srt.managers.scheduler_components.state_check import CheckPhase
 from sglang.srt.mem_cache.allocator.paged import PagedTokenToKVPoolAllocator
 from sglang.srt.mem_cache.allocator.swa import PureSWATokenToKVPoolAllocator
+from sglang.srt.mem_cache.allocator.token import TokenToKVPoolAllocator
 from sglang.srt.mem_cache.base_prefix_cache import (
     CacheRequestHandle,
     CacheRequestOutcome,
 )
+from sglang.srt.mem_cache.cache_init_params import CacheInitParams
+from sglang.srt.mem_cache.memory_pool import ReqToTokenPool
+from sglang.srt.mem_cache.unified_cache.components import ComponentType
+from sglang.srt.mem_cache.unified_radix_cache import UnifiedRadixCache
 from sglang.srt.model_executor.forward_batch_info import ForwardMode
-from sglang.srt.runtime_context import get_context
+from sglang.srt.runtime_context import get_context, get_parallel
 from sglang.srt.sampling.sampling_params import SamplingParams
 from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
+from sglang.test.tree_slots import tree_slots_of
 
 from sglang_omni.admission import (
     AdminDroppedRequestError,
@@ -135,6 +141,23 @@ def ingress(*chunks, done: bool = False) -> omni_scheduler_module.PendingStreamI
 
 def req_to_token_pool() -> SimpleNamespace:
     return SimpleNamespace(req_to_token=torch.zeros((2, 4), dtype=torch.int32))
+
+
+def cpu_pools() -> tuple[ReqToTokenPool, TokenToKVPoolAllocator, UnifiedRadixCache]:
+    request_pool = ReqToTokenPool(
+        size=2, max_context_len=128, device="cpu", enable_memory_saver=False
+    )
+    allocator = TokenToKVPoolAllocator(128, torch.float32, "cpu", None, False)
+    tree_cache = UnifiedRadixCache(
+        CacheInitParams(
+            disable=True,
+            req_to_token_pool=request_pool,
+            token_to_kv_pool_allocator=allocator,
+            page_size=1,
+            tree_slots=tree_slots_of((ComponentType.FULL,)),
+        )
+    )
+    return request_pool, allocator, tree_cache
 
 
 def init_sync_request_build_state(scheduler: OmniScheduler) -> None:
@@ -4839,6 +4862,7 @@ def construct_omni_scheduler(
         schedule_conservativeness=1.0,
         enable_metrics=False,
         enable_metrics_for_all_schedulers=False,
+        enable_prefill_weight_versions=False,
         prefill_decode_interval=prefill_decode_interval,
         prefill_decode_interval_min_bs=0,
     )
@@ -4889,6 +4913,10 @@ def construct_omni_scheduler(
             load_snapshot_publish_interval=1,
         ),
     )
+    monkeypatch.setattr(
+        "sglang_omni.scheduling.omni_scheduler.get_device",
+        lambda: SimpleNamespace(gc_freeze_on_idle_secs=0.0),
+    )
     tp_worker = SimpleNamespace(
         gpu_id=0,
         tp_rank=0,
@@ -4912,15 +4940,19 @@ def construct_omni_scheduler(
         ),
     )
 
-    scheduler = OmniScheduler(
-        tp_worker=tp_worker,
-        tree_cache=None,
-        req_to_token_pool=req_to_token_pool(),
-        token_to_kv_pool_allocator=None,
-        server_args=server_args,
-        model_config=DenseModelConfig(context_len=128),
-        **kwargs,
-    )
+    request_pool, allocator, tree_cache = cpu_pools()
+    with get_parallel().override(
+        tp_group=SimpleNamespace(cpu_group=None), attn_dp_enabled=False
+    ):
+        scheduler = OmniScheduler(
+            tp_worker=tp_worker,
+            tree_cache=tree_cache,
+            req_to_token_pool=request_pool,
+            token_to_kv_pool_allocator=allocator,
+            server_args=server_args,
+            model_config=DenseModelConfig(context_len=128),
+            **kwargs,
+        )
 
     if return_runtime_context:
         return scheduler, runtime_context
@@ -5162,6 +5194,7 @@ def test_omni_scheduler_binds_one_execution_bridge_to_any_runner(
         schedule_conservativeness=1.0,
         enable_metrics=False,
         enable_metrics_for_all_schedulers=False,
+        enable_prefill_weight_versions=False,
         prefill_decode_interval=0,
         prefill_decode_interval_min_bs=0,
     )
@@ -5182,18 +5215,26 @@ def test_omni_scheduler_binds_one_execution_bridge_to_any_runner(
             load_snapshot_publish_interval=1,
         ),
     )
-
-    scheduler = OmniScheduler(
-        tp_worker=tp_worker,
-        tree_cache=None,
-        req_to_token_pool=req_to_token_pool(),
-        token_to_kv_pool_allocator=None,
-        server_args=server_args,
-        model_config=DenseModelConfig(context_len=128),
-        model_runner=None if bind_late else model_runner,
-        enable_overlap=enable_overlap,
-        enable_async_decode=enable_async_decode,
+    monkeypatch.setattr(
+        "sglang_omni.scheduling.omni_scheduler.get_device",
+        lambda: SimpleNamespace(gc_freeze_on_idle_secs=0.0),
     )
+
+    request_pool, allocator, tree_cache = cpu_pools()
+    with get_parallel().override(
+        tp_group=SimpleNamespace(cpu_group=None), attn_dp_enabled=False
+    ):
+        scheduler = OmniScheduler(
+            tp_worker=tp_worker,
+            tree_cache=tree_cache,
+            req_to_token_pool=request_pool,
+            token_to_kv_pool_allocator=allocator,
+            server_args=server_args,
+            model_config=DenseModelConfig(context_len=128),
+            model_runner=None if bind_late else model_runner,
+            enable_overlap=enable_overlap,
+            enable_async_decode=enable_async_decode,
+        )
     future_map = scheduler.future_map
     if bind_late:
         scheduler.bind_model_runner(model_runner)
@@ -5249,6 +5290,7 @@ def test_omni_scheduler_refuses_spec_overlap_without_a_draft(monkeypatch) -> Non
         schedule_conservativeness=1.0,
         enable_metrics=False,
         enable_metrics_for_all_schedulers=False,
+        enable_prefill_weight_versions=False,
         prefill_decode_interval=0,
         prefill_decode_interval_min_bs=0,
     )
