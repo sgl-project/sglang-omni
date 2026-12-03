@@ -12,7 +12,6 @@ from torchvision import transforms
 from sglang_omni.models.liveavatar.engine import (
     FPS,
     FRAMES_PER_BLOCK,
-    STEPS,
     EngineSettings,
     LiveAvatarEngine,
     encode_jpeg,
@@ -58,7 +57,8 @@ class LiveAvatarRenderer:
     ) -> None:
         self.engine = engine
         self.geometry = geometry
-        self.depth = STEPS + 1
+        # Note (Junnan Li): one block in the DiT and one in the decoder keep both busy, and more would only wait in line.
+        self.depth = 2
         self.idle_picture = encode_jpeg(settings.picture, settings.jpeg_quality)
 
     def submit(self, new_session: bool, speech: np.ndarray) -> Future:

@@ -16,7 +16,7 @@ The bundled profile `qwen3-asr-inkling-2-mini-vivian-tts-tool-liveavatar` runs o
 
 | GPU | Runs | Measured memory |
 |---|---|---|
-| GPUs 0–3 | The `liveavatar` stage's DiT, one denoising step of every block on each GPU | TBD |
+| GPUs 0–3 | The `liveavatar` stage's DiT, its 40 attention heads split over the four GPUs | TBD |
 | GPU 4 | The `liveavatar` stage's VAE decoder and JPEG encoder | TBD |
 | GPU 5 | Inkling-2-Mini (`chat`, port 8003) | TBD |
 | GPU 6 | Qwen3-ASR-1.7B (`asr`, port 8002), Qwen3-TTS-12Hz-1.7B-Base (`tts`, port 8005), the alignment worker | TBD |
@@ -63,7 +63,7 @@ sgl-omni serve --config examples/streaming_cascade/profiles/qwen3-asr-inkling-2-
   --enable-realtime --port 8765
 ```
 
-The server starts the `chat`, `asr` and `tts` services in order, reusing a service already answering on its port, then the cascade. The `liveavatar` stage starts one process per GPU, loads the weights, encodes the prompt and the picture, compiles the DiT and the decoder with `torch.compile` and renders two warm-up Sessions; TBD.
+The server starts the `chat`, `asr` and `tts` services in order, reusing a service already answering on its port, then the cascade. The `liveavatar` stage starts one process per GPU, loads the weights, encodes the prompt and the picture, fills the attention sink, compiles the DiT and the decoder with `torch.compile` and renders two warm-up Sessions; TBD.
 
 Check readiness in another terminal:
 
@@ -95,11 +95,11 @@ Set these under `stages.liveavatar` in `launch.yaml`, or on the command line as 
 | `prompt` | required | none | What the video shows, as the authors' examples word it. |
 | `speech_sample_rate_hz` | required | `24000` | Sample rate of the `tts` node's `pcm_f32le` audio; 24000 for `openai_speech`. |
 | `width`, `height` | `384`, `704` | `384`, `704` | Frame size, multiples of 64. |
-| `render_lead_ms` | `2400` | `2400` | How far past the current frame a reply starts, which covers a block's time through the GPUs. |
+| `render_lead_ms` | `1600` | `1600` | How far past the current frame a reply starts, which covers a block's time through the GPUs. |
 | `tail_ms` | `0` | `480` | Rendering continues this long after a reply so the mouth closes before the picture holds. |
-| `prime_chunks` | `5` | `5` | Silent blocks a Session renders before its first reply, through the slow first and fifth blocks that fill the attention sink. |
+| `prime_chunks` | `5` | `5` | Silent blocks a Session renders before its first reply, through the slow fifth block that refills the attention sink. |
 
-`runtime_gpu_ids` lists the stage's five GPUs: four run one denoising step each and the last decodes. The pipeline's `max_output_lead_ms`, 2400 in the profile, must cover a block's 480 ms and its time through the GPUs, since a block is sent to the GPUs no earlier than that lead ahead of the user's audio. The `jpeg_frame` port advertises `reply_media_wait_ms = 480 + 240 + render_lead_ms` (3120 ms in the bundled profile), the latest time a reply's first frame is due; the playground holds a reply's audio at most that long.
+`runtime_gpu_ids` lists the stage's GPUs: the last decodes and the others split the DiT's 40 attention heads, so their number divides 40. The pipeline's `max_output_lead_ms`, 1600 in the profile, must cover a block's 480 ms and its time through the GPUs, since a block is sent to the GPUs no earlier than that lead ahead of the user's audio. The `jpeg_frame` port advertises `reply_media_wait_ms = 480 + 240 + render_lead_ms` (2320 ms in the bundled profile), the latest time a reply's first frame is due; the playground holds a reply's audio at most that long.
 
 ## Performance
 
