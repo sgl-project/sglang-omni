@@ -88,6 +88,8 @@ sgl-omni serve \
 
 Use `examples/configs/qwen3_omni_colocated_h200.yaml` on single-H200 workers.
 
+The H100 colocated configs (`qwen3_omni_colocated_h100_bf16.yaml` and `qwen3_omni_colocated_h100_fp8.yaml`) set `mps: auto`, so the thinker, talker and encoder processes share the GPU through [CUDA MPS](../basic_usage/mps_dp.md#native-runtime-support-mps) instead of time-slicing it. Every colocated config starts the thinker at below-normal MPS client priority. On an H100 with the BF16 config, this kept the talker, which paces the audio, from losing GPU time to the thinker at 64 concurrent requests. Pass `--mps off` to run without MPS. A server killed with SIGKILL or by the OOM killer leaves MPS state behind, and the next `--mps auto` start refuses to run until that state is cleaned up, as described under [Native runtime support](../basic_usage/mps_dp.md#native-runtime-support-mps).
+
 For manual multi-GPU placement, use the example script:
 
 ```bash
