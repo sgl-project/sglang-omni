@@ -96,17 +96,35 @@ func meetingDetailTop(c *ui.Context, state meetingDetailViewState, actions meeti
 		fillCard(c).Padding(px(t, sp3)).Gap(px(t, sp2)).Children(func() {
 			switch {
 			case state.Summary.Present:
-				if state.Summary.Title != "" {
-					ui.Text(c, state.Summary.Title).FontWeight(600).Selectable()
+				summary := state.Summary
+				title, body, todos := summary.Title, summary.Body, summary.Todos
+				if summary.Typing && len(summary.Typed) >= 2 {
+					title, body, todos = summary.Typed[0], summary.Typed[1], summary.Typed[2:]
 				}
-				if state.Summary.Body != "" {
-					ui.Text(c, state.Summary.Body).TextColor(colors.Text2).Selectable()
+				if title != "" {
+					ui.Text(c, title).FontWeight(600).Selectable()
 				}
-				for index, todo := range state.Summary.Todos {
+				if body != "" {
+					ui.Text(c, body).TextColor(colors.Text2).Selectable()
+				}
+				for index, todo := range todos {
+					if todo == "" {
+						break
+					}
 					ui.Row(c.Key(fmt.Sprintf("mt-todo-%d", index))).Gap(px(t, sp2)).Children(func() {
 						ui.Text(c, "•").TextColor(colors.Text3)
 						ui.Text(c, todo).Grow(1).MinWidth(0).Selectable()
 					})
+				}
+			case state.Summary.Pending && len(state.Summary.Typed) == 2:
+				if state.Summary.Typed[0] != "" {
+					ui.Text(c, state.Summary.Typed[0]).FontWeight(600)
+				}
+				if state.Summary.Typed[1] != "" {
+					ui.Text(c, state.Summary.Typed[1]).TextColor(colors.Text3)
+				}
+				if state.Summary.PendingDone {
+					ui.Text(c, i18n.T("Writing the summary…")).TextColor(colors.Text3)
 				}
 			case state.CanUseLLM:
 				ui.Text(c, i18n.T("No summary yet.")).TextColor(colors.Text3)
