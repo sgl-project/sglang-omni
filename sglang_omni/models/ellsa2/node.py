@@ -30,9 +30,6 @@ class MotionFactoryArgs(FactoryArgs):
     data_path: str = DATA_REPO
     style: str = DEFAULT_STYLE
     speech_sample_rate_hz: int | None = Field(default=None, gt=0)
-    # Note (Junnan Li): Off runs the reference's path for parity checks; the batched path matches the reference's codes only in distribution.
-    kv_batch: bool = True
-    cuda_graphs: bool = True
     max_open_sessions: int | None = Field(default=None, ge=1)
 
 

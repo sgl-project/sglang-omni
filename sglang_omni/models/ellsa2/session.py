@@ -533,8 +533,6 @@ def create_scheduler(
     data_path: str,
     style: str,
     speech_sample_rate_hz: int,
-    kv_batch: bool = True,
-    cuda_graphs: bool = True,
     max_open_sessions: int = DEFAULT_MAX_OPEN_SESSIONS,
     device: str | None = None,
     gpu_id: int | None = None,
@@ -550,9 +548,8 @@ def create_scheduler(
         MotionHooks(
             models,
             speech_sample_rate_hz,
-            kv_batch=kv_batch,
+            kv_batch=True,
             max_batch=max_open_sessions,
-            cuda_graphs=cuda_graphs,
         ),
         max_open_sessions=max_open_sessions,
     )

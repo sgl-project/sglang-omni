@@ -11,7 +11,7 @@ stages:
     factory:
       # The rate of the tts node's openai_speech audio.
       speech_sample_rate_hz: 24000
-      # Sessions the stage holds, and the most blocks one batch generates. On an H100 80GB of its own the kv_batch path keeps 176 within the 0.8 s block (benchmarks/eval/ellsa2_streaming.py, p95 about 0.6 s; 128 at 0.23-0.43 s); here it shares the GPU with the services below, so it takes 64, about 25 GB, p95 about 0.16 s. With kv_batch: false, 7 or 8.
+      # Sessions the stage holds, and the most blocks one batch generates. On an H100 80GB of its own it keeps 176 within the 0.8 s block (benchmarks/eval/ellsa2_streaming.py, p95 about 0.6 s; 128 at 0.23-0.43 s); here it shares the GPU with the services below, so it takes 64, about 25 GB, p95 about 0.16 s.
       max_open_sessions: 64
 
 services:
