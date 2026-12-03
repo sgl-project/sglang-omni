@@ -48,13 +48,13 @@ from sglang.srt.managers.schedule_batch import (
 )
 from sglang.srt.managers.schedule_policy import PrefillAdder
 from sglang.srt.managers.scheduler import (
-    PAUSE_WINDOWS_MAX,
     TEST_RETRACT,
     TEST_RETRACT_NO_PREFILL_BS,
     GenerationBatchResult,
 )
 from sglang.srt.managers.scheduler import Scheduler as _Upstream
 from sglang.srt.managers.scheduler import validate_input_length
+from sglang.srt.managers.scheduler_components.pause_state import PauseState
 from sglang.srt.managers.scheduler_components.request_list import (
     IndexedReqList,
     KeyedReqList,
@@ -661,7 +661,7 @@ class OmniScheduler(Generic[RequestDataT]):
         self.num_paused_reqs = 0
         self.sessions: dict = {}
         self.forward_sleep_time = None
-        self._engine_paused = False  # noqa: leading-underscore
+        self.pause_state = PauseState()
         self.admin_lock = threading.Lock()
         self.admin_queue = _queue_mod.Queue()
         self.tp_admin_waiters: deque[_queue_mod.Queue[AdminActionResult]] = deque()
@@ -1142,12 +1142,6 @@ class OmniScheduler(Generic[RequestDataT]):
         self._prev_step = None  # noqa: leading-underscore
         self._prev_prefill_end_ts = None  # noqa: leading-underscore
         self._sched_idled = False  # noqa: leading-underscore
-        self._pause_intervals: deque[tuple[float, float]] = deque(
-            maxlen=PAUSE_WINDOWS_MAX
-        )  # noqa: leading-underscore  # upstream name
-        self._pause_started_at: float | None = (
-            None  # noqa: leading-underscore  # upstream name
-        )
         self.init_load_publisher()
         self.load_inquirer = SchedulerLoadInquirer(
             disaggregation_mode=self.disaggregation_mode,
@@ -1396,7 +1390,7 @@ class OmniScheduler(Generic[RequestDataT]):
                 or self.early_request_build_declined_ids
                 or self.backlogged_request_build_payloads
                 or self.reserved_request_build_ids
-                or self._engine_paused  # noqa: leading-underscore  # production name
+                or self.pause_state.paused
                 or request_id in self.pending_stream_ingress
                 or len(self.pending_request_builds)
                 + len(self.early_request_build_futures)
@@ -4415,7 +4409,7 @@ class OmniScheduler(Generic[RequestDataT]):
             {
                 "stage_tp_rank": self.tp_rank,
                 "stage_tp_size": self.tp_size,
-                "engine_paused": self._engine_paused,  # noqa: leading-underscore
+                "engine_paused": self.pause_state.paused,
                 "waiting_queue_size": waiting_queue_size,
                 "request_build_workers": self.request_build_max_workers,
                 "request_build_pending": request_build_pending,
@@ -4445,7 +4439,7 @@ class OmniScheduler(Generic[RequestDataT]):
             pass
 
         with self.admin_lock:
-            self._engine_paused = True  # noqa: leading-underscore
+            self.pause_state.pause()
             self.last_pause_mode = mode
             self.resolve_pending_async()
             num_paused = 0
@@ -4455,13 +4449,14 @@ class OmniScheduler(Generic[RequestDataT]):
                 num_paused = self.retract_running_requests()
             else:
                 pass
+            self.pause_state.start_window()
         return {
             "success": True,
             "message": "generation paused",
             "data": {
                 "mode": mode,
                 "num_paused_requests": num_paused,
-                "engine_paused": self._engine_paused,  # noqa: leading-underscore
+                "engine_paused": self.pause_state.paused,
             },
         }
 
@@ -4473,12 +4468,12 @@ class OmniScheduler(Generic[RequestDataT]):
                 self.empty_torch_cache()
             else:
                 pass
-            self._engine_paused = False  # noqa: leading-underscore
+            self.pause_state.resume()
             self.last_pause_mode = None
         return {
             "success": True,
             "message": "generation continued",
-            "data": {"engine_paused": self._engine_paused},  # noqa: leading-underscore
+            "data": {"engine_paused": self.pause_state.paused},
         }
 
     def admin_update_weights_from_disk(
@@ -4518,8 +4513,8 @@ class OmniScheduler(Generic[RequestDataT]):
         keep_pause = bool(payload.get("keep_pause", False))
         keep_engine_paused = keep_pause
         with self.admin_lock:
-            previous_pause_state = self._engine_paused  # noqa: leading-underscore
-            self._engine_paused = True  # noqa: leading-underscore
+            previous_pause_state = self.pause_state.paused
+            self.pause_state.pause()
             try:
                 self.resolve_pending_async()
                 num_paused = 0
@@ -4531,10 +4526,8 @@ class OmniScheduler(Generic[RequestDataT]):
                     if active_request_ids and not self.can_update_active_requests(
                         previous_pause_state
                     ):
-                        if not keep_pause:
-                            self._engine_paused = (
-                                previous_pause_state  # noqa: leading-underscore
-                            )
+                        if not keep_pause and not previous_pause_state:
+                            self.pause_state.resume()
                         else:
                             pass
                         return {
@@ -4550,7 +4543,7 @@ class OmniScheduler(Generic[RequestDataT]):
                                 "active_request_ids": active_request_ids[:16],
                                 "abort_all_requests": abort_all_requests,
                                 "pause_mode": self.last_pause_mode,
-                                "engine_paused": self._engine_paused,  # noqa: leading-underscore
+                                "engine_paused": self.pause_state.paused,
                             },
                         }
                     else:
@@ -4588,19 +4581,17 @@ class OmniScheduler(Generic[RequestDataT]):
                 else:
                     pass
             finally:
-                if keep_engine_paused:
-                    self._engine_paused = True  # noqa: leading-underscore
+                if keep_engine_paused or previous_pause_state:
+                    self.pause_state.pause()
                 else:
-                    self._engine_paused = (
-                        previous_pause_state  # noqa: leading-underscore
-                    )
+                    self.pause_state.resume()
 
         data: dict[str, object] = {
             "num_paused_requests": num_paused,
             "flush_cache": payload.get("flush_cache", True),
             "flush_success": flush_success,
             "keep_pause": keep_pause,
-            "engine_paused": self._engine_paused,  # noqa: leading-underscore
+            "engine_paused": self.pause_state.paused,
         }
         data.update(result_data)
         return {
@@ -4757,9 +4748,7 @@ class OmniScheduler(Generic[RequestDataT]):
 
     def can_update_active_requests(self, previously_paused: bool | None = None) -> bool:
         engine_paused = (
-            self._engine_paused
-            if previously_paused is None
-            else previously_paused  # noqa: leading-underscore
+            self.pause_state.paused if previously_paused is None else previously_paused
         )
         return bool(engine_paused and self.last_pause_mode == "retract")
 
@@ -4979,7 +4968,7 @@ class OmniScheduler(Generic[RequestDataT]):
             recv_reqs = self.recv_requests()
             recv_reqs.extend(self.take_deferred_request_payloads())
             self.process_input_requests(recv_reqs)
-            if self._engine_paused:  # noqa: leading-underscore
+            if self.pause_state.paused:
                 self.process_admin_requests()
                 time.sleep(0.001)
                 continue
@@ -5028,9 +5017,7 @@ class OmniScheduler(Generic[RequestDataT]):
                 pass
             received_requests.extend(self.take_deferred_request_payloads())
             self.process_input_requests(received_requests)
-            if (
-                self._engine_paused
-            ):  # noqa: leading-underscore  # native scheduler contract
+            if self.pause_state.paused:
                 self.resolve_pending_async()
                 time.sleep(0.001)
                 continue
@@ -5434,7 +5421,7 @@ class OmniScheduler(Generic[RequestDataT]):
             recv_reqs = self.recv_requests()
             recv_reqs.extend(self.take_deferred_request_payloads())
             self.process_input_requests(recv_reqs)
-            if self._engine_paused:  # noqa: leading-underscore
+            if self.pause_state.paused:
                 self.process_admin_requests()
                 self.resolve_pending_async()
                 time.sleep(0.001)

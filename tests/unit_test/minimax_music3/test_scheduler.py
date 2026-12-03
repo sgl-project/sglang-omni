@@ -14,6 +14,7 @@ from sglang.srt.managers.schedule_batch import (
     ScheduleBatch,
 )
 from sglang.srt.managers.schedule_policy import AddReqResult, PrefillAdder
+from sglang.srt.managers.scheduler_components.pause_state import PauseState
 from sglang.srt.runtime_context import get_context, get_schedule
 
 from sglang_omni.models.minimax_music3.scheduler import MiniMaxMusic3Scheduler
@@ -508,7 +509,7 @@ def test_retract_pause_leaves_running_song_available_to_decode(
     rows = paired_requests([128], 10)
     batch = ScheduleBatch(reqs=rows, batch_is_full=False)
     scheduler.running_batch = batch
-    monkeypatch.setattr(scheduler, "_engine_paused", False, raising=False)
+    scheduler.pause_state = PauseState()
     monkeypatch.setattr(batch, "check_decode_mem", lambda: True)
     monkeypatch.setattr(batch, "prepare_for_decode", lambda: None)
     scheduler.new_token_ratio_tracker = Mock()
@@ -517,9 +518,7 @@ def test_retract_pause_leaves_running_song_available_to_decode(
 
     assert result["success"] is False
     assert "cannot replay audio feedback" in result["message"]
-    assert (
-        not scheduler._engine_paused
-    )  # noqa: leading-underscore  # shared admin state
+    assert not scheduler.pause_state.paused
     assert scheduler.update_running_batch(batch).reqs == rows
     assert scheduler.waiting_queue == []
     assert scheduler.outbox.empty()

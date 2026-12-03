@@ -39,6 +39,7 @@ from sglang.srt.managers.scheduler import GenerationBatchResult
 from sglang.srt.managers.scheduler_components.batch_result_processor import (
     SchedulerBatchResultProcessor,
 )
+from sglang.srt.managers.scheduler_components.pause_state import PauseState
 from sglang.srt.managers.scheduler_components.request_list import (
     IndexedReqList,
     KeyedReqList,
@@ -439,7 +440,7 @@ def test_event_loops_run_without_autograd(loop_name: str) -> None:
 def test_normal_event_loop_uses_request_build_aware_idle_sleep(monkeypatch) -> None:
     scheduler = object.__new__(OmniScheduler)
     scheduler.running = True
-    scheduler._engine_paused = False  # noqa: leading-underscore  # production name
+    scheduler.pause_state = PauseState()
     scheduler.request_admission_lock = threading.RLock()
     scheduler.pending_request_builds = {"req": object()}
     scheduler.pending_request_admissions = {}
@@ -4359,7 +4360,7 @@ def scheduler_with_early_builds(monkeypatch, builder) -> OmniScheduler:
     scheduler.early_request_build_stage = None
     scheduler.early_request_build_stage_known = True
     scheduler.reserved_request_build_ids = set()
-    scheduler._engine_paused = False  # noqa: leading-underscore  # production name
+    scheduler.pause_state = PauseState()
     return scheduler
 
 
@@ -5176,9 +5177,7 @@ def spec_overlap_scheduler(monkeypatch: pytest.MonkeyPatch) -> OmniScheduler:
     scheduler.prefill_drain_below_batch_size = 1
     scheduler.running_batch = SimpleNamespace(reqs=[])
     scheduler.running = True
-    scheduler._engine_paused = (
-        False  # noqa: leading-underscore  # native scheduler contract
-    )
+    scheduler.pause_state = PauseState()
     scheduler.require_mlp_sync = False
     scheduler.last_batch = None
     scheduler.result_queue = deque()
@@ -5622,18 +5621,14 @@ def test_spec_overlap_pause_consumes_a_middle_chunk_before_resuming(
     )
 
     assert scheduler.admin_pause_generation({"mode": "in_place"})["success"]
-    assert (
-        scheduler._engine_paused
-    )  # noqa: leading-underscore  # native scheduler contract
+    assert scheduler.pause_state.paused
     assert not scheduler.result_queue
     assert request.inflight_middle_chunks == 0
     assert not request.output_ids
     assert request.omni_model_inputs is not None
 
     assert scheduler.admin_continue_generation({"torch_empty_cache": False})["success"]
-    assert (
-        not scheduler._engine_paused
-    )  # noqa: leading-underscore  # native scheduler contract
+    assert not scheduler.pause_state.paused
     assert scheduler.last_pause_mode is None
 
 

@@ -22,6 +22,7 @@ from unittest import mock
 import pytest
 import torch
 from sglang.srt.managers.scheduler import Scheduler
+from sglang.srt.managers.scheduler_components.pause_state import PauseState
 from sglang.srt.managers.scheduler_components.request_list import (
     IndexedReqList,
     ListKind,
@@ -758,7 +759,7 @@ def drive_loop(seq, min_bs=2):
     events = []
     s = new_scheduler_for_async_loop()
     s.running = True
-    s._engine_paused = False  # noqa: leading-underscore  # production name
+    s.pause_state = PauseState()
     s.async_pending = None
     s.async_decode_min_batch_size = min_bs
     s.cur_batch = None
@@ -1063,7 +1064,7 @@ def test_fast_path_does_not_double_free_req_finished_by_drain():
 
     s = new_scheduler_for_async_loop()
     s.running = True
-    s._engine_paused = False  # noqa: leading-underscore  # production name
+    s.pause_state = PauseState()
     s.async_pending = None
     s.async_decode_min_batch_size = 2
     s.cur_batch = None
@@ -1123,7 +1124,7 @@ def test_fast_path_does_not_double_free_req_finished_by_drain():
 def scaffold_async_loop(*, async_pending=None):
     s = new_scheduler_for_async_loop()
     s.running = True
-    s._engine_paused = False  # noqa: leading-underscore  # production name
+    s.pause_state = PauseState()
     s.async_pending = async_pending
     s.async_decode_min_batch_size = 2
     s.cur_batch = None
@@ -1651,7 +1652,7 @@ def test_a_pause_during_the_early_resolve_skips_selection() -> None:
 
     def resolve_and_process(*args: object) -> None:
         events.append("resolve")
-        s._engine_paused = True  # noqa: leading-underscore  # production name
+        s.pause_state.pause()
 
     def process_admin_requests() -> None:
         events.append("admin")
