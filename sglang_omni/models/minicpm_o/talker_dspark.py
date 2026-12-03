@@ -469,6 +469,7 @@ class ExactAcceptGraphs:
         fallback: BlockAccept,
         backend: DeviceGraphBackend,
         device: torch.device,
+        kernel: BlockAcceptKernel | None = None,
     ) -> None:
         self.batch_sizes = sorted(
             size for size in set(batch_sizes) if size <= rows.capacity
@@ -477,10 +478,12 @@ class ExactAcceptGraphs:
         self.rows_per_request = gamma + 1
         self.sampling_rows = rows
         self.fallback = fallback
-        # note (0xtoward): compiled, the shaping, sort and scatters fuse into a few kernels;
-        # the noise stays eager so each replay draws from the graph's random state.
-        self.kernel = torch.compile(
-            exact_accept, dynamic=True, options={"emulate_precision_casts": True}
+        self.kernel = (
+            kernel
+            if kernel is not None
+            else torch.compile(
+                exact_accept, dynamic=True, options={"emulate_precision_casts": True}
+            )
         )
         largest = self.batch_sizes[-1]
         vocab = int(shaped_draft_logits.shape[-1])
@@ -743,7 +746,6 @@ class TalkerDraftProposer(DraftBlockProposer):
 
     sampling_state: TalkerSamplingState | None = None
     block_sampler: BlockDraw = staticmethod(draw_block)
-    seeded_block_sampler: BlockDraw = staticmethod(draw_block)
 
     def draw(
         self,
@@ -751,13 +753,8 @@ class TalkerDraftProposer(DraftBlockProposer):
         anchor_tokens: torch.Tensor,
         state: TalkerSamplingState,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        sampler = (
-            self.block_sampler
-            if state.seeded_rows is None
-            else self.seeded_block_sampler
-        )
         markov_head = self.draft_model.markov_head
-        return sampler(
+        return self.block_sampler(
             base_logits,
             anchor_tokens,
             markov_head.markov_w1.weight,
@@ -1003,7 +1000,6 @@ class ExactVerifyExecutor(TargetVerifyExecutor):
 
     sampling_state: TalkerSamplingState | None = None
     accept_function: BlockAccept = staticmethod(accept_block)
-    seeded_accept_function: BlockAccept = staticmethod(accept_block)
     accept_graphs: ExactAcceptGraphs | None = None
     kv_graphs: DraftKvInjectionGraphs | None = None
     target_logits_dtype: torch.dtype = torch.float32
@@ -1015,12 +1011,7 @@ class ExactVerifyExecutor(TargetVerifyExecutor):
         draft_tokens: torch.Tensor,
         state: TalkerSamplingState,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        verify = (
-            self.accept_function
-            if state.seeded_rows is None
-            else self.seeded_accept_function
-        )
-        return verify(
+        return self.accept_function(
             target_logits.to(self.target_logits_dtype),
             shaped_draft_logits,
             draft_tokens,
@@ -1203,23 +1194,18 @@ class MiniCPMOTalkerDSparkWorker(DSparkWorkerV2):
         self._proposer = (
             self.talker_proposer
         )  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
-        # note (0xtoward): batches the graphs do not cover draw and verify compiled; eager,
-        # each is about a hundred small kernels per step.
+        # note (LUOseu): sharing the kernels keeps eager and folded paths in the same precision mode.
         self.draw_kernel = torch.compile(
             sample_draft_block, dynamic=True, options={"emulate_precision_casts": True}
         )
-        self.talker_proposer.block_sampler = torch.compile(draw_block, dynamic=True)
-        self.exact_verify_executor.accept_function = torch.compile(
-            accept_block, dynamic=True, options={"emulate_precision_casts": True}
+        self.accept_kernel = torch.compile(
+            exact_accept, dynamic=True, options={"emulate_precision_casts": True}
         )
-        self.exact_verify_executor.seeded_accept_function = partial(
-            accept_block,
-            kernel=torch.compile(
-                exact_accept, dynamic=True, options={"emulate_precision_casts": True}
-            ),
-        )
-        self.talker_proposer.seeded_block_sampler = partial(
+        self.talker_proposer.block_sampler = partial(
             draw_block, kernel=self.draw_kernel
+        )
+        self.exact_verify_executor.accept_function = partial(
+            accept_block, kernel=self.accept_kernel
         )
         self.warm_up_compiled_sampling()
 
@@ -1243,6 +1229,7 @@ class MiniCPMOTalkerDSparkWorker(DSparkWorkerV2):
             fallback=self.exact_verify_executor.accept,
             backend=backend,
             device=device,
+            kernel=self.accept_kernel,
         )
         self.exact_verify_executor.accept_graphs = self.accept_graphs
         # note (0xtoward): the unified SWA KV ring addresses rows by request slot, which
@@ -1290,18 +1277,13 @@ class MiniCPMOTalkerDSparkWorker(DSparkWorkerV2):
                 device=self.device,
                 dtype=self.exact_verify_executor.target_logits_dtype,
             )
-            for seeded in (False, True):
-                if seeded:
-                    indices = torch.arange(batch_size, device=self.device)
-                    state.seeded_rows = TalkerSeededRows(indices=indices, seeds=indices)
-                    state.need_top_filtering = False
-                else:
-                    pass
-                draft_tokens, shaped_logits = self.talker_proposer.draw(
-                    base_logits,
-                    anchor_tokens,
-                    state,
-                )
+            indices = torch.arange(batch_size, device=self.device)
+            state.seeded_rows = TalkerSeededRows(indices=indices, seeds=indices)
+            draft_tokens, shaped_logits = self.talker_proposer.draw(
+                base_logits, anchor_tokens, state
+            )
+            for need_top_filtering in (True, False):
+                state.need_top_filtering = need_top_filtering
                 self.exact_verify_executor.accept(
                     target_logits, shaped_logits, draft_tokens, state
                 )

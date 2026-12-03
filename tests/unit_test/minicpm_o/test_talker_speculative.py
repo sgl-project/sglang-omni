@@ -19,12 +19,19 @@ from sglang.srt.layers.logits_processor import LogitsProcessorOutput
 from sglang.srt.layers.sampler import Sampler
 from sglang.srt.managers.schedule_batch import Req, ScheduleBatch
 from sglang.srt.managers.utils import GenerationBatchResult
-from sglang.srt.model_executor.forward_batch_info import ForwardMode
+from sglang.srt.model_executor.forward_batch_info import ForwardBatch, ForwardMode
+from sglang.srt.model_executor.model_runner import ModelRunnerOutput
 from sglang.srt.models.dspark import VanillaMarkov
 from sglang.srt.runtime_context import get_context, get_parallel
 from sglang.srt.sampling.sampling_batch_info import SamplingBatchInfo
 from sglang.srt.sampling.sampling_params import SamplingParams
+from sglang.srt.speculative.draft_worker_common import (
+    make_draft_block_spec_info,
+    make_draft_input_v2,
+)
+from sglang.srt.speculative.dspark_components.dspark_planner import VerifyWindow
 from sglang.srt.speculative.dspark_components.dspark_worker_v2 import DSparkWorkerV2
+from sglang.srt.speculative.spec_tp_sync import SpecTpSync
 from sklearn.utils import murmurhash3_32
 from torch import nn
 
@@ -843,7 +850,7 @@ def test_worker_follows_seeded_requests_through_filter_merge_and_slot_reuse(
 
 
 class TinyDraft(nn.Module):
-    """The draft model surface the folded draw reads: head, Markov head, block layout."""
+    """Small draft model with the embeddings and heads used by folded proposals."""
 
     sample_from_anchor = False
 
@@ -851,6 +858,7 @@ class TinyDraft(nn.Module):
         super().__init__()
         self.lm_head = nn.Linear(hidden, VOCAB_SIZE, bias=False)
         self.markov_head = VanillaMarkov(vocab_size=VOCAB_SIZE, markov_rank=4)
+        self.embed_tokens = nn.Embedding(VOCAB_SIZE, hidden)
 
     def compute_base_logits(
         self, hidden: torch.Tensor
@@ -962,10 +970,10 @@ def test_seeded_padded_replays_follow_the_current_requests(dtype: torch.dtype) -
             sample_draft_block, dynamic=True, options={"emulate_precision_casts": True}
         ),
     )
-    proposer = object.__new__(TalkerDraftProposer)
+    request_rows = torch.arange(capacity, device=device)
     sampling_info = TalkerSlotState.allocate(
         capacity, VOCAB_SIZE, CODEC_EOS_ID, device
-    ).sampling_info(torch.arange(capacity, device=device))
+    ).sampling_info(request_rows)
     hidden = torch.zeros(
         capacity * (gamma + 1), hidden_width, device=device, dtype=dtype
     )
@@ -979,6 +987,24 @@ def test_seeded_padded_replays_follow_the_current_requests(dtype: torch.dtype) -
     with torch.cuda.graph(proposal_graph, stream=stream):
         hook(hidden, inputs)
 
+    def replay_draft(forward_batch: ForwardBatch) -> ModelRunnerOutput:
+        token_count = forward_batch.input_ids.numel()
+        inputs[:token_count].copy_(forward_batch.input_ids)
+        proposal_graph.replay()
+        return ModelRunnerOutput(
+            logits_output=LogitsProcessorOutput(
+                next_token_logits=None, hidden_states=hidden[:token_count]
+            ),
+            can_run_graph=True,
+        )
+
+    draft_model_runner = SimpleNamespace(
+        device=device.type,
+        attn_backend=SimpleNamespace(needs_cpu_seq_lens=False),
+        decode_cuda_graph_runner=SimpleNamespace(can_run_graph=Mock(return_value=True)),
+        kv_index_translator=None,
+        forward=replay_draft,
+    )
     graphs = ExactAcceptGraphs(
         batch_sizes=[capacity],
         gamma=gamma,
@@ -992,19 +1018,50 @@ def test_seeded_padded_replays_follow_the_current_requests(dtype: torch.dtype) -
     )
     target = torch.zeros(capacity * (gamma + 1), VOCAB_SIZE, dtype=dtype, device=device)
     target[:, VOCAB_SIZE // 2 :] = -torch.tensor(3.0).log()
-    prefix_lengths = torch.arange(capacity, device=device) + 12
+    prefix_lengths = request_rows + 12
+    verify_positions = prefix_lengths[:, None] + torch.arange(gamma + 1, device=device)
+    verify_cache_slots = torch.arange(inputs.numel(), device=device).view(capacity, -1)
+    bonus_tokens = torch.zeros_like(request_rows)
+    kv_location_plan = SimpleNamespace(bind=Mock())
+    scheduled_requests = [
+        Req(f"request-{row}", "", [0] * (12 + row), SamplingParams())
+        for row in range(capacity)
+    ]
 
-    def replay(requests: list[tuple[int | None, int]]) -> torch.Tensor:
+    def replay(
+        proposer: TalkerDraftProposer, requests: list[tuple[int | None, int]]
+    ) -> torch.Tensor:
         count = len(requests)
         state = codec_round_state(requests, device)
         rows.load(state)
         proposer.sampling_state = state
-        proposer._stage_sampling_params(
-            hook, bs=count, sampling_info=sampling_info
-        )  # noqa: leading-underscore  # SGLang's pre-replay hook
-        proposal_graph.replay()
-        tokens = hook.out[: count * gamma].view(count, gamma)
-        shaped = hook.corrected_out[: count * gamma].view(count, gamma, -1)
+        proposal = proposer.propose(
+            batch=ScheduleBatch(
+                reqs=scheduled_requests[:count],
+                device=device.type,
+                forward_mode=ForwardMode.DECODE,
+                req_pool_indices=request_rows[:count],
+                seq_lens=prefix_lengths[:count],
+                can_run_decode_cuda_graph=True,
+            ),
+            draft_input=make_draft_input_v2(
+                bonus_tokens=bonus_tokens[:count], new_seq_lens=prefix_lengths[:count]
+            ),
+            verify_window=VerifyWindow(
+                positions_2d=verify_positions[:count],
+                verify_cache_loc=verify_cache_slots[:count].flatten(),
+                verify_cache_loc_2d=verify_cache_slots[:count],
+                kv_loc_plan=kv_location_plan,
+            ),
+            bs=count,
+            device=device.type,
+            target_model=None,
+            sampling_info=sampling_info,
+        )
+        assert proposal.folded
+        tokens = proposal.draft_block.draft_tokens
+        shaped = proposal.draft_block.corrected_logits
+        assert shaped is not None
         result = graphs.accept_and_finalize(
             target[: count * (gamma + 1)], shaped, tokens, prefix_lengths[:count]
         )
@@ -1021,20 +1078,35 @@ def test_seeded_padded_replays_follow_the_current_requests(dtype: torch.dtype) -
         [(18, 1), (None, 5), (0, 1)],
         [(None, 5), (None, 8), (None, 1)],
     ]
-    torch.cuda.manual_seed(83)
-    replay([(None, 1)] * capacity)
-    native = [
-        replay([(None, generated) for _, generated in batch]) for batch in batches
-    ]
-    torch.cuda.manual_seed(83)
-    replay([(None, 1)] * capacity)
-    for batch, control in zip(batches, native, strict=True):
-        actual = replay(batch)
-        for row, (seed, generated) in enumerate(batch):
-            if seed is None:
-                assert torch.equal(actual[row], control[row])
-            else:
-                assert actual[row].tolist() == SEEDED_CODEC_ROUNDS[seed, generated]
+    with get_context().override_server_args():
+        proposer = TalkerDraftProposer(
+            draft_model=model,
+            draft_model_runner=draft_model_runner,
+            gamma=gamma,
+            mask_token_id=0,
+            draft_block_spec_info=make_draft_block_spec_info(
+                draft_token_num=gamma + 1, device=device
+            ),
+            tp_sync=SpecTpSync(SimpleNamespace(world_size=1)),
+            random_seed=0,
+            greedy_draft=False,
+        )
+        proposer.attach_draft_sampler(hook)
+        torch.cuda.manual_seed(83)
+        replay(proposer, [(None, 1)] * capacity)
+        native = [
+            replay(proposer, [(None, generated) for _, generated in batch])
+            for batch in batches
+        ]
+        torch.cuda.manual_seed(83)
+        replay(proposer, [(None, 1)] * capacity)
+        for batch, control in zip(batches, native, strict=True):
+            actual = replay(proposer, batch)
+            for row, (seed, generated) in enumerate(batch):
+                if seed is None:
+                    assert torch.equal(actual[row], control[row])
+                else:
+                    assert actual[row].tolist() == SEEDED_CODEC_ROUNDS[seed, generated]
 
 
 @pytest.mark.accelerator
