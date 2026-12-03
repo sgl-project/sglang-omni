@@ -189,6 +189,7 @@ The whole session is one response, and every unit brings 80 ms of agent audio, s
 | `--duo.factory.realization_kv_window_tokens` | 65536 | Realization keeps this many rows of generated blocks |
 | `--duo.factory.realization_reference_window_chunks` | 14 | Blocks Realization attends to, the current one included; `0` keeps every block its KV window fits |
 | `--duo.factory.max_blocks` | 360 | Blocks in one conversation, about 4 minutes; the next unit ends the session |
+| `--duo.factory.reference_image` | none | Path of a JPEG or PNG of the configured size, the portrait of every session that sends no `reference_image`. The operator provides it, as the Duo release requires, and should have the rights to it. The server fails to start if it does not decode or has another size |
 | `base_model_path` | `inclusionAI/Duo-1.0-causal-base` | The release Duo-1.0-distill runs over |
 | `asr_model_path` | `Qwen/Qwen3-ASR-1.7B` | The speech recognizer |
 | `asr_port`, `asr_gpu` | 18084, 3 | Port and GPU of the Qwen3-ASR service. A service already answering on the port is used as it is |
@@ -207,7 +208,7 @@ The protocol follows the {ref}`MiniCPM-o steps <full-duplex-protocol>`, with the
 | Units | `input_audio_buffer.append`, `sglang.input_image.append` | A unit is 17 frames at 24 FPS with their 16 kHz mono PCM16 audio, 17/24 s, which `session.updated` reports as `native_unit_samples` of 34000/3. Send frame `n` with `sglang.t_ms` of `n * 1000 / 24`, each a JPEG or PNG of at most 512 KiB, before the audio that completes its unit. A unit with another number of frames ends the session; a trailing partial unit is dropped |
 | Output | `response.output_audio.delta`, `sglang.output_chunk` | 32 kHz stereo PCM16 (interleaved left, right) timed by `sglang.media_time`, and one JPEG per frame on the `video`/`jpeg_frame` plugin port (`params`: `fps`, `width`, `height`) timed by `t_start_ms`, both on the session's output clock. A block's frames and audio arrive as soon as the block is decoded, while the next unit runs |
 | Agent | `sglang.model_options.description` | `appearance`, `environment` and `initial_pose`, each a sentence |
-| Reference image | `sglang.model_options.reference_image` | A base64 JPEG or PNG of the configured size; without it the first camera frame, cropped around its center to the configured size, is the reference |
+| Reference image | `sglang.model_options.reference_image` | A base64 JPEG or PNG of the configured size, the agent's portrait for this session; without it the session takes `--duo.factory.reference_image`, and with neither the session is refused with `invalid_request_error` |
 | Seed | `sglang.sampling.seed`, `sglang.model_options.sample_id` | Each block's Realization noise is seeded from the seed (42 when unset), the sample id (`realtime` when unset) and the block index |
 | Forget history | `sglang.model_options.kv_reset_generation` | Raising it in a later `session.update` makes Realization drop its generated history at the next block |
 
