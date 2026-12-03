@@ -42,8 +42,8 @@ type CaptureParams struct {
 	// microphone while a capture.system runs, with that capture as the
 	// reference (WebRTC's AEC3, in the helper): a meeting on the speakers.
 	EchoCancel bool `json:"echoCancel,omitempty"`
-	// EchoRaw, with EchoCancel, also sends each cancelled frame as the
-	// microphone heard it (PCMParams.Raw): a copy for debugging.
+	// EchoRaw, with EchoCancel, also sends each cancelled frame uncancelled
+	// (PCMParams.Raw): a copy for debugging.
 	EchoRaw bool `json:"echoRaw,omitempty"`
 }
 
@@ -100,7 +100,7 @@ type PCMParams struct {
 	// the host clock both share; 0 when the input gives no time (the
 	// test-only file inputs).
 	HostMS float64 `json:"hostMs,omitempty"`
-	// Raw is the frame as the microphone heard it when Data is the frame
+	// Raw is the uncancelled frame when Data is the frame
 	// with the echo cancelled (EchoCancel, while a capture.system runs) and
 	// EchoRaw asked for it; empty otherwise.
 	Raw []byte `json:"raw,omitempty"`

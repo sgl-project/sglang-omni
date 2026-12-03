@@ -1,4 +1,4 @@
-// The C face of WebRTC's audio processing module with only its echo
+// C wrapper around WebRTC's audio processing module with only its echo
 // canceller (AEC3) on: helper/Sources/CWebRTCAEC/voxt_aec.h.
 #include "voxt_aec.h"
 
@@ -22,11 +22,11 @@ static rtc::scoped_refptr<webrtc::AudioProcessing> make_apm() {
     return apm;
 }
 
-// AEC3 frames the audio in blocks of its own, so its output is its input
-// from a fixed number of samples before (128 at 16 kHz): found by sending
-// a click through a second canceller, with nothing played, after half a
-// second of silence (a click at its very first sample comes out early,
-// though audio does not: 128 from the start).
+// AEC3 reblocks the audio internally, so its output is its input from a
+// fixed number of samples earlier (128 at 16 kHz). Measured with a click
+// through a separate canceller with nothing played; the click comes after
+// half a second of silence because one at the very first sample comes out
+// early and does not show the steady-state latency.
 static int measure_latency(int sample_rate) {
     rtc::scoped_refptr<webrtc::AudioProcessing> apm = make_apm();
     if (!apm) return 0;

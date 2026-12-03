@@ -124,7 +124,7 @@ public struct CaptureParams: Codable, Sendable {
     /// Cancel the echo of the system's sound (a meeting on the speakers)
     /// while a capture.system runs, with it as the reference.
     public var echoCancel: Bool?
-    /// With echoCancel, also send each cancelled frame as heard
+    /// With echoCancel, also send each cancelled frame uncancelled
     /// (PCMParams.raw): a copy for debugging.
     public var echoRaw: Bool?
 

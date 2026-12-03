@@ -22,7 +22,7 @@ final class EchoCanceller {
         _ = voxt_aec_process(aec, reference, capture) // fails only for a stream config it was not built with
     }
 
-    /// The echo's delay behind the reference it found, nil before it found one.
+    /// The echo delay AEC3 estimated, nil until it has one.
     var delayMs: Int? {
         let ms = voxt_aec_delay_ms(aec)
         return ms >= 0 ? Int(ms) : nil

@@ -54,7 +54,7 @@ func TestBuildHelperCopiesFromSwiftBinPath(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			// The echo canceller's library: its own script, which downloads.
+			// Stub the echo canceller's build script, which would download its sources.
 			if err := os.WriteFile(filepath.Join(root, "scripts/build-webrtc-apm.sh"), []byte("#!/bin/sh\n"), 0o755); err != nil {
 				t.Fatal(err)
 			}

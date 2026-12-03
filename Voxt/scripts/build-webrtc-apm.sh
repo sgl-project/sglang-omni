@@ -2,7 +2,7 @@
 # Builds helper/Vendor/lib/libvoxtaec.a, which the Swift helper links for
 # echo cancellation (Package.swift, CWebRTCAEC): WebRTC's audio processing
 # module as freedesktop releases it on its own (webrtc-audio-processing,
-# BSD-3-Clause, with Abseil, Apache-2.0: NOTICE), and our C face for it
+# BSD-3-Clause, with Abseil, Apache-2.0: NOTICE), and our C wrapper for it
 # (helper/WebRTC/voxt_aec.cpp). Static, arm64, macOS 15, release.
 #
 #   scripts/build-webrtc-apm.sh          # once; again only when the inputs change
@@ -10,7 +10,7 @@
 # The source is pinned by version and sha256, Abseil by the release's wrap
 # file. Meson and ninja come from PyPI through uv, pinned. The library is
 # not in git: build-helper.sh and CI run this first, and it does nothing
-# when helper/Vendor/stamp matches this script and the C face.
+# when helper/Vendor/stamp matches this script and the C wrapper.
 set -euo pipefail
 
 if [[ "$(uname -s)" != "Darwin" || "$(uname -m)" != "arm64" ]]; then
@@ -53,8 +53,8 @@ absl=("$src"/subprojects/abseil-cpp-*/)
 c++ -std=c++17 -O2 -arch arm64 -mmacosx-version-min=15.0 -DNDEBUG -DWEBRTC_POSIX -DWEBRTC_MAC \
   -I"$HEADER_DIR" -I"$src" -I"$src/webrtc" -I"${absl[0]}" \
   -c "$SHIM" -o "$work/voxt_aec.o"
-# One archive: our face, the module and the parts of Abseil it uses; it
-# replaces the old one only once it is whole.
+# One archive: our C wrapper, the module and the parts of Abseil it uses;
+# the old one is replaced only once the new one is complete.
 mkdir -p "$work/vendor/lib"
 find "$work/build" -name '*.a' -print0 | xargs -0 libtool -static -no_warning_for_no_symbols -o "$work/vendor/lib/libvoxtaec.a" "$work/voxt_aec.o"
 echo "$stamp" >"$work/vendor/stamp"

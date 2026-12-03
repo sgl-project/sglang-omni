@@ -28,9 +28,8 @@ import Foundation
 // - echoCancel: while a capture.system runs, each frame goes through
 //   WebRTC's echo canceller (EchoCanceller, EchoFeed) with the system's
 //   sound as the reference (EchoReference, by host time); with echoRaw,
-//   capture.pcm also carries the frame as heard in raw. Every frame of
-//   such a recording goes through the canceller and comes out its latency
-//   (8 ms) later, its hostMs moved back to match.
+//   capture.pcm also carries the uncancelled frame in raw. Output frames
+//   are stamped the canceller's latency (8 ms) earlier (EchoFeed).
 // - Tests only: VOXTNEW_HELPER_CAPTURE_FILE names an audio file that
 //   stands in for the microphone (CaptureFileConfig): the same conversion,
 //   framing, notifications and endings, at a microphone's pace, without
@@ -183,16 +182,17 @@ final class CaptureRun: @unchecked Sendable {
     /// capture.system writes its sound here; a microphone with echoCancel
     /// reads it back (canceller).
     let echo: EchoReference
-    /// The microphone's echo canceller (echoCancel), a new one for each
-    /// microphone (its echo's way is another), and where its reference is
-    /// read. On the queue.
+    /// capture.system's session of echo (EchoReference.open).
+    private var echoSession = 0
+    /// The microphone's echo canceller (echoCancel), new for each input
+    /// device since each has its own echo path, and its feed. On the queue.
     private var canceller: EchoCanceller?
     private var cancellerDevice: String?
     private var feed: EchoFeed
     /// With a canceller, capture.level meters the frames out of it (the
     /// microphone without the echo), two windows a frame.
     private var cleanMeter: LevelMeter?
-    /// echoRaw: each cancelled frame also goes out as heard.
+    /// echoRaw: each cancelled frame also goes out uncancelled in raw.
     private let echoRaw: Bool
     let onEnd: (CaptureRun) -> Void
     private let rate: Int
@@ -272,7 +272,7 @@ final class CaptureRun: @unchecked Sendable {
         if system {
             return try queue.sync {
                 try startSystem()
-                echo.open(sampleRate: rate)
+                echoSession = echo.open(sampleRate: rate)
                 let now = monotonicMs()
                 systemClock = SystemCaptureClock(sampleRate: rate, startedAt: now)
                 // The silence padded before the tap's first buffer is timed from here.
@@ -491,6 +491,8 @@ final class CaptureRun: @unchecked Sendable {
             return endAsync(noAudio: "No input gave audio: \(deviceName(id)) delivered nothing on three consecutive starts")
         }
         stopEngine()
+        // On the queue: the old microphone's last samples go through its own canceller before the device changes.
+        if canceller != nil, let last = framer.flush() { emit([last], []) }
         let gone = !system && preferred.map { findDevice(uid: $0).map(isAlive) != true } ?? false
         var failure: Error?
         for uid in system ? [nil] : restartOrder(devices: params.devices ?? [], current: preferred, gone: gone, toDefault: step == .default) {
@@ -612,7 +614,7 @@ final class CaptureRun: @unchecked Sendable {
             // After a restart or a dropout, the samples before it go out on their own times.
             if host.breaks(hostMs, at: framer.samplesSeen), let last = framer.flush() { emit([last], []) }
             host.set(hostMs, at: framer.samplesSeen)
-            if system { echo.write(UnsafeBufferPointer(start: samples, count: Int(converted.frameLength)), hostMs: hostMs) }
+            if system { echo.write(UnsafeBufferPointer(start: samples, count: Int(converted.frameLength)), hostMs: hostMs, session: echoSession) }
         }
         // The buffer that reaches maxSeconds is cut there.
         let samplesKept = min(Int(converted.frameLength), maxSamples.map { $0 - framer.samplesSeen } ?? Int.max)
@@ -662,8 +664,8 @@ final class CaptureRun: @unchecked Sendable {
         out.notify(Method.captureLevel, LevelParams(job: job, seconds: l.seconds, rms: l.rms, peak: l.peak))
     }
 
-    /// The canceller for the microphone now recording: a new one, going on
-    /// from the audio before, when the recording moved to another.
+    /// The canceller for the current input device: a new, primed one after
+    /// the recording moved to another device.
     private func currentCanceller() -> EchoCanceller? {
         guard let old = canceller else { return nil }
         let device = lock.withLock { deviceUID }
@@ -686,7 +688,7 @@ final class CaptureRun: @unchecked Sendable {
         watcher?.cancel()
         if let o = configObserver { NotificationCenter.default.removeObserver(o) }
         stopSource(park: park)
-        if system && file == nil { echo.close() }
+        if system && file == nil { echo.close(session: echoSession) }
         onEnd(self)
     }
 

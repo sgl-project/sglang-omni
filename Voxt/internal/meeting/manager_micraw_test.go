@@ -17,7 +17,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store/sqlitestore"
 )
 
-// mic.raw.wav keeps the microphone as heard for the whole meeting when
+// mic.raw.wav keeps the raw microphone for the whole meeting when
 // the settings had echo cancelling and its raw copy on as the meeting
 // started: the helper's raw copy while the echo is cancelled, and the frame
 // itself once cancelling was turned off (a resume after the change).

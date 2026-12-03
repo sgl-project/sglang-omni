@@ -16,7 +16,7 @@ type Meeting struct {
 	// EchoCancel removes the echo of the system's sound from the
 	// microphone (Settings → Experimental).
 	EchoCancel bool `json:"echoCancel,omitempty"`
-	// EchoRaw, with EchoCancel, also keeps the microphone as heard
+	// EchoRaw, with EchoCancel, also keeps the raw microphone
 	// (mic.raw.wav), to compare with the cancelled one.
 	EchoRaw bool `json:"echoRaw,omitempty"`
 	// CorrectionStyle replaces the default transcript-correction rules; empty keeps them.

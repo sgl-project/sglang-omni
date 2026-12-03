@@ -9,6 +9,7 @@ import (
 func (a *app) experimentalSettingsModel() settingsExperimentalViewState {
 	return buildSettingsExperimentalViewState(i18n.CurrentTranslator(), settingsExperimentalStateInput{
 		Features: a.prefs.Features, HelperRecordsKeys: a.helperRecordsKeys(), KeepHistory: a.prefs.Privacy.KeepHistory,
+		KeepAudio: a.prefs.Privacy.KeepAudio,
 	})
 }
 

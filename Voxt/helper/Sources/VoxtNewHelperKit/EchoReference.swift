@@ -25,21 +25,27 @@ public final class EchoReference: @unchecked Sendable {
     private var end = 0
     private var filled = 0
     private var place = StreamFollower()
+    /// Counts opens; a stale capture.system's late write or close is ignored.
+    private var session = 0
 
     public init() {}
 
-    /// A capture.system started at sampleRate.
-    public func open(sampleRate: Int) {
+    /// A capture.system started at sampleRate; returns its session for write and close.
+    @discardableResult
+    public func open(sampleRate: Int) -> Int {
         lock.withLock {
+            session += 1
             rate = sampleRate
             ring = [Float](repeating: 0, count: Self.keepMs * sampleRate / 1000)
             (end, filled, place) = (0, 0, StreamFollower())
+            return session
         }
     }
 
     /// It ended: the microphone records without a reference again.
-    public func close() {
+    public func close(session s: Int) {
         lock.withLock {
+            guard s == session else { return }
             rate = nil
             ring = []
             (end, filled, place) = (0, 0, StreamFollower())
@@ -47,18 +53,20 @@ public final class EchoReference: @unchecked Sendable {
     }
 
     /// samples, the first in the air at host time ms.
-    public func write(_ samples: UnsafeBufferPointer<Float>, hostMs ms: Double) {
+    public func write(_ samples: UnsafeBufferPointer<Float>, hostMs ms: Double, session s: Int) {
         lock.withLock {
-            guard let rate, !samples.isEmpty, !ring.isEmpty else { return }
+            guard s == session, let rate, !samples.isEmpty, !ring.isEmpty else { return }
             let start = place.place(stamped: Self.index(ms, rate), count: samples.count, rate: rate)
             let n = ring.count
             ring.withUnsafeMutableBufferPointer { ring in
                 if filled == 0 || start < end - filled || start > end + n {
-                    filled = 0 // nothing kept touches it
+                    filled = 0 // disjoint from what is kept: start over
                 } else if start < end {
-                    filled -= end - start // back in time: what was kept from start on goes
+                    filled -= end - start // stamp moved back: drop what was kept from start on
                 } else {
-                    for i in end..<start { ring[i % n] = 0 } // a gap: silence
+                    // A gap is silence, but a one-sample gap is StreamFollower's drift step: repeat the last sample, a zero would click.
+                    let fill = start - end == 1 ? ring[(end - 1) % n] : 0
+                    for i in end..<start { ring[i % n] = fill }
                     filled += start - end
                 }
                 var at = start % n
@@ -94,14 +102,14 @@ public final class EchoReference: @unchecked Sendable {
     }
 }
 
-/// Where each buffer of a stream goes on the host clock (as a sample
-/// index): right after the one before, as the time stamps jitter by a
-/// fraction of a millisecond, unless a stamp is further than
-/// HostAnchor.breakMs from there (a restart, a dropout). The device's clock
-/// and the host's drift apart (a USB microphone's by up to about 100 ppm:
-/// 20 ms in 3 minutes), so when the stamps stay off by more than a
-/// millisecond, the place moves toward them a sample at a time, a drift
-/// the canceller follows, before the drift could use up EchoFeed.leadMs.
+/// Places each buffer of a stream on the host clock (as a sample index).
+/// A buffer goes right after the previous one, since stamps jitter by a
+/// fraction of a millisecond; a stamp more than HostAnchor.breakMs off is a
+/// restart or dropout and re-anchors. Device and host clocks drift apart
+/// (a USB microphone by up to ~100 ppm, 20 ms in 3 minutes), so once the
+/// smoothed offset exceeds 1 ms the place steps one sample toward the
+/// stamps: slow enough for the canceller to follow, fast enough that drift
+/// never uses up EchoFeed.leadMs.
 public struct StreamFollower: Sendable {
     /// Where the next buffer goes when its stamp agrees.
     public private(set) var next: Int?
@@ -126,29 +134,26 @@ public struct StreamFollower: Sendable {
     }
 }
 
-/// Runs a microphone recording's frames through an echo canceller, 10 ms
-/// at a time, each block after the reference from leadMs later than it,
-/// the reference read on from where the last frame's ended (as
-/// EchoReference writes it, StreamFollower). The canceller must have the
-/// sound before its echo (AEC3 finds an echo later than its reference, not
-/// an earlier one): the tracks are aligned to within the
-/// speakers-to-microphone lag (1.7 ms on a MacBook Pro), which a device's
-/// latency reported a little high would undo, so each block goes with the
-/// system's sound from leadMs ahead of it, and AEC3 finds the rest of the
-/// delay itself. That sound is there already: capture.system has it
-/// before the speakers play it (130 ms before it is needed on a MacBook
-/// Pro; lateFrames counts the frames it was not).
+/// Runs microphone frames through an echo canceller in 10 ms blocks.
 ///
-/// The canceller's output is its input from latency samples before (AEC3
-/// works in blocks of its own), so every frame goes through it, with
-/// silence for a reference where there is none, and goes out that much
-/// later in time: a frame with no reference as heard, held back as much.
-/// The microphone's recording stays in line with the system's. After a
-/// break the canceller first takes silence, so the audio before the break
-/// does not come out after it.
+/// Mic audio at hostMs is paired with the reference at hostMs + leadMs,
+/// read on contiguously from the previous frame (StreamFollower). AEC3 only
+/// cancels an echo that comes after its reference; the tracks are aligned
+/// to within the speaker-to-mic lag (1.7 ms on a MacBook Pro), and leadMs
+/// is margin in case a device reports its latency a little high. AEC3 finds
+/// the rest of the delay itself. capture.system has the sound before the
+/// speakers play it (130 ms early on a MacBook Pro); lateFrames counts
+/// frames whose reference ran short.
 ///
-/// Frames are whole 10 ms blocks but for the one cut short at a break or a
-/// stop (padded with silence), which a break follows.
+/// AEC3 outputs its input from latency samples earlier (128 = 8 ms at
+/// 16 kHz), so each output frame is stamped hostMs - latency. Every frame
+/// goes through it, with a silent reference when there is none, and the
+/// raw copy (heard) is delayed the same, so mic.wav, mic.raw.wav and
+/// system.wav stay aligned. A break flushes AEC3 with silence so audio
+/// from before it does not come out after it.
+///
+/// Only a frame flushed at a break or a stop can be shorter than whole
+/// blocks; it is padded with silence.
 public struct EchoFeed {
     public static let leadMs = 20.0
 
@@ -159,8 +164,8 @@ public struct EchoFeed {
     public private(set) var breaks = 0
     private var place = StreamFollower()
     private var hadReference = false
-    /// The microphone's last latency samples, and where the next frame
-    /// starts when it follows on.
+    /// The last latency samples in, and the host time the next frame
+    /// starts at if no break comes between.
     private var held: [Int16]
     private var heldUntilMs: Double?
 
@@ -169,9 +174,9 @@ public struct EchoFeed {
         held = Array(repeating: 0, count: self.latency)
     }
 
-    /// A frame out of the canceller: data, the frame as heard (both from
-    /// latency samples before the frame in), their first sample's time,
-    /// and whether data has the echo cancelled (there was a reference).
+    /// A frame out: data (cancelled) and heard (raw), both latency samples
+    /// behind the frame in; hostMs of their first sample; cancelled is
+    /// whether there was a reference.
     public struct Frame {
         public var data: Data
         public var heard: Data
@@ -179,8 +184,8 @@ public struct EchoFeed {
         public var cancelled: Bool
     }
 
-    /// A new canceller (the microphone changed) goes on from the audio
-    /// before it: its first latency samples out are the last ones heard.
+    /// Fills a new canceller (the microphone changed) with the held samples,
+    /// so its first latency samples out continue the previous output.
     public func prime(_ process: (UnsafePointer<Float>, UnsafeMutablePointer<Float>) -> Void, sampleRate: Int) {
         let block = sampleRate / 100, blocks = (latency + block - 1) / block
         guard blocks > 0 else { return }
@@ -193,9 +198,8 @@ public struct EchoFeed {
         }
     }
 
-    /// The frame (PCM16 LE, its first sample in the air at hostMs) through
-    /// the canceller: process takes a block's reference and cancels its
-    /// echo in the block.
+    /// Cancels a frame (PCM16 LE, first sample at hostMs); process takes a
+    /// block's reference and cancels its echo in the mic block in place.
     public mutating func cancel(_ pcm: Data, hostMs: Double, sampleRate: Int, reference: EchoReference,
                                 process: (UnsafePointer<Float>, UnsafeMutablePointer<Float>) -> Void) -> Frame {
         let block = sampleRate / 100
@@ -211,8 +215,13 @@ public struct EchoFeed {
             // A break: neither the heard copy nor the canceller goes on from the audio before it.
             breaks += 1
             held = Array(repeating: 0, count: latency)
-            var silence = [Float](repeating: 0, count: block), quiet = [Float](repeating: 0, count: block)
-            for _ in 0..<((latency + block - 1) / block) { process(&silence, &quiet) }
+            // Re-anchor the reference with the microphone, or a jump near breakMs splits the two.
+            place = StreamFollower()
+            var silence = [Float](repeating: 0, count: block)
+            for _ in 0..<((latency + block - 1) / block) {
+                var quiet = [Float](repeating: 0, count: block) // process overwrites it with its output
+                process(&silence, &quiet)
+            }
         }
         let joined = held + input
         held = Array(joined.suffix(latency))

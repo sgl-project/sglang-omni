@@ -34,7 +34,6 @@ helper/
     main.swift, Server.swift      stdin/stdout, hello, routing, the capture job, slow-request lines
     Capture.swift                 AVAudioEngine, devices, watchdog
     EchoCanceller.swift           WebRTC's echo canceller (AEC3) through CWebRTCAEC
-  Sources/CWebRTCAEC/       its C face (voxt_aec.h; WebRTC/voxt_aec.cpp is the C++ behind it)
     Hotkey.swift                  the event tap
     FrontApps.swift               the app in front, AXManualAccessibility (Electron apps, app.configure's browsers)
     TextIO.swift                  focus, selection, paste
@@ -44,6 +43,7 @@ helper/
     ClipboardImage.swift          clipboard.image: the copied image as a JPEG
     Permissions.swift             Microphone, Accessibility, Speech Recognition, Screen Recording, System Audio Recording
     Output.swift                  Core Audio's output devices, their listeners, undoing on exit and sleep
+  Sources/CWebRTCAEC/       the C wrapper over AEC3 (voxt_aec.h; WebRTC/voxt_aec.cpp is the C++ behind it)
   Tests/VoxtNewHelperKitTests/  FixtureTests (helper/Fixtures), the recognizer, the framer, the file input, ManualAccessibility, OutputMute
   Fixtures/                  golden transcripts, shared with Go; audio/ for the file input's tests
   Support/                   Info.plist (linked into the binary), helper.entitlements
@@ -61,7 +61,7 @@ scripts/build-webrtc-apm.sh              # Vendor/lib/libvoxtaec.a, which build-
 cd helper && swift test                  # the Kit: fixtures, recognizer, framer
 ```
 
-The echo canceller is webrtc-audio-processing 2.1 (freedesktop.org's release of WebRTC's audio processing module, BSD-3-Clause, with Abseil, Apache-2.0: NOTICE, LICENSES/helper/), pinned by version and sha256, built static with meson and ninja from PyPI through uv (about 40 s, again only when the script or the C face change).
+The echo canceller is webrtc-audio-processing 2.1 (freedesktop.org's release of WebRTC's audio processing module, BSD-3-Clause, with Abseil, Apache-2.0: NOTICE, LICENSES/helper/), pinned by version and sha256, built static with meson and ninja from PyPI through uv (about 40 s, again only when the script or the C wrapper change).
 
 `go tool mygo build` ships `resources/darwin-arm64/helper/voxtnew-helper` as `Voxt.app/Contents/Resources/helper/voxtnew-helper`, signed with `Support/helper.entitlements` (mygo.json `macos.helperEntitlements`: the microphone under the hardened runtime). The version in `Support/Info.plist` follows mygo.json's (the build script checks).
 

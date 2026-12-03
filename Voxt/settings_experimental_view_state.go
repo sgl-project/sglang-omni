@@ -21,15 +21,19 @@ type settingsExperimentalViewState struct {
 	// they end when Voxt quits.
 	SessionsUnsaved bool `json:"sessions_unsaved,omitempty"`
 	// EchoCancel and EchoRaw: a meeting's microphone has the system's
-	// echo removed, and also keeps a copy as heard (features.meeting).
+	// echo removed, and also keeps a raw copy (features.meeting).
 	EchoCancel bool `json:"echo_cancel,omitempty"`
 	EchoRaw    bool `json:"echo_raw,omitempty"`
+	// EchoRawUnsaved: mic.raw.wav is asked for but Privacy does not keep
+	// recordings, so it goes with the meeting's audio.
+	EchoRawUnsaved bool `json:"echo_raw_unsaved,omitempty"`
 }
 
 type settingsExperimentalStateInput struct {
 	Features          settings.Features
 	HelperRecordsKeys bool
 	KeepHistory       bool
+	KeepAudio         bool
 }
 
 func buildSettingsExperimentalViewState(translator *i18n.Translator, input settingsExperimentalStateInput) settingsExperimentalViewState {
@@ -38,6 +42,7 @@ func buildSettingsExperimentalViewState(translator *i18n.Translator, input setti
 		SessionsUnsaved: input.Features.SessionsOn && !input.KeepHistory,
 		EchoCancel:      input.Features.Meeting.EchoCancel,
 		EchoRaw:         input.Features.Meeting.EchoRaw,
+		EchoRawUnsaved:  input.Features.Meeting.EchoCancel && input.Features.Meeting.EchoRaw && !input.KeepAudio,
 	}
 	for i, id := range hotkey.Sessions {
 		if id != hotkey.SessionNext {

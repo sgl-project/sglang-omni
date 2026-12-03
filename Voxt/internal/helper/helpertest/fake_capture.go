@@ -189,7 +189,7 @@ func (f *fake) capture(id string, p proto.CaptureParams, system bool, stop chan 
 		f.notify(proto.MethodCaptureLevel, proto.LevelParams{Job: id, Seconds: seconds, RMS: rms, Peak: pk})
 		pcm := proto.PCMParams{Job: id, Seq: seq, Offset: total, Data: frame}
 		if p.EchoCancel && p.EchoRaw && !system {
-			pcm.Raw = frame // the fake cancels no echo: the frame as heard is the frame
+			pcm.Raw = frame // the fake cancels no echo: the raw frame is the frame
 		}
 		f.notify(proto.MethodCapturePCM, pcm)
 		if seq == 0 {

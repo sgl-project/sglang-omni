@@ -478,7 +478,8 @@ func TestExperimentalSessionsSettings(t *testing.T) {
 
 // TestExperimentalEchoSettings: Settings → Experimental has the meeting
 // echo cancellation switch, off by default, and under it, only while it is
-// on, the switch that keeps the microphone as heard; in Chinese too.
+// on, the switch that keeps the raw microphone, with a notice while
+// recordings are not kept; in Chinese too.
 func TestExperimentalEchoSettings(t *testing.T) {
 	a, _, tt := newTestApp(t)
 	a.navigate("/settings/experimental")
@@ -486,7 +487,7 @@ func TestExperimentalEchoSettings(t *testing.T) {
 	if m := a.settings.Get().Features.Meeting; m.EchoCancel || m.EchoRaw {
 		t.Fatalf("echo cancellation is off by default: %+v", m)
 	}
-	if has(tt, "Also keep the microphone as heard") {
+	if has(tt, "Also keep raw microphone audio") {
 		t.Fatalf("the raw switch shows with cancellation off: %q", firstTexts(tt))
 	}
 	if err := tt.ClickControl("Meeting echo cancellation (experimental)"); err != nil {
@@ -496,13 +497,24 @@ func TestExperimentalEchoSettings(t *testing.T) {
 	if !a.settings.Get().Features.Meeting.EchoCancel {
 		t.Fatal("the switch did not turn echo cancellation on")
 	}
-	scrollToText(tt, "Also keep the microphone as heard")
-	if err := tt.ClickControl("Also keep the microphone as heard"); err != nil {
+	scrollToText(tt, "Also keep raw microphone audio")
+	if err := tt.ClickControl("Also keep raw microphone audio"); err != nil {
 		t.Fatal(err)
 	}
 	frames(tt)
 	if m := a.settings.Get().Features.Meeting; !m.EchoCancel || !m.EchoRaw {
 		t.Fatalf("the raw switch: %+v", m)
+	}
+	// Recordings are not kept by default, and mic.raw.wav goes with them.
+	const unsaved = "Recordings are not saved, so mic.raw.wav is deleted with the meeting's audio when it ends. Turn on Save each recording in Privacy to keep it."
+	scrollToText(tt, unsaved)
+	if !has(tt, unsaved) {
+		t.Errorf("no notice that mic.raw.wav is not kept: %q", firstTexts(tt))
+	}
+	a.updateSettings(func(s *settings.Settings) { s.Privacy.KeepHistory, s.Privacy.KeepAudio = true, true })
+	frames(tt)
+	if has(tt, unsaved) {
+		t.Errorf("the notice shows with recordings kept: %q", firstTexts(tt))
 	}
 	a.updateSettings(func(s *settings.Settings) { s.General.Language = "zh-Hans" })
 	frames(tt)
