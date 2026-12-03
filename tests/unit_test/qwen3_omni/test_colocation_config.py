@@ -177,30 +177,69 @@ def test_factory_kwargs_follow_whether_code2wav_shares_the_talker_process() -> N
 @pytest.mark.parametrize(
     ("overrides", "replicas", "expected"),
     [
-        ({}, 1, (32, 32)),
-        ({"talker_ar.factory.max_running_requests": 40}, 1, (40, 40)),
+        ({}, 1, (32, 32, None, None)),
+        ({"talker_ar.factory.max_running_requests": 40}, 1, (40, 40, None, None)),
         (
             {
                 "talker_ar.factory.max_running_requests": 40,
                 "talker_ar.engine.max_running_requests": 24,
             },
             2,
-            (40, 48),
+            (40, 48, None, None),
+        ),
+        (
+            {
+                "thinker.engine.max_running_requests": 32,
+                "thinker.engine.max_queued_requests": 32,
+            },
+            1,
+            (32, 32, 64, None),
+        ),
+        (
+            {
+                "thinker.engine.max_running_requests": 32,
+                "thinker.engine.max_queued_requests": 32,
+                "code2wav.factory.codec_state_slots": 24,
+            },
+            1,
+            (32, 32, 64, 24),
+        ),
+        (
+            {
+                "thinker.engine.max_running_requests": 32,
+                "thinker.engine.max_queued_requests": 32,
+                "code2wav.factory.codec_state_slots": 0,
+            },
+            1,
+            (32, 32, 64, 0),
         ),
     ],
 )
-def test_code2wav_keeps_a_codec_state_slot_per_stream_the_talkers_run(
-    overrides: dict[str, int], replicas: int, expected: tuple[int, int]
+def test_code2wav_receives_admission_and_the_talker_slot_default(
+    overrides: dict[str, int],
+    replicas: int,
+    expected: tuple[int, int, int | None, int | None],
 ) -> None:
     config = ConfigManager(
         Qwen3OmniSpeechPipelineConfig(model_path="dummy")
     ).merge_config(overrides)
-    config.processes["talker_ar"] = ProcessConfig(num_replicas=replicas)
+    config.processes["talker_ar"] = ProcessConfig(
+        num_replicas=replicas, replica_devices=[1, 2] if replicas == 2 else None
+    )
 
     talker = resolve_stage_factory_args(make_stage(config, "talker_ar"), config)
     code2wav = resolve_stage_factory_args(make_stage(config, "code2wav"), config)
 
-    assert (talker["max_running_requests"], code2wav["codec_state_slots"]) == expected
+    assert (
+        talker["max_running_requests"],
+        code2wav["default_codec_state_slots"],
+        code2wav["coordinator_max_in_flight"],
+        code2wav.get("codec_state_slots"),
+    ) == expected
+    assert (
+        code2wav["total_gpu_memory_fraction"]
+        == make_stage(config, "code2wav").gpu_memory_fraction
+    )
 
 
 def test_colocated_config_passes_with_explicit_budgets_without_ar_mem_fraction() -> (

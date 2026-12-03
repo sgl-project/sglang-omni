@@ -7,6 +7,7 @@ it decodes, then decodes the ready windows of one length in one replay.
 from __future__ import annotations
 
 import asyncio
+import gc
 import itertools
 import json
 import logging
@@ -34,7 +35,13 @@ from sglang_omni.models.qwen3_omni.components.code2wav_cuda_graph import (
     GraphKey,
     GraphKeyStats,
 )
-from sglang_omni.models.qwen3_omni.components.codec_state_pool import CodecStatePool
+from sglang_omni.models.qwen3_omni.components.codec_state_pool import (
+    CodecStatePool,
+    CodecStateSpec,
+)
+from sglang_omni.models.qwen3_omni.components.incremental_codec import (
+    conv_stack_state_layout,
+)
 from sglang_omni.models.qwen3_omni.payload_types import NO_SPEECH, UNIT_FORMAT
 from sglang_omni.platforms import current_platform
 from sglang_omni.profiler.event_recorder import emit as _emit_event
@@ -48,6 +55,7 @@ from sglang_omni.scheduling.streaming_vocoder import (
 )
 from sglang_omni.utils.audio_payload import audio_waveform_payload
 from sglang_omni.utils.cuda_staging import PinnedTransferSlot
+from sglang_omni.utils.device import device_guard, resolve_concrete_device
 from sglang_omni.utils.snake_beta import fuse_vocoder_decoder
 
 logger = logging.getLogger(__name__)
@@ -1450,6 +1458,69 @@ class Code2WavScheduler(StreamingVocoderBase[Code2WavStreamState, "list[int]"]):
         self.retired_chunks = []
 
 
+def fit_codec_state_slots(
+    model: Qwen3OmniCode2Wav,
+    *,
+    device: torch.device,
+    total_gpu_memory_fraction: float | None,
+    model_footprint_bytes: int,
+    default_slots: int,
+    requested_slots: int,
+    stream_chunk_size: int,
+    max_capture_slots: int,
+) -> int:
+    """Fit serving slots and graph scratch slots within the stage and device budgets."""
+    if total_gpu_memory_fraction is None or device.type == "cpu":
+        logger.warning(
+            f"Code2Wav automatic expansion to {requested_slots} codec state slots "
+            "requires a configured stage gpu_memory_fraction budget on an accelerator device; "
+            f"keeping the default {default_slots} slots on {device}"
+        )
+        return default_slots
+    else:
+        pass
+    free_bytes, total_bytes = torch.get_device_module(device).mem_get_info(device)
+    available_pool_bytes = max(
+        0,
+        min(
+            free_bytes,
+            int(total_bytes * total_gpu_memory_fraction) - model_footprint_bytes,
+        ),
+    )
+    transformer = model.pre_transformer.transformer
+    conv_histories, transconv_overlaps = conv_stack_state_layout(model)
+    spec = CodecStateSpec(
+        conv_histories=tuple(conv_histories),
+        transconv_overlaps=tuple(transconv_overlaps),
+        num_layers=len(transformer.layers),
+        num_key_value_heads=transformer.config.num_key_value_heads,
+        head_dim=transformer.layers[0].self_attn.head_dim,
+        retained_context=transformer.window_size - 1,
+    )
+    available_pool_slots = available_pool_bytes // spec.bytes_per_slot(
+        ring_frames=spec.retained_context + stream_chunk_size, dtype=model.dtype
+    )
+    # note (xiyouzhi): n serving slots use min(2 * n, n + max_capture_slots) pool slots.
+    fitted_slots = min(
+        requested_slots,
+        max(available_pool_slots // 2, available_pool_slots - max_capture_slots),
+    )
+    if fitted_slots <= default_slots:
+        logger.warning(
+            f"Code2Wav cannot expand to {requested_slots} codec state slots within "
+            f"{available_pool_bytes} bytes; keeping the default {default_slots} slots"
+        )
+        return default_slots
+    elif fitted_slots < requested_slots:
+        logger.warning(
+            f"Code2Wav codec state pool: clamping from {requested_slots} to "
+            f"{fitted_slots} slots within {available_pool_bytes} bytes"
+        )
+    else:
+        pass
+    return fitted_slots
+
+
 def create_code2wav_scheduler(
     model_path: str,
     *,
@@ -1465,11 +1536,14 @@ def create_code2wav_scheduler(
     total_gpu_memory_fraction: float | None = None,
     fused_snake_activation: bool = True,
     talker_in_process: bool = False,
-    codec_state_slots: int = 0,
+    codec_state_slots: int | None = None,
+    default_codec_state_slots: int = 0,
+    coordinator_max_in_flight: int | None = None,
 ) -> Code2WavScheduler:
-    """Factory: returns Code2WavScheduler."""
-    from sglang_omni.utils.device import resolve_concrete_device
+    """Build the scheduler. A zero default_codec_state_slots leaves bare calls stateless.
 
+    Explicit codec_state_slots bypasses automatic sizing and enables slots only when positive.
+    """
     if enable_cuda_graph and total_gpu_memory_fraction is None:
         raise ValueError(
             "Code2Wav device graph requires gpu_memory_fraction on the code2wav stage"
@@ -1480,10 +1554,48 @@ def create_code2wav_scheduler(
     device = str(concrete_device)
     stream_chunk_size = max(int(stream_chunk_size), 1)
     left_context_size = max(int(left_context_size), 0)
+    max_replay_rows = max(int(max_replay_rows), 1)
     model = load_code2wav_model(model_path, device=device, dtype=dtype)
     if fused_snake_activation:
         replaced = fuse_vocoder_decoder(model.decoder)
         logger.info(f"Code2Wav fused SnakeBeta modules: {replaced}")
+    else:
+        pass
+    if codec_state_slots is not None:
+        serving_slots = requested_slots = codec_state_slots
+    elif default_codec_state_slots > 0 and coordinator_max_in_flight is not None:
+        requested_slots = coordinator_max_in_flight
+        serving_slots = min(default_codec_state_slots, requested_slots)
+    else:
+        serving_slots = requested_slots = default_codec_state_slots
+    has_slot_codec = serving_slots > 0 and Qwen3OmniIncrementalCodec.supports(model)
+    is_automatic_expansion = has_slot_codec and requested_slots > serving_slots
+    if enable_cuda_graph or (
+        is_automatic_expansion
+        and total_gpu_memory_fraction is not None
+        and concrete_device.type != "cpu"
+    ):
+        model_footprint_bytes = sum(
+            tensor.nbytes
+            for tensor in itertools.chain(model.parameters(), model.buffers())
+        )
+    else:
+        model_footprint_bytes = 0
+    if is_automatic_expansion:
+        serving_slots = fit_codec_state_slots(
+            model,
+            device=concrete_device,
+            total_gpu_memory_fraction=total_gpu_memory_fraction,
+            model_footprint_bytes=model_footprint_bytes,
+            default_slots=serving_slots,
+            requested_slots=requested_slots,
+            stream_chunk_size=stream_chunk_size,
+            max_capture_slots=max_replay_rows if enable_cuda_graph else 0,
+        )
+    elif serving_slots > 0 and not has_slot_codec:
+        logger.info(
+            "Code2Wav incremental decode off: it needs the fused channels-last code2wav"
+        )
     else:
         pass
     decode_stream: torch.Stream | None = None
@@ -1498,88 +1610,130 @@ def create_code2wav_scheduler(
         )
     else:
         pass
-    incremental_codec = None
-    codec_pool = None
-    pool_bytes = 0
-    # note (ratish): each row of a slot decode holds its own slot, so no slot graph or capture
-    # scratch slot needs more rows than there are slots.
-    slot_replay_rows = min(max(int(max_replay_rows), 1), codec_state_slots)
-    if codec_state_slots > 0 and Qwen3OmniIncrementalCodec.supports(model):
-        incremental_codec = Qwen3OmniIncrementalCodec(model)
-        codec_pool = CodecStatePool(
-            incremental_codec.spec,
-            num_slots=codec_state_slots,
-            capture_slots=slot_replay_rows if enable_cuda_graph else 0,
-            ring_frames=incremental_codec.spec.retained_context + stream_chunk_size,
-            device=concrete_device,
-            dtype=model.dtype,
+    incremental_codec = Qwen3OmniIncrementalCodec(model) if has_slot_codec else None
+    can_rollback_expansion = (
+        enable_cuda_graph
+        and is_automatic_expansion
+        and serving_slots > default_codec_state_slots
+    )
+    pool_slot_counts = (
+        (serving_slots, default_codec_state_slots)
+        if can_rollback_expansion
+        else (serving_slots,)
+    )
+    for pool_slots in pool_slot_counts:
+        is_expanded_attempt = can_rollback_expansion and pool_slots == serving_slots
+        codec_pool = None
+        cuda_graph_runner = None
+        pool_bytes = 0
+        # note (ratish): each replay row holds a slot, so there cannot be more rows than slots.
+        slot_replay_rows = min(max_replay_rows, pool_slots)
+        try:
+            if incremental_codec is not None:
+                codec_pool = CodecStatePool(
+                    incremental_codec.spec,
+                    num_slots=pool_slots,
+                    capture_slots=slot_replay_rows if enable_cuda_graph else 0,
+                    ring_frames=incremental_codec.spec.retained_context
+                    + stream_chunk_size,
+                    device=concrete_device,
+                    dtype=model.dtype,
+                )
+                pool_bytes = codec_pool.bytes_per_slot * (
+                    codec_pool.num_slots + len(codec_pool.scratch_slots)
+                )
+            else:
+                pass
+            if enable_cuda_graph:
+                # note (ratish): with slots, stateless windows serve only slotless or short streams.
+                graph_keys = window_graph_keys(
+                    stream_chunk_size,
+                    left_context_size,
+                    max_replay_rows if codec_pool is None else 1,
+                    initial_codec_chunk_frames,
+                )
+                # note (ratish): the lengths the threshold keys miss are exactly the final windows.
+                final_window_keys = tuple(
+                    graph_key
+                    for graph_key in (
+                        GraphKey(batch_size=1, frames=frames)
+                        for frames in range(
+                            1, left_context_size + stream_chunk_size + 1
+                        )
+                    )
+                    if graph_key not in graph_keys
+                )
+                if codec_pool is not None:
+                    graph_keys += incremental_graph_keys(
+                        stream_chunk_size, slot_replay_rows, initial_codec_chunk_frames
+                    )
+                    # note (ratish): a stream with a slot ends on fewer new frames than a window.
+                    final_window_keys += tuple(
+                        GraphKey(batch_size=1, frames=frames, decode="next")
+                        for frames in range(1, stream_chunk_size)
+                    )
+                else:
+                    pass
+                cuda_graph_runner = Code2WavCudaGraphRunner.build(
+                    model,
+                    device=concrete_device,
+                    num_quantizers=int(model.config.num_quantizers),
+                    total_gpu_memory_fraction=total_gpu_memory_fraction,
+                    graph_keys=graph_keys,
+                    best_effort_keys=final_window_keys,
+                    model_footprint_bytes=pool_bytes + model_footprint_bytes,
+                    decode_stream=decode_stream,
+                    incremental_codec=incremental_codec,
+                    codec_pool=codec_pool,
+                )
+            else:
+                pass
+        except RuntimeError as exc:
+            if not is_expanded_attempt:
+                raise
+            else:
+                rollback_reason = f"failed allocation or capture ({exc})"
+        else:
+            if not is_expanded_attempt:
+                break
+            else:
+                pass
+            assert cuda_graph_runner is not None
+            # note (xiyouzhi): expanded keys include every default key, and build counters can include retries.
+            requested_graph_keys = graph_keys + final_window_keys
+            if (
+                not cuda_graph_runner.enabled
+                or cuda_graph_runner.disable_reason is not None
+            ):
+                coverage = cuda_graph_runner.disable_reason or "runner disabled"
+            elif all(
+                graph_key in cuda_graph_runner.graphs
+                for graph_key in requested_graph_keys
+            ):
+                break
+            else:
+                coverage = f"published {len(cuda_graph_runner.graphs)}/{len(requested_graph_keys)} exact graphs"
+            rollback_reason = f"reduced CUDA graph coverage ({coverage})"
+        logger.warning(
+            f"Code2Wav expanding to {pool_slots} codec state slots {rollback_reason}; "
+            f"rolling back to {default_codec_state_slots} slots"
         )
-        pool_bytes = codec_pool.bytes_per_slot * (
-            codec_pool.num_slots + len(codec_pool.scratch_slots)
-        )
+        del cuda_graph_runner, codec_pool
+        gc.collect()
+        with device_guard(concrete_device):
+            torch.get_device_module(concrete_device).empty_cache()
+    if codec_pool is not None:
         logger.info(
             f"Code2Wav incremental decode: {codec_pool.num_slots} codec state slots, "
             f"{codec_pool.bytes_per_slot / 2**20:.2f} MiB each, {pool_bytes / 2**20:.1f} MiB"
         )
-    elif codec_state_slots > 0:
-        logger.info(
-            "Code2Wav incremental decode off: it needs the fused channels-last code2wav"
-        )
     else:
         pass
-    cuda_graph_runner = None
-    if enable_cuda_graph:
-        # note (ratish): with slots, stateless windows serve only slotless or short streams.
-        graph_keys = window_graph_keys(
-            stream_chunk_size,
-            left_context_size,
-            max(int(max_replay_rows), 1) if codec_pool is None else 1,
-            initial_codec_chunk_frames,
+    if cuda_graph_runner is not None:
+        graph_stats = json.dumps(
+            cuda_graph_runner.stats(), sort_keys=True, separators=(",", ":")
         )
-        # note (ratish): every length up to a full window is a threshold window or the
-        # last window of some stream length, so the lengths the threshold keys miss
-        # are exactly the final windows.
-        final_window_keys = tuple(
-            key
-            for key in (
-                GraphKey(batch_size=1, frames=frames)
-                for frames in range(1, left_context_size + stream_chunk_size + 1)
-            )
-            if key not in graph_keys
-        )
-        if codec_pool is not None:
-            graph_keys += incremental_graph_keys(
-                stream_chunk_size, slot_replay_rows, initial_codec_chunk_frames
-            )
-            # note (ratish): a stream with a slot ends on fewer new frames than a window.
-            final_window_keys += tuple(
-                GraphKey(batch_size=1, frames=frames, decode="next")
-                for frames in range(1, stream_chunk_size)
-            )
-        else:
-            pass
-        cuda_graph_runner = Code2WavCudaGraphRunner.build(
-            model,
-            device=concrete_device,
-            num_quantizers=int(model.config.num_quantizers),
-            total_gpu_memory_fraction=total_gpu_memory_fraction,
-            graph_keys=graph_keys,
-            best_effort_keys=final_window_keys,
-            model_footprint_bytes=pool_bytes
-            + sum(
-                tensor.nbytes
-                for tensor in itertools.chain(model.parameters(), model.buffers())
-            ),
-            decode_stream=decode_stream,
-            incremental_codec=incremental_codec,
-            codec_pool=codec_pool,
-        )
-        logger.info(
-            "Code2Wav device graph startup stats=%s",
-            json.dumps(
-                cuda_graph_runner.stats(), sort_keys=True, separators=(",", ":")
-            ),
-        )
+        logger.info(f"Code2Wav device graph startup stats={graph_stats}")
     else:
         pass
     return Code2WavScheduler(
