@@ -5207,7 +5207,7 @@ def test_omni_scheduler_refuses_spec_overlap_without_a_draft(monkeypatch) -> Non
 
 @pytest.fixture
 def spec_overlap_scheduler(monkeypatch: pytest.MonkeyPatch) -> OmniScheduler:
-    monkeypatch.setenv("SGLANG_DISABLE_CONSECUTIVE_PREFILL_OVERLAP", "0")
+    monkeypatch.setenv("SGLANG_DISABLE_OVERLAP_AFTER_PREFILL", "0")
     monkeypatch.setenv("SGLANG_FORCE_COARSE_WAR_BARRIER", "0")
     scheduler = object.__new__(OmniScheduler)
     scheduler.enable_overlap = True
@@ -5245,7 +5245,7 @@ def test_spec_overlap_orders_launch_consumption_and_shared_reads(
 ) -> None:
     """A next launch may pass result consumption, but shared writes must wait for reads."""
     monkeypatch.setenv(
-        "SGLANG_DISABLE_CONSECUTIVE_PREFILL_OVERLAP", str(int(resolve_before_prefill))
+        "SGLANG_DISABLE_OVERLAP_AFTER_PREFILL", str(int(resolve_before_prefill))
     )
     events: list[str] = []
     batches = []

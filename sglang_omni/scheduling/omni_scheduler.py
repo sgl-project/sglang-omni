@@ -5098,6 +5098,14 @@ class OmniScheduler(Generic[RequestDataT]):
             else:
                 pass
 
+            process_last_batch_early = self.should_process_last_batch_early(
+                self.last_batch
+            )
+            if process_last_batch_early:
+                pending_batch, pending_result = self.result_queue.popleft()
+                self.process_batch_result(pending_batch, pending_result)
+            else:
+                pass
             # note (Haoling Pu): when the decode set stays under the minimum, the pending prefill is processed before choosing, so its first tokens stream without waiting on a launch.
             # note (Zhenning Guo): the minimum for this drain is prefill_drain_below_batch_size, which defaults to async_decode_min_batch_size if not explicitly set.
             if (
@@ -5123,14 +5131,10 @@ class OmniScheduler(Generic[RequestDataT]):
                 and len(batch.reqs) < self.async_decode_min_batch_size
             )
             # note (YzXiao): only result processing decrements inflight_middle_chunks; prefill hooks use it to recognize the final chunk.
-            consume_before_launch = has_pending_result and (
-                self.is_disable_overlap_for_batch(batch, last_batch=self.last_batch)
-                or (
-                    batch is not None
-                    and any(
-                        request.inflight_middle_chunks > 0 for request in batch.reqs
-                    )
-                )
+            consume_before_launch = (
+                has_pending_result
+                and batch is not None
+                and any(request.inflight_middle_chunks > 0 for request in batch.reqs)
             )
             if consume_before_launch:
                 pending_batch, pending_result = self.result_queue.popleft()
