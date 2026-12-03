@@ -25,10 +25,6 @@ INKLING_PROFILE = (
     ROOT
     / "examples/streaming_cascade/profiles/qwen3-asr-inkling-2-mini-vivian-tts-tool/launch.yaml"
 )
-LIVEACT_PROFILE = (
-    ROOT
-    / "examples/streaming_cascade/profiles/qwen3-asr-inkling-2-mini-vivian-tts-tool-liveact/launch.yaml"
-)
 SPEECH_RATE_HZ = 24000
 IDLE = b"idle-picture"
 # Note (Junnan Li): 400 ms chunks at 20 fps against a 500 ms render lead, a chunk longer than the gap the lead leaves before a reply.
@@ -46,30 +42,33 @@ LIVEACT_NODE = {
 }
 
 
-def test_the_liveact_profile_is_the_inkling_profile_with_a_speech_video_node_on_the_liveact_stage():
-    liveact = yaml.safe_load(LIVEACT_PROFILE.read_text())
-    inkling = yaml.safe_load(INKLING_PROFILE.read_text())
-    assert liveact.pop("stages").keys() == {LIVEACT_STAGE}
-    assert liveact.pop("max_output_lead_ms") > 1600
-    assert liveact["session_nodes"].pop("speech_video") == LIVEACT_NODE
-    assert liveact["session_publish"].pop("speech_video") == [JPEG_FRAME]
-    assert liveact.pop("model_path") == str(LIVEACT_PROFILE.parent.relative_to(ROOT))
-    inkling.pop("model_path")
-    assert liveact == inkling
-    config = ConfigManager.from_file(str(LIVEACT_PROFILE)).config
-    assert "speech_video" in config.session_graph().reading_nodes("tts", PCM_F32)
-    assert config.stage_factory_kwargs(LIVEACT_STAGE) == {
-        "max_output_lead_ms": config.max_output_lead_ms
+def test_a_cascade_with_the_liveact_stage_publishes_its_frames_on_the_input_timeline(
+    tmp_path,
+):
+    profile = yaml.safe_load(INKLING_PROFILE.read_text())
+    profile["max_output_lead_ms"] = 4500
+    profile["stages"] = {
+        LIVEACT_STAGE: {
+            "gpu": 2,
+            "factory": {"speech_sample_rate_hz": SPEECH_RATE_HZ, "render_lead_ms": 2900},
+        }
     }
+    profile["session_nodes"]["speech_video"] = LIVEACT_NODE
+    profile["session_publish"]["speech_video"] = [JPEG_FRAME]
+    path = tmp_path / "launch.yaml"
+    path.write_text(yaml.safe_dump(profile))
+    config = ConfigManager.from_file(str(path)).config
+    assert "speech_video" in config.session_graph().reading_nodes("tts", PCM_F32)
+    assert config.stage_factory_kwargs(LIVEACT_STAGE) == {"max_output_lead_ms": 4500}
     (port,) = config.session_ports().plugin_output
     assert (port.modality, port.format) == (VIDEO, JPEG_FRAME)
     assert (port.params["fps"], port.params["width"], port.params["height"]) == (
         20,
-        512,
-        512,
+        416,
+        720,
     )
     assert port.params["chunk_ms"] == 1600
-    assert port.params["reply_media_wait_ms"] == 1600 + 100 + 1650
+    assert port.params["reply_media_wait_ms"] == 1600 + 100 + 2900
 
 
 def test_only_the_streaming_cascade_offers_the_liveact_stage():
@@ -210,11 +209,45 @@ def test_the_frames_that_close_the_mouth_past_an_interrupted_replys_cut_carry_no
         assert renderer.rendering.wait(WAIT_S)
         hooks.control(session.identity, control_chunk(INTERRUPT, turn=1))
         renderer.gate.set()
-        session.wait_outputs(8 + 10 + 16)
-        assert session.timeline()[18:26] == [(900 + 50 * k, 1) for k in range(8)]
-        # Note (Junnan Li): The interrupt takes the chunk back to the reply's start, which is the Session's first chunk again.
-        assert session.timeline()[26:34] == [(900 + 50 * k, None) for k in range(8)]
+        session.wait_outputs(8 + 10 + 8)
+        # Note (Junnan Li): The interrupt takes the chunk back to the reply's start, which is the Session's first chunk again, and the frames rendered there close the mouth.
+        assert session.timeline()[18:26] == [(900 + 50 * k, None) for k in range(8)]
+        assert [chunk.payload for chunk in session.outputs[18:26]] == [
+            f"w2:{k}".encode() for k in range(8)
+        ]
         assert renderer.first_frames == [0, 0]
+    finally:
+        renderer.gate.set()
+        hooks.close(session.identity)
+
+
+def test_a_chunk_the_interrupt_cannot_take_back_reaches_the_client_without_the_cut_turn():
+    """An interrupt while a chunk renders, once the user's audio has passed its start, keeps the chunk and must not drop its frames."""
+    renderer = ScriptedRenderer()
+    hooks = SpeechVideoHooks(
+        renderer,
+        SPEECH_RATE_HZ,
+        render_lead_ms=500,
+        max_output_lead_ms=3000,
+        clock=Clock(),
+    )
+    session = Session(hooks)
+    try:
+        renderer.gate.clear()
+        session.user(0)
+        session.wait_outputs(8)
+        session.speech(3000, turn=1)
+        assert renderer.rendering.wait(WAIT_S)
+        session.user(400, ms=800)
+        hooks.control(session.identity, control_chunk(INTERRUPT, turn=1))
+        renderer.gate.set()
+        session.wait_outputs(8 + 10 + 8)
+        stamps = [t for t, _ in session.timeline()]
+        assert stamps == [50 * k for k in range(len(stamps))]
+        assert session.timeline()[18:26] == [(900 + 50 * k, None) for k in range(8)]
+        assert [chunk.payload for chunk in session.outputs[18:26]] == [
+            f"w1:{k}".encode() for k in range(8)
+        ]
     finally:
         renderer.gate.set()
         hooks.close(session.identity)
