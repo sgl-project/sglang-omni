@@ -4,6 +4,8 @@ import { EXPRESSION_FEATURES, MeshRenderer, POSE_FEATURES, ROOT_TRANSLATION, axi
 export const SMPLH_FLAME_MOTION = "smplh_flame_motion";
 export const FEATURES_PER_FRAME = 264;
 export const MOTION_FPS = 30;
+// Note (Junnan Li): Blocks reach the page about 800 ms apart with up to about 120 ms of jitter through a tunnel, so a block's first frame is due this long after it arrives.
+export const PLAYOUT_DELAY_MS = 150;
 const NUM_JOINTS = 52;
 const JAW = 156 + 103;
 const JAW_OPEN_RAD = 0.3;
@@ -108,11 +110,15 @@ export class MotionView {
     }
     if (event.response_id && this.dropped.has(event.response_id)) return;
     const responseId = event.response_id || null;
+    const now = this.now();
     // Note (Junnan Li): A reply's motion is timed from the start of its voice, so a reply whose audio the page held or whose first block came late moves with its voice rather than with the first chunk's arrival.
     if (this.originMs === null || (responseId && !this.timed.has(responseId))) {
-      this.originMs = ((responseId && this.voiceStartedAtMs.get(responseId)) ?? this.now()) - event.t_start_ms;
+      this.originMs = ((responseId && this.voiceStartedAtMs.get(responseId)) ?? now + PLAYOUT_DELAY_MS) - event.t_start_ms;
       for (const entry of this.queue) entry.atMs = this.originMs + entry.startMs;
       this.timed.add(responseId);
+    } else if (!responseId && this.originMs + event.t_start_ms < now) {
+      // Note (Junnan Li): Outside a reply nothing else keeps the motion's time, so a block that comes after its first frame was due moves the clock back by its lateness and the playout delay, and the body holds once instead of skipping at every block.
+      this.originMs = now + PLAYOUT_DELAY_MS - event.t_start_ms;
     }
     decodeFrames(event.payload_b64).forEach((frame, index) => {
       const startMs = event.t_start_ms + (index * 1000) / MOTION_FPS;
