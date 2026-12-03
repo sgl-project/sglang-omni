@@ -1086,8 +1086,9 @@ sgl-omni serve --model-path FunAudioLLM/Fun-ASR-Nano-2512-hf \
 
 Under a draft on XPU:
 
-- The draft decodes synchronously. Speculative overlap, the default on CUDA, served Qwen3-ASR-1.7B
-  12% slower at 32 concurrent requests on B60.
+- Every draft stage decodes synchronously, including one that asks for async decode; the server
+  logs that it did. Speculative overlap, the default on CUDA, served Qwen3-ASR-1.7B 12% slower at
+  32 concurrent requests on B60.
 - DFlash drafts without a candidate selector, and EAGLE-family, STANDALONE and NGRAM drafts,
   verify greedily on XPU, so a request that samples (`temperature` above 0 with `top_k` other
   than 1) under one of them returns HTTP 400 naming `temperature` rather than decoding greedily.
@@ -1100,9 +1101,7 @@ and ARK-ASR-3B's DFlash draft, which still requires CUDA. Ming-3.0-ASR-Tiny's DS
 not fit a 24 GB card beside the model. The other registered drafts have not been run on XPU: the
 Qwen3-Omni thinker's DFlash and EAGLE3 drafts, the MiniCPM-o talker's DSpark draft,
 Ming-3.0-audio-flash's DFlash draft, the older `yuekai/cosyvoice3_llm_dspark` Fun-CosyVoice3
-draft and the NEXTN drafts. The Qwen3-Omni thinker in request mode under its DFlash draft and
-the MiniCPM-o talker under its DSpark draft still request speculative overlap and stop at
-startup with `Speculative async decode requires CUDA`.
+draft and the NEXTN drafts.
 
 Health check for any of the above: `curl http://localhost:8000/v1/models`.
 
