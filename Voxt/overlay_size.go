@@ -92,6 +92,7 @@ type sessionOverlayLayoutStyle struct {
 	Margin    float64 `json:"margin"`
 	ShowTime  bool    `json:"show_time"`
 	LiveLines bool    `json:"live_lines"`
+	Dark      bool    `json:"dark,omitempty"` // note (luojiaxuan): settings.Overlay.Dark
 }
 
 type sessionOverlayLayoutMemory struct {
@@ -123,7 +124,7 @@ const streamHeadroom = 26
 func sessionOverlayLayoutFor(state *sessionOverlayViewState, input sessionOverlayLayoutInput) sessionOverlayLayout {
 	model := sessionOverlayLayout{
 		Radius: float32(input.Overlay.Radius), Alpha: float32(min(max(input.Overlay.Opacity, 0.5), 1)),
-		ShowTime: input.Overlay.ShowTime, LiveLines: input.Overlay.LiveLines, Top: input.Overlay.Position == "top",
+		ShowTime: input.Overlay.ShowTime, LiveLines: input.Overlay.LiveLines, Top: input.Overlay.Position == "top", DarkFace: input.Overlay.Dark,
 		Reveal: input.Reveal, Measured: input.Measured, Exact: true,
 		LiveID: input.Memory.LiveID, LiveWidth: input.Memory.LiveWidth, StreamHeight: input.Memory.StreamHeight,
 	}

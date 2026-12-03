@@ -63,7 +63,7 @@ func waveform(c *ui.Context, levels []float64, heard bool, look pillLook) {
 				}
 				bar := ui.Rect{X: r.X + float32(i)*(layout.WaveBarW+layout.WaveBarGap), Y: r.Y + (r.H-h)/2, W: layout.WaveBarW, H: h}
 				if g := layout.WaveGlow(v); g > 0 && heard {
-					p.Shadow(bar, layout.WaveBarR, 0, 0, 3, 0, ovInk(c, float32(g)))
+					p.Shadow(bar, layout.WaveBarR, 0, 0, 3, 0, mark.Alpha(float32(g)))
 				}
 				p.FillGradient(bar, fill, layout.WaveBarR)
 			}

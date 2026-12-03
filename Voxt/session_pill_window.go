@@ -186,7 +186,7 @@ func (a *app) pillOverlaySize(mode overlayMode) (width, height int, exact bool) 
 		WorkArea: a.pill.area,
 		Overlay: sessionOverlayLayoutStyle{
 			Position: overlay.Position, Opacity: overlay.Opacity, Radius: overlay.Radius, Margin: overlay.Margin,
-			ShowTime: overlay.ShowTime, LiveLines: overlay.LiveLines,
+			ShowTime: overlay.ShowTime, LiveLines: overlay.LiveLines, Dark: overlay.Dark,
 		},
 		Memory:   sessionOverlayLayoutMemory{LiveID: a.pill.live.id, LiveWidth: a.pill.live.w},
 		Measured: a.pill.textW,
