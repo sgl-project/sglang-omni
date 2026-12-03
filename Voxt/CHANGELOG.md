@@ -17,6 +17,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **Learn from my corrections is on for new installs** (Dictionary → •••): settings from before keep the switch as it was.
 - **Local Qwen3-ASR's result comes even sooner after you stop** (#4747): while you speak, the speech model recognises the recording so far in the background every 8 seconds, and the result after Stop starts from that and from the live preview, picking the preview up again after a word that differs; the GPU stays at speed while you record. On an M4 MacBook Air with the 1.7B model and Faster transcription, 40 dictations of 4 to 50 seconds came in 0.29 s on average instead of 0.53 s, with the same text but for a few punctuation marks.
 - **Long dictations answer sooner too** (#4747): the stretches recognised while you speak (from 20 seconds on) now reuse what the live preview has worked out, with a dictionary of any size (before, more than 30 terms turned them off), and a stretch still being recognised at Stop no longer holds the result up. On 18 dictations of 20 to 50 seconds, the result came in 0.33 s on average instead of 0.47 s, and with a dictionary of 463 terms in 0.42 s instead of 0.53 s without the stretches.
+- **Setting help stays on row titles** (#3856): hover a setting or section title for its help instead of a separate info icon; redundant page subtitles and explanatory captions are gone, while errors, permission notices and other functional status stay. Language model debug keeps each request's unsaved prompt draft when you switch requests or display languages.
 - **Transcribe, Translate and Rewrite are back in the sidebar**: their shortcuts, models, prompts and Try areas have their own pages again, opened with ⌘3–⌘5, instead of sections of Settings (#4478). Links to the Settings sections open the pages.
 - **With sessions on, the Rewrite shortcut starts a new session in another app or with no card on screen** (#4799, Wall 144): pressed in the card's app it follows the card up, as with sessions off (Wall 157). The Dock menu lists the sessions to switch to.
 - **The recording bar says "Session 2"** instead of "#2".
@@ -58,6 +59,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **新安装默认打开「从我的改正中学习」**（词典 → •••）：已有的设置保持原来的开关。
 - **本地 Qwen3-ASR 松键后出结果更快了**（#4747）：你说话时，语音识别模型每 8 秒在后台把已录的部分识别一遍，松键后的结果从这份结果和实时预览接着算，预览中途有字对不上也能接回去；录音期间 GPU 保持在高速状态。M4 MacBook Air 上用 1.7B 模型并开启“转录加速”，40 段 4 到 50 秒的口述平均 0.29 秒出结果，原来 0.53 秒，文字除了个别标点都相同。
 - **长口述也更快出结果**（#4747）：说话时就识别好的分段（20 秒起）现在会复用实时预览算好的部分，词典多大都行（原来超过 30 个词条就不分段），松键时还在识别的那一段也不再拖住结果。18 段 20 到 50 秒的口述平均 0.33 秒出结果，原来 0.47 秒；词典有 463 个词条时 0.42 秒，不分段要 0.53 秒。
+- **设置说明移到行标题上**（#3856）：把指针停在设置或分区标题上即可查看说明，不再单独显示信息图标；多余的页面副标题和解释文字已移除，错误、权限提示和其他功能状态仍然保留。语言模型调试在切换请求或显示语言时，也会保留每个请求尚未保存的提示词草稿。
 - **转录、翻译、改写回到侧栏**：它们的快捷键、模型、提示词和试用区重新有了自己的页面，⌘3–⌘5 打开，不再是设置里的分区（#4478）。指向设置分区的旧链接会打开这些页面。
 - **打开多会话后，在别的 App 里或屏幕上没有卡片时，改写快捷键开一个新会话**（#4799、许愿墙 144）：在卡片所在的 App 里按是追问，和不开多会话时一样（许愿墙 157）。Dock 菜单列出所有会话，可以切换。
 - **录音条显示“Session 2”**，不再是“#2”。

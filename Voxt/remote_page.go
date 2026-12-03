@@ -23,7 +23,10 @@ func remoteSettingsView(c *ui.Context, state *remoteViewState, actions remoteAct
 			}
 		}, actions.dismissOnboardingBack)
 	}
-	caption(c, i18n.T("Voxt sends the language model the recognised or selected text, never your audio."))
+	privacy := i18n.T("Voxt sends the language model the recognised or selected text, never your audio.")
+	if settingsSearchShows(privacy) {
+		caption(c, privacy)
+	}
 	llmWaitView(c, &state.Wait, actions, local.wait)
 	on := state.Switch
 	settingRow(c, "llm-switch", i18n.T("Switch models when one fails"), i18n.T("When a feature's language model fails or does not answer, Voxt asks the other language models in the order below, one after another, until one answers. Translate asks its own fallback model first. Each model asked, an external API too, receives the same request. A used-up plan does not switch."), func() {

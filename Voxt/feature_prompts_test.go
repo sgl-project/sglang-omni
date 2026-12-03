@@ -264,10 +264,20 @@ func TestTranslateBuiltinPromptKeepsTarget(t *testing.T) {
 func TestTranslateWarnsPromptIgnoresTarget(t *testing.T) {
 	const warning = "Your prompt does not use {{TARGET_LANGUAGE}}, so this menu does nothing."
 	a, tt := pageTester(t, "/translate")
-	for _, s := range []string{"Target language", "Automatic is English, or Chinese when your main language is English."} {
-		if !has(tt, s) {
-			t.Errorf("no %q", s)
+	if !has(tt, "Target language") {
+		t.Fatal("no Target language row")
+	}
+	const help = "Automatic is English, or Chinese when your main language is English."
+	for range 100 {
+		tt.Key(0, ui.KeyTab)
+		tt.Advance(time.Second)
+		frames(tt)
+		if hasExact(tt, help) {
+			break
 		}
+	}
+	if !hasExact(tt, help) {
+		t.Error("no Target language help from the keyboard")
 	}
 	if has(tt, warning) {
 		t.Fatal("warning with the built-in prompt")
