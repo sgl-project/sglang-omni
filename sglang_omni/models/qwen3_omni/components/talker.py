@@ -550,7 +550,6 @@ class Qwen3OmniMoeTalkerCodePredictor(nn.Module):
                 config=cp_config,
                 quant_config=quant_config,
                 prefix=add_prefix(f"model.layers.{idx}.self_attn", prefix),
-                dual_chunk_attention_config=None,
                 alt_stream=alt_stream,
             )
             layer.mlp = Qwen3OmniMoeTalkerDenseMLP(

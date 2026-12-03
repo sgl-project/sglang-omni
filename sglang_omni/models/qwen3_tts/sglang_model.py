@@ -337,7 +337,6 @@ class Qwen3TTSTalkerDecoderLayer(nn.Module):
             attention_bias=config.attention_bias,
             config=config,
             prefix=add_prefix("self_attn", prefix),
-            dual_chunk_attention_config=None,
             alt_stream=None,
         )
         self.mlp = Qwen3OmniMoeTalkerDenseMLP(
