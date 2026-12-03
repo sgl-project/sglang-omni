@@ -280,6 +280,37 @@ hits, misses, delete invalidation, and eviction behavior when the cache reaches
 capacity. Missing counters or counters that do not match the generated traffic
 fail the serving contract.
 
+## Stream Stress With a Quality Score
+
+`stream_stress/` drives `/v1/audio/speech` at a target QPM and reports TTFA,
+chunk gaps and broken streams. With `--save-audio-dir` it also keeps each
+request's audio, which `score_wer` transcribes and scores (WER for English,
+CER for Chinese). Run the three commands from the repository root.
+
+```bash
+# 1. Write SeedTTS samples as corpus.jsonl, with each line's reference wav in refs/.
+python -m benchmarks.tts_serving.stream_stress.export_seedtts_corpus \
+    --split en --max-samples 200 --output-dir stress_corpus
+
+# 2. Run the load against a TTS server and save the audio.
+python -m benchmarks.tts_serving.stream_stress.run_stress \
+    --port 8000 --text-jsonl stress_corpus/corpus.jsonl --ref-format references \
+    --qpm 300 --total-requests 200 --save-audio-dir stress_audio
+
+# 3. Score the saved audio. Stop the TTS server first when both share a GPU.
+python -m benchmarks.tts_serving.stream_stress.score_wer \
+    --audio-dir stress_audio --lang en
+```
+
+Any jsonl file with a `text` field works as the corpus. A line may carry its
+own `language`, `ref_audio` and `ref_text`, which replace the run's. A relative
+`ref_audio` is read relative to the corpus and sent inline. `language` is sent
+as written, so it must be a value the served model accepts (Qwen3-TTS takes
+`English`, not `en`). `--ref-format references` is for the models that take a
+`references` entry; the default sends the flat `ref_audio` and `ref_text`
+fields. `score_wer` starts its own ASR server unless `--use-existing-server`
+is given, and writes one `wer_<lang>` directory per language.
+
 ## Results
 
 The output directory contains:

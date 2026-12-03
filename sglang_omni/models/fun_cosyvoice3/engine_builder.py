@@ -11,10 +11,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 import torch
-from sglang.srt.arg_groups.model_override_base import (
-    attention_backends_of,
-    resolved_view,
-)
+from sglang.srt.arg_groups.model_override_base import resolved_view
 from sglang.srt.model_executor.cuda_graph_config import Phase, with_phase
 from sglang.srt.server_args import ServerArgs
 from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
@@ -32,6 +29,7 @@ from sglang_omni.models.fun_cosyvoice3.utils import (
     SpeechTokenizerV3,
 )
 from sglang_omni.platforms import current_platform
+from sglang_omni.platforms.npu import validate_npu_graph_environment
 from sglang_omni.proto.request import StagePayload
 from sglang_omni.scheduling.bootstrap import InfrastructureOptions
 from sglang_omni.scheduling.engine_factory import (
@@ -40,10 +38,8 @@ from sglang_omni.scheduling.engine_factory import (
     TtsEngineBuilder,
 )
 from sglang_omni.scheduling.generation_batch_policy import (
-    FULL_PREFILL_ATTENTION_BACKENDS,
     CudaGraphBackend,
     nested_prefill_overrides,
-    operator_selected_prefill_backend,
 )
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
 from sglang_omni.utils.checkpoint import resolve_checkpoint as _resolve_checkpoint
@@ -159,21 +155,6 @@ class FunCosyVoice3EngineBuilder(TtsEngineBuilder[CosyVoice3SGLangRequestData]):
         graph_config = resolved.cuda_graph_config
         prefill = graph_config.prefill
         if (
-            prefill.backend == CudaGraphBackend.FULL
-            and attention_backends_of(resolved)[0]
-            not in FULL_PREFILL_ATTENTION_BACKENDS
-            and not operator_selected_prefill_backend(self.server_args_overrides)
-        ):
-            # note (ratish): the full prefill graph is this model's default only where
-            # the attention backend captures it; elsewhere the prefill stays eager.
-            override_server_args(
-                server_args,
-                "fun_cosyvoice3.prefill_cuda_graph_backend",
-                cuda_graph_config=with_phase(
-                    graph_config, Phase.PREFILL, backend=CudaGraphBackend.DISABLED
-                ),
-            )
-        elif (
             prefill.backend == CudaGraphBackend.FULL
             and prefill.bs
             and prefill.bs[0] != 1
@@ -347,6 +328,34 @@ class FunCosyVoice3EngineBuilder(TtsEngineBuilder[CosyVoice3SGLangRequestData]):
             raise ValueError(
                 "Fun-CosyVoice3 Torch MPS currently requires max_running_requests=1"
             )
+        else:
+            pass
+        if current_platform.is_npu() and server_args is not None:
+            cfg = resolved_view(server_args)
+            decode = cfg.cuda_graph_config.decode
+            # A shared Host task queue lets a multi-row decode replay overlap
+            # the graph update that rebinds KV lengths; the scheduler then
+            # waits on both until the request times out. Fail at startup
+            # instead of stalling after the first batch.
+            if (
+                decode.backend != CudaGraphBackend.DISABLED
+                and int(decode.max_bs or 0) > 1
+            ):
+                if os.environ.get("PER_STREAM_QUEUE") != "1":
+                    raise ValueError(
+                        "Fun-CosyVoice3 needs PER_STREAM_QUEUE=1 before starting the "
+                        "server when NPU decode graphs run with cuda_graph_max_bs > 1; "
+                        "with a shared Host queue a graph update that rebinds KV lengths "
+                        "overlaps a replay and deadlocks the scheduler"
+                    )
+                else:
+                    pass
+                # TASK_QUEUE_ENABLE=2, queue level 0 and blocking launch switch
+                # the per-stream queue off as well, so the capture fails even
+                # when PER_STREAM_QUEUE itself is set.
+                validate_npu_graph_environment(self.model_name)
+            else:
+                pass
         else:
             pass
 

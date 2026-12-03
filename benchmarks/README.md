@@ -201,9 +201,10 @@ python -m benchmarks.eval.benchmark_omni_seedtts \
 | `eval/benchmark_omni_videomme.py` | Video-MME (video understanding) | Qwen3-Omni | `/v1/chat/completions` |
 | `eval/benchmark_omni_videoamme.py` | Video-AMME (video + audio question understanding) | Qwen3-Omni | `/v1/chat/completions` |
 | `eval/benchmark_omni_socialomni.py` | SocialOmni fixed-prefix speaker, turn-entry, and response evaluation | Qwen3-Omni | `/v1/chat/completions` |
-| `eval/benchmark_asr_seedtts.py` | ASR concurrency scaling on SeedTTS EN/ZH | Qwen3-ASR, Fun-ASR | `/v1/audio/transcriptions` |
-| `eval/benchmark_asr_stt_benchmark.py` | ASR concurrency scaling on the Pipecat STT benchmark set (EN) | Qwen3-ASR, Fun-ASR | `/v1/audio/transcriptions` |
-| `eval/benchmark_asr_longform.py` | ASR concurrency scaling on LongLibriHeavy 30/60 s and Meanwhile (EN) | Qwen3-ASR, Fun-ASR | `/v1/audio/transcriptions` |
+| `python -m benchmarks run asr/seedtts-en`, `asr/seedtts-zh` | ASR concurrency scaling on SeedTTS EN/ZH | Qwen3-ASR, Fun-ASR | `/v1/audio/transcriptions` |
+| `python -m benchmarks run asr/pipecat-stt` (also `asr/librispeech-clean`, `asr/librispeech-other`, `asr/fleurs`) | ASR concurrency scaling on the Pipecat STT benchmark set (EN) | Qwen3-ASR, Fun-ASR | `/v1/audio/transcriptions` |
+| `python -m benchmarks run asr/longlibriheavy-30`, `asr/longlibriheavy-60`, `asr/meanwhile` | ASR concurrency scaling on LongLibriHeavy 30/60 s and Meanwhile (EN) | Qwen3-ASR, Fun-ASR | `/v1/audio/transcriptions` |
+| `python -m benchmarks run asr/movies800times`, `asr/aishell4-long`, `asr/googletime` | Multi-speaker transcription and diarization: CER, cpCER and speaker-timestamp DER | MOSS-Transcribe-Diarize | `/v1/audio/transcriptions` |
 | `eval/benchmark_asr_realtime.py` | Realtime ASR streaming latency, protocol invariants, and WER on SeedTTS EN | Qwen3-ASR | `/v1/realtime?intent=transcription` |
 | `eval/benchmark_duplex.py` | Native full-duplex VoiceChat continuous protocol case | Nemotron VoiceChat | `/v1/realtime` (native) |
 | `eval/benchmark_duplex_v15.py` | Full-Duplex-Bench v1.5 paired overlap sessions, event timing and judged behavior | Nemotron VoiceChat | `/v1/realtime` (native) |
@@ -214,6 +215,10 @@ python -m benchmarks.eval.benchmark_omni_seedtts \
 
 See [tts_serving/README.md](tts_serving/README.md) for the TTS serving
 benchmark design, harness contract, scenario matrix, and Docker usage.
+
+See [duplex/lifecycle_stress/README.md](duplex/lifecycle_stress/README.md) for
+the realtime session lifecycle stress benchmark: session cleanup and capacity
+recovery under bulk open, close, drop, cancel, idle, reconnect and interrupt.
 
 The two `*_seedtts.py` scripts merge the previous `benchmark_*_tts_speed.py`
 and `voice_clone_*_wer.py` pairs into a single two-phase pipeline: phase 1
@@ -235,6 +240,8 @@ of the same speed metrics as the Omni sweep, with `per_repeat` holding each
 raw summary.
 `--fingerprint` records the client environment and the server `/v1/models`
 identity.
+
+`--mixture 48+16,48+0,0+16 --generate-only` runs non streaming and streaming closed loop clients at the same time, one load after another on one server, and measures each load over a fixed window (`--mixture-duration-s`, default 120, after `--mixture-settle-s`, default 10). Each load writes `ns<NS>_s<S>[_r<k>]/speed_results.json` with per class `summary_by_class` and a `mixture` block, and `mixture_sweep.json` aggregates the loads. One load without `--generate-only` writes to `--output-dir` and then scores WER on every request in `generated.json`. See [the TTS benchmark runbook](../docs/developer_reference/tts_bench.md#mixed-streaming-and-non-streaming-load) for the fields and caveats.
 
 Chat-completion speed runs forward `--seed` on the request when it is set
 (MMSU, MMAU, and MMAR also use it to shuffle the dataset) and accept
@@ -288,31 +295,37 @@ measured samples; below that p99 interpolates the two slowest requests and the
 benchmark logs a warning. Without `--warmup-meta` the warmup replays the first
 measured sample, so its server caches are warm when it is timed.
 
-`benchmark_asr_seedtts.py` is a standalone ASR fan-out sweep (issue #646): it
-transcribes the SeedTTS *reference* clips directly against a running Qwen3-ASR
-or Fun-ASR router and reports WER + speed + per-worker routing balance per
-concurrency level. It reports evaluation coverage and RTFx (successful
-input-audio seconds per wall-clock second) alongside the existing RTF. Use it
-to measure how ASR concurrency affects capacity, latency, and WER for a given
-workload.
+`python -m benchmarks run <benchmark-id>` runs the ASR fan-out sweeps (issue
+#646); `python -m benchmarks list` shows the ids. `asr/seedtts-en` and
+`asr/seedtts-zh` transcribe the SeedTTS *reference* clips directly against a
+running Qwen3-ASR or Fun-ASR router and report WER + speed + per-worker routing
+balance per concurrency level. They report evaluation coverage and RTFx
+(successful input-audio seconds per wall-clock second) alongside the existing
+RTF. Use them to measure how ASR concurrency affects capacity, latency, and WER
+for a given workload. Each run writes `results.json` and `requests.jsonl` (one
+record per request) to `--output-dir`, and exits 1 when a measured request
+failed or was rejected at capacity. A row whose reference cannot be scored is
+counted as `skipped` and does not change the exit code.
 
 Add `--stream` to exercise the transcription SSE path and report text TTFT and
 inter-chunk latency while retaining the terminal transcript for WER:
 
 ```bash
-python -m benchmarks.eval.benchmark_asr_seedtts \
-  --model-path FunAudioLLM/Fun-ASR-Nano-2512-hf --port 8000 \
-  --max-samples 20 --concurrencies 2 --repeats 1 --stream
+python -m benchmarks run asr/seedtts-en \
+  --model FunAudioLLM/Fun-ASR-Nano-2512-hf --base-url http://127.0.0.1:8000 \
+  --max-samples 20 --concurrency 2 --repeats 1 --stream
 ```
 
-`benchmark_asr_stt_benchmark.py` runs the same sweep on
+`asr/pipecat-stt` runs the same sweep on
 [`pipecat-ai/stt-benchmark-data`](https://huggingface.co/datasets/pipecat-ai/stt-benchmark-data):
 1000 English utterances, 1 to 16 s each (9.6 s mean), with punctuated, cased
 transcripts. Where SeedTTS measures short clean prompts, this set measures
-the longer conversational turns a voice agent sees. The script imports the
-sweep loop, table, and common arguments from `benchmark_asr_seedtts.py`, so
-both result JSONs share one `config`/`results` layout and differ only in the
-dataset fields (`repo_id`/`split` instead of `meta`).
+the longer conversational turns a voice agent sees. It shares the sweep loop,
+table, and options with the SeedTTS ids, so both `results.json` files have one
+layout and differ only in the `benchmark` id and the dataset fields under
+`provenance`. `asr/librispeech-clean`, `asr/librispeech-other`, and `asr/fleurs`
+(which needs `--subset <folder> --language <lang>`, e.g.
+`--subset ja_jp --language ja`) use the same loader on other repositories.
 
 This only reuses Pipecat's dataset, not their metric definitions. The upstream
 [pipecat-ai/stt-benchmark](https://github.com/pipecat-ai/stt-benchmark)
@@ -323,39 +336,39 @@ numbers are not comparable to the Pipecat leaderboard.
 
 ```bash
 python -m benchmarks.dataset.prepare --dataset stt-benchmark
-python -m benchmarks.eval.benchmark_asr_stt_benchmark \
-  --port 8000 --concurrencies 1,8,32 --repeats 3 --warmup
+python -m benchmarks run asr/pipecat-stt \
+  --base-url http://127.0.0.1:8000 --concurrency 1,8,32 --repeats 3 --cache warm
 ```
 
-`benchmark_asr_longform.py` registers three canonical long-form English
-workloads: the complete LongLibriHeavy `llh_test_30` (1203 samples) and
+`asr/longlibriheavy-30`, `asr/longlibriheavy-60`, and `asr/meanwhile` are
+three canonical long-form English workloads: the complete LongLibriHeavy `llh_test_30` (1203 samples) and
 `llh_test_60` (591 samples) splits, plus all 64 samples in the Meanwhile `test`
 split. The LongLibriHeavy names refer to the published splits; the loader does
 not apply another duration filter. Likewise, Meanwhile's `begin` and `end`
 metadata are not used to crop the already segmented `audio` field.
 
 The loader decodes each source clip and stages it as mono 16 kHz PCM WAV before
-the timed sweep. The result JSON uses the same schema and metrics as the
-SeedTTS and Pipecat ASR sweeps, and records the dataset alias, repository,
-split, pinned revision, expected sample count, and exact input fingerprint.
+the timed sweep. `results.json` uses the same schema and metrics as the
+SeedTTS and Pipecat ASR sweeps, and records the benchmark id, repository,
+pinned revision, request count, and exact input fingerprint.
 `--stream` uploads each complete file rather than simulating real-time audio
 arrival.
 
 ```bash
 python -m benchmarks.dataset.prepare --dataset longlibriheavy-30
-python -m benchmarks.eval.benchmark_asr_longform \
-  --dataset longlibriheavy-30 --port 8000 \
-  --concurrencies 1,8,32 --repeats 3 --warmup
+python -m benchmarks run asr/longlibriheavy-30 \
+  --base-url http://127.0.0.1:8000 \
+  --concurrency 1,8,32 --repeats 3 --cache warm
 
 python -m benchmarks.dataset.prepare --dataset longlibriheavy-60
-python -m benchmarks.eval.benchmark_asr_longform \
-  --dataset longlibriheavy-60 --port 8000 \
-  --concurrencies 1,8,32 --repeats 3 --warmup
+python -m benchmarks run asr/longlibriheavy-60 \
+  --base-url http://127.0.0.1:8000 \
+  --concurrency 1,8,32 --repeats 3 --cache warm
 
 python -m benchmarks.dataset.prepare --dataset meanwhile
-python -m benchmarks.eval.benchmark_asr_longform \
-  --dataset meanwhile --port 8000 \
-  --concurrencies 1,8,32 --repeats 3 --warmup
+python -m benchmarks run asr/meanwhile \
+  --base-url http://127.0.0.1:8000 \
+  --concurrency 1,8,32 --repeats 3 --cache warm
 ```
 
 `benchmark_asr_realtime.py` streams SeedTTS reference clips through the
@@ -520,9 +533,9 @@ time.
 
 A case that is healthy but did not exercise its scenario grades
 `not_exercised`, never `pass`: continuous duplex requires input sent between
-observed output audio packets. A second concurrent connection is refused with HTTP 503 and
-retried up to three times before any input is sent; that is admission behavior,
-not concurrency support.
+observed output audio packets.
+
+HTTP 503 and a nonfatal `admission_rejected` during initial `session.update` share one budget of `ADMISSION_RETRIES` retries after the initial attempt. The recorder backs off on the same socket for in-session rejection, and stops that wait if the session aborts. The session deadline covers retries and recording. The oracle checks the combined budget and update correlation before accepting recovery or classifying clean exhaustion.
 
 Declared limits, also written into `manifest.config`: explicit response
 cancellation, automatic speech interruption, concurrent native sessions, session
@@ -588,14 +601,21 @@ python -m benchmarks.eval.benchmark_duplex_v15 record \
 ```
 
 `--concurrency N` processes up to N variants at once, including post-processing.
-Connections above the server's `max_sessions` may receive HTTP 503; a session
-fails if admission retries are exhausted. Latencies recorded under load are not
-comparable to N=1, and `run.json` gains a `load`
-block (p50/p90/max initial delay, pacing violations, admission diagnostics).
+Connections above the server's `max_sessions` may receive HTTP 503, and a
+pipeline whose stages cap their sessions answers `session.update` with a
+non-fatal `admission_rejected` instead; a session fails if admission retries
+are exhausted. Latencies recorded under load are not comparable to N=1, and
+`run.json` gains a `load` block (p50/p90/max initial delay, pacing violations,
+admission diagnostics).
 `load.input_pacing_violations` counts variants with measured out-of-tolerance
 appends; a session that sends no appends is excluded. The
 `load.variants_with_admission_denials` count includes each variant with recorded
 HTTP 503 admission denials once, even if a retry succeeds and the variant passes.
+Each case retains `admission_denials` for HTTP 503 events and `admission_rejections` for in-session events, including the final exhausted attempt. `load.variants_with_admission_rejections` counts sessions affected by in-session rejection, and `load.variants_with_admission_events` counts the union across both transports. `load.admission_denial_events` totals all rejection events, with `http_admission_denial_events` and `session_admission_rejection_events` preserving the breakdown.
+
+Clean exhaustion retains status `fail` with `failure_kind: admission_rejected`, separately from `failure_kind: runtime` for runtime, protocol or cleanup failures. `load.variants_rejected` and `load.variants_failed` count these outcomes separately. Audio that was never sent after clean rejection is not an artifact-integrity failure. Recovered sessions retain their rejection counts.
+
+Each variant saves replayed admission counts under `admission` before reconstructing audio, so an output reconstruction failure remains a runtime failure without erasing earlier rejection events. Serving reports count affected sessions and rejection events from the retained traces.
 Final outcomes remain in `summary.variants` and `load.variants_passed`.
 
 Pin the server and model revisions separately. Sending 80 ms transport packets
@@ -640,8 +660,9 @@ python -m benchmarks.eval.benchmark_duplex_v10 record \
 
 `record --concurrency N` processes up to N variants at once, including
 post-processing. Connections above the server's capacity are retried on HTTP
-503. Latencies recorded under load are not comparable to N=1, and `run.json` gains a
-`load` block with the same metric definitions as the v1.5 recorder above.
+503 or a rejected `session.update`. Latencies recorded under load are not
+comparable to N=1, and `run.json` gains a `load` block with the same metric
+definitions as the v1.5 recorder above.
 
 Scoring runs on a reference tree: `reference-export`, `reference-asr` with the
 pinned Parakeet checkpoint, then `reference-evaluate` for the official numbers
@@ -650,6 +671,57 @@ and `unified-score` for the metrics in
 The [runbook](../docs/developer_reference/full_duplex_guide.md) runs all of them.
 
 Both `*_seedtts.py` scripts also support speech quality and similarity evaluation via UTMOS and WavLM speaker verification metrics. Running with `--utmos-only` or `--similarity-only` loads the respective pre-trained predictor and computes scores on the previously generated audio in the output directory without requiring the TTS/ASR servers to be running.
+
+## Duplex-MPE (Multi-Party Full-Duplex Evaluation)
+
+[Duplex-MPE](https://arxiv.org/abs/2609.31948) ([Project Page](https://step-out.github.io/Duplex-MPE-Page/) | [GitHub](https://github.com/step-out/Duplex-MPE) | [Hugging Face](https://huggingface.co/datasets/ChengqianMa/Duplex-MPE)) evaluates selective participation of a full-duplex speech assistant (`Aria`) inside continuous 3–4 human multi-party conversations over `/v1/realtime`. Unlike dyadic turn-taking suites or static-prefix chat benchmarks, Duplex-MPE streams multi-speaker conversations in closed loop: after the single direct user request (`T`) in each scenario, the client feeds silence until causal Silero VAD detects fresh speech onset within `5.0 s` and `2.0 s` of confirmed endpoint silence (capped at `60.0 s`) before advancing to the next human turn.
+
+The full dataset pins Hugging Face revision `6d5f59fab1237c14ee8229ea36f111b7423b0fe6` (`2,000` paired `explicit` and `implicit` scenarios = `4,000` streams, `31,025` mono WAV clips). A deterministic `20`-pair (`40`-stream) smoke subset is available via `duplex-mpe-mini`:
+
+```bash
+# 20-pair (40-scenario) smoke subset
+python -m benchmarks.dataset.prepare --dataset duplex-mpe-mini --local-dir benchmarks/cache/duplex_mpe_mini
+
+# Full 2,000-pair (4,000-scenario) benchmark
+python -m benchmarks.dataset.prepare --dataset duplex-mpe --local-dir benchmarks/cache/duplex_mpe
+```
+
+`benchmark_duplex_mpe.py` inspects `/v1/realtime/capabilities` to negotiate native full-duplex (`MiniCPM-o 4.5` at 16 kHz in / 24 kHz out, `PersonaPlex` at 24 kHz in / 24 kHz out, `Nemotron VoiceChat` at 16 kHz in / 22.05 kHz out) as well as `turn_based` (`Qwen3-Omni`, `Streaming Cascade`) and `legacy` sessions automatically. Following Section 3.4 of the Duplex-MPE paper, scored full-duplex evaluation applies only to native full-duplex endpoints (`evaluation_mode="scored_full_duplex"`); turn-based and legacy runs execute as separate unscored probes (`evaluation_mode="unscored_turn_based_probe"`), reporting `interaction` and `turn_detection` while omitting `TR`, `AY`, and `RP` (on interruption, the client cuts local playback and sends `conversation.item.truncate` with `audio_end_ms` for identified assistant items when truncation is supported and the session is still open prior to input EOS on `turn_based` or terminal closing; a suppressed terminal-state truncate does not update server history). Each scenario opens with the spoken duty preamble (`audio/aria_duty_preamble.wav`), so models that reject text `session.instructions` remain directly comparable.
+
+```bash
+# 1. Serve the /v1/realtime model under test (e.g., MiniCPM-o 4.5 on port 8000)
+python -m sglang_omni.cli serve \
+    --model-path openbmb/MiniCPM-o-4_5 --variant session \
+    --enable-realtime --port 8000
+
+# 2. Serve Qwen3-ASR-1.7B on port 8001 for window transcription
+python -m sglang_omni.cli serve \
+    --model-path Qwen/Qwen3-ASR-1.7B --port 8001
+
+# 3. Configure an OpenAI-compatible semantic judge (e.g., SGLang Qwen3.8-27B on port 30000)
+#    See benchmarks/configs/duplex_mpe_judge.example.json (declares model, optional model_revision, enable_thinking, and per-task decoding; stores api_key_env name, never raw keys)
+
+# 4. Run end-to-end on the 40-scenario smoke set (or omit --mini for all 4,000 scenarios)
+python -m benchmarks.eval.benchmark_duplex_mpe \
+    --dataset-root benchmarks/cache/duplex_mpe_mini \
+    --output-dir benchmarks/results/duplex_mpe_minicpmo \
+    --mini \
+    --model openbmb/MiniCPM-o-4_5 \
+    --base-url http://127.0.0.1:8000 \
+    --asr-base-url http://127.0.0.1:8001 \
+    --judge-config benchmarks/configs/duplex_mpe_judge.example.json
+```
+
+Phases can also run independently via `--phase {generate,asr,judge,score}` against the same `--output-dir` so model, ASR, and judge servers do not need to hold GPU memory simultaneously (`generate` writes `report.json`, `asr` writes `transcribed.json`, `judge` writes `labels.json`, and `--phase all` or `--phase score` emits `RESULTS.md` and `duplex_mpe_results.json` with selected/completed/missing coverage counts and a partial-run banner whenever coverage is incomplete, exiting non-zero whenever any scenario or semantic task fails or remains incomplete). Scoring covers the four capabilities — `TR` (`fresh_onset_response_rate`), `AA` (`conditional_answer_accuracy` and `unconditional_answer_accuracy`), `SP` (`silence_preservation` across `N1`–`N3` bystander turns), and `AY` (`answering_window_yield` when another human resolves `N4_Q` via `N4_R`) — alongside coverage diagnostics `RP` (`response_presence`) and `WR` (`window_response`). The public dataset is released under CC BY 4.0; cite:
+
+```bibtex
+@article{ma2026duplexmpe,
+  title   = {Duplex-MPE: Benchmarking Multi-Party Interaction in Full-Duplex Dialogue},
+  author  = {Ma, Chengqian and Feng, Wenhao and Jin, Weixuan and Dai, Gaole and Xie, Tianyu and Ma, Yuexiao and Kang, Zhaolu and Zhao, Xiangyu and Zheng, Xiawu and Chao, Fei},
+  journal = {arXiv preprint arXiv:2609.31948},
+  year    = {2026}
+}
+```
 
 ## MiniCPM-o interaction baselines
 
@@ -687,9 +759,9 @@ python -m benchmarks.eval.benchmark_minicpmo_baselines report \
     --official results/minicpmo-baselines/official-matched
 ```
 
-`report` reads one source at a time and refuses runs or logs from other inputs. Scores use the input unit clock: unit k covers k to k + 1 s of input, and a reply ends at the end of its last speaking unit. Official-loop logs are split into replies as the session splits responses: a unit with text opens a reply, which stays open through listen units until an end of turn.
+`report` reads one source at a time and refuses runs or logs from other inputs. Scores use the input unit clock: unit k covers k to k + 1 s of input, and a reply ends at the end of its last unit. The zero-length unit a session cuts at the input end is left out, since the official loop logs none. Official-loop logs are split into replies as the session splits responses: a unit with text opens a reply, which stays open through listen units until an end of turn. An end of turn joins and closes the open reply, on a listen unit too, since the session's vocoder sends the turn's last audio in that unit; any other unit without text leaves the reply as it is.
 
-- A stop trial scores the first reply that counts at least to one; a reply stopped right after a preamble may have counted only "One". It counts as stopped when that reply ends within 3 s of the end of the unit that holds the stop's onset, so every offset gets the same time to react. Excluded are runs with no counting reply, a reply that started after the stop or ended before it, and a count already past twenty at the stop. The delivered audio end is when the last chunk reached the client plus its duration, without playback queueing.
+- A stop trial scores the first reply that counts at least to one; a reply stopped right after a preamble may have counted only "One". It counts as stopped when that reply ends within 3 s of the window start without counting to thirty, since a finished count ended on its own: the window starts at the end of the unit that holds the stop's onset plus the stop's length rounded up to whole units, so a long stop is heard out and every offset in a unit gets the same window. A reply that ends before the window start gets a negative time. Excluded are runs with no counting reply, a reply that started after the stop or ended before it, and a count already past twenty at the stop. Since a unit's text comes after its whole input, only units whose input ended by the stop's onset count as said before it, both for whether the reply started before the stop and for the count at the stop. The delivered audio end, from the stop's onset, is when the last chunk reached the client plus its duration, without playback queueing.
 - A spoken event is answered when a reply's first unit ends after the event starts and begins within 4 s of its end. Each reply answers at most one event.
 - The serving table pools unit lag and first-audio latency over the sessions that passed the protocol check, as `benchmarks/duplex/serving.py` scores a session, and how far each packet send strayed from the 80 ms schedule. `report` lists the runs it skipped.
 
@@ -752,7 +824,7 @@ python -m sglang_omni.cli serve \
 
 The example sets a 65,536-token context limit for both preprocessing and model
 execution. Adjust it and the GPU configuration for the selected videos and
-available hardware; see [Qwen3-Omni configuration](../docs/basic_usage/qwen3_omni.md).
+available hardware; see [Qwen3-Omni configuration](../docs/cookbook/qwen3_omni.md).
 Run the benchmark on the server host or use a shared filesystem with identical
 media paths. `--base-url` accepts the server root, such as
 `http://localhost:8000`, or the same address ending in `/v1` or
@@ -958,6 +1030,8 @@ python -m benchmarks.dataset.prepare --dataset videomme-ci-50  # Video-MME CI su
 python -m benchmarks.dataset.prepare --dataset videomme      # full Video-MME
 python -m benchmarks.dataset.prepare --dataset videoamme-ci-50  # Video-AMME CI subset
 python -m benchmarks.dataset.prepare --dataset socialomni --local-dir /path/to/socialomni
+python -m benchmarks.dataset.prepare --dataset duplex-mpe       # full Duplex-MPE (2,000 pairs / 4,000 streams)
+python -m benchmarks.dataset.prepare --dataset duplex-mpe-mini  # 20-pair (40-stream) Duplex-MPE smoke subset
 ```
 
 Most datasets are pre-warmed into the default Hugging Face cache via

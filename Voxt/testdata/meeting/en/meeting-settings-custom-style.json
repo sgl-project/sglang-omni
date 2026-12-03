@@ -1,0 +1,220 @@
+{
+  "name": "meeting-settings-custom-style",
+  "kind": "meeting-settings",
+  "meeting_settings": {
+    "capture_mode_options": [
+      {
+        "code": "",
+        "label": "Full meeting (microphone and system audio)"
+      },
+      {
+        "code": "subtitles",
+        "label": "Subtitles (system audio only)"
+      },
+      {
+        "code": "recording",
+        "label": "Recording (microphone only)"
+      }
+    ],
+    "capture_mode_selected": "Full meeting (microphone and system audio)",
+    "detect_meetings": true,
+    "auto_start": false,
+    "hide_from_sharing": true,
+    "asr_options": [
+      {
+        "code": "",
+        "label": "Automatic (now: Fixture Speech One)"
+      },
+      {
+        "code": "fixture-speech-one",
+        "label": "Fixture Speech One"
+      },
+      {
+        "code": "fixture-speech-two",
+        "label": "Fixture Speech Two"
+      }
+    ],
+    "asr_selected": "Fixture Speech Two",
+    "asr_disabled": false,
+    "spoken_language_options": [
+      {
+        "code": "",
+        "label": "Same as the main language"
+      },
+      {
+        "code": "zh",
+        "label": "Chinese · 中文"
+      },
+      {
+        "code": "en",
+        "label": "English"
+      },
+      {
+        "code": "ja",
+        "label": "Japanese · 日本語"
+      },
+      {
+        "code": "ko",
+        "label": "Korean · 한국어"
+      },
+      {
+        "code": "yue",
+        "label": "Cantonese · 粵語"
+      },
+      {
+        "code": "fr",
+        "label": "French · Français"
+      },
+      {
+        "code": "de",
+        "label": "German · Deutsch"
+      },
+      {
+        "code": "es",
+        "label": "Spanish · Español"
+      },
+      {
+        "code": "pt",
+        "label": "Portuguese · Português"
+      },
+      {
+        "code": "ru",
+        "label": "Russian · Русский"
+      },
+      {
+        "code": "it",
+        "label": "Italian · Italiano"
+      },
+      {
+        "code": "vi",
+        "label": "Vietnamese · Tiếng Việt"
+      },
+      {
+        "code": "th",
+        "label": "Thai · ไทย"
+      },
+      {
+        "code": "id",
+        "label": "Indonesian · Indonesia"
+      },
+      {
+        "code": "ar",
+        "label": "Arabic · العربية"
+      }
+    ],
+    "spoken_language_selected": "English",
+    "llm_options": [
+      {
+        "code": "",
+        "label": "Automatic"
+      },
+      {
+        "code": "fixture-language-one",
+        "label": "Fixture Language One"
+      },
+      {
+        "code": "fixture-language-two",
+        "label": "Fixture Language Two"
+      }
+    ],
+    "llm_selected": "Fixture Language Two",
+    "translate_options": [
+      {
+        "code": "",
+        "label": "Automatic (now: Simplified Chinese)"
+      },
+      {
+        "code": "en",
+        "label": "English"
+      },
+      {
+        "code": "zh-Hans",
+        "label": "Simplified Chinese"
+      },
+      {
+        "code": "zh-Hant",
+        "label": "Traditional Chinese"
+      },
+      {
+        "code": "ja",
+        "label": "Japanese"
+      },
+      {
+        "code": "ko",
+        "label": "Korean"
+      },
+      {
+        "code": "es",
+        "label": "Spanish"
+      },
+      {
+        "code": "fr",
+        "label": "French"
+      },
+      {
+        "code": "de",
+        "label": "German"
+      },
+      {
+        "code": "it",
+        "label": "Italian"
+      },
+      {
+        "code": "pt",
+        "label": "Portuguese"
+      },
+      {
+        "code": "ru",
+        "label": "Russian"
+      },
+      {
+        "code": "nl",
+        "label": "Dutch"
+      },
+      {
+        "code": "tr",
+        "label": "Turkish"
+      },
+      {
+        "code": "pl",
+        "label": "Polish"
+      },
+      {
+        "code": "uk",
+        "label": "Ukrainian"
+      },
+      {
+        "code": "ar",
+        "label": "Arabic"
+      },
+      {
+        "code": "he",
+        "label": "Hebrew"
+      },
+      {
+        "code": "hi",
+        "label": "Hindi"
+      },
+      {
+        "code": "th",
+        "label": "Thai"
+      },
+      {
+        "code": "vi",
+        "label": "Vietnamese"
+      },
+      {
+        "code": "id",
+        "label": "Indonesian"
+      },
+      {
+        "code": "ms",
+        "label": "Malay"
+      }
+    ],
+    "translate_selected": "Automatic (now: Simplified Chinese)",
+    "no_llm": false,
+    "correction_style": "Keep the conversation's tone. 保留英文产品名。",
+    "correction_style_reset_disabled": false
+  }
+}

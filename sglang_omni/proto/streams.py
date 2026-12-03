@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 
 from sglang_omni.proto.session import OutputChunk, TimedChunk
 
@@ -25,17 +25,21 @@ SESSION_UNIT_MS = 200
 MAX_HISTORY_CHARS = 64 * 1024
 # {"text": str, "language"?: str}, one increment of a reply
 TEXT_DELTA = "text_delta"
-# {"messages": [{"role", "content"}, ...], "language"?: str}
+# {"messages": [{"role", "content"}, ...], "language"?: str, "tool_choice"?: str}
 MESSAGES = "messages"
 # {"text": str, "full_text": str, "is_first_output": bool}; an ASR stage's one running text
 RUNNING_TEXT = "text"
 # {"text": str, "is_final": bool, "language"?: str}
 TRANSCRIPT_FORMAT = "transcript"
-# {"calls": [{"id": str, "name": str, "arguments": object}, ...]}
+# {"calls": [{"id": str, "name": str, "arguments": object}, ...], "language"?: str}
 TOOL_CALL = "tool_call"
 # {"responses": [{"id": str, "name": str, "response": object}, ...]}
 TOOL_RESPONSE = "tool_response"
 SESSION_CONTROL = "session"  # {"type": <control type>, ...}
+SESSION_CONTROL_INTERNAL = (
+    "session_internal"  # a control routed between graph nodes, not published
+)
+SEGMENTATION_MODE = "segmentation.mode"  # set whether speech events gate PCM
 # `turn_detection.type` of a realtime session: speech boundaries end turns, or an end-of-turn model holds a turn across a pause
 SERVER_VAD = "server_vad"
 SEMANTIC_VAD = "semantic_vad"
@@ -50,10 +54,14 @@ SPEECH_STOPPED = "speech.stopped"  # {"t_ms": float}
 TURN_QUEUED = "turn.queued"  # an utterance waits for its reply
 TURN_STARTED = "turn.started"  # a reply begins
 TURN_DONE = "turn.done"  # the reply and its audio are complete
-TURN_EMPTY = "turn.empty"  # the utterance carried no words; no reply
+TURN_EMPTY = "turn.empty"  # the utterance carried no words, or its prompt led to no speech; no reply
 TURN_INTERRUPTED = "turn.interrupted"  # the reply stopped before its end
 # A reply whose generation stopped at the talker's token budget: the talker flags its terminal stream item with this, and the audio owner repeats the flag on the reply's turn.done so the client can report an incomplete response.
 REPLY_TRUNCATED = "reply_truncated"
+# The error a synthesizer speaking a tool call's text flags on that speech's turn.done, so the model is told instead of the Session failing.
+SPEECH_ERROR = "speech_error"
+# Beside SPEECH_ERROR: the characters of the speech's text whose sentences the synthesizer had spoken before it failed.
+SPOKEN_TEXT_END = "spoken_text_end"
 CONFIGURED = "configured"  # {"nodes": {name: kind}}
 # {"text_end": int, "audio_ms": float}; the reply text's first text_end characters have audio, ending audio_ms after the reply's first sample
 REPLY_PROGRESS = "reply.progress"
@@ -70,25 +78,33 @@ REPORT_CONTROLS = frozenset({REPLY_PROGRESS})
 
 
 def chunk_language(chunk: TimedChunk) -> str | None:
-    """The language of the user's speech that a transcript, messages or text delta chunk carries; None while unknown."""
+    """The language of the user's speech that a transcript, messages, text delta or tool call chunk carries; None while unknown."""
     return chunk.payload.get("language")
 
 
+def chunk_style(chunk: TimedChunk) -> str | None:
+    """The speaking style a text delta carries, named by the language model's last tag; None before any tag."""
+    return chunk.payload.get("style")
+
+
 def control_type(chunk: TimedChunk | OutputChunk) -> str | None:
-    """The control type of a SESSION_CONTROL chunk; None for any other chunk and for an input confirmation, which carries no payload."""
-    if chunk.format != SESSION_CONTROL or chunk.payload is None:
+    """The control type of a public or internal session control chunk."""
+    if (
+        chunk.format not in (SESSION_CONTROL, SESSION_CONTROL_INTERNAL)
+        or chunk.payload is None
+    ):
         return None
     elif isinstance(chunk.payload, dict) and isinstance(chunk.payload.get("type"), str):
         return chunk.payload["type"]
     else:
         raise ValueError(
-            f"a {SESSION_CONTROL!r} chunk carries a string type: {chunk!r:.300}"
+            f"a session control chunk carries a string type: {chunk!r:.300}"
         )
 
 
 def edge_event(chunk: TimedChunk) -> str | None:
-    """The event a control edge takes a node's chunk by: the control type of a SESSION_CONTROL chunk, the format of any other, such as `tool_response`."""
-    if chunk.format == SESSION_CONTROL:
+    """The event a control edge takes a node's chunk by: the control type of a session control chunk, the format of any other, such as `tool_response`."""
+    if chunk.format in (SESSION_CONTROL, SESSION_CONTROL_INTERNAL):
         return control_type(chunk)
     else:
         return chunk.format
@@ -136,8 +152,25 @@ class ImagePort:
 
 
 @dataclass(frozen=True)
+class PluginPort:
+    """A stream of a format neither the framework nor the realtime protocol interprets, such as PluginPort("motion", "smplx_motion", {"fps": 25}); its node stamps the chunks on the Session input timeline, and a client renders the formats it knows by their `params`."""
+
+    modality: str
+    format: str
+    # Note (Junnan Li): params hold any JSON value, lists included, so they stay out of the hash; equal ports still have equal params.
+    params: dict[str, object] = field(default_factory=dict, hash=False)
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "modality": self.modality,
+            "format": self.format,
+            "params": dict(self.params),
+        }
+
+
+@dataclass(frozen=True)
 class SessionPorts:
-    """What a pipeline's Session accepts and produces; `input` is one audio port and the image ports of the nodes that see; hot_settings are the realtime session fields a CONFIGURE control may change while it is open; turn_detection_types are the `turn_detection.type` values its nodes implement."""
+    """What a pipeline's Session accepts and produces; `input` is one audio port and the image ports of the nodes that see; hot_settings are the realtime session fields a CONFIGURE control may change while it is open; turn_detection_types are the `turn_detection.type` values its nodes implement; skips_screen_blocks says its reply audio never speaks what a reply writes between <screen> and </screen>."""
 
     input: tuple[AudioPort | ImagePort, ...]
     output: AudioPort | None
@@ -146,6 +179,9 @@ class SessionPorts:
     hot_settings: frozenset[str] = frozenset()
     sampling_parameters: tuple[str, ...] = ()
     turn_detection_types: tuple[str, ...] = ()
+    skips_screen_blocks: bool = False
+    # Note (Junnan Li): Ports of the formats a model package defines and publishes, which the realtime protocol forwards as they are beside its audio.
+    plugin_output: tuple[PluginPort, ...] = ()
 
     def __post_init__(self) -> None:
         audio_ports = [port for port in self.input if isinstance(port, AudioPort)]
@@ -198,4 +234,5 @@ class SessionPorts:
                 for kind in node.turn_detection_types
                 if kind not in self.turn_detection_types
             ),
+            skips_screen_blocks=self.skips_screen_blocks or node.skips_screen_blocks,
         )
