@@ -7,7 +7,7 @@ import { Settings } from "./settings.js";
 
 const JITTER_MS = 300;
 // The cascade reports its first timing anchor after synthesizing a short span.
-const CAPTION_ANCHOR_TIMEOUT_MS = 500;
+const CAPTION_ANCHOR_TIMEOUT_MS = 150;
 let captionPreroll = null;
 
 function finishCaptionPreroll(play) {

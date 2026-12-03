@@ -383,3 +383,12 @@ test("a future aligned span cannot extend the current fallback highlight", () =>
   };
   assert.deepEqual(currentCaptionWord(text, reply), { start: 0, end: 5 });
 });
+
+test("late Chinese anchors do not retract a fallback dictionary-word highlight", () => {
+  const text = "一只小兔子";
+  const reply = { text, playedMs: 100, progress: [{ textEnd: 5, audioMs: 1300 }] };
+  const fallback = currentCaptionWord(text, reply);
+  reply.progress.push({ textEnd: 1, audioMs: 300, aligned: true });
+  assert.deepEqual(fallback, { start: 0, end: 1 });
+  assert.deepEqual(currentCaptionWord(text, reply), fallback);
+});

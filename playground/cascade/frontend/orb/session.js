@@ -106,7 +106,12 @@ export function currentCaptionWord(pending, reply = null) {
     }
   }
   for (const { index, segment, isWordLike } of WORDS.segment(pending)) {
-    if (isWordLike) return { start: index, end: index + segment.length };
+    if (!isWordLike) continue;
+    // The aligner may split a Chinese dictionary word into individual
+    // characters. Highlight only its first character until timing arrives.
+    const first = [...segment][0];
+    const width = /\p{Script=Han}/u.test(first) ? first.length : segment.length;
+    return { start: index, end: index + width };
   }
   return null;
 }
