@@ -11,8 +11,8 @@ from typing import Protocol
 import numpy as np
 import torch
 
-from sglang_omni.models.musetalk.formats import JPEG_FRAME, VIDEO
-from sglang_omni.models.musetalk.timeline import (
+from sglang_omni.models.flashhead.formats import JPEG_FRAME, VIDEO
+from sglang_omni.models.flashhead.timeline import (
     TIMELINE_RATE_HZ,
     ReplyTrack,
     timeline_sample,

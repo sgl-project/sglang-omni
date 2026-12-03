@@ -6,11 +6,13 @@ from pathlib import Path
 import numpy as np
 import pytest
 import yaml
+from scipy.signal import resample_poly
 
 from sglang_omni.config.manager import ConfigManager
 from sglang_omni.models.flashhead.node import FLASHHEAD_STAGE
 from sglang_omni.models.flashhead.session import ChunkGeometry, SpeechVideoHooks
-from sglang_omni.models.musetalk.formats import JPEG_FRAME, VIDEO
+from sglang_omni.models.flashhead.timeline import ReplyTrack
+from sglang_omni.models.flashhead.formats import JPEG_FRAME, VIDEO
 from sglang_omni.models.qwen3_omni.config import Qwen3OmniSessionPipelineConfig
 from sglang_omni.proto import OmniRequest, StagePayload
 from sglang_omni.proto.session import ControlEdge, SessionIdentity, TimedChunk
@@ -454,3 +456,32 @@ def test_a_session_whose_output_fails_fails_alone_and_the_renderer_serves_on():
         assert other.outputs[5].payload == b"w2:0"
     finally:
         stop(hooks, renderer)
+
+
+def test_an_interrupt_without_a_turn_cuts_the_replies_that_arrived_and_not_later_ones():
+    track = ReplyTrack.at_rate(16000)
+    track.append(None, np.ones(500, dtype=np.float32), now=0)
+    track.interrupt(None, at=0)
+    assert track.replies == []
+    track.append(None, np.ones(500, dtype=np.float32), now=1)
+    assert [track.length(reply) for reply in track.replies] == [500]
+
+
+def test_an_interrupted_turns_later_audio_is_dropped_even_before_its_first_audio():
+    track = ReplyTrack.at_rate(16000)
+    track.interrupt(3, at=0)
+    track.append(3, np.ones(500, dtype=np.float32), now=0)
+    track.append(4, np.ones(500, dtype=np.float32), now=0)
+    assert [reply.turn for reply in track.replies] == [4]
+
+
+def test_windows_of_a_24_khz_reply_join_as_one_resampling_of_the_whole_reply():
+    rng = np.random.default_rng(0)
+    whole = rng.standard_normal(24 * 2000).astype(np.float32)
+    track = ReplyTrack.at_rate(24000)
+    track.append(1, whole, now=0)
+    track.replies[0].start = 0
+    reference = resample_poly(whole, 2, 3)
+    for start in range(0, 32000 - 3200, 3200):
+        window = track.window(start, 3200)
+        assert np.abs(window - reference[start : start + 3200]).max() < 1e-4
