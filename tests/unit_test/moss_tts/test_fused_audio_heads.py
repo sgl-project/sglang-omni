@@ -64,9 +64,14 @@ def test_ready_never_stacks_lazily() -> None:
     assert stub.fused_audio_heads_ready() is False
 
 
-def plain_mode_stub(n_audio: int = 2) -> SimpleNamespace:
-    heads = [SimpleNamespace(weight=torch.randn(2, 4))]
-    heads.extend(SimpleNamespace(weight=torch.randn(8, 4)) for _ in range(n_audio))
+def plain_mode_stub(
+    n_audio: int = 2, head_dtype: torch.dtype = torch.float32
+) -> SimpleNamespace:
+    heads = [SimpleNamespace(weight=torch.randn(2, 4, dtype=head_dtype))]
+    heads.extend(
+        SimpleNamespace(weight=torch.randn(8, 4, dtype=head_dtype))
+        for _ in range(n_audio)
+    )
     processors = [
         SimpleNamespace(use_fp32_lm_head=False, rl_on_policy_target=None)
         for _ in range(n_audio + 1)
@@ -78,8 +83,13 @@ def plain_mode_stub(n_audio: int = 2) -> SimpleNamespace:
     return stub
 
 
-def test_plain_mode_gate_accepts_default_configuration() -> None:
-    assert plain_mode_stub().audio_heads_use_plain_lm_head() is True
+@pytest.mark.parametrize("head_dtype", [torch.float32, torch.bfloat16])
+def test_plain_mode_gate_accepts_default_configuration(
+    head_dtype: torch.dtype,
+) -> None:
+    assert (
+        plain_mode_stub(head_dtype=head_dtype).audio_heads_use_plain_lm_head() is True
+    )
 
 
 def test_plain_mode_gate_rejects_fp32_lm_head() -> None:
