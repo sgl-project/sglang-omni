@@ -39,7 +39,7 @@ AUDIO_TOKENS = 32
 AUDIO_HIDDEN_DIM = 512
 MOTION_LATENT_FRAMES = 2
 MOTION_FRAMES = (MOTION_LATENT_FRAMES - 1) * TEMPORAL_STRIDE + 1
-# Note (Junnan Li): The Lite release's four distilled steps, after the official shift-5 timestep transform.
+# Note (Junnan Li): The Lite release's four distilled steps, which the official pipeline shifts as shifted_timestep does.
 TIMESTEPS = [1000.0, 750.0, 500.0, 250.0, 0.0]
 SAMPLE_SHIFT = 5.0
 NUM_TRAIN_TIMESTEPS = 1000
