@@ -11,7 +11,7 @@ stages:
     factory:
       # The rate of the tts node's openai_speech audio.
       speech_sample_rate_hz: 24000
-      # Sessions one H100 80GB keeps up with (p95 block latency within the 0.8 s block): benchmarks/eval/ellsa2_streaming.py measured 8 at about 96 ms a block.
+      # Sessions one H100 80GB keeps up with (p95 block latency within the 0.8 s block): benchmarks/eval/ellsa2_streaming.py measured 8 at 101-105 ms a block on an idle host; 7 is safe when another heavy job shares the host.
       max_open_sessions: 8
 
 services:

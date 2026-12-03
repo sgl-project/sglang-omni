@@ -1761,7 +1761,7 @@ Declared as `motion: {stages: [ellsa2_motion], inputs: ["input:pcm16", "tts:pcm_
 | `data_path` | string | `tsinghua-ee/ELLSA2_data` | Where the style clip is read: the Hub dataset or a local directory with `testset/style/` and `testset/style_flame/`. The dataset's clips come from Seamless Interaction (CC BY-NC 4.0) and are downloaded at startup, not shipped. |
 | `style` | string | `r2d_00073` | The style clip whose first 612 frames every session of the stage moves like. |
 | `speech_sample_rate_hz` | integer > 0 | required | The rate of the speech node's `pcm_f32le` audio; 24000 for `openai_speech`. |
-| `max_open_sessions` | integer ≥ 1 | `1` | Sessions the node holds at once; every block of every session runs, in order, on one worker. The bundled profile sets 8, what one H100 80GB keeps up with at about 96 ms a block. |
+| `max_open_sessions` | integer ≥ 1 | `1` | Sessions the node holds at once; every block of every session runs, in order, on one worker. The bundled profile sets 8, what one H100 80GB on an idle host keeps up with at 101–105 ms a block; 7 is the safe value when another heavy job shares the host. |
 
 The node runs the audio encoder with SDPA and the backbone without cuDNN attention. To verify, run `python -m benchmarks.eval.ellsa2_parity` against the reference implementation's outputs (by default with the reference's kernels, FlashAttention 2 in the encoder and cuDNN attention in the backbone; `--encoder-attn-implementation sdpa --no-cudnn-attention` checks the node's own), `python -m benchmarks.eval.ellsa2_streaming` for the per-block latency and the session capacity of a GPU, and `python -m benchmarks.eval.ellsa2_motion_e2e` against a running profile for one conversation over `/v1/realtime` or `/v1/session`.
 
