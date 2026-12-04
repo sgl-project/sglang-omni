@@ -2,7 +2,10 @@
 """Expose Haru frames through the shared realtime session protocol."""
 
 import asyncio
+import base64
+import io
 import secrets
+import wave
 from dataclasses import replace
 from functools import partial
 
@@ -32,10 +35,9 @@ from sglang_omni.serve.realtime.output import (
     TextFinished,
     TurnFailure,
 )
-from sglang_omni.serve.realtime.schema import SessionConfiguration
+from sglang_omni.serve.realtime.schema import AudioReference, SessionConfiguration
 from sglang_omni.serve.realtime.types import (
     MAX_BUFFERED_INPUT_S,
-    MS_PER_SECOND,
     PCM16_BYTES_PER_SAMPLE,
     Capabilities,
     OutputSink,
@@ -230,12 +232,8 @@ class HaruRealtimeAdapter(CoordinatorAdapter):
 async def warm_up(
     client: Client, pipeline_config: HaruPipelineConfig, timeout_seconds: float
 ) -> None:
-    """Compile the prefill, retained-cache, and codec paths before admission."""
-    adapter = HaruRealtimeAdapter(
-        client,
-        pipeline_config,
-        session_limits=SessionLimits(operation_timeout_s=timeout_seconds),
-    )
+    """Step every frame batch size up to max_sessions, and prompts beside the frames of open conversations, before admission."""
+    max_sessions = pipeline_config.max_sessions
 
     async def discard_output(event: OutputEvent, unit: Unit | None = None) -> None:
         if isinstance(event, TurnFailure):
@@ -243,29 +241,63 @@ async def warm_up(
         else:
             pass
 
+    # Note (Junnan Li): One second of a full-band tone. Silence is trimmed off a voice reference, which would leave the prompt no reference to encode.
+    reference = io.BytesIO()
+    with wave.open(reference, "wb") as reference_wav:
+        reference_wav.setnchannels(1)
+        reference_wav.setsampwidth(PCM16_BYTES_PER_SAMPLE)
+        reference_wav.setframerate(SAMPLE_RATE_HZ)
+        reference_wav.writeframes(b"\x00\x40\x00\xc0" * (SAMPLE_RATE_HZ // 2))
     session: SessionConfiguration = {
-        "audio": {"input": {"format": {"type": "audio/pcm", "rate": SAMPLE_RATE_HZ}}}
+        "audio": {"input": {"format": {"type": "audio/pcm", "rate": SAMPLE_RATE_HZ}}},
+        "sglang": {
+            "reference_audio": AudioReference(
+                media_type="audio/wav",
+                data=base64.b64encode(reference.getvalue()).decode(),
+            )
+        },
     }
     pcm = bytes(INPUT_FRAME_SAMPLES * PCM16_BYTES_PER_SAMPLE)
-    frames_per_unit = (
-        NATIVE_UNIT_MILLISECONDS
-        * SAMPLE_RATE_HZ
-        // (MS_PER_SECOND * INPUT_FRAME_SAMPLES)
-    )
-    try:
-        await adapter.open("haru-warmup", session, discard_output)
-        for frame_index in range(frames_per_unit):
-            await adapter.process(
-                Unit(
-                    index=frame_index,
-                    start_sample=frame_index * INPUT_FRAME_SAMPLES,
-                    pcm=pcm,
-                    real_samples=INPUT_FRAME_SAMPLES,
-                    eos=frame_index + 1 == frames_per_unit,
-                )
+    adapters = [
+        HaruRealtimeAdapter(
+            client,
+            pipeline_config,
+            session_limits=SessionLimits(operation_timeout_s=timeout_seconds),
+        )
+        for _ in range(max_sessions)
+    ]
+    frame_counts = [0] * max_sessions
+    joined: list[asyncio.Task[None]] = []
+
+    async def step_frame(index: int) -> None:
+        frame_index = frame_counts[index]
+        frame_counts[index] += 1
+        await adapters[index].process(
+            Unit(
+                index=frame_index,
+                start_sample=frame_index * INPUT_FRAME_SAMPLES,
+                pcm=pcm,
+                real_samples=INPUT_FRAME_SAMPLES,
             )
+        )
+
+    async def step_until_all_joined(index: int) -> None:
+        while len(joined) < max_sessions:
+            await step_frame(index)
+
+    try:
+        for index, adapter in enumerate(adapters):
+            await adapter.open(f"haru-warmup-{index}", session, discard_output)
+            joined.append(asyncio.create_task(step_until_all_joined(index)))
+        await asyncio.gather(*joined)
+        for batch_size in range(1, max_sessions + 1):
+            await asyncio.gather(*(step_frame(index) for index in range(batch_size)))
     finally:
-        await adapter.close()
+        for conversation in joined:
+            conversation.cancel()
+        await asyncio.gather(*joined, return_exceptions=True)
+        for adapter in adapters:
+            await adapter.close()
 
 
 def create_realtime_deployment(
