@@ -1076,6 +1076,7 @@ async def test_a_reply_opens_once_the_speech_of_its_utterance_ended(end):
 
 @pytest.mark.asyncio
 async def test_tentative_final_with_stale_reply_target_joins_unheard_history():
+    """An automatic follow-up with a real reply target joins unheard reply history."""
     dialog = build({"kind": "dialog"})
     initial = await drain(
         dialog,
@@ -1099,7 +1100,7 @@ async def test_tentative_final_with_stale_reply_target_joins_unheard_history():
             **final_chunk.payload,
             TENTATIVE_BARGE_IN_GROUP_ID: 1,
             TENTATIVE_BARGE_IN_GROUP_COMPLETE: True,
-            TENTATIVE_BARGE_IN_REPLY_TURN: 0,
+            TENTATIVE_BARGE_IN_REPLY_TURN: 1,
         },
     )
     interrupted = await drain(dialog, [final])
@@ -1112,6 +1113,9 @@ async def test_tentative_final_with_stale_reply_target_joins_unheard_history():
     resumed = await drain(dialog, [control_chunk(REPLY_DELIVERED, turn=1, audio_ms=0)])
     assert prompts(initial)[0][-1] == ("user", "Earlier question")
     assert prompts(resumed)[0][-1] == ("user", "Earlier question Follow-up")
+    assert not any(
+        control_type(output) == INTERRUPT and output.turn == 2 for output in resumed
+    )
 
 
 @pytest.mark.asyncio

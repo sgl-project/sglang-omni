@@ -9,6 +9,7 @@ import yaml
 
 from examples.streaming_cascade.run import run
 from sglang_omni.audio.vad import VADConfig
+from sglang_omni.client.client import Client
 from sglang_omni.models.streaming_cascade.base import control_chunk
 from sglang_omni.models.vad.session import VADHooks
 from sglang_omni.pipeline.mp_runner import MultiProcessPipelineRunner
@@ -186,7 +187,8 @@ async def conversation(config, *, tentative_barge_in: bool = False):
     await runner.start()
     session = None
     try:
-        identity = await runner.coordinator.open_session(
+        client = Client(runner.coordinator)
+        identity = await client.open_session(
             OmniRequest(None),
             limits=SessionLimits(operation_timeout_s=10),
             tentative_barge_in=tentative_barge_in,

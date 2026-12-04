@@ -578,7 +578,7 @@ class Dialog(StreamComponent):
         is_later_input = (
             self.reply_origin_group_id is None or group_id > self.reply_origin_group_id
         )
-        if text and self.reply is not None and is_later_input:
+        if combined and self.reply is not None and is_later_input:
             if target_reply_turn is None or self.reply_turn >= target_reply_turn:
                 self.interrupt_reply()
             else:
@@ -966,11 +966,17 @@ class Dialog(StreamComponent):
             pass
 
     def has_confirmed_automatic_input_after(self, origin_group_id: int | None) -> bool:
-        return any(
+        has_queued_input = any(
             queued_group_id is not None
             and (origin_group_id is None or queued_group_id > origin_group_id)
             for _, _, _, queued_group_id in self.waiting
         )
+        has_confirmed_incomplete_group = (
+            self.automatic_group_id is not None
+            and bool(self.automatic_transcript_parts)
+            and (origin_group_id is None or self.automatic_group_id > origin_group_id)
+        )
+        return has_queued_input or has_confirmed_incomplete_group
 
     def truncate(self) -> None:
         """Cut the ended reply in the history after the last sentence whose audio ended by the heard position: the client's truncate, never past the audio the graph delivered, and nothing when neither is known. Once the client's truncate arrived, every cut is reported as reply.heard so the client's caption matches the history."""
