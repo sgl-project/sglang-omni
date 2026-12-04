@@ -43,8 +43,8 @@ GEOMETRY = ChunkGeometry(
     lookahead_samples=LOOKAHEAD_FRAMES * FRAME_SAMPLES,
 )
 JPEG_QUALITY = 80
-# Note (Junnan Li): A Session's first chunk, a later one and one that updates the memory each compile their own graphs.
-WARMUP_CHUNKS = 3
+# Note (Junnan Li): A Session's first chunk, a later one and one that updates the memory each compile their own graphs; a second Session then starts from block 0 on silence if its caches fit.
+WARMUP_FRAMES = (0, CHUNK_FRAMES, 2 * CHUNK_FRAMES, 0)
 
 
 def load_model(
@@ -147,9 +147,9 @@ def create_scheduler(
         model = load_model(device, None, options)
     renderer = LiveActRenderer(model, followers)
     silence = np.zeros(GEOMETRY.window_samples, dtype=np.float32)
-    for index in range(WARMUP_CHUNKS):
+    for index, first_frame in enumerate(WARMUP_FRAMES):
         start = time.perf_counter()
-        pictures = renderer.render(index * CHUNK_FRAMES, silence)
+        pictures = renderer.render(first_frame, silence)
         logger.info(
             f"liveact warm-up chunk {index}: {(time.perf_counter() - start) * 1000:.1f} ms"
         )

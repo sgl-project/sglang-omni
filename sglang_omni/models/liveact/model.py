@@ -190,6 +190,7 @@ class LiveActModel:
         else:
             pass
         self.rank = 0 if group is None else dist.get_rank(group)
+        self.group = group
         self.decoder = StreamingDecoder(
             self.vae,
             self.latent_mean,
@@ -255,6 +256,7 @@ class LiveActModel:
             )[0]
         self.blocks = 0
         self.primed = None
+        self.sessions = 0
 
     def compile(self) -> None:
         self.forward = torch.compile(self.transformer)
@@ -329,6 +331,26 @@ class LiveActModel:
         video = self.decoder.decode(latent, first == 0)
         return video if self.rank == 0 else None
 
+    def prime_fits(self) -> bool:
+        # Note (Junnan Li): the copy of block 0's caches goes beside the peak a Session reached, with a tenth of the GPU spare, and every GPU must agree.
+        tokens = MEMORY_LATENTS * self.frame_tokens
+        copy = sum(
+            tensor[:, :tokens].nbytes
+            for layers in self.cache.values()
+            for names in layers.values()
+            for tensor in names.values()
+        )
+        total = torch.cuda.get_device_properties(self.device).total_memory
+        fits = torch.tensor(
+            float(torch.cuda.max_memory_allocated(self.device) + copy < 0.9 * total),
+            device=self.device,
+        )
+        if self.group is not None:
+            dist.all_reduce(fits, op=dist.ReduceOp.MIN, group=self.group)
+        else:
+            pass
+        return bool(fits.item())
+
     def prime(self, speech: np.ndarray) -> None:
         # Note (Junnan Li): block 0 runs once, on silence, and every Session starts from its caches, as the authors' real-time demo does, so a first chunk runs one block.
         self.generator.manual_seed(self.seed)
@@ -362,17 +384,23 @@ class LiveActModel:
 
     @torch.no_grad()
     def render(self, restart: bool, speech: np.ndarray) -> torch.Tensor | None:
+        audio = self.audio_features(speech)
         if restart:
-            if self.primed is None:
+            self.sessions += 1
+            if self.primed is None and self.sessions == 2 and self.prime_fits():
                 self.prime(speech)
             else:
                 pass
-            self.restore_primed()
+            if self.primed is None:
+                self.generator.manual_seed(self.seed)
+                with torch.autocast("cuda", dtype=torch.bfloat16):
+                    self.run_block(0, audio)
+            else:
+                self.restore_primed()
             self.blocks = 0
         else:
             pass
         self.blocks += 1
-        audio = self.audio_features(speech)
         with torch.autocast("cuda", dtype=torch.bfloat16):
             video = self.run_block(self.blocks, audio)
         if video is None:
