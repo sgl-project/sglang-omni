@@ -8,7 +8,7 @@ import { Settings } from "./settings.js";
 
 const JITTER_MS = 300;
 const STATUS_POLL_MS = 5000;
-// A deployment that caps calls sets window.DEMO_SESSION_CAP_S; without it the status shows how long the call has run.
+// note (wenyao): A deployment that caps calls sets window.DEMO_SESSION_CAP_S; without it the status shows how long the call has run.
 const SESSION_CAP_S = window.DEMO_SESSION_CAP_S || null;
 // RMS below the floor reads as silence; above it the level rises to 1 at about -14 dBFS.
 const LEVEL_FLOOR = 0.008;
@@ -204,11 +204,11 @@ function tick() {
   let label;
   let pill;
   if (isOpen() && sessionStart !== null) {
-    const elapsedS = Math.floor((performance.now() - sessionStart) / 1000);
-    const shownS = SESSION_CAP_S === null ? elapsedS : Math.max(0, SESSION_CAP_S - elapsedS);
-    label = `${Math.floor(shownS / 60)}:${String(shownS % 60).padStart(2, "0")}`;
+    const elapsedSeconds = Math.floor((performance.now() - sessionStart) / 1000);
+    const shownSeconds = SESSION_CAP_S === null ? elapsedSeconds : Math.max(0, SESSION_CAP_S - elapsedSeconds);
+    label = `${Math.floor(shownSeconds / 60)}:${String(shownSeconds % 60).padStart(2, "0")}`;
     pill = "live";
-    if (SESSION_CAP_S !== null && shownS === 0) {
+    if (SESSION_CAP_S !== null && shownSeconds === 0) {
       sessionStart = null;
       closeNow().catch((error) => warn(error.message));
       warn("Session time limit reached. Start a new conversation to continue.");
