@@ -151,10 +151,14 @@ def reply_created(response_id: str) -> dict:
     return {"type": "response.created", "response": {"id": response_id}}
 
 
-def reply_done(text: str) -> dict:
+def reply_done(text: str, status: str = "completed", reason: str = "stop") -> dict:
     return {
         "type": "response.done",
-        "response": {"output": [{"content": [{"type": "output_text", "text": text}]}]},
+        "response": {
+            "status": status,
+            "status_details": {"reason": reason},
+            "output": [{"content": [{"type": "output_text", "text": text}]}],
+        },
     }
 
 
@@ -188,7 +192,11 @@ def test_reply_marks_ignore_idle_and_previous_reply_frames(monkeypatch) -> None:
                 12.00,
                 {
                     "type": "response.done",
-                    "response": {"output": [{"content": [{"type": "output_audio"}]}]},
+                    "response": {
+                        "status": "completed",
+                        "status_details": {"reason": "stop"},
+                        "output": [{"content": [{"type": "output_audio"}]}],
+                    },
                 },
             ),
         ]
@@ -251,6 +259,8 @@ def test_clip_split_at_a_pause_reports_the_reply_to_its_last_segment(
         "speech_end_to_transcript_ms": 1040,
         "speech_end_to_done_ms": 2000,
         "audio_s": 0.3,
+        "status": "completed",
+        "reason": "stop",
         "premature_replies": 1,
         "transcript": "Book a flight to Shanghai. No, to Hangzhou.",
         "text": "Hangzhou it is.",
@@ -325,6 +335,29 @@ def test_responses_that_answer_no_segment_of_the_clip_are_not_timed(
     }
     assert {key: result[key] for key in expected} == expected
     assert client.now == 3.600
+
+
+def test_a_failed_reply_reports_its_status_and_reason(monkeypatch) -> None:
+    """A reply whose speech call failed got a row like any short reply, so analysis timed its first audio instead of counting a failure."""
+    client = ScriptedClient(
+        [
+            (2.805, speech_stopped(2_000)),
+            (2.840, transcribed("Hello.")),
+            (2.845, reply_created("resp_0")),
+            (2.960, audio_delta(200)),
+            (3.000, reply_done("Hi", status="failed", reason="speech_error")),
+            (3.100, reply_created("resp_follow_up")),
+            (3.150, audio_delta(300)),
+            (3.300, CLIP_SENT),
+            (3.500, reply_done("Sorry?")),
+            (3.800, frame(None)),
+        ]
+    )
+    monkeypatch.setattr("time.perf_counter", lambda: client.now)
+
+    result = asyncio.run(measure_turn(client, CLIP, turn=0))
+
+    assert (result["status"], result["reason"]) == ("failed", "speech_error")
 
 
 def test_turn_fails_when_the_server_never_hears_its_clip(monkeypatch) -> None:

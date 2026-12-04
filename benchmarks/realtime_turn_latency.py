@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Measure turn-based latency over the native /v1/realtime protocol with server or semantic VAD.
 
-Streams one input at real time for a whole session, as an open microphone does: each of N turns plays a 16 kHz mono PCM16 WAV into it and silence fills the rest. A turn lasts until its reply has played out, which is the reply's audio length after its first audio delta plus PLAYOUT_GAP_MS. Reports per turn, from the moment the client sent the last speech sample: speech_stopped, response.created, first text delta, first audio delta, the arrival of 100 ms and 300 ms of reply audio, the reply's first sglang.output_chunk (such as an avatar's jpeg_frame), input transcription completed and response.done, plus reply audio seconds (24 kHz PCM16), the user transcript, the reply text and the turn's WAV path. A WAV whose pause outlasts the turn detection's wait reaches the server as several speech segments. Its turn reports the reply to the last segment, and premature_replies counts the replies to the earlier ones. Output is JSON lines.
+Streams one input at real time for a whole session, as an open microphone does: each of N turns plays a 16 kHz mono PCM16 WAV into it and silence fills the rest. A turn lasts until its reply has played out, which is the reply's audio length after its first audio delta plus PLAYOUT_GAP_MS. Reports per turn, from the moment the client sent the last speech sample: speech_stopped, response.created, first text delta, first audio delta, the arrival of 100 ms and 300 ms of reply audio, the reply's first sglang.output_chunk (such as an avatar's jpeg_frame), input transcription completed and response.done, plus reply audio seconds (24 kHz PCM16), the reply's status and reason from response.done, the user transcript, the reply text and the turn's WAV path. A WAV whose pause outlasts the turn detection's wait reaches the server as several speech segments. Its turn reports the reply to the last segment, and premature_replies counts the replies to the earlier ones. The timed reply is the segment's first response. Output is JSON lines.
 """
 
 import argparse
@@ -176,6 +176,8 @@ class Segment:
     response_id: str | None = None
     audio_bytes: int = 0
     text: str = ""
+    status: str = ""
+    reason: str = ""
 
 
 async def measure_turn(client: RealtimeClient, pcm: bytes, turn: int) -> dict:
@@ -254,6 +256,8 @@ async def measure_turn(client: RealtimeClient, pcm: bytes, turn: int) -> dict:
             transcribed.marks["transcript"] = now
         elif kind == "response.done":
             answered.marks["done"] = now
+            answered.status = event["response"]["status"]
+            answered.reason = event["response"]["status_details"]["reason"]
             # Note (wenyao): a listener hears a reply at real time from its first audio, however early the server finished sending it.
             heard_until = max(
                 heard_until,
@@ -301,6 +305,8 @@ async def measure_turn(client: RealtimeClient, pcm: bytes, turn: int) -> dict:
         "speech_end_to_transcript_ms": since_speech_end_ms["transcript"],
         "speech_end_to_done_ms": since_speech_end_ms["done"],
         "audio_s": round(segments[-1].audio_bytes / OUTPUT_BYTES_PER_SECOND, 2),
+        "status": segments[-1].status,
+        "reason": segments[-1].reason,
         "premature_replies": sum(
             segment.response_id is not None for segment in segments[:-1]
         ),
