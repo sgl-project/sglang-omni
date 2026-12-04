@@ -123,10 +123,6 @@ class SenseNovaU1GenerationStage(PipelineStage):
             pass
         seed = seeds[0] if prompt_count == 1 else seeds
 
-        if batch.image_path and self.model.device.type == "xpu":
-            raise ValueError("SenseNova image editing is not supported on XPU.")
-        else:
-            pass
         edit_options = (
             batch.extra[SENSENOVA_U1_REQUEST_EXTRA_KEY] if batch.image_path else None
         )
@@ -143,12 +139,10 @@ class SenseNovaU1GenerationStage(PipelineStage):
             cfg_interval=generation_options.cfg_interval,
         )
         if edit_options is not None:
-            model_device = self.model.device
-            device_module = torch.get_device_module(model_device)
-            free_memory_bytes, _ = device_module.mem_get_info(model_device)
-            reusable_memory_bytes = device_module.memory_reserved(
-                model_device
-            ) - device_module.memory_allocated(model_device)
+            free_memory_bytes, _ = torch.cuda.mem_get_info(self.model.device)
+            reusable_memory_bytes = torch.cuda.memory_reserved(
+                self.model.device
+            ) - torch.cuda.memory_allocated(self.model.device)
             with self.progress_bar(
                 range(int(batch.num_inference_steps)), batch=batch
             ) as steps:
