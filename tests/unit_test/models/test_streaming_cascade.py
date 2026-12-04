@@ -73,7 +73,12 @@ from sglang_omni.models.streaming_cascade.speaker_transcription import (
 from sglang_omni.models.vad.node import vad_stage
 from sglang_omni.proto import StagePayload
 from sglang_omni.proto.request import OmniRequest
-from sglang_omni.proto.session import GRAPH_INPUT, SessionIdentity, TimedChunk
+from sglang_omni.proto.session import (
+    GRAPH_INPUT,
+    SessionIdentity,
+    TentativeBargeInSources,
+    TimedChunk,
+)
 from sglang_omni.proto.streams import (
     AUDIO,
     COMMIT,
@@ -91,8 +96,13 @@ from sglang_omni.proto.streams import (
     SEGMENTATION_MODE,
     SESSION_CONTROL,
     SESSION_CONTROL_INTERNAL,
+    SPEECH_ID,
     SPEECH_STARTED,
     SPEECH_STOPPED,
+    TENTATIVE_BARGE_IN_DUPLICATE,
+    TENTATIVE_BARGE_IN_GROUP_COMPLETE,
+    TENTATIVE_BARGE_IN_GROUP_ID,
+    TENTATIVE_BARGE_IN_REPLY_TURN,
     TEXT_DELTA,
     TRANSCRIPT_FORMAT,
     TRUNCATE,
@@ -1081,6 +1091,96 @@ async def test_a_reply_opens_once_the_speech_of_its_utterance_ended(end):
 
 
 @pytest.mark.asyncio
+async def test_tentative_continuation_finals_become_one_turn_in_speech_order():
+    dialog = build({"kind": "dialog"})
+    dialog.tentative_barge_in = True
+
+    def start(speech_id: int) -> TimedChunk:
+        return control_chunk(
+            SPEECH_STARTED,
+            **{SPEECH_ID: speech_id, TENTATIVE_BARGE_IN_GROUP_ID: 1},
+        )
+
+    def final(speech_id: int, text: str, complete: bool) -> TimedChunk:
+        chunk = transcript_chunk(text, True, speech_id=speech_id)
+        return replace(
+            chunk,
+            payload={
+                **chunk.payload,
+                TENTATIVE_BARGE_IN_GROUP_ID: 1,
+                TENTATIVE_BARGE_IN_GROUP_COMPLETE: complete,
+            },
+        )
+
+    outputs = await drain(
+        dialog,
+        [
+            start(1),
+            control_chunk(SPEECH_STOPPED),
+            start(2),
+            final(1, "What is the weather", False),
+            control_chunk(SPEECH_STOPPED),
+            final(2, "in Paris?", True),
+        ],
+    )
+
+    assert [control_type(output) for output in outputs].count(TURN_QUEUED) == 1
+    assert len(prompts(outputs)) == 1
+    assert prompts(outputs)[0][-1] == ("user", "What is the weather in Paris?")
+    assert [
+        message.content for message in dialog.messages if message.role == "user"
+    ] == ["What is the weather in Paris?"]
+
+    duplicate_final = final(2, "in Paris?", True)
+    duplicate_final.payload.pop(TENTATIVE_BARGE_IN_GROUP_ID)
+    duplicate_final.payload.pop(TENTATIVE_BARGE_IN_GROUP_COMPLETE)
+    duplicate_final.payload[TENTATIVE_BARGE_IN_DUPLICATE] = True
+    duplicate_outputs = await drain(dialog, [duplicate_final])
+    assert all(control_type(output) != TURN_QUEUED for output in duplicate_outputs)
+    assert dialog.turns == 1
+
+
+@pytest.mark.asyncio
+async def test_tentative_final_interrupts_only_its_exact_live_reply():
+    dialog = build({"kind": "dialog"})
+    initial = await drain(
+        dialog,
+        [
+            transcript_chunk("Earlier question", True),
+            text_chunk("An answer in progress.", 1),
+        ],
+    )
+    dialog.tentative_barge_in = True
+    start = control_chunk(
+        SPEECH_STARTED,
+        **{SPEECH_ID: 1, TENTATIVE_BARGE_IN_GROUP_ID: 1},
+    )
+    started = await drain(dialog, [start])
+    assert all(control_type(output) != INTERRUPT for output in started)
+
+    final_chunk = transcript_chunk("Follow-up", True, speech_id=1)
+    final = replace(
+        final_chunk,
+        payload={
+            **final_chunk.payload,
+            TENTATIVE_BARGE_IN_GROUP_ID: 1,
+            TENTATIVE_BARGE_IN_GROUP_COMPLETE: True,
+            TENTATIVE_BARGE_IN_REPLY_TURN: 1,
+        },
+    )
+    interrupted = await drain(dialog, [final])
+    assert [control_type(output) for output in interrupted if output.turn == 1] == [
+        INTERRUPT,
+        TURN_INTERRUPTED,
+    ]
+    assert control_type(interrupted[0]) == INTERRUPT
+
+    resumed = await drain(dialog, [control_chunk(REPLY_DELIVERED, turn=1, audio_ms=0)])
+    assert prompts(initial)[0][-1] == ("user", "Earlier question")
+    assert prompts(resumed)[0][-1] == ("user", "Follow-up")
+
+
+@pytest.mark.asyncio
 async def test_replies_forget_interrupted_turns_once_a_later_reply_starts():
     replies = Replies()
     for turn in (1, 2, 4):
@@ -1604,9 +1704,10 @@ def test_segmenter_rejects_malformed_pcm_at_ingestion(
 
 
 class CapturingUtteranceRecognizer(UtteranceRecognizer):
-    def __init__(self) -> None:
+    def __init__(self, *, emit_final: bool = True) -> None:
         super().__init__()
         self.utterances: list[bytes] = []
+        self.emit_final = emit_final
 
     async def utterance(
         self, audio: AsyncIterator[TimedChunk]
@@ -1618,7 +1719,10 @@ class CapturingUtteranceRecognizer(UtteranceRecognizer):
             else:
                 pass
         self.utterances.append(bytes(pcm))
-        yield transcript_chunk("captured", True)
+        if self.emit_final:
+            yield transcript_chunk("captured", True)
+        else:
+            return
 
 
 @pytest.mark.asyncio
@@ -1644,6 +1748,67 @@ async def test_cascade_recognizer_receives_sample_sliced_lookback_audio() -> Non
     recognizer_outputs: list[TimedChunk] = []
     await recognizer.process(inputs(), recognizer_outputs.append)
     assert recognizer.utterances == [leading_audio[800 * 2 :] + final]
+    assert all(SPEECH_ID not in output.payload for output in recognizer_outputs)
+
+
+@pytest.mark.asyncio
+async def test_cascade_recognizer_carries_boundary_identity_to_automatic_final() -> (
+    None
+):
+    recognizer = CapturingUtteranceRecognizer()
+
+    async def inputs() -> AsyncIterator[TimedChunk]:
+        yield replace(
+            control_chunk(SEGMENTATION_MODE, enabled=True),
+            format=SESSION_CONTROL_INTERNAL,
+        )
+        yield replace(
+            control_chunk(SPEECH_STARTED, t_ms=0, **{SPEECH_ID: 37}),
+            format=SESSION_CONTROL_INTERNAL,
+        )
+        yield TimedChunk(AUDIO, 0, 20, 0, bytes(640), format=PCM16)
+        yield replace(
+            control_chunk(SPEECH_STOPPED, t_ms=20),
+            format=SESSION_CONTROL_INTERNAL,
+        )
+
+    outputs: list[TimedChunk] = []
+    await recognizer.process(inputs(), outputs.append)
+    finals = [
+        output
+        for output in outputs
+        if output.format == TRANSCRIPT_FORMAT and output.payload["is_final"]
+    ]
+    assert len(finals) == 1
+    assert finals[0].payload[SPEECH_ID] == 37
+
+
+@pytest.mark.asyncio
+async def test_cascade_recognizer_without_a_final_fails_instead_of_emitting_empty():
+    recognizer = CapturingUtteranceRecognizer(emit_final=False)
+
+    async def inputs() -> AsyncIterator[TimedChunk]:
+        yield replace(
+            control_chunk(SEGMENTATION_MODE, enabled=True),
+            format=SESSION_CONTROL_INTERNAL,
+        )
+        yield replace(
+            control_chunk(SPEECH_STARTED, t_ms=0, **{SPEECH_ID: 1}),
+            format=SESSION_CONTROL_INTERNAL,
+        )
+        yield TimedChunk(AUDIO, 0, 20, 0, bytes(640), format=PCM16)
+        yield replace(
+            control_chunk(SPEECH_STOPPED, t_ms=20),
+            format=SESSION_CONTROL_INTERNAL,
+        )
+
+    outputs: list[TimedChunk] = []
+    with pytest.raises(RuntimeError, match="ended before the final transcript"):
+        await recognizer.process(inputs(), outputs.append)
+    assert all(
+        output.format != TRANSCRIPT_FORMAT or not output.payload["is_final"]
+        for output in outputs
+    )
 
 
 def pcm_chunk(t_ms: float) -> TimedChunk:
@@ -2600,6 +2765,19 @@ def test_profiles_expand_components_into_independent_session_nodes(profile):
             assert graph.nodes[name].stages == tuple(node.stages)
     assert graph.nodes["dialog"].bound("llm").feedback
     assert graph.nodes["dialog"].bound("tts").feedback
+
+
+def test_tentative_recovery_sources_are_derived_only_for_supported_profiles():
+    supported = profile_config("qwen3-asr-qwen3-tts-vivian").session_graph()
+    unsupported = profile_config(
+        "qwen3-asr-inkling-2-mini-vivian-tts-tool-musetalk"
+    ).session_graph()
+
+    assert supported.tentative_barge_in_sources == TentativeBargeInSources(
+        speech_boundary_source="vad",
+        transcript_source="asr",
+    )
+    assert unsupported.tentative_barge_in_sources is None
 
 
 ALIGNED_PROFILE = PROFILES / "qwen3-asr-qwen3-tts-vivian" / "launch.yaml"
