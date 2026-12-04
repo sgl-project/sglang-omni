@@ -19,7 +19,6 @@ from sglang_omni.client.client import Client
 from sglang_omni.config.session_audio import (
     MAX_PENDING_OUTPUT_BYTES,
     MAX_PENDING_OUTPUT_CHUNKS,
-    REALTIME_IDLE_TIMEOUT_S,
     REALTIME_MAX_PENDING_CHUNKS,
     REALTIME_OPERATION_TIMEOUT_S,
 )
@@ -28,6 +27,7 @@ from sglang_omni.models.nemotron3_5_asr.realtime import create_realtime_deployme
 from sglang_omni.models.nemotron3_5_asr.session import NemotronSessionScheduler
 from sglang_omni.pipeline.coordinator import Coordinator
 from sglang_omni.pipeline.stage_workers import StageLaunchConfig, construct_stage
+from sglang_omni.proto.session import DEFAULT_IDLE_TIMEOUT_S
 from sglang_omni.serve.openai_api import create_app
 from sglang_omni.utils.imports import import_string
 from tests.unit_test.nemotron3_5_asr.test_session import make_engine
@@ -43,13 +43,13 @@ def create_fake_scheduler() -> NemotronSessionScheduler:
     )
 
 
-def test_realtime_session_limits_cover_npu_first_window_compile() -> None:
+def test_realtime_limits_use_audio_operation_timeout_and_default_idle_timeout() -> None:
     pipeline_config = Nemotron3_5ASRPipelineConfig(model_path="nemotron-test")
     deployment = create_realtime_deployment(Mock(spec=Client), pipeline_config)
     adapter = deployment.adapter_factory()
 
     assert adapter.limits.operation_timeout_s == REALTIME_OPERATION_TIMEOUT_S
-    assert adapter.limits.idle_timeout_s == REALTIME_IDLE_TIMEOUT_S
+    assert adapter.limits.idle_timeout_s == DEFAULT_IDLE_TIMEOUT_S
     assert adapter.limits.max_pending_chunks == REALTIME_MAX_PENDING_CHUNKS
     assert adapter.limits.max_output_chunks == MAX_PENDING_OUTPUT_CHUNKS
     assert adapter.limits.max_output_bytes == MAX_PENDING_OUTPUT_BYTES

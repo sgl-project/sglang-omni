@@ -9,7 +9,6 @@ from sglang_omni.client.client import Client
 from sglang_omni.config.session_audio import (
     MAX_PENDING_OUTPUT_BYTES,
     MAX_PENDING_OUTPUT_CHUNKS,
-    REALTIME_IDLE_TIMEOUT_S,
     REALTIME_MAX_PENDING_CHUNKS,
     REALTIME_OPERATION_TIMEOUT_S,
 )
@@ -85,10 +84,9 @@ def create_realtime_deployment(
     *,
     native_unit_ms: int = 20,
 ) -> RealtimeDeployment:
-    # note (celestial-micha): The first Ascend audio window can compile kernels and exceed the generic session operation timeout.
+    # note (celestial-micha): Allow time for CANN to compile the decoder LSTM's DynamicRNN operator during cold eager execution.
     session_limits = SessionLimits(
         operation_timeout_s=REALTIME_OPERATION_TIMEOUT_S,
-        idle_timeout_s=REALTIME_IDLE_TIMEOUT_S,
         max_pending_chunks=REALTIME_MAX_PENDING_CHUNKS,
         max_output_chunks=MAX_PENDING_OUTPUT_CHUNKS,
         max_output_bytes=MAX_PENDING_OUTPUT_BYTES,
