@@ -57,6 +57,7 @@ from sglang_omni.serve.realtime.types import (
     ContextLimitError,
     Envelope,
     InteractionAdapter,
+    MS_PER_SECOND,
     OutputBudgetError,
     OutputSink,
     ProtocolError,
@@ -1720,12 +1721,16 @@ async def test_listening_event_fires_once_after_grace_and_keeps_idle_deadline(
         await end_and_drain(runtime, adapter)
         await fake_clock.advance(0)
         await fake_clock.advance(LISTENING_GRACE_SECONDS)
-        listening = (await receive_until(runtime, Listening))[-1].event
+        listening_envelopes = await receive_until(runtime, Listening)
+        assert len(listening_events(listening_envelopes)) == 1
+        assert listening_envelopes[-1].event == Listening(
+            float(NATIVE_UNIT_MS),
+            float(NATIVE_UNIT_MS),
+            LISTENING_GRACE_SECONDS * MS_PER_SECOND,
+            "client_end",
+        )
 
-        assert listening == Listening(20.0, 20.0, 1000.0, "client_end")
-
-        # The event must not restart the idle window: the deadline stays at drain
-        # plus the idle timeout, not at the listening event.
+        # The idle deadline stays at drain plus the idle timeout; the event must not restart it.
         await fake_clock.advance(
             LISTENING_IDLE_TIMEOUT_SECONDS
             - LISTENING_GRACE_SECONDS
@@ -1796,6 +1801,7 @@ async def test_listening_event_is_off_by_default(
 async def test_listening_event_reaches_the_wire(
     fake_clock: FakeClock,
 ) -> None:
+    """The projected event keeps the contract fields plus a transport event id."""
     adapter = GatedAdapter([])
     async with open_runtime(adapter, LISTENING_LIMITS) as runtime:
         await end_and_drain(runtime, adapter)
@@ -1810,12 +1816,11 @@ async def test_listening_event_reaches_the_wire(
             assert len(wire_events) == 1
             assert wire_events[0]["event_id"].startswith("evt_")
             assert {
-                key: value for key, value in wire_events[0].items()
-                if key != "event_id"
+                key: value for key, value in wire_events[0].items() if key != "event_id"
             } == {
                 "type": "sglang.turn.listening",
-                "accepted_end_ms": 20.0,
-                "consumed_ms": 20.0,
-                "since_end_ms": 1000.0,
+                "accepted_end_ms": float(NATIVE_UNIT_MS),
+                "consumed_ms": float(NATIVE_UNIT_MS),
+                "since_end_ms": LISTENING_GRACE_SECONDS * MS_PER_SECOND,
                 "client_event_id": "client_end",
             }
