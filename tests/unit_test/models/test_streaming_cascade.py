@@ -65,11 +65,13 @@ from sglang_omni.models.streaming_cascade.session import (
 from sglang_omni.models.vad.node import vad_stage
 from sglang_omni.proto import StagePayload
 from sglang_omni.proto.request import OmniRequest
-from sglang_omni.proto.session import SessionIdentity, TimedChunk
+from sglang_omni.proto.session import GRAPH_INPUT, SessionIdentity, TimedChunk
 from sglang_omni.proto.streams import (
     AUDIO,
     COMMIT,
     CONFIGURE,
+    IMAGE,
+    IMAGE_FRAME,
     INTERRUPT,
     MESSAGES,
     PCM16,
@@ -91,6 +93,7 @@ from sglang_omni.proto.streams import (
     TURN_QUEUED,
     TURN_STARTED,
     AudioPort,
+    ImagePort,
     PluginPort,
     SessionPorts,
     control_type,
@@ -1554,6 +1557,65 @@ async def test_cascade_recognizer_receives_sample_sliced_lookback_audio() -> Non
     assert recognizer.utterances == [leading_audio[800 * 2 :] + final]
 
 
+def pcm_chunk(t_ms: float) -> TimedChunk:
+    return TimedChunk(AUDIO, t_ms, 100, 0, bytes(3200), format=PCM16)
+
+
+def camera_frame(t_ms: float, image: bytes) -> TimedChunk:
+    return TimedChunk(IMAGE, t_ms, 0, 0, image, format=IMAGE_FRAME)
+
+
+@pytest.mark.parametrize(
+    ("inputs", "images"),
+    [
+        pytest.param(
+            [
+                pcm_chunk(0),
+                camera_frame(0, b"before the first speech"),
+                pcm_chunk(100),
+                control_chunk(SPEECH_STARTED, t_ms=100),
+                pcm_chunk(200),
+                control_chunk(SPEECH_STOPPED),
+                pcm_chunk(300),
+                camera_frame(400, b"second question"),
+                pcm_chunk(400),
+                control_chunk(SPEECH_STARTED, t_ms=400),
+                pcm_chunk(500),
+                control_chunk(SPEECH_STOPPED),
+            ],
+            [None, b"second question"],
+            id="speech-events",
+        ),
+        pytest.param(
+            [
+                camera_frame(0, b"long before the speech"),
+                pcm_chunk(1000),
+                control_chunk(COMMIT),
+                pcm_chunk(2000),
+                camera_frame(2050, b"during the speech"),
+                pcm_chunk(2100),
+                control_chunk(COMMIT),
+            ],
+            [None, b"during the speech"],
+            id="commits",
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_final_transcript_carries_the_newest_frame_captured_during_its_utterance(
+    inputs: list[TimedChunk], images: list[bytes | None]
+) -> None:
+    """A frame from before the user began speaking is a camera the user may have turned off, also in the first utterance, which the session's first audio opens before any speech event; a frame captured before the next speech.started arrives belongs to the next utterance."""
+
+    async def stream() -> AsyncIterator[TimedChunk]:
+        for chunk in inputs:
+            yield chunk
+
+    outputs: list[TimedChunk] = []
+    await CapturingUtteranceRecognizer().process(stream(), outputs.append)
+    assert [output.payload.get("image") for output in outputs] == images
+
+
 @pytest.mark.asyncio
 async def test_realtime_transcription_streams_partials_then_final_per_utterance(
     realtime_transcription_server,
@@ -2416,10 +2478,22 @@ def test_profiles_expand_components_into_independent_session_nodes(profile):
         name: tuple(formats) for name, formats in config.session_publish.items()
     }
     # note (Haoling Pu): the client shows a screen only when the server says its audio skips the blocks, since any other profile speaks a screen tag.
+    # note (wenyao): the page offers its camera only when the server declares image input, and only a recognizer that names input:image_frame is sent the frames.
+    camera = (
+        (ImagePort(IMAGE_FRAME),)
+        if profile == "qwen3-asr-inkling-2-mini-vivian-tts-tool"
+        else ()
+    )
     assert config.session_ports() == replace(
         CASCADE_PORTS,
+        input=(*CASCADE_PORTS.input, *camera),
         skips_screen_blocks=profile == "qwen3-asr-qwen3.8-27b-vivian-screen",
     )
+    assert {
+        name
+        for name in graph.reading_nodes(GRAPH_INPUT, IMAGE_FRAME)
+        if config.session_nodes[name].kind is not None
+    } == ({"asr"} if camera else set())
     assert (
         StreamingCascadePipelineConfig.model_validate(
             config.model_dump()
@@ -3232,6 +3306,46 @@ def test_a_short_switch_after_a_cut_reply_adds_both_notes():
 
 
 @pytest.mark.asyncio
+async def test_a_camera_frame_stays_with_its_question_until_a_newer_utterance():
+    """A question the user went on speaking before hearing the reply keeps its frame when the two utterances join, and the history keeps the newest question's frame only, since every frame kept would go into each later prompt."""
+    desk, mug = b"\x89PNG desk", b"\xff\xd8 mug"
+
+    def question(text: str, image: bytes | None) -> TimedChunk:
+        chunk = transcript_chunk(text, True)
+        return replace(chunk, payload={**chunk.payload, "image": image})
+
+    outputs = await drain(
+        build({"kind": "dialog"}),
+        [
+            question("What is this", desk),
+            text_chunk("It", 1),
+            control_chunk(SPEECH_STARTED, 2400),
+            control_chunk(REPLY_DELIVERED, turn=1, audio_ms=0),
+            control_chunk(SPEECH_STOPPED, 3000),
+            transcript_chunk("on my desk?", True),
+            text_chunk("A mug.", 2),
+            control_chunk(TURN_DONE, turn=2),
+            question("And this one?", mug),
+        ],
+    )
+    prompts = [
+        [(message.content, message.image_url) for message in messages_of(output)]
+        for output in outputs
+        if output.format == MESSAGES
+    ]
+    desk_url = "data:image/png;base64," + base64.b64encode(desk).decode()
+    mug_url = "data:image/jpeg;base64," + base64.b64encode(mug).decode()
+    assert [prompt[-1] for prompt in prompts] == [
+        ("What is this", desk_url),
+        ("What is this on my desk?", desk_url),
+        ("And this one?", mug_url),
+    ]
+    assert [image_url for _, image_url in prompts[-1][:-1]] == [None] * (
+        len(prompts[-1]) - 1
+    )
+
+
+@pytest.mark.asyncio
 async def test_an_explicit_dialog_language_applies_only_to_short_utterances_until_cleared():
     """A clear utterance carries its recognized language, while a short one prefers the configured language until it is cleared."""
     dialog = build({"kind": "dialog", "language": "English"})
@@ -3383,6 +3497,33 @@ async def test_a_style_tag_leaves_the_reply_text_and_picks_the_recording_of_the_
     assert [
         Path(body["references"][0]["audio_path"]).name for body in bodies
     ] == recordings
+
+
+def test_the_inkling_profile_sends_a_camera_frame_as_an_image_part_before_the_utterance():
+    graph = profile_config("qwen3-asr-inkling-2-mini-vivian-tts-tool").component_graph()
+    generator = ComponentSession("llm", graph).component
+    image_url = "data:image/jpeg;base64,/9j/"
+    body = generator.request_body(
+        [
+            ChatMessage(role="system", content="Be brief."),
+            ChatMessage(role="user", content="What am I holding?", image_url=image_url),
+        ],
+        "required",
+    )
+    assert body["messages"] == [
+        {"role": "system", "content": "Be brief."},
+        {
+            "role": "user",
+            "content": [
+                {"type": "image_url", "image_url": {"url": image_url}},
+                {"type": "text", "text": "What am I holding?"},
+            ],
+        },
+        {
+            "role": "assistant",
+            "content": generator.config.required_call_opening,
+        },
+    ]
 
 
 def test_the_styles_profile_holds_every_reply_to_a_tag_its_synthesizer_clones():
