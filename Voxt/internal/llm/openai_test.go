@@ -86,6 +86,21 @@ func presetAt(t *testing.T, id, base string) Preset {
 	return p
 }
 
+// TestAnthropicChatCompletionsAuthentication: the default OpenAI-compatible
+// chat API keeps bearer authentication; only native Anthropic calls use
+// x-api-key and anthropic-version.
+func TestAnthropicChatCompletionsAuthentication(t *testing.T) {
+	f := newFakeServer(t, jsonReply(200, oaText("ok")))
+	_, err := NewOpenAI(presetAt(t, "anthropic", f.srv.URL), "sk-ant", f.srv.Client()).Chat(context.Background(), Request{Messages: msgs("hi")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := f.requests()[0]
+	if r.Path != "/v1/chat/completions" || r.Header.Get("Authorization") != "Bearer sk-ant" || r.Header.Get("x-api-key") != "" || r.Header.Get("anthropic-version") != "" {
+		t.Errorf("chat headers %v at %s", r.Header, r.Path)
+	}
+}
+
 func TestOpenAIChat(t *testing.T) {
 	f := newFakeServer(t, jsonReply(200, oaText("hola")))
 	c := &Client{Backend: NewOpenAI(presetAt(t, "openai", f.srv.URL), "sk-test", f.srv.Client())}
