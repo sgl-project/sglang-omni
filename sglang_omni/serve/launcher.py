@@ -723,9 +723,7 @@ async def run_server(
     }
     # note (Haiyang Luo): Validate overrides before starting any pipeline process.
     RuntimeLimits(**realtime_limit_overrides)
-    if realtime_limit_overrides and (
-        not enable_realtime or deployment_factory is None
-    ):
+    if realtime_limit_overrides and (not enable_realtime or deployment_factory is None):
         raise ValueError(
             "Realtime limit overrides require --enable-realtime and a pipeline "
             "with a shared duplex realtime deployment"

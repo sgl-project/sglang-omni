@@ -833,7 +833,9 @@ class PipelineConfig(BaseModel):
         default=DEFAULT_IDLE_TIMEOUT_S, gt=0, allow_inf_nan=False
     )
     "Seconds without input or output before a shared realtime session closes."
-    realtime_listening_event_enabled: bool = Field(default=DEFAULT_LISTENING_EVENT_ENABLED)
+    realtime_listening_event_enabled: bool = Field(
+        default=DEFAULT_LISTENING_EVENT_ENABLED
+    )
     "Whether a shared realtime session emits sglang.turn.listening after input ends without a response."
     realtime_listening_event_grace_s: float = Field(
         default=DEFAULT_LISTENING_EVENT_GRACE_S, gt=0, allow_inf_nan=False
