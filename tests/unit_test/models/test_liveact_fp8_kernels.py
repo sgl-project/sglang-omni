@@ -83,5 +83,7 @@ def test_fp8_linear_compiles_without_graph_breaks():
         return torch.nn.functional.gelu(layer(torch.nn.functional.silu(x)))
 
     x = torch.randn(64, 512, device="cuda", dtype=torch.bfloat16)
-    compiled = torch.compile(block, fullgraph=True)
-    torch.testing.assert_close(compiled(x), block(x))
+    compiled = torch.compile(block, fullgraph=True)(x).float()
+    eager = block(x).float()
+    # Note (Junnan Li): Inductor quantizes the fused SiLU from fp32 without rounding it to bf16 first, so a few activations land on the neighbouring e4m3 value.
+    assert ((compiled - eager).norm() / eager.norm()).item() < 1e-2
