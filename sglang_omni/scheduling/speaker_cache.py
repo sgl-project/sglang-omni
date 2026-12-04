@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import sys
+import threading
+import time
 from dataclasses import dataclass
 from threading import RLock
 
@@ -75,6 +77,21 @@ class SpeakerArtifactCache:
     def clear(self) -> None:
         with self.lock:
             self.cache.clear()
+
+    def clear_before_deadline(
+        self,
+        deadline: float | None = None,
+        *,
+        cancel_event: threading.Event | None = None,
+    ) -> tuple[bool, bool]:
+        with self.lock:
+            if (cancel_event is not None and cancel_event.is_set()) or (
+                deadline is not None and time.monotonic() > deadline
+            ):
+                return (True, True)
+            else:
+                self.clear()
+                return (True, False)
 
     def cache_request_counters(self) -> dict[str, int]:
         with self.lock:

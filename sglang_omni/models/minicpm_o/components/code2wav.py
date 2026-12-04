@@ -6,6 +6,7 @@ from __future__ import annotations
 import logging
 import os
 import threading
+import time
 from collections import Counter, OrderedDict, defaultdict
 from collections.abc import Sequence
 from concurrent.futures import Future, ThreadPoolExecutor, wait
@@ -414,6 +415,11 @@ class MiniCPMOCode2Wav(nn.Module):
             for reference_key in row_reference_keys
         ]
 
+    def can_clear(self) -> bool:
+        """Report whether cached prompts can be dropped without interrupting active work."""
+        with self.reference_lock:
+            return not (self.reference_reservations or self.pending_references)
+
     def clear(self) -> bool:
         """Drop cached prompts once queued requests and reference preparation release them."""
         with self.reference_lock:
@@ -422,6 +428,21 @@ class MiniCPMOCode2Wav(nn.Module):
             else:
                 self.prompt_cache.clear()
                 return True
+
+    def clear_before_deadline(
+        self,
+        deadline: float | None = None,
+        *,
+        cancel_event: threading.Event | None = None,
+    ) -> tuple[bool, bool]:
+        """Drop cached prompts only if deadline and cancel_event permit under lock."""
+        with self.reference_lock:
+            if (cancel_event is not None and cancel_event.is_set()) or (
+                deadline is not None and time.monotonic() > deadline
+            ):
+                return (True, True)
+            else:
+                return (self.clear(), False)
 
     def cache_stats(self) -> StageCacheStats:
         with self.reference_lock:

@@ -1357,15 +1357,24 @@ def test_flush_cache_route_reports_stage_outcomes(
         "results": [result.to_dict()],
     }
     admin = AsyncMock(return_value=admin_response)
-    app = FastAPI()
-    app.state.client = SimpleNamespace(admin=admin)
-    launcher.mount_profiler_routes(app, RecordingProfilerControl(), profiler_dir=None)
+    from sglang_omni.serve.openai_api import create_app
+
+    app = create_app(SimpleNamespace(admin=admin), model_name="test-model")
     with TestClient(app) as client:
         response = client.post("/flush_cache")
         assert client.get("/flush_cache").status_code == 405
+        operation = client.get("/openapi.json").json()["paths"]["/flush_cache"]["post"]
     assert response.status_code == (400 if busy else 200)
     assert response.json() == ({"detail": admin_response} if busy else admin_response)
-    admin.assert_awaited_once_with(ADMIN_FLUSH_CACHE)
+    assert "requestBody" not in operation
+    for status, schema_name in {
+        "200": "AdminResponse",
+        "400": "AdminErrorResponse",
+        "504": "AdminErrorResponse",
+    }.items():
+        schema = operation["responses"][status]["content"]["application/json"]["schema"]
+        assert schema["$ref"] == f"#/components/schemas/{schema_name}"
+    admin.assert_awaited_once_with(ADMIN_FLUSH_CACHE, include_api_process_caches=True)
 
 
 @pytest.mark.parametrize("success", [True, False])
@@ -1397,11 +1406,17 @@ def test_cache_stats_route_uses_the_admin_response_schema(
         "results": [result.to_dict()],
     }
     admin = AsyncMock(return_value=admin_response)
-    app = FastAPI()
-    app.state.client = SimpleNamespace(admin=admin)
-    launcher.mount_profiler_routes(app, RecordingProfilerControl(), profiler_dir=None)
+    from sglang_omni.serve.openai_api import create_app
+
+    app = create_app(SimpleNamespace(admin=admin), model_name="test-model")
     with TestClient(app) as client:
         assert client.get("/cache_stats").status_code == 401
+        assert (
+            client.get(
+                "/cache_stats", headers={"Authorization": "Bearer wrong-key"}
+            ).status_code
+            == 403
+        )
         assert client.post("/cache_stats").status_code == 405
         response = client.get(
             "/cache_stats", headers={"Authorization": "Bearer admin-key"}
@@ -1411,11 +1426,15 @@ def test_cache_stats_route_uses_the_admin_response_schema(
     expected_body = admin_response if success else {"detail": admin_response}
     assert response.json() == expected_body
     assert "requestBody" not in operation
-    schemas = {"200": "AdminResponse", "400": "AdminErrorResponse"}
+    schemas = {
+        "200": "AdminResponse",
+        "400": "AdminErrorResponse",
+        "504": "AdminErrorResponse",
+    }
     for status, schema_name in schemas.items():
         schema = operation["responses"][status]["content"]["application/json"]["schema"]
         assert schema["$ref"] == f"#/components/schemas/{schema_name}"
-    admin.assert_awaited_once_with(ADMIN_CACHE_STATS)
+    admin.assert_awaited_once_with(ADMIN_CACHE_STATS, include_api_process_caches=True)
 
 
 @pytest.mark.parametrize(
@@ -1424,7 +1443,6 @@ def test_cache_stats_route_uses_the_admin_response_schema(
         "/start_profile",
         "/stop_profile",
         "/start_request_profile",
-        "/flush_cache",
         "/stop_request_profile",
     ],
 )
@@ -1752,3 +1770,93 @@ def test_launcher_cleans_up_before_passing_on_sigterm(
         assert "RuntimeError: stop failed" in error_text
     else:
         pass
+
+
+def test_create_app_admin_routes_auth_precedence_and_504_timeout_payload(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from sglang_omni.proto.admin import AdminTimeoutError
+    from sglang_omni.serve.openai_api import create_app
+
+    monkeypatch.setenv("SGLANG_OMNI_ADMIN_KEY", "env-key")
+    partial_flush: AdminResponse = {
+        "op_id": "op-flush-timeout",
+        "action": ADMIN_FLUSH_CACHE,
+        "success": False,
+        "message": "stage talker timed out after 1.0s",
+        "results": [
+            AdminResult(
+                op_id="op-flush-timeout",
+                stage="thinker",
+                action=ADMIN_FLUSH_CACHE,
+                success=True,
+                message="ok",
+                data={"prefix_cache": "flushed", "phase": "commit"},
+            ).to_dict(),
+            AdminResult(
+                op_id="op-flush-timeout",
+                stage="talker",
+                action=ADMIN_FLUSH_CACHE,
+                success=False,
+                message="stage talker timed out after 1.0s",
+                data={"timed_out": True, "phase": "commit"},
+                error="stage talker timed out after 1.0s",
+            ).to_dict(),
+        ],
+    }
+    partial_model_info: AdminResponse = {
+        "op_id": "op-model-timeout",
+        "action": "model_info",
+        "success": False,
+        "message": "stage thinker timed out after 1.0s",
+        "results": [
+            AdminResult(
+                op_id="op-model-timeout",
+                stage="thinker",
+                action="model_info",
+                success=False,
+                message="stage thinker timed out after 1.0s",
+                data={"timed_out": True},
+                error="stage thinker timed out after 1.0s",
+            ).to_dict(),
+        ],
+    }
+    admin = AsyncMock(side_effect=AdminTimeoutError(partial_flush))
+    model_info = AsyncMock(side_effect=AdminTimeoutError(partial_model_info))
+    app = create_app(
+        SimpleNamespace(admin=admin, model_info=model_info),
+        model_name="test-model",
+        admin_api_key="explicit-key",
+    )
+    with TestClient(app) as client:
+        assert client.post("/flush_cache").status_code == 401
+        assert (
+            client.post(
+                "/flush_cache", headers={"Authorization": "Bearer env-key"}
+            ).status_code
+            == 403
+        )
+        flush_resp = client.post(
+            "/flush_cache", headers={"Authorization": "Bearer explicit-key"}
+        )
+        assert flush_resp.status_code == 504
+        assert flush_resp.json() == {"detail": partial_flush}
+
+        stats_resp = client.get(
+            "/cache_stats", headers={"Authorization": "Bearer explicit-key"}
+        )
+        assert stats_resp.status_code == 504
+        assert stats_resp.json() == {"detail": partial_flush}
+
+        model_resp = client.get(
+            "/model_info", headers={"Authorization": "Bearer explicit-key"}
+        )
+        assert model_resp.status_code == 504
+        assert model_resp.json() == {"detail": partial_model_info}
+        openapi = client.get("/openapi.json").json()["paths"]
+        assert (
+            openapi["/model_info"]["get"]["responses"]["504"]["content"][
+                "application/json"
+            ]["schema"]["$ref"]
+            == "#/components/schemas/AdminErrorResponse"
+        )

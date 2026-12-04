@@ -13,6 +13,9 @@ from __future__ import annotations
 import asyncio
 import logging
 import queue as queue_mod
+import threading
+import time
+from collections import deque
 from dataclasses import dataclass
 from multiprocessing.queues import Queue
 
@@ -83,46 +86,177 @@ class TPLeaderFanout:
         for q in self.follower_abort_queues:
             q.put_nowait(msg)
 
-    async def collect_admin_results(
+    def ensure_admin_drainers(self) -> None:
+        if hasattr(self, "admin_drain_lock"):
+            return
+        else:
+            pass
+        self.admin_drain_lock = threading.Lock()
+        self.admin_drain_stop = threading.Event()
+        self.admin_waiters: list[dict[str, queue_mod.Queue[object]]] = [
+            {} for _ in self.follower_admin_result_queues
+        ]
+        self.admin_recent: list[dict[str, object]] = [
+            {} for _ in self.follower_admin_result_queues
+        ]
+        self.admin_recent_order: list[deque[str]] = [
+            deque() for _ in self.follower_admin_result_queues
+        ]
+        self.admin_drainer_threads: list[threading.Thread] = []
+        for idx, result_queue in enumerate(self.follower_admin_result_queues):
+            thread = threading.Thread(
+                target=self.drain_follower_admin_queue,
+                args=(idx, result_queue),
+                name=f"tp-admin-drain-{self.stage_name}-r{idx + 1}",
+                daemon=True,
+            )
+            thread.start()
+            self.admin_drainer_threads.append(thread)
+
+    def drain_follower_admin_queue(self, idx: int, result_queue: mp.Queue) -> None:
+        while not self.admin_drain_stop.is_set():
+            try:
+                msg = result_queue.get(timeout=0.05)
+            except queue_mod.Empty:
+                continue
+            except (EOFError, OSError, ValueError):
+                break
+            if not isinstance(msg, AdminResultMessage):
+                err = ValueError(
+                    f"Unexpected TP follower admin result: {type(msg).__name__}"
+                )
+                with self.admin_drain_lock:
+                    waiters = list(self.admin_waiters[idx].values())
+                    self.admin_waiters[idx].clear()
+                for waiter in waiters:
+                    try:
+                        waiter.put_nowait(err)
+                    except queue_mod.Full:
+                        pass
+                continue
+            else:
+                pass
+            op_id = msg.result.op_id
+            with self.admin_drain_lock:
+                waiter = self.admin_waiters[idx].pop(op_id, None)
+                if waiter is None:
+                    self.admin_recent[idx][op_id] = msg
+                    self.admin_recent_order[idx].append(op_id)
+                    while len(self.admin_recent_order[idx]) > 64:
+                        evicted = self.admin_recent_order[idx].popleft()
+                        self.admin_recent[idx].pop(evicted, None)
+                else:
+                    pass
+            if waiter is not None:
+                try:
+                    waiter.put_nowait(msg)
+                except queue_mod.Full:
+                    pass
+            else:
+                pass
+
+    def wait_for_follower_result(
         self,
+        idx: int,
+        result_queue: mp.Queue,
         op_id: str,
-        *,
-        timeout_s: float = 60.0,
+        deadline: float,
+    ) -> AdminResultMessage:
+        # Drain any immediately visible queued items first for zero-timeout semantics.
+        while True:
+            try:
+                immediate = result_queue.get_nowait()
+            except queue_mod.Empty:
+                break
+            if not isinstance(immediate, AdminResultMessage):
+                raise ValueError(
+                    f"Unexpected TP follower admin result: {type(immediate).__name__}"
+                )
+            elif immediate.result.op_id == op_id:
+                return immediate
+            else:
+                logger.warning(
+                    "Ignoring stale TP follower admin result: %s != %s",
+                    immediate.result.op_id,
+                    op_id,
+                )
+
+        waiter: queue_mod.Queue[object] = queue_mod.Queue(maxsize=1)
+        with self.admin_drain_lock:
+            cached = self.admin_recent[idx].pop(op_id, None)
+            if cached is None:
+                self.admin_waiters[idx][op_id] = waiter
+            else:
+                pass
+        if cached is not None:
+            if isinstance(cached, BaseException):
+                raise cached
+            else:
+                assert isinstance(cached, AdminResultMessage)
+                return cached
+        else:
+            pass
+
+        try:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0.0:
+                try:
+                    item = waiter.get_nowait()
+                except queue_mod.Empty:
+                    raise
+            else:
+                item = waiter.get(timeout=remaining)
+            if isinstance(item, BaseException):
+                raise item
+            else:
+                assert isinstance(item, AdminResultMessage)
+                return item
+        finally:
+            with self.admin_drain_lock:
+                self.admin_waiters[idx].pop(op_id, None)
+
+    async def collect_admin_results(
+        self, op_id: str, *, timeout_s: float = 60.0
     ) -> list[AdminResultMessage]:
-        """Collect one admin result from every TP follower."""
         if not self.follower_admin_result_queues:
             return []
         else:
             pass
-
+        self.ensure_admin_drainers()
+        deadline = time.monotonic() + max(0.0, float(timeout_s))
         loop = asyncio.get_running_loop()
         tasks = [
             loop.run_in_executor(
-                None,
-                lambda q=q: q.get(timeout=timeout_s),
+                None, self.wait_for_follower_result, idx, q, op_id, deadline
             )
-            for q in self.follower_admin_result_queues
+            for idx, q in enumerate(self.follower_admin_result_queues)
         ]
-        raw_results = await asyncio.gather(*tasks)
-        results: list[AdminResultMessage] = []
-        for msg in raw_results:
-            if not isinstance(msg, AdminResultMessage):
-                raise ValueError(
-                    f"Unexpected TP follower admin result: {type(msg).__name__}"
-                )
-            else:
-                pass
-            if msg.result.op_id != op_id:
-                raise ValueError(
-                    "Unexpected TP follower admin op id: "
-                    f"{msg.result.op_id} != {op_id}"
-                )
-            else:
-                pass
-            results.append(msg)
-        return results
+        return list(await asyncio.gather(*tasks))
+
+    async def collect_admin_results_with_errors(
+        self, op_id: str, *, timeout_s: float = 60.0
+    ) -> list[AdminResultMessage | BaseException]:
+        if not self.follower_admin_result_queues:
+            return []
+        else:
+            pass
+        self.ensure_admin_drainers()
+        deadline = time.monotonic() + max(0.0, float(timeout_s))
+        loop = asyncio.get_running_loop()
+        tasks = [
+            loop.run_in_executor(
+                None, self.wait_for_follower_result, idx, q, op_id, deadline
+            )
+            for idx, q in enumerate(self.follower_admin_result_queues)
+        ]
+        return list(await asyncio.gather(*tasks, return_exceptions=True))
 
     def close(self) -> None:
+        stop_event = getattr(self, "admin_drain_stop", None)
+        if stop_event is not None:
+            stop_event.set()
+        else:
+            pass
         self.follower_work_queues.clear()
         self.follower_abort_queues.clear()
         self.follower_admin_result_queues.clear()

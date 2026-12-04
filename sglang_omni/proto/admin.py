@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 
 from typing_extensions import TypedDict
 
+ADMIN_CHECK_FLUSH_CACHE = "check_flush_cache"
 ADMIN_FLUSH_CACHE = "flush_cache"
 ADMIN_CACHE_STATS = "cache_stats"
 ADMIN_MODEL_INFO = "model_info"
@@ -43,6 +44,14 @@ class AdminResponse(TypedDict):
 
 class AdminErrorResponse(TypedDict):
     detail: AdminResponse
+
+
+class AdminTimeoutError(TimeoutError):
+    """Raised when an admin operation times out, carrying partial stage results."""
+
+    def __init__(self, response: AdminResponse) -> None:
+        self.response = response
+        super().__init__(response["message"])
 
 
 class PrefixCacheStats(TypedDict):

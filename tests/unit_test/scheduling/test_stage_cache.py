@@ -340,3 +340,45 @@ def test_pinned_cache_falls_back_to_pageable_on_alloc_failure(
     assert cached is not None
     assert cached.device.type == "cpu" and not cached.is_pinned()
     assert torch.equal(cached, src.cpu())
+
+
+def test_registry_clear_and_busy_ids_match_cache_stats_keys() -> None:
+    class RefusingCache:
+        def __init__(self, busy: bool) -> None:
+            self.busy = busy
+            self.clear_calls = 0
+
+        def can_clear(self) -> bool:
+            return not self.busy
+
+        def clear(self) -> bool:
+            self.clear_calls += 1
+            return not self.busy
+
+        def cache_stats(self) -> dict[str, int | None]:
+            return {
+                "hits": None,
+                "misses": None,
+                "merged": None,
+                "evictions": 0,
+                "entries": 1 if self.busy else 0,
+                "bytes": None,
+            }
+
+    registry = StageCacheRegistry()
+    first = RefusingCache(busy=True)
+    second = RefusingCache(busy=True)
+    idle = RefusingCache(busy=False)
+    registry.register(first)
+    registry.register(second)
+    registry.register(idle)
+
+    stats = registry.cache_stats()
+    assert list(stats) == ["RefusingCache:1", "RefusingCache:2", "RefusingCache:3"]
+    assert registry.busy_cache_ids() == ["RefusingCache:1", "RefusingCache:2"]
+    assert (first.clear_calls, second.clear_calls, idle.clear_calls) == (0, 0, 0)
+
+    busy_ids = registry.clear()
+    assert busy_ids == ["RefusingCache:1", "RefusingCache:2"]
+    assert set(busy_ids) <= set(stats)
+    assert (first.clear_calls, second.clear_calls, idle.clear_calls) == (1, 1, 1)

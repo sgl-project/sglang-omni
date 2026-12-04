@@ -42,7 +42,6 @@ from typing import TypedDict
 import httpx
 import uvicorn
 from fastapi import APIRouter, Depends, FastAPI, HTTPException
-from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from sglang.srt.utils.common import (
     add_prometheus_middleware,
@@ -62,14 +61,8 @@ from sglang_omni.preprocessing.resource_connector import export_media_policy
 from sglang_omni.profiler.event_recorder import DEFAULT_FINALIZATION_TIMEOUT_SECONDS
 from sglang_omni.profiler.event_recorder import get_recorder as _get_event_recorder
 from sglang_omni.profiler.profiler_control import ProfilerControlClient
-from sglang_omni.proto.admin import (
-    ADMIN_CACHE_STATS,
-    ADMIN_FLUSH_CACHE,
-    AdminErrorResponse,
-    AdminResponse,
-)
 from sglang_omni.proto.messages import StreamMessage
-from sglang_omni.serve.openai_api import ServerStatus, admin_response, create_app
+from sglang_omni.serve.openai_api import ServerStatus, create_app
 from sglang_omni.serve.protocol import (
     DEFAULT_TTS_BATCH_MAX_ITEMS,
     ChatCompletionRequest,
@@ -521,26 +514,6 @@ def mount_profiler_routes(
             event_buffer_capacity=req.event_buffer_capacity,
         )
         return {"run_id": run_id, "event_dir": event_dir}
-
-    @router.post(
-        "/flush_cache",
-        response_model=AdminResponse,
-        responses={400: {"model": AdminErrorResponse}},
-    )
-    async def flush_cache() -> JSONResponse:
-        """Flush the reusable caches of every stage."""
-        client: Client = app.state.client
-        return admin_response(await client.admin(ADMIN_FLUSH_CACHE))
-
-    @router.get(
-        "/cache_stats",
-        response_model=AdminResponse,
-        responses={400: {"model": AdminErrorResponse}},
-    )
-    async def cache_stats() -> JSONResponse:
-        """Snapshot cache counters and sizes. Stages without a prefix cache report null."""
-        client: Client = app.state.client
-        return admin_response(await client.admin(ADMIN_CACHE_STATS))
 
     @router.post("/stop_profile")
     async def stop(req: StopReq):
