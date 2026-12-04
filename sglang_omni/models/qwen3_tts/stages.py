@@ -139,7 +139,7 @@ def load_qwen3_tts_tokenizer(
         raise ValueError(
             "Qwen3-TTS does not run on Torch/MPS; on Apple Silicon, serve it "
             "with the native MLX qwen3_tts_server; see Apple Silicon (Native MLX) "
-            "in docs/cookbook/qwen3_tts.md"
+            "in docs/cookbook/qwen3_tts/platforms.md"
         )
     else:
         pass
