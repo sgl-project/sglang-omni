@@ -8,7 +8,10 @@ import pytest
 
 from sglang_omni.client.client import Client
 from sglang_omni.models.haru.config import INPUT_FRAME_SAMPLES, HaruPipelineConfig
-from sglang_omni.models.haru.realtime import create_realtime_deployment
+from sglang_omni.models.haru.realtime import (
+    build_session_request,
+    create_realtime_deployment,
+)
 from sglang_omni.proto.session import SessionIdentity, TimedChunk
 from sglang_omni.serve.realtime.control import Accepted, Drained, Updated
 from sglang_omni.serve.realtime.output import (
@@ -164,3 +167,15 @@ async def test_cancelling_an_in_flight_frame_only_ends_the_current_reply() -> No
             assert [chunk.seq for chunk in coordinator.appended] == [0, 1, 2, 3]
     finally:
         await runtime.close("test_finished")
+
+
+def test_a_session_request_always_carries_its_seed() -> None:
+    pipeline_config = HaruPipelineConfig(model_path="Haru-4B")
+    drawn = [build_session_request(pipeline_config, {}).params["seed"] for _ in "ab"]
+    chosen = build_session_request(
+        pipeline_config, {"sglang": {"sampling": {"seed": 7}}}
+    ).params["seed"]
+
+    assert all(type(seed) is int and 0 <= seed < 2**63 for seed in drawn)
+    assert drawn[0] != drawn[1]
+    assert chosen == 7

@@ -2,6 +2,7 @@
 """Expose Haru frames through the shared realtime session protocol."""
 
 import asyncio
+import secrets
 from dataclasses import replace
 from functools import partial
 
@@ -42,6 +43,9 @@ from sglang_omni.serve.realtime.types import (
     Unit,
 )
 
+# The widest seed HaruSampling accepts.
+SEED_BITS = 63
+
 
 def build_session_request(
     pipeline_config: HaruPipelineConfig, session_config: SessionConfiguration
@@ -53,6 +57,11 @@ def build_session_request(
             **extension.get("sampling", {}),
         }
     )
+    if sampling.seed is None:
+        # Note (Junnan Li): Chosen before the request is broadcast, so every tensor-parallel rank draws the same noise.
+        sampling.seed = secrets.randbits(SEED_BITS)
+    else:
+        pass
     params: dict[str, object] = {
         **sampling.model_dump(),
         "instructions": session_config.get(
