@@ -1840,6 +1840,9 @@ Each rule is followed by the error it raises.
 - `--services.0.<...>` — `services is addressed by name, not by index`.
 - A flag naming a group instead of a value — `addresses a settings group, not a single value`.
 - `--mem-fraction-static` — `--mem-fraction-static requires a pipeline with at least one SGLang engine stage`.
+- A `speech_video` stage without `factory.avatar_dir` — `stage speech_video needs factory.avatar_dir, a directory prepared with python -m sglang_omni.models.musetalk.prepare`.
+- An `avatar_dir` that does not exist or has no PNG frames in `full_imgs/` — `<avatar_dir> is not a complete prepared MuseTalk avatar`.
+- An avatar whose frame height at `width` does not round to `height` — `the avatar at <avatar_dir> is <width>x<scaled height> at width <width>, not <width>x<height>`.
 - A service that exits or does not answer `/v1/models` on its port — the service errors under {ref}`Services and Launch Modes <services-and-launch-modes>`.
 - A node whose service does not answer its probe: `openai_transcription`, `openai_chat` and `openai_speech` request `<base_url>/models`, `openai_chat` then streams one token sampled with the node's settings, `realtime_transcription` requests `/v1/models` on the `http` form of its `base_url`, a forced `alignment` requests `<alignment_url>/health` and then aligns one second of silence, and an `alignment` with `heard_asr_url` requests `<heard_asr_url>/models` — `cannot reach <url>: ...` or `<url> answered <status>`, or the error of the chat token's completion, and the server stops.
 
