@@ -485,6 +485,7 @@ void TestRejectedRounds() {
           "rejected rounds must accept 0 proposals");
   Require(stats.verify_round_count == kMaxNewTokens - 1,
           "rejected rounds must run one verify round per post-anchor token");
+  // note (BenYao21): 7 rounds propose 3, then budget-clamped rounds 2, 1, 0.
   Require(stats.proposed_token_count == 24,
           "rejected rounds proposed_token_count must reflect budget clamping");
   VerifyCaches(model.decoder, draft, embeddings, committed, caches,
@@ -538,6 +539,7 @@ void TestAcceptedRounds() {
       cancel, omni_common::DraftPolicy::kFixed, caches, draft_caches);
 
   RequireTokensEqual(committed, plain, "accepted rounds");
+  // note (BenYao21): rounds commit 4, 4, then a budget-clamped 2 (1 + 1).
   Require(stats.verify_round_count == 3,
           "accepted rounds must finish in 3 verify rounds");
   Require(stats.proposed_token_count == 7,
