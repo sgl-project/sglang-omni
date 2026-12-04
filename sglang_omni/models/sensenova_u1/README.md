@@ -22,7 +22,7 @@ The external package replaces the in-tree SenseNova pipeline registration while 
 
 ## Image editing
 
-Single-device (CUDA or Ascend NPU) editing accepts one or more reference images. Editing requests run individually; multiple outputs use the native runtime's sequential expansion. This path does not enable mask editing, think mode or TP.
+Single-GPU CUDA editing accepts one or more reference images. Editing requests run individually; multiple outputs use the native runtime's sequential expansion. This path does not enable mask editing, think mode or TP.
 
 HTTP editing uses `img_cfg_scale=1.0` and the reference preprocessing described below. Custom image guidance is not exposed through this HTTP endpoint.
 
@@ -72,11 +72,7 @@ The following model-side settings are available through SenseNovaU1SamplingParam
 
 Transparent references are composited onto white. An explicit `size` determines the output dimensions. Without it, the sampling defaults remain 2048×2048. Reference preprocessing follows the historical native model's pixel budget: a minimum of 512² and a maximum of min(2048², 4096² / reference count), with dimensions aligned to 32 pixels. Editing uses the default timestep shift and CFG controls; CFG normalization and think mode are not supported on this path.
 
-Editing accepts at most 64 references and rejects an edit whose estimated prefix memory exceeds the device's free memory plus the memory PyTorch has reserved but not allocated, before encoding its references.
-
-On CUDA, the worker enables expandable segments unless `PYTORCH_CUDA_ALLOC_CONF` or `PYTORCH_ALLOC_CONF` is set. On devices that share host memory, startup sets `PYTORCH_CUDA_ALLOC_CONF` to expandable segments when that variable is unset, and it takes precedence over `PYTORCH_ALLOC_CONF`, so opt out there through `PYTORCH_CUDA_ALLOC_CONF`.
-
-On Ascend, `sgl-omni` sets `PYTORCH_NPU_ALLOC_CONF=expandable_segments:True` before starting the worker if both `PYTORCH_NPU_ALLOC_CONF` and `PYTORCH_ALLOC_CONF` are unset. To opt out, set `PYTORCH_NPU_ALLOC_CONF=expandable_segments:False` before launch.
+Editing accepts at most 64 references and rejects an edit whose estimated prefix memory exceeds the GPU's free memory plus the memory PyTorch has reserved but not allocated, before encoding its references. The SenseNova worker enables PyTorch expandable segments as it loads the model unless `PYTORCH_CUDA_ALLOC_CONF` or `PYTORCH_ALLOC_CONF` is set. On devices that share host memory, startup sets `PYTORCH_CUDA_ALLOC_CONF` to expandable segments when that variable is unset, and it takes precedence over `PYTORCH_ALLOC_CONF`, so opt out there through `PYTORCH_CUDA_ALLOC_CONF`.
 
 ## Cache-DiT
 
@@ -125,4 +121,4 @@ With dynamic batching on (`--batching-max-size` above 1), text-to-image requests
 
 The bf16 checkpoint needs 32.7 GiB because the MoT backbone carries a second expert branch for image tokens. A device whose free memory covers the checkpoint loads it alone. Otherwise the loader walks the visible devices from the launch one upwards and places the backbone on as many of them as the weights need, skipping any whose free memory cannot hold a layer, so the devices it selects rise in index but need not be adjacent; the rest stay free. It sizes that placement from the dense backbone's uniform layers and refuses to split the MoE backbone, whose layers vary. On Intel XPU with 24 GiB Arc Pro B60 cards the checkpoint needs two cards, so the launcher needs at least two visible devices with that much free. Devices that draw on host memory keep single-device loading, because their free device memory omits page cache the kernel can reclaim. Spanning works only outside an Omni stage, such as under `sglang generate`, because a stage shares its visible devices with other stages and cannot tell a free device from one a later stage owns but has not loaded into yet. On Intel XPU a stage that does not use TP is never narrowed to its own devices, and this pipeline accepts only `num_gpus=1`, so serving a checkpoint larger than one card through `sglang_omni.cli serve` is refused rather than spanned.
 
-A span gives up Cache-DiT, because its one residual buffer would be added to hidden states another device holds. A request that sets `enable_cache_dit` to true is refused in the worker rather than with the 400 the section above describes, while the server switch alone runs uncached. Intel XPU supports text-to-image generation only.
+A span gives up Cache-DiT, because its one residual buffer would be added to hidden states another device holds. A request that sets `enable_cache_dit` to true is refused in the worker rather than with the 400 the section above describes, while the server switch alone runs uncached. Editing is CUDA-only, spanned or not: it sizes its prefix budget through `torch.cuda` entry points, which fail on an Intel XPU device.
