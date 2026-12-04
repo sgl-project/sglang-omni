@@ -12012,11 +12012,6 @@ def test_qwen3_tts_vocoder_codec_state_reaches_model_info(
     ]
     assert stage_infos[0]["codec_state"]["enabled"] is True
     assert pause["data"] == {"skipped": True, "unsupported": True}
-    assert scheduler.admin("cache_stats") == {
-        "success": True,
-        "message": "ok",
-        "data": {"prefix_cache": None},
-    }
 
 
 def test_qwen3_tts_model_runner_reports_the_predictor_graphs() -> None:
@@ -12637,8 +12632,3 @@ def test_qwen3_tts_preprocessing_reference_encoders_reach_model_info(
         }
     ]
     assert pause["data"] == {"skipped": True, "unsupported": True}
-    assert scheduler.admin("cache_stats") == {
-        "success": True,
-        "message": "ok",
-        "data": {"prefix_cache": None},
-    }

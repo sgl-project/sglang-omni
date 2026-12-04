@@ -62,10 +62,6 @@ class PrefixCacheStats(TypedDict):
     cached_share: float | None
 
 
-class PrefixCacheStatsData(TypedDict):
-    prefix_cache: PrefixCacheStats | None
-
-
 @dataclass
 class AdminOperation:
     """One coordinator-to-stage administrative operation."""
