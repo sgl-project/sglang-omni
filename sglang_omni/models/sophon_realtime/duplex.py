@@ -200,7 +200,9 @@ class SophonDuplexAdapter(InteractionAdapter):
                 samples[start : start + FRAME_SAMPLES], idle=idle
             )
             if voiced:
-                end_ms = (start + FRAME_SAMPLES - samples.size) * 1000 / INPUT_SAMPLE_RATE_HZ
+                end_ms = (
+                    (start + FRAME_SAMPLES - samples.size) * 1000 / INPUT_SAMPLE_RATE_HZ
+                )
                 self.last_voice_ms = self.input_ms + end_ms
             else:
                 pass
@@ -213,7 +215,9 @@ class SophonDuplexAdapter(InteractionAdapter):
                 samples[start : start + FRAME_SAMPLES], idle=True
             )
             if self.is_last_voiced:
-                end_ms = (start + FRAME_SAMPLES - samples.size) * 1000 / INPUT_SAMPLE_RATE_HZ
+                end_ms = (
+                    (start + FRAME_SAMPLES - samples.size) * 1000 / INPUT_SAMPLE_RATE_HZ
+                )
                 self.last_voice_ms = self.input_ms + end_ms
                 self.is_voice_heard = True
                 self.heard_voice_ms += FRAME_MS
@@ -291,7 +295,9 @@ class SophonDuplexAdapter(InteractionAdapter):
             top_p=self.top_p,
         )
         if fallback:
-            logger.info(f"turn {reply.turn}: the user has been quiet for {self.options.fallback_s} s -> fallback")
+            logger.info(
+                f"turn {reply.turn}: the user has been quiet for {self.options.fallback_s} s -> fallback"
+            )
         else:
             logger.info(f"turn {reply.turn}: the model judged the user finished")
         await self.emit(ResponseStarted(self.response_id(reply)))
