@@ -43,6 +43,7 @@ from sglang_omni.proto.streams import (
     MESSAGES,
     REPLY_RETIRED,
     RESUME_OUTPUT,
+    SPEECH_ID,
     SPEECH_STARTED,
     TRANSCRIPT_FORMAT,
     TURN_DONE,
@@ -291,7 +292,7 @@ class CoordinatorSessions:
         graph: SessionGraphRuntime,
         node_name: str,
         output: OutputChunk,
-    ) -> OutputChunk:
+    ) -> OutputChunk | None:
         return output
 
     def reject_session_metadata(self, request: object) -> None:
@@ -654,8 +655,8 @@ class CoordinatorSessions:
         )
         is_automatic_final = (
             chunk.format == TRANSCRIPT_FORMAT
-            and isinstance(chunk.payload, dict)
-            and chunk.payload.get("is_final") is True
+            and chunk.payload["is_final"]
+            and SPEECH_ID in chunk.payload
         )
         should_observe = kind == "data" and (
             private_output
@@ -684,6 +685,10 @@ class CoordinatorSessions:
                     pass
             else:
                 pass
+        else:
+            pass
+        if output is None:
+            return
         else:
             pass
         if private_output:

@@ -146,12 +146,6 @@ class ComponentSession:
         await self.apply_pending()
 
     async def configure(self, chunk: TimedChunk) -> None:
-        if self.tentative_barge_in and "turn_detection" in chunk.payload:
-            raise ValueError(
-                "turn_detection cannot change while tentative barge-in is enabled"
-            )
-        else:
-            pass
         settings = (self.pending_settings or self.settings).apply(
             {k: v for k, v in chunk.payload.items() if k != "type"}
         )

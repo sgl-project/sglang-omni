@@ -8,8 +8,11 @@ import pytest
 import yaml
 
 from examples.streaming_cascade.run import run
+from sglang_omni.audio.vad import VADConfig
 from sglang_omni.models.streaming_cascade.base import control_chunk
+from sglang_omni.models.vad.session import VADHooks
 from sglang_omni.pipeline.mp_runner import MultiProcessPipelineRunner
+from sglang_omni.pipeline.sessions import SessionGraphRuntime
 from sglang_omni.proto import OmniRequest
 from sglang_omni.proto.session import SessionLimits, TimedChunk
 from sglang_omni.proto.streams import (
@@ -19,6 +22,7 @@ from sglang_omni.proto.streams import (
     INTERRUPT,
     PCM16,
     PCM_F32,
+    RESUME_OUTPUT,
     SPEECH_ERROR,
     SPEECH_STARTED,
     SPEECH_STOPPED,
@@ -29,8 +33,36 @@ from sglang_omni.proto.streams import (
     TURN_INTERRUPTED,
     TURN_QUEUED,
     TURN_STARTED,
+    YIELD_OUTPUT,
     control_type,
 )
+from sglang_omni.scheduling.session import (
+    DEFAULT_MAX_CONCURRENCY,
+    NODE_STAGE_MAX_OPEN_SESSIONS,
+    SessionScheduler,
+)
+from tests.unit_test.fixtures.session_pipeline import LoudnessDetector
+
+
+def make_loudness_vad_scheduler(
+    threshold: float = VADConfig.threshold,
+    prefix_padding_ms: int = VADConfig.prefix_padding_ms,
+    silence_duration_ms: int = VADConfig.silence_duration_ms,
+    background_margin_db: float | None = VADConfig.background_margin_db,
+    max_open_sessions: int = NODE_STAGE_MAX_OPEN_SESSIONS,
+    max_concurrency: int = DEFAULT_MAX_CONCURRENCY,
+) -> SessionScheduler:
+    config = VADConfig(
+        threshold=threshold,
+        prefix_padding_ms=prefix_padding_ms,
+        silence_duration_ms=silence_duration_ms,
+        background_margin_db=background_margin_db,
+    )
+    return SessionScheduler(
+        VADHooks(config, LoudnessDetector),
+        max_open_sessions=max_open_sessions,
+        max_concurrency=max_concurrency,
+    )
 
 
 @pytest.mark.asyncio
@@ -126,9 +158,17 @@ class Conversation:
             <= {o.input_seq for o in self.outputs if o.kind == "input_done"}
         )
 
-    async def audio(self, eos=False):
+    async def audio(self, eos: bool = False, payload: bytes | None = None) -> None:
         await self.append(
-            TimedChunk(AUDIO, self.clock, 20, 0, bytes(640), format=PCM16, eos=eos)
+            TimedChunk(
+                AUDIO,
+                self.clock,
+                20,
+                0,
+                bytes(640) if payload is None else payload,
+                format=PCM16,
+                eos=eos,
+            )
         )
         self.clock += 20
 
@@ -141,13 +181,15 @@ class Conversation:
 
 
 @asynccontextmanager
-async def conversation(config):
+async def conversation(config, *, tentative_barge_in: bool = False):
     runner = MultiProcessPipelineRunner(config)
     await runner.start()
     session = None
     try:
         identity = await runner.coordinator.open_session(
-            OmniRequest(None), limits=SessionLimits(operation_timeout_s=10)
+            OmniRequest(None),
+            limits=SessionLimits(operation_timeout_s=10),
+            tentative_barge_in=tentative_barge_in,
         )
         session = Conversation(runner.coordinator, identity)
         yield session
@@ -157,6 +199,160 @@ async def conversation(config):
         else:
             pass
         await runner.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("backends", "confirmed"),
+    [
+        pytest.param("tentative_empty", False, id="empty-final-resumes"),
+        pytest.param("tentative_confirmed", True, id="nonempty-final-cancels"),
+    ],
+    indirect=["backends"],
+)
+async def test_tentative_ingress_holds_then_resumes_or_cancels_in_dialog(
+    backends, confirmed: bool, tentative_tts_gate
+) -> None:
+    config, _, _, messages = backends
+    config = config.model_copy(
+        update={
+            "stages": [
+                (
+                    stage.model_copy(
+                        update={
+                            "factory_path": f"{__name__}.make_loudness_vad_scheduler"
+                        }
+                    )
+                    if stage.name == "vad"
+                    else stage
+                )
+                for stage in config.stages
+            ]
+        }
+    )
+    started, released = tentative_tts_gate
+    async with conversation(config, tentative_barge_in=True) as session:
+        coordinator = session.coordinator
+        graph = coordinator.graphs[session.identity.id]
+        sources = graph.graph.tentative_barge_in_sources
+        assert sources is not None
+        output_controls: list[TimedChunk] = []
+        coordinator.set_output_control_sink(session.identity, output_controls.append)
+
+        original_put_graph_inbox = coordinator.put_graph_inbox
+        held_dialog_inputs: list[tuple[SessionGraphRuntime, str, str, TimedChunk]] = []
+        hold_dialog_inputs = False
+
+        async def put_graph_inbox(
+            graph_runtime: SessionGraphRuntime,
+            target: str,
+            source: str,
+            chunk: TimedChunk,
+        ) -> None:
+            if (
+                hold_dialog_inputs
+                and graph_runtime.session_identity == session.identity
+                and target == "dialog"
+                and source
+                in {sources.speech_boundary_source, sources.transcript_source}
+            ):
+                held_dialog_inputs.append((graph_runtime, target, source, chunk))
+            else:
+                await original_put_graph_inbox(graph_runtime, target, source, chunk)
+
+        coordinator.put_graph_inbox = put_graph_inbox
+
+        async def wait_for_output_controls(count: int) -> None:
+            async def wait() -> None:
+                while len(output_controls) < count:
+                    await asyncio.sleep(0.01)
+
+            await asyncio.wait_for(wait(), 10)
+
+        await session.audio(payload=b"\x01" * 640)
+        await session.audio()
+        await session.until(
+            lambda: any(
+                control_type(output) == TURN_STARTED and output.turn == 1
+                for output in session.outputs
+            )
+        )
+        assert await asyncio.to_thread(started.wait, 10)
+
+        hold_dialog_inputs = True
+        await session.audio(payload=b"\x01" * 640)
+        await wait_for_output_controls(1)
+        assert control_type(output_controls[0]) == YIELD_OUTPUT
+        assert graph.held_turn == 1
+        assert any(
+            source == sources.speech_boundary_source
+            and control_type(chunk) == SPEECH_STARTED
+            for _, _, source, chunk in held_dialog_inputs
+        )
+
+        await session.audio()
+        await wait_for_output_controls(2)
+        if confirmed:
+            assert control_type(output_controls[1]) == INTERRUPT
+            assert 1 in graph.interrupted_output
+            assert not any(
+                control_type(output) == TURN_INTERRUPTED and output.turn == 1
+                for output in session.outputs
+            )
+        else:
+            assert control_type(output_controls[1]) == RESUME_OUTPUT
+            assert graph.held_turn is None
+
+        hold_dialog_inputs = False
+        for graph_runtime, target, source, chunk in held_dialog_inputs:
+            await original_put_graph_inbox(graph_runtime, target, source, chunk)
+        else:
+            pass
+        released.set()
+
+        if confirmed:
+            await session.until(
+                lambda: any(
+                    control_type(output) == TURN_INTERRUPTED and output.turn == 1
+                    for output in session.outputs
+                )
+            )
+            await asyncio.wait_for(
+                asyncio.gather(
+                    wait_for_graph_interrupt(graph, "llm", 1),
+                    wait_for_graph_interrupt(graph, "tts", 1),
+                ),
+                10,
+            )
+            await session.until(
+                lambda: any(
+                    control_type(output) == TURN_DONE and output.turn == 2
+                    for output in session.outputs
+                )
+            )
+            assert len(messages) == 2
+            assert messages[-1][-1] == {
+                "role": "user",
+                "content": "Earlier question Follow-up",
+            }
+        else:
+            await session.until(
+                lambda: any(
+                    control_type(output) == TURN_DONE and output.turn == 1
+                    for output in session.outputs
+                )
+            )
+            assert len(messages) == 1
+            assert not any(
+                control_type(output) == TURN_INTERRUPTED for output in session.outputs
+            )
+
+
+async def wait_for_graph_interrupt(
+    graph: SessionGraphRuntime, node_name: str, turn: int
+) -> None:
+    while turn not in graph.interrupted_turns.get(node_name, set()):
+        await asyncio.sleep(0.01)
 
 
 @pytest.mark.asyncio
