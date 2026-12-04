@@ -5274,29 +5274,21 @@ class OmniScheduler(Generic[RequestDataT]):
     def resolve_and_process(
         self, batch, sched_output, pending_step, *, is_device_ready: bool = False
     ) -> None:
-        """Resolve a launched step and feed it to process_batch_result, after
-        dropping requests that already finished in an earlier step.
+        """Resolve a launched step and process it with the requests it was launched with.
 
-        Lookahead overrun: a request that finishes at step S is still present in
-        step S+1's (already-launched) batch — its S+1 output is discarded by the
-        collect's ``_cg_was_done`` skip, but upstream process_batch_result would
-        re-free its KV. So drop reqs that were ALREADY finished in an earlier
-        step (and their next_token_ids rows) from this lagged batch.
-
-        Crucially, snapshot finished-state BEFORE the resolve: a req that
-        finishes *during* this step's collect (e.g. an EOC finish, which
-        _mark_sampler_finished sets) must be KEPT so process_batch_result emits
-        it — only reqs finished in a *prior* step are the overrun to drop.
+        A request that finished or was retracted one step earlier is still in this
+        lagged batch and emits nothing; one that finishes during this step's collect emits.
         """
         if self.session_bridge is not None and not is_device_ready:
             self.wait_async_device(batch, pending_step)
         else:
             pass
-        # A request retracted at step S is still in step S+1's lagged batch;
-        # drop it like a prior-step finish so its KV is not re-freed.
-        pre_finished = [r.finished() or r.is_retracted for r in batch.reqs]
-        # rids finished/retracted in a prior step (overrun): suppress their emit
-        skip_rids = {batch.reqs[i].rid for i, was in enumerate(pre_finished) if was}
+        # note (ratish): read before the resolve, which can finish a request of this step.
+        skip_rids = {
+            request.rid
+            for request in batch.reqs
+            if request.finished() or request.is_retracted
+        }
         result = self.run_batch_resolve(
             batch, sched_output, pending_step, skip_rids=skip_rids
         )
@@ -5306,35 +5298,7 @@ class OmniScheduler(Generic[RequestDataT]):
             self.emit_prefill_end_for_batch(batch)
         else:
             pass
-        keep = [i for i, was_finished in enumerate(pre_finished) if not was_finished]
-        if len(keep) < len(batch.reqs):
-            if result.next_token_ids is not None and keep:
-                idx = torch.tensor(keep, device=result.next_token_ids.device)
-                result.next_token_ids = result.next_token_ids[idx]
-            else:
-                pass
-            # Drop overrun reqs from the batch. NOT filter_batch(): batch is a
-            # ScheduleBatch.copy() which omits seq_lens (it carries only the
-            # fields process_batch_result needs). process_batch_result_decode
-            # zips batch.reqs with next_token_ids and uses Req attributes (not
-            # positional batch tensors), so trimming reqs in lockstep suffices.
-            overrun_requests = [
-                request
-                for request, was_finished in zip(batch.reqs, pre_finished)
-                if was_finished
-            ]
-            batch.reqs = [batch.reqs[i] for i in keep]
-            # note (ratish): the step's launch record follows the trim, and the trimmed requests
-            # drop their in-flight step here.
-            for request in overrun_requests:
-                request.inflight_steps -= 1
-            batch.launched_reqs = tuple(batch.reqs)
-        else:
-            pass
-        if batch.reqs:
-            self.process_batch_result(batch, result)
-        else:
-            pass
+        self.process_batch_result(batch, result)
 
     def process_owned_async(self, pending_decode: PendingDecode) -> None:
         try:
@@ -5393,8 +5357,7 @@ class OmniScheduler(Generic[RequestDataT]):
         """Drop reqs finished OR retracted by the just-completed drain from the
         stale fast-path batch, so run_batch does not forward/finalize them again
         (double-free of already-freed KV). Returns the filtered batch, or None if
-        it empties. Mirrors the finished/is_retracted pre-drop in
-        _resolve_and_process; the fast path previously dropped only finished.
+        it empties.
 
         The dropped rows' step slots need no compensating free: the batch's
         prepare already advanced req.kv.kv_committed_len over them, and the

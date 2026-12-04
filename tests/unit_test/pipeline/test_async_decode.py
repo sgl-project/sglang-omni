@@ -245,45 +245,55 @@ def test_query_miss_falls_back_to_synchronize():
     assert (r.async_query_hit, r.async_query_miss) == (0, 1)
 
 
-@pytest.mark.parametrize("finished_before", [(False, True), (True, True)])
-def test_a_trimmed_lagged_step_keeps_its_launch_record_and_in_flight_counts(
-    finished_before: tuple[bool, bool],
+@pytest.mark.parametrize(
+    "states_before",
+    [("running", "finished"), ("finished", "finished"), ("running", "retracted")],
+)
+def test_a_lagged_step_is_processed_with_the_requests_it_was_launched_with(
+    states_before: tuple[str, str],
 ) -> None:
-    """A lagged step trimmed of finished requests keeps a stale launch record, and one trimmed to nothing leaves its requests in flight."""
+    """A lagged step processed without a request that left one step earlier fails the step check, one with no request left is never processed, and a request that left emits nothing."""
     scheduler = object.__new__(OmniScheduler)
     scheduler.session_bridge = None
     scheduler.async_prefill = False
-    processed: list[ScheduleBatch] = []
-    scheduler.process_batch_result = lambda batch, result: processed.append(batch)
-    scheduler.run_batch_resolve = (
-        lambda batch, sched_output, pending_step, *, skip_rids: types.SimpleNamespace(
-            next_token_ids=torch.tensor([7, 8])
-        )
+    processed: list[tuple[ScheduleBatch, list[int]]] = []
+    scheduler.process_batch_result = lambda batch, result: processed.append(
+        (batch, result.next_token_ids.tolist())
     )
+    skipped: list[set[str]] = []
+
+    def resolve(batch, sched_output, pending_step, *, skip_rids):
+        skipped.append(skip_rids)
+        return types.SimpleNamespace(next_token_ids=torch.tensor([7, 8]))
+
+    scheduler.run_batch_resolve = resolve
     requests = [
         types.SimpleNamespace(
             rid=f"request-{index}",
-            finished=lambda done=done: done,
-            is_retracted=False,
+            finished=lambda state=state: state == "finished",
+            is_retracted=state == "retracted",
             inflight_steps=0,
         )
-        for index, done in enumerate(finished_before)
+        for index, state in enumerate(states_before)
     ]
     running = ScheduleBatch(reqs=list(requests))
     running.add_inflight_step()
 
     scheduler.resolve_and_process(running.copy(), "sched_output", "pending_step")
 
-    for batch in processed:
-        SchedulerInvariantChecker._check_batch_consistency(  # noqa: leading-underscore  # upstream name
-            types.SimpleNamespace(reporter=FailureReporter()), batch
-        )
-        batch.drop_inflight_step()
-    unfinished = [
-        request for request, done in zip(requests, finished_before) if not done
+    ((batch, token_ids),) = processed
+    SchedulerInvariantChecker._check_batch_consistency(  # noqa: leading-underscore  # upstream name
+        types.SimpleNamespace(reporter=FailureReporter()), batch
+    )
+    assert batch.reqs == requests
+    assert token_ids == [7, 8]
+    assert skipped == [
+        {
+            request.rid
+            for request, state in zip(requests, states_before)
+            if state != "running"
+        }
     ]
-    assert [batch.reqs for batch in processed] == ([unfinished] if unfinished else [])
-    assert [request.inflight_steps for request in requests] == [0, 0]
 
 
 def test_resolve_recomputes_finished_overrun_skip_rids():

@@ -1637,38 +1637,6 @@ def test_omni_scheduler_custom_runner_stamps_upstream_launch_metadata() -> None:
     assert async_batch.reqs[0].inflight_steps == 1
 
 
-def test_omni_scheduler_resolve_drops_retracted_req() -> None:
-    """A request retracted (KV freed, back to waiting) while its lagged async
-    step was in flight must be dropped from the resolve batch — skip_rids plus
-    excluded from process_batch_result and next_token_ids — so upstream never
-    re-frees its already-freed KV (the double-free assertion). Shared crash-fix
-    for the async resolve path used by Higgs and MOSS-TTS-Local.
-    """
-    captured: dict = {}
-
-    def fake_resolve(batch, sched_output, pending_step, skip_rids=None):
-        captured["skip_rids"] = skip_rids
-        return SimpleNamespace(next_token_ids=torch.tensor([10, 20], dtype=torch.long))
-
-    def fake_process(batch, result):
-        captured["reqs"] = [r.rid for r in batch.reqs]
-        captured["ntids"] = result.next_token_ids.tolist()
-
-    scheduler = object.__new__(OmniScheduler)
-    scheduler.run_batch_resolve = fake_resolve
-    scheduler.process_batch_result = fake_process
-
-    keep = SimpleNamespace(rid="keep", finished=lambda: False, is_retracted=False)
-    retr = SimpleNamespace(rid="retr", finished=lambda: False, is_retracted=True)
-    batch = SimpleNamespace(reqs=[keep, retr])
-
-    scheduler.resolve_and_process(batch, object(), object())
-
-    assert captured["skip_rids"] == {"retr"}
-    assert captured["reqs"] == ["keep"]
-    assert captured["ntids"] == [10]  # retracted row trimmed from next_token_ids
-
-
 def test_omni_scheduler_fast_path_drops_retracted_req() -> None:
     """The synchronous fast path runs after _resolve_pending_async, whose drain can
     retract a req still present in the stale batch. The fast path must drop finished
@@ -1752,8 +1720,8 @@ def test_immediate_finish_keeps_async_snapshot_aligned_until_resolve() -> None:
     scheduler.resolve_and_process(snapshot, object(), object())
 
     assert captured["skip_rids"] == {"req-0"}
-    assert captured["reqs"] == [reqs[1]]
-    assert captured["tokens"] == [20]
+    assert captured["reqs"] == reqs
+    assert captured["tokens"] == [10, 20]
 
 
 def test_omni_scheduler_abort_propagates_immediate_kv_cleanup_failure(

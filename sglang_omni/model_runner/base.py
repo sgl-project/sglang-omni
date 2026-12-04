@@ -603,7 +603,7 @@ class ModelRunner(Generic[RequestDataInput]):
             pending.event.synchronize()
             self.async_query_miss += 1
         # Skip reqs finished or retracted in a prior (lagged) step so _finalize
-        # neither re-emits nor re-frees their KV (mirrors _resolve_and_process).
+        # neither re-emits nor re-frees their KV.
         skip_rids = {
             req.request_id
             for req in pending.scheduler_output.requests
