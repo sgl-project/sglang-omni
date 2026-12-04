@@ -87,7 +87,7 @@ sgl-omni serve --model-path adventists-ai/Sophon-Realtime-4B-Flash-Preview --ena
   --vocoder.gpu_memory_fraction 0.06 --duplex.language en
 ```
 
-- While the assistant is idle, the model hears the last 2 s of the user's side at every unit and answers whether to take the turn now. The evidence accumulates over units (`evidence_decay` 0.5, `evidence_bound` 1.0), and the reply starts once it reaches the bound.
+- While the assistant is idle, the model hears the last 2 s of the user's side at every unit and answers whether to take the turn now. The evidence accumulates over units (`evidence_decay` 0.5, `evidence_bound` 1.5), and the reply starts once it reaches the bound. A lower bound answers sooner but talks into more of the user's pauses.
 - The model is asked only within `listen_s` (3 s) of the user's voice, so silence and noise alone never make it speak. After an utterance of at least 0.3 s, `fallback_s` (2 s) of silence makes it answer even if it has not judged the turn finished; 0 turns the fallback off.
 - While a reply plays, the model judges, on the user's side since the reply started, whether to keep talking or stop and listen (`barge_in: model`, `stop_decay` 0.5, `stop_bound` 1.2), and only when that side had voice in the last second. `barge_in: energy` stops at the onset of the user's voice instead. Speech within 2 s of a reply's start merges the two utterances.
 - Each reply hears the conversation as in the Session cascade above, bounded to 15 s of the user's latest audio and 60 s of history so that a prompt fits the thinker's context.
@@ -95,4 +95,4 @@ sgl-omni serve --model-path adventists-ai/Sophon-Realtime-4B-Flash-Preview --ena
 
 Options are `--duplex.<field>` on the command line (`language`, `voice`, `system_prompt`, `evidence_bound`, `listen_s`, `fallback_s`, `barge_in`, `max_sessions`, …); a Session's `instructions` replace the system prompt, and `session.sglang.voice` and `session.sglang.sampling` set the voice and the reply sampling.
 
-Each session asks the thinker at every unit while the user talks, so a GPU holds fewer native sessions than cascade ones. `max_sessions` defaults to 3: on an H100 shared with another job, eight sessions fell behind real time and three kept up. A connection beyond it gets HTTP 503 and can retry.
+Each session asks the thinker at every unit while the user talks, so a GPU holds fewer native sessions than cascade ones. `max_sessions` defaults to 8: on an H100 of its own, twelve sessions kept up with real time (each unit judged at most 0.43 s late), while a GPU shared with another job falls behind sooner. A connection beyond it gets HTTP 503 and can retry.
