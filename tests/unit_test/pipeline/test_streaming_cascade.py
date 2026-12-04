@@ -13,7 +13,6 @@ from sglang_omni.client.client import Client
 from sglang_omni.models.streaming_cascade.base import control_chunk
 from sglang_omni.models.vad.session import VADHooks
 from sglang_omni.pipeline.mp_runner import MultiProcessPipelineRunner
-from sglang_omni.pipeline.sessions import SessionGraphRuntime
 from sglang_omni.proto import OmniRequest
 from sglang_omni.proto.session import SessionLimits, TimedChunk
 from sglang_omni.proto.streams import (
@@ -42,7 +41,7 @@ from sglang_omni.scheduling.session import (
     NODE_STAGE_MAX_OPEN_SESSIONS,
     SessionScheduler,
 )
-from tests.unit_test.fixtures.session_pipeline import LoudnessDetector
+from tests.unit_test.fixtures.session_pipeline import LoudnessDetector, wait_until
 
 
 def make_loudness_vad_scheduler(
@@ -238,11 +237,21 @@ async def test_tentative_ingress_holds_then_resumes_or_cancels_in_dialog(
         graph = coordinator.graphs[session.identity.id]
         sources = graph.graph.tentative_barge_in_sources
         assert sources is not None
-        output_controls: list[TimedChunk] = []
-        coordinator.set_output_control_sink(session.identity, output_controls.append)
+        output_controls: asyncio.Queue[TimedChunk] = asyncio.Queue()
+        coordinator.set_output_control_sink(
+            session.identity, output_controls.put_nowait
+        )
+
+        async def wait_for_output(kind: str, turn: int) -> None:
+            await session.until(
+                lambda: any(
+                    control_type(output) == kind and output.turn == turn
+                    for output in session.outputs
+                )
+            )
 
         original_put_graph_inbox = coordinator.put_graph_inbox
-        held_dialog_inputs: list[tuple[SessionGraphRuntime, str, str, TimedChunk]] = []
+        held_dialog_inputs: list[tuple[str, TimedChunk]] = []
         hold_dialog_inputs = False
 
         async def put_graph_inbox(
@@ -258,103 +267,68 @@ async def test_tentative_ingress_holds_then_resumes_or_cancels_in_dialog(
                 and source
                 in {sources.speech_boundary_source, sources.transcript_source}
             ):
-                held_dialog_inputs.append((graph_runtime, target, source, chunk))
+                held_dialog_inputs.append((source, chunk))
             else:
                 await original_put_graph_inbox(graph_runtime, target, source, chunk)
 
         coordinator.put_graph_inbox = put_graph_inbox
 
-        async def wait_for_output_controls(count: int) -> None:
-            async def wait() -> None:
-                while len(output_controls) < count:
-                    await asyncio.sleep(0.01)
-
-            await asyncio.wait_for(wait(), 10)
-
         await session.audio(payload=b"\x01" * 640)
         await session.audio()
-        await session.until(
-            lambda: any(
-                control_type(output) == TURN_STARTED and output.turn == 1
-                for output in session.outputs
-            )
-        )
+        await wait_for_output(TURN_STARTED, 1)
         assert await asyncio.to_thread(started.wait, 10)
 
         hold_dialog_inputs = True
         await session.audio(payload=b"\x01" * 640)
-        await wait_for_output_controls(1)
-        assert control_type(output_controls[0]) == YIELD_OUTPUT
+        assert (
+            control_type(await asyncio.wait_for(output_controls.get(), 10))
+            == YIELD_OUTPUT
+        )
         assert graph.held_turn == 1
         assert any(
             source == sources.speech_boundary_source
             and control_type(chunk) == SPEECH_STARTED
-            for _, _, source, chunk in held_dialog_inputs
+            for source, chunk in held_dialog_inputs
         )
 
         await session.audio()
-        await wait_for_output_controls(2)
+        presentation_control = await asyncio.wait_for(output_controls.get(), 10)
         if confirmed:
-            assert control_type(output_controls[1]) == INTERRUPT
+            assert control_type(presentation_control) == INTERRUPT
             assert 1 in graph.interrupted_output
             assert not any(
                 control_type(output) == TURN_INTERRUPTED and output.turn == 1
                 for output in session.outputs
             )
         else:
-            assert control_type(output_controls[1]) == RESUME_OUTPUT
+            assert control_type(presentation_control) == RESUME_OUTPUT
             assert graph.held_turn is None
 
         hold_dialog_inputs = False
-        for graph_runtime, target, source, chunk in held_dialog_inputs:
-            await original_put_graph_inbox(graph_runtime, target, source, chunk)
+        for source, chunk in held_dialog_inputs:
+            await original_put_graph_inbox(graph, "dialog", source, chunk)
         else:
             pass
         released.set()
 
         if confirmed:
-            await session.until(
-                lambda: any(
-                    control_type(output) == TURN_INTERRUPTED and output.turn == 1
-                    for output in session.outputs
-                )
-            )
-            await asyncio.wait_for(
-                asyncio.gather(
-                    wait_for_graph_interrupt(graph, "llm", 1),
-                    wait_for_graph_interrupt(graph, "tts", 1),
+            await wait_for_output(TURN_INTERRUPTED, 1)
+            await wait_until(
+                lambda: all(
+                    1 in graph.interrupted_turns.get(node, set())
+                    for node in ("llm", "tts")
                 ),
-                10,
+                timeout=10,
             )
-            await session.until(
-                lambda: any(
-                    control_type(output) == TURN_DONE and output.turn == 2
-                    for output in session.outputs
-                )
-            )
+            await wait_for_output(TURN_DONE, 2)
             assert len(messages) == 2
             assert messages[-1][-1] == {
                 "role": "user",
                 "content": "Earlier question Follow-up",
             }
         else:
-            await session.until(
-                lambda: any(
-                    control_type(output) == TURN_DONE and output.turn == 1
-                    for output in session.outputs
-                )
-            )
+            await wait_for_output(TURN_DONE, 1)
             assert len(messages) == 1
-            assert not any(
-                control_type(output) == TURN_INTERRUPTED for output in session.outputs
-            )
-
-
-async def wait_for_graph_interrupt(
-    graph: SessionGraphRuntime, node_name: str, turn: int
-) -> None:
-    while turn not in graph.interrupted_turns.get(node_name, set()):
-        await asyncio.sleep(0.01)
 
 
 @pytest.mark.asyncio

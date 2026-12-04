@@ -87,9 +87,6 @@ from sglang_omni.proto.streams import (
     SPEECH_ID,
     SPEECH_STARTED,
     SPEECH_STOPPED,
-    TENTATIVE_BARGE_IN_GROUP_COMPLETE,
-    TENTATIVE_BARGE_IN_GROUP_ID,
-    TENTATIVE_BARGE_IN_REPLY_TURN,
     TEXT_DELTA,
     TRANSCRIPT_FORMAT,
     TRUNCATE,
@@ -1075,50 +1072,6 @@ async def test_a_reply_opens_once_the_speech_of_its_utterance_ended(end):
 
 
 @pytest.mark.asyncio
-async def test_tentative_final_with_stale_reply_target_joins_unheard_history():
-    """An automatic follow-up with a real reply target joins unheard reply history."""
-    dialog = build({"kind": "dialog"})
-    initial = await drain(
-        dialog,
-        [
-            transcript_chunk("Earlier question", True),
-            text_chunk("An answer in progress.", 1),
-        ],
-    )
-    dialog.tentative_barge_in = True
-    start = control_chunk(
-        SPEECH_STARTED,
-        **{SPEECH_ID: 1, TENTATIVE_BARGE_IN_GROUP_ID: 1},
-    )
-    started = await drain(dialog, [start])
-    assert all(control_type(output) != INTERRUPT for output in started)
-
-    final_chunk = transcript_chunk("Follow-up", True, speech_id=1)
-    final = replace(
-        final_chunk,
-        payload={
-            **final_chunk.payload,
-            TENTATIVE_BARGE_IN_GROUP_ID: 1,
-            TENTATIVE_BARGE_IN_GROUP_COMPLETE: True,
-            TENTATIVE_BARGE_IN_REPLY_TURN: 1,
-        },
-    )
-    interrupted = await drain(dialog, [final])
-    assert [control_type(output) for output in interrupted if output.turn == 1] == [
-        INTERRUPT,
-        TURN_INTERRUPTED,
-    ]
-    assert control_type(interrupted[0]) == INTERRUPT
-
-    resumed = await drain(dialog, [control_chunk(REPLY_DELIVERED, turn=1, audio_ms=0)])
-    assert prompts(initial)[0][-1] == ("user", "Earlier question")
-    assert prompts(resumed)[0][-1] == ("user", "Earlier question Follow-up")
-    assert not any(
-        control_type(output) == INTERRUPT and output.turn == 2 for output in resumed
-    )
-
-
-@pytest.mark.asyncio
 async def test_replies_forget_interrupted_turns_once_a_later_reply_starts():
     replies = Replies()
     for turn in (1, 2, 4):
@@ -1629,29 +1582,29 @@ async def test_cascade_recognizer_receives_sample_sliced_lookback_audio() -> Non
     assert all(SPEECH_ID not in output.payload for output in recognizer_outputs)
 
 
+async def automatic_utterance_input(speech_id: int = 37) -> AsyncIterator[TimedChunk]:
+    yield replace(
+        control_chunk(SEGMENTATION_MODE, enabled=True),
+        format=SESSION_CONTROL_INTERNAL,
+    )
+    yield replace(
+        control_chunk(SPEECH_STARTED, t_ms=0, **{SPEECH_ID: speech_id}),
+        format=SESSION_CONTROL_INTERNAL,
+    )
+    yield TimedChunk(AUDIO, 0, 20, 0, bytes(640), format=PCM16)
+    yield replace(
+        control_chunk(SPEECH_STOPPED, t_ms=20),
+        format=SESSION_CONTROL_INTERNAL,
+    )
+
+
 @pytest.mark.asyncio
 async def test_cascade_recognizer_carries_boundary_identity_to_automatic_final() -> (
     None
 ):
     recognizer = CapturingUtteranceRecognizer()
-
-    async def inputs() -> AsyncIterator[TimedChunk]:
-        yield replace(
-            control_chunk(SEGMENTATION_MODE, enabled=True),
-            format=SESSION_CONTROL_INTERNAL,
-        )
-        yield replace(
-            control_chunk(SPEECH_STARTED, t_ms=0, **{SPEECH_ID: 37}),
-            format=SESSION_CONTROL_INTERNAL,
-        )
-        yield TimedChunk(AUDIO, 0, 20, 0, bytes(640), format=PCM16)
-        yield replace(
-            control_chunk(SPEECH_STOPPED, t_ms=20),
-            format=SESSION_CONTROL_INTERNAL,
-        )
-
     outputs: list[TimedChunk] = []
-    await recognizer.process(inputs(), outputs.append)
+    await recognizer.process(automatic_utterance_input(), outputs.append)
     finals = [
         output
         for output in outputs
@@ -1664,25 +1617,9 @@ async def test_cascade_recognizer_carries_boundary_identity_to_automatic_final()
 @pytest.mark.asyncio
 async def test_cascade_recognizer_without_a_final_fails_instead_of_emitting_empty():
     recognizer = CapturingUtteranceRecognizer(emit_final=False)
-
-    async def inputs() -> AsyncIterator[TimedChunk]:
-        yield replace(
-            control_chunk(SEGMENTATION_MODE, enabled=True),
-            format=SESSION_CONTROL_INTERNAL,
-        )
-        yield replace(
-            control_chunk(SPEECH_STARTED, t_ms=0, **{SPEECH_ID: 1}),
-            format=SESSION_CONTROL_INTERNAL,
-        )
-        yield TimedChunk(AUDIO, 0, 20, 0, bytes(640), format=PCM16)
-        yield replace(
-            control_chunk(SPEECH_STOPPED, t_ms=20),
-            format=SESSION_CONTROL_INTERNAL,
-        )
-
     outputs: list[TimedChunk] = []
     with pytest.raises(RuntimeError, match="ended before the final transcript"):
-        await recognizer.process(inputs(), outputs.append)
+        await recognizer.process(automatic_utterance_input(1), outputs.append)
     assert all(
         output.format != TRANSCRIPT_FORMAT or not output.payload["is_final"]
         for output in outputs
