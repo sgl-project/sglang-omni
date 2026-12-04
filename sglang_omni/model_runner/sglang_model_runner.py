@@ -51,6 +51,7 @@ from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
 from torch import nn
 
 from sglang_omni.model_runner.prefill_inputs import get_omni_prefill_inputs
+from sglang_omni.platforms import current_platform
 from sglang_omni.utils.gpu_memory import (
     calculate_stage_budget_available_bytes,
     calculate_stage_load_delta_bytes,
@@ -58,6 +59,15 @@ from sglang_omni.utils.gpu_memory import (
     get_gpu_device_info,
     get_process_gpu_memory_bytes,
 )
+
+if current_platform.is_cuda():
+    from flashinfer import cake_sampling as flashinfer_cake_sampling
+    from flashinfer import sampling as flashinfer_sampling
+    from flashinfer.utils import (
+        get_default_generators as flashinfer_get_default_generators,
+    )
+else:
+    pass
 
 logger = logging.getLogger(__name__)
 _PREFILL_RUNNER_DISPATCH_LOCK = Lock()
@@ -191,6 +201,32 @@ def register_flashinfer_seeded_sampler() -> None:
 def register_pytorch_seeded_sampler() -> None:
     """Make the PyTorch backend build PyTorchSeededSampler, once per process."""
     register_sampler_backend("pytorch", PyTorchSeededSampler)
+
+
+def reserve_flashinfer_rng_range(
+    increment: int,
+    generator: torch.Generator | None = None,
+    device: torch.device | None = None,
+) -> tuple[int, int]:
+    """Reserve a four-aligned RNG range and return its seed and starting offset."""
+    if generator is None:
+        generator = flashinfer_get_default_generators(device)
+    else:
+        pass
+    seed, offset = map(int, generator.get_state().view(torch.int64))
+    next_offset = offset + (increment + 3) // 4 * 4
+    generator.set_state(
+        torch.tensor([seed, next_offset], dtype=torch.int64).view(torch.uint8)
+    )
+    return seed, offset
+
+
+@functools.cache
+def install_flashinfer_rng_range_reservation() -> None:
+    """Make FlashInfer's samplers draw from the range they reserve, once per process."""
+    # note (wilsonzheng0327): flashinfer 0.7.2 hands its kernel the offset it leaves the generator at, so the next PyTorch draw (a draft verify's acceptance uniforms) repeats the sampler's uniforms.
+    flashinfer_sampling.get_seed_and_offset = reserve_flashinfer_rng_range
+    flashinfer_cake_sampling.get_seed_and_offset = reserve_flashinfer_rng_range
 
 
 def filter_weights_by_prefix(
@@ -582,6 +618,10 @@ class SGLModelRunner(ModelRunner):
         self.register_omni_model()
         register_flashinfer_seeded_sampler()
         register_pytorch_seeded_sampler()
+        if current_platform.is_cuda():
+            install_flashinfer_rng_range_reservation()
+        else:
+            pass
 
         super().__init__(
             model_config=model_config,
@@ -783,8 +823,6 @@ class SGLModelRunner(ModelRunner):
 
         get_flags().capture.enable_torch_compile = get_exec().graph.enable_torch_compile
         install_prefill_runner_dispatch()
-
-        from sglang_omni.platforms import current_platform
 
         with contextlib.ExitStack() as pins:
             if current_platform.is_xpu():
