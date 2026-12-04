@@ -471,6 +471,161 @@ async def test_trace_tracks_raw_pcm_alignment_and_emission_for_each_prefetched_s
         )
 
 
+class PrefixPCMStream(httpx.AsyncByteStream):
+    def __init__(self) -> None:
+        self.allow_tail = asyncio.Event()
+        self.waiting_tail = asyncio.Event()
+        self.closed = asyncio.Event()
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        yield np.full(11520, 1000, dtype="<i2").tobytes()
+        yield np.full(5760, 2000, dtype="<i2").tobytes()
+        self.waiting_tail.set()
+        await self.allow_tail.wait()
+        yield np.full(1920, 3000, dtype="<i2").tobytes()
+
+    async def aclose(self) -> None:
+        self.closed.set()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scenario", ["committed", "fallback", "cancel"])
+async def test_incremental_alignment_only_releases_committed_pcm(
+    scenario: str,
+) -> None:
+    stream = PrefixPCMStream()
+    second_probe = asyncio.Event()
+    early_pcm = asyncio.Event()
+    requested_text: list[str] = []
+    outputs: list[TimedChunk] = []
+
+    def speech(request: httpx.Request) -> httpx.Response:
+        requested_text.append(json.loads(request.content)["input"])
+        return httpx.Response(
+            200, headers={"X-Sample-Rate": str(SPEECH_SAMPLE_RATE_HZ)}, stream=stream
+        )
+
+    def align(request: httpx.Request) -> httpx.Response:
+        request_json = json.loads(request.content)
+        assert request_json["text"] == "甲乙丙。"
+        duration_samples = len(base64.b64decode(request_json["audio"])) // 2
+        is_final = duration_samples == 19200
+        if duration_samples == 17280:
+            second_probe.set()
+        else:
+            pass
+        if scenario == "fallback" and not is_final:
+            return httpx.Response(503)
+        else:
+            pass
+        return httpx.Response(
+            200,
+            json={
+                "boundaries": [
+                    {
+                        "text_start_chars": index,
+                        "text_end_chars": index + 1,
+                        "audio_start_samples": start_samples,
+                        "audio_end_samples": end_samples,
+                    }
+                    for index, (start_samples, end_samples) in enumerate(
+                        (
+                            (0, 960 if is_final else 1920),
+                            (1920, 7600),
+                            (7600, duration_samples),
+                        )
+                    )
+                ]
+            },
+        )
+
+    def emit(chunk: TimedChunk) -> None:
+        outputs.append(chunk)
+        if chunk.format == PCM_F32:
+            early_pcm.set()
+        else:
+            pass
+
+    async def deltas() -> AsyncIterator[TimedChunk]:
+        yield text_chunk("甲乙丙。", 1)
+
+    synthesizer = OpenAISpeechSynthesizer(
+        OpenAISpeechSynthesizerConfig(
+            base_url="http://speech.test/v1",
+            model="test-tts",
+            timing_alignment_url="http://alignment.test",
+            whole_sentences=True,
+            timing_incremental_alignment=True,
+        )
+    )
+    await synthesizer.client.aclose()
+    await synthesizer.alignment_client.aclose()
+    synthesizer.client = httpx.AsyncClient(transport=httpx.MockTransport(speech))
+    synthesizer.alignment_client = httpx.AsyncClient(
+        transport=httpx.MockTransport(align)
+    )
+    reply = asyncio.create_task(synthesizer.speak_reply(deltas(), 1, emit))
+    try:
+        await asyncio.wait_for(stream.waiting_tail.wait(), timeout=1)
+        await asyncio.wait_for(second_probe.wait(), timeout=1)
+        if scenario == "fallback":
+            assert not early_pcm.is_set()
+        else:
+            await asyncio.wait_for(early_pcm.wait(), timeout=1)
+            assert [control_type(chunk) or chunk.format for chunk in outputs] == [
+                REPLY_SENTENCE,
+                REPLY_WORD_TIMING,
+                PCM_F32,
+            ]
+            assert outputs[-2].payload["audio_ms"] == 80
+            assert outputs[-1].duration_ms == 80
+        if scenario == "cancel":
+            reply.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(reply, timeout=1)
+            assert stream.closed.is_set()
+            assert not stream.allow_tail.is_set()
+            assert len(outputs) == 3
+            return
+        else:
+            stream.allow_tail.set()
+        await asyncio.wait_for(reply, timeout=1)
+        assert requested_text == ["甲乙丙。"]
+        timings = [
+            (chunk.payload["text_end"], chunk.payload["audio_ms"])
+            for chunk in outputs
+            if control_type(chunk) == REPLY_WORD_TIMING
+        ]
+        assert timings == [
+            (1, 40 if scenario == "fallback" else 80),
+            (2, 7600 / 24),
+            (3, 800),
+        ]
+        sent_audio_ms = 0.0
+        for chunk in outputs:
+            if control_type(chunk) == REPLY_WORD_TIMING:
+                assert chunk.payload["audio_start_ms"] >= sent_audio_ms
+            elif chunk.format == PCM_F32:
+                sent_audio_ms += chunk.duration_ms
+            else:
+                pass
+        assert sent_audio_ms == 800
+        pcm = np.concatenate(
+            [
+                np.frombuffer(chunk.payload, dtype="<f4")
+                for chunk in outputs
+                if chunk.format == PCM_F32
+            ]
+        )
+        np.testing.assert_array_equal(
+            pcm * 32768, np.repeat([1000, 2000, 3000], [11520, 5760, 1920])
+        )
+    finally:
+        reply.cancel()
+        await asyncio.gather(reply, return_exceptions=True)
+        await synthesizer.close()
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("aligning", [False, True], ids=["streaming", "aligning"])
 async def test_cancel_closes_timed_prefetch_while_streaming_or_aligning(aligning: bool):

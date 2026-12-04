@@ -5,13 +5,13 @@ import asyncio
 import logging
 import re
 from collections.abc import AsyncGenerator, AsyncIterator, Callable
-from contextlib import aclosing, nullcontext
+from contextlib import aclosing
 from dataclasses import dataclass
-from typing import Literal
+from typing import Literal, Protocol
 
 import httpx
 import numpy as np
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from sglang_omni.models.streaming_cascade.alignment import (
     AlignmentBoundary,
@@ -38,6 +38,10 @@ from sglang_omni.models.streaming_cascade.base import (
     sentences,
     text_chunk,
     with_language,
+)
+from sglang_omni.models.streaming_cascade.incremental_alignment import (
+    AlignedPCM,
+    incremental_alignment,
 )
 from sglang_omni.models.streaming_cascade.numerals import spoken_text
 from sglang_omni.proto.session import TimedChunk
@@ -185,6 +189,7 @@ class OpenAISpeechSynthesizerConfig(ComponentConfig):
     stray </screen>. prefetch_next prepares one upcoming span after
     the current span starts producing PCM.
     With timing_alignment_url, publish word intervals for each completed span before its PCM.
+    timing_incremental_alignment uses repeated prefix alignments to emit committed words before audio EOF.
     """
 
     kind: Literal["openai_speech"] = "openai_speech"
@@ -206,11 +211,23 @@ class OpenAISpeechSynthesizerConfig(ComponentConfig):
     prefetch_next: bool = False
     timing_alignment_url: str = Field(default="", pattern=r"^(https?://[^/]+.*)?$")
     timing_alignment_timeout_s: float = Field(default=2, gt=0)
+    timing_incremental_alignment: bool = False
     timing_startup_reserve_ms: int = Field(default=0, ge=0)
     drop_quiet_start: bool = False
     sentence_pause_ms: float = Field(default=0, ge=0)
     skip_screen_blocks: bool = False
     api_key_env: str = "OPENAI_API_KEY"
+
+    @model_validator(mode="after")
+    def check_incremental_alignment(self) -> "OpenAISpeechSynthesizerConfig":
+        if self.timing_incremental_alignment and not (
+            self.whole_sentences and self.timing_alignment_url
+        ):
+            raise ValueError(
+                "incremental timing requires whole sentences and an aligner"
+            )
+        else:
+            return self
 
 
 async def probe_speech_service(config: OpenAISpeechSynthesizerConfig) -> None:
@@ -407,6 +424,10 @@ class SpeechSpanTrace:
         )
 
 
+class WordTimingEmitter(Protocol):
+    def __call__(self, boundaries: tuple[AlignmentBoundary, ...]) -> None: ...
+
+
 @dataclass(slots=True)
 class _SpeechSpan:
     text_end: int
@@ -418,13 +439,35 @@ class _SpeechSpan:
     buffered: tuple[np.ndarray, ...] = ()
     boundaries: tuple[AlignmentBoundary, ...] = ()
     trace: SpeechSpanTrace | None = None
+    timed_audio: AsyncGenerator[AlignedPCM, None] | None = None
 
-    async def samples(self) -> AsyncGenerator[np.ndarray, None]:
+    async def samples(
+        self, emit_timing: WordTimingEmitter
+    ) -> AsyncGenerator[np.ndarray, None]:
+        emit_timing(self.boundaries)
         for samples in self.buffered:
             yield samples
-        if self.audio is not None:
+        if self.timed_audio is not None:
+            async for batch in self.timed_audio:
+                emit_timing(batch.boundaries)
+                yield batch.samples
+        elif self.audio is not None:
             async for samples in self.audio:
                 yield samples
+        else:
+            pass
+
+    async def aclose(self) -> None:
+        try:
+            if self.timed_audio is not None:
+                await self.timed_audio.aclose()
+            else:
+                pass
+        finally:
+            if self.audio is not None:
+                await self.audio.aclose()
+            else:
+                pass
 
     def mark_emitted(
         self,
@@ -451,7 +494,7 @@ class _SpeechSpan:
             audible_end_ms=(
                 (audio_start_samples + self.boundaries[-1].audio_end_samples)
                 * samples_to_ms
-                if self.boundaries
+                if self.boundaries and self.timed_audio is None
                 else None
             ),
             inserted_pause_ms=preceding_pause_samples * samples_to_ms,
@@ -466,8 +509,10 @@ class _SpeechPrefetch:
     async def close(self) -> None:
         self.task.cancel()
         (result,) = await asyncio.gather(self.task, return_exceptions=True)
-        if isinstance(result, _SpeechSpan) and result.audio is not None:
-            await result.audio.aclose()
+        if isinstance(result, _SpeechSpan):
+            await result.aclose()
+        else:
+            pass
 
 
 class OpenAISpeechSynthesizer(TurnSpeaker):
@@ -793,11 +838,7 @@ class OpenAISpeechSynthesizer(TurnSpeaker):
                     preceding_pause_samples = (
                         pause_samples if reply_samples and follows_sentence_end else 0
                     )
-                    async with (
-                        aclosing(span.audio)
-                        if span.audio is not None
-                        else nullcontext()
-                    ):
+                    async with aclosing(span):
                         emit(
                             control_chunk(
                                 REPLY_SENTENCE,
@@ -821,10 +862,16 @@ class OpenAISpeechSynthesizer(TurnSpeaker):
                             await asyncio.wait(
                                 (prefetch.task,), timeout=reserve_ms / 1000
                             )
-                        self.emit_word_timing(
-                            span, turn, reply_samples + preceding_pause_samples, emit
-                        )
-                        async with aclosing(span.samples()) as chunks:
+                        audio_start_samples = reply_samples + preceding_pause_samples
+
+                        def emit_timing(
+                            boundaries: tuple[AlignmentBoundary, ...],
+                        ) -> None:
+                            self.emit_word_timing(
+                                span, boundaries, turn, audio_start_samples, emit
+                            )
+
+                        async with aclosing(span.samples(emit_timing)) as chunks:
                             async for samples in chunks:
                                 if (
                                     span.trace is not None
@@ -894,9 +941,33 @@ class OpenAISpeechSynthesizer(TurnSpeaker):
             if first is None:
                 span.audio = None
                 return
-            buffered = [first]
             if on_first_pcm is not None:
                 on_first_pcm()
+            else:
+                pass
+            if self.config.timing_incremental_alignment:
+
+                async def align(
+                    samples: np.ndarray, *, is_final: bool
+                ) -> list[AlignmentBoundary]:
+                    return await self.align_span(span, samples, is_final=is_final)
+
+                span.timed_audio = incremental_alignment(
+                    audio, first, align, MAX_TIMED_SPAN_SECONDS * self.sample_rate_hz
+                )
+                batch = await anext(span.timed_audio)
+                span.buffered = (batch.samples,)
+                span.boundaries = batch.boundaries
+                if batch.is_final:
+                    await span.timed_audio.aclose()
+                    span.timed_audio = None
+                    span.audio = None
+                else:
+                    pass
+                return
+            else:
+                pass
+            buffered = [first]
             if self.alignment_client is not None:
                 limit = MAX_TIMED_SPAN_SECONDS * self.sample_rate_hz
                 count = len(first)
@@ -905,23 +976,11 @@ class OpenAISpeechSynthesizer(TurnSpeaker):
                     if samples is None:
                         span.audio = None
                         if count:
-                            if span.trace is not None:
-                                span.trace.mark("align.start")
-                            else:
-                                pass
                             span.boundaries = tuple(
-                                await request_alignment(
-                                    self.alignment_client,
-                                    self.config.timing_alignment_url,
-                                    span.spoken_text,
-                                    np.concatenate(buffered),
-                                    span.language,
+                                await self.align_span(
+                                    span, np.concatenate(buffered), is_final=True
                                 )
                             )
-                            if span.trace is not None:
-                                span.trace.mark("align.done")
-                            else:
-                                pass
                         break
                     buffered.append(samples)
                     count += len(samples)
@@ -932,10 +991,36 @@ class OpenAISpeechSynthesizer(TurnSpeaker):
             await audio.aclose()
             raise
 
+    async def align_span(
+        self, span: _SpeechSpan, samples: np.ndarray, *, is_final: bool
+    ) -> list[AlignmentBoundary]:
+        assert self.alignment_client is not None
+        if is_final and span.trace is not None:
+            span.trace.mark("align.start")
+        else:
+            pass
+        boundaries = await request_alignment(
+            self.alignment_client,
+            self.config.timing_alignment_url,
+            span.spoken_text,
+            samples,
+            span.language,
+        )
+        if is_final and span.trace is not None:
+            span.trace.mark("align.done")
+        else:
+            pass
+        return boundaries
+
     def emit_word_timing(
-        self, span: _SpeechSpan, turn: int, audio_start_samples: int, emit: ChunkEmitter
+        self,
+        span: _SpeechSpan,
+        boundaries: tuple[AlignmentBoundary, ...],
+        turn: int,
+        audio_start_samples: int,
+        emit: ChunkEmitter,
     ) -> None:
-        for word in span.boundaries:
+        for word in boundaries:
             if word.text_start_chars is None or word.audio_start_samples is None:
                 continue
             emit(

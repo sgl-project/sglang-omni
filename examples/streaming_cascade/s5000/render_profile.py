@@ -29,6 +29,11 @@ def main():
         action="store_true",
         help="Align each synthesized span before sending its audio (requires --alignment-url)",
     )
+    parser.add_argument(
+        "--incremental-alignment",
+        action="store_true",
+        help="Send stable word timing and PCM before synthesis finishes for each sentence",
+    )
     parser.add_argument("--min-cjk-clause-chars", type=int, default=0)
     parser.add_argument("--first-cjk-clause-chars", type=int)
     parser.add_argument("--first-cjk-span-max-chars", type=int, default=0)
@@ -61,6 +66,12 @@ def main():
         parser.error("--thinking requires speech mode and --chat-model-name")
     if args.timed_speech and not args.alignment_url:
         parser.error("--timed-speech requires --alignment-url")
+    if args.incremental_alignment and not (
+        args.mode == "speech" and args.timed_speech and args.whole_sentences
+    ):
+        parser.error(
+            "--incremental-alignment requires speech mode, --timed-speech, and --whole-sentences"
+        )
 
     profile_path = PROFILE_ROOT / PROFILES[args.mode] / "launch.yaml"
     config = yaml.safe_load(profile_path.read_text())
@@ -228,6 +239,8 @@ def main():
     aligner = config["session_nodes"]["aligner"]
     if args.timed_speech:
         config["session_nodes"]["tts"]["timing_alignment_url"] = args.alignment_url
+    if args.incremental_alignment:
+        config["session_nodes"]["tts"]["timing_incremental_alignment"] = True
     if args.alignment_url and not args.timed_speech:
         aligner["method"] = "forced"
         aligner["alignment_url"] = args.alignment_url

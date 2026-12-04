@@ -40,13 +40,12 @@ segments on a single S5000, the CPU worker's warm request medians were
 129–181 ms and the MUSA worker's were 90–103 ms. The two workers returned
 identical text and audio intervals for all eight segments.
 
-Qwen3-TTS streams PCM. With timed speech the cascade collects one synthesized
-span, sends it to the alignment worker, and publishes the resulting word start
-and end offsets before that span's PCM. Text continues to stream from the LLM while the next span is
-synthesized and aligned. Completing the first span adds latency before audio
-can start. A shorter first clause can reduce the wait in Chinese replies.
-An oversized span or alignment failure falls back to playing the original
-audio with span-end progress.
+Qwen3-TTS streams PCM. By default, timed speech collects a complete synthesized
+span, aligns it, and sends the word offsets before that span's PCM. The LLM
+keeps streaming text. With prefetch enabled, the next span can be synthesized
+and aligned in parallel. A shorter first clause can reduce the wait in
+Chinese replies. An oversized span or alignment failure falls back to playing
+the original audio with span-end progress.
 
 If the Qwen3-TTS service returns all-zero PCM on this MUSA image, disable
 the stateful codec decoder. This selects the left-context streaming decoder
@@ -63,8 +62,13 @@ verify pronunciation or tone.
 Use `--whole-sentences` for sentence-by-sentence narration. Each completed
 sentence becomes a single TTS request while chat text continues to stream.
 Commas and length limits do not split the speech in this mode. The voice
-prompt asks the model to open with a short, complete sentence, since timed
-speech still waits for the first sentence's synthesized PCM and alignment.
+prompt asks the model to open with a short, complete sentence. Add
+`--incremental-alignment` with `--timed-speech` and `--alignment-url` to send
+stable word timings and corresponding PCM while the full sentence is still
+being synthesized. Word timings are committed before playback and emitted
+once. If the prefix is still unstable, the synthesizer waits for more PCM
+and uses whole-span alignment at the end. Continuous playback still depends
+on how quickly TTS produces audio.
 
 Qwen3-TTS can return low-level audio at the start of each new sentence.
 Use `--drop-quiet-start` to try trimming that audio before forced
@@ -84,14 +88,17 @@ to this demo.
 python examples/streaming_cascade/s5000/tts_priority_proxy.py \
   --llm-url http://127.0.0.1:8008 \
   --tts-url http://127.0.0.1:8005 \
-  --port 18005
+  --port 18005 \
+  --speech-burst-seconds 0.65 \
+  --llm-window-seconds 0.50
 ```
 
 Set `session_nodes.tts.base_url` in the cascade profile to
 `http://127.0.0.1:18005/v1`. The proxy and both upstreams use loopback addresses.
-Use `--speech-burst-seconds` and `--llm-window-seconds` to compare scheduling
-windows on the same text and voice. Check both time to first playback and
-Worklet stalls at the first sentence boundary, since these can move independently.
+The example uses the measured single-card windows for `--whole-sentences
+--timed-speech --incremental-alignment --prefetch-next`. Keep the BF16 stateful
+vocoder on a working device. Check both time to first playback and Worklet
+stalls at the first sentence boundary when comparing configurations.
 
 ### Debug timeline
 
