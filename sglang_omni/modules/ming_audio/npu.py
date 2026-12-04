@@ -19,12 +19,14 @@ logger = logging.getLogger(__name__)
 
 
 def enable_ascend_moe_routing_scale(model: nn.Module) -> None:
-    """Fold routed_scaling_factor into the routing weights on Ascend.
+    """Apply routed_scaling_factor after the expert output on Ascend.
 
-    Scaling the top-k weights is numerically equivalent (the factor distributes
-    over the weighted expert sum) and only touches this model instance. A2A
-    paths keep the upstream behaviour: the model layer already applies the
-    factor there, so folding it into top-k as well would scale twice.
+    Folding the factor into the routing weights is exact in theory, but the
+    Ascend fused top-k kernel keeps the weights in bf16, so rounding the 2.5
+    factor at every layer accumulates and drifts away from the GPU reference
+    (WER 2.54% vs 1.37%). Scaling the expert output in fp32 instead matches
+    GPU (WER 1.39% on the 92-utterance set).
+    A2A paths keep the upstream behaviour and are left untouched.
     """
     if not current_platform.is_npu():
         return
@@ -35,10 +37,36 @@ def enable_ascend_moe_routing_scale(model: nn.Module) -> None:
             continue
         if moe._enable_a2a_moe:  # noqa: leading-underscore
             continue
-        if moe.routed_scaling_factor in (None, 1.0):
+        factor = moe.routed_scaling_factor
+        if factor in (None, 1.0):
             continue
-        moe.topk.topk_config.apply_routed_scaling_factor_on_output = True
-        # Top-k already carries the factor; the epilogue must not repeat it.
-        moe._apply_routed_scaling_factor_on_output = False  # noqa: leading-underscore
+
+        topk_config = getattr(moe.topk, "topk_config", None)
+        if topk_config is not None:
+            # Keep the factor out of the bf16 top-k weights.
+            topk_config.routed_scaling_factor = 1.0
+            if hasattr(topk_config, "apply_routed_scaling_factor_on_output"):
+                topk_config.apply_routed_scaling_factor_on_output = False
+        moe.routed_scaling_factor = 1.0
+        if hasattr(moe, "_apply_routed_scaling_factor_on_output"):
+            moe._apply_routed_scaling_factor_on_output = False
+
+        orig_forward = moe.experts.forward
+
+        def forward(
+            hidden_states,
+            topk_output,
+            *args,
+            _orig=orig_forward,
+            _factor=float(factor),
+            **kwargs,
+        ):
+            out = _orig(hidden_states, topk_output, *args, **kwargs)
+            if isinstance(out, tuple):
+                first = out[0]
+                return ((first.float() * _factor).to(first.dtype),) + tuple(out[1:])
+            return (out.float() * _factor).to(out.dtype)
+
+        moe.experts.forward = forward
         scaled += 1
-    logger.info("Ascend MoE routing scale applied to %d layers", scaled)
+    logger.info("Ascend MoE routing scale applied (fp32 epilogue) to %d layers", scaled)
