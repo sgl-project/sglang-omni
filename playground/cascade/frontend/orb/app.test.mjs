@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import vm from "node:vm";
 
+import { initInterruptFade } from "./interrupt_fade.js";
 import { ReplyMediaGate } from "./reply_media_gate.js";
 import { DuplexSession, drawsPluginFormat, registerPluginRenderer } from "./session.js";
 import { CascadeTimeline } from "./timeline.js";
@@ -27,6 +28,7 @@ function createApp(sessionOptions) {
     DuplexSession,
     drawsPluginFormat,
     registerPluginRenderer,
+    initInterruptFade,
     ReplyMediaGate,
     CascadeTimeline,
     JPEG_FRAME,
@@ -256,7 +258,7 @@ test("the opt-in timeline separates server timing, acoustic gaps and browser und
   assert.equal(second.worklet_buffer_before_span_ms, 5);
 });
 
-test("the playback Worklet measures audio ahead of every span boundary in a packet", () => {
+function makePlaybackWorklet() {
   const workletSource = readFileSync(new URL("./worklet.js", import.meta.url), "utf8");
   const posted = [];
   const processors = new Map();
@@ -270,6 +272,11 @@ test("the playback Worklet measures audio ahead of every span boundary in a pack
   });
   vm.runInContext(workletSource, scope);
   const processor = new (processors.get("playback-processor"))({ processorOptions: { initialSamples: 1 } });
+  return { processor, posted, scope };
+}
+
+test("the playback Worklet measures audio ahead of every span boundary in a packet", () => {
+  const { processor, posted, scope } = makePlaybackWorklet();
   processor.port.onmessage({ data: { type: "push", samples: new Float32Array(2400), responseId: "reply" } });
   assert.equal(posted.length, 0);
   processor.process([], [[new Float32Array(128)]]);
@@ -282,6 +289,116 @@ test("the playback Worklet measures audio ahead of every span boundary in a pack
   assert.equal(measured.contextTime, 128 / 24000);
   assert.equal(measured.spans[0].queuedSamples, 2272);
   assert.equal(measured.spans[1].queuedSamples, 2392);
+});
+
+test("interrupt fade uses the selected character count on the next interruption", () => {
+  const select = { value: "" };
+  const durationMs = initInterruptFade(select, "?interruptFadeChars=2");
+  assert.equal(durationMs(), 360);
+  select.value = "0.5";
+  assert.equal(durationMs(), 90);
+  select.value = "1.5";
+  assert.equal(durationMs(), 270);
+  select.value = "0";
+  assert.equal(durationMs(), 0);
+  assert.equal(initInterruptFade(null, "?interruptFadeChars=invalid")(), 180);
+});
+
+test("interrupt fade updates the heard prefix when the fade reaches the output device", async () => {
+  const page = createApp();
+  await page.run(`
+    let outputTime = 1.05;
+    const played = [];
+    AudioContext.prototype.getOutputTimestamp = () => ({ contextTime: outputTime, performanceTime: performance.now() });
+    AudioContext.prototype.state = "running";
+    session = {
+      reply: () => ({ queuedMs: 1000 }),
+      played: (id, ms, cut) => played.push([id, Math.round(ms), cut]),
+    };
+    ensurePlayback(24000);
+  `);
+  assert.deepEqual(JSON.parse(page.run(`
+    playbackNode.port.onmessage({ data: {
+      type: "playback-clock", responseId: "reply", running: true,
+      samples: 0, contextTime: 1,
+    } });
+    playbackNode.port.onmessage({ data: {
+      type: "playback-clock", responseId: "reply", running: false,
+      reason: "cancel", samples: 4320, contextTime: 1.18, fadeSamples: 2160,
+    } });
+    playbackNode.port.onmessage({ data: {
+      type: "played", responseId: "reply", samples: 4320, cut: true, fadeSamples: 2160,
+    } });
+    syncPlaybackClock();
+    outputTime = 1.2;
+    syncPlaybackClock();
+    JSON.stringify(played);
+  `)), [["reply", 50, false], ["reply", 180, true]]);
+});
+
+test("interrupt fades only the already queued tail, reports its played position and rejects late PCM", () => {
+  const { processor, posted, scope } = makePlaybackWorklet();
+  const send = (data) => processor.port.onmessage({ data });
+  const push = (responseId, length, value) => send({
+    type: "push", responseId, samples: new Float32Array(length).fill(value),
+  });
+  function render(length) {
+    const output = new Float32Array(length);
+    processor.process([], [[output]]);
+    scope.currentFrame += length;
+    return output;
+  }
+  push("old", 9600, 0.75);
+  assert.equal(render(128)[127], 0.75);
+  send({ type: "cancel", responseId: "old", fadeMs: 180 });
+  send({ type: "cancel", responseId: "old", fadeMs: 360 });
+  push("old", 2400, 0.75);
+  push("new", 2400, 0.5);
+  assert.equal(posted.filter((event) => event.cut).length, 0);
+  const fade = render(4321);
+  assert.equal(fade[0], 0.75);
+  assert.ok(fade[2160] > 0.18 && fade[2160] < 0.19);
+  assert.equal(fade[4319], 0);
+  assert.equal(fade[4320], 0.5);
+  send({ type: "cancel", responseId: "old", fadeMs: 180 });
+  assert.deepEqual(posted.filter((event) => event.cut).map(({ responseId, samples }) => [responseId, samples]), [["old", 4448]]);
+});
+
+test("interrupt shortens the fade to buffered PCM and drops unplayed responses", () => {
+  const { processor, posted } = makePlaybackWorklet();
+  const send = (data) => processor.port.onmessage({ data });
+  send({ type: "push", responseId: "old", samples: new Float32Array(130).fill(0.75) });
+  send({ type: "push", responseId: "unplayed", samples: new Float32Array(256).fill(1) });
+  send({ type: "cancel", responseId: "unplayed", fadeMs: 360 });
+  processor.process([], [[new Float32Array(128)]]);
+  send({ type: "cancel", responseId: "old", fadeMs: 360 });
+  const tail = new Float32Array(128);
+  processor.process([], [[tail]]);
+  assert.equal(tail[0], 0.75);
+  assert.ok(tail.subarray(1).every((sample) => sample === 0));
+  assert.deepEqual(posted.filter((event) => event.cut).map(({ responseId, samples }) => [responseId, samples]), [["unplayed", 0], ["old", 130]]);
+});
+
+test("manual and server-driven interruptions use the live fade setting", async () => {
+  const app = createApp({ instructions: "", outputModalities: ["audio"], extension: {}, turnDetection: null });
+  const { socket } = await firstSessionUpdate(app);
+  socket.receive({ type: "session.updated", session: { sglang: { granted: {
+    interaction: "turn_based", input_audio_format: { rate: 16000 }, output_audio_format: { rate: 24000 },
+  } } } });
+  await app.settled();
+  socket.receive({ type: "response.created", response: { id: "manual" } });
+  await app.settled();
+  app.run('ui.interruptFadeChars.value = "2"; interrupt()');
+  assert.equal(socket.sent.at(-1).type, "response.cancel");
+  assert.equal(app.posted.at(-1).type, "cancel");
+  assert.equal(app.posted.at(-1).fadeMs, 360);
+
+  socket.receive({ type: "response.created", response: { id: "spoken" } });
+  app.run('ui.interruptFadeChars.value = "0.5"');
+  socket.receive({ type: "response.done", response: { id: "spoken", status: "cancelled" } });
+  await app.settled();
+  assert.equal(app.posted.at(-1).responseId, "spoken");
+  assert.equal(app.posted.at(-1).fadeMs, 90);
 });
 
 test("the page has every element and every session.js export the shared settings module uses", async () => {

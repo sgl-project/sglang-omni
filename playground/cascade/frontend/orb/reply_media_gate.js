@@ -38,12 +38,12 @@ export class ReplyMediaGate {
     } else this.post(packet, [samples.buffer]);
   }
 
-  end(responseId, status) {
+  end(responseId, status, fadeMs) {
     const reply = this.replies.get(responseId);
     if (status === "cancelled") {
       clearTimeout(reply?.timer);
       this.replies.delete(responseId);
-      this.post({ type: "cancel", responseId });
+      this.post({ type: "cancel", responseId, ...(fadeMs !== undefined && { fadeMs }) });
     } else if (reply && reply.isHeld && reply.packets.length > 0) reply.isEnded = true;
     else {
       this.replies.delete(responseId);

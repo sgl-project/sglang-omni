@@ -291,6 +291,16 @@
     </header>
     <div class="timeline-controls">
       <label><input id="timelineRecord" type="checkbox"> Record timings</label>
+      <label title="Approximate length of the audio tail after an interruption">
+        Interrupt fade
+        <select id="interruptFadeChars">
+          <option value="0">Off</option>
+          <option value="0.5">½ character</option>
+          <option value="1" selected>1 character</option>
+          <option value="1.5">1½ characters</option>
+          <option value="2">2 characters</option>
+        </select>
+      </label>
       <select id="timelineReply" aria-label="Reply to inspect" disabled><option value="">Latest reply</option></select>
       <button id="timelineExport" class="text-btn" type="button" disabled>Export timeline JSON</button>
       <button id="traceBtn" class="text-btn" type="button" hidden>Download replay (includes audio)</button>
@@ -302,7 +312,7 @@
         <tbody id="timelineSpanRows"></tbody>
       </table>
       <table id="timelineEvents" aria-label="Timeline events (milliseconds)" hidden>
-        <thead><tr><th title="Elapsed from the first recorded browser event in the reply">Client ms</th><th title="Elapsed from the first server event in the reply">Server ms</th><th>Event</th><th>Span</th><th>Audio ms</th><th>Buffer ms</th><th>Stall ms</th></tr></thead>
+        <thead><tr><th title="Elapsed from the first recorded browser event in the reply">Client ms</th><th title="Elapsed from the first server event in the reply">Server ms</th><th>Event</th><th>Span</th><th>Audio ms</th><th>Buffer ms</th><th>Stall ms</th><th>Fade ms</th></tr></thead>
         <tbody id="timelineEventRows"></tbody>
       </table>
     </div>

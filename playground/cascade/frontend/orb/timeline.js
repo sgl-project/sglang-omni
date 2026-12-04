@@ -127,6 +127,7 @@ export class CascadeTimeline {
       audio_ms: event.samples * 1000 / sampleRate,
       worklet_ms: event.contextTime * 1000,
       queued_audio_ms: Number.isFinite(event.queuedSamples) ? event.queuedSamples * 1000 / sampleRate : null,
+      ...(Number.isFinite(event.fadeSamples) ? { fade_ms: event.fadeSamples * 1000 / sampleRate } : {}),
     });
   }
 

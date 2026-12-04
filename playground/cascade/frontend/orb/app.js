@@ -5,6 +5,7 @@ import { JPEG_FRAME, VideoFrameView, jpegFrameRenderer } from "./video_frame.js"
 import { Orb } from "./orb.js";
 import { Settings } from "./settings.js";
 import { CascadeTimeline } from "./timeline.js";
+import { initInterruptFade } from "./interrupt_fade.js";
 
 const JITTER_MS = 300;
 function pushPlaybackAudio({ samples, responseId, spanStarts }) {
@@ -27,8 +28,9 @@ const INTERRUPT_WINDOW_MS = 1500;
 const MODEL_HOLD_MS = 700;
 const MIC_HOLD_MS = 400;
 
-const ids = ["brandName", "statusPill", "statusText", "transcriptBtn", "traceBtn", "themeBtn", "warning", "orb", "orbCanvas", "statusLine", "caption", "screen", "note", "startBtn", "dock", "muteBtn", "micOn", "micOff", "interruptBtn", "endBtn", "hint", "sheet", "sheetClose", "transcript", "settingsBtn", "settingsPanel", "settingsClose", "settingsForm", "settingsLocked", "presetRow", "setPreset", "setPrompt", "voiceRow", "setVoice", "voicePreview", "voiceInfo", "voiceFile", "voiceNameRow", "setVoiceName", "outputRow", "setOutput", "setMic", "turnRow", "setTurnType", "silenceRow", "setSilence", "eagernessRow", "setEagerness", "advanced", "greedyRow", "setGreedy", "samplingFields", "sliceRow", "setSlices", "settingsReset", "avatarView", "timelineBtn", "timelinePanel", "timelineClose", "timelineRecord", "timelineReply", "timelineExport", "timelineStatus", "timelineSpans", "timelineSpanRows", "timelineEvents", "timelineEventRows"];
+const ids = ["brandName", "statusPill", "statusText", "transcriptBtn", "traceBtn", "themeBtn", "warning", "orb", "orbCanvas", "statusLine", "caption", "screen", "note", "startBtn", "dock", "muteBtn", "micOn", "micOff", "interruptBtn", "endBtn", "hint", "sheet", "sheetClose", "transcript", "settingsBtn", "settingsPanel", "settingsClose", "settingsForm", "settingsLocked", "presetRow", "setPreset", "setPrompt", "voiceRow", "setVoice", "voicePreview", "voiceInfo", "voiceFile", "voiceNameRow", "setVoiceName", "outputRow", "setOutput", "setMic", "turnRow", "setTurnType", "silenceRow", "setSilence", "eagernessRow", "setEagerness", "advanced", "greedyRow", "setGreedy", "samplingFields", "sliceRow", "setSlices", "settingsReset", "avatarView", "timelineBtn", "timelinePanel", "timelineClose", "timelineRecord", "interruptFadeChars", "timelineReply", "timelineExport", "timelineStatus", "timelineSpans", "timelineSpanRows", "timelineEvents", "timelineEventRows"];
 const ui = Object.fromEntries(ids.map((id) => [id, document.getElementById(id)]));
+const interruptFadeMs = initInterruptFade(ui.interruptFadeChars, location.search);
 let timelineDirty = false;
 const timeline = new CascadeTimeline(() => performance.now(), () => { timelineDirty = true; });
 
@@ -206,6 +208,7 @@ function render(now) {
 }
 
 function tick() {
+  if (document.hidden) syncPlaybackClock();
   if (timelineDirty && ui.timelinePanel.dataset.open === "true") renderTimeline();
   ui.interruptBtn.disabled = mutedResponse || !isOpen() || performance.now() - lastModelLoudAt > INTERRUPT_WINDOW_MS;
   let label;
@@ -442,6 +445,7 @@ function renderTimeline() {
       formatMilliseconds(event.elapsed_ms - firstClientMs), formatMilliseconds(event.server_ms - firstServerMs),
       event.status ? `${label} (${event.status})` : label, spanNumber.get(event.span_text_end) ?? "—",
       formatMilliseconds(event.audio_ms), formatMilliseconds(event.queued_audio_ms), formatMilliseconds(event.gap_ms),
+      formatMilliseconds(event.fade_ms),
     ]);
     if (event.stage === "playback.stall" || Number.isFinite(event.gap_ms)) row.dataset.stall = "";
     return row;
@@ -471,7 +475,7 @@ async function ensurePlayback(rate) {
       if (hasOutputClock) playbackTransitions.push(data);
     }
     if (data.type === "playback-span-queued") timeline.spanQueued(data, context.sampleRate);
-    if (data.type === "played" && (!hasOutputClock || data.cut)) {
+    if (data.type === "played" && (!hasOutputClock || (data.cut && !data.fadeSamples))) {
       session.played(data.responseId, data.samples * 1000 / context.sampleRate, data.cut);
     }
   };
@@ -500,7 +504,7 @@ function syncPlaybackClock() {
     const transition = playbackTransitions.shift();
     playbackClock = transition.running ? transition : null;
     if (!transition.running) {
-      session.played(transition.responseId, transition.samples * 1000 / rate, false);
+      session.played(transition.responseId, transition.samples * 1000 / rate, transition.fadeSamples > 0);
     }
   }
   if (!playbackClock) return;
@@ -579,8 +583,11 @@ function sessionListeners() {
       }
       awaitingAudio = open;
       setButtons();
-      // A cancelled reply stops now; a completed one plays out what is buffered.
-      if (playbackNode && !open) mediaGate.end(id, status);
+      // A completed reply plays out its buffer. An interrupted turn keeps only the fade tail.
+      if (playbackNode && !open) {
+        const fadeMs = status === "cancelled" && session.turnBased ? interruptFadeMs() : undefined;
+        mediaGate.end(id, status, fadeMs);
+      }
       if (!open && status === "cancelled") videoView.drop(id);
       renderTranscript();
     },
@@ -748,10 +755,16 @@ async function closeNow() {
 function interrupt() {
   mutedResponse = true;
   mutedQuietMs = 0;
-  if (timeline.enabled && session?.lastReplyId) timeline.mark("response.cancel_requested", session.lastReplyId);
-  if (session) session.cancelReply();
-  if (playbackNode) playbackNode.port.postMessage({ type: "clear" });
-  mediaGate.clear();
+  const replyId = session?.lastReplyId;
+  if (timeline.enabled && replyId) timeline.mark("response.cancel_requested", replyId);
+  session?.cancelReply();
+  if (playbackNode && session?.turnBased && replyId) {
+    mediaGate.end(replyId, "cancelled", interruptFadeMs());
+    videoView.drop(replyId);
+  } else {
+    if (playbackNode) playbackNode.port.postMessage({ type: "clear" });
+    mediaGate.clear();
+  }
   setButtons();
 }
 

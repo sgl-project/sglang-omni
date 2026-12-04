@@ -57,6 +57,8 @@ class PlaybackProcessor extends AudioWorkletProcessor {
     this.lastSample = 0;
     this.fadeRemaining = 0;
     this.fadeLength = Math.max(1, Math.round(sampleRate * 0.01));
+    this.interruptFade = null;
+    this.cancelledReplies = new Set();
     // Keep periodic reports for clients without a device output clock.
     this.playingId = null;
     this.playingSamples = 0;
@@ -65,6 +67,7 @@ class PlaybackProcessor extends AudioWorkletProcessor {
     this.sinceReport = 0;
     this.port.onmessage = ({ data }) => {
       if (data.type === "push" && data.samples) {
+        if (!data.samples.length || this.cancelledReplies.has(data.responseId)) return;
         if (data.spanStarts) {
           this.port.postMessage({
             type: "playback-span-queued",
@@ -81,15 +84,17 @@ class PlaybackProcessor extends AudioWorkletProcessor {
         this.queuedSamples += data.samples.length;
       } else if (data.type === "flush") {
         // The reply has ended: play what is left even if it is shorter than the buffer target.
+        if (this.cancelledReplies.has(data.responseId)) return;
         if (this.queuedSamples > 0) this.started = true;
       } else if (data.type === "cancel") {
-        this.cancel(data.responseId);
+        this.cancel(data.responseId, data.fadeMs);
       } else if (data.type === "clear") {
         if (this.queuedSamples > 0) this.report(true);
         this.drop("clear");
       } else if (data.type === "reset") {
         this.drop("reset");
         this.playingId = null;
+        this.cancelledReplies.clear();
       }
     };
   }
@@ -101,6 +106,7 @@ class PlaybackProcessor extends AudioWorkletProcessor {
     this.queuedSamples = 0;
     this.started = false;
     this.fadeRemaining = this.fadeLength;
+    this.interruptFade = null;
   }
 
   report(cut) {
@@ -108,7 +114,7 @@ class PlaybackProcessor extends AudioWorkletProcessor {
     this.sinceReport = 0;
   }
 
-  reportClock(running, index, reason) {
+  reportClock(running, index, reason, fadeSamples) {
     if (running === this.clockRunning) return;
     this.clockRunning = running;
     this.port.postMessage({
@@ -119,17 +125,43 @@ class PlaybackProcessor extends AudioWorkletProcessor {
       contextTime: (currentFrame + index) / sampleRate,
       running,
       reason,
+      ...(fadeSamples === undefined ? {} : { fadeSamples }),
     });
   }
 
-  // Drops every queued sample of one response; audio of a later response keeps its place.
-  cancel(responseId) {
+  cancel(responseId, fadeMs) {
+    if (this.cancelledReplies.has(responseId)) return;
+    this.cancelledReplies.add(responseId);
+    if (this.cancelledReplies.size > 32) this.cancelledReplies.delete(this.cancelledReplies.values().next().value);
+
+    if (this.clockRunning && this.playingId === responseId && fadeMs > 0) {
+      const limit = Math.round(sampleRate * Math.min(fadeMs, 360) / 1000);
+      let available = -this.headOffset;
+      for (const chunk of this.queue) {
+        if (chunk.responseId !== responseId || available >= limit) break;
+        available += chunk.length;
+      }
+      const length = Math.min(available, limit);
+      if (length > 1) {
+        this.interruptFade = { remaining: length, length };
+        return;
+      }
+    }
+    if (this.clockRunning && this.playingId === responseId) this.fadeRemaining = this.fadeLength;
+    this.finishCancel(responseId, 0);
+  }
+
+  // Audio of a later response keeps its place.
+  finishCancel(responseId, index, fadeSamples = 0) {
     const samples = this.playingId === responseId ? this.playingSamples : 0;
-    if (this.playingId === responseId) this.reportClock(false, 0, "cancel");
-    this.port.postMessage({ type: "played", responseId, samples, cut: true });
+    if (this.playingId === responseId) {
+      this.reportClock(false, index, "cancel", fadeSamples);
+      this.playingId = null;
+      this.sinceReport = 0;
+    }
+    this.port.postMessage({ type: "played", responseId, samples, cut: true, fadeSamples });
     if (this.queue.length && this.queue[0].responseId === responseId) {
       this.headOffset = 0;
-      this.fadeRemaining = this.fadeLength;
     }
     this.queue = this.queue.filter((chunk) => chunk.responseId !== responseId);
     this.queuedSamples = this.queue.reduce((total, chunk) => total + chunk.length, 0) - this.headOffset;
@@ -173,6 +205,16 @@ class PlaybackProcessor extends AudioWorkletProcessor {
           this.report(false);
         } else {
           value = next;
+          const fade = this.interruptFade;
+          if (fade) {
+            fade.remaining -= 1;
+            const gain = fade.remaining / (fade.length - 1);
+            value *= gain * gain;
+            if (fade.remaining === 0) {
+              this.interruptFade = null;
+              this.finishCancel(this.playingId, index + 1, fade.length);
+            }
+          }
           if (this.playingSamples === 1) this.report(false);
         }
       }

@@ -116,6 +116,10 @@ Progress events are sampled after at least 240 ms of additional audio.
 The export keeps server, browser receipt, and Worklet times in separate clock
 domains. Compare timestamps from the same clock to measure an interval.
 
+Use **Interrupt fade** in the Timeline to adjust the tail of interrupted speech. The options are Off, ½, 1, 1½, and 2 characters, at approximately 180 ms per character. The default is 1 character. Changes apply on the next interruption. Set the initial value with `?timeline=1&interruptFadeChars=0.5`.
+
+The fade uses audio already queued in the browser, so it can be shorter when the queue is low. When timing recording is enabled, the Timeline shows the actual length in **Fade ms**, and the `playback.stop` event exports it as `fade_ms`.
+
 To start an unpunctuated Chinese opening earlier, install `rjieba` in the
 cascade environment and add `--first-cjk-span-max-chars 8` to the profile
 command. The cascade prefers an earlier sentence or clause boundary. When a
