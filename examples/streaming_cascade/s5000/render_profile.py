@@ -34,6 +34,11 @@ def main():
     parser.add_argument("--first-cjk-span-max-chars", type=int, default=0)
     parser.add_argument("--max-cjk-span-chars", type=int, default=0)
     parser.add_argument(
+        "--whole-sentences",
+        action="store_true",
+        help="Send each complete sentence to TTS without splitting at clauses or lengths",
+    )
+    parser.add_argument(
         "--prefetch-next",
         action="store_true",
         help="Start preparing the next speech span after TTS returns the first PCM",
@@ -162,6 +167,21 @@ def main():
 
     if args.prefetch_next:
         config["session_nodes"]["tts"]["prefetch_next"] = True
+    if args.whole_sentences:
+        if args.mode != "speech":
+            parser.error("--whole-sentences requires speech mode")
+        config["session_nodes"]["tts"]["whole_sentences"] = True
+        dialog = config["session_nodes"]["dialog"]
+        dialog["system_prompt"] = (
+            "You are a conversational voice assistant. Speak in the user's language, "
+            "using plain prose and clear sentence-ending punctuation. Start directly "
+            "with a complete sentence of at most 12 Chinese characters or 8 words. "
+            "For example, a story may begin with 森林里住着一只小兔子。 "
+            "For an explanation or a story, continue "
+            "with as much detail as requested, in complete sentences. For stories, "
+            "start the story immediately and develop it over successive sentences. "
+            "Do not announce what you are going to say."
+        )
     if args.timing_startup_reserve_ms:
         if args.timing_startup_reserve_ms < 0 or not (
             args.prefetch_next and args.timed_speech

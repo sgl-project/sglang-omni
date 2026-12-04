@@ -48,6 +48,12 @@ can start. A shorter first clause can reduce the wait in Chinese replies.
 An oversized span or alignment failure falls back to playing the original
 audio with span-end progress.
 
+Use `--whole-sentences` for sentence-by-sentence narration. Each completed
+sentence becomes a single TTS request while chat text continues to stream.
+Commas and length limits do not split the speech in this mode. The voice
+prompt asks the model to open with a short, complete sentence, since timed
+speech still waits for the first sentence's synthesized PCM and alignment.
+
 To start an unpunctuated Chinese opening earlier, install `rjieba` in the
 cascade environment and add `--first-cjk-span-max-chars 8` to the profile
 command. The cascade prefers an earlier sentence or clause boundary. When a

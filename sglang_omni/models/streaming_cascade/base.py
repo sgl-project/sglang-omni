@@ -48,6 +48,9 @@ PROBE_TIMEOUT_S = 10.0
 SENTENCE_END = re.compile(r"[.!?;。！？；…]+[\"')\]”’」』）]*$")
 # Note (Junnan Li): CJK text has no spaces between sentences, so a sentence also ends inside a word once its punctuation run is followed by more text.
 CJK_SENTENCE_END = re.compile(r"[。！？；…]+[\"')\]”’」』）]*(?=\S)")
+COMPLETE_SENTENCE_END = re.compile(
+    r"""[。！？]+["')\]”’」』）]*|[.!?]+["')\]”’」』）]*(?=\s)"""
+)
 # note (luojiaxuan): A word ending in a comma, colon or dash ends a clause, where a sentence too long for one speech request is cut when the cut may fall there.
 CJK_CLAUSE_END = re.compile(r"[，、：]+[\"')\]”’」』）]*(?=\S)")
 HAN_CHARACTER = re.compile(r"[\u3400-\u9fff]")
@@ -544,6 +547,7 @@ async def sentences(
     first_cjk_span_max_chars: int = 0,
     max_cjk_span_chars: int = 0,
     skip_screen_blocks: bool = False,
+    whole_sentences: bool = False,
 ) -> AsyncIterator[tuple[str, bool]]:
     """Yield speech spans and sentence-end flags while preserving source offsets."""
     pending = ""
@@ -554,7 +558,7 @@ async def sentences(
     )
     segment = (
         cjk_opening_segmenter()
-        if first_cjk_span_max_chars or max_cjk_span_chars
+        if not whole_sentences and (first_cjk_span_max_chars or max_cjk_span_chars)
         else None
     )
     is_first_spoken_span = True
@@ -563,6 +567,27 @@ async def sentences(
     def split(is_complete: bool) -> Iterator[tuple[str, bool]]:
         nonlocal pending, clause_chars, is_first_spoken_span, skipped
         while pending:
+            if whole_sentences:
+                spoken = (
+                    blank_screen_blocks(skipped + pending)[len(skipped) :]
+                    if skip_screen_blocks
+                    else pending
+                )
+                boundary = COMPLETE_SENTENCE_END.search(spoken)
+                end = (
+                    boundary.end()
+                    if boundary
+                    else len(pending)
+                    if is_complete
+                    else None
+                )
+                if end is None:
+                    return
+                span, pending = pending[:end], pending[end:]
+                if skip_screen_blocks:
+                    skipped += span
+                yield span, True
+                continue
             end = speech_span_end(
                 pending,
                 max_words,

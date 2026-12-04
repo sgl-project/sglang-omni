@@ -3687,6 +3687,38 @@ async def test_short_comma_prefix_does_not_disable_chinese_opening_cap():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("prefix", ["", "<screen>屏幕上的句号。</screen>"])
+async def test_complete_sentence_goes_to_speech_without_waiting_for_next_delta(prefix):
+    sentence = "从前，有一只住在森林深处的小兔子；它每天出门找朋友。"
+    next_sentence = "有一天，它听见远处传来一阵哭声！"
+    finish = asyncio.Event()
+
+    async def stream():
+        yield text_chunk(prefix + sentence[:-1], 1)
+        yield text_chunk(sentence[-1:], 1)
+        await finish.wait()
+        yield text_chunk(next_sentence, 1)
+
+    async with aclosing(
+        sentences(
+            stream(),
+            4,
+            min_cjk_clause_chars=3,
+            first_cjk_span_max_chars=5,
+            max_cjk_span_chars=8,
+            skip_screen_blocks=True,
+            whole_sentences=True,
+        )
+    ) as spans:
+        assert await asyncio.wait_for(anext(spans), timeout=1) == (
+            prefix + sentence,
+            True,
+        )
+        finish.set()
+        assert [span async for span in spans] == [(next_sentence, True)]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("first_cap", [0, 7, 14])
 async def test_chinese_span_cap_releases_multiple_spans_before_eof(first_cap):
     pytest.importorskip("rjieba")

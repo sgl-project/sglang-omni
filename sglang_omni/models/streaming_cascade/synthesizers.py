@@ -198,6 +198,7 @@ class OpenAISpeechSynthesizerConfig(ComponentConfig):
     first_cjk_clause_chars: int | None = Field(default=None, ge=0)
     first_cjk_span_max_chars: int = Field(default=0, ge=0)
     max_cjk_span_chars: int = Field(default=0, ge=0)
+    whole_sentences: bool = False
     prefetch_next: bool = False
     timing_alignment_url: str = Field(default="", pattern=r"^(https?://[^/]+.*)?$")
     timing_alignment_timeout_s: float = Field(default=2, gt=0)
@@ -209,7 +210,9 @@ class OpenAISpeechSynthesizerConfig(ComponentConfig):
 
 
 async def probe_speech_service(config: OpenAISpeechSynthesizerConfig) -> None:
-    if config.first_cjk_span_max_chars or config.max_cjk_span_chars:
+    if not config.whole_sentences and (
+        config.first_cjk_span_max_chars or config.max_cjk_span_chars
+    ):
         await asyncio.to_thread(cjk_opening_segmenter(), "分词")
     await probe_openai_service(config)
     if config.timing_alignment_url:
@@ -569,6 +572,7 @@ class OpenAISpeechSynthesizer(TurnSpeaker):
             first_cjk_span_max_chars=self.config.first_cjk_span_max_chars,
             max_cjk_span_chars=self.config.max_cjk_span_chars,
             skip_screen_blocks=self.config.skip_screen_blocks,
+            whole_sentences=self.config.whole_sentences,
         ):
             text_start = len(reply_text)
             reply_text += span
