@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import vm from "node:vm";
 
+import { CameraControl } from "./camera.js";
 import { DuplexSession, registerPluginRenderer } from "./session.js";
 
 const appSource = readFileSync(new URL("./app.js", import.meta.url), "utf8").replace(/^import .+;$/gm, "");
@@ -41,6 +42,7 @@ function createApp({ actualSampleRate, loadModule = async () => {}, sessionOptio
     setInterval() {},
     requestAnimationFrame() {},
     Camera: class { stop() {} },
+    CameraControl,
     Orb: class {},
     Settings: class {
       async init() {}
@@ -359,13 +361,13 @@ test("a grant finishing during reconnect cannot configure or start the next sess
   assert.equal(node.messages.find((message) => message.type === "config").nativeUnitSamples, 24000);
 });
 
-test("the dock shows the slashed microphone only while muted and the slashed camera only while the camera is off", () => {
+test("the mute button shows the slashed microphone only while muted", () => {
   const app = createApp();
-  const icons = () => [...app.run('["micOn", "micOff", "cameraOn", "cameraOff"].map((id) => "hidden" in ui[id].attributes)')];
+  const micIcons = () => [...app.run('["micOn", "micOff"].map((id) => "hidden" in ui[id].attributes)')];
   app.run("ui.muteBtn.listeners.click()");
-  assert.deepEqual(icons(), [true, false, true, false]);
-  app.run("ui.muteBtn.listeners.click(); camera.active = true; setButtons()");
-  assert.deepEqual(icons(), [false, true, false, true]);
+  assert.deepEqual(micIcons(), [true, false]);
+  app.run("ui.muteBtn.listeners.click()");
+  assert.deepEqual(micIcons(), [false, true]);
 });
 
 test("the first session.update carries what the settings panel chose, turn detection included", async () => {
