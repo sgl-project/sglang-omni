@@ -254,6 +254,9 @@ type Overlay struct {
 	// since 11-09 (the user: the pill should grow in lines, not sideways);
 	// no omitempty, so One line is kept.
 	LiveLines bool `json:"liveLines"`
+	// note (luojiaxuan): Dark draws the overlays' dark face, Voxt 2.1's; off, the light face:
+	// white, with Voxt's blue for the icon, the waveform and the accents.
+	Dark bool `json:"dark,omitempty"`
 }
 
 // DefaultOpacity and DefaultRadius are the overlay face's: translucent
@@ -322,6 +325,11 @@ type Setup struct {
 	// go back and forth (#4005). They stay on this Mac.
 	SessionSwitchTotal int `json:"sessionSwitchTotal,omitempty"`
 	SessionReturns     int `json:"sessionReturns,omitempty"`
+	// SystemAudio is what Voxt last found of macOS's System Audio
+	// Recording, which no call reads: "" before it asked, "granted" or
+	// "denied" as the helper's self-test heard, "asked" when the test could
+	// not tell (Settings → Permissions).
+	SystemAudio string `json:"systemAudio,omitempty"`
 }
 
 // Updates: what the updater offers (Settings → About → Updates). With an

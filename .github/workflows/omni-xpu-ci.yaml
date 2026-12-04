@@ -1,4 +1,8 @@
 name: XPU CI
+run-name: >-
+  ${{ (github.event_name == 'pull_request' || github.event_name == 'pull_request_target')
+      && format('XPU CI (PR #{0} @ {1})', github.event.pull_request.number, github.event.pull_request.head.sha)
+      || format('XPU CI ({0})', github.ref_name) }}
 
 # Per-PR XPU CI for sglang-omni.
 #
@@ -51,7 +55,7 @@ name: XPU CI
 #     see omni-xpu-docker-release.yaml).
 
 on:
-  pull_request:
+  pull_request_target:
     types: [opened, labeled, synchronize, reopened, ready_for_review]
   workflow_dispatch:
 
@@ -60,9 +64,11 @@ concurrency:
   cancel-in-progress: true
 
 permissions:
+  actions: read
   contents: read
   checks: read
   pull-requests: read
+  statuses: read
 
 jobs:
   check-changes:
@@ -74,10 +80,13 @@ jobs:
       image: ${{ github.event_name == 'workflow_dispatch' && 'true' || steps.filter.outputs.image }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: dorny/paths-filter@v3
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' || github.event_name == 'pull_request_target'
         id: filter
         with:
+          token: ${{ github.token }}
           filters: |
             xpu:
               - 'sglang_omni/**'
@@ -86,6 +95,7 @@ jobs:
               - 'tests/unit_test/dots_tts/**'
               - 'tests/unit_test/ming3_audio/**'
               - 'tests/unit_test/nemotron3_5_asr/**'
+              - 'tests/unit_test/firered_tts3/**'
               - 'pyproject_xpu.toml'
               - 'scripts/xpu/**'
               - 'docker/xpu.Dockerfile'
@@ -101,11 +111,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     outputs:
-      exact_sha: ${{ steps.meta.outputs.exact_sha }}
+      approved: ${{ steps.approval.outputs.approved }}
+      exact_sha: ${{ github.event_name == 'pull_request_target' && (steps.approval.outputs.head_sha || 'MISSING_HEAD_SHA_UNDER_PULL_REQUEST_TARGET') || steps.approval.outputs.head_sha }}
       run_intel_xpu: ${{ github.event_name == 'workflow_dispatch' && 'true' || steps.plan.outputs.run_intel_xpu }}
     steps:
       - name: Fetch latest PR gate state
-        if: ${{ github.event_name == 'pull_request' }}
+        if: ${{ github.event_name == 'pull_request' || github.event_name == 'pull_request_target' }}
         id: pr
         uses: actions/github-script@v7
         with:
@@ -122,7 +133,7 @@ jobs:
             core.setOutput("is_selected", labels.includes("run-intel-xpu-ci"));
 
       - name: Log PR gate state
-        if: ${{ github.event_name == 'pull_request' }}
+        if: ${{ github.event_name == 'pull_request' || github.event_name == 'pull_request_target' }}
         run: |
           echo "PR labels: ${{ steps.pr.outputs.labels }}"
           echo "PR draft: ${{ steps.pr.outputs.draft }}"
@@ -134,14 +145,10 @@ jobs:
           exit 1
 
       - name: Checkout workflow scripts
-        if: ${{ steps.pr.outputs.is_selected == 'true' }}
+        if: ${{ github.event_name == 'workflow_dispatch' || steps.pr.outputs.is_selected == 'true' }}
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
-
-      - name: Checkout workflow scripts for manual dispatch
-        if: ${{ github.event_name == 'workflow_dispatch' }}
-        uses: actions/checkout@v4
+          persist-credentials: false
 
       - name: Resolve CI stages
         if: ${{ steps.pr.outputs.is_selected == 'true' }}
@@ -154,16 +161,23 @@ jobs:
             --seed "${GITHUB_RUN_ID}" \
             --github-output "${GITHUB_OUTPUT}"
 
-      - name: Resolve exact SHA
-        id: meta
-        shell: bash
+      - name: Check PR CI approval
+        id: approval
+        if: ${{ github.event_name == 'workflow_dispatch' || steps.plan.outputs.run_intel_xpu == 'true' }}
         env:
-          EXACT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python .github/scripts/pr_ci_approval.py check-approval --github-output "${GITHUB_OUTPUT}"
+
+      - name: Skip unapproved PR
+        if: ${{ (github.event_name == 'pull_request' || github.event_name == 'pull_request_target') && steps.plan.outputs.run_intel_xpu == 'true' && steps.approval.outputs.approved != 'true' }}
+        env:
+          HEAD_SHA: ${{ steps.approval.outputs.head_sha }}
         run: |
-          echo "exact_sha=${EXACT_SHA}" >> "${GITHUB_OUTPUT}"
+          echo "::error::Commit ${HEAD_SHA} requires maintainer approval. Comment '/approve-ci ${HEAD_SHA:0:12}' (or '/approve-ci' / '/tag-and-rerun-ci') before running XPU CI."
+          exit 1
 
       - name: Check PR lint and mergeability
-        if: ${{ github.event_name == 'pull_request' && steps.plan.outputs.run_self_hosted == 'true' }}
+        if: ${{ (github.event_name == 'pull_request' || github.event_name == 'pull_request_target') && steps.approval.outputs.approved == 'true' && steps.plan.outputs.run_intel_xpu == 'true' }}
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: python .github/scripts/pr_ci_gate.py
@@ -178,6 +192,7 @@ jobs:
     if: >-
       needs.check-changes.outputs.xpu == 'true' &&
       needs.preflight.result == 'success' &&
+      needs.preflight.outputs.approved == 'true' &&
       needs.preflight.outputs.run_intel_xpu == 'true'
     runs-on: [self-hosted, intel-omni-bmg]
     timeout-minutes: 120
@@ -193,8 +208,17 @@ jobs:
       - name: Checkout PR code
         uses: actions/checkout@v4
         with:
-          ref: ${{ needs.preflight.outputs.exact_sha }}
+          ref: ${{ github.event_name == 'pull_request_target' && (needs.preflight.outputs.exact_sha || 'MISSING_HEAD_SHA_UNDER_PULL_REQUEST_TARGET') || needs.preflight.outputs.exact_sha }}
           fetch-depth: 0
+          persist-credentials: false
+          allow-unsafe-pr-checkout: ${{ github.event_name == 'pull_request_target' }}
+
+      - name: Verify checked-out commit SHA
+        if: ${{ github.event_name == 'pull_request_target' }}
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ needs.preflight.outputs.exact_sha }}
+        run: test -n "${EXPECTED_SHA}" && test "$(git -c safe.directory="${PWD}" rev-parse HEAD)" = "${EXPECTED_SHA}"
 
       - name: Build XPU docker image
         if: needs.check-changes.outputs.image == 'true'
@@ -278,6 +302,9 @@ jobs:
             pip install --no-cache-dir pytest pytest-asyncio
           docker exec -w /workspace/sglang-omni-pr "${CONTAINER_NAME}" \
             pytest tests/unit_test/xpu/test_device_layer.py \
+              tests/unit_test/firered_tts3/test_flow_graph.py \
+              tests/unit_test/firered_tts3/test_request_builders.py \
+              tests/unit_test/firered_tts3/test_vocoder.py \
               tests/unit_test/ming3_tts/test_ming3_tts_runtime.py \
               tests/unit_test/dots_tts/test_flow_head.py \
               tests/unit_test/dots_tts/test_tail.py \
