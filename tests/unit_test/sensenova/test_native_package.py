@@ -25,7 +25,6 @@ from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import WhitespaceSplit
 from transformers import PreTrainedTokenizerFast
 
-from sglang_omni.models.sensenova_u1 import config as sensenova_config
 from sglang_omni.models.sensenova_u1.config import SenseNovaU1PipelineConfig
 from sglang_omni.models.sensenova_u1.native import cache_dit as sensenova_cache_dit
 from sglang_omni.models.sensenova_u1.native import loader
@@ -41,12 +40,6 @@ from sglang_omni.vendor.sensenova_u1.configuration_neo_chat import (
     NEOMoELLMConfig,
 )
 from sglang_omni.vendor.sensenova_u1.modeling_neo_chat import NEOChatModel
-
-ALLOCATOR_CONF_ENV_KEYS = (
-    "PYTORCH_CUDA_ALLOC_CONF",
-    "PYTORCH_NPU_ALLOC_CONF",
-    "PYTORCH_ALLOC_CONF",
-)
 
 
 def test_external_package_in_fresh_process(tmp_path: Path) -> None:
@@ -122,7 +115,7 @@ def test_native_generation_preserves_request_and_output(
         t_eps=0.05,
     )
     pixels = torch.tensor([[[[-1.0, 0.0, 1.0]]]])
-    model = Mock(device=torch.device("xpu:0"))
+    model = Mock()
     model.t2i_generate.return_value = (pixels, "reasoning")
     tokenizer = Mock()
     stage = SenseNovaU1GenerationStage(model, tokenizer)
@@ -201,75 +194,13 @@ def test_think_mode_attention_keeps_the_reasoning(
     assert prepared.value.args == ([cache_length],)
 
 
-def test_npu_startup_is_accepted(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(current_platform, "is_npu", lambda: True)
-    monkeypatch.setattr(
-        sensenova_config,
-        "current_platform",
-        SimpleNamespace(is_npu=lambda: True),
-    )
-    native_config = get_model_info(
+def test_npu_startup_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
+    config = get_model_info(
         "sensenova/SenseNova-U1.5-8B-MoT", backend="sglang"
     ).pipeline_config_cls()
-    server_args = SimpleNamespace(
-        num_gpus=1,
-        enable_torch_compile=False,
-        lora_path=None,
-        is_arg_explicitly_set=lambda option: False,
-    )
-    native_config.validate_server_args(server_args)
-    environment = {
-        name: value
-        for name, value in os.environ.items()
-        if name not in ALLOCATOR_CONF_ENV_KEYS
-    }
-    monkeypatch.setattr(os, "environ", environment)
-    omni_config = SenseNovaU1PipelineConfig(model_path="/models/sensenova")
-    stage_env = omni_config.resolved_stage_env_defaults("generation")
-    assert (
-        stage_env["SGLANG_EXTERNAL_MODEL_PACKAGE"]
-        == "sglang_omni.models.sensenova_u1.native"
-    )
-    assert stage_env["PYTORCH_NPU_ALLOC_CONF"] == "expandable_segments:True"
-
-    overridden_config = SenseNovaU1PipelineConfig(
-        model_path="/models/sensenova",
-        env_defaults={"PYTORCH_NPU_ALLOC_CONF": "expandable_segments:False"},
-    )
-    assert (
-        overridden_config.resolved_stage_env_defaults("generation")[
-            "PYTORCH_NPU_ALLOC_CONF"
-        ]
-        == "expandable_segments:False"
-    )
-
-    stage_overridden_config = SenseNovaU1PipelineConfig(model_path="/models/sensenova")
-    stage_overridden_config.stage_named("generation").env[
-        "PYTORCH_ALLOC_CONF"
-    ] = "expandable_segments:False"
-    stage_overridden_env = stage_overridden_config.resolved_stage_env_defaults(
-        "generation"
-    )
-    assert "PYTORCH_NPU_ALLOC_CONF" not in stage_overridden_env
-    assert stage_overridden_env["PYTORCH_ALLOC_CONF"] == "expandable_segments:False"
-
-    monkeypatch.setattr(
-        os,
-        "environ",
-        environment | {"PYTORCH_ALLOC_CONF": "expandable_segments:False"},
-    )
-    assert "PYTORCH_NPU_ALLOC_CONF" not in omni_config.resolved_stage_env_defaults(
-        "generation"
-    )
-
-    monkeypatch.setattr(
-        os,
-        "environ",
-        environment | {"PYTORCH_NPU_ALLOC_CONF": "expandable_segments:False"},
-    )
-    assert "PYTORCH_NPU_ALLOC_CONF" not in omni_config.resolved_stage_env_defaults(
-        "generation"
-    )
+    monkeypatch.setattr(current_platform, "is_npu", lambda: True)
+    with pytest.raises(ValueError, match="does not support NPU devices"):
+        config.validate_server_args(SimpleNamespace(num_gpus=1))
 
 
 def test_parallel_request_fails_before_loading_weights() -> None:
@@ -304,29 +235,27 @@ def test_offload_default_is_reset_but_explicit_request_is_rejected(
 
 
 @pytest.mark.parametrize(
-    ("device_type", "configured", "expected"),
+    ("configured", "is_xpu_device", "expected"),
     [
-        ("cuda", {}, ["expandable_segments:True"]),
-        ("cuda", {"PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:False"}, []),
-        ("cuda", {"PYTORCH_ALLOC_CONF": "expandable_segments:False"}, []),
-        ("xpu", {}, []),
-        ("npu", {}, []),
+        ({}, False, ["expandable_segments:True"]),
+        ({}, True, []),
+        ({"PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:False"}, False, []),
+        ({"PYTORCH_ALLOC_CONF": "expandable_segments:False"}, False, []),
     ],
 )
 def test_worker_enables_expandable_segments_unless_configured(
     monkeypatch: pytest.MonkeyPatch,
-    device_type: str,
     configured: dict[str, str],
+    is_xpu_device: bool,
     expected: list[str],
 ) -> None:
     environment = {
         name: value
         for name, value in os.environ.items()
-        if name not in ALLOCATOR_CONF_ENV_KEYS
+        if name not in ("PYTORCH_CUDA_ALLOC_CONF", "PYTORCH_ALLOC_CONF")
     } | configured
     monkeypatch.setattr(os, "environ", environment)
-    monkeypatch.setattr(pipeline, "is_xpu", lambda: device_type == "xpu")
-    monkeypatch.setattr(current_platform, "is_npu", lambda: device_type == "npu")
+    monkeypatch.setattr(pipeline, "is_xpu", lambda: is_xpu_device)
     set_allocator_settings = Mock()
     monkeypatch.setattr(
         torch._C,  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
