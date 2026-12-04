@@ -18,7 +18,7 @@ The bundled profile `qwen3-asr-inkling-2-mini-vivian-tts-tool-liveact` runs on 4
 |---|---|---|
 | GPU 0 | Inkling-2-Mini (`chat`, port 8003) | 67.2 GB |
 | GPU 1 | Qwen3-ASR-1.7B (`asr`, port 8002), Qwen3-TTS-12Hz-1.7B-Base (`tts`, port 8005) | 23.5 GB |
-| GPUs 2 and 3 | the `liveact` stage at 416x720, its attention heads split over the two GPUs | 69.6 GB on GPU 2 |
+| GPUs 2 and 3 | the `liveact` stage at 416x720, its attention heads split over the two GPUs | 61.0 GB on GPU 2 |
 
 Build the Inkling-2-Mini venv once and download the cascade checkpoints, as in the [Full-Duplex Guide](../developer_reference/full_duplex_guide.md#streaming-cascade), and the LiveAct weights:
 
@@ -54,7 +54,7 @@ sgl-omni serve --config examples/streaming_cascade/profiles/qwen3-asr-inkling-2-
   --liveact.factory.image /path/to/portrait.png --enable-realtime --port 8765
 ```
 
-The server starts the `chat`, `asr` and `tts` services in order, reusing a service already answering on its port, then the cascade. The `liveact` stage loads the model, encodes the prompt and the portrait once, compiles the transformer with `torch.compile` and renders three warm-up chunks; it was ready in about 2.5 minutes with a warm compile cache and about 8 minutes cold. To run without the alignment worker, append `--session_nodes.aligner.method asr --session_nodes.aligner.alignment_url ""`.
+The server starts the `chat`, `asr` and `tts` services in order, reusing a service already answering on its port, then the cascade. The `liveact` stage loads the model, encodes the prompt and the portrait once, compiles the transformer with `torch.compile` and renders three warm-up chunks; it was ready in about 3 minutes with a warm compile cache and about 15 minutes cold. To run without the alignment worker, append `--session_nodes.aligner.method asr --session_nodes.aligner.alignment_url ""`.
 
 Check readiness in another terminal:
 
@@ -85,13 +85,13 @@ Set these under `stages.liveact` in `launch.yaml`, or on the command line as `--
 | `image` | required | none | The portrait; it is scaled to cover `width` x `height` and cropped around its center. |
 | `speech_sample_rate_hz` | required | `24000` | Sample rate of the `tts` node's `pcm_f32le` audio; 24000 for `openai_speech`. |
 | `prompt` | `一个人在说话` | default | The text prompt, encoded once at start. |
-| `render_lead_ms` | `1600` | `1700` | How far past the current frame a reply starts, which gives its first chunk time to render. |
+| `render_lead_ms` | `1600` | `1200` | How far past the current frame a reply starts, which gives its first chunk time to render. |
 | `tail_ms` | `0` | `400` | Rendering continues this long after a reply so the mouth closes before the picture holds. |
 | `width`, `height` | `416`, `720` | `416`, `720` | Output frame size, multiples of 16; the authors use 416x720 and 512x512. |
 | `gpu` | `0` | `2` | GPU of the stage process. |
 | `runtime_gpu_ids` | the stage GPU | `[2, 3]` | GPUs the transformer splits its attention heads over, starting with `gpu`, with `allow_child_processes: true`; the heads (40) must divide among them. |
 
-The pipeline option `max_output_lead_ms` (3300 in the bundled profile) bounds how far ahead of real time a reply's audio is delivered and its chunks render; a 1.6 s chunk needs it above the chunk plus its render time. The `jpeg_frame` port advertises `reply_media_wait_ms = 1600 + 100 + render_lead_ms` (3400 ms in the bundled profile), the latest time a reply's first frame is due; the playground holds a reply's audio at most that long.
+The pipeline option `max_output_lead_ms` (2800 in the bundled profile) bounds how far ahead of real time a reply's audio is delivered and its chunks render; a 1.6 s chunk needs it above the chunk plus its render time. The `jpeg_frame` port advertises `reply_media_wait_ms = 1600 + 100 + render_lead_ms` (2900 ms in the bundled profile), the latest time a reply's first frame is due; the playground holds a reply's audio at most that long.
 
 ## Performance
 
@@ -99,10 +99,10 @@ Measured on H100s with the stage alone over the authors' example speech, after w
 
 | Layout | Render time per 1.6 s chunk, p50 / p95 | A Session's first chunk | Memory |
 |---|---|---|---|
-| Two GPUs, 416x720 (bundled profile) | 1575 / 1580 ms | 2420 ms | 69.6 GB on the first GPU |
-| One GPU, 512x512 | 2810 / 2818 ms | 4276 ms | 73.4 GB |
+| Two GPUs, 416x720 (bundled profile) | 1189 / 1196 ms | 1127 ms | 61.0 GB on the first GPU |
+| One GPU, 512x512 | 1742 / 1748 ms | 2610 ms | 65.2 GB |
 
-Two GPUs keep 416x720 just above real time (1.02x): the transformer takes 1250 ms of a chunk and the VAE decoder 310 ms. A Session's first chunk also runs the block that reads the portrait, so the first reply of a conversation shows its first frames about 0.7 s after its voice. One GPU renders at 0.57x real time, so its frames fall behind the voice.
+Two GPUs render 416x720 at 1.35x real time: the transformer, its linear layers in FP8 on Hopper, takes 1020 ms of a chunk, and the VAE decoder, each GPU decoding half the rows, 154 ms. Where a copy of the first block's caches fits, as on two GPUs, every Session starts from that block rendered once on silence at startup, so its first chunk takes one block. One GPU renders at 0.92x real time, so its frames fall behind the voice.
 
 ## Troubleshooting
 

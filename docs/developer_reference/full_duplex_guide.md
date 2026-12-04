@@ -1802,7 +1802,7 @@ The stage runs SoulX-LiveAct (`Soul-AILab/LiveAct`, Apache-2.0) in its own proce
 | `width`, `height` | integers | 416, 720 | The frame size, multiples of 16. |
 | `tail_ms` | number ≥ 0 | `0` | Chunks keep rendering this long past a reply. |
 
-`qwen3-asr-inkling-2-mini-vivian-tts-tool-liveact` is the bundled profile; it runs the stage on GPUs 2 and 3 and sets `max_output_lead_ms: 3300`, since a chunk renders from a chunk past the user's audio:
+`qwen3-asr-inkling-2-mini-vivian-tts-tool-liveact` is the bundled profile; it runs the stage on GPUs 2 and 3 and sets `max_output_lead_ms: 2800`, since a chunk renders from a chunk past the user's audio:
 
 ```bash
 sgl-omni serve --config examples/streaming_cascade/profiles/qwen3-asr-inkling-2-mini-vivian-tts-tool-liveact/launch.yaml \
