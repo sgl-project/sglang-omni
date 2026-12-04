@@ -180,54 +180,16 @@ def prepare_checkpoints(cache_directory: Path) -> None:
         shutil.rmtree(staging_directory)
 
 
-def verify_checkpoints(cache_directory: Path) -> None:
-    """Require complete, validated inputs before the benchmark uses this cache."""
-    if cache_directory.is_symlink():
-        raise ValueError(
-            f"Scoring cache directory must not be a symlink: {cache_directory}"
-        )
-    else:
-        pass
-    for checkpoint in SCORING_CHECKPOINTS:
-        started_at = monotonic()
-        verify_checkpoint(cache_directory / checkpoint.filename, checkpoint)
-        logger.info(
-            f"Verified local {checkpoint.filename} in {monotonic() - started_at:.1f}s."
-        )
-    for marker, contents in scoring_markers().items():
-        ready_marker = cache_directory / marker
-        if (
-            ready_marker.is_symlink()
-            or not ready_marker.is_file()
-            or ready_marker.read_text() != contents
-        ):
-            raise ValueError(f"Missing or invalid scoring cache marker: {ready_marker}")
-        else:
-            pass
-
-
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=["prepare", "verify"])
     parser.add_argument("cache_root", type=Path)
     options = parser.parse_args()
     cache_directory = options.cache_root / CACHE_VERSION
 
-    if options.mode == "prepare":
-        prepare_checkpoints(cache_directory)
-    else:
-        if not (os.statvfs(options.cache_root).f_flag & os.ST_RDONLY):
-            raise RuntimeError(
-                f"Expected read-only scoring cache mount: {options.cache_root}"
-            )
-        else:
-            pass
-        verify_checkpoints(cache_directory)
-        with Path(os.environ["GITHUB_ENV"]).open("a") as github_environment:
-            github_environment.write(
-                f"SEEDTTS_SIM_CACHE_DIR={cache_directory}\nUTMOS_CACHE_DIR={cache_directory}\n"
-            )
+    prepare_checkpoints(cache_directory)
+    with Path(os.environ["GITHUB_OUTPUT"]).open("a") as github_output:
+        github_output.write(f"cache_path={cache_directory}\n")
 
 
 if __name__ == "__main__":

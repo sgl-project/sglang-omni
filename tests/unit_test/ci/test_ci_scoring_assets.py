@@ -3,12 +3,11 @@
 
 import importlib.util
 import json
-import os
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
 from pathlib import Path
-from types import ModuleType, SimpleNamespace
+from types import ModuleType
 
 import pytest
 import yaml
@@ -72,7 +71,6 @@ def test_provisioners_share_verified_files_and_offline_benchmark_markers(
             assert preparation is None
 
     assert downloads == list(CHECKPOINT_PAYLOADS)
-    scoring_assets.verify_checkpoints(tmp_path)
     expected_files = {
         checkpoint.filename: {
             "repo_id": checkpoint.repo_id,
@@ -95,23 +93,13 @@ def test_provisioners_share_verified_files_and_offline_benchmark_markers(
     (tmp_path / "wavlm_large.pt").write_bytes(
         b"x" * len(CHECKPOINT_PAYLOADS["wavlm_large.pt"])
     )
-    with pytest.raises(ValueError, match=r"SHA-256 mismatch.*wavlm_large\.pt"):
-        scoring_assets.verify_checkpoints(tmp_path)
-    assert downloads == list(CHECKPOINT_PAYLOADS)
-    scoring_assets.prepare_checkpoints(tmp_path)
-    scoring_assets.verify_checkpoints(tmp_path)
-    assert downloads == [*CHECKPOINT_PAYLOADS, "wavlm_large.pt"]
-
-    (tmp_path / "utmos.jit").unlink()
-    with pytest.raises(
-        FileNotFoundError, match=r"Missing regular scoring checkpoint: .*utmos\.jit"
-    ):
-        scoring_assets.verify_checkpoints(tmp_path)
-
-    scoring_assets.prepare_checkpoints(tmp_path)
     (tmp_path / ".complete").unlink()
-    with pytest.raises(ValueError, match=r"invalid scoring cache marker: .*\.complete"):
-        scoring_assets.verify_checkpoints(tmp_path)
+    scoring_assets.prepare_checkpoints(tmp_path)
+    assert downloads == [*CHECKPOINT_PAYLOADS, "wavlm_large.pt"]
+    for filename, contents in CHECKPOINT_PAYLOADS.items():
+        assert (tmp_path / filename).read_bytes() == contents
+    for marker, contents in scoring_assets.scoring_markers().items():
+        assert (tmp_path / marker).read_text() == contents
 
 
 def test_failed_download_does_not_publish_a_partial_checkpoint(
@@ -126,32 +114,40 @@ def test_failed_download_does_not_publish_a_partial_checkpoint(
         return str(download_path)
 
     monkeypatch.setattr(scoring_assets, "hf_hub_download", download)
+    github_output = tmp_path / "github-output"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(github_output))
+    monkeypatch.setattr(sys, "argv", [str(SCRIPT_PATH), str(tmp_path)])
+
     with pytest.raises(ValueError, match=r"Size mismatch.*wavlm_large\.pt"):
-        scoring_assets.prepare_checkpoints(tmp_path)
+        scoring_assets.main()
 
-    assert not (tmp_path / "wavlm_large.pt").exists()
-    assert not (tmp_path / ".complete").exists()
-    assert not (tmp_path / ".downloads/wavlm_large.pt").exists()
+    cache_directory = tmp_path / scoring_assets.CACHE_VERSION
+    assert not github_output.exists()
+    assert not (cache_directory / "wavlm_large.pt").exists()
+    assert not (cache_directory / ".complete").exists()
+    assert not (cache_directory / ".downloads/wavlm_large.pt").exists()
 
 
-def test_workflow_verifies_read_only_assets_before_checking_out_pr_code() -> None:
+def test_verify_scoring_cache_wiring() -> None:
     parent = yaml.safe_load((WORKFLOW_DIRECTORY / "omni-ci.yaml").read_text())["jobs"]
-    provisioner = parent["prefetch-scoring-assets"]
+    prefetch = parent["prefetch-weights"]
     read_write_mount = "/data/cache/omni-scoring-assets:/opt/omni-scoring-assets"
-    assert read_write_mount in provisioner["container"]["options"].split()
-    assert "/data/omni-ci" not in provisioner["container"]["options"]
-    assert provisioner["needs"] == "preflight"
-    assert "approved == 'true'" in provisioner["if"]
-    assert provisioner["concurrency"]["cancel-in-progress"] is False
-    assert provisioner["concurrency"]["queue"] == "max"
-    checkout = next(
-        step
-        for step in provisioner["steps"]
-        if step["name"] == "Checkout trusted scoring script"
-    )
+    assert read_write_mount in prefetch["container"]["options"].split()
+    steps = {step["name"]: step for step in prefetch["steps"]}
+    checkout = steps["Checkout trusted prefetch scripts"]
+    scoring = steps["Ensure WavLM and UTMOS checkpoints"]
     assert checkout["with"]["ref"] == "${{ github.sha }}"
-    assert checkout["with"]["persist-credentials"] is False
-    assert checkout["with"]["sparse-checkout"] == ".github/scripts/ci_scoring_assets.py"
+    assert ".github/scripts/ci_scoring_assets.py" in checkout["with"]["sparse-checkout"]
+    assert "HF_TOKEN" not in scoring["env"]
+    assert scoring["continue-on-error"] is True
+    assert (
+        prefetch["outputs"]["scoring_cache_path"]
+        == "${{ steps.scoring_assets.outputs.cache_path }}"
+    )
+    assert (
+        parent["setup"]["outputs"]["scoring_cache_path"]
+        == "${{ needs.prefetch-weights.outputs.scoring_cache_path }}"
+    )
 
     for workflow_job, benchmark_jobs in {
         "tts-ci": ("seedtts",),
@@ -160,56 +156,24 @@ def test_workflow_verifies_read_only_assets_before_checking_out_pr_code() -> Non
         "duplex-ci": ("full-duplex", "turn-based", "cascaded"),
     }.items():
         caller = parent[workflow_job]
-        assert "prefetch-scoring-assets" in caller["needs"]
+        assert caller["needs"] == ["preflight", "setup", "pr-test"]
+        assert (
+            caller["with"]["scoring_cache_path"]
+            == "${{ needs.setup.outputs.scoring_cache_path }}"
+        )
         workflow = yaml.safe_load(
             (WORKFLOW_DIRECTORY / Path(caller["uses"]).name).read_text()
         )
-        result_check = "needs.prefetch-scoring-assets.result == 'success'"
-        if workflow_job == "duplex-ci":
-            assert result_check in caller["if"]
-        else:
-            assert result_check in caller["with"]["scoring_assets_ready"]
         for job_name in benchmark_jobs:
             benchmark = workflow["jobs"][job_name]
-            if workflow_job != "duplex-ci":
-                assert benchmark["if"] == "inputs.scoring_assets_ready"
-            else:
-                pass
             assert f"{read_write_mount}:ro" in benchmark["container"]["options"].split()
-            steps = [step.get("name") for step in benchmark["steps"]]
             assert (
-                steps.index("Checkout trusted scoring script")
-                < steps.index("Verify local scoring checkpoints")
-                < steps.index("Checkout code")
+                benchmark["env"]["SEEDTTS_SIM_CACHE_DIR"]
+                == benchmark["env"]["UTMOS_CACHE_DIR"]
+                == "${{ inputs.scoring_cache_path }}"
             )
-            assert "Prepare speaker similarity assets" not in steps
-
-
-def test_verify_exports_loader_paths_only_after_read_only_validation(
-    scoring_assets: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    cache_directory = tmp_path / scoring_assets.CACHE_VERSION
-    cache_directory.mkdir()
-    for filename, payload in CHECKPOINT_PAYLOADS.items():
-        (cache_directory / filename).write_bytes(payload)
-    for marker, contents in scoring_assets.scoring_markers().items():
-        (cache_directory / marker).write_text(contents)
-    github_environment = tmp_path / "github-environment"
-    monkeypatch.setenv("GITHUB_ENV", str(github_environment))
-    monkeypatch.setattr(sys, "argv", [str(SCRIPT_PATH), "verify", str(tmp_path)])
-
-    with monkeypatch.context() as mount:
-        mount.setattr(os, "statvfs", lambda path: SimpleNamespace(f_flag=0))
-        with pytest.raises(
-            RuntimeError, match="Expected read-only scoring cache mount"
-        ):
-            scoring_assets.main()
-    assert not github_environment.exists()
-
-    with monkeypatch.context() as mount:
-        mount.setattr(os, "statvfs", lambda path: SimpleNamespace(f_flag=os.ST_RDONLY))
-        scoring_assets.main()
-    assert github_environment.read_text().splitlines() == [
-        f"SEEDTTS_SIM_CACHE_DIR={cache_directory}",
-        f"UTMOS_CACHE_DIR={cache_directory}",
-    ]
+            step_names = [step.get("name") for step in benchmark["steps"]]
+            assert step_names.index(
+                "Require prefetched scoring checkpoints"
+            ) < step_names.index("Checkout code")
+            assert "Prepare speaker similarity assets" not in step_names

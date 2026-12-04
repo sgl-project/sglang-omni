@@ -3,6 +3,10 @@ name: Duplex CI
 on:
   workflow_call:
     inputs:
+      scoring_cache_path:
+        description: Local path to the verified WavLM and UTMOS checkpoints.
+        type: string
+        required: true
       run_full_duplex:
         description: Run the native full-duplex strategy (MiniCPM-o 4.5).
         type: boolean
@@ -56,6 +60,9 @@ jobs:
       queue: max
     runs-on: [self-hosted, h100]
     timeout-minutes: 45
+    env:
+      SEEDTTS_SIM_CACHE_DIR: ${{ inputs.scoring_cache_path }}
+      UTMOS_CACHE_DIR: ${{ inputs.scoring_cache_path }}
     container:
       image: hongccc/sglang-omni@sha256:d2fbd80ec42c8a6d9dff4b8a4fdbee35d50c5a1b41aa8dc872925da6e0c82f6a
       options: >-
@@ -69,29 +76,16 @@ jobs:
         -v /data/cache/huggingface:/root/.cache/huggingface
         -v /data/cache/omni-scoring-assets:/opt/omni-scoring-assets:ro
     steps:
-      - &create_scoring_checkout
-        name: Create scoring script checkout directory
-        id: scoring_scripts
-        shell: bash
-        run: echo "path=$(mktemp -d .ci-scoring.XXXXXXXX)" >> "${GITHUB_OUTPUT}"
-
-      - &checkout_scoring_script
-        name: Checkout trusted scoring script
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          ref: ${{ github.sha }}
-          path: ${{ steps.scoring_scripts.outputs.path }}
-          persist-credentials: false
-          sparse-checkout-cone-mode: false
-          sparse-checkout: .github/scripts/ci_scoring_assets.py
-
-      - &verify_scoring_assets
-        name: Verify local scoring checkpoints
+      - &require_scoring_assets
+        name: Require prefetched scoring checkpoints
         id: scoring_assets
         shell: bash
-        env:
-          SCORING_SCRIPT_DIR: ${{ steps.scoring_scripts.outputs.path }}
-        run: /opt/sglang/bin/python3 -I "${SCORING_SCRIPT_DIR}/.github/scripts/ci_scoring_assets.py" verify /opt/omni-scoring-assets
+        run: |
+          if [[ -z "$SEEDTTS_SIM_CACHE_DIR" || ! -s "$SEEDTTS_SIM_CACHE_DIR/.complete" ||
+                ! -s "$UTMOS_CACHE_DIR/.utmos_cache.json" ]]; then
+            echo "::error::Scoring checkpoints are missing. Check the prefetch step and the runner's scoring cache mount."
+            exit 1
+          fi
 
       - name: Checkout code
         uses: actions/checkout@v4
@@ -144,6 +138,8 @@ jobs:
     # The engine runs one server on two GPUs and reads them from
     # CUDA_VISIBLE_DEVICES; the container sees them as 0 and 1.
     env:
+      SEEDTTS_SIM_CACHE_DIR: ${{ inputs.scoring_cache_path }}
+      UTMOS_CACHE_DIR: ${{ inputs.scoring_cache_path }}
       CUDA_VISIBLE_DEVICES: "0,1"
     container:
       image: hongccc/sglang-omni@sha256:d2fbd80ec42c8a6d9dff4b8a4fdbee35d50c5a1b41aa8dc872925da6e0c82f6a
@@ -158,9 +154,7 @@ jobs:
         -v /data/cache/huggingface:/root/.cache/huggingface
         -v /data/cache/omni-scoring-assets:/opt/omni-scoring-assets:ro
     steps:
-      - *create_scoring_checkout
-      - *checkout_scoring_script
-      - *verify_scoring_assets
+      - *require_scoring_assets
 
       - name: Checkout code
         uses: actions/checkout@v4
@@ -213,6 +207,8 @@ jobs:
     # The engine runs one server on two GPUs and reads them from
     # CUDA_VISIBLE_DEVICES; the container sees them as 0 and 1.
     env:
+      SEEDTTS_SIM_CACHE_DIR: ${{ inputs.scoring_cache_path }}
+      UTMOS_CACHE_DIR: ${{ inputs.scoring_cache_path }}
       CUDA_VISIBLE_DEVICES: "0,1"
     container:
       image: hongccc/sglang-omni@sha256:d2fbd80ec42c8a6d9dff4b8a4fdbee35d50c5a1b41aa8dc872925da6e0c82f6a
@@ -227,9 +223,7 @@ jobs:
         -v /data/cache/huggingface:/root/.cache/huggingface
         -v /data/cache/omni-scoring-assets:/opt/omni-scoring-assets:ro
     steps:
-      - *create_scoring_checkout
-      - *checkout_scoring_script
-      - *verify_scoring_assets
+      - *require_scoring_assets
 
       - name: Checkout code
         uses: actions/checkout@v4

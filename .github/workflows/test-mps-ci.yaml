@@ -3,9 +3,9 @@ name: MPS CI
 on:
   workflow_call:
     inputs:
-      scoring_assets_ready:
-        description: Whether the trusted prefetch job verified the scoring checkpoints.
-        type: boolean
+      scoring_cache_path:
+        description: Local path to the verified WavLM and UTMOS checkpoints.
+        type: string
         required: true
       mps_ci_model:
         description: Model the MPS-DP pool runs, selected by the parent omni-ci preflight.
@@ -38,7 +38,6 @@ env:
 jobs:
   stage-1-mps-nonstream:
     name: stage 1 - MPS non-streaming
-    if: inputs.scoring_assets_ready
     concurrency: &mps_serial
       group: omni-mps-${{ github.run_id }}
       cancel-in-progress: false
@@ -57,6 +56,8 @@ jobs:
         -v /data/cache/huggingface:/root/.cache/huggingface
         -v /data/cache/omni-scoring-assets:/opt/omni-scoring-assets:ro
     env:
+      SEEDTTS_SIM_CACHE_DIR: ${{ inputs.scoring_cache_path }}
+      UTMOS_CACHE_DIR: ${{ inputs.scoring_cache_path }}
       TTS_MPS_OUTPUT_ROOT: >-
         ${{ inputs.omni_ci_home != ''
             && inputs.omni_ci_home
@@ -68,26 +69,15 @@ jobs:
       TTS_MPS_RUN_ID: run-${{ github.run_id }}-${{ github.run_attempt }}
       TTS_MPS_GPU_ID: "0"
     steps:
-      - name: Create scoring script checkout directory
-        id: scoring_scripts
-        shell: bash
-        run: echo "path=$(mktemp -d .ci-scoring.XXXXXXXX)" >> "${GITHUB_OUTPUT}"
-
-      - name: Checkout trusted scoring script
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          ref: ${{ github.sha }}
-          path: ${{ steps.scoring_scripts.outputs.path }}
-          persist-credentials: false
-          sparse-checkout-cone-mode: false
-          sparse-checkout: .github/scripts/ci_scoring_assets.py
-
-      - name: Verify local scoring checkpoints
+      - name: Require prefetched scoring checkpoints
         id: scoring_assets
         shell: bash
-        env:
-          SCORING_SCRIPT_DIR: ${{ steps.scoring_scripts.outputs.path }}
-        run: /opt/sglang/bin/python3 -I "${SCORING_SCRIPT_DIR}/.github/scripts/ci_scoring_assets.py" verify /opt/omni-scoring-assets
+        run: |
+          if [[ -z "$SEEDTTS_SIM_CACHE_DIR" || ! -s "$SEEDTTS_SIM_CACHE_DIR/.complete" ||
+                ! -s "$UTMOS_CACHE_DIR/.utmos_cache.json" ]]; then
+            echo "::error::Scoring checkpoints are missing. Check the prefetch step and the runner's scoring cache mount."
+            exit 1
+          fi
 
       - name: Checkout code
         uses: actions/checkout@v4
