@@ -182,7 +182,7 @@ async def test_a_launch_refuses_an_avatar_the_profile_cannot_show_before_any_ser
     has_avatar_dir: bool,
     frame_size: tuple[int, int] | None,
     refusal: str,
-):
+) -> None:
     """A portrait of another aspect ratio was refused by the speech_video stage only after the launch had booted every service, 17 minutes on a cold start."""
     factory = dict(SPEECH_VIDEO_FACTORY)
     if has_avatar_dir:
@@ -200,7 +200,7 @@ async def test_a_launch_refuses_an_avatar_the_profile_cannot_show_before_any_ser
 @pytest.mark.asyncio
 async def test_a_launch_starts_the_services_for_an_avatar_of_the_profiles_aspect_ratio_at_another_resolution(
     tmp_path: Path, started_services: list[str]
-):
+) -> None:
     factory = {
         **SPEECH_VIDEO_FACTORY,
         "avatar_dir": avatar_directory(tmp_path / "avatar", (64, 64)),
