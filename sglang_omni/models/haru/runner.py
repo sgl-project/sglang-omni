@@ -130,7 +130,7 @@ class HaruModelRunner(ModelRunner):
                 state.dry_state.apply(logits)
             else:
                 pass
-            logits[stream_ids] = model.logits_fp32(hidden, stream_ids)
+            logits[stream_ids] = model.stream_logits(hidden)
             logits[config.eop_token_id] += sampling.eop_bias
             if state.previous_token is None and sampling.speak_first:
                 logits[banned_token_ids] = -torch.inf

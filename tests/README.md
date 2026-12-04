@@ -152,6 +152,9 @@ tests/
     │   ├── test_paged_rollback.py
     │   ├── test_request_builders.py
     │   └── test_streaming_codec.py
+    ├── haru/
+    │   ├── test_moe_checkpoint.py
+    │   └── test_realtime.py
     ├── personaplex/
     │   ├── test_code2wav_stream.py
     │   ├── test_depformer.py
@@ -921,6 +924,11 @@ that happened to contain an older version of the test.
   lowering, reference encoding, model-runner lifecycle, flow matching, bounded
   acoustic state, vocoder batching, and streaming cleanup. CUDA Graph parity in
   `test_tail.py` is marked `accelerator`; the remaining tests run on CPU.
+
+- `unit_test/haru/`: Haru realtime admission and first-frame output over a
+  fake session client, and loading a mixture-of-experts checkpoint into a small
+  model with bias-selected experts. Tests run on CPU without model weights and
+  require SGLang and `haru-speech`, but do not start an engine.
 
 - `unit_test/nemotron_voicechat/`: NemotronLabs VoiceChat request frame-count
   contract (thinker tokens vs talker steps), streaming code2wav equivalence

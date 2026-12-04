@@ -70,14 +70,21 @@ class HaruEngineBuilder(TtsEngineBuilder[SGLangARRequestData]):
         # note (BeiningWu): The SGLang config loader selects the hybrid cache from the Qwen3.5 text config class.
         backbone_config = {
             **haru_config["lm"],
-            "model_type": "qwen3_5_text",
             "architectures": [ARCHITECTURE],
             "dtype": haru_config["dtype"],
             "haru_config": haru_config,
         }
         shim = Path(tempfile.mkdtemp(prefix="sglang-omni-haru-"))
         atexit.register(shutil.rmtree, shim, ignore_errors=True)
-        for filename in ("model.safetensors", "tokenizer.json"):
+        index_file = self.source_directory / "model.safetensors.index.json"
+        if index_file.is_file():
+            weight_files = {
+                index_file.name,
+                *json.loads(index_file.read_text())["weight_map"].values(),
+            }
+        else:
+            weight_files = {"model.safetensors"}
+        for filename in (*sorted(weight_files), "tokenizer.json"):
             checkpoint_file = self.source_directory / filename
             if not checkpoint_file.is_file():
                 raise FileNotFoundError(f"Haru checkpoint is missing {checkpoint_file}")
