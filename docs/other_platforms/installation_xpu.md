@@ -1051,17 +1051,7 @@ curl -s -X POST http://localhost:8000/v1/audio/transcriptions \
 
 ### Speculative decoding (DFlash and DSpark drafts)
 
-On Intel XPU, `sgl-omni serve` adds a model's published draft by default only where the draft
-was faster than plain decoding on Arc Pro B60 at low concurrency and never more than 4% slower
-up to the stage's default concurrency cap (64 for Qwen3-ASR-1.7B, 32 for Fun-CosyVoice3):
-Qwen3-ASR-1.7B (DFlash) and Fun-CosyVoice3 (DSpark). The default applies when the model is
-served by its Hugging Face id, such as `Qwen/Qwen3-ASR-1.7B`, or a Hugging Face cache snapshot
-of it. A checkpoint in a local directory, as in the Qwen3-ASR launch above, serves plain
-decoding unless the draft is named, as in the opt-in example below. To serve either model
-without its draft, add `--asr.engine.disable_speculative_decoding true` or
-`--tts_engine.engine.disable_speculative_decoding true`. On a 24 GB card the Qwen3-ASR-1.7B
-draft takes 21% of the KV pool (79,997 tokens against 101,272) plus a 1.5 GB draft pool;
-Fun-CosyVoice3 sizes its pool by its 32-request cap, so its draft costs no KV capacity.
+On Intel XPU, `sgl-omni serve` adds a model's published draft by default only where the draft was faster than plain decoding on Arc Pro B60 at low concurrency and never more than 4% slower up to the stage's default concurrency cap (64 for Qwen3-ASR-1.7B, 32 for Fun-CosyVoice3): Qwen3-ASR-1.7B (DFlash) and Fun-CosyVoice3 (DSpark). The default applies when the model is served by its Hugging Face id, such as `Qwen/Qwen3-ASR-1.7B`, or a Hugging Face cache snapshot of it. A checkpoint in a local directory, as in the Qwen3-ASR launch above, serves plain decoding unless the draft is named, as in the opt-in example below. To serve either model without its draft, add `--asr.engine.disable_speculative_decoding true` or `--tts_engine.engine.disable_speculative_decoding true`. On a 24 GB card the Qwen3-ASR-1.7B draft takes 21% of the KV pool (79,997 tokens against 101,272) plus a 1.5 GB draft pool; Fun-CosyVoice3 sizes its pool by its 32-request cap, so its draft costs no KV capacity.
 
 | Model | Draft | On XPU | Draft over plain decoding, Arc Pro B60 |
 |---|---|---|---|
@@ -1073,9 +1063,7 @@ Fun-CosyVoice3 sizes its pool by its 32-request cap, so its draft costs no KV ca
 | MOSS-Transcribe-Diarize, `-dflash2` draft | DFlash | opt-in | 1.39-1.50x requests/s at 1 concurrent, 0.76-0.77x at 8, 0.53-0.55x at 32; WER unchanged |
 | MiniCPM-o 4.5 thinker | DSpark | opt-in | 1.60-1.67x tokens/s at 1 concurrent, 1.08x at 4, 0.45-0.47x at 16 |
 
-The small-target drafts lose under load because the B60 becomes compute-bound: every request
-verifies a whole block, and the rejected tokens cost more than plain decoding's one token. Opt in
-when a stage serves few concurrent requests, for example:
+The small-target drafts lose under load because the B60 becomes compute-bound: every request verifies a whole block, and the rejected tokens cost more than plain decoding's one token. Opt in when a stage serves few concurrent requests, for example:
 
 ```bash
 sgl-omni serve --model-path FunAudioLLM/Fun-ASR-Nano-2512-hf \
@@ -1086,25 +1074,11 @@ sgl-omni serve --model-path FunAudioLLM/Fun-ASR-Nano-2512-hf \
 
 Under a draft on XPU:
 
-- Every draft stage decodes synchronously. The server logs a line only when it overrides a stage
-  that asked for async decode. Speculative overlap, the default on CUDA, served Qwen3-ASR-1.7B 12%
-  slower at 32 concurrent requests on B60.
-- DFlash drafts without a candidate selector, and EAGLE-family, STANDALONE and NGRAM drafts,
-  verify greedily on XPU. A request that samples (`temperature` above 0 with `top_k` other than 1)
-  and asks for more than one token, so its tokens go through a draft verify, returns HTTP 400
-  naming `temperature` and Intel XPU rather than decoding greedily. A one-token request samples
-  its token in the target prefill and is served. Serve without the draft to sample longer outputs.
-  DSpark drafts, and DFlash drafts with a candidate selector such as MOSS-Transcribe-Diarize's
-  `-dflash2`, sample as on CUDA.
-- For Qwen3-ASR, Fun-ASR-Nano and MOSS-Transcribe-Diarize, `repetition_penalty` is applied in the
-  DFlash verify, as on CUDA. The MiniCPM-o thinker's DSpark draft refuses it on XPU with HTTP 400.
+- Every draft stage decodes synchronously. The server logs a line only when it overrides a stage that asked for async decode. Speculative overlap, the default on CUDA, served Qwen3-ASR-1.7B 12% slower at 32 concurrent requests on B60.
+- DFlash drafts without a candidate selector, and EAGLE-family, STANDALONE and NGRAM drafts, verify greedily on XPU. A request that samples (`temperature` above 0 with `top_k` other than 1) and asks for more than one token, so its tokens go through a draft verify, returns HTTP 400 naming `temperature` and Intel XPU rather than decoding greedily. A one-token request samples its token in the target prefill and is served. Serve without the draft to sample longer outputs. DSpark drafts, and DFlash drafts with a candidate selector such as MOSS-Transcribe-Diarize's `-dflash2`, sample as on CUDA.
+- For Qwen3-ASR, Fun-ASR-Nano and MOSS-Transcribe-Diarize, `repetition_penalty` is applied in the DFlash verify, as on CUDA. The MiniCPM-o thinker's DSpark draft refuses it on XPU with HTTP 400.
 
-The table lists every draft run on XPU. Two drafts are refused there: Whisper's STANDALONE draft
-and ARK-ASR-3B's DFlash draft, which still requires CUDA. Ming-3.0-ASR-Tiny's DSpark draft does
-not fit a 24 GB card beside the model. The other registered drafts have not been run on XPU: the
-Qwen3-Omni thinker's DFlash and EAGLE3 drafts, the MiniCPM-o talker's DSpark draft,
-Ming-3.0-audio-flash's DFlash draft, the older `yuekai/cosyvoice3_llm_dspark` Fun-CosyVoice3
-draft and the NEXTN drafts.
+The table lists every draft run on XPU. Two drafts are refused there: Whisper's STANDALONE draft and ARK-ASR-3B's DFlash draft, which still requires CUDA. Ming-3.0-ASR-Tiny's DSpark draft does not fit a 24 GB card beside the model. The other registered drafts have not been run on XPU: the Qwen3-Omni thinker's DFlash and EAGLE3 drafts, the MiniCPM-o talker's DSpark draft, Ming-3.0-audio-flash's DFlash draft, the older `yuekai/cosyvoice3_llm_dspark` Fun-CosyVoice3 draft and the NEXTN drafts.
 
 Health check for any of the above: `curl http://localhost:8000/v1/models`.
 
