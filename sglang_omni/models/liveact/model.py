@@ -7,6 +7,7 @@ from pathlib import Path
 
 import numpy as np
 import torch
+import torch.distributed as dist
 import torch.nn.functional as F
 from diffusers import AutoencoderKLWan
 from diffusers.loaders.single_file_utils import convert_wan_vae_to_diffusers
@@ -15,12 +16,14 @@ from PIL import Image
 from safetensors.torch import load_file
 from transformers import Wav2Vec2FeatureExtractor, Wav2Vec2Model
 
+from sglang_omni.models.liveact.decoder import StreamingDecoder
 from sglang_omni.models.liveact.encoders import (
     CLIP_FILE,
     T5_FILE,
     clip_features,
     text_context,
 )
+from sglang_omni.models.liveact.fp8_kernels import quantize_linears, supports_fp8
 from sglang_omni.models.liveact.node import FPS
 from sglang_omni.models.liveact.tempo import tempo
 from sglang_omni.models.liveact.transformer import (
@@ -49,8 +52,6 @@ AUDIO_GAIN = 3.0
 VAE_STRIDE = (4, 8, 8)
 WINDOW_FRAMES = (MEMORY_LATENTS + BLOCK_LATENTS - 1) * VAE_STRIDE[0] + 1
 FEATURE_REACH = 2
-OVERLAP_LATENTS = 3
-OVERLAP_FRAMES = 9
 TIMESTEPS = (1000.0, 937.5, 833.33333333, 0.0)
 AUDIO_STEPS = (1, 2)
 DEFAULT_PROMPT = "一个人在说话"
@@ -91,6 +92,7 @@ class LiveActModel:
         height: int,
         prompt: str = DEFAULT_PROMPT,
         seed: int = 42,
+        group: dist.ProcessGroup | None = None,
     ) -> None:
         self.device = device
         self.width = width
@@ -135,8 +137,15 @@ class LiveActModel:
                 }
             )
         self.transformer.load_state_dict(state, assign=True)
+        del state
         self.transformer.freqs = self.transformer.freqs.to(device)
         self.transformer.eval().requires_grad_(False)
+        if supports_fp8(device):
+            # Note (Junnan Li): the authors' real-time setup runs the transformer's linear layers in FP8, as these blocks do on Hopper and later GPUs.
+            for block in self.transformer.blocks:
+                quantize_linears(block)
+        else:
+            pass
         self.forward = self.transformer
         self.vae = AutoencoderKLWan()
         self.vae.load_state_dict(
@@ -147,6 +156,14 @@ class LiveActModel:
             )
         )
         self.vae.to(device, dtype=torch.bfloat16).eval().requires_grad_(False)
+        # Note (Junnan Li): cuDNN runs the decoder's 3D convolutions faster on channels-last weights.
+        for module in self.vae.decoder.modules():
+            if isinstance(module, torch.nn.Conv3d):
+                module.weight.data = module.weight.data.to(
+                    memory_format=torch.channels_last_3d
+                )
+            else:
+                pass
         self.latent_mean = torch.tensor(
             self.vae.config.latents_mean, dtype=torch.bfloat16, device=device
         ).view(1, -1, 1, 1, 1)
@@ -168,12 +185,27 @@ class LiveActModel:
             width // (PATCH_SIZE[2] * VAE_STRIDE[2])
         )
         cache_tokens = self.frame_tokens * (MEMORY_LATENTS + BLOCK_LATENTS)
-        heads = config["num_heads"]
+        if group is not None:
+            self.transformer.parallelize(group)
+        else:
+            pass
+        self.rank = 0 if group is None else dist.get_rank(group)
+        self.group = group
+        self.decoder = StreamingDecoder(
+            self.vae,
+            self.latent_mean,
+            self.latent_inv_std,
+            height // VAE_STRIDE[1],
+            group,
+        )
+        heads = config["num_heads"] // (
+            1 if group is None else dist.get_world_size(group)
+        )
         self.cache = {
             step: {
                 layer: {
                     name: torch.zeros(
-                        [1, cache_tokens, heads, config["dim"] // heads],
+                        [1, cache_tokens, heads, config["dim"] // config["num_heads"]],
                         dtype=torch.bfloat16,
                         device=device,
                     )
@@ -223,10 +255,12 @@ class LiveActModel:
                 dim=1,
             )[0]
         self.blocks = 0
-        self.previous: torch.Tensor | None = None
+        self.primed = None
+        self.sessions = 0
 
     def compile(self) -> None:
         self.forward = torch.compile(self.transformer)
+        self.decoder.compile()
 
     @torch.no_grad()
     def audio_features(self, speech: np.ndarray) -> torch.Tensor:
@@ -261,7 +295,7 @@ class LiveActModel:
             shape, generator=self.generator, dtype=torch.bfloat16, device=self.device
         )
 
-    def run_block(self, block: int, audio: torch.Tensor) -> torch.Tensor:
+    def run_block(self, block: int, audio: torch.Tensor) -> torch.Tensor | None:
         first = min(block, 1)
         start = (0, MEMORY_LATENTS)[first]
         end = start + (MEMORY_LATENTS, BLOCK_LATENTS)[first]
@@ -290,34 +324,91 @@ class LiveActModel:
             x0 = latent + (-noise) * (timestep[0] / 1000 - 0.0)
             after = self.timesteps[step + 1][0] / 1000
             latent = (1 - after) * x0 + self.randn(x0.shape) * after
-        if first == 0:
-            video = self.decode(latent)
+        if self.rank >= self.decoder.parts:
+            return None
         else:
-            assert self.previous is not None
-            video = self.decode(
-                torch.concat([self.previous[:, -OVERLAP_LATENTS:], latent], dim=1)
-            )[:, :, OVERLAP_FRAMES:]
-        self.previous = latent
-        return video
+            pass
+        video = self.decoder.decode(latent, first == 0)
+        return video if self.rank == 0 else None
 
-    def decode(self, latent: torch.Tensor) -> torch.Tensor:
-        latent = latent[None] / self.latent_inv_std + self.latent_mean
-        return self.vae.decode(latent).sample.clamp_(-1, 1)
+    def prime_fits(self) -> bool:
+        # Note (Junnan Li): the copy of block 0's caches goes beside the peak a Session reached, with a tenth of the GPU spare, and every GPU must agree.
+        tokens = MEMORY_LATENTS * self.frame_tokens
+        copy = sum(
+            tensor[:, :tokens].nbytes
+            for layers in self.cache.values()
+            for names in layers.values()
+            for tensor in names.values()
+        )
+        total = torch.cuda.get_device_properties(self.device).total_memory
+        fits = torch.tensor(
+            float(torch.cuda.max_memory_allocated(self.device) + copy < 0.9 * total),
+            device=self.device,
+        )
+        if self.group is not None:
+            dist.all_reduce(fits, op=dist.ReduceOp.MIN, group=self.group)
+        else:
+            pass
+        return bool(fits.item())
+
+    def prime(self, speech: np.ndarray) -> None:
+        # Note (Junnan Li): block 0 runs once, on silence, and every Session starts from its caches, as the authors' real-time demo does, so a first chunk runs one block.
+        self.generator.manual_seed(self.seed)
+        with torch.autocast("cuda", dtype=torch.bfloat16):
+            self.run_block(0, self.audio_features(np.zeros_like(speech)))
+        tokens = MEMORY_LATENTS * self.frame_tokens
+        self.primed = (
+            {
+                (step, layer, name): tensor[:, :tokens].clone()
+                for step, layers in self.cache.items()
+                for layer, names in layers.items()
+                for name, tensor in names.items()
+            },
+            self.generator.get_state(),
+            [
+                entry.clone() if isinstance(entry, torch.Tensor) else entry
+                for entry in self.decoder.cache
+            ],
+        )
+
+    def restore_primed(self) -> None:
+        kv, generator, decode_cache = self.primed
+        tokens = MEMORY_LATENTS * self.frame_tokens
+        for (step, layer, name), tensor in kv.items():
+            self.cache[step][layer][name][:, :tokens].copy_(tensor)
+        self.generator.set_state(generator)
+        self.decoder.cache = [
+            entry.clone() if isinstance(entry, torch.Tensor) else entry
+            for entry in decode_cache
+        ]
 
     @torch.no_grad()
-    def render(self, restart: bool, speech: np.ndarray) -> np.ndarray:
-        if restart:
-            self.generator.manual_seed(self.seed)
-            blocks = [0, 1]
-        else:
-            blocks = [self.blocks + 1]
+    def render(self, restart: bool, speech: np.ndarray) -> torch.Tensor | None:
         audio = self.audio_features(speech)
+        if restart:
+            self.sessions += 1
+            if self.primed is None and self.sessions == 2 and self.prime_fits():
+                self.prime(speech)
+            else:
+                pass
+            if self.primed is None:
+                self.generator.manual_seed(self.seed)
+                with torch.autocast("cuda", dtype=torch.bfloat16):
+                    self.run_block(0, audio)
+            else:
+                self.restore_primed()
+            self.blocks = 0
+        else:
+            pass
+        self.blocks += 1
         with torch.autocast("cuda", dtype=torch.bfloat16):
-            for block in blocks:
-                video = self.run_block(block, audio)
-        self.blocks = blocks[-1]
-        frames = ((video[0].float().permute(1, 2, 3, 0) + 1.0) * 127.5).clamp(0, 255)
-        return frames.to(torch.uint8).cpu().numpy()
+            video = self.run_block(self.blocks, audio)
+        if video is None:
+            return None
+        else:
+            pass
+        frames = ((video[0].float() + 1.0) * 127.5).clamp(0, 255)
+        return frames.to(torch.uint8).transpose(0, 1)
 
 
 __all__ = [
