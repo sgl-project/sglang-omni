@@ -146,11 +146,10 @@ def test_the_one_gpu_musetalk_profile_is_the_two_gpu_profile_with_every_model_on
     # note (wenyao): The speech models start before the chat model, so their fractions of the free memory buy the budgets they have on the two-GPU profile's second GPU.
     assert list(one_gpu_services) == ["asr", "tts", "chat"]
     for name, one_gpu_service in one_gpu_services.items():
-        two_gpu_service = two_gpu_services[name]
         assert one_gpu_service.pop("env") == {"CUDA_VISIBLE_DEVICES": "0"}
-        two_gpu_service.pop("env")
-        for command in (one_gpu_service["command"], two_gpu_service["command"]):
-            command.pop(command.index("--mem-fraction-static") + 1)
+        two_gpu_services[name].pop("env")
+    for service in (one_gpu_services["chat"], two_gpu_services["chat"]):
+        service["command"].pop(service["command"].index("--mem-fraction-static") + 1)
     assert one_gpu_services == two_gpu_services
     assert one_gpu == two_gpu
 
