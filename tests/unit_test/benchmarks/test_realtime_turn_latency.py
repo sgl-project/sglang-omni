@@ -1,40 +1,114 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Per-turn marks and session.update of benchmarks/realtime_turn_latency.py against scripted server events."""
+"""Per-turn marks, input pacing and session.update of benchmarks/realtime_turn_latency.py against scripted server events."""
 
 import asyncio
 import base64
+import contextlib
 import json
+import wave
+from collections.abc import AsyncIterator
+from dataclasses import dataclass
+from pathlib import Path
 
 import pytest
 
-from benchmarks.realtime_turn_latency import RealtimeClient, measure_turn
+from benchmarks.realtime_turn_latency import (
+    INPUT_SAMPLE_RATE,
+    PACKET_MS,
+    RealtimeClient,
+    measure_turn,
+    run,
+)
 
+CLIP = bytes(2)
 CLIP_SENT = {"type": "sglang.input_audio.accepted"}
 SPEECH_RESUMED = {"type": "input_audio_buffer.speech_started"}
+REAL_SLEEP = asyncio.sleep
+ENDPOINT_PACKETS = 3
+REPLY_MS = 2000
 
 
 class ScriptedClient(RealtimeClient):
     """Server events at scripted times, for a clip that plays from time zero and is still being sent until CLIP_SENT, the acknowledgement of its last packet, arrives."""
 
     def __init__(self, events: list[tuple[float, dict]]) -> None:
-        super().__init__(websocket=None)
+        super().__init__(websocket=RecordingWebSocket())
         self.events = list(events)
         self.now = 0.0
-        self.events_while_sending = next(
-            (index for index, (_, event) in enumerate(events) if event is CLIP_SENT), 0
-        )
 
     async def recv(self) -> dict:
         self.now, event = self.events.pop(0)
-        await asyncio.sleep(0)
+        if event is CLIP_SENT:
+            self.unsent_pcm = b""
+        else:
+            pass
         return event
-
-    async def stream_audio(self, pcm: bytes) -> None:
-        for _ in range(self.events_while_sending):
-            await asyncio.sleep(0)
 
     def sent_time_of(self, audio_ms: float) -> float:
         return audio_ms / 1000
+
+
+@dataclass(kw_only=True)
+class Packet:
+    arrived_at: float
+    start_ms: float
+    is_speech: bool
+
+
+class ListeningServer:
+    """A /v1/realtime server on a clock that only the client's sleeps advance. It acknowledges every packet and answers the third silent packet after speech with a whole turn at once, a reply of REPLY_MS of audio."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+        self.packets: list[Packet] = []
+        self.first_audio_times: list[float] = []
+        self.speech_end_ms = 0.0
+        self.silent_packets = ENDPOINT_PACKETS
+        self.outbox: asyncio.Queue[dict] = asyncio.Queue()
+        self.outbox.put_nowait({"type": "session.created"})
+
+    async def sleep(self, delay_s: float) -> None:
+        # Note (wenyao): long enough for the client's reader to take every event of the last packet before the clock moves.
+        for _ in range(100):
+            await REAL_SLEEP(0)
+        self.now += delay_s
+
+    async def recv(self) -> str:
+        return json.dumps(await self.outbox.get())
+
+    async def send(self, message: str) -> None:
+        event = json.loads(message)
+        if event["type"] == "session.update":
+            granted = {"granted": {"interaction": "turn_based"}}
+            self.outbox.put_nowait(
+                {"type": "session.updated", "session": {"sglang": granted}}
+            )
+        elif event["type"] == "input_audio_buffer.append":
+            start_ms = event["sglang"]["t_start_ms"]
+            is_speech = any(base64.b64decode(event["audio"]))
+            self.packets.append(
+                Packet(arrived_at=self.now, start_ms=start_ms, is_speech=is_speech)
+            )
+            self.outbox.put_nowait({"type": "sglang.input_audio.accepted"})
+            if is_speech:
+                self.speech_end_ms = start_ms + PACKET_MS
+                self.silent_packets = 0
+            else:
+                self.silent_packets += 1
+            if self.silent_packets == ENDPOINT_PACKETS:
+                self.first_audio_times.append(self.now)
+                for turn_event in (
+                    speech_stopped(self.speech_end_ms),
+                    transcribed("Hello."),
+                    reply_created(f"resp_{len(self.first_audio_times)}"),
+                    audio_delta(REPLY_MS),
+                    reply_done("Hi."),
+                ):
+                    self.outbox.put_nowait(turn_event)
+            else:
+                pass
+        else:
+            self.outbox.put_nowait({"type": "session.closed"})
 
 
 class RecordingWebSocket:
@@ -63,7 +137,7 @@ def frame(response_id: str | None) -> dict:
     }
 
 
-def speech_stopped(audio_end_ms: int) -> dict:
+def speech_stopped(audio_end_ms: float) -> dict:
     return {"type": "input_audio_buffer.speech_stopped", "audio_end_ms": audio_end_ms}
 
 
@@ -91,7 +165,8 @@ REPLY_SPOKEN_TO_ITS_END = [
     (3.176, audio_delta(400)),
     (3.278, frame("resp_0")),
     (3.417, reply_done("Which airline?")),
-    (3.500, SPEECH_RESUMED),
+    (4.000, frame(None)),
+    (4.300, SPEECH_RESUMED),
 ]
 
 
@@ -163,7 +238,7 @@ def test_clip_split_at_a_pause_reports_the_reply_to_its_last_segment(
     )
     monkeypatch.setattr("time.perf_counter", lambda: client.now)
 
-    result = asyncio.run(measure_turn(client, b"", turn=0))
+    result = asyncio.run(measure_turn(client, CLIP, turn=0))
 
     assert result == {
         "turn": 0,
@@ -186,7 +261,7 @@ def test_clip_split_at_a_pause_reports_the_reply_to_its_last_segment(
 def test_responses_that_answer_no_segment_of_the_clip_are_not_timed(
     monkeypatch,
 ) -> None:
-    """A response that answers no segment of this clip must not set the turn's marks: one the previous turn left running, or a second one to a segment, such as the cascade's prompt repeated after a refused speech call."""
+    """A response the previous turn left running, and a second response to one segment such as the cascade's prompt repeated after a refused speech call, were timed as the turn's reply."""
     client = ScriptedClient(
         [
             (0.500, reply_created("resp_previous_turn")),
@@ -197,12 +272,12 @@ def test_responses_that_answer_no_segment_of_the_clip_are_not_timed(
             (2.900, reply_done("")),
             (2.950, reply_created("resp_follow_up")),
             (2.960, audio_delta(300)),
-            (3.000, CLIP_SENT),
+            (3.300, CLIP_SENT),
         ]
     )
     monkeypatch.setattr("time.perf_counter", lambda: client.now)
 
-    result = asyncio.run(measure_turn(client, b"", turn=0))
+    result = asyncio.run(measure_turn(client, CLIP, turn=0))
 
     expected = {
         "speech_end_to_response_created_ms": 845,
@@ -211,6 +286,48 @@ def test_responses_that_answer_no_segment_of_the_clip_are_not_timed(
         "audio_s": 0.0,
     }
     assert {key: result[key] for key in expected} == expected
+
+
+def test_next_clip_waits_for_the_reply_to_play_out_on_an_unbroken_stream(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """The client sent no audio while it waited for a reply and started the next clip at response.done, so the input timeline fell behind the wall clock and an avatar, which draws on that timeline, showed the next reply's first frame seconds after its audio."""
+    clip_path = tmp_path / "clip.wav"
+    with wave.open(str(clip_path), "wb") as clip:
+        clip.setparams((1, 2, INPUT_SAMPLE_RATE, 0, "NONE", "not compressed"))
+        # Note (wenyao): one and a half packets of speech, so the clip ends inside a packet.
+        clip.writeframes(b"\x01\x00" * (INPUT_SAMPLE_RATE * 3 * PACKET_MS // 2000))
+    server = ListeningServer()
+
+    @contextlib.asynccontextmanager
+    async def connect(url: str, max_size: int) -> AsyncIterator[ListeningServer]:
+        yield server
+
+    monkeypatch.setattr("websockets.connect", connect)
+    monkeypatch.setattr("asyncio.sleep", server.sleep)
+    monkeypatch.setattr("time.perf_counter", lambda: server.now)
+
+    asyncio.run(
+        run(
+            "ws://server",
+            [str(clip_path)],
+            turns=2,
+            instructions="",
+            silence_s=0.5,
+            silence_ms=300,
+        )
+    )
+
+    first_reply_at = server.first_audio_times[0]
+    second_clip_at = next(
+        packet.arrived_at
+        for packet in server.packets
+        if packet.is_speech and packet.arrived_at > first_reply_at
+    )
+    assert second_clip_at >= first_reply_at + REPLY_MS / 1000
+    assert [packet.start_ms for packet in server.packets] == pytest.approx(
+        [packet.arrived_at * 1000 for packet in server.packets]
+    )
 
 
 @pytest.mark.parametrize(
