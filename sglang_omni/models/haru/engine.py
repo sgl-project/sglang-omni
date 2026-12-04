@@ -112,10 +112,11 @@ class HaruEngineBuilder(TtsEngineBuilder[SGLangARRequestData]):
     def generation_defaults(self, *, dtype: str) -> GenerationDefaults:
         return {
             "chunked_prefill_size": -1,
-            "disable_cuda_graph": True,
+            "disable_cuda_graph": False,
             "disable_overlap_schedule": True,
             "disable_radix_cache": True,
             "dtype": dtype,
+            "enable_return_hidden_states": True,
             "enable_streaming_session": True,
             "enable_torch_compile": False,
             "max_running_requests": (
@@ -142,8 +143,8 @@ class HaruEngineBuilder(TtsEngineBuilder[SGLangARRequestData]):
             raise ValueError(
                 "Haru requires streaming sessions with radix cache disabled"
             )
-        elif not config.disable_cuda_graph or not config.disable_overlap_schedule:
-            raise ValueError("Haru requires eager, synchronous inference")
+        elif not config.disable_overlap_schedule:
+            raise ValueError("Haru requires synchronous inference")
         elif config.max_running_requests < (
             self.max_sessions + REQUEST_TO_TOKEN_SLOTS_RESERVED_FOR_RETAINED_KV
         ):

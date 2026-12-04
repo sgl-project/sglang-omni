@@ -15,7 +15,11 @@ from haru.prompt import build_prompt
 from haru.sampling import DryConfig, DryState, StreamDetokenizer, sample_token
 from sglang.srt.managers.schedule_batch import Req, ScheduleBatch
 from sglang.srt.managers.utils import GenerationBatchResult
-from sglang.srt.model_executor.forward_batch_info import CaptureHiddenMode, ForwardBatch
+from sglang.srt.model_executor.forward_batch_info import (
+    CaptureHiddenMode,
+    ForwardBatch,
+    ForwardMode,
+)
 from sglang.srt.sampling.sampling_params import SamplingParams
 
 from sglang_omni.admission import ContextExhaustedError
@@ -30,7 +34,7 @@ from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.proto.session import SessionIdentity, TimedChunk
 from sglang_omni.scheduling.sglang_backend.ar_session import ARSessionAdapter
 from sglang_omni.scheduling.sglang_backend.request_data import SGLangARRequestData
-from sglang_omni.scheduling.types import SchedulerRequest
+from sglang_omni.scheduling.types import SchedulerOutput, SchedulerRequest
 from sglang_omni.serve.realtime.types import MS_PER_SECOND
 
 PCM16_SCALE = 32768.0
@@ -73,6 +77,28 @@ class HaruModelRunner(ModelRunner):
     ) -> CaptureHiddenMode:
         return CaptureHiddenMode.LAST
 
+    def requested_capture_hidden_mode_decode(
+        self, schedule_batch: ScheduleBatch, requests: list[SchedulerRequest]
+    ) -> CaptureHiddenMode:
+        return CaptureHiddenMode.LAST
+
+    def build_forward_batch(
+        self, scheduler_output: SchedulerOutput
+    ) -> tuple[ForwardBatch | None, ScheduleBatch, bool] | None:
+        schedule_batch = scheduler_output.batch_data
+        if (
+            schedule_batch is None
+            or any(new_positions != 1 for new_positions in schedule_batch.extend_lens)
+            or 0 in schedule_batch.prefix_lens
+        ):
+            return super().build_forward_batch(scheduler_output)
+        else:
+            # Note (Junnan Li): A live frame adds one position to a conversation's cache, which is a decode step, and SGLang replays decode steps from a CUDA graph. A prompt of one position stays an extend, since only an extend clears the recurrent state its conversation starts from.
+            schedule_batch.forward_mode = ForwardMode.DECODE
+            forward_batch, _, _ = super().build_forward_batch(scheduler_output)
+            schedule_batch.forward_mode = ForwardMode.EXTEND
+            return forward_batch, schedule_batch, True
+
     def before_prefill(
         self,
         forward_batch: ForwardBatch,
@@ -80,11 +106,14 @@ class HaruModelRunner(ModelRunner):
         requests: list[SchedulerRequest],
     ) -> None:
         embeddings = []
-        for index, request in enumerate(requests):
+        for request, retained_positions, new_positions in zip(
+            requests,
+            schedule_batch.prefix_lens,
+            schedule_batch.extend_lens,
+            strict=True,
+        ):
             request_data = request.data
             assert isinstance(request_data, HaruRequestData)
-            retained_positions = int(forward_batch.extend_prefix_lens_cpu[index])
-            new_positions = int(forward_batch.extend_seq_lens_cpu[index])
             # Note (wbn): Codec feedback and the recurrent cache must advance together.
             if (
                 retained_positions != request_data.retained_positions
@@ -96,9 +125,13 @@ class HaruModelRunner(ModelRunner):
             else:
                 pass
             embeddings.append(request_data.input_embeddings)
-        attach_omni_prefill_inputs(
-            forward_batch, OmniPrefillInputs(input_embeds=torch.cat(embeddings))
-        )
+        input_embeddings = torch.cat(embeddings)
+        if forward_batch.forward_mode.is_decode():
+            self.model.frame_embeddings[: len(requests)] = input_embeddings
+        else:
+            attach_omni_prefill_inputs(
+                forward_batch, OmniPrefillInputs(input_embeds=input_embeddings)
+            )
 
     def post_prefill(
         self,

@@ -22,6 +22,7 @@ EXPERTS_PER_TOKEN = 2
 EXPERT_WIDTH = 32
 VOCABULARY = 128
 PAD, EOP = 100, 101
+RUNNING_REQUESTS = 3
 # SGLang builds rotary embeddings for full attention from accelerator kernels, so the CPU model has none.
 LAYER_TYPES = ["linear_attention"] * 2
 LM = {
@@ -97,7 +98,7 @@ HARU = {
 @pytest.fixture(autouse=True)
 def single_rank_runtime() -> Iterator[None]:
     with (
-        get_context().override_server_args(),
+        get_context().override_server_args(max_running_requests=RUNNING_REQUESTS),
         get_parallel().override(
             **{f"{name}_rank": 0 for name in RANK_AXES},
             **{f"{name}_group": None for name in GROUP_AXES},
@@ -244,6 +245,10 @@ def test_bias_selects_experts_and_unbiased_logits_weigh_them() -> None:
     assert not torch.equal(experts.sort(-1).values, unbiased.sort(-1).values)
     assert torch.equal(routed.topk_ids, experts.int())
     assert torch.equal(routed.topk_weights, weights)
+
+
+def test_the_frame_buffer_holds_a_row_for_every_running_request() -> None:
+    assert build_model().frame_embeddings.shape == (RUNNING_REQUESTS, HIDDEN)
 
 
 def test_a_tied_model_refuses_a_separate_output_head() -> None:

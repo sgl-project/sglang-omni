@@ -154,7 +154,8 @@ tests/
     │   └── test_streaming_codec.py
     ├── haru/
     │   ├── test_moe_checkpoint.py
-    │   └── test_realtime.py
+    │   ├── test_realtime.py
+    │   └── test_runner.py
     ├── personaplex/
     │   ├── test_code2wav_stream.py
     │   ├── test_depformer.py
@@ -927,7 +928,8 @@ that happened to contain an older version of the test.
 
 - `unit_test/haru/`: Haru realtime admission and first-frame output over a
   fake session client, and loading a mixture-of-experts checkpoint into a small
-  model with bias-selected experts. Tests run on CPU without model weights and
+  model with bias-selected experts. Runner tests cover which steps replay the
+  decode CUDA graph. Tests run on CPU without model weights and
   require SGLang and `haru-speech`, but do not start an engine.
 
 - `unit_test/nemotron_voicechat/`: NemotronLabs VoiceChat request frame-count

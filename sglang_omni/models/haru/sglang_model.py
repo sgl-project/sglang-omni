@@ -23,6 +23,7 @@ from sglang.srt.layers.vocab_parallel_embedding import (
 from sglang.srt.model_executor.forward_batch_info import ForwardBatch
 from sglang.srt.models.qwen2_moe import Qwen2MoeSparseMoeBlock
 from sglang.srt.models.qwen3_5 import Qwen3_5ForCausalLM, Qwen3_5MoeForCausalLM
+from sglang.srt.runtime_context import get_schedule
 from sglang.srt.utils import add_prefix
 from torch import nn
 
@@ -118,6 +119,12 @@ class HaruSGLangModel(HaruModel):
             torch.zeros((2, config.hidden_size), dtype=torch.float32),
             persistent=False,
         )
+        # Note (Junnan Li): The decode CUDA graph reads the input embeddings of a frame step from here.
+        self.register_buffer(
+            "frame_embeddings",
+            torch.zeros((get_schedule().max_running_requests, config.hidden_size)),
+            persistent=False,
+        )
         self.logits_processor: LogitsProcessor = LogitsProcessor(config)
 
     def get_input_embeddings(self) -> VocabParallelEmbedding:
@@ -134,7 +141,14 @@ class HaruSGLangModel(HaruModel):
     ) -> LogitsProcessorOutput:
         # note (BeiningWu): Omni forwards request IDs with fused prefill inputs. This model carries no per-request state.
         hidden_states = self.lm(
-            input_ids, positions, forward_batch, input_embeds=input_embeds
+            input_ids,
+            positions,
+            forward_batch,
+            input_embeds=(
+                self.frame_embeddings[: input_ids.shape[0]]
+                if forward_batch.forward_mode.is_decode()
+                else input_embeds
+            ),
         )
         assert isinstance(hidden_states, torch.Tensor)
         return self.logits_processor(
