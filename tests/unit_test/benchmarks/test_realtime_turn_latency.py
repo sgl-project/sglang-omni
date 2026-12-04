@@ -306,7 +306,7 @@ def test_a_slow_transcript_and_its_reply_stay_with_their_own_segment(
 def test_responses_that_answer_no_segment_of_the_clip_are_not_timed(
     monkeypatch,
 ) -> None:
-    """A response the previous turn left running, and a second response to one segment such as the cascade's prompt repeated after a failed speech call, were timed as the turn's reply, and the next clip cut the second response off."""
+    """A response the previous turn left running, and a second response to one segment such as the cascade's prompt repeated after a failed speech call, were timed as the turn's reply, the next clip cut the second response off, and the row did not say that the speech call failed."""
     client = ScriptedClient(
         [
             (0.500, reply_created("resp_previous_turn")),
@@ -314,7 +314,7 @@ def test_responses_that_answer_no_segment_of_the_clip_are_not_timed(
             (2.805, speech_stopped(2_000)),
             (2.840, transcribed("Hello.")),
             (2.845, reply_created("resp_0")),
-            (2.900, reply_done("")),
+            (2.900, reply_done("", status="failed", reason="speech_error")),
             (2.950, reply_created("resp_follow_up")),
             (2.960, audio_delta(300)),
             (3.300, CLIP_SENT),
@@ -332,32 +332,11 @@ def test_responses_that_answer_no_segment_of_the_clip_are_not_timed(
         "speech_end_to_first_audio_ms": None,
         "speech_end_to_done_ms": 900,
         "audio_s": 0.0,
+        "status": "failed",
+        "reason": "speech_error",
     }
     assert {key: result[key] for key in expected} == expected
     assert client.now == 3.600
-
-
-def test_a_failed_reply_reports_its_status_and_reason(monkeypatch) -> None:
-    """A reply whose speech call failed got a row like any short reply, so analysis timed its first audio instead of counting a failure."""
-    client = ScriptedClient(
-        [
-            (2.805, speech_stopped(2_000)),
-            (2.840, transcribed("Hello.")),
-            (2.845, reply_created("resp_0")),
-            (2.960, audio_delta(200)),
-            (3.000, reply_done("Hi", status="failed", reason="speech_error")),
-            (3.100, reply_created("resp_follow_up")),
-            (3.150, audio_delta(300)),
-            (3.300, CLIP_SENT),
-            (3.500, reply_done("Sorry?")),
-            (3.800, frame(None)),
-        ]
-    )
-    monkeypatch.setattr("time.perf_counter", lambda: client.now)
-
-    result = asyncio.run(measure_turn(client, CLIP, turn=0))
-
-    assert (result["status"], result["reason"]) == ("failed", "speech_error")
 
 
 def test_turn_fails_when_the_server_never_hears_its_clip(monkeypatch) -> None:
