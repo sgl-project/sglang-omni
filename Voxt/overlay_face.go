@@ -17,19 +17,55 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
 )
 
-// Colours of the face; the live text's is Voxt's: white, 85 %.
-var (
-	ovText      = ui.RGB(245, 245, 247)
-	ovText2     = ui.RGBA(235, 235, 245, 0.62)
-	ovIcon      = ui.RGBA(255, 255, 255, 0.92)
-	ovLiveColor = ui.RGBA(255, 255, 255, ovLiveAlpha)
-)
+// note (luojiaxuan): Colours of the face, from the overlay's theme (overlayTheme); the live
+// text's is Voxt's: the ink at 85 %.
+func ovText(c *ui.Context) ui.Color      { return tok(c.Theme()).OverlayText }
+func ovText2(c *ui.Context) ui.Color     { return tok(c.Theme()).OverlayText2 }
+func ovIcon(c *ui.Context) ui.Color      { return tok(c.Theme()).OverlayIcon }
+func ovLiveColor(c *ui.Context) ui.Color { return ovInk(c, ovLiveA(c)) }
+
+// note (luojiaxuan): ovInk is the face's ink at alpha a: white on the dark face, near-black on
+// the light one, for translucent text, fills and hairlines.
+func ovInk(c *ui.Context, a float32) ui.Color { return tok(c.Theme()).OverlayInk.Alpha(a) }
 
 // ovLiveAlpha is the live text's; ovPreviewAlpha a streaming speech
 // model's words so far, before the recognised text replaces them: dimmer
 // than the result, yet bright enough to read a long recording by (60 %
 // tired the eyes).
 const ovLiveAlpha, ovPreviewAlpha = 0.85, 0.75
+
+// note (luojiaxuan): ovLiveA and ovPreviewA are ovLiveAlpha and ovPreviewAlpha on c's face:
+// on the light one near-black ink at those read grey, so both are stronger.
+func ovLiveA(c *ui.Context) float32 {
+	if ovLight(c) {
+		return 0.96
+	}
+	return ovLiveAlpha
+}
+
+func ovPreviewA(c *ui.Context) float32 {
+	if ovLight(c) {
+		return 0.86
+	}
+	return ovPreviewAlpha
+}
+
+// note (luojiaxuan): ovLight is whether the face is the light one (overlayTheme). The light
+// face sets its marks on a soft accent disc (ovBadge), fills its primary
+// buttons with the accent (cardPrimary) and leaves its icon buttons bare.
+func ovLight(c *ui.Context) bool { return !c.Theme().Dark }
+
+// note (luojiaxuan): ovBadge is the light face's disc, d wide, behind a mark centred in a
+// box w by h: the first of the box's children. The dark face has none.
+func ovBadge(c *ui.Context, w, h, d float32) {
+	if ovLight(c) {
+		ui.Box(c).Absolute().Left((w-d)/2).Top((h-d)/2).Size(d, d).Radius(d / 2).Background(tok(c.Theme()).Accent.Alpha(0.12))
+	}
+}
+
+// note (luojiaxuan): ovBadgeD is the disc behind the pill's icon, a little narrower than
+// the row: it reaches into the padding and the gap, not the row's height.
+const ovBadgeD = layout.RowH - 2
 
 // faceStyle gives e, the face, its radius and translucent fill, hairline and
 // shadow. Give it children.
@@ -64,6 +100,10 @@ func overlayPill(c *ui.Context, state *sessionOverlayViewState, look pillLook, a
 	col := ui.Column(c).Fill().AlignItems(ui.Center).Justify(ui.Center).Padding(layout.PillPadY-layout.Border, layout.PillPadX-layout.Border)
 	if text != "" || look.lines {
 		col.Padding(layout.LivePadY-layout.Border, layout.LivePadX-layout.Border).Gap(layout.LiveGap)
+		if ovLight(c) {
+			// note (luojiaxuan): The light face starts the row where the text starts.
+			col.AlignItems(ui.Start)
+		}
 	}
 	if look.lines {
 		col.Justify(ui.Start) // the row stays put as the lines under it grow
@@ -81,11 +121,12 @@ func overlayPill(c *ui.Context, state *sessionOverlayViewState, look pillLook, a
 				startingIcon(c, pill, look)
 			} else {
 				ui.Box(c).Size(layout.IconSlot, layout.RowH).Shrink(0).Center().Children(func() {
-					ui.Icon(c, overlayKindIcon(pill.Kind).Bold).Size(layout.IconSize, layout.IconSize).TextColor(ovIcon).Shrink(0).Label(pill.Title)
+					ovBadge(c, layout.IconSlot, layout.RowH, ovBadgeD)
+					ui.Icon(c, overlayKindIcon(pill.Kind).Bold).Size(layout.IconSize, layout.IconSize).TextColor(ovIcon(c)).Shrink(0).Label(pill.Title)
 				})
 			}
 			if named {
-				ui.Text(c, pill.Title).FontSize(12).FontWeight(500).TextColor(ovText).SingleLine().Shrink(0).
+				ui.Text(c, pill.Title).FontSize(12).FontWeight(500).TextColor(ovText(c)).SingleLine().Shrink(0).
 					Label(i18n.T("Recording mode: %s", pill.Title))
 			}
 			if state.Mode == ovRecording {
@@ -94,18 +135,18 @@ func overlayPill(c *ui.Context, state *sessionOverlayViewState, look pillLook, a
 				overlayLoader(c, pill.WorkingLabel, look, loader)
 			}
 			if pill.CanSkip {
-				skip = cardCapsule(c.Key("ov-skip"), pill.SkipLabel, pill.SkipTooltip)
+				skip = cardPrimary(c.Key("ov-skip"), pill.SkipLabel, pill.SkipTooltip)
 			}
 			if pill.CanThink && pill.ThinkingLabel != "" {
 				thinkClicked = cardCapsule(c.Key("ov-think"), pill.ThinkingLabel, "")
 			}
 			if showTime {
 				ui.Box(c).Height(layout.RowH).Shrink(0).Center().Children(func() {
-					ui.Text(c, pill.ElapsedText).FontSize(12).Font("monospace").TextColor(ovText2).SingleLine().Shrink(0)
+					ui.Text(c, pill.ElapsedText).FontSize(12).Font("monospace").TextColor(ovText2(c)).SingleLine().Shrink(0)
 				})
 			}
 			if pill.SceneText != "" {
-				ui.Text(c, pill.SceneText).FontSize(layout.SceneSize).TextColor(ovText2).SingleLine().Ellipsis("…").MaxWidth(layout.SceneMaxW).MinWidth(0).Shrink(1).
+				ui.Text(c, pill.SceneText).FontSize(layout.SceneSize).TextColor(ovText2(c)).SingleLine().Ellipsis("…").MaxWidth(layout.SceneMaxW).MinWidth(0).Shrink(1).
 					Label(pillSceneLabel(pill))
 			}
 		})
@@ -114,7 +155,7 @@ func overlayPill(c *ui.Context, state *sessionOverlayViewState, look pillLook, a
 			// What it waits for, centred and dim, until the live text comes.
 			ui.Row(c.Key("ov-wait")).Width(float32(max(look.w, layout.PillW) - 2*layout.LivePadX)).Height(layout.LineH).Shrink(0).
 				AlignItems(ui.Center).Justify(ui.Center).Clip().Children(func() {
-				ui.Text(c, text).FontSize(layout.LiveSize).FontWeight(layout.LiveWeight).TextColor(ovText2).SingleLine().Shrink(0)
+				ui.Text(c, text).FontSize(layout.LiveSize).FontWeight(layout.LiveWeight).TextColor(ovText2(c)).SingleLine().Shrink(0)
 			})
 		case text != "" && look.lines:
 			liveLines(c.Key("ov-lines"), look.scroll, state.SessionID, text, pill.LivePreview)
@@ -189,8 +230,8 @@ func startingIcon(c *ui.Context, pill *sessionPillViewState, look pillLook) {
 	ui.Box(c.Key("ov-starting")).Size(layout.IconSlot, layout.RowH).Shrink(0).Center().Label(pill.WaitingLabel).Children(func() {
 		ring := float32(d)
 		ui.Box(c).Absolute().Left((layout.IconSlot-ring)/2).Top((layout.RowH-ring)/2).Size(ring, ring).Radius(ring/2).
-			Border(1.2, ui.RGBA(255, 255, 255, float32(ringA)))
-		ui.Icon(c, overlayKindIcon(pill.Kind).Bold).Size(layout.IconSize, layout.IconSize).TextColor(ui.RGBA(255, 255, 255, float32(iconA))).
+			Border(1.2, tok(c.Theme()).OverlayMark.Alpha(float32(ringA)))
+		ui.Icon(c, overlayKindIcon(pill.Kind).Bold).Size(layout.IconSize, layout.IconSize).TextColor(tok(c.Theme()).OverlayMark.Alpha(float32(iconA))).
 			Scale(float32(scale), float32(scale)).Shrink(0)
 	})
 }
@@ -221,9 +262,9 @@ func liveLines(c *ui.Context, l *linesScroll, id, text string, preview bool) {
 		l.st.Y = math.MaxFloat32 // the end, wherever the new words put it
 	}
 	ui.Scroll(c).Width(layout.LinesTextW).MaxHeight(layout.LinesMax * layout.LineH).Shrink(0).TrackScroll(&l.st).Label(text).Children(func() {
-		color := ovText
+		color := ovText(c)
 		if preview {
-			color = ovText.Alpha(ovPreviewAlpha)
+			color = ovText(c).Alpha(ovPreviewA(c))
 		}
 		ui.Text(c, text).FontSize(layout.LiveSize).FontWeight(layout.LiveWeight).TextColor(color).Shrink(0)
 	})
@@ -241,18 +282,22 @@ func liveLine(c *ui.Context, text string, width float32, motion, preview bool) {
 	target := width - measure(text)
 	if target > 0 {
 		target /= 2
+		if ovLight(c) {
+			// note (luojiaxuan): The light face starts it where its row starts.
+			target = 0
+		}
 	}
 	x := target
 	if motion {
 		x = box.AnimateTo("x", target, ui.Animation{Duration: 180 * time.Millisecond, Ease: ui.EaseOut})
 	}
-	alpha := float32(ovLiveAlpha)
+	alpha := ovLiveA(c)
 	if preview {
-		alpha = ovPreviewAlpha
+		alpha = ovPreviewA(c)
 	}
-	shown, at, spans := text, x, []ui.Span{{Text: text, Size: layout.LiveSize, Weight: layout.LiveWeight, Color: ui.RGBA(255, 255, 255, alpha)}}
+	shown, at, spans := text, x, []ui.Span{{Text: text, Size: layout.LiveSize, Weight: layout.LiveWeight, Color: ovInk(c, alpha)}}
 	if x < 0 {
-		shown, at, spans = fadeSpans(text, -x, alpha, measure)
+		shown, at, spans = fadeSpans(text, -x, tok(c.Theme()).OverlayInk, alpha, measure)
 		at = x + at
 	}
 	box.Children(func() {
@@ -265,7 +310,7 @@ func liveLine(c *ui.Context, text string, width float32, motion, preview bool) {
 // the edge, where the shown part starts (from the text's start), and its
 // spans, at alpha: the letters in the layout.FadeW after the edge fading
 // in from it, the rest at alpha.
-func fadeSpans(text string, off, alpha float32, measure func(string) float32) (string, float32, []ui.Span) {
+func fadeSpans(text string, off float32, ink ui.Color, alpha float32, measure func(string) float32) (string, float32, []ui.Span) {
 	r := []rune(text)
 	// The first letter that ends past the edge.
 	lo, hi := 0, len(r)
@@ -284,11 +329,11 @@ func fadeSpans(text string, off, alpha float32, measure func(string) float32) (s
 		end := measure(string(r[:i+1])) - off
 		mid := max(0, (start+end)/2)
 		a := min(mid/layout.FadeW, 1)
-		spans = append(spans, ui.Span{Text: string(r[i]), Size: layout.LiveSize, Weight: layout.LiveWeight, Color: ui.RGBA(255, 255, 255, alpha*(0.1+0.9*a))})
+		spans = append(spans, ui.Span{Text: string(r[i]), Size: layout.LiveSize, Weight: layout.LiveWeight, Color: ink.Alpha(alpha * (0.1 + 0.9*a))})
 		start = end
 	}
 	if i < len(r) {
-		spans = append(spans, ui.Span{Text: string(r[i:]), Size: layout.LiveSize, Weight: layout.LiveWeight, Color: ui.RGBA(255, 255, 255, alpha)})
+		spans = append(spans, ui.Span{Text: string(r[i:]), Size: layout.LiveSize, Weight: layout.LiveWeight, Color: ink.Alpha(alpha)})
 	}
 	return string(r[lo:]), from, spans
 }
@@ -326,9 +371,9 @@ func overlayNotice(c *ui.Context, notice *sessionNoticeViewState, radius, alpha 
 			ui.Box(c).Size(layout.IconSlot, layout.RowH).Shrink(0).Center().Children(func() {
 				ui.Icon(c, icon.Bold).Size(layout.IconSize, layout.IconSize).TextColor(color).Shrink(0)
 			})
-			ui.Text(c, notice.Text).FontSize(layout.NoticeSize).TextColor(ovText).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
+			ui.Text(c, notice.Text).FontSize(layout.NoticeSize).TextColor(ovText(c)).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
 			if notice.ActionLabel != "" {
-				ui.Icon(c, icons.AltArrowRight.Linear).Size(14, 14).TextColor(ovText2).Shrink(0).Margin(0, 0, 0, -2)
+				ui.Icon(c, icons.AltArrowRight.Linear).Size(14, 14).TextColor(ovText2(c)).Shrink(0).Margin(0, 0, 0, -2)
 			}
 		})
 	}
@@ -338,7 +383,7 @@ func overlayNotice(c *ui.Context, notice *sessionNoticeViewState, radius, alpha 
 	}
 	button := faceStyle(c, ui.ButtonBase(c.Key("ov-notice")), radius, alpha).Label(notice.Text + " · " + notice.ActionLabel)
 	if button.Hovered() {
-		button.Background(tok(t).OverlayFace.Mix(ui.RGB(255, 255, 255), 0.055).Alpha(min(alpha+0.06, 1)))
+		button.Background(tok(t).OverlayFace.Mix(ovInk(c, 1), 0.055).Alpha(min(alpha+0.06, 1)))
 	}
 	if button.Children(content).Clicked() {
 		actions.noticeAction(notice.Action)
@@ -392,7 +437,7 @@ func (state settingsOverlayPreviewState) overlayPreview(c *ui.Context) {
 			place.Bottom(off)
 		}
 		place.Children(func() {
-			c.SetTheme(overlayTheme(state.palette))
+			c.SetTheme(overlayTheme(state.palette, state.dark))
 			row, _ := recordingPillRow(&pill.Pill, false, state.ShowTime, 0, func(k ovSized) (float32, bool) {
 				width, _ := c.MeasureText(k.wrap, k.span())
 				return width, true

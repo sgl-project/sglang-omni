@@ -36,6 +36,10 @@ MUSETALK_PROFILE = (
     ROOT
     / "examples/streaming_cascade/profiles/qwen3-asr-inkling-2-mini-vivian-tts-tool-musetalk/launch.yaml"
 )
+MUSETALK_ONE_GPU_PROFILE = (
+    ROOT
+    / "examples/streaming_cascade/profiles/qwen3-asr-inkling-2-mini-vivian-tts-tool-musetalk-one-gpu/launch.yaml"
+)
 DRAMA3_PROFILE = (
     ROOT
     / "examples/streaming_cascade/profiles/qwen3-asr-inkling-2-mini-drama3-vivian-tts-tool/launch.yaml"
@@ -136,6 +140,35 @@ def test_the_musetalk_profile_is_the_inkling_profile_with_a_speech_video_node_on
     (port,) = config.session_ports().plugin_output
     assert (port.params["width"], port.params["height"]) == (512, 512)
     assert port.params["reply_media_wait_ms"] == 200 + 80 + 80
+
+
+def test_the_one_gpu_musetalk_profile_is_the_two_gpu_profile_with_every_model_on_gpu_0():
+    one_gpu = yaml.safe_load(MUSETALK_ONE_GPU_PROFILE.read_text())
+    two_gpu = yaml.safe_load(MUSETALK_PROFILE.read_text())
+    assert one_gpu.pop("model_path") == str(
+        MUSETALK_ONE_GPU_PROFILE.parent.relative_to(ROOT)
+    )
+    two_gpu.pop("model_path")
+    assert one_gpu["stages"][SPEECH_VIDEO_STAGE].pop("gpu") == 0
+    two_gpu["stages"][SPEECH_VIDEO_STAGE].pop("gpu")
+    one_gpu_services = {
+        service.pop("name"): service for service in one_gpu.pop("services")
+    }
+    two_gpu_services = {
+        service.pop("name"): service for service in two_gpu.pop("services")
+    }
+    # note (wenyao): The speech models start before the chat model, so their fractions of the free memory buy the budgets they have on the two-GPU profile's second GPU.
+    assert list(one_gpu_services) == ["asr", "tts", "chat"]
+    for name, one_gpu_service in one_gpu_services.items():
+        assert one_gpu_service.pop("env") == {"CUDA_VISIBLE_DEVICES": "0"}
+        two_gpu_services[name].pop("env")
+    one_gpu_chat = one_gpu_services["chat"]["command"]
+    two_gpu_chat = two_gpu_services["chat"]["command"]
+    # note (wenyao): The one-GPU memory fit was measured with chat at 0.70.
+    assert one_gpu_chat.pop(one_gpu_chat.index("--mem-fraction-static") + 1) == "0.70"
+    two_gpu_chat.pop(two_gpu_chat.index("--mem-fraction-static") + 1)
+    assert one_gpu_services == two_gpu_services
+    assert one_gpu == two_gpu
 
 
 def test_the_drama3_profile_is_the_inkling_profile_with_drama3_as_its_speech():
