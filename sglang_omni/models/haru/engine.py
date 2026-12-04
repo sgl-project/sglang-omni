@@ -27,6 +27,7 @@ from sglang_omni.models.haru.config import (
 )
 from sglang_omni.models.haru.runner import HaruModelRunner, HaruSessionAdapter
 from sglang_omni.models.haru.sglang_model import HaruSGLangModel
+from sglang_omni.scheduling.bootstrap import InfrastructureOptions
 from sglang_omni.scheduling.engine_factory import GenerationDefaults, TtsEngineBuilder
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
@@ -46,9 +47,15 @@ class HaruEngineBuilder(TtsEngineBuilder[SGLangARRequestData]):
         *,
         max_sessions: int,
         codec_backend: Literal["torch", "triton", "auto"],
+        tp_rank: int = 0,
+        tp_size: int = 1,
+        nccl_port: int | None = None,
     ) -> None:
         self.max_sessions: int = max_sessions
         self.codec_backend: Literal["torch", "triton", "auto"] = codec_backend
+        self.tp_rank: int = tp_rank
+        self.tp_size: int = tp_size
+        self.nccl_port: int | None = nccl_port
         self.source_directory: Path
         self.runner: HaruModelRunner
 
@@ -96,6 +103,12 @@ class HaruEngineBuilder(TtsEngineBuilder[SGLangARRequestData]):
     def pre_infra_setup(self, checkpoint_dir: str) -> None:
         ModelRegistry.models[ARCHITECTURE] = HaruSGLangModel
 
+    def infra_kwargs(self) -> InfrastructureOptions:
+        return {"tp_rank": self.tp_rank, "nccl_port": self.nccl_port}
+
+    def adjust_overrides(self, overrides: dict[str, object]) -> None:
+        overrides.setdefault("tp_size", self.tp_size)
+
     def generation_defaults(self, *, dtype: str) -> GenerationDefaults:
         return {
             "chunked_prefill_size": -1,
@@ -116,8 +129,15 @@ class HaruEngineBuilder(TtsEngineBuilder[SGLangARRequestData]):
 
     def validate_before_infrastructure(self, server_args: ServerArgs) -> None:
         config = resolved_view(server_args)
-        if config.device != "cuda" or config.tp_size != 1 or config.pp_size != 1:
-            raise ValueError("Haru realtime requires a single CUDA device")
+        if config.device != "cuda" or config.pp_size != 1 or config.ep_size != 1:
+            raise ValueError(
+                "Haru realtime requires CUDA without pipeline or expert parallelism"
+            )
+        elif config.tp_size != self.tp_size:
+            raise ValueError(
+                f"Haru runs on the haru stage's {self.tp_size} tensor-parallel ranks; "
+                f"got tp_size={config.tp_size}; set --haru.tp_size for tensor parallelism"
+            )
         elif not config.enable_streaming_session or not config.disable_radix_cache:
             raise ValueError(
                 "Haru requires streaming sessions with radix cache disabled"
@@ -175,13 +195,22 @@ def create_executor(
     *,
     device: str | None = None,
     gpu_id: int | None = None,
+    tp_rank: int = 0,
+    tp_size: int = 1,
+    nccl_port: int | None = None,
     dtype: str = "bfloat16",
     max_sessions: int = 1,
     codec_backend: Literal["torch", "triton", "auto"] = "auto",
     server_args_overrides: Mapping[str, object] | None = None,
     total_gpu_memory_fraction: float | None = None,
 ) -> OmniScheduler[SGLangARRequestData]:
-    builder = HaruEngineBuilder(max_sessions=max_sessions, codec_backend=codec_backend)
+    builder = HaruEngineBuilder(
+        max_sessions=max_sessions,
+        codec_backend=codec_backend,
+        tp_rank=tp_rank,
+        tp_size=tp_size,
+        nccl_port=nccl_port,
+    )
     return builder.build(
         model_path,
         device=device,
