@@ -367,28 +367,38 @@ func meetingOverlayTranscript(c *ui.Context, rows []meetingOverlayTranscriptRow,
 	})
 }
 
+// note (luojiaxuan): meetingOverlayLine is one caption: the speaker's name in a column of its
+// own on a turn's first line, a rule down the turn, and the text beside it.
 func meetingOverlayLine(c *ui.Context, row meetingOverlayTranscriptRow, after bool) {
-	ui.Column(c).Gap(2).Shrink(0).Children(func() {
-		if row.First && after && ovLight(c) {
-			// note (luojiaxuan): The light face rules a speaker's turn off from the one before.
-			ui.Box(c).Absolute().Left(0).Right(0).Top(-meetingOvRowGap / 2).Height(1).Background(ovCardRule(c))
-		}
+	ui.Row(c).Gap(meetingOvWhoGap).AlignItems(ui.Stretch).Shrink(0).Children(func() {
+		who := ui.Box(c).Width(meetingOvWhoW).Shrink(0)
 		if row.First {
 			whoColor := ovText2(c)
 			if row.Me && !ovLight(c) {
 				whoColor = ovText(c)
 			}
-			ui.Text(c, row.Who).FontSize(11).FontWeight(600).TextColor(whoColor)
+			who.Children(func() {
+				ui.Text(c, row.Who).FontSize(meetingOvWhoSize).FontWeight(600).TextColor(whoColor).
+					Margin(meetingOvWhoTop, 0, 0, 0).SingleLine().Ellipsis("…").Tooltip(row.Who)
+			})
 		}
-		color := ovText(c)
-		if row.Live {
-			color = ovLiveColor(c)
-		}
-		ui.Text(c, row.Text).FontSize(layout.CardTextSize).FontWeight(layout.CardTextWeight).TextColor(color)
-		if row.Translation != "" {
-			// Its own line, smaller and dimmer: read apart from what was said.
-			ui.Text(c, row.Translation).FontSize(layout.CardTextSize - 1).TextColor(ovText2(c))
-		}
+		ui.Box(c).Width(meetingOvRuleW).Radius(meetingOvRuleW / 2).Background(ovCardRule(c)).Shrink(0).Children(func() {
+			if !row.First && after {
+				// note (luojiaxuan): A turn's lines share one rule across the gap between them.
+				ui.Box(c).Absolute().Left(0).Right(0).Top(-meetingOvRowGap).Height(meetingOvRowGap).Background(ovCardRule(c))
+			}
+		})
+		ui.Column(c).Gap(2).Grow(1).Shrink(1).MinWidth(0).Children(func() {
+			color := ovText(c)
+			if row.Live {
+				color = ovLiveColor(c)
+			}
+			ui.Text(c, row.Text).FontSize(layout.CardTextSize).FontWeight(layout.CardTextWeight).TextColor(color)
+			if row.Translation != "" {
+				// Its own line, smaller and dimmer: read apart from what was said.
+				ui.Text(c, row.Translation).FontSize(layout.CardTextSize - 1).TextColor(ovText2(c))
+			}
+		})
 	})
 }
 

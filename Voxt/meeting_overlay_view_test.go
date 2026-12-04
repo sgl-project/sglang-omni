@@ -101,12 +101,14 @@ func TestMeetingOverlayGrowsWithText(t *testing.T) {
 	h0 := overlayModel(s, false, 0, meetingMenuNone).Layout.Height
 	s.Segments = []meeting.Segment{{ID: "1", Source: meeting.SourceMic, Speaker: "me", Text: "One line.", Final: true}}
 	h1 := overlayModel(s, false, 0, meetingMenuNone).Layout.Height
+	s.Segments = append(s.Segments, meeting.Segment{ID: "2", Source: meeting.SourceSystem, Text: "Another line.", Final: true})
+	h2 := overlayModel(s, false, 0, meetingMenuNone).Layout.Height
 	for i := range 40 {
-		s.Segments = append(s.Segments, meeting.Segment{ID: fmt.Sprint(i + 2), Source: []meeting.Source{meeting.SourceMic, meeting.SourceSystem}[i%2], Text: "A sentence of the meeting, said in full."})
+		s.Segments = append(s.Segments, meeting.Segment{ID: fmt.Sprint(i + 3), Source: []meeting.Source{meeting.SourceMic, meeting.SourceSystem}[i%2], Text: "A sentence of the meeting, said in full."})
 	}
 	full := overlayModel(s, false, 0, meetingMenuNone).Layout
-	if !(h0 < h1 && h1 < full.Height) || full.Height != meetingOvMaxFaceH+2*layout.Pad {
-		t.Fatalf("heights %d, %d, %d: want growing to %d", h0, h1, full.Height, meetingOvMaxFaceH+2*layout.Pad)
+	if !(h0 <= h1 && h1 < h2 && h2 < full.Height) || full.Height != meetingOvMaxFaceH+2*layout.Pad {
+		t.Fatalf("heights %d, %d, %d, %d: want growing to %d", h0, h1, h2, full.Height, meetingOvMaxFaceH+2*layout.Pad)
 	}
 	if w := overlayModel(s, false, 2, meetingMenuNone).Layout.Width; w != meetingOvWidths[2]+2*layout.Pad {
 		t.Fatalf("size 2: %d wide", w)
