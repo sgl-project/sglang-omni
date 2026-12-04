@@ -5318,7 +5318,17 @@ class OmniScheduler(Generic[RequestDataT]):
             # fields process_batch_result needs). process_batch_result_decode
             # zips batch.reqs with next_token_ids and uses Req attributes (not
             # positional batch tensors), so trimming reqs in lockstep suffices.
+            overrun_requests = [
+                request
+                for request, was_finished in zip(batch.reqs, pre_finished)
+                if was_finished
+            ]
             batch.reqs = [batch.reqs[i] for i in keep]
+            # note (ratish): the step's launch record follows the trim. SGLang checks a processed
+            # step against that record and drops the in-flight step of the requests in it.
+            for request in overrun_requests:
+                request.inflight_steps -= 1
+            batch.launched_reqs = tuple(batch.reqs)
         else:
             pass
         if batch.reqs:

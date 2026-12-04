@@ -21,13 +21,18 @@ from unittest import mock
 
 import pytest
 import torch
+from sglang.srt.managers.schedule_batch import ScheduleBatch
 from sglang.srt.managers.scheduler import Scheduler
+from sglang.srt.managers.scheduler_components.invariant_checker import (
+    SchedulerInvariantChecker,
+)
 from sglang.srt.managers.scheduler_components.pause_state import PauseState
 from sglang.srt.managers.scheduler_components.request_list import (
     IndexedReqList,
     ListKind,
     move,
 )
+from sglang.srt.managers.scheduler_components.state_check import FailureReporter
 
 from sglang_omni.model_runner.base import ModelRunner
 from sglang_omni.model_runner.sglang_execution import SGLangExecutionBridge
@@ -238,6 +243,47 @@ def test_query_miss_falls_back_to_synchronize():
         r.execute_resolve(step)
     assert step.event.synced is True
     assert (r.async_query_hit, r.async_query_miss) == (0, 1)
+
+
+@pytest.mark.parametrize("finished_before", [(False, True), (True, True)])
+def test_a_trimmed_lagged_step_keeps_its_launch_record_and_in_flight_counts(
+    finished_before: tuple[bool, bool],
+) -> None:
+    """Trimming a lagged step leaves its launch record stale, which SGLang's step check rejects, and a step trimmed to nothing keeps its requests in flight."""
+    scheduler = object.__new__(OmniScheduler)
+    scheduler.session_bridge = None
+    scheduler.async_prefill = False
+    processed: list[ScheduleBatch] = []
+    scheduler.process_batch_result = lambda batch, result: processed.append(batch)
+    scheduler.run_batch_resolve = (
+        lambda batch, sched_output, pending_step, *, skip_rids: types.SimpleNamespace(
+            next_token_ids=torch.tensor([7, 8])
+        )
+    )
+    requests = [
+        types.SimpleNamespace(
+            rid=f"request-{index}",
+            finished=lambda done=done: done,
+            is_retracted=False,
+            inflight_steps=0,
+        )
+        for index, done in enumerate(finished_before)
+    ]
+    running = ScheduleBatch(reqs=list(requests))
+    running.add_inflight_step()
+
+    scheduler.resolve_and_process(running.copy(), "sched_output", "pending_step")
+
+    for batch in processed:
+        SchedulerInvariantChecker._check_batch_consistency(  # noqa: leading-underscore  # upstream name
+            types.SimpleNamespace(reporter=FailureReporter()), batch
+        )
+        batch.drop_inflight_step()
+    unfinished = [
+        request for request, done in zip(requests, finished_before) if not done
+    ]
+    assert [batch.reqs for batch in processed] == ([unfinished] if unfinished else [])
+    assert [request.inflight_steps for request in requests] == [0, 0]
 
 
 def test_resolve_recomputes_finished_overrun_skip_rids():
