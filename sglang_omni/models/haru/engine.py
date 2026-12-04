@@ -126,6 +126,8 @@ class HaruEngineBuilder(TtsEngineBuilder[SGLangARRequestData]):
             "enable_return_hidden_states": True,
             "enable_streaming_session": True,
             "enable_torch_compile": False,
+            # Note (Junnan Li): haru_vllm keeps the Gated DeltaNet state in bfloat16. With the float32 state the checkpoint declares, a long conversation falls into sustained noise far more often.
+            "mamba_ssm_dtype": "bfloat16",
             "max_running_requests": (
                 self.max_sessions + REQUEST_TO_TOKEN_SLOTS_RESERVED_FOR_RETAINED_KV
             ),
