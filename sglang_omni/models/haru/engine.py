@@ -193,6 +193,7 @@ class HaruEngineBuilder(TtsEngineBuilder[SGLangARRequestData]):
                 model_path=str(self.source_directory),
                 context_length=self.context_length,
                 codec_backend=self.codec_backend,
+                max_sessions=self.max_sessions,
             )
         }
 

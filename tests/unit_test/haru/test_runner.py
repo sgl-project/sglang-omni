@@ -1,13 +1,20 @@
 # SPDX-License-Identifier: Apache-2.0
 """Test how the Haru runner steps conversations and keeps their state."""
 
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+import torch
 from sglang.srt.model_executor.forward_batch_info import ForwardMode
 
 from sglang_omni.model_runner.base import ModelRunner
-from sglang_omni.models.haru.runner import HaruModelRunner
+from sglang_omni.models.haru import runner as haru_runner
+from sglang_omni.models.haru.runner import HaruModelRunner, HaruSessionAdapter
+from sglang_omni.proto.request import OmniRequest
+from sglang_omni.proto.session import SessionIdentity
+
+MAX_SESSIONS = 2
 
 
 class FakeBuildRunner(ModelRunner):
@@ -63,3 +70,76 @@ def test_a_step_with_a_prompt_is_built_as_an_extend(overrides: dict) -> None:
 
     assert forward_batch.forward_mode == ForwardMode.EXTEND
     assert is_prefill
+
+
+class FakeCodecStream:
+    def __init__(self) -> None:
+        self.frames = 0
+
+    def encode(self, waveform: torch.Tensor) -> torch.Tensor:
+        self.frames += 1
+        return waveform
+
+    def decode(self, latents: torch.Tensor) -> torch.Tensor:
+        return latents
+
+    def reset(self) -> None:
+        self.frames = 0
+
+
+@pytest.fixture
+def adapter(monkeypatch: pytest.MonkeyPatch) -> HaruSessionAdapter:
+    monkeypatch.setattr(haru_runner, "load_tokenizer", lambda model_path: Mock())
+    monkeypatch.setattr(
+        haru_runner, "open_stream", lambda codec, backend: FakeCodecStream()
+    )
+    model = SimpleNamespace(
+        config=SimpleNamespace(
+            frame_samples=8, pad_token_id=100, eop_token_id=101, eos_token_id=None
+        ),
+        codec=Mock(),
+        device=torch.device("cpu"),
+    )
+    return HaruSessionAdapter(
+        Mock(model=model),
+        model_path="Haru-4B",
+        context_length=64,
+        codec_backend="torch",
+        max_sessions=MAX_SESSIONS,
+    )
+
+
+def test_every_conversation_opens_on_a_reset_codec_stream(
+    adapter: HaruSessionAdapter,
+) -> None:
+    for open_index in range(1, 2 * MAX_SESSIONS):
+        sessions = [
+            SessionIdentity(f"session-{slot}", open_index)
+            for slot in range(MAX_SESSIONS)
+        ]
+        for session in sessions:
+            adapter.open(session, OmniRequest(inputs=None, params={}))
+        codecs = [adapter.states[session].codec for session in sessions]
+        assert len({id(codec) for codec in codecs}) == MAX_SESSIONS
+        assert not adapter.codec_streams
+        for session, codec in zip(sessions, codecs, strict=True):
+            assert codec.frames == 0
+            codec.encode(torch.zeros(1, 8))
+            adapter.close(session)
+        assert len(adapter.codec_streams) == MAX_SESSIONS
+
+
+def test_a_codec_stream_returns_once_however_its_conversation_ends(
+    adapter: HaruSessionAdapter,
+) -> None:
+    refused = SessionIdentity("refused")
+    with pytest.raises(ValueError, match="instructions"):
+        adapter.open(refused, OmniRequest(inputs=None, params={"instructions": 7}))
+    adapter.close(refused)
+    assert len(adapter.codec_streams) == MAX_SESSIONS
+
+    closed_twice = SessionIdentity("closed-twice")
+    adapter.open(closed_twice, OmniRequest(inputs=None, params={}))
+    adapter.close(closed_twice)
+    adapter.close(closed_twice)
+    assert len(adapter.codec_streams) == MAX_SESSIONS

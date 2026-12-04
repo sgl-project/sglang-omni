@@ -45,6 +45,8 @@ class CodecStream(Protocol):
 
     def decode(self, latents: torch.Tensor) -> torch.Tensor: ...
 
+    def reset(self) -> None: ...
+
 
 @dataclass(kw_only=True)
 class HaruSessionState:
@@ -273,12 +275,22 @@ class HaruSessionAdapter(ARSessionAdapter):
         model_path: str,
         context_length: int,
         codec_backend: Literal["torch", "triton", "auto"],
+        max_sessions: int,
     ) -> None:
         self.model = runner.model
         self.tokenizer = load_tokenizer(model_path)
         self.context_length = context_length
-        self.codec_backend = codec_backend
         self.states: dict[SessionIdentity, HaruSessionState] = {}
+        # Note (Junnan Li): A Triton codec stream captures its CUDA graphs on its first frame, and a capture on the scheduler thread holds back the frames of every open conversation.
+        self.codec_streams: list[CodecStream] = [
+            open_stream(self.model.codec, backend=codec_backend)
+            for _ in range(max_sessions)
+        ]
+        silence = torch.zeros((1, self.model.config.frame_samples))
+        with torch.inference_mode():
+            for codec_stream in self.codec_streams:
+                codec_stream.decode(codec_stream.encode(silence))
+                codec_stream.reset()
 
     def open(self, session_identity: SessionIdentity, request: OmniRequest) -> None:
         config = self.model.config
@@ -308,14 +320,20 @@ class HaruSessionAdapter(ARSessionAdapter):
             sampling=sampling,
             instructions=instructions,
             reference_wav=reference_wav,
-            codec=open_stream(self.model.codec, backend=self.codec_backend),
+            # Note (Junnan Li): The realtime route admits max_sessions connections and holds a connection's place until this stage has closed its session, so a stream is free for every session that opens.
+            codec=self.codec_streams.pop(),
             generator=generator,
             detokenizer=StreamDetokenizer(self.tokenizer, silent_ids),
             dry_state=DryState(DryConfig(), banned_token_ids) if sampling.dry else None,
         )
 
     def close(self, session_identity: SessionIdentity) -> None:
-        self.states.pop(session_identity, None)
+        state = self.states.pop(session_identity, None)
+        if state is not None:
+            state.codec.reset()
+            self.codec_streams.append(state.codec)
+        else:
+            pass
 
     def finish_input(
         self, session_identity: SessionIdentity, payload: StagePayload
