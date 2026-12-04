@@ -143,6 +143,45 @@ def npu_kvcache_attention(
     return out
 
 
+def fa3_kvcache_attention(
+    *,
+    q: torch.Tensor,
+    k_cache: torch.Tensor,
+    v_cache: torch.Tensor,
+    k: torch.Tensor | None,
+    v: torch.Tensor | None,
+    cache_seqlens: torch.Tensor | None,
+    causal: bool,
+    num_splits: int,
+) -> torch.Tensor:
+    """Append the new rows to the cache at each request's length, then attend with FA3."""
+    if k is None or v is None:
+        raise ValueError("FA3 Fast-AR attention requires k and v")
+    else:
+        pass
+    if cache_seqlens is None:
+        raise ValueError("FA3 Fast-AR attention requires cache_seqlens")
+    else:
+        pass
+    # note (ratish): the sgl-fa3 wheel is built without FA3's own append. The rows go in at a
+    # tensor position, so one captured graph still serves every codebook step.
+    new_length = k.shape[1]
+    positions = cache_seqlens.long().unsqueeze(1) + torch.arange(
+        new_length, device=k.device
+    )
+    index = positions.view(-1, new_length, 1, 1).expand_as(k)
+    k_cache.scatter_(1, index, k)
+    v_cache.scatter_(1, index, v)
+    return flash_attn_with_kvcache(
+        q=q,
+        k_cache=k_cache,
+        v_cache=v_cache,
+        cache_seqlens=cache_seqlens + new_length,
+        causal=causal,
+        num_splits=num_splits,
+    )
+
+
 def cuda_kvcache_attention(
     *,
     q: torch.Tensor,
@@ -162,7 +201,7 @@ def cuda_kvcache_attention(
     else:
         pass
     if fast_ar_uses_fa3(device_index):
-        return flash_attn_with_kvcache(
+        return fa3_kvcache_attention(
             q=q,
             k_cache=k_cache,
             v_cache=v_cache,
