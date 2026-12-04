@@ -14,6 +14,10 @@ type PermissionsResult struct {
 	// ScreenRecording: CGPreflightScreenCaptureAccess (screen.window);
 	// absent while not allowed.
 	ScreenRecording bool `json:"screenRecording,omitempty"`
+	// SystemAudio is System Audio Recording as the helper's self-test found
+	// it, PermGranted or PermDenied: in permissions.request {systemAudio}'s
+	// answer only, as no call reads it; "" otherwise and from an older helper.
+	SystemAudio string `json:"systemAudio,omitempty"`
 }
 
 // Microphone and Speech Recognition states.
@@ -39,7 +43,7 @@ const (
 	PermissionAccessibility     = "accessibility"
 	PermissionSpeechRecognition = "speechRecognition"
 	PermissionScreenRecording   = "screenRecording" // asks once, adds Voxt to the list in System Settings, answers at once
-	PermissionSystemAudio       = "systemAudio"     // a short process tap: adds Voxt to the list in System Settings, answers at once; macOS also asks on capture.system
+	PermissionSystemAudio       = "systemAudio"     // the self-test (PermissionsResult.SystemAudio): asks once, answered when the user chose; macOS also asks on capture.system
 )
 
 // ---- app.* ----

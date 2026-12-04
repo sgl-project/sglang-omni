@@ -94,6 +94,16 @@ func statusMark(c *ui.Context, ic icons.Icon, col ui.Color, text string) ui.Elem
 	})
 }
 
+// statusChecking is a statusMark while its status is read again: a spinner
+// for the icon, the text as it was.
+func statusChecking(c *ui.Context, text string) ui.Element {
+	t := c.Theme()
+	return ui.Row(c).Gap(px(t, 4)).AlignItems(ui.Center).MinWidth(0).Children(func() {
+		ui.Spinner(c).Size(px(t, 14), px(t, 14)).Label(i18n.T("Checking…"))
+		ui.Text(c, text).FontSize(px(t, fsCaption)).TextColor(tok(t).Text2).SingleLine().Ellipsis("…").MinWidth(0)
+	})
+}
+
 // iconMark is an icon (14) that says something as its tooltip and label:
 // a rule that matched, a term that is off.
 func iconMark(c *ui.Context, ic icons.Icon, col ui.Color, tip string) ui.Element {

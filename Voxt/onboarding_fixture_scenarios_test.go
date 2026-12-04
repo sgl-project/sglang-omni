@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/dict"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/models"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/permission"
@@ -59,10 +60,12 @@ func onboardingFixtureScenarios() []meetingFixtureScenario {
 			input.PermissionAccess = state == permission.Granted
 		})
 	}
-	add("permission-system-audio-asked", obPermissions, func(input *onboardingViewStateInput) {
-		input.PermissionMic, input.PermissionSpeech, input.PermissionAccess = permission.Granted, permission.Granted, true
-		input.SystemAudioAsked = true
-	})
+	for _, found := range []string{proto.PermGranted, proto.PermDenied, systemAudioAsked} {
+		add("permission-system-audio-"+found, obPermissions, func(input *onboardingViewStateInput) {
+			input.PermissionMic, input.PermissionSpeech, input.PermissionAccess = permission.Granted, permission.Granted, true
+			input.SystemAudio = found
+		})
+	}
 	add("step-transcribe", obTranscribe, func(input *onboardingViewStateInput) {})
 	add("step-translate", obTranslate, func(input *onboardingViewStateInput) {})
 	add("step-rewrite", obRewrite, func(input *onboardingViewStateInput) {})

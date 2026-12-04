@@ -1,12 +1,14 @@
 package main
 
 import (
+	"cmp"
 	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/permission"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
 type permissionServices interface {
@@ -21,8 +23,11 @@ type permissionsState struct {
 		speech  permission.State
 		access  bool
 		checked bool
-		// systemAudioAsked: in this run; macOS lets no app read the answer.
-		systemAudioAsked bool
+		// systemAudioOpened: System Settings was opened from the System
+		// Audio Recording row, so the self-test runs when Voxt is back.
+		systemAudioOpened bool
+		// systemAudioChecking: the self-test runs, so the row shows a spinner.
+		systemAudioChecking bool
 	}
 	permissionsCache struct {
 		key   permissionsCacheKey
@@ -36,7 +41,8 @@ type permissionsCacheKey struct {
 	microphone    permission.State
 	speech        permission.State
 	accessibility bool
-	systemAudio   bool
+	systemAudio   string
+	checking      bool
 }
 
 // permState is a permission.State from the helper's (proto.Perm*).
@@ -77,14 +83,14 @@ func (a *app) openPermissions() {
 func (a *app) permissionsModel() permissionsViewState {
 	key := permissionsCacheKey{
 		locale: i18n.Locale(), microphone: a.perms.mic, speech: a.perms.speech, accessibility: a.perms.access,
-		systemAudio: a.perms.systemAudioAsked,
+		systemAudio: a.prefs.Setup.SystemAudio, checking: a.perms.systemAudioChecking,
 	}
 	if a.permissionsCache.valid && a.permissionsCache.key == key {
 		return a.permissionsCache.state
 	}
 	state := buildPermissionsViewState(i18n.CurrentTranslator(), permissionsStateInput{
 		Microphone: a.perms.mic, Accessibility: a.perms.access, SpeechRecognition: a.perms.speech,
-		SystemAudioAsked: a.perms.systemAudioAsked,
+		SystemAudio: a.prefs.Setup.SystemAudio, Checking: a.perms.systemAudioChecking,
 	})
 	a.permissionsCache.key, a.permissionsCache.state, a.permissionsCache.valid = key, state, true
 	return state
@@ -94,6 +100,30 @@ func (a *app) permissionsModel() permissionsViewState {
 // as this process reads them. The two can disagree (#4365), so a recheck
 // keeps what is shown until the helper answers.
 func (a *app) recheckPermissions() { a.recheckPermissionsThen(nil) }
+
+// systemAudioAsked is settings.Setup.SystemAudio when Voxt asked for System
+// Audio Recording and the self-test could not tell.
+const systemAudioAsked = "asked"
+
+// checkPermissionsAgain is Check again: the permissions as read now and,
+// once Voxt has asked for System Audio Recording, its self-test. macOS shows
+// the test as recording for a moment, so it runs on a click only.
+func (a *app) checkPermissionsAgain() {
+	a.recheckPermissions()
+	if a.prefs.Setup.SystemAudio != "" {
+		a.askPermission(proto.PermissionSystemAudio, nil)
+	}
+}
+
+// backFromSystemSettings runs when Voxt comes to the front: after Open
+// System Settings on the System Audio Recording row, the self-test reads
+// what the user chose there.
+func (a *app) backFromSystemSettings() {
+	if a.perms.systemAudioOpened {
+		a.perms.systemAudioOpened = false
+		a.askPermission(proto.PermissionSystemAudio, nil)
+	}
+}
 
 // recheckPermissionsThen is recheckPermissions; then (nil: nothing) runs
 // once the read is in a.perms, the helper's when it answers.
@@ -135,10 +165,19 @@ func (a *app) askPermission(which string, then func()) {
 		}
 	}
 	if a.hstatus.Has(proto.MethodPermissionsRequest) {
+		if which == proto.PermissionSystemAudio {
+			if a.perms.systemAudioChecking {
+				return // one self-test at a time; no caller of this one has a then
+			}
+			a.perms.systemAudioChecking = true
+		}
 		helperCall(a, proto.MethodPermissionsRequest, proto.PermissionsRequestParams{Permission: which}, 5*time.Minute, func(r proto.PermissionsResult, err error) {
 			a.helperPerms(r, err)
-			if which == proto.PermissionSystemAudio && err == nil {
-				a.perms.systemAudioAsked = true
+			if which == proto.PermissionSystemAudio {
+				a.perms.systemAudioChecking = false
+				// None after an error or from an older helper: asked, but the self-test could not tell.
+				found := cmp.Or(r.SystemAudio, systemAudioAsked)
+				a.updateSettings(func(s *settings.Settings) { s.Setup.SystemAudio = found })
 			}
 			answered()
 		})
@@ -182,6 +221,7 @@ func (a *app) askRequired() {
 
 // openPrivacy opens a pane of System Settings.
 func (a *app) openPrivacy(services permissionServices, url string) {
+	a.perms.systemAudioOpened = url == privacyAudioCapture
 	if a.win == nil {
 		services.OpenURL(url)
 		return

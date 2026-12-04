@@ -20,7 +20,7 @@ type onboardingActions interface {
 	obUse(ids ...string)
 	askRequired()
 	askPermission(which string, then func())
-	recheckPermissions()
+	checkPermissionsAgain()
 	onboardingOpenPrivacy(url string)
 	importLegacy()
 	completeOnboardingLegacyTodo(kind, id string)

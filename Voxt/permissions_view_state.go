@@ -23,6 +23,8 @@ type permissionRowViewState struct {
 	Tip          string `json:"tip,omitempty"` // the status's tooltip when not Known
 	Ask          bool   `json:"ask"`
 	Open         bool   `json:"open"`
+	// Checking: System Audio Recording's self-test runs, so a spinner is the status's icon.
+	Checking bool `json:"checking,omitempty"`
 }
 
 type permissionsViewState struct {
@@ -37,7 +39,8 @@ type permissionsStateInput struct {
 	Microphone        permission.State
 	Accessibility     bool
 	SpeechRecognition permission.State
-	SystemAudioAsked  bool
+	SystemAudio       string // settings.Setup.SystemAudio
+	Checking          bool   // System Audio Recording's self-test runs
 }
 
 func buildPermissionsViewState(translator *i18n.Translator, input permissionsStateInput) permissionsViewState {
@@ -59,7 +62,7 @@ func buildPermissionsViewState(translator *i18n.Translator, input permissionsSta
 			Status: accessibilityText, Allowed: input.Accessibility, Known: true,
 			Ask: !input.Accessibility, Open: !input.Accessibility,
 		},
-		SystemAudio: systemAudioPermission(translator, input.SystemAudioAsked),
+		SystemAudio: systemAudioPermission(translator, input.SystemAudio, input.Checking),
 		SpeechRecognition: permissionRowViewState{
 			PermissionID: proto.PermissionSpeechRecognition, SettingsURL: privacySpeech,
 			Status: speechText, Allowed: speechAllowed, Known: true,
@@ -68,17 +71,22 @@ func buildPermissionsViewState(translator *i18n.Translator, input permissionsSta
 	}
 }
 
-// systemAudioPermission is the System Audio Recording row. macOS prompts
-// only the first time and lets no app read the answer, so after an Ask
-// the row says it asked and leaves System Settings as the way.
-func systemAudioPermission(translator *i18n.Translator, asked bool) permissionRowViewState {
-	row := permissionRowViewState{
-		PermissionID: proto.PermissionSystemAudio, SettingsURL: privacyAudioCapture,
-		Status: translator.T("Unknown"), Tip: translator.T("macOS does not let apps read this permission. Check it in System Settings."),
-		Ask: !asked, Open: true,
-	}
-	if asked {
-		row.Status = translator.T("Asked: check System Settings")
+// systemAudioPermission is the System Audio Recording row from what Voxt
+// last found (settings.Setup.SystemAudio). No call reads this permission:
+// Ask and Check again run the helper's self-test. When the test could not
+// tell, the row says Voxt asked and leaves System Settings as the way.
+// checking: the test runs now, and the row keeps what it said until then.
+func systemAudioPermission(translator *i18n.Translator, found string, checking bool) permissionRowViewState {
+	row := permissionRowViewState{PermissionID: proto.PermissionSystemAudio, SettingsURL: privacyAudioCapture, Known: true, Checking: checking}
+	switch found {
+	case "":
+		row.Status, row.Ask = translator.T("Not asked yet"), true
+	case proto.PermGranted:
+		row.Status, row.Allowed = translator.T("Allowed"), true
+	case proto.PermDenied:
+		row.Status, row.Open = translator.T("Not allowed"), true
+	default:
+		row.Status, row.Known, row.Open = translator.T("Asked: check System Settings"), false, true
 		row.Tip = translator.T("If you allowed it when macOS asked, it is on. No prompt means macOS asked before. Check it in System Settings.")
 	}
 	return row

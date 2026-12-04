@@ -563,55 +563,6 @@ func TestPrivacyGoesOnline(t *testing.T) {
 	}
 }
 
-// TestPermissionsMeetingSystemAudio: Optional row for meeting system
-// audio. macOS lists Voxt under System Audio Recording only once it was
-// asked, so the row's Ask has the helper ask (#3948); without the helper
-// it asks nothing else.
-func TestPermissionsMeetingSystemAudio(t *testing.T) {
-	a, fs, tt := newTestApp(t)
-	// Everything else allowed, so the row's Ask is the only one.
-	allowed := proto.PermissionsResult{Microphone: proto.PermGranted, Accessibility: true, SpeechRecognition: proto.PermGranted}
-	fs.handlers[proto.MethodPermissionsStatus] = func(json.RawMessage) (any, error) { return allowed, nil }
-	request := fs.handlers[proto.MethodPermissionsRequest]
-	fs.handlers[proto.MethodPermissionsRequest] = func(raw json.RawMessage) (any, error) {
-		_, err := request(raw)
-		return allowed, err
-	}
-	a.navigate("/settings/permissions")
-	frames(tt)
-	if !hasExact(tt, "System audio recording") { // one line in English, so its ⓘ sits beside it
-		t.Errorf("permissions: %q", firstTexts(tt))
-	}
-	// Its status and Ask sit under the name, as on the other rows, not at
-	// the far right of the name's line.
-	name, _ := tt.Find("System audio recording")
-	status, _ := tt.Find("Unknown")
-	ask, _ := tt.Find("Ask")
-	if status.Y < name.Y+name.H || status.X > name.X+30 || ask.Y > status.Y+2 || ask.Y < status.Y-2 {
-		t.Errorf("name at %v, status at %v, Ask at %v: want status and Ask under the name", name, status, ask)
-	}
-	click(t, tt, "Ask")
-	if !slices.Equal(fs.asked, []string{proto.PermissionSystemAudio}) {
-		t.Errorf("asked %v", fs.asked)
-	}
-	// Once asked, the row says so instead of offering Ask again (#4364).
-	frames(tt)
-	if unknown, asked, ask := has(tt, "Unknown"), has(tt, "Asked: check System Settings"), hasExact(tt, "Ask"); unknown || !asked || ask {
-		t.Errorf("after asking: Unknown shown %v, Asked shown %v, Ask shown %v", unknown, asked, ask)
-	}
-	a.ob.step = obPermissions // the setup guide's row says the same
-	if p := a.onboardingViewStateForTranslator(i18n.CurrentTranslator()).Permissions; p == nil || p.SystemAudio.CanAsk || p.SystemAudio.Text != "Asked: check System Settings" {
-		t.Errorf("setup guide after asking: %+v", p)
-	}
-	fs.set(helper.Status{State: helper.Failed, Reason: helper.FailCrashed})
-	f := a.permSys.(*permission.Fake)
-	f.Mic = permission.NotDetermined
-	a.askPermission(proto.PermissionSystemAudio, nil)
-	if len(fs.asked) != 1 || f.Prompted != 0 || f.Mic != permission.NotDetermined {
-		t.Errorf("without the helper: asked %v, prompted %d, microphone %v", fs.asked, f.Prompted, f.Mic)
-	}
-}
-
 // TestPrivacyNamesSpeechServices: a remote speech service gets the
 // recordings, so Settings → Privacy and the microphone prompts (the app's
 // and the helper's) say so instead of "the audio never leaves the Mac".

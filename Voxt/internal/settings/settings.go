@@ -322,6 +322,11 @@ type Setup struct {
 	// go back and forth (#4005). They stay on this Mac.
 	SessionSwitchTotal int `json:"sessionSwitchTotal,omitempty"`
 	SessionReturns     int `json:"sessionReturns,omitempty"`
+	// SystemAudio is what Voxt last found of macOS's System Audio
+	// Recording, which no call reads: "" before it asked, "granted" or
+	// "denied" as the helper's self-test heard, "asked" when the test could
+	// not tell (Settings → Permissions).
+	SystemAudio string `json:"systemAudio,omitempty"`
 }
 
 // Updates: what the updater offers (Settings → About → Updates). With an

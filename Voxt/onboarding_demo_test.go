@@ -1,6 +1,8 @@
 package main
 
 import (
+	"cmp"
+	"math"
 	"slices"
 	"testing"
 
@@ -24,7 +26,7 @@ func TestOnboardingDemoActionControls(t *testing.T) {
 		{name: "legacy import again", fixture: "en/legacy-imported", steps: historySteps("Import again"), want: []string{"importLegacy"}},
 		{name: "legacy complete", fixture: "en/legacy-imported", steps: historySteps("Complete setup of " + models.ASRAccurate), want: []string{"completeOnboardingLegacyTodo asr " + models.ASRAccurate}},
 		{name: "permissions required", fixture: "en/step-permissions", steps: historySteps("Ask for the required permissions"), want: []string{"askRequired"}},
-		{name: "permissions recheck", fixture: "en/step-permissions", steps: historySteps("Check again"), want: []string{"recheckPermissions"}},
+		{name: "permissions recheck", fixture: "en/step-permissions", steps: historySteps("Check again"), want: []string{"checkPermissionsAgain"}},
 		{name: "models choose", fixture: "en/models-loading", steps: historySteps("Choose another model…"), want: []string{"obLeave " + modelsPath}},
 		{name: "models language setup", fixture: "en/models-loading", steps: historySteps("Set up a language model"), want: []string{"obLeave " + remotePath}},
 		{name: "models download", fixture: "en/models-loading", steps: historySteps("Download and continue (2.5 GB)"), want: []string{"onboardingDownloadAndContinue"}},
@@ -116,19 +118,21 @@ func TestOnboardingDemoNavigationControls(t *testing.T) {
 func TestOnboardingDemoPermissionControls(t *testing.T) {
 	for _, test := range []struct {
 		name, row, control string
+		fixture            string // "" for en/step-permissions
 		want               string
 	}{
 		{name: "microphone ask", row: "Microphone", control: "Ask", want: "askPermission " + proto.PermissionMicrophone},
 		{name: "microphone open", row: "Microphone", control: "Open System Settings", want: "onboardingOpenPrivacy " + privacyMicrophone},
 		{name: "accessibility ask", row: "Accessibility", control: "Ask", want: "askPermission " + proto.PermissionAccessibility},
 		{name: "accessibility open", row: "Accessibility", control: "Open System Settings", want: "onboardingOpenPrivacy " + privacyAccessibility},
-		{name: "system audio ask", row: "System audio recording", control: "Ask", want: "askPermission " + proto.PermissionSystemAudio},
-		{name: "system audio open", row: "System audio recording", control: "Open System Settings", want: "onboardingOpenPrivacy " + privacyAudioCapture},
+		// The other rows allowed, so the row's control is the only one with its label.
+		{name: "system audio ask", row: "System audio recording", control: "Ask", fixture: "en/permission-granted", want: "askPermission " + proto.PermissionSystemAudio},
+		{name: "system audio open", row: "System audio recording", control: "Open System Settings", fixture: "en/permission-system-audio-denied", want: "onboardingOpenPrivacy " + privacyAudioCapture},
 		{name: "speech ask", row: "Speech Recognition", control: "Ask", want: "askPermission " + proto.PermissionSpeechRecognition},
 		{name: "speech open", row: "Speech Recognition", control: "Open System Settings", want: "onboardingOpenPrivacy " + privacySpeech},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			host, tester := onboardingDemoTester(t, "en/step-permissions")
+			host, tester := onboardingDemoTester(t, cmp.Or(test.fixture, "en/step-permissions"))
 			clickOnboardingRowControl(t, tester, test.row, test.control)
 			if !slices.Equal(host.calls, []string{test.want}) {
 				t.Fatalf("calls %q, want %q", host.calls, test.want)
@@ -200,6 +204,11 @@ func clickOnboardingRowControl(t *testing.T, tester *ui.Tester, row, control str
 	button, ok := tester.Find(control)
 	if !ok {
 		t.Fatalf("control %q is not visible: %q", control, tester.AccessLabels())
+	}
+	if math.Abs(float64(button.Y+button.H/2-title.Y-title.H/2)) < float64(title.H) { // the only one with its label: in the row
+		tester.ClickAt(button.X+button.W/2, button.Y+button.H/2)
+		frames(tester)
+		return
 	}
 	baseTitle, ok := tester.Find("Microphone")
 	if !ok {
