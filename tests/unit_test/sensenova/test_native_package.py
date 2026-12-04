@@ -310,14 +310,7 @@ def test_offload_default_is_reset_but_explicit_request_is_rejected(
         ("cuda", {"PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:False"}, []),
         ("cuda", {"PYTORCH_ALLOC_CONF": "expandable_segments:False"}, []),
         ("xpu", {}, []),
-        ("npu", {}, ["expandable_segments:True"]),
-        ("npu", {"PYTORCH_NPU_ALLOC_CONF": "expandable_segments:False"}, []),
-        ("npu", {"PYTORCH_ALLOC_CONF": "expandable_segments:False"}, []),
-        (
-            "npu",
-            {"PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:False"},
-            ["expandable_segments:True"],
-        ),
+        ("npu", {}, []),
     ],
 )
 def test_worker_enables_expandable_segments_unless_configured(
@@ -356,26 +349,6 @@ def test_worker_enables_expandable_segments_unless_configured(
     modules = {"model": Mock(), "tokenizer": Mock()}
     assert SenseNovaU1Pipeline.load_modules(Mock(), Mock(), modules) is modules
     assert [call.args[0] for call in set_allocator_settings.call_args_list] == expected
-
-
-def test_worker_tolerates_unsupported_npu_allocator_settings(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    environment = {
-        name: value
-        for name, value in os.environ.items()
-        if name not in ALLOCATOR_CONF_ENV_KEYS
-    }
-    monkeypatch.setattr(os, "environ", environment)
-    monkeypatch.setattr(pipeline, "is_xpu", lambda: False)
-    monkeypatch.setattr(current_platform, "is_npu", lambda: True)
-    monkeypatch.setattr(
-        torch._C,  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
-        "_accelerator_setAllocatorSettings",
-        Mock(side_effect=RuntimeError("npu allocator unsupported")),
-    )
-    modules = {"model": Mock(), "tokenizer": Mock()}
-    assert SenseNovaU1Pipeline.load_modules(Mock(), Mock(), modules) is modules
 
 
 @pytest.mark.parametrize(

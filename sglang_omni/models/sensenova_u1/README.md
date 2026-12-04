@@ -72,7 +72,11 @@ The following model-side settings are available through SenseNovaU1SamplingParam
 
 Transparent references are composited onto white. An explicit `size` determines the output dimensions. Without it, the sampling defaults remain 2048×2048. Reference preprocessing follows the historical native model's pixel budget: a minimum of 512² and a maximum of min(2048², 4096² / reference count), with dimensions aligned to 32 pixels. Editing uses the default timestep shift and CFG controls; CFG normalization and think mode are not supported on this path.
 
-Editing accepts at most 64 references and rejects an edit whose estimated prefix memory exceeds the device's free memory plus the memory PyTorch has reserved but not allocated, before encoding its references. The SenseNova worker enables PyTorch expandable segments as it loads the model unless the platform's allocator variable (`PYTORCH_CUDA_ALLOC_CONF` on CUDA or `PYTORCH_NPU_ALLOC_CONF` on NPU) or `PYTORCH_ALLOC_CONF` is set. On Ascend NPU launches through `sgl-omni`, `SenseNovaU1PipelineConfig` defaults `PYTORCH_NPU_ALLOC_CONF=expandable_segments:True` when `PYTORCH_NPU_ALLOC_CONF` and `PYTORCH_ALLOC_CONF` are unset. On devices that share host memory, startup sets `PYTORCH_CUDA_ALLOC_CONF` to expandable segments when that variable is unset, and it takes precedence over `PYTORCH_ALLOC_CONF`, so opt out there through `PYTORCH_CUDA_ALLOC_CONF`.
+Editing accepts at most 64 references and rejects an edit whose estimated prefix memory exceeds the device's free memory plus the memory PyTorch has reserved but not allocated, before encoding its references.
+
+On CUDA, the worker enables expandable segments unless `PYTORCH_CUDA_ALLOC_CONF` or `PYTORCH_ALLOC_CONF` is set. On devices that share host memory, startup sets `PYTORCH_CUDA_ALLOC_CONF` to expandable segments when that variable is unset, and it takes precedence over `PYTORCH_ALLOC_CONF`, so opt out there through `PYTORCH_CUDA_ALLOC_CONF`.
+
+On Ascend, `sgl-omni` sets `PYTORCH_NPU_ALLOC_CONF=expandable_segments:True` before starting the worker if both `PYTORCH_NPU_ALLOC_CONF` and `PYTORCH_ALLOC_CONF` are unset. To opt out, set `PYTORCH_NPU_ALLOC_CONF=expandable_segments:False` before launch.
 
 ## Cache-DiT
 

@@ -34,26 +34,16 @@ class SenseNovaU1Pipeline(ComposedPipelineBase):
             dict[str, torch.nn.Module | PreTrainedTokenizerBase] | None
         ) = None,
     ) -> dict[str, torch.nn.Module | PreTrainedTokenizerBase]:
-        allocator_env_keys = (
-            {"PYTORCH_NPU_ALLOC_CONF", "PYTORCH_ALLOC_CONF"}
-            if current_platform.is_npu()
-            else {"PYTORCH_CUDA_ALLOC_CONF", "PYTORCH_ALLOC_CONF"}
-        )
         # Expandable segments lose the XPU device once a spanned backbone is resident.
-        if not (allocator_env_keys & os.environ.keys()) and not is_xpu():
+        if (
+            not {"PYTORCH_CUDA_ALLOC_CONF", "PYTORCH_ALLOC_CONF"} & os.environ.keys()
+            and not is_xpu()
+            and not current_platform.is_npu()
+        ):
             # note (Richard Wang): Edit prefix attention buffers change size per query and fragment fixed segments.
-            try:
-                torch._C._accelerator_setAllocatorSettings(  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
-                    "expandable_segments:True"
-                )
-            except (RuntimeError, NotImplementedError) as allocator_error:
-                if current_platform.is_npu():
-                    logger.warning(
-                        f"Could not configure expandable_segments on NPU; "
-                        f"set PYTORCH_NPU_ALLOC_CONF=expandable_segments:True before launch: {allocator_error}"
-                    )
-                else:
-                    raise
+            torch._C._accelerator_setAllocatorSettings(  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
+                "expandable_segments:True"
+            )
         else:
             pass
         if loaded_modules is not None and {"model", "tokenizer"} <= set(loaded_modules):
