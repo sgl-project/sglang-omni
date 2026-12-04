@@ -13,7 +13,7 @@ import (
 )
 
 func TestEchoTail(t *testing.T) {
-	terms := []string{"Voxt", "Omni", "SGLang", "Hugging Face"}
+	terms := []string{"Voxt", "Omni", "SGLang", "Hugging Face", "Node.js", "v1.2"}
 	for _, c := range []struct {
 		text, kept string
 		found      []string
@@ -37,6 +37,10 @@ func TestEchoTail(t *testing.T) {
 		// Speech ending with a term followed by an echoed term sentence: only the echo matches.
 		{"我们用 Voxt。Omni。", "我们用 Voxt。", []string{"Omni"}, false},
 		{"我说三个词：Voxt，Omni，SGLang。Hugging Face。", "我说三个词：Voxt，Omni，SGLang。", []string{"Hugging Face"}, false},
+		// Terms containing a dot stay intact beside echoes and in speech.
+		{"We use Node.js. Voxt.", "We use Node.js.", []string{"Voxt"}, false},
+		{"Node.js. v1.2.", "", []string{"Node.js", "v1.2"}, true},
+		{"We use v1.2.", "We use v1.2.", nil, false},
 		// One term alone, or terms out of the context's order: maybe said.
 		{"Omni。", "", []string{"Omni"}, false},
 		{"好的。Omni。", "好的。", []string{"Omni"}, false},
@@ -166,6 +170,13 @@ func TestFinalEcho(t *testing.T) {
 		"Omni", "SGLang", "Voxt",
 	); text != "Omni。SGLang。" || len(finals) != 2 {
 		t.Errorf("spoken consecutive terms: %q, %d finals", text, len(finals))
+	}
+	// A spoken term containing a dot is not split at its dot before trimming trailing echoes.
+	if text, finals := transcribeWith(
+		omnitest.Opts{Text: "Node.js。Omni。", NoPromptText: "Node.js。"},
+		"Node.js", "js", "Omni",
+	); text != "Node.js。" || len(finals) != 2 {
+		t.Errorf("spoken dotted term before echo: %q, %d finals", text, len(finals))
 	}
 }
 

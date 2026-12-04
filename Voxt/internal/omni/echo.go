@@ -252,6 +252,12 @@ func nextSentence(text string, from int) int {
 		r, size := utf8.DecodeRuneInString(rest)
 		rest = rest[size:]
 		offset += size
+		if r == '.' && len(rest) > 0 {
+			nextR, _ := utf8.DecodeRuneInString(rest)
+			if latinWord(nextR) {
+				continue
+			}
+		}
 		if strings.ContainsRune(sentenceEnds, r) {
 			for len(rest) > 0 {
 				r, size = utf8.DecodeRuneInString(rest)
