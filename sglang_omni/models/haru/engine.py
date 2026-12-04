@@ -14,6 +14,7 @@ from typing import Literal
 from haru.config import HaruConfig
 from sglang.srt.arg_groups.model_override_base import resolved_view
 from sglang.srt.mem_cache.memory_pool import HybridReqToTokenPool
+from sglang.srt.model_executor.cuda_graph_config import Backend as CudaGraphBackend
 from sglang.srt.models.registry import ModelRegistry
 from sglang.srt.server_args import ServerArgs
 from torch import nn
@@ -34,12 +35,15 @@ from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputP
 from sglang_omni.scheduling.sglang_backend.request_data import SGLangARRequestData
 
 DEFAULT_CONTEXT_LENGTH = 32_768
+# Note (Junnan Li): The longest voice reference is 180 seconds, 1350 positions, and the character card takes the rest.
+PROMPT_CUDA_GRAPH_MAX_POSITIONS = 2048
 
 
 class HaruEngineBuilder(TtsEngineBuilder[SGLangARRequestData]):
     model_name = "Haru"
     model_arch_override = ARCHITECTURE
     supports_context_length_override = True
+    supports_breakable_prefill_cuda_graph = True
     context_length = DEFAULT_CONTEXT_LENGTH
 
     def __init__(
@@ -112,6 +116,8 @@ class HaruEngineBuilder(TtsEngineBuilder[SGLangARRequestData]):
     def generation_defaults(self, *, dtype: str) -> GenerationDefaults:
         return {
             "chunked_prefill_size": -1,
+            "cuda_graph_backend_prefill": CudaGraphBackend.BREAKABLE,
+            "cuda_graph_max_bs_prefill": PROMPT_CUDA_GRAPH_MAX_POSITIONS,
             "disable_cuda_graph": False,
             "disable_overlap_schedule": True,
             "disable_radix_cache": True,

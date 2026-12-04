@@ -127,6 +127,11 @@ class HaruSGLangModel(HaruModel):
         )
         self.logits_processor: LogitsProcessor = LogitsProcessor(config)
 
+    @property
+    def model(self) -> Qwen3_5ForCausalLM:
+        # Note (Junnan Li): SGLang captures the prefill CUDA graph over the decoder it finds under this name.
+        return self.lm
+
     def get_input_embeddings(self) -> VocabParallelEmbedding:
         return self.lm.get_input_embeddings()
 
