@@ -24,13 +24,13 @@ def read_config(root: Path = ROOT) -> tuple[dict, list[dict]]:
     for device in ("a3", "950"):
         image = config[f"base-image-{device}"]
         match = re.fullmatch(
-            rf"[^\s@]+:v{re.escape(version)}-cann(\d+\.\d+\.\d+)-{device}"
+            rf"[^\s@]+:(?:v{re.escape(version)}|main)-cann(\d+\.\d+\.\d+)-{device}"
             r"@sha256:[0-9a-f]{64}",
             image,
         )
         if not match:
             raise ValueError(
-                f"base-image-{device} must pin SGLang {version}, {device} and a digest"
+                f"base-image-{device} must pin SGLang {version} or main, {device} and a digest"
             )
         matrix.append({"device": device, "cann": match[1]})
     if matrix[0]["cann"] != matrix[1]["cann"]:
@@ -43,13 +43,31 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_mutually_exclusive_group(required=True)
     modes.add_argument(
-        "--get", choices=["sglang-version", "base-image-a3", "base-image-950"]
+        "--get",
+        choices=[
+            "sglang-version",
+            "sglang-dockerfile-ref",
+            "kernel-a2-release-url",
+            "kernel-a2-sha256",
+            "base-image-a3",
+            "base-image-950",
+        ],
     )
     modes.add_argument("--matrix", action="store_true")
     args = parser.parse_args()
     config, matrix = read_config()
     if args.get:
-        print(config[args.get])
+        config_value = config[args.get]
+        if args.get == "sglang-dockerfile-ref" and not re.fullmatch(
+            r"[0-9a-f]{40}", config_value
+        ):
+            raise ValueError("sglang-dockerfile-ref must be a full commit SHA")
+        elif args.get == "kernel-a2-sha256" and not re.fullmatch(
+            r"[0-9a-f]{64}", config_value
+        ):
+            raise ValueError("kernel-a2-sha256 must be a SHA-256 digest")
+        else:
+            print(config_value)
     elif args.matrix:
         print(json.dumps({"include": matrix}))
 
