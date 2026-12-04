@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Measure turn-based latency over the native /v1/realtime protocol with server or semantic VAD.
 
-Streams 16 kHz mono PCM16 WAVs at real time, N turns in one session, and reports per turn, from the moment the client sent the last speech sample: speech_stopped, response.created, first text delta, first audio delta, the arrival of 100 ms and 300 ms of reply audio, the reply's first sglang.output_chunk (such as an avatar's jpeg_frame), input transcription completed and response.done, plus reply audio seconds (24 kHz PCM16), the user transcript, the reply text and the turn's WAV path. Output is JSON lines.
+Streams 16 kHz mono PCM16 WAVs at real time, N turns in one session, and reports per turn, from the moment the client sent the last speech sample: speech_stopped, response.created, first text delta, first audio delta, the arrival of 100 ms and 300 ms of reply audio, the reply's first sglang.output_chunk (such as an avatar's jpeg_frame), input transcription completed and response.done, plus reply audio seconds (24 kHz PCM16), the user transcript, the reply text and the turn's WAV path. A WAV whose pause outlasts the turn detection's wait reaches the server as several speech segments. Its turn reports the reply to the last segment, and premature_replies counts the replies to the earlier ones. Output is JSON lines.
 """
 
 import argparse
@@ -11,6 +11,7 @@ import json
 import time
 import uuid
 import wave
+from dataclasses import dataclass
 from typing import Literal
 
 import websockets
@@ -146,51 +147,81 @@ def read_pcm16(path: str, silence_s: float) -> bytes:
     return pcm + bytes(int(INPUT_SAMPLE_RATE * silence_s) * 2)
 
 
+@dataclass(kw_only=True)
+class Segment:
+    """One stretch of speech that turn detection ended: when its marks arrived, its transcript, and the first response created after it."""
+
+    marks: dict[str, float]
+    transcript: str = ""
+    response_id: str | None = None
+    audio_bytes: int = 0
+    text: str = ""
+
+
 async def measure_turn(client: RealtimeClient, pcm: bytes, turn: int) -> dict:
-    marks: dict[str, float] = {}
-    audio_bytes = 0
-    turn_response_id: str | None = None
-    transcript = ""
-    text = ""
+    """Play one clip and report the reply to its last speech segment; a reply to an earlier segment answered a pause inside the utterance and is only counted."""
+    segments: list[Segment] = []
+    # Note (wenyao): a response created before the clip's first segment ended, or after a segment already has its reply, answers this spare segment and is dropped.
+    answered = Segment(marks={})
+    is_user_speaking = False
     sender = asyncio.create_task(client.stream_audio(pcm))
     try:
-        while "done" not in marks or "transcript" not in marks:
+        # Note (wenyao): the server acknowledges every packet (SessionRuntime.append), so an event still arrives after the sender's last one and this loop sees the sender finish.
+        while not (
+            sender.done()
+            and not is_user_speaking
+            and segments
+            and {"transcript", "done"} <= segments[-1].marks.keys()
+        ):
             event = await client.recv()
             now = time.perf_counter()
             kind = event["type"]
             if kind in IGNORED_EVENTS:
                 continue
+            elif kind == "input_audio_buffer.speech_started":
+                is_user_speaking = True
             elif kind == "input_audio_buffer.speech_stopped":
-                marks["speech_stopped"] = now
-                marks["speech_end"] = client.sent_time_of(event["audio_end_ms"])
+                is_user_speaking = False
+                segments.append(
+                    Segment(
+                        marks={
+                            "speech_stopped": now,
+                            "speech_end": client.sent_time_of(event["audio_end_ms"]),
+                        }
+                    )
+                )
             elif kind == "response.created":
-                marks.setdefault("response_created", now)
-                turn_response_id = event["response"]["id"]
+                if segments and segments[-1].response_id is None:
+                    answered = segments[-1]
+                else:
+                    answered = Segment(marks={})
+                answered.response_id = event["response"]["id"]
+                answered.marks["response_created"] = now
             elif kind == "response.output_text.delta":
-                marks.setdefault("first_text", now)
+                answered.marks.setdefault("first_text", now)
             elif kind == "response.output_audio.delta":
-                marks.setdefault("first_audio", now)
-                audio_bytes += len(base64.b64decode(event["delta"]))
+                answered.marks.setdefault("first_audio", now)
+                answered.audio_bytes += len(base64.b64decode(event["delta"]))
                 for buffer_ms in JITTER_BUFFER_SIZES_MS:
-                    if audio_bytes >= OUTPUT_BYTES_PER_SECOND * buffer_ms // 1000:
-                        marks.setdefault(f"audio_{buffer_ms}ms", now)
+                    if (
+                        answered.audio_bytes
+                        >= OUTPUT_BYTES_PER_SECOND * buffer_ms // 1000
+                    ):
+                        answered.marks.setdefault(f"audio_{buffer_ms}ms", now)
                     else:
                         pass
             elif kind == "sglang.output_chunk":
-                # Note (wenyao): idle frames carry no response_id, and the previous reply's tail frames carry its id (SessionBridge.on_plugin_chunk).
-                if (
-                    turn_response_id is not None
-                    and event["response_id"] == turn_response_id
-                ):
-                    marks.setdefault("first_frame", now)
+                # Note (wenyao): idle frames carry no response_id, and an earlier reply's tail frames carry its id (SessionBridge.on_plugin_chunk).
+                if event["response_id"] == answered.response_id:
+                    answered.marks.setdefault("first_frame", now)
                 else:
                     pass
             elif kind == "conversation.item.input_audio_transcription.completed":
-                transcript = event["transcript"]
-                marks["transcript"] = now
+                segments[-1].transcript = event["transcript"]
+                segments[-1].marks["transcript"] = now
             elif kind == "response.done":
-                marks["done"] = now
-                text = next(
+                answered.marks["done"] = now
+                answered.text = next(
                     (
                         part["text"]
                         for part in event["response"]["output"][0]["content"]
@@ -203,6 +234,7 @@ async def measure_turn(client: RealtimeClient, pcm: bytes, turn: int) -> dict:
         await sender
     finally:
         sender.cancel()
+    marks = segments[-1].marks
     base = marks["speech_end"]
     since_speech_end_ms = {
         name: round((marks[name] - base) * 1000) if name in marks else None
@@ -232,9 +264,12 @@ async def measure_turn(client: RealtimeClient, pcm: bytes, turn: int) -> dict:
         "speech_end_to_first_frame_ms": since_speech_end_ms["first_frame"],
         "speech_end_to_transcript_ms": since_speech_end_ms["transcript"],
         "speech_end_to_done_ms": since_speech_end_ms["done"],
-        "audio_s": round(audio_bytes / OUTPUT_BYTES_PER_SECOND, 2),
-        "transcript": transcript,
-        "text": text,
+        "audio_s": round(segments[-1].audio_bytes / OUTPUT_BYTES_PER_SECOND, 2),
+        "premature_replies": sum(
+            segment.response_id is not None for segment in segments[:-1]
+        ),
+        "transcript": " ".join(segment.transcript for segment in segments),
+        "text": segments[-1].text,
     }
 
 
