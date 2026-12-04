@@ -6,6 +6,14 @@ The thinker also answers the model's own turn question: given the user's speech 
 
 ## Prerequisites
 
+Install `sglang-omni` by following [Installation](../get_started/installation.md). The talker runs on the Qwen3-TTS package, so install its dependencies as in the [Qwen3-TTS cookbook](qwen3_tts.md#prerequisites):
+
+```bash
+apt-get update && apt-get install -y sox
+uv pip install --no-deps sox einops
+uv pip install --no-deps qwen-tts==0.1.1
+```
+
 The checkpoint holds three folders, `thinker/`, `talker/` and `voices/`, named in its root `config.json`. `--model-path` takes the repository id or a local copy:
 
 ```bash
