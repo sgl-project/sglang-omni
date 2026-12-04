@@ -6,7 +6,7 @@ import base64
 import json
 import re
 from collections.abc import AsyncIterator, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import ClassVar, Literal
 from urllib.parse import urlencode
 
@@ -27,7 +27,6 @@ from sglang_omni.models.streaming_cascade.base import (
     StreamComponent,
     audio_bytes,
     bearer_headers,
-    chunk_language,
     iterate,
     probe_models,
     stop_running,
@@ -70,16 +69,13 @@ class OpenUtterance:
             ):
                 received_final = True
                 if self.speech_id is not None:
-                    emit(
-                        transcript_chunk(
-                            str(transcript.payload["text"]),
-                            True,
-                            chunk_language(transcript),
-                            speech_id=self.speech_id,
-                        )
+                    transcript = replace(
+                        transcript,
+                        payload={**transcript.payload, SPEECH_ID: self.speech_id},
                     )
                 else:
-                    emit(transcript)
+                    pass
+                emit(transcript)
             else:
                 emit(transcript)
         if received_final:
@@ -129,10 +125,9 @@ class UtteranceRecognizer(StreamComponent):
                 if (
                     event_type == SPEECH_STARTED
                     and current is not None
-                    and isinstance(chunk.payload, dict)
-                    and isinstance(chunk.payload.get(SPEECH_ID), int)
+                    and SPEECH_ID in chunk.payload
                 ):
-                    current.speech_id = int(chunk.payload[SPEECH_ID])
+                    current.speech_id = chunk.payload[SPEECH_ID]
                 else:
                     pass
             for action in self.segmenter.finish():

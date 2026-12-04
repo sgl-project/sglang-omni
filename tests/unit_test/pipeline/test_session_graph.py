@@ -24,6 +24,7 @@ from sglang_omni.pipeline.sessions import (
     PendingSessionChunk,
     Session,
     SessionGraphRuntime,
+    output_chunk,
 )
 from sglang_omni.pipeline.tentative_barge_in import TentativeBargeInPolicy
 from sglang_omni.pipeline.types import SessionOutputBudgetError
@@ -44,6 +45,7 @@ from sglang_omni.proto.session import (
 )
 from sglang_omni.proto.streams import (
     AUDIO,
+    CONFIGURE,
     CONTROL,
     IMAGE,
     IMAGE_FRAME,
@@ -1379,6 +1381,27 @@ async def test_session_open_resolves_opt_in_and_rejects_unsupported_modes(
             is expected
         )
 
+    forwarded: dict[str, object] = {}
+
+    async def open_session(
+        request,
+        *,
+        limits=None,
+        session_id=None,
+        tentative_barge_in=False,
+    ):
+        forwarded.update(
+            request=request,
+            limits=limits,
+            session_id=session_id,
+            tentative_barge_in=tentative_barge_in,
+        )
+        return SessionIdentity("client-open")
+
+    monkeypatch.setattr(runner, "open_session", open_session)
+    await Client(runner).open_session(OmniRequest(None), tentative_barge_in=True)
+    assert forwarded["tentative_barge_in"] is True
+
 
 def automatic_final(speech_id: int, text: str) -> TimedChunk:
     return TimedChunk(
@@ -1444,14 +1467,16 @@ async def test_automatic_speech_is_observed_at_ingress_with_exact_pending_member
     ]
     assert graph.held_turn == 1
 
-    runner.emit_session_output(transcript, "final", 0, automatic_final(2, ""))
-    runner.emit_session_output(transcript, "duplicate-final", 1, automatic_final(2, ""))
+    runner.emit_session_output(transcript, "final", 0, automatic_final(1, ""))
     assert [(control_type(event), event.turn) for event in notifications] == [
         (YIELD_OUTPUT, 1)
     ]
     assert transcript.outputs[-1][0].payload[TENTATIVE_BARGE_IN_GROUP_COMPLETE] is False
+    accepted_finals = len(transcript.outputs)
+    runner.emit_session_output(transcript, "duplicate-final", 2, automatic_final(1, ""))
+    assert len(transcript.outputs) == accepted_finals
 
-    runner.emit_session_output(transcript, "final", 2, automatic_final(1, ""))
+    runner.emit_session_output(transcript, "final", 3, automatic_final(2, ""))
     assert [(control_type(event), event.turn) for event in notifications] == [
         (YIELD_OUTPUT, 1),
         (RESUME_OUTPUT, 1),
@@ -1461,20 +1486,20 @@ async def test_automatic_speech_is_observed_at_ingress_with_exact_pending_member
     runner.emit_session_output(
         boundary,
         "speech-start",
-        3,
+        4,
         control_chunk(SPEECH_STARTED, **{SPEECH_ID: 3}),
     )
     runner.emit_session_output(
         boundary,
         "speech-start",
-        4,
+        5,
         control_chunk(SPEECH_STARTED, **{SPEECH_ID: 4}),
     )
     runner.emit_session_output(
-        transcript, "confirmed-final", 5, automatic_final(3, "yes")
+        transcript, "confirmed-final", 6, automatic_final(3, "yes")
     )
     runner.emit_session_output(
-        transcript, "late-empty-final", 6, automatic_final(4, "")
+        transcript, "late-empty-final", 7, automatic_final(4, "")
     )
     assert [(control_type(event), event.turn) for event in notifications] == [
         (YIELD_OUTPUT, 1),
@@ -1485,22 +1510,60 @@ async def test_automatic_speech_is_observed_at_ingress_with_exact_pending_member
     assert graph.active_reply_turn is None and graph.held_turn is None
     assert len(dialog.outputs) == dialog_outputs
 
-    runner.emit_session_output(
-        dialog, "canonical-interrupt", 7, control_chunk(INTERRUPT, turn=1)
-    )
-    assert control_type(dialog.outputs[-1][0]) == INTERRUPT
-    assert graph.graph.control_targets("dialog", INTERRUPT)[0][0] == "speaker"
-
     published = transcript.outputs[-1][0]
     await runner.publish_graph_output(graph, "asr", published, 1)
     public_output, _, _ = await graph.outputs.get()
-    assert SPEECH_ID not in public_output.payload
+    assert public_output.payload[SPEECH_ID] == 4
     assert TENTATIVE_BARGE_IN_GROUP_ID not in public_output.payload
     assert TENTATIVE_BARGE_IN_REPLY_TURN not in public_output.payload
 
 
 @pytest.mark.asyncio
-async def test_unbound_automatic_group_resolves_the_late_reply_activation_race():
+async def test_tentative_continuation_finals_join_in_speech_order_after_cross_routing():
+    runner = NodeOutputsRunner([])
+    graph, dialog = output_control_runtime(runner)
+    boundary, transcript = attach_tentative_barge_in_sources(runner, graph)
+    runner.emit_session_output(
+        boundary, "start-1", 0, control_chunk(SPEECH_STARTED, **{SPEECH_ID: 1})
+    )
+    runner.emit_session_output(boundary, "stop-1", 1, control_chunk(SPEECH_STOPPED))
+    runner.emit_session_output(
+        boundary, "start-2", 2, control_chunk(SPEECH_STARTED, **{SPEECH_ID: 2})
+    )
+    runner.emit_session_output(
+        transcript, "final-1", 3, automatic_final(1, "What is the weather")
+    )
+    runner.emit_session_output(boundary, "stop-2", 4, control_chunk(SPEECH_STOPPED))
+    runner.emit_session_output(
+        transcript, "final-2", 5, automatic_final(2, "in Paris?")
+    )
+
+    automatic_dialog = build({"kind": "dialog"})
+    automatic_dialog.tentative_barge_in = True
+    dialog_inputs = [
+        boundary.outputs[0][0],
+        boundary.outputs[1][0],
+        transcript.outputs[0][0],
+        boundary.outputs[2][0],
+        boundary.outputs[3][0],
+        transcript.outputs[1][0],
+    ]
+    outputs = await drain(
+        automatic_dialog, [output_chunk(output) for output in dialog_inputs]
+    )
+
+    assert [control_type(output) for output in outputs].count(TURN_QUEUED) == 1
+    assert sum(output.format == MESSAGES for output in outputs) == 1
+    assert [
+        message.content
+        for message in automatic_dialog.messages
+        if message.role == "user"
+    ] == ["What is the weather in Paris?"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("confirmed", [False, True], ids=["unresolved", "confirmed"])
+async def test_late_reply_activation_rebinds_only_the_older_input(confirmed: bool):
     runner = NodeOutputsRunner([])
     graph, dialog = output_control_runtime(runner)
     boundary, transcript = attach_tentative_barge_in_sources(runner, graph)
@@ -1508,7 +1571,10 @@ async def test_unbound_automatic_group_resolves_the_late_reply_activation_race()
     runner.set_output_control_sink(graph.session_identity, notifications.append)
 
     runner.emit_session_output(
-        boundary, "speech-start", 0, control_chunk(SPEECH_STARTED, **{SPEECH_ID: 1})
+        boundary,
+        "start-before-reply",
+        0,
+        control_chunk(SPEECH_STARTED, **{SPEECH_ID: 1}),
     )
     late_reply = TimedChunk(
         "text",
@@ -1520,68 +1586,95 @@ async def test_unbound_automatic_group_resolves_the_late_reply_activation_race()
         turn=1,
     )
     runner.emit_session_output(dialog, "prompt", 1, late_reply)
+    runner.emit_session_output(
+        dialog, "turn-started", 2, control_chunk(TURN_STARTED, turn=1)
+    )
     assert [(control_type(event), event.turn) for event in notifications] == [
         (YIELD_OUTPUT, 1)
     ]
-
-    runner.emit_session_output(transcript, "empty-final", 2, automatic_final(1, ""))
+    runner.emit_session_output(transcript, "empty-final", 3, automatic_final(1, ""))
     assert [(control_type(event), event.turn) for event in notifications] == [
         (YIELD_OUTPUT, 1),
         (RESUME_OUTPUT, 1),
     ]
     runner.emit_session_output(
-        dialog, "reply-done", 3, control_chunk(TURN_DONE, turn=1)
+        dialog, "retired", 4, control_chunk(REPLY_RETIRED, turn=1)
     )
 
     runner.emit_session_output(
-        boundary, "speech-start", 4, control_chunk(SPEECH_STARTED, **{SPEECH_ID: 2})
-    )
-    runner.emit_session_output(
-        transcript, "confirmed-final", 5, automatic_final(2, "later")
-    )
-    confirmed_reply = TimedChunk(
-        "text",
-        0,
-        0,
-        6,
-        {"messages": [], TENTATIVE_BARGE_IN_ORIGIN_GROUP_ID: 1},
-        MESSAGES,
-        turn=2,
-    )
-    runner.emit_session_output(dialog, "prompt", 6, confirmed_reply)
-    assert [(control_type(event), event.turn) for event in notifications] == [
-        (YIELD_OUTPUT, 1),
-        (RESUME_OUTPUT, 1),
-        (INTERRUPT, 2),
-    ]
-    assert graph.active_reply_turn is None
-
-    runner.emit_session_output(
         dialog,
-        "input-queued",
-        7,
-        control_chunk(
-            TURN_QUEUED,
-            turn=3,
-            **{TENTATIVE_BARGE_IN_ORIGIN_GROUP_ID: 2},
-        ),
-    )
-    runner.emit_session_output(
-        dialog,
-        "prompt",
-        8,
+        "older-follow-up",
+        5,
         TimedChunk(
             "text",
             0,
             0,
-            8,
+            5,
+            {"messages": [], TENTATIVE_BARGE_IN_ORIGIN_GROUP_ID: 0},
+            MESSAGES,
+            turn=2,
+        ),
+    )
+    runner.emit_session_output(
+        boundary,
+        "start-overlapping-follow-up",
+        6,
+        control_chunk(SPEECH_STARTED, **{SPEECH_ID: 2}),
+    )
+    assert notifications[-1].payload["type"] == YIELD_OUTPUT
+    assert notifications[-1].turn == 2
+    if confirmed:
+        runner.emit_session_output(
+            transcript, "confirmed-final", 7, automatic_final(2, "later")
+        )
+        assert notifications[-1].payload["type"] == INTERRUPT
+        assert notifications[-1].turn == 2
+    else:
+        pass
+    runner.emit_session_output(
+        dialog, "retired-follow-up", 8, control_chunk(REPLY_RETIRED, turn=2)
+    )
+
+    before_successor = len(notifications)
+    runner.emit_session_output(
+        dialog,
+        "same-input-reply",
+        9,
+        TimedChunk(
+            "text",
+            0,
+            0,
+            9,
             {"messages": [], TENTATIVE_BARGE_IN_ORIGIN_GROUP_ID: 2},
             MESSAGES,
             turn=3,
         ),
     )
+    assert len(notifications) == before_successor
     assert graph.active_reply_turn == 3 and graph.held_turn is None
-    assert len(notifications) == 3
+    if not confirmed:
+        runner.emit_session_output(
+            transcript, "late-confirmed-final", 10, automatic_final(2, "later")
+        )
+        assert len(notifications) == before_successor
+    else:
+        pass
+
+
+@pytest.mark.asyncio
+async def test_turn_detection_cannot_change_after_tentative_barge_in_admission():
+    runner = NodeOutputsRunner([])
+    graph, _ = output_control_runtime(runner)
+    attach_tentative_barge_in_sources(runner, graph)
+
+    with pytest.raises(ValueError, match="turn_detection cannot change"):
+        runner.append_graph(
+            graph,
+            control_chunk(CONFIGURE, turn_detection={"type": "server_vad"}),
+        )
+
+    assert graph.next_input == 0
+    assert all(not inbox.queued for inbox in graph.inboxes.values())
 
 
 @pytest.mark.asyncio

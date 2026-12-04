@@ -87,7 +87,6 @@ from sglang_omni.proto.streams import (
     SPEECH_ID,
     SPEECH_STARTED,
     SPEECH_STOPPED,
-    TENTATIVE_BARGE_IN_DUPLICATE,
     TENTATIVE_BARGE_IN_GROUP_COMPLETE,
     TENTATIVE_BARGE_IN_GROUP_ID,
     TENTATIVE_BARGE_IN_REPLY_TURN,
@@ -1076,57 +1075,7 @@ async def test_a_reply_opens_once_the_speech_of_its_utterance_ended(end):
 
 
 @pytest.mark.asyncio
-async def test_tentative_continuation_finals_become_one_turn_in_speech_order():
-    dialog = build({"kind": "dialog"})
-    dialog.tentative_barge_in = True
-
-    def start(speech_id: int) -> TimedChunk:
-        return control_chunk(
-            SPEECH_STARTED,
-            **{SPEECH_ID: speech_id, TENTATIVE_BARGE_IN_GROUP_ID: 1},
-        )
-
-    def final(speech_id: int, text: str, complete: bool) -> TimedChunk:
-        chunk = transcript_chunk(text, True, speech_id=speech_id)
-        return replace(
-            chunk,
-            payload={
-                **chunk.payload,
-                TENTATIVE_BARGE_IN_GROUP_ID: 1,
-                TENTATIVE_BARGE_IN_GROUP_COMPLETE: complete,
-            },
-        )
-
-    outputs = await drain(
-        dialog,
-        [
-            start(1),
-            control_chunk(SPEECH_STOPPED),
-            start(2),
-            final(1, "What is the weather", False),
-            control_chunk(SPEECH_STOPPED),
-            final(2, "in Paris?", True),
-        ],
-    )
-
-    assert [control_type(output) for output in outputs].count(TURN_QUEUED) == 1
-    assert len(prompts(outputs)) == 1
-    assert prompts(outputs)[0][-1] == ("user", "What is the weather in Paris?")
-    assert [
-        message.content for message in dialog.messages if message.role == "user"
-    ] == ["What is the weather in Paris?"]
-
-    duplicate_final = final(2, "in Paris?", True)
-    duplicate_final.payload.pop(TENTATIVE_BARGE_IN_GROUP_ID)
-    duplicate_final.payload.pop(TENTATIVE_BARGE_IN_GROUP_COMPLETE)
-    duplicate_final.payload[TENTATIVE_BARGE_IN_DUPLICATE] = True
-    duplicate_outputs = await drain(dialog, [duplicate_final])
-    assert all(control_type(output) != TURN_QUEUED for output in duplicate_outputs)
-    assert dialog.turns == 1
-
-
-@pytest.mark.asyncio
-async def test_tentative_final_interrupts_only_its_exact_live_reply():
+async def test_tentative_final_with_stale_reply_target_joins_unheard_history():
     dialog = build({"kind": "dialog"})
     initial = await drain(
         dialog,
@@ -1150,7 +1099,7 @@ async def test_tentative_final_interrupts_only_its_exact_live_reply():
             **final_chunk.payload,
             TENTATIVE_BARGE_IN_GROUP_ID: 1,
             TENTATIVE_BARGE_IN_GROUP_COMPLETE: True,
-            TENTATIVE_BARGE_IN_REPLY_TURN: 1,
+            TENTATIVE_BARGE_IN_REPLY_TURN: 0,
         },
     )
     interrupted = await drain(dialog, [final])
@@ -1162,7 +1111,7 @@ async def test_tentative_final_interrupts_only_its_exact_live_reply():
 
     resumed = await drain(dialog, [control_chunk(REPLY_DELIVERED, turn=1, audio_ms=0)])
     assert prompts(initial)[0][-1] == ("user", "Earlier question")
-    assert prompts(resumed)[0][-1] == ("user", "Follow-up")
+    assert prompts(resumed)[0][-1] == ("user", "Earlier question Follow-up")
 
 
 @pytest.mark.asyncio

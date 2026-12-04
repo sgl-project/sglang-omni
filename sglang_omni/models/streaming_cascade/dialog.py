@@ -36,7 +36,6 @@ from sglang_omni.proto.streams import (
     SPEECH_STARTED,
     SPEECH_STOPPED,
     SPOKEN_TEXT_END,
-    TENTATIVE_BARGE_IN_DUPLICATE,
     TENTATIVE_BARGE_IN_GROUP_COMPLETE,
     TENTATIVE_BARGE_IN_GROUP_ID,
     TENTATIVE_BARGE_IN_ORIGIN_GROUP_ID,
@@ -341,11 +340,11 @@ class Dialog(StreamComponent):
         self.waiting: deque[tuple[int, str, str | None, int | None]] = deque()
         self.tentative_barge_in = False
         self.reply_origin_group_id: int | None = None
-        self.is_manual_user_speaking = False
-        self.automatic_groups: dict[int, dict[int, tuple[str, str | None]]] = {}
-        self.unresolved_automatic_speech: dict[int, int] = {}
-        self.resolved_automatic_speech_ids: set[int] = set()
-        self.resolved_automatic_speech_watermark = 0
+        self.automatic_group_id: int | None = None
+        self.automatic_transcript_parts: list[str] = []
+        self.automatic_language: str | None = None
+        self.unresolved_automatic_groups: set[int] = set()
+        self.last_consumed_automatic_final_id = 0
         self.reply: list[str] | None = None
         # note (Haoling Pu): the open reply's style changes, each as (characters of the reply before it, style).
         self.reply_style_starts: list[tuple[int, str]] = []
@@ -392,13 +391,13 @@ class Dialog(StreamComponent):
             self.reply_style_starts = previous.reply_style_starts
             self.reply_turn = previous.reply_turn
             self.reply_origin_group_id = previous.reply_origin_group_id
-            self.is_manual_user_speaking = previous.is_manual_user_speaking
             self.tentative_barge_in = previous.tentative_barge_in
-            self.automatic_groups = previous.automatic_groups
-            self.unresolved_automatic_speech = previous.unresolved_automatic_speech
-            self.resolved_automatic_speech_ids = previous.resolved_automatic_speech_ids
-            self.resolved_automatic_speech_watermark = (
-                previous.resolved_automatic_speech_watermark
+            self.automatic_group_id = previous.automatic_group_id
+            self.automatic_transcript_parts = previous.automatic_transcript_parts
+            self.automatic_language = previous.automatic_language
+            self.unresolved_automatic_groups = previous.unresolved_automatic_groups
+            self.last_consumed_automatic_final_id = (
+                previous.last_consumed_automatic_final_id
             )
             self.turns = previous.turns
             self.speech = previous.speech
@@ -426,11 +425,7 @@ class Dialog(StreamComponent):
     def state_bytes(self) -> int:
         chars = sum(message_chars(message) for message in self.messages)
         chars += sum(len(text) for _, text, _, _ in self.waiting)
-        chars += sum(
-            len(text)
-            for fragments in self.automatic_groups.values()
-            for text, _ in fragments.values()
-        )
+        chars += sum(len(text) for text in self.automatic_transcript_parts)
         chars += sum(len(part) for part in self.reply or ())
         return chars * 4
 
@@ -471,18 +466,7 @@ class Dialog(StreamComponent):
     def handle(self, chunk: TimedChunk) -> None:
         assert self.emit is not None
         if chunk.format == TRANSCRIPT_FORMAT and chunk.payload["is_final"]:
-            if (
-                self.tentative_barge_in
-                and isinstance(chunk.payload, dict)
-                and chunk.payload.get(TENTATIVE_BARGE_IN_DUPLICATE) is True
-            ):
-                pass
-            elif (
-                self.tentative_barge_in
-                and isinstance(chunk.payload, dict)
-                and isinstance(chunk.payload.get(SPEECH_ID), int)
-                and isinstance(chunk.payload.get(TENTATIVE_BARGE_IN_GROUP_ID), int)
-            ):
+            if self.tentative_barge_in and SPEECH_ID in chunk.payload:
                 self.handle_automatic_final(chunk)
             else:
                 self.queue_input(
@@ -526,42 +510,22 @@ class Dialog(StreamComponent):
                 )
                 self.end_reply(len(self.messages) - 1, reply, self.reply_style_starts)
         elif control_type(chunk) == SPEECH_STARTED:
-            if (
-                self.tentative_barge_in
-                and isinstance(chunk.payload, dict)
-                and isinstance(chunk.payload.get(SPEECH_ID), int)
-                and isinstance(chunk.payload.get(TENTATIVE_BARGE_IN_GROUP_ID), int)
-            ):
-                speech_id = int(chunk.payload[SPEECH_ID])
-                group_id = int(chunk.payload[TENTATIVE_BARGE_IN_GROUP_ID])
-                if chunk.payload.get(TENTATIVE_BARGE_IN_DUPLICATE) is True:
-                    pass
-                elif (
-                    speech_id <= self.resolved_automatic_speech_watermark
-                    or speech_id in self.resolved_automatic_speech_ids
-                ):
-                    pass
+            if self.tentative_barge_in and SPEECH_ID in chunk.payload:
+                if chunk.payload[SPEECH_ID] > self.last_consumed_automatic_final_id:
+                    self.unresolved_automatic_groups.add(
+                        chunk.payload[TENTATIVE_BARGE_IN_GROUP_ID]
+                    )
                 else:
-                    self.unresolved_automatic_speech[speech_id] = group_id
-                    self.is_manual_user_speaking = False
-                    self.is_user_speaking = True
-            elif (
-                isinstance(chunk.payload, dict)
-                and chunk.payload.get(TENTATIVE_BARGE_IN_DUPLICATE) is True
-            ):
-                pass
+                    pass
             else:
-                self.is_manual_user_speaking = True
                 self.is_user_speaking = True
                 if self.reply is not None:
                     self.interrupt_reply()
                 else:
                     pass
         elif control_type(chunk) == SPEECH_STOPPED:
-            self.is_manual_user_speaking = False
             self.is_user_speaking = False
         elif control_type(chunk) == COMMIT:
-            self.is_manual_user_speaking = False
             self.is_user_speaking = False
         elif (
             control_type(chunk) == REPLY_DELIVERED
@@ -586,75 +550,53 @@ class Dialog(StreamComponent):
             pass
 
     def handle_automatic_final(self, chunk: TimedChunk) -> None:
-        assert self.emit is not None and isinstance(chunk.payload, dict)
+        assert self.emit is not None
         payload = chunk.payload
-        if payload.get(TENTATIVE_BARGE_IN_DUPLICATE) is True:
-            return
+        speech_id = payload[SPEECH_ID]
+        group_id = payload[TENTATIVE_BARGE_IN_GROUP_ID]
+        self.last_consumed_automatic_final_id = speech_id
+        if self.automatic_group_id is None:
+            self.automatic_group_id = group_id
         else:
-            pass
-        speech_id = int(payload[SPEECH_ID])
-        group_id = int(payload[TENTATIVE_BARGE_IN_GROUP_ID])
-        fragments = self.automatic_groups.setdefault(group_id, {})
-        if speech_id in fragments:
-            return
-        else:
-            pass
-        text = str(payload["text"]).strip()
+            assert self.automatic_group_id == group_id
+        text = payload["text"].strip()
         language = chunk_language(chunk)
-        fragments[speech_id] = (text, language)
-        self.resolved_automatic_speech_ids.add(speech_id)
-        self.unresolved_automatic_speech.pop(speech_id, None)
-        if (
-            sum(len(fragment) for fragment, _ in fragments.values())
-            > self.config.max_text_chars
-        ):
+        if text:
+            self.automatic_transcript_parts.append(text)
+        else:
+            pass
+        if language is not None:
+            self.automatic_language = language
+        else:
+            pass
+        combined = " ".join(self.automatic_transcript_parts)
+        if len(combined) > self.config.max_text_chars:
             raise ValueError("transcript exceeds max_text_chars")
         else:
             pass
         target_reply_turn = payload.get(TENTATIVE_BARGE_IN_REPLY_TURN)
-        if text and self.reply is not None:
-            if isinstance(target_reply_turn, int):
-                should_interrupt = self.reply_turn == target_reply_turn
-            else:
-                should_interrupt = (
-                    self.reply_origin_group_id is None
-                    or group_id > self.reply_origin_group_id
-                )
-            if should_interrupt:
+        is_later_input = (
+            self.reply_origin_group_id is None or group_id > self.reply_origin_group_id
+        )
+        if text and self.reply is not None and is_later_input:
+            if target_reply_turn is None or self.reply_turn >= target_reply_turn:
                 self.interrupt_reply()
             else:
                 pass
         else:
             pass
-        if payload.get(TENTATIVE_BARGE_IN_GROUP_COMPLETE) is not True:
+        if not payload[TENTATIVE_BARGE_IN_GROUP_COMPLETE]:
+            self.unresolved_automatic_groups.add(group_id)
             return
         else:
             pass
-        ordered = [fragments[speech] for speech in sorted(fragments)]
-        combined = " ".join(fragment for fragment, _ in ordered if fragment)
-        language = next(
-            (candidate for _, candidate in reversed(ordered) if candidate is not None),
-            None,
-        )
-        self.automatic_groups.pop(group_id)
-        self.resolved_automatic_speech_watermark = max(
-            self.resolved_automatic_speech_watermark, max(fragments)
-        )
-        self.resolved_automatic_speech_ids = {
-            speech
-            for speech in self.resolved_automatic_speech_ids
-            if speech > self.resolved_automatic_speech_watermark
-        }
-        self.unresolved_automatic_speech = {
-            speech: group
-            for speech, group in self.unresolved_automatic_speech.items()
-            if group != group_id
-        }
+        combined_language = self.automatic_language
+        self.automatic_group_id = None
+        self.automatic_transcript_parts = []
+        self.automatic_language = None
+        self.unresolved_automatic_groups.discard(group_id)
         if combined:
-            if len(combined) > self.config.max_text_chars:
-                raise ValueError("transcript exceeds max_text_chars")
-            else:
-                self.queue_input(combined, language, group_id)
+            self.queue_input(combined, combined_language, group_id)
         else:
             pass
 
@@ -1008,12 +950,7 @@ class Dialog(StreamComponent):
                 origin_group_id
             ):
                 self.interrupt_reply()
-            elif (
-                self.reply is not None
-                and self.is_user_speaking
-                and (not self.tentative_barge_in or self.is_manual_user_speaking)
-                and not (self.tentative_barge_in and self.unresolved_automatic_speech)
-            ):
+            elif self.reply is not None and self.is_user_speaking:
                 self.interrupt_reply()
             else:
                 pass
@@ -1021,11 +958,8 @@ class Dialog(StreamComponent):
             self.should_follow_up
             and self.reply is None
             and not self.waiting
-            and (
-                not self.is_user_speaking
-                or (self.tentative_barge_in and not self.is_manual_user_speaking)
-            )
-            and not self.unresolved_automatic_speech
+            and (not self.is_user_speaking)
+            and not self.unresolved_automatic_groups
         ):
             self.follow_up()
         else:
