@@ -23,14 +23,14 @@ The bundled profile `qwen3-asr-inkling-2-mini-vivian-tts-tool-musetalk-one-gpu` 
 | The cascade, with the `speech_video` stage | 8765 | 7.1 GiB |
 | Total on GPU 0 | | 70.8 GiB of 79.6 GiB, leaving 8.9 GiB free |
 
-The speech models get the same memory as on GPU 1 of the two-GPU profile below. Inkling-2-Mini gets less, so its KV cache holds 291,706 tokens against 780,367 on a GPU of its own. Both profiles serve one Session at a time.
+While the cascade served turns, GPU 0 peaked at 68.2 GiB, leaving 11.5 GiB free. The speech models get the same memory as on GPU 1 of the two-GPU profile below. Inkling-2-Mini gets less, so its KV cache holds 291,706 tokens against 780,367 on a GPU of its own.
 
 The profile `qwen3-asr-inkling-2-mini-vivian-tts-tool-musetalk` runs the same cascade on 2× H100 and gives Inkling-2-Mini a GPU of its own:
 
 | GPU | Runs | Memory at the peak |
 |---|---|---|
 | GPU 0 | Inkling-2-Mini (`chat`, port 8003) | 65.1 GiB |
-| GPU 1 | The forced-alignment worker (port 8010), Qwen3-ASR-1.7B (`asr`, port 8002), Qwen3-TTS-12Hz-1.7B-Base (`tts`, port 8005), the `speech_video` stage | 31.4 GiB, of which 6.8 GiB is the stage |
+| GPU 1 | The forced-alignment worker (port 8010), Qwen3-ASR-1.7B (`asr`, port 8002), Qwen3-TTS-12Hz-1.7B-Base (`tts`, port 8005), the `speech_video` stage | 31.6 GiB, of which 6.9 GiB is the stage |
 
 Build the Inkling-2-Mini venv once and download the cascade checkpoints, as in the [Full-Duplex Guide](../developer_reference/full_duplex_guide.md#streaming-cascade):
 
@@ -76,7 +76,7 @@ sgl-omni serve --config examples/streaming_cascade/profiles/qwen3-asr-inkling-2-
 
 The server starts the `asr`, `tts` and `chat` services in that order, reusing a service already answering on its port, then the cascade. Each `--mem-fraction-static` is a share of the GPU memory still free when its service starts, so the memory above holds only for this order, after the alignment worker. If you start the services yourself, start them in the same order.
 
-The three services were ready 441 s after the server started, against 431 s for the two-GPU profile on 2× H100. The `speech_video` stage compiles the MuseTalk UNet and VAE decoder with `torch.compile` and renders four warm-up chunks; it was ready in about 11 s with a warm compile cache and about 47 s cold. To run without the alignment worker, append `--session_nodes.aligner.method asr --session_nodes.aligner.alignment_url ""`.
+In two starts, the three services were ready 441 s and 446 s after the server started, against 431 s and 441 s for the two-GPU profile. The `speech_video` stage compiles the MuseTalk UNet and VAE decoder with `torch.compile` and renders four warm-up chunks. With a warm compile cache, the stage was ready about 20 s after it took its GPU and the cascade 67 s after the services. A cache filled on GPU 1 does not serve GPU 0, so the first start of this profile after the two-GPU profile took 81 s for the stage. To run without the alignment worker, append `--session_nodes.aligner.method asr --session_nodes.aligner.alignment_url ""`.
 
 On 2× H100, start the alignment worker with `--device cuda:1`, then serve `examples/streaming_cascade/profiles/qwen3-asr-inkling-2-mini-vivian-tts-tool-musetalk/launch.yaml` with the same arguments. That profile starts `chat` before `asr` and `tts`.
 
@@ -119,12 +119,16 @@ The `jpeg_frame` port advertises `reply_media_wait_ms = chunk_ms + 80 + render_l
 
 ## Performance
 
-Measured on 2× H100 with the two-GPU profile, the `speech_video` stage sharing GPU 1 with ASR and TTS:
+Measured on 2× H100 in one job that started each profile twice on fresh services, alternating the profiles, with one Session of eight turns at a time. The one-GPU profile left GPU 1 idle. Reply times count from the end of the user's speech, over 32 turns per profile, and include the 800 ms of silence the benchmark client set for the server's voice activity detection. Frame times leave out the replies that the stage queued behind the previous reply's frames. The benchmark client causes that queueing, because it sends no audio while it waits for a reply:
 
-| Metric | Value |
-|---|---|
-| Render time per 200 ms chunk (5 frames) | p50 31 ms, p95 48 ms, max 50 ms |
-| First frame after the reply's first audio | 50–86 ms |
+| Metric | One-GPU profile | Two-GPU profile |
+|---|---|---|
+| First reply audio | p50 1090 ms, p90 1157 ms | p50 1082 ms, p90 1150 ms |
+| First frame after the reply's first audio | p50 99 ms, p90 104 ms, 25 turns | p50 77 ms, p90 102 ms, 26 turns |
+| Render time of a reply's first 200 ms chunk (5 frames) | p50 58 ms, p95 74 ms, max 79 ms | p50 56 ms, p95 66 ms, max 69 ms |
+| Render time of a later 200 ms chunk | p50 45 ms, p95 61 ms, max 87 ms | p50 43 ms, p95 58 ms, max 67 ms |
+
+At p50, first audio differed between the profiles by 8 ms and the first frame's lag by 22 ms, less than the 37 ms and 27 ms between the two runs of the one-GPU profile. On the shared GPU the renders took 1 to 2 ms longer at p50 and up to 20 ms longer at the slowest, and a reply's first chunk stayed under the 80 ms `render_lead_ms`.
 
 ## Troubleshooting
 
