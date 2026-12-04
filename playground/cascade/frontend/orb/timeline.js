@@ -1,6 +1,7 @@
 const MAX_EVENTS = 4096;
 const SERVER_STAGES = new Set([
-  "llm.start", "llm.request", "llm.first_delta", "llm.done", "speech.span_ready", "tts.request", "tts.first_pcm", "tts.done",
+  "llm.start", "llm.request", "llm.first_delta", "llm.done", "speech.span_ready", "tts.request", "tts.first_pcm",
+  "tts.pcm_progress", "tts.done",
   "align.start", "align.done", "tts.emit", "tts.quiet_trimmed", "tts.leading_quiet", "tts.trailing_quiet",
 ]);
 const NUMERIC_FIELDS = [

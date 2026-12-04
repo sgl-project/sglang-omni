@@ -85,6 +85,7 @@ BARE_URL = re.compile(
     r"(?<![A-Za-z0-9])(?:https?://|www\.)(?:www\.)?([A-Za-z0-9.-]+)(?::[0-9]+)?(?:[/?#][!-{}~]*?)??(?=[.,!?;:)\]]*(?:[^!-~]|[|]|$))"
 )
 MAX_TIMED_SPAN_SECONDS = 12
+PCM_TRACE_INTERVAL_MS = 240
 
 
 def speech_text(spoken: str) -> tuple[str, list[int]]:
@@ -613,6 +614,10 @@ class OpenAISpeechSynthesizer(TurnSpeaker):
             held_preroll = np.zeros(0, dtype="<f4")
             is_playing = not self.config.drop_quiet_start
             raw_samples = 0
+            last_pcm_trace_samples = 0
+            pcm_trace_interval_samples = (
+                self.sample_rate_hz * PCM_TRACE_INTERVAL_MS // 1000
+            )
             raw_onset_sample: int | None = None
             raw_last_loud_sample: int | None = None
             async for data in response.aiter_bytes():
@@ -623,10 +628,6 @@ class OpenAISpeechSynthesizer(TurnSpeaker):
                     np.frombuffer(data[:usable], dtype="<i2").astype("<f4") / 32768
                 )
                 if trace is not None and usable:
-                    if raw_samples == 0:
-                        trace.mark("tts.first_pcm")
-                    else:
-                        pass
                     raw_loud_indices = np.flatnonzero(
                         np.abs(samples) > SPEECH_ONSET_AMPLITUDE
                     )
@@ -639,6 +640,21 @@ class OpenAISpeechSynthesizer(TurnSpeaker):
                     else:
                         pass
                     raw_samples += samples.size
+                    if last_pcm_trace_samples == 0:
+                        trace.mark(
+                            "tts.first_pcm", raw_samples * 1000 / self.sample_rate_hz
+                        )
+                        last_pcm_trace_samples = raw_samples
+                    elif (
+                        raw_samples - last_pcm_trace_samples
+                        >= pcm_trace_interval_samples
+                    ):
+                        trace.mark(
+                            "tts.pcm_progress", raw_samples * 1000 / self.sample_rate_hz
+                        )
+                        last_pcm_trace_samples = raw_samples
+                    else:
+                        pass
                 else:
                     pass
                 if not usable:

@@ -69,6 +69,9 @@ and browser playback for each reply. The sentence rows show the wait from a spea
 
 Use **Export JSON** to save a shareable recording with stage names, timings,
 response IDs, and audio/text offsets. It contains no conversation text or PCM.
+For each span, `tts.first_pcm`, `tts.pcm_progress`, and `tts.done` report
+the cumulative duration of raw audio received from TTS as `audio_ms`.
+Progress events are sampled after at least 240 ms of additional audio.
 The export keeps server, browser receipt, and Worklet times in separate clock
 domains. Compare timestamps from the same clock to measure an interval.
 

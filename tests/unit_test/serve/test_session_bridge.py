@@ -325,6 +325,15 @@ async def test_reply_trace_projects_only_timing_for_the_open_response() -> None:
     h.client.control(
         REPLY_TRACE,
         turn=3,
+        stage="tts.pcm_progress",
+        server_ms=1.25,
+        span_text_end=7,
+        audio_ms=720.0,
+        pcm="sensitive audio",
+    )
+    h.client.control(
+        REPLY_TRACE,
+        turn=3,
         stage="tts.done",
         server_ms=1.5,
         span_text_end=7,
@@ -352,6 +361,14 @@ async def test_reply_trace_projects_only_timing_for_the_open_response() -> None:
         for event in h.published
         if isinstance(event, ResponseTrace)
     ] == [
+        {
+            "type": "sglang.response.trace",
+            "response_id": "resp_0",
+            "stage": "tts.pcm_progress",
+            "server_ms": 1.25,
+            "span_text_end": 7,
+            "audio_ms": 720.0,
+        },
         {
             "type": "sglang.response.trace",
             "response_id": "resp_0",

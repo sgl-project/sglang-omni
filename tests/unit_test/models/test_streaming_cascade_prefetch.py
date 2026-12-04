@@ -11,6 +11,7 @@ import httpx
 import numpy as np
 import pytest
 
+from sglang_omni.models.streaming_cascade import synthesizers
 from sglang_omni.models.streaming_cascade.base import SPEECH_SAMPLE_RATE_HZ, text_chunk
 from sglang_omni.models.streaming_cascade.synthesizers import (
     OpenAISpeechSynthesizer,
@@ -410,6 +411,7 @@ async def test_trace_tracks_raw_pcm_alignment_and_emission_for_each_prefetched_s
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("SGLANG_OMNI_CASCADE_TRACE", "1")
+    monkeypatch.setattr(synthesizers, "PCM_TRACE_INTERVAL_MS", 0.125)
     async with timed_prefetch_reply() as (service, outputs, reply):
         first = service.streams["First."]
         second = service.streams["Second."]
@@ -440,11 +442,18 @@ async def test_trace_tracks_raw_pcm_alignment_and_emission_for_each_prefetched_s
             "speech.span_ready",
             "tts.request",
             "tts.first_pcm",
+            "tts.pcm_progress",
             "tts.done",
             "align.start",
             "align.done",
             "tts.emit",
         ]
+        assert markers["tts.first_pcm"]["audio_ms"] == pytest.approx(
+            4000 / SPEECH_SAMPLE_RATE_HZ
+        )
+        assert markers["tts.pcm_progress"]["audio_ms"] == pytest.approx(
+            7000 / SPEECH_SAMPLE_RATE_HZ
+        )
         assert markers["tts.done"]["audio_ms"] == pytest.approx(
             7000 / SPEECH_SAMPLE_RATE_HZ
         )

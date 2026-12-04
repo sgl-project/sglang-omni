@@ -210,7 +210,9 @@ test("the opt-in timeline separates server timing, acoustic gaps and browser und
   await trace("speech.span_ready", 50000, { span_text_end: 21 });
   await trace("tts.request", 50002, { span_text_end: 21 });
   await trace("tts.first_pcm", 50102, { span_text_end: 21 });
+  await trace("tts.pcm_progress", 50110, { span_text_end: 21, audio_ms: 45 });
   await trace("tts.quiet_trimmed", 50130, { span_text_end: 21, audio_ms: 200 });
+  await trace("tts.pcm_progress", 50160, { span_text_end: 21, audio_ms: 80 });
   await trace("tts.done", 50198, { span_text_end: 21, audio_ms: 95, leading_quiet_ms: 15, trailing_quiet_ms: 20 });
   await trace("align.start", 50200, { span_text_end: 21 });
   await trace("align.done", 50225, { span_text_end: 21 });
@@ -232,6 +234,8 @@ test("the opt-in timeline separates server timing, acoustic gaps and browser und
   const { events, responses } = JSON.parse(exported);
   assert.deepEqual(events[0], { stage: "input.speech_stopped", response_id: responseId, elapsed_ms: 5 });
   assert.equal(events.find((event) => event.stage === "llm.first_delta").server_ms, 50001);
+  assert.deepEqual(events.filter((event) => event.stage === "tts.pcm_progress")
+    .map((event) => [event.span_text_end, event.server_ms, event.audio_ms]), [[21, 50110, 45], [21, 50160, 80]]);
   assert.deepEqual(events.filter((event) => event.stage.startsWith("playback.")).map((event) => [event.stage, event.queued_audio_ms]),
     [["playback.start", 100], ["playback.stall", 0], ["playback.span_queued", 5], ["playback.resume", 100], ["playback.drained", 0]]);
   assert.deepEqual(responses[0].playback_stalls, [{ audio_ms: 100, start_worklet_ms: 1100, duration_ms: 200 }]);
