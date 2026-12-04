@@ -35,7 +35,7 @@ func (a *app) syncMeetingAsk() {
 			a.meetingAskViewNow,
 			a,
 			func() meetingOverlayFaceStyle {
-				return meetingOverlayFaceStyle{radius: meetingAskRadius, alpha: layout.FaceAlpha(a.prefs.Overlay), palette: a.prefs.Appearance.Palette}
+				return meetingOverlayFaceStyle{radius: meetingAskRadius, alpha: layout.FaceAlpha(a.prefs.Overlay), palette: a.prefs.Appearance.Palette, dark: a.prefs.Overlay.Dark}
 			},
 		)
 		opts := floatingWindowOptions("Voxt meeting detected", size.Width, size.Height, content)
@@ -56,7 +56,7 @@ func (a *app) syncMeetingAsk() {
 	if frame != at {
 		a.ask.win.SetContentBounds(frame)
 	}
-	a.ask.win.SetVibrancyStyle(floatingVibrancyStyle(meetingAskRadius))
+	a.ask.win.SetVibrancyStyle(floatingVibrancyStyle(meetingAskRadius, a.prefs.Overlay.Dark))
 	// As the meeting's overlay: a card that names the meeting is not for
 	// the people the screen is shared with.
 	a.ask.win.SetContentProtection(a.prefs.Features.Meeting.HideFromSharing)

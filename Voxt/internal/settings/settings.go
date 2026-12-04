@@ -254,6 +254,9 @@ type Overlay struct {
 	// since 11-09 (the user: the pill should grow in lines, not sideways);
 	// no omitempty, so One line is kept.
 	LiveLines bool `json:"liveLines"`
+	// note (luojiaxuan): Dark draws the overlays' dark face, Voxt 2.1's; off, the light face:
+	// white, with Voxt's blue for the icon, the waveform and the accents.
+	Dark bool `json:"dark,omitempty"`
 }
 
 // DefaultOpacity and DefaultRadius are the overlay face's: translucent
