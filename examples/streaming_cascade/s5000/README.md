@@ -75,6 +75,22 @@ Use `--drop-quiet-start` to try trimming that audio before forced
 alignment. The synthesizer keeps 50 ms before the first sample above the
 onset threshold.
 
+### Inkling-2-Mini chat on S5000
+
+The Inkling chat server runs in a separate SGLang environment. The default installer builds the CUDA environment. For MUSA, set `INKLING_MUSA_PYTHON` to the absolute path of a prebuilt interpreter with the Inkling port installed. The [tested runtime requirements and SGLang patch](https://github.com/yingzhou-bjtu/sglang-omni/tree/d98a6d51964ffcc3f4f507165015fa662e4669aa/examples/streaming_cascade/s5000/inkling_musa) describe the required MUSA source baseline and wheels. A vanilla SGLang checkout does not provide that runtime.
+
+```bash
+bash examples/streaming_cascade/inkling_chat_service.sh serve \
+  --model-path "$INKLING_MODEL_PATH" --speculative-algorithm DSPARK \
+  --attention-backend triton --speculative-draft-attention-backend triton \
+  --sampling-backend pytorch --reasoning-parser inkling --tool-call-parser inkling2 \
+  --context-length 2048 --max-total-tokens 2048 --swa-full-tokens-ratio 1 \
+  --cuda-graph-backend-prefill full --cuda-graph-bs-prefill 16 32 64 128 \
+  --cuda-graph-bs-decode 1 --host 127.0.0.1 --port 18003
+```
+
+With the server running, use `python3 examples/streaming_cascade/s5000/inkling_musa/check_service.py --base-url http://127.0.0.1:18003` to check a first token, a deterministic answer, a streamed speech-tool call and actual DSpark verification. This checks the chat service in isolation.
+
 ### TTS priority on a dedicated single-GPU demo
 
 When the chat and TTS servers share one S5000, use the optional speech proxy
