@@ -40,7 +40,7 @@ from sglang_omni.proto.streams import (
 )
 
 PCM16_BYTES_PER_MS = PCM16_BYTES_PER_SAMPLE * SESSION_INPUT_SAMPLE_RATE_HZ // 1000
-# The [start][Sxx] head of a MOSS-Transcribe-Diarize segment and its closing [end], times in seconds.
+# note (fweilun): the [start][Sxx] head of a MOSS-Transcribe-Diarize segment and its closing [end], times in seconds.
 SPEAKER_HEAD = re.compile(r"\[(\d+(?:[.,]\d+)?)\]\s*\[(S\d+)\]")
 SEGMENT_END = re.compile(r"\[(\d+(?:[.,]\d+)?)\]\s*$")
 MARKUP_TAG = re.compile(r"\[[^\[\]]*(?:\]|$)")
@@ -141,7 +141,7 @@ class SpeakerTranscriptionRecognizer(UtteranceRecognizer):
         )
         self.speaker_model = None
         self.speaker_count = 0
-        # Per session label, the sum of its speech's unit embeddings weighted by their seconds.
+        # note (fweilun): per session label, the sum of its speech's unit embeddings weighted by their seconds.
         self.speaker_embeddings: dict[str, np.ndarray] = {}
 
     def adopt(self, previous: StreamComponent) -> None:

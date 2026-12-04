@@ -3098,7 +3098,7 @@ async def test_openai_transcription_leaves_the_language_out_when_the_service_nam
     assert [o.payload for o in outputs] == [{"text": "hello", "is_final": True}]
 
 
-# Each fake speaker holds one sample value and says its word once per 500 ms.
+# note (fweilun): each fake speaker holds one sample value and says its word once per 500 ms.
 SPEAKER_WORDS = {
     1000: "alpha",
     -1000: "bravo",
@@ -3106,7 +3106,7 @@ SPEAKER_WORDS = {
     3000: "delta",
     4000: "echo",
 }
-# delta's voice is 0.9 alike to alpha's and 0.2 to bravo's; echo's is 0.5 to alpha's and -0.5 to bravo's; the other voices are unlike any other.
+# note (fweilun): delta's voice is 0.9 alike to alpha's and 0.2 to bravo's; echo's is 0.5 to alpha's and -0.5 to bravo's; the other voices are unlike any other.
 SPEAKER_VOICES = {
     3000: np.array([0.9, 0.2, 0, 0.15**0.5, 0]),
     4000: np.array([0.5, -0.5, 0, 0, 0.5**0.5]),
