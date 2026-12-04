@@ -321,3 +321,50 @@ test("a local interrupt cancels the open reply of a turn-based server only", () 
   native.session.cancelReply();
   assert.equal(native.cancels(), 0);
 });
+
+// A ready session whose grant lists image input or not, 200 ms units at 16 kHz; settle() lets a frame grab finish.
+function cameraSession(inputModalities) {
+  const sent = [];
+  const warnings = [];
+  const session = new DuplexSession({ transport: (event) => sent.push(event), now: () => 0, listeners: { warning: (message) => warnings.push(message) } });
+  session.handle({ type: "session.created", session: { id: "s" } });
+  session.handle({ type: "session.updated", session: { sglang: { granted: { input_audio_format: { rate: 16000 }, native_unit_ms: 200, input_modalities: inputModalities, ...(inputModalities.includes("image") ? { input_image_format: { types: ["image/jpeg", "image/png"], max_bytes: 524288 } } : {}) } } } });
+  return { session, warnings, frames: () => sent.filter((event) => event.type === "sglang.input_image.append"), settle: () => new Promise(setImmediate) };
+}
+
+test("a grant with image input sends one camera frame per unit on the media clock, drops a grab that finished after its unit, and keeps the JPEG out of the trace", async () => {
+  const { session, frames, settle } = cameraSession(["audio", "image"]);
+  session.setFrameSource(async () => ({ base64: "/9j/", bytes: 3 }));
+  for (let push = 0; push < 5; push += 1) {
+    session.pushInput(new Int16Array(1280));
+    await settle();
+  }
+  assert.deepEqual(frames().map((event) => [event.image, event.sglang.t_ms]), [["/9j/", 80], ["/9j/", 240], ["/9j/", 400]]);
+  assert.equal(session.trace.find((row) => row.event.type === "sglang.input_image.append").event.image, "<3 bytes>");
+
+  let finishGrab;
+  session.setFrameSource(() => new Promise((resolve) => { finishGrab = resolve; }));
+  session.pushInput(new Int16Array(3200));
+  await Promise.resolve();
+  session.pushInput(new Int16Array(3200));
+  finishGrab({ base64: "/9j/", bytes: 3 });
+  await settle();
+  assert.equal(frames().length, 3);
+
+  const blind = cameraSession(["audio"]);
+  blind.session.setFrameSource(async () => ({ base64: "/9j/", bytes: 3 }));
+  blind.session.pushInput(new Int16Array(3200));
+  await blind.settle();
+  assert.equal(blind.session.image, null);
+  assert.deepEqual(blind.frames(), []);
+});
+
+test("a rejected camera frame raises no warning, while another error still does", async () => {
+  const { session, warnings, frames, settle } = cameraSession(["audio", "image"]);
+  session.setFrameSource(async () => ({ base64: "/9j/", bytes: 3 }));
+  session.pushInput(new Int16Array(1280));
+  await settle();
+  session.handle({ type: "error", error: { type: "invalid_request_error", code: "invalid_state", message: "frame unit already cut", event_id: frames()[0].event_id } });
+  session.handle({ type: "error", error: { type: "invalid_request_error", code: "invalid_request", message: "bad append", event_id: "web-99" } });
+  assert.deepEqual(warnings, ["invalid_request: bad append"]);
+});
