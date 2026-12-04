@@ -132,7 +132,7 @@ jobs:
         shell: bash
         run: |
           if [[ ! -s "$UTMOS_MODEL_PATH" || ! -s "$SEEDTTS_WAVLM_BASE_PATH" || ! -s "$SEEDTTS_WAVLM_FINETUNE_PATH" ]]; then
-            echo "::error::Scoring checkpoints are missing. Check the prefetch step and the runner's scoring cache mount."
+            echo "::error::Scoring checkpoints are missing. Check the scoring cache mount or warm it through Omni CI's warm_scoring_cache dispatch."
             exit 1
           fi
 

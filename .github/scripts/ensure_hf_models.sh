@@ -5,13 +5,13 @@
 #   1. If the native HF cache already has complete files -> OK.
 #   2. Otherwise download directly from huggingface.co into the native HF cache.
 #   3. Validate the resulting snapshot; fail setup if required files are incomplete.
-# The scoring mode verifies public checkpoints in a dedicated HF_HOME and exports their paths.
+# scoring resolves verified local checkpoints; warm-scoring is the manual cache fill.
 set -euo pipefail
 
 source "$(dirname "${BASH_SOURCE[0]}")/pin_to_ci_cpuset.sh"
 
 if [ "$#" -lt 2 ]; then
-  echo "usage: $0 [--python <interpreter> | <venv-name>] (scoring | <hf-repo-id> [<hf-repo-id> ...])" >&2
+  echo "usage: $0 [--python <interpreter> | <venv-name>] (scoring | warm-scoring | <hf-repo-id> [<hf-repo-id> ...])" >&2
   exit 1
 fi
 
@@ -105,24 +105,33 @@ def matches_checksum(checkpoint_path: Path, expected_sha256: str) -> bool:
         return hashlib.file_digest(checkpoint_file, "sha256").hexdigest() == expected_sha256
 
 
-def ensure_scoring_checkpoints() -> None:
+def ensure_scoring_checkpoints(should_download: bool) -> None:
     cache_directory = Path(os.environ["HF_HOME"]) / "hub"
     checkpoint_paths: dict[str, str] = {}
-    prefetch_wavlm = os.environ.get("PREFETCH_WAVLM") != "false"
+    should_verify_wavlm = should_download or os.environ.get("VERIFY_WAVLM") != "false"
     for checkpoint_name, repo_id, revision, filename, expected_sha256 in SCORING_CHECKPOINTS:
-        if checkpoint_name != "utmos" and not prefetch_wavlm:
+        if checkpoint_name != "utmos" and not should_verify_wavlm:
             continue
         else:
             pass
 
         started_at = monotonic()
-        cached_path = try_to_load_from_cache(
-            repo_id, filename, revision=revision, cache_dir=cache_directory
-        )
-        if isinstance(cached_path, str) and matches_checksum(Path(cached_path), expected_sha256):
-            checkpoint_path = Path(cached_path)
+        cached_path = None
+        checkpoint_path = None
+        try:
+            cached_path = try_to_load_from_cache(
+                repo_id, filename, revision=revision, cache_dir=cache_directory
+            )
+            if isinstance(cached_path, str) and matches_checksum(Path(cached_path), expected_sha256):
+                checkpoint_path = Path(cached_path)
+            else:
+                pass
+        except OSError as error:
+            print(f"Cannot verify cached scoring checkpoint {filename}: {error}", flush=True)
+
+        if checkpoint_path is not None:
             status = "OK scoring cache"
-        else:
+        elif should_download:
             print(f"Downloading scoring checkpoint: {repo_id}/{filename}", flush=True)
             checkpoint_path = Path(
                 hf_hub_download(
@@ -139,12 +148,18 @@ def ensure_scoring_checkpoints() -> None:
             else:
                 pass
             status = "Cached scoring checkpoint"
+        else:
+            print(f"Scoring checkpoint missing or invalid in cache: {filename}", flush=True)
+            continue
 
         checkpoint_paths[checkpoint_name] = str(checkpoint_path)
         print(f"{status}: {filename} ({monotonic() - started_at:.1f}s)", flush=True)
 
-    with Path(os.environ["GITHUB_OUTPUT"]).open("a") as github_output:
-        github_output.write(f"checkpoint_paths={json.dumps(checkpoint_paths)}\n")
+    if not should_download:
+        with Path(os.environ["GITHUB_OUTPUT"]).open("a") as github_output:
+            github_output.write(f"checkpoint_paths={json.dumps(checkpoint_paths)}\n")
+    else:
+        pass
 
 
 def weights_ready(model_dir: Path) -> bool:
@@ -324,8 +339,8 @@ def ensure_model(spec: str) -> Path:
     return download_via_hf_hub(repo_id, revision or None)
 
 
-if sys.argv[1:] == ["scoring"]:
-    ensure_scoring_checkpoints()
+if sys.argv[1:] in (["scoring"], ["warm-scoring"]):
+    ensure_scoring_checkpoints(should_download=sys.argv[1] == "warm-scoring")
 else:
     for model_id in sys.argv[1:]:
         ensure_model(model_id)
