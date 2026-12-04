@@ -125,8 +125,9 @@ function setButtons() {
   ui.muteBtn.setAttribute("aria-pressed", String(muted));
   ui.muteBtn.setAttribute("aria-label", muted ? "Unmute microphone" : "Mute microphone");
   ui.muteBtn.title = muted ? "Unmute microphone" : "Mute microphone";
-  ui.micOn.hidden = muted;
-  ui.micOff.hidden = !muted;
+  // note (wenyao): hidden is an HTML property that SVG elements do not reflect, so the icons toggle the attribute.
+  ui.micOn.toggleAttribute("hidden", muted);
+  ui.micOff.toggleAttribute("hidden", !muted);
   // Note (ruoyu): The button stops the reply on the server only where the grant says so; elsewhere it mutes playback and the model keeps talking.
   const stopLabel = session && session.cancellable ? "Stop the current answer" : "Mute the current answer here (the model keeps talking)";
   ui.interruptBtn.title = stopLabel;
@@ -137,8 +138,8 @@ function setButtons() {
   ui.cameraBtn.setAttribute("aria-pressed", String(camera.active));
   ui.cameraBtn.setAttribute("aria-label", camera.active ? "Turn camera off" : "Turn camera on");
   ui.cameraBtn.title = camera.active ? "Turn camera off" : "Turn camera on";
-  ui.cameraOn.hidden = !camera.active;
-  ui.cameraOff.hidden = camera.active;
+  ui.cameraOn.toggleAttribute("hidden", !camera.active);
+  ui.cameraOff.toggleAttribute("hidden", camera.active);
   ui.selfView.hidden = !camera.active;
   settings.lock(call);
 }

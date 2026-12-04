@@ -43,7 +43,7 @@ function createApp(sessionOptions) {
       getElementById: (id) => {
         if (!elements.has(id)) {
           const attributes = new Map();
-          elements.set(id, { dataset: {}, attributes, addEventListener() {}, setAttribute: (name, value) => attributes.set(name, String(value)), toggleAttribute: (name, force) => (force ? attributes.set(name, "") : attributes.delete(name)) });
+          elements.set(id, { dataset: {}, attributes, listeners: {}, addEventListener(name, listener) { this.listeners[name] = listener; }, setAttribute: (name, value) => attributes.set(name, String(value)), toggleAttribute: (name, force) => (force ? attributes.set(name, "") : attributes.delete(name)) });
         }
         return elements.get(id);
       },
@@ -165,6 +165,15 @@ test("the camera button shows only while a call's grant has image input, and the
   assert.equal(app.run("typeof session.frameSource"), "function");
   await socket.close();
   assert.deepEqual(cameraState(), [false, true, true, "false", true, false]);
+});
+
+test("the mute button shows the slashed microphone only while muted", () => {
+  const app = createApp({ instructions: "", outputModalities: ["audio"], extension: {}, turnDetection: null });
+  const micIcons = () => [...app.run('[ui.micOn.attributes.has("hidden"), ui.micOff.attributes.has("hidden")]')];
+  app.run("ui.muteBtn.listeners.click()");
+  assert.deepEqual(micIcons(), [true, false]);
+  app.run("ui.muteBtn.listeners.click()");
+  assert.deepEqual(micIcons(), [false, true]);
 });
 
 test("the page offers no text-only replies, since its captions and truncate follow audio playback", () => {
