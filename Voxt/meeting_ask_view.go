@@ -86,7 +86,7 @@ func meetingAskContent(state func() meetingAskViewState, actions meetingAskActio
 }
 
 func meetingAskView(c *ui.Context, state meetingAskViewState, actions meetingAskActions, style meetingOverlayFaceStyle) {
-	c.SetTheme(overlayTheme(style.palette))
+	c.SetTheme(overlayTheme(style.palette, style.font))
 	defer c.Root().Background(ui.Transparent)
 	if !state.Visible {
 		return

@@ -158,7 +158,7 @@ func (a *app) currentPillOverlayLayout() sessionOverlayLayout {
 	model.Width, model.Height = a.pill.w, a.pill.h
 	model.Radius = faceRadius(a.prefs.Overlay, a.pill.mode, a.pill.h)
 	model.Alpha = layout.FaceAlpha(a.prefs.Overlay)
-	model.Palette = a.prefs.Appearance.Palette
+	model.Palette, model.Font = a.prefs.Appearance.Palette, a.prefs.Appearance.Font
 	model.ShowTime, model.LiveLines = a.prefs.Overlay.ShowTime, a.prefs.Overlay.LiveLines
 	model.Top = a.prefs.Overlay.Position == "top"
 	model.Reveal, model.Measured = a.pill.reveal, a.pill.textW

@@ -392,7 +392,7 @@ func (state settingsOverlayPreviewState) overlayPreview(c *ui.Context) {
 			place.Bottom(off)
 		}
 		place.Children(func() {
-			c.SetTheme(overlayTheme(state.palette))
+			c.SetTheme(overlayTheme(state.palette, state.font))
 			row, _ := recordingPillRow(&pill.Pill, false, state.ShowTime, 0, func(k ovSized) (float32, bool) {
 				width, _ := c.MeasureText(k.wrap, k.span())
 				return width, true

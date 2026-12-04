@@ -5,12 +5,14 @@ import (
 	"context"
 	"fmt"
 	"image/png"
+	"maps"
 	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
@@ -71,7 +73,7 @@ func TestAppearancePalette(t *testing.T) {
 	if ap := a.settings.Get().Appearance; ap.Palette != "#b25280" || ap.Theme != settings.ThemeDark {
 		t.Fatalf("saved dark appearance = %+v", ap)
 	}
-	if got := tok(overlayTheme(a.currentSessionOverlayLayout().Palette)).OverlayFace; got != paletteTokens("#b25280", true).OverlayFace {
+	if got := tok(overlayTheme(a.currentSessionOverlayLayout().Palette, "")).OverlayFace; got != paletteTokens("#b25280", true).OverlayFace {
 		t.Fatalf("overlay face = %v", got)
 	}
 	tt.SetSize(windowMinWidth, windowMinHeight)
@@ -89,6 +91,45 @@ func TestAppearancePalette(t *testing.T) {
 	frames(tt)
 	if hasExact(tt, "Hex") {
 		t.Fatal("the color editor should fold when the section reopens")
+	}
+}
+
+func TestAppearanceFont(t *testing.T) {
+	a, _, tt := newTestApp(t)
+	a.navigate("/settings/appearance")
+	measured := map[ovSized]ovMeasured{liveTextKey("Move the review to Thursday"): {180, 17}}
+	a.ov.textW, a.pill.textW = maps.Clone(measured), maps.Clone(measured)
+	frames(tt)
+	if err := tt.ClickControl("Font"); err != nil {
+		t.Fatalf("font select: %v (controls %q)", err, tt.AccessLabels())
+	}
+	for range 4 { // System, Avenir Next, Georgia, Helvetica Neue, Times New Roman
+		tt.Key(0, ui.KeyDown)
+	}
+	tt.Key(0, ui.KeyEnter)
+	frames(tt) // the saved settings' notification
+	if got := a.settings.Get().Appearance.Font; got != "Times New Roman" {
+		t.Fatalf("saved font %q", got)
+	}
+	if a.ov.textW != nil || a.pill.textW != nil {
+		t.Fatalf("the overlays kept text measured in the old font: %v, %v", a.ov.textW, a.pill.textW)
+	}
+	for name, font := range map[string]string{
+		"main window": a.shellModel(time.Now()).Font, "overlay": a.currentSessionOverlayLayout().Font,
+		"pill": a.currentPillOverlayLayout().Font, "rewrite box": a.boxViewState().Font,
+		"overlay preview": a.overlaySettingsModel().Font, "meeting captions": a.meetingOverlayStyle(a.meetOvModel).font,
+	} {
+		if font != "Times New Roman" {
+			t.Errorf("%s font %q", name, font)
+		}
+	}
+	if got := overlayTheme("", "Times New Roman").Font; got != "Times New Roman" {
+		t.Errorf("overlay theme font %q", got)
+	}
+	a.navigate("/settings/general")
+	a.navigate("/settings/appearance")
+	if !hasExact(tt, "Times New Roman") {
+		t.Fatalf("the reopened page does not show the chosen font: %q", firstTexts(tt))
 	}
 }
 

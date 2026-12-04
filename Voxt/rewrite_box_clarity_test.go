@@ -78,7 +78,7 @@ func TestRewriteBoxSurfaceMatchesAnswer(t *testing.T) {
 	tt.SetDark(false)
 	frames(tt)
 	got := tt.Image().RGBAAt(boxWinW/2, layout.Pad+2)
-	want := tok(overlayTheme(answer.Palette)).OverlayFace.Alpha(answer.Alpha)
+	want := tok(overlayTheme(answer.Palette, answer.Font)).OverlayFace.Alpha(answer.Alpha)
 	want.R = uint8(float32(want.R)*float32(want.A)/255 + 0.5)
 	want.G = uint8(float32(want.G)*float32(want.A)/255 + 0.5)
 	want.B = uint8(float32(want.B)*float32(want.A)/255 + 0.5)

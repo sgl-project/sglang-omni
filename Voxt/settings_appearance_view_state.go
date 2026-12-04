@@ -21,6 +21,9 @@ type settingsAppearanceViewState struct {
 	Scale          int       `json:"scale"`
 	ScaleOptions   []string  `json:"scale_options"`
 	ScaleValues    []float64 `json:"scale_values"`
+	Font           int       `json:"font"`
+	FontOptions    []string  `json:"font_options"`
+	FontValues     []string  `json:"font_values"`
 	Sidebar        int       `json:"sidebar"`
 	SidebarOptions []string  `json:"sidebar_options"`
 	SidebarValues  []string  `json:"sidebar_values"`
@@ -60,13 +63,23 @@ func openingLengthLabels(translator *i18n.Translator) []string {
 	return labels
 }
 
+// fontLabels names settings.Fonts: the system's, then each family by its
+// own name.
+func fontLabels(translator *i18n.Translator) []string {
+	labels := slices.Clone(settings.Fonts)
+	labels[0] = translator.T("System")
+	return labels
+}
+
 func buildSettingsAppearanceViewState(translator *i18n.Translator, appearance settings.Appearance) settingsAppearanceViewState {
 	return settingsAppearanceViewState{
 		Theme:        max(0, slices.Index(settings.Themes, appearance.Theme)),
 		ThemeOptions: []string{translator.T("System"), translator.T("Dark"), translator.T("Light"), translator.T("Transparent")},
 		ThemeValues:  slices.Clone(settings.Themes),
 		Scale:        max(0, slices.Index(settings.Scales, appearance.Scale)), ScaleOptions: slices.Clone(scaleLabels),
-		ScaleValues: slices.Clone(settings.Scales), Sidebar: sidebarChoice(appearance),
+		ScaleValues: slices.Clone(settings.Scales),
+		Font:        max(0, slices.Index(settings.Fonts, appearance.Font)), FontOptions: fontLabels(translator),
+		FontValues: slices.Clone(settings.Fonts), Sidebar: sidebarChoice(appearance),
 		SidebarOptions:       []string{translator.T("Automatic"), translator.T("Names and icons"), translator.T("Icons only")},
 		SidebarValues:        []string{settingsSidebarAutomatic, settingsSidebarNames, settingsSidebarIcons},
 		ReduceMotion:         appearance.ReduceMotion,

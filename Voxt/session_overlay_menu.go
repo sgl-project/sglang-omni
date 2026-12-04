@@ -73,6 +73,7 @@ func (a *app) syncLangMenu() {
 				return *a.ov.projection.view.Menu
 			},
 			func() string { return a.prefs.Appearance.Palette },
+			func() string { return a.prefs.Appearance.Font },
 			a,
 			&a.ov.ui,
 		)
