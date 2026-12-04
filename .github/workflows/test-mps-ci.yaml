@@ -3,8 +3,8 @@ name: MPS CI
 on:
   workflow_call:
     inputs:
-      scoring_cache_path:
-        description: Local path to the verified WavLM and UTMOS checkpoints.
+      scoring_checkpoints:
+        description: JSON object of verified scoring checkpoint paths.
         type: string
         required: true
       mps_ci_model:
@@ -56,8 +56,9 @@ jobs:
         -v /data/cache/huggingface:/root/.cache/huggingface
         -v /data/cache/omni-scoring-assets:/opt/omni-scoring-assets:ro
     env:
-      SEEDTTS_SIM_CACHE_DIR: ${{ inputs.scoring_cache_path }}
-      UTMOS_CACHE_DIR: ${{ inputs.scoring_cache_path }}
+      SEEDTTS_WAVLM_BASE_PATH: ${{ fromJSON(inputs.scoring_checkpoints || '{}').wavlm_base }}
+      SEEDTTS_WAVLM_FINETUNE_PATH: ${{ fromJSON(inputs.scoring_checkpoints || '{}').wavlm_finetune }}
+      UTMOS_MODEL_PATH: ${{ fromJSON(inputs.scoring_checkpoints || '{}').utmos }}
       TTS_MPS_OUTPUT_ROOT: >-
         ${{ inputs.omni_ci_home != ''
             && inputs.omni_ci_home
@@ -73,8 +74,7 @@ jobs:
         id: scoring_assets
         shell: bash
         run: |
-          if [[ -z "$SEEDTTS_SIM_CACHE_DIR" || ! -s "$SEEDTTS_SIM_CACHE_DIR/.complete" ||
-                ! -s "$UTMOS_CACHE_DIR/.utmos_cache.json" ]]; then
+          if [[ ! -s "$UTMOS_MODEL_PATH" || ! -s "$SEEDTTS_WAVLM_BASE_PATH" || ! -s "$SEEDTTS_WAVLM_FINETUNE_PATH" ]]; then
             echo "::error::Scoring checkpoints are missing. Check the prefetch step and the runner's scoring cache mount."
             exit 1
           fi

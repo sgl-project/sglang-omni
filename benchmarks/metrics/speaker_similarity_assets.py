@@ -71,6 +71,8 @@ _MARKER_FILENAME = ".complete"
 _MARKER_SCHEMA_VERSION = 2
 
 _CACHE_DIR_ENV = "SEEDTTS_SIM_CACHE_DIR"
+_WAVLM_BASE_PATH_ENV = "SEEDTTS_WAVLM_BASE_PATH"
+_WAVLM_FINETUNE_PATH_ENV = "SEEDTTS_WAVLM_FINETUNE_PATH"
 
 
 @dataclass(frozen=True)
@@ -239,6 +241,8 @@ def ensure_speaker_similarity_assets(
 
     Resolution rules:
 
+    - With no explicit ``cache_dir``, ``SEEDTTS_WAVLM_BASE_PATH`` and
+      ``SEEDTTS_WAVLM_FINETUNE_PATH`` select local files without downloading.
     - ``cache_dir`` is resolved in priority order:
       explicit arg → ``SEEDTTS_SIM_CACHE_DIR`` env → ``~/.cache/sglang-omni/speaker_sim``.
     - If ``finetune_checkpoint_override`` is provided (typically the user
@@ -256,6 +260,41 @@ def ensure_speaker_similarity_assets(
     Idempotent: a second call after a successful first call is a no-op
     aside from a "cache HIT" log line and a few file ``stat`` calls.
     """
+    if finetune_checkpoint_override is not None:
+        finetune_checkpoint = Path(finetune_checkpoint_override).expanduser().resolve()
+        if not finetune_checkpoint.is_file():
+            raise FileNotFoundError(
+                f"--similarity-checkpoint override not found: {finetune_checkpoint}"
+            )
+        else:
+            pass
+    else:
+        finetune_checkpoint = None
+
+    wavlm_base_path = os.environ.get(_WAVLM_BASE_PATH_ENV)
+    wavlm_finetune_path = os.environ.get(_WAVLM_FINETUNE_PATH_ENV)
+    if cache_dir is None and (wavlm_base_path or wavlm_finetune_path):
+        wavlm_base = Path(wavlm_base_path).expanduser() if wavlm_base_path else None
+        if finetune_checkpoint is None and wavlm_finetune_path:
+            finetune_checkpoint = Path(wavlm_finetune_path).expanduser()
+        else:
+            pass
+        if wavlm_base is None or not wavlm_base.is_file():
+            raise FileNotFoundError(
+                f"{_WAVLM_BASE_PATH_ENV} file is missing: {wavlm_base}"
+            )
+        elif finetune_checkpoint is None or not finetune_checkpoint.is_file():
+            raise FileNotFoundError(
+                f"{_WAVLM_FINETUNE_PATH_ENV} file is missing: {finetune_checkpoint}"
+            )
+        else:
+            return SpeakerSimilarityAssets(
+                finetune_checkpoint=finetune_checkpoint,
+                wavlm_base=wavlm_base,
+            )
+    else:
+        pass
+
     cache_dir = _resolve_cache_dir(cache_dir)
     _migrate_legacy_layout(cache_dir)
     marker = cache_dir / _MARKER_FILENAME
@@ -264,17 +303,11 @@ def ensure_speaker_similarity_assets(
     # call?  When the user overrides the fine-tune head, only the base file
     # is owned by the cache.
     expected_files: dict[str, str] = {_WAVLM_BASE_FILENAME: _WAVLM_BASE_REPO_ID}
-    if finetune_checkpoint_override is None:
+    if finetune_checkpoint is None:
         expected_files[_FINETUNE_FILENAME] = _FINETUNE_REPO_ID
-
-    if finetune_checkpoint_override is not None:
-        finetune_checkpoint = Path(finetune_checkpoint_override).expanduser().resolve()
-        if not finetune_checkpoint.is_file():
-            raise FileNotFoundError(
-                f"--similarity-checkpoint override not found: {finetune_checkpoint}"
-            )
-    else:
         finetune_checkpoint = cache_dir / _FINETUNE_FILENAME
+    else:
+        pass
 
     wavlm_base = cache_dir / _WAVLM_BASE_FILENAME
 

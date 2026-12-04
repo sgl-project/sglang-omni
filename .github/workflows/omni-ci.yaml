@@ -184,7 +184,7 @@ jobs:
     runs-on: [self-hosted, h100]
     timeout-minutes: 95
     outputs:
-      scoring_cache_path: ${{ steps.scoring_assets.outputs.cache_path }}
+      scoring_checkpoints: ${{ steps.scoring_assets.outputs.checkpoint_paths }}
     container:
       image: hongccc/sglang-omni@sha256:d2fbd80ec42c8a6d9dff4b8a4fdbee35d50c5a1b41aa8dc872925da6e0c82f6a
       # note (0xtoward): omit /data/omni-ci so the HF_TOKEN job never touches PR venvs or caches.
@@ -280,14 +280,19 @@ jobs:
         timeout-minutes: 60
         shell: bash
         env:
-          HF_HUB_DISABLE_IMPLICIT_TOKEN: "1"
+          HF_HOME: /opt/omni-scoring-assets
+          HF_XET_CACHE: /opt/omni-scoring-assets/xet
+          PREFETCH_WAVLM: >-
+            ${{ (needs.preflight.outputs.run_tts == 'true' &&
+                 needs.preflight.outputs.tts_ci_model != 'qwen3-tts-custom-voice') ||
+                needs.preflight.outputs.run_omni == 'true' ||
+                needs.preflight.outputs.run_mps == 'true' ||
+                needs.preflight.outputs.run_full_duplex == 'true' ||
+                needs.preflight.outputs.run_turn_based == 'true' ||
+                needs.preflight.outputs.run_cascaded == 'true' }}
         run: |
-          scratch_directory=$(mktemp -d "${RUNNER_TEMP}/omni-scoring.XXXXXXXX")
-          trap 'rm -rf -- "${scratch_directory}"' EXIT
-          export HF_HOME="${scratch_directory}"
-          export HF_HUB_CACHE="${HF_HOME}/hub" HF_XET_CACHE="${HF_HOME}/xet"
           bash .prefetch-scripts/.github/scripts/ensure_hf_models.sh \
-            --python /opt/sglang/bin/python3 scoring:/opt/omni-scoring-assets
+            --python /opt/sglang/bin/python3 scoring
 
   setup:
     name: setup - omni venv
@@ -299,8 +304,6 @@ jobs:
       needs.preflight.outputs.run_self_hosted == 'true'
     runs-on: [self-hosted, h100]
     timeout-minutes: 30
-    outputs:
-      scoring_cache_path: ${{ needs.prefetch-weights.outputs.scoring_cache_path }}
     container:
       image: hongccc/sglang-omni@sha256:d2fbd80ec42c8a6d9dff4b8a4fdbee35d50c5a1b41aa8dc872925da6e0c82f6a
       options: >-
@@ -383,14 +386,14 @@ jobs:
 
   tts-ci:
     name: TTS CI
-    needs: [preflight, setup, pr-test]
+    needs: [preflight, prefetch-weights, setup, pr-test]
     if: >-
       always() && !cancelled() &&
       needs.setup.result == 'success' &&
       needs.preflight.outputs.run_tts == 'true'
     uses: ./.github/workflows/test-tts-ci.yaml
     with:
-      scoring_cache_path: ${{ needs.setup.outputs.scoring_cache_path }}
+      scoring_checkpoints: ${{ needs.prefetch-weights.outputs.scoring_checkpoints }}
       run_serving: ${{ needs.preflight.outputs.run_tts_serving == 'true' }}
       tts_ci_model: ${{ needs.preflight.outputs.tts_ci_model }}
       exact_sha: ${{ github.event_name == 'pull_request_target' && (needs.preflight.outputs.head_sha || 'MISSING_HEAD_SHA_UNDER_PULL_REQUEST_TARGET') || github.sha }}
@@ -401,14 +404,14 @@ jobs:
 
   mps-ci:
     name: MPS CI
-    needs: [preflight, setup, pr-test]
+    needs: [preflight, prefetch-weights, setup, pr-test]
     if: >-
       always() && !cancelled() &&
       needs.setup.result == 'success' &&
       needs.preflight.outputs.run_mps == 'true'
     uses: ./.github/workflows/test-mps-ci.yaml
     with:
-      scoring_cache_path: ${{ needs.setup.outputs.scoring_cache_path }}
+      scoring_checkpoints: ${{ needs.prefetch-weights.outputs.scoring_checkpoints }}
       mps_ci_model: ${{ needs.preflight.outputs.mps_ci_model }}
       mps_ci_config: ${{ needs.preflight.outputs.mps_ci_config }}
       exact_sha: ${{ github.event_name == 'pull_request_target' && (needs.preflight.outputs.head_sha || 'MISSING_HEAD_SHA_UNDER_PULL_REQUEST_TARGET') || github.sha }}
@@ -419,14 +422,14 @@ jobs:
 
   qwen3-omni-ci:
     name: Omni model CI (${{ needs.preflight.outputs.omni_ci_model }})
-    needs: [preflight, setup, pr-test]
+    needs: [preflight, prefetch-weights, setup, pr-test]
     if: >-
       always() && !cancelled() &&
       needs.setup.result == 'success' &&
       needs.preflight.outputs.run_omni == 'true'
     uses: ./.github/workflows/test-qwen3-omni-ci.yaml
     with:
-      scoring_cache_path: ${{ needs.setup.outputs.scoring_cache_path }}
+      scoring_checkpoints: ${{ needs.prefetch-weights.outputs.scoring_checkpoints }}
       omni_ci_model: ${{ needs.preflight.outputs.omni_ci_model }}
       exact_sha: ${{ github.event_name == 'pull_request_target' && (needs.preflight.outputs.head_sha || 'MISSING_HEAD_SHA_UNDER_PULL_REQUEST_TARGET') || github.sha }}
       omni_ci_home: >-
@@ -436,7 +439,7 @@ jobs:
 
   duplex-ci:
     name: Duplex CI
-    needs: [preflight, setup, pr-test]
+    needs: [preflight, prefetch-weights, setup, pr-test]
     if: >-
       always() && !cancelled() &&
       needs.setup.result == 'success' &&
@@ -445,7 +448,7 @@ jobs:
        needs.preflight.outputs.run_cascaded == 'true')
     uses: ./.github/workflows/test-duplex-ci.yaml
     with:
-      scoring_cache_path: ${{ needs.setup.outputs.scoring_cache_path }}
+      scoring_checkpoints: ${{ needs.prefetch-weights.outputs.scoring_checkpoints }}
       run_full_duplex: ${{ needs.preflight.outputs.run_full_duplex == 'true' }}
       run_turn_based: ${{ needs.preflight.outputs.run_turn_based == 'true' }}
       run_cascaded: ${{ needs.preflight.outputs.run_cascaded == 'true' }}

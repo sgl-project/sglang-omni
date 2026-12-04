@@ -21,6 +21,7 @@ SAMPLE_RATE = 16000
 _HF_REPO_ID = "balacoon/utmos"
 _HF_FILENAME = "utmos.jit"
 _CACHE_DIR_ENV = "UTMOS_CACHE_DIR"
+_MODEL_PATH_ENV = "UTMOS_MODEL_PATH"
 
 _MARKER_FILENAME = ".utmos_cache.json"
 _LOCK_FILENAME = ".utmos.lock"
@@ -93,8 +94,8 @@ def _validate_asset(
 def ensure_utmos_assets(cache_dir: str | Path | None = None) -> Path:
     """Download the UTMOS model weights to the cache directory if not present.
 
-    Resolution order: explicit arg → ``UTMOS_CACHE_DIR`` env →
-    ``~/.cache/sglang-omni/utmos``.
+    Resolution order: explicit cache directory → ``UTMOS_MODEL_PATH`` local file →
+    ``UTMOS_CACHE_DIR`` env → ``~/.cache/sglang-omni/utmos``.
 
     Cache integrity is verified via a JSON marker file (``.utmos_cache.json``)
     that records the repo_id and file size recorded at download time.  A
@@ -103,6 +104,15 @@ def ensure_utmos_assets(cache_dir: str | Path | None = None) -> Path:
 
     Returns the path to the validated model file.
     """
+    if cache_dir is None and (model_path_value := os.environ.get(_MODEL_PATH_ENV)):
+        model_path = Path(model_path_value).expanduser()
+        if not model_path.is_file():
+            raise FileNotFoundError(f"{_MODEL_PATH_ENV} file is missing: {model_path}")
+        else:
+            return model_path
+    else:
+        pass
+
     resolved = _resolve_utmos_cache_dir(cache_dir)
     resolved.mkdir(parents=True, exist_ok=True)
     logger.info(f"[utmos-assets] cache dir: {resolved}")

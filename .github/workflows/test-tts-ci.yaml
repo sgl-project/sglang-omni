@@ -3,8 +3,8 @@ name: TTS CI
 on:
   workflow_call:
     inputs:
-      scoring_cache_path:
-        description: Local path to the verified WavLM and UTMOS checkpoints.
+      scoring_checkpoints:
+        description: JSON object of verified scoring checkpoint paths.
         type: string
         required: true
       run_serving:
@@ -33,8 +33,10 @@ env:
         || format('/data/omni-ci/run-{0}', github.run_id) }}
 
 # Invoked by omni-ci.yaml after unit tests. Restores omni only.
-# SeedTTS runs both benchmarks and their consistency check together so the
-# check does not have to wait for another H100 runner.
+# No job waits for another, so all three run side by side. seedtts runs the
+# non-streaming and streaming benchmarks back to back and then checks that
+# their results agree: the check only reads two JSON files, and as its own job
+# it waited for a free H100 runner after both benchmarks.
 # The MPS validation runs separately in test-mps-ci.yaml.
 
 jobs:
@@ -43,8 +45,9 @@ jobs:
     runs-on: [self-hosted, h100]
     timeout-minutes: 50
     env:
-      SEEDTTS_SIM_CACHE_DIR: ${{ inputs.scoring_cache_path }}
-      UTMOS_CACHE_DIR: ${{ inputs.scoring_cache_path }}
+      SEEDTTS_WAVLM_BASE_PATH: ${{ fromJSON(inputs.scoring_checkpoints || '{}').wavlm_base }}
+      SEEDTTS_WAVLM_FINETUNE_PATH: ${{ fromJSON(inputs.scoring_checkpoints || '{}').wavlm_finetune }}
+      UTMOS_MODEL_PATH: ${{ fromJSON(inputs.scoring_checkpoints || '{}').utmos }}
     container:
       image: hongccc/sglang-omni@sha256:d2fbd80ec42c8a6d9dff4b8a4fdbee35d50c5a1b41aa8dc872925da6e0c82f6a
       options: >-
@@ -58,11 +61,12 @@ jobs:
         -v /data/cache/omni-scoring-assets:/opt/omni-scoring-assets:ro
     steps:
       - name: Require prefetched scoring checkpoints
-        id: scoring_assets
         shell: bash
+        env:
+          REQUIRE_WAVLM: ${{ inputs.tts_ci_model != 'qwen3-tts-custom-voice' }}
         run: |
-          if [[ -z "$SEEDTTS_SIM_CACHE_DIR" || ! -s "$SEEDTTS_SIM_CACHE_DIR/.complete" ||
-                ! -s "$UTMOS_CACHE_DIR/.utmos_cache.json" ]]; then
+          if [[ ! -s "$UTMOS_MODEL_PATH" ]] ||
+             [[ "$REQUIRE_WAVLM" == "true" && ( ! -s "$SEEDTTS_WAVLM_BASE_PATH" || ! -s "$SEEDTTS_WAVLM_FINETUNE_PATH" ) ]]; then
             echo "::error::Scoring checkpoints are missing. Check the prefetch step and the runner's scoring cache mount."
             exit 1
           fi

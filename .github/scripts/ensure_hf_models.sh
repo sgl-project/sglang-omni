@@ -5,13 +5,13 @@
 #   1. If the native HF cache already has complete files -> OK.
 #   2. Otherwise download directly from huggingface.co into the native HF cache.
 #   3. Validate the resulting snapshot; fail setup if required files are incomplete.
-# A scoring:<cache-root> spec prepares WavLM and UTMOS for readers on the same runner host.
+# The scoring mode verifies public checkpoints in a dedicated HF_HOME and exports their paths.
 set -euo pipefail
 
 source "$(dirname "${BASH_SOURCE[0]}")/pin_to_ci_cpuset.sh"
 
 if [ "$#" -lt 2 ]; then
-  echo "usage: $0 [--python <interpreter> | <venv-name>] <hf-repo-id> [<hf-repo-id> ...]" >&2
+  echo "usage: $0 [--python <interpreter> | <venv-name>] (scoring | <hf-repo-id> [<hf-repo-id> ...])" >&2
   exit 1
 fi
 
@@ -65,7 +65,6 @@ export HF_HUB_DISABLE_XET=0
 unset HF_HUB_ENABLE_HF_TRANSFER
 
 "${PYTHON_CMD[@]}" - "$@" <<'PY'
-import fcntl
 import hashlib
 import json
 import os
@@ -73,105 +72,79 @@ import sys
 from pathlib import Path
 from time import monotonic
 
-import huggingface_hub
+from huggingface_hub import hf_hub_download, snapshot_download, try_to_load_from_cache
 
 
-# note (Ratish): the marker formats let approved PR heads use their existing scoring loaders.
 SCORING_CHECKPOINTS = (
     (
-        ".complete",
-        2,
-        (
-            (
-                "s3prl/converted_ckpts",
-                "8cad0b370e7e35f8d56951d95d2be036ea85510c",
-                "wavlm_large.pt",
-                "6fb4b3c3e6aa567f0a997b30855859cb81528ee8078802af439f7b2da0bf100f",
-            ),
-            (
-                "popsoda2002/seedtts-wavlm-sim",
-                "508f5410742122c7fb0d94e288152debd92cf629",
-                "wavlm_large_finetune.pth",
-                "51f07e3b94d9e0262a6a675ef5a087be3dd09e8c62e9d886827f44f82fe7f94b",
-            ),
-        ),
+        "utmos",
+        "balacoon/utmos",
+        "b44d848644aa5d89a6e4f180ea50452d8c162db2",
+        "utmos.jit",
+        "3080923f49ee69eb81ad875491eef94e533bf329d70e0cc37fa23745c464669d",
     ),
     (
-        ".utmos_cache.json",
-        1,
-        (
-            (
-                "balacoon/utmos",
-                "b44d848644aa5d89a6e4f180ea50452d8c162db2",
-                "utmos.jit",
-                "3080923f49ee69eb81ad875491eef94e533bf329d70e0cc37fa23745c464669d",
-            ),
-        ),
+        "wavlm_base",
+        "s3prl/converted_ckpts",
+        "8cad0b370e7e35f8d56951d95d2be036ea85510c",
+        "wavlm_large.pt",
+        "6fb4b3c3e6aa567f0a997b30855859cb81528ee8078802af439f7b2da0bf100f",
+    ),
+    (
+        "wavlm_finetune",
+        "popsoda2002/seedtts-wavlm-sim",
+        "508f5410742122c7fb0d94e288152debd92cf629",
+        "wavlm_large_finetune.pth",
+        "51f07e3b94d9e0262a6a675ef5a087be3dd09e8c62e9d886827f44f82fe7f94b",
     ),
 )
 
 
 def matches_checksum(checkpoint_path: Path, expected_sha256: str) -> bool:
-    if checkpoint_path.is_symlink() or not checkpoint_path.is_file():
-        return False
-    else:
-        with checkpoint_path.open("rb") as checkpoint_file:
-            checksum = hashlib.file_digest(checkpoint_file, "sha256").hexdigest()
-            return checksum == expected_sha256
+    with checkpoint_path.open("rb") as checkpoint_file:
+        return hashlib.file_digest(checkpoint_file, "sha256").hexdigest() == expected_sha256
 
 
-def ensure_scoring_checkpoints(cache_root: Path) -> Path:
-    cache_version = hashlib.sha256(json.dumps(SCORING_CHECKPOINTS).encode()).hexdigest()
-    cache_directory = cache_root / cache_version
-    staging_directory = cache_directory / ".downloads"
-    if cache_directory.is_symlink() or staging_directory.is_symlink():
-        raise ValueError(f"Unexpected symlink in scoring checkpoint cache: {cache_directory}")
-    else:
-        staging_directory.mkdir(parents=True, exist_ok=True)
+def ensure_scoring_checkpoints() -> None:
+    cache_directory = Path(os.environ["HF_HOME"]) / "hub"
+    checkpoint_paths: dict[str, str] = {}
+    prefetch_wavlm = os.environ.get("PREFETCH_WAVLM") != "false"
+    for checkpoint_name, repo_id, revision, filename, expected_sha256 in SCORING_CHECKPOINTS:
+        if checkpoint_name != "utmos" and not prefetch_wavlm:
+            continue
+        else:
+            pass
 
-    with (cache_directory / ".provision.lock").open("a") as lock_file:
-        fcntl.flock(lock_file, fcntl.LOCK_EX)
-        for marker_name, schema_version, checkpoints in SCORING_CHECKPOINTS:
-            files = {}
-            for repo_id, revision, filename, expected_sha256 in checkpoints:
-                checkpoint_path = cache_directory / filename
-                started_at = monotonic()
-                if matches_checksum(checkpoint_path, expected_sha256):
-                    print(
-                        f"OK scoring cache: {filename} ({monotonic() - started_at:.1f}s)",
-                        flush=True,
-                    )
-                else:
-                    print(f"Downloading scoring checkpoint: {repo_id}/{filename}", flush=True)
-                    downloaded_path = Path(
-                        huggingface_hub.hf_hub_download(
-                            repo_id,
-                            filename,
-                            revision=revision,
-                            local_dir=staging_directory,
-                            token=False,
-                        )
-                    )
-                    download_seconds = monotonic() - started_at
-                    if not matches_checksum(downloaded_path, expected_sha256):
-                        downloaded_path.unlink()
-                        raise ValueError(f"SHA-256 mismatch for {repo_id}/{filename}")
-                    else:
-                        downloaded_path.replace(checkpoint_path)
-                    print(
-                        f"Cached scoring checkpoint: {filename} ({download_seconds:.1f}s download)",
-                        flush=True,
-                    )
-                files[filename] = {"repo_id": repo_id, "size": checkpoint_path.stat().st_size}
-            staged_marker = staging_directory / marker_name
-            staged_marker.write_text(
-                json.dumps({"schema_version": schema_version, "files": files})
+        started_at = monotonic()
+        cached_path = try_to_load_from_cache(
+            repo_id, filename, revision=revision, cache_dir=cache_directory
+        )
+        if isinstance(cached_path, str) and matches_checksum(Path(cached_path), expected_sha256):
+            checkpoint_path = Path(cached_path)
+            status = "OK scoring cache"
+        else:
+            print(f"Downloading scoring checkpoint: {repo_id}/{filename}", flush=True)
+            checkpoint_path = Path(
+                hf_hub_download(
+                    repo_id,
+                    filename,
+                    revision=revision,
+                    cache_dir=cache_directory,
+                    token=False,
+                    force_download=isinstance(cached_path, str),
+                )
             )
-            staged_marker.replace(cache_directory / marker_name)
+            if not matches_checksum(checkpoint_path, expected_sha256):
+                raise ValueError(f"SHA-256 mismatch for {repo_id}/{filename}")
+            else:
+                pass
+            status = "Cached scoring checkpoint"
+
+        checkpoint_paths[checkpoint_name] = str(checkpoint_path)
+        print(f"{status}: {filename} ({monotonic() - started_at:.1f}s)", flush=True)
 
     with Path(os.environ["GITHUB_OUTPUT"]).open("a") as github_output:
-        github_output.write(f"cache_path={cache_directory}\n")
-    return cache_directory
+        github_output.write(f"checkpoint_paths={json.dumps(checkpoint_paths)}\n")
 
 
 def weights_ready(model_dir: Path) -> bool:
@@ -206,7 +179,7 @@ def weights_ready(model_dir: Path) -> bool:
 def hf_cache_snapshot(repo_id: str, revision: str | None) -> Path | None:
     try:
         snapshot = Path(
-            huggingface_hub.snapshot_download(
+            snapshot_download(
                 repo_id,
                 repo_type="model",
                 revision=revision,
@@ -225,7 +198,7 @@ def download_via_hf_hub(repo_id: str, revision: str | None) -> Path:
     endpoint = os.environ["HF_ENDPOINT"]
     print(f"Downloading model weights via Hugging Face Hub ({endpoint}): {repo_id}")
     snapshot = Path(
-        huggingface_hub.snapshot_download(
+        snapshot_download(
             repo_id,
             repo_type="model",
             revision=revision,
@@ -292,7 +265,7 @@ def ensure_dataset(spec: str) -> Path:
     revision_or_none = revision or None
     try:
         cached = Path(
-            huggingface_hub.snapshot_download(
+            snapshot_download(
                 repo_id,
                 repo_type="dataset",
                 revision=revision_or_none,
@@ -310,7 +283,7 @@ def ensure_dataset(spec: str) -> Path:
     endpoint = os.environ["HF_ENDPOINT"]
     print(f"Downloading dataset via Hugging Face Hub ({endpoint}): {spec}")
     snapshot = Path(
-        huggingface_hub.snapshot_download(
+        snapshot_download(
             repo_id,
             repo_type="dataset",
             revision=revision_or_none,
@@ -329,12 +302,8 @@ def ensure_dataset(spec: str) -> Path:
 
 
 def ensure_model(spec: str) -> Path:
-    if spec.startswith("scoring:"):
-        return ensure_scoring_checkpoints(Path(spec.removeprefix("scoring:")))
-    elif spec.startswith("dataset:"):
+    if spec.startswith("dataset:"):
         return ensure_dataset(spec)
-    else:
-        pass
 
     local_path = Path(spec)
     if local_path.is_dir():
@@ -355,8 +324,11 @@ def ensure_model(spec: str) -> Path:
     return download_via_hf_hub(repo_id, revision or None)
 
 
-for model_id in sys.argv[1:]:
-    ensure_model(model_id)
+if sys.argv[1:] == ["scoring"]:
+    ensure_scoring_checkpoints()
+else:
+    for model_id in sys.argv[1:]:
+        ensure_model(model_id)
 PY
 
 echo "All model weights verified"

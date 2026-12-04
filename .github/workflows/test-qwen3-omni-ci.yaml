@@ -3,8 +3,8 @@ name: Omni model CI
 on:
   workflow_call:
     inputs:
-      scoring_cache_path:
-        description: Local path to the verified WavLM and UTMOS checkpoints.
+      scoring_checkpoints:
+        description: JSON object of verified scoring checkpoint paths.
         type: string
         required: true
       omni_ci_model:
@@ -111,8 +111,9 @@ jobs:
     runs-on: [self-hosted, h100]
     timeout-minutes: 25
     env:
-      SEEDTTS_SIM_CACHE_DIR: ${{ inputs.scoring_cache_path }}
-      UTMOS_CACHE_DIR: ${{ inputs.scoring_cache_path }}
+      SEEDTTS_WAVLM_BASE_PATH: ${{ fromJSON(inputs.scoring_checkpoints || '{}').wavlm_base }}
+      SEEDTTS_WAVLM_FINETUNE_PATH: ${{ fromJSON(inputs.scoring_checkpoints || '{}').wavlm_finetune }}
+      UTMOS_MODEL_PATH: ${{ fromJSON(inputs.scoring_checkpoints || '{}').utmos }}
     container:
       image: hongccc/sglang-omni@sha256:d2fbd80ec42c8a6d9dff4b8a4fdbee35d50c5a1b41aa8dc872925da6e0c82f6a
       options: >-
@@ -130,8 +131,7 @@ jobs:
         id: scoring_assets
         shell: bash
         run: |
-          if [[ -z "$SEEDTTS_SIM_CACHE_DIR" || ! -s "$SEEDTTS_SIM_CACHE_DIR/.complete" ||
-                ! -s "$UTMOS_CACHE_DIR/.utmos_cache.json" ]]; then
+          if [[ ! -s "$UTMOS_MODEL_PATH" || ! -s "$SEEDTTS_WAVLM_BASE_PATH" || ! -s "$SEEDTTS_WAVLM_FINETUNE_PATH" ]]; then
             echo "::error::Scoring checkpoints are missing. Check the prefetch step and the runner's scoring cache mount."
             exit 1
           fi
