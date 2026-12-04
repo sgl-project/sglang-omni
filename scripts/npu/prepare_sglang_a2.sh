@@ -14,7 +14,6 @@ curl --fail --silent --show-error --location --retry 3 \
     "https://raw.githubusercontent.com/sgl-project/sglang/v${sglang_version}/docker/npu.Dockerfile" \
     --output "$dockerfile"
 
-# note (cocoa-liu): Keep 910B for CANN and kernel package selection; MemFabric requires the A2 SoC name instead.
 patch --batch --forward --fuzz=0 --reject-file=- "$dockerfile" <<'PATCH'
 --- npu.Dockerfile
 +++ npu.Dockerfile
