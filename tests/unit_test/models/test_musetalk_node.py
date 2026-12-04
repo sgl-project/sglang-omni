@@ -148,8 +148,11 @@ def test_the_one_gpu_musetalk_profile_is_the_two_gpu_profile_with_every_model_on
     for name, one_gpu_service in one_gpu_services.items():
         assert one_gpu_service.pop("env") == {"CUDA_VISIBLE_DEVICES": "0"}
         two_gpu_services[name].pop("env")
-    for service in (one_gpu_services["chat"], two_gpu_services["chat"]):
-        service["command"].pop(service["command"].index("--mem-fraction-static") + 1)
+    one_gpu_chat = one_gpu_services["chat"]["command"]
+    two_gpu_chat = two_gpu_services["chat"]["command"]
+    # note (wenyao): The one-GPU memory fit was measured with chat at 0.70.
+    assert one_gpu_chat.pop(one_gpu_chat.index("--mem-fraction-static") + 1) == "0.70"
+    two_gpu_chat.pop(two_gpu_chat.index("--mem-fraction-static") + 1)
     assert one_gpu_services == two_gpu_services
     assert one_gpu == two_gpu
 
