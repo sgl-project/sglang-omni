@@ -42,14 +42,14 @@ class CaptureProcessor extends AudioWorkletProcessor {
   }
 }
 
-// Plays replies at exactly 1.0x: playback starts once initialSamples are queued (or the
-// reply has ended), an underrun plays silence until the buffer refills, and queued audio
-// is dropped only when a reply is interrupted (clear / cancel) or the session resets.
 class PlaybackProcessor extends AudioWorkletProcessor {
-  constructor(options) {
+  constructor() {
     super();
-    const config = options.processorOptions || {};
-    this.initialSamples = config.initialSamples || Math.round(sampleRate * 0.3);
+    this.initialTargetSamples = Math.round(sampleRate * 0.1);
+    this.underrunStepSamples = Math.round(sampleRate * 0.1);
+    this.maxTargetSamples = Math.round(sampleRate * 0.3);
+    this.targetSamples = this.initialTargetSamples;
+    this.drainedResponseId = null;
     this.queue = [];
     this.headOffset = 0;
     this.queuedSamples = 0;
@@ -64,6 +64,9 @@ class PlaybackProcessor extends AudioWorkletProcessor {
     this.sinceReport = 0;
     this.port.onmessage = ({ data }) => {
       if (data.type === "push" && data.samples) {
+        const drainWasUnderrun = data.responseId === this.drainedResponseId;
+        if (drainWasUnderrun) this.targetSamples = Math.min(this.maxTargetSamples, this.targetSamples + this.underrunStepSamples);
+        this.drainedResponseId = null;
         // Each chunk remembers its response so a cancel drops only that reply.
         data.samples.responseId = data.responseId;
         this.queue.push(data.samples);
@@ -79,6 +82,7 @@ class PlaybackProcessor extends AudioWorkletProcessor {
       } else if (data.type === "reset") {
         this.drop();
         this.playingId = null;
+        this.targetSamples = this.initialTargetSamples;
       }
     };
   }
@@ -88,6 +92,7 @@ class PlaybackProcessor extends AudioWorkletProcessor {
     this.headOffset = 0;
     this.queuedSamples = 0;
     this.started = false;
+    this.drainedResponseId = null;
     this.fadeRemaining = this.fadeLength;
   }
 
@@ -129,7 +134,7 @@ class PlaybackProcessor extends AudioWorkletProcessor {
 
   process(_inputs, outputs) {
     const output = outputs[0][0];
-    if (!this.started && this.queuedSamples >= this.initialSamples) this.started = true;
+    if (!this.started && this.queuedSamples >= this.targetSamples) this.started = true;
     for (let index = 0; index < output.length; index += 1) {
       let value = 0;
       if (this.fadeRemaining > 0) {
@@ -139,6 +144,7 @@ class PlaybackProcessor extends AudioWorkletProcessor {
         const next = this.takeSample();
         if (next === null) {
           this.started = false;
+          this.drainedResponseId = this.playingId;
           this.report(false);
         } else value = next;
       }

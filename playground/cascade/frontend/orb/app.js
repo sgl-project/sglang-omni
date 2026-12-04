@@ -5,7 +5,6 @@ import { JPEG_FRAME, VideoFrameView, jpegFrameRenderer } from "./video_frame.js"
 import { Orb } from "./orb.js";
 import { Settings } from "./settings.js";
 
-const JITTER_MS = 300;
 const STATUS_POLL_MS = 5000;
 const SESSION_CAP_S = window.DEMO_SESSION_CAP_S || 600;
 // RMS below the floor reads as silence; above it the level rises to 1 at about -14 dBFS.
@@ -319,10 +318,7 @@ async function ensurePlayback(rate) {
   playbackRate = rate;
   playbackContext = new AudioContext({ sampleRate: rate, latencyHint: "interactive" });
   await playbackContext.audioWorklet.addModule("worklet.js");
-  playbackNode = new AudioWorkletNode(playbackContext, "playback-processor", {
-    outputChannelCount: [1],
-    processorOptions: { initialSamples: Math.max(1, Math.round(playbackContext.sampleRate * JITTER_MS / 1000)) },
-  });
+  playbackNode = new AudioWorkletNode(playbackContext, "playback-processor", { outputChannelCount: [1] });
   playbackNode.port.onmessage = ({ data }) => {
     if (data.type === "played" && session) session.played(data.responseId, (data.samples * 1000) / playbackContext.sampleRate, data.cut);
   };
