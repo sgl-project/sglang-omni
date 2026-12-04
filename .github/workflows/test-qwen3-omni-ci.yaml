@@ -3,6 +3,10 @@ name: Omni model CI
 on:
   workflow_call:
     inputs:
+      scoring_assets_ready:
+        description: Whether the trusted prefetch job verified the scoring checkpoints.
+        type: boolean
+        required: true
       omni_ci_model:
         description: Omni model preset selected by the parent workflow.
         type: string
@@ -104,6 +108,7 @@ jobs:
 
   stage-2-tts:
     name: stage 2 - TTS speed + WER + SIM
+    if: inputs.scoring_assets_ready
     runs-on: [self-hosted, h100]
     timeout-minutes: 25
     container:
@@ -117,7 +122,29 @@ jobs:
         -v /data/omni-ci:/data/omni-ci
         -v /data/cache/huggingface:/github/home/.cache/huggingface
         -v /data/cache/huggingface:/root/.cache/huggingface
+        -v /data/cache/omni-scoring-assets:/opt/omni-scoring-assets:ro
     steps:
+      - name: Create scoring script checkout directory
+        id: scoring_scripts
+        shell: bash
+        run: echo "path=$(mktemp -d .ci-scoring.XXXXXXXX)" >> "${GITHUB_OUTPUT}"
+
+      - name: Checkout trusted scoring script
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          path: ${{ steps.scoring_scripts.outputs.path }}
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: .github/scripts/ci_scoring_assets.py
+
+      - name: Verify local scoring checkpoints
+        id: scoring_assets
+        shell: bash
+        env:
+          SCORING_SCRIPT_DIR: ${{ steps.scoring_scripts.outputs.path }}
+        run: /opt/sglang/bin/python3 -I "${SCORING_SCRIPT_DIR}/.github/scripts/ci_scoring_assets.py" verify /opt/omni-scoring-assets
+
       - name: Checkout code
         uses: actions/checkout@v4
         with:
@@ -136,15 +163,6 @@ jobs:
         with:
           venv-name: omni
 
-      - name: Prepare speaker similarity assets
-        shell: bash
-        run: |
-          source omni/bin/activate
-          python -m benchmarks.metrics.speaker_similarity_assets --warm-cache
-        env:
-          HF_ENDPOINT: https://huggingface.co
-          SEEDTTS_SIM_CACHE_DIR: /github/home/seedtts-wavlm-sim
-
       - name: Run TTS CI (speed + WER + SIM)
         shell: bash
         run: |
@@ -155,11 +173,10 @@ jobs:
         env:
           HF_ENDPOINT: https://huggingface.co
           SGLANG_SEEDTTS50_DIR: /github/home/seedtts-50
-          SEEDTTS_SIM_CACHE_DIR: /github/home/seedtts-wavlm-sim
           TORCHINDUCTOR_CACHE_DIR: ${{ env.OMNI_CI_HOME }}/.torchinductor
 
       - name: Post-stage cleanup
-        if: always()
+        if: always() && steps.scoring_assets.outcome == 'success'
         uses: ./.github/actions/omni-post-stage
         with:
           stage-label: TTS (speed + WER + SIM)

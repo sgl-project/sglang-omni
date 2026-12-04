@@ -7,6 +7,7 @@ run-name: >-
 # DAG:
 #   preflight -> unit-test-cpu (8 GitHub-hosted Ubuntu VMs, parallel with H100 work)
 #   preflight -> prefetch-weights -> setup -> pr-test -> {asr-ci, tts-ci, qwen3-omni-ci, duplex-ci, mps-ci}
+#   preflight -> prefetch-scoring-assets -> {tts-ci, qwen3-omni-ci, duplex-ci, mps-ci}
 #   setup + H100 unit/model suites -> cleanup (dispatch only)
 #
 # preflight resolves the CI labels with .github/scripts/resolve_ci_labels.py:
@@ -262,6 +263,61 @@ jobs:
             bash .prefetch-scripts/.github/scripts/ensure_hf_models.sh --python /opt/sglang/bin/python3 Qwen/Qwen3-ForcedAligner-0.6B
           fi
 
+  prefetch-scoring-assets:
+    name: Prefetch WavLM and UTMOS checkpoints
+    needs: preflight
+    if: >-
+      needs.preflight.result == 'success' &&
+      needs.preflight.outputs.approved == 'true' &&
+      needs.preflight.outputs.run_self_hosted == 'true' &&
+      (needs.preflight.outputs.run_tts == 'true' ||
+       needs.preflight.outputs.run_omni == 'true' ||
+       needs.preflight.outputs.run_mps == 'true' ||
+       needs.preflight.outputs.run_full_duplex == 'true' ||
+       needs.preflight.outputs.run_turn_based == 'true' ||
+       needs.preflight.outputs.run_cascaded == 'true')
+    concurrency:
+      group: omni-scoring-asset-prefetch
+      cancel-in-progress: false
+      queue: max
+    runs-on: [self-hosted, h100]
+    timeout-minutes: 60
+    container:
+      image: hongccc/sglang-omni@sha256:d2fbd80ec42c8a6d9dff4b8a4fdbee35d50c5a1b41aa8dc872925da6e0c82f6a
+      # note (Ratish): use a host path shared by the H100 runners and separate from the writable Hub cache.
+      options: >-
+        --rm
+        -e NVIDIA_VISIBLE_DEVICES=void
+        -v /data/cache/omni-scoring-assets:/opt/omni-scoring-assets
+    steps:
+      - name: Create scoring script checkout directory
+        id: scoring_scripts
+        shell: bash
+        run: echo "path=$(mktemp -d .ci-scoring.XXXXXXXX)" >> "${GITHUB_OUTPUT}"
+
+      - name: Checkout trusted scoring script
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          path: ${{ steps.scoring_scripts.outputs.path }}
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: .github/scripts/ci_scoring_assets.py
+
+      - name: Prefetch and verify scoring checkpoints
+        shell: bash
+        env:
+          HF_ENDPOINT: https://huggingface.co
+          HF_HUB_DISABLE_XET: "0"
+          HF_HUB_DISABLE_IMPLICIT_TOKEN: "1"
+          SCORING_SCRIPT_DIR: ${{ steps.scoring_scripts.outputs.path }}
+        run: |
+          scratch_directory=$(mktemp -d "${RUNNER_TEMP}/omni-scoring.XXXXXXXX")
+          trap 'rm -rf -- "${scratch_directory}"' EXIT
+          export HF_HOME="${scratch_directory}"
+          export HF_HUB_CACHE="${HF_HOME}/hub" HF_XET_CACHE="${HF_HOME}/xet"
+          /opt/sglang/bin/python3 -I "${SCORING_SCRIPT_DIR}/.github/scripts/ci_scoring_assets.py" prepare /opt/omni-scoring-assets
+
   setup:
     name: setup - omni venv
     needs: [preflight, prefetch-weights]
@@ -354,13 +410,14 @@ jobs:
 
   tts-ci:
     name: TTS CI
-    needs: [preflight, setup, pr-test]
+    needs: [preflight, setup, pr-test, prefetch-scoring-assets]
     if: >-
       always() && !cancelled() &&
       needs.setup.result == 'success' &&
       needs.preflight.outputs.run_tts == 'true'
     uses: ./.github/workflows/test-tts-ci.yaml
     with:
+      scoring_assets_ready: ${{ needs.prefetch-scoring-assets.result == 'success' }}
       run_serving: ${{ needs.preflight.outputs.run_tts_serving == 'true' }}
       tts_ci_model: ${{ needs.preflight.outputs.tts_ci_model }}
       exact_sha: ${{ github.event_name == 'pull_request_target' && (needs.preflight.outputs.head_sha || 'MISSING_HEAD_SHA_UNDER_PULL_REQUEST_TARGET') || github.sha }}
@@ -371,13 +428,14 @@ jobs:
 
   mps-ci:
     name: MPS CI
-    needs: [preflight, setup, pr-test]
+    needs: [preflight, setup, pr-test, prefetch-scoring-assets]
     if: >-
       always() && !cancelled() &&
       needs.setup.result == 'success' &&
       needs.preflight.outputs.run_mps == 'true'
     uses: ./.github/workflows/test-mps-ci.yaml
     with:
+      scoring_assets_ready: ${{ needs.prefetch-scoring-assets.result == 'success' }}
       mps_ci_model: ${{ needs.preflight.outputs.mps_ci_model }}
       mps_ci_config: ${{ needs.preflight.outputs.mps_ci_config }}
       exact_sha: ${{ github.event_name == 'pull_request_target' && (needs.preflight.outputs.head_sha || 'MISSING_HEAD_SHA_UNDER_PULL_REQUEST_TARGET') || github.sha }}
@@ -388,13 +446,14 @@ jobs:
 
   qwen3-omni-ci:
     name: Omni model CI (${{ needs.preflight.outputs.omni_ci_model }})
-    needs: [preflight, setup, pr-test]
+    needs: [preflight, setup, pr-test, prefetch-scoring-assets]
     if: >-
       always() && !cancelled() &&
       needs.setup.result == 'success' &&
       needs.preflight.outputs.run_omni == 'true'
     uses: ./.github/workflows/test-qwen3-omni-ci.yaml
     with:
+      scoring_assets_ready: ${{ needs.prefetch-scoring-assets.result == 'success' }}
       omni_ci_model: ${{ needs.preflight.outputs.omni_ci_model }}
       exact_sha: ${{ github.event_name == 'pull_request_target' && (needs.preflight.outputs.head_sha || 'MISSING_HEAD_SHA_UNDER_PULL_REQUEST_TARGET') || github.sha }}
       omni_ci_home: >-
@@ -404,10 +463,11 @@ jobs:
 
   duplex-ci:
     name: Duplex CI
-    needs: [preflight, setup, pr-test]
+    needs: [preflight, setup, pr-test, prefetch-scoring-assets]
     if: >-
       always() && !cancelled() &&
       needs.setup.result == 'success' &&
+      needs.prefetch-scoring-assets.result == 'success' &&
       (needs.preflight.outputs.run_full_duplex == 'true' ||
        needs.preflight.outputs.run_turn_based == 'true' ||
        needs.preflight.outputs.run_cascaded == 'true')

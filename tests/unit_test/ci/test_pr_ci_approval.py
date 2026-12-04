@@ -615,15 +615,27 @@ def test_self_hosted_and_reusable_workflows_fail_closed_on_missing_approval_or_s
         for job_name, job in workflow["jobs"].items():
             job_steps = job.get("steps", [])
             for step_index, step in enumerate(job_steps):
-                if str(step.get("uses", "")).startswith("actions/checkout@"):
+                if not str(step.get("uses", "")).startswith("actions/checkout@"):
+                    continue
+                elif step.get("name") == "Checkout trusted scoring script":
+                    assert (
+                        step["uses"]
+                        == "actions/checkout@11d5960a326750d5838078e36cf38b85af677262"
+                    )
+                    assert step["with"]["ref"] == "${{ github.sha }}"
+                    assert step["with"]["persist-credentials"] is False
+                    assert (
+                        step["with"]["sparse-checkout"]
+                        == ".github/scripts/ci_scoring_assets.py"
+                    )
+                    assert "allow-unsafe-pr-checkout" not in step["with"]
+                else:
                     assert_verified_checkout(
                         job_steps,
                         step_index,
                         "MISSING_EXACT_SHA_UNDER_PULL_REQUEST_TARGET",
                         (relative_path, job_name),
                     )
-                else:
-                    pass
 
     cancel = load_workflow(".github/workflows/cancel-pr-workflow-on-merge.yaml")
     checkout = next(

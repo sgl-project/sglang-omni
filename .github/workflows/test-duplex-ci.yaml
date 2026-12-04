@@ -67,7 +67,32 @@ jobs:
         -v /data/omni-ci:/data/omni-ci
         -v /data/cache/huggingface:/github/home/.cache/huggingface
         -v /data/cache/huggingface:/root/.cache/huggingface
+        -v /data/cache/omni-scoring-assets:/opt/omni-scoring-assets:ro
     steps:
+      - &create_scoring_checkout
+        name: Create scoring script checkout directory
+        id: scoring_scripts
+        shell: bash
+        run: echo "path=$(mktemp -d .ci-scoring.XXXXXXXX)" >> "${GITHUB_OUTPUT}"
+
+      - &checkout_scoring_script
+        name: Checkout trusted scoring script
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          path: ${{ steps.scoring_scripts.outputs.path }}
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: .github/scripts/ci_scoring_assets.py
+
+      - &verify_scoring_assets
+        name: Verify local scoring checkpoints
+        id: scoring_assets
+        shell: bash
+        env:
+          SCORING_SCRIPT_DIR: ${{ steps.scoring_scripts.outputs.path }}
+        run: /opt/sglang/bin/python3 -I "${SCORING_SCRIPT_DIR}/.github/scripts/ci_scoring_assets.py" verify /opt/omni-scoring-assets
+
       - name: Checkout code
         uses: actions/checkout@v4
         with:
@@ -100,7 +125,7 @@ jobs:
           TORCHINDUCTOR_CACHE_DIR: ${{ env.OMNI_CI_HOME }}/.torchinductor
 
       - name: Post-stage cleanup
-        if: always()
+        if: always() && steps.scoring_assets.outcome == 'success'
         uses: ./.github/actions/omni-post-stage
         with:
           stage-label: Full-Duplex-Bench full duplex
@@ -131,7 +156,12 @@ jobs:
         -v /data/omni-ci:/data/omni-ci
         -v /data/cache/huggingface:/github/home/.cache/huggingface
         -v /data/cache/huggingface:/root/.cache/huggingface
+        -v /data/cache/omni-scoring-assets:/opt/omni-scoring-assets:ro
     steps:
+      - *create_scoring_checkout
+      - *checkout_scoring_script
+      - *verify_scoring_assets
+
       - name: Checkout code
         uses: actions/checkout@v4
         with:
@@ -164,7 +194,7 @@ jobs:
           TORCHINDUCTOR_CACHE_DIR: ${{ env.OMNI_CI_HOME }}/.torchinductor
 
       - name: Post-stage cleanup
-        if: always()
+        if: always() && steps.scoring_assets.outcome == 'success'
         uses: ./.github/actions/omni-post-stage
         with:
           stage-label: Full-Duplex-Bench turn based
@@ -195,7 +225,12 @@ jobs:
         -v /data/omni-ci:/data/omni-ci
         -v /data/cache/huggingface:/github/home/.cache/huggingface
         -v /data/cache/huggingface:/root/.cache/huggingface
+        -v /data/cache/omni-scoring-assets:/opt/omni-scoring-assets:ro
     steps:
+      - *create_scoring_checkout
+      - *checkout_scoring_script
+      - *verify_scoring_assets
+
       - name: Checkout code
         uses: actions/checkout@v4
         with:
@@ -228,7 +263,7 @@ jobs:
           TORCHINDUCTOR_CACHE_DIR: ${{ env.OMNI_CI_HOME }}/.torchinductor
 
       - name: Post-stage cleanup
-        if: always()
+        if: always() && steps.scoring_assets.outcome == 'success'
         uses: ./.github/actions/omni-post-stage
         with:
           stage-label: Full-Duplex-Bench cascaded
