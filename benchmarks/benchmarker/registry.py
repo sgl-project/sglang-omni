@@ -17,9 +17,18 @@ from benchmarks.dataset.stt_benchmark import (
     STT_BENCHMARK_SPLIT,
 )
 from benchmarks.tasks.asr_benchmark import ASR_TASK
+from benchmarks.tasks.transcribe_diarize import (
+    AISHELL4_REPO_ID,
+    GOOGLETIME_REPO_ID,
+    LONG_AUDIO_MAX_NEW_TOKENS,
+    MOVIES800_REPO_ID,
+    REQUEST_TIMEOUT_S,
+)
+from benchmarks.tasks.transcribe_diarize_benchmark import TRANSCRIBE_DIARIZE_TASK
 
 LIBRISPEECH_DATASET_ID = "openslr/librispeech_asr"
 LIBRISPEECH_DATASET_REVISION = "71cacbfb7e2354c4226d01e70d77d5fca3d04ba1"
+TRANSCRIBE_DIARIZE_SPLIT = "validation"
 
 
 def stt_benchmark(
@@ -116,6 +125,32 @@ BENCHMARKS: dict[str, Benchmark] = {
                 ),
             )
             for name, config in ASR_LONGFORM_DATASETS.items()
+        ),
+        # note (wilsonzheng0327): the MOSS-Transcribe-Diarize sets are private and unpinned; a full load is still checked against its row count.
+        *(
+            Benchmark(
+                id=f"asr/{name}",
+                family="asr",
+                task=TRANSCRIBE_DIARIZE_TASK,
+                dataset=DatasetSpec(
+                    loader="transcribe_diarize",
+                    source=source,
+                    revision=None,
+                    split=TRANSCRIBE_DIARIZE_SPLIT,
+                    expected_sample_count=expected_sample_count,
+                    fingerprint_namespace=f"transcribe-diarize-{name}",
+                ),
+                concurrency=(16,),
+                repeats=1,
+                max_tokens=max_tokens,
+                timeout_s=REQUEST_TIMEOUT_S,
+                sizes_server_to_load=True,
+            )
+            for name, source, expected_sample_count, max_tokens in (
+                ("movies800times", MOVIES800_REPO_ID, 800, None),
+                ("aishell4-long", AISHELL4_REPO_ID, 20, LONG_AUDIO_MAX_NEW_TOKENS),
+                ("googletime", GOOGLETIME_REPO_ID, 25, LONG_AUDIO_MAX_NEW_TOKENS),
+            )
         ),
     )
 }

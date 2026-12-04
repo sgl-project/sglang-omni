@@ -20,6 +20,7 @@ Answer card	L	TestRewriteNoCard	none
 Recording overlay and live text	L	TestSessionEscapeAndFailures	Overlay position within a display and full-screen Space behavior are checked by hand only
 Recording overlay and live text	L	TestOverlayHidesWhileInserting	none
 Recording overlay and live text	L	TestOverlayDisplayPrefersFocusedWindow	none
+Overlay colours: light by default, dark on Settings → Overlay style → Colours	L	TestOverlayColours	How the light and dark materials look over a real desktop is checked by hand only
 Shortcuts	L	TestStrictShortcuts	Real key events run only in the Mac script
 Shortcuts	L	TestTranscribeMouseButton	none
 Shortcuts	M	scripts/mac-hotkey-coexist.sh	none
@@ -121,3 +122,4 @@ Meeting detection	M	TestMacE2EMeetingDetectLive	Requires a prepared real Zoom mi
 Meeting detection	L	TestChatHoldSurvivesMute	Real Lark microphone ownership while muted and a shorter hold still require a joined call in docs/manual-test.md
 Meeting detection	L	TestMeetingsHintWithPendingCard	none
 Meeting detection	L	TestMeetingDetectOff	none
+Meeting summary types out	L	TestMeetingSummaryTypesOutOnce	The pace is checked on screenshots only

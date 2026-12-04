@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/permission"
@@ -131,9 +132,12 @@ func checkSettingsFixtureValues(t *testing.T, locale string, fixtures map[string
 		accessibilityStates[permissions.Accessibility.Allowed] = true
 	}
 	assertSettingsFixtureSet(t, locale+" accessibility states", map[bool]bool{false: true, true: true}, accessibilityStates)
-	for name, asked := range map[string]bool{"settings-permissions-state-granted": false, "settings-permissions-system-audio-asked": true} {
-		if audio := requireSettingsDialogFixture(t, locale, fixtures, name).Permissions.SystemAudio; audio != systemAudioPermission(translator, asked) {
-			t.Errorf("%s/%s: system audio %+v, want asked=%t", locale, name, audio, asked)
+	for name, found := range map[string]string{
+		"settings-permissions-state-granted": "", "settings-permissions-system-audio-granted": proto.PermGranted,
+		"settings-permissions-system-audio-denied": proto.PermDenied, "settings-permissions-system-audio-asked": systemAudioAsked,
+	} {
+		if audio := requireSettingsDialogFixture(t, locale, fixtures, name).Permissions.SystemAudio; audio != systemAudioPermission(translator, found, false) {
+			t.Errorf("%s/%s: system audio %+v, want it as found %q", locale, name, audio, found)
 		}
 	}
 

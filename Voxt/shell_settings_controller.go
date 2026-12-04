@@ -137,7 +137,7 @@ func (a *app) settingsChanged(old, new settings.Settings) {
 		}()
 	}
 	if old.Overlay != new.Overlay {
-		a.overlayRestyle() // overlay.go
+		a.overlayStyleChanged()
 	}
 	if old.Appearance.Palette != new.Appearance.Palette {
 		a.invalidatePaletteOverlays()
@@ -154,10 +154,6 @@ func (a *app) settingsChanged(old, new settings.Settings) {
 	}
 	a.historySettingsChanged(old, new) // history_settings_ops.go
 	a.syncHistoryAccess()              // history_access.go
-	// The problems' cards: the language of their text may have changed
-	// (shell_notices.go).
-	a.checkModels()
-	a.checkHelper()
 	a.loadSettingsForm()
 }
 
