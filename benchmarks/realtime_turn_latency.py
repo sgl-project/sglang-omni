@@ -166,7 +166,7 @@ def read_pcm16(path: str, silence_s: float) -> bytes:
 
 @dataclass(kw_only=True)
 class Segment:
-    """One stretch of speech that turn detection ended: when its marks arrived, its transcript, and the first response created after it."""
+    """One stretch of speech that turn detection ended: when its marks arrived, its transcript, and the response that answers it."""
 
     marks: dict[str, float]
     transcript: str = ""
@@ -176,24 +176,35 @@ class Segment:
 
 
 async def measure_turn(client: RealtimeClient, pcm: bytes, turn: int) -> dict:
-    """Play one clip into the client's microphone and, once the reply to its last speech segment has played out, report that reply; a reply to an earlier segment answered a pause inside the utterance and is only counted."""
+    """Play one clip into the client's microphone and report the reply to its last speech segment once no response is running and every reply has played out; a reply to an earlier segment answered a pause inside the utterance and is only counted."""
     segments: list[Segment] = []
-    # Note (wenyao): a response created before the clip's first segment ended, or after a segment already has its reply, answers this spare segment and is dropped.
+    # Note (wenyao): a response that no segment is waiting for, one the previous turn left open or the cascade's second prompt for one utterance, answers a spare segment and is dropped.
     answered = Segment(marks={})
     is_user_speaking = False
+    heard_until = 0.0
+    last_turn_event = time.perf_counter()
     client.unsent_pcm = pcm
     # Note (wenyao): the server acknowledges every packet (SessionRuntime.append) and the microphone never stops, so an event arrives every PACKET_MS and this loop sees the clip end and the reply play out.
     while not (
         not client.unsent_pcm
         and not is_user_speaking
         and segments
-        and {"transcript", "played_out"} <= segments[-1].marks.keys()
-        and time.perf_counter()
-        >= segments[-1].marks["played_out"] + PLAYOUT_GAP_MS / 1000
+        and {"transcript", "done"} <= segments[-1].marks.keys()
+        and "done" in answered.marks
+        and time.perf_counter() >= heard_until + PLAYOUT_GAP_MS / 1000
     ):
         event = await client.recv()
         now = time.perf_counter()
         kind = event["type"]
+        # Note (wenyao): acknowledgements and avatar frames arrive for as long as the microphone runs, so recv's timeout cannot catch a server that stopped answering the clip.
+        if client.unsent_pcm or kind not in (*IGNORED_EVENTS, "sglang.output_chunk"):
+            last_turn_event = now
+        elif now - max(last_turn_event, heard_until) > RECV_TIMEOUT_S:
+            raise TimeoutError(
+                f"turn {turn}: no turn event for {RECV_TIMEOUT_S} s after its clip"
+            )
+        else:
+            pass
         if kind in IGNORED_EVENTS:
             continue
         elif kind == "input_audio_buffer.speech_started":
@@ -209,10 +220,11 @@ async def measure_turn(client: RealtimeClient, pcm: bytes, turn: int) -> dict:
                 )
             )
         elif kind == "response.created":
-            if segments and segments[-1].response_id is None:
-                answered = segments[-1]
-            else:
-                answered = Segment(marks={})
+            # Note (wenyao): the server transcribes and answers segments in the order they ended (UtteranceRecognizer, Dialog.respond_to_waiting), also when a slow transcript arrives after the next segment ended.
+            answered = next(
+                (segment for segment in segments if segment.response_id is None),
+                Segment(marks={}),
+            )
             answered.response_id = event["response"]["id"]
             answered.marks["response_created"] = now
         elif kind == "response.output_text.delta":
@@ -232,14 +244,18 @@ async def measure_turn(client: RealtimeClient, pcm: bytes, turn: int) -> dict:
             else:
                 pass
         elif kind == "conversation.item.input_audio_transcription.completed":
-            segments[-1].transcript = event["transcript"]
-            segments[-1].marks["transcript"] = now
+            transcribed = next(
+                segment for segment in segments if "transcript" not in segment.marks
+            )
+            transcribed.transcript = event["transcript"]
+            transcribed.marks["transcript"] = now
         elif kind == "response.done":
             answered.marks["done"] = now
             # Note (wenyao): a listener hears a reply at real time from its first audio, however early the server finished sending it.
-            answered.marks["played_out"] = (
+            heard_until = max(
+                heard_until,
                 answered.marks.get("first_audio", now)
-                + answered.audio_bytes / OUTPUT_BYTES_PER_SECOND
+                + answered.audio_bytes / OUTPUT_BYTES_PER_SECOND,
             )
             answered.text = next(
                 (

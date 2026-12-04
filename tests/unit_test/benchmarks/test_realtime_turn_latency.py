@@ -15,6 +15,7 @@ import pytest
 from benchmarks.realtime_turn_latency import (
     INPUT_SAMPLE_RATE,
     PACKET_MS,
+    RECV_TIMEOUT_S,
     RealtimeClient,
     measure_turn,
     run,
@@ -258,10 +259,46 @@ def test_clip_split_at_a_pause_reports_the_reply_to_its_last_segment(
     }
 
 
+def test_a_slow_transcript_and_its_reply_stay_with_their_own_segment(
+    monkeypatch,
+) -> None:
+    """A transcript and a reply that arrived after the next segment's speech_stopped were credited to that segment, so the row timed the first segment's reply from the second segment's end."""
+    client = ScriptedClient(
+        [
+            (2.805, speech_stopped(2_000)),
+            (3.300, SPEECH_RESUMED),
+            (5.900, CLIP_SENT),
+            (6.000, speech_stopped(5_000)),
+            (6.100, transcribed("Book a flight to Shanghai.")),
+            (6.110, reply_created("resp_0")),
+            (6.300, audio_delta(400)),
+            (6.700, reply_done("Which airline?")),
+            (6.710, transcribed("No, to Hangzhou.")),
+            (6.720, reply_created("resp_1")),
+            (6.900, audio_delta(300)),
+            (7.600, reply_done("Hangzhou it is.")),
+        ]
+    )
+    monkeypatch.setattr("time.perf_counter", lambda: client.now)
+
+    result = asyncio.run(measure_turn(client, CLIP, turn=0))
+
+    expected = {
+        "speech_end_to_response_created_ms": 1720,
+        "speech_end_to_first_audio_ms": 1900,
+        "speech_end_to_transcript_ms": 1710,
+        "speech_end_to_done_ms": 2600,
+        "audio_s": 0.3,
+        "transcript": "Book a flight to Shanghai. No, to Hangzhou.",
+        "text": "Hangzhou it is.",
+    }
+    assert {key: result[key] for key in expected} == expected
+
+
 def test_responses_that_answer_no_segment_of_the_clip_are_not_timed(
     monkeypatch,
 ) -> None:
-    """A response the previous turn left running, and a second response to one segment such as the cascade's prompt repeated after a refused speech call, were timed as the turn's reply."""
+    """A response the previous turn left running, and a second response to one segment such as the cascade's prompt repeated after a failed speech call, were timed as the turn's reply, and the next clip cut the second response off."""
     client = ScriptedClient(
         [
             (0.500, reply_created("resp_previous_turn")),
@@ -273,6 +310,9 @@ def test_responses_that_answer_no_segment_of_the_clip_are_not_timed(
             (2.950, reply_created("resp_follow_up")),
             (2.960, audio_delta(300)),
             (3.300, CLIP_SENT),
+            (3.400, reply_done("Sorry?")),
+            (3.500, frame(None)),
+            (3.600, frame(None)),
         ]
     )
     monkeypatch.setattr("time.perf_counter", lambda: client.now)
@@ -286,6 +326,25 @@ def test_responses_that_answer_no_segment_of_the_clip_are_not_timed(
         "audio_s": 0.0,
     }
     assert {key: result[key] for key in expected} == expected
+    assert client.now == 3.600
+
+
+def test_turn_fails_when_the_server_never_hears_its_clip(monkeypatch) -> None:
+    """The server acknowledges every packet of an open microphone, so a clip that turn detection did not hear kept the run waiting for ever. The wait is counted from the clip's end, since a clip can be longer than the timeout."""
+    clip_s = RECV_TIMEOUT_S + 20
+    client = ScriptedClient(
+        [
+            (clip_s - 0.100, frame(None)),
+            (clip_s, CLIP_SENT),
+            (clip_s + RECV_TIMEOUT_S - 1, frame(None)),
+            (clip_s + RECV_TIMEOUT_S + 1, CLIP_SENT),
+        ]
+    )
+    monkeypatch.setattr("time.perf_counter", lambda: client.now)
+
+    with pytest.raises(TimeoutError):
+        asyncio.run(measure_turn(client, CLIP, turn=0))
+    assert not client.events
 
 
 def test_next_clip_waits_for_the_reply_to_play_out_on_an_unbroken_stream(
