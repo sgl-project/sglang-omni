@@ -161,6 +161,15 @@ DRAFT_REGISTRY: tuple[PinnedDraft, ...] = (
     PinnedDraft(
         model_path="Qwen/Qwen3-Omni-30B-A3B-Instruct",
         stage="thinker",
+        algorithm="DFLASH",
+        draft_model_path="wilsonzheng0327/Qwen3-Omni-30B-A3B-Instruct-thinker-dflash",
+        draft_model_revision="50fb6430c038def7429123838971978ce05aa544",
+        engine_settings={"speculative_num_draft_tokens": 8},
+        license="apache-2.0",
+    ),
+    PinnedDraft(
+        model_path="Qwen/Qwen3-Omni-30B-A3B-Instruct",
+        stage="thinker",
         algorithm="EAGLE3",
         draft_model_path="yuekai/qwen3_omni_30b_a3b_instruct_eagle3_audio",
         draft_model_revision="4c197a033a9ffec3f4fe693edc4e5e65a9d7fe89",
