@@ -6,8 +6,66 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
+
+// note (luojiaxuan): previewRecorder keeps the answer card's WebView requests.
+type previewRecorder struct {
+	*meetingDemoHost
+	requests []sessionOverlayPreviewRequest
+}
+
+func (r *previewRecorder) overlayTranscriptResult(_ *uiContext, request sessionOverlayPreviewRequest) bool {
+	r.requests = append(r.requests, request)
+	return false
+}
+
+// note (luojiaxuan): TestOverlayPreviewFollowsFace: the formatted answer's WebView page takes
+// the face's colour scheme, and on the light face an answer bubble's page is
+// the bubble's white.
+func TestOverlayPreviewFollowsFace(t *testing.T) {
+	for _, dark := range []bool{false, true} {
+		for _, fixture := range []string{"en/card-rewrite", "en/session-markdown-conversation"} {
+			host, err := loadMeetingDemoHost("testdata/meeting")
+			if err != nil {
+				t.Fatal(err)
+			}
+			selectMeetingDemoFixture(t, host, fixture)
+			if fixture == "en/card-rewrite" {
+				host.sessionState.Card.Blocks[0].Text = "$x^2$"
+			}
+			host.sessionSeed.Overlay.Dark = dark
+			recorder := &previewRecorder{meetingDemoHost: host}
+			placement := host.sessionDemoPlacement()
+			width := max(placement.width, layout.CardFillW(ovTestArea, 96)+2*layout.Pad)
+			frames(ui.NewTester(func(context *ui.Context) {
+				sessionOverlayView(context, &host.sessionState, host.sessionLayout, recorder, host.sessionLocal(),
+					sessionOverlayAnimation{}, host.applySessionOverlayMeasurements, nil)
+			}, width, placement.height))
+			if len(recorder.requests) == 0 {
+				t.Fatalf("%s dark=%v: no preview request", fixture, dark)
+			}
+			opaque := tok(overlayTheme(host.sessionLayout.Palette, dark)).OverlayOpaque
+			bubbles := 0
+			for _, request := range recorder.requests {
+				if input := request.previewInput(); input.dark != dark {
+					t.Fatalf("%s dark=%v: preview %q asks for dark=%v", fixture, dark, request.key, input.dark)
+				}
+				if request.blockIndex < 0 {
+					continue
+				}
+				bubbles++
+				if want := map[bool]ui.Color{false: ui.RGB(255, 255, 255), true: opaque}[dark]; request.background != want {
+					t.Fatalf("%s dark=%v: bubble page %v, want %v", fixture, dark, request.background, want)
+				}
+			}
+			if fixture == "en/session-markdown-conversation" && bubbles == 0 {
+				t.Fatalf("dark=%v: the conversation's answers asked for no page", dark)
+			}
+		}
+	}
+}
 
 // note (luojiaxuan): TestOverlayColours: the overlays are light by default, a white face with
 // Voxt's blue marks over a light material, and Settings → Overlay style →

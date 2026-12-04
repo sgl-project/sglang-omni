@@ -137,7 +137,7 @@ func (a *app) settingsChanged(old, new settings.Settings) {
 		}()
 	}
 	if old.Overlay != new.Overlay {
-		a.overlayRestyle() // overlay.go
+		a.overlayStyleChanged()
 	}
 	if old.Appearance.Palette != new.Appearance.Palette {
 		a.invalidatePaletteOverlays()

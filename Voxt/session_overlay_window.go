@@ -497,6 +497,11 @@ func (a *app) overlayRestyle() {
 		a.boxSync()
 	}
 	if !a.ov.shown {
+		// note (luojiaxuan): The pill window can show without the card's: while the Rewrite box
+		// holds the card (overlaySync's).
+		if a.pill.shown {
+			a.pillOverlaySync(a.ov.mode)
+		}
 		return
 	}
 	a.overlayDragged()
@@ -517,6 +522,21 @@ func (a *app) overlayRestyle() {
 	}
 	a.syncOverlayMaterial()
 	a.ov.win.Invalidate()
+}
+
+// note (luojiaxuan): overlayStyleChanged applies new overlay settings to every open overlay
+// window: the card, the Rewrite box and the pill (overlayRestyle), and the
+// meeting overlay and the meeting-detected card, whose blur takes the face's
+// radius and Colours when they sync. The meeting windows stay out of
+// overlayRestyle, which runs on every measured size.
+func (a *app) overlayStyleChanged() {
+	a.overlayRestyle()
+	if a.meetOvShown {
+		a.syncMeetingOverlay()
+	}
+	if a.ask.shown {
+		a.syncMeetingAsk()
+	}
 }
 
 // invalidatePaletteOverlays redraws the overlay windows in a new palette.

@@ -32,8 +32,18 @@ type sessionOverlayPreviewRequest struct {
 	textColor, link uiColor
 	background      uiColor
 	blockIndex      int
-	streaming       bool
+	streaming, dark bool // note (luojiaxuan): dark is the face's (settings.Overlay.Dark)
 	bodyHeight      float32
+}
+
+// note (luojiaxuan): previewInput is the WebView page a request asks for, in the face's
+// colour scheme.
+func (request sessionOverlayPreviewRequest) previewInput() transcriptPreviewInput {
+	return transcriptPreviewInput{
+		key: request.key, source: request.text.text, size: request.text.size,
+		text: request.textColor, link: request.link, background: request.background,
+		dark: request.dark, streaming: request.streaming,
+	}
 }
 
 func sessionCardPreviewKey(sessionID string, card *sessionCardViewState, blockIndex int) string {
@@ -53,7 +63,7 @@ func newSessionOverlayPreviewRequest(context *ui.Context, sessionID string, card
 	return sessionOverlayPreviewRequest{
 		key: sessionCardPreviewKey(sessionID, card, blockIndex), text: text,
 		textColor: textColor, link: context.Theme().Accent, background: background,
-		blockIndex: blockIndex, streaming: block.Live, bodyHeight: bodyHeight,
+		blockIndex: blockIndex, streaming: block.Live, dark: context.Theme().Dark, bodyHeight: bodyHeight,
 	}
 }
 

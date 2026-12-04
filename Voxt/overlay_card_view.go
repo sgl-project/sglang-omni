@@ -449,6 +449,10 @@ func cardBubbleView(context *ui.Context, sessionID string, card *sessionCardView
 			}
 			textColor := ovInk(context, textAlpha)
 			request := newSessionOverlayPreviewRequest(context, sessionID, card, block, index, textColor, 0, width)
+			if light && !block.User {
+				// note (luojiaxuan): The page is the white answer card's, not the face's.
+				request.background = background
+			}
 			switch {
 			case !block.User && actions.overlayTranscriptResult(context.Key("preview"), request):
 			case block.Markdown:
