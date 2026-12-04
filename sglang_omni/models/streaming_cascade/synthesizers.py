@@ -27,8 +27,10 @@ from sglang_omni.models.streaming_cascade.base import (
     audio_chunk,
     bearer_headers,
     blank_screen_blocks,
+    cascade_trace_enabled,
     cjk_opening_segmenter,
     control_chunk,
+    emit_reply_trace,
     iterate,
     probe_models,
     probe_openai_service,
@@ -50,6 +52,7 @@ from sglang_omni.proto.streams import (
     TEXT_DELTA,
     TOOL_CALL,
     TURN_DONE,
+    ReplyTraceStage,
     chunk_language,
     chunk_style,
     control_type,
@@ -372,6 +375,33 @@ class TurnSpeaker(Replier):
         await replying(inputs, handle, self.replies)
 
 
+@dataclass(frozen=True, slots=True)
+class SpeechSpanTrace:
+    emit: ChunkEmitter
+    turn: int
+    span_text_end: int
+
+    def mark(
+        self,
+        stage: ReplyTraceStage,
+        audio_ms: float | None = None,
+        *,
+        audible_start_ms: float | None = None,
+        audible_end_ms: float | None = None,
+        leading_quiet_ms: float | None = None,
+    ) -> None:
+        emit_reply_trace(
+            self.emit,
+            self.turn,
+            stage,
+            span_text_end=self.span_text_end,
+            audio_ms=audio_ms,
+            audible_start_ms=audible_start_ms,
+            audible_end_ms=audible_end_ms,
+            leading_quiet_ms=leading_quiet_ms,
+        )
+
+
 @dataclass(slots=True)
 class _SpeechSpan:
     text_end: int
@@ -382,6 +412,7 @@ class _SpeechSpan:
     source_indices: list[int]
     buffered: tuple[np.ndarray, ...] = ()
     boundaries: tuple[AlignmentBoundary, ...] = ()
+    trace: SpeechSpanTrace | None = None
 
     async def samples(self) -> AsyncGenerator[np.ndarray, None]:
         for samples in self.buffered:
@@ -389,6 +420,31 @@ class _SpeechSpan:
         if self.audio is not None:
             async for samples in self.audio:
                 yield samples
+
+    def mark_emitted(self, audio_start_samples: int, sample_rate_hz: int) -> None:
+        if self.trace is None:
+            return
+        else:
+            pass
+        first_word_start_samples = (
+            self.boundaries[0].audio_start_samples if self.boundaries else None
+        )
+        samples_to_ms = 1000 / sample_rate_hz
+        self.trace.mark(
+            "tts.emit",
+            audio_start_samples * samples_to_ms,
+            audible_start_ms=(
+                (audio_start_samples + first_word_start_samples) * samples_to_ms
+                if first_word_start_samples is not None
+                else None
+            ),
+            audible_end_ms=(
+                (audio_start_samples + self.boundaries[-1].audio_end_samples)
+                * samples_to_ms
+                if self.boundaries
+                else None
+            ),
+        )
 
 
 @dataclass
@@ -411,6 +467,7 @@ class OpenAISpeechSynthesizer(TurnSpeaker):
     def __init__(self, config: OpenAISpeechSynthesizerConfig) -> None:
         super().__init__()
         self.config = config
+        self.trace_enabled = cascade_trace_enabled()
         self.client = httpx.AsyncClient(
             timeout=config.timeout_s, headers=bearer_headers(config.api_key_env)
         )
@@ -484,7 +541,12 @@ class OpenAISpeechSynthesizer(TurnSpeaker):
             yield chunk
 
     async def speak(
-        self, sentence: str, language: str | None, style: str | None
+        self,
+        sentence: str,
+        language: str | None,
+        style: str | None,
+        *,
+        trace: SpeechSpanTrace | None = None,
     ) -> AsyncGenerator[np.ndarray, None]:
         body: dict[str, object] = {
             "model": self.config.model,
@@ -517,6 +579,10 @@ class OpenAISpeechSynthesizer(TurnSpeaker):
             ]
         else:
             pass
+        if trace is not None:
+            trace.mark("tts.request")
+        else:
+            pass
         async with self.client.stream(
             "POST", f"{self.config.base_url.rstrip('/')}/audio/speech", json=body
         ) as response:
@@ -536,6 +602,8 @@ class OpenAISpeechSynthesizer(TurnSpeaker):
             carry = b""
             held_preroll = np.zeros(0, dtype="<f4")
             is_playing = not self.config.drop_quiet_start
+            raw_samples = 0
+            raw_onset_sample: int | None = None
             async for data in response.aiter_bytes():
                 data = carry + data
                 usable = len(data) - len(data) % 2
@@ -543,6 +611,24 @@ class OpenAISpeechSynthesizer(TurnSpeaker):
                 samples = (
                     np.frombuffer(data[:usable], dtype="<i2").astype("<f4") / 32768
                 )
+                if trace is not None and usable:
+                    if raw_samples == 0:
+                        trace.mark("tts.first_pcm")
+                    else:
+                        pass
+                    if raw_onset_sample is None:
+                        raw_loud_indices = np.flatnonzero(
+                            np.abs(samples) > SPEECH_ONSET_AMPLITUDE
+                        )
+                        if raw_loud_indices.size:
+                            raw_onset_sample = raw_samples + int(raw_loud_indices[0])
+                        else:
+                            pass
+                    else:
+                        pass
+                    raw_samples += samples.size
+                else:
+                    pass
                 if not usable:
                     pass
                 elif is_playing:
@@ -557,9 +643,24 @@ class OpenAISpeechSynthesizer(TurnSpeaker):
                         yield audio[max(0, int(loud_indices[0]) - preroll_samples) :]
                     else:
                         held_preroll = audio[-preroll_samples:]
+            if trace is not None:
+                trace.mark(
+                    "tts.done",
+                    raw_samples * 1000 / self.sample_rate_hz,
+                    leading_quiet_ms=(
+                        raw_onset_sample * 1000 / self.sample_rate_hz
+                        if raw_onset_sample is not None
+                        else None
+                    ),
+                )
+            else:
+                pass
 
     async def _speech_spans(
-        self, deltas: AsyncIterator[TimedChunk]
+        self,
+        deltas: AsyncIterator[TimedChunk],
+        turn: int,
+        trace_emit: ChunkEmitter | None,
     ) -> AsyncGenerator[_SpeechSpan, None]:
         reply_text = ""
         delta_styles: list[tuple[int, str | None]] = []
@@ -601,11 +702,14 @@ class OpenAISpeechSynthesizer(TurnSpeaker):
             else:
                 ends_heard_sentence = ends_sentence
             # Qwen3-TTS answers 500 to a sentence with no word in it.
-            audio = (
-                self.speak(sentence, language, style)
-                if re.search(r"\w", sentence)
-                else None
-            )
+            trace: SpeechSpanTrace | None = None
+            if not re.search(r"\w", sentence):
+                audio = None
+            elif trace_emit is None:
+                audio = self.speak(sentence, language, style)
+            else:
+                trace = SpeechSpanTrace(trace_emit, turn, len(reply_text))
+                audio = self.speak(sentence, language, style, trace=trace)
             yield _SpeechSpan(
                 len(reply_text),
                 language,
@@ -613,6 +717,7 @@ class OpenAISpeechSynthesizer(TurnSpeaker):
                 audio,
                 sentence,
                 [text_start + index for index in source_indices],
+                trace=trace,
             )
 
     async def speak_reply(
@@ -625,7 +730,8 @@ class OpenAISpeechSynthesizer(TurnSpeaker):
         follows_sentence_end = True
         prefetch: _SpeechPrefetch | None = None
         preparing: _SpeechPrefetch | None = None
-        async with aclosing(self._speech_spans(deltas)) as spans:
+        trace_emit = emit if self.trace_enabled else None
+        async with aclosing(self._speech_spans(deltas, turn, trace_emit)) as spans:
 
             async def prepare_next(started: asyncio.Event) -> _SpeechSpan | None:
                 try:
@@ -684,6 +790,16 @@ class OpenAISpeechSynthesizer(TurnSpeaker):
                         )
                         async with aclosing(span.samples()) as chunks:
                             async for samples in chunks:
+                                if (
+                                    span.trace is not None
+                                    and reply_samples == span_start_samples
+                                ):
+                                    span.mark_emitted(
+                                        reply_samples + preceding_pause_samples,
+                                        self.sample_rate_hz,
+                                    )
+                                else:
+                                    pass
                                 if preceding_pause_samples:
                                     emit(
                                         audio_chunk(
@@ -752,6 +868,10 @@ class OpenAISpeechSynthesizer(TurnSpeaker):
                     if samples is None:
                         span.audio = None
                         if count:
+                            if span.trace is not None:
+                                span.trace.mark("align.start")
+                            else:
+                                pass
                             span.boundaries = tuple(
                                 await request_alignment(
                                     self.alignment_client,
@@ -761,6 +881,10 @@ class OpenAISpeechSynthesizer(TurnSpeaker):
                                     span.language,
                                 )
                             )
+                            if span.trace is not None:
+                                span.trace.mark("align.done")
+                            else:
+                                pass
                         break
                     buffered.append(samples)
                     count += len(samples)

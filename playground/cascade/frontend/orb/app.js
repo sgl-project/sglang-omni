@@ -4,6 +4,7 @@ import { ReplyMediaGate } from "./reply_media_gate.js";
 import { JPEG_FRAME, VideoFrameView, jpegFrameRenderer } from "./video_frame.js";
 import { Orb } from "./orb.js";
 import { Settings } from "./settings.js";
+import { CascadeTimeline } from "./timeline.js";
 
 const JITTER_MS = 300;
 function pushPlaybackAudio({ samples, responseId }) {
@@ -26,8 +27,10 @@ const INTERRUPT_WINDOW_MS = 1500;
 const MODEL_HOLD_MS = 700;
 const MIC_HOLD_MS = 400;
 
-const ids = ["brandName", "statusPill", "statusText", "transcriptBtn", "traceBtn", "themeBtn", "warning", "orb", "orbCanvas", "statusLine", "caption", "screen", "note", "startBtn", "dock", "muteBtn", "micOn", "micOff", "interruptBtn", "endBtn", "hint", "sheet", "sheetClose", "transcript", "settingsBtn", "settingsPanel", "settingsClose", "settingsForm", "settingsLocked", "presetRow", "setPreset", "setPrompt", "voiceRow", "setVoice", "voicePreview", "voiceInfo", "voiceFile", "voiceNameRow", "setVoiceName", "outputRow", "setOutput", "setMic", "turnRow", "setTurnType", "silenceRow", "setSilence", "eagernessRow", "setEagerness", "advanced", "greedyRow", "setGreedy", "samplingFields", "sliceRow", "setSlices", "settingsReset", "avatarView"];
+const ids = ["brandName", "statusPill", "statusText", "transcriptBtn", "traceBtn", "themeBtn", "warning", "orb", "orbCanvas", "statusLine", "caption", "screen", "note", "startBtn", "dock", "muteBtn", "micOn", "micOff", "interruptBtn", "endBtn", "hint", "sheet", "sheetClose", "transcript", "settingsBtn", "settingsPanel", "settingsClose", "settingsForm", "settingsLocked", "presetRow", "setPreset", "setPrompt", "voiceRow", "setVoice", "voicePreview", "voiceInfo", "voiceFile", "voiceNameRow", "setVoiceName", "outputRow", "setOutput", "setMic", "turnRow", "setTurnType", "silenceRow", "setSilence", "eagernessRow", "setEagerness", "advanced", "greedyRow", "setGreedy", "samplingFields", "sliceRow", "setSlices", "settingsReset", "avatarView", "timelineBtn", "timelinePanel", "timelineClose", "timelineRecord", "timelineReply", "timelineExport", "timelineStatus", "timelineSpans", "timelineSpanRows", "timelineEvents", "timelineEventRows"];
 const ui = Object.fromEntries(ids.map((id) => [id, document.getElementById(id)]));
+let timelineDirty = false;
+const timeline = new CascadeTimeline(() => performance.now(), () => { timelineDirty = true; });
 
 function wsUrl() {
   const base = window.DEMO_WS_URL || "";
@@ -203,6 +206,7 @@ function render(now) {
 }
 
 function tick() {
+  if (timelineDirty && ui.timelinePanel.dataset.open === "true") renderTimeline();
   ui.interruptBtn.disabled = mutedResponse || !isOpen() || performance.now() - lastModelLoudAt > INTERRUPT_WINDOW_MS;
   let label;
   let pill;
@@ -327,6 +331,118 @@ function renderHeard() {
 function setSheet(open) {
   ui.sheet.dataset.open = String(open);
   ui.transcriptBtn.setAttribute("aria-expanded", String(open));
+  if (open) setTimelinePanel(false);
+}
+
+function setTimelinePanel(open) {
+  ui.timelinePanel.dataset.open = String(open);
+  ui.timelineBtn.setAttribute("aria-expanded", String(open));
+  if (open) {
+    setSheet(false);
+    setPanel(false);
+    renderTimeline();
+  }
+}
+
+const TIMELINE_LABELS = {
+  "input.speech_stopped": "User speech ended",
+  "response.created": "Reply created",
+  "response.done": "Reply finished",
+  "response.cancel_requested": "Cancel requested",
+  "llm.request": "LLM request",
+  "llm.start": "LLM request",
+  "llm.first_delta": "LLM first delta",
+  "llm.done": "LLM stream ended",
+  "tts.request": "TTS request",
+  "tts.first_pcm": "TTS first PCM",
+  "tts.done": "TTS finished",
+  "tts.quiet_trimmed": "TTS leading quiet trimmed",
+  "tts.leading_quiet": "TTS leading quiet",
+  "tts.trailing_quiet": "TTS trailing quiet",
+  "align.start": "Qwen aligner started",
+  "align.done": "Qwen aligner finished",
+  "tts.emit": "Span released to playback",
+  "pcm.first_received": "First PCM received",
+  "pcm.span_received": "Span PCM received",
+  "playback.start": "Playback started",
+  "playback.stall": "Playback stalled",
+  "playback.resume": "Playback resumed",
+  "playback.buffer_empty": "Playback buffer empty",
+  "playback.drained": "Playback drained",
+  "playback.stop": "Playback stopped",
+};
+
+function timelineRow(cells) {
+  const row = document.createElement("tr");
+  for (const cell of cells) {
+    const column = document.createElement("td");
+    column.textContent = cell;
+    row.append(column);
+  }
+  return row;
+}
+
+function formatMilliseconds(milliseconds) {
+  return Number.isFinite(milliseconds) ? Math.round(milliseconds).toLocaleString() : "—";
+}
+
+function renderTimeline() {
+  timelineDirty = false;
+  const { events, responses, dropped_events: droppedEvents } = timeline.snapshot();
+  const selected = ui.timelineReply.value ?? "";
+  const responseIds = responses.map((reply) => reply.response_id);
+  const replyOptions = ui.timelineReply.options;
+  if (replyOptions.length !== responses.length + 1 || responseIds.some((id, index) => replyOptions[index + 1].value !== id)) {
+    const latest = document.createElement("option");
+    latest.textContent = "Latest reply";
+    latest.value = "";
+    ui.timelineReply.replaceChildren(latest, ...responseIds.map((responseId, index) => {
+      const option = document.createElement("option");
+      option.value = responseId;
+      option.textContent = `Reply ${index + 1}`;
+      return option;
+    }));
+    ui.timelineReply.value = responseIds.includes(selected) ? selected : "";
+  }
+  const response = responses.find((reply) => reply.response_id === ui.timelineReply.value) ?? responses.at(-1);
+  const replyEvents = events.filter((event) => event.response_id === (response?.response_id ?? null));
+  const sentences = response?.sentences ?? [];
+  const serverTimes = replyEvents.map((event) => event.server_ms).filter(Number.isFinite);
+  const firstServerMs = Math.min(...serverTimes);
+  const firstClientMs = replyEvents[0]?.elapsed_ms ?? 0;
+  const spanNumber = new Map(sentences.map((span, index) => [span.span_text_end, String(index + 1)]));
+
+  ui.timelineReply.disabled = !responses.length;
+  ui.timelineExport.disabled = !events.length;
+  ui.timelineSpans.hidden = !sentences.length;
+  ui.timelineEvents.hidden = !replyEvents.length;
+  const status = [];
+  if (!events.length) status.push(timeline.enabled ? "Waiting for the next turn." : "Enable recording before the next turn.");
+  if (response && !serverTimes.length) status.push("Waiting for server timings. They require server-side tracing.");
+  const stalls = response?.playback_stalls ?? [];
+  if (stalls.length) {
+    const longestMs = Math.max(...stalls.map((stall) => stall.duration_ms));
+    status.push(`Playback stalled ${stalls.length} ${stalls.length === 1 ? "time" : "times"}. Longest stall ${formatMilliseconds(longestMs)} ms.`);
+  }
+  if (replyEvents.length) status.push("Client and server times use separate clocks. Audio ms is the position in the reply for playback and span release. TTS finish and quiet events report durations.");
+  if (droppedEvents) status.push(`Recording limit reached. ${droppedEvents} events omitted.`);
+  ui.timelineStatus.textContent = status.join(" ");
+  ui.timelineSpanRows.replaceChildren(...sentences.map((span, index) => timelineRow([
+    String(index + 1), ...[
+      span.tts_first_pcm_ms, span.tts_duration_ms, span.align_duration_ms, span.emit_interval_ms,
+      span.pcm_arrival_interval_ms, span.between_aligned_words_ms,
+    ].map(formatMilliseconds), `${formatMilliseconds(span.leading_quiet_ms)} / ${formatMilliseconds(span.trailing_quiet_ms)}`,
+  ])));
+  ui.timelineEventRows.replaceChildren(...replyEvents.map((event) => {
+    const label = TIMELINE_LABELS[event.stage] ?? event.stage;
+    const row = timelineRow([
+      formatMilliseconds(event.elapsed_ms - firstClientMs), formatMilliseconds(event.server_ms - firstServerMs),
+      event.status ? `${label} (${event.status})` : label, spanNumber.get(event.span_text_end) ?? "—",
+      formatMilliseconds(event.audio_ms), formatMilliseconds(event.gap_ms),
+    ]);
+    if (event.stage === "playback.stall" || Number.isFinite(event.gap_ms)) row.dataset.stall = "";
+    return row;
+  }));
 }
 
 async function ensurePlayback(rate) {
@@ -347,7 +463,10 @@ async function ensurePlayback(rate) {
   const hasOutputClock = typeof context.getOutputTimestamp === "function";
   playbackNode.port.onmessage = ({ data }) => {
     if (!session || playbackContext !== context) return;
-    if (data.type === "playback-clock" && hasOutputClock) playbackTransitions.push(data);
+    if (data.type === "playback-clock") {
+      timeline.playback(data, context.sampleRate);
+      if (hasOutputClock) playbackTransitions.push(data);
+    }
     if (data.type === "played" && (!hasOutputClock || data.cut)) {
       session.played(data.responseId, data.samples * 1000 / context.sampleRate, data.cut);
     }
@@ -428,7 +547,8 @@ function sessionListeners() {
       // One tap starts everything: the microphone follows the grant.
       startMic().catch((error) => warn(`Microphone: ${error.message}`, true));
     },
-    audio: ({ bytes, responseId }) => {
+    audio: ({ bytes, responseId, receivedMs }) => {
+      if (receivedMs !== undefined) timeline.audio(responseId, (bytes.byteLength / 2) * 1000 / session.outputRate, receivedMs);
       if (!playbackNode) return;
       awaitingAudio = false;
       const samples = pcm16ToFloat(bytes, session.outputRate, playbackContext.sampleRate);
@@ -508,9 +628,12 @@ async function connect() {
       setButtons();
     });
     activeSocket.addEventListener("message", (message) => {
+      const receivedMs = timeline.enabled ? performance.now() : undefined;
       eventChain = eventChain.then(async () => {
         if (socket !== activeSocket) return;
-        activeSession.handle(JSON.parse(message.data));
+        const event = JSON.parse(message.data);
+        if (receivedMs !== undefined) timeline.receive(event, receivedMs);
+        activeSession.handle(event, receivedMs);
       }).catch((error) => warn(`Server event: ${error.message}`));
     });
     activeSocket.addEventListener("error", () => {
@@ -617,6 +740,7 @@ async function closeNow() {
 function interrupt() {
   mutedResponse = true;
   mutedQuietMs = 0;
+  if (timeline.enabled && session?.lastReplyId) timeline.mark("response.cancel_requested", session.lastReplyId);
   if (session) session.cancelReply();
   if (playbackNode) playbackNode.port.postMessage({ type: "clear" });
   mediaGate.clear();
@@ -645,7 +769,10 @@ ui.themeBtn.addEventListener("click", () => {
 function setPanel(open) {
   ui.settingsPanel.dataset.open = String(open);
   ui.settingsBtn.setAttribute("aria-expanded", String(open));
-  if (open) setSheet(false);
+  if (open) {
+    setSheet(false);
+    setTimelinePanel(false);
+  }
 }
 ui.settingsBtn.addEventListener("click", () => setPanel(ui.settingsPanel.dataset.open !== "true"));
 ui.settingsClose.addEventListener("click", () => setPanel(false));
@@ -653,6 +780,7 @@ document.addEventListener("keydown", (event) => {
   if (event.key === "Escape") {
     setSheet(false);
     setPanel(false);
+    setTimelinePanel(false);
   }
 });
 document.addEventListener("visibilitychange", () => {
@@ -676,12 +804,27 @@ tick();
 requestAnimationFrame(render);
 settings.init().catch((error) => warn(`Settings: ${error.message}`));
 
-ui.traceBtn.addEventListener("click", () => {
-  if (!lastSession) return;
-  const blob = new Blob([lastSession.exportTrace()], { type: "application/json" });
+function downloadJson(json, filename) {
+  const blob = new Blob([json], { type: "application/json" });
   const link = document.createElement("a");
   link.href = URL.createObjectURL(blob);
-  link.download = `duplex-trace-${lastSession.sessionId || "session"}.json`;
+  link.download = filename;
   link.click();
   URL.revokeObjectURL(link.href);
+}
+
+ui.traceBtn.addEventListener("click", () => {
+  if (lastSession) downloadJson(lastSession.exportTrace(), `duplex-trace-${lastSession.sessionId || "session"}.json`);
 });
+ui.timelineBtn.addEventListener("click", () => setTimelinePanel(ui.timelinePanel.dataset.open !== "true"));
+ui.timelineClose.addEventListener("click", () => setTimelinePanel(false));
+ui.timelineReply.addEventListener("change", renderTimeline);
+ui.timelineRecord.addEventListener("change", () => timeline.record(ui.timelineRecord.checked));
+ui.timelineExport.addEventListener("click", () => {
+  downloadJson(JSON.stringify(timeline.snapshot(), null, 2), "cascade-timeline.json");
+});
+if (new URLSearchParams(location.search).get("timeline") === "1") {
+  ui.timelineRecord.checked = true;
+  timeline.record(true);
+  setTimelinePanel(true);
+}

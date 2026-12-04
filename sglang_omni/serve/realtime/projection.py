@@ -5,6 +5,7 @@ from typing import Literal
 
 from typing_extensions import TypedDict
 
+from sglang_omni.proto.streams import ReplyTraceStage
 from sglang_omni.serve.realtime.control import (
     Accepted,
     Cleared,
@@ -29,6 +30,7 @@ from sglang_omni.serve.realtime.output import (
     ResponseProgress,
     ResponseStarted,
     ResponseStatus,
+    ResponseTrace,
     SpeechStarted,
     SpeechStopped,
     TextDelta,
@@ -134,6 +136,12 @@ class ServerEvent(TypedDict, total=False):
     tail_policy: TailPolicy
     text_end: int
     audio_ms: float
+    stage: ReplyTraceStage
+    server_ms: float
+    span_text_end: int
+    audible_start_ms: float
+    audible_end_ms: float
+    leading_quiet_ms: float
     modality: str
     format: str
     t_start_ms: float
@@ -240,6 +248,34 @@ def project_output(
                 and event.span_text_end >= event.text_end
             ):
                 server_event["span_text_end"] = event.span_text_end
+        return server_event
+    elif isinstance(event, ResponseTrace):
+        server_event = dict(
+            type="sglang.response.trace",
+            response_id=event.response_id,
+            stage=event.stage,
+            server_ms=event.server_ms,
+        )
+        if event.span_text_end is not None:
+            server_event["span_text_end"] = event.span_text_end
+        else:
+            pass
+        if event.audio_ms is not None:
+            server_event["audio_ms"] = event.audio_ms
+        else:
+            pass
+        if event.audible_start_ms is not None:
+            server_event["audible_start_ms"] = event.audible_start_ms
+        else:
+            pass
+        if event.audible_end_ms is not None:
+            server_event["audible_end_ms"] = event.audible_end_ms
+        else:
+            pass
+        if event.leading_quiet_ms is not None:
+            server_event["leading_quiet_ms"] = event.leading_quiet_ms
+        else:
+            pass
         return server_event
     elif isinstance(event, ResponseHeard):
         return dict(

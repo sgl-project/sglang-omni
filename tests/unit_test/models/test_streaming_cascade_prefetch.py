@@ -21,6 +21,7 @@ from sglang_omni.proto.streams import (
     PCM_F32,
     REPLY_PROGRESS,
     REPLY_SENTENCE,
+    REPLY_TRACE,
     REPLY_WORD_TIMING,
     control_type,
 )
@@ -402,6 +403,60 @@ async def test_timed_prefetch_aligns_the_next_span_before_emitting_current_pcm()
     assert [word["audio_ms"] for word in words] == pytest.approx(
         [offset * 1000 / SPEECH_SAMPLE_RATE_HZ for offset in (5, 12, 19)]
     )
+
+
+@pytest.mark.asyncio
+async def test_trace_tracks_raw_pcm_alignment_and_emission_for_each_prefetched_span(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("SGLANG_OMNI_CASCADE_TRACE", "1")
+    async with timed_prefetch_reply() as (service, outputs, reply):
+        first = service.streams["First."]
+        second = service.streams["Second."]
+        await asyncio.wait_for(first.reading_head.wait(), timeout=1)
+        first.allow_head.set()
+        await asyncio.wait_for(second.reading_tail.wait(), timeout=1)
+        second.allow_tail.set()
+        service.allow_align["Second."].set()
+        await asyncio.wait_for(service.aligned["Second."].wait(), timeout=1)
+        assert not audio(outputs)
+        first.allow_tail.set()
+        service.allow_align["First."].set()
+        service.streams["Third."].allow_tail.set()
+        service.allow_align["Third."].set()
+        await asyncio.wait_for(reply, timeout=1)
+
+    traces = [chunk.payload for chunk in outputs if control_type(chunk) == REPLY_TRACE]
+    assert [trace["server_ms"] for trace in traces] == sorted(
+        trace["server_ms"] for trace in traces
+    )
+    for index, text_end in enumerate((6, 14, 21)):
+        markers = {
+            trace["stage"]: trace
+            for trace in traces
+            if trace["span_text_end"] == text_end
+        }
+        assert list(markers) == [
+            "tts.request",
+            "tts.first_pcm",
+            "tts.done",
+            "align.start",
+            "align.done",
+            "tts.emit",
+        ]
+        assert markers["tts.done"]["audio_ms"] == pytest.approx(
+            7000 / SPEECH_SAMPLE_RATE_HZ
+        )
+        assert markers["tts.done"]["leading_quiet_ms"] == 0
+        assert markers["tts.emit"]["audio_ms"] == pytest.approx(
+            index * 7000 / SPEECH_SAMPLE_RATE_HZ
+        )
+        assert markers["tts.emit"]["audible_start_ms"] == pytest.approx(
+            (index * 7 + 1) * 1000 / SPEECH_SAMPLE_RATE_HZ
+        )
+        assert markers["tts.emit"]["audible_end_ms"] == pytest.approx(
+            (index * 7 + 5) * 1000 / SPEECH_SAMPLE_RATE_HZ
+        )
 
 
 @pytest.mark.asyncio

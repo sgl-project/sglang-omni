@@ -15,7 +15,9 @@ from sglang_omni.models.streaming_cascade.base import (
     Replier,
     Replies,
     bearer_headers,
+    cascade_trace_enabled,
     control_chunk,
+    emit_reply_trace,
     message_dict,
     messages_of,
     probe_openai_service,
@@ -158,6 +160,7 @@ class OpenAIChatGenerator(Replier):
     def __init__(self, config: OpenAIChatGeneratorConfig) -> None:
         super().__init__()
         self.config = config
+        self.trace_enabled = cascade_trace_enabled()
         self.client = httpx.AsyncClient(
             timeout=config.timeout_s, headers=bearer_headers(config.api_key_env)
         )
@@ -217,8 +220,22 @@ class OpenAIChatGenerator(Replier):
         names: dict[int, str] = {}
         arguments: dict[int, list[str]] = {}
         is_truncated = False
+        has_first_delta = False
+        if self.trace_enabled:
+            emit_reply_trace(emit, turn, "llm.start")
+        else:
+            pass
         async for choice in self.complete(messages, tool_choice):
             delta = choice.delta
+            if (
+                self.trace_enabled
+                and not has_first_delta
+                and (delta.content or delta.tool_calls)
+            ):
+                emit_reply_trace(emit, turn, "llm.first_delta")
+                has_first_delta = True
+            else:
+                pass
             if choice.finish_reason == "length":
                 is_truncated = True
             else:
@@ -279,6 +296,10 @@ class OpenAIChatGenerator(Replier):
                     )
                 else:
                     pass
+        if self.trace_enabled:
+            emit_reply_trace(emit, turn, "llm.done")
+        else:
+            pass
         if partial_tag:
             emit(text_chunk(partial_tag, turn, language, style))
         else:

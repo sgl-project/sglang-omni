@@ -2,7 +2,6 @@
 """Cascade component protocols, configuration and launch profiles."""
 
 import asyncio
-from contextlib import aclosing
 import base64
 import io
 import json
@@ -11,6 +10,7 @@ import threading
 import time
 import wave
 from collections.abc import AsyncIterator
+from contextlib import aclosing
 from dataclasses import replace
 from pathlib import Path
 
@@ -79,6 +79,7 @@ from sglang_omni.proto.streams import (
     REPLY_HEARD,
     REPLY_PROGRESS,
     REPLY_SENTENCE,
+    REPLY_TRACE,
     SEGMENTATION_MODE,
     SESSION_CONTROL,
     SESSION_CONTROL_INTERNAL,
@@ -812,6 +813,46 @@ async def test_the_next_request_to_the_language_model_has_no_empty_answer():
         {"role": "system", "content": dialog.config.system_prompt},
         {"role": "user", "content": "question wait, what?"},
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("enabled", [False, True])
+async def test_llm_trace_only_reports_the_stream_boundaries_when_enabled(
+    monkeypatch: pytest.MonkeyPatch,
+    enabled: bool,
+) -> None:
+    if enabled:
+        monkeypatch.setenv("SGLANG_OMNI_CASCADE_TRACE", "1")
+    else:
+        monkeypatch.delenv("SGLANG_OMNI_CASCADE_TRACE", raising=False)
+
+    async def complete(messages, tool_choice):
+        yield ChatChoice(delta=ChatDelta())
+        yield ChatChoice(delta=ChatDelta(content="First."))
+        yield ChatChoice(delta=ChatDelta(content=" Second."))
+        yield ChatChoice(delta=ChatDelta(), finish_reason="stop")
+
+    generator = build({"kind": "openai_chat", **HTTP_SERVICE})
+    generator.complete = complete
+    try:
+        chunks = await drain(generator, [messages_chunk([], 3)])
+    finally:
+        await generator.close()
+    assert [
+        chunk.payload["stage"] if control_type(chunk) == REPLY_TRACE else chunk.format
+        for chunk in chunks
+    ] == (
+        [
+            "llm.start",
+            "llm.first_delta",
+            TEXT_DELTA,
+            TEXT_DELTA,
+            "llm.done",
+            SESSION_CONTROL,
+        ]
+        if enabled
+        else [TEXT_DELTA, TEXT_DELTA, SESSION_CONTROL]
+    )
 
 
 @pytest.mark.asyncio

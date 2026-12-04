@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from sglang_omni.proto.session import ChunkPayload, OutputChunk
+from sglang_omni.proto.streams import ReplyTraceStage
 
 ResponseStatus = Literal["completed", "cancelled", "failed", "incomplete"]
 
@@ -55,6 +56,17 @@ class ResponseHeard(ResponseEvent):
 
     item_id: str
     text_end: int
+
+
+@dataclass(frozen=True)
+class ResponseTrace(ResponseEvent):
+    stage: ReplyTraceStage
+    server_ms: float
+    span_text_end: int | None = None
+    audio_ms: float | None = None
+    audible_start_ms: float | None = None
+    audible_end_ms: float | None = None
+    leading_quiet_ms: float | None = None
 
 
 @dataclass(frozen=True)
@@ -132,6 +144,7 @@ OutputEvent = (
     | AudioDelta
     | ResponseProgress
     | ResponseHeard
+    | ResponseTrace
     | AudioFinished
     | ResponseFinished
     | TurnFailure

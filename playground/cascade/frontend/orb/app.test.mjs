@@ -5,6 +5,7 @@ import vm from "node:vm";
 
 import { ReplyMediaGate } from "./reply_media_gate.js";
 import { DuplexSession, drawsPluginFormat, registerPluginRenderer } from "./session.js";
+import { CascadeTimeline } from "./timeline.js";
 import { JPEG_FRAME, VideoFrameView, jpegFrameRenderer } from "./video_frame.js";
 
 const appSource = readFileSync(new URL("./app.js", import.meta.url), "utf8").replace(/^import .+;$/gm, "");
@@ -27,6 +28,7 @@ function createApp(sessionOptions) {
     drawsPluginFormat,
     registerPluginRenderer,
     ReplyMediaGate,
+    CascadeTimeline,
     JPEG_FRAME,
     VideoFrameView,
     jpegFrameRenderer,
@@ -168,6 +170,77 @@ async function firstSessionUpdate(app) {
   await app.settled();
   return { socket, session: socket.sent.find((event) => event.type === "session.update").session };
 }
+
+test("the opt-in timeline separates server timing, acoustic gaps and browser underruns without carrying payloads", async () => {
+  const app = createApp({ instructions: "", outputModalities: ["audio"], extension: {}, turnDetection: null });
+  const { socket } = await firstSessionUpdate(app);
+  const responseId = "resp_1";
+  const receive = async (event, advanceMs = 0) => {
+    app.clock.ms += advanceMs;
+    socket.receive(event);
+    await app.settled();
+  };
+  const trace = (stage, serverMs, fields = {}, advanceMs = 0) => receive({
+    type: "sglang.response.trace", response_id: responseId, stage, server_ms: serverMs,
+    transcript: "private text", ...fields,
+  }, advanceMs);
+  const pcm = () => receive({
+    type: "response.output_audio.delta", response_id: responseId, item_id: "private item",
+    delta: Buffer.alloc(4800).toString("base64"),
+  });
+  const playback = (running, samples, time, reason) => app.run(`
+    playbackNode.port.onmessage({ data: {
+      type: "playback-clock", responseId: "${responseId}", running: ${running},
+      samples: ${samples}, contextTime: ${time}, reason: ${JSON.stringify(reason)},
+    } });
+  `);
+
+  await receive({ type: "session.updated", session: { sglang: { granted: { input_audio_format: { rate: 16000 } } } } });
+  await receive({ type: "input_audio_buffer.speech_stopped" });
+  assert.deepEqual(JSON.parse(app.run("JSON.stringify(timeline.snapshot())")).events, []);
+  app.run("timeline.record(true)");
+  await receive({ type: "input_audio_buffer.speech_stopped" }, 5);
+  await receive({ type: "response.created", response: { id: responseId } }, 2);
+  await trace("llm.first_delta", 50001);
+  await trace("tts.emit", 50010, { span_text_end: 11, audio_ms: 0, audible_end_ms: 85 }, 10);
+  await pcm();
+  playback(true, 0, 1);
+  playback(false, 2400, 1.1, "empty");
+  await trace("tts.request", 50002, { span_text_end: 21 });
+  await trace("tts.first_pcm", 50102, { span_text_end: 21 });
+  await trace("tts.quiet_trimmed", 50130, { span_text_end: 21, audio_ms: 200 });
+  await trace("tts.done", 50198, { span_text_end: 21, audio_ms: 100 });
+  await trace("tts.leading_quiet", 50198, { span_text_end: 21, audio_ms: 15 });
+  await trace("tts.trailing_quiet", 50198, { span_text_end: 21, audio_ms: 20 });
+  await trace("align.start", 50200, { span_text_end: 21 });
+  await trace("align.done", 50225, { span_text_end: 21 });
+  await trace("tts.emit", 50229, { span_text_end: 21, audio_ms: 100, audible_start_ms: 120 }, 303);
+  await pcm();
+  await trace("llm.done", 50245);
+  playback(true, 2400, 1.3);
+  playback(false, 4800, 1.4, "empty");
+  await receive({ type: "response.done", response: { id: responseId, status: "completed" } });
+
+  const exported = app.run("JSON.stringify(timeline.snapshot())");
+  assert.doesNotMatch(exported, /private|transcript|delta":|AAAA/);
+  const { events, responses } = JSON.parse(exported);
+  assert.deepEqual(events[0], { stage: "input.speech_stopped", response_id: responseId, elapsed_ms: 5 });
+  assert.equal(events.find((event) => event.stage === "llm.first_delta").server_ms, 50001);
+  assert.deepEqual(events.filter((event) => event.stage.startsWith("playback.")).map((event) => event.stage),
+    ["playback.start", "playback.stall", "playback.resume", "playback.drained"]);
+  assert.deepEqual(responses[0].playback_stalls, [{ audio_ms: 100, start_worklet_ms: 1100, duration_ms: 200 }]);
+  const second = responses[0].sentences[1];
+  assert.equal(second.tts_first_pcm_ms, 100);
+  assert.equal(second.tts_duration_ms, 196);
+  assert.equal(second.align_duration_ms, 25);
+  assert.equal(second.emit_interval_ms, 219);
+  assert.equal(second.pcm_arrival_interval_ms, 303);
+  assert.equal(second.between_aligned_words_ms, 35);
+  assert.equal(second.first_aligned_word_ms, 20);
+  assert.equal(second.leading_quiet_ms, 15);
+  assert.equal(second.trailing_quiet_ms, 20);
+  assert.equal(second.quiet_trimmed_ms, 200);
+});
 
 test("the page has every element and every session.js export the shared settings module uses", async () => {
   const usedIds = [...new Set([...settingsSource.matchAll(/\bui\.([A-Za-z]+)/g)].map((match) => match[1]))];

@@ -26,6 +26,7 @@ from sglang_omni.proto.streams import (
     PCM_F32,
     REPLY_HEARD,
     REPLY_PROGRESS,
+    REPLY_TRACE,
     REPLY_WORD_TIMING,
     SESSION_CONTROL,
     SPEECH_STARTED,
@@ -52,12 +53,14 @@ from sglang_omni.serve.realtime.output import (
     ResponseHeard,
     ResponseProgress,
     ResponseStarted,
+    ResponseTrace,
     SpeechStarted,
     SpeechStopped,
     TextDelta,
     TextFinished,
     TurnFailure,
 )
+from sglang_omni.serve.realtime.projection import project_output
 from sglang_omni.serve.realtime.runtime import SessionRuntime
 from sglang_omni.serve.realtime.session_bridge import SessionBridge, capabilities_of
 from sglang_omni.serve.realtime.session_deployment import build_realtime_deployment
@@ -309,6 +312,45 @@ async def test_reply_progress_maps_to_the_open_response_of_its_turn():
     assert [event for event in h.published if isinstance(event, ResponseProgress)] == [
         ResponseProgress("resp_0", "item_0", 4, 500.0),
         ResponseProgress("resp_0", "item_0", 8, 800.0, True, 5, 600.0, 12),
+    ]
+    await h.bridge.close()
+
+
+@pytest.mark.asyncio
+async def test_reply_trace_projects_only_timing_for_the_open_response() -> None:
+    h = Harness()
+    await h.open()
+    h.client.control(TURN_STARTED, turn=3)
+    h.client.control(REPLY_TRACE, turn=2, stage="llm.done", server_ms=1.0)
+    h.client.control(
+        REPLY_TRACE,
+        turn=3,
+        stage="tts.emit",
+        server_ms=2.0,
+        span_text_end=7,
+        audio_ms=0.0,
+        audible_start_ms=5.5,
+        audible_end_ms=250.0,
+        text="sensitive text",
+    )
+    h.client.control(TURN_INTERRUPTED, turn=3)
+    h.client.control(REPLY_TRACE, turn=3, stage="tts.done", server_ms=3.0)
+    await settle()
+    assert [
+        project_output(event)
+        for event in h.published
+        if isinstance(event, ResponseTrace)
+    ] == [
+        {
+            "type": "sglang.response.trace",
+            "response_id": "resp_0",
+            "stage": "tts.emit",
+            "server_ms": 2.0,
+            "span_text_end": 7,
+            "audio_ms": 0.0,
+            "audible_start_ms": 5.5,
+            "audible_end_ms": 250.0,
+        }
     ]
     await h.bridge.close()
 

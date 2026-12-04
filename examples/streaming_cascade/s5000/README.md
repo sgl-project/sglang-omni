@@ -54,6 +54,26 @@ Commas and length limits do not split the speech in this mode. The voice
 prompt asks the model to open with a short, complete sentence, since timed
 speech still waits for the first sentence's synthesized PCM and alignment.
 
+Qwen3-TTS can return low-level audio at the start of each new sentence.
+Use `--drop-quiet-start` to try trimming that audio before forced
+alignment. The synthesizer keeps 50 ms before the first sample above the
+onset threshold.
+
+### Debug timeline
+
+Launch `sgl-omni serve` with `SGLANG_OMNI_CASCADE_TRACE=1`, then open
+the playground's **Debug timeline** and enable **Record timings**.
+Adding `?timeline=1` to the playground URL opens it and starts recording.
+The panel shows LLM streaming, TTS synthesis, Qwen alignment, PCM arrival,
+and browser playback for each reply. The sentence rows show the estimated
+quiet start and the audio gap between aligned words. Playback stalls show
+when the browser's PCM queue actually ran dry.
+
+Use **Export JSON** to save a shareable recording with stage names, timings,
+response IDs, and audio/text offsets. It contains no conversation text or PCM.
+The export keeps server, browser receipt, and Worklet times in separate clock
+domains. Compare timestamps from the same clock to measure an interval.
+
 To start an unpunctuated Chinese opening earlier, install `rjieba` in the
 cascade environment and add `--first-cjk-span-max-chars 8` to the profile
 command. The cascade prefers an earlier sentence or clause boundary. When a

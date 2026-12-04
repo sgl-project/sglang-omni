@@ -76,16 +76,16 @@ class PlaybackProcessor extends AudioWorkletProcessor {
         this.cancel(data.responseId);
       } else if (data.type === "clear") {
         if (this.queuedSamples > 0) this.report(true);
-        this.drop();
+        this.drop("clear");
       } else if (data.type === "reset") {
-        this.drop();
+        this.drop("reset");
         this.playingId = null;
       }
     };
   }
 
-  drop() {
-    this.reportClock(false, 0);
+  drop(reason) {
+    this.reportClock(false, 0, reason);
     this.queue = [];
     this.headOffset = 0;
     this.queuedSamples = 0;
@@ -98,7 +98,7 @@ class PlaybackProcessor extends AudioWorkletProcessor {
     this.sinceReport = 0;
   }
 
-  reportClock(running, index) {
+  reportClock(running, index, reason) {
     if (running === this.clockRunning) return;
     this.clockRunning = running;
     this.port.postMessage({
@@ -107,13 +107,14 @@ class PlaybackProcessor extends AudioWorkletProcessor {
       samples: this.playingSamples,
       contextTime: (currentFrame + index) / sampleRate,
       running,
+      reason,
     });
   }
 
   // Drops every queued sample of one response; audio of a later response keeps its place.
   cancel(responseId) {
     const samples = this.playingId === responseId ? this.playingSamples : 0;
-    if (this.playingId === responseId) this.reportClock(false, 0);
+    if (this.playingId === responseId) this.reportClock(false, 0, "cancel");
     this.port.postMessage({ type: "played", responseId, samples, cut: true });
     if (this.queue.length && this.queue[0].responseId === responseId) {
       this.headOffset = 0;
@@ -128,7 +129,7 @@ class PlaybackProcessor extends AudioWorkletProcessor {
     if (this.queuedSamples === 0) return null;
     const chunk = this.queue[0];
     if (chunk.responseId !== this.playingId) {
-      this.reportClock(false, index);
+      this.reportClock(false, index, "response_changed");
       this.report(false);
       this.playingId = chunk.responseId;
       this.playingSamples = 0;
@@ -157,7 +158,7 @@ class PlaybackProcessor extends AudioWorkletProcessor {
         const next = this.takeSample(index);
         if (next === null) {
           this.started = false;
-          this.reportClock(false, index);
+          this.reportClock(false, index, "empty");
           this.report(false);
         } else {
           value = next;

@@ -5,6 +5,7 @@ import asyncio
 import math
 import os
 import re
+import time
 from collections.abc import (
     AsyncIterator,
     Awaitable,
@@ -28,11 +29,13 @@ from sglang_omni.proto.streams import (
     MESSAGES,
     PCM16,
     PCM_F32,
+    REPLY_TRACE,
     SESSION_CONTROL,
     TEXT,
     TEXT_DELTA,
     TRANSCRIPT,
     TRANSCRIPT_FORMAT,
+    ReplyTraceStage,
     control_type,
 )
 from sglang_omni.scheduling.session import ChunkEmitter
@@ -131,6 +134,36 @@ def control_chunk(
         {"type": control_type, **fields},
         format=SESSION_CONTROL,
         turn=turn,
+    )
+
+
+def cascade_trace_enabled() -> bool:
+    return os.getenv("SGLANG_OMNI_CASCADE_TRACE") == "1"
+
+
+def emit_reply_trace(
+    emit: ChunkEmitter,
+    turn: int,
+    stage: ReplyTraceStage,
+    *,
+    span_text_end: int | None = None,
+    audio_ms: float | None = None,
+    audible_start_ms: float | None = None,
+    audible_end_ms: float | None = None,
+    leading_quiet_ms: float | None = None,
+) -> None:
+    emit(
+        control_chunk(
+            REPLY_TRACE,
+            turn=turn,
+            stage=stage,
+            server_ms=time.monotonic() * 1000,
+            span_text_end=span_text_end,
+            audio_ms=audio_ms,
+            audible_start_ms=audible_start_ms,
+            audible_end_ms=audible_end_ms,
+            leading_quiet_ms=leading_quiet_ms,
+        )
     )
 
 
@@ -577,9 +610,7 @@ async def sentences(
                 end = (
                     boundary.end()
                     if boundary
-                    else len(pending)
-                    if is_complete
-                    else None
+                    else len(pending) if is_complete else None
                 )
                 if end is None:
                     return

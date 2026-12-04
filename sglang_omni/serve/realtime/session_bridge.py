@@ -32,6 +32,7 @@ from sglang_omni.proto.streams import (
     PCM_F32,
     REPLY_HEARD,
     REPLY_PROGRESS,
+    REPLY_TRACE,
     REPLY_TRUNCATED,
     REPLY_WORD_TIMING,
     SESSION_CONTROL,
@@ -63,6 +64,7 @@ from sglang_omni.serve.realtime.output import (
     ResponseHeard,
     ResponseProgress,
     ResponseStarted,
+    ResponseTrace,
     SpeechStarted,
     SpeechStopped,
     TextDelta,
@@ -204,6 +206,7 @@ class SessionBridge(InteractionAdapter):
             REPLY_PROGRESS: self.on_progress,
             REPLY_WORD_TIMING: self.on_progress,
             REPLY_HEARD: self.on_heard,
+            REPLY_TRACE: self.on_trace,
         }
         self.session_identity: SessionIdentity | None = None
         self.output_sink: OutputSink | None = None
@@ -504,6 +507,23 @@ class SessionBridge(InteractionAdapter):
             return [ResponseHeard(response_id, item_id, output.payload["text_end"])]
         else:
             return []
+
+    def on_trace(self, output: OutputChunk) -> list[OutputEvent]:
+        if self.response_id is None or output.turn != self.response_turn:
+            return []
+        else:
+            return [
+                ResponseTrace(
+                    self.response_id,
+                    output.payload["stage"],
+                    output.payload["server_ms"],
+                    output.payload.get("span_text_end"),
+                    output.payload.get("audio_ms"),
+                    output.payload.get("audible_start_ms"),
+                    output.payload.get("audible_end_ms"),
+                    output.payload.get("leading_quiet_ms"),
+                )
+            ]
 
     def on_speech_started(self, output: OutputChunk) -> list[OutputEvent]:
         return [SpeechStarted(self.new_user_item(), output.payload["t_ms"])]

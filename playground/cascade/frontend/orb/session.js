@@ -388,7 +388,7 @@ export class DuplexSession {
     return found;
   }
 
-  handle(event) {
+  handle(event, receivedMs) {
     // note (ratish): A plugin chunk is traced with the size of its payload, as the pictures of a call would otherwise stay in memory until it ends.
     if (event.type === "sglang.output_chunk" && event.payload_b64) {
       const { payload_b64: payload, ...traced } = event;
@@ -447,7 +447,7 @@ export class DuplexSession {
         this.unitAudio.set(unitId, (this.unitAudio.get(unitId) || 0) + bytes.byteLength / 2);
         const reply = this.reply(event.response_id);
         if (reply) reply.itemId = event.item_id;
-        this.emit("audio", { bytes, responseId: event.response_id || this.responseId });
+        this.emit("audio", { bytes, responseId: event.response_id || this.responseId, receivedMs });
         break;
       }
       case "response.output_text.delta":

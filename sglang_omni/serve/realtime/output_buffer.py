@@ -18,6 +18,7 @@ from sglang_omni.serve.realtime.output import (
     ResponseProgress,
     ResponseStarted,
     ResponseStatus,
+    ResponseTrace,
     TextDelta,
     TextFinished,
 )
@@ -81,11 +82,12 @@ class OutputBuffer:
 
     def enqueue(self, envelope: Envelope) -> None:
         size_bytes = envelope_size_bytes(envelope)
-        if self.queued_bytes + size_bytes > self.limits.max_output_bytes:
+        if self.queued_bytes + size_bytes <= self.limits.max_output_bytes:
+            self.append_unbounded(envelope, size_bytes)
+        elif not isinstance(envelope.event, ResponseTrace):
             raise OutputBudgetError()
         else:
             pass
-        self.append_unbounded(envelope, size_bytes)
 
     def dequeue(self) -> Envelope | None:
         if not self.queued_envelopes:

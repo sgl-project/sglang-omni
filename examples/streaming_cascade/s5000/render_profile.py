@@ -39,6 +39,11 @@ def main():
         help="Send each complete sentence to TTS without splitting at clauses or lengths",
     )
     parser.add_argument(
+        "--drop-quiet-start",
+        action="store_true",
+        help="Trim the low-amplitude start of each TTS request before alignment",
+    )
+    parser.add_argument(
         "--prefetch-next",
         action="store_true",
         help="Start preparing the next speech span after TTS returns the first PCM",
@@ -167,6 +172,10 @@ def main():
 
     if args.prefetch_next:
         config["session_nodes"]["tts"]["prefetch_next"] = True
+    if args.drop_quiet_start:
+        if args.mode != "speech":
+            parser.error("--drop-quiet-start requires speech mode")
+        config["session_nodes"]["tts"]["drop_quiet_start"] = True
     if args.whole_sentences:
         if args.mode != "speech":
             parser.error("--whole-sentences requires speech mode")
