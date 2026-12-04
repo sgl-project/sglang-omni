@@ -16,8 +16,9 @@ from sglang_omni.models.turn_detection.node import (
 )
 from sglang_omni.models.vad.node import SESSION_PORTS as VAD_PORTS
 from sglang_omni.models.vad.node import VAD_STAGE, VADStageConfig, vad_stage
-from sglang_omni.proto.session import SessionGraph, SessionLimits
+from sglang_omni.proto.session import GRAPH_INPUT, SessionGraph, SessionLimits
 from sglang_omni.proto.streams import (
+    IMAGE,
     PCM16,
     SESSION_CONTROL,
     SESSION_CONTROL_INTERNAL,
@@ -243,7 +244,7 @@ class AudioSessionPipelineConfig(PipelineConfig):
         ]
         for ports in others:
             first = first.with_node(ports)
-        return replace(
+        session_ports = replace(
             first,
             output=published_audio_port(
                 ports.output
@@ -257,6 +258,18 @@ class AudioSessionPipelineConfig(PipelineConfig):
                 dict.fromkeys(port for _, port in self.published_plugin_ports())
             ),
         )
+        blind_readers = sorted(
+            name
+            for name, node in self.session_graph().nodes.items()
+            if node.edges().get(GRAPH_INPUT, frozenset()) is None
+            and (by_node[name] is None or IMAGE not in by_node[name].input_modalities)
+        )
+        if IMAGE in session_ports.input_modalities and blind_readers:
+            raise ValueError(
+                f"nodes {blind_readers} read every format of {GRAPH_INPUT!r}, including camera frames they cannot consume"
+            )
+        else:
+            return session_ports
 
     def published_plugin_ports(self) -> list[tuple[str, PluginPort]]:
         """(node, port) of each plugin output port whose format its node publishes; a node's other plugin ports reach neither the graph nor the client."""
