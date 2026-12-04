@@ -261,7 +261,7 @@ def test_npu_platform_serves_zonos2_bf16_without_torch_compile() -> None:
 def test_cuda_platform_runs_paged_fa3_only_where_its_wheel_is_installed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A card FA3 supports takes the SDPA path on a host without the FA3 wheel."""
+    """A card FA3 supports takes the SDPA path on a host without the FA3 package."""
     platform = CUDAOmniPlatform()
     monkeypatch.setattr(cuda_platform, "_is_fa3_supported", lambda: True)
     monkeypatch.setattr(cuda_platform, "HAS_FA3_WHEEL", False)

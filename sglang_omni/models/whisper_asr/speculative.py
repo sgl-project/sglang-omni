@@ -234,9 +234,8 @@ def wrap_call_begin_forward(updater: FlashInferIndicesUpdaterPrefill) -> None:
     """Hand each call's KV start index to the Whisper verify input it plans."""
     upstream_call_begin_forward = updater.call_begin_forward
 
-    # note (ratish): the planner calls the verify input once per attention wrapper and
-    # passes it no start index, and self-attention reads the row past the encoder slots
-    # while cross-attention reads it from column 0.
+    # note (ratish): called once per attention wrapper with no start index; self-attention
+    # reads the row past the encoder slots, cross-attention from column 0.
     def call_begin_forward(
         wrapper_ragged: BatchPrefillWithRaggedKVCacheWrapper,
         wrapper_paged: BatchPrefillWithPagedKVCacheWrapper,

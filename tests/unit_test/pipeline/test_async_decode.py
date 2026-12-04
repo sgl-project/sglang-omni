@@ -249,7 +249,7 @@ def test_query_miss_falls_back_to_synchronize():
 def test_a_trimmed_lagged_step_keeps_its_launch_record_and_in_flight_counts(
     finished_before: tuple[bool, bool],
 ) -> None:
-    """Trimming a lagged step leaves its launch record stale, which SGLang's step check rejects, and a step trimmed to nothing keeps its requests in flight."""
+    """A lagged step trimmed of finished requests keeps a stale launch record, and one trimmed to nothing leaves its requests in flight."""
     scheduler = object.__new__(OmniScheduler)
     scheduler.session_bridge = None
     scheduler.async_prefill = False

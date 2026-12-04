@@ -423,8 +423,8 @@ class SGLModelRunner(ModelRunner):
         self.extra_prefill_graph_attention_layers: list[RadixAttention] = []
         self.prefill_graph_runner_class: type[PrefillCudaGraphRunner] | None = None
         self.register_omni_model()
-        # Engine builders turn enable_torch_compile off on the exec bag after the
-        # capture flags were seeded at publish; re-seed so capture honors that.
+        # note (ratish): engine builders turn enable_torch_compile off after the capture flags
+        # were seeded; seed them again.
         get_flags().capture.enable_torch_compile = get_exec().graph.enable_torch_compile
 
         super().__init__(

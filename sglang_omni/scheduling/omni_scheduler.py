@@ -1074,7 +1074,7 @@ class OmniScheduler(Generic[RequestDataT]):
         self.return_health_check_ipcs = []
         self.rust_server = None
         self.enable_overlap_mlx = False
-        # note (ratish): requests arrive through the inbox, never the upstream receiver.
+        # note (ratish): requests arrive through the inbox only.
         self.request_receiver = types.SimpleNamespace(has_pending=lambda: False)
 
         # Instance state upstream's Scheduler.__init__ sets. We
@@ -5324,8 +5324,8 @@ class OmniScheduler(Generic[RequestDataT]):
                 if was_finished
             ]
             batch.reqs = [batch.reqs[i] for i in keep]
-            # note (ratish): the step's launch record follows the trim. SGLang checks a processed
-            # step against that record and drops the in-flight step of the requests in it.
+            # note (ratish): the step's launch record follows the trim, and the trimmed requests
+            # drop their in-flight step here.
             for request in overrun_requests:
                 request.inflight_steps -= 1
             batch.launched_reqs = tuple(batch.reqs)

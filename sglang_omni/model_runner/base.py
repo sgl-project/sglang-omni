@@ -1400,9 +1400,8 @@ class ModelRunner(Generic[RequestDataInput]):
         """
         sampling_info = forward_batch.sampling_info
         if sampling_info.rows_with_seed is not None:
-            # note (ratish): the batch builder seeds unseeded rows from a per-process
-            # generator and keeps user seeds unmasked; replace them so the draws stay
-            # equal across TP ranks and with masked user seeds.
+            # note (ratish): these seeds are per process and leave user seeds unmasked;
+            # replaced so draws match across TP ranks.
             sampling_info.sampling_seed = None
         elif sampling_info.sampling_seed is not None:
             return

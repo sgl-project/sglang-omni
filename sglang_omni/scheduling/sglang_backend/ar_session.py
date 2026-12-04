@@ -490,7 +490,7 @@ class ARSessionBridge:
         )
         session = self.sessions[unit.session_identity.id]
         history_length = retained_history_length(native_session)
-        # note (0xtoward): SGLang grants the whole max_new_tokens only while the tokens it forwards fit max_req_len; the last sampled token is never forwarded.
+        # note (ratish): the whole max_new_tokens is granted only while the forwarded tokens fit max_req_len; the last sampled token is never forwarded.
         history_capacity = (
             self.bridge_scheduler.max_req_len
             + 1

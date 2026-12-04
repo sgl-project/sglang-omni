@@ -163,8 +163,8 @@ def fa3_kvcache_attention(
         raise ValueError("FA3 Fast-AR attention requires cache_seqlens")
     else:
         pass
-    # note (ratish): the sgl-fa3 wheel is built without FA3's own append. The rows go in at a
-    # tensor position, so one captured graph still serves every codebook step.
+    # note (ratish): this FA3 kernel cannot append; the rows go in at a tensor position, so
+    # one captured graph serves every codebook step.
     new_length = k.shape[1]
     positions = cache_seqlens.long().unsqueeze(1) + torch.arange(
         new_length, device=k.device

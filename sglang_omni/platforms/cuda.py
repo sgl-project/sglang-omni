@@ -29,7 +29,7 @@ else:
 
 logger = logging.getLogger(__name__)
 
-# note (ratish): the FA3 kernels ship in a wheel published for Linux x86_64 only; its presence cannot change while the process lives.
+# note (ratish): the FA3 package is absent on some hosts; its presence cannot change while the process lives.
 HAS_FA3_WHEEL = find_spec("sgl_fa3") is not None
 
 
@@ -70,7 +70,7 @@ class CUDAOmniPlatform(CudaDeviceMixin, OmniPlatform):
         return True
 
     def supports_paged_fa3(self, device: torch.device) -> bool:
-        # note (ratish): the architecture is the process's one, as SGLang caches it, not this device's; a host that mixes GPU generations is outside this check.
+        # note (ratish): the architecture is the process's, not this device's; a host that mixes GPU generations is outside this check.
         return device.type == "cuda" and HAS_FA3_WHEEL and _is_fa3_supported()
 
     def get_stage_process_env(

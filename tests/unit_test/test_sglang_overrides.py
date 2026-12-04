@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Every omni method that stands where an SGLang method stands takes SGLang's parameters."""
+"""Every omni override takes the parameters of the method it overrides."""
 
 from __future__ import annotations
 
@@ -127,7 +127,7 @@ def omni_classes() -> list[type]:
 
 
 def test_omni_methods_take_the_parameters_of_the_sglang_methods_they_replace() -> None:
-    """SGLang's prefill loop passes a new keyword to a request method that an omni request class overrides without it, and the scheduler thread dies at the first prefill."""
+    """An override that lacks a keyword of the method it overrides ends the scheduler thread at the first prefill."""
     gaps = set()
     for cls in omni_classes():
         sglang_bases = [

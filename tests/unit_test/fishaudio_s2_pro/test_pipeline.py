@@ -1591,7 +1591,7 @@ def test_fast_ar_rejects_unsupported_capability(
 
 @pytest.mark.accelerator
 def test_fa3_fast_ar_attends_over_the_rows_it_appends() -> None:
-    """Fast-AR on SM90 raises at its first attention call when it asks the FA3 wheel to append the new rows."""
+    """Fast-AR on SM90 raises at its first attention call when the kernel is asked to append the new rows."""
     from sglang.kernels.ops.attention.flash_attention_v3 import flash_attn_with_kvcache
 
     from sglang_omni.models.fishaudio_s2_pro.fish_speech.models.text2semantic import (

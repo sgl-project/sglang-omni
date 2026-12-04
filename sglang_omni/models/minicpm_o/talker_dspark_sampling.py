@@ -86,8 +86,8 @@ def nucleus(
     need_top_filtering: bool = True,
 ) -> torch.Tensor:
     """The distribution SGLang's sampler draws from: tempered softmax, top-k, top-p."""
-    # note (ratish): equals the plain sampler on the fp32 logits the talker hands it; SGLang no
-    # longer rounds a half-precision input after the temperature division, and this line does.
+    # note (ratish): equals the plain sampler for fp32 logits only; a half-precision input is
+    # rounded here after the division.
     tempered = torch.softmax(
         (logits / temperatures.unsqueeze(1)).to(logits.dtype), dim=-1
     )

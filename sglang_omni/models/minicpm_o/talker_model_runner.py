@@ -219,7 +219,7 @@ class TalkerSampleGraphs:
         self.batch_sizes = sorted(set(batch_sizes))
         largest_batch_size = self.batch_sizes[-1]
         device = state.seeds.device
-        # note (ratish): the sampler folds the temperature into its softmax; fp32 logits keep that rounding fixed.
+        # note (ratish): fp32, the dtype every draw of the talker samples in.
         self.logits = torch.zeros(
             largest_batch_size, state.vocab, dtype=torch.float32, device=device
         )
