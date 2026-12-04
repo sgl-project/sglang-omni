@@ -308,6 +308,24 @@ public struct KeyboardView: View {
                     .fill(Color.orange.opacity(scheme == .dark ? 0.16 : 0.11))
             )
             .frame(minHeight: 24)
+        } else if model.canUndo {
+            Button {
+                Haptics.key()
+                model.undo()
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "arrow.uturn.backward")
+                        .font(.system(size: 12, weight: .semibold))
+                    Text(K("Undo"))
+                        .font(.system(size: 12.5, weight: .medium))
+                }
+                .foregroundStyle(Color.primary)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 5)
+                .background(Capsule().fill(pillTrackFill).overlay(Capsule().stroke(hairlineColor, lineWidth: 0.5)))
+                .frame(minHeight: 24)
+            }
+            .buttonStyle(.plain)
         } else {
             Text(K("Tap to speak"))
                 .font(.system(size: 12.5, weight: .medium))

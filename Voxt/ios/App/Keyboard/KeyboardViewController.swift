@@ -32,6 +32,16 @@ final class KeyboardViewController: UIInputViewController {
         self.model = model
     }
 
+    override func textDidChange(_ textInput: UITextInput?) {
+        super.textDidChange(textInput)
+        model?.fieldChanged()
+    }
+
+    override func selectionDidChange(_ textInput: UITextInput?) {
+        super.selectionDidChange(textInput)
+        model?.fieldChanged()
+    }
+
     /// Opens the Voxt app. An extension has no UIApplication.shared, so the
     /// application is found on the responder chain.
     private func openApp(_ url: URL) {
@@ -56,6 +66,11 @@ private final class ProxyInput: TextInput {
     init(proxy: UITextDocumentProxy) {
         self.proxy = proxy
     }
+
+    var documentIdentifier: UUID? { proxy.documentIdentifier }
+    var documentContextBeforeInput: String? { proxy.documentContextBeforeInput }
+    var documentContextAfterInput: String? { proxy.documentContextAfterInput }
+    var selectedText: String? { proxy.selectedText }
 
     func insertText(_ text: String) {
         proxy.insertText(text)
