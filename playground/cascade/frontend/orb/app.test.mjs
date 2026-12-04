@@ -9,8 +9,9 @@ import { MotionView, PLAYOUT_DELAY_MS, SMPLH_FLAME_MOTION, smplhFlameMotionRende
 import { JPEG_FRAME, VideoFrameView, jpegFrameRenderer } from "./video_frame.js";
 
 const appSource = readFileSync(new URL("./app.js", import.meta.url), "utf8").replace(/^import .+;$/gm, "");
-// The settings panel is the realtime page's module, served under this page's path by playground/cascade/app.py.
+// The settings panel and the camera are the realtime page's modules, served under this page's path by playground/cascade/app.py.
 const settingsSource = readFileSync(new URL("../../../realtime/frontend/orb/settings.js", import.meta.url), "utf8");
+const cameraSource = readFileSync(new URL("../../../realtime/frontend/orb/camera.js", import.meta.url), "utf8");
 const pageSource = readFileSync(new URL("./index.html", import.meta.url), "utf8");
 
 // The page with a settings panel that answers the given session options; locks records what the page asked the panel to lock
@@ -49,7 +50,10 @@ function createApp(sessionOptions, capabilities = null) {
       hidden: false,
       addEventListener(name, listener) { documentListeners[name] = listener; },
       getElementById: (id) => {
-        if (!elements.has(id)) elements.set(id, { dataset: {}, listeners: {}, addEventListener(name, listener) { this.listeners[name] = listener; }, setAttribute() {} });
+        if (!elements.has(id)) {
+          const attributes = new Map();
+          elements.set(id, { dataset: {}, attributes, listeners: {}, addEventListener(name, listener) { this.listeners[name] = listener; }, setAttribute: (name, value) => attributes.set(name, String(value)), toggleAttribute: (name, force) => (force ? attributes.set(name, "") : attributes.delete(name)) });
+        }
         return elements.get(id);
       },
     },
@@ -61,6 +65,11 @@ function createApp(sessionOptions, capabilities = null) {
     requestAnimationFrame() {},
     ResizeObserver: class { observe() {} },
     Orb: class {},
+    Camera: class {
+      constructor() { this.active = false; }
+      async start() { this.active = true; }
+      stop() { this.active = false; }
+    },
     Settings: class {
       constructor(ui, options) {
         panelOptions.push(options);
@@ -133,16 +142,42 @@ async function firstSessionUpdate(app) {
   return { socket, session: socket.sent.find((event) => event.type === "session.update").session };
 }
 
-test("the page has every element and every session.js export the shared settings module uses", async () => {
+test("the page has every element app.js and the shared settings module use, and every session.js export the shared modules import", async () => {
   const usedIds = [...new Set([...settingsSource.matchAll(/\bui\.([A-Za-z]+)/g)].map((match) => match[1]))];
   const pageIds = new Set([...pageSource.matchAll(/\bid="([A-Za-z]+)"/g)].map((match) => match[1]));
   const lookedUpIds = new Set([...appSource.match(/const ids = \[([^\]]*)\]/)[1].matchAll(/"([A-Za-z]+)"/g)].map((match) => match[1]));
   assert.deepEqual(usedIds.filter((id) => !pageIds.has(id)), []);
   assert.deepEqual(usedIds.filter((id) => !lookedUpIds.has(id)), []);
-  const importedNames = [...settingsSource.matchAll(/^import \{([^}]+)\} from "\.\/session\.js";/gm)].flatMap((match) => match[1].split(",").map((name) => name.trim()));
+  assert.deepEqual([...lookedUpIds].filter((id) => !pageIds.has(id)), []);
   const session = await import("./session.js");
-  assert.ok(importedNames.length > 0);
-  assert.deepEqual(importedNames.filter((name) => typeof session[name] !== "function"), []);
+  for (const source of [settingsSource, cameraSource]) {
+    const importedNames = [...source.matchAll(/^import \{([^}]+)\} from "\.\/session\.js";/gm)].flatMap((match) => match[1].split(",").map((name) => name.trim()));
+    assert.ok(importedNames.length > 0);
+    assert.deepEqual(importedNames.filter((name) => typeof session[name] !== "function"), []);
+  }
+});
+
+test("the camera button shows only while a call's grant has image input, and the call's end turns the camera off", async () => {
+  const imageFormat = { types: ["image/jpeg", "image/png"], max_bytes: 524288 };
+  const grant = (inputModalities) => ({ type: "session.updated", session: { sglang: { granted: { input_audio_format: { rate: 16000 }, output_audio_format: { rate: 24000 }, native_unit_ms: 200, input_modalities: inputModalities, ...(inputModalities.includes("image") ? { input_image_format: imageFormat } : {}) } } } });
+  const settle = () => new Promise(setImmediate);
+  const blind = createApp({ instructions: "", outputModalities: ["audio"], extension: {}, turnDetection: null });
+  const { socket: blindSocket } = await firstSessionUpdate(blind);
+  blindSocket.receive(grant(["audio"]));
+  await settle();
+  assert.equal(blind.run("ui.cameraBtn.hidden"), true);
+
+  const app = createApp({ instructions: "", outputModalities: ["audio"], extension: {}, turnDetection: null });
+  const { socket } = await firstSessionUpdate(app);
+  socket.receive(grant(["audio", "image"]));
+  await settle();
+  assert.equal(app.run("ui.cameraBtn.hidden"), false);
+  const cameraState = () => [...app.run('[camera.active, ui.selfView.hidden, ui.cameraBtn.hidden, ui.cameraBtn.attributes.get("aria-pressed"), ui.cameraOn.attributes.has("hidden"), ui.cameraOff.attributes.has("hidden")]')];
+  await app.run("startCamera()");
+  assert.deepEqual(cameraState(), [true, false, false, "true", false, true]);
+  assert.equal(app.run("typeof session.frameSource"), "function");
+  await socket.close();
+  assert.deepEqual(cameraState(), [false, true, true, "false", true, false]);
 });
 
 test("the card's copy button copies the blocks alone, not the card's label or the button's own text", async () => {
