@@ -6,6 +6,7 @@ import asyncio
 import base64
 import json
 import logging
+import struct
 import wave
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -19,6 +20,19 @@ BYTES_PER_SAMPLE = 2
 PACKET_DURATION_SECONDS = 0.08
 PACKET_BYTES = int(INPUT_RATE_HZ * PACKET_DURATION_SECONDS) * BYTES_PER_SAMPLE
 PLAYBACK_BUFFER_SECONDS = 0.3
+MIN_AUDIO_PEAK_TO_PEAK = 128
+
+
+def require_audio_signal(label: str, pcm: bytes | bytearray) -> None:
+    samples = struct.iter_unpack("<h", pcm)
+    (initial,) = next(samples, (0,))
+    low = high = initial
+    for (sample,) in samples:
+        low = min(low, sample)
+        high = max(high, sample)
+        if high - low >= MIN_AUDIO_PEAK_TO_PEAK:
+            return
+    raise RuntimeError(f"{label} has no audible PCM signal")
 
 
 @dataclass
@@ -410,6 +424,8 @@ async def replay(arguments: argparse.Namespace) -> None:
         first_transcript, second_transcript = (
             transcripts[item_id] for item_id in user_item_ids
         )
+    require_audio_signal("Interrupted reply", first_reply.audio)
+    require_audio_signal("Completed reply", second_reply.audio)
     for label, expected, actual in (
         ("first transcript", arguments.expect_first_transcript, first_transcript),
         ("second transcript", arguments.expect_second_transcript, second_transcript),
