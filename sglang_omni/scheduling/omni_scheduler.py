@@ -4549,91 +4549,43 @@ class OmniScheduler(Generic[RequestDataT]):
         if action in (ADMIN_TORCH_PROFILER_START, ADMIN_TORCH_PROFILER_STOP):
             return self.run_torch_profiler_admin(action, payload)
         elif action == ADMIN_CACHE_STATS:
-            has_deadline = "_deadline" in payload or payload.get("_expired") is True
-            if not has_deadline:
-                return {
-                    "success": True,
-                    "message": "ok",
-                    "data": {
-                        "prefix_cache": self.metrics_reporter.prefix_cache_stats()
-                    },
-                }
-            else:
-                tp_size = int(getattr(self, "tp_size", 1) or 1)
-                is_entry = bool(getattr(self, "is_entry_rank", True))
-                local_expired = (
-                    self.is_cache_admin_expired(payload)
-                    if (tp_size == 1 or is_entry)
-                    else False
-                )
-                if any(
-                    bool(flag) for flag in self.tp_all_gather_objects(local_expired)
-                ):
-                    return self.expired_cache_admin_result(action)
-                else:
-                    stats_val = self.metrics_reporter.prefix_cache_stats()
-                    post_expired = (
-                        self.is_cache_admin_expired(payload)
-                        if (tp_size == 1 or is_entry)
-                        else False
-                    )
-                    if any(
-                        bool(flag) for flag in self.tp_all_gather_objects(post_expired)
-                    ):
-                        return self.expired_cache_admin_result(action)
-                    else:
-                        return {
-                            "success": True,
-                            "message": "ok",
-                            "data": {"prefix_cache": stats_val},
-                        }
-        elif action == ADMIN_CHECK_FLUSH_CACHE:
-            tp_size = int(getattr(self, "tp_size", 1) or 1)
-            is_entry = bool(getattr(self, "is_entry_rank", True))
-            if tp_size == 1 and self.is_cache_admin_expired(payload):
+            if self.is_cache_admin_expired(payload):
                 return self.expired_cache_admin_result(action)
             else:
                 pass
-            local_ready_error: str | None = None
+            stats = self.metrics_reporter.prefix_cache_stats()
+            if self.is_cache_admin_expired(payload):
+                return self.expired_cache_admin_result(action)
+            else:
+                return {
+                    "success": True,
+                    "message": "ok",
+                    "data": {"prefix_cache": stats},
+                }
+        elif action == ADMIN_CHECK_FLUSH_CACHE:
+            if self.is_cache_admin_expired(payload):
+                return self.expired_cache_admin_result(action)
+            else:
+                pass
+            readiness_error: str | None = None
             try:
-                local_ready = bool(
+                is_ready = (
                     self.can_flush_prefix_cache()
                     and not self.is_stage_busy_for_flush(payload)
                 )
             except Exception as exc:
-                local_ready = False
-                local_ready_error = f"{type(exc).__name__}: {exc}"
-            local_expired = (
-                self.is_cache_admin_expired(payload)
-                if (tp_size == 1 or is_entry)
-                else False
-            )
-            gathered = self.tp_all_gather_objects(
-                (local_expired, local_ready, local_ready_error)
-            )
-            ready_errors = [
-                str(item[2])
-                for item in gathered
-                if len(item) > 2 and item[2] is not None
-            ]
-            post_expired = (
-                self.is_cache_admin_expired(payload)
-                if (tp_size == 1 or is_entry)
-                else False
-            )
-            if any(bool(item[0]) for item in gathered) or any(
-                bool(flag) for flag in self.tp_all_gather_objects(post_expired)
-            ):
+                is_ready = False
+                readiness_error = f"{type(exc).__name__}: {exc}"
+            if self.is_cache_admin_expired(payload):
                 return self.expired_cache_admin_result(action)
-            elif ready_errors:
-                message = "; ".join(ready_errors)
+            elif readiness_error is not None:
                 return {
                     "success": False,
-                    "message": message,
-                    "error": message,
+                    "message": readiness_error,
+                    "error": readiness_error,
                     "data": {"prefix_cache": "failed"},
                 }
-            elif not all(bool(item[1]) for item in gathered):
+            elif not is_ready:
                 message = "prefix cache busy with active requests or retained sessions"
                 return {
                     "success": False,

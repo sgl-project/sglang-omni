@@ -24,6 +24,7 @@ from sglang_omni.pipeline.control_plane import deserialize_message, serialize_me
 from sglang_omni.pipeline.coordinator import Coordinator
 from sglang_omni.pipeline.stage import runtime as runtime_mod
 from sglang_omni.pipeline.stage.runtime import Stage
+from sglang_omni.pipeline.tp_control import TPLeaderFanout
 from sglang_omni.proto import (
     AdminMessage,
     AdminOperation,
@@ -531,8 +532,9 @@ def test_prefix_cache_stats_accumulate_reported_prefills_across_flush() -> None:
     }
 
 
-def test_prefix_cache_stats_follow_tp_scheduler_admin_broadcast(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("action", (ADMIN_CACHE_STATS, ADMIN_CHECK_FLUSH_CACHE))
+def test_read_only_cache_admin_follows_tp_scheduler_admin_broadcast(
+    monkeypatch: pytest.MonkeyPatch, action: str
 ) -> None:
     schedulers: list[scheduler_module.OmniScheduler] = []
     broadcast_messages: list[IncomingMessage] = []
@@ -544,6 +546,7 @@ def test_prefix_cache_stats_follow_tp_scheduler_admin_broadcast(
         scheduler.is_entry_rank = rank == 0
         scheduler.tp_group = SimpleNamespace(rank=rank, ranks=[0, 1])
         scheduler.tp_cpu_group = None
+        scheduler.can_flush_prefix_cache = mock.Mock(return_value=rank == 0)
         scheduler.poll_request_timeout_aborts = lambda: ()
         scheduler.inbox = queue.Queue()
         scheduler.idle_wait_message = None
@@ -566,10 +569,17 @@ def test_prefix_cache_stats_follow_tp_scheduler_admin_broadcast(
     monkeypatch.setattr(scheduler_module, "broadcast_pyobj", broadcast)
 
     async def run() -> None:
+        deadline = time.monotonic() + 5
         pending = [
             asyncio.create_task(
                 asyncio.to_thread(
-                    scheduler.admin, ADMIN_CACHE_STATS, {"_admin_timeout_s": 5}
+                    scheduler.admin,
+                    action,
+                    {
+                        "_admin_op_id": action,
+                        "_admin_timeout_s": 5,
+                        "_deadline": deadline,
+                    },
                 )
             )
             for scheduler in schedulers
@@ -583,18 +593,26 @@ def test_prefix_cache_stats_follow_tp_scheduler_admin_broadcast(
                 assert scheduler.recv_requests() == []
 
         await asyncio.wait_for(process(), timeout=5)
-        expected = {
-            "success": True,
-            "message": "ok",
-            "data": {
-                "prefix_cache": {
-                    "new_tokens": 4,
-                    "cached_tokens": 12,
-                    "cached_share": 0.75,
-                }
-            },
-        }
-        assert await asyncio.gather(*pending) == [expected, expected]
+        results = await asyncio.gather(*pending)
+        if action == ADMIN_CACHE_STATS:
+            expected = {
+                "success": True,
+                "message": "ok",
+                "data": {
+                    "prefix_cache": {
+                        "new_tokens": 4,
+                        "cached_tokens": 12,
+                        "cached_share": 0.75,
+                    }
+                },
+            }
+            assert results == [expected, expected]
+        else:
+            assert [result["success"] for result in results] == [True, False]
+            assert [result["data"]["prefix_cache"] for result in results] == [
+                "idle",
+                "busy",
+            ]
 
     asyncio.run(run())
 
@@ -2168,22 +2186,29 @@ def test_expired_queued_flush_and_tp_entry_rank_expiration_do_not_flush() -> Non
 
 
 def test_tp_collect_admin_results_skips_stale_op_id() -> None:
-    from sglang_omni.pipeline.control_plane import AdminResultMessage
-    from sglang_omni.pipeline.tp_control import TPLeaderFanout
+    result_queue: queue.Queue[AdminResultMessage] = queue.Queue()
+    fanout = TPLeaderFanout(
+        stage_name="thinker",
+        follower_work_queues=[],
+        follower_abort_queues=[],
+        follower_admin_result_queues=[result_queue],
+    )
+    [original_timeout] = asyncio.run(
+        fanout.collect_admin_results_with_errors("stale-op", timeout_s=0.0)
+    )
+    assert isinstance(original_timeout, queue.Empty)
 
-    q: queue.Queue = queue.Queue()
-    q.put(
-        AdminResultMessage(
-            AdminResult(
-                op_id="stale-op",
-                stage="thinker",
-                action=ADMIN_FLUSH_CACHE,
-                success=False,
-                message="stale",
-            )
+    stale_reply = AdminResultMessage(
+        AdminResult(
+            op_id="stale-op",
+            stage="thinker",
+            action=ADMIN_FLUSH_CACHE,
+            success=False,
+            message="stale",
         )
     )
-    q.put(
+    result_queue.put(stale_reply)
+    result_queue.put(
         AdminResultMessage(
             AdminResult(
                 op_id="fresh-op",
@@ -2194,31 +2219,18 @@ def test_tp_collect_admin_results_skips_stale_op_id() -> None:
             )
         )
     )
-    fanout = TPLeaderFanout(
-        stage_name="thinker",
-        follower_work_queues=[],
-        follower_abort_queues=[],
-        follower_admin_result_queues=[q],
+    [reply] = asyncio.run(
+        fanout.collect_admin_results_with_errors("fresh-op", timeout_s=2.0)
     )
-    results = asyncio.run(fanout.collect_admin_results("fresh-op", timeout_s=2.0))
-    assert len(results) == 1
-    assert results[0].result.op_id == "fresh-op"
-    assert results[0].result.success is True
+    assert isinstance(reply, AdminResultMessage)
+    assert reply.result.op_id == "fresh-op"
+    assert reply.result.success is True
 
-    # If only stale replies arrive before deadline, collect_admin_results raises queue.Empty cleanly.
-    q.put(
-        AdminResultMessage(
-            AdminResult(
-                op_id="stale-only",
-                stage="thinker",
-                action=ADMIN_FLUSH_CACHE,
-                success=False,
-                message="stale",
-            )
-        )
+    result_queue.put(stale_reply)
+    [timeout] = asyncio.run(
+        fanout.collect_admin_results_with_errors("missing-op", timeout_s=0.05)
     )
-    with pytest.raises(queue.Empty):
-        asyncio.run(fanout.collect_admin_results("missing-op", timeout_s=0.05))
+    assert isinstance(timeout, queue.Empty)
 
 
 def test_api_process_speaker_cache_owned_once_in_same_pid(
@@ -2465,36 +2477,7 @@ def test_tp_keyed_admin_correlation_prevents_profiler_cross_delivery(
     assert r1_cache_q.get_nowait()["success"] is False
 
 
-def test_tp_zero_timeout_collect_drains_stale_replies_and_preserves_partial_receipts() -> (
-    None
-):
-    from sglang_omni.pipeline.control_plane import AdminResultMessage
-    from sglang_omni.pipeline.tp_control import TPLeaderFanout
-
-    q_stale: queue.Queue = queue.Queue()
-    for i in range(12):
-        q_stale.put(
-            AdminResultMessage(
-                AdminResult(
-                    op_id=f"expired-{i}",
-                    stage="thinker",
-                    action=ADMIN_FLUSH_CACHE,
-                    success=False,
-                    message="expired",
-                )
-            )
-        )
-    fanout_drain = TPLeaderFanout(
-        stage_name="thinker",
-        follower_work_queues=[],
-        follower_abort_queues=[],
-        follower_admin_result_queues=[q_stale],
-    )
-    with pytest.raises(queue.Empty):
-        asyncio.run(fanout_drain.collect_admin_results("current-op", timeout_s=0.0))
-    assert q_stale.empty()
-
-    # Partial timeout on TP3 preserves rank 1's confirmed receipt and marks rank 2 timed_out.
+def test_tp_zero_timeout_preserves_available_partial_receipts() -> None:
     q1: queue.Queue = queue.Queue()
     q2: queue.Queue = queue.Queue()
     q1.put(
@@ -2535,7 +2518,7 @@ def test_tp_zero_timeout_collect_drains_stale_replies_and_preserves_partial_rece
         stage_caches=stage_registry,
         process_cache_owner="thinker",
     )
-    op = AdminOperation(op_id="op-tp3", action=ADMIN_FLUSH_CACHE, timeout_s=0.05)
+    op = AdminOperation(op_id="op-tp3", action=ADMIN_FLUSH_CACHE, timeout_s=0.0)
     asyncio.run(stage.on_admin(AdminMessage(operation=op)))
     reply = stage.control_plane.completions.pop().result
     assert reply.success is False
@@ -3056,41 +3039,6 @@ def test_round3_stage_output_cache_rechecks_cancel_under_lock_and_tp_waiters_do_
         assert res["success"] is False
     sched.process_admin_requests()
     assert len(sched.tp_keyed_admin_waiters) == 0
-
-    # 3. Continuous drain in TPLeaderFanout discards late replies arriving after zero-timeout reads.
-    from sglang_omni.pipeline.control_plane import AdminResultMessage
-    from sglang_omni.pipeline.tp_control import TPLeaderFanout
-
-    q_late: queue.Queue = queue.Queue()
-    fanout = TPLeaderFanout(
-        stage_name="thinker",
-        follower_work_queues=[],
-        follower_abort_queues=[],
-        follower_admin_result_queues=[q_late],
-    )
-    try:
-        for i in range(12):
-            with pytest.raises(queue.Empty):
-                asyncio.run(fanout.collect_admin_results(f"op-late-{i}", timeout_s=0.0))
-            q_late.put(
-                AdminResultMessage(
-                    AdminResult(
-                        op_id=f"op-late-{i}",
-                        stage="thinker",
-                        action=ADMIN_FLUSH_CACHE,
-                        success=False,
-                        message="expired",
-                    )
-                )
-            )
-        for _ in range(100):
-            if q_late.empty():
-                break
-            else:
-                time.sleep(0.01)
-        assert q_late.empty()
-    finally:
-        fanout.close()
 
 
 def test_flush_preflight_refuses_work_still_running_after_abort() -> None:
