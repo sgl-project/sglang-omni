@@ -19,6 +19,18 @@ func (a *app) setInterfaceScale(scale float64) {
 	a.updateSettings(func(current *settings.Settings) { current.Appearance.Scale = scale })
 }
 
+func (a *app) setFont(family string) {
+	a.updateSettings(func(current *settings.Settings) { current.Appearance.Font = family })
+}
+
+// fontChanged draws the floating windows in the font now in a.prefs: the
+// text they measured in the old one sizes them no longer.
+func (a *app) fontChanged() {
+	a.ov.textW, a.pill.textW = nil, nil
+	a.invalidatePaletteOverlays()
+	a.overlayRestyle()
+}
+
 func (a *app) setSidebarChoice(choice string) {
 	a.updateSettings(func(current *settings.Settings) {
 		switch choice {

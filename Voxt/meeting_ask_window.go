@@ -35,7 +35,7 @@ func (a *app) syncMeetingAsk() {
 			a.meetingAskViewNow,
 			a,
 			func() meetingOverlayFaceStyle {
-				return meetingOverlayFaceStyle{radius: meetingAskRadius, alpha: layout.FaceAlpha(a.prefs.Overlay), palette: a.prefs.Appearance.Palette}
+				return meetingOverlayFaceStyle{radius: meetingAskRadius, alpha: layout.FaceAlpha(a.prefs.Overlay), palette: a.prefs.Appearance.Palette, font: a.prefs.Appearance.Font}
 			},
 		)
 		opts := floatingWindowOptions("Voxt meeting detected", size.Width, size.Height, content)

@@ -56,6 +56,7 @@ type sessionOverlayLayout struct {
 	Width, Height int
 	Radius, Alpha float32
 	Palette       string
+	Font          string
 	ShowTime      bool
 	LiveLines     bool
 	Top           bool
@@ -109,7 +110,7 @@ func sessionOverlayView(
 	onMeasured func([]sessionOverlayMeasurement),
 	onReveal func(),
 ) {
-	context.SetTheme(overlayTheme(layoutState.Palette))
+	context.SetTheme(overlayTheme(layoutState.Palette, layoutState.Font))
 	defer context.Root().Background(ui.Transparent)
 	sessionOverlayMeasure(context, state, layoutState, onMeasured)
 	if layoutState.Reveal && onReveal != nil {
@@ -143,9 +144,11 @@ func sessionOverlayView(
 	})
 }
 
-// overlayTheme is the HUD's theme: the dark variant of palette.
-func overlayTheme(palette string) *ui.Theme {
+// overlayTheme is the HUD's theme: the dark variant of palette, its text
+// in font ("" the system's).
+func overlayTheme(palette, font string) *ui.Theme {
 	theme := *ui.DarkTheme()
 	styleTheme(&theme, palette)
+	theme.Font = font
 	return &theme
 }

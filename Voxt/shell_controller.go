@@ -242,7 +242,7 @@ func startHidden(atLogin bool, g settings.General) bool {
 func (a *app) shellModel(now time.Time) *shellViewState {
 	model := &a.shellViewModel
 	*model = shellViewState{
-		Theme: a.prefs.Appearance.Theme, Scale: a.prefs.Appearance.Scale,
+		Theme: a.prefs.Appearance.Theme, Scale: a.prefs.Appearance.Scale, Font: a.prefs.Appearance.Font,
 		AccentPalette: a.prefs.Appearance.Palette,
 		Transparent:   a.prefs.Appearance.Theme == settings.ThemeTransparent,
 		Still:         a.win == nil || a.prefs.Appearance.ReduceMotion,

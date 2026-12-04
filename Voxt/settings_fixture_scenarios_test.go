@@ -143,6 +143,9 @@ func settingsFixtureScenarios() []meetingFixtureScenario {
 	scale110 := newSettingsFixtureScenario("settings-appearance-scale-110", "appearance")
 	scale110.settings.preferences.Appearance.Scale = 1.1
 	scenarios = append(scenarios, scale110)
+	times := newSettingsFixtureScenario("settings-appearance-font-times", "appearance")
+	times.settings.preferences.Appearance.Font = "Times New Roman"
+	scenarios = append(scenarios, times)
 
 	overlay := newSettingsFixtureScenario("settings-overlay-top-live-lines", "overlay")
 	overlay.settings.preferences.Overlay.Position = "top"

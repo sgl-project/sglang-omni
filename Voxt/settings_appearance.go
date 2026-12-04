@@ -5,6 +5,7 @@ package main
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
@@ -14,6 +15,7 @@ import (
 type settingsAppearanceLocalUI struct {
 	theme        int
 	scale        int
+	font         string // the select's label, one of FontOptions
 	sidebar      int
 	reduceMotion bool
 	opening      bool
@@ -39,6 +41,12 @@ func appearanceSettings(c *ui.Context, state settingsAppearanceViewState, action
 	settingRow(c, "scale", i18n.T("Interface size"), i18n.T("Scales text and spacing."), func() {
 		if ui.Segmented(c.Key("scale-seg"), &local.scale, state.ScaleOptions...).Label(i18n.T("Interface size")).Changed() {
 			actions.setInterfaceScale(state.ScaleValues[local.scale])
+		}
+	})
+	settingRow(c, "font", i18n.T("Font"), i18n.T("Also used in overlays, cards and meeting captions."), func() {
+		t := c.Theme()
+		if ui.Select(c.Key("font-select"), &local.font, state.FontOptions).Label(i18n.T("Font")).Width(px(t, 200)).Shrink(1).MinWidth(px(t, 140)).Changed() {
+			actions.setFont(state.FontValues[max(0, slices.Index(state.FontOptions, local.font))])
 		}
 	})
 	sidebarRow(c, state, actions, local)

@@ -101,6 +101,7 @@ Paths are JSON paths in the document; "Default" is a fresh install's value. Type
 | `appearance.palette` | string | `#0d9384` | `#rrggbb` (else the default) | Theme |
 | `appearance.windowTransparency` | integer | `8` | 5–15 percent (clamped), used by `transparent` | Theme |
 | `appearance.scale` | number | `1` | `0.9`, `1`, `1.1`, `1.25` (snapped to the nearest) | Interface size |
+| `appearance.font` | string | `""` (the system's) | `""`, `Avenir Next`, `Georgia`, `Helvetica Neue`, `Times New Roman` (else `""`) | Font: the text of every window, the overlays, cards and meeting captions included |
 | `appearance.reduceMotion` | bool | `false` | | Reduce motion |
 | `appearance.opening` | bool | `true` | | Play the opening at start (shown off and resting while Reduce motion is on, which skips the opening; the saved choice comes back when it is off) |
 | `appearance.openingMillis` | integer | `2000` | 3000, 2000, 1000 | Opening speed: a slider of three stops from the turtle (the opening in 3 s) to the rabbit (1 s), along the same timeline; the row shows only while Play the opening at start is on and Reduce motion is off |

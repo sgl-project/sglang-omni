@@ -90,10 +90,7 @@ func (a *app) syncMeetingOverlay() {
 			func() meetingOverlayAnimation {
 				return meetingOverlayAnimation{motion: a.overlayMotion(), phase: a.overlayPhase()}
 			},
-			func() meetingOverlayFaceStyle {
-				mode, faceHeight := meetingOverlayFace(a.meetOvModel)
-				return meetingOverlayFaceStyle{radius: faceRadius(a.prefs.Overlay, mode, faceHeight), alpha: layout.FaceAlpha(a.prefs.Overlay), palette: a.prefs.Appearance.Palette}
-			},
+			func() meetingOverlayFaceStyle { return a.meetingOverlayStyle(a.meetOvModel) },
 		)
 		opts := cardWindowOptions("Voxt meeting", width, height, content)
 		opts.Vibrancy = mygo.VibrancyHUD
@@ -241,4 +238,11 @@ func (a *app) destroyMeetingOverlay() {
 		a.meetOvShown = false
 		a.meetOvUI.collapsed = false
 	}
+}
+
+// meetingOverlayStyle is the meeting window's face for model: its corners,
+// opacity, colours and font, from the settings.
+func (a *app) meetingOverlayStyle(model meetingOverlayModel) meetingOverlayFaceStyle {
+	mode, faceHeight := meetingOverlayFace(model)
+	return meetingOverlayFaceStyle{radius: faceRadius(a.prefs.Overlay, mode, faceHeight), alpha: layout.FaceAlpha(a.prefs.Overlay), palette: a.prefs.Appearance.Palette, font: a.prefs.Appearance.Font}
 }

@@ -17,6 +17,7 @@ type settingsGeneralActions interface {
 type settingsAppearanceActions interface {
 	setTheme(theme string)
 	setInterfaceScale(scale float64)
+	setFont(family string) // one of settings.Fonts, "" the system's
 	setSidebarChoice(choice string)
 	setReduceMotion(on bool)
 	setOpening(on bool)

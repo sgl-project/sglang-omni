@@ -38,6 +38,7 @@ type meetingOverlayFaceStyle struct {
 	radius  float32
 	alpha   float32
 	palette string
+	font    string
 }
 
 func meetingOverlayContent(
@@ -62,7 +63,7 @@ func meetingOverlayView(
 	animation meetingOverlayAnimation,
 	style meetingOverlayFaceStyle,
 ) {
-	c.SetTheme(overlayTheme(style.palette))
+	c.SetTheme(overlayTheme(style.palette, style.font))
 	defer c.Root().Background(ui.Transparent)
 	if !animation.motion {
 		c.DisableAnimations()

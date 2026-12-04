@@ -81,7 +81,7 @@ func newBoxWindow(state func() rewriteBoxViewState, actions rewriteBoxActions, l
 
 // rewriteBoxView draws the input box from its state, actions and local text.
 func rewriteBoxView(context *ui.Context, state rewriteBoxViewState, actions rewriteBoxActions, local *rewriteBoxLocalUI) {
-	context.SetTheme(overlayTheme(state.Palette))
+	context.SetTheme(overlayTheme(state.Palette, state.Font))
 	defer context.Root().Background(ui.Transparent)
 	hadPaste := local.paste != nil
 	applyBoxPaste(local, state)

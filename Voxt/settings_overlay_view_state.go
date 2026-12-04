@@ -23,6 +23,7 @@ type settingsOverlayPreviewState struct {
 	faceRadius float32
 	faceAlpha  float32
 	palette    string
+	font       string
 }
 
 type settingsOverlayViewState struct {
@@ -35,8 +36,10 @@ type settingsOverlayViewState struct {
 	LiveText          bool     `json:"live_text"`
 	LiveLayout        int      `json:"live_layout"`
 	LiveLayoutOptions []string `json:"live_layout_options"`
-	// Palette is the appearance's accent the preview's pill takes.
+	// Palette is the appearance's accent the preview's pill takes, Font
+	// the family of its text.
 	Palette string `json:"palette,omitempty"`
+	Font    string `json:"font,omitempty"`
 }
 
 func buildSettingsOverlayViewState(translator *i18n.Translator, overlay settings.Overlay) settingsOverlayViewState {
@@ -72,7 +75,7 @@ func (f *overlayForm) overlay() settings.Overlay {
 // previewState is the preview's pill and face, projected through the
 // session overlay's production builders so the preview draws what the
 // overlay draws; the renderer stays a view and reads only this state.
-func (f *overlayForm) previewState(palette string) settingsOverlayPreviewState {
+func (f *overlayForm) previewState(palette, font string) settingsOverlayPreviewState {
 	overlay := f.overlay()
 	return settingsOverlayPreviewState{
 		Position: overlay.Position, Opacity: overlay.Opacity, Radius: overlay.Radius,
@@ -83,5 +86,6 @@ func (f *overlayForm) previewState(palette string) settingsOverlayPreviewState {
 		faceRadius: faceRadius(overlay, ovRecording, layout.PillH),
 		faceAlpha:  layout.FaceAlpha(overlay),
 		palette:    palette,
+		font:       font,
 	}
 }

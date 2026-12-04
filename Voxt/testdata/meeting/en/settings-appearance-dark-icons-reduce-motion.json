@@ -94,6 +94,21 @@
         1.1,
         1.25
       ],
+      "font": 0,
+      "font_options": [
+        "System",
+        "Avenir Next",
+        "Georgia",
+        "Helvetica Neue",
+        "Times New Roman"
+      ],
+      "font_values": [
+        "",
+        "Avenir Next",
+        "Georgia",
+        "Helvetica Neue",
+        "Times New Roman"
+      ],
       "sidebar": 2,
       "sidebar_options": [
         "Automatic",

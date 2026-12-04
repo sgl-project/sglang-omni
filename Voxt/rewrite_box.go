@@ -148,6 +148,7 @@ type rewriteBoxViewState struct {
 	Radius            float32
 	Alpha             float32
 	Palette           string
+	Font              string
 }
 
 // rewriteBoxActions are the input box's user intents.

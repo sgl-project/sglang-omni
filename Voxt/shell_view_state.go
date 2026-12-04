@@ -15,6 +15,7 @@ type shellViewState struct {
 
 	Theme string  `json:"theme"`
 	Scale float64 `json:"scale"`
+	Font  string  `json:"font,omitempty"` // the text's family, "" the system's
 	// AccentPalette is the chosen colour ("#0d9384"); Transparent clears
 	// the window's root fill (the transparent theme).
 	AccentPalette string   `json:"accent_palette,omitempty"`
