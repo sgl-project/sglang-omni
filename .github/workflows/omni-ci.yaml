@@ -212,7 +212,6 @@ jobs:
           sparse-checkout: |
             .github/scripts/ensure_hf_models.sh
             .github/scripts/pin_to_ci_cpuset.sh
-            .github/scripts/ci_scoring_assets.py
 
       - name: Ensure CI model weights
         timeout-minutes: 30
@@ -281,16 +280,14 @@ jobs:
         timeout-minutes: 60
         shell: bash
         env:
-          HF_ENDPOINT: https://huggingface.co
-          HF_HUB_DISABLE_XET: "0"
           HF_HUB_DISABLE_IMPLICIT_TOKEN: "1"
         run: |
           scratch_directory=$(mktemp -d "${RUNNER_TEMP}/omni-scoring.XXXXXXXX")
           trap 'rm -rf -- "${scratch_directory}"' EXIT
           export HF_HOME="${scratch_directory}"
           export HF_HUB_CACHE="${HF_HOME}/hub" HF_XET_CACHE="${HF_HOME}/xet"
-          /opt/sglang/bin/python3 -I \
-            .prefetch-scripts/.github/scripts/ci_scoring_assets.py /opt/omni-scoring-assets
+          bash .prefetch-scripts/.github/scripts/ensure_hf_models.sh \
+            --python /opt/sglang/bin/python3 scoring:/opt/omni-scoring-assets
 
   setup:
     name: setup - omni venv
