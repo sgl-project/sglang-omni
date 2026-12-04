@@ -7,16 +7,19 @@ import os
 import queue
 import threading
 import time
-from collections import deque
-from types import SimpleNamespace
+from collections import OrderedDict, deque
+from types import SimpleNamespace, TracebackType
 from typing import Literal
 from unittest import mock
 
 import pytest
+import torch
 from sglang.srt.managers.scheduler_components.metrics_reporter import PrefillStats
 from sglang.srt.observability.metrics_collector import QueueCount
 from sglang.srt.runtime_context import get_context
 
+from sglang_omni.models.minicpm_o import native_stages as minicpm_native_stages
+from sglang_omni.pipeline import coordinator as coordinator_module
 from sglang_omni.pipeline.control_plane import deserialize_message, serialize_message
 from sglang_omni.pipeline.coordinator import Coordinator
 from sglang_omni.pipeline.stage import runtime as runtime_mod
@@ -39,12 +42,14 @@ from sglang_omni.proto.admin import (
     SerializedAdminResult,
 )
 from sglang_omni.scheduling import omni_scheduler as scheduler_module
+from sglang_omni.scheduling import stage_cache as stage_cache_module
 from sglang_omni.scheduling.message import IncomingMessage
 from sglang_omni.scheduling.stage_cache import (
     StageCacheRegistry,
     StageOutputCache,
     stage_cache_scope,
 )
+from sglang_omni.scheduling.threaded_simple_scheduler import ThreadedSimpleScheduler
 from tests.unit_test.fixtures.pipeline_fakes import (
     FakeRelay,
     FakeScheduler,
@@ -2264,19 +2269,23 @@ def test_api_process_speaker_cache_owned_once_in_same_pid(
             op = asyncio.create_task(
                 coordinator.admin(action, include_api_process_caches=True)
             )
-            rounds = 2 if action == ADMIN_FLUSH_CACHE else 1
-            for _ in range(rounds):
-                for _ in range(200):
-                    if control_plane.submitted or op.done():
-                        break
+
+            async def next_admin_message() -> AdminMessage:
+                while not control_plane.submitted:
+                    if op.done():
+                        raise AssertionError(
+                            f"{action} returned before stage dispatch: {op.result()}"
+                        )
                     else:
                         await asyncio.sleep(0)
-                if not control_plane.submitted and op.done():
-                    op.result()
-                else:
-                    pass
-                _, _, msg = control_plane.submitted.pop(0)
-                await stage.handle_message(msg)
+                _, _, message = control_plane.submitted.pop(0)
+                return message
+
+            rounds = 2 if action == ADMIN_FLUSH_CACHE else 1
+            for _ in range(rounds):
+                await stage.handle_message(
+                    await asyncio.wait_for(next_admin_message(), timeout=5)
+                )
                 reply = stage.control_plane.completions.pop()
                 coordinator.handle_admin_result(reply.result)
             resp = await op
@@ -3082,3 +3091,154 @@ def test_round3_stage_output_cache_rechecks_cancel_under_lock_and_tp_waiters_do_
         assert q_late.empty()
     finally:
         fanout.close()
+
+
+def test_flush_preflight_refuses_work_still_running_after_abort() -> None:
+    stage_registry = StageCacheRegistry()
+    with stage_cache_scope(stage_registry):
+        cache = StageOutputCache(name="reference_waveform")
+    started = threading.Event()
+    proceed = threading.Event()
+
+    def process_reference(payload: bytes) -> bytes:
+        started.set()
+        assert proceed.wait(timeout=5)
+        cache.put("reference", payload)
+        return payload
+
+    scheduler = ThreadedSimpleScheduler(process_reference, max_concurrency=1)
+    stage = Stage(
+        name="preprocessing",
+        role="single",
+        get_next=lambda request_id, output: None,
+        gpu_id=None,
+        endpoints={},
+        control_plane=RecordingStageControlPlane(),
+        relay=FakeRelay(),
+        scheduler=scheduler,
+        stage_caches=stage_registry,
+    )
+    scheduler_thread = threading.Thread(target=scheduler.start)
+    scheduler_thread.start()
+    try:
+        stage.active_requests.add("cancelled")
+        scheduler.enqueue(
+            IncomingMessage(
+                request_id="cancelled", type="new_request", data=b"reference audio"
+            )
+        )
+        assert started.wait(timeout=5)
+        stage.on_abort("cancelled")
+        preflight = asyncio.run(
+            stage.run_admin_operation(
+                AdminOperation(op_id="busy", action=ADMIN_CHECK_FLUSH_CACHE)
+            )
+        )
+        assert not preflight.success
+        assert "scheduler" in preflight.message
+    finally:
+        proceed.set()
+        scheduler.stop()
+        scheduler_thread.join(timeout=5)
+        assert not scheduler_thread.is_alive()
+        assert scheduler.executor is not None
+        scheduler.executor.shutdown()
+
+    assert cache.get("reference") == b"reference audio"
+    cleared = asyncio.run(
+        stage.run_admin_operation(
+            AdminOperation(op_id="idle", action=ADMIN_FLUSH_CACHE)
+        )
+    )
+    assert cleared.success
+    assert cache.get("reference") is None
+
+
+@pytest.mark.parametrize("action", [ADMIN_FLUSH_CACHE, ADMIN_CACHE_STATS])
+def test_cache_admin_budget_includes_waiting_for_the_admin_lock(
+    monkeypatch: pytest.MonkeyPatch, action: str
+) -> None:
+    async def run() -> None:
+        coordinator = Coordinator(
+            "inproc://complete", "inproc://abort", entry_stage="worker"
+        )
+        coordinator.running = True
+        coordinator.register_stage("worker", "inproc://worker")
+        clock_seconds = 1_000.0
+        monkeypatch.setattr(
+            coordinator_module, "time", SimpleNamespace(monotonic=lambda: clock_seconds)
+        )
+
+        class AnsweringControlPlane(RecordingCoordinatorControlPlane):
+            async def send_admin(
+                self, stage_name: str, endpoint: str, message: AdminMessage
+            ) -> None:
+                await super().send_admin(stage_name, endpoint, message)
+                coordinator.handle_admin_result(
+                    AdminResult(
+                        op_id=message.operation.op_id,
+                        stage=stage_name,
+                        action=message.operation.action,
+                        success=True,
+                        message="ok",
+                    )
+                )
+
+        control_plane = AnsweringControlPlane()
+        coordinator.control_plane = control_plane
+        async with coordinator.admin_lock:
+            request = asyncio.create_task(coordinator.admin(action, timeout_s=60))
+            await asyncio.sleep(0)
+            assert not control_plane.submitted
+            clock_seconds += 61
+        with pytest.raises(AdminTimeoutError) as expired:
+            await request
+        assert expired.value.response["results"][0]["data"]["timed_out"] is True
+        assert not control_plane.submitted
+        assert coordinator.flush_admission_open.is_set()
+        async with coordinator.admin_lock:
+            with pytest.raises(AdminTimeoutError):
+                await asyncio.wait_for(
+                    coordinator.admin(action, timeout_s=0.0), timeout=1.0
+                )
+            assert coordinator.admin_lock.locked()
+            assert not control_plane.submitted
+
+    asyncio.run(run())
+
+
+def test_minicpm_reference_cache_checks_deadline_after_acquiring_lock(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock_seconds = 1_000.0
+    deadline = clock_seconds + 1
+
+    class LockAcquiredAfterDeadline:
+        def __enter__(self) -> None:
+            nonlocal clock_seconds
+            clock_seconds = deadline + 1
+
+        def __exit__(
+            self,
+            exc_type: type[BaseException] | None,
+            exc_value: BaseException | None,
+            traceback: TracebackType | None,
+        ) -> None:
+            pass
+
+    clock = SimpleNamespace(monotonic=lambda: clock_seconds)
+    monkeypatch.setattr(stage_cache_module, "time", clock)
+    monkeypatch.setattr(minicpm_native_stages, "time", clock, raising=False)
+    perception = minicpm_native_stages.PerceptionHooks.__new__(
+        minicpm_native_stages.PerceptionHooks
+    )
+    perception.reference_cache_lock = LockAcquiredAfterDeadline()
+    reference = torch.zeros(1)
+    perception.reference_embeds_cache = OrderedDict(reference=reference)
+    registry = StageCacheRegistry()
+    registry.register(perception, name="reference_embeds")
+
+    assert registry.clear_before_deadline(deadline) == ([], True)
+    assert perception.reference_embeds_cache["reference"] is reference
+    assert registry.clear_before_deadline(deadline + 2) == ([], False)
+    assert not perception.reference_embeds_cache

@@ -1556,12 +1556,19 @@ class Stage:
             reasons.append(f"receive_tasks={len(self.receive_tasks)}")
         else:
             pass
+        has_pending_cache_writes = getattr(
+            self.scheduler, "has_pending_cache_writes", None
+        )
+        if callable(has_pending_cache_writes) and has_pending_cache_writes():
+            reasons.append("scheduler work is still running")
+        else:
+            pass
         return reasons
 
     def is_stage_busy_for_flush(
         self, payload: Mapping[str, object] | None = None
     ) -> bool:
-        if self.active_requests or self.receive_tasks:
+        if self.stage_busy_reasons():
             return True
         elif self.stage_caches.busy_cache_ids():
             return True

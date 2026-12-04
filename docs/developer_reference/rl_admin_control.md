@@ -96,8 +96,7 @@ built with `create_app(...)` via `register_admin`.
 
 ### `POST /flush_cache`
 
-`/flush_cache` clears reusable caches across all stages and the API server
-process (including uploaded-voice artifacts in the HTTP process):
+`/flush_cache` clears the Omni scheduler's prefix cache and reusable caches registered with stages or the API server, including uploaded-voice artifacts. A successful response applies to those caches. Native engine KV caches such as Cosmos3 Reasoner's, and unregistered model caches such as Nemotron Transcribe's multimodal embedding cache, are outside this interface. A stage reports `prefix_cache: "not_applicable"` when it does not expose a prefix-cache flush.
 
 - **Two-phase zero-mutation preflight refusal (`HTTP 400`):** The coordinator
   first rejects the request if it tracks any in-flight requests, pending
@@ -105,16 +104,18 @@ process (including uploaded-voice artifacts in the HTTP process):
   speech/voice preparations, or a draining prior flush. Otherwise it closes
   new request, session, and speech-preparation admission and runs a read-only
   preflight (`check_flush_cache`) across the API cache registry and every
-  target stage and TP rank before issuing any flush. Any preflight refusal
+  target stage and TP rank. Stages check for computation still running after
+  a request was cancelled. Any preflight refusal
   (`phase: "preflight"`) returns `HTTP 400` with the structured
   `AdminResponse` under `detail` (including an `api_server` row marked
   `skipped: true`) and leaves every cache untouched. If a stage or cache fails
   later during commit (`phase: "commit"`), `HTTP 400` carries the per-stage
   receipts showing which stages succeeded or failed before the error.
 - **Deadline enforcement and partial timeout receipts (`HTTP 504`):** One
-  absolute monotonic deadline travels across IPC dispatch, preflight, commit
-  entry, and cache clear checks (rechecked under cache locks for
-  `StageOutputCache` and `SpeakerArtifactCache`). Admission stays closed while
+  absolute monotonic deadline includes the coordinator's admin-lock wait
+  and applies across IPC dispatch, preflight, commit entry, and cache clear
+  checks. Stage output, speaker artifact, and MiniCPM-o reference embedding
+  caches recheck the deadline after taking their cache locks. Admission stays closed while
   an authorized API cache clear is running or while a cancelled worker commit
   is draining up to its deadline. On TP stages, ranks coordinate readiness and
   reset entry over the TP CPU process group (which uses the configured Gloo
@@ -136,7 +137,7 @@ process (including uploaded-voice artifacts in the HTTP process):
 `bytes`, `evictions`, and wrapper `hits`/`misses`/`merged` where tracked;
 unavailable counters are `null`) for each stage's `stage_caches`, each worker
 process's shared `process_caches` (reported once by its `process_cache_owner`),
-and the API server process (`stage="api_server"`, `role="api_server"`).
+and the API server process (`stage="api_server"`, `role="api_server"`). A null `prefix_cache` means that the stage does not report prefix-cache statistics. The same cache coverage applies to the statistics and flush endpoints.
 Prefix-cache counters (`new_tokens`, `cached_tokens`, `cached_share`) are
 lifetime totals that persist across `/flush_cache`; benchmark clients should
 take deltas around their measurement window. New traffic after a flush can

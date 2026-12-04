@@ -614,19 +614,43 @@ class Coordinator(SessionGraphRunner):
         else:
             pass
 
-        async with self.admin_lock:
+        cache_deadline = (
+            time.monotonic() + float(timeout_s)
+            if action in (ADMIN_FLUSH_CACHE, ADMIN_CACHE_STATS)
+            else None
+        )
+        lock_timeout_seconds = (
+            max(0.0, cache_deadline - time.monotonic())
+            if cache_deadline is not None
+            else None
+        )
+        try:
+            async with asyncio.timeout(lock_timeout_seconds):
+                await self.admin_lock.acquire()
+        except TimeoutError as exc:
+            raise self.cache_admin_lock_timeout(
+                action, include_api_process_caches
+            ) from exc
+
+        try:
+            if cache_deadline is not None and time.monotonic() >= cache_deadline:
+                raise self.cache_admin_lock_timeout(action, include_api_process_caches)
+            else:
+                pass
             if action == ADMIN_FLUSH_CACHE:
+                assert cache_deadline is not None
                 return await self.run_flush_cache_admin(
                     payload=dict(payload or {}),
                     target_stages=target_stages,
-                    timeout_s=float(timeout_s),
+                    deadline=cache_deadline,
                     include_api_process_caches=include_api_process_caches,
                 )
             elif action == ADMIN_CACHE_STATS:
+                assert cache_deadline is not None
                 return await self.run_cache_stats_admin(
                     payload=dict(payload or {}),
                     target_stages=target_stages,
-                    timeout_s=float(timeout_s),
+                    deadline=cache_deadline,
                     include_api_process_caches=include_api_process_caches,
                 )
             else:
@@ -645,17 +669,58 @@ class Coordinator(SessionGraphRunner):
                     action=action,
                     results=results,
                 )
+        finally:
+            self.admin_lock.release()
+
+    def cache_admin_lock_timeout(
+        self, action: str, include_api_process_caches: bool
+    ) -> AdminTimeoutError:
+        op_id = str(uuid.uuid4())
+        phase = "preflight" if action == ADMIN_FLUSH_CACHE else None
+        message = "cache operation expired before acquiring the coordinator admin lock"
+        data: dict[str, object] = {"timed_out": True}
+        if phase is not None:
+            data["phase"] = phase
+        else:
+            pass
+        results = [
+            AdminResult(
+                op_id=op_id,
+                stage="coordinator",
+                action=action,
+                success=False,
+                message=message,
+                error=message,
+                data=data,
+                role="coordinator",
+            )
+        ]
+        if include_api_process_caches:
+            results.append(
+                self.build_api_skipped_result(
+                    op_id=op_id,
+                    action=action,
+                    message=message,
+                    error=message,
+                    phase=phase,
+                    timed_out=True,
+                )
+            )
+        else:
+            pass
+        return AdminTimeoutError(
+            self.aggregate_admin_results(op_id=op_id, action=action, results=results)
+        )
 
     async def run_cache_stats_admin(
         self,
         *,
         payload: dict[str, object],
         target_stages: list[str],
-        timeout_s: float,
+        deadline: float,
         include_api_process_caches: bool,
     ) -> AdminResponse:
         op_id = str(uuid.uuid4())
-        deadline = time.monotonic() + timeout_s
         dispatch_payload = dict(payload)
         dispatch_payload["_deadline"] = deadline
         if include_api_process_caches:
@@ -804,10 +869,9 @@ class Coordinator(SessionGraphRunner):
         *,
         payload: dict[str, object],
         target_stages: list[str],
-        timeout_s: float,
+        deadline: float,
         include_api_process_caches: bool,
     ) -> AdminResponse:
-        deadline = time.monotonic() + timeout_s
         busy_reasons = self.busy_flush_reasons()
         if busy_reasons:
             op_id = str(uuid.uuid4())
