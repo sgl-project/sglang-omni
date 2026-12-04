@@ -298,11 +298,11 @@
     <div class="timeline-scroll">
       <p id="timelineStatus">Enable recording before the next turn.</p>
       <table id="timelineSpans" aria-label="Speech spans (milliseconds)" hidden>
-        <thead><tr><th>Span</th><th>TTS first PCM</th><th>TTS total</th><th>Qwen aligner</th><th>Emit interval</th><th>PCM arrival interval</th><th>Between aligned words</th><th title="Estimated quiet at the start and end of the span's PCM">Quiet start / end</th></tr></thead>
+        <thead><tr><th>Span</th><th title="Elapsed from the server cutting a speakable span to requesting TTS">Ready to TTS</th><th>TTS first PCM</th><th>TTS total</th><th>Qwen aligner</th><th>Emit interval</th><th>PCM arrival interval</th><th title="Audio already queued ahead of the span when it reached the playback Worklet">Worklet buffer</th><th>Between aligned words</th><th>Inserted pause</th><th title="Estimated quiet at the start and end of the span's raw PCM">Quiet start / end</th></tr></thead>
         <tbody id="timelineSpanRows"></tbody>
       </table>
       <table id="timelineEvents" aria-label="Timeline events (milliseconds)" hidden>
-        <thead><tr><th title="Elapsed from the first recorded browser event in the reply">Client ms</th><th title="Elapsed from the first server event in the reply">Server ms</th><th>Event</th><th>Span</th><th>Audio ms</th><th>Stall ms</th></tr></thead>
+        <thead><tr><th title="Elapsed from the first recorded browser event in the reply">Client ms</th><th title="Elapsed from the first server event in the reply">Server ms</th><th>Event</th><th>Span</th><th>Audio ms</th><th>Buffer ms</th><th>Stall ms</th></tr></thead>
         <tbody id="timelineEventRows"></tbody>
       </table>
     </div>

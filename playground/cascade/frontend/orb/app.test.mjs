@@ -191,7 +191,7 @@ test("the opt-in timeline separates server timing, acoustic gaps and browser und
   const playback = (running, samples, time, reason) => app.run(`
     playbackNode.port.onmessage({ data: {
       type: "playback-clock", responseId: "${responseId}", running: ${running},
-      samples: ${samples}, contextTime: ${time}, reason: ${JSON.stringify(reason)},
+      samples: ${samples}, contextTime: ${time}, reason: ${JSON.stringify(reason)}, queuedSamples: ${running ? 2400 : 0},
     } });
   `);
 
@@ -204,18 +204,24 @@ test("the opt-in timeline separates server timing, acoustic gaps and browser und
   await trace("llm.first_delta", 50001);
   await trace("tts.emit", 50010, { span_text_end: 11, audio_ms: 0, audible_end_ms: 85 }, 10);
   await pcm();
+  assert.equal(app.posted.find((packet) => packet.type === "push").spanStarts[0].offsetSamples, 0);
   playback(true, 0, 1);
   playback(false, 2400, 1.1, "empty");
+  await trace("speech.span_ready", 50000, { span_text_end: 21 });
   await trace("tts.request", 50002, { span_text_end: 21 });
   await trace("tts.first_pcm", 50102, { span_text_end: 21 });
   await trace("tts.quiet_trimmed", 50130, { span_text_end: 21, audio_ms: 200 });
-  await trace("tts.done", 50198, { span_text_end: 21, audio_ms: 100 });
-  await trace("tts.leading_quiet", 50198, { span_text_end: 21, audio_ms: 15 });
-  await trace("tts.trailing_quiet", 50198, { span_text_end: 21, audio_ms: 20 });
+  await trace("tts.done", 50198, { span_text_end: 21, audio_ms: 95, leading_quiet_ms: 15, trailing_quiet_ms: 20 });
   await trace("align.start", 50200, { span_text_end: 21 });
   await trace("align.done", 50225, { span_text_end: 21 });
-  await trace("tts.emit", 50229, { span_text_end: 21, audio_ms: 100, audible_start_ms: 120 }, 303);
+  await trace("tts.emit", 50229, { span_text_end: 21, audio_ms: 105, audible_start_ms: 125, inserted_pause_ms: 5 }, 303);
   await pcm();
+  const secondPacket = app.posted.filter((packet) => packet.type === "push").at(-1);
+  assert.equal(secondPacket.spanStarts[0].offsetSamples, 120);
+  app.run(`playbackNode.port.onmessage({ data: {
+    type: "playback-span-queued", responseId: "${responseId}", contextTime: 1.2,
+    spans: [{ spanTextEnd: 21, queuedSamples: 120 }],
+  } });`);
   await trace("llm.done", 50245);
   playback(true, 2400, 1.3);
   playback(false, 4800, 1.4, "empty");
@@ -226,20 +232,52 @@ test("the opt-in timeline separates server timing, acoustic gaps and browser und
   const { events, responses } = JSON.parse(exported);
   assert.deepEqual(events[0], { stage: "input.speech_stopped", response_id: responseId, elapsed_ms: 5 });
   assert.equal(events.find((event) => event.stage === "llm.first_delta").server_ms, 50001);
-  assert.deepEqual(events.filter((event) => event.stage.startsWith("playback.")).map((event) => event.stage),
-    ["playback.start", "playback.stall", "playback.resume", "playback.drained"]);
+  assert.deepEqual(events.filter((event) => event.stage.startsWith("playback.")).map((event) => [event.stage, event.queued_audio_ms]),
+    [["playback.start", 100], ["playback.stall", 0], ["playback.span_queued", 5], ["playback.resume", 100], ["playback.drained", 0]]);
   assert.deepEqual(responses[0].playback_stalls, [{ audio_ms: 100, start_worklet_ms: 1100, duration_ms: 200 }]);
   const second = responses[0].sentences[1];
+  assert.equal(second.span_ready_server_ms, 50000);
+  assert.equal(second.span_ready_to_tts_ms, 2);
   assert.equal(second.tts_first_pcm_ms, 100);
   assert.equal(second.tts_duration_ms, 196);
   assert.equal(second.align_duration_ms, 25);
   assert.equal(second.emit_interval_ms, 219);
   assert.equal(second.pcm_arrival_interval_ms, 303);
-  assert.equal(second.between_aligned_words_ms, 35);
+  assert.equal(second.between_aligned_words_ms, 40);
   assert.equal(second.first_aligned_word_ms, 20);
   assert.equal(second.leading_quiet_ms, 15);
   assert.equal(second.trailing_quiet_ms, 20);
   assert.equal(second.quiet_trimmed_ms, 200);
+  assert.equal(second.inserted_pause_ms, 5);
+  assert.equal(second.worklet_buffer_before_span_ms, 5);
+});
+
+test("the playback Worklet measures audio ahead of every span boundary in a packet", () => {
+  const workletSource = readFileSync(new URL("./worklet.js", import.meta.url), "utf8");
+  const posted = [];
+  const processors = new Map();
+  const scope = vm.createContext({
+    sampleRate: 24000,
+    currentFrame: 0,
+    registerProcessor: (name, Processor) => processors.set(name, Processor),
+    AudioWorkletProcessor: class {
+      constructor() { this.port = { postMessage: (event) => posted.push(event) }; }
+    },
+  });
+  vm.runInContext(workletSource, scope);
+  const processor = new (processors.get("playback-processor"))({ processorOptions: { initialSamples: 1 } });
+  processor.port.onmessage({ data: { type: "push", samples: new Float32Array(2400), responseId: "reply" } });
+  assert.equal(posted.length, 0);
+  processor.process([], [[new Float32Array(128)]]);
+  scope.currentFrame = 128;
+  processor.port.onmessage({ data: {
+    type: "push", samples: new Float32Array(2400), responseId: "reply",
+    spanStarts: [{ spanTextEnd: 12, offsetSamples: 0 }, { spanTextEnd: 24, offsetSamples: 120 }],
+  } });
+  const measured = posted.find((event) => event.type === "playback-span-queued");
+  assert.equal(measured.contextTime, 128 / 24000);
+  assert.equal(measured.spans[0].queuedSamples, 2272);
+  assert.equal(measured.spans[1].queuedSamples, 2392);
 });
 
 test("the page has every element and every session.js export the shared settings module uses", async () => {

@@ -65,6 +65,16 @@ class PlaybackProcessor extends AudioWorkletProcessor {
     this.sinceReport = 0;
     this.port.onmessage = ({ data }) => {
       if (data.type === "push" && data.samples) {
+        if (data.spanStarts) {
+          this.port.postMessage({
+            type: "playback-span-queued",
+            responseId: data.responseId,
+            contextTime: currentFrame / sampleRate,
+            spans: data.spanStarts.map(({ spanTextEnd, offsetSamples }) => ({
+              spanTextEnd, queuedSamples: this.queuedSamples + offsetSamples,
+            })),
+          });
+        }
         // Each chunk remembers its response so a cancel drops only that reply.
         data.samples.responseId = data.responseId;
         this.queue.push(data.samples);
@@ -105,6 +115,7 @@ class PlaybackProcessor extends AudioWorkletProcessor {
       type: "playback-clock",
       responseId: this.playingId,
       samples: this.playingSamples,
+      queuedSamples: this.queuedSamples,
       contextTime: (currentFrame + index) / sampleRate,
       running,
       reason,

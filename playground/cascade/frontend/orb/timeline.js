@@ -1,10 +1,11 @@
 const MAX_EVENTS = 4096;
 const SERVER_STAGES = new Set([
-  "llm.start", "llm.request", "llm.first_delta", "llm.done", "tts.request", "tts.first_pcm", "tts.done",
+  "llm.start", "llm.request", "llm.first_delta", "llm.done", "speech.span_ready", "tts.request", "tts.first_pcm", "tts.done",
   "align.start", "align.done", "tts.emit", "tts.quiet_trimmed", "tts.leading_quiet", "tts.trailing_quiet",
 ]);
 const NUMERIC_FIELDS = [
   "span_text_end", "audio_ms", "audio_end_ms", "audible_start_ms", "audible_end_ms", "leading_quiet_ms",
+  "trailing_quiet_ms", "inserted_pause_ms",
 ];
 const RESPONSE_STATUSES = new Set(["completed", "cancelled", "failed", "incomplete"]);
 
@@ -104,11 +105,16 @@ export class CascadeTimeline {
     const audioMs = response.receivedAudioMs;
     response.receivedAudioMs += durationMs;
     if (!audioMs) this.mark("pcm.first_received", responseId, { audio_ms: audioMs }, receivedMs);
+    let spanStarts;
     // Ignore roundoff when the last PCM packet ends exactly at the span start.
     while (response.spansAwaitingPcm[0]?.audio_ms + 0.01 < response.receivedAudioMs) {
       const span = response.spansAwaitingPcm.shift();
-      this.mark("pcm.span_received", responseId, { span_text_end: span.span_text_end, audio_ms: span.audio_ms }, receivedMs);
+      if (this.mark("pcm.span_received", responseId, { span_text_end: span.span_text_end, audio_ms: span.audio_ms }, receivedMs)) {
+        spanStarts ??= [];
+        spanStarts.push({ spanTextEnd: span.span_text_end, offsetMs: Math.max(0, span.audio_ms - audioMs) });
+      }
     }
+    return spanStarts;
   }
 
   playback(event, sampleRate) {
@@ -119,7 +125,19 @@ export class CascadeTimeline {
     this.mark(stage, event.responseId, {
       audio_ms: event.samples * 1000 / sampleRate,
       worklet_ms: event.contextTime * 1000,
+      queued_audio_ms: Number.isFinite(event.queuedSamples) ? event.queuedSamples * 1000 / sampleRate : null,
     });
+  }
+
+  spanQueued(event, sampleRate) {
+    if (!this.enabled || !this.responses.has(event.responseId)) return;
+    for (const { spanTextEnd, queuedSamples } of event.spans) {
+      this.mark("playback.span_queued", event.responseId, {
+        span_text_end: spanTextEnd,
+        worklet_ms: event.contextTime * 1000,
+        queued_audio_ms: queuedSamples * 1000 / sampleRate,
+      });
+    }
   }
 
   snapshot() {
@@ -160,12 +178,15 @@ export class CascadeTimeline {
       let previousArrivalMs = null;
       for (const [textEnd, stages] of [...spans].sort(([first], [second]) => first - second)) {
         const request = stages["tts.request"];
+        const ready = stages["speech.span_ready"];
         const emit = stages["tts.emit"];
         const arrivalMs = stages["pcm.span_received"]?.elapsed_ms ?? null;
         const previousAudibleEndMs = previousEmit?.audible_end_ms;
         const audibleStartMs = emit?.audible_start_ms;
         sentences.push({
           span_text_end: textEnd,
+          span_ready_server_ms: ready?.server_ms ?? null,
+          span_ready_to_tts_ms: differenceMs(request?.server_ms, ready?.server_ms),
           tts_first_pcm_ms: differenceMs(stages["tts.first_pcm"]?.server_ms, request?.server_ms),
           tts_duration_ms: differenceMs(stages["tts.done"]?.server_ms, request?.server_ms),
           align_duration_ms: differenceMs(stages["align.done"]?.server_ms, stages["align.start"]?.server_ms),
@@ -174,8 +195,10 @@ export class CascadeTimeline {
           between_aligned_words_ms: differenceMs(audibleStartMs, previousAudibleEndMs),
           first_aligned_word_ms: differenceMs(audibleStartMs, emit?.audio_ms),
           leading_quiet_ms: stages["tts.leading_quiet"]?.audio_ms ?? stages["tts.done"]?.leading_quiet_ms ?? null,
-          trailing_quiet_ms: stages["tts.trailing_quiet"]?.audio_ms ?? null,
+          trailing_quiet_ms: stages["tts.trailing_quiet"]?.audio_ms ?? stages["tts.done"]?.trailing_quiet_ms ?? null,
           quiet_trimmed_ms: stages["tts.quiet_trimmed"]?.audio_ms ?? null,
+          inserted_pause_ms: emit?.inserted_pause_ms ?? null,
+          worklet_buffer_before_span_ms: stages["playback.span_queued"]?.queued_audio_ms ?? null,
           first_pcm_received_ms: arrivalMs,
         });
         previousEmit = emit;

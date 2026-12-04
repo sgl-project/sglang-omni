@@ -7,8 +7,8 @@ import { Settings } from "./settings.js";
 import { CascadeTimeline } from "./timeline.js";
 
 const JITTER_MS = 300;
-function pushPlaybackAudio({ samples, responseId }) {
-  mediaGate.audio(samples, responseId);
+function pushPlaybackAudio({ samples, responseId, spanStarts }) {
+  mediaGate.audio(samples, responseId, spanStarts);
 }
 const STATUS_POLL_MS = 5000;
 const SESSION_CAP_S = window.DEMO_SESSION_CAP_S || 600;
@@ -353,6 +353,7 @@ const TIMELINE_LABELS = {
   "llm.start": "LLM request",
   "llm.first_delta": "LLM first delta",
   "llm.done": "LLM stream ended",
+  "speech.span_ready": "Speech span ready",
   "tts.request": "TTS request",
   "tts.first_pcm": "TTS first PCM",
   "tts.done": "TTS finished",
@@ -364,6 +365,7 @@ const TIMELINE_LABELS = {
   "tts.emit": "Span released to playback",
   "pcm.first_received": "First PCM received",
   "pcm.span_received": "Span PCM received",
+  "playback.span_queued": "Span queued in Worklet",
   "playback.start": "Playback started",
   "playback.stall": "Playback stalled",
   "playback.resume": "Playback resumed",
@@ -429,8 +431,9 @@ function renderTimeline() {
   ui.timelineStatus.textContent = status.join(" ");
   ui.timelineSpanRows.replaceChildren(...sentences.map((span, index) => timelineRow([
     String(index + 1), ...[
-      span.tts_first_pcm_ms, span.tts_duration_ms, span.align_duration_ms, span.emit_interval_ms,
-      span.pcm_arrival_interval_ms, span.between_aligned_words_ms,
+      span.span_ready_to_tts_ms, span.tts_first_pcm_ms, span.tts_duration_ms, span.align_duration_ms,
+      span.emit_interval_ms, span.pcm_arrival_interval_ms, span.worklet_buffer_before_span_ms,
+      span.between_aligned_words_ms, span.inserted_pause_ms,
     ].map(formatMilliseconds), `${formatMilliseconds(span.leading_quiet_ms)} / ${formatMilliseconds(span.trailing_quiet_ms)}`,
   ])));
   ui.timelineEventRows.replaceChildren(...replyEvents.map((event) => {
@@ -438,7 +441,7 @@ function renderTimeline() {
     const row = timelineRow([
       formatMilliseconds(event.elapsed_ms - firstClientMs), formatMilliseconds(event.server_ms - firstServerMs),
       event.status ? `${label} (${event.status})` : label, spanNumber.get(event.span_text_end) ?? "—",
-      formatMilliseconds(event.audio_ms), formatMilliseconds(event.gap_ms),
+      formatMilliseconds(event.audio_ms), formatMilliseconds(event.queued_audio_ms), formatMilliseconds(event.gap_ms),
     ]);
     if (event.stage === "playback.stall" || Number.isFinite(event.gap_ms)) row.dataset.stall = "";
     return row;
@@ -467,6 +470,7 @@ async function ensurePlayback(rate) {
       timeline.playback(data, context.sampleRate);
       if (hasOutputClock) playbackTransitions.push(data);
     }
+    if (data.type === "playback-span-queued") timeline.spanQueued(data, context.sampleRate);
     if (data.type === "played" && (!hasOutputClock || data.cut)) {
       session.played(data.responseId, data.samples * 1000 / context.sampleRate, data.cut);
     }
@@ -548,7 +552,8 @@ function sessionListeners() {
       startMic().catch((error) => warn(`Microphone: ${error.message}`, true));
     },
     audio: ({ bytes, responseId, receivedMs }) => {
-      if (receivedMs !== undefined) timeline.audio(responseId, (bytes.byteLength / 2) * 1000 / session.outputRate, receivedMs);
+      const spanStarts = receivedMs === undefined ? undefined
+        : timeline.audio(responseId, (bytes.byteLength / 2) * 1000 / session.outputRate, receivedMs);
       if (!playbackNode) return;
       awaitingAudio = false;
       const samples = pcm16ToFloat(bytes, session.outputRate, playbackContext.sampleRate);
@@ -561,7 +566,10 @@ function sessionListeners() {
         if (mutedQuietMs < UNMUTE_QUIET_MS) return;
         mutedResponse = false;
       }
-      pushPlaybackAudio({ samples, responseId });
+      const spanSampleOffsets = spanStarts?.map(({ spanTextEnd, offsetMs }) => ({
+        spanTextEnd, offsetSamples: Math.min(samples.length, Math.round(offsetMs * playbackContext.sampleRate / 1000)),
+      }));
+      pushPlaybackAudio({ samples, responseId, spanStarts: spanSampleOffsets });
     },
     response: ({ open, id, status }) => {
       if (open) {
