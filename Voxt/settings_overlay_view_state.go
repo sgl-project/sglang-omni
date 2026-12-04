@@ -23,6 +23,7 @@ type settingsOverlayPreviewState struct {
 	faceRadius float32
 	faceAlpha  float32
 	palette    string
+	dark       bool
 }
 
 type settingsOverlayViewState struct {
@@ -35,6 +36,8 @@ type settingsOverlayViewState struct {
 	LiveText          bool     `json:"live_text"`
 	LiveLayout        int      `json:"live_layout"`
 	LiveLayoutOptions []string `json:"live_layout_options"`
+	Colors            int      `json:"colors"` // note (luojiaxuan): 0 light, 1 dark (Overlay.Dark)
+	ColorsOptions     []string `json:"colors_options"`
 	// Palette is the appearance's accent the preview's pill takes.
 	Palette string `json:"palette,omitempty"`
 }
@@ -48,11 +51,16 @@ func buildSettingsOverlayViewState(translator *i18n.Translator, overlay settings
 	if overlay.LiveLines {
 		liveLayout = 1
 	}
+	colors := 0
+	if overlay.Dark {
+		colors = 1
+	}
 	return settingsOverlayViewState{
 		Position: position, PositionOptions: []string{translator.T("Bottom centre"), translator.T("Top centre")},
 		Opacity: overlay.Opacity, Radius: overlay.Radius, Margin: overlay.Margin, ShowTime: overlay.ShowTime,
 		LiveText: !overlay.HideLiveText, LiveLayout: liveLayout,
 		LiveLayoutOptions: []string{translator.T("One line"), translator.T("Lines")},
+		Colors:            colors, ColorsOptions: []string{translator.T("Light"), translator.T("Dark")},
 	}
 }
 
@@ -66,6 +74,7 @@ func (f *overlayForm) overlay() settings.Overlay {
 
 		HideLiveText: !f.liveText,
 		LiveLines:    f.liveLayout == 1,
+		Dark:         f.colors == 1,
 	}
 }
 
@@ -83,5 +92,6 @@ func (f *overlayForm) previewState(palette string) settingsOverlayPreviewState {
 		faceRadius: faceRadius(overlay, ovRecording, layout.PillH),
 		faceAlpha:  layout.FaceAlpha(overlay),
 		palette:    palette,
+		dark:       overlay.Dark,
 	}
 }

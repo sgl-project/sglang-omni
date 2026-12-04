@@ -49,7 +49,7 @@ func meetingDemoView(c *ui.Context, host *meetingDemoHost) {
 				state.Compact, state.MenuOpen = host.askUI.compact, host.askUI.menu && !host.askUI.compact
 				model := meetingAskLayoutModel(state)
 				ui.Box(c).Size(float32(model.Width), float32(model.Height)).Children(func() {
-					meetingAskView(c, state, host, meetingOverlayFaceStyle{radius: meetingAskRadius, alpha: 1})
+					meetingAskView(c, state, host, meetingOverlayFaceStyle{radius: meetingAskRadius, alpha: 1, dark: host.overlayLook.Dark})
 				})
 			case "start":
 				ui.Column(c).Padding(24).Children(func() {

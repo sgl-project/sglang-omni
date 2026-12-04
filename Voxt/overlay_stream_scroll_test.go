@@ -94,6 +94,6 @@ func cardTextHeight(a *app, card *sessionCardViewState) (int, bool) {
 	}
 	view := &a.ov.projection.view
 	width := max(layout.CardSizes[whole.SizeStep].W, layout.AnswerW) // the test's fixed sizes
-	height, _, exact := sessionOverlayCardBodyHeight(view.SessionID, &whole, measure, a.sessionOverlayPreviewHeights(view), 1<<20, 0, width)
+	height, _, exact := sessionOverlayCardBodyHeight(view.SessionID, &whole, measure, a.sessionOverlayPreviewHeights(view), 1<<20, 0, width, a.prefs.Overlay.Dark)
 	return height, exact
 }

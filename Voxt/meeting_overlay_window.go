@@ -92,7 +92,7 @@ func (a *app) syncMeetingOverlay() {
 			},
 			func() meetingOverlayFaceStyle {
 				mode, faceHeight := meetingOverlayFace(a.meetOvModel)
-				return meetingOverlayFaceStyle{radius: faceRadius(a.prefs.Overlay, mode, faceHeight), alpha: layout.FaceAlpha(a.prefs.Overlay), palette: a.prefs.Appearance.Palette}
+				return meetingOverlayFaceStyle{radius: faceRadius(a.prefs.Overlay, mode, faceHeight), alpha: layout.FaceAlpha(a.prefs.Overlay), palette: a.prefs.Appearance.Palette, dark: a.prefs.Overlay.Dark}
 			},
 		)
 		opts := cardWindowOptions("Voxt meeting", width, height, content)
@@ -123,7 +123,7 @@ func (a *app) syncMeetingOverlay() {
 		}
 	}
 	blur := mygo.VibrancyStyle{Top: top, Right: layout.Pad, Bottom: bottom, Left: layout.Pad,
-		Radius: float64(faceRadius(a.prefs.Overlay, mode, faceHeight)), Dark: true}
+		Radius: float64(faceRadius(a.prefs.Overlay, mode, faceHeight)), Dark: a.prefs.Overlay.Dark, Light: !a.prefs.Overlay.Dark}
 	if frame != at {
 		// The resize draws the new frame at once: the blur's corners are
 		// the new ones by then, and its insets fit the new size after.

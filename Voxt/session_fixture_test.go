@@ -65,7 +65,7 @@ func buildSessionFixtureUI(a *app, state sessionOverlayViewState, locale string)
 	seed := sessionOverlayFixtureUI{
 		Overlay: sessionOverlayLayoutStyle{
 			Position: overlay.Position, Opacity: overlay.Opacity, Radius: overlay.Radius, Margin: overlay.Margin,
-			ShowTime: overlay.ShowTime, LiveLines: overlay.LiveLines,
+			ShowTime: overlay.ShowTime, LiveLines: overlay.LiveLines, Dark: overlay.Dark,
 		},
 	}
 	if state.Menu != nil {

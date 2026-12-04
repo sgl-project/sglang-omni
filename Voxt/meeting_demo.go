@@ -317,7 +317,7 @@ func (host *meetingDemoHost) featureViewState(fixture *featureViewState) feature
 
 func (host *meetingDemoHost) faceStyle(model meetingOverlayModel) meetingOverlayFaceStyle {
 	mode, height := meetingOverlayFace(model)
-	return meetingOverlayFaceStyle{radius: faceRadius(host.overlayLook, mode, height), alpha: layout.FaceAlpha(host.overlayLook)}
+	return meetingOverlayFaceStyle{radius: faceRadius(host.overlayLook, mode, height), alpha: layout.FaceAlpha(host.overlayLook), dark: host.overlayLook.Dark}
 }
 
 func (host *meetingDemoHost) record(format string, arguments ...any) {

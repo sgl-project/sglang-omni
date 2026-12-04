@@ -950,6 +950,8 @@ func (w *window) styleEffect() {
 	var appearance id
 	if s.Dark {
 		appearance = send(class("NSAppearance"), "appearanceNamed:", uintptr(nsString("NSAppearanceNameDarkAqua")))
+	} else if s.Light {
+		appearance = send(class("NSAppearance"), "appearanceNamed:", uintptr(nsString("NSAppearanceNameAqua")))
 	}
 	send(w.effect, "setAppearance:", uintptr(appearance))
 }

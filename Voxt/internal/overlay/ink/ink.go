@@ -8,6 +8,9 @@
 // The face is where the window is opaque (the shadow is faint); its ink
 // is what is bright on it: the icon, the bars, the text (the hairline
 // and the dark fill are not). Distances are in DIPs.
+// note (luojiaxuan): on the light face (settings.Overlay.Dark off) the ink
+// is what is dark on it instead: the text, and the icon and the bars in
+// the accent.
 package ink
 
 import (
@@ -59,6 +62,8 @@ type Ink struct {
 	// of ink rows), and the rule under it (a row lighter than the fill
 	// across the card; 0: none found).
 	headT, headB, rule float64
+	// note (luojiaxuan): light: the face is light (lightFace).
+	light bool
 }
 
 func (k Ink) String() string {
@@ -84,10 +89,14 @@ const (
 func measureOverlayInk(img image.Image, scale float64, padY float64, row, text, under bool) (Ink, error) {
 	b := img.Bounds()
 	alpha := func(x, y int) uint32 { _, _, _, a := img.At(x, y).RGBA(); return a >> 8 }
+	light := lightFace(img)
 	bright := func(x, y int) bool {
 		r, g, bl, a := img.At(x, y).RGBA()
 		if a>>8 < 128 {
 			return false
+		}
+		if light {
+			return luma(r, g, bl, a) < 150
 		}
 		// Unpremultiplied, the least channel: white ink, not the fill.
 		m := min(r, g, bl) * 255 / max(a, 1)
@@ -104,7 +113,7 @@ func measureOverlayInk(img image.Image, scale float64, padY float64, row, text, 
 	if x1 < x0 {
 		return Ink{}, fmt.Errorf("no face")
 	}
-	var k Ink
+	k := Ink{light: light}
 	k.faceW, k.faceH = float64(x1+1-x0)/scale, float64(y1+1-y0)/scale
 	inset := int(math.Ceil(2 * scale)) // past the hairline
 	// The answer card's size button sits in its bottom-right corner, in the
@@ -121,7 +130,7 @@ func measureOverlayInk(img image.Image, scale float64, padY float64, row, text, 
 	if ib >= 0 {
 		k.inkL, k.inkB = float64(il-x0)/scale, float64(ib+1-y0)/scale
 	}
-	k.headT, k.headB, k.rule = measureCardHead(img, scale, x0, y0, x1, y1, bright)
+	k.headT, k.headB, k.rule = measureCardHead(img, scale, x0, y0, x1, y1, bright, light)
 	if !row {
 		return k, nil
 	}
@@ -132,10 +141,25 @@ func measureOverlayInk(img image.Image, scale float64, padY float64, row, text, 
 	if !text && !under {
 		rowBottom = y1 + 1 - inset
 	}
+	// note (luojiaxuan): on the light face the waveform's end bars fade to 35 % of the
+	// accent (luma about 200, blue 80 over red), so the row also counts that
+	// lighter blue; the disc behind the icon (luma 233, blue 30 over red)
+	// and the face's grey edge do not.
+	rowInk := bright
+	if light {
+		rowInk = func(x, y int) bool {
+			if bright(x, y) {
+				return true
+			}
+			r, g, bl, a := img.At(x, y).RGBA()
+			blue := (int(bl) - int(r)) * 255 / int(max(a, 1))
+			return a>>8 >= 128 && luma(r, g, bl, a) < 215 && blue > 60
+		}
+	}
 	var cols []int
 	for x := x0 + inset; x <= x1-inset; x++ {
 		for y := max(rowTop, y0+inset); y < rowBottom; y++ {
-			if bright(x, y) {
+			if rowInk(x, y) {
 				cols = append(cols, x)
 				break
 			}
@@ -187,11 +211,35 @@ func measureOverlayInk(img image.Image, scale float64, padY float64, row, text, 
 	return k, nil
 }
 
+// note (luojiaxuan): luma is the unpremultiplied colour's brightness, 0-255.
+func luma(r, g, b, a uint32) float64 {
+	a = max(a, 1)
+	return (0.2126*float64(r) + 0.7152*float64(g) + 0.0722*float64(b)) * 255 / float64(a)
+}
+
+// note (luojiaxuan): lightFace says whether the face, the window's opaque
+// pixels on the whole, is light.
+func lightFace(img image.Image) bool {
+	b := img.Bounds()
+	var sum float64
+	n := 0
+	for y := b.Min.Y; y < b.Max.Y; y++ {
+		for x := b.Min.X; x < b.Max.X; x++ {
+			r, g, bl, a := img.At(x, y).RGBA()
+			if a>>8 > 200 {
+				sum += luma(r, g, bl, a)
+				n++
+			}
+		}
+	}
+	return n > 0 && sum/float64(n) > 128
+}
+
 // measureCardHead finds, in the face x0,y0–x1,y1 of img, its first band
 // of ink rows (the answer card's header) and, under it, the rule: the
 // row whose fill is lightest against the rows 2 DIPs over and under it,
 // across the middle of the face. In DIPs from the face's top.
-func measureCardHead(img image.Image, scale float64, x0, y0, x1, y1 int, bright func(x, y int) bool) (top, bottom, rule float64) {
+func measureCardHead(img image.Image, scale float64, x0, y0, x1, y1 int, bright func(x, y int) bool, light bool) (top, bottom, rule float64) {
 	inset := int(math.Ceil(3 * scale))
 	ht, hb := -1, -1
 	for y := y0 + inset; y <= y1-inset; y++ {
@@ -228,8 +276,16 @@ func measureCardHead(img image.Image, scale float64, x0, y0, x1, y1 int, bright 
 	}
 	best, by := 0.0, -1
 	d := int(math.Round(2 * scale))
-	for y := hb; y <= min(hb+int(24*scale), y1-d); y++ {
-		if c := mean(y) - (mean(y-d)+mean(y+d))/2; c > best {
+	// note (luojiaxuan): the rule sits CardRuleTop under the header's row; the search
+	// stops 8 DIPs past it, since a filled button takes the header's ink to
+	// the row's bottom and 24 DIPs reached the body's first bubble.
+	for y := hb; y <= min(hb+int((layout.CardRuleTop+8)*scale), y1-d); y++ {
+		c := mean(y) - (mean(y-d)+mean(y+d))/2
+		if light {
+			// note (luojiaxuan): the light face's rule is darker than its fill.
+			c = -c
+		}
+		if c > best {
 			best, by = c, y
 		}
 	}
@@ -285,7 +341,14 @@ func Check(img image.Image, scale float64, want Want) (Ink, []string) {
 		return k, bad
 	}
 	left, right := k.iconL, k.faceW-k.restR
-	if want.Even && math.Abs(left-right) > ovInkTol {
+	// note (luojiaxuan): the light face starts its row at the text's padding when text
+	// is under it or the lines' wide face shows (overlayPill); the icon's
+	// glyph sits a little inside its slot.
+	start := k.light && (want.Text || want.Lines)
+	switch {
+	case start && (left < layout.LivePadX || left > layout.LivePadX+4):
+		failf("the row's ink starts %.1f from the left edge, not %d", left, layout.LivePadX)
+	case !start && want.Even && math.Abs(left-right) > ovInkTol:
 		failf("the row's ink is %.1f from the left edge, %.1f from the right", left, right)
 	}
 	if d := k.iconMid - k.restMid; math.Abs(d) > ovInkTol {
@@ -309,7 +372,10 @@ func Check(img image.Image, scale float64, want Want) (Ink, []string) {
 			failf("the face with long text is %.1f wide, not %d", k.faceW, layout.LiveMaxW)
 		}
 	default:
-		if math.Abs(tl-tr) > ovInkTol {
+		switch {
+		case start && (tl < layout.LivePadX-ovInkTol || tl > layout.LivePadX+ovInkTextTol):
+			failf("the text is %.1f from the left edge, not %d", tl, layout.LivePadX)
+		case !start && math.Abs(tl-tr) > ovInkTol:
 			failf("the text is %.1f from the left edge, %.1f from the right", tl, tr)
 		}
 		// As wide as the text and the padding (its ink a little narrower

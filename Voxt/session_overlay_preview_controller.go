@@ -14,11 +14,7 @@ func (a *app) overlayTranscriptResult(context *uiContext, request sessionOverlay
 	if a.ov.win == nil || request.text.text == "" {
 		return false
 	}
-	input := transcriptPreviewInput{
-		key: request.key, source: request.text.text, size: request.text.size,
-		text: request.textColor, link: request.link, background: request.background,
-		dark: true, streaming: request.streaming,
-	}
+	input := request.previewInput()
 	if request.blockIndex < 0 {
 		input.rightPadding = layout.CardInset // the page's scroller, as the native body's
 		a.overlayTranscript.restyle = a.overlayRestyle

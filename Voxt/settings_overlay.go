@@ -2,8 +2,8 @@ package main
 
 // Settings → Overlay style (/settings/overlay): where the recording
 // overlay shows (the bottom or the top of the display, how far from its
-// edge), how opaque its face is, how round its corners are and whether it
-// shows the recording's time (settings.Overlay), with a preview: the
+// edge), how opaque its face is, how round its corners are, whether its face is light or dark and
+// whether it shows the recording's time (settings.Overlay), with a preview: the
 // overlay's own pill, drawn as overlay.go draws it, over a desktop picture
 // that shows through it blurred, as the desktop does through the real one,
 // where the settings put it.
@@ -25,6 +25,7 @@ type overlayForm struct {
 	showTime                bool
 	liveText                bool
 	liveLayout              int // 0 one line, 1 lines (Overlay.LiveLines)
+	colors                  int // note (luojiaxuan): 0 light, 1 dark (Overlay.Dark)
 	// saveAt is when the last change waits to be saved (zero: saved).
 	saveAt time.Time
 }
@@ -46,6 +47,11 @@ func overlaySettings(c *ui.Context, state settingsOverlayViewState, actions sett
 			ui.Text(c, text).FontSize(px(t, fsCaption)).TextColor(tok(t).Text2).Font("monospace").Width(px(t, 40)).Shrink(0).SingleLine()
 		})
 	}
+	settingRow(c, "ov-colors", i18n.T("Colours"), i18n.T("Light: a white face with blue accents. Dark: Voxt's dark face."), func() {
+		if ui.Segmented(c.Key("ov-colors-seg"), &local.colors, state.ColorsOptions...).Label(i18n.T("Colours")).Changed() {
+			actions.overlayEdited()
+		}
+	})
 	settingRow(c, "ov-position", i18n.T("Position"), i18n.T("On the display under the pointer, centred."), func() {
 		if ui.Segmented(c.Key("ov-position-seg"), &local.position, state.PositionOptions...).Label(i18n.T("Position")).Changed() {
 			actions.overlayEdited()

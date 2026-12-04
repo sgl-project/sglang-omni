@@ -83,6 +83,11 @@
         "One line",
         "Lines"
       ],
+      "colors": 0,
+      "colors_options": [
+        "Light",
+        "Dark"
+      ],
       "palette": "#0d9384"
     }
   }

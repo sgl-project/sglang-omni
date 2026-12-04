@@ -56,9 +56,12 @@ func cardWindowOptions(title string, width, height int, content mygo.Content) my
 	return options
 }
 
-func floatingVibrancyStyle(radius float32) mygo.VibrancyStyle {
+// note (luojiaxuan): floatingVibrancyStyle is a floating window's material: inset by the
+// face's padding, its corners round, in the face's appearance (dark:
+// settings.Overlay.Dark) whatever the app's.
+func floatingVibrancyStyle(radius float32, dark bool) mygo.VibrancyStyle {
 	return mygo.VibrancyStyle{Top: layout.Pad, Right: layout.Pad, Bottom: layout.Pad, Left: layout.Pad,
-		Radius: float64(radius), Dark: true}
+		Radius: float64(radius), Dark: dark, Light: !dark}
 }
 
 // showFloating shows a floating window at x, y (screen DIPs) on every
