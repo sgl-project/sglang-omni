@@ -407,7 +407,6 @@ class ExactAcceptGraphs:
         rows: StaticSamplingRows,
         draft_tokens: torch.Tensor,
         shaped_draft_logits: torch.Tensor,
-        target_logits_dtype: torch.dtype,
         fallback: BlockAccept,
         backend: DeviceGraphBackend,
         device: torch.device,
@@ -430,7 +429,7 @@ class ExactAcceptGraphs:
         self.shaped_draft_logits = shaped_draft_logits
         self.target_logits = torch.zeros(
             (largest * self.rows_per_request, vocab),
-            dtype=target_logits_dtype,
+            dtype=torch.float32,
             device=device,
         )
         self.accepted_count = torch.zeros(largest, dtype=torch.long, device=device)
@@ -897,9 +896,6 @@ class ExactVerifyExecutor(TargetVerifyExecutor):
     accept_function: BlockAccept = staticmethod(accept_block)
     accept_graphs: ExactAcceptGraphs | None = None
     kv_graphs: DraftKvInjectionGraphs | None = None
-    # note (ratish): the talker's plain draws sample from fp32 logits, so the verify's target
-    # is computed from the same fp32 values; a head-dtype target differs from them in rounding.
-    target_logits_dtype: torch.dtype = torch.float32
 
     def accept_and_finalize(
         self,
@@ -931,8 +927,10 @@ class ExactVerifyExecutor(TargetVerifyExecutor):
                 pass
         else:
             pass
+        # note (ratish): the target is computed from fp32 logits, the values the talker's
+        # plain draws sample from; a head-dtype target differs from them in rounding.
         accepted_count, next_tokens = self.accept_function(
-            target_logits.to(self.target_logits_dtype),
+            target_logits.float(),
             draft_block.corrected_logits,
             draft_tokens,
             state,
@@ -1097,7 +1095,6 @@ class MiniCPMOTalkerDSparkWorker(DSparkWorkerV2):
             rows=self.sampling_rows,
             draft_tokens=self.folded_draw.out,
             shaped_draft_logits=self.folded_draw.corrected_out,
-            target_logits_dtype=self.exact_verify_executor.target_logits_dtype,
             fallback=self.compiled_accept,
             backend=backend,
             device=device,
@@ -1171,7 +1168,7 @@ class MiniCPMOTalkerDSparkWorker(DSparkWorkerV2):
                 torch.zeros(
                     (batch_size * (self.gamma + 1), vocab),
                     device=self.device,
-                    dtype=self.exact_verify_executor.target_logits_dtype,
+                    dtype=torch.float32,
                 ),
                 shaped_logits,
                 draft_tokens,
