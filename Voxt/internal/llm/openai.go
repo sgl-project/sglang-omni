@@ -89,6 +89,7 @@ func (o *OpenAI) body(req Request, model string, stream, streamUsage, extra bool
 	}
 	p := o.preset
 	switch t := req.Thinking; {
+	case t != nil && t.Cap && thinksOff(p): // the preset's settings already think less
 	case t != nil:
 		p.Generation.Thinking.Mode, p.Generation.Thinking.Effort, p.Generation.Thinking.Budget = t.Mode, t.Effort, t.Budget
 	case req.InputChars > 0 && req.InputChars < p.Generation.ThinkOffUnder:

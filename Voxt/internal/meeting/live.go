@@ -245,3 +245,11 @@ func (l *Live) sampleRate() int {
 	}
 	return defaultLiveRateHz
 }
+
+// spoke is when its speech detector last heard speech (-1: never).
+func (l *Live) spoke() time.Duration {
+	if l.Speech == nil || !l.Speech.hasSpeech {
+		return -1
+	}
+	return l.Speech.lastSpeech
+}
