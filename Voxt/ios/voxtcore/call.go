@@ -15,11 +15,13 @@ import (
 
 // Methods Call answers.
 const (
-	MethodLanguages    = "languages"
-	MethodPresets      = "presets"
-	MethodProcess      = "process"
-	MethodTestProvider = "provider.test"
-	MethodTranscribe   = "speech.transcribe"
+	MethodLanguages     = "languages"
+	MethodPresets       = "presets"
+	MethodSpeechPresets = "speech.presets"
+	MethodProcess       = "process"
+	MethodTestProvider  = "provider.test"
+	MethodTestSpeech    = "speech.test"
+	MethodTranscribe    = "speech.transcribe"
 )
 
 // Error is a failed call's error: a message for the user's log and a
@@ -155,6 +157,8 @@ func (c *Calls) dispatch(ctx context.Context, method string, params []byte) (any
 		return Languages(), nil
 	case MethodPresets:
 		return Presets(), nil
+	case MethodSpeechPresets:
+		return SpeechPresets(), nil
 	case MethodProcess:
 		var req ProcessRequest
 		if err := decode(params, &req); err != nil {
@@ -167,6 +171,16 @@ func (c *Calls) dispatch(ctx context.Context, method string, params []byte) (any
 			return nil, err
 		}
 		return TestProvider(ctx, p, c.HTTP)
+	case MethodTestSpeech:
+		var p SpeechProvider
+		if err := decode(params, &p); err != nil {
+			return nil, err
+		}
+		res, err := TestSpeech(ctx, p, c.HTTP)
+		if err != nil {
+			err = speechError{err}
+		}
+		return res, err
 	case MethodTranscribe:
 		var req SpeechRequest
 		if err := decode(params, &req); err != nil {

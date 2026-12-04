@@ -25,6 +25,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public struct General: Codable, Equatable, Sendable {
         public init() {}
 
+        /// The UI language as a BCP-47 tag ("en", "zh-Hans"), or "" to follow the iPhone.
+        public var language = ""
         /// The user's main language ("" follows the device's).
         public var mainLanguage = ""
         public var otherLanguages: [String] = []
@@ -67,8 +69,22 @@ public struct AppSettings: Codable, Equatable, Sendable {
         public var engine = SpeechEngineKind.onDevice
         /// Only on the device: never send the audio to Apple's servers.
         public var requireOffline = true
+        /// A remote speech preset id (VoxtCore.speechPresets).
+        public var preset = "openai"
         public var endpoint = ""
         public var model = ""
+        /// Optional App ID for speech services that use one (e.g. Doubao).
+        public var appID = ""
+    }
+
+    /// The Voxt keyboard (iOS only).
+    public struct Keyboard: Codable, Equatable, Sendable {
+        public init() {}
+
+        /// Opening the app turns the keyboard's session on, so that the
+        /// keyboard works in other apps without coming back here. Off by default
+        /// so users who do not use the keyboard do not hold the mic in the background.
+        public var ready = false
     }
 
     public struct Dictionary: Codable, Equatable, Sendable {
@@ -89,6 +105,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var speech = Speech()
     public var dictionary = Dictionary()
     public var snippets: [Snippet] = []
+    public var keyboard = Keyboard()
     /// The feature the voice screen opens with.
     public var lastFeature = Feature.transcribe
 
@@ -124,6 +141,15 @@ public extension AppSettings.LanguageModel {
     func provider(keys: KeyStore) -> CoreProvider {
         CoreProvider(preset: preset, baseURL: baseURL.isEmpty ? nil : baseURL,
                      model: model.isEmpty ? nil : model, key: keys.key(KeyAccount.languageModel(preset)))
+    }
+}
+
+public extension AppSettings.Speech {
+    /// The core's setup of this remote speech service, with its key.
+    func provider(keys: KeyStore) -> SpeechProvider {
+        SpeechProvider(preset: preset, endpoint: endpoint.isEmpty ? nil : endpoint,
+                       model: model.isEmpty ? nil : model, key: keys.key(KeyAccount.speech(preset)),
+                       appID: appID.isEmpty ? nil : appID)
     }
 }
 

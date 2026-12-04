@@ -140,7 +140,7 @@ import Testing
         session.translateTyped() // blocked while starting
         #expect(h.recorder.started == 1 && session.state == .starting && session.isBusy)
         session.cancel()
-        h.recorder.release()
+        h.recorder.finishStart()
         await first.value
         #expect(session.state == .idle && h.recorder.cancelled == 1, "the recording opened after the cancel is closed")
 
@@ -156,7 +156,7 @@ import Testing
         await fresh.value
         #expect(session.state == .recording && h.recorder.started == 3)
         let cancelsBeforeStaleReturns = h.recorder.cancelled
-        h.recorder.release()
+        h.recorder.finishStart()
         await stale.value
         #expect(session.state == .recording && h.recorder.cancelled == cancelsBeforeStaleReturns, "stale start must not cancel the active restart")
     }

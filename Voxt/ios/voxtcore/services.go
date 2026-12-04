@@ -60,6 +60,19 @@ func Presets() []Preset {
 	return out
 }
 
+// SpeechPresets are the remote speech services the iOS settings offer
+// (OpenAI, Aliyun Bailian Qwen3-ASR, Doubao, Zhipu, StepFun, MiMo, Gemini).
+func SpeechPresets() []SpeechPreset {
+	var out []SpeechPreset
+	for _, p := range providers.SpeechPresets() {
+		out = append(out, SpeechPreset{
+			ID: p.ID, Name: p.Name, Endpoint: p.Endpoint, Models: p.Models,
+			DefaultModel: p.Model, KeyOptional: p.KeyOptional, AppID: p.AppID, KeyURL: p.KeyURL,
+		})
+	}
+	return out
+}
+
 // openBackend is p's transport, as the macOS app opens a setup: what it
 // lacks first (providers.Missing: an address, a model, a key), then
 // providers.NewLLM. A setup the app cannot use is a config Error.
@@ -99,14 +112,32 @@ func TestProvider(ctx context.Context, p Provider, client *http.Client) (TestRes
 	return TestResult{LatencyMillis: latency.Milliseconds()}, err
 }
 
-// Transcribe sends a WAV recording to a remote OpenAI-compatible speech
-// service (internal/asr/openai: https, or http on loopback).
+// TestSpeech checks a remote speech service with a second of silence.
+func TestSpeech(ctx context.Context, p SpeechProvider, client *http.Client) (TestResult, error) {
+	preset := strings.TrimSpace(p.Preset)
+	if preset == "" {
+		preset = openai.ID
+	}
+	res := providers.TestSpeech(ctx, settings.Provider{
+		ID: preset, Endpoint: p.Endpoint, Model: p.Model, AppID: p.AppID,
+	}, p.Key, client)
+	return TestResult{LatencyMillis: res.Latency.Milliseconds()}, res.Err
+}
+
+// Transcribe sends a WAV recording to the configured remote speech service
+// (file upload or WebSocket stream via internal/providers.NewASR).
 func Transcribe(ctx context.Context, req SpeechRequest, client *http.Client) (SpeechResult, error) {
 	audio, err := os.ReadFile(req.Path)
 	if err != nil {
 		return SpeechResult{}, err
 	}
-	c, err := openai.New(asr.Config{Endpoint: req.Endpoint, Model: req.Model, Key: req.Key, HTTPClient: client})
+	preset := strings.TrimSpace(req.Preset)
+	if preset == "" {
+		preset = openai.ID
+	}
+	p, err := providers.NewASR(settings.Provider{
+		ID: preset, Endpoint: req.Endpoint, Model: req.Model, AppID: req.AppID,
+	}, req.Key, client)
 	if err != nil {
 		return SpeechResult{}, err
 	}
@@ -114,12 +145,23 @@ func Transcribe(ctx context.Context, req SpeechRequest, client *http.Client) (Sp
 	for _, t := range req.Terms {
 		hints = append(hints, t.Term)
 	}
-	fileReq := asr.FileRequest{Audio: audio, Format: "wav", Lang: req.Language, Hints: hints, Prompt: req.Prompt}
-	if pcm, rate, channels, wavErr := asr.ReadWAV(audio); wavErr == nil && channels == 1 && rate > 0 {
-		fileReq.Audio, fileReq.Format, fileReq.SampleRate = pcm, "pcm", rate
-	}
 	start := time.Now()
-	res, err := c.Transcribe(ctx, fileReq)
+	var res asr.Result
+	if ft, ok := p.(asr.FileTranscriber); ok && p.Caps().File {
+		fileReq := asr.FileRequest{Audio: audio, Format: "wav", Lang: req.Language, Hints: hints, Prompt: req.Prompt}
+		if pcm, rate, channels, wavErr := asr.ReadWAV(audio); wavErr == nil && channels == 1 && rate > 0 {
+			fileReq.Audio, fileReq.Format, fileReq.SampleRate = pcm, "pcm", rate
+		}
+		res, err = ft.Transcribe(ctx, fileReq)
+	} else if st, ok := p.(asr.Streamer); ok {
+		pcm, rate, channels, wavErr := asr.ReadWAV(audio)
+		if wavErr != nil || channels != 1 || rate <= 0 {
+			return SpeechResult{}, asr.Errorf(preset, asr.KindAudio, "expected mono WAV recording")
+		}
+		res, err = asr.StreamAll(ctx, st, asr.StreamRequest{SampleRate: rate, Lang: req.Language, Hints: hints, Prompt: req.Prompt}, pcm, asr.Feed{})
+	} else {
+		return SpeechResult{}, asr.Errorf(preset, asr.KindConfig, "the speech service cannot transcribe recordings")
+	}
 	if err != nil {
 		return SpeechResult{}, err
 	}

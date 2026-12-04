@@ -33,7 +33,9 @@ public protocol CoreService: Sendable {
     func process(_ request: ProcessRequest) async throws -> ProcessResult
     func transcribe(_ request: SpeechRequest) async throws -> SpeechResult
     func testProvider(_ provider: CoreProvider) async throws -> TestResult
+    func testSpeech(_ provider: SpeechProvider) async throws -> TestResult
     func presets() async throws -> [Preset]
+    func speechPresets() async throws -> [SpeechPreset]
     func languages() async throws -> [Language]
 }
 
@@ -56,8 +58,16 @@ public struct VoxtCore: CoreService {
         try await call("provider.test", provider)
     }
 
+    public func testSpeech(_ provider: SpeechProvider) async throws -> TestResult {
+        try await call("speech.test", provider)
+    }
+
     public func presets() async throws -> [Preset] {
         try await call("presets", Empty())
+    }
+
+    public func speechPresets() async throws -> [SpeechPreset] {
+        try await call("speech.presets", Empty())
     }
 
     public func languages() async throws -> [Language] {
