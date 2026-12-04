@@ -8,9 +8,7 @@ import { DuplexSession, registerPluginRenderer } from "./session.js";
 const appSource = readFileSync(new URL("./app.js", import.meta.url), "utf8").replace(/^import .+;$/gm, "");
 const workletSource = readFileSync(new URL("./worklet.js", import.meta.url), "utf8");
 
-// elements receives the page's elements by id, so a test can read a control's state or label; microphone grants a fake
-// microphone whose capture node a test feeds frames; the clock is performance.now, advanced by advance(ms); pageConfig adds the
-// window.DEMO_* settings a deployment's config.js sets.
+// elements receives the page's elements by id, so a test can read a control's state or label; microphone grants a fake microphone whose capture node a test feeds frames; the clock is performance.now, advanced by advance(ms); pageConfig adds the window.DEMO_* settings a deployment's config.js sets.
 function createApp({ actualSampleRate, loadModule = async () => {}, sessionOptions = {}, elements = new Map(), microphone = false, pageConfig = {} } = {}) {
   const nodes = [];
   const sockets = [];
@@ -527,21 +525,21 @@ test("a stop's mute does not carry into the next session", async () => {
 });
 
 test("the status counts a call up when the deployment sets no cap, and down to an ended call when it sets one", async () => {
-  for (const { pageConfig, runMs, label, open } of [
-    { pageConfig: {}, runMs: 660_000, label: "11:00", open: true },
-    { pageConfig: { DEMO_SESSION_CAP_S: 240 }, runMs: 240_000, label: "0:00", open: false },
+  for (const { pageConfig, callMilliseconds, statusText, isCallOpen } of [
+    { pageConfig: {}, callMilliseconds: 660_000, statusText: "11:00", isCallOpen: true },
+    { pageConfig: { DEMO_SESSION_CAP_S: 240 }, callMilliseconds: 240_000, statusText: "0:00", isCallOpen: false },
   ]) {
-    const elements = new Map();
-    const app = createApp({ elements, pageConfig });
+    const app = createApp({ pageConfig });
     await app.connect();
     const socket = app.sockets.at(-1);
     socket.open();
     grant(socket, 100);
     await app.settled();
-    app.advance(runMs);
+    app.advance(callMilliseconds);
     app.run("tick()");
-    assert.equal(elements.get("statusText").textContent, label);
-    assert.equal(app.run("sessionStart !== null"), open);
-    assert.equal(elements.get("warning").textContent === "Session time limit reached. Start a new conversation to continue.", !open);
+    assert.equal(app.run("ui.statusText.textContent"), statusText);
+    assert.equal(app.run("ui.warning.textContent") === "Session time limit reached. Start a new conversation to continue.", !isCallOpen);
+    await app.settled();
+    assert.equal(socket.sent.some((event) => event.type === "session.close"), !isCallOpen);
   }
 });
