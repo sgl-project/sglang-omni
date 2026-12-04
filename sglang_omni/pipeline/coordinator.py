@@ -2088,6 +2088,10 @@ class Coordinator(SessionGraphRunner):
         if pending is None:
             draining = self.draining_commit_ops.get(result.op_id)
             if draining is not None:
+                if self.admin_result_timed_out_or_expired(result):
+                    return
+                else:
+                    pass
                 expected_stages, received_stages, done_fut = draining
                 received_stages.add(result.stage)
                 if received_stages >= expected_stages:

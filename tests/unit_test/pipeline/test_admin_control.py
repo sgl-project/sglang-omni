@@ -1534,12 +1534,11 @@ def test_expired_profiler_start_is_dropped_when_drained_late() -> None:
 
 
 def test_expired_profiler_stop_still_runs_when_drained_late() -> None:
-    """Dropping a late stop would leave the profiler recording, so unlike a
-    start, a stop past its deadline must still run."""
-    from sglang_omni.scheduling.omni_scheduler import OmniScheduler
-
-    scheduler = OmniScheduler.__new__(OmniScheduler)
+    """A caller timing out while the scheduler is busy must still stop the recording."""
+    scheduler = scheduler_module.OmniScheduler.__new__(scheduler_module.OmniScheduler)
     scheduler.tp_size = 1
+    scheduler.admin_queue = queue.Queue()
+    scheduler.tp_admin_waiters = deque()
     stopped: list[str | None] = []
 
     class RecordingTorchProfiler:
@@ -1547,14 +1546,65 @@ def test_expired_profiler_stop_still_runs_when_drained_late() -> None:
         def stop(run_id: str | None = None) -> None:
             stopped.append(run_id)
 
-    with mock.patch.object(scheduler_module, "TorchProfiler", RecordingTorchProfiler):
-        response = scheduler.run_admin_action(
-            "torch_profiler_stop",
-            {"run_id": "run-1", "_deadline": time.monotonic() - 1.0},
-        )
+    response = scheduler.enqueue_admin(
+        scheduler_module.ADMIN_TORCH_PROFILER_STOP,
+        {
+            "run_id": "run-1",
+            "_deadline": time.monotonic() - 1.0,
+            "_admin_timeout_s": 0.0,
+        },
+    )
+    assert response["success"] is False
 
-    assert response["success"] is True
+    with mock.patch.object(scheduler_module, "TorchProfiler", RecordingTorchProfiler):
+        assert scheduler.process_admin_requests() == 1
+
     assert stopped == ["run-1"]
+
+
+@pytest.mark.parametrize("run_id", [None, "run-1"])
+def test_tp_late_profiler_stop_does_not_consume_next_reply(run_id: str | None) -> None:
+    """Each TP profiler stop keeps its place in the reply queue if its caller times out."""
+    scheduler = scheduler_module.OmniScheduler.__new__(scheduler_module.OmniScheduler)
+    scheduler.tp_size = 2
+    scheduler.is_entry_rank = True
+    scheduler.admin_queue = queue.Queue()
+    scheduler.inbox = queue.Queue()
+    scheduler.tp_admin_waiters = deque()
+    scheduler.idle_wait_message = None
+    scheduler.tp_admin_results = deque()
+    scheduler.poll_request_timeout_aborts = lambda: ()
+    stop_action = scheduler_module.ADMIN_TORCH_PROFILER_STOP
+
+    response = scheduler.enqueue_admin(
+        stop_action, {"run_id": run_id, "_admin_timeout_s": 0.0}
+    )
+    assert response["success"] is False
+    first_request = scheduler.admin_queue.get_nowait()
+    first_reply_queue = first_request[2]
+    scheduler.admin_queue.put(first_request)
+    second_reply_queue: queue.Queue[scheduler_module.AdminActionResult] = queue.Queue()
+    scheduler.admin_queue.put((stop_action, {"run_id": run_id}, second_reply_queue))
+
+    assert scheduler.process_admin_requests() == 2
+    first_result = {"success": True, "message": "first"}
+    second_result = {"success": False, "message": "second"}
+    with (
+        mock.patch.object(
+            scheduler,
+            "recv_scheduler_messages",
+            side_effect=scheduler.drain_local_inbox,
+        ),
+        mock.patch.object(
+            scheduler,
+            "run_admin_action_safely",
+            side_effect=[first_result, second_result],
+        ),
+    ):
+        assert scheduler.recv_requests() == []
+
+    assert first_reply_queue.get_nowait() == first_result
+    assert second_reply_queue.get_nowait() == second_result
 
 
 def test_live_profiler_request_carries_a_deadline_but_still_runs() -> None:
@@ -2873,6 +2923,18 @@ def test_round3_replica_targeting_gate_generation_and_submission_rollback(
         t_commit_cancel.cancel()
         with pytest.raises(asyncio.CancelledError):
             await t_commit_cancel
+        assert not coordinator.flush_admission_open.is_set()
+        coordinator.handle_admin_result(
+            AdminResult(
+                op_id=com_msg.operation.op_id,
+                stage=s_name,
+                action=ADMIN_FLUSH_CACHE,
+                success=False,
+                message="TP follower results timed out",
+                data={"timed_out": True, "tp_size": 2},
+            )
+        )
+        await asyncio.sleep(0)
         assert not coordinator.flush_admission_open.is_set()
         coordinator.handle_admin_result(
             AdminResult(

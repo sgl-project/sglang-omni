@@ -4387,36 +4387,30 @@ class OmniScheduler(Generic[RequestDataT]):
         queued_payload = dict(payload)
         queued_payload.pop("_admin_timeout_s", None)
         tp_size = int(getattr(self, "tp_size", 1) or 1)
-        if (
-            tp_size > 1
-            and not isinstance(queued_payload.get("_admin_op_id"), str)
-            and action in (ADMIN_TORCH_PROFILER_START, ADMIN_TORCH_PROFILER_STOP)
-            and isinstance(queued_payload.get("run_id"), str)
-        ):
-            queued_payload["_admin_op_id"] = (
-                f"profiler:{action}:{queued_payload['run_id']}"
-            )
-        else:
-            pass
         op_id = queued_payload.get("_admin_op_id")
         response_queue: _queue_mod.Queue[AdminActionResult] = _queue_mod.Queue(
             maxsize=1
         )
-        cancelled = threading.Event()
+        cancellable = action in (
+            ADMIN_CHECK_FLUSH_CACHE,
+            ADMIN_FLUSH_CACHE,
+            ADMIN_CACHE_STATS,
+        ) and (tp_size == 1 or isinstance(op_id, str))
+        cancelled = threading.Event() if cancellable else None
         self.admin_queue.put((action, queued_payload, response_queue, cancelled))
         try:
             return response_queue.get(timeout=timeout_s)
         except _queue_mod.Empty:
-            cancelled.set()
-            with self.tp_admin_lock:
+            if cancelled is not None:
+                cancelled.set()
                 if isinstance(op_id, str):
-                    self.tp_keyed_admin_waiters.pop(op_id, None)
-                    self.tp_keyed_admin_results.pop(op_id, None)
+                    with self.tp_admin_lock:
+                        self.tp_keyed_admin_waiters.pop(op_id, None)
+                        self.tp_keyed_admin_results.pop(op_id, None)
                 else:
-                    try:
-                        self.tp_admin_waiters.remove(response_queue)
-                    except ValueError:
-                        pass
+                    pass
+            else:
+                pass
             return {
                 "success": False,
                 "message": f"admin operation timed out after {timeout_s:.1f}s",
@@ -4455,12 +4449,7 @@ class OmniScheduler(Generic[RequestDataT]):
                             is_cancelled = True
                 else:
                     pass
-                skip_broadcast = is_cancelled and action in (
-                    ADMIN_CHECK_FLUSH_CACHE,
-                    ADMIN_FLUSH_CACHE,
-                    ADMIN_CACHE_STATS,
-                )
-                if self.is_entry_rank and not skip_broadcast:
+                if self.is_entry_rank and not is_cancelled:
                     self.inbox.put(
                         IncomingMessage(
                             request_id="",
