@@ -1,3 +1,4 @@
+import AppKit
 import VoxtNewHelperKit
 @preconcurrency import AVFoundation
 import CoreAudio
@@ -43,6 +44,8 @@ final class CaptureManager: @unchecked Sendable {
     private var runs = CaptureSlots<CaptureRun>()
     /// The input the last recording left running (ParkedInput).
     private let warm = WarmInput()
+    /// The Bluetooth input kept running after a recording (holdSeconds).
+    private let hold = InputHold(hardware: CoreAudioInputHold())
 
     init(out: Writer, environment env: [String: String] = ProcessInfo.processInfo.environment) {
         self.out = out
@@ -50,6 +53,13 @@ final class CaptureManager: @unchecked Sendable {
         systemFile = CaptureFileConfig.system(from: env)
         if let file { log("capture reads \(file.path) at \(file.speed)× instead of the microphone (\(CaptureFileConfig.fileVariable): tests only)") }
         if let systemFile { log("capture.system reads \(systemFile.path) instead of the system's sound (\(CaptureFileConfig.systemFileVariable): tests only)") }
+        // Nothing is held through a sleep: the next recording starts as the first one does.
+        let hold = hold
+        DispatchQueue.main.async {
+            NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: nil) { _ in
+                hold.release()
+            }
+        }
     }
 
     /// Starts the capture.start job, or capture.system's (system): the run
@@ -67,7 +77,7 @@ final class CaptureManager: @unchecked Sendable {
             }
         }
         let r: CaptureRun = try lock.withLock {
-            let r = CaptureRun(out: out, job: job, params: p, system: system, file: system ? systemFile : file, warm: warm, t0: clock.received) { [weak self] ended in
+            let r = CaptureRun(out: out, job: job, params: p, system: system, file: system ? systemFile : file, warm: warm, hold: hold, t0: clock.received) { [weak self] ended in
                 self?.lock.withLock { self?.runs.release(ended) }
             }
             try runs.claim(system ? Method.captureSystem : Method.captureStart, job: job, r)
@@ -93,8 +103,10 @@ final class CaptureManager: @unchecked Sendable {
         return r.cancel()
     }
 
+    /// The helper exits: nothing is kept for a next recording.
     func cancelAll() {
-        for r in lock.withLock({ runs.all }) { _ = r.cancel() }
+        for r in lock.withLock({ runs.all }) { _ = r.cancel(park: false) }
+        hold.release()
     }
 }
 
@@ -171,6 +183,8 @@ final class CaptureRun: @unchecked Sendable {
     let file: CaptureFileConfig?
     /// Where a stopped microphone engine stays ready for the next one.
     let warm: WarmInput?
+    /// Where a Bluetooth input stays running after a stop (holdSeconds).
+    let hold: InputHold?
     let onEnd: (CaptureRun) -> Void
     private let rate: Int
     private let maxSamples: Int?
@@ -178,6 +192,8 @@ final class CaptureRun: @unchecked Sendable {
     private let lock = NSLock()
 
     private var engine: AVAudioEngine?
+    /// A held input read through its own IOProc, instead of an engine.
+    private var directTap: DirectInputTap?
     private var tap: SystemTap?
     private var deviceID: AudioObjectID = 0
     private var deviceUID = ""
@@ -219,7 +235,7 @@ final class CaptureRun: @unchecked Sendable {
     private var configObserver: NSObjectProtocol?
     private var watcher: DispatchSourceTimer?
 
-    init(out: Writer, job: String, params: CaptureParams, system: Bool, file: CaptureFileConfig?, warm: WarmInput? = nil, t0: Double,
+    init(out: Writer, job: String, params: CaptureParams, system: Bool, file: CaptureFileConfig?, warm: WarmInput? = nil, hold: InputHold? = nil, t0: Double,
          onEnd: @escaping (CaptureRun) -> Void) {
         self.out = out
         self.job = job
@@ -227,6 +243,7 @@ final class CaptureRun: @unchecked Sendable {
         self.system = system
         self.file = file
         self.warm = system || file != nil ? nil : warm
+        self.hold = system || file != nil ? nil : hold
         self.t0 = t0
         self.onEnd = onEnd
         rate = max(8000, params.sampleRate ?? 16000)
@@ -260,7 +277,7 @@ final class CaptureRun: @unchecked Sendable {
                 reasons.append(errorMessage(error))
             }
         }
-        if lock.withLock({ engine == nil }) {
+        if lock.withLock({ engine == nil && directTap == nil }) {
             if !reasons.isEmpty {
                 lock.withLock {
                     fellBack = true
@@ -270,6 +287,8 @@ final class CaptureRun: @unchecked Sendable {
             do {
                 try startEngine(uid: nil)
             } catch {
+                // No source runs: nothing would end a hold claimed for this recording.
+                hold?.release()
                 throw RPCError(Code.deviceUnavailable, "No input could start: " + (reasons + [errorMessage(error)]).joined(separator: "; "),
                                data: .object(["device": .string(params.devices?.first ?? "default")]))
             }
@@ -292,6 +311,12 @@ final class CaptureRun: @unchecked Sendable {
             device = def
         }
         let bind = uid != nil && bindsChosenInput(device, defaultInput: def)
+        if let hold, hold.claim(UInt32(device)) {
+            if startDirect(device, onDefault: uid == nil, bind: bind) { return }
+            // An engine recording beside the hold's IOProc lost audio mid-recording on AirPods
+            // (digital silence in 11 of 18 recordings): the engine opens the input on its own.
+            hold.release()
+        }
         let reused = warm?.take(device: device, bound: bind)
         let engine = reused ?? AVAudioEngine()
         let input = engine.inputNode
@@ -335,7 +360,65 @@ final class CaptureRun: @unchecked Sendable {
             if reused != nil { return try startEngine(uid: uid) }
             throw RPCError(Code.deviceUnavailable, "\(deviceName(device)) did not start (\((error as NSError).code))")
         }
+        // A stop that came while the engine started has parked it and set the hold's time: that stays.
+        lock.withLock { if !ended, self.engine === engine { hold?.recording(on: device) } }
         armWatchdog(generation: gen)
+    }
+
+    /// Records device, which is held (InputHold), through an IOProc of its
+    /// own; false when it cannot be read that way, and an engine records.
+    private func startDirect(_ device: AudioObjectID, onDefault: Bool, bind: Bool) -> Bool {
+        guard let dt = DirectInputTap(deviceID: device, rateChanged: { [weak self] in
+            guard let self else { return }
+            self.queue.async { self.restart(reason: CaptureReason.configurationChange) }
+        }, defaultChanged: { [weak self] in
+            guard let self else { return }
+            self.queue.async {
+                let (id, direct, onDefault) = self.lock.withLock { (self.deviceID, self.directTap != nil && !self.ended, self.usingDefault) }
+                if direct && directInputLeftDefault(usingDefault: onDefault, device: id, defaultInput: inputDeviceIDs().defaultID) {
+                    self.restart(reason: CaptureReason.configurationChange)
+                }
+            }
+        }), let res = MonoResampler(inputRate: dt.format.sampleRate, rate: rate) else { return false }
+        let shift = -ioLatencyMs(device, input: true)
+        let gen: Int? = lock.withLock {
+            // A stop or a cancel that came while the tap was made found no source to park.
+            guard !ended else { return nil }
+            generation += 1
+            callbacksThisEngine = 0
+            directTap = dt
+            deviceID = device
+            deviceUID = stringProperty(device, kAudioDevicePropertyDeviceUID) ?? ""
+            usingDefault = onDefault
+            bound = bind
+            hostShiftMs = shift
+            resampler = res
+            inputFormat = dt.format
+            return generation
+        }
+        guard let gen else {
+            // Nothing parked the claimed hold, and no deadline would end it: it ends here.
+            dt.stop()
+            hold?.release()
+            return true
+        }
+        do {
+            try dt.start { [weak self] buffer, host in
+                self?.receive(buffer, generation: gen, host: host)
+            }
+        } catch {
+            lock.withLock { if directTap === dt { directTap = nil } }
+            dt.stop()
+            log("capture: \(errorMessage(error)): recording through an engine")
+            return false
+        }
+        // A stop that came while the IOProc started parked the hold and found no IOProc running: it ends here.
+        guard lock.withLock({ !ended && directTap === dt }) else {
+            dt.stop()
+            return true
+        }
+        armWatchdog(generation: gen)
+        return true
     }
 
     private func startSystemSilenceTimer() {
@@ -460,7 +543,7 @@ final class CaptureRun: @unchecked Sendable {
             }
             return endAsync(noAudio: "No input gave audio: \(deviceName(id)) delivered nothing on three consecutive starts")
         }
-        stopEngine()
+        stopEngine(keepHold: reason == CaptureReason.configurationChange)
         let gone = !system && preferred.map { findDevice(uid: $0).map(isAlive) != true } ?? false
         var failure: Error?
         for uid in system ? [nil] : restartOrder(devices: params.devices ?? [], current: preferred, gone: gone, toDefault: step == .default) {
@@ -473,6 +556,8 @@ final class CaptureRun: @unchecked Sendable {
             }
         }
         if let failure {
+            // No source runs: nothing would end a hold kept for the rebuild.
+            hold?.release()
             return gone ? endAsync(reason: CaptureReason.deviceLost) : endAsync(noAudio: "restart failed: \(errorMessage(failure))")
         }
         let (uid, id) = lock.withLock { () -> (String, AudioObjectID) in
@@ -517,23 +602,39 @@ final class CaptureRun: @unchecked Sendable {
         watcher = t
     }
 
-    /// Stops the source; park keeps a microphone engine ready (WarmInput).
-    private func stopEngine(park: Bool = false) {
-        let (e, t, tp, device, bound): (AVAudioEngine?, DispatchSourceTimer?, SystemTap?, AudioObjectID, Bool) = lock.withLock {
-            let r = (engine, fileTimer, tap, deviceID, self.bound)
+    /// Stops the source; park keeps a microphone engine ready (WarmInput)
+    /// and the input held (InputHold). keepHold: the source is rebuilt on
+    /// the same recording, which reads a held input as before.
+    private func stopEngine(park: Bool = false, keepHold: Bool = false) {
+        let (e, dt, t, tp, device, bound): (AVAudioEngine?, DirectInputTap?, DispatchSourceTimer?, SystemTap?, AudioObjectID, Bool) = lock.withLock {
+            let r = (engine, directTap, fileTimer, tap, deviceID, self.bound)
             engine = nil
+            directTap = nil
             fileTimer = nil
             tap = nil
             return r
         }
         t?.cancel()
         tp?.stop()
+        if let dt {
+            // No engine to keep: the hold alone stays, set to end anew.
+            if park, let hold {
+                hold.parked(on: device, seconds: params.holdSeconds ?? 0, stop: dt.stop)
+            } else {
+                if !keepHold { hold?.release() }
+                dt.stop()
+            }
+            return
+        }
         guard let e else { return }
         e.inputNode.removeTap(onBus: 0)
         if park, let warm {
-            warm.park(e, device: device, bound: bound)
+            let stop = { warm.park(e, device: device, bound: bound) }
+            // The hold starts before the engine stops (InputHold.parked).
+            if let hold { hold.parked(on: device, seconds: params.holdSeconds ?? 0, stop: stop) } else { stop() }
             return
         }
+        if !keepHold { hold?.release() }
         e.stop()
         e.reset()
     }
@@ -676,10 +777,11 @@ final class CaptureRun: @unchecked Sendable {
         return true
     }
 
-    /// Discards the recording and answers the job cancelled.
-    func cancel() -> Bool {
+    /// Discards the recording and answers the job cancelled. park: the
+    /// input stays ready for the next recording, as after a stop.
+    func cancel(park: Bool = true) -> Bool {
         guard markEnded() else { return false }
-        teardown(park: true)
+        teardown(park: park)
         out.fail(job, RPCError(Code.cancelled, "The recording was cancelled"))
         return true
     }

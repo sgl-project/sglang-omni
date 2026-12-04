@@ -14,4 +14,11 @@ final class ChosenInputBindingTests: XCTestCase {
         XCTAssertTrue(bindsChosenInput(73, defaultInput: 41))
         XCTAssertTrue(bindsChosenInput(73, defaultInput: 0), "no default input: bind the chosen one")
     }
+
+    func testAnIOProcOnTheDefaultInputFollowsANewDefault() {
+        XCTAssertTrue(directInputLeftDefault(usingDefault: true, device: 73, defaultInput: 41))
+        XCTAssertFalse(directInputLeftDefault(usingDefault: true, device: 73, defaultInput: 73))
+        XCTAssertFalse(directInputLeftDefault(usingDefault: false, device: 73, defaultInput: 41), "a chosen input stays, whatever the default")
+        XCTAssertFalse(directInputLeftDefault(usingDefault: true, device: 73, defaultInput: 0), "no default input to move to")
+    }
 }

@@ -76,6 +76,9 @@ Remote language models	L	TestRemoteErrorKeepsNoKey	none
 Remote language models	L	TestMessagesRequest	Anthropic's own answers and its cache reads are checked by hand (docs/manual-test.md 8.9)
 Audio settings	L	TestSessionMutesOutput	A changed microphone setting is checked on a real device only
 Audio settings	M	TestMacHelperMicrophoneSelection	none
+A Bluetooth headset gives sound from the start of a recording soon after another	L	testAParkedBluetoothInputIsHeldUntilItsDeadline	Whether the next recording then starts with sound, and whether the microphone indicator stays off, shows only on a Mac with the headset (docs/manual-test.md, 9.3c)
+A Bluetooth headset gives sound from the start of a recording soon after another	manual	docs/manual-test.md	Needs AirPods, or another Bluetooth headset that records at 44.1 kHz or more
+A recording soon after another on a Bluetooth headset starts sooner	L	testARecordingClaimsOnlyAHeldInputThatStillRunsHigh	How much sooner it starts, and that it follows a new default input, show only on a Mac with the headset (docs/manual-test.md, 9.3c)
 Command-line transcription	L	TestTranscribeCLIWritesSRTAndText	none
 Command-line transcription	L	TestTranscribeCLIFailures	none
 Command-line dictionary import	L	TestDictionaryCLIImports	none

@@ -108,6 +108,14 @@ public func bindsChosenInput(_ device: UInt32, defaultInput: UInt32) -> Bool {
     device != defaultInput
 }
 
+/// Whether a recording that reads the default input through its own IOProc
+/// (DirectInputTap) must move to another input: the default input changed.
+/// An engine on the default input hears of that as a configuration change;
+/// an IOProc on one device hears nothing.
+public func directInputLeftDefault(usingDefault: Bool, device: UInt32, defaultInput: UInt32) -> Bool {
+    usingDefault && defaultInput != 0 && defaultInput != device
+}
+
 /// The engine kept ready (built and prepared, not started) for the next
 /// recording: a new AVAudioEngine takes 370–450 ms to its first buffer, a
 /// prepared one about 275 ms. A prepared engine does not open the input,
