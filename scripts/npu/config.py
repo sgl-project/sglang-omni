@@ -54,6 +54,8 @@ def main() -> None:
         choices=[
             "sglang-version",
             "sglang-base-ref",
+            "kernel-a2-release-url",
+            "kernel-a2-sha256",
             "base-image-a3",
             "base-image-950",
         ],
@@ -62,7 +64,13 @@ def main() -> None:
     args = parser.parse_args()
     config, matrix = read_config()
     if args.get:
-        print(config[args.get])
+        config_value = config[args.get]
+        if args.get == "kernel-a2-sha256" and not re.fullmatch(
+            r"[0-9a-f]{64}", config_value
+        ):
+            raise ValueError("kernel-a2-sha256 must be a SHA-256 digest")
+        else:
+            print(config_value)
     elif args.matrix:
         print(json.dumps({"include": matrix}))
 
