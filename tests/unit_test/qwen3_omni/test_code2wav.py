@@ -1689,7 +1689,8 @@ def slot_factory_probe(monkeypatch: pytest.MonkeyPatch) -> SlotFactoryProbe:
 @pytest.mark.parametrize(
     ("enable_cuda_graph", "stage_slot_budget", "free_slot_budget", "expected_slots"),
     [
-        (False, 8, 8, 8),
+        (False, 8, 8, 4),
+        (False, 16, 16, 8),
         (True, 24, 24, 8),
         (True, 20, 24, 6),
         (True, 24, 20, 6),
@@ -1747,7 +1748,7 @@ def test_automatic_codec_slots_fit_within_stage_and_device_memory(
         ]
         assert probe.graph_budgets[0] >= probe.graph_demand_bytes
     usable_bytes = min(stage_slot_budget, free_slot_budget) * probe.slot_bytes
-    pool_budget_bytes = usable_bytes // 2 if enable_cuda_graph else usable_bytes
+    pool_budget_bytes = usable_bytes // 2
     if expected_slots == 2:
         assert (
             f"within {pool_budget_bytes} bytes; keeping the default 2 slots"
@@ -2608,3 +2609,97 @@ def test_automatic_expansion_without_cuda_graph_falls_back_on_pool_oom(
     assert scheduler.codec_pool is not None
     assert scheduler.codec_pool.num_slots == expected_sequence[-1][0]
     assert scheduler.cuda_graph_runner is None
+
+
+@pytest.mark.accelerator
+@SLOT_DECODES
+def test_eager_slot_expansion_leaves_room_for_real_decodes(
+    monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> None:
+    """A pool that fits at startup can still exceed the stage budget during an eager decode."""
+    rows = 4
+    frames = 10
+    context_frames = 25
+    default_slots = rows
+    model = make_fused_tiny_code2wav(seed=0)
+    monkeypatch.setattr(
+        code2wav_scheduler, "load_code2wav_model", lambda *args, **kwargs: model
+    )
+    factory_kwargs = dict(
+        device="cuda",
+        enable_cuda_graph=False,
+        stream_chunk_size=frames,
+        left_context_size=context_frames,
+        max_replay_rows=rows,
+        fused_snake_activation=False,
+    )
+    model_bytes = sum(
+        tensor.nbytes for tensor in (*model.parameters(), *model.buffers())
+    )
+    num_quantizers = int(model.config.num_quantizers)
+
+    def measure_decode_peak(scheduler: Code2WavScheduler) -> int:
+        torch.cuda.synchronize()
+        before_bytes = torch.cuda.memory_allocated()
+        torch.cuda.reset_peak_memory_stats()
+        with torch.inference_mode():
+            codes = torch.zeros(
+                (rows, num_quantizers, frames), device="cuda", dtype=torch.long
+            )
+            slots = list(range(rows))
+            first_audio, _ = scheduler.decode_incremental(
+                codes, slots, first_decode=True
+            )
+            assert first_audio.numel() > 0
+            del first_audio
+            next_audio, _ = scheduler.decode_incremental(
+                codes, slots, first_decode=False
+            )
+            assert next_audio.numel() > 0
+            del next_audio, codes
+            window = torch.zeros(
+                (rows, num_quantizers, frames + context_frames),
+                device="cuda",
+                dtype=torch.long,
+            )
+            fallback_audio, _ = scheduler.forward_codes(window)
+            assert fallback_audio.numel() > 0
+        torch.cuda.synchronize()
+        return torch.cuda.max_memory_allocated() - before_bytes
+
+    baseline = code2wav_scheduler.create_code2wav_scheduler(
+        "dummy", codec_state_slots=default_slots, **factory_kwargs
+    )
+    assert baseline.codec_pool is not None
+    slot_bytes = baseline.codec_pool.bytes_per_slot
+    baseline_workspace_bytes = measure_decode_peak(baseline)
+    assert baseline_workspace_bytes > 0
+    del baseline
+    torch.cuda.empty_cache()
+    _, total_bytes = torch.cuda.mem_get_info()
+    target_slots = 2 * (baseline_workspace_bytes // slot_bytes + default_slots + 1) + 1
+    stage_budget_bytes = model_bytes + (target_slots - 1) * slot_bytes
+    expanded = code2wav_scheduler.create_code2wav_scheduler(
+        "dummy",
+        total_gpu_memory_fraction=stage_budget_bytes / total_bytes,
+        default_codec_state_slots=default_slots,
+        coordinator_max_in_flight=target_slots,
+        **factory_kwargs,
+    )
+    assert expanded.codec_pool is not None
+    slots_used = expanded.codec_pool.num_slots
+    workspace_bytes = measure_decode_peak(expanded)
+    peak_bytes = model_bytes + slots_used * slot_bytes + workspace_bytes
+    request.node.user_properties.extend(
+        [
+            ("stage_budget_bytes", stage_budget_bytes),
+            ("serving_slots", slots_used),
+            ("eager_workspace_bytes", workspace_bytes),
+            ("stage_peak_bytes", peak_bytes),
+        ]
+    )
+    assert slots_used > default_slots
+    assert peak_bytes <= stage_budget_bytes, (
+        f"{slots_used} slots plus eager decode used {peak_bytes} bytes against a "
+        f"{stage_budget_bytes}-byte budget"
+    )

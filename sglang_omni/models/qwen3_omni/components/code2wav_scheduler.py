@@ -1487,9 +1487,8 @@ def fit_codec_state_slots(
             int(total_bytes * total_gpu_memory_fraction) - model_footprint_bytes,
         ),
     )
-    # note (xiyouzhi): reserve half of usable post-model headroom for CUDA graph capture
-    # so a clamped pool leaves room for the graphs instead of forcing an immediate rollback.
-    available_pool_bytes = usable_bytes // 2 if max_capture_slots > 0 else usable_bytes
+    # note (xiyouzhi): leave half the post-model budget for graph capture or eager activations.
+    available_pool_bytes = usable_bytes // 2
     transformer = model.pre_transformer.transformer
     conv_histories, transconv_overlaps = conv_stack_state_layout(model)
     spec = CodecStateSpec(
