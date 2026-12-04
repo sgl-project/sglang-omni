@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import logging
 from contextlib import nullcontext
+from typing import NamedTuple
 
 import torch
 from sglang.srt.arg_groups.model_override_base import resolved_view
@@ -79,6 +80,7 @@ from sglang_omni.models.fishaudio_drama3.tower_kernels import (
     MAX_FUSED_ROWS,
 )
 from sglang_omni.models.fishaudio_drama3.tower_prefill import Drama3TowerPrefill
+from sglang_omni.platforms import current_platform
 from sglang_omni.scheduling.bootstrap import InfrastructureOptions
 from sglang_omni.scheduling.engine_factory import (
     GenerationDefaults,
@@ -91,8 +93,35 @@ from sglang_omni.utils.checkpoint import resolve_checkpoint
 FISH_OMNI_ARCHITECTURE = "FishOmniModel"
 # The tower re-plans this backend's metadata for its first frame.
 ATTENTION_BACKEND = "triton"
+
+
+class AttentionProfile(NamedTuple):
+    backend: str
+    page_size: int
+    page_alignment: int
+    page_max_tokens: int
+
+
+TRITON_ATTENTION = AttentionProfile(
+    backend=ATTENTION_BACKEND,
+    page_size=1,
+    page_alignment=1,
+    page_max_tokens=1,
+)
+# Ascend pages are 16-token aligned; 128 is the service default, 1024 the cap.
+ASCEND_ATTENTION = AttentionProfile(
+    backend="ascend",
+    page_size=128,
+    page_alignment=16,
+    page_max_tokens=1024,
+)
 PREFILL_CUDA_GRAPH_MAX_TOKENS = 2048
 DECODE_STEPS_BETWEEN_PREFILLS = 4
+
+
+def attention_profile() -> AttentionProfile:
+    return ASCEND_ATTENTION if current_platform.is_npu() else TRITON_ATTENTION
+
 
 logger = logging.getLogger(__name__)
 
@@ -169,33 +198,40 @@ class Drama3EngineBuilder(SGLangGenerationEngineBuilder[Drama3RequestData]):
         ModelRegistry.models[FISH_OMNI_ARCHITECTURE] = Drama3ForCausalLM
         QUANTIZATION_METHODS[QUANTIZATION_METHOD] = ExpertFp8Config
         QUANTIZATION_METHODS[INT4_QUANTIZATION_METHOD] = ExpertDenseInt4Config
-        install_tuned_moe_configs()
-        install_gdn_prefill_graph(
-            FISH_OMNI_ARCHITECTURE,
-            max_sequences=(
-                self.max_running_requests if self.gdn_prefill_cuda_graphs else 0
-            ),
-        )
+        if current_platform.is_npu():
+            pass
+        else:
+            install_tuned_moe_configs()
+            install_gdn_prefill_graph(
+                FISH_OMNI_ARCHITECTURE,
+                max_sequences=(
+                    self.max_running_requests if self.gdn_prefill_cuda_graphs else 0
+                ),
+            )
 
     def generation_defaults(self, *, dtype: str) -> GenerationDefaults:
+        is_npu = current_platform.is_npu()
+        profile = attention_profile()
         return {
             "max_running_requests": self.max_running_requests,
             "disable_cuda_graph": False,
-            "cuda_graph_backend_prefill": CudaGraphBackend.BREAKABLE,
+            "cuda_graph_backend_prefill": (
+                CudaGraphBackend.DISABLED if is_npu else CudaGraphBackend.BREAKABLE
+            ),
             "cuda_graph_max_bs_prefill": PREFILL_CUDA_GRAPH_MAX_TOKENS,
             "prefill_decode_interval": DECODE_STEPS_BETWEEN_PREFILLS,
             "disable_overlap_schedule": True,
             "disable_radix_cache": True,
             "enable_mixed_chunk": False,
             "chunked_prefill_size": -1,
-            "attention_backend": ATTENTION_BACKEND,
+            "attention_backend": profile.backend,
             "enable_torch_compile": False,
             "trust_remote_code": False,
             "dtype": dtype,
         }
 
     def adjust_overrides(self, overrides: dict[str, object]) -> None:
-        overrides.setdefault("page_size", 1)
+        overrides.setdefault("page_size", attention_profile().page_size)
         overrides.setdefault("tp_size", self.tp_size)
 
     def validate_before_infrastructure(self, server_args: ServerArgs) -> None:
@@ -207,6 +243,8 @@ class Drama3EngineBuilder(SGLangGenerationEngineBuilder[Drama3RequestData]):
         parallel_sizes = (server_args.tp_size, server_args.pp_size, server_args.dp_size)
         chunked_prefill_size = server_args.chunked_prefill_size or 0
         graph_config = resolved_view(server_args).cuda_graph_config
+        is_npu = current_platform.is_npu()
+        profile = attention_profile()
         max_position_embeddings = FishOmniConfig.from_pretrained(
             server_args.model_path
         ).text_config.max_position_embeddings
@@ -219,6 +257,8 @@ class Drama3EngineBuilder(SGLangGenerationEngineBuilder[Drama3RequestData]):
             )
         elif not server_args.disable_overlap_schedule:
             raise ValueError("Drama 3 runs without overlap scheduling")
+        elif is_npu and graph_config.prefill.backend != CudaGraphBackend.DISABLED:
+            raise ValueError("Drama 3 on Ascend requires eager prefill")
         elif graph_config.prefill.backend not in (
             CudaGraphBackend.BREAKABLE,
             CudaGraphBackend.DISABLED,
@@ -237,15 +277,27 @@ class Drama3EngineBuilder(SGLangGenerationEngineBuilder[Drama3RequestData]):
             )
         elif server_args.enable_torch_compile:
             raise ValueError("Drama 3 does not support torch.compile")
-        elif attention_backends != {ATTENTION_BACKEND}:
+        elif attention_backends != {profile.backend}:
             raise ValueError(
-                f"Drama 3 needs the {ATTENTION_BACKEND} attention backend; got "
+                f"Drama 3 needs the {profile.backend} attention backend; got "
                 f"{sorted(map(str, attention_backends))}"
             )
-        elif server_args.page_size != 1 or server_args.kv_cache_dtype != "auto":
+        elif is_npu and (
+            not profile.page_alignment
+            <= server_args.page_size
+            <= profile.page_max_tokens
+            or server_args.page_size % profile.page_alignment != 0
+        ):
             raise ValueError(
-                "Drama 3 keeps page_size=1 and the KV cache in the model dtype"
+                f"Drama 3 Ascend KV page size must be a multiple of "
+                f"{profile.page_alignment} up to {profile.page_max_tokens}"
             )
+        elif not is_npu and server_args.page_size != profile.page_size:
+            raise ValueError(
+                f"Drama 3 Triton attention requires page_size={profile.page_size}"
+            )
+        elif server_args.kv_cache_dtype != "auto":
+            raise ValueError("Drama 3 keeps the KV cache in the model dtype")
         elif (
             parallel_sizes != (self.tp_size, 1, 1)
             or server_args.speculative_algorithm is not None
@@ -368,8 +420,13 @@ class Drama3EngineBuilder(SGLangGenerationEngineBuilder[Drama3RequestData]):
                 f"Drama 3 fused codebook head sampling: on for passes up to "
                 f"{MAX_FUSED_ROWS} rows"
             )
-        sglang_runner.extra_prefill_graph_attention_layers = list(model.tower_attention)
-        sglang_runner.prefill_graph_runner_class = RequestIdPrefillCudaGraphRunner
+        if current_platform.is_npu():
+            pass
+        else:
+            sglang_runner.extra_prefill_graph_attention_layers = list(
+                model.tower_attention
+            )
+            sglang_runner.prefill_graph_runner_class = RequestIdPrefillCudaGraphRunner
         self.sglang_runner = sglang_runner
         if resolved_view(server_args).disable_cuda_graph:
             logger.info(
@@ -409,9 +466,12 @@ class Drama3EngineBuilder(SGLangGenerationEngineBuilder[Drama3RequestData]):
         attention_backend = sglang_runner.attn_backend
         decode_graph_runner = sglang_runner.decode_cuda_graph_runner
         decode_graph_config = resolved_view(server_args).cuda_graph_config.decode
-        logger.info(
-            f"Drama 3 GDN prefill CUDA graphs: {self.gdn_prefill_graph_status()}"
-        )
+        if current_platform.is_npu():
+            return
+        else:
+            logger.info(
+                f"Drama 3 GDN prefill CUDA graphs: {self.gdn_prefill_graph_status()}"
+            )
         if not self.first_frame_cuda_graphs:
             logger.info(
                 "Drama 3 first-frame CUDA graphs: off, "
