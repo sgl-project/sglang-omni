@@ -32,19 +32,6 @@ compiled_flex_attention = torch.compile(
 MASK_BLOCK_FRAMES = 128
 
 
-@torch.compile(dynamic=True, fullgraph=True)
-def compiled_npu_attention(
-    query: torch.Tensor,
-    key: torch.Tensor,
-    value: torch.Tensor,
-    attn_mask: torch.Tensor,
-) -> torch.Tensor:
-    # Ascend's fused SDPA specializes on window length, including each distinct tail.
-    scores = torch.matmul(query, key.transpose(-2, -1)) * (query.shape[-1] ** -0.5)
-    weights = scores.masked_fill(~attn_mask, float("-inf")).softmax(dim=-1)
-    return torch.matmul(weights, value)
-
-
 class Featurizer(nn.Module):
     def __init__(self) -> None:
         super().__init__()
@@ -205,7 +192,9 @@ class Attention(nn.Module):
         q, k, v = qkv.unbind(0)
         q, k = rotary(q, k)
         if isinstance(mask, torch.Tensor):
-            attention_output = compiled_npu_attention(q, k, v, attn_mask=mask)
+            attention_output = F.scaled_dot_product_attention(
+                q, k, v, attn_mask=mask, dropout_p=0.0, is_causal=False
+            )
         else:
             # note (Richard Wang): Tile by window length only and keep the 64-row FP32 summation order.
             block_rows = 16 if hidden_states.shape[1] < MASK_BLOCK_FRAMES else 64
