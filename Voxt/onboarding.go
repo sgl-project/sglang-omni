@@ -222,6 +222,7 @@ func (a *app) closeOnboarding() {
 		a.cancelSession()
 	}
 	a.ob.open = false
+	a.syncMeetingDetect() // meeting_detect.go: a meeting found during the guide
 	if !a.prefs.Setup.Done {
 		a.updateSettings(func(s *settings.Settings) { s.Setup.Done = true })
 	}
@@ -370,7 +371,10 @@ func (a *app) copyOnboardingResult(text string) {
 	a.toast(i18n.T("Copied"))
 }
 
-func (a *app) onboardingOpenPrivacy(url string) { openExternal(url) }
+func (a *app) onboardingOpenPrivacy(url string) {
+	a.perms.systemAudioOpened = url == privacyAudioCapture
+	openExternal(url)
+}
 
 func (a *app) completeOnboardingLegacyTodo(kind, id string) {
 	a.completeLegacyTodo(legacyTodo{kind: local.Kind(kind), id: id})

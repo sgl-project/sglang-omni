@@ -41,6 +41,8 @@ final class CaptureManager: @unchecked Sendable {
     let systemFile: CaptureFileConfig?
     private let lock = NSLock()
     private var runs = CaptureSlots<CaptureRun>()
+    /// The input the last recording left running (ParkedInput).
+    private let warm = WarmInput()
 
     init(out: Writer, environment env: [String: String] = ProcessInfo.processInfo.environment) {
         self.out = out
@@ -65,7 +67,7 @@ final class CaptureManager: @unchecked Sendable {
             }
         }
         let r: CaptureRun = try lock.withLock {
-            let r = CaptureRun(out: out, job: job, params: p, system: system, file: system ? systemFile : file, t0: clock.received) { [weak self] ended in
+            let r = CaptureRun(out: out, job: job, params: p, system: system, file: system ? systemFile : file, warm: warm, t0: clock.received) { [weak self] ended in
                 self?.lock.withLock { self?.runs.release(ended) }
             }
             try runs.claim(system ? Method.captureSystem : Method.captureStart, job: job, r)
@@ -96,6 +98,64 @@ final class CaptureManager: @unchecked Sendable {
     }
 }
 
+/// Holds the engine kept ready for the next recording (ParkedInput):
+/// stopped and prepared, so the microphone is off until it starts.
+final class WarmInput: @unchecked Sendable {
+    private let lock = NSLock()
+    private var engine: AVAudioEngine?
+    private var parked: ParkedInput?
+    private var observer: NSObjectProtocol?
+
+    /// Stops e (the input closes) and keeps it prepared for device.
+    func park(_ e: AVAudioEngine, device: AudioObjectID, bound: Bool) {
+        e.stop()
+        e.prepare()
+        let o = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: e, queue: nil) { [weak self] _ in
+            self?.drop(e)
+        }
+        let (old, oldObserver): (AVAudioEngine?, NSObjectProtocol?) = lock.withLock {
+            let r = (engine, observer)
+            engine = e
+            parked = ParkedInput(device: device, bound: bound)
+            observer = o
+            return r
+        }
+        if let oldObserver { NotificationCenter.default.removeObserver(oldObserver) }
+        if let old, old !== e { old.reset() }
+    }
+
+    /// The ready engine for device, bound or not, else nil (and the
+    /// parked one, if any, is let go).
+    func take(device: AudioObjectID, bound: Bool) -> AVAudioEngine? {
+        let (e, p, o): (AVAudioEngine?, ParkedInput?, NSObjectProtocol?) = lock.withLock {
+            let r = (engine, parked, observer)
+            engine = nil
+            parked = nil
+            observer = nil
+            return r
+        }
+        if let o { NotificationCenter.default.removeObserver(o) }
+        guard let e, let p else { return nil }
+        if p.serves(device: device, bound: bound) { return e }
+        e.reset()
+        return nil
+    }
+
+    /// A configuration change (a new default input, a device gone) makes
+    /// the prepared engine stale.
+    private func drop(_ e: AVAudioEngine) {
+        let o: NSObjectProtocol? = lock.withLock {
+            guard engine === e else { return nil }
+            let o = observer
+            engine = nil
+            parked = nil
+            observer = nil
+            return o
+        }
+        if let o { NotificationCenter.default.removeObserver(o) }
+    }
+}
+
 /// An input to try: a chosen device, or the default input (id nil).
 private struct Candidate {
     var uid: String?
@@ -109,6 +169,8 @@ final class CaptureRun: @unchecked Sendable {
     /// capture.system: the default output's tap (SystemTap) instead of an engine.
     let system: Bool
     let file: CaptureFileConfig?
+    /// Where a stopped microphone engine stays ready for the next one.
+    let warm: WarmInput?
     let onEnd: (CaptureRun) -> Void
     private let rate: Int
     private let maxSamples: Int?
@@ -120,11 +182,21 @@ final class CaptureRun: @unchecked Sendable {
     private var deviceID: AudioObjectID = 0
     private var deviceUID = ""
     private var usingDefault = true
+    /// The engine is bound to deviceID (CurrentDevice); an unbound one
+    /// follows the default input.
+    private var bound = false
     private var fellBack = false
     private var fallbackReason: String?
     private var resampler: MonoResampler?
     private var inputFormat: AVAudioFormat?
     private var framer: PCMFramer
+    /// The converted stream's (framer's count) capture times, from the
+    /// buffers' time stamps. On the queue.
+    private var host: HostAnchor
+    /// Added to the device's host times so they say when the sound was in
+    /// the air: minus the input's latency, plus the output's for the tap.
+    /// Under lock.
+    private var hostShiftMs = 0.0
     // The native system tap may produce no callbacks while the output is idle.
     // Both are owned by the capture queue.
     private var systemClock: SystemCaptureClock?
@@ -147,16 +219,19 @@ final class CaptureRun: @unchecked Sendable {
     private var configObserver: NSObjectProtocol?
     private var watcher: DispatchSourceTimer?
 
-    init(out: Writer, job: String, params: CaptureParams, system: Bool, file: CaptureFileConfig?, t0: Double, onEnd: @escaping (CaptureRun) -> Void) {
+    init(out: Writer, job: String, params: CaptureParams, system: Bool, file: CaptureFileConfig?, warm: WarmInput? = nil, t0: Double,
+         onEnd: @escaping (CaptureRun) -> Void) {
         self.out = out
         self.job = job
         self.params = params
         self.system = system
         self.file = file
+        self.warm = system || file != nil ? nil : warm
         self.t0 = t0
         self.onEnd = onEnd
         rate = max(8000, params.sampleRate ?? 16000)
         framer = PCMFramer(sampleRate: rate, frameMs: params.frameMs ?? 100, levelHz: params.levelHz ?? 20)
+        host = HostAnchor(sampleRate: rate)
         if let m = params.maxSeconds, m > 0 { maxSamples = Int(m * Double(rate)) } else { maxSamples = nil }
     }
 
@@ -170,6 +245,8 @@ final class CaptureRun: @unchecked Sendable {
                 try startSystem()
                 let now = monotonicMs()
                 systemClock = SystemCaptureClock(sampleRate: rate, startedAt: now)
+                // The silence padded before the tap's first buffer is timed from here.
+                host.set(AVAudioTime.seconds(forHostTime: mach_absolute_time()) * 1000 + lock.withLock { hostShiftMs }, at: 0)
                 sendStarted(at: now)
                 startSystemSilenceTimer()
             }
@@ -214,9 +291,11 @@ final class CaptureRun: @unchecked Sendable {
             guard def != 0, ids.contains(def) else { throw RPCError(Code.deviceUnavailable, "no default input") }
             device = def
         }
-        let engine = AVAudioEngine()
+        let bind = uid != nil && bindsChosenInput(device, defaultInput: def)
+        let reused = warm?.take(device: device, bound: bind)
+        let engine = reused ?? AVAudioEngine()
         let input = engine.inputNode
-        if uid != nil, let unit = input.audioUnit {
+        if reused == nil, bind, let unit = input.audioUnit {
             var id = device
             let status = AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0,
                                               &id, UInt32(MemoryLayout<AudioObjectID>.size))
@@ -229,6 +308,7 @@ final class CaptureRun: @unchecked Sendable {
         guard let res = MonoResampler(inputRate: format.sampleRate, rate: rate) else {
             throw RPCError(Code.deviceUnavailable, "cannot convert \(Int(format.sampleRate)) Hz")
         }
+        let shift = -ioLatencyMs(device, input: true)
         let gen: Int = lock.withLock {
             generation += 1
             callbacksThisEngine = 0
@@ -236,19 +316,23 @@ final class CaptureRun: @unchecked Sendable {
             deviceID = device
             deviceUID = stringProperty(device, kAudioDevicePropertyDeviceUID) ?? ""
             usingDefault = uid == nil
+            bound = bind
+            hostShiftMs = shift
             resampler = res
             inputFormat = format
             return generation
         }
-        input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
-            self?.receive(buffer, generation: gen)
+        input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, when in
+            self?.receive(buffer, generation: gen, host: when.isHostTimeValid ? when.hostTime : nil)
         }
-        engine.prepare()
         do {
+            if reused == nil { engine.prepare() }
             try engine.start()
         } catch {
             input.removeTap(onBus: 0)
             lock.withLock { if self.engine === engine { self.engine = nil } }
+            // A kept engine that went stale: a new one (take emptied WarmInput).
+            if reused != nil { return try startEngine(uid: uid) }
             throw RPCError(Code.deviceUnavailable, "\(deviceName(device)) did not start (\((error as NSError).code))")
         }
         armWatchdog(generation: gen)
@@ -284,7 +368,7 @@ final class CaptureRun: @unchecked Sendable {
     /// capture.system: a tap on the default output, whose buffers go
     /// through receive() like the engine's; a new default output restarts it.
     private func startSystem() throws {
-        let tap = try SystemTap(ownPIDs: [getpid(), getppid()]) { [weak self] in
+        let tap = try SystemTap(systemTapPlan(ownPIDs: [getpid(), getppid()])) { [weak self] in
             guard let self else { return }
             self.queue.async { self.restart(reason: CaptureReason.configurationChange) }
         }
@@ -292,6 +376,7 @@ final class CaptureRun: @unchecked Sendable {
             tap.stop()
             throw RPCError(Code.deviceUnavailable, "cannot convert \(Int(tap.format.sampleRate)) Hz")
         }
+        let shift = ioLatencyMs(tap.deviceID, input: false)
         let gen: Int = lock.withLock {
             generation += 1
             callbacksThisEngine = 0
@@ -299,12 +384,13 @@ final class CaptureRun: @unchecked Sendable {
             deviceID = tap.deviceID
             deviceUID = tap.outputUID
             usingDefault = true
+            hostShiftMs = shift
             resampler = res
             inputFormat = tap.format
             return generation
         }
         do {
-            try tap.start { [weak self] b in self?.receive(b, generation: gen) }
+            try tap.start { [weak self] b, host in self?.receive(b, generation: gen, host: host) }
         } catch {
             lock.withLock { if self.tap === tap { self.tap = nil } }
             tap.stop()
@@ -408,12 +494,13 @@ final class CaptureRun: @unchecked Sendable {
             }
             guard let notifiedGeneration else { return }
             self.queue.async {
-                let (engine, usingDefault, deviceID) = self.lock.withLock {
-                    (self.generation == notifiedGeneration && !self.ended ? self.engine : nil, self.usingDefault, self.deviceID)
+                let (engine, bound, deviceID) = self.lock.withLock {
+                    (self.generation == notifiedGeneration && !self.ended ? self.engine : nil, self.bound, self.deviceID)
                 }
                 guard let engine else { return }
                 // Setting CurrentDevice can report a configuration change after the engine is already running on that device.
-                if engine.isRunning && (!usingDefault || inputDeviceIDs().defaultID == deviceID) { return }
+                // An unbound engine on a chosen input that stopped being the default is rebuilt, and then bound to it.
+                if engine.isRunning && (bound || inputDeviceIDs().defaultID == deviceID) { return }
                 self.restart(reason: CaptureReason.configurationChange)
             }
         }
@@ -430,9 +517,10 @@ final class CaptureRun: @unchecked Sendable {
         watcher = t
     }
 
-    private func stopEngine() {
-        let (e, t, tp): (AVAudioEngine?, DispatchSourceTimer?, SystemTap?) = lock.withLock {
-            let r = (engine, fileTimer, tap)
+    /// Stops the source; park keeps a microphone engine ready (WarmInput).
+    private func stopEngine(park: Bool = false) {
+        let (e, t, tp, device, bound): (AVAudioEngine?, DispatchSourceTimer?, SystemTap?, AudioObjectID, Bool) = lock.withLock {
+            let r = (engine, fileTimer, tap, deviceID, self.bound)
             engine = nil
             fileTimer = nil
             tap = nil
@@ -442,11 +530,15 @@ final class CaptureRun: @unchecked Sendable {
         tp?.stop()
         guard let e else { return }
         e.inputNode.removeTap(onBus: 0)
+        if park, let warm {
+            warm.park(e, device: device, bound: bound)
+            return
+        }
         e.stop()
         e.reset()
     }
 
-    private func stopSource() {
+    private func stopSource(park: Bool = false) {
         if system && file == nil {
             // The tap and the timer can also be used by work on this queue.
             queue.sync {
@@ -455,35 +547,45 @@ final class CaptureRun: @unchecked Sendable {
                 stopEngine()
             }
         } else {
-            stopEngine()
+            stopEngine(park: park)
         }
     }
 
     /// The tap (or the file input): downmix to mono at the input's rate,
     /// then convert on the queue.
-    private func receive(_ buffer: AVAudioPCMBuffer, generation gen: Int) {
-        let mono: AVAudioFormat? = lock.withLock {
-            guard gen == generation, !ended else { return nil }
+    private func receive(_ buffer: AVAudioPCMBuffer, generation gen: Int, host: UInt64? = nil) {
+        let (mono, shift): (AVAudioFormat?, Double) = lock.withLock {
+            guard gen == generation, !ended else { return (nil, 0) }
             callbacksThisEngine += 1
             if !system && callbacksThisEngine == 1 { escalation.engineHeard() }
-            return resampler?.mono
+            return (resampler?.mono, hostShiftMs)
         }
         guard let mono, let copy = MonoResampler.downmix(buffer, into: mono) else { return }
         let at = monotonicMs()
-        queue.async { [weak self] in self?.process(copy, generation: gen, at: at) }
+        let hostMs = host.map { AVAudioTime.seconds(forHostTime: $0) * 1000 + shift }
+        queue.async { [weak self] in self?.process(copy, generation: gen, at: at, hostMs: hostMs) }
     }
 
     /// On the queue: convert and frame the audio. For the mic and file
     /// inputs, the first buffer also marks the start.
-    private func process(_ buffer: AVAudioPCMBuffer, generation gen: Int, at: Double) {
-        // Not "ended": finish() lets the buffers already queued through.
+    private func process(_ buffer: AVAudioPCMBuffer, generation gen: Int, at: Double, hostMs: Double?) {
+        // Not "ended": finish() lets the buffers already queued through, except past maxSeconds.
         guard let res = lock.withLock({ gen == generation ? resampler : nil }) else { return }
         sendStarted(at: at)
+        if let maxSamples, framer.samplesSeen >= maxSamples { return endAsync(reason: CaptureReason.maxSeconds) }
         guard let converted = res.convert(buffer), let samples = converted.floatChannelData?[0] else { return }
-        if let missing = systemClock?.silenceBeforeBuffer(at: at, samples: Int(converted.frameLength), written: framer.samplesSeen) {
+        let room = hostMs.flatMap { host.room(before: $0, at: framer.samplesSeen) }
+        if let missing = systemClock?.silenceBeforeBuffer(at: at, samples: Int(converted.frameLength), written: framer.samplesSeen, limit: room) {
             padSystemSilence(missing)
         }
-        let (fs, levels) = framer.push(UnsafeBufferPointer(start: samples, count: Int(converted.frameLength)))
+        if let hostMs {
+            // After a restart or a dropout, the samples before it go out on their own times.
+            if host.breaks(hostMs, at: framer.samplesSeen), let last = framer.flush() { emit([last], []) }
+            host.set(hostMs, at: framer.samplesSeen)
+        }
+        // The buffer that reaches maxSeconds is cut there.
+        let samplesKept = min(Int(converted.frameLength), maxSamples.map { $0 - framer.samplesSeen } ?? Int.max)
+        let (fs, levels) = framer.push(UnsafeBufferPointer(start: samples, count: samplesKept))
         emit(fs, levels)
         if let maxSamples, framer.samplesSeen >= maxSamples {
             endAsync(reason: CaptureReason.maxSeconds)
@@ -511,7 +613,8 @@ final class CaptureRun: @unchecked Sendable {
         for f in fs {
             if firstFrameMs == nil { firstFrameMs = ((monotonicMs() - t0) * 10).rounded() / 10 }
             frames += 1
-            out.notify(Method.capturePCM, PCMParams(job: job, seq: f.seq, offset: f.offset, data: f.pcm))
+            let hostMs = host.ms(at: f.offset)
+            out.notify(Method.capturePCM, PCMParams(job: job, seq: f.seq, offset: f.offset, data: f.pcm, hostMs: hostMs))
         }
     }
 
@@ -523,10 +626,10 @@ final class CaptureRun: @unchecked Sendable {
         }
     }
 
-    private func teardown() {
+    private func teardown(park: Bool = false) {
         watcher?.cancel()
         if let o = configObserver { NotificationCenter.default.removeObserver(o) }
-        stopSource()
+        stopSource(park: park)
         onEnd(self)
     }
 
@@ -554,7 +657,8 @@ final class CaptureRun: @unchecked Sendable {
     func finish(reason: String) -> Bool {
         guard markEnded() else { return false }
         let stoppedAt = monotonicMs()
-        stopSource()
+        // The input stops here; a stop keeps the engine ready for the next recording.
+        stopSource(park: parksInput(after: reason))
         // Buffers already queued still convert: queue.sync runs after them.
         let result: CaptureResult = queue.sync {
             if let clock = systemClock {
@@ -575,7 +679,7 @@ final class CaptureRun: @unchecked Sendable {
     /// Discards the recording and answers the job cancelled.
     func cancel() -> Bool {
         guard markEnded() else { return false }
-        teardown()
+        teardown(park: true)
         out.fail(job, RPCError(Code.cancelled, "The recording was cancelled"))
         return true
     }

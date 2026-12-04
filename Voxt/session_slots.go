@@ -13,12 +13,15 @@ package main
 // before.
 
 import (
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/egoist/mygo"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/core"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 
@@ -41,6 +44,9 @@ type parkedSlot struct {
 	titled        string
 	answer, under answerCard
 	followUp      string
+	// conv is the conversation of the card it last closed: switching
+	// back, or a restart, rebuilds that card from History (wall 164).
+	conv string
 }
 
 // sessions is the session list; there is always one.
@@ -110,9 +116,25 @@ func (a *app) switchSlot(id int) {
 	if wasBox && !a.answer.open && !a.bgVisible() {
 		a.boxIn(boxTarget) // a new session goes on in the Rewrite card
 	}
+	if !a.answer.open && !a.bgVisible() {
+		a.restoreAnswer(to.conv) // its card was closed: History still has it
+	}
+	// What each side of the switch held: a session that came back
+	// without its card left nothing else to go on.
+	a.logs.Append(core.LogEntry{Time: time.Now(), Level: core.SeverityDebug, Source: sessionSource, Message: fmt.Sprintf(
+		"session %d → %d: left %s, shows %s, Rewrite card open %v idle %v",
+		from.id, id, cardLog(from.answer), cardLog(a.answer), a.box.open, a.boxIdle())})
 	a.buildTrayMenu()
 	a.syncHotkeys()
 	a.overlaySync()
+}
+
+// cardLog describes a session's card for the log, without its text.
+func cardLog(c answerCard) string {
+	if !c.open {
+		return "no card"
+	}
+	return fmt.Sprintf("a %s card of %d turns", c.kind, len(c.turns))
 }
 
 // switchSession is the user's own switch to session id (a session on
@@ -140,6 +162,38 @@ func (a *app) newSession() {
 	a.slots = append(a.slots, parkedSlot{id: a.slotSeq})
 	if a.switchSession(a.slotSeq); a.slot != a.slotSeq {
 		a.slots = a.slots[:len(a.slots)-1] // a recording or a paste holds the session
+	}
+}
+
+// freshSession gives a new Rewrite conversation a session of its own when
+// the current one has been used (wall 144): each Rewrite shortcut press
+// is a new session, titled after its own instruction, and the last one
+// keeps its card. It is not the user's switch: the use counts stay. undo,
+// nil when nothing changed, goes back and drops the new session, for a
+// start that fails.
+func (a *app) freshSession() (undo func()) {
+	n := a.slotIndex(a.slot)
+	if !a.prefs.Features.SessionsOn || n < 0 {
+		return nil
+	}
+	if p := a.slots[n]; p.title == "" && p.name == "" && p.conv == "" && !a.answer.open {
+		return nil // still new: the conversation starts here
+	}
+	prev := a.slot
+	a.slotSeq++
+	id := a.slotSeq
+	a.slots = append(a.slots, parkedSlot{id: id})
+	if a.switchSlot(id); a.slot != id {
+		a.slots = a.slots[:len(a.slots)-1] // a recording or a paste holds the session
+		return nil
+	}
+	return func() {
+		if a.slot != id {
+			return
+		}
+		if a.switchSlot(prev); a.slot == prev {
+			a.slots = slices.DeleteFunc(a.slots, func(p parkedSlot) bool { return p.id == id })
+		}
 	}
 }
 
@@ -205,12 +259,20 @@ func (a *app) sessionChips() []sessionChipViewState {
 }
 
 // sessionNumber is the current session's number on the recording pill:
-// 0 with sessions off or one session only.
+// 0 with sessions off, one session only, or a run outside the sessions.
 func (a *app) sessionNumber() int {
-	if !a.prefs.Features.SessionsOn || len(a.sessions()) < 2 {
+	if !a.prefs.Features.SessionsOn || len(a.sessions()) < 2 || !a.inSession(a.sess.Kind) {
 		return 0
 	}
 	return a.slotIndex(a.slot) + 1
+}
+
+// inSession says whether a run of kind belongs to the current session:
+// only a feature that opens a card does (wall 159). Rewrite always opens
+// its card; Transcribe and Translate with their card off just type. With
+// nothing running (kind "") the session row's number stands.
+func (a *app) inSession(kind store.Kind) bool {
+	return kind == "" || kind == store.KindRewrite || a.prefs.Features.ShowsCard(string(kind))
 }
 
 // sessionsMenu lists the sessions for the menu bar menu:
@@ -268,7 +330,7 @@ func (a *app) titleSession(s session.Snapshot) {
 	}
 	n := a.slotIndex(id)
 	text := strings.TrimSpace(cmpOr(cmpOr(strings.TrimSpace(s.Raw), strings.TrimSpace(s.Typed)), s.Selection))
-	if !a.prefs.Features.SessionsOn || n < 0 || a.slots[n].title != "" || text == "" {
+	if !a.prefs.Features.SessionsOn || !s.Card && !a.inSession(s.Kind) || n < 0 || a.slots[n].title != "" || text == "" {
 		return
 	}
 	a.slots[n].title, a.slots[n].titled = sessionTitle(text), text

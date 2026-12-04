@@ -10,6 +10,7 @@ import (
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/compose"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/deliver"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/helpertest"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
@@ -68,8 +69,8 @@ func TestRewriteBoxResendKeepsTheCard(t *testing.T) {
 }
 
 // TestRewriteCardSizeIsTheSettingOnly: the card is as wide as Rewrite's
-// card size and always as high, whatever it holds; its size button steps
-// through the sizes (wall 122: the cards differed at the Fill size).
+// card size and always as high, whatever it holds, at every size
+// (wall 122: the cards differed at the Fill size).
 func TestRewriteCardSizeIsTheSettingOnly(t *testing.T) {
 	a, _, _ := newTestApp(t)
 	a.box = rewriteBox{open: true, shown: true, area: ovTestArea}
@@ -79,8 +80,8 @@ func TestRewriteCardSizeIsTheSettingOnly(t *testing.T) {
 		t.Errorf("a long answer resized the card: %+v, empty %+v", got, empty)
 	}
 	for step := 1; step <= len(layout.CardSizes); step++ {
-		a.boxCycleSize()
 		want := step % len(layout.CardSizes)
+		a.setCardSize(string(store.KindRewrite), want)
 		if got := a.prefs.Features.CardSize(string(store.KindRewrite)); got != want {
 			t.Fatalf("after %d clicks the size is %d, want %d", step, got, want)
 		}
@@ -354,6 +355,24 @@ func TestRewriteKeepsTheLiveTextWhileRecognising(t *testing.T) {
 	}
 }
 
+// TestRewriteCardSaysThePolish: while Rewrite's spoken instruction goes
+// through Transcribe's clean-up, the card says so instead of
+// "Recognising…" (wall 162: the words as heard looked like no polish);
+// when the clean-up failed, the answer card says the instruction went as
+// heard.
+func TestRewriteCardSaysThePolish(t *testing.T) {
+	a, _, _ := newTestApp(t)
+	a.box = rewriteBox{open: true, shown: true, session: "r1"}
+	snap(a, session.Snapshot{ID: "r1", Kind: store.KindRewrite, State: session.Recognizing, Raw: "um make it polite", Polishing: true})
+	if got := a.boxVoiceLine(); got != i18n.T("Polishing the instruction…") {
+		t.Errorf("while the instruction is polished the card shows %q", got)
+	}
+	snap(a, session.Snapshot{ID: "r1", Kind: store.KindRewrite, State: session.Done, Card: true, Delivery: deliver.ReasonCard, Raw: "um make it polite", Result: "Dear team,", PolishFailed: true})
+	if !a.answer.open || a.answer.msg != i18n.T("The instruction could not be polished, so it was sent as heard.") {
+		t.Errorf("after a failed polish: answer open %v, message %q", a.answer.open, a.answer.msg)
+	}
+}
+
 // TestRewriteCardClosesAfterInserting: with Rewrite's card switch off the
 // result goes into the app, and the card closes.
 func TestRewriteCardClosesAfterInserting(t *testing.T) {
@@ -388,7 +407,8 @@ func TestRewriteCardDrags(t *testing.T) {
 		t.Fatalf("dragged to %+v, the card's frame is %+v", native.bounds, f)
 	}
 
-	a.boxCycleSize()
+	a.setCardSize(string(store.KindRewrite), 1)
+	a.boxSync()
 	if f := a.boxFrame(); f.Width == anchored.Width || f.Y != anchored.Y-200 {
 		t.Errorf("another size moved the dragged card: %+v, anchored %+v", f, anchored)
 	}

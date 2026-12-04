@@ -113,9 +113,10 @@ func (a *app) startSessionID(req session.StartRequest) (string, *sessionNotice) 
 			return "", nil
 		}
 	}
-	if a.box.open && !req.Box && !(req.Kind == store.KindTranscribe && !req.Try && (a.boxAnswered() || a.boxWriting())) {
+	if a.box.open && !req.Box && !(req.Kind == store.KindTranscribe && !req.Try) {
 		// A session that is not the box's replaces it; a Transcribe
-		// leaves the card with its answer, or the answer on its way, alone (wall 116).
+		// leaves the card alone, answered or not (wall 116, wall 158):
+		// it types into the app in front, the card's own field included.
 		a.closeBox()
 	}
 	// A Transcribe leaves the answer card alone: it stays where it is

@@ -26,6 +26,8 @@ sgl-omni serve \
 
 On a fresh install, the first launch also builds FlashInfer kernels, which can take longer than the default 600 second startup timeout. Set `SGLANG_OMNI_STARTUP_TIMEOUT=1800` for that launch.
 
+The [NVFP4 checkpoint](https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B-NVFP4) loads through SGLang's ModelOpt mixed-precision path: its Mamba projections and 128 speech encoder linears are FP8, and its experts, shared experts, and attention projections are NVFP4. Native NVFP4 kernels require a Blackwell GPU. On SM100 Blackwell GPUs, launch automatically selects `flashinfer_cutlass` for MoE (avoiding unpadded static-activation TRT-LLM NVFP4 MoE at hidden size 2688) and `flashinfer_trtllm` for dense FP4 GEMMs (avoiding post-readiness CuTe-DSL JIT compilation on variable audio prefill lengths). Alternatively, set `SGLANG_FLASHINFER_NVFP4_PER_TOKEN_ACTIVATION=1` with `--asr.engine.moe_runner_backend flashinfer_trtllm` to run 512-aligned TRT-LLM NVFP4 MoE with per-token activation scaling. On Hopper GPUs, both dense NVFP4 linears and MoE layers automatically select Marlin to run NVFP4 weights with BF16 activations. To override the dense FP4 GEMM backend explicitly, pass `--asr.engine.fp4_gemm_runner_backend` (for example `marlin`, `flashinfer_cutedsl`, `flashinfer_cutlass`, or `flashinfer_trtllm`).
+
 The pipeline runs one ASR stage. It accepts uploads up to one hour, resamples to mono 16 kHz, and keeps each upload as one decoder request. Measured transcripts are the short clips in [Short-clip validation](#short-clip-validation): 4.352 s and 5.855 s. A one-hour recording can repeat sentences until the 16384-token response budget. The HTTP status stays 200. `json` and `verbose_json` then include `"finish_reason": "length"`. `text` sets `X-Finish-Reason: length`. A stream puts the same reason on `transcript.text.done`. The encoder processes the recording in checkpoint-defined windows with left and right context; the default checkpoint uses 40-second core windows.
 
 | Setting | Default | Purpose |
@@ -102,7 +104,7 @@ Usage notes:
 
 - `--asr.engine.speculative_num_steps 7` raised the H200 speedup at concurrency 16 to 1.30x, but its rollback state takes 23.5 GB, and an H100 then starts with at most 4 slots.
 
-Speed against the same server without a draft, on one H200 with BF16, SGLang 0.5.23 and greedy decoding. The corpus is the full SeedTTS English set (666 clips) with `--unique-audio`:
+Speed against the same server without a draft, on one H200 with BF16, SGLang 0.5.23 and greedy decoding. The corpus is the full SeedTTS English set (666 clips) with `--inputs unique`:
 
 | Client concurrency | No draft RTFx | MTP RTFx | Speedup |
 | --- | ---: | ---: | ---: |
@@ -157,10 +159,10 @@ Use the shared ASR benchmark against the server name from the launch command:
 
 ```bash
 python -m benchmarks.dataset.prepare --dataset seedtts
-python -m benchmarks.eval.benchmark_asr_seedtts \
-  --port 8000 --model-path nemotron-transcribe \
-  --concurrencies 1,16 --repeats 3 --warmup \
-  --disable-resource-monitor
+python -m benchmarks run asr/seedtts-en \
+  --base-url http://127.0.0.1:8000 --model nemotron-transcribe \
+  --concurrency 1,16 --repeats 3 --cache warm \
+  --no-monitor
 ```
 
 This reports corpus WER, RTFx, and request latency. The resource monitor is disabled in this example to keep GPU sampling out of timed runs. Corpus WER results for this checkpoint are not included in the short-clip validation.

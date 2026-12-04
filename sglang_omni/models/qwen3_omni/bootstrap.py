@@ -30,6 +30,7 @@ def create_thinker_scheduler(
     nccl_port: int | None = None,
     total_gpu_memory_fraction: float | None = None,
     async_decode_min_batch_size: int = 1,
+    prefill_drain_below_batch_size: int | None = None,
     prefill_coalesce_requests: int = 0,
     prefill_coalesce_wait_ms: float = 60.0,
     prefill_coalesce_when_idle: bool = False,
@@ -39,6 +40,7 @@ def create_thinker_scheduler(
     """Create the Qwen thinker scheduler."""
     # Note (Junnan Li): The engine, runner and scheduler imports stay in the factory: this module is imported by the platform layer before a device exists.
     from sglang.srt.arg_groups.model_override_base import resolved_view
+    from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
     from sglang.srt.utils.hf_transformers_utils import get_tokenizer
 
     from sglang_omni.model_runner.thinker_model_runner import ThinkerModelRunner
@@ -52,6 +54,7 @@ def create_thinker_scheduler(
     from sglang_omni.models.qwen3_omni.thinker_session_runner import (
         QwenSessionThinkerModelRunner,
     )
+    from sglang_omni.platforms import current_platform
     from sglang_omni.scheduling.bootstrap import (
         create_sglang_infrastructure,
         init_sglang_cuda_graphs,
@@ -62,6 +65,7 @@ def create_thinker_scheduler(
     )
     from sglang_omni.scheduling.omni_scheduler import OmniScheduler
     from sglang_omni.scheduling.sglang_backend import SGLangOutputProcessor
+    from sglang_omni.speculative.min_p_dflash import MinPDFlashWorker
     from sglang_omni.utils import cuda_graph_batch_validator
     from sglang_omni.vendor.sglang.server_args import override_server_args
 
@@ -74,6 +78,12 @@ def create_thinker_scheduler(
     # note (ratish): a batch capturing hidden states cannot replay graphs captured at NULL, so a
     # capturing thinker captures its graphs at FULL with the talker's layer, as MiniCPM-o's does.
     resolved_server_args = resolved_view(server_args)
+    is_cuda_dflash = (
+        SpeculativeAlgorithm.from_string(
+            resolved_server_args.speculative_algorithm
+        ).is_dflash()
+        and current_platform.is_cuda()
+    )
     defer_cuda_graph_capture = (
         capture_prompt_hidden_states and not resolved_server_args.disable_cuda_graph
     )
@@ -100,6 +110,7 @@ def create_thinker_scheduler(
             enable_prefill_input_embeds=enable_prefill_input_embeds,
             defer_cuda_graph_capture=defer_cuda_graph_capture,
             supports_speculative_decoding=True,
+            speculative_worker_class=MinPDFlashWorker if is_cuda_dflash else None,
             enable_async_decode=enable_async_decode,
         )
         if capture_prompt_hidden_states:
@@ -155,6 +166,36 @@ def create_thinker_scheduler(
             output_proc,
             capture_prompt_hidden_states=capture_prompt_hidden_states,
         )
+    if is_cuda_dflash or (
+        current_platform.is_cuda()
+        and SpeculativeAlgorithm.from_string(
+            resolved_server_args.speculative_algorithm
+        ).is_eagle3()
+        and resolved_server_args.speculative_eagle_topk == 1
+    ):
+        # note (wilsonzheng0327): SGLang's DFlash verify never applies repetition_penalty, and its EAGLE3 verify applies it once per block; each request verifies one linear block, a DFlash block or a topk-1 EAGLE3 chain, so the shared verify rows apply it exactly. A wider EAGLE3 tree keeps refusing it.
+        model_runner.speculative_repetition_penalty_owner = "verify_logits"
+    else:
+        pass
+    if is_cuda_dflash:
+        # A selector or LiLiCorr draft samples its candidates, which MinPDFlashWorker leaves to SGLang's verify.
+        model_runner.speculative_verify_applies_min_p = (
+            model_worker.speculative_worker.selector is None
+            and model_worker.speculative_worker.lilicorr is None
+        )
+    else:
+        pass
+    if (
+        SpeculativeAlgorithm.from_string(
+            resolved_server_args.speculative_algorithm
+        ).is_eagle3()
+        and current_platform.is_cuda()
+    ):
+        # note (wilsonzheng0327): SGLang 0.5.23's EAGLE verify ignores min_p; its main applies it
+        # since sgl-project/sglang#52184, so drop this mask when the pin moves past it.
+        model_runner.speculative_verify_masks_min_p = True
+    else:
+        pass
 
     tokenizer = get_tokenizer(
         model_config.model_path,
@@ -200,6 +241,7 @@ def create_thinker_scheduler(
         session_adapter=session_adapter,
         enable_async_decode=enable_async_decode,
         async_decode_min_batch_size=async_decode_min_batch_size,
+        prefill_drain_below_batch_size=prefill_drain_below_batch_size,
         prefill_coalesce_requests=prefill_coalesce_requests,
         prefill_coalesce_wait_ms=prefill_coalesce_wait_ms,
         prefill_coalesce_when_idle=prefill_coalesce_when_idle,

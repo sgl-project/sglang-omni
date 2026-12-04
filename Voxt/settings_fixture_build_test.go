@@ -50,7 +50,7 @@ func settingsFixtureApplyInput(t *testing.T, a *app, input settingsFixtureInput)
 		a.perms.mic = input.permissions.Microphone
 		a.perms.access = input.permissions.Accessibility
 		a.perms.speech = input.permissions.SpeechRecognition
-		a.perms.systemAudioAsked = input.permissions.SystemAudioAsked
+		a.prefs.Setup.SystemAudio = input.permissions.SystemAudio
 	case "audio":
 		a.prefs.Audio = input.audio.Audio
 		a.prefs.Audio.Sounds = input.sounds.Prefs.On
@@ -150,7 +150,7 @@ func buildSettingsFixture(t *testing.T, input settingsFixtureInput) settingsDial
 	if input.section == "storage" && input.storage.CanOpen {
 		a.win = new(mygo.Window)
 	}
-	state, _ := a.settingsDialogModel(meetingFixtureNow)
+	state := a.settingsDialogModel(meetingFixtureNow)
 	a.win = previousWindow
 	return state
 }
