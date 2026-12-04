@@ -65,9 +65,7 @@ Launch `sgl-omni serve` with `SGLANG_OMNI_CASCADE_TRACE=1`, then open
 the playground's **Debug timeline** and enable **Record timings**.
 Adding `?timeline=1` to the playground URL opens it and starts recording.
 The panel shows LLM streaming, TTS synthesis, Qwen alignment, PCM arrival,
-and browser playback for each reply. The sentence rows show the estimated
-quiet start and the audio gap between aligned words. Playback stalls show
-when the browser's PCM queue actually ran dry.
+and browser playback for each reply. The sentence rows show the wait from a speakable span to its TTS request, the estimated quiet at both edges of the raw PCM, any inserted pause, and the audio gap between aligned words. **Worklet buffer** shows how much audio was queued ahead of each span when it arrived at the Worklet. Playback stalls show when that queue ran dry and later resumed.
 
 Use **Export JSON** to save a shareable recording with stage names, timings,
 response IDs, and audio/text offsets. It contains no conversation text or PCM.
