@@ -151,6 +151,8 @@ def emit_reply_trace(
     audible_start_ms: float | None = None,
     audible_end_ms: float | None = None,
     leading_quiet_ms: float | None = None,
+    trailing_quiet_ms: float | None = None,
+    inserted_pause_ms: float | None = None,
 ) -> None:
     emit(
         control_chunk(
@@ -163,6 +165,8 @@ def emit_reply_trace(
             audible_start_ms=audible_start_ms,
             audible_end_ms=audible_end_ms,
             leading_quiet_ms=leading_quiet_ms,
+            trailing_quiet_ms=trailing_quiet_ms,
+            inserted_pause_ms=inserted_pause_ms,
         )
     )
 

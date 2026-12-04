@@ -67,6 +67,8 @@ class ResponseTrace(ResponseEvent):
     audible_start_ms: float | None = None
     audible_end_ms: float | None = None
     leading_quiet_ms: float | None = None
+    trailing_quiet_ms: float | None = None
+    inserted_pause_ms: float | None = None
 
 
 @dataclass(frozen=True)

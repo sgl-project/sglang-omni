@@ -74,6 +74,7 @@ ReplyTraceStage = Literal[
     "llm.start",
     "llm.first_delta",
     "llm.done",
+    "speech.span_ready",
     "tts.request",
     "tts.first_pcm",
     "tts.done",

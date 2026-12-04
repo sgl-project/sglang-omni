@@ -325,12 +325,23 @@ async def test_reply_trace_projects_only_timing_for_the_open_response() -> None:
     h.client.control(
         REPLY_TRACE,
         turn=3,
+        stage="tts.done",
+        server_ms=1.5,
+        span_text_end=7,
+        leading_quiet_ms=0.0,
+        trailing_quiet_ms=3.0,
+        pcm="sensitive audio",
+    )
+    h.client.control(
+        REPLY_TRACE,
+        turn=3,
         stage="tts.emit",
         server_ms=2.0,
         span_text_end=7,
         audio_ms=0.0,
         audible_start_ms=5.5,
         audible_end_ms=250.0,
+        inserted_pause_ms=0.0,
         text="sensitive text",
     )
     h.client.control(TURN_INTERRUPTED, turn=3)
@@ -344,13 +355,23 @@ async def test_reply_trace_projects_only_timing_for_the_open_response() -> None:
         {
             "type": "sglang.response.trace",
             "response_id": "resp_0",
+            "stage": "tts.done",
+            "server_ms": 1.5,
+            "span_text_end": 7,
+            "leading_quiet_ms": 0.0,
+            "trailing_quiet_ms": 3.0,
+        },
+        {
+            "type": "sglang.response.trace",
+            "response_id": "resp_0",
             "stage": "tts.emit",
             "server_ms": 2.0,
             "span_text_end": 7,
             "audio_ms": 0.0,
             "audible_start_ms": 5.5,
             "audible_end_ms": 250.0,
-        }
+            "inserted_pause_ms": 0.0,
+        },
     ]
     await h.bridge.close()
 

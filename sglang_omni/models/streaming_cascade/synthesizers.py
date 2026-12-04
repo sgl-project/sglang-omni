@@ -389,6 +389,8 @@ class SpeechSpanTrace:
         audible_start_ms: float | None = None,
         audible_end_ms: float | None = None,
         leading_quiet_ms: float | None = None,
+        trailing_quiet_ms: float | None = None,
+        inserted_pause_ms: float | None = None,
     ) -> None:
         emit_reply_trace(
             self.emit,
@@ -399,6 +401,8 @@ class SpeechSpanTrace:
             audible_start_ms=audible_start_ms,
             audible_end_ms=audible_end_ms,
             leading_quiet_ms=leading_quiet_ms,
+            trailing_quiet_ms=trailing_quiet_ms,
+            inserted_pause_ms=inserted_pause_ms,
         )
 
 
@@ -421,7 +425,12 @@ class _SpeechSpan:
             async for samples in self.audio:
                 yield samples
 
-    def mark_emitted(self, audio_start_samples: int, sample_rate_hz: int) -> None:
+    def mark_emitted(
+        self,
+        audio_start_samples: int,
+        sample_rate_hz: int,
+        preceding_pause_samples: int,
+    ) -> None:
         if self.trace is None:
             return
         else:
@@ -444,6 +453,7 @@ class _SpeechSpan:
                 if self.boundaries
                 else None
             ),
+            inserted_pause_ms=preceding_pause_samples * samples_to_ms,
         )
 
 
@@ -604,6 +614,7 @@ class OpenAISpeechSynthesizer(TurnSpeaker):
             is_playing = not self.config.drop_quiet_start
             raw_samples = 0
             raw_onset_sample: int | None = None
+            raw_last_loud_sample: int | None = None
             async for data in response.aiter_bytes():
                 data = carry + data
                 usable = len(data) - len(data) % 2
@@ -616,14 +627,15 @@ class OpenAISpeechSynthesizer(TurnSpeaker):
                         trace.mark("tts.first_pcm")
                     else:
                         pass
-                    if raw_onset_sample is None:
-                        raw_loud_indices = np.flatnonzero(
-                            np.abs(samples) > SPEECH_ONSET_AMPLITUDE
-                        )
-                        if raw_loud_indices.size:
+                    raw_loud_indices = np.flatnonzero(
+                        np.abs(samples) > SPEECH_ONSET_AMPLITUDE
+                    )
+                    if raw_loud_indices.size:
+                        if raw_onset_sample is None:
                             raw_onset_sample = raw_samples + int(raw_loud_indices[0])
                         else:
                             pass
+                        raw_last_loud_sample = raw_samples + int(raw_loud_indices[-1])
                     else:
                         pass
                     raw_samples += samples.size
@@ -650,6 +662,13 @@ class OpenAISpeechSynthesizer(TurnSpeaker):
                     leading_quiet_ms=(
                         raw_onset_sample * 1000 / self.sample_rate_hz
                         if raw_onset_sample is not None
+                        else None
+                    ),
+                    trailing_quiet_ms=(
+                        (raw_samples - raw_last_loud_sample - 1)
+                        * 1000
+                        / self.sample_rate_hz
+                        if raw_last_loud_sample is not None
                         else None
                     ),
                 )
@@ -709,6 +728,7 @@ class OpenAISpeechSynthesizer(TurnSpeaker):
                 audio = self.speak(sentence, language, style)
             else:
                 trace = SpeechSpanTrace(trace_emit, turn, len(reply_text))
+                trace.mark("speech.span_ready")
                 audio = self.speak(sentence, language, style, trace=trace)
             yield _SpeechSpan(
                 len(reply_text),
@@ -797,6 +817,7 @@ class OpenAISpeechSynthesizer(TurnSpeaker):
                                     span.mark_emitted(
                                         reply_samples + preceding_pause_samples,
                                         self.sample_rate_hz,
+                                        preceding_pause_samples,
                                     )
                                 else:
                                     pass

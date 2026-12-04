@@ -514,14 +514,16 @@ class SessionBridge(InteractionAdapter):
         else:
             return [
                 ResponseTrace(
-                    self.response_id,
-                    output.payload["stage"],
-                    output.payload["server_ms"],
-                    output.payload.get("span_text_end"),
-                    output.payload.get("audio_ms"),
-                    output.payload.get("audible_start_ms"),
-                    output.payload.get("audible_end_ms"),
-                    output.payload.get("leading_quiet_ms"),
+                    response_id=self.response_id,
+                    stage=output.payload["stage"],
+                    server_ms=output.payload["server_ms"],
+                    span_text_end=output.payload.get("span_text_end"),
+                    audio_ms=output.payload.get("audio_ms"),
+                    audible_start_ms=output.payload.get("audible_start_ms"),
+                    audible_end_ms=output.payload.get("audible_end_ms"),
+                    leading_quiet_ms=output.payload.get("leading_quiet_ms"),
+                    trailing_quiet_ms=output.payload.get("trailing_quiet_ms"),
+                    inserted_pause_ms=output.payload.get("inserted_pause_ms"),
                 )
             ]
 

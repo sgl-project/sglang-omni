@@ -142,6 +142,8 @@ class ServerEvent(TypedDict, total=False):
     audible_start_ms: float
     audible_end_ms: float
     leading_quiet_ms: float
+    trailing_quiet_ms: float
+    inserted_pause_ms: float
     modality: str
     format: str
     t_start_ms: float
@@ -274,6 +276,14 @@ def project_output(
             pass
         if event.leading_quiet_ms is not None:
             server_event["leading_quiet_ms"] = event.leading_quiet_ms
+        else:
+            pass
+        if event.trailing_quiet_ms is not None:
+            server_event["trailing_quiet_ms"] = event.trailing_quiet_ms
+        else:
+            pass
+        if event.inserted_pause_ms is not None:
+            server_event["inserted_pause_ms"] = event.inserted_pause_ms
         else:
             pass
         return server_event

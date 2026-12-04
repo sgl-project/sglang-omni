@@ -437,6 +437,7 @@ async def test_trace_tracks_raw_pcm_alignment_and_emission_for_each_prefetched_s
             if trace["span_text_end"] == text_end
         }
         assert list(markers) == [
+            "speech.span_ready",
             "tts.request",
             "tts.first_pcm",
             "tts.done",
@@ -448,9 +449,11 @@ async def test_trace_tracks_raw_pcm_alignment_and_emission_for_each_prefetched_s
             7000 / SPEECH_SAMPLE_RATE_HZ
         )
         assert markers["tts.done"]["leading_quiet_ms"] == 0
+        assert markers["tts.done"]["trailing_quiet_ms"] == 0
         assert markers["tts.emit"]["audio_ms"] == pytest.approx(
             index * 7000 / SPEECH_SAMPLE_RATE_HZ
         )
+        assert markers["tts.emit"]["inserted_pause_ms"] == 0
         assert markers["tts.emit"]["audible_start_ms"] == pytest.approx(
             (index * 7 + 1) * 1000 / SPEECH_SAMPLE_RATE_HZ
         )

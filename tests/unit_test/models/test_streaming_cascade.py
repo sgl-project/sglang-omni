@@ -1794,11 +1794,14 @@ async def test_openai_speech_pauses_only_where_the_heard_words_end_a_sentence(
 
 
 @pytest.mark.asyncio
-async def test_openai_speech_pauses_once_across_a_sentence_that_plays_nothing():
+@pytest.mark.parametrize("quiet_samples", [0, 3600], ids=["empty", "quiet"])
+async def test_openai_speech_pauses_once_across_a_sentence_that_plays_nothing(
+    monkeypatch: pytest.MonkeyPatch, quiet_samples: int
+) -> None:
     """drop_quiet_start can drop a whole sentence, which then sends no pause, so the sentences around it get one pause between them and reply.progress does not move for it."""
     sample_rate_hz = 24000
     speech = np.full(1200, 16384, dtype="<i2")
-    room_tone = np.full(3600, 164, dtype="<i2")  # 0.005 of full scale
+    room_tone = np.full(quiet_samples, 164, dtype="<i2")  # 0.005 of full scale
 
     def answer(request: httpx.Request) -> httpx.Response:
         if json.loads(request.content)["input"] == "Middle.":
@@ -1811,6 +1814,7 @@ async def test_openai_speech_pauses_once_across_a_sentence_that_plays_nothing():
             headers={"X-Sample-Rate": str(sample_rate_hz)},
         )
 
+    monkeypatch.setenv("SGLANG_OMNI_CASCADE_TRACE", "1")
     tts = build(
         {
             "kind": "openai_speech",
@@ -1832,6 +1836,19 @@ async def test_openai_speech_pauses_once_across_a_sentence_that_plays_nothing():
     )
     progress = [o.payload for o in outputs if control_type(o) == REPLY_PROGRESS]
     assert [point["audio_ms"] for point in progress] == pytest.approx([50, 50, 110])
+    traces = [o.payload for o in outputs if control_type(o) == REPLY_TRACE]
+    assert [
+        (trace["span_text_end"], trace["audio_ms"], trace["inserted_pause_ms"])
+        for trace in traces
+        if trace["stage"] == "tts.emit"
+    ] == [(6, 0, 0), (20, 60, 10)]
+    middle = {trace["stage"]: trace for trace in traces if trace["span_text_end"] == 14}
+    assert ("tts.first_pcm" in middle) == (quiet_samples > 0)
+    assert middle["tts.done"]["audio_ms"] == pytest.approx(
+        quiet_samples * 1000 / sample_rate_hz
+    )
+    assert middle["tts.done"]["leading_quiet_ms"] is None
+    assert middle["tts.done"]["trailing_quiet_ms"] is None
 
 
 @pytest.mark.asyncio
@@ -1878,15 +1895,18 @@ async def test_openai_speech_reports_each_sentence_end_as_a_character_offset(bac
     ],
 )
 async def test_openai_speech_drops_a_sentence_quiet_start_only_when_asked(
-    drop_spec, quiet_start_samples, dropped_samples
-):
+    drop_spec: dict[str, bool],
+    quiet_start_samples: int,
+    dropped_samples: int,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """A Qwen3-TTS Base clone given its reference transcript opened every sentence with about 0.4 s of room tone, so the listener heard each sentence that much later, but another voice may speak below the onset amplitude."""
     sample_rate_hz = 24000
     preroll_samples = 1200  # 50 ms at 24 kHz
     room_tone = np.full(3 * preroll_samples, 164, dtype="<i2")  # 0.005 of full scale
     speech = np.full(preroll_samples, 16384, dtype="<i2")
     samples = np.concatenate(
-        [room_tone[:quiet_start_samples], speech, room_tone, speech]
+        [room_tone[:quiet_start_samples], speech, room_tone, speech, room_tone]
     )
     stream = samples.tobytes()
 
@@ -1899,6 +1919,7 @@ async def test_openai_speech_drops_a_sentence_quiet_start_only_when_asked(
             200, content=odd_chunks(), headers={"X-Sample-Rate": str(sample_rate_hz)}
         )
 
+    monkeypatch.setenv("SGLANG_OMNI_CASCADE_TRACE", "1")
     tts = build({"kind": "openai_speech", **HTTP_SERVICE, **drop_spec})
     tts.client = httpx.AsyncClient(transport=httpx.MockTransport(answer))
     outputs = await drain(
@@ -1911,6 +1932,15 @@ async def test_openai_speech_drops_a_sentence_quiet_start_only_when_asked(
     assert (played * 32768).round().tolist() == kept
     progress = [o.payload for o in outputs if control_type(o) == REPLY_PROGRESS]
     assert progress[-1]["audio_ms"] == pytest.approx(len(kept) * 1000 / sample_rate_hz)
+    (finished,) = (
+        chunk.payload
+        for chunk in outputs
+        if control_type(chunk) == REPLY_TRACE and chunk.payload["stage"] == "tts.done"
+    )
+    assert finished["leading_quiet_ms"] == pytest.approx(
+        quiet_start_samples * 1000 / sample_rate_hz
+    )
+    assert finished["trailing_quiet_ms"] == 150
 
 
 @pytest.mark.asyncio
