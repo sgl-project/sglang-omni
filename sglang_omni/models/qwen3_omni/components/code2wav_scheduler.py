@@ -1480,13 +1480,16 @@ def fit_codec_state_slots(
     else:
         pass
     free_bytes, total_bytes = torch.get_device_module(device).mem_get_info(device)
-    available_pool_bytes = max(
+    usable_bytes = max(
         0,
         min(
             free_bytes,
             int(total_bytes * total_gpu_memory_fraction) - model_footprint_bytes,
         ),
     )
+    # note (xiyouzhi): reserve half of usable post-model headroom for CUDA graph capture
+    # so a clamped pool leaves room for the graphs instead of forcing an immediate rollback.
+    available_pool_bytes = usable_bytes // 2 if max_capture_slots > 0 else usable_bytes
     transformer = model.pre_transformer.transformer
     conv_histories, transconv_overlaps = conv_stack_state_layout(model)
     spec = CodecStateSpec(
@@ -1519,6 +1522,27 @@ def fit_codec_state_slots(
     else:
         pass
     return fitted_slots
+
+
+def is_capacity_graph_shortfall(runner: Code2WavCudaGraphRunner) -> bool:
+    """Return whether graph build failed or trimmed keys for memory capacity."""
+    capacity_prefixes = (
+        "memory_budget_exceeded:",
+        "capture_failed: OutOfMemoryError:",
+    )
+    if not runner.enabled or runner.disable_reason is not None:
+        reason = runner.disable_reason or ""
+        return reason.startswith(capacity_prefixes)
+    else:
+        tier1 = runner.memory_stats.get("tier1")
+        if isinstance(tier1, dict):
+            tier1_reason = tier1.get("disable_reason")
+            return tier1_reason is None or (
+                isinstance(tier1_reason, str)
+                and tier1_reason.startswith(capacity_prefixes)
+            )
+        else:
+            return True
 
 
 def create_code2wav_scheduler(
@@ -1564,8 +1588,8 @@ def create_code2wav_scheduler(
     if codec_state_slots is not None:
         serving_slots = requested_slots = codec_state_slots
     elif default_codec_state_slots > 0 and coordinator_max_in_flight is not None:
-        requested_slots = coordinator_max_in_flight
-        serving_slots = min(default_codec_state_slots, requested_slots)
+        serving_slots = default_codec_state_slots
+        requested_slots = max(default_codec_state_slots, coordinator_max_in_flight)
     else:
         serving_slots = requested_slots = default_codec_state_slots
     has_slot_codec = serving_slots > 0 and Qwen3OmniIncrementalCodec.supports(model)
@@ -1612,20 +1636,20 @@ def create_code2wav_scheduler(
         pass
     incremental_codec = Qwen3OmniIncrementalCodec(model) if has_slot_codec else None
     can_rollback_expansion = (
-        enable_cuda_graph
+        has_slot_codec
         and is_automatic_expansion
         and serving_slots > default_codec_state_slots
     )
-    pool_slot_counts = (
-        (serving_slots, default_codec_state_slots)
-        if can_rollback_expansion
-        else (serving_slots,)
-    )
-    for pool_slots in pool_slot_counts:
-        is_expanded_attempt = can_rollback_expansion and pool_slots == serving_slots
+    pool_slots = serving_slots
+    can_try_midpoint = can_rollback_expansion
+    while True:
+        is_expanded_attempt = (
+            can_rollback_expansion and pool_slots > default_codec_state_slots
+        )
         codec_pool = None
         cuda_graph_runner = None
         pool_bytes = 0
+        is_capacity_shortfall = False
         # note (ratish): each replay row holds a slot, so there cannot be more rows than slots.
         slot_replay_rows = min(max_replay_rows, pool_slots)
         try:
@@ -1692,9 +1716,10 @@ def create_code2wav_scheduler(
             if not is_expanded_attempt:
                 raise
             else:
+                is_capacity_shortfall = isinstance(exc, torch.OutOfMemoryError)
                 rollback_reason = f"failed allocation or capture ({exc})"
         else:
-            if not is_expanded_attempt:
+            if not is_expanded_attempt or not enable_cuda_graph:
                 break
             else:
                 pass
@@ -1713,15 +1738,35 @@ def create_code2wav_scheduler(
                 break
             else:
                 coverage = f"published {len(cuda_graph_runner.graphs)}/{len(requested_graph_keys)} exact graphs"
+            is_capacity_shortfall = is_capacity_graph_shortfall(cuda_graph_runner)
             rollback_reason = f"reduced CUDA graph coverage ({coverage})"
+        if is_capacity_shortfall and can_try_midpoint:
+            midpoint_slots = (
+                default_codec_state_slots
+                + (pool_slots - default_codec_state_slots) // 2
+            )
+            can_try_midpoint = False
+            next_pool_slots = (
+                midpoint_slots
+                if midpoint_slots > default_codec_state_slots
+                else default_codec_state_slots
+            )
+        else:
+            next_pool_slots = default_codec_state_slots
+        action = (
+            "retrying"
+            if next_pool_slots > default_codec_state_slots
+            else "rolling back"
+        )
         logger.warning(
             f"Code2Wav expanding to {pool_slots} codec state slots {rollback_reason}; "
-            f"rolling back to {default_codec_state_slots} slots"
+            f"{action} to {next_pool_slots} slots"
         )
         del cuda_graph_runner, codec_pool
         gc.collect()
         with device_guard(concrete_device):
             torch.get_device_module(concrete_device).empty_cache()
+        pool_slots = next_pool_slots
     if codec_pool is not None:
         logger.info(
             f"Code2Wav incremental decode: {codec_pool.num_slots} codec state slots, "

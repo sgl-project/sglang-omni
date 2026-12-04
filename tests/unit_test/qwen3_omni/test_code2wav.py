@@ -5,9 +5,10 @@ from __future__ import annotations
 import gc
 import json
 import logging
+import math
 import threading
 from contextlib import nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import Literal
 from unittest.mock import Mock
@@ -1525,6 +1526,7 @@ class SlotGraphCapture:
     attempted_graph_count: int
     enabled: bool = True
     disable_reason: str | None = None
+    memory_stats: dict[str, object] = field(default_factory=dict)
 
     def stats(self) -> dict[str, dict[str, int]]:
         return {
@@ -1536,8 +1538,14 @@ class SlotGraphCapture:
 
 
 SlotBuildFailure = Literal[
-    "disabled", "missing_required", "missing_best_effort", "graph_oom", "pool_error"
+    "disabled",
+    "tier1_error",
+    "missing_required",
+    "missing_best_effort",
+    "graph_oom",
+    "pool_error",
 ]
+BudgetFailureMode = Literal["trim_tier1", "disable_budget", "disable_oom"]
 
 
 class SlotFactoryProbe:
@@ -1547,11 +1555,15 @@ class SlotFactoryProbe:
         )
         self.slot_bytes = slot_bytes
         self.failure: SlotBuildFailure | None = None
+        self.device_total_bytes: int | None = None
+        self.graph_demand_bytes: int = 0
+        self.budget_failure_mode: BudgetFailureMode = "trim_tier1"
         self.pool_sizes: list[tuple[int, int]] = []
         self.pool_refs: list[ReferenceType[CodecStatePool]] = []
         self.graph_builds: list[
             tuple[tuple[GraphKey, ...], tuple[GraphKey, ...], int]
         ] = []
+        self.graph_budgets: list[int] = []
         self.runner_refs: list[ReferenceType[SlotGraphCapture]] = []
 
     def allocate_pool(
@@ -1593,18 +1605,53 @@ class SlotFactoryProbe:
         codec_pool: CodecStatePool | None,
     ) -> SlotGraphCapture:
         self.graph_builds.append((graph_keys, best_effort_keys, model_footprint_bytes))
+        graph_budget: int | None = None
+        if (
+            self.device_total_bytes is not None
+            and total_gpu_memory_fraction is not None
+        ):
+            stage_budget = int(self.device_total_bytes * total_gpu_memory_fraction)
+            graph_budget = max(0, stage_budget - model_footprint_bytes)
+            self.graph_budgets.append(graph_budget)
         runner = SlotGraphCapture(
             codec_pool=codec_pool,
             graphs=set(graph_keys + best_effort_keys),
             attempted_graph_count=len(graph_keys) + len(best_effort_keys),
+            memory_stats={
+                "graph_budget_bytes": graph_budget,
+                "tier1": {"disable_reason": None},
+            },
         )
-        if len(self.graph_builds) == 1:
+        if graph_budget is not None and self.graph_demand_bytes > graph_budget:
+            if self.budget_failure_mode == "trim_tier1":
+                runner.graphs.discard(GraphKey(batch_size=1, frames=1, decode="next"))
+            elif self.budget_failure_mode == "disable_budget":
+                runner.enabled = False
+                runner.disable_reason = (
+                    f"memory_budget_exceeded: graph footprint {self.graph_demand_bytes} "
+                    f"exceeds budget {graph_budget}"
+                )
+                runner.graphs.clear()
+            else:
+                runner.enabled = False
+                runner.disable_reason = (
+                    "capture_failed: OutOfMemoryError: CUDA out of memory"
+                )
+                runner.graphs.clear()
+        elif len(self.graph_builds) == 1:
             if self.failure == "graph_oom":
                 raise torch.OutOfMemoryError("graph capture ran out of memory")
             elif self.failure == "disabled":
                 runner.enabled = False
-                runner.disable_reason = "capture_failed"
+                runner.disable_reason = (
+                    "capture_failed: RuntimeError: graph capture failed"
+                )
                 runner.graphs.clear()
+            elif self.failure == "tier1_error":
+                runner.graphs.discard(GraphKey(batch_size=1, frames=1, decode="next"))
+                runner.memory_stats["tier1"] = {
+                    "disable_reason": "capture_failed: RuntimeError: tier1 capture failed"
+                }
             elif self.failure == "missing_required":
                 runner.graphs.remove(GraphKey(batch_size=2, frames=10, decode="next"))
             elif self.failure == "missing_best_effort":
@@ -1643,11 +1690,11 @@ def slot_factory_probe(monkeypatch: pytest.MonkeyPatch) -> SlotFactoryProbe:
     ("enable_cuda_graph", "stage_slot_budget", "free_slot_budget", "expected_slots"),
     [
         (False, 8, 8, 8),
-        (True, 12, 12, 8),
-        (True, 10, 12, 6),
-        (True, 12, 10, 6),
-        (True, 7, 12, 3),
-        (True, 5, 12, 2),
+        (True, 24, 24, 8),
+        (True, 20, 24, 6),
+        (True, 24, 20, 6),
+        (True, 12, 12, 3),
+        (True, 10, 24, 2),
     ],
 )
 def test_automatic_codec_slots_fit_within_stage_and_device_memory(
@@ -1660,15 +1707,13 @@ def test_automatic_codec_slots_fit_within_stage_and_device_memory(
     expected_slots: int,
 ) -> None:
     probe = slot_factory_probe
+    total_bytes = 2 * (probe.model_bytes + stage_slot_budget * probe.slot_bytes)
+    probe.device_total_bytes = total_bytes
+    probe.graph_demand_bytes = 6 * probe.slot_bytes if enable_cuda_graph else 0
     monkeypatch.setattr(
         torch.cuda,
         "mem_get_info",
-        Mock(
-            return_value=(
-                free_slot_budget * probe.slot_bytes,
-                2 * (probe.model_bytes + stage_slot_budget * probe.slot_bytes),
-            )
-        ),
+        Mock(return_value=(free_slot_budget * probe.slot_bytes, total_bytes)),
     )
     scheduler = code2wav_scheduler.create_code2wav_scheduler(
         "dummy",
@@ -1696,15 +1741,21 @@ def test_automatic_codec_slots_fit_within_stage_and_device_memory(
             == probe.model_bytes
             + (expected_slots + expected_capture_slots) * probe.slot_bytes
         )
+        assert probe.graph_budgets == [
+            (stage_slot_budget - expected_slots - expected_capture_slots)
+            * probe.slot_bytes
+        ]
+        assert probe.graph_budgets[0] >= probe.graph_demand_bytes
+    usable_bytes = min(stage_slot_budget, free_slot_budget) * probe.slot_bytes
+    pool_budget_bytes = usable_bytes // 2 if enable_cuda_graph else usable_bytes
     if expected_slots == 2:
         assert (
-            f"within {5 * probe.slot_bytes} bytes; keeping the default 2 slots"
+            f"within {pool_budget_bytes} bytes; keeping the default 2 slots"
             in caplog.text
         )
     elif expected_slots < 8:
-        available_bytes = min(stage_slot_budget, free_slot_budget) * probe.slot_bytes
         assert (
-            f"clamping from 8 to {expected_slots} slots within {available_bytes} bytes"
+            f"clamping from 8 to {expected_slots} slots within {pool_budget_bytes} bytes"
             in caplog.text
         )
     else:
@@ -1714,9 +1765,10 @@ def test_automatic_codec_slots_fit_within_stage_and_device_memory(
 @pytest.mark.parametrize(
     ("default_slots", "coordinator_cap", "explicit_slots", "expected_slots"),
     [
-        (2, 1, None, 1),
-        (2, 0, None, 0),
+        (2, 1, None, 2),
+        (2, 0, None, 2),
         (2, 8, 0, 0),
+        (2, 8, 1, 1),
         (0, 8, None, 0),
         (2, None, None, 2),
         (2, 8, 4, 4),
@@ -1802,27 +1854,140 @@ def test_automatic_codec_slot_expansion_requires_an_accelerator_budget(
 
 
 @pytest.mark.parametrize(
-    "failure",
-    ["disabled", "missing_required", "missing_best_effort", "graph_oom", "pool_error"],
+    "failure_mode", ["trim_tier1", "disable_budget", "disable_oom"]
 )
-def test_expansion_releases_candidate_state_before_rebuilding_default_graphs(
+@pytest.mark.parametrize(
+    ("graph_demand_slots", "expected_sequence"),
+    [
+        (13, [(8, 4), (6, 4)]),
+        (15, [(8, 4), (6, 4), (4, 4)]),
+    ],
+)
+def test_expansion_retries_one_midpoint_on_capacity_shortfall(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
     slot_factory_probe: SlotFactoryProbe,
-    failure: SlotBuildFailure,
+    failure_mode: BudgetFailureMode,
+    graph_demand_slots: int,
+    expected_sequence: list[tuple[int, int]],
 ) -> None:
     probe = slot_factory_probe
-    probe.failure = failure
+    total_bytes = 2 * (probe.model_bytes + 24 * probe.slot_bytes)
+    probe.device_total_bytes = total_bytes
+    probe.graph_demand_bytes = graph_demand_slots * probe.slot_bytes
+    probe.budget_failure_mode = failure_mode
     caplog.set_level(logging.INFO, logger=code2wav_scheduler.__name__)
     monkeypatch.setattr(
         torch.cuda,
         "mem_get_info",
-        Mock(
-            return_value=(
-                12 * probe.slot_bytes,
-                2 * (probe.model_bytes + 12 * probe.slot_bytes),
-            )
-        ),
+        Mock(return_value=(24 * probe.slot_bytes, total_bytes)),
+    )
+    monkeypatch.setattr(
+        torch.cuda, "device", Mock(side_effect=lambda device: nullcontext())
+    )
+    collect = Mock(wraps=gc.collect)
+    monkeypatch.setattr(code2wav_scheduler, "gc", SimpleNamespace(collect=collect))
+
+    def check_released_before_next_alloc() -> None:
+        assert all(pool_ref() is None for pool_ref in probe.pool_refs)
+        assert all(runner_ref() is None for runner_ref in probe.runner_refs)
+
+    empty_cache = Mock(side_effect=check_released_before_next_alloc)
+    monkeypatch.setattr(torch.cuda, "empty_cache", empty_cache)
+
+    scheduler = code2wav_scheduler.create_code2wav_scheduler(
+        "dummy",
+        device="cuda",
+        gpu_id=0,
+        enable_cuda_graph=True,
+        total_gpu_memory_fraction=0.5,
+        max_replay_rows=4,
+        fused_snake_activation=False,
+        default_codec_state_slots=4,
+        coordinator_max_in_flight=8,
+    )
+
+    final_slots = expected_sequence[-1][0]
+    assert probe.pool_sizes == expected_sequence
+    assert empty_cache.call_count == len(expected_sequence) - 1
+    assert collect.call_count == len(expected_sequence) - 1
+    assert scheduler.codec_pool is not None
+    assert scheduler.codec_pool.num_slots == final_slots
+    assert scheduler.cuda_graph_runner.enabled
+    graph_keys, final_window_keys, _ = probe.graph_builds[-1]
+    assert scheduler.cuda_graph_runner.graphs == set(graph_keys + final_window_keys)
+    assert "retrying to 6 slots" in caplog.text
+    if final_slots == 4:
+        assert "rolling back to 4 slots" in caplog.text
+    else:
+        assert "rolling back" not in caplog.text
+
+
+def test_expansion_skips_midpoint_when_equal_to_default(
+    monkeypatch: pytest.MonkeyPatch,
+    slot_factory_probe: SlotFactoryProbe,
+) -> None:
+    probe = slot_factory_probe
+    total_bytes = 2 * (probe.model_bytes + 24 * probe.slot_bytes)
+    probe.device_total_bytes = total_bytes
+    probe.graph_demand_bytes = 16 * probe.slot_bytes
+    probe.budget_failure_mode = "disable_budget"
+    monkeypatch.setattr(
+        torch.cuda,
+        "mem_get_info",
+        Mock(return_value=(24 * probe.slot_bytes, total_bytes)),
+    )
+    monkeypatch.setattr(
+        torch.cuda, "device", Mock(side_effect=lambda device: nullcontext())
+    )
+    empty_cache = Mock()
+    monkeypatch.setattr(torch.cuda, "empty_cache", empty_cache)
+
+    scheduler = code2wav_scheduler.create_code2wav_scheduler(
+        "dummy",
+        device="cuda",
+        gpu_id=0,
+        enable_cuda_graph=True,
+        total_gpu_memory_fraction=0.5,
+        max_replay_rows=4,
+        fused_snake_activation=False,
+        default_codec_state_slots=4,
+        coordinator_max_in_flight=5,
+    )
+
+    assert probe.pool_sizes == [(5, 4), (4, 4)]
+    empty_cache.assert_called_once()
+    assert scheduler.codec_pool is not None
+    assert scheduler.codec_pool.num_slots == 4
+
+
+@pytest.mark.parametrize(
+    ("failure", "expected_sequence"),
+    [
+        ("disabled", [(8, 4), (4, 4)]),
+        ("tier1_error", [(8, 4), (4, 4)]),
+        ("pool_error", [(8, 4), (4, 4)]),
+        ("graph_oom", [(8, 4), (6, 4)]),
+        ("missing_required", [(8, 4), (6, 4)]),
+        ("missing_best_effort", [(8, 4), (6, 4)]),
+    ],
+)
+def test_expansion_releases_candidate_state_before_rebuilding_graphs(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    slot_factory_probe: SlotFactoryProbe,
+    failure: SlotBuildFailure,
+    expected_sequence: list[tuple[int, int]],
+) -> None:
+    probe = slot_factory_probe
+    probe.failure = failure
+    total_bytes = 2 * (probe.model_bytes + 24 * probe.slot_bytes)
+    probe.device_total_bytes = total_bytes
+    caplog.set_level(logging.INFO, logger=code2wav_scheduler.__name__)
+    monkeypatch.setattr(
+        torch.cuda,
+        "mem_get_info",
+        Mock(return_value=(24 * probe.slot_bytes, total_bytes)),
     )
     monkeypatch.setattr(
         torch.cuda, "device", Mock(side_effect=lambda device: nullcontext())
@@ -1846,25 +2011,27 @@ def test_expansion_releases_candidate_state_before_rebuilding_default_graphs(
         total_gpu_memory_fraction=0.5,
         max_replay_rows=4,
         fused_snake_activation=False,
-        default_codec_state_slots=2,
+        default_codec_state_slots=4,
         coordinator_max_in_flight=8,
     )
 
+    final_slots = expected_sequence[-1][0]
     empty_cache.assert_called_once()
-    assert probe.pool_sizes == [(8, 4), (2, 2)]
+    assert probe.pool_sizes == expected_sequence
     assert len(probe.graph_builds) == (1 if failure == "pool_error" else 2)
     graph_keys, final_window_keys, footprint_bytes = probe.graph_builds[-1]
-    assert max(key.batch_size for key in graph_keys) == 2
+    assert max(key.batch_size for key in graph_keys) == 4
     assert GraphKey(batch_size=1, frames=1, decode="next") in final_window_keys
-    assert footprint_bytes == probe.model_bytes + 4 * probe.slot_bytes
+    assert footprint_bytes == probe.model_bytes + (final_slots + 4) * probe.slot_bytes
     assert scheduler.codec_pool is not None
-    assert scheduler.codec_pool.num_slots == 2
+    assert scheduler.codec_pool.num_slots == final_slots
     assert scheduler.cuda_graph_runner.enabled
     assert scheduler.cuda_graph_runner.codec_pool is scheduler.codec_pool
     assert scheduler.cuda_graph_runner.graphs == set(graph_keys + final_window_keys)
     assert "expanding to 8 codec state slots" in caplog.text
-    assert "rolling back to 2 slots" in caplog.text
-    assert "Code2Wav incremental decode: 2 codec state slots" in caplog.text
+    assert (
+        f"Code2Wav incremental decode: {final_slots} codec state slots" in caplog.text
+    )
     assert "Code2Wav incremental decode: 8 codec state slots" not in caplog.text
 
 
@@ -1909,3 +2076,535 @@ def test_slot_graphs_and_capture_slots_stop_at_the_codec_slot_count(
     assert (len(scheduler.codec_pool.scratch_slots), slot_graph_rows) == (
         (2, {1, 2}) if enable_cuda_graph else (0, set())
     )
+
+
+@pytest.mark.accelerator
+@SLOT_DECODES
+def test_tight_budget_clamped_expansion_and_rollback_with_real_graph_runner(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Exercise the real Code2WavCudaGraphRunner under tight budgets:
+    clamped expansion succeeds with full graph coverage, midpoint retry recovers
+    when half-budget is tight, and rollback to default frees rejected memory."""
+    default_slots = 4
+    max_replay_rows = 4
+    stream_chunk_size = 3
+    left_context_size = 2
+
+    def load_model(*args: object, **kwargs: object) -> Qwen3OmniCode2Wav:
+        return make_fused_tiny_code2wav(seed=0)
+
+    monkeypatch.setattr(code2wav_scheduler, "load_code2wav_model", load_model)
+
+    torch.cuda.synchronize()
+    torch.cuda.empty_cache()
+    baseline_scheduler = code2wav_scheduler.create_code2wav_scheduler(
+        "dummy",
+        device="cuda",
+        enable_cuda_graph=True,
+        total_gpu_memory_fraction=0.5,
+        stream_chunk_size=stream_chunk_size,
+        left_context_size=left_context_size,
+        max_replay_rows=max_replay_rows,
+        fused_snake_activation=False,
+        codec_state_slots=default_slots,
+    )
+    assert baseline_scheduler.codec_pool is not None
+    assert baseline_scheduler.cuda_graph_runner is not None
+    assert baseline_scheduler.cuda_graph_runner.enabled
+    expected_keys = set(baseline_scheduler.cuda_graph_runner.graph_keys)
+    assert expected_keys
+    assert any(key.decode == "first" for key in expected_keys)
+    assert any(key.decode == "next" for key in expected_keys)
+    assert set(baseline_scheduler.cuda_graph_runner.graphs) == expected_keys
+    slot_bytes = baseline_scheduler.codec_pool.bytes_per_slot
+    model_bytes = sum(
+        t.nbytes
+        for t in (
+            *baseline_scheduler.model.parameters(),
+            *baseline_scheduler.model.buffers(),
+        )
+    )
+    graph_footprint_bytes = int(
+        baseline_scheduler.cuda_graph_runner.memory_stats["graph_footprint_bytes"]
+    )
+    assert graph_footprint_bytes > 0
+    _, total_bytes = torch.cuda.mem_get_info(torch.device("cuda"))
+    torch.cuda.synchronize()
+    baseline_allocated = torch.cuda.memory_allocated()
+    baseline_reserved = torch.cuda.memory_reserved()
+
+    num_quantizers = int(baseline_scheduler.model.config.num_quantizers)
+    codebook_size = int(baseline_scheduler.model.config.codebook_size)
+    codes = torch.randint(
+        0, codebook_size, (2, num_quantizers, 6), device="cuda", dtype=torch.long
+    )
+    with torch.inference_mode():
+        eager_audio = decode_in_parts(
+            baseline_scheduler.incremental_codec,
+            codes,
+            parts=(3, 3),
+        )
+
+    del baseline_scheduler
+    gc.collect()
+    torch.cuda.synchronize()
+    torch.cuda.empty_cache()
+
+    def assert_replay_parity(scheduler: code2wav_scheduler.Code2WavScheduler) -> None:
+        assert scheduler.codec_pool is not None
+        assert scheduler.cuda_graph_runner is not None
+        first = scheduler.cuda_graph_runner.run_slots(
+            codes[:, :, :3], [0, 1], first_decode=True
+        )
+        first_wav = first.output.clone()
+        second = scheduler.cuda_graph_runner.run_slots(
+            codes[:, :, 3:6], [0, 1], first_decode=False
+        )
+        assert (
+            first.execution_mode == "cuda_graph"
+            and second.execution_mode == "cuda_graph"
+        )
+        replayed = torch.cat([first_wav, second.output], dim=-1)
+        assert torch.allclose(replayed, eager_audio, atol=1e-2, rtol=1e-2)
+
+    def observe_builds() -> (
+        tuple[list[int], list[ReferenceType[object]], list[ReferenceType[object]]]
+    ):
+        pool_slot_history: list[int] = []
+        pool_refs: list[ReferenceType[object]] = []
+        runner_refs: list[ReferenceType[object]] = []
+        real_pool_cls = code2wav_scheduler.CodecStatePool
+        real_build = code2wav_scheduler.Code2WavCudaGraphRunner.build
+
+        def tracked_pool(*args: object, **kwargs: object) -> CodecStatePool:
+            pool = real_pool_cls(*args, **kwargs)
+            pool_slot_history.append(pool.num_slots)
+            pool_refs.append(ref(pool))
+            return pool
+
+        def tracked_build(*args: object, **kwargs: object) -> object:
+            runner = real_build(*args, **kwargs)
+            runner_refs.append(ref(runner))
+            return runner
+
+        monkeypatch.setattr(code2wav_scheduler, "CodecStatePool", tracked_pool)
+        monkeypatch.setattr(
+            code2wav_scheduler.Code2WavCudaGraphRunner,
+            "build",
+            staticmethod(tracked_build),
+        )
+        return pool_slot_history, pool_refs, runner_refs
+
+    graph_slots = max(1, math.ceil(graph_footprint_bytes / slot_bytes))
+    huge_cap = max(64, graph_slots * 4)
+
+    # Warm up one-time CUDA/cuBLAS workspaces before taking the steady-state baseline reading.
+    baseline_scheduler_steady = code2wav_scheduler.create_code2wav_scheduler(
+        "dummy",
+        device="cuda",
+        enable_cuda_graph=True,
+        total_gpu_memory_fraction=0.5,
+        stream_chunk_size=stream_chunk_size,
+        left_context_size=left_context_size,
+        max_replay_rows=max_replay_rows,
+        fused_snake_activation=False,
+        codec_state_slots=default_slots,
+    )
+    assert baseline_scheduler_steady.cuda_graph_runner is not None
+    assert baseline_scheduler_steady.cuda_graph_runner.enabled
+    steady_graph_bytes = int(
+        baseline_scheduler_steady.cuda_graph_runner.memory_stats[
+            "graph_footprint_bytes"
+        ]
+    )
+    assert steady_graph_bytes > 0
+    torch.cuda.synchronize()
+    baseline_allocated = torch.cuda.memory_allocated()
+    baseline_reserved = torch.cuda.memory_reserved()
+    del baseline_scheduler_steady
+    gc.collect()
+    torch.cuda.synchronize()
+    torch.cuda.empty_cache()
+
+    steady_graph_slots = max(1, math.ceil(steady_graph_bytes / slot_bytes))
+    huge_cap = max(64, steady_graph_slots * 4)
+
+    # 1. Clamped expansion succeeds on Attempt 1 with 50% graph reserve and full coverage.
+    clamped_usable = 2 * (steady_graph_bytes + 32 * slot_bytes)
+    clamped_fraction = (model_bytes + clamped_usable) / total_bytes
+    history, pool_refs, runner_refs = observe_builds()
+    clamped_scheduler = code2wav_scheduler.create_code2wav_scheduler(
+        "dummy",
+        device="cuda",
+        enable_cuda_graph=True,
+        total_gpu_memory_fraction=clamped_fraction,
+        stream_chunk_size=stream_chunk_size,
+        left_context_size=left_context_size,
+        max_replay_rows=max_replay_rows,
+        fused_snake_activation=False,
+        default_codec_state_slots=default_slots,
+        coordinator_max_in_flight=huge_cap,
+    )
+    assert len(history) == 1
+    assert clamped_scheduler.codec_pool is not None
+    assert default_slots < clamped_scheduler.codec_pool.num_slots < huge_cap
+    assert clamped_scheduler.cuda_graph_runner is not None
+    assert clamped_scheduler.cuda_graph_runner.enabled
+    assert set(clamped_scheduler.cuda_graph_runner.graphs) == expected_keys
+    assert_replay_parity(clamped_scheduler)
+    del clamped_scheduler
+    gc.collect()
+    torch.cuda.synchronize()
+    torch.cuda.empty_cache()
+
+    # 2. Midpoint retry recovers on real CUDA when half-budget is tight for graphs.
+    #    Choose margins relative to steady_graph_bytes so Attempt 1's graph budget is
+    #    strictly below steady_graph_bytes while Attempt 2's midpoint clears it cleanly.
+    default_pool_bytes = (default_slots + max_replay_rows) * slot_bytes
+    margin = min(4 * 1024 * 1024, max(2 * slot_bytes, steady_graph_bytes // 6))
+    midpoint_usable = max(
+        int(1.5 * steady_graph_bytes),
+        2 * (steady_graph_bytes - margin),
+    )
+    # Verify mathematically that Attempt 1 fails and Attempt 2 midpoint fits on this GPU.
+    midpoint_cand_slots = max(
+        default_slots + 2,
+        min(huge_cap, (midpoint_usable // 2) // slot_bytes - max_replay_rows),
+    )
+    midpoint_retry_slots = default_slots + (midpoint_cand_slots - default_slots) // 2
+    assert (
+        midpoint_usable - (midpoint_cand_slots + max_replay_rows) * slot_bytes
+        < steady_graph_bytes
+    )
+    assert (
+        midpoint_usable - (midpoint_retry_slots + max_replay_rows) * slot_bytes
+        >= steady_graph_bytes + margin
+    )
+    midpoint_fraction = (model_bytes + midpoint_usable) / total_bytes
+    history, pool_refs, runner_refs = observe_builds()
+    midpoint_scheduler = code2wav_scheduler.create_code2wav_scheduler(
+        "dummy",
+        device="cuda",
+        enable_cuda_graph=True,
+        total_gpu_memory_fraction=midpoint_fraction,
+        stream_chunk_size=stream_chunk_size,
+        left_context_size=left_context_size,
+        max_replay_rows=max_replay_rows,
+        fused_snake_activation=False,
+        default_codec_state_slots=default_slots,
+        coordinator_max_in_flight=huge_cap,
+    )
+    assert len(history) == 2
+    assert history[0] > history[1] > default_slots
+    assert pool_refs[0]() is None
+    assert runner_refs[0]() is None
+    assert midpoint_scheduler.codec_pool is not None
+    assert midpoint_scheduler.codec_pool.num_slots == history[1]
+    assert midpoint_scheduler.cuda_graph_runner is not None
+    assert midpoint_scheduler.cuda_graph_runner.enabled
+    assert set(midpoint_scheduler.cuda_graph_runner.graphs) == expected_keys
+    assert_replay_parity(midpoint_scheduler)
+    del midpoint_scheduler
+    gc.collect()
+    torch.cuda.synchronize()
+    torch.cuda.empty_cache()
+
+    # 3. Tight budget where candidate + midpoint both exceed graph budget -> rolls back to default
+    #    and releases candidate memory before rebuilding.
+    rollback_margin = min(4 * 1024 * 1024, max(2 * slot_bytes, steady_graph_bytes // 8))
+    rollback_usable = steady_graph_bytes + rollback_margin + default_pool_bytes
+    rollback_cand_slots = max(
+        default_slots + 2,
+        min(huge_cap, (rollback_usable // 2) // slot_bytes - max_replay_rows),
+    )
+    rollback_mid_slots = default_slots + (rollback_cand_slots - default_slots) // 2
+    assert (
+        rollback_usable - (rollback_mid_slots + max_replay_rows) * slot_bytes
+        < steady_graph_bytes
+    )
+    assert rollback_usable - default_pool_bytes >= steady_graph_bytes + rollback_margin
+    rollback_fraction = (model_bytes + rollback_usable) / total_bytes
+    history, pool_refs, runner_refs = observe_builds()
+    rollback_scheduler = code2wav_scheduler.create_code2wav_scheduler(
+        "dummy",
+        device="cuda",
+        enable_cuda_graph=True,
+        total_gpu_memory_fraction=rollback_fraction,
+        stream_chunk_size=stream_chunk_size,
+        left_context_size=left_context_size,
+        max_replay_rows=max_replay_rows,
+        fused_snake_activation=False,
+        default_codec_state_slots=default_slots,
+        coordinator_max_in_flight=huge_cap,
+    )
+    assert len(history) == 3
+    assert history[0] > history[1] > history[2] == default_slots
+    assert all(p_ref() is None for p_ref in pool_refs[:-1])
+    assert all(r_ref() is None for r_ref in runner_refs[:-1])
+    assert rollback_scheduler.codec_pool is not None
+    assert rollback_scheduler.codec_pool.num_slots == default_slots
+    assert rollback_scheduler.cuda_graph_runner is not None
+    assert rollback_scheduler.cuda_graph_runner.enabled
+    assert set(rollback_scheduler.cuda_graph_runner.graphs) == expected_keys
+    assert_replay_parity(rollback_scheduler)
+    torch.cuda.synchronize()
+    rollback_allocated = torch.cuda.memory_allocated()
+    rollback_reserved = torch.cuda.memory_reserved()
+    assert rollback_allocated <= baseline_allocated + 8 * 1024 * 1024
+    assert rollback_reserved <= baseline_reserved + 64 * 1024 * 1024
+    del rollback_scheduler
+    gc.collect()
+    torch.cuda.synchronize()
+    torch.cuda.empty_cache()
+
+
+def test_capture_exception_log_does_not_pin_rejected_runner_or_pool() -> None:
+    """Buffered LogRecords must not pin a rejected runner or its codec pool via exc_info."""
+    from sglang_omni.models.qwen3_omni.components import (
+        code2wav_cuda_graph as graph_mod,
+    )
+
+    records: list[logging.LogRecord] = []
+
+    class BufferingHandler(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            records.append(record)
+
+    handler = BufferingHandler()
+    graph_logger = logging.getLogger(graph_mod.__name__)
+    graph_logger.addHandler(handler)
+    try:
+        model = make_tiny_code2wav("cpu", torch.float32, seed=0)
+        spec = CodecStateSpec(
+            num_layers=1,
+            num_key_value_heads=1,
+            head_dim=4,
+            conv_histories=(),
+            transconv_overlaps=(),
+            retained_context=2,
+        )
+        pool = CodecStatePool(
+            spec,
+            num_slots=4,
+            capture_slots=1,
+            ring_frames=spec.retained_context + 3,
+            device=torch.device("cpu"),
+            dtype=torch.float32,
+        )
+        fake_device_api = SimpleNamespace(
+            graph_backend=lambda device: object(),
+            device_context=lambda device: nullcontext(),
+            graph_pool_handle=lambda device: (0, 0),
+            new_stream=lambda device: None,
+            synchronize=lambda device: None,
+            empty_cache=lambda device: None,
+            memory_stats=lambda device: {
+                "allocated_bytes": 0,
+                "reserved_bytes": 0,
+                "max_reserved_bytes": 0,
+                "free_bytes": 1024**3,
+                "total_bytes": 1024**3,
+            },
+        )
+        runner = graph_mod.Code2WavCudaGraphRunner(
+            model,
+            device=torch.device("cuda:0"),
+            num_quantizers=16,
+            decode_stream=None,
+            incremental_codec=None,
+            codec_pool=pool,
+            graph_keys=(GraphKey(batch_size=1, frames=2, decode="first"),),
+            best_effort_keys=(),
+            device_api=fake_device_api,
+        )
+        runner.capture_graph = Mock(side_effect=RuntimeError("synthetic capture boom"))
+        runner._build(0.5, 0)  # noqa: leading-underscore  # internal build entry point
+        assert not runner.enabled
+        assert (
+            runner.disable_reason
+            == "capture_failed: RuntimeError: synthetic capture boom"
+        )
+        assert records
+        assert any("synthetic capture boom" in rec.getMessage() for rec in records)
+        assert all(rec.exc_info is None for rec in records)
+
+        pool_ref = ref(pool)
+        runner_ref = ref(runner)
+        del runner, pool
+        gc.collect()
+        # Records remain strongly referenced, yet runner and pool must be collected.
+        assert len(records) >= 1
+        assert all(
+            not any(isinstance(arg, BaseException) for arg in (rec.args or ()))
+            for rec in records
+        )
+        assert runner_ref() is None
+        assert pool_ref() is None
+
+        # Also verify rollback warning sites (tier shrink, sync, snapshot, cleanup)
+        # and disable_runtime replay cleanup do not retain exception objects or frames.
+        for mode in ("tier_shrink_cleanup", "rollback_warnings", "disable_runtime"):
+            records.clear()
+            pool2 = CodecStatePool(
+                spec,
+                num_slots=4,
+                capture_slots=1,
+                ring_frames=spec.retained_context + 3,
+                device=torch.device("cpu"),
+                dtype=torch.float32,
+            )
+            stats_calls = 0
+
+            def flaky_stats(device: object) -> dict[str, int]:
+                nonlocal stats_calls
+                stats_calls += 1
+                if mode == "rollback_warnings" and stats_calls >= 2:
+                    raise RuntimeError("snapshot boom")
+                else:
+                    return {
+                        "allocated_bytes": 0,
+                        "reserved_bytes": 0,
+                        "max_reserved_bytes": 0,
+                        "free_bytes": 1024**3,
+                        "total_bytes": 1024**3,
+                    }
+
+            def flaky_sync(device: object) -> None:
+                if mode == "rollback_warnings":
+                    raise RuntimeError("sync boom")
+                else:
+                    pass
+
+            def flaky_empty_cache(device: object) -> None:
+                raise RuntimeError("empty_cache boom")
+
+            api2 = SimpleNamespace(
+                graph_backend=lambda device: object(),
+                device_context=lambda device: nullcontext(),
+                graph_pool_handle=lambda device: (0, 0),
+                new_stream=lambda device: None,
+                synchronize=flaky_sync,
+                empty_cache=flaky_empty_cache,
+                memory_stats=flaky_stats,
+            )
+            keys = (
+                (
+                    GraphKey(batch_size=1, frames=2, decode="first"),
+                    GraphKey(batch_size=2, frames=2, decode="first"),
+                )
+                if mode == "tier_shrink_cleanup"
+                else (GraphKey(batch_size=1, frames=2, decode="first"),)
+            )
+            runner2 = graph_mod.Code2WavCudaGraphRunner(
+                model,
+                device=torch.device("cuda:0"),
+                num_quantizers=16,
+                decode_stream=None,
+                incremental_codec=None,
+                codec_pool=pool2,
+                graph_keys=keys,
+                best_effort_keys=(),
+                device_api=api2,
+            )
+            captured_sentinel = None
+            if mode == "disable_runtime":
+
+                class CapturedSentinel:
+                    pass
+
+                captured_sentinel = CapturedSentinel()
+                runner2.graphs[keys[0]] = captured_sentinel  # type: ignore[assignment]
+                sentinel_ref = ref(captured_sentinel)
+                try:
+                    raise RuntimeError("synthetic replay boom")
+                except RuntimeError:
+                    runner2.disable_runtime("replay_failed: synthetic replay boom")
+                del captured_sentinel
+            else:
+                runner2.capture_graph = Mock(side_effect=RuntimeError("synthetic boom"))
+                runner2._build(
+                    0.5, 0
+                )  # noqa: leading-underscore  # internal build entry point
+                sentinel_ref = None
+
+            assert records
+            assert all(rec.exc_info is None for rec in records)
+            assert all(
+                not any(isinstance(arg, BaseException) for arg in (rec.args or ()))
+                for rec in records
+            )
+            p2_ref = ref(pool2)
+            r2_ref = ref(runner2)
+            del runner2, pool2
+            gc.collect()
+            assert r2_ref() is None, mode
+            assert p2_ref() is None, mode
+            if sentinel_ref is not None:
+                assert sentinel_ref() is None, mode
+            else:
+                pass
+    finally:
+        graph_logger.removeHandler(handler)
+
+
+@pytest.mark.parametrize(
+    ("oom_attempts", "expected_sequence"),
+    [
+        (1, [(8, 0), (6, 0)]),
+        (2, [(8, 0), (6, 0), (4, 0)]),
+    ],
+)
+def test_automatic_expansion_without_cuda_graph_falls_back_on_pool_oom(
+    monkeypatch: pytest.MonkeyPatch,
+    slot_factory_probe: SlotFactoryProbe,
+    oom_attempts: int,
+    expected_sequence: list[tuple[int, int]],
+) -> None:
+    probe = slot_factory_probe
+    total_bytes = 2 * (probe.model_bytes + 24 * probe.slot_bytes)
+    probe.device_total_bytes = total_bytes
+    monkeypatch.setattr(
+        torch.cuda,
+        "mem_get_info",
+        Mock(return_value=(24 * probe.slot_bytes, total_bytes)),
+    )
+    monkeypatch.setattr(
+        torch.cuda, "device", Mock(side_effect=lambda device: nullcontext())
+    )
+    empty_cache = Mock()
+    monkeypatch.setattr(torch.cuda, "empty_cache", empty_cache)
+
+    real_allocate = probe.allocate_pool
+    remaining_ooms = oom_attempts
+
+    def flaky_allocate(*args: object, **kwargs: object) -> CodecStatePool:
+        nonlocal remaining_ooms
+        if remaining_ooms > 0:
+            remaining_ooms -= 1
+            probe.pool_sizes.append(
+                (int(kwargs["num_slots"]), int(kwargs["capture_slots"]))
+            )
+            raise torch.OutOfMemoryError("pool alloc OOM")
+        else:
+            return real_allocate(*args, **kwargs)
+
+    monkeypatch.setattr(code2wav_scheduler, "CodecStatePool", flaky_allocate)
+
+    scheduler = code2wav_scheduler.create_code2wav_scheduler(
+        "dummy",
+        device="cuda",
+        gpu_id=0,
+        enable_cuda_graph=False,
+        total_gpu_memory_fraction=0.5,
+        max_replay_rows=4,
+        fused_snake_activation=False,
+        default_codec_state_slots=4,
+        coordinator_max_in_flight=8,
+    )
+
+    assert probe.pool_sizes == expected_sequence
+    assert empty_cache.call_count == oom_attempts
+    assert scheduler.codec_pool is not None
+    assert scheduler.codec_pool.num_slots == expected_sequence[-1][0]
+    assert scheduler.cuda_graph_runner is None
