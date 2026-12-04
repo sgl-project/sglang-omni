@@ -1086,15 +1086,18 @@ sgl-omni serve --model-path FunAudioLLM/Fun-ASR-Nano-2512-hf \
 
 Under a draft on XPU:
 
-- Every draft stage decodes synchronously, including one that asks for async decode; the server
-  logs that it did. Speculative overlap, the default on CUDA, served Qwen3-ASR-1.7B 12% slower at
-  32 concurrent requests on B60.
+- Every draft stage decodes synchronously. The server logs a line only when it overrides a stage
+  that asked for async decode. Speculative overlap, the default on CUDA, served Qwen3-ASR-1.7B 12%
+  slower at 32 concurrent requests on B60.
 - DFlash drafts without a candidate selector, and EAGLE-family, STANDALONE and NGRAM drafts,
-  verify greedily on XPU, so a request that samples (`temperature` above 0 with `top_k` other
-  than 1) under one of them returns HTTP 400 naming `temperature` and Intel XPU rather than
-  decoding greedily. Serve without the draft to sample. DSpark drafts, and DFlash drafts with a
-  candidate selector such as MOSS-Transcribe-Diarize's `-dflash2`, sample as on CUDA.
-- `repetition_penalty` is applied in the DFlash verify, as on CUDA.
+  verify greedily on XPU. A request that samples (`temperature` above 0 with `top_k` other than 1)
+  and asks for more than one token, so its tokens go through a draft verify, returns HTTP 400
+  naming `temperature` and Intel XPU rather than decoding greedily. A one-token request samples
+  its token in the target prefill and is served. Serve without the draft to sample longer outputs.
+  DSpark drafts, and DFlash drafts with a candidate selector such as MOSS-Transcribe-Diarize's
+  `-dflash2`, sample as on CUDA.
+- For Qwen3-ASR, Fun-ASR-Nano and MOSS-Transcribe-Diarize, `repetition_penalty` is applied in the
+  DFlash verify, as on CUDA. The MiniCPM-o thinker's DSpark draft refuses it on XPU with HTTP 400.
 
 The table lists every draft run on XPU. Two drafts are refused there: Whisper's STANDALONE draft
 and ARK-ASR-3B's DFlash draft, which still requires CUDA. Ming-3.0-ASR-Tiny's DSpark draft does
