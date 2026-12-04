@@ -451,6 +451,8 @@ Send camera frames with `sglang.input_image.append`: a base64 JPEG or PNG in `im
 
 ### Let MiniCPM-o finish a reply
 
+MiniCPM-o ends a turn when the model signals `end_of_turn` or receives an input unit marked `eos`. In the default mode, ending the client's audio sends that final unit, which can cut off a reply mid-sentence. Simply withholding `eos` would leave the pipeline waiting for its next input unit. In `natural` mode, the server feeds one second of silence at a time. Each unit represents a quiet caller and lets the reply advance. The server can see which unit closes the reply and stop there, while a client padding its recording would have to guess how much silence to send. If the reply stays open for `max_tail_units`, the server ends it and reports `incomplete/max_output_tokens`.
+
 Suppose a client streams a recording that asks “Name three planets.” The recording ends while MiniCPM-o is still listing them. With the default `input_end` mode, ending input can cut the list short. Choose `natural` when the caller should hear the rest of the answer. Deployments that support this option advertise `supports_natural_finish: true`.
 
 1. After `session.created`, send this first WebSocket message. Wait for `session.updated` and check that `session.sglang.finish_mode` is `natural` before streaming audio.
