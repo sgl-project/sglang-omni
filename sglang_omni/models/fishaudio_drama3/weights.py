@@ -12,11 +12,13 @@ from dataclasses import dataclass
 from typing import Literal
 
 import torch
+from sglang.srt.layers.layernorm import GemmaRMSNorm
 
 from sglang_omni.models.fishaudio_drama3.audio_decoder import (
     AudioDecoder,
     DecoderSelfAttention,
 )
+from sglang_omni.platforms import current_platform
 
 CheckpointPart = Literal["backbone", "audio_decoder"]
 ShardName = Literal["whole", "gate", "up"]
@@ -215,5 +217,14 @@ def load_audio_decoder_weights(
             f"the checkpoint left {len(missing)} decoder parameter shards unfilled, "
             f"e.g. {missing_names[:8]}"
         )
+    else:
+        pass
+    # note (suxing77): Ascend residual norms read gemma_weight; copy_ above bypasses the loader that refreshes it.
+    if current_platform.is_npu():
+        for module in decoder.modules():
+            if isinstance(module, GemmaRMSNorm):
+                module.refresh_gemma_weight()
+            else:
+                pass
     else:
         pass
