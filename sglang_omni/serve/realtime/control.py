@@ -63,6 +63,14 @@ class Drained:
 
 
 @dataclass(frozen=True)
+class Listening:
+    accepted_end_ms: float
+    consumed_ms: float
+    since_end_ms: float
+    client_event_id: str
+
+
+@dataclass(frozen=True)
 class Closed:
     reason: str
     client_event_id: str | None = None
@@ -90,6 +98,7 @@ ControlEvent = (
     | Cleared
     | Ended
     | Drained
+    | Listening
     | Closed
     | Failure
     | UnitCompleted

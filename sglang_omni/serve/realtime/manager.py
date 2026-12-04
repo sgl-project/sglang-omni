@@ -55,6 +55,8 @@ def runtime_limits_for_pipeline(
             resolved_limits,
             session_update_timeout_s=pipeline_config.realtime_session_update_timeout_s,
             idle_timeout_s=pipeline_config.realtime_idle_timeout_s,
+            is_listening_event_enabled=pipeline_config.realtime_listening_event_enabled,
+            listening_event_grace_s=pipeline_config.realtime_listening_event_grace_s,
         )
 
 
