@@ -289,7 +289,7 @@ jobs:
           trap 'rm -rf -- "${scratch_directory}"' EXIT
           export HF_HOME="${scratch_directory}"
           export HF_HUB_CACHE="${HF_HOME}/hub" HF_XET_CACHE="${HF_HOME}/xet"
-          timeout --kill-after=10s 58m /opt/sglang/bin/python3 -I \
+          /opt/sglang/bin/python3 -I \
             .prefetch-scripts/.github/scripts/ci_scoring_assets.py /opt/omni-scoring-assets
 
   setup:
