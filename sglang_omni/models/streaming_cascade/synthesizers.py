@@ -4,7 +4,7 @@
 import asyncio
 import logging
 import re
-from collections.abc import AsyncGenerator, AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator, Callable
 from contextlib import aclosing, nullcontext
 from dataclasses import dataclass
 from typing import Literal
@@ -13,7 +13,10 @@ import httpx
 import numpy as np
 from pydantic import BaseModel, ConfigDict, Field
 
-from sglang_omni.models.streaming_cascade.alignment import request_alignment
+from sglang_omni.models.streaming_cascade.alignment import (
+    AlignmentBoundary,
+    request_alignment,
+)
 from sglang_omni.models.streaming_cascade.base import (
     SENTENCE_END,
     SPEECH_SAMPLE_RATE_HZ,
@@ -175,8 +178,8 @@ class OpenAISpeechSynthesizerConfig(ComponentConfig):
     the language model names a style with a tag such as [calm].
     skip_screen_blocks leaves out of every request what the reply writes
     between <screen> and </screen>, a block still open included, and a
-    stray </screen>. prefetch_next warms one upcoming speech request after
-    the current span starts producing audio.
+    stray </screen>. prefetch_next prepares one upcoming span after
+    the current span starts producing PCM.
     With timing_alignment_url, publish word intervals for each completed span before its PCM.
     """
 
@@ -198,6 +201,7 @@ class OpenAISpeechSynthesizerConfig(ComponentConfig):
     prefetch_next: bool = False
     timing_alignment_url: str = Field(default="", pattern=r"^(https?://[^/]+.*)?$")
     timing_alignment_timeout_s: float = Field(default=2, gt=0)
+    timing_startup_reserve_ms: int = Field(default=0, ge=0)
     drop_quiet_start: bool = False
     sentence_pause_ms: float = Field(default=0, ge=0)
     skip_screen_blocks: bool = False
@@ -373,28 +377,27 @@ class _SpeechSpan:
     audio: AsyncGenerator[np.ndarray, None] | None
     spoken_text: str
     source_indices: list[int]
-    first_samples: np.ndarray | None = None
+    buffered: tuple[np.ndarray, ...] = ()
+    boundaries: tuple[AlignmentBoundary, ...] = ()
 
     async def samples(self) -> AsyncGenerator[np.ndarray, None]:
-        if self.first_samples is not None:
-            yield self.first_samples
+        for samples in self.buffered:
+            yield samples
         if self.audio is not None:
             async for samples in self.audio:
                 yield samples
 
 
-async def _prefetch_span(
-    spans: AsyncIterator[_SpeechSpan],
-) -> _SpeechSpan | None:
-    """Warm the next request and keep at most its first PCM chunk in memory."""
-    span = await anext(spans, None)
-    if span is not None and span.audio is not None:
-        try:
-            span.first_samples = await anext(span.audio, None)
-        except BaseException:
-            await span.audio.aclose()
-            raise
-    return span
+@dataclass
+class _SpeechPrefetch:
+    task: asyncio.Task[_SpeechSpan | None]
+    started: asyncio.Event
+
+    async def close(self) -> None:
+        self.task.cancel()
+        (result,) = await asyncio.gather(self.task, return_exceptions=True)
+        if isinstance(result, _SpeechSpan) and result.audio is not None:
+            await result.audio.aclose()
 
 
 class OpenAISpeechSynthesizer(TurnSpeaker):
@@ -616,8 +619,27 @@ class OpenAISpeechSynthesizer(TurnSpeaker):
             self.config.sentence_pause_ms * self.sample_rate_hz / 1000
         )
         follows_sentence_end = True
-        prefetch: asyncio.Task[_SpeechSpan | None] | None = None
+        prefetch: _SpeechPrefetch | None = None
+        preparing: _SpeechPrefetch | None = None
         async with aclosing(self._speech_spans(deltas)) as spans:
+
+            async def prepare_next(started: asyncio.Event) -> _SpeechSpan | None:
+                try:
+                    span = await anext(spans, None)
+                    if span is not None:
+                        await self.prepare_span(span, started.set)
+                    return span
+                finally:
+                    started.set()
+
+            def start_prefetch() -> None:
+                nonlocal prefetch
+                if self.config.prefetch_next and prefetch is None:
+                    started = asyncio.Event()
+                    prefetch = _SpeechPrefetch(
+                        asyncio.create_task(prepare_next(started)), started
+                    )
+
             try:
                 span = await anext(spans, None)
                 while span is not None:
@@ -637,36 +659,42 @@ class OpenAISpeechSynthesizer(TurnSpeaker):
                                 **with_language({}, span.language),
                             )
                         )
-                        async with aclosing(span.samples()) as chunks:
-                            timed = self.timed_samples(
-                                chunks,
-                                span,
-                                turn,
-                                reply_samples + preceding_pause_samples,
-                                emit,
+                        if not span.buffered and self.alignment_client is not None:
+                            await self.prepare_span(span, start_prefetch)
+                        reserve_ms = self.config.timing_startup_reserve_ms
+                        if (
+                            prefetch is not None
+                            and not reply_samples
+                            and span.buffered
+                            and span.audio is None
+                            and sum(len(samples) for samples in span.buffered) * 1000
+                            < reserve_ms * self.sample_rate_hz
+                        ):
+                            # A short opening gives TTS very little time to
+                            # finish the next span. Cap the extra startup wait.
+                            await asyncio.wait(
+                                (prefetch.task,), timeout=reserve_ms / 1000
                             )
-                            async with aclosing(timed):
-                                async for samples in timed:
-                                    if preceding_pause_samples:
-                                        emit(
-                                            audio_chunk(
-                                                np.zeros(
-                                                    preceding_pause_samples, dtype="<f4"
-                                                ),
-                                                self.sample_rate_hz,
-                                                turn,
-                                            )
-                                        )
-                                        reply_samples += preceding_pause_samples
-                                        preceding_pause_samples = 0
-                                    reply_samples += len(samples)
+                        self.emit_word_timing(
+                            span, turn, reply_samples + preceding_pause_samples, emit
+                        )
+                        async with aclosing(span.samples()) as chunks:
+                            async for samples in chunks:
+                                if preceding_pause_samples:
                                     emit(
-                                        audio_chunk(samples, self.sample_rate_hz, turn)
-                                    )
-                                    if self.config.prefetch_next and prefetch is None:
-                                        prefetch = asyncio.create_task(
-                                            _prefetch_span(spans)
+                                        audio_chunk(
+                                            np.zeros(
+                                                preceding_pause_samples, dtype="<f4"
+                                            ),
+                                            self.sample_rate_hz,
+                                            turn,
                                         )
+                                    )
+                                    reply_samples += preceding_pause_samples
+                                    preceding_pause_samples = 0
+                                reply_samples += len(samples)
+                                emit(audio_chunk(samples, self.sample_rate_hz, turn))
+                                start_prefetch()
                     # A silent span retains a pause already due from a prior sentence.
                     follows_sentence_end = span.ends_sentence or (
                         reply_samples == span_start_samples and follows_sentence_end
@@ -680,70 +708,87 @@ class OpenAISpeechSynthesizer(TurnSpeaker):
                     if prefetch is None:
                         span = await anext(spans, None)
                     else:
-                        span = await prefetch
+                        preparing = prefetch
                         prefetch = None
+                        if self.alignment_client is not None:
+                            # The previous span has been emitted. Once this one
+                            # starts receiving PCM, refill the single lookahead.
+                            await preparing.started.wait()
+                            if not preparing.task.done():
+                                start_prefetch()
+                        span = await preparing.task
+                        preparing = None
             finally:
                 if prefetch is not None:
-                    prefetch.cancel()
-                    (result,) = await asyncio.gather(prefetch, return_exceptions=True)
-                    if isinstance(result, _SpeechSpan) and result.audio is not None:
-                        await result.audio.aclose()
+                    await prefetch.close()
+                if preparing is not None:
+                    await preparing.close()
 
-    async def timed_samples(
+    async def prepare_span(
         self,
-        chunks: AsyncIterator[np.ndarray],
         span: _SpeechSpan,
-        turn: int,
-        audio_start_samples: int,
-        emit: ChunkEmitter,
-    ) -> AsyncGenerator[np.ndarray, None]:
-        if self.alignment_client is None:
-            async for samples in chunks:
-                yield samples
+        on_first_pcm: Callable[[], None] | None = None,
+    ) -> None:
+        if span.audio is None:
             return
-
-        buffered: list[np.ndarray] = []
-        buffered_samples = 0
-        async for samples in chunks:
-            buffered.append(samples)
-            buffered_samples += len(samples)
-            if buffered_samples > MAX_TIMED_SPAN_SECONDS * self.sample_rate_hz:
-                logger.warning("speech span exceeds the word alignment buffer")
-                break
-        else:
-            if not buffered_samples:
+        audio = span.audio
+        try:
+            first = await anext(audio, None)
+            if first is None:
+                span.audio = None
                 return
-            boundaries = await request_alignment(
-                self.alignment_client,
-                self.config.timing_alignment_url,
-                span.spoken_text,
-                np.concatenate(buffered),
-                span.language,
-            )
-            for word in boundaries:
-                if word.text_start_chars is None or word.audio_start_samples is None:
-                    continue
-                emit(
-                    control_chunk(
-                        REPLY_WORD_TIMING,
-                        turn=turn,
-                        text_start=span.source_indices[word.text_start_chars],
-                        text_end=span.source_indices[word.text_end_chars - 1] + 1,
-                        span_text_end=span.text_end,
-                        audio_start_ms=(audio_start_samples + word.audio_start_samples)
-                        * 1000
-                        / self.sample_rate_hz,
-                        audio_ms=(audio_start_samples + word.audio_end_samples)
-                        * 1000
-                        / self.sample_rate_hz,
-                        aligned=True,
-                    )
+            buffered = [first]
+            if on_first_pcm is not None:
+                on_first_pcm()
+            if self.alignment_client is not None:
+                limit = MAX_TIMED_SPAN_SECONDS * self.sample_rate_hz
+                count = len(first)
+                while count <= limit:
+                    samples = await anext(audio, None)
+                    if samples is None:
+                        span.audio = None
+                        if count:
+                            span.boundaries = tuple(
+                                await request_alignment(
+                                    self.alignment_client,
+                                    self.config.timing_alignment_url,
+                                    span.spoken_text,
+                                    np.concatenate(buffered),
+                                    span.language,
+                                )
+                            )
+                        break
+                    buffered.append(samples)
+                    count += len(samples)
+                if count > limit:
+                    logger.warning("speech span exceeds the word alignment buffer")
+            span.buffered = tuple(buffered)
+        except BaseException:
+            await audio.aclose()
+            raise
+
+    def emit_word_timing(
+        self, span: _SpeechSpan, turn: int, audio_start_samples: int, emit: ChunkEmitter
+    ) -> None:
+        for word in span.boundaries:
+            if word.text_start_chars is None or word.audio_start_samples is None:
+                continue
+            emit(
+                control_chunk(
+                    REPLY_WORD_TIMING,
+                    turn=turn,
+                    text_start=span.source_indices[word.text_start_chars],
+                    text_end=span.source_indices[word.text_end_chars - 1] + 1,
+                    span_text_end=span.text_end,
+                    audio_start_ms=(audio_start_samples + word.audio_start_samples)
+                    * 1000
+                    / self.sample_rate_hz,
+                    audio_ms=(audio_start_samples + word.audio_end_samples)
+                    * 1000
+                    / self.sample_rate_hz,
+                    aligned=True,
                 )
-        # Keep the original chunks, including any remaining audio after the buffer limit.
-        for samples in buffered:
-            yield samples
-        async for samples in chunks:
-            yield samples
+            )
 
     async def close(self) -> None:
         await self.client.aclose()

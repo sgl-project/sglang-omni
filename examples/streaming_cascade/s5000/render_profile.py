@@ -36,7 +36,13 @@ def main():
     parser.add_argument(
         "--prefetch-next",
         action="store_true",
-        help="Start the next speech request after the current one emits PCM",
+        help="Start preparing the next speech span after TTS returns the first PCM",
+    )
+    parser.add_argument(
+        "--timing-startup-reserve-ms",
+        type=int,
+        default=0,
+        help="For short timed openings, allow this long for the prefetched span to finish",
     )
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
@@ -156,6 +162,16 @@ def main():
 
     if args.prefetch_next:
         config["session_nodes"]["tts"]["prefetch_next"] = True
+    if args.timing_startup_reserve_ms:
+        if args.timing_startup_reserve_ms < 0 or not (
+            args.prefetch_next and args.timed_speech
+        ):
+            parser.error(
+                "--timing-startup-reserve-ms requires timed speech and prefetch"
+            )
+        config["session_nodes"]["tts"]["timing_startup_reserve_ms"] = (
+            args.timing_startup_reserve_ms
+        )
 
     if args.min_cjk_clause_chars < 0:
         parser.error("--min-cjk-clause-chars must be nonnegative")

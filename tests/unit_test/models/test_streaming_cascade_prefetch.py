@@ -2,8 +2,10 @@
 """Ordering and cancellation of streaming speech prefetch."""
 
 import asyncio
+import base64
 import json
 from collections.abc import AsyncGenerator, AsyncIterator
+from contextlib import asynccontextmanager
 
 import httpx
 import numpy as np
@@ -204,3 +206,222 @@ async def test_playback_word_times_use_spoken_text_and_precede_corresponding_pcm
             assert second[1]["audio_ms"] == 50 + 4000 / SPEECH_SAMPLE_RATE_HZ
     finally:
         await synthesizer.close()
+
+
+class GatedPCMStream(httpx.AsyncByteStream):
+    def __init__(self, first: int, *, hold_head: bool = False) -> None:
+        self.first = first
+        self.allow_head = asyncio.Event()
+        self.reading_head = asyncio.Event()
+        self.reading_tail = asyncio.Event()
+        self.allow_tail = asyncio.Event()
+        self.closed = asyncio.Event()
+        self.sent_first = False
+        if not hold_head:
+            self.allow_head.set()
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        self.reading_head.set()
+        await self.allow_head.wait()
+        self.sent_first = True
+        yield np.full(4, self.first, dtype="<i2").tobytes()
+        self.reading_tail.set()
+        await self.allow_tail.wait()
+        yield np.full(3, self.first + 1000, dtype="<i2").tobytes()
+
+    async def aclose(self) -> None:
+        self.closed.set()
+
+
+class TimedSpeechService:
+    def __init__(self) -> None:
+        self.streams = {
+            "First.": GatedPCMStream(1000, hold_head=True),
+            "Second.": GatedPCMStream(3000),
+            "Third.": GatedPCMStream(5000),
+        }
+        self.aligning = {sentence: asyncio.Event() for sentence in self.streams}
+        self.allow_align = {sentence: asyncio.Event() for sentence in self.streams}
+        self.aligned = {sentence: asyncio.Event() for sentence in self.streams}
+        self.alignment_cancelled: set[str] = set()
+        self.request_tasks: dict[str, asyncio.Task] = {}
+
+    def speech(self, request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/v1/audio/speech"
+        sentence = json.loads(request.content)["input"]
+        if sentence == "Second.":
+            assert self.streams["First."].sent_first
+        task = asyncio.current_task()
+        assert task is not None
+        self.request_tasks[sentence] = task
+        return httpx.Response(
+            200,
+            headers={"X-Sample-Rate": str(SPEECH_SAMPLE_RATE_HZ)},
+            stream=self.streams[sentence],
+        )
+
+    async def align(self, request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/align"
+        body = json.loads(request.content)
+        sentence = body["text"]
+        stream = self.streams[sentence]
+        assert stream.closed.is_set()
+        assert body["sample_rate_hz"] == SPEECH_SAMPLE_RATE_HZ
+        # Speech PCM16 is decoded to floats and then requantized for alignment.
+        samples = np.frombuffer(base64.b64decode(body["audio"]), dtype="<i2")
+        np.testing.assert_allclose(
+            samples, [stream.first] * 4 + [stream.first + 1000] * 3, rtol=0, atol=1
+        )
+        self.aligning[sentence].set()
+        try:
+            await self.allow_align[sentence].wait()
+        except asyncio.CancelledError:
+            self.alignment_cancelled.add(sentence)
+            raise
+        self.aligned[sentence].set()
+        return httpx.Response(
+            200,
+            json={
+                "boundaries": [
+                    {
+                        "text_start_chars": 0,
+                        "text_end_chars": len(sentence) - 1,
+                        "audio_start_samples": 1,
+                        "audio_end_samples": 5,
+                    }
+                ]
+            },
+        )
+
+
+@asynccontextmanager
+async def timed_prefetch_reply(*, startup_reserve_ms: int = 0):
+    service = TimedSpeechService()
+    synthesizer = OpenAISpeechSynthesizer(
+        OpenAISpeechSynthesizerConfig(
+            base_url="http://speech.test/v1",
+            model="test-tts",
+            prefetch_next=True,
+            timing_alignment_url="http://alignment.test",
+            sentence_pause_ms=0,
+        )
+    )
+    await synthesizer.client.aclose()
+    await synthesizer.alignment_client.aclose()
+    synthesizer.config.timing_startup_reserve_ms = startup_reserve_ms
+    synthesizer.client = httpx.AsyncClient(
+        transport=httpx.MockTransport(service.speech)
+    )
+    synthesizer.alignment_client = httpx.AsyncClient(
+        transport=httpx.MockTransport(service.align)
+    )
+    outputs: list[TimedChunk] = []
+    reply = asyncio.create_task(
+        synthesizer.speak_reply(reply_deltas(), 1, outputs.append)
+    )
+    try:
+        yield service, outputs, reply
+    finally:
+        reply.cancel()
+        await asyncio.gather(reply, return_exceptions=True)
+        await synthesizer.close()
+
+
+@pytest.mark.asyncio
+async def test_short_opening_waits_for_prefetch_up_to_the_reserve():
+    async with timed_prefetch_reply(startup_reserve_ms=1000) as (
+        service,
+        outputs,
+        reply,
+    ):
+        first = service.streams["First."]
+        second = service.streams["Second."]
+        first.allow_head.set()
+        first.allow_tail.set()
+        service.allow_align["First."].set()
+        await asyncio.wait_for(service.aligned["First."].wait(), timeout=1)
+        await asyncio.wait_for(second.reading_tail.wait(), timeout=1)
+        assert [control_type(chunk) for chunk in outputs] == [REPLY_SENTENCE]
+
+        second.allow_tail.set()
+        service.allow_align["Second."].set()
+        service.streams["Third."].allow_tail.set()
+        service.allow_align["Third."].set()
+        await asyncio.wait_for(reply, timeout=1)
+        assert audio(outputs) == [
+            value / 32768 for value in (1000, 2000, 3000, 4000, 5000, 6000)
+        ]
+
+
+@pytest.mark.asyncio
+async def test_timed_prefetch_aligns_the_next_span_before_emitting_current_pcm():
+    async with timed_prefetch_reply() as (service, outputs, reply):
+        first = service.streams["First."]
+        second = service.streams["Second."]
+        await asyncio.wait_for(first.reading_head.wait(), timeout=1)
+        assert set(service.request_tasks) == {"First."}
+        first.allow_head.set()
+        await asyncio.wait_for(first.reading_tail.wait(), timeout=1)
+        await asyncio.wait_for(second.reading_tail.wait(), timeout=1)
+        second.allow_tail.set()
+        await asyncio.wait_for(service.aligning["Second."].wait(), timeout=1)
+        first.allow_tail.set()
+        await asyncio.wait_for(service.aligning["First."].wait(), timeout=1)
+        service.allow_align["Second."].set()
+        await asyncio.wait_for(service.aligned["Second."].wait(), timeout=1)
+        assert [control_type(chunk) for chunk in outputs] == [REPLY_SENTENCE]
+        assert set(service.request_tasks) == {"First.", "Second."}
+
+        service.allow_align["First."].set()
+        service.streams["Third."].allow_tail.set()
+        service.allow_align["Third."].set()
+        await asyncio.wait_for(reply, timeout=1)
+
+    assert [control_type(chunk) or chunk.format for chunk in outputs] == [
+        REPLY_SENTENCE,
+        REPLY_WORD_TIMING,
+        PCM_F32,
+        PCM_F32,
+        REPLY_PROGRESS,
+    ] * 3
+    assert audio(outputs) == [
+        value / 32768 for value in (1000, 2000, 3000, 4000, 5000, 6000)
+    ]
+    words = [
+        chunk.payload for chunk in outputs if control_type(chunk) == REPLY_WORD_TIMING
+    ]
+    assert [(word["text_start"], word["text_end"]) for word in words] == [
+        (0, 5),
+        (7, 13),
+        (15, 20),
+    ]
+    assert [word["span_text_end"] for word in words] == [6, 14, 21]
+    assert [word["audio_start_ms"] for word in words] == pytest.approx(
+        [offset * 1000 / SPEECH_SAMPLE_RATE_HZ for offset in (1, 8, 15)]
+    )
+    assert [word["audio_ms"] for word in words] == pytest.approx(
+        [offset * 1000 / SPEECH_SAMPLE_RATE_HZ for offset in (5, 12, 19)]
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("aligning", [False, True], ids=["streaming", "aligning"])
+async def test_cancel_closes_timed_prefetch_while_streaming_or_aligning(aligning: bool):
+    async with timed_prefetch_reply() as (service, outputs, reply):
+        service.streams["First."].allow_head.set()
+        second = service.streams["Second."]
+        await asyncio.wait_for(second.reading_tail.wait(), timeout=1)
+        if aligning:
+            second.allow_tail.set()
+            await asyncio.wait_for(service.aligning["Second."].wait(), timeout=1)
+
+        reply.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(reply, timeout=1)
+
+        assert [control_type(chunk) for chunk in outputs] == [REPLY_SENTENCE]
+        assert set(service.request_tasks) == {"First.", "Second."}
+        assert all(task.done() for task in service.request_tasks.values())
+        assert service.streams["First."].closed.is_set()
+        assert second.closed.is_set()
+        assert service.alignment_cancelled == ({"Second."} if aligning else set())

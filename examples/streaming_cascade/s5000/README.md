@@ -82,7 +82,15 @@ audio and heard-prefix reporting. With `--timed-speech`, add
 `--require-word-timing` to verify that intervals arrive before their PCM.
 Use `--output-dir` to save the received audio.
 
-Use `--prefetch-next` to enable the optional one-span lookahead. Compare
+Use `--prefetch-next` to prepare one upcoming span. With timed speech the
+next request can start when TTS returns the current span's first raw PCM.
+Its PCM and word intervals are prepared in advance and delivered in reply
+order. Untimed speech prefetches the next span's first PCM chunk. Compare
 with the same profile and this flag omitted. Run the same two WAVs and
 pass `--trace-timing` to record caption anchor arrival and simulated
-playback underruns. Prefetch remains opt-in.
+playback underruns.
+
+With both options enabled, `--timing-startup-reserve-ms` can protect very
+short openings. If the first span's audio is shorter than the reserve,
+the cascade gives the pending second span up to that many milliseconds to
+finish before releasing the first span. The limit is zero by default.
