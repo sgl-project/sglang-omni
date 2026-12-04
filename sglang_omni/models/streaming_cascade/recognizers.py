@@ -27,6 +27,7 @@ from sglang_omni.models.streaming_cascade.base import (
     StreamComponent,
     audio_bytes,
     bearer_headers,
+    chunk_language,
     iterate,
     probe_models,
     stop_running,
@@ -37,7 +38,9 @@ from sglang_omni.proto.session import TimedChunk
 from sglang_omni.proto.streams import (
     IMAGE_FRAME,
     SESSION_INPUT_SAMPLE_RATE_HZ,
+    SPEECH_ID,
     SPEECH_STARTED,
+    TRANSCRIPT_FORMAT,
     control_type,
 )
 from sglang_omni.scheduling.session import ChunkEmitter
@@ -54,6 +57,7 @@ class OpenUtterance:
         self.audio: asyncio.Queue[TimedChunk | None] = asyncio.Queue()
         self.speech_start_ms: float | None = None
         self.frame: TimedChunk | None = None
+        self.speech_id: int | None = None
         self.task = asyncio.ensure_future(self.pump(transcribe, emit))
 
     async def pump(
@@ -61,16 +65,36 @@ class OpenUtterance:
         transcribe: Callable[[AsyncIterator[TimedChunk]], AsyncIterator[TimedChunk]],
         emit: ChunkEmitter,
     ) -> None:
+        received_final = False
         async for transcript in transcribe(iterate(self.audio)):
-            if transcript.payload["is_final"] and self.frame is not None:
-                emit(
-                    replace(
+            if (
+                transcript.format == TRANSCRIPT_FORMAT
+                and transcript.payload["is_final"]
+            ):
+                received_final = True
+                fields: dict[str, int | bytes] = {}
+                if self.speech_id is not None:
+                    fields[SPEECH_ID] = self.speech_id
+                else:
+                    pass
+                if self.frame is not None:
+                    fields["image"] = self.frame.payload
+                else:
+                    pass
+                if fields:
+                    transcript = replace(
                         transcript,
-                        payload={**transcript.payload, "image": self.frame.payload},
+                        payload={**transcript.payload, **fields},
                     )
-                )
+                else:
+                    pass
             else:
-                emit(transcript)
+                pass
+            emit(transcript)
+        if received_final:
+            pass
+        else:
+            raise RuntimeError("recognizer ended before the final transcript")
 
     def feed(self, chunk: TimedChunk) -> None:
         if self.task.done():
@@ -131,13 +155,16 @@ class UtteranceRecognizer(StreamComponent):
                     for action in self.segmenter.step(chunk):
                         current = await self.act(action, current, emit)
                     if control_type(chunk) == SPEECH_STARTED and current is not None:
-                        # note (wenyao): The session's first audio opens an utterance before the detector's first speech.started, so the speech, not that audio, bounds which frames were shown while the user spoke.
                         speech_ms = float(chunk.payload["t_ms"])
                         current.speech_start_ms = (
                             speech_ms
                             if current.speech_start_ms is None
                             else max(current.speech_start_ms, speech_ms)
                         )
+                        if SPEECH_ID in chunk.payload:
+                            current.speech_id = chunk.payload[SPEECH_ID]
+                        else:
+                            pass
                     else:
                         pass
             for action in self.segmenter.finish():
