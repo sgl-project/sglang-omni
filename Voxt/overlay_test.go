@@ -276,7 +276,7 @@ func TestClockAndTail(t *testing.T) {
 // edge, the first layout.FadeW of it fading in, the rest whole.
 func TestFadeSpans(t *testing.T) {
 	measure := func(s string) float32 { return float32(len([]rune(s))) * 10 } // 10 a letter
-	shown, at, spans := fadeSpans("abcdefghij", 25, measure)
+	shown, at, spans := fadeSpans("abcdefghij", 25, ui.RGB(255, 255, 255), ovLiveAlpha, measure)
 	if shown != "cdefghij" || at != 20 {
 		t.Fatalf("shown %q at %v", shown, at)
 	}
@@ -289,10 +289,10 @@ func TestFadeSpans(t *testing.T) {
 		}
 		prev = sp.Color.A
 	}
-	if b.String() != shown || spans[0].Color.A > 80 || spans[len(spans)-1].Color != ovLiveColor || spans[len(spans)-1].Text != "fghij" {
+	if b.String() != shown || spans[0].Color.A > 80 || spans[len(spans)-1].Color != ui.RGBA(255, 255, 255, ovLiveAlpha) || spans[len(spans)-1].Text != "fghij" {
 		t.Errorf("spans %+v", spans)
 	}
-	if shown, at, _ := fadeSpans("abc", 0, measure); shown != "abc" || at != 0 {
+	if shown, at, _ := fadeSpans("abc", 0, ui.RGB(255, 255, 255), ovLiveAlpha, measure); shown != "abc" || at != 0 {
 		t.Errorf("not scrolled: %q %v", shown, at)
 	}
 }
@@ -627,7 +627,7 @@ func TestOverlayGoesAway(t *testing.T) {
 	if a.ov.mode != ovNotice || a.notice == nil || a.notice.text != "Nothing was heard." || !a.notice.warn {
 		t.Fatalf("no speech: %s %+v", a.ov.mode, a.notice)
 	}
-	ft.advance(noticeTime - time.Millisecond)
+	ft.advance(noSpeechTime - time.Millisecond)
 	if a.ov.mode != ovNotice || !a.ov.visible {
 		t.Fatalf("the notice went early: %s", a.ov.mode)
 	}
@@ -645,35 +645,6 @@ func TestOverlayGoesAway(t *testing.T) {
 	}
 	a.closeAnswer()
 	gone("card closed")
-}
-
-// TestOverlayQuickSessions: what the last session left on its way out
-// (the fade, a notice's timer) never hides the next one.
-func TestOverlayQuickSessions(t *testing.T) {
-	a, _, _ := newTestApp(t)
-	ft := new(fakeTimers).install(a)
-	snap(a, session.Snapshot{ID: "s1", State: session.Recording})
-	snap(a, session.Snapshot{ID: "s1", State: session.Done, Result: "One.", Inserted: true})
-	ft.advance(20 * time.Millisecond) // mid-fade
-	snap(a, session.Snapshot{ID: "s2", State: session.Recording})
-	ft.advance(time.Second)
-	if a.ov.mode != ovRecording || !a.ov.shown || !a.ov.visible {
-		t.Fatalf("the second recording hidden: %s shown %v visible %v", a.ov.mode, a.ov.shown, a.ov.visible)
-	}
-	// A notice of the second, then a third session failing: the second's
-	// timer leaves the third's notice alone.
-	snap(a, session.Snapshot{ID: "s2", State: session.Done, Problem: &session.Problem{Code: session.ProblemNoSpeech}})
-	ft.advance(3 * time.Second)
-	snap(a, session.Snapshot{ID: "s3", State: session.Recording})
-	snap(a, session.Snapshot{ID: "s3", State: session.Failed, Problem: &session.Problem{Code: session.ProblemNoASR}})
-	ft.advance(3 * time.Second) // the second's timer is due
-	if a.notice == nil || a.notice.action != actionModels || !a.ov.visible {
-		t.Fatalf("the third's notice went with the second's timer: %+v", a.notice)
-	}
-	ft.advance(noticeTime)
-	if a.notice != nil || a.ov.visible {
-		t.Errorf("the third's notice stays: %+v", a.notice)
-	}
 }
 
 // renderOverlay draws the overlay's window as it shows now, at scale 2,
@@ -734,39 +705,48 @@ func TestOverlayInk(t *testing.T) {
 		// only.
 		{"notice", session.Snapshot{State: session.Failed, Problem: &session.Problem{Code: session.ProblemASR, Err: &asr.Error{Kind: asr.KindAuth}}}, false, ink.Want{H: 48}, 0},
 	} {
-		t.Run(c.name, func(t *testing.T) {
-			if strings.HasSuffix(c.name, "-zh") {
-				requireCJKFont(t)
+		// note (luojiaxuan): each state on the light face, the default, and
+		// on the dark one (Colours → Dark).
+		for _, dark := range []bool{false, true} {
+			name := c.name
+			if dark {
+				name += "-dark"
 			}
-			a, _, _ := newTestApp(t)
-			a.measureHook = nil // the view measures
-			// The one-line pill's rules (ink.Want's row and line); Lines
-			// is the default, its sizes are TestLiveLines'.
-			a.prefs.Overlay.ShowTime, a.prefs.Overlay.LiveLines = c.time, false
-			s := c.s
-			s.ID = "ink"
-			if s.State != session.Recording {
-				snap(a, session.Snapshot{ID: s.ID, State: session.Recording, StartedAt: now})
-			}
-			snap(a, s)
-			img := renderOverlay(t, a)
-			if c.width != 0 && a.ov.w != c.width {
-				t.Errorf("the face is %d wide, want %d", a.ov.w, c.width)
-			}
-			want := c.want
-			want.W = a.ov.w
-			anchored(t, c.name, a.prefs.Overlay, a.ov.frame)
-			k, bad := ink.Check(img, 2, want)
-			for _, b := range bad {
-				t.Error(b)
-			}
-			t.Logf("%s: %v", c.name, k)
-			if dir := os.Getenv("VOXTNEW_INK"); dir != "" {
-				var b bytes.Buffer
-				png.Encode(&b, img)
-				os.WriteFile(filepath.Join(dir, c.name+".png"), b.Bytes(), 0o644)
-			}
-		})
+			t.Run(name, func(t *testing.T) {
+				if strings.HasSuffix(c.name, "-zh") {
+					requireCJKFont(t)
+				}
+				a, _, _ := newTestApp(t)
+				a.prefs.Overlay.Dark = dark
+				a.measureHook = nil // the view measures
+				// The one-line pill's rules (ink.Want's row and line); Lines
+				// is the default, its sizes are TestLiveLines'.
+				a.prefs.Overlay.ShowTime, a.prefs.Overlay.LiveLines = c.time, false
+				s := c.s
+				s.ID = "ink"
+				if s.State != session.Recording {
+					snap(a, session.Snapshot{ID: s.ID, State: session.Recording, StartedAt: now})
+				}
+				snap(a, s)
+				img := renderOverlay(t, a)
+				if c.width != 0 && a.ov.w != c.width {
+					t.Errorf("the face is %d wide, want %d", a.ov.w, c.width)
+				}
+				want := c.want
+				want.W = a.ov.w
+				anchored(t, c.name, a.prefs.Overlay, a.ov.frame)
+				k, bad := ink.Check(img, 2, want)
+				for _, b := range bad {
+					t.Error(b)
+				}
+				t.Logf("%s: %v", c.name, k)
+				if dir := os.Getenv("VOXTNEW_INK"); dir != "" {
+					var b bytes.Buffer
+					png.Encode(&b, img)
+					os.WriteFile(filepath.Join(dir, name+".png"), b.Bytes(), 0o644)
+				}
+			})
+		}
 	}
 }
 

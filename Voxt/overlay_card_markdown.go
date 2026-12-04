@@ -28,16 +28,16 @@ func cardMarkdown(context *ui.Context, local *sessionOverlayLocalUI, text ovSize
 	options.Theme = &markdown.Theme{
 		FontSize:            text.size,
 		Text:                color,
-		Muted:               ui.RGBA(255, 255, 255, 0.6),
+		Muted:               ovInk(context, 0.6),
 		Link:                tok(context.Theme()).Accent,
-		QuoteBar:            ui.RGBA(255, 255, 255, 0.24),
-		QuoteText:           ui.RGBA(255, 255, 255, 0.6),
-		Rule:                ovCardRule,
-		CodeBackground:      ui.RGBA(255, 255, 255, 0.1),
-		CodeBlockBackground: ui.RGBA(255, 255, 255, 0.06),
-		CodeBlockBorder:     ui.RGBA(255, 255, 255, 0.1),
-		TableBorder:         ui.RGBA(255, 255, 255, 0.12),
-		TableHeader:         ui.RGBA(255, 255, 255, 0.06),
+		QuoteBar:            ovInk(context, 0.24),
+		QuoteText:           ovInk(context, 0.6),
+		Rule:                ovCardRule(context),
+		CodeBackground:      ovInk(context, 0.1),
+		CodeBlockBackground: ovInk(context, 0.06),
+		CodeBlockBorder:     ovInk(context, 0.1),
+		TableBorder:         ovInk(context, 0.12),
+		TableHeader:         ovInk(context, 0.06),
 	}
 	options.Reveal = &mdReveal
 	var element ui.Element

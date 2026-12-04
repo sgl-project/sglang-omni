@@ -57,6 +57,11 @@
         "english": "Storage disk data folder reset"
       },
       {
+        "id": "experimental",
+        "title": "实验功能",
+        "english": "Experimental sessions session shortcuts history"
+      },
+      {
         "id": "about",
         "title": "诊断与关于",
         "english": "Diagnostics about version bug report"
@@ -85,12 +90,11 @@
       "system_audio": {
         "permission_id": "systemAudio",
         "settings_url": "x-apple.systempreferences:com.apple.preference.security?Privacy_AudioCapture",
-        "status": "未知",
+        "status": "还没请求",
         "allowed": false,
-        "known": false,
-        "tip": "macOS 不让 App 读取这项权限，请在系统设置里查看。",
+        "known": true,
         "ask": true,
-        "open": true
+        "open": false
       },
       "speech_recognition": {
         "permission_id": "speechRecognition",

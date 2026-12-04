@@ -57,6 +57,11 @@
         "english": "Storage disk data folder reset"
       },
       {
+        "id": "experimental",
+        "title": "实验功能",
+        "english": "Experimental sessions session shortcuts history"
+      },
+      {
         "id": "about",
         "title": "诊断与关于",
         "english": "Diagnostics about version bug report"
@@ -77,6 +82,11 @@
       "live_layout_options": [
         "单行",
         "多行"
+      ],
+      "colors": 0,
+      "colors_options": [
+        "浅色",
+        "深色"
       ],
       "palette": "#0d9384"
     }

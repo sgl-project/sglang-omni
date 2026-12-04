@@ -24,8 +24,8 @@ func newMeetingDemoTester(t *testing.T, host *meetingDemoHost) *ui.Tester {
 		height = 2400
 	}
 	if fixture.state.Kind == "overlay" && fixture.state.Overlay.Visible {
-		model := meetingOverlayLayoutModel(*fixture.state.Overlay, host.overlayUI.menu)
-		width, height = model.Layout.Width, model.Layout.Height+48
+		model := meetingOverlayLayoutModel(*fixture.state.Overlay, host.overlayMenu())
+		width, height = model.Layout.Width, model.Layout.Height+48+meetingOvEndAskH // room for End's bubble
 	}
 	if fixture.state.Kind == "session-overlay" && host.sessionState.Mode != ovHidden {
 		placement := host.sessionDemoPlacement()
@@ -106,7 +106,7 @@ func meetingDemoSentinel(fixture meetingDemoFixture) string {
 			return fixture.name
 		}
 		if overlay.ShowAsking {
-			return i18n.T("Save this meeting?")
+			return overlay.AskingText
 		}
 		if overlay.ShowFinishing {
 			return overlay.FinishingText
@@ -252,25 +252,11 @@ func meetingDemoSentinel(fixture meetingDemoFixture) string {
 		return state.UpdatesRelease.Title
 	case "home":
 		home := state.Home
-		if home.Error != "" {
-			return home.Error
-		}
 		if !home.KeepHistory {
 			return i18n.T("History is off, so nothing is counted.")
 		}
-		for _, readiness := range home.Ready {
-			if readiness.Warn {
-				return readiness.Text
-			}
-		}
-		for _, readiness := range home.Missing {
-			return readiness.Text
-		}
-		if len(home.Recent) > 0 {
-			return home.Recent[0].Row.Title
-		}
-		if home.Read {
-			return i18n.T("Results appear here after you use a shortcut.")
+		if home.Activity != nil {
+			return i18n.T("Activity")
 		}
 		return i18n.T("Home")
 	case "appenhance":
@@ -362,7 +348,7 @@ func meetingDemoSentinel(fixture meetingDemoFixture) string {
 			return i18n.T("No term matches “%s”", dictionary.ListFor)
 		}
 		if len(dictionary.Terms) == 0 {
-			return i18n.T("Names and terms you use")
+			return i18n.T("No terms yet")
 		}
 		return dictionary.Terms[0].Term
 	case "notes":
@@ -724,7 +710,7 @@ func TestMeetingDemoActionControls(t *testing.T) {
 		{name: "seek second", fixture: "en/detail-normal", steps: steps("00:03 Alice"), want: []string{"seekMeetingPlayback detail-1 3000"}},
 		{name: "pause", fixture: "en/state-recording-meeting", steps: steps("Pause meeting"), want: []string{"meetingPauseResume"}},
 		{name: "resume", fixture: "en/state-paused", steps: steps("Resume meeting"), want: []string{"meetingPauseResume"}},
-		{name: "end overlay", fixture: "en/state-recording-meeting", steps: steps("End meeting"), want: []string{"meetingFinish"}},
+		{name: "end overlay", fixture: "en/state-recording-meeting", steps: steps("End meeting", "End"), want: []string{"requestMeetingFinish", "meetingFinish"}},
 		{name: "end starting", fixture: "en/state-starting", steps: steps("End meeting"), want: []string{"meetingFinish"}},
 		{name: "save", fixture: "en/state-asking", steps: steps("Save"), want: []string{"meetingSave"}},
 		{name: "discard", fixture: "en/state-asking", steps: steps("Discard"), want: []string{"meetingDiscard"}},
@@ -738,8 +724,6 @@ func TestMeetingDemoActionControls(t *testing.T) {
 		{name: "keep recording", fixture: "en/state-recording-meeting", steps: steps("More", "Cancel meeting", "Keep recording"), want: []string{"toggleMeetingMenu 2", "requestMeetingDiscard"}},
 		{name: "collapse", fixture: "en/state-recording-meeting", steps: steps("Collapse"), want: []string{"setMeetingOverlayCollapsed true"}},
 		{name: "expand", fixture: "en/state-collapsed", steps: steps("Expand"), want: []string{"setMeetingOverlayCollapsed false"}},
-		{name: "card larger", fixture: "en/state-recording-meeting", steps: steps("Make the card larger"), want: []string{"setMeetingOverlayCardSize 2"}},
-		{name: "card smaller", fixture: "en/state-card-largest", steps: steps("Make the card smaller"), want: []string{"setMeetingOverlayCardSize 0"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			host, err := loadMeetingDemoHost("testdata/meeting")

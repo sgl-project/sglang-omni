@@ -72,6 +72,8 @@ func meetingDetailSection(c *ui.Context, state meetingDetailViewState, actions m
 func meetingDetailTop(c *ui.Context, state meetingDetailViewState, actions meetingsActions, local *meetingsLocalUI) {
 	t := c.Theme()
 	colors := tok(t)
+	// Close in the header clears local.detail; the rest of this frame still draws.
+	detail := local.detail
 	meetingDetailHeader(c, state, actions, local)
 	section := func(key, heading string, actionsView, body func()) {
 		ui.Column(c.Key(key)).Gap(px(t, sp1)).Children(func() {
@@ -94,17 +96,35 @@ func meetingDetailTop(c *ui.Context, state meetingDetailViewState, actions meeti
 		fillCard(c).Padding(px(t, sp3)).Gap(px(t, sp2)).Children(func() {
 			switch {
 			case state.Summary.Present:
-				if state.Summary.Title != "" {
-					ui.Text(c, state.Summary.Title).FontWeight(600).Selectable()
+				summary := state.Summary
+				title, body, todos := summary.Title, summary.Body, summary.Todos
+				if summary.Typing && len(summary.Typed) >= 2 {
+					title, body, todos = summary.Typed[0], summary.Typed[1], summary.Typed[2:]
 				}
-				if state.Summary.Body != "" {
-					ui.Text(c, state.Summary.Body).TextColor(colors.Text2).Selectable()
+				if title != "" {
+					ui.Text(c, title).FontWeight(600).Selectable()
 				}
-				for index, todo := range state.Summary.Todos {
+				if body != "" {
+					ui.Text(c, body).TextColor(colors.Text2).Selectable()
+				}
+				for index, todo := range todos {
+					if todo == "" {
+						break
+					}
 					ui.Row(c.Key(fmt.Sprintf("mt-todo-%d", index))).Gap(px(t, sp2)).Children(func() {
 						ui.Text(c, "•").TextColor(colors.Text3)
 						ui.Text(c, todo).Grow(1).MinWidth(0).Selectable()
 					})
+				}
+			case state.Summary.Pending && len(state.Summary.Typed) == 2:
+				if state.Summary.Typed[0] != "" {
+					ui.Text(c, state.Summary.Typed[0]).FontWeight(600)
+				}
+				if state.Summary.Typed[1] != "" {
+					ui.Text(c, state.Summary.Typed[1]).TextColor(colors.Text3)
+				}
+				if state.Summary.PendingDone {
+					ui.Text(c, i18n.T("Writing the summary…")).TextColor(colors.Text3)
 				}
 			case state.CanUseLLM:
 				ui.Text(c, i18n.T("No summary yet.")).TextColor(colors.Text3)
@@ -131,8 +151,8 @@ func meetingDetailTop(c *ui.Context, state meetingDetailViewState, actions meeti
 				caption(c, i18n.T("Answering…"))
 			}
 			ui.Row(c).Gap(px(t, sp2)).AlignItems(ui.Center).Children(func() {
-				ui.TextInput(c.Key("mt-followup"), &local.detail.question).Placeholder(i18n.T("Follow-up question")).Grow(1).MinWidth(0)
-				question := strings.TrimSpace(local.detail.question)
+				ui.TextInput(c.Key("mt-followup"), &detail.question).Placeholder(i18n.T("Follow-up question")).Grow(1).MinWidth(0)
+				question := strings.TrimSpace(detail.question)
 				if ui.Button(c.Key("mt-ask"), i18n.T("Send question")).Disabled(state.Answering || question == "").Clicked() {
 					actions.askMeetingFollowUp(state.ID, question)
 				}
