@@ -25,9 +25,7 @@ def backend_requests():
 
 @pytest.fixture
 def tentative_tts_gate():
-    gate = threading.Event(), threading.Event()
-    yield gate
-    gate[1].set()
+    return threading.Event(), threading.Event()
 
 
 @pytest.fixture(params=["streaming"])
