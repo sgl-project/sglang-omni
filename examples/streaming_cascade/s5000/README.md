@@ -48,14 +48,16 @@ can start. A shorter first clause can reduce the wait in Chinese replies.
 An oversized span or alignment failure falls back to playing the original
 audio with span-end progress.
 
-If the Qwen3-TTS service returns all-zero PCM on this MUSA image, the
-following vocoder overrides select the float32 reference decoding path.
-Run `smoke_realtime.py` after restarting TTS to verify both replies contain
-audio signal. A successful HTTP response and a moving playback clock can
-also occur with silent PCM.
+If the Qwen3-TTS service returns all-zero PCM on this MUSA image, disable
+the stateful codec decoder. This selects the left-context streaming decoder
+while retaining the configured vocoder dtype. Run `smoke_realtime.py` after
+restarting TTS to verify both replies contain an audio signal. For changes to
+the decoder or its precision, also compare recordings of the same text with
+the same reference voice. The smoke test checks for audible PCM and cannot
+verify pronunciation or tone.
 
 ```text
---vocoder.factory.fused_snake_activation false --vocoder.factory.enable_stateful_codec_decoder false --vocoder.factory.dtype float32
+--vocoder.factory.enable_stateful_codec_decoder false
 ```
 
 Use `--whole-sentences` for sentence-by-sentence narration. Each completed
