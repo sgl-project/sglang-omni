@@ -99,12 +99,20 @@ func TestProvider(ctx context.Context, p Provider, client *http.Client) (TestRes
 	return TestResult{LatencyMillis: latency.Milliseconds()}, err
 }
 
-// Transcribe sends a WAV recording to a remote OpenAI-compatible speech
-// service (internal/asr/openai: https, or http on loopback).
+// Transcribe sends a 16 kHz mono 16-bit PCM WAV recording to a remote
+// OpenAI-compatible speech service (internal/asr/openai: https, or http
+// on loopback).
 func Transcribe(ctx context.Context, req SpeechRequest, client *http.Client) (SpeechResult, error) {
 	audio, err := os.ReadFile(req.Path)
 	if err != nil {
 		return SpeechResult{}, err
+	}
+	pcm, rate, channels, err := asr.ReadWAV(audio)
+	if err != nil {
+		return SpeechResult{}, err
+	}
+	if channels != 1 || rate != asr.SampleRate {
+		return SpeechResult{}, fmt.Errorf("voxtcore: expected %d Hz mono PCM WAV, got %d Hz %d channels", asr.SampleRate, rate, channels)
 	}
 	c, err := openai.New(asr.Config{Endpoint: req.Endpoint, Model: req.Model, Key: req.Key, HTTPClient: client})
 	if err != nil {
@@ -114,12 +122,8 @@ func Transcribe(ctx context.Context, req SpeechRequest, client *http.Client) (Sp
 	for _, t := range req.Terms {
 		hints = append(hints, t.Term)
 	}
-	fileReq := asr.FileRequest{Audio: audio, Format: "wav", Lang: req.Language, Hints: hints, Prompt: req.Prompt}
-	if pcm, rate, channels, wavErr := asr.ReadWAV(audio); wavErr == nil && channels == 1 && rate > 0 {
-		fileReq.Audio, fileReq.Format, fileReq.SampleRate = pcm, "pcm", rate
-	}
 	start := time.Now()
-	res, err := c.Transcribe(ctx, fileReq)
+	res, err := asr.Recognize(ctx, c, pcm, req.Language, hints, req.Prompt, asr.Feed{})
 	if err != nil {
 		return SpeechResult{}, err
 	}

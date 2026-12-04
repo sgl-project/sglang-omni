@@ -12,7 +12,6 @@ import (
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/compose"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/dict"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/lang"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/llm"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/snippet"
 )
@@ -152,18 +151,6 @@ func expandSnippets(text, result string, list []snippet.Snippet) string {
 	return snippet.Restore(result, said, said)
 }
 
-// translateInto flips target to main when text is already written in target's
-// script (internal/session's TranslateInto).
-func translateInto(target, main, text string) string {
-	if main == "" || !compose.Written(text, target) || compose.Written(text, main) {
-		return target
-	}
-	if lang.Canonical(main) == "zh" {
-		return "zh-Hans"
-	}
-	return main
-}
-
 // translate asks once and, when the answer looks untranslated, once
 // more, strictly (internal/session's write).
 func translate(ctx context.Context, backend chatter, req ProcessRequest) (ProcessResult, error) {
@@ -180,7 +167,7 @@ func translate(ctx context.Context, backend chatter, req ProcessRequest) (Proces
 		}
 		in.Cleanup = req.Feature.Cleanup
 	}
-	in.Task, in.TargetLanguage, in.BackLanguage = compose.Translate, translateInto(req.TargetLanguage, req.MainLanguage, in.Text), req.MainLanguage
+	in.Task, in.TargetLanguage, in.BackLanguage = compose.Translate, compose.TranslateInto(req.TargetLanguage, req.MainLanguage, in.Text), req.MainLanguage
 	answer, res, err := ask(ctx, backend, in)
 	if err != nil {
 		return res, err

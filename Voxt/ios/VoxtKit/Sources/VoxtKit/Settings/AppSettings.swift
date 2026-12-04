@@ -7,6 +7,11 @@ public enum Feature: String, Codable, CaseIterable, Identifiable, Sendable {
     case transcribe, translate, rewrite
 
     public var id: String { rawValue }
+
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = Feature(rawValue: raw) ?? .transcribe
+    }
 }
 
 /// Where speech is recognised.
@@ -15,6 +20,11 @@ public enum SpeechEngineKind: String, Codable, Sendable {
     case onDevice
     /// An OpenAI-compatible speech service (/v1/audio/transcriptions).
     case remote
+
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = SpeechEngineKind(rawValue: raw) ?? .onDevice
+    }
 }
 
 /// The iOS app's settings, kept as one JSON document (SettingsStore).

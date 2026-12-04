@@ -166,6 +166,22 @@ func TestTranslateFlipsToMainLanguageWhenAlreadyInTarget(t *testing.T) {
 	}
 }
 
+func TestTranslateFlipsSharedScriptFrenchIntoEnglish(t *testing.T) {
+	f, p := serveChat(t, "Hello, I am late this morning.")
+	res, err := Process(context.Background(), ProcessRequest{
+		Task: "translate", Text: "Bonjour, je suis en retard ce matin.", TargetLanguage: "fr", MainLanguage: "en", Provider: p,
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Text != "Hello, I am late this morning." || res.Retried {
+		t.Fatalf("result = %+v", res)
+	}
+	if sys := f.calls()[0].system(); !strings.Contains(sys, "English") {
+		t.Fatalf("prompt did not flip to English: %q", sys)
+	}
+}
+
 func TestTranslateReturnsCancellationDuringStrictRetry(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	var n int
