@@ -6,7 +6,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Literal, TypedDict
+from typing import Literal, NotRequired, TypedDict
 
 from sglang_omni.scheduling.types import SpecTokensDetailsDict
 
@@ -17,10 +17,32 @@ class TokenUsageDict(TypedDict):
     total_tokens: int | None
 
 
+class OutputTokenDetailsDict(TypedDict):
+    text_tokens: int
+    audio_tokens: int
+
+
 class ResponseUsageDict(TypedDict):
     input_tokens: int | None
     output_tokens: int | None
     total_tokens: int | None
+    output_token_details: NotRequired[OutputTokenDetailsDict]
+
+
+def speech_response_usage(
+    input_tokens: int, text_tokens: int, audio_tokens: int
+) -> ResponseUsageDict:
+    """Usage of one spoken response in the Realtime shape: the context the model read as input, and its text and audio tokens as output."""
+    output_tokens = text_tokens + audio_tokens
+    return {
+        "input_tokens": input_tokens,
+        "output_tokens": output_tokens,
+        "total_tokens": input_tokens + output_tokens,
+        "output_token_details": {
+            "text_tokens": text_tokens,
+            "audio_tokens": audio_tokens,
+        },
+    }
 
 
 class UsageInfoDict(TokenUsageDict, total=False):
