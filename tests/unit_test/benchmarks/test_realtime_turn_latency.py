@@ -45,8 +45,8 @@ class ScriptedClient(RealtimeClient):
             pass
         return event
 
-    def sent_time_of(self, audio_ms: float) -> float:
-        return audio_ms / 1000
+    def sent_time_of(self, end_ms: float) -> float:
+        return end_ms / 1000
 
 
 @dataclass(kw_only=True)
@@ -57,8 +57,6 @@ class Packet:
 
 
 class ListeningServer:
-    """A /v1/realtime server on a clock that only the client's sleeps advance. It acknowledges every packet and answers the third silent packet after speech with a whole turn at once, a reply of REPLY_MS of audio."""
-
     def __init__(self) -> None:
         self.now = 0.0
         self.packets: list[Packet] = []
@@ -347,10 +345,9 @@ def test_turn_fails_when_the_server_never_hears_its_clip(monkeypatch) -> None:
     assert not client.events
 
 
-def test_next_clip_waits_for_the_reply_to_play_out_on_an_unbroken_stream(
-    monkeypatch, tmp_path: Path
-) -> None:
-    """The client sent no audio while it waited for a reply and started the next clip at response.done, so the input timeline fell behind the wall clock and an avatar, which draws on that timeline, showed the next reply's first frame seconds after its audio."""
+def run_against_listening_server(
+    monkeypatch, tmp_path: Path, turns: int
+) -> ListeningServer:
     clip_path = tmp_path / "clip.wav"
     with wave.open(str(clip_path), "wb") as clip:
         clip.setparams((1, 2, INPUT_SAMPLE_RATE, 0, "NONE", "not compressed"))
@@ -365,17 +362,34 @@ def test_next_clip_waits_for_the_reply_to_play_out_on_an_unbroken_stream(
     monkeypatch.setattr("websockets.connect", connect)
     monkeypatch.setattr("asyncio.sleep", server.sleep)
     monkeypatch.setattr("time.perf_counter", lambda: server.now)
-
     asyncio.run(
         run(
             "ws://server",
             [str(clip_path)],
-            turns=2,
+            turns=turns,
             instructions="",
             silence_s=0.5,
             silence_ms=300,
         )
     )
+    return server
+
+
+def test_speech_that_ends_on_a_packet_boundary_is_timed_from_its_last_packet(
+    monkeypatch, tmp_path: Path, capsys
+) -> None:
+    """The server reports where the last speech frame ends; when that end fell on a packet boundary, the row was timed from the next packet, which holds only silence, so every mark came out one packet short."""
+    run_against_listening_server(monkeypatch, tmp_path, turns=1)
+
+    row = json.loads(capsys.readouterr().out)
+    assert row["speech_end_to_stopped_ms"] == ENDPOINT_PACKETS * PACKET_MS
+
+
+def test_next_clip_waits_for_the_reply_to_play_out_on_an_unbroken_stream(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """The client sent no audio while it waited for a reply and started the next clip at response.done, so the input timeline fell behind the wall clock and an avatar, which draws on that timeline, showed the next reply's first frame seconds after its audio."""
+    server = run_against_listening_server(monkeypatch, tmp_path, turns=2)
 
     first_reply_at = server.first_audio_times[0]
     second_clip_at = next(

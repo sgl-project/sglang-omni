@@ -125,10 +125,13 @@ class RealtimeClient:
             self.unsent_pcm = self.unsent_pcm[PACKET_BYTES:]
             await self.send_audio(piece.ljust(PACKET_BYTES, b"\0"))
 
-    def sent_time_of(self, audio_ms: float) -> float:
-        """Wall-clock time when the packet holding audio_ms was sent."""
+    def sent_time_of(self, end_ms: float) -> float:
+        """Wall-clock time when the packet holding the last sample before end_ms was sent."""
+        last_sample_ms = end_ms - 1000 / INPUT_SAMPLE_RATE
         return next(
-            sent for start_ms, sent in reversed(self.sent_at) if start_ms <= audio_ms
+            sent
+            for start_ms, sent in reversed(self.sent_at)
+            if start_ms <= last_sample_ms
         )
 
 
