@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
+import { FrameFeed } from "../../../realtime/frontend/orb/camera.js";
 import { DuplexSession, heardTextEnd, playingTextEnd, registerPluginRenderer } from "./session.js";
 
 const PROGRESS = [
@@ -347,9 +348,9 @@ function cameraSession(inputModalities) {
   return { session, warnings, frames: () => sent.filter((event) => event.type === "sglang.input_image.append"), settle: () => new Promise(setImmediate) };
 }
 
-test("a grant with image input sends one camera frame per unit on the media clock, drops a grab that finished after its unit, and keeps the JPEG out of the trace", async () => {
+test("a grant with image input sends one camera frame per unit on the media clock, drops a grab that finished after its unit or after its feed stopped, and keeps the JPEG out of the trace", async () => {
   const { session, frames, settle } = cameraSession(["audio", "image"]);
-  session.setFrameSource(async () => ({ base64: "/9j/", bytes: 3 }));
+  session.frameFeed = new FrameFeed(async () => ({ base64: "/9j/", bytes: 3 }));
   for (let push = 0; push < 5; push += 1) {
     session.pushInput(new Int16Array(1280));
     await settle();
@@ -358,16 +359,24 @@ test("a grant with image input sends one camera frame per unit on the media cloc
   assert.equal(session.trace.find((row) => row.event.type === "sglang.input_image.append").event.image, "<3 bytes>");
 
   let finishGrab;
-  session.setFrameSource(() => new Promise((resolve) => { finishGrab = resolve; }));
+  session.frameFeed = new FrameFeed(() => new Promise((resolve) => { finishGrab = resolve; }));
   session.pushInput(new Int16Array(3200));
   await Promise.resolve();
   session.pushInput(new Int16Array(3200));
   finishGrab({ base64: "/9j/", bytes: 3 });
   await settle();
   assert.equal(frames().length, 3);
+  const stopped = new FrameFeed(() => new Promise((resolve) => { finishGrab = resolve; }));
+  session.frameFeed = stopped;
+  session.pushInput(new Int16Array(1280));
+  await Promise.resolve();
+  stopped.stop();
+  finishGrab({ base64: "/9j/", bytes: 3 });
+  await settle();
+  assert.equal(frames().length, 3);
 
   const blind = cameraSession(["audio"]);
-  blind.session.setFrameSource(async () => ({ base64: "/9j/", bytes: 3 }));
+  blind.session.frameFeed = new FrameFeed(async () => ({ base64: "/9j/", bytes: 3 }));
   blind.session.pushInput(new Int16Array(3200));
   await blind.settle();
   assert.equal(blind.session.image, null);
@@ -376,7 +385,7 @@ test("a grant with image input sends one camera frame per unit on the media cloc
 
 test("a rejected camera frame raises no warning, while another error still does", async () => {
   const { session, warnings, frames, settle } = cameraSession(["audio", "image"]);
-  session.setFrameSource(async () => ({ base64: "/9j/", bytes: 3 }));
+  session.frameFeed = new FrameFeed(async () => ({ base64: "/9j/", bytes: 3 }));
   session.pushInput(new Int16Array(1280));
   await settle();
   session.handle({ type: "error", error: { type: "invalid_request_error", code: "invalid_state", message: "frame unit already cut", event_id: frames()[0].event_id } });

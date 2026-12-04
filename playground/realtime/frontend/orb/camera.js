@@ -59,3 +59,101 @@ export class Camera {
     return null;
   }
 }
+
+// One grab per unit of a session's media clock: the first input at or past a unit boundary starts it, and a grab still
+// running at the next boundary makes that unit skip its frame; nothing is queued.
+export class FrameFeed {
+  constructor(grab) {
+    this.grab = grab;
+    this.busy = false;
+    this.generation = 0;
+    this.lastUnit = -1;
+  }
+
+  // Drops any grab in flight.
+  stop() {
+    this.generation += 1;
+    this.busy = false;
+  }
+
+  // onFrame(frame, tMs, unit) gets a null frame when the camera had none.
+  tick(clockMs, unitMs, onFrame, onError) {
+    const unit = Math.floor(clockMs / unitMs);
+    if (this.busy || unit <= this.lastUnit) return;
+    this.lastUnit = unit;
+    this.busy = true;
+    const generation = this.generation;
+    const tMs = Math.round(clockMs);
+    Promise.resolve()
+      .then(() => this.grab())
+      .then((frame) => {
+        if (generation !== this.generation) return;
+        this.busy = false;
+        onFrame(frame, tMs, unit);
+      })
+      .catch((error) => {
+        if (generation !== this.generation) return;
+        this.busy = false;
+        onError(error);
+      });
+  }
+}
+
+// The dock's camera button and self view; while the camera is on, it feeds one session's frames.
+export class CameraControl {
+  constructor(camera, ui) {
+    this.camera = camera;
+    this.ui = ui;
+    this.starting = false;
+    this.feed = null;
+  }
+
+  get active() {
+    return this.camera.active;
+  }
+
+  render(offered) {
+    const { cameraBtn, cameraOn, cameraOff, selfView } = this.ui;
+    const label = this.active ? "Turn camera off" : "Turn camera on";
+    cameraBtn.hidden = !offered;
+    cameraBtn.disabled = this.starting;
+    cameraBtn.setAttribute("aria-pressed", String(this.active));
+    cameraBtn.setAttribute("aria-label", label);
+    cameraBtn.title = label;
+    // note (wenyao): hidden is an HTML property that SVG elements do not reflect, so the icons toggle the attribute.
+    cameraOn.toggleAttribute("hidden", !this.active);
+    cameraOff.toggleAttribute("hidden", this.active);
+    selfView.hidden = !this.active;
+  }
+
+  // True once the camera feeds session; false if it was on or starting, or isCurrent() turned false while it started.
+  async start(session, isCurrent) {
+    if (this.starting || this.active) return false;
+    this.starting = true;
+    try {
+      await this.camera.start();
+      if (!isCurrent()) {
+        this.camera.stop();
+        return false;
+      }
+      const params = session.image;
+      this.feed = new FrameFeed(() => this.camera.grab(params));
+      session.frameFeed = this.feed;
+      return true;
+    } finally {
+      this.starting = false;
+    }
+  }
+
+  stop(session) {
+    this.dropGrab();
+    this.feed = null;
+    if (session) session.frameFeed = null;
+    this.camera.stop();
+  }
+
+  // Drops any grab in flight; called when the microphone stops.
+  dropGrab() {
+    if (this.feed) this.feed.stop();
+  }
+}

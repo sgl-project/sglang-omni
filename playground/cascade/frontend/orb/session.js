@@ -127,10 +127,7 @@ export class DuplexSession {
     this.replies = new Map();
     this.lastReplyId = null;
     this.image = null;
-    this.frameSource = null;
-    this.frameBusy = false;
-    this.frameGeneration = 0;
-    this.lastFrameUnit = -1;
+    this.frameFeed = null;
     this.framesInFlight = new Set();
   }
 
@@ -289,37 +286,9 @@ export class DuplexSession {
     return sent;
   }
 
-  setFrameSource(source) {
-    this.frameSource = source;
-    this.stopFrames();
-  }
-
-  stopFrames() {
-    this.frameGeneration += 1;
-    this.frameBusy = false;
-  }
-
   maybeCaptureFrame() {
-    if (!this.image || !this.frameSource || this.frameBusy || this.inputPaused || this.state !== "ready") return;
-    const clockMs = this.inputClockMs;
-    const unit = Math.floor(clockMs / this.unitMs);
-    if (unit <= this.lastFrameUnit) return;
-    this.lastFrameUnit = unit;
-    this.frameBusy = true;
-    const generation = this.frameGeneration;
-    const tMs = Math.round(clockMs);
-    Promise.resolve()
-      .then(() => this.frameSource())
-      .then((frame) => {
-        if (generation !== this.frameGeneration) return;
-        this.frameBusy = false;
-        if (frame) this.sendFrame(frame, tMs);
-      })
-      .catch((error) => {
-        if (generation !== this.frameGeneration) return;
-        this.frameBusy = false;
-        this.emit("warning", `camera frame: ${error.message}`);
-      });
+    if (!this.image || !this.frameFeed || this.inputPaused || this.state !== "ready") return;
+    this.frameFeed.tick(this.inputClockMs, this.unitMs, (frame, tMs) => frame && this.sendFrame(frame, tMs), (error) => this.emit("warning", `camera frame: ${error.message}`));
   }
 
   sendFrame(frame, tMs) {

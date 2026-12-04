@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import vm from "node:vm";
 
+import { CameraControl } from "../../../realtime/frontend/orb/camera.js";
 import { ReplyMediaGate } from "./reply_media_gate.js";
 import { DuplexSession, drawsPluginFormat, registerPluginRenderer } from "./session.js";
 import { MotionView, PLAYOUT_DELAY_MS, SMPLH_FLAME_MOTION, smplhFlameMotionRenderer } from "./smplh_flame_motion.js";
@@ -65,6 +66,7 @@ function createApp(sessionOptions, capabilities = null) {
     requestAnimationFrame() {},
     ResizeObserver: class { observe() {} },
     Orb: class {},
+    CameraControl,
     Camera: class {
       constructor() { this.active = false; }
       async start() { this.active = true; }
@@ -157,7 +159,7 @@ test("the page has every element app.js and the shared settings module use, and 
   }
 });
 
-test("the camera button shows only while a call's grant has image input, and the call's end turns the camera off", async () => {
+test("the camera button shows only while a call's grant has image input, and the button or the call's end turns the camera off", async () => {
   const imageFormat = { types: ["image/jpeg", "image/png"], max_bytes: 524288 };
   const grant = (inputModalities) => ({ type: "session.updated", session: { sglang: { granted: { input_audio_format: { rate: 16000 }, output_audio_format: { rate: 24000 }, native_unit_ms: 200, input_modalities: inputModalities, ...(inputModalities.includes("image") ? { input_image_format: imageFormat } : {}) } } } });
   const settle = () => new Promise(setImmediate);
@@ -175,7 +177,11 @@ test("the camera button shows only while a call's grant has image input, and the
   const cameraState = () => [...app.run('[camera.active, ui.selfView.hidden, ui.cameraBtn.hidden, ui.cameraBtn.attributes.get("aria-pressed"), ui.cameraOn.attributes.has("hidden"), ui.cameraOff.attributes.has("hidden")]')];
   await app.run("startCamera()");
   assert.deepEqual(cameraState(), [true, false, false, "true", false, true]);
-  assert.equal(app.run("typeof session.frameSource"), "function");
+  assert.equal(app.run("session.frameFeed !== null"), true);
+  app.run("stopCamera()");
+  assert.deepEqual(cameraState(), [false, true, false, "false", true, false]);
+  assert.equal(app.run("session.frameFeed"), null);
+  await app.run("startCamera()");
   await socket.close();
   assert.deepEqual(cameraState(), [false, true, true, "false", true, false]);
 });

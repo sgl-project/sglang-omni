@@ -1,6 +1,6 @@
 // Voice page for a /v1/realtime session (native full duplex or turn based), proxied by playground/realtime/app.py.
 import { DuplexSession, drawsPluginFormat, registerPluginRenderer } from "./session.js";
-import { Camera } from "./camera.js";
+import { Camera, CameraControl } from "./camera.js";
 import { ReplyMediaGate } from "./reply_media_gate.js";
 import { SMPLH_FLAME_MOTION, MotionView, smplhFlameMotionRenderer } from "./smplh_flame_motion.js";
 import { JPEG_FRAME, VideoFrameView, jpegFrameRenderer } from "./video_frame.js";
@@ -85,8 +85,7 @@ let lastSpokeAt = 0;
 let lastModelLoudAt = -Infinity;
 let lastMicLoudAt = -Infinity;
 let warnTimer = null;
-const camera = new Camera(ui.cameraPreview);
-let startingCamera = false;
+const camera = new CameraControl(new Camera(ui.cameraPreview), ui);
 const orb = new Orb(ui.orbCanvas);
 const capabilitiesUrl = window.DEMO_CAPABILITIES_URL || (window.DEMO_WS_URL || "").replace(/^ws/, "http").replace(/\/v1\/realtime.*$/, "/v1/realtime/capabilities");
 // Note (ruoyu): an empty field is not sent, so a fresh page sends only output_modalities and the profile's prompt and
@@ -142,14 +141,7 @@ function setButtons() {
   // note (wenyao): hidden is an HTML property that SVG elements do not reflect, so the icons toggle the attribute.
   ui.micOn.toggleAttribute("hidden", muted);
   ui.micOff.toggleAttribute("hidden", !muted);
-  ui.cameraBtn.hidden = !(session && session.image && isReady());
-  ui.cameraBtn.disabled = startingCamera;
-  ui.cameraBtn.setAttribute("aria-pressed", String(camera.active));
-  ui.cameraBtn.setAttribute("aria-label", camera.active ? "Turn camera off" : "Turn camera on");
-  ui.cameraBtn.title = camera.active ? "Turn camera off" : "Turn camera on";
-  ui.cameraOn.toggleAttribute("hidden", !camera.active);
-  ui.cameraOff.toggleAttribute("hidden", camera.active);
-  ui.selfView.hidden = !camera.active;
+  camera.render(Boolean(session && session.image && isReady()));
   settings.lock(call);
 }
 
@@ -326,27 +318,19 @@ function renderHeard() {
 }
 
 async function startCamera() {
-  if (startingCamera || camera.active || !session || !session.image) return;
-  startingCamera = true;
+  if (!session || !session.image) return;
   const activeSession = session;
+  const started = camera.start(activeSession, () => session === activeSession && isReady());
   setButtons();
   try {
-    await camera.start();
-    if (session !== activeSession || !isReady()) {
-      camera.stop();
-      return;
-    }
-    const params = activeSession.image;
-    activeSession.setFrameSource(() => camera.grab(params));
+    await started;
   } finally {
-    startingCamera = false;
     setButtons();
   }
 }
 
 function stopCamera() {
-  if (session) session.setFrameSource(null);
-  camera.stop();
+  camera.stop(session);
   setButtons();
 }
 
@@ -588,7 +572,7 @@ async function startMic() {
 
 async function stopInput() {
   micGeneration += 1;
-  if (session) session.stopFrames();
+  camera.dropGrab();
   if (captureStream) captureStream.getTracks().forEach((track) => track.stop());
   captureStream = null;
   captureNode = null;
