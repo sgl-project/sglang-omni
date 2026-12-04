@@ -140,14 +140,14 @@ function setButtons() {
   ui.muteBtn.setAttribute("aria-pressed", String(muted));
   ui.muteBtn.setAttribute("aria-label", muted ? "Unmute microphone" : "Mute microphone");
   ui.muteBtn.title = muted ? "Unmute microphone" : "Mute microphone";
-  ui.micOn.hidden = muted;
-  ui.micOff.hidden = !muted;
+  // note (wenyao): hidden is an HTML property that SVG elements do not reflect, so the icons toggle the attribute.
+  ui.micOn.toggleAttribute("hidden", muted);
+  ui.micOff.toggleAttribute("hidden", !muted);
   ui.cameraBtn.hidden = !(session && session.image && isReady());
   ui.cameraBtn.disabled = startingCamera;
   ui.cameraBtn.setAttribute("aria-pressed", String(camera.active));
   ui.cameraBtn.setAttribute("aria-label", camera.active ? "Turn camera off" : "Turn camera on");
   ui.cameraBtn.title = camera.active ? "Turn camera off" : "Turn camera on";
-  // note (wenyao): hidden is an HTML property that SVG elements do not reflect, so the icons toggle the attribute.
   ui.cameraOn.toggleAttribute("hidden", !camera.active);
   ui.cameraOff.toggleAttribute("hidden", camera.active);
   ui.selfView.hidden = !camera.active;

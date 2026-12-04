@@ -188,6 +188,15 @@ test("the card's copy button copies the blocks alone, not the card's label or th
   assert.equal(app.run("ui.screenCopy.textContent"), "Copied");
 });
 
+test("the mute button shows the slashed microphone only while muted", () => {
+  const app = createApp({ instructions: "", outputModalities: ["audio"], extension: {}, turnDetection: null });
+  const micIcons = () => [...app.run('[ui.micOn.attributes.has("hidden"), ui.micOff.attributes.has("hidden")]')];
+  app.run("ui.muteBtn.listeners.click()");
+  assert.deepEqual(micIcons(), [true, false]);
+  app.run("ui.muteBtn.listeners.click()");
+  assert.deepEqual(micIcons(), [false, true]);
+});
+
 test("the page offers no text-only replies, since its captions and truncate follow audio playback", () => {
   const app = createApp({ instructions: "", outputModalities: ["audio"], extension: {}, turnDetection: null });
   assert.equal(app.panelOptions.length, 1);
