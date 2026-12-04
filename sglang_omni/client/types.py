@@ -53,8 +53,8 @@ class TranscriptHypothesis:
     cum_logprob: float
     score: float
     finish_reason: str
-    token_ids: list[int]
-    token_logprobs: list[float]
+    token_ids: list[int] = field(default_factory=list)
+    token_logprobs: list[float] = field(default_factory=list)
 
 
 DiarizationOperation = Literal["open", "append", "finish", "close", "reset"]

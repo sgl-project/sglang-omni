@@ -173,17 +173,31 @@ def hugging_face_n_best(
 
 
 def sequence_token_logprobs(
-    model: GPT2LMHeadModel, generated_tokens: list[int]
+    model: GPT2LMHeadModel,
+    generated_tokens: list[int],
+    *,
+    repetition_penalty: float = 1.0,
 ) -> list[float]:
     sequence = list(PROMPT) + generated_tokens
     with torch.no_grad():
         logits = model(torch.tensor([sequence[:-1]])).logits[0]
         logprobs = torch.log_softmax(logits.float(), dim=-1)
     first_generated_position = len(PROMPT) - 1
-    return [
-        float(logprobs[first_generated_position + step_index, token_id])
-        for step_index, token_id in enumerate(generated_tokens)
-    ]
+    seen = set(PROMPT)
+    expected: list[float] = []
+    for step_index, token_id in enumerate(generated_tokens):
+        step_logprob = float(logprobs[first_generated_position + step_index, token_id])
+        if repetition_penalty != 1.0 and token_id in seen:
+            step_logprob = (
+                step_logprob * repetition_penalty
+                if step_logprob < 0.0
+                else step_logprob / repetition_penalty
+            )
+        else:
+            pass
+        expected.append(step_logprob)
+        seen.add(token_id)
+    return expected
 
 
 def test_beam_search_matches_hugging_face_generate() -> None:
@@ -285,12 +299,13 @@ def test_repetition_penalty_matches_hugging_face_generate(
     changed = 0
     for seed, beam_width, max_new_tokens in itertools.product(range(6), (2, 4), (5, 9)):
         model = make_model(seed)
-        _, results = run_beam_search(
+        group, results = run_beam_search(
             model,
             beam_width=beam_width,
             max_new_tokens=max_new_tokens,
             repetition_penalty=repetition_penalty,
         )
+        hypotheses = beam_hypotheses(group)
         expected = hugging_face_n_best(
             model,
             beam_width=beam_width,
@@ -304,6 +319,19 @@ def test_repetition_penalty_matches_hugging_face_generate(
         assert [result.beam_score for result in results] == pytest.approx(
             [score for _, score in expected], abs=1e-5
         ), case
+        assert len(hypotheses) == len(results), case
+        for hypothesis in hypotheses:
+            assert hypothesis.token_logprobs == pytest.approx(
+                sequence_token_logprobs(
+                    model,
+                    hypothesis.token_ids,
+                    repetition_penalty=repetition_penalty,
+                ),
+                abs=1e-5,
+            ), case
+            assert sum(hypothesis.token_logprobs) == pytest.approx(
+                hypothesis.cumulative_logprob, abs=1e-5
+            ), case
         _, unpenalized = run_beam_search(
             model, beam_width=beam_width, max_new_tokens=max_new_tokens
         )

@@ -72,8 +72,8 @@ class TranscriptionHypothesis(BaseModel):
     cum_logprob: float
     score: float
     finish_reason: str
-    token_ids: list[int]
-    token_logprobs: list[float]
+    token_ids: list[int] = Field(default_factory=list)
+    token_logprobs: list[float] = Field(default_factory=list)
 
 
 class SglExt(BaseModel):
