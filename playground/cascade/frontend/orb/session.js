@@ -126,14 +126,11 @@ export class DuplexSession {
     // Per response: its text, item, the server's sglang.response.progress points and how much of its audio has played.
     this.replies = new Map();
     this.lastReplyId = null;
-    // Camera frames: one per unit, stamped on the audio media clock; the server gives the newest one since the user began speaking to the utterance's transcript.
-    // image is {format, maxBytes, maxShortSide} once the server grants image input.
     this.image = null;
     this.frameSource = null;
     this.frameBusy = false;
     this.frameGeneration = 0;
     this.lastFrameUnit = -1;
-    // Event ids of the frames the server has neither accepted nor rejected yet.
     this.framesInFlight = new Set();
   }
 
@@ -141,7 +138,6 @@ export class DuplexSession {
     return this.granted.native_unit_ms;
   }
 
-  // Media clock (ms) of the newest input sample: the clock of t_start_ms.
   get inputClockMs() {
     return ((this.sentSamples + this.pending.length) * 1000) / this.inputRate;
   }
@@ -266,7 +262,6 @@ export class DuplexSession {
     this.trace.push({ direction, time_s: this.now() / 1000, event, ...extra });
   }
 
-  // traced(event) replaces what the trace keeps, such as a frame without its JPEG body.
   send(type, payload = {}, traced = null) {
     const event = { type, event_id: `web-${++this.eventSequence}`, ...payload };
     this.record("send", traced ? traced(event) : event);
@@ -294,20 +289,16 @@ export class DuplexSession {
     return sent;
   }
 
-  // source() resolves to {base64, bytes} or null (no frame ready); null turns frames off.
   setFrameSource(source) {
     this.frameSource = source;
     this.stopFrames();
   }
 
-  // Drops any capture in flight; called when the microphone stops.
   stopFrames() {
     this.frameGeneration += 1;
     this.frameBusy = false;
   }
 
-  // One frame per unit: capture on the first input push at or past k x unit on the media clock. A capture still
-  // running when the next boundary passes makes that unit skip its frame; nothing is queued.
   maybeCaptureFrame() {
     if (!this.image || !this.frameSource || this.frameBusy || this.inputPaused || this.state !== "ready") return;
     const clockMs = this.inputClockMs;
@@ -331,8 +322,6 @@ export class DuplexSession {
       });
   }
 
-  // The server binds a frame to unit floor(t_ms / unit) and rejects it once the audio completing that unit has
-  // arrived, so a grab that finished too late is dropped.
   sendFrame(frame, tMs) {
     const unit = Math.floor(tMs / this.unitMs);
     if (this.state !== "ready" || this.inputClockMs >= (unit + 1) * this.unitMs) return;
@@ -568,7 +557,6 @@ export class DuplexSession {
     const extension = event.sglang || {};
     if (!extension.fatal && error.event_id && this.abandoned.has(error.event_id)) return;
     if (!extension.fatal && this.framesInFlight.delete(error.event_id)) {
-      // note (wenyao): a frame that came too late or one too many for its unit is dropped, and the audio goes on; a warning for each would cover the page, as frames come five times a second.
       this.errors.push(error);
       return;
     }
