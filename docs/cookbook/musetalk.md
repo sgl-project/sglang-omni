@@ -12,7 +12,7 @@ MuseTalk is released under the MIT license. The BiSeNet face-parsing weights use
 
 Install SGLang-Omni by following [Installation](../get_started/installation.md).
 
-The bundled profile `qwen3-asr-inkling-2-mini-vivian-tts-tool-musetalk-one-gpu` runs the cascade and every model on one H100 80 GB. GPU memory peaks while the `speech_video` stage starts:
+The bundled profile `qwen3-asr-inkling-2-mini-vivian-tts-tool-musetalk-one-gpu` runs the cascade and every model on one H100 80 GB. GPU memory, sampled once a second, peaks while the `speech_video` stage starts:
 
 | Process | Port | Memory at the peak |
 |---|---|---|
@@ -76,7 +76,7 @@ sgl-omni serve --config examples/streaming_cascade/profiles/qwen3-asr-inkling-2-
 
 The server starts the `asr`, `tts` and `chat` services in that order, reusing a service already answering on its port, then the cascade. Each `--mem-fraction-static` is a share of the GPU memory still free when its service starts, so the memory above holds only for this order, after the alignment worker. If you start the services yourself, start them in the same order.
 
-In two starts, the three services were ready 441 s and 446 s after the server started, against 431 s and 441 s for the two-GPU profile. The `speech_video` stage compiles the MuseTalk UNet and VAE decoder with `torch.compile` and renders four warm-up chunks. With a warm compile cache, the stage was ready about 20 s after it took its GPU and the cascade 67 s after the services. A cache filled on GPU 1 does not serve GPU 0, so the first start of this profile after the two-GPU profile took 81 s for the stage. To run without the alignment worker, append `--session_nodes.aligner.method asr --session_nodes.aligner.alignment_url ""`.
+In two starts, the three services were ready 441 s and 446 s after the server started, against 431 s and 441 s for the two-GPU profile. The `speech_video` stage compiles the MuseTalk UNet and VAE decoder with `torch.compile` and renders four warm-up chunks. With a warm compile cache, in either profile, the stage was ready 19 to 22 s after it took its GPU and the cascade 67 to 71 s after the services. A cache filled on GPU 1 does not serve GPU 0, so the first start of this profile after the two-GPU profile took 81 s for the stage and 130 s for the cascade. To run without the alignment worker, append `--session_nodes.aligner.method asr --session_nodes.aligner.alignment_url ""`.
 
 On 2× H100, start the alignment worker with `--device cuda:1`, then serve `examples/streaming_cascade/profiles/qwen3-asr-inkling-2-mini-vivian-tts-tool-musetalk/launch.yaml` with the same arguments. That profile starts `chat` before `asr` and `tts`.
 
@@ -119,16 +119,16 @@ The `jpeg_frame` port advertises `reply_media_wait_ms = chunk_ms + 80 + render_l
 
 ## Performance
 
-Measured on 2× H100 in one job that started each profile twice on fresh services, alternating the profiles, with one Session of eight turns at a time. The one-GPU profile left GPU 1 idle. Reply times count from the end of the user's speech, over 32 turns per profile, and include the 800 ms of silence the benchmark client set for the server's voice activity detection. Frame times leave out the replies that the stage queued behind the previous reply's frames. The benchmark client causes that queueing, because it sends no audio while it waits for a reply:
+Measured on 2× H100 in one job that started each profile twice on fresh services, in the order two-GPU, one-GPU, one-GPU, two-GPU, with one Session of eight turns at a time. The one-GPU profile left GPU 1 idle. Reply times count from the end of the user's speech, over 32 turns per profile, and include the 800 ms of silence the benchmark client set for the server's voice activity detection. Frame times leave out the replies that the stage queued behind the previous reply's frames. The benchmark client causes that queueing, because it sends no audio while it waits for a reply. Render times cover every chunk the stage rendered:
 
 | Metric | One-GPU profile | Two-GPU profile |
 |---|---|---|
 | First reply audio | p50 1090 ms, p90 1157 ms | p50 1082 ms, p90 1150 ms |
-| First frame after the reply's first audio | p50 99 ms, p90 104 ms, 25 turns | p50 77 ms, p90 102 ms, 26 turns |
-| Render time of a reply's first 200 ms chunk (5 frames) | p50 58 ms, p95 74 ms, max 79 ms | p50 56 ms, p95 66 ms, max 69 ms |
-| Render time of a later 200 ms chunk | p50 45 ms, p95 61 ms, max 87 ms | p50 43 ms, p95 58 ms, max 67 ms |
+| First frame after the reply's first audio | p50 99 ms, p90 104 ms, 25 turns | p50 76.5 ms, p90 102 ms, 26 turns |
+| Render time of a reply's first 200 ms chunk (5 frames) | p50 57.6 ms, p95 73.8 ms, max 78.6 ms, 84 chunks | p50 56.4 ms, p95 65.8 ms, max 69.4 ms, 82 chunks |
+| Render time of a later 200 ms chunk | p50 45.1 ms, p95 60.5 ms, max 87.4 ms, 1384 chunks | p50 43.0 ms, p95 58.4 ms, max 67.3 ms, 1429 chunks |
 
-At p50, first audio differed between the profiles by 8 ms and the first frame's lag by 22 ms, less than the 37 ms and 27 ms between the two runs of the one-GPU profile. On the shared GPU the renders took 1 to 2 ms longer at p50 and up to 20 ms longer at the slowest, and a reply's first chunk stayed under the 80 ms `render_lead_ms`.
+At p50, the profiles differed by 8 ms in first audio and by 22.5 ms in the first frame's lag, less than the 37 ms and 27 ms between the two starts of the one-GPU profile. On the shared GPU the slowest renders were slower. Six of the 84 first chunks took more than 70 ms, against none of the 82 on the two-GPU profile, and the slowest, at 78.6 ms, stayed under the 80 ms `render_lead_ms`.
 
 ## Troubleshooting
 
