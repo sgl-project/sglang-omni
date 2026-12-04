@@ -59,6 +59,25 @@ Use `--drop-quiet-start` to try trimming that audio before forced
 alignment. The synthesizer keeps 50 ms before the first sample above the
 onset threshold.
 
+### TTS priority on a dedicated single-GPU demo
+
+When the chat and TTS servers share one S5000, use the optional speech proxy
+to give pending TTS requests bounded GPU time. The proxy uses the SGLang chat
+server's `in_place` pause mode, which retains the current generation and KV
+cache. It resumes chat between bursts and after the last speech request ends.
+The pause applies to the whole chat server, so use a chat instance dedicated
+to this demo.
+
+```bash
+python examples/streaming_cascade/s5000/tts_priority_proxy.py \
+  --llm-url http://127.0.0.1:8008 \
+  --tts-url http://127.0.0.1:8005 \
+  --port 18005
+```
+
+Set `session_nodes.tts.base_url` in the cascade profile to
+`http://127.0.0.1:18005/v1`. The proxy and both upstreams use loopback addresses.
+
 ### Debug timeline
 
 Launch `sgl-omni serve` with `SGLANG_OMNI_CASCADE_TRACE=1`, then open
