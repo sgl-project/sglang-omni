@@ -311,10 +311,12 @@ final class CaptureRun: @unchecked Sendable {
             device = def
         }
         let bind = uid != nil && bindsChosenInput(device, defaultInput: def)
-        if let hold, hold.claim(UInt32(device)) {
-            if startDirect(device, onDefault: uid == nil, bind: bind) { return }
-            // An engine recording beside the hold's IOProc lost audio mid-recording on AirPods
-            // (digital silence in 11 of 18 recordings): the engine opens the input on its own.
+        if let hold {
+            if hold.claim(UInt32(device)), startDirect(device, onDefault: uid == nil, bind: bind) { return }
+            // No engine is built while the hold runs, on this input or another. On AirPods, one
+            // recording beside the hold's IOProc lost audio mid-recording (11 of 18 recordings),
+            // and one built for the built-in microphone while the AirPods were held, after the
+            // default input changed, never got past its inputNode.
             hold.release()
         }
         let reused = warm?.take(device: device, bound: bind)
@@ -360,8 +362,6 @@ final class CaptureRun: @unchecked Sendable {
             if reused != nil { return try startEngine(uid: uid) }
             throw RPCError(Code.deviceUnavailable, "\(deviceName(device)) did not start (\((error as NSError).code))")
         }
-        // A stop that came while the engine started has parked it and set the hold's time: that stays.
-        lock.withLock { if !ended, self.engine === engine { hold?.recording(on: device) } }
         armWatchdog(generation: gen)
     }
 

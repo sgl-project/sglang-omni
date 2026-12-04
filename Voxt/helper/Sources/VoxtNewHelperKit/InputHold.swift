@@ -80,15 +80,6 @@ public final class InputHold: @unchecked Sendable {
         }
     }
 
-    /// A recording runs on device: its hold stays, with no deadline, and
-    /// another input's ends.
-    public func recording(on device: UInt32) {
-        lock.withLock {
-            clearDeadline()
-            if self.device != device { end() }
-        }
-    }
-
     /// The recording on device stopped and its engine is kept: device is
     /// held for seconds more, then stop closes the recording's own use of
     /// the input. In that order, so that the input does not close in

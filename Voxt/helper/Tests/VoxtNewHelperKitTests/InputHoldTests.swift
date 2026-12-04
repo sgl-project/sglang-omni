@@ -55,7 +55,6 @@ final class InputHoldTests: XCTestCase {
     }
 
     func testAParkedBluetoothInputIsHeldUntilItsDeadline() {
-        hold.recording(on: airpods)
         park(airpods, seconds: 20)
         XCTAssertEqual(hold.held, airpods)
         XCTAssertEqual(timers.set.map(\.seconds), [20])
@@ -75,9 +74,9 @@ final class InputHoldTests: XCTestCase {
         XCTAssertTrue(timers.set.isEmpty)
     }
 
-    func testTheNextRecordingKeepsTheHoldAndItsStopSetsANewDeadline() {
+    func testTheNextRecordingReadDirectlyKeepsTheHoldAndItsStopSetsANewDeadline() {
         park(airpods, seconds: 20)
-        hold.recording(on: airpods)
+        XCTAssertTrue(hold.claim(airpods))
         XCTAssertEqual(timers.cancelled, [0])
         timers.fire(0)
         XCTAssertEqual(hold.held, airpods, "the first deadline is over: the recording runs")
@@ -87,16 +86,17 @@ final class InputHoldTests: XCTestCase {
         XCTAssertNil(hold.held)
     }
 
-    func testARecordingOnAnotherInputEndsTheHold() {
+    func testAnEngineOnAnyInputEndsTheHold() {
         park(airpods, seconds: 20)
-        hold.recording(on: usb)
-        XCTAssertNil(hold.held)
+        XCTAssertFalse(hold.claim(usb))
+        hold.release()
+        XCTAssertNil(hold.held, "no engine is built while the hold runs, on the held input or another")
         XCTAssertEqual(inputs.running, [])
     }
 
     func testARecordingThatDoesNotParkEndsTheHold() {
         park(airpods, seconds: 20)
-        hold.recording(on: airpods)
+        XCTAssertTrue(hold.claim(airpods))
         hold.release()
         XCTAssertNil(hold.held, "the input failed or the job was cancelled: no deadline would end it")
         XCTAssertEqual(inputs.running, [])
@@ -104,7 +104,7 @@ final class InputHoldTests: XCTestCase {
 
     func testAnInputThatIsNoLongerHoldableIsLetGo() {
         park(airpods, seconds: 20)
-        hold.recording(on: airpods)
+        XCTAssertTrue(hold.claim(airpods))
         inputs.holdable = []
         park(airpods, seconds: 20)
         XCTAssertNil(hold.held, "the headset fell back to its call mode")
