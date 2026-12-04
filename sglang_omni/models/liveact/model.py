@@ -254,6 +254,7 @@ class LiveActModel:
                 dim=1,
             )[0]
         self.blocks = 0
+        self.primed = None
 
     def compile(self) -> None:
         self.forward = torch.compile(self.transformer)
@@ -328,18 +329,52 @@ class LiveActModel:
         video = self.decoder.decode(latent, first == 0)
         return video if self.rank == 0 else None
 
+    def prime(self, speech: np.ndarray) -> None:
+        # Note (Junnan Li): block 0 runs once, on silence, and every Session starts from its caches, as the authors' real-time demo does, so a first chunk runs one block.
+        self.generator.manual_seed(self.seed)
+        with torch.autocast("cuda", dtype=torch.bfloat16):
+            self.run_block(0, self.audio_features(np.zeros_like(speech)))
+        tokens = MEMORY_LATENTS * self.frame_tokens
+        self.primed = (
+            {
+                (step, layer, name): tensor[:, :tokens].clone()
+                for step, layers in self.cache.items()
+                for layer, names in layers.items()
+                for name, tensor in names.items()
+            },
+            self.generator.get_state(),
+            [
+                entry.clone() if isinstance(entry, torch.Tensor) else entry
+                for entry in self.decoder.cache
+            ],
+        )
+
+    def restore_primed(self) -> None:
+        kv, generator, decode_cache = self.primed
+        tokens = MEMORY_LATENTS * self.frame_tokens
+        for (step, layer, name), tensor in kv.items():
+            self.cache[step][layer][name][:, :tokens].copy_(tensor)
+        self.generator.set_state(generator)
+        self.decoder.cache = [
+            entry.clone() if isinstance(entry, torch.Tensor) else entry
+            for entry in decode_cache
+        ]
+
     @torch.no_grad()
     def render(self, restart: bool, speech: np.ndarray) -> torch.Tensor | None:
         if restart:
-            self.generator.manual_seed(self.seed)
-            blocks = [0, 1]
+            if self.primed is None:
+                self.prime(speech)
+            else:
+                pass
+            self.restore_primed()
+            self.blocks = 0
         else:
-            blocks = [self.blocks + 1]
+            pass
+        self.blocks += 1
         audio = self.audio_features(speech)
         with torch.autocast("cuda", dtype=torch.bfloat16):
-            for block in blocks:
-                video = self.run_block(block, audio)
-        self.blocks = blocks[-1]
+            video = self.run_block(self.blocks, audio)
         if video is None:
             return None
         else:
