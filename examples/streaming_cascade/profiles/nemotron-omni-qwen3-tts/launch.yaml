@@ -19,6 +19,7 @@ session_nodes:
     input_mode: audio
     inputs:
       - "input:pcm16"
+      - "input:image_frame"
       - "input:session"
       - {source: "llm:text_delta", feedback: true, overflow: drop_oldest, capacity: 1024}
       - {source: "tts:session", feedback: true, overflow: drop_oldest, capacity: 1024}
@@ -27,6 +28,7 @@ session_nodes:
     system_prompt: Listen to the user's recording and answer the spoken question concisely in the user's language. Use plain speech without markdown or emoji.
   llm:
     kind: openai_chat
+    supports_images: true
     inputs:
       - dialog
       - {kind: control, source: dialog, event: interrupt}
