@@ -11,6 +11,8 @@ from sglang_omni.pipeline.types import SessionIdleTimeoutError, SessionOutputBud
 from sglang_omni.profiler.duplex_events import SessionUnitReadyObservation
 from sglang_omni.proto.session import (
     DEFAULT_IDLE_TIMEOUT_S,
+    DEFAULT_LISTENING_EVENT_ENABLED,
+    DEFAULT_LISTENING_EVENT_GRACE_S,
     DEFAULT_SESSION_UPDATE_TIMEOUT_S,
 )
 from sglang_omni.proto.streams import PluginPort
@@ -95,10 +97,14 @@ class RuntimeLimits:
     cleanup_timeout_s: float = 30
     session_update_timeout_s: float = DEFAULT_SESSION_UPDATE_TIMEOUT_S
     idle_timeout_s: float = DEFAULT_IDLE_TIMEOUT_S
+    is_listening_event_enabled: bool = DEFAULT_LISTENING_EVENT_ENABLED
+    listening_event_grace_s: float = DEFAULT_LISTENING_EVENT_GRACE_S
 
     def __post_init__(self) -> None:
         if any(
-            not math.isfinite(limit) or limit <= 0 for limit in asdict(self).values()
+            not math.isfinite(limit) or limit <= 0
+            for limit in asdict(self).values()
+            if not isinstance(limit, bool)
         ):
             raise ValueError("runtime limits must be finite and positive")
         else:
