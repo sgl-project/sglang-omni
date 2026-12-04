@@ -3,8 +3,10 @@ from __future__ import annotations
 import logging
 from typing import Annotated, Literal, NoReturn
 
+import click
 import typer
 import yaml
+from typer.core import TyperCommand
 
 from sglang_omni.config import PipelineConfig
 from sglang_omni.config.manager import ConfigManager
@@ -15,14 +17,27 @@ from sglang_omni.config.patch import (
     SourceKind,
     Specificity,
 )
-from sglang_omni.config.path import ConfigPath, ConfigPathError
-from sglang_omni.config.sources import dump_user_config, patches_from_model_path_flag
+from sglang_omni.config.path import ConfigPathError
+from sglang_omni.config.runtime import apply_engine_writes
+from sglang_omni.config.sources import (
+    dump_user_config,
+    patches_from_dotted_cli,
+    patches_from_model_path_flag,
+)
+from sglang_omni.models.auk.config import AuKPipelineConfig
+from sglang_omni.models.llada2_uni.config import LLaDA2UniOmniPipelineConfig
 from sglang_omni.models.minimax_music3.config import MiniMaxMusic3PipelineConfig
+from sglang_omni.mps.control import SubprocessMpsControlClient
+from sglang_omni.mps.devices import NvmlDeviceInfo
+from sglang_omni.mps.replica_profiles import decide_replica_profile
+from sglang_omni.platforms import current_platform
 from sglang_omni.preprocessing.resource_connector import (
     resolve_allowed_local_media_path,
 )
 from sglang_omni.serve.protocol import DEFAULT_TTS_BATCH_MAX_ITEMS
 from sglang_omni.serve.realtime.types import RuntimeLimits
+from sglang_omni.speculative.draft_registry import DRAFT_REGISTRY
+from sglang_omni.utils.checkpoint import names_hub_repo
 from sglang_omni.utils.gpu_compat import should_disable_custom_all_reduce_for_gpus
 from sglang_omni.utils.logging import configure_dependency_loggers
 from sglang_omni.utils.process import exit_without_teardown
@@ -31,6 +46,20 @@ logger = logging.getLogger(__name__)
 
 
 _QWEN_COLOCATED_CONFIG_CLASS = "Qwen3OmniSpeechColocatedPipelineConfig"
+LOG_FORMAT = "%(asctime)s [%(levelname)s] %(name)s: %(message)s"
+
+
+class ServeCommand(TyperCommand):
+    """Serve command that also takes the model path as its first argument."""
+
+    def parse_args(self, ctx: click.Context, args: list[str]) -> list[str]:
+        # note (Chenyang): sglang serve rewrites a leading positional the same
+        # way, so both CLIs parse one command line identically.
+        if args and not args[0].startswith("-"):
+            args = ["--model-path", *args]
+        else:
+            pass
+        return super().parse_args(ctx, args)
 
 
 def launch_server(*args: object, **kwargs: object) -> NoReturn:
@@ -305,16 +334,69 @@ def apply_tensor_parallel_engine_overrides(
     in the stage's engine block -- from the model default, the file, or a
     dotted flag -- is left exactly as it was set.
     """
-    config_cls = type(pipeline_config)
-    writes = tensor_parallel_engine_writes(pipeline_config)
-    if not writes:
-        return pipeline_config
+    return apply_engine_writes(
+        pipeline_config, tensor_parallel_engine_writes(pipeline_config)
+    )
+
+
+def default_draft_engine_writes(
+    pipeline_config: PipelineConfig,
+) -> dict[str, object]:
+    """The default-on registry drafts the launched model path and TP size get, as dotted-path writes.
+
+    docs/developer_reference/config.md states the rules. The revision is left
+    to EngineArgs.overrides, so a draft path a source sets does not inherit it.
+    """
+    if not current_platform.is_cuda():
+        return {}
     else:
         pass
-    data = pipeline_config.model_dump()
-    for path_text, value in writes.items():
-        ConfigPath.parse(path_text, config_cls).write(data, value)
-    return config_cls(**data)
+    default_drafts = {
+        draft.stage: draft
+        for draft in DRAFT_REGISTRY
+        if draft.is_default_on
+        and names_hub_repo(pipeline_config.model_path, draft.model_path)
+    }
+    writes: dict[str, object] = {}
+    for stage in pipeline_config.stages:
+        draft = default_drafts.get(stage.name)
+        if (
+            draft is not None
+            and stage.engine is not None
+            and stage.tp_size <= draft.max_default_on_tp_size
+            and (
+                draft.max_default_on_running_requests is None
+                or (
+                    stage.engine.max_running_requests is not None
+                    and stage.engine.max_running_requests
+                    <= draft.max_default_on_running_requests
+                )
+            )
+            and not stage.engine.disable_speculative_decoding
+            # note (wilsonzheng0327): a draft verifies whole blocks, so a stage that
+            # turns on mixed-chunk prefill keeps plain decoding instead of failing to start.
+            and not stage.engine.overrides().get("enable_mixed_chunk")
+            and stage.engine.overrides().get("speculative_algorithm", draft.algorithm)
+            == draft.algorithm
+        ):
+            already_set = stage.engine.overrides()
+            for key, value in draft.engine_overrides().items():
+                if key != "speculative_draft_model_revision" and key not in already_set:
+                    writes[f"stages.{stage.name}.engine.{key}"] = value
+                else:
+                    pass
+        else:
+            pass
+    return writes
+
+
+def apply_default_draft_engine_overrides(
+    pipeline_config: PipelineConfig,
+) -> PipelineConfig:
+    """Write the default-on draft settings the resolved configuration implies."""
+    return apply_engine_writes(
+        pipeline_config, default_draft_engine_writes(pipeline_config)
+    )
 
 
 def parse_stage_offload_components(value: str | None) -> frozenset[str]:
@@ -343,7 +425,10 @@ def apply_stage_offload_cli_overrides(
     else:
         pass
 
-    if not isinstance(pipeline_config, MiniMaxMusic3PipelineConfig):
+    if not isinstance(
+        pipeline_config,
+        (MiniMaxMusic3PipelineConfig, AuKPipelineConfig, LLaDA2UniOmniPipelineConfig),
+    ):
         raise typer.BadParameter(
             "--stage-offload-components is not supported by this pipeline"
         )
@@ -360,6 +445,7 @@ def serve(
         typer.Option(
             help=(
                 "The Hugging Face model ID or the path to the model directory. "
+                "May also be given as the first positional argument. "
                 "Required unless --config provides model_path."
             )
         ),
@@ -433,6 +519,17 @@ def serve(
             help="Maximum number of items accepted by /v1/audio/speech/batch.",
         ),
     ] = DEFAULT_TTS_BATCH_MAX_ITEMS,
+    enable_speech_sse_named_events: Annotated[
+        bool,
+        typer.Option(
+            "--enable-speech-sse-named-events",
+            help=(
+                "Enable named SSE events for /v1/audio/speech with "
+                "stream_format=sse. Adds event lines and reports failures as "
+                "speech.audio.error. Omit to preserve data-only frames."
+            ),
+        ),
+    ] = False,
     mem_fraction_static: Annotated[
         float | None,
         typer.Option(
@@ -451,7 +548,7 @@ def serve(
             "--stage-offload-components",
             "--stage_offload_components",
             help=(
-                "Comma-separated components to run request-serially, each "
+                "Comma-separated components to run serially on the GPU, each "
                 "offloading itself from the GPU before the next one runs."
             ),
         ),
@@ -509,10 +606,17 @@ def serve(
     ``--vocoder.factory.max_concurrency 8``, ``--talker_ar.gpu 1``,
     ``--thinker.process thinker``.
     """
-    logging.basicConfig(
-        level=getattr(logging, log_level.upper()),
-        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
-    )
+    root_logger = logging.getLogger()
+    logging.basicConfig(level=log_level.upper(), format=LOG_FORMAT)
+    # note (Chenyang): sglang serve installs a root console handler before this
+    # runs, which makes basicConfig a no-op. Set the level and the console
+    # format directly so both CLIs log alike, and keep plugin handlers intact.
+    root_logger.setLevel(log_level.upper())
+    for root_handler in root_logger.handlers:
+        if type(root_handler) is logging.StreamHandler:
+            root_handler.setFormatter(logging.Formatter(LOG_FORMAT))
+        else:
+            pass
     configure_dependency_loggers()
 
     validate_colocate_cli_request(
@@ -527,7 +631,9 @@ def serve(
     )
     if config:
         try:
-            config_manager = ConfigManager.from_file(config)
+            config_manager = ConfigManager.from_file(
+                config, model_path_override=model_path
+            )
         except (ConfigPathError, ValueError) as exc:
             # A file that does not parse, an unknown path in a stage entry,
             # two entries disagreeing about one path: all of these carry a
@@ -575,10 +681,7 @@ def serve(
         mem_fraction_static=mem_fraction_static,
     )
     if config and model_path is not None:
-        # Given both, the flag is a command line source and outranks the
-        # file's model_path. Merged as a patch rather than assigned onto the
-        # result, so `sgl-omni config resolve/explain` previews exactly what
-        # launches here.
+        # note (kermit): Keep the path flag in the CLI patch set to detect conflicting dotted overrides.
         flag_patches = flag_patches.merge(
             patches_from_model_path_flag(model_path, config_manager.config)
         )
@@ -588,6 +691,9 @@ def serve(
         merged_config = config_manager.merge_config(
             extra_args,
             extra_patches=flag_patches,
+        )
+        cli_patches = patches_from_dotted_cli(extra_args, config_manager.config).merge(
+            flag_patches
         )
     except (ConfigPathError, ValueError) as exc:
         # Unknown path, unwritable path, two sources disagreeing at one
@@ -603,6 +709,18 @@ def serve(
         merged_config,
         stage_offload_components=stage_offload_components,
     )
+    replica_profile = decide_replica_profile(
+        merged_config,
+        user_patches=[*config_manager.source_patches, *cli_patches],
+        device_info=NvmlDeviceInfo(),
+        mps_client=SubprocessMpsControlClient(),
+    )
+    if replica_profile.message is not None:
+        logger.info(replica_profile.message)
+    else:
+        pass
+    merged_config = apply_engine_writes(merged_config, replica_profile.writes)
+    merged_config = apply_default_draft_engine_overrides(merged_config)
     merged_config = apply_tensor_parallel_engine_overrides(merged_config)
 
     if should_print_merged_config(colocate=colocate, log_level=log_level):
@@ -624,5 +742,6 @@ def serve(
         ),
         allowed_media_domains=normalize_allowed_media_domains(allowed_media_domain),
         tts_batch_max_items=validate_tts_batch_max_items(tts_batch_max_items),
+        enable_speech_sse_named_events=enable_speech_sse_named_events,
         skip_server_warmup=skip_server_warmup,
     )

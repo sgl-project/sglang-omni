@@ -7,6 +7,7 @@ from collections.abc import Mapping
 from contextlib import AbstractContextManager, nullcontext
 from typing import TYPE_CHECKING, Protocol
 
+import torch
 from sglang.srt.arg_groups.model_override_base import resolved_view
 from sglang.srt.platforms.device_mixin import DeviceMixin
 
@@ -14,7 +15,6 @@ from sglang_omni.utils.gpu_memory import narrow_visible_devices
 from sglang_omni.utils.misc import normalize_quantization
 
 if TYPE_CHECKING:
-    import torch
     from torch.nn.attention import SDPBackend
 
     from sglang_omni.comm.data_ref import TransportKind
@@ -43,6 +43,64 @@ class JointRopeInplaceKernel(Protocol):
         *,
         is_neox: bool,
     ) -> None: ...
+
+
+# Optional platform overlap-add for one windowed [B, win_length, T] tensor; the
+# window length is frames.shape[1]. The output covers (T - 1) * hop_length +
+# win_length samples. Callers pass the signal and its window envelope separately.
+class OverlapAddImpl(Protocol):
+    def __call__(self, frames: torch.Tensor, *, hop_length: int) -> torch.Tensor: ...
+
+
+class RMSNormKernel(Protocol):
+    def __call__(
+        self,
+        hidden_states: torch.Tensor,
+        weight: torch.Tensor,
+        variance_epsilon: float,
+    ) -> torch.Tensor: ...
+
+
+class RMSNormCall(Protocol):
+    """A norm call with the ``F.rms_norm`` signature.
+
+    Model code calls this shape, so the plain path is ``F.rms_norm`` itself.
+    """
+
+    def __call__(
+        self,
+        hidden_states: torch.Tensor,
+        normalized_shape: tuple[int, ...],
+        weight: torch.Tensor | None,
+        variance_epsilon: float,
+    ) -> torch.Tensor: ...
+
+
+class RMSNormAddKernel(Protocol):
+    """Fused ``residual += hidden_states`` plus RMSNorm.
+
+    Returns the normalized tensor and the updated residual sum, so the caller
+    does not issue a separate add.
+    """
+
+    def __call__(
+        self,
+        hidden_states: torch.Tensor,
+        residual: torch.Tensor,
+        weight: torch.Tensor,
+        variance_epsilon: float,
+    ) -> tuple[torch.Tensor, torch.Tensor]: ...
+
+
+def reference_rmsnorm(
+    hidden_states: torch.Tensor, weight: torch.Tensor, variance_epsilon: float
+) -> torch.Tensor:
+    """RMS normalization in float32, returned in the input dtype."""
+    normalized = hidden_states.float()
+    normalized = normalized * torch.rsqrt(
+        normalized.pow(2).mean(dim=-1, keepdim=True) + variance_epsilon
+    )
+    return (normalized * weight).to(hidden_states.dtype)
 
 
 def build_cuda_compatible_stage_process_env(
@@ -140,6 +198,15 @@ class OmniPlatform(DeviceMixin):
         """
         return None
 
+    def get_rmsnorm(self) -> RMSNormKernel:
+        """The RMS normalization kernel for a bare norm call on this device."""
+        return reference_rmsnorm
+
+    def get_add_rmsnorm(self) -> RMSNormAddKernel | None:
+        """The fused residual-add RMSNorm kernel, or ``None`` when the device has
+        none; callers then add the residual before normalizing."""
+        return None
+
     def get_joint_rope_inplace_kernel(self) -> JointRopeInplaceKernel | None:
         # Note(yzxiao): None means this platform has no implementation. The
         # model decides whether this capability is required or optional.
@@ -228,6 +295,10 @@ class OmniPlatform(DeviceMixin):
 
     def supports_graph_captured_fft(self) -> bool:
         return True
+
+    def get_overlap_add_impl(self) -> "OverlapAddImpl | None":
+        """Optional platform overlap-add; None keeps the built-in fold path."""
+        return None
 
     def supports_graph_captured_host_read(self) -> bool:
         """Whether a capture tolerates a body that reads a tensor on the host."""

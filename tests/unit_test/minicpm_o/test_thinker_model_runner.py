@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""MiniCPM-o thinker runners: offline length penalty and the duplex unit sampler."""
+"""MiniCPM-o thinker runners: offline length penalty, speculative steps and the duplex unit sampler."""
 
 from __future__ import annotations
 
@@ -13,10 +13,15 @@ from unittest.mock import Mock
 import numpy as np
 import pytest
 import torch
+from sglang.srt.environ import envs
+from sglang.srt.model_executor.forward_batch_info import ForwardMode
 
 from sglang_omni.audio.vad import StatelessVAD
 from sglang_omni.model_runner.prefill_inputs import get_omni_prefill_inputs
 from sglang_omni.model_runner.thinker_model_runner import ThinkerModelRunner
+from sglang_omni.models.minicpm_o import bootstrap as bootstrap_module
+from sglang_omni.models.minicpm_o import stages as stages_module
+from sglang_omni.models.minicpm_o.components import sglang_thinker as thinker_module
 from sglang_omni.models.minicpm_o.components.streaming_perception import (
     SAMPLE_RATE,
     UNIT_SAMPLES,
@@ -29,6 +34,8 @@ from sglang_omni.models.minicpm_o.native_config import (
 from sglang_omni.models.minicpm_o.native_thinker_model_runner import (
     MiniCPMOThinkerModelRunner as DuplexThinkerModelRunner,
 )
+from sglang_omni.models.minicpm_o.payload_types import MiniCPMOPipelineState
+from sglang_omni.models.minicpm_o.request_builders import build_sglang_thinker_request
 from sglang_omni.models.minicpm_o.session_adapters import ThinkerAdapter
 from sglang_omni.models.minicpm_o.special_tokens import (
     REQUIRED_SPECIAL_TOKENS,
@@ -49,11 +56,14 @@ from sglang_omni.proto.streams import (
     SESSION_CONTROL,
     TRUNCATE,
 )
+from sglang_omni.scheduling.omni_scheduler import OmniScheduler
 from sglang_omni.scheduling.sglang_backend.ar_session import ARSessionPreparation
 from sglang_omni.scheduling.sglang_backend.request_data import (
     EmbeddingSpan,
     SGLangARRequestData,
+    ThinkerRequest,
 )
+from sglang_omni.speculative.seeded_dspark import SeededDSparkWorker
 
 EOS_TOKEN_IDS = [1, 3]
 VOCAB_SIZE = 128
@@ -213,6 +223,670 @@ def test_missing_length_penalty_leaves_logits_unchanged() -> None:
     bare_runner().process_sampling_logits(logits_output, [scheduler_request({})])
 
     torch.testing.assert_close(logits_output.next_token_logits, original)
+
+
+def verify_request(
+    length_penalty: float, suppress_tokens: list[int] | None
+) -> SimpleNamespace:
+    request = penalized_request(length_penalty)
+    request.data.suppress_tokens = suppress_tokens
+    request.data.req = SimpleNamespace()
+    return request
+
+
+def test_each_verify_row_takes_its_request_length_penalty_and_suppress_set() -> None:
+    rows_per_request = 3
+    suppressed_token_id = 2
+    original = torch.tensor([[0.5, 2.0, -1.0, -4.0]]).repeat(2 * rows_per_request, 1)
+    logits_output = SimpleNamespace(next_token_logits=original.clone())
+
+    bare_runner().apply_speculative_verify_logits(
+        logits_output,
+        [verify_request(2.0, None), verify_request(1.0, [suppressed_token_id])],
+        rows_per_request,
+    )
+
+    penalized = original[0].clone()
+    penalized[EOS_TOKEN_IDS] = torch.tensor([2.0 / 2.0, -4.0 * 2.0])
+    suppressed = original[0].clone()
+    suppressed[suppressed_token_id] = float("-inf")
+    torch.testing.assert_close(
+        logits_output.next_token_logits[:rows_per_request],
+        penalized.expand(rows_per_request, -1),
+    )
+    torch.testing.assert_close(
+        logits_output.next_token_logits[rows_per_request:],
+        suppressed.expand(rows_per_request, -1),
+    )
+
+
+def speculative_runner(
+    hidden_rows: torch.Tensor, prefill_hidden_rows: torch.Tensor | None
+) -> MiniCPMOThinkerModelRunner:
+    runner = bare_runner()
+    runner.hands_hidden_to_talker = True
+    runner.pending_hidden = {}
+    runner.speculative_hidden_queue = {}
+    runner.outer_model = SimpleNamespace(
+        speculative_hidden_rows=hidden_rows, prefill_hidden_rows=prefill_hidden_rows
+    )
+    return runner
+
+
+def committed_rows(runner: MiniCPMOThinkerModelRunner, request_id: str) -> torch.Tensor:
+    return torch.stack(runner.pending_hidden[request_id])
+
+
+def speculative_request(
+    request_id: str,
+    *,
+    speaks: bool = True,
+    inflight_middle_chunks: int = 0,
+) -> SimpleNamespace:
+    return SimpleNamespace(
+        rid=request_id,
+        inflight_middle_chunks=inflight_middle_chunks,
+        omni_data=SimpleNamespace(
+            stage_payload=SimpleNamespace(
+                data={},
+                request=SimpleNamespace(
+                    metadata=None if speaks else {"output_modalities": ["text"]}
+                ),
+            )
+        ),
+    )
+
+
+def test_committed_verify_tokens_take_the_leading_rows_of_their_request_block() -> None:
+    num_draft_tokens = 4
+    block_rows = torch.arange(3 * num_draft_tokens * 2, dtype=torch.float32).reshape(
+        -1, 2
+    )
+    hidden_rows = torch.zeros(16, 2)
+    hidden_rows[: len(block_rows)] = block_rows
+    runner = speculative_runner(hidden_rows, None)
+    batch = SimpleNamespace(reqs=[speculative_request(rid) for rid in "abc"])
+
+    runner.after_speculative_step(
+        batch, is_prefill=False, num_draft_tokens=num_draft_tokens
+    )
+    hidden_rows.zero_()
+    runner.on_speculative_tokens(SimpleNamespace(request_id="c"), [PLAIN_TOKEN_ID])
+    runner.on_speculative_tokens(
+        SimpleNamespace(request_id="b"),
+        [PLAIN_TOKEN_ID, OTHER_TOKEN_ID, THIRD_TOKEN_ID],
+    )
+
+    torch.testing.assert_close(committed_rows(runner, "c"), block_rows[8:9])
+    torch.testing.assert_close(committed_rows(runner, "b"), block_rows[4:7])
+    assert (
+        "a" not in runner.pending_hidden
+    ), "a request with no committed tokens gets no rows"
+
+
+def test_a_compact_verify_hands_each_request_its_packed_rows() -> None:
+    num_draft_tokens = 4
+    # Requests a and b verified 2 and 3 rows, packed back to back and padded to a tier of 8.
+    packed = torch.arange(8 * 2, dtype=torch.float32).reshape(8, 2)
+    hidden_rows = torch.zeros(16, 2)
+    hidden_rows[:8] = packed
+    runner = speculative_runner(hidden_rows, None)
+    layout = SimpleNamespace(
+        extend_start_loc=torch.tensor([0, 2], dtype=torch.int32),
+        verify_lens=torch.tensor([2, 3], dtype=torch.int32),
+    )
+    batch = SimpleNamespace(reqs=[speculative_request(rid) for rid in "ab"])
+
+    runner.after_speculative_step(
+        batch,
+        is_prefill=False,
+        num_draft_tokens=num_draft_tokens,
+        verify_layout=layout,
+    )
+    hidden_rows.zero_()
+    runner.on_speculative_tokens(
+        SimpleNamespace(request_id="b"), [PLAIN_TOKEN_ID, OTHER_TOKEN_ID]
+    )
+    runner.on_speculative_tokens(SimpleNamespace(request_id="a"), [PLAIN_TOKEN_ID])
+
+    torch.testing.assert_close(committed_rows(runner, "b"), packed[2:4])
+    torch.testing.assert_close(committed_rows(runner, "a"), packed[0:1])
+
+
+@pytest.mark.parametrize(
+    ("length_penalty", "suppress_tokens", "takes_logits_hooks"),
+    [(1.0, None, False), (2.0, None, True), (1.0, [2], True)],
+)
+def test_only_a_length_penalty_or_a_suppress_set_takes_the_verify_hooks(
+    length_penalty: float, suppress_tokens: list[int] | None, takes_logits_hooks: bool
+) -> None:
+    request = verify_request(length_penalty, suppress_tokens)
+
+    assert bare_runner().verify_rows_take_logits_hooks([request]) is takes_logits_hooks
+
+
+def test_overlapped_steps_and_retraction_keep_speculative_hidden_fifo_aligned() -> None:
+    """Overlapped speculative steps queue per-request blocks in FIFO order and drop unconsumed blocks on retraction."""
+    assert MiniCPMOThinkerModelRunner.supports_speculative_async_decode is True
+    num_draft_tokens = 3
+    first_step_rows = torch.arange(
+        2 * num_draft_tokens * 2, dtype=torch.float32
+    ).reshape(-1, 2)
+    second_step_rows = first_step_rows + 100.0
+    hidden_rows = torch.zeros(16, 2)
+    runner = speculative_runner(hidden_rows, None)
+    batch = SimpleNamespace(reqs=[speculative_request("a"), speculative_request("b")])
+
+    for step_rows in (first_step_rows, second_step_rows):
+        hidden_rows[: len(step_rows)] = step_rows
+        runner.after_speculative_step(
+            batch, is_prefill=False, num_draft_tokens=num_draft_tokens
+        )
+    hidden_rows.zero_()
+
+    runner.on_speculative_tokens(
+        SimpleNamespace(request_id="a"), [PLAIN_TOKEN_ID, OTHER_TOKEN_ID]
+    )
+    runner.on_speculative_tokens(SimpleNamespace(request_id="b"), [PLAIN_TOKEN_ID])
+    runner.on_request_retracted("b")
+    runner.on_speculative_tokens(SimpleNamespace(request_id="a"), [THIRD_TOKEN_ID])
+    runner.on_speculative_tokens(SimpleNamespace(request_id="b"), [OTHER_TOKEN_ID])
+
+    torch.testing.assert_close(
+        committed_rows(runner, "a"),
+        torch.cat([first_step_rows[0:2], second_step_rows[0:1]], dim=0),
+    )
+    torch.testing.assert_close(committed_rows(runner, "b"), first_step_rows[3:4])
+    assert not runner.speculative_hidden_queue
+
+
+def test_prefill_commits_the_last_prompt_row_of_each_request() -> None:
+    extend_lens = [2, 3]
+    prefill_hidden_rows = torch.arange(16 * 2, dtype=torch.float32).reshape(16, 2)
+    runner = speculative_runner(torch.zeros(16, 2), prefill_hidden_rows)
+    runner.after_speculative_step(
+        SimpleNamespace(
+            reqs=[speculative_request("a", inflight_middle_chunks=1)], extend_lens=[2]
+        ),
+        is_prefill=True,
+        num_draft_tokens=4,
+    )
+    assert not runner.speculative_hidden_queue
+    batch = SimpleNamespace(
+        reqs=[speculative_request(request_id) for request_id in ("a", "b")],
+        extend_lens=extend_lens,
+    )
+
+    runner.after_speculative_step(batch, is_prefill=True, num_draft_tokens=4)
+    runner.on_speculative_tokens(SimpleNamespace(request_id="b"), [PLAIN_TOKEN_ID])
+    runner.on_speculative_tokens(SimpleNamespace(request_id="a"), [OTHER_TOKEN_ID])
+
+    torch.testing.assert_close(committed_rows(runner, "a"), prefill_hidden_rows[1:2])
+    torch.testing.assert_close(committed_rows(runner, "b"), prefill_hidden_rows[4:5])
+
+
+def test_a_text_request_on_a_speech_server_keeps_no_hidden_rows() -> None:
+    runner = speculative_runner(torch.zeros(8, 2), torch.zeros(8, 2))
+    request = speculative_request("text-only", speaks=False)
+
+    runner.after_speculative_step(
+        SimpleNamespace(reqs=[request], extend_lens=[3]),
+        is_prefill=True,
+        num_draft_tokens=4,
+    )
+    runner.after_speculative_step(
+        SimpleNamespace(reqs=[request]), is_prefill=False, num_draft_tokens=4
+    )
+    runner.on_speculative_tokens(
+        SimpleNamespace(request_id=request.rid), [PLAIN_TOKEN_ID]
+    )
+
+    assert not runner.speculative_hidden_queue
+    assert not runner.pending_hidden
+
+
+@pytest.mark.parametrize("chunk_lengths", [(5,), (3, 2)])
+def test_speculative_known_text_keeps_prefill_rows_across_chunks(
+    chunk_lengths: tuple[int, ...],
+) -> None:
+    text_tokens = [PLAIN_TOKEN_ID, OTHER_TOKEN_ID, THIRD_TOKEN_ID]
+    expected_rows = torch.arange(10, dtype=torch.float32).reshape(5, 2)
+    prefill_buffer = torch.empty_like(expected_rows)
+    runner = speculative_runner(torch.empty_like(expected_rows), prefill_buffer)
+    request_data = SimpleNamespace(
+        stage_payload=SimpleNamespace(
+            data={"prompt": {"known_tts_output_ids": text_tokens}},
+            request=SimpleNamespace(metadata=None),
+        ),
+        extra_model_outputs={},
+    )
+    request = SimpleNamespace(rid="known-text", omni_data=request_data)
+    start = 0
+
+    for length in chunk_lengths:
+        prefill_buffer[:length].copy_(expected_rows[start : start + length])
+        runner.after_speculative_step(
+            SimpleNamespace(reqs=[request], extend_lens=[length]),
+            is_prefill=True,
+            num_draft_tokens=4,
+        )
+        prefill_buffer.fill_(-1)
+        start += length
+    runner.on_speculative_tokens(
+        SimpleNamespace(request_id=request.rid), [PLAIN_TOKEN_ID]
+    )
+    runner.on_request_finished(request.rid, request_data)
+
+    torch.testing.assert_close(
+        request_data.extra_model_outputs["hidden_states_seq"], expected_rows[1:4]
+    )
+    assert request.rid not in runner.pending_hidden
+    assert request.rid not in runner.speculative_hidden_queue
+
+
+def admitted_thinker_request(state: MiniCPMOPipelineState) -> ThinkerRequest:
+    """Build a thinker request and attach its data the way the scheduler admits one."""
+    request_data = build_sglang_thinker_request(
+        state, params={"max_new_tokens": 8}, tokenizer=None, vocab_size=VOCAB_SIZE
+    )
+    request = request_data.req
+    request.omni_data = request_data
+    OmniScheduler.normalize_req_token_arrays(request)
+    return request
+
+
+def prefill_input_embeds(
+    runner: MiniCPMOThinkerModelRunner, request: ThinkerRequest, token_ids: list[int]
+) -> torch.Tensor:
+    """The embeddings the runner composes for one extend of the request over token_ids."""
+    forward_batch = SimpleNamespace(
+        input_ids=torch.tensor(token_ids, dtype=torch.long),
+        extend_seq_lens_cpu=[len(token_ids)],
+        extend_prefix_lens_cpu=[0],
+    )
+    composed = runner.inject_multimodal_embeds(
+        forward_batch, SimpleNamespace(reqs=[request])
+    )
+    assert composed is not None, "the extend composed no multimodal rows"
+    return composed[0]
+
+
+def test_a_retracted_request_reprefills_its_prompt_with_its_audio_rows() -> None:
+    """A thinker request retracted after its prompt prefill re-prefilled its audio placeholders as token ids, which stopped the thinker on an out-of-range embedding index."""
+    runner = object.__new__(MiniCPMOThinkerModelRunner)
+    torch.manual_seed(0)
+    runner.embed_tokens = torch.nn.Embedding(VOCAB_SIZE, 4)
+    runner.image_token_id, runner.video_token_id, runner.audio_token_id = 90, 91, 92
+    audio_state = MiniCPMOPipelineState(
+        prompt={"input_ids": torch.tensor([10, 92, 92, 11])},
+        mm_inputs={"audio": {"bounds": torch.tensor([[1, 3]]), "cache_key": "clip-0"}},
+        thinker_inputs={"model_inputs": {"audio_embeds": torch.full((2, 4), 99.0)}},
+    )
+    fresh_request = admitted_thinker_request(audio_state)
+    fresh_prompt_embeds = prefill_input_embeds(
+        runner, fresh_request, list(fresh_request.origin_input_ids)
+    )
+    request = admitted_thinker_request(audio_state)
+
+    request.inflight_middle_chunks = 1
+    prefill_input_embeds(runner, request, list(request.origin_input_ids[:2]))
+    request.reset_for_retract()
+    request.init_next_round_input()
+    assert torch.equal(
+        prefill_input_embeds(runner, request, list(request.full_untruncated_fill_ids)),
+        fresh_prompt_embeds,
+    )
+
+    request.output_ids.extend([PLAIN_TOKEN_ID, OTHER_TOKEN_ID])
+    request.reset_for_retract()
+    request.init_next_round_input()
+    reprefill_embeds = prefill_input_embeds(
+        runner, request, list(request.full_untruncated_fill_ids)
+    )
+    assert torch.equal(
+        reprefill_embeds[: len(request.origin_input_ids)], fresh_prompt_embeds
+    )
+
+
+@pytest.mark.parametrize(
+    ("mode", "error", "message"),
+    [
+        ("compact", AssertionError, "reached model loading"),
+        ("cap-accept", ValueError, "requires static or compact verify"),
+    ],
+)
+def test_thinker_admits_only_static_and_compact_verify_before_model_loading(
+    monkeypatch: pytest.MonkeyPatch, mode: str, error: type[Exception], message: str
+) -> None:
+    server_args = SimpleNamespace(
+        disable_cuda_graph=False, speculative_algorithm="DSPARK"
+    )
+    monkeypatch.setattr(
+        "sglang.srt.arg_groups.model_override_base.resolved_view", lambda value: value
+    )
+    monkeypatch.setattr(
+        "sglang_omni.scheduling.bootstrap.create_sglang_infrastructure",
+        Mock(side_effect=AssertionError("verify reached model loading")),
+    )
+
+    with envs.SGLANG_RAGGED_VERIFY_MODE.override(mode):
+        with pytest.raises(error, match=message):
+            bootstrap_module.create_thinker_scheduler(server_args)
+
+
+@pytest.mark.parametrize(
+    "algorithm,supports_seed,expected_worker,ignores_seed",
+    [
+        ("DSPARK", True, SeededDSparkWorker, False),
+        ("DSPARK", False, SeededDSparkWorker, True),
+        ("DFLASH", False, None, True),
+    ],
+)
+def test_bootstrap_advertises_seed_only_for_supported_dspark_worker(
+    monkeypatch: pytest.MonkeyPatch,
+    algorithm: str,
+    supports_seed: bool,
+    expected_worker: type[SeededDSparkWorker] | None,
+    ignores_seed: bool,
+) -> None:
+    server_args = SimpleNamespace(
+        disable_cuda_graph=True, speculative_algorithm=algorithm
+    )
+    worker = SimpleNamespace(
+        speculative_worker=SimpleNamespace(supports_request_seed=supports_seed)
+    )
+    config = SimpleNamespace(model_path="unused", vocab_size=17)
+    infrastructure = Mock(return_value=(worker, None, None, None, config))
+    tokenizer = SimpleNamespace(convert_tokens_to_ids=lambda token: 1)
+    runner = SimpleNamespace(
+        speculative_ignores_request_seed=True, reset_request=Mock()
+    )
+    scheduler = Mock()
+    monkeypatch.setattr(
+        "sglang.srt.arg_groups.model_override_base.resolved_view", lambda value: value
+    )
+    monkeypatch.setattr(
+        "sglang_omni.scheduling.bootstrap.create_sglang_infrastructure", infrastructure
+    )
+    monkeypatch.setattr(
+        "sglang.srt.utils.hf_transformers_utils.get_tokenizer",
+        Mock(return_value=tokenizer),
+    )
+    monkeypatch.setattr(
+        "sglang_omni.models.minicpm_o.thinker_model_runner.MiniCPMOThinkerModelRunner",
+        Mock(return_value=runner),
+    )
+    monkeypatch.setattr(
+        "sglang_omni.models.minicpm_o.request_builders.make_thinker_scheduler_adapters",
+        Mock(return_value=(None, None)),
+    )
+    monkeypatch.setattr(
+        "sglang_omni.scheduling.omni_scheduler.OmniScheduler", scheduler
+    )
+
+    with envs.SGLANG_RAGGED_VERIFY_MODE.override("static"):
+        assert (
+            bootstrap_module.create_thinker_scheduler(server_args)
+            is scheduler.return_value
+        )
+    assert (
+        infrastructure.call_args.kwargs.get("speculative_worker_class")
+        is expected_worker
+    )
+    assert (
+        scheduler.call_args.kwargs["model_runner"].speculative_ignores_request_seed
+        is ignores_seed
+    )
+
+
+@pytest.mark.parametrize(
+    ("algorithm", "is_cuda", "penalty_owner"),
+    [
+        ("DSPARK", True, "verify_logits"),
+        ("DFLASH", True, "verify_logits"),
+        ("EAGLE3", True, None),
+        ("DSPARK", False, None),
+        (None, True, None),
+    ],
+)
+def test_linear_drafts_apply_repetition_penalty_in_verify_on_cuda(
+    monkeypatch: pytest.MonkeyPatch,
+    algorithm: str | None,
+    is_cuda: bool,
+    penalty_owner: str | None,
+) -> None:
+    server_args = SimpleNamespace(
+        disable_cuda_graph=True,
+        speculative_algorithm=algorithm,
+        speculative_eagle_topk=1,
+    )
+    model_config = SimpleNamespace(model_path="model", vocab_size=8)
+    monkeypatch.setattr(
+        "sglang.srt.arg_groups.model_override_base.resolved_view", lambda value: value
+    )
+    monkeypatch.setattr(
+        "sglang_omni.scheduling.bootstrap.create_sglang_infrastructure",
+        Mock(return_value=(Mock(), None, None, None, model_config)),
+    )
+    monkeypatch.setattr(
+        "sglang.srt.utils.hf_transformers_utils.get_tokenizer",
+        Mock(return_value=Mock(convert_tokens_to_ids=Mock(return_value=1))),
+    )
+    monkeypatch.setattr(
+        "sglang_omni.models.minicpm_o.thinker_model_runner.MiniCPMOThinkerModelRunner",
+        lambda *args: SimpleNamespace(
+            speculative_repetition_penalty_owner=None, reset_request=None
+        ),
+    )
+    monkeypatch.setattr(
+        "sglang_omni.models.minicpm_o.request_builders.make_thinker_scheduler_adapters",
+        Mock(return_value=(None, None)),
+    )
+    monkeypatch.setattr(
+        "sglang_omni.scheduling.omni_scheduler.OmniScheduler",
+        lambda **kwargs: kwargs["model_runner"],
+    )
+    monkeypatch.setattr(
+        bootstrap_module, "current_platform", SimpleNamespace(is_cuda=lambda: is_cuda)
+    )
+
+    with envs.SGLANG_RAGGED_VERIFY_MODE.override("static"):
+        model_runner = bootstrap_module.create_thinker_scheduler(server_args)
+    assert model_runner.speculative_repetition_penalty_owner == penalty_owner
+
+
+@pytest.mark.parametrize(
+    ("capture_speech", "prefill_rows"), [(False, 8192), (True, 8192), (True, 8193)]
+)
+def test_speech_capture_copies_the_prefill_ceiling_and_text_capture_stays_empty(
+    monkeypatch: pytest.MonkeyPatch, capture_speech: bool, prefill_rows: int
+) -> None:
+    model = thinker_module.MiniCPMOThinkerForCausalLM.__new__(
+        thinker_module.MiniCPMOThinkerForCausalLM
+    )
+    torch.nn.Module.__init__(model)
+    model.config = SimpleNamespace(hidden_size=2)
+    model.language_model = SimpleNamespace(
+        lm_head=torch.nn.Linear(2, 2, bias=False), model=torch.nn.Identity()
+    )
+    model.capture_hidden_for_talker = capture_speech
+    model.prefill_hidden_rows = None
+    model.speculative_hidden_rows = None
+    monkeypatch.setattr(
+        thinker_module, "max_prefill_buffer_tokens", lambda: prefill_rows
+    )
+    hidden = torch.arange(prefill_rows * 2, dtype=torch.float32).reshape(-1, 2)
+
+    model.keep_hidden_rows_for_talker()
+    buffer = model.speculative_hidden_rows
+    model.keep_hidden_rows_for_talker()
+    assert model.speculative_hidden_rows is buffer, "buffers and hook are set once"
+    if capture_speech:
+        model.keep_speculative_hidden_rows(
+            model.language_model.model,
+            (),
+            {"forward_batch": SimpleNamespace(forward_mode=ForwardMode.EXTEND)},
+            hidden,
+        )
+        torch.testing.assert_close(model.prefill_hidden_rows[:prefill_rows], hidden)
+    else:
+        assert model.prefill_hidden_rows is None
+        assert model.speculative_hidden_rows is None
+
+
+@pytest.mark.parametrize(
+    ("speculative_overrides", "message"),
+    [
+        ({"speculative_draft_model_path": "draft"}, "needs a speculative_algorithm"),
+        ({"speculative_algorithm": "DSPARK"}, "needs speculative_draft_model_path"),
+        (
+            {"speculative_algorithm": "NGRAM", "speculative_draft_model_path": "draft"},
+            "supports EAGLE3, DFLASH and DSPARK",
+        ),
+        (
+            {
+                "speculative_algorithm": "DSPARK",
+                "speculative_draft_model_path": "draft",
+                "enable_mixed_chunk": True,
+            },
+            "needs enable_mixed_chunk off",
+        ),
+    ],
+)
+def test_the_thinker_stage_checks_the_algorithm_draft_and_mixed_chunk_together(
+    speculative_overrides: dict[str, object], message: str
+) -> None:
+    with pytest.raises(ValueError, match=message):
+        stages_module.create_sglang_thinker_executor_from_config(
+            "dummy", server_args_overrides=speculative_overrides
+        )
+
+
+class ServerArgsBuilt(Exception):
+    pass
+
+
+@pytest.mark.parametrize(
+    ("max_seq_len", "engine_overrides", "context_length", "max_total_tokens"),
+    [
+        # The context grows by the draft's 16-token reserve.
+        (2048, {}, 2064, None),
+        # A pool capped at the context grows by the reserve too.
+        (2048, {"max_total_tokens": 2048}, 2064, 2064),
+        # At the draft's positional limit the context stops there and the stage still starts.
+        (4096, {}, 4096, None),
+        (4097, {}, None, None),
+    ],
+    ids=["context", "kv-pool-cap", "at-draft-limit", "past-draft-limit"],
+)
+def test_the_thinker_stage_sizes_its_context_and_pool_for_the_draft_reserve(
+    monkeypatch: pytest.MonkeyPatch,
+    max_seq_len: int,
+    engine_overrides: dict[str, int],
+    context_length: int | None,
+    max_total_tokens: int | None,
+) -> None:
+    monkeypatch.setattr(
+        stages_module,
+        "AutoConfig",
+        SimpleNamespace(
+            from_pretrained=lambda *args, **kwargs: SimpleNamespace(
+                max_position_embeddings=4096
+            )
+        ),
+    )
+    monkeypatch.setattr(
+        stages_module, "speculative_reserve_tokens", lambda server_args: 16
+    )
+    built: list[dict[str, Any]] = []
+
+    def record_server_args(model_path: str, **kwargs: Any) -> dict[str, Any]:
+        built.append(kwargs)
+        return kwargs
+
+    def stop_after_build(**kwargs: Any) -> None:
+        raise ServerArgsBuilt
+
+    monkeypatch.setattr(stages_module, "build_sglang_server_args", record_server_args)
+    monkeypatch.setattr(
+        stages_module, "validate_generation_batch_policy", stop_after_build
+    )
+    server_args_overrides = {
+        "speculative_algorithm": "DSPARK",
+        "speculative_draft_model_path": "draft",
+        **engine_overrides,
+    }
+    expected_error = (
+        pytest.raises(ValueError, match="exceeds the draft's 4096-token context")
+        if context_length is None
+        else pytest.raises(ServerArgsBuilt)
+    )
+    with expected_error:
+        stages_module.create_sglang_thinker_executor_from_config(
+            "dummy",
+            max_seq_len=max_seq_len,
+            server_args_overrides=server_args_overrides,
+        )
+    if context_length is not None:
+        assert built[-1]["context_length"] == context_length
+        assert built[-1].get("max_total_tokens") == max_total_tokens
+    else:
+        pass
+
+
+@pytest.mark.parametrize(
+    ("running_requests", "maximum_draft_tokens", "error", "message"),
+    [
+        (8192, 1, MemoryError, "capture reached"),
+        (8193, 1, ValueError, "capacity is 8192"),
+        (4097, 2, ValueError, "capacity is 8192"),
+    ],
+)
+def test_speech_verify_capacity_is_checked_before_graph_capture(
+    monkeypatch: pytest.MonkeyPatch,
+    running_requests: int,
+    maximum_draft_tokens: int,
+    error: type[Exception],
+    message: str,
+) -> None:
+    server_args = SimpleNamespace(
+        disable_cuda_graph=False,
+        speculative_algorithm="DSPARK",
+        speculative_eagle_topk=1,
+        cuda_graph_config=SimpleNamespace(decode=SimpleNamespace(max_bs=1, bs=[1])),
+    )
+    worker = SimpleNamespace(
+        model_runner=SimpleNamespace(
+            model=SimpleNamespace(capture_hidden_for_talker=False),
+            max_running_requests=running_requests,
+        ),
+        speculative_worker=SimpleNamespace(speculative_num_draft_tokens=1),
+    )
+
+    monkeypatch.setattr(
+        "sglang.srt.arg_groups.model_override_base.resolved_view", lambda value: value
+    )
+    monkeypatch.setattr(
+        "sglang_omni.scheduling.generation_batch_policy.resolved_view",
+        lambda value: value,
+    )
+    monkeypatch.setattr(
+        bootstrap_module,
+        "max_speculative_num_draft_tokens",
+        lambda: maximum_draft_tokens,
+    )
+    monkeypatch.setattr(
+        "sglang_omni.scheduling.bootstrap.create_sglang_infrastructure",
+        Mock(return_value=(worker, None, None, None, None)),
+    )
+    monkeypatch.setattr(
+        "sglang_omni.scheduling.bootstrap.init_sglang_cuda_graphs",
+        Mock(side_effect=MemoryError("capture reached")),
+    )
+
+    with envs.SGLANG_RAGGED_VERIFY_MODE.override("static"):
+        with pytest.raises(error, match=message):
+            bootstrap_module.create_thinker_scheduler(server_args, speech_enabled=True)
 
 
 def duplex_tokenizer() -> Mock:
@@ -1410,3 +2084,18 @@ def test_mixed_decode_tail_prefill_rows_follow_the_batch_span() -> None:
     assert torch.equal(rows[:3], runner.embed_tokens(torch.tensor([5, 6, 9])))
     assert torch.equal(rows[3], span_rows[2])
     assert (tail_request.prefix_len, tail_request.extend_end) == (100, 104)
+
+
+def test_a_speculative_target_forward_leaves_minicpm_o_hidden_states_to_its_draft() -> (
+    None
+):
+    """MiniCPM-o skips the Qwen thinker initializer, yet the target worker calls this hook on every speculative prefill and verify."""
+    runner = speculative_runner(torch.zeros(4, 2), None)
+    hidden_states = torch.arange(8, dtype=torch.float32).reshape(4, 2)
+    result = SimpleNamespace(logits_output=SimpleNamespace(hidden_states=hidden_states))
+    schedule_batch = SimpleNamespace(reqs=[], prefix_lens=[], extend_lens=[])
+
+    for batch in (schedule_batch, None):
+        runner.post_speculative_target_forward(result, SimpleNamespace(), batch, [])
+
+    assert result.logits_output.hidden_states is hidden_states
