@@ -2,6 +2,7 @@
 """Cascade components expanded into CPU stages of the coordinator Session graph."""
 
 from collections.abc import Mapping
+from dataclasses import replace
 from typing import ClassVar
 
 from pydantic import (
@@ -48,6 +49,7 @@ from sglang_omni.proto.session import (
     DataEdge,
     SessionGraph,
     SessionNode,
+    TentativeBargeInSources,
     parse_input,
 )
 from sglang_omni.proto.streams import (
@@ -64,6 +66,7 @@ from sglang_omni.proto.streams import (
     SESSION_INPUT_SAMPLE_RATE_HZ,
     TEXT_DELTA,
     TOOL_CALL,
+    TRANSCRIPT_FORMAT,
     TRUNCATE,
     AudioPort,
     SessionPorts,
@@ -780,7 +783,7 @@ class StreamingCascadePipelineConfig(AudioSessionPipelineConfig):
             )
             else None
         )
-        return SessionGraph(
+        graph = SessionGraph(
             shared_timeline=True,
             nodes=nodes,
             reply_owner=reply_owner,
@@ -791,6 +794,76 @@ class StreamingCascadePipelineConfig(AudioSessionPipelineConfig):
                 (name, port.format) for name, port in self.published_plugin_ports()
             ),
         )
+        return replace(
+            graph,
+            tentative_barge_in_sources=self.tentative_barge_in_sources(graph),
+        )
+
+    def tentative_barge_in_sources(
+        self, graph: SessionGraph
+    ) -> TentativeBargeInSources | None:
+        boundary_sources = [
+            name
+            for name, node in self.session_nodes.items()
+            if node.kind is None
+            and {VAD_STAGE, TURN_DETECTION_STAGE}.intersection(node.stages or ())
+        ]
+        transcript_sources = [
+            name
+            for name, node in self.session_nodes.items()
+            if node.kind == "openai_transcription"
+        ]
+        dialog_nodes = [
+            name for name, node in self.session_nodes.items() if node.kind == "dialog"
+        ]
+        audio_sources = {
+            name
+            for name, formats in graph.publish.items()
+            if AUDIO_FORMATS.intersection(formats)
+        }
+        published_formats = {
+            format for formats in graph.publish.values() for format in formats
+        }
+        supported_published_formats = AUDIO_FORMATS | {
+            SESSION_CONTROL,
+            TEXT_DELTA,
+            TRANSCRIPT_FORMAT,
+        }
+        if (
+            len(boundary_sources) != 1
+            or len(transcript_sources) != 1
+            or len(dialog_nodes) != 1
+            or graph.reply_owner != dialog_nodes[0]
+            or not audio_sources
+            or graph.plugin_streams
+            or not published_formats <= supported_published_formats
+        ):
+            return None
+        else:
+            pass
+        boundary_source = boundary_sources[0]
+        transcript_source = transcript_sources[0]
+        dialog = dialog_nodes[0]
+        if (
+            TRANSCRIPT_FORMAT
+            not in graph.nodes[dialog].edges().get(transcript_source, frozenset())
+            or not {SESSION_CONTROL, SESSION_CONTROL_INTERNAL}.intersection(
+                graph.nodes[transcript_source].edges().get(boundary_source, frozenset())
+            )
+            or not {SESSION_CONTROL, SESSION_CONTROL_INTERNAL}.intersection(
+                graph.nodes[dialog].edges().get(boundary_source, frozenset())
+            )
+        ):
+            return None
+        else:
+            pass
+        interrupt_targets = {
+            target for target, _ in graph.control_targets(dialog, INTERRUPT)
+        }
+        if not audio_sources <= interrupt_targets:
+            return None
+        else:
+            return TentativeBargeInSources(boundary_source, transcript_source)
 
     def component_graph(self) -> ComponentGraphConfig:
         """Validate component options, formats and publication at configuration time."""

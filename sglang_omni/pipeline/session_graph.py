@@ -21,10 +21,15 @@ from sglang_omni.pipeline.sessions import (
     check_timing,
     output_chunk,
 )
+from sglang_omni.pipeline.tentative_barge_in import (
+    OutputControlDecision,
+    TentativeBargeInPolicy,
+)
 from sglang_omni.pipeline.types import SessionOutputBudgetError
 from sglang_omni.proto import OmniRequest
 from sglang_omni.proto.session import (
     GRAPH_INPUT,
+    TENTATIVE_BARGE_IN_METADATA_KEY,
     ControlEdge,
     OutputChunk,
     SessionGraph,
@@ -37,6 +42,7 @@ from sglang_omni.proto.session import (
 from sglang_omni.proto.streams import (
     AUDIO,
     AUDIO_FORMATS,
+    CONFIGURE,
     CONTROL,
     INTERRUPT,
     MESSAGES,
@@ -46,8 +52,16 @@ from sglang_omni.proto.streams import (
     REPORT_CONTROLS,
     RESUME_OUTPUT,
     SESSION_CONTROL,
+    SPEECH_ID,
     SPEECH_STARTED,
     SPEECH_STOPPED,
+    TENTATIVE_BARGE_IN_DUPLICATE,
+    TENTATIVE_BARGE_IN_GROUP_COMPLETE,
+    TENTATIVE_BARGE_IN_GROUP_ID,
+    TENTATIVE_BARGE_IN_INTERNAL_FIELDS,
+    TENTATIVE_BARGE_IN_ORIGIN_GROUP_ID,
+    TENTATIVE_BARGE_IN_REPLY_TURN,
+    TRANSCRIPT_FORMAT,
     TURN_DONE,
     TURN_EMPTY,
     TURN_INTERRUPTED,
@@ -74,19 +88,122 @@ class SessionGraphRunner(CoordinatorSessions):
         graph: SessionGraphRuntime,
         node_name: str,
         output: OutputChunk,
-    ) -> None:
-        if graph.is_closing or graph.graph.reply_owner != node_name:
-            return
+    ) -> OutputChunk:
+        if graph.is_closing:
+            return output
         else:
             pass
         event = control_type(output)
+        policy = graph.tentative_barge_in_policy
+        sources = graph.graph.tentative_barge_in_sources
+        if policy is not None and sources is not None:
+            payload = output.payload
+            if (
+                node_name == sources.speech_boundary_source
+                and event == SPEECH_STARTED
+                and isinstance(payload, dict)
+            ):
+                speech_id = payload.get(SPEECH_ID)
+                if isinstance(speech_id, int):
+                    active_reply_turn = graph.active_reply_turn
+                    observation = policy.speech_started(
+                        speech_id,
+                        active_reply_turn,
+                        policy.origin_group(active_reply_turn),
+                    )
+                    annotations: dict[str, object] = {}
+                    if observation.group_id is not None:
+                        annotations[TENTATIVE_BARGE_IN_GROUP_ID] = observation.group_id
+                    else:
+                        pass
+                    if observation.is_duplicate:
+                        annotations[TENTATIVE_BARGE_IN_DUPLICATE] = True
+                    else:
+                        pass
+                    output = replace(output, payload={**payload, **annotations})
+                    self.apply_barge_in_decision(graph, observation.output_control)
+                else:
+                    pass
+            elif (
+                node_name == sources.transcript_source
+                and output.format == TRANSCRIPT_FORMAT
+                and isinstance(payload, dict)
+                and payload.get("is_final") is True
+                and isinstance(payload.get(SPEECH_ID), int)
+            ):
+                active_reply_turn = graph.active_reply_turn
+                observation = policy.transcript_final(
+                    int(payload[SPEECH_ID]),
+                    str(payload.get("text", "")),
+                    active_reply_turn,
+                    policy.origin_group(active_reply_turn),
+                )
+                annotations = {}
+                if observation.group_id is not None:
+                    annotations[TENTATIVE_BARGE_IN_GROUP_ID] = observation.group_id
+                else:
+                    pass
+                if observation.group_complete is not None:
+                    annotations[TENTATIVE_BARGE_IN_GROUP_COMPLETE] = (
+                        observation.group_complete
+                    )
+                else:
+                    pass
+                if observation.reply_turn is not None:
+                    annotations[TENTATIVE_BARGE_IN_REPLY_TURN] = observation.reply_turn
+                else:
+                    pass
+                if observation.is_duplicate:
+                    annotations[TENTATIVE_BARGE_IN_DUPLICATE] = True
+                else:
+                    pass
+                output = replace(output, payload={**payload, **annotations})
+                self.apply_barge_in_decision(graph, observation.output_control)
+            else:
+                pass
+        else:
+            pass
+        if graph.graph.reply_owner != node_name:
+            return output
+        else:
+            pass
+        event = control_type(output)
+        if (
+            policy is not None
+            and event == TURN_QUEUED
+            and isinstance(output.payload, dict)
+        ):
+            group_id = output.payload.get(TENTATIVE_BARGE_IN_ORIGIN_GROUP_ID)
+            if isinstance(group_id, int):
+                policy.turn_queued(group_id)
+            else:
+                pass
+        else:
+            pass
         if event in (REPLY_RETIRED, TURN_EMPTY, TURN_INTERRUPTED):
             if graph.active_reply_turn == output.turn:
                 graph.active_reply_turn = None
             else:
                 pass
             self.release_hold(graph, output.turn)
+            if policy is not None and output.turn is not None:
+                policy.reply_finished(output.turn)
+            else:
+                pass
+        elif event == TURN_DONE:
+            if graph.active_reply_turn == output.turn:
+                graph.active_reply_turn = None
+            else:
+                pass
+            if policy is not None and output.turn is not None:
+                policy.reply_finished(output.turn)
+            else:
+                pass
         elif event == INTERRUPT:
+            if policy is not None and output.turn is not None:
+                policy.reply_finished(output.turn)
+            else:
+                pass
             self.apply_output_control(
                 graph.session_identity,
                 output_chunk(output),
@@ -107,10 +224,49 @@ class SessionGraphRunner(CoordinatorSessions):
                     pass
             else:
                 pass
+            if (
+                policy is not None
+                and output.turn is not None
+                and isinstance(output.payload, dict)
+                and (output.format == MESSAGES or event == TURN_STARTED)
+            ):
+                origin_group_id = output.payload.get(TENTATIVE_BARGE_IN_ORIGIN_GROUP_ID)
+                if origin_group_id is None or isinstance(origin_group_id, int):
+                    decisions = policy.reply_opened(output.turn, origin_group_id)
+                    for decision in decisions:
+                        self.apply_barge_in_decision(graph, decision)
+                    else:
+                        pass
+                else:
+                    pass
+            else:
+                pass
         elif event in (YIELD_OUTPUT, RESUME_OUTPUT):
             self.apply_output_control(graph.session_identity, output_chunk(output))
         else:
             pass
+        return output
+
+    def apply_barge_in_decision(
+        self,
+        graph: SessionGraphRuntime,
+        decision: OutputControlDecision | None,
+    ) -> None:
+        if decision is None:
+            return
+        else:
+            self.apply_output_control(
+                graph.session_identity,
+                TimedChunk(
+                    CONTROL,
+                    0,
+                    0,
+                    0,
+                    {"type": decision.command},
+                    format=SESSION_CONTROL,
+                    turn=decision.reply_turn,
+                ),
+            )
 
     def apply_output_control(
         self,
@@ -251,6 +407,10 @@ class SessionGraphRunner(CoordinatorSessions):
             name: pacer.delivered_ms(turn) for name, pacer in graph.pacers.items()
         }
         graph.interrupted_output[turn] = snapshot
+        if graph.tentative_barge_in_policy is not None:
+            graph.tentative_barge_in_policy.reply_finished(turn)
+        else:
+            pass
         for pacer in graph.pacers.values():
             graph.output_bytes -= pacer.purge(turn, presentation_only=True)
         else:
@@ -291,6 +451,15 @@ class SessionGraphRunner(CoordinatorSessions):
         targets = graph.graph.control_targets(GRAPH_INPUT, control_type(event))
         if graph.is_closing:
             raise RuntimeError("session is closing")
+        elif (
+            graph.tentative_barge_in_policy is not None
+            and control_type(event) == CONFIGURE
+            and isinstance(event.payload, dict)
+            and "turn_detection" in event.payload
+        ):
+            raise ValueError(
+                "turn_detection cannot change while tentative barge-in is enabled"
+            )
         elif stages is not None:
             raise ValueError("a graph delivers a control along its control edges")
         elif not targets:
@@ -480,6 +649,7 @@ class SessionGraphRunner(CoordinatorSessions):
         graph: SessionGraph,
         limits: SessionLimits | None,
         session_id: str | None,
+        tentative_barge_in: bool = False,
     ) -> SessionIdentity:
         """Open one node session per node, then route between them."""
         limits = limits or SessionLimits()
@@ -488,7 +658,19 @@ class SessionGraphRunner(CoordinatorSessions):
             raise ValueError("session ID already reserved")
         else:
             pass
-        nodes = await self.open_graph_nodes(request, graph, limits, session_id)
+        recovery_enabled = (
+            tentative_barge_in
+            and graph.tentative_barge_in_sources is not None
+            and request.params.get("turn_detection", True) is not None
+        )
+        node_request = replace(
+            request,
+            metadata={
+                **request.metadata,
+                TENTATIVE_BARGE_IN_METADATA_KEY: recovery_enabled,
+            },
+        )
+        nodes = await self.open_graph_nodes(node_request, graph, limits, session_id)
         runtime = SessionGraphRuntime(
             session_identity=SessionIdentity(session_id, self.next_open_index),
             graph=graph,
@@ -502,6 +684,9 @@ class SessionGraphRunner(CoordinatorSessions):
                 if AUDIO_FORMATS & set(formats)
             },
             client_sequences={name: {} for name in nodes},
+            tentative_barge_in_policy=(
+                TentativeBargeInPolicy() if recovery_enabled else None
+            ),
         )
         self.next_open_index += 1
         self.graphs[session_id] = runtime
@@ -1078,10 +1263,30 @@ class SessionGraphRunner(CoordinatorSessions):
         elif event in (TURN_DONE, TURN_EMPTY, TURN_INTERRUPTED):
             graph.open_turns.discard(output.turn)
             graph.eos_wake.set()
+            if graph.active_reply_turn == output.turn:
+                graph.active_reply_turn = None
+            else:
+                pass
+            if graph.tentative_barge_in_policy is not None and output.turn is not None:
+                graph.tentative_barge_in_policy.reply_finished(output.turn)
+            else:
+                pass
+        else:
+            pass
+        payload = output.payload
+        if isinstance(
+            payload, dict
+        ) and TENTATIVE_BARGE_IN_INTERNAL_FIELDS.intersection(payload):
+            payload = {
+                key: value
+                for key, value in payload.items()
+                if key not in TENTATIVE_BARGE_IN_INTERNAL_FIELDS
+            }
         else:
             pass
         published = replace(
             output,
+            payload=payload,
             session_identity=graph.session_identity,
             seq=graph.next_output if graph.graph.reply_owner is None else output.seq,
             input_seq=max(graph.next_input - 1, 0),
@@ -1313,6 +1518,10 @@ class SessionGraphRunner(CoordinatorSessions):
     async def finish_graph_close(self, graph: SessionGraphRuntime) -> None:
         """Stop input, close the nodes downstream first (`nodes` holds them upstream first), then stop routing."""
         graph.is_closing = True
+        if graph.tentative_barge_in_policy is not None:
+            graph.tentative_barge_in_policy.close()
+        else:
+            pass
         graph.output_wake.set()
         for name, (turn, _) in tuple(graph.pending_terminals.items()):
             self.resolve_terminal_handoff(graph, name, turn, False)
