@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Literal, Protocol
 
@@ -11,7 +12,7 @@ import torch
 from haru.audio import decode_audio, prepare_reference
 from haru.models.loaders import load_tokenizer
 from haru.models.vibevoice_codec import open_stream
-from haru.prompt import build_prompt
+from haru.prompt import Prompt, build_prompt
 from haru.sampling import DryConfig, DryState, StreamDetokenizer, sample_token
 from sglang.srt.managers.schedule_batch import Req, ScheduleBatch
 from sglang.srt.managers.utils import GenerationBatchResult
@@ -51,8 +52,7 @@ class CodecStream(Protocol):
 @dataclass(kw_only=True)
 class HaruSessionState:
     sampling: HaruSampling
-    instructions: str
-    reference_wav: bytes | None
+    prompt: Future[tuple[Prompt, torch.cuda.Event | None]]
     codec: CodecStream
     generator: torch.Generator
     detokenizer: StreamDetokenizer
@@ -291,6 +291,10 @@ class HaruSessionAdapter(ARSessionAdapter):
             for codec_stream in self.codec_streams:
                 codec_stream.decode(codec_stream.encode(silence))
                 codec_stream.reset()
+        # Note (Junnan Li): A conversation's prompt is built on this thread from the moment it opens, so the scheduler thread keeps stepping the open conversations meanwhile.
+        self.prompt_builder = ThreadPoolExecutor(
+            max_workers=1, thread_name_prefix="haru-prompt"
+        )
 
     def open(self, session_identity: SessionIdentity, request: OmniRequest) -> None:
         config = self.model.config
@@ -316,10 +320,38 @@ class HaruSessionAdapter(ARSessionAdapter):
             generator.manual_seed(sampling.seed)
         silent_ids = {config.pad_token_id, config.eop_token_id}
         banned_token_ids = silent_ids | ({config.eos_token_id} - {None})
+        device_module = torch.get_device_module(self.model.device)
+
+        @torch.inference_mode()
+        def prepare_prompt() -> tuple[Prompt, torch.cuda.Event | None]:
+            reference = (
+                torch.from_numpy(
+                    prepare_reference(
+                        decode_audio(reference_wav, config.sample_rate),
+                        sample_rate=config.sample_rate,
+                    )
+                )
+                if reference_wav is not None
+                else None
+            )
+            prompt = build_prompt(
+                config,
+                self.model.codec,
+                self.tokenizer,
+                instructions,
+                reference,
+                sampling.speak_first,
+                generator,
+            )
+            # Note (Junnan Li): This thread only enqueues the work that fills the prompt, and the scheduler's stream waits for this event before it reads the prompt.
+            return (
+                prompt,
+                device_module.current_stream(self.model.device).record_event(),
+            )
+
         self.states[session_identity] = HaruSessionState(
             sampling=sampling,
-            instructions=instructions,
-            reference_wav=reference_wav,
+            prompt=self.prompt_builder.submit(prepare_prompt),
             # Note (Junnan Li): The realtime route admits max_sessions connections and holds a connection's place until this stage has closed its session, so a stream is free for every session that opens.
             codec=self.codec_streams.pop(),
             generator=generator,
@@ -355,26 +387,10 @@ class HaruSessionAdapter(ARSessionAdapter):
                 raise ValueError("Haru needs to prefill before the first caller frame")
             else:
                 pass
-            reference = (
-                torch.from_numpy(
-                    prepare_reference(
-                        decode_audio(state.reference_wav, config.sample_rate),
-                        sample_rate=config.sample_rate,
-                    )
-                )
-                if state.reference_wav is not None
-                else None
-            )
-            prompt = build_prompt(
-                config,
-                model.codec,
-                self.tokenizer,
-                state.instructions,
-                reference,
-                state.sampling.speak_first,
-                state.generator,
-            )
-            state.reference_wav = None
+            prompt, prompt_ready = state.prompt.result()
+            torch.get_device_module(model.device).current_stream(
+                model.device
+            ).wait_event(prompt_ready)
             input_ids = prompt.tokens.tolist()
             input_embeddings = model.embed(
                 prompt.tokens.unsqueeze(0),

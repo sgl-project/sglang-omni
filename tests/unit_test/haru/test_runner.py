@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Test how the Haru runner steps conversations and keeps their state."""
 
+from collections.abc import Iterator
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -11,8 +12,8 @@ from sglang.srt.model_executor.forward_batch_info import ForwardMode
 from sglang_omni.model_runner.base import ModelRunner
 from sglang_omni.models.haru import runner as haru_runner
 from sglang_omni.models.haru.runner import HaruModelRunner, HaruSessionAdapter
-from sglang_omni.proto.request import OmniRequest
-from sglang_omni.proto.session import SessionIdentity
+from sglang_omni.proto.request import OmniRequest, StagePayload
+from sglang_omni.proto.session import SessionIdentity, TimedChunk
 
 MAX_SESSIONS = 2
 
@@ -88,7 +89,8 @@ class FakeCodecStream:
 
 
 @pytest.fixture
-def adapter(monkeypatch: pytest.MonkeyPatch) -> HaruSessionAdapter:
+def adapter(monkeypatch: pytest.MonkeyPatch) -> Iterator[HaruSessionAdapter]:
+    monkeypatch.setattr(haru_runner, "build_prompt", Mock())
     monkeypatch.setattr(haru_runner, "load_tokenizer", lambda model_path: Mock())
     monkeypatch.setattr(
         haru_runner, "open_stream", lambda codec, backend: FakeCodecStream()
@@ -100,13 +102,15 @@ def adapter(monkeypatch: pytest.MonkeyPatch) -> HaruSessionAdapter:
         codec=Mock(),
         device=torch.device("cpu"),
     )
-    return HaruSessionAdapter(
+    session_adapter = HaruSessionAdapter(
         Mock(model=model),
         model_path="Haru-4B",
         context_length=64,
         codec_backend="torch",
         max_sessions=MAX_SESSIONS,
     )
+    yield session_adapter
+    session_adapter.prompt_builder.shutdown()
 
 
 def test_every_conversation_opens_on_a_reset_codec_stream(
@@ -142,4 +146,24 @@ def test_a_codec_stream_returns_once_however_its_conversation_ends(
     adapter.open(closed_twice, OmniRequest(inputs=None, params={}))
     adapter.close(closed_twice)
     adapter.close(closed_twice)
+    assert len(adapter.codec_streams) == MAX_SESSIONS
+
+
+def test_a_prompt_that_fails_to_build_fails_the_first_step_of_its_conversation(
+    adapter: HaruSessionAdapter, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        haru_runner, "build_prompt", Mock(side_effect=RuntimeError("no voice"))
+    )
+    session = SessionIdentity("session")
+    request = OmniRequest(inputs=None, params={})
+    adapter.open(session, request)
+
+    with pytest.raises(RuntimeError, match="no voice"):
+        adapter.build(
+            session,
+            TimedChunk("audio", 0, 0, 0, b"", format="pcm16"),
+            StagePayload(request_id="frame-0", request=request, data=None),
+        )
+    adapter.close(session)
     assert len(adapter.codec_streams) == MAX_SESSIONS

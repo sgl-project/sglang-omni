@@ -7,7 +7,7 @@ import atexit
 import json
 import shutil
 import tempfile
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Literal
 
@@ -62,6 +62,7 @@ class HaruEngineBuilder(TtsEngineBuilder[SGLangARRequestData]):
         self.nccl_port: int | None = nccl_port
         self.source_directory: Path
         self.runner: HaruModelRunner
+        self.session_adapter: HaruSessionAdapter
 
     def resolve_checkpoint(self, model_path: str) -> str:
         self.source_directory = Path(super().resolve_checkpoint(model_path)).resolve()
@@ -187,15 +188,17 @@ class HaruEngineBuilder(TtsEngineBuilder[SGLangARRequestData]):
         return self.runner
 
     def extra_scheduler_kwargs(self) -> dict[str, HaruSessionAdapter]:
-        return {
-            "session_adapter": HaruSessionAdapter(
-                self.runner,
-                model_path=str(self.source_directory),
-                context_length=self.context_length,
-                codec_backend=self.codec_backend,
-                max_sessions=self.max_sessions,
-            )
-        }
+        self.session_adapter = HaruSessionAdapter(
+            self.runner,
+            model_path=str(self.source_directory),
+            context_length=self.context_length,
+            codec_backend=self.codec_backend,
+            max_sessions=self.max_sessions,
+        )
+        return {"session_adapter": self.session_adapter}
+
+    def extra_scheduler_callbacks(self) -> dict[str, Callable[[], None]]:
+        return {"shutdown_callback": self.session_adapter.prompt_builder.shutdown}
 
 
 def create_executor(
