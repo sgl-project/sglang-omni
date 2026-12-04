@@ -3,10 +3,6 @@ name: Omni model CI
 on:
   workflow_call:
     inputs:
-      scoring_checkpoints:
-        description: JSON object of verified scoring checkpoint paths.
-        type: string
-        required: true
       omni_ci_model:
         description: Omni model preset selected by the parent workflow.
         type: string
@@ -110,10 +106,6 @@ jobs:
     name: stage 2 - TTS speed + WER + SIM
     runs-on: [self-hosted, h100]
     timeout-minutes: 25
-    env:
-      SEEDTTS_WAVLM_BASE_PATH: ${{ fromJSON(inputs.scoring_checkpoints || '{}').wavlm_base }}
-      SEEDTTS_WAVLM_FINETUNE_PATH: ${{ fromJSON(inputs.scoring_checkpoints || '{}').wavlm_finetune }}
-      UTMOS_MODEL_PATH: ${{ fromJSON(inputs.scoring_checkpoints || '{}').utmos }}
     container:
       image: hongccc/sglang-omni@sha256:d2fbd80ec42c8a6d9dff4b8a4fdbee35d50c5a1b41aa8dc872925da6e0c82f6a
       options: >-
@@ -125,17 +117,7 @@ jobs:
         -v /data/omni-ci:/data/omni-ci
         -v /data/cache/huggingface:/github/home/.cache/huggingface
         -v /data/cache/huggingface:/root/.cache/huggingface
-        -v /data/cache/omni-scoring-assets:/opt/omni-scoring-assets:ro
     steps:
-      - name: Require prefetched scoring checkpoints
-        id: scoring_assets
-        shell: bash
-        run: |
-          if [[ ! -s "$UTMOS_MODEL_PATH" || ! -s "$SEEDTTS_WAVLM_BASE_PATH" || ! -s "$SEEDTTS_WAVLM_FINETUNE_PATH" ]]; then
-            echo "::error::Scoring checkpoints are missing. Check the scoring cache mount or warm it through Omni CI's warm_scoring_cache dispatch."
-            exit 1
-          fi
-
       - name: Checkout code
         uses: actions/checkout@v4
         with:
@@ -154,6 +136,15 @@ jobs:
         with:
           venv-name: omni
 
+      - name: Prepare speaker similarity assets
+        shell: bash
+        run: |
+          source omni/bin/activate
+          python -m benchmarks.metrics.speaker_similarity_assets --warm-cache
+        env:
+          HF_ENDPOINT: https://huggingface.co
+          SEEDTTS_SIM_CACHE_DIR: /github/home/seedtts-wavlm-sim
+
       - name: Run TTS CI (speed + WER + SIM)
         shell: bash
         run: |
@@ -164,10 +155,11 @@ jobs:
         env:
           HF_ENDPOINT: https://huggingface.co
           SGLANG_SEEDTTS50_DIR: /github/home/seedtts-50
+          SEEDTTS_SIM_CACHE_DIR: /github/home/seedtts-wavlm-sim
           TORCHINDUCTOR_CACHE_DIR: ${{ env.OMNI_CI_HOME }}/.torchinductor
 
       - name: Post-stage cleanup
-        if: always() && steps.scoring_assets.outcome == 'success'
+        if: always()
         uses: ./.github/actions/omni-post-stage
         with:
           stage-label: TTS (speed + WER + SIM)

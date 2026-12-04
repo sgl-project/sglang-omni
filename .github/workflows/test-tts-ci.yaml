@@ -3,10 +3,6 @@ name: TTS CI
 on:
   workflow_call:
     inputs:
-      scoring_checkpoints:
-        description: JSON object of verified scoring checkpoint paths.
-        type: string
-        required: true
       run_serving:
         description: Run the Higgs serving stress job.
         type: boolean
@@ -44,10 +40,6 @@ jobs:
     name: SeedTTS voice cloning
     runs-on: [self-hosted, h100]
     timeout-minutes: 50
-    env:
-      SEEDTTS_WAVLM_BASE_PATH: ${{ fromJSON(inputs.scoring_checkpoints || '{}').wavlm_base }}
-      SEEDTTS_WAVLM_FINETUNE_PATH: ${{ fromJSON(inputs.scoring_checkpoints || '{}').wavlm_finetune }}
-      UTMOS_MODEL_PATH: ${{ fromJSON(inputs.scoring_checkpoints || '{}').utmos }}
     container:
       image: hongccc/sglang-omni@sha256:d2fbd80ec42c8a6d9dff4b8a4fdbee35d50c5a1b41aa8dc872925da6e0c82f6a
       options: >-
@@ -58,7 +50,6 @@ jobs:
         -v /data/omni-ci:/data/omni-ci
         -v /data/cache/huggingface:/github/home/.cache/huggingface
         -v /data/cache/huggingface:/root/.cache/huggingface
-        -v /data/cache/omni-scoring-assets:/opt/omni-scoring-assets:ro
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -79,17 +70,14 @@ jobs:
         with:
           venv-name: omni
 
-      - name: Require prefetched scoring checkpoints
-        id: scoring_assets
+      - name: Prepare speaker similarity assets
         shell: bash
-        env:
-          REQUIRE_WAVLM: ${{ inputs.tts_ci_model != 'qwen3-tts-custom-voice' }}
         run: |
-          if [[ ! -s "$UTMOS_MODEL_PATH" ]] ||
-             [[ "$REQUIRE_WAVLM" == "true" && ( ! -s "$SEEDTTS_WAVLM_BASE_PATH" || ! -s "$SEEDTTS_WAVLM_FINETUNE_PATH" ) ]]; then
-            echo "::error::Scoring checkpoints are missing. Check the scoring cache mount or warm it through Omni CI's warm_scoring_cache dispatch."
-            exit 1
-          fi
+          source omni/bin/activate
+          python -m benchmarks.metrics.speaker_similarity_assets --warm-cache
+        env:
+          HF_ENDPOINT: https://huggingface.co
+          SEEDTTS_SIM_CACHE_DIR: /github/home/seedtts-wavlm-sim
 
       - name: Run TTS non-streaming benchmark stage
         shell: bash
@@ -100,12 +88,13 @@ jobs:
             pytest tests/test_model/test_tts_ci.py -v -s -x --concurrency 16 --tts-stage tts-stage-1-nonstream
         env:
           HF_ENDPOINT: https://huggingface.co
+          SEEDTTS_SIM_CACHE_DIR: /github/home/seedtts-wavlm-sim
           TTS_CI_MODEL: ${{ inputs.tts_ci_model }}
           TTS_STAGE_OUTPUT_ROOT: ${{ env.OMNI_CI_HOME }}/tts-stage-results/nonstream/run-${{ github.run_id }}/attempt-${{ github.run_attempt }}
           TORCHINDUCTOR_CACHE_DIR: ${{ env.OMNI_CI_HOME }}/.torchinductor
 
       - name: Upload non-streaming speed artifact
-        if: always() && !cancelled() && steps.scoring_assets.outcome == 'success'
+        if: always() && !cancelled()
         uses: actions/upload-artifact@v4
         with:
           name: tts-stage-nonstream-speed-results
@@ -115,7 +104,7 @@ jobs:
           overwrite: true
 
       - name: Non-streaming post-stage cleanup
-        if: always() && (steps.scoring_assets.outcome == 'success' || steps.setup.outcome == 'failure')
+        if: always()
         uses: ./.github/actions/omni-post-stage
         with:
           stage-label: TTS non-streaming
@@ -145,7 +134,7 @@ jobs:
           TORCHINDUCTOR_CACHE_DIR: ${{ env.OMNI_CI_HOME }}/.torchinductor
 
       - name: Upload streaming speed artifact
-        if: always() && !cancelled() && steps.setup.outcome == 'success'
+        if: always() && !cancelled()
         uses: actions/upload-artifact@v4
         with:
           name: tts-stage-stream-speed-results
@@ -155,7 +144,7 @@ jobs:
           overwrite: true
 
       - name: Streaming post-stage cleanup
-        if: always() && (steps.setup.outcome == 'success' || steps.setup.outcome == 'failure')
+        if: always()
         uses: ./.github/actions/omni-post-stage
         with:
           stage-label: TTS streaming
@@ -168,7 +157,7 @@ jobs:
             */wer_results.json
 
       - name: Run consistency check
-        if: always() && !cancelled() && steps.scoring_assets.outcome == 'success'
+        if: always() && !cancelled() && steps.setup.outcome == 'success'
         shell: bash
         run: |
           source omni/bin/activate

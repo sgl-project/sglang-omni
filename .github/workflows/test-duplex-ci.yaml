@@ -3,10 +3,6 @@ name: Duplex CI
 on:
   workflow_call:
     inputs:
-      scoring_checkpoints:
-        description: JSON object of verified scoring checkpoint paths.
-        type: string
-        required: true
       run_full_duplex:
         description: Run the native full-duplex strategy (MiniCPM-o 4.5).
         type: boolean
@@ -43,9 +39,6 @@ env:
         && inputs.omni_ci_home
         || format('/data/omni-ci/run-{0}', github.run_id) }}
   PYTORCH_ALLOC_CONF: expandable_segments:True
-  SEEDTTS_WAVLM_BASE_PATH: ${{ fromJSON(inputs.scoring_checkpoints || '{}').wavlm_base }}
-  SEEDTTS_WAVLM_FINETUNE_PATH: ${{ fromJSON(inputs.scoring_checkpoints || '{}').wavlm_finetune }}
-  UTMOS_MODEL_PATH: ${{ fromJSON(inputs.scoring_checkpoints || '{}').utmos }}
 
 # Invoked by omni-ci.yaml. Each job runs a fixed Full-Duplex-Bench v1.0 and v1.5
 # selection on one interaction strategy, judges it with Qwen3.8-27B and gates the
@@ -74,18 +67,7 @@ jobs:
         -v /data/omni-ci:/data/omni-ci
         -v /data/cache/huggingface:/github/home/.cache/huggingface
         -v /data/cache/huggingface:/root/.cache/huggingface
-        -v /data/cache/omni-scoring-assets:/opt/omni-scoring-assets:ro
     steps:
-      - &require_scoring_assets
-        name: Require prefetched scoring checkpoints
-        id: scoring_assets
-        shell: bash
-        run: |
-          if [[ ! -s "$UTMOS_MODEL_PATH" || ! -s "$SEEDTTS_WAVLM_BASE_PATH" || ! -s "$SEEDTTS_WAVLM_FINETUNE_PATH" ]]; then
-            echo "::error::Scoring checkpoints are missing. Check the scoring cache mount or warm it through Omni CI's warm_scoring_cache dispatch."
-            exit 1
-          fi
-
       - name: Checkout code
         uses: actions/checkout@v4
         with:
@@ -118,7 +100,7 @@ jobs:
           TORCHINDUCTOR_CACHE_DIR: ${{ env.OMNI_CI_HOME }}/.torchinductor
 
       - name: Post-stage cleanup
-        if: always() && steps.scoring_assets.outcome == 'success'
+        if: always()
         uses: ./.github/actions/omni-post-stage
         with:
           stage-label: Full-Duplex-Bench full duplex
@@ -149,10 +131,7 @@ jobs:
         -v /data/omni-ci:/data/omni-ci
         -v /data/cache/huggingface:/github/home/.cache/huggingface
         -v /data/cache/huggingface:/root/.cache/huggingface
-        -v /data/cache/omni-scoring-assets:/opt/omni-scoring-assets:ro
     steps:
-      - *require_scoring_assets
-
       - name: Checkout code
         uses: actions/checkout@v4
         with:
@@ -185,7 +164,7 @@ jobs:
           TORCHINDUCTOR_CACHE_DIR: ${{ env.OMNI_CI_HOME }}/.torchinductor
 
       - name: Post-stage cleanup
-        if: always() && steps.scoring_assets.outcome == 'success'
+        if: always()
         uses: ./.github/actions/omni-post-stage
         with:
           stage-label: Full-Duplex-Bench turn based
@@ -216,10 +195,7 @@ jobs:
         -v /data/omni-ci:/data/omni-ci
         -v /data/cache/huggingface:/github/home/.cache/huggingface
         -v /data/cache/huggingface:/root/.cache/huggingface
-        -v /data/cache/omni-scoring-assets:/opt/omni-scoring-assets:ro
     steps:
-      - *require_scoring_assets
-
       - name: Checkout code
         uses: actions/checkout@v4
         with:
@@ -252,7 +228,7 @@ jobs:
           TORCHINDUCTOR_CACHE_DIR: ${{ env.OMNI_CI_HOME }}/.torchinductor
 
       - name: Post-stage cleanup
-        if: always() && steps.scoring_assets.outcome == 'success'
+        if: always()
         uses: ./.github/actions/omni-post-stage
         with:
           stage-label: Full-Duplex-Bench cascaded

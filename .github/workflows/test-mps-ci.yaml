@@ -3,10 +3,6 @@ name: MPS CI
 on:
   workflow_call:
     inputs:
-      scoring_checkpoints:
-        description: JSON object of verified scoring checkpoint paths.
-        type: string
-        required: true
       mps_ci_model:
         description: Model the MPS-DP pool runs, selected by the parent omni-ci preflight.
         type: string
@@ -54,11 +50,7 @@ jobs:
         -v /data/omni-ci:/data/omni-ci
         -v /data/cache/huggingface:/github/home/.cache/huggingface
         -v /data/cache/huggingface:/root/.cache/huggingface
-        -v /data/cache/omni-scoring-assets:/opt/omni-scoring-assets:ro
     env:
-      SEEDTTS_WAVLM_BASE_PATH: ${{ fromJSON(inputs.scoring_checkpoints || '{}').wavlm_base }}
-      SEEDTTS_WAVLM_FINETUNE_PATH: ${{ fromJSON(inputs.scoring_checkpoints || '{}').wavlm_finetune }}
-      UTMOS_MODEL_PATH: ${{ fromJSON(inputs.scoring_checkpoints || '{}').utmos }}
       TTS_MPS_OUTPUT_ROOT: >-
         ${{ inputs.omni_ci_home != ''
             && inputs.omni_ci_home
@@ -70,15 +62,6 @@ jobs:
       TTS_MPS_RUN_ID: run-${{ github.run_id }}-${{ github.run_attempt }}
       TTS_MPS_GPU_ID: "0"
     steps:
-      - name: Require prefetched scoring checkpoints
-        id: scoring_assets
-        shell: bash
-        run: |
-          if [[ ! -s "$UTMOS_MODEL_PATH" || ! -s "$SEEDTTS_WAVLM_BASE_PATH" || ! -s "$SEEDTTS_WAVLM_FINETUNE_PATH" ]]; then
-            echo "::error::Scoring checkpoints are missing. Check the scoring cache mount or warm it through Omni CI's warm_scoring_cache dispatch."
-            exit 1
-          fi
-
       - name: Checkout code
         uses: actions/checkout@v4
         with:
@@ -103,6 +86,15 @@ jobs:
           binary="$(bash .github/scripts/prepare_rust_router.sh build)"
           echo "SGLANG_OMNI_ROUTER_BIN=${binary}" >> "${GITHUB_ENV}"
 
+      - name: Prepare speaker similarity assets
+        shell: bash
+        run: |
+          source omni/bin/activate
+          python -m benchmarks.metrics.speaker_similarity_assets --warm-cache
+        env:
+          HF_ENDPOINT: https://huggingface.co
+          SEEDTTS_SIM_CACHE_DIR: /github/home/seedtts-wavlm-sim
+
       - name: Initialize TTS MPS evidence
         shell: bash
         run: |
@@ -122,13 +114,14 @@ jobs:
           "${OMNI_CI_PYTHON}" -m pytest tests/test_ci/test_tts_mps_dp2.py -v -s -x
         env:
           HF_ENDPOINT: https://huggingface.co
+          SEEDTTS_SIM_CACHE_DIR: /github/home/seedtts-wavlm-sim
           TTS_CI_MODEL: ${{ inputs.mps_ci_model }}
           TTS_MPS_CONFIG: ${{ inputs.mps_ci_config }}
           TTS_MPS_EXACT_SHA: ${{ inputs.exact_sha }}
           TORCHINDUCTOR_CACHE_DIR: ${{ env.OMNI_CI_HOME }}/.torchinductor
 
       - name: Finalize TTS MPS cleanup evidence
-        if: always() && steps.scoring_assets.outcome == 'success'
+        if: always()
         shell: bash
         run: |
           source omni/bin/activate
@@ -142,7 +135,7 @@ jobs:
             --gpu-id "${TTS_MPS_GPU_ID}"
 
       - name: Post-stage cleanup fallback
-        if: always() && steps.scoring_assets.outcome == 'success'
+        if: always()
         uses: ./.github/actions/omni-post-stage
         with:
           stage-label: TTS MPS non-streaming validation
@@ -150,7 +143,7 @@ jobs:
           summary-only: "true"
 
       - name: Upload TTS MPS evidence
-        if: always() && steps.scoring_assets.outcome == 'success'
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: tts-stage-mps-nonstream-evidence-attempt-${{ github.run_attempt }}
@@ -166,7 +159,7 @@ jobs:
           retention-days: 7
 
       - name: Remove TTS MPS run outputs
-        if: always() && steps.scoring_assets.outcome == 'success'
+        if: always()
         shell: bash
         run: |
           # Evidence is uploaded above; leaving the generated audio behind

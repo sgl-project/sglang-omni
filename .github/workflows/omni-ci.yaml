@@ -2,7 +2,6 @@ name: Omni CI
 run-name: >-
   ${{ (github.event_name == 'pull_request' || github.event_name == 'pull_request_target')
       && format('Omni CI (PR #{0} @ {1})', github.event.pull_request.number, github.event.pull_request.head.sha)
-      || (github.event_name == 'workflow_dispatch' && inputs.warm_scoring_cache && 'Warm Omni scoring cache')
       || format('Omni CI ({0})', github.ref_name) }}
 
 # DAG:
@@ -46,18 +45,12 @@ on:
     inputs:
       ci_labels:
         description: "Space-separated CI labels, resolved like PR labels (e.g. 'run-tts-ci run-moss-tts-local-transformer-v1.5')."
-        required: false
+        required: true
         type: string
-      warm_scoring_cache:
-        description: Download and verify public scoring checkpoints in a cache-only run.
-        default: false
-        type: boolean
 
 concurrency:
-  group: >-
-    ${{ github.event_name == 'workflow_dispatch' && inputs.warm_scoring_cache && 'omni-ci-warm-scoring-cache'
-        || format('omni-ci-{0}', github.event.pull_request.number || github.ref) }}
-  cancel-in-progress: ${{ !(github.event_name == 'workflow_dispatch' && inputs.warm_scoring_cache) }}
+  group: omni-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 permissions:
   actions: read
@@ -111,14 +104,11 @@ jobs:
         uses: actions/github-script@v7
         env:
           DISPATCH_CI_LABELS: ${{ github.event.inputs.ci_labels }}
-          WARM_SCORING_CACHE: ${{ inputs.warm_scoring_cache }}
         with:
           github-token: ${{ github.token }}
           script: |
             if (context.eventName === "workflow_dispatch") {
-              const labels = process.env.WARM_SCORING_CACHE === "true"
-                ? ["run-lint-only"]
-                : (process.env.DISPATCH_CI_LABELS || "").split(/\s+/).filter(Boolean);
+              const labels = process.env.DISPATCH_CI_LABELS.split(/\s+/).filter(Boolean);
               core.setOutput("labels", JSON.stringify(labels));
               core.setOutput("draft", "false");
             } else {
@@ -190,12 +180,9 @@ jobs:
     if: >-
       needs.preflight.result == 'success' &&
       needs.preflight.outputs.approved == 'true' &&
-      (needs.preflight.outputs.run_self_hosted == 'true' ||
-       (github.event_name == 'workflow_dispatch' && inputs.warm_scoring_cache))
+      needs.preflight.outputs.run_self_hosted == 'true'
     runs-on: [self-hosted, h100]
-    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && inputs.warm_scoring_cache && 65 || 30 }}
-    outputs:
-      scoring_checkpoints: ${{ steps.scoring_assets.outputs.checkpoint_paths }}
+    timeout-minutes: 30
     container:
       image: hongccc/sglang-omni@sha256:d2fbd80ec42c8a6d9dff4b8a4fdbee35d50c5a1b41aa8dc872925da6e0c82f6a
       # note (0xtoward): omit /data/omni-ci so the HF_TOKEN job never touches PR venvs or caches.
@@ -206,7 +193,6 @@ jobs:
         -v /dev/shm:/dev/shm
         -v /data/cache/huggingface:/github/home/.cache/huggingface
         -v /data/cache/huggingface:/root/.cache/huggingface
-        -v /data/cache/omni-scoring-assets:/opt/omni-scoring-assets:${{ github.event_name == 'workflow_dispatch' && inputs.warm_scoring_cache && 'rw' || 'ro' }}
     steps:
       - name: Clean prefetch script directory
         shell: bash
@@ -225,7 +211,6 @@ jobs:
             .github/scripts/pin_to_ci_cpuset.sh
 
       - name: Ensure CI model weights
-        if: needs.preflight.outputs.run_self_hosted == 'true'
         shell: bash
         env:
           HF_ENDPOINT: https://huggingface.co
@@ -276,43 +261,6 @@ jobs:
           if [[ "${RUN_CASCADED}" == "true" ]]; then
             bash .prefetch-scripts/.github/scripts/ensure_hf_models.sh --python /opt/sglang/bin/python3 Qwen/Qwen3-ForcedAligner-0.6B
           fi
-
-      - name: Warm WavLM and UTMOS cache
-        if: github.event_name == 'workflow_dispatch' && inputs.warm_scoring_cache
-        timeout-minutes: 60
-        shell: bash
-        env:
-          HF_HOME: /opt/omni-scoring-assets
-          HF_XET_CACHE: /opt/omni-scoring-assets/xet
-        run: |
-          bash .prefetch-scripts/.github/scripts/ensure_hf_models.sh \
-            --python /opt/sglang/bin/python3 warm-scoring
-
-      - name: Verify cached scoring checkpoints
-        id: scoring_assets
-        if: >-
-          needs.preflight.outputs.run_tts == 'true' ||
-          needs.preflight.outputs.run_omni == 'true' ||
-          needs.preflight.outputs.run_mps == 'true' ||
-          needs.preflight.outputs.run_full_duplex == 'true' ||
-          needs.preflight.outputs.run_turn_based == 'true' ||
-          needs.preflight.outputs.run_cascaded == 'true'
-        # note (Ratish): scoring jobs report an unavailable cache without failing setup for other stages.
-        continue-on-error: true
-        shell: bash
-        env:
-          HF_HOME: /opt/omni-scoring-assets
-          VERIFY_WAVLM: >-
-            ${{ (needs.preflight.outputs.run_tts == 'true' &&
-                 needs.preflight.outputs.tts_ci_model != 'qwen3-tts-custom-voice') ||
-                needs.preflight.outputs.run_omni == 'true' ||
-                needs.preflight.outputs.run_mps == 'true' ||
-                needs.preflight.outputs.run_full_duplex == 'true' ||
-                needs.preflight.outputs.run_turn_based == 'true' ||
-                needs.preflight.outputs.run_cascaded == 'true' }}
-        run: |
-          bash .prefetch-scripts/.github/scripts/ensure_hf_models.sh \
-            --python /opt/sglang/bin/python3 scoring
 
   setup:
     name: setup - omni venv
@@ -406,14 +354,13 @@ jobs:
 
   tts-ci:
     name: TTS CI
-    needs: [preflight, prefetch-weights, setup, pr-test]
+    needs: [preflight, setup, pr-test]
     if: >-
       always() && !cancelled() &&
       needs.setup.result == 'success' &&
       needs.preflight.outputs.run_tts == 'true'
     uses: ./.github/workflows/test-tts-ci.yaml
     with:
-      scoring_checkpoints: ${{ needs.prefetch-weights.outputs.scoring_checkpoints }}
       run_serving: ${{ needs.preflight.outputs.run_tts_serving == 'true' }}
       tts_ci_model: ${{ needs.preflight.outputs.tts_ci_model }}
       exact_sha: ${{ github.event_name == 'pull_request_target' && (needs.preflight.outputs.head_sha || 'MISSING_HEAD_SHA_UNDER_PULL_REQUEST_TARGET') || github.sha }}
@@ -424,14 +371,13 @@ jobs:
 
   mps-ci:
     name: MPS CI
-    needs: [preflight, prefetch-weights, setup, pr-test]
+    needs: [preflight, setup, pr-test]
     if: >-
       always() && !cancelled() &&
       needs.setup.result == 'success' &&
       needs.preflight.outputs.run_mps == 'true'
     uses: ./.github/workflows/test-mps-ci.yaml
     with:
-      scoring_checkpoints: ${{ needs.prefetch-weights.outputs.scoring_checkpoints }}
       mps_ci_model: ${{ needs.preflight.outputs.mps_ci_model }}
       mps_ci_config: ${{ needs.preflight.outputs.mps_ci_config }}
       exact_sha: ${{ github.event_name == 'pull_request_target' && (needs.preflight.outputs.head_sha || 'MISSING_HEAD_SHA_UNDER_PULL_REQUEST_TARGET') || github.sha }}
@@ -442,14 +388,13 @@ jobs:
 
   qwen3-omni-ci:
     name: Omni model CI (${{ needs.preflight.outputs.omni_ci_model }})
-    needs: [preflight, prefetch-weights, setup, pr-test]
+    needs: [preflight, setup, pr-test]
     if: >-
       always() && !cancelled() &&
       needs.setup.result == 'success' &&
       needs.preflight.outputs.run_omni == 'true'
     uses: ./.github/workflows/test-qwen3-omni-ci.yaml
     with:
-      scoring_checkpoints: ${{ needs.prefetch-weights.outputs.scoring_checkpoints }}
       omni_ci_model: ${{ needs.preflight.outputs.omni_ci_model }}
       exact_sha: ${{ github.event_name == 'pull_request_target' && (needs.preflight.outputs.head_sha || 'MISSING_HEAD_SHA_UNDER_PULL_REQUEST_TARGET') || github.sha }}
       omni_ci_home: >-
@@ -459,7 +404,7 @@ jobs:
 
   duplex-ci:
     name: Duplex CI
-    needs: [preflight, prefetch-weights, setup, pr-test]
+    needs: [preflight, setup, pr-test]
     if: >-
       always() && !cancelled() &&
       needs.setup.result == 'success' &&
@@ -468,7 +413,6 @@ jobs:
        needs.preflight.outputs.run_cascaded == 'true')
     uses: ./.github/workflows/test-duplex-ci.yaml
     with:
-      scoring_checkpoints: ${{ needs.prefetch-weights.outputs.scoring_checkpoints }}
       run_full_duplex: ${{ needs.preflight.outputs.run_full_duplex == 'true' }}
       run_turn_based: ${{ needs.preflight.outputs.run_turn_based == 'true' }}
       run_cascaded: ${{ needs.preflight.outputs.run_cascaded == 'true' }}
