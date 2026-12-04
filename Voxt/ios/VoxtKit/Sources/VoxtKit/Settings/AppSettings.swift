@@ -82,8 +82,9 @@ public struct AppSettings: Codable, Equatable, Sendable {
         public init() {}
 
         /// Opening the app turns the keyboard's session on, so that the
-        /// keyboard works in other apps without coming back here.
-        public var ready = true
+        /// keyboard works in other apps without coming back here. Off by default
+        /// so users who do not use the keyboard do not hold the mic in the background.
+        public var ready = false
     }
 
     public struct Dictionary: Codable, Equatable, Sendable {

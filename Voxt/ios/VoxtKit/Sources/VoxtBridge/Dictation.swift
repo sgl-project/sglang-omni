@@ -130,7 +130,12 @@ public final class DictationChannel: @unchecked Sendable {
 
     private var commandURL: URL { directory.appendingPathComponent("command.json") }
     private var stateURL: URL { directory.appendingPathComponent("state.json") }
+    private var ackURL: URL { directory.appendingPathComponent("ack.json") }
     private var languageURL: URL { directory.appendingPathComponent("language.json") }
+
+    private struct ResultAck: Codable {
+        var resultID: Int
+    }
 
     private struct LanguagePreference: Codable {
         var language: String
@@ -154,6 +159,18 @@ public final class DictationChannel: @unchecked Sendable {
 
     public func state() -> DictationState? {
         read(DictationState.self, from: stateURL)
+    }
+
+    /// Tells the app that the keyboard has handled resultID, so the app can
+    /// remove the answer text from state.json without racing command.json.
+    public func acknowledge(_ resultID: Int) throws {
+        try write(ResultAck(resultID: resultID), to: ackURL)
+        post(.command)
+    }
+
+    /// The highest resultID acknowledged by the keyboard, or 0 when none.
+    public func acknowledgedResultID() -> Int {
+        read(ResultAck.self, from: ackURL)?.resultID ?? 0
     }
 
     /// Stores the app's UI language preference ("", "en", "zh-Hans") so the

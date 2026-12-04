@@ -3,6 +3,7 @@ import Foundation
 /// Why a session ended without a result.
 public enum SessionProblem: Equatable, Sendable {
     case microphoneDenied
+    case microphoneBusy
     case speechNotAuthorized
     case noSpeech
     /// The device cannot recognise this language offline (its locale).
@@ -91,6 +92,8 @@ public final class VoiceSession: ObservableObject {
 
     /// The settings a session starts with (read when it starts its steps).
     public var settings: () -> AppSettings
+    /// Optional peer check when two sessions share one microphone.
+    public var microphoneBusy: (@MainActor () -> Bool)?
     private let env: SessionEnvironment
     private var work: Task<Void, Never>?
     private var started = Date()
@@ -113,9 +116,17 @@ public final class VoiceSession: ObservableObject {
         }
     }
 
+    public var isUsingMicrophone: Bool {
+        state == .starting || state == .recording
+    }
+
     /// Starts recording, after the microphone permission.
     public func start() async {
         guard !isBusy, starting == nil else { return }
+        if microphoneBusy?() == true {
+            state = .failed(.microphoneBusy)
+            return
+        }
         let attempt = UUID()
         starting = attempt
         defer {
@@ -155,7 +166,14 @@ public final class VoiceSession: ObservableObject {
             }
         } catch {
             guard starting == attempt else { return }
-            state = .failed(error as? RecorderError == .microphoneDenied ? .microphoneDenied : .other(error.localizedDescription))
+            switch error as? RecorderError {
+            case .microphoneDenied:
+                state = .failed(.microphoneDenied)
+            case .busy:
+                state = .failed(.microphoneBusy)
+            default:
+                state = .failed(.other(error.localizedDescription))
+            }
         }
     }
 

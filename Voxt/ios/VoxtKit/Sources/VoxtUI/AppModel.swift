@@ -58,7 +58,8 @@ public final class AppModel: ObservableObject {
                                      microphoneAllowed: microphoneAllowed)
         session = VoiceSession(environment: env, feature: loaded.lastFeature, settings: { loaded })
         history = historyStore.entries()
-        // The keyboard has a session of its own: the Voice screen's stays as the user left it.
+        // The keyboard has a session of its own so its state is independent of the
+        // Voice screen, while both share one MicRecorder (recording is exclusive).
         let keyboard = VoiceSession(environment: env, settings: { loaded })
         dictation = channel.map {
             DictationHost(channel: $0, session: keyboard, microphone: recorder, microphoneAllowed: microphoneAllowed,
@@ -66,6 +67,8 @@ public final class AppModel: ObservableObject {
         }
         session.settings = { [weak self] in self?.settings ?? loaded }
         keyboard.settings = session.settings
+        session.microphoneBusy = { [weak keyboard] in keyboard?.isUsingMicrophone ?? false }
+        keyboard.microphoneBusy = { [weak session] in session?.isUsingMicrophone ?? false }
     }
 
     /// The app on this device: the Go core, the Keychain, the microphone
@@ -77,11 +80,18 @@ public final class AppModel: ObservableObject {
                         channel: DictationChannel.shared(), microphoneAllowed: { await MicRecorder.requestPermission() })
     }
 
-    /// The app came to the screen: turns the keyboard's session on, unless
-    /// the user turned that off in Settings → Voxt keyboard.
+    /// The app came to the screen: turns the keyboard's session on when the
+    /// user opted into Ready when Voxt opens in Settings → Voxt keyboard.
     public func readyKeyboard() async {
         guard settings.keyboard.ready else { return }
         await dictation?.activate()
+    }
+
+    /// Turns the keyboard's session off and disables auto-ready on future
+    /// foreground launches until the user enables it again.
+    public func turnOffKeyboard() {
+        settings.keyboard.ready = false
+        dictation?.end()
     }
 
     /// Writes the settings now (the app leaving the screen) instead of
@@ -138,6 +148,7 @@ public final class AppModel: ObservableObject {
 
     func clearHistory() {
         history = (try? historyStore.clear()) ?? historyStore.entries()
+        dictation?.clearResult()
     }
 
     var preset: Preset? { presets.first { $0.id == settings.languageModel.preset } }

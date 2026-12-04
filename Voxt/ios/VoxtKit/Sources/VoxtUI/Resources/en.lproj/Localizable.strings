@@ -72,6 +72,7 @@
 "Added to Voxt's rules for this feature, for example \"Write numbers as digits\"." = "Added to Voxt's rules for this feature, for example \"Write numbers as digits\".";
 "Same as this iPhone" = "Same as this iPhone";
 "Voxt cannot use the microphone. Allow it in Settings → Privacy → Microphone." = "Voxt cannot use the microphone. Allow it in Settings → Privacy → Microphone.";
+"Another recording is already in progress." = "Another recording is already in progress.";
 "Speech recognition is not allowed. Allow it in Settings → Privacy → Speech Recognition." = "Speech recognition is not allowed. Allow it in Settings → Privacy → Speech Recognition.";
 "No speech was heard." = "No speech was heard.";
 "This iPhone cannot recognise %@ offline. Turn off \"Only on this iPhone\" or choose a remote speech model." = "This iPhone cannot recognise %@ offline. Turn off \"Only on this iPhone\" or choose a remote speech model.";
@@ -109,7 +110,7 @@
 "Open Settings" = "Open Settings";
 "Speak in any app: the Voxt keyboard types what you say, cleaned up or translated by your language model, like the Voice screen." = "Speak in any app: the Voxt keyboard types what you say, cleaned up or translated by your language model, like the Voice screen.";
 "1. In Settings → General → Keyboard → Keyboards, add Voxt and allow Full Access (the keyboard reaches this app through it; it sends nothing elsewhere)." = "1. In Settings → General → Keyboard → Keyboards, add Voxt and allow Full Access (the keyboard reaches this app through it; it sends nothing elsewhere).";
-"The Voxt keyboard is ready in every app: Voxt keeps the microphone on until you turn it off." = "The Voxt keyboard is ready in every app: Voxt keeps the microphone on until you turn it off.";
+"The Voxt keyboard is ready in every app: Voxt keeps the microphone on until you turn it off or after 5 minutes without use." = "The Voxt keyboard is ready in every app: Voxt keeps the microphone on until you turn it off or after 5 minutes without use.";
 "2. Open Voxt once. It keeps the microphone ready in the background (the microphone indicator shows), so the keyboard then works in any app without coming back here." = "2. Open Voxt once. It keeps the microphone ready in the background (the microphone indicator shows), so the keyboard then works in any app without coming back here.";
 "3. Turn off ends it. If iOS closes Voxt (a restart, or you close it), open Voxt once again." = "3. Turn off ends it. If iOS closes Voxt (a restart, or you close it), open Voxt once again.";
 "Ready when Voxt opens" = "Ready when Voxt opens";

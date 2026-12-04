@@ -72,6 +72,7 @@
 "Added to Voxt's rules for this feature, for example \"Write numbers as digits\"." = "附加在 Voxt 对这个功能的规则之后，例如“数字用阿拉伯数字书写”。";
 "Same as this iPhone" = "与这台 iPhone 相同";
 "Voxt cannot use the microphone. Allow it in Settings → Privacy → Microphone." = "Voxt 无法使用麦克风。请在“设置 → 隐私 → 麦克风”中允许。";
+"Another recording is already in progress." = "已有另一段录音正在进行。";
 "Speech recognition is not allowed. Allow it in Settings → Privacy → Speech Recognition." = "语音识别未获允许。请在“设置 → 隐私 → 语音识别”中允许。";
 "No speech was heard." = "没有听到语音。";
 "This iPhone cannot recognise %@ offline. Turn off \"Only on this iPhone\" or choose a remote speech model." = "这台 iPhone 无法离线识别 %@。请关闭“仅在这台 iPhone 上”，或选择远程语音识别模型。";
@@ -109,7 +110,7 @@
 "Open Settings" = "打开设置";
 "Speak in any app: the Voxt keyboard types what you say, cleaned up or translated by your language model, like the Voice screen." = "在任何 App 里说话：Voxt 键盘会把你说的话输入进去，并像“语音”页一样由你的语言模型整理或翻译。";
 "1. In Settings → General → Keyboard → Keyboards, add Voxt and allow Full Access (the keyboard reaches this app through it; it sends nothing elsewhere)." = "1. 在“设置 → 通用 → 键盘 → 键盘”中添加 Voxt，并打开“完全访问”（键盘靠它连上本 App，不会把内容发到别处）。";
-"The Voxt keyboard is ready in every app: Voxt keeps the microphone on until you turn it off." = "Voxt 键盘已在所有 App 中可用：Voxt 会一直开着麦克风，直到你关闭。";
+"The Voxt keyboard is ready in every app: Voxt keeps the microphone on until you turn it off or after 5 minutes without use." = "Voxt 键盘已在所有 App 中可用：Voxt 会保持麦克风开启，直到你关闭或连续 5 分钟未使用。";
 "2. Open Voxt once. It keeps the microphone ready in the background (the microphone indicator shows), so the keyboard then works in any app without coming back here." = "2. 打开一次 Voxt。它会在后台保持麦克风就绪（状态栏会显示麦克风指示），之后在任何 App 里都能直接用键盘，不用再回到这里。";
 "3. Turn off ends it. If iOS closes Voxt (a restart, or you close it), open Voxt once again." = "3. 点“关闭”即可结束。如果 iOS 关掉了 Voxt（重启手机或你手动关闭），再打开一次 Voxt 即可。";
 "Ready when Voxt opens" = "打开 Voxt 时就绪";

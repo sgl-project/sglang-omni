@@ -25,6 +25,9 @@ import Testing
         // The other side reads the same directory.
         let other = DictationChannel(directory: channel.directory, name: channel.name)
         #expect(other.state() == state && other.command()?.id == 3)
+        #expect(channel.acknowledgedResultID() == 0)
+        try other.acknowledge(2)
+        #expect(channel.acknowledgedResultID() == 2)
     }
 
     @Test func aBrokenFileReadsAsNone() throws {
@@ -277,6 +280,58 @@ import Testing
         try await s.dictate(8, .transcribe)
         #expect(s.state.resultID == 5 && s.state.result == "done")
     }
+
+    @Test func anIdleSessionEndsAfterIdleTimeout() async throws {
+        let s = Setup()
+        s.host.beat = .milliseconds(10)
+        s.host.idleTimeout = .milliseconds(45)
+        await s.host.activate()
+        #expect(s.host.active)
+        await waitUntil(seconds: 2) { !s.host.active }
+        #expect(!s.host.active && s.state.phase == .off && s.harness.recorder.releases == 1)
+    }
+
+    @Test func busySessionDoesNotTimeOutWhileIdleTimerRuns() async throws {
+        let s = Setup()
+        s.host.beat = .milliseconds(10)
+        s.host.idleTimeout = .milliseconds(50)
+        await s.host.activate()
+        try s.command(1, .start)
+        await waitUntil { s.session.state == .recording }
+        try? await Task.sleep(for: .milliseconds(90))
+        #expect(s.host.active && s.session.state == .recording)
+        s.host.end()
+    }
+
+    @Test func acknowledgedAndExpiredResultsAreClearedFromDisk() async throws {
+        let s = Setup()
+        s.host.beat = .milliseconds(10)
+        s.host.resultRetention = .milliseconds(45)
+        await s.host.activate()
+
+        // Acknowledged result is cleared immediately on command handling.
+        try await s.dictate(1, .transcribe)
+        #expect(s.state.result == "done" && s.state.resultID == 1)
+        try s.channel.acknowledge(1)
+        s.host.handleCommand()
+        #expect(s.state.result == "" && s.state.resultID == 1)
+
+        // Unacknowledged result expires after resultRetention on the heartbeat.
+        try await s.dictate(3, .transcribe)
+        #expect(s.state.result == "done" && s.state.resultID == 2)
+        await waitUntil(seconds: 2) { s.state.result.isEmpty }
+        #expect(s.state.result == "" && s.state.resultID == 2 && s.host.active)
+
+        // clearResult() and end() also wipe lingering result text from disk.
+        try await s.dictate(5, .transcribe)
+        #expect(s.state.result == "done")
+        s.host.clearResult()
+        #expect(s.state.result == "" && s.state.resultID == 3)
+        try await s.dictate(7, .transcribe)
+        #expect(s.state.result == "done")
+        s.host.end()
+        #expect(s.state.result == "" && s.state.phase == .off)
+    }
 }
 
 @MainActor
@@ -491,6 +546,7 @@ final class FakeInput: TextInput {
         s.publish(Self.alive(.done, resultID: 4, result: "Hello.", message: "Add the key"))
         s.publish(Self.alive(.done, resultID: 4, result: "Hello.", message: "Add the key"))
         #expect(s.input.typed == ["Hello."] && s.model.status == .ready && s.model.note == "Add the key")
+        #expect(s.channel!.acknowledgedResultID() == 4)
         s.model.press()
         #expect(s.model.note == "" && s.input.typed.count == 1)
         s.model.cancel()

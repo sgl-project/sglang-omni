@@ -24,7 +24,7 @@ public struct RootView: View {
         }
         .safeAreaInset(edge: .top, spacing: 0) {
             if let dictation = model.dictation {
-                KeyboardBanner(host: dictation, language: model.settings.general.language)
+                KeyboardBanner(host: dictation, language: model.settings.general.language, onTurnOff: { model.turnOffKeyboard() })
             }
         }
         .environment(\.locale, model.uiLocale)

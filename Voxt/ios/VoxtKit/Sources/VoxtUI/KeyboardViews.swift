@@ -9,16 +9,17 @@ import UIKit
 struct KeyboardBanner: View {
     @ObservedObject var host: DictationHost
     var language = ""
+    var onTurnOff: () -> Void = {}
 
     var body: some View {
         if host.active {
             HStack(alignment: .top, spacing: 10) {
                 Image(systemName: "keyboard")
                     .foregroundStyle(Color.accentColor)
-                Text(L("The Voxt keyboard is ready in every app: Voxt keeps the microphone on until you turn it off."))
+                Text(L("The Voxt keyboard is ready in every app: Voxt keeps the microphone on until you turn it off or after 5 minutes without use."))
                     .font(.footnote)
                 Spacer(minLength: 0)
-                Button(L("Turn off")) { host.end() }
+                Button(L("Turn off")) { onTurnOff() }
                     .font(.footnote)
                     .accessibilityIdentifier("keyboard.turnOff")
             }

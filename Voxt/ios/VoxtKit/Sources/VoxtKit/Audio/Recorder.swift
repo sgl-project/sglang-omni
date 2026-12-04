@@ -34,6 +34,7 @@ public protocol MicrophoneHolder: AnyObject, Sendable {
 
 public enum RecorderError: Error, Equatable {
     case microphoneDenied
+    case busy
     case noInput
     case converter
 }
@@ -55,6 +56,8 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
     private var onLost: (@Sendable () -> Void)?
     /// On the queue: held open between recordings (hold()).
     private var held = false
+    /// On the queue: whether the audio session is currently in held A2DP mixing mode.
+    private var mixing = false
     /// On the queue: resources acquired in begin() that close() must release.
     private var sessionActive = false
     private var tapInstalled = false
@@ -72,8 +75,14 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             queue.async {
                 continuation.resume(with: Result {
+                    guard !self.lock.withLock({ self.running }) else {
+                        throw RecorderError.busy
+                    }
                     if !self.held {
                         try self.open(mixing: false)
+                    } else if self.mixing {
+                        try self.setCategory(mixing: false)
+                        try self.rearm()
                     } else if !self.engine.isRunning {
                         try self.rearm() // stopped by an interruption that has not ended yet
                     }
@@ -145,18 +154,25 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
         try startEngine()
     }
 
-    /// On the queue: a recording ducks other apps' audio; a held
-    /// microphone mixes with it instead, as it stays open for hours.
+    /// On the queue: a recording ducks other apps' audio and allows Bluetooth HFP;
+    /// a held idle microphone mixes with other audio over A2DP so headphones keep
+    /// media quality until a recording actually starts.
     private func setCategory(mixing: Bool) throws {
         #if os(iOS)
         var options: AVAudioSession.CategoryOptions = [mixing ? .mixWithOthers : .duckOthers, .defaultToSpeaker]
-        #if compiler(>=6.2)
-        options.insert(.allowBluetoothHFP)
-        #else
-        options.insert(.allowBluetooth)
-        #endif
+        if mixing {
+            options.insert(.allowBluetoothA2DP)
+        } else {
+            #if compiler(>=6.2)
+            options.insert(.allowBluetoothHFP)
+            #else
+            options.insert(.allowBluetooth)
+            #endif
+        }
         try AVAudioSession.sharedInstance().setCategory(.playAndRecord, mode: .measurement, options: options)
+        try AVAudioSession.sharedInstance().setAllowHapticsAndSystemSoundsDuringRecording(true)
         #endif
+        self.mixing = mixing
     }
 
     /// On the queue: the tap, at the input's current format, and the engine.
@@ -241,6 +257,9 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
     private func rearmHeld() {
         guard held, !lock.withLock({ running }) else { return }
         do {
+            if !mixing {
+                try setCategory(mixing: true)
+            }
             try rearm()
         } catch {
             lock.withLock { onLost }?()
@@ -285,8 +304,11 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
         queue.async {
             if !self.held {
                 self.close()
-            } else {
-                try? self.setCategory(mixing: true) // held from during a recording that ducked
+            } else if !self.mixing {
+                try? self.setCategory(mixing: true) // return to A2DP mixing while held idle
+                if !self.engine.isRunning {
+                    try? self.rearm()
+                }
             }
         }
         return recording
@@ -309,6 +331,7 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
     /// and gives the audio back to other apps.
     private func close() {
         held = false
+        mixing = false
         lock.withLock {
             running = false
             onLevel = nil

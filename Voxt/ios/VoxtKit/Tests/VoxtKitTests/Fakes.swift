@@ -11,6 +11,7 @@ final class FakeRecorder: AudioRecorder, MicrophoneHolder, @unchecked Sendable {
     /// When set, start waits in the middle until finishStart().
     var holds = false
     private let lock = NSLock()
+    private var running = false
     private var waiting: CheckedContinuation<Void, Never>?
     private var interrupted: (@Sendable () -> Void)?
 
@@ -18,12 +19,18 @@ final class FakeRecorder: AudioRecorder, MicrophoneHolder, @unchecked Sendable {
         if let startError {
             throw startError
         }
+        if lock.withLock({ running }) {
+            throw RecorderError.busy
+        }
         started += 1
-        lock.withLock { interrupted = onInterrupted }
         if holds {
             await withCheckedContinuation { continuation in
                 lock.withLock { waiting = continuation }
             }
+        }
+        lock.withLock {
+            running = true
+            interrupted = onInterrupted
         }
         onLevel(0.5)
     }
@@ -44,10 +51,14 @@ final class FakeRecorder: AudioRecorder, MicrophoneHolder, @unchecked Sendable {
     }
 
     func stop() -> Recording {
-        Recording(samples: [Float](repeating: 0.1, count: Int(seconds * Double(Recording.sampleRate))))
+        lock.withLock { running = false }
+        return Recording(samples: [Float](repeating: 0.1, count: Int(seconds * Double(Recording.sampleRate))))
     }
 
-    func cancel() { cancelled += 1 }
+    func cancel() {
+        lock.withLock { running = false }
+        cancelled += 1
+    }
 
     // MicrophoneHolder: the keyboard's session.
     var holdError: Error?

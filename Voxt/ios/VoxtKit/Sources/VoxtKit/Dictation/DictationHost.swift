@@ -22,14 +22,18 @@ public final class DictationHost: ObservableObject {
     private let microphoneAllowed: @Sendable () async -> Bool
     /// The app's message for a problem, in the app's language.
     private let describe: (SessionProblem) -> String
-    /// How often the app tells the keyboard it is there, and how long each
-    /// beat counts (a few beats, so that a late one does not end it).
+    /// How often the app tells the keyboard it is there, how long each beat
+    /// counts, how long an idle held session stays open, and how long an
+    /// unacknowledged answer stays on disk.
     var beat: Duration = .seconds(2)
     private let beatLife: TimeInterval = 6
+    var idleTimeout: Duration = .seconds(300)
+    var resultRetention: Duration = .seconds(15)
 
     private var state: DictationState
     private var lastCommand: Int
     private var lastLevel = Date.distantPast
+    private var resultPublishedAt: ContinuousClock.Instant?
     private var observation: DarwinObservation?
     private var heartbeat: Task<Void, Never>?
     private var turningOn: Task<Void, Never>?
@@ -106,13 +110,34 @@ public final class DictationHost: ObservableObject {
         microphone.release()
         state.phase = .off
         state.level = 0
+        state.result = ""
+        resultPublishedAt = nil
         state.message = "" // a last failure is not why it is off
         publish()
     }
 
-    /// Runs the keyboard's latest command, once.
+    /// Removes any lingering answer text from state.json (e.g. when clearing history).
+    public func clearResult() {
+        guard !state.result.isEmpty || !(channel.state()?.result.isEmpty ?? true) else { return }
+        state.result = ""
+        resultPublishedAt = nil
+        publish()
+    }
+
+    /// Runs the keyboard's latest command, once, and drops acknowledged results from disk.
     func handleCommand() {
-        guard let command = channel.command(), command.id > lastCommand else { return }
+        var changed = false
+        if !state.result.isEmpty && channel.acknowledgedResultID() >= state.resultID {
+            state.result = ""
+            resultPublishedAt = nil
+            changed = true
+        }
+        guard let command = channel.command(), command.id > lastCommand else {
+            if changed {
+                publish()
+            }
+            return
+        }
         lastCommand = command.id
         state.command = command.id
         guard active else {
@@ -126,6 +151,8 @@ public final class DictationHost: ObservableObject {
                 // Recording from now on: the keyboard must not read this
                 // command's id beside the last answer's phase.
                 state.phase = .recording
+                state.result = ""
+                resultPublishedAt = nil
                 state.message = ""
                 Task { await session.start() }
             }
@@ -137,6 +164,8 @@ public final class DictationHost: ObservableObject {
             state.feature = feature
             session.stop()
         case .cancel:
+            state.result = ""
+            resultPublishedAt = nil
             session.cancel() // back to ready, through sessionChanged
         }
         publish()
@@ -157,6 +186,7 @@ public final class DictationHost: ObservableObject {
             // The session sets its result before its state.
             state.result = session.result
             state.resultID += 1
+            resultPublishedAt = state.result.isEmpty ? nil : ContinuousClock().now
             state.message = session.warningProblem.map(describe) ?? ""
             state.phase = .done
         case .failed(let problem):
@@ -185,14 +215,36 @@ public final class DictationHost: ObservableObject {
         publish()
     }
 
-    /// Beats while the session is on: the keyboard sees the app is there.
+    /// Beats while the session is on: the keyboard sees the app is there,
+    /// clears acknowledged or expired result text from disk, and releases the
+    /// microphone after idleTimeout without activity.
     private func startHeartbeat() {
         heartbeat?.cancel()
         let beat = self.beat
+        let idleTimeout = self.idleTimeout
+        let resultRetention = self.resultRetention
         heartbeat = Task { [weak self] in
+            let clock = ContinuousClock()
+            var idleSince = clock.now
+            var seenCommand = self?.lastCommand ?? 0
             while !Task.isCancelled {
                 try? await Task.sleep(for: beat)
                 guard let self, !Task.isCancelled else { return }
+                if self.session.isBusy || self.lastCommand != seenCommand {
+                    idleSince = clock.now
+                    seenCommand = self.lastCommand
+                } else if idleSince.duration(to: clock.now) >= idleTimeout {
+                    self.end()
+                    return
+                }
+                if !self.state.result.isEmpty {
+                    let acked = self.channel.acknowledgedResultID() >= self.state.resultID
+                    let expired = self.resultPublishedAt.map { $0.duration(to: clock.now) >= resultRetention } ?? true
+                    if acked || expired {
+                        self.state.result = ""
+                        self.resultPublishedAt = nil
+                    }
+                }
                 self.publish()
             }
         }

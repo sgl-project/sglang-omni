@@ -93,6 +93,9 @@ public final class KeyboardModel: ObservableObject {
         onScreen = true
         if let state = channel?.state() {
             lastTyped = max(lastTyped, state.resultID)
+            if !state.result.isEmpty {
+                try? channel?.acknowledge(state.resultID)
+            }
         }
         awaitingStop = nil
         refresh()
@@ -275,6 +278,7 @@ public final class KeyboardModel: ObservableObject {
             lastTyped = state.resultID
             if !state.result.isEmpty {
                 input.insertText(state.result)
+                try? channel.acknowledge(state.resultID)
             }
             note = state.message
         }

@@ -34,25 +34,54 @@ import VoxtBridge
         let channel = testChannel()
         let m = model(scratchDirectory(), recorder: recorder, channel: channel)
         let host = try #require(m.dictation)
-        m.settings.keyboard.ready = false
+        #expect(!m.settings.keyboard.ready, "off by default so non-keyboard users do not hold the mic")
         await m.readyKeyboard()
         #expect(!host.active && recorder.heldCount == 0)
         m.settings.keyboard.ready = true
         await m.readyKeyboard()
         #expect(host.active && channel.state()?.phase == .ready)
+        m.turnOffKeyboard()
+        #expect(!host.active && !m.settings.keyboard.ready)
+        await m.readyKeyboard()
+        #expect(!host.active, "turning off disables auto-ready on the next foreground")
         #expect(model(scratchDirectory()).dictation == nil, "no App Group, no keyboard")
     }
 
     @Test func theKeyboardHasASessionOfItsOwn() async throws {
+        let recorder = FakeRecorder()
         let channel = testChannel()
-        let m = model(scratchDirectory(), channel: channel)
+        let m = model(scratchDirectory(), recorder: recorder, channel: channel)
         m.session.feature = .rewrite
-        await m.readyKeyboard()
+        await m.dictation?.activate()
         try channel.send(DictationCommand(id: 1, action: .start))
         m.dictation?.handleCommand()
-        await waitUntil { channel.state()?.phase == .recording }
+        await waitUntil { recorder.started == 1 }
         #expect(channel.state()?.phase == .recording)
         #expect(m.session.state == .idle && m.session.feature == .rewrite, "the Voice screen's session is left alone")
+
+        // Recording is exclusive across the two sessions sharing one MicRecorder.
+        await m.session.start()
+        #expect(m.session.state == .failed(.microphoneBusy))
+        #expect(channel.state()?.phase == .recording, "a busy rejection does not disturb the active recording")
+        m.dictation?.end()
+    }
+
+    @Test func clearingHistoryRemovesLastKeyboardResultFromDisk() async throws {
+        let recorder = FakeRecorder()
+        let channel = testChannel()
+        let m = model(scratchDirectory(), recorder: recorder, channel: channel)
+        m.settings.speech.engine = .remote
+        await m.dictation?.activate()
+        try channel.send(DictationCommand(id: 1, action: .start))
+        m.dictation?.handleCommand()
+        await waitUntil { recorder.started == 1 }
+        try channel.send(DictationCommand(id: 2, action: .stop, feature: .transcribe))
+        m.dictation?.handleCommand()
+        await waitUntil { channel.state()?.phase == .done }
+        #expect(channel.state()?.result == "done")
+        m.clearHistory()
+        #expect(channel.state()?.result == "")
+        m.dictation?.end()
     }
 
     @Test func aRefusedKeyReportsTheKeychainStatus() {
