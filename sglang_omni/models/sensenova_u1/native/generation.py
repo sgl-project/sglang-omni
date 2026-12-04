@@ -123,6 +123,10 @@ class SenseNovaU1GenerationStage(PipelineStage):
             pass
         seed = seeds[0] if prompt_count == 1 else seeds
 
+        if batch.image_path and self.model.device.type == "xpu":
+            raise ValueError("SenseNova image editing is not supported on XPU.")
+        else:
+            pass
         edit_options = (
             batch.extra[SENSENOVA_U1_REQUEST_EXTRA_KEY] if batch.image_path else None
         )

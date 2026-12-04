@@ -122,7 +122,7 @@ def test_native_generation_preserves_request_and_output(
         t_eps=0.05,
     )
     pixels = torch.tensor([[[[-1.0, 0.0, 1.0]]]])
-    model = Mock()
+    model = Mock(device=torch.device("xpu:0"))
     model.t2i_generate.return_value = (pixels, "reasoning")
     tokenizer = Mock()
     stage = SenseNovaU1GenerationStage(model, tokenizer)

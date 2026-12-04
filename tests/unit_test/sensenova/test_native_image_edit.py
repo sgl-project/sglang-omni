@@ -296,6 +296,29 @@ def test_edit_parameters_reach_each_sequential_output(
     model.t2i_generate.assert_not_called()
 
 
+def test_xpu_edit_rejected_before_cache_setup_or_memory_query(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        stage_base,
+        "get_global_server_args",
+        lambda: SimpleNamespace(comfyui_mode=False),
+    )
+    sampling = SenseNovaU1SamplingParams(prompt="edit", image_path="reference.png")
+    request = Req(sampling_params=sampling)
+    sampling.apply_request_extra(request)
+    stage = SenseNovaU1GenerationStage(Mock(device=torch.device("xpu:0")), Mock())
+    prepare_cache = Mock()
+    device_module = Mock()
+    monkeypatch.setattr(stage.cache_dit, "prepare", prepare_cache)
+    monkeypatch.setattr(torch, "get_device_module", device_module)
+
+    with pytest.raises(ValueError, match="image editing is not supported on XPU"):
+        stage.forward(request, None)
+    prepare_cache.assert_not_called()
+    device_module.assert_not_called()
+
+
 def test_edit_memory_budget_uses_npu_device_module(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
