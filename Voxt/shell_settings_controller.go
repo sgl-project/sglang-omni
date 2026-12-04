@@ -107,6 +107,7 @@ func (a *app) settingsChanged(old, new settings.Settings) {
 	if old.Privacy.KeepHistory != new.Privacy.KeepHistory {
 		a.loadTrayRecent() // the Reopen card list exists only with history on
 		a.keepSessions()   // history off: the saved sessions go at once
+		a.overlaySync()
 	}
 	if old.Updates.BetaOn(a.version) != new.Updates.BetaOn(a.version) {
 		a.applyBeta() // updates.go
@@ -115,8 +116,9 @@ func (a *app) settingsChanged(old, new settings.Settings) {
 		a.syncTrees() // appenhance.go
 	}
 	if !reflect.DeepEqual(old.Features, new.Features) {
-		a.syncHotkeys()   // session_hotkeys.go
-		a.buildTrayMenu() // the shortcuts it shows
+		a.syncHotkeys()          // session_hotkeys.go
+		a.buildTrayMenu()        // the shortcuts it shows
+		a.meetingDetectChanged() // meeting_detect.go: Detect meetings, the hidden Meetings
 	}
 	if !slices.Equal(old.Audio.Devices, new.Audio.Devices) {
 		a.buildTrayMenu() // the microphone it checks
@@ -135,7 +137,7 @@ func (a *app) settingsChanged(old, new settings.Settings) {
 		}()
 	}
 	if old.Overlay != new.Overlay {
-		a.overlayRestyle() // overlay.go
+		a.overlayStyleChanged()
 	}
 	if old.Appearance.Palette != new.Appearance.Palette {
 		a.invalidatePaletteOverlays()
@@ -152,10 +154,6 @@ func (a *app) settingsChanged(old, new settings.Settings) {
 	}
 	a.historySettingsChanged(old, new) // history_settings_ops.go
 	a.syncHistoryAccess()              // history_access.go
-	// The problems' cards: the language of their text may have changed
-	// (shell_notices.go).
-	a.checkModels()
-	a.checkHelper()
 	a.loadSettingsForm()
 }
 
@@ -241,7 +239,7 @@ func (a *app) shownPath() string {
 	return a.router.Path()
 }
 
-func (a *app) settingsDialogModel(now time.Time) (settingsDialogViewState, tryCardActions) {
+func (a *app) settingsDialogModel(now time.Time) settingsDialogViewState {
 	key := settingsDialogCacheKey{open: a.settingsOpen, path: a.setRouter.Path(), shownPath: a.shownPath(), locale: i18n.Locale()}
 	if !a.dialogCache.valid || a.dialogCache.key != key {
 		a.dialogCache.state = buildSettingsDialogViewState(i18n.CurrentTranslator(), key.open, key.path, key.shownPath)
@@ -249,20 +247,13 @@ func (a *app) settingsDialogModel(now time.Time) (settingsDialogViewState, tryCa
 	}
 	state := a.dialogCache.state
 	if !state.Open {
-		return state, nil
+		return state
 	}
-	var featureTryActions tryCardActions
 	switch strings.TrimPrefix(state.Path, "/") {
 	case "general":
 		a.lastSettings = "general"
 		section := a.generalSettingsModel()
 		state.General = &section
-	case "transcribe", "translate", "rewrite":
-		feature := strings.TrimPrefix(state.Path, "/")
-		a.lastSettings = feature
-		section, actions := a.featurePageModel(feature)
-		state.Feature = &section
-		featureTryActions = actions
 	case "models":
 		a.lastSettings = "models"
 		state.Models = &settingsModelsViewState{
@@ -311,13 +302,5 @@ func (a *app) settingsDialogModel(now time.Time) (settingsDialogViewState, tryCa
 		updates := a.updatesSettingsModel(now)
 		state.Updates = &updates
 	}
-	for _, page := range a.navModel().ShortcutPages {
-		moved, ok := movedPaths[page.Path]
-		if !ok || !strings.HasPrefix(moved, "/settings/") {
-			continue
-		}
-		page.Path = moved
-		state.ShortcutPages = append(state.ShortcutPages, page)
-	}
-	return state, featureTryActions
+	return state
 }

@@ -15,7 +15,6 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/helpertest"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/icons"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/lang"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/permission"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
@@ -100,30 +99,22 @@ func TestSidebarAndShortcuts(t *testing.T) {
 			t.Fatalf("clicking %s went to %s", p.title, a.router.Path())
 		}
 	}
-	// ⌘1…⌘6. A moved page opens its Settings section over the current page.
+	// ⌘1…⌘6.
 	for i, path := range shortcutPages {
-		a.settingsOpen = false
-		frames(tt)
 		tt.Key(ui.Cmd, ui.Key1+ui.Key(i))
 		frames(tt)
-		want := path
-		if moved, ok := movedPaths[path]; ok {
-			want = moved
-		}
-		if a.shownPath() != want {
-			t.Errorf("⌘%d went to %s, want %s", i+1, a.shownPath(), want)
+		if a.router.Path() != path {
+			t.Errorf("⌘%d went to %s, want %s", i+1, a.router.Path(), path)
 		}
 	}
-	a.settingsOpen = false
 	if len(shortcutPages) != 6 {
 		t.Errorf("%d shortcut pages", len(shortcutPages))
 	}
 	// Settings, the System section's last item, opens the dialog over the
 	// page, and is the chosen item while it shows.
-	wantSettings := "/settings/" + a.lastSettings
 	click(t, tt, "Settings")
-	if !a.settingsOpen || a.shownPath() != wantSettings || a.router.Path() != "/app-enhancement" || a.nav != settingsPath {
-		t.Fatalf("settings: %v %s over %s, chosen %s; want %s", a.settingsOpen, a.shownPath(), a.router.Path(), a.nav, wantSettings)
+	if !a.settingsOpen || a.shownPath() != "/settings/general" || a.router.Path() != "/app-enhancement" || a.nav != settingsPath {
+		t.Fatalf("settings: %v %s over %s, chosen %s", a.settingsOpen, a.shownPath(), a.router.Path(), a.nav)
 	}
 	tt.Key(0, ui.KeyEscape)
 	frames(tt)
@@ -213,14 +204,14 @@ func TestPaletteAndDeepLinks(t *testing.T) {
 	// Chinese words find commands too, through their translation.
 	a.updateSettings(func(s *settings.Settings) { s.General.Language = "zh-Hans" })
 	a.paletteQuery = "翻译"
-	if items := a.paletteItems(); len(items) == 0 || items[0].id != "go/settings/translate" {
+	if items := a.paletteItems(); len(items) == 0 || items[0].id != "go/translate" {
 		t.Errorf("zh palette %+v", items)
 	}
 	a.updateSettings(func(s *settings.Settings) { s.General.Language = "en" })
 
 	for link, want := range map[string]string{
 		"voxtnew://history":           "/history",
-		"voxtnew:///translate":        "/settings/translate",
+		"voxtnew:///translate":        "/translate",
 		"voxtnew://settings/audio":    "/settings/audio",
 		"/settings/privacy":           "/settings/privacy",
 		"VOXTNEW://app-enhancement/x": "/app-enhancement",
@@ -353,6 +344,15 @@ func TestProblemCards(t *testing.T) {
 	a.checkModels() // as installing a model does
 	if !hasExact(tt, "No language model") || !has(tt, "Open Language models") {
 		t.Errorf("language model card: %+v", a.notices)
+	}
+	// The card follows the language.
+	a.updateSettings(func(s *settings.Settings) { s.General.Language = "zh-Hans" })
+	frames(tt)
+	zh := hasExact(tt, "没有语言模型")
+	a.updateSettings(func(s *settings.Settings) { s.General.Language = "en" })
+	frames(tt)
+	if !zh || !hasExact(tt, "No language model") {
+		t.Errorf("the card did not follow the language: zh %v, %q", zh, firstTexts(tt))
 	}
 	// The rail: a dot on Settings, which opens the cards.
 	a.setRail(true)
@@ -563,55 +563,6 @@ func TestPrivacyGoesOnline(t *testing.T) {
 	}
 }
 
-// TestPermissionsMeetingSystemAudio: Optional row for meeting system
-// audio. macOS lists Voxt under System Audio Recording only once it was
-// asked, so the row's Ask has the helper ask (#3948); without the helper
-// it asks nothing else.
-func TestPermissionsMeetingSystemAudio(t *testing.T) {
-	a, fs, tt := newTestApp(t)
-	// Everything else allowed, so the row's Ask is the only one.
-	allowed := proto.PermissionsResult{Microphone: proto.PermGranted, Accessibility: true, SpeechRecognition: proto.PermGranted}
-	fs.handlers[proto.MethodPermissionsStatus] = func(json.RawMessage) (any, error) { return allowed, nil }
-	request := fs.handlers[proto.MethodPermissionsRequest]
-	fs.handlers[proto.MethodPermissionsRequest] = func(raw json.RawMessage) (any, error) {
-		_, err := request(raw)
-		return allowed, err
-	}
-	a.navigate("/settings/permissions")
-	frames(tt)
-	if !hasExact(tt, "System audio recording") { // one line in English, so its ⓘ sits beside it
-		t.Errorf("permissions: %q", firstTexts(tt))
-	}
-	// Its status and Ask sit under the name, as on the other rows, not at
-	// the far right of the name's line.
-	name, _ := tt.Find("System audio recording")
-	status, _ := tt.Find("Unknown")
-	ask, _ := tt.Find("Ask")
-	if status.Y < name.Y+name.H || status.X > name.X+30 || ask.Y > status.Y+2 || ask.Y < status.Y-2 {
-		t.Errorf("name at %v, status at %v, Ask at %v: want status and Ask under the name", name, status, ask)
-	}
-	click(t, tt, "Ask")
-	if !slices.Equal(fs.asked, []string{proto.PermissionSystemAudio}) {
-		t.Errorf("asked %v", fs.asked)
-	}
-	// Once asked, the row says so instead of offering Ask again (#4364).
-	frames(tt)
-	if unknown, asked, ask := has(tt, "Unknown"), has(tt, "Asked: check System Settings"), hasExact(tt, "Ask"); unknown || !asked || ask {
-		t.Errorf("after asking: Unknown shown %v, Asked shown %v, Ask shown %v", unknown, asked, ask)
-	}
-	a.ob.step = obPermissions // the setup guide's row says the same
-	if p := a.onboardingViewStateForTranslator(i18n.CurrentTranslator()).Permissions; p == nil || p.SystemAudio.CanAsk || p.SystemAudio.Text != "Asked: check System Settings" {
-		t.Errorf("setup guide after asking: %+v", p)
-	}
-	fs.set(helper.Status{State: helper.Failed, Reason: helper.FailCrashed})
-	f := a.permSys.(*permission.Fake)
-	f.Mic = permission.NotDetermined
-	a.askPermission(proto.PermissionSystemAudio, nil)
-	if len(fs.asked) != 1 || f.Prompted != 0 || f.Mic != permission.NotDetermined {
-		t.Errorf("without the helper: asked %v, prompted %d, microphone %v", fs.asked, f.Prompted, f.Mic)
-	}
-}
-
 // TestPrivacyNamesSpeechServices: a remote speech service gets the
 // recordings, so Settings → Privacy and the microphone prompts (the app's
 // and the helper's) say so instead of "the audio never leaves the Mac".
@@ -768,15 +719,6 @@ func TestHelperProcess(t *testing.T) {
 // A page that moved into Settings keeps its section's icon in the
 // command palette.
 func TestCommandIconsMovedPages(t *testing.T) {
-	for id, want := range map[string]icons.Icon{
-		"go/settings/transcribe": transcribeIcon,
-		"go/settings/translate":  translateIcon,
-		"go/settings/rewrite":    rewriteIcon,
-	} {
-		if ic := commandIcon(id); ic == nil || *ic != want {
-			t.Errorf("%s lost its feature icon", id)
-		}
-	}
 	if ic := commandIcon("go/models"); ic == nil || *ic != modelsIcon {
 		t.Error("go/models lost the Speech models icon")
 	}

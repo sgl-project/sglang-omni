@@ -57,7 +57,7 @@ func sessionRow(context *ui.Context, chips []sessionChipViewState, top float32, 
 				}
 			})
 		})
-		ui.Box(context).Height(1).Margin(sessionChipH/2, 0, 0, 0).Grow(1).MinWidth(0).Background(ovCardRule)
+		ui.Box(context).Height(1).Margin(sessionChipH/2, 0, 0, 0).Grow(1).MinWidth(0).Background(ovCardRule(context))
 	})
 	return true
 }
@@ -73,17 +73,17 @@ func sessionChip(context *ui.Context, number int, chip sessionChipViewState, act
 		// no clearing first; nothing typed gives that title back.
 		input := ui.TextInputBase(context.Key("name"), &local.sessionName).Label(i18n.T("Session title")).Placeholder(title).
 			Width(sessionChipNameW).Height(sessionChipH).Padding(0, 8).Radius(sessionChipH / 2).FontSize(11).
-			TextColor(ui.RGBA(255, 255, 255, 0.94)).Background(ui.RGBA(255, 255, 255, 0.16)).Shrink(0).AutoFocus()
+			TextColor(ovInk(context, 0.94)).Background(ovInk(context, 0.16)).Shrink(0).AutoFocus()
 		if input.Submitted() {
 			actions.nameSession(chip.ID, local.sessionName)
 		}
 		return
 	}
 	tip := i18n.T("Switch to session %d. Double-click to rename.", number)
-	background, line, text := ui.RGBA(255, 255, 255, 0.06), ui.RGBA(255, 255, 255, 0.1), ovText2
+	background, line, text := ovInk(context, 0.06), ovInk(context, 0.1), ovText2(context)
 	if chip.Current {
 		tip = i18n.T("Session %d, the current one. Double-click to rename.", number)
-		background, line, text = ui.RGBA(255, 255, 255, 0.2), ui.RGBA(255, 255, 255, 0.28), ui.RGBA(255, 255, 255, 0.94)
+		background, line, text = ovInk(context, 0.2), ovInk(context, 0.28), ovInk(context, 0.94)
 	}
 	if chip.Full != "" {
 		tip = chip.Full
@@ -109,7 +109,6 @@ func sessionChip(context *ui.Context, number int, chip sessionChipViewState, act
 		})
 		switch {
 		case button.DoubleClicked():
-			local.sessionName = ""
 			actions.renameSession(chip.ID)
 		case button.Clicked() && !chip.Current:
 			actions.switchSession(chip.ID)
@@ -120,7 +119,7 @@ func sessionChip(context *ui.Context, number int, chip sessionChipViewState, act
 		remove := ui.ButtonBase(context.Key("x")).Size(sessionChipH-4, sessionChipH-4).Margin(0, 2, 0, 0).Radius((sessionChipH - 4) / 2).Center().
 			Label(i18n.T("Delete session %d", number)).Tooltip(i18n.T("Delete session %d", number))
 		if remove.Hovered() {
-			remove.Background(ui.RGBA(255, 255, 255, 0.16))
+			remove.Background(ovInk(context, 0.16))
 		}
 		if remove.Children(func() {
 			ui.Icon(context, icons.Close.Linear).Size(9, 9).TextColor(text)
@@ -132,25 +131,26 @@ func sessionChip(context *ui.Context, number int, chip sessionChipViewState, act
 
 func sessionChipButton(context *ui.Context, label string, icon icons.Icon) bool {
 	button := ui.ButtonBase(context).Size(sessionChipH, sessionChipH).Radius(sessionChipH / 2).Center().Shrink(0).Label(label).Tooltip(label)
-	background := ui.RGBA(255, 255, 255, 0.06)
+	background := ovInk(context, 0.06)
 	if button.Hovered() {
-		background = ui.RGBA(255, 255, 255, 0.16)
+		background = ovInk(context, 0.16)
 	}
 	return button.Background(background).Children(func() {
-		ui.Icon(context, icon.Linear).Size(12, 12).TextColor(ovText2)
+		ui.Icon(context, icon.Linear).Size(12, 12).TextColor(ovText2(context))
 	}).Clicked()
 }
 
-// sessionMarked is the pill's scene text with the session's number
-// before it ("#2 · Mail"); number 0: the scene alone.
+// sessionMarked is the pill's scene text with the session before it
+// ("Session 2 · Mail"); number 0: the scene alone. A bare "#2" read as
+// noise (wall 147).
 func sessionMarked(number int, scene string) string {
 	switch {
 	case number == 0:
 		return scene
 	case scene == "":
-		return "#" + strconv.Itoa(number)
+		return i18n.T("Session %d", number)
 	}
-	return "#" + strconv.Itoa(number) + " · " + scene
+	return i18n.T("Session %d", number) + " · " + scene
 }
 
 func pillSceneLabel(pill *sessionPillViewState) string {

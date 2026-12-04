@@ -3444,7 +3444,7 @@ def run_chunks(
         adapter = DefaultTranscriptionAdapter()
 
     async def texts_only() -> list[str]:
-        texts, _finish_reason = await transcribe_audio_chunks(
+        texts, _finish_reason, _spec_tokens_details = await transcribe_audio_chunks(
             client,
             plan,
             request_id="req",
@@ -3503,7 +3503,7 @@ def test_chunked_transcription_reports_length_when_any_chunk_stops_there() -> No
         )
 
         plan = tiny_plan(3)
-        texts, finish_reason = await asyncio.wait_for(
+        texts, finish_reason, _spec_tokens_details = await asyncio.wait_for(
             transcribe_audio_chunks(
                 ReasonClient(["stop", "length", "stop"]),
                 plan,
@@ -3556,7 +3556,7 @@ def test_chunked_transcription_reports_length_when_any_chunk_stops_there() -> No
         assert text_response.body == b"part0 part1 part2"
         assert text_response.headers["x-finish-reason"] == "length"
 
-        quiet_texts, quiet_reason = await asyncio.wait_for(
+        quiet_texts, quiet_reason, _spec_tokens_details = await asyncio.wait_for(
             transcribe_audio_chunks(
                 ReasonClient(["stop", "stop"]),
                 tiny_plan(2),
@@ -3589,6 +3589,196 @@ def test_chunked_transcription_reports_length_when_any_chunk_stops_there() -> No
         assert "x-finish-reason" not in {name.lower() for name in quiet.headers}
 
     asyncio.run(scenario())
+
+
+class SpecDetailsChunkClient:
+    """Answers each chunk request, in arrival order, with the next scripted text and statistics."""
+
+    def __init__(
+        self, responses: list[tuple[str, SpecTokensDetailsDict | None]]
+    ) -> None:
+        self.responses = responses
+        self.request_ids: list[str] = []
+
+    def health(self) -> dict[str, Any]:
+        return {"running": True}
+
+    async def completion(self, request, *, request_id, **kwargs):
+        from sglang_omni.client.types import CompletionResult
+
+        text, spec_tokens_details = self.responses[
+            len(self.request_ids) % len(self.responses)
+        ]
+        self.request_ids.append(request_id)
+        return CompletionResult(
+            request_id=request_id, text=text, spec_tokens_details=spec_tokens_details
+        )
+
+
+async def chunked_spec_tokens_details_of(
+    client: SpecDetailsChunkClient,
+    num_chunks: int,
+    *,
+    condition_on_previous_text: bool = False,
+    architectures: list[str] | None = None,
+) -> SpecTokensDetailsDict | None:
+    from sglang_omni.serve.transcription_adapters import resolve_adapter
+    from sglang_omni.serve.transcriptions import transcribe_audio_chunks
+
+    _texts, _finish_reason, spec_tokens_details = await asyncio.wait_for(
+        transcribe_audio_chunks(
+            client,
+            tiny_plan(num_chunks),
+            request_id="req",
+            model="asr",
+            filename=None,
+            language=None,
+            prompt=None,
+            temperature=None,
+            repetition_penalty=None,
+            max_new_tokens=None,
+            # One at a time, so the scripted responses meet the chunks in span order.
+            max_concurrent=1,
+            condition_on_previous_text=condition_on_previous_text,
+            adapter=resolve_adapter(architectures),
+        ),
+        timeout=10.0,
+    )
+    return spec_tokens_details
+
+
+def test_chunked_transcription_sums_its_chunks_spec_tokens_details() -> None:
+    """A chunked upload dropped every chunk's statistics; its accept length is all output tokens over all verifies, not a mean of chunk means."""
+    longer_histogram_details: SpecTokensDetailsDict = {
+        "spec_accept_rate": 1.0,
+        "spec_accept_length": 4.0,
+        "spec_num_correct_drafts": 9,
+        "spec_num_proposed_drafts": 9,
+        "spec_verify_ct": 3,
+        "spec_correct_drafts_histogram": [0, 0, 0, 3],
+    }
+
+    async def scenario() -> None:
+        # The third chunk reports none, as one that no verify decoded does.
+        summed = await chunked_spec_tokens_details_of(
+            SpecDetailsChunkClient(
+                [
+                    ("part0", SPEC_TOKENS_DETAILS),
+                    ("part1", longer_histogram_details),
+                    ("part2", None),
+                ]
+            ),
+            3,
+        )
+        assert summed == {
+            "spec_accept_rate": 0.8,
+            "spec_accept_length": 3.4,
+            "spec_num_correct_drafts": 12,
+            "spec_num_proposed_drafts": 15,
+            "spec_verify_ct": 5,
+            "spec_correct_drafts_histogram": [0, 1, 1, 3],
+        }
+        assert (
+            await chunked_spec_tokens_details_of(
+                SpecDetailsChunkClient([("part", None)]), 2
+            )
+            is None
+        )
+
+    asyncio.run(scenario())
+
+
+def test_chunked_spec_tokens_details_omit_the_rate_a_chunk_does_not_report() -> None:
+    """Under an adaptive draft width a chunk counts no proposals, so the upload cannot report a rate either."""
+    adaptive_width_details: SpecTokensDetailsDict = {
+        "spec_accept_length": 4.0,
+        "spec_num_correct_drafts": 9,
+        "spec_verify_ct": 3,
+        "spec_correct_drafts_histogram": [0, 0, 0, 3],
+    }
+
+    async def scenario() -> None:
+        summed = await chunked_spec_tokens_details_of(
+            SpecDetailsChunkClient(
+                [("part0", SPEC_TOKENS_DETAILS), ("part1", adaptive_width_details)]
+            ),
+            2,
+        )
+        assert summed == {
+            "spec_accept_length": 3.4,
+            "spec_num_correct_drafts": 12,
+            "spec_verify_ct": 5,
+            "spec_correct_drafts_histogram": [0, 1, 1, 3],
+        }
+
+    asyncio.run(scenario())
+
+
+def test_chunked_spec_tokens_details_count_a_retried_chunk_once() -> None:
+    """The transcript keeps a retried chunk's second decode, so the statistics describe that decode alone."""
+    retry_details: SpecTokensDetailsDict = {
+        "spec_accept_rate": 1.0,
+        "spec_accept_length": 4.0,
+        "spec_num_correct_drafts": 9,
+        "spec_num_proposed_drafts": 9,
+        "spec_verify_ct": 3,
+        "spec_correct_drafts_histogram": [0, 0, 0, 3],
+    }
+
+    async def scenario() -> None:
+        loop = "the decoder keeps repeating this terminal phrase " * 3
+        retried_client = SpecDetailsChunkClient(
+            [(loop, SPEC_TOKENS_DETAILS), ("clean0", retry_details)]
+        )
+        summed = await chunked_spec_tokens_details_of(
+            retried_client,
+            1,
+            condition_on_previous_text=True,
+            architectures=["WhisperForConditionalGeneration"],
+        )
+        assert retried_client.request_ids == ["req-chunk-0", "req-chunk-0-retry"]
+        assert summed == retry_details
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("response_format", ["json", "verbose_json"])
+@pytest.mark.parametrize("return_spec_tokens_details", [False, True])
+def test_long_audio_returns_spec_tokens_details_only_when_requested(
+    response_format: str, return_spec_tokens_details: bool
+) -> None:
+    """A long upload answered return_spec_tokens_details=true without sglext, though a short one on the same server returned it."""
+    transcription_client = SpecDetailsChunkClient([("part", SPEC_TOKENS_DETAILS)])
+    client = chunking_test_client(
+        transcription_client, architectures=["Qwen3ASRForConditionalGeneration"]
+    )
+
+    response = client.post(
+        "/v1/audio/transcriptions",
+        data={
+            "model": "asr",
+            "response_format": response_format,
+            "return_spec_tokens_details": str(return_spec_tokens_details).lower(),
+        },
+        files={"file": ("long.wav", wav_upload(2.5), "audio/wav")},
+    )
+
+    assert response.status_code == 200
+    chunk_count = len(transcription_client.request_ids)
+    assert chunk_count > 1
+    if return_spec_tokens_details:
+        assert response.json()["sglext"] == {
+            "spec_tokens_details": {
+                "spec_accept_rate": 0.5,
+                "spec_accept_length": 2.5,
+                "spec_num_correct_drafts": 3 * chunk_count,
+                "spec_num_proposed_drafts": 6 * chunk_count,
+                "spec_verify_ct": 2 * chunk_count,
+                "spec_correct_drafts_histogram": [0, chunk_count, chunk_count],
+            }
+        }
+    else:
+        assert "sglext" not in response.json()
 
 
 def test_chunks_run_concurrently() -> None:
@@ -4815,6 +5005,12 @@ def test_transcription_returns_the_n_best_in_sglext(beam_width: int) -> None:
             b"RIFF",
             ["WhisperForConditionalGeneration"],
             "at most 16",
+        ),
+        (
+            {"temperature": "0.7"},
+            b"RIFF",
+            ["WhisperForConditionalGeneration"],
+            "needs temperature 0",
         ),
         (
             {},

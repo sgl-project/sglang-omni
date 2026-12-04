@@ -10,6 +10,7 @@ import (
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/helpertest"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
@@ -123,15 +124,40 @@ func TestSessionsSurviveRestart(t *testing.T) {
 	if labels, _ := menuLabels(a); labels[2] != "2 My haiku*" {
 		t.Fatalf("menu after the switch: %q", labels)
 	}
-	// A follow-up continues the restored conversation; a new session
-	// gets the next free number.
-	rewriteSaid(t, a, tr, a.answer.target, "shorter", "three")
+	// The card's Continue follows up the restored conversation (the
+	// shortcut would start a new session); a new session gets the next
+	// free number.
+	tr.setText("shorter")
+	if !a.followUpAnswer("") {
+		t.Fatalf("Continue did nothing: %+v", a.answer)
+	}
+	a.pump("the follow-up's audio", func() bool { return a.sess.State == session.Recording && len(a.sess.Levels) >= 5 })
+	a.stopSession()
+	a.pump("the follow-up's answer", func() bool { return a.sess.State.Ended() && a.answer.text == "three" })
 	if len(a.answer.turns) != 2 {
 		t.Fatalf("follow-up: %d turns", len(a.answer.turns))
 	}
 	a.newSession()
 	if a.slot != 2 {
 		t.Fatalf("new session id %d, want 2", a.slot)
+	}
+}
+
+// Wall 164 across a restart: session 1's card was closed, and the saved
+// sessions still name its conversation, so its card comes back.
+func TestClosedCardSurvivesRestart(t *testing.T) {
+	dir := t.TempDir()
+	t.Run("before restart", func(t *testing.T) {
+		a := twoSessions(t, dir)
+		conv := a.answer.conv
+		a.closeAnswer()
+		a.pump("the closed card's conversation on disk", func() bool {
+			return conv != "" && strings.Contains(savedDoc(t, a), conv)
+		})
+	})
+	a, _ := keptApp(t, dir, "", &fakeChat{texts: []string{"three"}}, "shorter", true)
+	if len(a.slots) != 2 || a.slots[0].answer.text != "one" {
+		t.Fatalf("restored: %+v", a.slots)
 	}
 }
 
@@ -169,6 +195,38 @@ func TestSessionsEndWithHistoryOff(t *testing.T) {
 	}
 }
 
+// TestSessionHistoryToggleRefreshesEmptyCard: the visible empty card
+// redraws when Keep a history changes in either direction.
+func TestSessionHistoryToggleRefreshesEmptyCard(t *testing.T) {
+	for _, test := range []struct {
+		name        string
+		keepHistory bool
+	}{{"off", true}, {"on", false}} {
+		t.Run(test.name, func(t *testing.T) {
+			a, _ := keptApp(t, t.TempDir(), "", &fakeChat{}, "", test.keepHistory)
+			a.newSession()
+			shownText := func() string {
+				card := a.ov.projection.view.Card
+				if card == nil || len(card.Blocks) == 0 {
+					return ""
+				}
+				return card.Blocks[0].Text
+			}
+			const hint = "History is off, so sessions end when Voxt quits."
+			if got := strings.Contains(shownText(), hint); got == test.keepHistory {
+				t.Fatalf("initial empty card: history=%v, text %q", test.keepHistory, shownText())
+			}
+
+			next := !test.keepHistory
+			a.updateSettings(func(s *settings.Settings) { s.Privacy.KeepHistory = next })
+			a.pump("the history setting", func() bool { return (savedDoc(t, a) != "") == next })
+			if got := strings.Contains(shownText(), hint); got == next {
+				t.Fatalf("empty card after history=%v: text %q", next, shownText())
+			}
+		})
+	}
+}
+
 // TestClearHistoryEndsSessions: the other sessions' cards are history,
 // so Clear history leaves only the current session, untitled.
 func TestClearHistoryEndsSessions(t *testing.T) {
@@ -184,7 +242,7 @@ func TestClearHistoryEndsSessions(t *testing.T) {
 // TestSessionPillMark: the recording bar names the session only while
 // there are two or more.
 func TestSessionPillMark(t *testing.T) {
-	if got := sessionMarked(2, "Mail"); got != "#2 · Mail" {
+	if got := sessionMarked(2, "Mail"); got != "Session 2 · Mail" {
 		t.Fatalf("marked: %q", got)
 	}
 	if got := sessionMarked(0, "Mail"); got != "Mail" {
@@ -250,5 +308,32 @@ func TestDeletedEntryUntitlesSession(t *testing.T) {
 	labels, _ := menuLabels(a)
 	if got := strings.Join(labels, " | "); got != "Sessions | 1 New session* | 2 My haiku | New session | Rename session" {
 		t.Fatalf("menu: %q", got)
+	}
+}
+
+// TestDeletingSessionsKeepsTheRest: after a restart the user deletes an
+// earlier session and opens a new one; the later session keeps its card
+// and title, on screen and on disk over the next restart (wall 158).
+func TestDeletingSessionsKeepsTheRest(t *testing.T) {
+	dir := t.TempDir()
+	t.Run("before restart", func(t *testing.T) { twoSessions(t, dir) })
+	t.Run("delete and open a new one", func(t *testing.T) {
+		a, _ := keptApp(t, dir, "", &fakeChat{}, "", true)
+		a.switchSession(1)
+		a.deleteSession(0)
+		a.newSession()
+		n := a.slotIndex(1)
+		if n < 0 || a.slots[n].name != "My haiku" || !a.slots[n].answer.open || a.slots[n].answer.text != "two" {
+			t.Fatalf("the kept session after delete and new: %+v", a.slots)
+		}
+		a.pump("the sessions on disk", func() bool {
+			doc := savedDoc(t, a)
+			return strings.Contains(doc, "My haiku") && !strings.Contains(doc, "Docs status") && strings.Contains(doc, `"current":2`)
+		})
+	})
+	a, _ := keptApp(t, dir, "", &fakeChat{}, "", true)
+	n := a.slotIndex(1)
+	if len(a.slots) != 2 || n < 0 || a.slots[n].answer.text != "two" || a.slots[n].name != "My haiku" {
+		t.Fatalf("after the second restart: %+v", a.slots)
 	}
 }
