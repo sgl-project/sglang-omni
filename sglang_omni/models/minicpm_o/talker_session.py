@@ -116,6 +116,7 @@ class TalkerAdapter(ARSessionAdapter):
         else:
             unit_kind = None
         thinker_result["codec_tokens"] = []
+        thinker_result["audio_tokens"] = 0
         thinker_result["speech_turn_start"] = state.is_turn_start
         thinker_result["end_of_turn"] = is_turn_end
         thinker_result["ends_previous_turn"] = ends_previous_turn
@@ -217,6 +218,10 @@ class TalkerAdapter(ARSessionAdapter):
         else:
             is_turn_end = state.drain_units_left == 0
         payload.data["codec_tokens"] = codec_tokens
+        # note (panxyz123): Like the thinker's text count, the audio count leaves out the stop token, here the codec EOS that ends a chunk early.
+        payload.data["audio_tokens"] = len(codec_tokens) - (
+            1 if codec_tokens and codec_tokens[-1] == self.model.codec_eos_id else 0
+        )
         payload.data["end_of_turn"] = is_turn_end
         payload.data["is_speech_cut"] = is_turn_end and owes_speech
         state.is_turn_start = False
