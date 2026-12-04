@@ -549,8 +549,10 @@ def test_parakeet_compat_forwards_cache_aware_encoder_kwargs(
     assert prepared["encoder_frame_idxs"].tolist() == [0, 0]
 
 
-def test_attention_keeps_position_bias_under_the_torch_npu_mask_conversion(
+@pytest.mark.parametrize("npu_available", [False, True])
+def test_sdpa_keeps_position_bias_with_and_without_torch_npu(
     monkeypatch: pytest.MonkeyPatch,
+    npu_available: bool,
 ) -> None:
     """A float relative-position bias must not become an all-masked bool mask.
 
@@ -559,7 +561,13 @@ def test_attention_keeps_position_bias_under_the_torch_npu_mask_conversion(
     output on every host with torch_npu installed.
     """
     sdpa_attention = pytest.importorskip("transformers.integrations.sdpa_attention")
-    monkeypatch.setattr(sdpa_attention, "_is_torch_npu_available", True, raising=False)
+    monkeypatch.setattr(sdpa_attention, "_is_torch_npu_available", npu_available)
+    monkeypatch.setattr(
+        "sglang_omni.vendor.nemotron3_5_asr.modeling_nemotron_asr_streaming.is_torch_npu_available",
+        lambda: npu_available,
+    )
+    bias_mask = Mock(wraps=sdpa_attention.create_position_bias_mask)
+    monkeypatch.setattr(sdpa_attention, "create_position_bias_mask", bias_mask)
     torch.manual_seed(0)
     config = NemotronAsrStreamingEncoderConfig(
         hidden_size=16,
@@ -575,8 +583,13 @@ def test_attention_keeps_position_bias_under_the_torch_npu_mask_conversion(
     hidden_states = torch.randn(1, 6, 16)
     position_embeddings = torch.randn(1, 11, 16)
     attention_mask = torch.ones(1, 1, 6, 6, dtype=torch.bool)
+    attention_mask[..., 1::2, 0] = False
     with torch.no_grad():
         output, _ = attention(hidden_states, position_embeddings, attention_mask)
+        config._attn_implementation = "eager"  # noqa: leading-underscore
+        expected, _ = attention(hidden_states, position_embeddings, attention_mask)
 
     assert torch.isfinite(output).all()
     assert output.abs().max() > 0
+    assert bias_mask.called == npu_available
+    torch.testing.assert_close(output, expected)
