@@ -320,6 +320,9 @@ def speech_append(
                 speech_turn_start=True,
                 is_speech_cut=False,
                 ends_previous_turn=False,
+                context_tokens=0,
+                text_tokens=0,
+                audio_tokens=len(codec_tokens),
             )
         ),
         context=SessionContext(
@@ -452,6 +455,9 @@ def run_speech_stage(
                 speech_turn_start=seq == 0,
                 is_speech_cut=False,
                 ends_previous_turn=False,
+                context_tokens=0,
+                text_tokens=0,
+                audio_tokens=talker_tokens,
             )
             appends.append(append)
     chunks: dict[str, list[dict]] = {append.request_id: [] for append in appends}
