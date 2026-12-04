@@ -64,7 +64,8 @@ class HaruSessionState:
 @dataclass(kw_only=True)
 class HaruRequestData(SGLangARRequestData):
     state: HaruSessionState
-    input_embeddings: torch.Tensor
+    input_embeddings: torch.Tensor | None
+    user_latent: torch.Tensor | None
     retained_positions: int
     frame: TimedChunk | None = None
 
@@ -105,27 +106,58 @@ class HaruModelRunner(ModelRunner):
         schedule_batch: ScheduleBatch,
         requests: list[SchedulerRequest],
     ) -> None:
-        embeddings = []
-        for request, retained_positions, new_positions in zip(
-            requests,
+        haru_requests = [request.data for request in requests]
+        assert all(
+            isinstance(haru_request, HaruRequestData) for haru_request in haru_requests
+        )
+        frame_requests = [
+            haru_request
+            for haru_request in haru_requests
+            if haru_request.user_latent is not None
+        ]
+        if frame_requests:
+            frame_embeddings = self.model.embed(
+                torch.stack(
+                    [
+                        haru_request.state.previous_token
+                        for haru_request in frame_requests
+                    ]
+                ),
+                torch.stack(
+                    [
+                        haru_request.state.previous_latent
+                        for haru_request in frame_requests
+                    ]
+                ),
+                torch.cat(
+                    [haru_request.user_latent for haru_request in frame_requests]
+                ),
+            )
+            for haru_request, embeddings in zip(
+                frame_requests, frame_embeddings, strict=True
+            ):
+                haru_request.input_embeddings = embeddings
+        else:
+            pass
+        for haru_request, retained_positions, new_positions in zip(
+            haru_requests,
             schedule_batch.prefix_lens,
             schedule_batch.extend_lens,
             strict=True,
         ):
-            request_data = request.data
-            assert isinstance(request_data, HaruRequestData)
             # Note (wbn): Codec feedback and the recurrent cache must advance together.
             if (
-                retained_positions != request_data.retained_positions
-                or new_positions != request_data.input_embeddings.shape[0]
+                retained_positions != haru_request.retained_positions
+                or new_positions != haru_request.input_embeddings.shape[0]
             ):
                 raise RuntimeError(
                     "Haru input frames are out of sync with the LM cache"
                 )
             else:
                 pass
-            embeddings.append(request_data.input_embeddings)
-        input_embeddings = torch.cat(embeddings)
+        input_embeddings = torch.cat(
+            [haru_request.input_embeddings for haru_request in haru_requests]
+        )
         if forward_batch.forward_mode.is_decode():
             self.model.frame_embeddings[: len(requests)] = input_embeddings
         else:
@@ -150,67 +182,86 @@ class HaruModelRunner(ModelRunner):
         frame_duration_ms = config.frame_samples * MS_PER_SECOND / config.sample_rate
         stream_ids = [config.pad_token_id, config.eop_token_id]
         banned_token_ids = sorted(set(stream_ids) | ({config.eos_token_id} - {None}))
+        states = [request.data.state for request in requests]
+        logits_rows = logits_rows.float()
         tokens = []
-        for request, logits, hidden in zip(
-            requests, logits_rows, hidden_rows, strict=True
+        noise = []
+        for state, logits, stream_logits in zip(
+            states, logits_rows, model.stream_logits(hidden_rows), strict=True
         ):
-            request_data = request.data
-            assert isinstance(request_data, HaruRequestData)
-            state = request_data.state
             sampling = state.sampling
-            logits = logits.float()
             if state.dry_state is not None:
                 state.dry_state.apply(logits)
             else:
                 pass
-            logits[stream_ids] = model.stream_logits(hidden)
+            logits[stream_ids] = stream_logits
             logits[config.eop_token_id] += sampling.eop_bias
             if state.previous_token is None and sampling.speak_first:
                 logits[banned_token_ids] = -torch.inf
             else:
                 pass
-            token = sample_token(
-                logits.unsqueeze(0),
-                sampling.temperature,
-                sampling.top_k,
-                sampling.top_p,
-                state.generator,
+            tokens.append(
+                sample_token(
+                    logits.unsqueeze(0),
+                    sampling.temperature,
+                    sampling.top_k,
+                    sampling.top_p,
+                    state.generator,
+                )
             )
-            noise = torch.randn(
-                (1, config.latent_dim),
-                device=hidden.device,
-                dtype=model.dtype,
-                generator=state.generator,
+            noise.append(
+                torch.randn(
+                    (1, config.latent_dim),
+                    device=hidden_rows.device,
+                    dtype=model.dtype,
+                    generator=state.generator,
+                )
             )
-            latent = model.unscale_latents(
-                model.head.sample(hidden.unsqueeze(0), noise, sampling.guidance_scale)
+        latents = model.unscale_latents(
+            model.head.sample(
+                hidden_rows,
+                torch.cat(noise),
+                torch.tensor(
+                    [state.sampling.guidance_scale for state in states],
+                    device=hidden_rows.device,
+                ),
             )
-            audio = state.codec.decode(latent.unsqueeze(0))[0].float()
-            pcm = (
-                (audio.clamp(-1.0, 1.0) * (PCM16_SCALE - 1))
-                .round()
-                .to(torch.int16)
-                .cpu()
-                .numpy()
-                .astype("<i2", copy=False)
-                .tobytes()
-            )
+        )
+        audio = torch.cat(
+            [
+                state.codec.decode(latent[None, None])
+                for state, latent in zip(states, latents, strict=True)
+            ]
+        )
+        pcm_rows = (
+            (audio.float().clamp(-1.0, 1.0) * (PCM16_SCALE - 1))
+            .round()
+            .to(torch.int16)
+            .cpu()
+            .numpy()
+            .astype("<i2", copy=False)
+        )
+        for request, state, token, latent, pcm in zip(
+            requests, states, tokens, latents, pcm_rows, strict=True
+        ):
             state.previous_token = token
-            state.previous_latent = latent
+            state.previous_latent = latent[None]
             token_id = int(token)
             if state.dry_state is not None:
                 state.dry_state.update(token_id)
             else:
                 pass
-            request_data.frame = TimedChunk(
+            request.data.frame = TimedChunk(
                 modality="audio",
                 t_start_ms=state.frame_index * frame_duration_ms,
                 duration_ms=frame_duration_ms,
                 seq=state.frame_index,
-                payload={"text": state.detokenizer.push(token_id), "pcm": pcm},
+                payload={
+                    "text": state.detokenizer.push(token_id),
+                    "pcm": pcm.tobytes(),
+                },
             )
             state.frame_index += 1
-            tokens.append(token)
         result.next_token_ids = torch.cat(tokens)
 
 
@@ -314,6 +365,8 @@ class HaruSessionAdapter(ARSessionAdapter):
                 prompt.model_mask.unsqueeze(0),
                 prompt.user_mask.unsqueeze(0),
             )[0]
+            user_latent = None
+            new_positions = input_embeddings.shape[0]
         else:
             assert (
                 state.previous_token is not None and state.previous_latent is not None
@@ -330,15 +383,12 @@ class HaruSessionAdapter(ARSessionAdapter):
             waveform = waveform.unsqueeze(0) / PCM16_SCALE
             user_latent = model.codec.sample(
                 state.codec.encode(waveform), state.generator
-            )
+            ).float()
             input_ids = []
-            input_embeddings = model.embed(
-                state.previous_token.unsqueeze(0),
-                state.previous_latent.unsqueeze(0),
-                user_latent.float(),
-            )[0]
+            input_embeddings = None
+            new_positions = 1
         retained_positions = state.positions
-        positions = retained_positions + input_embeddings.shape[0]
+        positions = retained_positions + new_positions
         if positions + 1 > self.context_length - 1:
             raise ContextExhaustedError(
                 f"{ContextExhaustedError.CODE}: Haru reached its context length; start a new session"
@@ -365,6 +415,7 @@ class HaruSessionAdapter(ARSessionAdapter):
             temperature=0.0,
             state=state,
             input_embeddings=input_embeddings,
+            user_latent=user_latent,
             retained_positions=retained_positions,
         )
 
