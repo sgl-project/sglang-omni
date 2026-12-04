@@ -294,9 +294,26 @@ def main() -> None:
     parser.add_argument("--port", type=int, required=True)
     parser.add_argument("--tts-url", required=True)
     parser.add_argument("--llm-url", required=True)
+    parser.add_argument(
+        "--speech-burst-seconds",
+        type=float,
+        default=SPEECH_BURST_SECONDS,
+        help="Maximum duration of each TTS priority window (default: %(default)s)",
+    )
+    parser.add_argument(
+        "--llm-window-seconds",
+        type=float,
+        default=LLM_WINDOW_SECONDS,
+        help="Time for chat decoding between bursts (default: %(default)s)",
+    )
     arguments = parser.parse_args()
     try:
-        application = create_app(arguments.tts_url, arguments.llm_url)
+        application = create_app(
+            arguments.tts_url,
+            arguments.llm_url,
+            burst_s=arguments.speech_burst_seconds,
+            llm_window_s=arguments.llm_window_seconds,
+        )
     except ValueError as error:
         parser.error(str(error))
     else:

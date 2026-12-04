@@ -89,6 +89,9 @@ python examples/streaming_cascade/s5000/tts_priority_proxy.py \
 
 Set `session_nodes.tts.base_url` in the cascade profile to
 `http://127.0.0.1:18005/v1`. The proxy and both upstreams use loopback addresses.
+Use `--speech-burst-seconds` and `--llm-window-seconds` to compare scheduling
+windows on the same text and voice. Check both time to first playback and
+Worklet stalls at the first sentence boundary, since these can move independently.
 
 ### Debug timeline
 
