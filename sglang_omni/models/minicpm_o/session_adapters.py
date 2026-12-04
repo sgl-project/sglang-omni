@@ -15,6 +15,7 @@ from transformers import PreTrainedTokenizerBase
 
 from sglang_omni.audio.vad import StatelessVAD
 from sglang_omni.client.client import Client
+from sglang_omni.client.types import speech_response_usage
 from sglang_omni.models.minicpm_o.components.code2wav import OUTPUT_SAMPLE_RATE
 from sglang_omni.models.minicpm_o.components.streaming_perception import (
     SAMPLE_RATE,
@@ -507,6 +508,9 @@ class ThinkerAdapter(ARSessionAdapter):
             is_interrupted=data.is_interrupted,
             hears_user=data.hears_user,
             delegates=tasks,
+            # note (panxyz123): The native prompt is the retained turns plus this unit, so its length is the whole context the unit read.
+            context_tokens=len(data.req.origin_input_ids),
+            text_tokens=len(data.generated_unit_ids),
         )
         return data.stage_payload
 
@@ -582,6 +586,15 @@ class Reply:
     delivered_units: list[DeliveredUnit] = field(default_factory=list)
     keep_through_unit: int | None = None
     completed_input_unit_index: int | None = None
+    input_tokens: int | None = None
+    text_tokens: int = 0
+    audio_tokens: int = 0
+
+    def count(self, unit_usage: dict[str, int]) -> None:
+        """Add one unit's generated text and audio tokens; the input is the context the reply's latest unit read."""
+        self.input_tokens = unit_usage["context_tokens"]
+        self.text_tokens += unit_usage["text_tokens"]
+        self.audio_tokens += unit_usage["audio_tokens"]
 
     @property
     def last_delivered_unit(self) -> int:
@@ -678,6 +691,13 @@ class OutputConverter:
                     reply.has_audio,
                     status,
                     reason,
+                    usage=(
+                        None
+                        if reply.input_tokens is None
+                        else speech_response_usage(
+                            reply.input_tokens, reply.text_tokens, reply.audio_tokens
+                        )
+                    ),
                 )
             )
             reply.is_open = False
@@ -753,6 +773,12 @@ class OutputConverter:
                         arguments=json.dumps({"task": task}),
                     )
                 )
+        else:
+            pass
+        unit_usage = value.get("usage")
+        if unit_usage is not None and self.reply is not None and self.reply.is_open:
+            # note (panxyz123): A stopped reply's later units are dropped but were still generated, so they still count.
+            self.reply.count(unit_usage)
         else:
             pass
         if value["end_of_turn"] or output.eos:
