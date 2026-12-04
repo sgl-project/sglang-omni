@@ -14,7 +14,7 @@ services:
     port: 8002
     env: {CUDA_VISIBLE_DEVICES: "1"}
   - name: tts
-    # Drama 3's FP8 weights take 37 GB; its defaults would hold about 70 GB of GPU 1 (0.65 for the engine, 0.15 for the vocoder and 6 GiB for preprocessing), more than ASR and the aligner leave. One reply speaks at a time, so a smaller engine and vocoder share still leaves the KV cache far more than a sentence needs.
+    # Drama 3's FP8 weights take 37 GB; its defaults would hold about 70 GiB of GPU 1 (0.65 for the engine, 0.15 for the vocoder and 6 GiB for preprocessing), more than ASR and the aligner leave. One reply speaks at a time, so a smaller engine and vocoder share still leaves the KV cache far more than a sentence needs.
     # In that share the vocoder decodes streams incrementally only if one request of max_new_tokens frames fits beside its stream state, and the default 2048 does not; 1024 frames, about 48 s of speech, fits and still far exceeds a sentence.
     command: [sgl-omni, serve, --model-path, fishaudio/drama-3, --port, "8005", --tts_engine.gpu_memory_fraction, "0.55", --vocoder.gpu_memory_fraction, "0.10", --tts_engine.factory.max_new_tokens, "1024"]
     port: 8005
