@@ -2194,6 +2194,29 @@ async def test_openai_speech_refuses_audio_of_an_unnamed_rate(backends):
 
 
 @pytest.mark.asyncio
+async def test_openai_speech_plays_a_44_khz_model_at_24_khz():
+    """A speech model at 44.1 kHz, such as Fish Audio Drama 3, failed every sentence: the node never asked its service, which resamples on request, for 24 kHz."""
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        rate = json.loads(request.content).get("sample_rate", 44100)
+        return httpx.Response(
+            200,
+            content=np.full(rate // 10, 16384, dtype="<i2").tobytes(),
+            headers={"X-Sample-Rate": str(rate)},
+        )
+
+    tts = build({"kind": "openai_speech", **HTTP_SERVICE})
+    tts.client = httpx.AsyncClient(transport=httpx.MockTransport(answer))
+    outputs = await drain(
+        tts, [text_chunk("Hello.", 1), control_chunk(TURN_DONE, turn=1)]
+    )
+    played = [
+        np.frombuffer(o.payload, dtype="<f4") for o in outputs if o.modality == AUDIO
+    ]
+    assert sum(len(samples) for samples in played) == 2400  # 100 ms at 24 kHz
+
+
+@pytest.mark.asyncio
 async def test_realtime_probe_requests_models_over_http(backends):
     """The loopback server answers no realtime endpoint, so a passing probe asked for `/v1/models` over HTTP."""
     base_url = backends[0].component_graph().node("asr").component.base_url
