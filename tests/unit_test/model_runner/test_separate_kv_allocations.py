@@ -14,7 +14,7 @@ HEAD_DIM = 128
 
 
 def test_a_compiled_engine_pool_keeps_k_and_v_in_separate_storage() -> None:
-    """K and V in one allocation made every compiled decode step clone all of it."""
+    """K and V in one allocation make every compiled decode step clone all of it."""
     with get_context().override_server_args(enable_torch_compile=True):
         pool = MHATokenToKVPool(
             size=PAGE_SIZE * 7,

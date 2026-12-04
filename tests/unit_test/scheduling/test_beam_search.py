@@ -489,7 +489,7 @@ def running_request(
 def test_priority_preemption_skips_beam_leaders(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Priority preemption released a running beam leader like any request, which left its member rows held and requeued a group that cannot be rebuilt."""
+    """Priority preemption that releases a running beam leader leaves its member rows held and requeues a group that cannot be rebuilt."""
     monkeypatch.setattr(
         schedule_policy,
         "get_schedule",
