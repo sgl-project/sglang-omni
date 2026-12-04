@@ -57,6 +57,11 @@ from sglang_omni.admission import (
 )
 from sglang_omni.model_runner.base import ModelRunner
 from sglang_omni.model_runner.thinker_model_runner import ThinkerModelRunner
+from sglang_omni.platforms.cpu import CPUOmniPlatform
+from sglang_omni.platforms.interface import OmniPlatform
+from sglang_omni.platforms.npu import NPUOmniPlatform
+from sglang_omni.platforms.rocm import ROCMOmniPlatform
+from sglang_omni.platforms.xpu import XPUOmniPlatform
 from sglang_omni.proto import OmniRequest, StagePayload
 from sglang_omni.proto.session import (
     SESSION_METADATA_KEY,
@@ -64,6 +69,7 @@ from sglang_omni.proto.session import (
     SessionOperation,
     TimedChunk,
 )
+from sglang_omni.scheduling import bootstrap as scheduling_bootstrap
 from sglang_omni.scheduling import omni_scheduler as omni_scheduler_module
 from sglang_omni.scheduling.message import (
     IncomingMessage,
@@ -2802,7 +2808,7 @@ def test_a_verify_that_cannot_sample_refuses_a_sampled_request(
     top_k: int,
     refused: bool,
 ) -> None:
-    """On XPU, DFlash verify without its sampling kernel or a sampling candidate selector, and EAGLE-family verify, commit argmax, so a sampled request would silently decode greedily; its refusal names XPU and serving without the draft, and other platforms keep admitting it."""
+    """On XPU, DFlash verify without its sampling kernel or a sampling candidate selector, and EAGLE-family verify, commit argmax, so a sampled request would silently decode greedily; its refusal names XPU and serving without the draft, a one-token request samples in the target prefill and is admitted, and other platforms keep admitting it."""
     monkeypatch.setattr(
         omni_scheduler_module,
         "is_dflash_sampling_verify_available",
@@ -2853,6 +2859,9 @@ def test_a_verify_that_cannot_sample_refuses_a_sampled_request(
     penalty_error = scheduler.speculative_request_error(request, request_data)
     assert "frequency_penalty" in penalty_error
     assert ("disable_speculative_decoding" in penalty_error) is refused
+    request.sampling_params.frequency_penalty = 0.0
+    request.sampling_params.max_new_tokens = 1
+    assert scheduler.speculative_request_error(request, request_data) is None
 
 
 @pytest.mark.parametrize(
@@ -4714,6 +4723,7 @@ def construct_omni_scheduler(
     server_max_queued_requests: int | None = 7,
     prefill_decode_interval: int | None = 0,
     is_hybrid_swa: bool = False,
+    speculative_worker: object | None = None,
     **kwargs,
 ) -> OmniScheduler | tuple[OmniScheduler, object]:
     """Build an OmniScheduler over the minimum stub surface __init__ touches."""
@@ -4831,7 +4841,7 @@ def construct_omni_scheduler(
         ),
         random_seed=0,
         device=torch.device("cpu"),
-        speculative_worker=None,
+        speculative_worker=speculative_worker,
     )
     monkeypatch.setattr(
         "sglang.srt.managers.scheduler_components.new_token_ratio_tracker.get_schedule",
@@ -4870,6 +4880,43 @@ def test_omni_scheduler_initializes_window_memory(
         assert scheduler.full_tokens_per_layer is None
         assert scheduler.swa_tokens_per_layer is None
         assert scheduler.sliding_window_size is None
+
+
+def construct_omni_scheduler_with_a_draft_on(
+    monkeypatch: pytest.MonkeyPatch, platform: OmniPlatform
+) -> OmniScheduler:
+    """Build a DFlash draft stage's scheduler on platform, asking for async decode."""
+    monkeypatch.setattr(scheduling_bootstrap, "current_platform", platform)
+    monkeypatch.setattr(omni_scheduler_module, "current_platform", platform)
+    monkeypatch.setattr(
+        omni_scheduler_module,
+        "get_spec",
+        lambda: SimpleNamespace(speculative_algorithm="DFLASH"),
+    )
+    return construct_omni_scheduler(
+        monkeypatch, speculative_worker=object(), enable_async_decode=True
+    )
+
+
+def test_an_xpu_draft_scheduler_asked_to_overlap_decodes_synchronously(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """XPU has no speculative overlap, so the scheduler drops the async decode a draft stage asks for instead of refusing the stage."""
+    scheduler = construct_omni_scheduler_with_a_draft_on(monkeypatch, XPUOmniPlatform())
+
+    assert scheduler.enable_overlap is False
+    assert scheduler.enable_async_decode is False
+
+
+@pytest.mark.parametrize(
+    "platform", [NPUOmniPlatform(), ROCMOmniPlatform(), CPUOmniPlatform()]
+)
+def test_a_draft_scheduler_asked_to_overlap_off_cuda_and_xpu_is_refused(
+    monkeypatch: pytest.MonkeyPatch, platform: OmniPlatform
+) -> None:
+    """Only XPU turns a draft stage's async decode into synchronous decoding; the other platforms without CUDA still refuse the stage."""
+    with pytest.raises(ValueError, match="Speculative async decode requires CUDA"):
+        construct_omni_scheduler_with_a_draft_on(monkeypatch, platform)
 
 
 def test_omni_scheduler_initializes_upstream_queue_limit(monkeypatch) -> None:

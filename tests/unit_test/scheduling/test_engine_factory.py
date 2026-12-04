@@ -859,7 +859,7 @@ def test_a_draft_stage_decodes_synchronously_where_the_platform_has_no_speculati
     enable_async_decode: bool,
     overlaps: bool,
 ) -> None:
-    """The draft worker is built for overlap or for the synchronous verify loop, so the platform's choice reaches its server args, and the scheduler resolves the same choice."""
+    """The draft worker is built for overlap or for the synchronous verify loop, so the platform's choice reaches its server args before the worker is built."""
     from sglang.srt.server_args import ServerArgs
 
     import sglang_omni.model_runner.model_worker as model_worker_module
@@ -897,7 +897,6 @@ def test_a_draft_stage_decodes_synchronously_where_the_platform_has_no_speculati
         )
 
     assert reached.value.disable_overlap_schedule is not overlaps
-    assert bootstrap.resolve_speculative_async_decode(enable_async_decode) is overlaps
     assert ("decodes its draft synchronously" in caplog.text) is (
         enable_async_decode and not overlaps
     )
