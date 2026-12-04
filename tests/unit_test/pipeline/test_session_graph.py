@@ -25,9 +25,11 @@ from sglang_omni.pipeline.sessions import (
     Session,
     SessionGraphRuntime,
 )
+from sglang_omni.pipeline.tentative_barge_in import TentativeBargeInPolicy
 from sglang_omni.pipeline.types import SessionOutputBudgetError
 from sglang_omni.proto import OmniRequest, StagePayload
 from sglang_omni.proto.session import (
+    TENTATIVE_BARGE_IN_METADATA_KEY,
     ControlEdge,
     DataEdge,
     OutputChunk,
@@ -35,6 +37,7 @@ from sglang_omni.proto.session import (
     SessionIdentity,
     SessionLimits,
     SessionNode,
+    TentativeBargeInSources,
     TimedChunk,
     join_fragments,
     wire_size,
@@ -51,8 +54,13 @@ from sglang_omni.proto.streams import (
     REPLY_PROGRESS,
     REPLY_RETIRED,
     RESUME_OUTPUT,
+    SPEECH_ID,
     SPEECH_STARTED,
     SPEECH_STOPPED,
+    TENTATIVE_BARGE_IN_GROUP_COMPLETE,
+    TENTATIVE_BARGE_IN_GROUP_ID,
+    TENTATIVE_BARGE_IN_ORIGIN_GROUP_ID,
+    TENTATIVE_BARGE_IN_REPLY_TURN,
     TEXT_DELTA,
     TRANSCRIPT_FORMAT,
     TURN_DONE,
@@ -1304,6 +1312,99 @@ def output_control_runtime(
     return graph, dialog
 
 
+def attach_tentative_barge_in_sources(
+    runner: SessionGraphRunner, graph: SessionGraphRuntime
+) -> tuple[Session, Session]:
+    graph.graph = replace(
+        graph.graph,
+        tentative_barge_in_sources=TentativeBargeInSources(
+            speech_boundary_source="vad", transcript_source="asr"
+        ),
+    )
+    graph.tentative_barge_in_policy = TentativeBargeInPolicy()
+    sources = []
+    for name in ("vad", "asr"):
+        identity = SessionIdentity(f"{graph.session_identity.id}:{name}")
+        session = Session(
+            session_identity=identity,
+            request=OmniRequest(None),
+            stages=(name,),
+            bindings={},
+            limits=SessionLimits(),
+            is_node=True,
+        )
+        runner.sessions[identity.id] = session
+        runner.graph_node_associations[identity] = (graph.session_identity, name)
+        sources.append(session)
+    return sources[0], sources[1]
+
+
+@pytest.mark.asyncio
+async def test_session_open_resolves_opt_in_and_rejects_unsupported_modes(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    runner = NodeOutputsRunner([])
+    graph, _ = output_control_runtime(runner)
+    eligible_graph = replace(
+        graph.graph,
+        tentative_barge_in_sources=TentativeBargeInSources(
+            speech_boundary_source="vad", transcript_source="asr"
+        ),
+    )
+    opened_requests: dict[str, OmniRequest] = {}
+
+    async def open_nodes(request, graph, limits, session_id):
+        opened_requests[session_id] = request
+        return {name: SessionIdentity(f"{session_id}:{name}") for name in graph.nodes}
+
+    monkeypatch.setattr(runner, "open_graph_nodes", open_nodes)
+    monkeypatch.setattr(runner, "start_graph_tasks", lambda graph: None)
+
+    cases = (
+        ("default", eligible_graph, OmniRequest(None), False, False),
+        (
+            "manual",
+            eligible_graph,
+            OmniRequest(None, {"turn_detection": None}),
+            True,
+            False,
+        ),
+        (
+            "unsupported",
+            replace(eligible_graph, tentative_barge_in_sources=None),
+            OmniRequest(None),
+            True,
+            False,
+        ),
+        ("enabled", eligible_graph, OmniRequest(None), True, True),
+    )
+    for session_id, session_graph, request, opted_in, expected in cases:
+        identity = await runner.open_graph(
+            request,
+            graph=session_graph,
+            limits=None,
+            session_id=session_id,
+            tentative_barge_in=opted_in,
+        )
+        runtime = runner.graphs[identity.id]
+        assert (runtime.tentative_barge_in_policy is not None) is expected
+        assert (
+            opened_requests[session_id].metadata[TENTATIVE_BARGE_IN_METADATA_KEY]
+            is expected
+        )
+
+
+def automatic_final(speech_id: int, text: str) -> TimedChunk:
+    return TimedChunk(
+        "text",
+        0,
+        0,
+        0,
+        {"text": text, "is_final": True, SPEECH_ID: speech_id},
+        TRANSCRIPT_FORMAT,
+    )
+
+
 def bind_reply(runner: SessionGraphRunner, dialog: Session, turn: int) -> None:
     runner.emit_session_output(
         dialog,
@@ -1328,6 +1429,173 @@ async def close_output_stream(
     delivery.cancel()
     await asyncio.gather(delivery, return_exceptions=True)
     await outputs.aclose()
+
+
+@pytest.mark.asyncio
+async def test_automatic_speech_is_observed_at_ingress_with_exact_pending_membership():
+    runner = NodeOutputsRunner([])
+    graph, dialog = output_control_runtime(runner)
+    boundary, transcript = attach_tentative_barge_in_sources(runner, graph)
+    notifications: list[TimedChunk] = []
+    runner.set_output_control_sink(graph.session_identity, notifications.append)
+    bind_reply(runner, dialog, 1)
+    dialog_outputs = len(dialog.outputs)
+
+    runner.emit_session_output(
+        boundary,
+        "speech-start",
+        0,
+        control_chunk(SPEECH_STARTED, **{SPEECH_ID: 1}),
+    )
+    runner.emit_session_output(
+        boundary,
+        "speech-start",
+        1,
+        control_chunk(SPEECH_STARTED, **{SPEECH_ID: 2}),
+    )
+    assert [(control_type(event), event.turn) for event in notifications] == [
+        (YIELD_OUTPUT, 1)
+    ]
+    assert graph.held_turn == 1
+
+    runner.emit_session_output(transcript, "final", 0, automatic_final(2, ""))
+    runner.emit_session_output(transcript, "duplicate-final", 1, automatic_final(2, ""))
+    assert [(control_type(event), event.turn) for event in notifications] == [
+        (YIELD_OUTPUT, 1)
+    ]
+    assert transcript.outputs[-1][0].payload[TENTATIVE_BARGE_IN_GROUP_COMPLETE] is False
+
+    runner.emit_session_output(transcript, "final", 2, automatic_final(1, ""))
+    assert [(control_type(event), event.turn) for event in notifications] == [
+        (YIELD_OUTPUT, 1),
+        (RESUME_OUTPUT, 1),
+    ]
+    assert graph.held_turn is None and graph.active_reply_turn == 1
+
+    runner.emit_session_output(
+        boundary,
+        "speech-start",
+        3,
+        control_chunk(SPEECH_STARTED, **{SPEECH_ID: 3}),
+    )
+    runner.emit_session_output(
+        boundary,
+        "speech-start",
+        4,
+        control_chunk(SPEECH_STARTED, **{SPEECH_ID: 4}),
+    )
+    runner.emit_session_output(
+        transcript, "confirmed-final", 5, automatic_final(3, "yes")
+    )
+    runner.emit_session_output(
+        transcript, "late-empty-final", 6, automatic_final(4, "")
+    )
+    assert [(control_type(event), event.turn) for event in notifications] == [
+        (YIELD_OUTPUT, 1),
+        (RESUME_OUTPUT, 1),
+        (YIELD_OUTPUT, 1),
+        (INTERRUPT, 1),
+    ]
+    assert graph.active_reply_turn is None and graph.held_turn is None
+    assert len(dialog.outputs) == dialog_outputs
+
+    runner.emit_session_output(
+        dialog, "canonical-interrupt", 7, control_chunk(INTERRUPT, turn=1)
+    )
+    assert control_type(dialog.outputs[-1][0]) == INTERRUPT
+    assert graph.graph.control_targets("dialog", INTERRUPT)[0][0] == "speaker"
+
+    published = transcript.outputs[-1][0]
+    await runner.publish_graph_output(graph, "asr", published, 1)
+    public_output, _, _ = await graph.outputs.get()
+    assert SPEECH_ID not in public_output.payload
+    assert TENTATIVE_BARGE_IN_GROUP_ID not in public_output.payload
+    assert TENTATIVE_BARGE_IN_REPLY_TURN not in public_output.payload
+
+
+@pytest.mark.asyncio
+async def test_unbound_automatic_group_resolves_the_late_reply_activation_race():
+    runner = NodeOutputsRunner([])
+    graph, dialog = output_control_runtime(runner)
+    boundary, transcript = attach_tentative_barge_in_sources(runner, graph)
+    notifications: list[TimedChunk] = []
+    runner.set_output_control_sink(graph.session_identity, notifications.append)
+
+    runner.emit_session_output(
+        boundary, "speech-start", 0, control_chunk(SPEECH_STARTED, **{SPEECH_ID: 1})
+    )
+    late_reply = TimedChunk(
+        "text",
+        0,
+        0,
+        1,
+        {"messages": [], TENTATIVE_BARGE_IN_ORIGIN_GROUP_ID: 0},
+        MESSAGES,
+        turn=1,
+    )
+    runner.emit_session_output(dialog, "prompt", 1, late_reply)
+    assert [(control_type(event), event.turn) for event in notifications] == [
+        (YIELD_OUTPUT, 1)
+    ]
+
+    runner.emit_session_output(transcript, "empty-final", 2, automatic_final(1, ""))
+    assert [(control_type(event), event.turn) for event in notifications] == [
+        (YIELD_OUTPUT, 1),
+        (RESUME_OUTPUT, 1),
+    ]
+    runner.emit_session_output(
+        dialog, "reply-done", 3, control_chunk(TURN_DONE, turn=1)
+    )
+
+    runner.emit_session_output(
+        boundary, "speech-start", 4, control_chunk(SPEECH_STARTED, **{SPEECH_ID: 2})
+    )
+    runner.emit_session_output(
+        transcript, "confirmed-final", 5, automatic_final(2, "later")
+    )
+    confirmed_reply = TimedChunk(
+        "text",
+        0,
+        0,
+        6,
+        {"messages": [], TENTATIVE_BARGE_IN_ORIGIN_GROUP_ID: 1},
+        MESSAGES,
+        turn=2,
+    )
+    runner.emit_session_output(dialog, "prompt", 6, confirmed_reply)
+    assert [(control_type(event), event.turn) for event in notifications] == [
+        (YIELD_OUTPUT, 1),
+        (RESUME_OUTPUT, 1),
+        (INTERRUPT, 2),
+    ]
+    assert graph.active_reply_turn is None
+
+    runner.emit_session_output(
+        dialog,
+        "input-queued",
+        7,
+        control_chunk(
+            TURN_QUEUED,
+            turn=3,
+            **{TENTATIVE_BARGE_IN_ORIGIN_GROUP_ID: 2},
+        ),
+    )
+    runner.emit_session_output(
+        dialog,
+        "prompt",
+        8,
+        TimedChunk(
+            "text",
+            0,
+            0,
+            8,
+            {"messages": [], TENTATIVE_BARGE_IN_ORIGIN_GROUP_ID: 2},
+            MESSAGES,
+            turn=3,
+        ),
+    )
+    assert graph.active_reply_turn == 3 and graph.held_turn is None
+    assert len(notifications) == 3
 
 
 @pytest.mark.asyncio

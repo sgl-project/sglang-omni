@@ -17,6 +17,7 @@ import msgpack
 from sglang_omni.admission import QueueFullError
 from sglang_omni.pipeline.replicas import assign_replica_bindings
 from sglang_omni.pipeline.session_delivery import DeliveryPacer
+from sglang_omni.pipeline.tentative_barge_in import TentativeBargeInPolicy
 from sglang_omni.pipeline.types import SessionIdleTimeoutError, SessionOutputBudgetError
 from sglang_omni.profiler.duplex_events import (
     emit_session_output_event,
@@ -27,6 +28,7 @@ from sglang_omni.proto import OmniRequest, StreamMessage
 from sglang_omni.proto.session import (
     DEFAULT_MAX_OUTPUT_LEAD_MS,
     SESSION_METADATA_KEY,
+    TENTATIVE_BARGE_IN_METADATA_KEY,
     OutputChunk,
     SessionGraph,
     SessionIdentity,
@@ -41,9 +43,12 @@ from sglang_omni.proto.streams import (
     MESSAGES,
     REPLY_RETIRED,
     RESUME_OUTPUT,
+    SPEECH_STARTED,
+    TRANSCRIPT_FORMAT,
     TURN_DONE,
     TURN_EMPTY,
     TURN_INTERRUPTED,
+    TURN_QUEUED,
     TURN_STARTED,
     YIELD_OUTPUT,
     control_type,
@@ -211,6 +216,7 @@ class SessionGraphRuntime:
     held_turn: int | None = None
     interrupted_output: dict[int, dict[str, float]] = field(default_factory=dict)
     output_control_sink: OutputControlSink | None = None
+    tentative_barge_in_policy: TentativeBargeInPolicy | None = None
     client_sequences: dict[str, dict[int, int]] = field(default_factory=dict)
     pending_input_done: dict[int, int] = field(default_factory=dict)
     output_end_ms: float = 0.0
@@ -285,17 +291,20 @@ class CoordinatorSessions:
         graph: SessionGraphRuntime,
         node_name: str,
         output: OutputChunk,
-    ) -> None:
-        pass
+    ) -> OutputChunk:
+        return output
 
     def reject_session_metadata(self, request: object) -> None:
-        if (
-            isinstance(request, OmniRequest)
-            and SESSION_METADATA_KEY in request.metadata
+        if isinstance(request, OmniRequest) and (
+            SESSION_METADATA_KEY in request.metadata
+            or TENTATIVE_BARGE_IN_METADATA_KEY in request.metadata
         ):
-            raise ValueError(
-                f"request metadata key {SESSION_METADATA_KEY!r} is reserved"
+            key = (
+                SESSION_METADATA_KEY
+                if SESSION_METADATA_KEY in request.metadata
+                else TENTATIVE_BARGE_IN_METADATA_KEY
             )
+            raise ValueError(f"request metadata key {key!r} is reserved")
         else:
             pass
 
@@ -328,11 +337,13 @@ class CoordinatorSessions:
         stages: list[str] | None = None,
         limits: SessionLimits | None = None,
         session_id: str | None = None,
+        tentative_barge_in: bool = False,
     ) -> SessionIdentity:
         """Open an explicit route, or else the pipeline's declared Session, before accepting input.
 
         An open a full owner refuses while another session is closing is retried when that close finishes, until the operation timeout.
         """
+        self.reject_session_metadata(request)
         limits = limits or SessionLimits()
         loop = asyncio.get_running_loop()
         deadline_s = loop.time() + limits.operation_timeout_s
@@ -350,6 +361,7 @@ class CoordinatorSessions:
                         graph=self.session_graph,
                         limits=limits,
                         session_id=session_id,
+                        tentative_barge_in=tentative_barge_in,
                     )
                 elif self.session_route is not None:
                     return await self.open_route(
@@ -640,22 +652,34 @@ class CoordinatorSessions:
             RESUME_OUTPUT,
             REPLY_RETIRED,
         )
+        is_automatic_final = (
+            chunk.format == TRANSCRIPT_FORMAT
+            and isinstance(chunk.payload, dict)
+            and chunk.payload.get("is_final") is True
+        )
         should_observe = kind == "data" and (
             private_output
-            or event in (INTERRUPT, TURN_STARTED, TURN_EMPTY, TURN_INTERRUPTED)
+            or event
+            in (
+                INTERRUPT,
+                TURN_STARTED,
+                TURN_EMPTY,
+                TURN_INTERRUPTED,
+                TURN_DONE,
+                TURN_QUEUED,
+                SPEECH_STARTED,
+                REPLY_RETIRED,
+            )
             or chunk.format == MESSAGES
+            or is_automatic_final
         )
         if should_observe:
             association = self.graph_node_associations.get(session.session_identity)
             if association is not None:
                 graph_identity, node_name = association
                 graph = self.graphs.get(graph_identity.id)
-                if (
-                    graph is not None
-                    and graph.session_identity == graph_identity
-                    and graph.graph.reply_owner == node_name
-                ):
-                    self.observe_graph_output(graph, node_name, output)
+                if graph is not None and graph.session_identity == graph_identity:
+                    output = self.observe_graph_output(graph, node_name, output)
                 else:
                     pass
             else:
