@@ -1,14 +1,18 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import threading
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 import numpy as np
 import pytest
 import yaml
+from PIL import Image
 from scipy.signal import resample_poly
 
 from sglang_omni.config.manager import ConfigManager
+from sglang_omni.config.schema import PipelineConfig, ServiceConfig
 from sglang_omni.models.musetalk.formats import JPEG_FRAME, VIDEO
 from sglang_omni.models.musetalk.node import SPEECH_VIDEO_STAGE
 from sglang_omni.models.musetalk.session import ChunkGeometry, SpeechVideoHooks
@@ -25,6 +29,7 @@ from sglang_omni.proto.streams import (
     TURN_DONE,
 )
 from sglang_omni.scheduling.session import SessionContext
+from sglang_omni.serve import launcher
 from tests.unit_test.fixtures.session_outputs import WAIT_S, control_chunk
 
 ROOT = Path(__file__).parents[3]
@@ -126,6 +131,86 @@ def test_the_musetalk_profile_is_the_inkling_profile_with_a_speech_video_node_on
 
 def test_only_the_streaming_cascade_offers_the_speech_video_stage():
     assert SPEECH_VIDEO_STAGE not in Qwen3OmniSessionPipelineConfig.groups_by_stage()
+
+
+class StageProcessesStarted(Exception):
+    """Stops run_server where the stage processes, and with them the speech_video factory, would start."""
+
+
+@pytest.fixture
+def started_services(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The names of the services a run_server call starts before its stage processes."""
+    started: list[str] = []
+
+    @asynccontextmanager
+    async def record_services(services: list[ServiceConfig]) -> AsyncIterator[None]:
+        started.extend(service.name for service in services)
+        yield
+
+    def start_stage_processes(pipeline_config: PipelineConfig) -> None:
+        raise StageProcessesStarted(f"after the services {started}")
+
+    monkeypatch.setattr(launcher, "find_available_port", lambda host, port: port)
+    monkeypatch.setattr(launcher, "export_server_port", lambda port: None)
+    monkeypatch.setattr(launcher, "ServiceProcesses", record_services)
+    monkeypatch.setattr(launcher, "MultiProcessPipelineRunner", start_stage_processes)
+    return started
+
+
+def avatar_directory(directory: Path, frame_size: tuple[int, int] | None) -> str:
+    (directory / "full_imgs").mkdir(parents=True)
+    if frame_size is not None:
+        Image.new("RGB", frame_size).save(directory / "full_imgs" / "00000000.png")
+    else:
+        pass
+    return str(directory)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("has_avatar_dir", "frame_size", "refusal"),
+    [
+        (True, (64, 96), "is 512x768 at width 512, not 512x512"),
+        (True, None, "is not a complete prepared MuseTalk avatar"),
+        (False, None, "needs factory.avatar_dir"),
+    ],
+    ids=["another-aspect-ratio", "no-frames", "no-avatar"],
+)
+async def test_a_launch_refuses_an_avatar_the_profile_cannot_show_before_any_service_starts(
+    tmp_path: Path,
+    started_services: list[str],
+    has_avatar_dir: bool,
+    frame_size: tuple[int, int] | None,
+    refusal: str,
+):
+    """A portrait of another aspect ratio was refused by the speech_video stage only after the launch had booted every service, 17 minutes on a cold start."""
+    factory = dict(SPEECH_VIDEO_FACTORY)
+    if has_avatar_dir:
+        factory["avatar_dir"] = avatar_directory(tmp_path / "avatar", frame_size)
+    else:
+        pass
+    config = ConfigManager.from_file(
+        str(profile_with_speech_video(tmp_path, factory))
+    ).config
+    with pytest.raises(ValueError, match=refusal):
+        await launcher.run_server(config)
+    assert started_services == []
+
+
+@pytest.mark.asyncio
+async def test_a_launch_starts_the_services_for_an_avatar_of_the_profiles_aspect_ratio_at_another_resolution(
+    tmp_path: Path, started_services: list[str]
+):
+    factory = {
+        **SPEECH_VIDEO_FACTORY,
+        "avatar_dir": avatar_directory(tmp_path / "avatar", (64, 64)),
+    }
+    config = ConfigManager.from_file(
+        str(profile_with_speech_video(tmp_path, factory))
+    ).config
+    with pytest.raises(StageProcessesStarted):
+        await launcher.run_server(config)
+    assert started_services == ["chat", "asr", "tts"]
 
 
 class ScriptedRenderer:
