@@ -13,7 +13,6 @@ CASCADE = Path(__file__).resolve().parents[3] / "playground" / "cascade"
 
 @pytest.mark.asyncio
 async def test_cascade_page_serves_every_module_its_app_imports() -> None:
-    """A module app.js imports that the page does not serve stops app.js from loading, and the whole page with it."""
     spec = importlib.util.spec_from_file_location(
         "cascade_playground", CASCADE / "app.py"
     )

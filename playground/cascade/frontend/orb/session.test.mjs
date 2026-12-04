@@ -322,7 +322,6 @@ test("a local interrupt cancels the open reply of a turn-based server only", () 
   assert.equal(native.cancels(), 0);
 });
 
-// A ready session whose grant lists image input or not, 200 ms units at 16 kHz; settle() lets a frame grab finish.
 function cameraSession(inputModalities) {
   const sent = [];
   const warnings = [];

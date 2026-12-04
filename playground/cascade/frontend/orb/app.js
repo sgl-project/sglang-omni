@@ -80,7 +80,6 @@ let lastSpokeAt = 0;
 let lastModelLoudAt = -Infinity;
 let lastMicLoudAt = -Infinity;
 let warnTimer = null;
-// The camera is offered only when the server declares image input in session.updated.
 const camera = new Camera(ui.cameraPreview);
 let startingCamera = false;
 const orb = new Orb(ui.orbCanvas);
@@ -521,7 +520,7 @@ async function connect() {
 
 function feedInput(frame) {
   if (!isReady()) return;
-  // Muting sends silence rather than stopping, so the unit clock and camera frames keep going.
+  // Muting sends silence rather than stopping, so the unit clock keeps going.
   if (muted) frame.fill(0);
   session.pushInput(frame);
 }
@@ -576,7 +575,6 @@ async function startMic() {
 
 async function stopInput() {
   micGeneration += 1;
-  // Frames ride on the microphone clock; drop any grab still in flight.
   if (session) session.stopFrames();
   if (captureStream) captureStream.getTracks().forEach((track) => track.stop());
   captureStream = null;
