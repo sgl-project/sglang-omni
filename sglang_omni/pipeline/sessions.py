@@ -214,6 +214,7 @@ class SessionGraphRuntime:
     # note (Junnan Li): Interrupted reply IDs remain fenced until the graph closes; late tools may outlive later replies.
     interrupted_turns: dict[str, set[int]] = field(default_factory=dict)
     active_reply_turn: int | None = None
+    active_reply_origin_group_id: int | None = None
     held_turn: int | None = None
     interrupted_output: dict[int, dict[str, float]] = field(default_factory=dict)
     output_control_sink: OutputControlSink | None = None
@@ -654,7 +655,8 @@ class CoordinatorSessions:
             REPLY_RETIRED,
         )
         is_automatic_final = (
-            chunk.format == TRANSCRIPT_FORMAT
+            kind == "data"
+            and chunk.format == TRANSCRIPT_FORMAT
             and chunk.payload["is_final"]
             and SPEECH_ID in chunk.payload
         )

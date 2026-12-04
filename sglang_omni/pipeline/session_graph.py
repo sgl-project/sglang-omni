@@ -64,7 +64,6 @@ from sglang_omni.proto.streams import (
     TURN_DONE,
     TURN_EMPTY,
     TURN_INTERRUPTED,
-    TURN_QUEUED,
     TURN_STARTED,
     YIELD_OUTPUT,
     control_type,
@@ -104,14 +103,6 @@ class SessionGraphRunner(CoordinatorSessions):
         else:
             pass
         event = control_type(output)
-        if policy is not None and event == TURN_QUEUED:
-            group_id = output.payload.get(TENTATIVE_BARGE_IN_ORIGIN_GROUP_ID)
-            if group_id is not None:
-                policy.turn_queued(group_id)
-            else:
-                pass
-        else:
-            pass
         if event in (REPLY_RETIRED, TURN_EMPTY, TURN_INTERRUPTED):
             released = self.release_hold(graph, output.turn)
             if (
@@ -125,17 +116,16 @@ class SessionGraphRunner(CoordinatorSessions):
                 pass
             if graph.active_reply_turn == output.turn:
                 graph.active_reply_turn = None
+                graph.active_reply_origin_group_id = None
             else:
                 pass
             if policy is not None and output.turn is not None:
-                policy.reply_finished(
-                    output.turn, interrupted=event == TURN_INTERRUPTED
-                )
+                policy.reply_finished(output.turn)
             else:
                 pass
         elif event == INTERRUPT:
             if policy is not None and output.turn is not None:
-                policy.reply_finished(output.turn, interrupted=True)
+                policy.reply_finished(output.turn)
             else:
                 pass
             self.apply_output_control(
@@ -156,6 +146,9 @@ class SessionGraphRunner(CoordinatorSessions):
                     or output.turn >= graph.active_reply_turn
                 ):
                     graph.active_reply_turn = output.turn
+                    graph.active_reply_origin_group_id = output.payload.get(
+                        TENTATIVE_BARGE_IN_ORIGIN_GROUP_ID
+                    )
                     accepted = True
                 else:
                     pass
@@ -191,7 +184,9 @@ class SessionGraphRunner(CoordinatorSessions):
         ):
             payload = output.payload
             observation = policy.speech_started(
-                payload[SPEECH_ID], graph.active_reply_turn
+                payload[SPEECH_ID],
+                graph.active_reply_turn,
+                graph.active_reply_origin_group_id,
             )
             if observation is None:
                 return None
@@ -215,6 +210,7 @@ class SessionGraphRunner(CoordinatorSessions):
                 payload[SPEECH_ID],
                 payload["text"],
                 graph.active_reply_turn,
+                graph.active_reply_origin_group_id,
             )
             if observation is None:
                 return None
@@ -393,6 +389,7 @@ class SessionGraphRunner(CoordinatorSessions):
         self.release_hold(graph, turn)
         if graph.active_reply_turn == turn:
             graph.active_reply_turn = None
+            graph.active_reply_origin_group_id = None
         else:
             pass
 
@@ -1398,6 +1395,7 @@ class SessionGraphRunner(CoordinatorSessions):
                     self.resolve_terminal_handoff(graph, name, output.turn, True)
                     if graph.active_reply_turn == output.turn:
                         graph.active_reply_turn = None
+                        graph.active_reply_origin_group_id = None
                     else:
                         pass
                     if (
@@ -1410,6 +1408,7 @@ class SessionGraphRunner(CoordinatorSessions):
                 elif control_type(output) in (TURN_EMPTY, TURN_INTERRUPTED):
                     if graph.active_reply_turn == output.turn:
                         graph.active_reply_turn = None
+                        graph.active_reply_origin_group_id = None
                     else:
                         pass
                 else:
