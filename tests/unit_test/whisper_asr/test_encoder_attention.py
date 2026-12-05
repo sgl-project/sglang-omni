@@ -3,12 +3,14 @@ from __future__ import annotations
 import pytest
 import torch
 import torch.nn.functional as F
+from torch._subclasses.fake_tensor import FakeTensorMode
 from torch.nn.attention import SDPBackend, sdpa_kernel
 from transformers import WhisperConfig
 
 from sglang_omni.models.whisper_asr import sglang_model
 from sglang_omni.models.whisper_asr.sglang_model import (
     WhisperEncoderAttention,
+    compute_whisper_encoder_attention,
     whisper_encoder_attention,
 )
 
@@ -73,6 +75,8 @@ def test_fa4_encoder_attention_matches_sdpa_on_cuda(
     """Both supported dtypes preserve attention math and allow an SDPA opt-out."""
     if sglang_model.flash_attn_func is None:
         pytest.skip("FA4 is unavailable")
+    elif torch.version.hip is not None:
+        pytest.skip("The FA4 path is CUDA-only")
     elif torch.cuda.get_device_capability()[0] < 9:
         pytest.skip("The FA4 path requires Hopper or newer")
     else:
@@ -132,3 +136,70 @@ def test_encoder_backend_is_owned_by_each_model() -> None:
         with pytest.raises(RuntimeError, match="FA4 requires"):
             fa4(hidden_states)
         torch.testing.assert_close(sdpa(hidden_states), expected)
+
+
+@pytest.mark.parametrize("hip_version", ["7.2.53211"])
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_rocm_encoder_attention_skips_cuda_fa4_without_probing_capability(
+    monkeypatch: pytest.MonkeyPatch,
+    hip_version: str,
+    dtype: torch.dtype,
+) -> None:
+    """On HIP builds, auto must take SDPA and explicit fa4 must fail without probing CUDA capability or calling FA4."""
+    monkeypatch.setattr(sglang_model.torch.version, "hip", hip_version)
+    monkeypatch.setattr(
+        sglang_model.torch.cuda,
+        "get_device_capability",
+        pytest.fail,
+    )
+    monkeypatch.setattr(sglang_model, "flash_attn_func", pytest.fail)
+    with FakeTensorMode(), torch.no_grad():
+        # note (Prum0107): single-head layout keeps transposed SDPA output contiguous
+        # on PyTorch builds without CUDA support while exercising the full HIP guard.
+        query = torch.empty(1, 7, 1, 64, device="cuda", dtype=dtype)
+        key = torch.empty(1, 7, 1, 64, device="cuda", dtype=dtype)
+        value = torch.empty(1, 7, 1, 64, device="cuda", dtype=dtype)
+        actual = compute_whisper_encoder_attention(query, key, value, "auto")
+        assert actual.shape == (1, 7, 1, 64)
+        assert actual.dtype == dtype
+        assert actual.device.type == "cuda"
+        assert actual.is_contiguous()
+        with pytest.raises(RuntimeError, match="FA4 requires"):
+            compute_whisper_encoder_attention(query, key, value, "fa4")
+
+
+@pytest.mark.parametrize("capability", [(9, 0), (10, 0)])
+def test_cuda_encoder_attention_routes_to_fa4_when_hip_is_none(
+    monkeypatch: pytest.MonkeyPatch,
+    capability: tuple[int, int],
+) -> None:
+    """Non-HIP CUDA Hopper/Blackwell inputs still dispatch to flash_attn_func for auto and fa4 while honoring sdpa."""
+    calls: list[bool] = []
+
+    def fake_flash_attn(
+        query: torch.Tensor,
+        key: torch.Tensor,
+        value: torch.Tensor,
+        *,
+        causal: bool,
+    ) -> torch.Tensor:
+        calls.append(causal)
+        return torch.empty_like(query)
+
+    monkeypatch.setattr(sglang_model.torch.version, "hip", None)
+    monkeypatch.setattr(
+        sglang_model.torch.cuda,
+        "get_device_capability",
+        lambda device=None: capability,
+    )
+    monkeypatch.setattr(sglang_model, "flash_attn_func", fake_flash_attn)
+    with FakeTensorMode(), torch.no_grad():
+        query = torch.empty(1, 7, 1, 64, device="cuda", dtype=torch.float16)
+        key = torch.empty(1, 7, 1, 64, device="cuda", dtype=torch.float16)
+        value = torch.empty(1, 7, 1, 64, device="cuda", dtype=torch.float16)
+        auto_output = compute_whisper_encoder_attention(query, key, value, "auto")
+        fa4_output = compute_whisper_encoder_attention(query, key, value, "fa4")
+        sdpa_output = compute_whisper_encoder_attention(query, key, value, "sdpa")
+
+    assert calls == [False, False]
+    assert auto_output.shape == fa4_output.shape == sdpa_output.shape == (1, 7, 1, 64)
