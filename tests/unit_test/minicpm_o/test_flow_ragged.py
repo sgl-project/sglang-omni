@@ -209,7 +209,10 @@ def test_ragged_chunks_match_each_stream_alone(
 
 
 @pytest.mark.accelerator
-def test_a_chunk_after_a_short_one_in_chunk_graphs_matches_the_plain_flow() -> None:
+@pytest.mark.parametrize("enable_fused_qkv", [False, True])
+def test_a_chunk_after_a_short_one_in_chunk_graphs_matches_the_plain_flow(
+    enable_fused_qkv: bool,
+) -> None:
     require_cuda()
     device = torch.device("cuda")
     plain = tiny_flow()
@@ -222,6 +225,11 @@ def test_a_chunk_after_a_short_one_in_chunk_graphs_matches_the_plain_flow() -> N
         cache = {key: value.to(device) for key, value in caches[0].items()}
         plain.to(device)
         channels_last.to(device)
+        if enable_fused_qkv:
+            for block in channels_last.decoder.estimator.blocks:
+                block.attn.enable_fused_qkv()
+        else:
+            pass
         channels_last.decoder.capture_chunk_graphs(
             stream_counts=(1,),
             frame_counts=((WINDOW_TOKENS - channels_last.pre_lookahead_len) * UP_RATE,),
