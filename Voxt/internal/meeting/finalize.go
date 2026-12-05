@@ -130,8 +130,8 @@ func FinalizePass(ctx context.Context, cfg Config, mt store.Meeting, onProgress 
 	if err := applyAudioRetention(ctx, cfg, mt, mode, true); err != nil {
 		return err
 	}
-	// A recording that stays after a pass that succeeded is kept for good,
-	// whatever expiry a failed pass set.
+	// A recording kept after a successful pass no longer expires, whatever
+	// a failed pass set.
 	mt.AudioUntil = time.Time{}
 	if !cfg.Privacy().KeepAudio && !mode.KeepsAudio() {
 		mt.Audio = ""
