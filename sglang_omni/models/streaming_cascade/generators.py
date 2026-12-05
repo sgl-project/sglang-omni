@@ -155,8 +155,6 @@ def parse_arguments(text: str) -> object:
 
 
 class Prefetch:
-    """A completion started before its messages chunk: its request body, the choices it streamed so far, ending in None or the error that stopped it, and that error."""
-
     def __init__(
         self, body: dict[str, object], choices: AsyncIterator[ChatChoice]
     ) -> None:
@@ -229,7 +227,6 @@ class OpenAIChatGenerator(Replier):
                 messages = messages_of(chunk)
                 tool_choice = chunk.payload.get("tool_choice")
                 prefetched = self.prefetched
-                # Note (wenyao): The reply takes the prefetched completion only when it is this very request and has not failed; any other is stopped and the request sent again.
                 if (
                     prefetched is not None
                     and prefetched.error is None
@@ -252,7 +249,6 @@ class OpenAIChatGenerator(Replier):
                 )
                 if prefetched is not None:
                     assert replies.task is not None
-                    # Note (wenyao): The reply task owns the completion it took, which stops with it even when an interrupt cancels the reply before it reads a choice.
                     replies.task.add_done_callback(lambda _: prefetched.task.cancel())
                 else:
                     pass

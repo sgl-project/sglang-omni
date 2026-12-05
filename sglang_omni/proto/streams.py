@@ -58,7 +58,7 @@ SPEECH_STOPPED = "speech.stopped"  # {"t_ms": float}
 SPEECH_PAUSED = "speech.paused"
 # {"t_ms": float}, internal: the speech went on after a speech.paused
 SPEECH_RESUMED = "speech.resumed"
-# {"text": str, "language"?: str}, internal: the transcript of the utterance up to its speech.paused, which its final transcript repeats unless the speech resumed
+# {"text": str, "language"?: str}, internal: the transcript of the utterance up to its speech.paused
 EARLY_TRANSCRIPT = "transcript.early"
 # {"messages": [...], "language"?: str, "tool_choice"?: str}, internal: the messages chunk the dialog sends if the early transcript is final, so a generator may start it early
 PREFETCH = "messages.prefetch"

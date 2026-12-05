@@ -272,8 +272,10 @@ class TurnDetectionHooks(SessionHooks):
                 byte_offset = end_byte
                 if session.detector_session.detector.samples_consumed > consumed_before:
                     for event, boundary_time_ms in boundaries:
-                        # Note (wenyao): The detector of this stage has no pause_duration_ms, so it reports no speech.paused for a stop to be mistaken for.
-                        assert event in (SPEECH_STARTED, SPEECH_STOPPED)
+                        assert event in (
+                            SPEECH_STARTED,
+                            SPEECH_STOPPED,
+                        ), "the turn detection stage reports no speech pause"
                         boundary = self.append_boundary(
                             session, event == SPEECH_STARTED, boundary_time_ms
                         )

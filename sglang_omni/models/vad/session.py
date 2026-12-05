@@ -44,7 +44,7 @@ SPEECH_EVENTS = {
 
 
 class SpeechDetector(Protocol):
-    """Frame-level detection over 16 kHz PCM as (speech event, sample offset); sample offsets reset with the detector."""
+    """Frame-level detection over 16 kHz PCM; sample offsets reset with the detector."""
 
     config: VADConfig
     is_speech: bool
@@ -92,7 +92,6 @@ def turn_detection_config(
 
 
 def boundary_chunk(event: str, t_ms: float) -> TimedChunk:
-    """A speech event at t_ms; a pause and its resumption stay inside the graph."""
     return TimedChunk(
         CONTROL,
         t_ms,
