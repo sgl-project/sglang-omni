@@ -472,8 +472,8 @@ class ComponentConfig(BaseModel):
 
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
-    # Options a realtime session may set on this node; addresses, credentials and limits stay with the server
-    session_fields: ClassVar[frozenset[str]] = frozenset()
+    # Options a realtime session may set on this node, so addresses and credentials stay with the server; None leaves every option open
+    session_fields: ClassVar[frozenset[str] | None] = None
 
     kind: str
     timeout_s: float = Field(default=120, gt=0)

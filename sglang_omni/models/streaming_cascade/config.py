@@ -556,7 +556,7 @@ class ComponentGraphConfig(BaseModel):
         )
 
     def apply_session(self, update: Mapping[str, object]) -> "ComponentGraphConfig":
-        """Merge a realtime session's update; its nodes may set only the session_fields of their component."""
+        """Merge a realtime session's update; a node whose component lists session_fields takes only those options."""
         explicit = update.get("nodes") or {}
         if not isinstance(explicit, dict):
             raise ValueError("nodes must map node names to options")
@@ -570,7 +570,7 @@ class ComponentGraphConfig(BaseModel):
                 raise ValueError(f"options of node {name!r} must be an object")
             else:
                 allowed = COMPONENTS.kind(kinds[name]).config_cls.session_fields
-                refused = sorted(set(options) - allowed)
+                refused = sorted(set(options) - allowed) if allowed is not None else []
                 if refused:
                     raise ValueError(
                         f"a session cannot set {refused} of node {name!r}; it may set {sorted(allowed)}"
