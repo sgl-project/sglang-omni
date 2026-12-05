@@ -84,6 +84,11 @@
         "浅色",
         "深色"
       ],
+      "align": 0,
+      "align_options": [
+        "居中",
+        "靠左"
+      ],
       "palette": "#b25280"
     },
     "appearance": {

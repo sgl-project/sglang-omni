@@ -84,6 +84,11 @@
         "Light",
         "Dark"
       ],
+      "align": 0,
+      "align_options": [
+        "Centred",
+        "Left"
+      ],
       "palette": "#b25280"
     },
     "appearance": {

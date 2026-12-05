@@ -198,9 +198,13 @@ func checkSettingsAudioFixtures(t *testing.T, locale string, fixtures map[string
 func checkSettingsAppearanceFixtures(t *testing.T, locale string, fixtures map[string]meetingFixtureState) {
 	t.Helper()
 	themes, scales := map[string]bool{}, map[float64]bool{}
-	for _, fixture := range fixtures {
+	for name, fixture := range fixtures {
 		if fixture.Settings == nil || fixture.Settings.Appearance == nil {
 			continue
+		}
+		// Overlay style's segmented controls draw empty without their options.
+		if o := fixture.Settings.Overlay; o != nil && (len(o.ColorsOptions) != 3 || len(o.AlignOptions) != 2) {
+			t.Errorf("%s/%s: overlay style has %d colour and %d alignment options, want 3 and 2", locale, name, len(o.ColorsOptions), len(o.AlignOptions))
 		}
 		appearance := fixture.Settings.Appearance
 		if appearance.Theme >= 0 && appearance.Theme < len(appearance.ThemeValues) {
