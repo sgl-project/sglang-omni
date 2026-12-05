@@ -116,7 +116,7 @@ def test_the_musetalk_profile_is_the_inkling_profile_with_a_speech_video_node_on
     musetalk = yaml.safe_load(MUSETALK_PROFILE.read_text())
     inkling = yaml.safe_load(INKLING_PROFILE.read_text())
     stages = musetalk.pop("stages")
-    del stages[SPEECH_VIDEO_STAGE]
+    stages.pop(SPEECH_VIDEO_STAGE)
     assert stages == inkling.pop("stages", {})
     assert musetalk["session_nodes"].pop("speech_video") == SPEECH_VIDEO_NODE
     assert musetalk["session_publish"].pop("speech_video") == [JPEG_FRAME]
