@@ -29,6 +29,7 @@ One architecture, three checkpoints. The variant is detected from the checkpoint
 | Pipeline stages | preprocessing → reference_encode → talker → vocoder | same as Base | preprocessing → talker → vocoder (no reference_encode) |
 
 For Intel GPUs, follow the [FireRedTTS3 XPU recipe](../other_platforms/installation_xpu.md#fireredtts3-continuous-latent-tts-with-voice-cloning-single-xpu).
+For Ascend NPUs, follow the [FireRedTTS3 NPU recipe](../other_platforms/installation_npu.md#fireredtts3).
 
 ## Prerequisites
 
