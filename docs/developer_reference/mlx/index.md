@@ -13,9 +13,8 @@ Rules for Apple Silicon work. They write down what the native runtime PRs under
 
 | Path | Contents |
 | --- | --- |
-| `sglang_omni_mlx/native/` | C++ runtime on MLX: one server binary per model, a parity CLI per model in `tools/`. Each model's code is in `src/<model>/`; code shared across models (`audio`, `campplus`, `form`, `layers`, `npz`, `reference_audio`, `tokenizer`, built as the `common` library, plus `swift_port` and `http`) is in `src/common/`. The shared ASR server code (`asr_service`, `worker`, `realtime`) is still in `src/qwen3_asr/`, and so is the `/v1/audio/speech` API that `voxtral_tts_server`, `fishaudio_drama3_server`, `fish_s2_pro_server`, `ming_tts_server` and `auk_server` share (`speech_service`), built on `asr_service`. `ming3_audio_server` serves `/v1/chat/completions` from its own service in `src/ming3_audio/`. |
+| `sglang_omni_mlx/native/` | C++ runtime on MLX: one server binary per model, a parity CLI per model in `tools/`. Each model's code is in `src/<model>/`; code shared across models (`audio`, `campplus`, `form`, `layers`, `npz`, `reference_audio`, `tokenizer`, built as the `common` library, plus `swift_port` and `http`) is in `src/common/`. The shared ASR server code (`asr_service`, `worker`) is in `src/common/` too, and so is the `/v1/audio/speech` API that `voxtral_tts_server`, `fishaudio_drama3_server`, `fish_s2_pro_server`, `ming_tts_server`, `auk_server`, `qwen3_tts_server` and `cosyvoice3_server` share (`speech_service`), built on `asr_service`. Qwen3-ASR's realtime transcription (`realtime`) is in `src/qwen3_asr/`. `ming3_audio_server` serves `/v1/chat/completions` from its own service in `src/ming3_audio/`. |
 | `sglang_omni_mlx/native/ci/` | Model pins, the 392-clip corpus, golden outputs, server API tests and the [long-recording benchmark](long_audio.md). |
-| `sglang_omni_mlx/<model>/` | Python MLX servers, e.g. the Qwen3-ASR reference server. |
 | `Voxt/` | Voxt, the macOS app that runs the native servers. See [`Voxt/README.md`](https://github.com/sgl-project/sglang-omni/blob/main/Voxt/README.md). |
 
 ## Rule 1: MLX is a separate path
@@ -85,7 +84,7 @@ For adaptive Qwen3-ASR, the draft counts cover speculative rounds only; plain pr
   (`common`, `swift_port`, `silero_vad`, `sortformer`, `fish_dac`). Shared code goes in
   `src/common/`, not in another model's directory or library. Include project
   headers by their path under `src/`, e.g. `#include "common/layers.h"`.
-- Shared audio, checkpoint/layer, tokenizer and multipart APIs use the `omni_common` namespace and the `common` library. HTTP helpers use `omni_server` and the `common_http` library; neither library depends on a model. Whisper-style log-mel extraction is `omni_common::LogMel` in `common/audio.h`; the Kaldi fbank pieces (Kaldi's mel filters, the symmetric Hamming window, the fbank on MLX and its low frame rate stacking) that CAM++, SenseVoice and Fun-ASR-Nano share are in `common/kaldi_fbank.h`, and the SAN-M encoder SenseVoice and Fun-ASR-Nano share (under SenseVoice's weight names) is `common/sanm_encoder.h`; Qwen3-ASR audio layouts and encoder token counts belong to `qwen3_asr/qwen3_audio.h`. Shared decoder and ASR serving types still live under `qwen3_asr/`; their extraction is separate from the common primitive APIs.
+- Shared audio, checkpoint/layer, tokenizer and multipart APIs use the `omni_common` namespace and the `common` library. HTTP helpers use `omni_server` and the `omni_service` library; neither library depends on a model. Whisper-style log-mel extraction is `omni_common::LogMel` in `common/audio.h`; the Kaldi fbank pieces (Kaldi's mel filters, the symmetric Hamming window, the fbank on MLX and its low frame rate stacking) that CAM++, SenseVoice and Fun-ASR-Nano share are in `common/kaldi_fbank.h`, and the SAN-M encoder SenseVoice and Fun-ASR-Nano share (under SenseVoice's weight names) is `common/sanm_encoder.h`; Qwen3-ASR audio layouts and encoder token counts belong to `qwen3_asr/qwen3_audio.h`. The shared decoder and ASR serving types are in `common/` too: `qwen3_decoder.h`, `transcription.h` and `worker.h` in the `common` library, and `asr_service.h` in the `asr_service` library.
 - Reuse `layers`, `swift_port`, the Sortformer front end, the Silero VAD
   port and the Fish DAC. If your code duplicates something on `main`, move it into the shared
   file in the same PR.
@@ -121,7 +120,8 @@ For adaptive Qwen3-ASR, the draft counts cover speculative rounds only; plain pr
 - Mac CI runs `tests/` with no checkpoint. List a new server and its model
   kinds in `tests/test_runtime_binaries.py`, with a row for each flag its
   startup rejects. A change to the shared protocol (`common/service.cpp`,
-  `qwen3_asr/asr_service.cpp`, `speech_service.cpp`, `realtime.cpp`) gets a
+  `common/asr_service.cpp`, `common/speech_service.cpp`,
+  `common/realtime_connection.cpp`) gets a
   case against `tests/stub_server.cpp`.
 
 **Robustness**
@@ -145,3 +145,4 @@ For adaptive Qwen3-ASR, the draft counts cover speculative rounds only; plain pr
   [coding-style.md](https://github.com/sgl-project/sglang-omni/blob/main/.claude/skills/code-review/coding-style.md).
 - Follow the PR format of
   [#2676](https://github.com/sgl-project/sglang-omni/pull/2676) or
+  [#2689](https://github.com/sgl-project/sglang-omni/pull/2689).
