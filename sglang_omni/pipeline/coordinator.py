@@ -1049,34 +1049,6 @@ class Coordinator(SessionGraphRunner):
                 pass
 
             # Phase 2: commit flush across stages only after every preflight passed.
-            if time.monotonic() >= deadline:
-                expired_results = list(preflight_results)
-                if include_api_process_caches:
-                    expired_results.append(
-                        self.build_api_skipped_result(
-                            op_id=preflight_op_id,
-                            action=ADMIN_FLUSH_CACHE,
-                            message="skipped API process cache clear after preflight deadline expired",
-                            error="flush cache timed out before commit dispatch",
-                            phase="preflight",
-                            timed_out=True,
-                        )
-                    )
-                else:
-                    pass
-                timeout_response = self.aggregate_admin_results(
-                    op_id=preflight_op_id,
-                    action=ADMIN_FLUSH_CACHE,
-                    results=expired_results,
-                )
-                timeout_response["success"] = False
-                timeout_response["message"] = (
-                    "flush cache timed out before commit dispatch"
-                )
-                raise AdminTimeoutError(timeout_response)
-            else:
-                pass
-
             commit_results = await self.dispatch_admin_round(
                 op_id=commit_op_id,
                 dispatch_action=ADMIN_FLUSH_CACHE,

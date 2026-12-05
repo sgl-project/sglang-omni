@@ -2014,12 +2014,7 @@ async def run_client_api_preparation(
     if callable(runner):
         return await runner(func, *args)
     else:
-        guard = getattr(coordinator, "api_request_preparation", None)
-        if callable(guard):
-            async with guard():
-                return await asyncio.to_thread(func, *args)
-        else:
-            return await asyncio.to_thread(func, *args)
+        return await asyncio.to_thread(func, *args)
 
 
 def register_speech(app: FastAPI) -> None:

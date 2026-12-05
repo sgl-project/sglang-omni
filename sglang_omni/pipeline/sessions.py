@@ -9,7 +9,6 @@ import math
 import uuid
 from collections import Counter, deque
 from collections.abc import AsyncIterator, Callable, Coroutine
-from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from typing import Literal, Protocol
 
@@ -240,16 +239,6 @@ class CoordinatorSessions:
         """Wait while a cache flush holds the coordinator admission gate."""
         while not self.flush_admission_open.is_set():
             await self.flush_admission_open.wait()
-
-    @asynccontextmanager
-    async def api_request_preparation(self) -> AsyncIterator[None]:
-        """Serialize API-side request preparation (such as voice cache fills) with cache flushes."""
-        await self.wait_for_flush_admission()
-        self.pending_api_preparations += 1
-        try:
-            yield
-        finally:
-            self.pending_api_preparations -= 1
 
     async def run_api_preparation(
         self, func: Callable[..., PrepResultT], *args: object, **kwargs: object

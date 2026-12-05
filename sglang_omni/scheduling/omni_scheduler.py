@@ -4349,10 +4349,7 @@ class OmniScheduler(Generic[RequestDataT]):
         if not callable(check):
             return False
         else:
-            try:
-                return bool(check(payload))
-            except TypeError:
-                return bool(check())
+            return bool(check(payload))
 
     def record_tp_keyed_admin_result(
         self, op_id: str, result: AdminActionResult
@@ -4488,10 +4485,6 @@ class OmniScheduler(Generic[RequestDataT]):
             }
 
     def is_cache_admin_expired(self, payload: Mapping[str, object]) -> bool:
-        if payload.get("_expired") is True:
-            return True
-        else:
-            pass
         deadline = payload.get("_deadline")
         return isinstance(deadline, (int, float)) and time.monotonic() > float(deadline)
 
