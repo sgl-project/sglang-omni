@@ -1,10 +1,14 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/markdown"
 )
 
 // TestCardsShareTextStyles: the floating cards draw a title, a head, a note,
@@ -56,3 +60,49 @@ func TestCardsShareCapsules(t *testing.T) {
 		}
 	}
 }
+
+// TestCardsShareTheirMark: the answer and Rewrite cards draw their header's
+// icon with cardMark, on the badge the pill and the meeting card have. The
+// Rewrite card's icon had no badge on the light face.
+func TestCardsShareTheirMark(t *testing.T) {
+	for _, file := range []string{"overlay_card_view.go", "rewrite_box_view.go"} {
+		src, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(src), "cardMark(") || strings.Contains(string(src), ".Size(layout.CardIcon, layout.CardIcon).TextColor(") {
+			t.Errorf("%s draws its header's icon itself; use cardMark", file)
+		}
+	}
+}
+
+// TestCardMarkdownMatchesItsPage: the answer card's page (preview.css)
+// spaces its lines, blocks, lists and headings as the native Markdown the
+// Rewrite card shows its answers in, so an answer reads the same on both. The
+// page had 1.55 lines and .8em blocks to the native 1.5 and .75.
+func TestCardMarkdownMatchesItsPage(t *testing.T) {
+	src, err := os.ReadFile("internal/transcriptpreview/preview.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	th := markdown.DefaultTheme(&ui.Theme{})
+	h := th.Headings
+	for _, want := range []string{
+		fmt.Sprintf("font: 1rem/%g ", th.LineHeight),
+		fmt.Sprintf(".math.display { margin: %srem 0; }", em(th.BlockSpacing)),
+		fmt.Sprintf("li + li { margin-top: %sem; }", em(th.ItemSpacing)),
+		fmt.Sprintf("padding-inline-start: %gem;", th.ListIndent),
+		fmt.Sprintf("h6 { margin: %grem 0 %srem;", h[0].Top, em(h[0].Bottom)),
+		fmt.Sprintf("h1 { font-size: %gem; font-weight: %d; }", h[0].Size, h[0].Weight),
+		fmt.Sprintf("h2 { font-size: %gem; font-weight: %d; }", h[1].Size, h[1].Weight),
+		fmt.Sprintf("h3 { font-size: %gem; }", h[2].Size),
+		fmt.Sprintf("h5 { font-size: %sem; }", em(h[4].Size)),
+	} {
+		if !strings.Contains(string(src), want) {
+			t.Errorf("preview.css has no %q, as the card's native Markdown has", want)
+		}
+	}
+}
+
+// em writes v as the CSS does: .75, not 0.75.
+func em(v float32) string { return strings.TrimPrefix(fmt.Sprintf("%g", v), "0") }

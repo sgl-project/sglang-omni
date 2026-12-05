@@ -135,10 +135,7 @@ func cardHeader(context *ui.Context, card *sessionCardViewState, top bool, actio
 	if card.Conversation {
 		icon = icons.VoxtTranscribe
 	}
-	ui.Box(context).Size(layout.CardIcon, layout.CardIcon).Shrink(0).Center().Children(func() {
-		ovBadge(context, layout.CardIcon, layout.CardIcon, cardBadgeD)
-		ui.Icon(context, icon.Bold).Size(layout.CardIcon, layout.CardIcon).TextColor(tok(context.Theme()).OverlayMark).Opacity(ovCardIconA(card)).Shrink(0).Label(sessionCardKindLabel(card.Kind))
-	})
+	cardMark(context, icon, sessionCardKindLabel(card.Kind), ovCardIconA(card))
 	if card.Conversation {
 		cardWave(context, card.Levels[:], animation.Wave, card.Recording, card.Heard, animation.Motion, animation.Phase)
 		ui.Spacer(context)

@@ -102,7 +102,7 @@ func rewriteBoxView(context *ui.Context, state rewriteBoxViewState, actions rewr
 			// answer's Insert and Copy (dimmed until there is one), Close.
 			// Speaking and sending live in the composer at the foot.
 			ui.Row(context).Height(layout.CardHeadH).Shrink(0).Gap(layout.CardHeadGap).AlignItems(ui.Center).Children(func() {
-				ui.Icon(context, icons.VoxtAnswer.Bold).Size(layout.CardIcon, layout.CardIcon).TextColor(tok(context.Theme()).OverlayMark).Shrink(0).Label(i18n.T("Rewrite"))
+				cardMark(context, icons.VoxtAnswer, i18n.T("Rewrite"), 1)
 				cardTitle(context, i18n.T("Rewrite")).SingleLine()
 				ui.Box(context).Grow(1).MinWidth(0)
 				if card := state.Card; card != nil && !card.Failed && card.CanCopy {

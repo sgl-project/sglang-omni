@@ -13,6 +13,15 @@ import (
 // note (luojiaxuan): cardBadgeD is the light face's disc behind the card's icon.
 const cardBadgeD = layout.CardHeadH + 4
 
+// cardMark is a card header's icon on its badge, as the pill and the
+// meeting card show theirs: the answer card's and the Rewrite card's.
+func cardMark(context *ui.Context, icon icons.Icon, label string, alpha float32) {
+	ui.Box(context).Size(layout.CardIcon, layout.CardIcon).Shrink(0).Center().Children(func() {
+		ovBadge(context, layout.CardIcon, layout.CardIcon, cardBadgeD)
+		ui.Icon(context, icon.Bold).Size(layout.CardIcon, layout.CardIcon).TextColor(tok(context.Theme()).OverlayMark).Opacity(alpha).Shrink(0).Label(label)
+	})
+}
+
 func cardIconButton(context *ui.Context, label, tip string, icon icons.Icon, enabled bool) bool {
 	button := ui.ButtonBase(context).Size(layout.CardBtn, layout.CardBtn).Radius(layout.CardBtn / 2).Center().Shrink(0).Label(label).Disabled(!enabled)
 	if tip != "" {
