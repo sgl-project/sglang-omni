@@ -76,6 +76,7 @@ from sglang_omni.serve.stage_routes import (
     KEEP_ALIVE_S,
     StageRoutes,
     check_route_ownership,
+    covers,
     export_server_port,
 )
 from sglang_omni.serve.transcriptions import TRANSCRIPTIONS_ENDPOINT
@@ -693,6 +694,7 @@ async def run_server(
     model_name: str | None = None,
     log_level: str = "info",
     client_kwargs: ClientOptions | None = None,
+    enable_metrics: bool = False,
     enable_realtime: bool = False,
     realtime_session_update_timeout_s: float | None = None,
     realtime_idle_timeout_s: float | None = None,
@@ -731,7 +733,7 @@ async def run_server(
     port = find_available_port(host, port)
     export_server_port(port)
     metrics_label_writes = metrics_label_engine_writes(pipeline_config)
-    serves_metrics = bool(metrics_label_writes)
+    serves_metrics = enable_metrics or bool(metrics_label_writes)
     if serves_metrics:
         pipeline_config = apply_engine_writes(pipeline_config, metrics_label_writes)
         # note (wilsonzheng0327): each stage's scheduler writes its series to this directory,
@@ -851,13 +853,30 @@ async def run_server(
             profiler_dir = os.environ.get("SGLANG_TORCH_PROFILER_DIR")
             profiler_ctl = ProfilerControlClient(mp_runner.stage_control_endpoints)
             mount_profiler_routes(app, profiler_ctl, profiler_dir)
+            stage_http_routes = mp_runner.stage_http_routes
             if serves_metrics:
                 add_prometheus_middleware(app)
             else:
                 pass
+            if enable_metrics and (
+                pipeline_config.supports_image_api
+                or any(
+                    covers(prefix, "/v1/images/generations")
+                    for _, prefixes, _ in stage_http_routes
+                    for prefix in prefixes
+                )
+            ):
+                # note (Wes): Prometheus selects its storage backend when the module is first imported.
+                app.add_middleware(
+                    import_string(
+                        "sglang_omni.serve.metrics.ImageGenerationMetricsMiddleware"
+                    )
+                )
+            else:
+                pass
             # Added last, and refused where a stage prefix reaches Omni's own routes.
             omni_routes = list(app.router.routes)
-            for stage_name, prefixes, socket_path in mp_runner.stage_http_routes:
+            for stage_name, prefixes, socket_path in stage_http_routes:
                 route = StageRoutes(stage_name, prefixes, socket_path)
                 check_route_ownership(omni_routes, route)
                 app.router.routes.append(route)
@@ -999,6 +1018,7 @@ def launch_server(
     model_name: str | None = None,
     log_level: str = "info",
     client_kwargs: ClientOptions | None = None,
+    enable_metrics: bool = False,
     enable_realtime: bool = False,
     realtime_session_update_timeout_s: float | None = None,
     realtime_idle_timeout_s: float | None = None,
@@ -1019,6 +1039,7 @@ def launch_server(
         log_level: Uvicorn log level.
         client_kwargs: Extra keyword arguments forwarded to
             :class:`~sglang_omni.client.Client`.
+        enable_metrics: Serve Prometheus metrics for public image generation requests.
         enable_realtime: If True, mount the WebSocket ``/v1/realtime``
             endpoint (OpenAI Realtime API).
         realtime_session_update_timeout_s: Set the timeout for the first session.update, in seconds. To keep the pipeline configuration, use None.
@@ -1052,6 +1073,7 @@ def launch_server(
             model_name=model_name,
             log_level=log_level,
             client_kwargs=client_kwargs,
+            enable_metrics=enable_metrics,
             enable_realtime=enable_realtime,
             realtime_session_update_timeout_s=realtime_session_update_timeout_s,
             realtime_idle_timeout_s=realtime_idle_timeout_s,

@@ -198,6 +198,23 @@ overrode. Both run the same merge as `serve`.
 
 ## Metrics
 
+Add `--enable-metrics` to your `sgl-omni serve` command to expose Prometheus metrics at `GET /metrics` on the service port. In Python, use `launch_server(config, enable_metrics=True)`. If the host application imports `prometheus_client` itself, set `PROMETHEUS_MULTIPROC_DIR` to an empty directory dedicated to this server before that import. On deployments that serve `POST /v1/images/generations`, the endpoint reports requests handled locally or forwarded to a native generation stage.
+
+| Metric | What it measures |
+| --- | --- |
+| `sglang_omni:image_requests_total{outcome}` | One count per HTTP request, including requests that generate several images. Outcomes are `success`, `client_error` (4xx), `server_error` (including 503), and `cancelled` for an observed disconnect or cancellation. |
+| `sglang_omni:image_e2e_duration_seconds` | A histogram from HTTP request entry through the final successful response body send. It includes time spent in the stage, image encoding, and returning the response through the server. |
+
+For SenseNova, enable the native scheduler's metrics in the same deployment YAML to see where time is spent within the worker. With `--enable-metrics`, the same scrape also includes `sglang:diffusion_queue_time_seconds`, `sglang:diffusion_request_latency_seconds`, and `sglang:diffusion_stage_host_latency_seconds`. The last measures host wall time per stage invocation, which can serve a batch of requests.
+
+```yaml
+stages:
+  generation:
+    factory:
+      server_args_overrides:
+        enable_metrics: true
+```
+
 `engine.enable_metrics: true` on an SGLang engine stage makes `sgl-omni serve`
 export that stage's scheduler metrics in Prometheus format at `/metrics`. To
 turn it on for every engine stage:
@@ -220,7 +237,7 @@ tokens each verify step keeps and `sglang:spec_accept_rate` the share of
 proposed draft tokens accepted. SGLang updates these gauges each time it logs
 decode stats (every 40 decode steps by default), so a falling acceptance
 length shows a draft that has stopped paying off on the traffic it serves.
-Without `enable_metrics` on any stage, `/metrics` is not served.
+The service flag and the engine stage settings are independent. Either enables the scrape endpoint. With both off, `/metrics` returns 404.
 
 ## `StageConfig` Reference
 
