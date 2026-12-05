@@ -20,6 +20,7 @@ from sglang.multimodal_gen.runtime.entrypoints.openai import image_api
 from sglang.multimodal_gen.runtime.entrypoints.openai import utils as image_api_utils
 from sglang.multimodal_gen.runtime.pipelines_core.schedule_batch import Req
 from sglang.multimodal_gen.runtime.pipelines_core.stages import base as stage_base
+from sglang.multimodal_gen.runtime.platforms import current_platform
 
 from sglang_omni.models.sensenova_u1.native import generation
 from sglang_omni.models.sensenova_u1.native.generation import SenseNovaU1GenerationStage
@@ -177,31 +178,42 @@ def test_edit_reference_count_limit() -> None:
 
 
 @pytest.mark.parametrize(
-    "prompt,error_message",
+    "is_xpu,prompt,error_message",
     [
         (
+            False,
             "<image><image> edit",
             "Prompt has more image placeholders than reference images",
         ),
         (
+            False,
             "Write <IMG_CONTEXT> on the sign",
             "SenseNova editing prompts must not contain <IMG_CONTEXT>; "
             "use <image> to reference an input image",
         ),
+        (
+            True,
+            "Change the background to blue.",
+            "input_reference is not supported for T2I models.",
+        ),
     ],
 )
-def test_edit_api_rejects_invalid_image_tokens_before_dispatch(
+def test_edit_api_rejects_invalid_requests_before_dispatch(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    is_xpu: bool,
     prompt: str,
     error_message: str,
 ) -> None:
+    monkeypatch.setattr(current_platform, "is_xpu", lambda: is_xpu)
     server_args = SimpleNamespace(
         model_path=str(tmp_path),
         pipeline_class_name="SenseNovaU1Pipeline",
         pipeline_config=SenseNovaU1PipelineConfig(),
         input_save_path=None,
         output_path=None,
+        comfyui_mode=False,
+        revision=None,
     )
     monkeypatch.setattr(image_api, "get_global_server_args", lambda: server_args)
     monkeypatch.setattr(image_api_utils, "get_global_server_args", lambda: server_args)
@@ -296,29 +308,6 @@ def test_edit_parameters_reach_each_sequential_output(
     model.t2i_generate.assert_not_called()
 
 
-def test_xpu_edit_rejected_before_cache_setup_or_memory_query(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(
-        stage_base,
-        "get_global_server_args",
-        lambda: SimpleNamespace(comfyui_mode=False),
-    )
-    sampling = SenseNovaU1SamplingParams(prompt="edit", image_path="reference.png")
-    request = Req(sampling_params=sampling)
-    sampling.apply_request_extra(request)
-    stage = SenseNovaU1GenerationStage(Mock(device=torch.device("xpu:0")), Mock())
-    prepare_cache = Mock()
-    device_module = Mock()
-    monkeypatch.setattr(stage.cache_dit, "prepare", prepare_cache)
-    monkeypatch.setattr(torch, "get_device_module", device_module)
-
-    with pytest.raises(ValueError, match="image editing is not supported on XPU"):
-        stage.forward(request, None)
-    prepare_cache.assert_not_called()
-    device_module.assert_not_called()
-
-
 def test_edit_memory_budget_uses_npu_device_module(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -366,7 +355,10 @@ def test_edit_memory_budget_uses_npu_device_module(
     assert output.output[0].shape == (3, 32, 64)
 
 
-def test_pipeline_overrides_preserve_edit_task_routing() -> None:
+def test_pipeline_overrides_preserve_edit_task_routing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(current_platform, "is_xpu", lambda: False)
     config = SenseNovaU1PipelineConfig()
     config.update_pipeline_config(
         {"supported_task_types": ["T2I"], "model_precision": "fp32"}
@@ -381,8 +373,6 @@ def test_edit_requests_are_not_dynamically_batched() -> None:
     sampling = SenseNovaU1SamplingParams(prompt="edit", image_path="reference.png")
     request = Req(sampling_params=sampling)
     assert not config.supports_dynamic_batching_for_request(request)
-    assert config.resolve_task_type(has_image=True).name == "TI2I"
-    assert config.resolve_task_type(has_image=False).name == "T2I"
 
 
 @pytest.mark.parametrize(
