@@ -86,6 +86,21 @@ func (a *app) cardHotkeyGeneration() uint64 {
 	return a.hotkeyCardGeneration
 }
 
+// isStartBinding reports whether binding is a feature shortcut that starts a
+// session (Transcribe, Translate, Rewrite, Note), as opposed to Finish,
+// Cancel, PasteLast, card actions, or session slots.
+func isStartBinding(binding string) bool {
+	feature, _, ok := hotkey.ParseID(binding)
+	if !ok {
+		return false
+	}
+	switch feature {
+	case hotkey.Transcribe, hotkey.Translate, hotkey.Rewrite, hotkey.Note:
+		return true
+	}
+	return false
+}
+
 // hotkeyFired acts on a shortcut (the helper's hotkey.event, or a Carbon
 // shortcut).
 func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
@@ -93,8 +108,17 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 	// (it was on its way when the session changed) belongs to that old
 	// configuration, not to whatever runs now: drop it. Generation 0 is
 	// an old helper or a Carbon shortcut the app fired itself.
+	// While idle and not recording a shortcut, allow a start binding whose
+	// generation is still at or after hotkeyBindingsGen: only the active
+	// flag or the transient Return-finish binding flipped in flight, so
+	// pressing Right Option right after a session ends starts immediately
+	// instead of being dropped while hotkey.configure is in flight.
 	if e.Generation > 0 && e.Generation < a.hotkeyGen {
-		return
+		allowIdleStart := a.hotkeyPhase() == hotkey.Idle && !a.keysListening &&
+			e.Generation >= a.hotkeyBindingsGen && isStartBinding(e.Binding)
+		if !allowIdleStart {
+			return
+		}
 	}
 	target := a.front
 	if e.Front != nil {
@@ -311,6 +335,23 @@ func (a *app) syncHotkeys() {
 	a.hotkeyGen++
 	generation := a.hotkeyGen
 	params.Generation = generation
+	// Track when the user's own feature bindings (or key-recording pause)
+	// actually changed, ignoring transient active/finish/card-action toggles.
+	var baseBindings []proto.HotkeyBinding
+	for _, b := range plan.Bindings {
+		if b.ID != hotkey.FinishID {
+			baseBindings = append(baseBindings, b)
+		}
+	}
+	base := struct {
+		Paused   bool                  `json:"p"`
+		Bindings []proto.HotkeyBinding `json:"b"`
+	}{Paused: paused, Bindings: baseBindings}
+	baseRaw, _ := json.Marshal(base) // plain data: cannot fail
+	if baseKey := string(baseRaw); baseKey != a.hotkeyBindingsKey {
+		a.hotkeyBindingsKey = baseKey
+		a.hotkeyBindingsGen = generation
+	}
 	helperCall(a, proto.MethodHotkeyConfigure, params, 5*time.Second, func(st proto.HotkeyStatus, err error) {
 		if params.Sequence < a.hotkeyStatusSequence {
 			return

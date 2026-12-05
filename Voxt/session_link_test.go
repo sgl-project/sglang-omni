@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
@@ -479,7 +480,99 @@ func TestMovedOrder(t *testing.T) {
 	if len(state.Order) != 3 || state.Order[0].ID != "b" || state.Order[0].Up || !state.Order[0].Down || state.Order[2].Down {
 		t.Errorf("order rows %+v", state.Order)
 	}
-	if off := buildRemotePageViewState(i18n.NewTranslator("en"), remotePageStateInput{Models: models}); off.Order != nil {
+	if off := buildRemotePageViewState(i18n.NewTranslator("en"), remotePageStateInput{Switch: false, Models: models}); off.Order != nil {
 		t.Errorf("rows with the switch off: %+v", off.Order)
 	}
+}
+
+// TestIdleStartAcceptedWhileDeactivateConfigureInFlight: right after a
+// session ends, syncHotkeys sends active=false with a higher hotkeyGen. A
+// Right Option tap decided by the helper just before that configure lands
+// must still start a new recording while idle, instead of being dropped.
+func TestIdleStartAcceptedWhileDeactivateConfigureInFlight(t *testing.T) {
+	set, keys, _ := fileSetup(t, "hello", &fakeChat{text: "Hello."})
+	ev := script(t, hotkeyLine(0, "transcribe/0", proto.PhaseTrigger))
+	a := newSessionApp(t, ev, set, keys)
+	a.pump("first recording", func() bool { return a.sess.State == session.Recording })
+	s1 := a.sess.ID
+	genDuringS1 := a.hotkeyGen
+	a.stopSession()
+	a.pump("first session ended", func() bool { return a.sess.State.Ended() })
+	if a.hotkeyGen <= genDuringS1 {
+		t.Fatalf("expected hotkeyGen to advance on session end: got %d, was %d", a.hotkeyGen, genDuringS1)
+	}
+	// Helper fires transcribe/0 tagged with genDuringS1 before active=false arrives.
+	a.hotkeyFired(proto.HotkeyEventParams{Binding: "transcribe/0", Phase: proto.PhaseTrigger, Behavior: proto.BehaviorTap, Generation: genDuringS1})
+	a.pump("second recording", func() bool { return a.sess.State == session.Recording && a.sess.ID != s1 })
+}
+
+// TestIdleStartRejectedAfterBindingChangeOrKeyRecording: changing a feature's
+// shortcut binding or pausing shortcuts while recording a key bumps
+// hotkeyBindingsGen so a stale idle start event from an older configuration
+// is still dropped.
+func TestIdleStartRejectedAfterBindingChangeOrKeyRecording(t *testing.T) {
+	t.Run("binding change", func(t *testing.T) {
+		set, keys, _ := fileSetup(t, "hello", &fakeChat{text: "Hello."})
+		ev := script(t, hotkeyLine(0, "transcribe/0", proto.PhaseTrigger))
+		a := newSessionApp(t, ev, set, keys)
+		a.pump("first recording", func() bool { return a.sess.State == session.Recording })
+		s1 := a.sess.ID
+		a.stopSession()
+		a.pump("first session ended", func() bool { return a.sess.State.Ended() })
+
+		genBefore := a.hotkeyGen
+		a.prefs.Features.Transcribe.Hotkeys = []settings.Hotkey{{Keys: "Option+Space", Trigger: settings.TriggerTap}}
+		a.syncHotkeys()
+		if a.hotkeyBindingsGen <= genBefore {
+			t.Fatalf("binding change did not bump hotkeyBindingsGen: got %d, was %d", a.hotkeyBindingsGen, genBefore)
+		}
+
+		// Stale event tagged with the generation before the binding change is dropped.
+		a.hotkeyFired(proto.HotkeyEventParams{Binding: "transcribe/0", Phase: proto.PhaseTrigger, Behavior: proto.BehaviorTap, Generation: genBefore})
+		a.drain(250 * time.Millisecond)
+		if a.sess.State.Live() || a.sess.ID != s1 {
+			t.Fatalf("stale start event after binding change started a session: %+v", a.sess)
+		}
+
+		// Current generation still starts a new recording.
+		a.hotkeyFired(proto.HotkeyEventParams{Binding: "transcribe/0", Phase: proto.PhaseTrigger, Behavior: proto.BehaviorTap, Generation: a.hotkeyGen})
+		a.pump("second recording", func() bool { return a.sess.State == session.Recording && a.sess.ID != s1 })
+	})
+
+	t.Run("keysListening pause", func(t *testing.T) {
+		set, keys, _ := fileSetup(t, "hello", &fakeChat{text: "Hello."})
+		ev := script(t, hotkeyLine(0, "transcribe/0", proto.PhaseTrigger))
+		a := newSessionApp(t, ev, set, keys)
+		a.pump("first recording", func() bool { return a.sess.State == session.Recording })
+		s1 := a.sess.ID
+		a.stopSession()
+		a.pump("first session ended", func() bool { return a.sess.State.Ended() })
+
+		genBefore := a.hotkeyGen
+		a.keysListening = true
+		a.syncHotkeys()
+		if a.hotkeyBindingsGen <= genBefore {
+			t.Fatalf("keysListening pause did not bump hotkeyBindingsGen: got %d, was %d", a.hotkeyBindingsGen, genBefore)
+		}
+
+		// Rejected while listening for a shortcut key.
+		a.hotkeyFired(proto.HotkeyEventParams{Binding: "transcribe/0", Phase: proto.PhaseTrigger, Behavior: proto.BehaviorTap, Generation: genBefore})
+		a.drain(250 * time.Millisecond)
+		if a.sess.State.Live() || a.sess.ID != s1 {
+			t.Fatalf("stale start event while keysListening started a session: %+v", a.sess)
+		}
+
+		// Still rejected after leaving key-recording mode because hotkeyBindingsGen advanced.
+		a.keysListening = false
+		a.syncHotkeys()
+		a.hotkeyFired(proto.HotkeyEventParams{Binding: "transcribe/0", Phase: proto.PhaseTrigger, Behavior: proto.BehaviorTap, Generation: genBefore})
+		a.drain(250 * time.Millisecond)
+		if a.sess.State.Live() || a.sess.ID != s1 {
+			t.Fatalf("stale start event from before keysListening started a session: %+v", a.sess)
+		}
+
+		// Current generation starts normally once key recording ends.
+		a.hotkeyFired(proto.HotkeyEventParams{Binding: "transcribe/0", Phase: proto.PhaseTrigger, Behavior: proto.BehaviorTap, Generation: a.hotkeyGen})
+		a.pump("second recording", func() bool { return a.sess.State == session.Recording && a.sess.ID != s1 })
+	})
 }
