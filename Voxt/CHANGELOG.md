@@ -26,6 +26,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **The microphone starts sooner from the second recording on, and stays off in between**: after a recording stops, Voxt keeps its audio engine built and prepared, without opening the microphone, so the next recording on the same input gives its first sound in about 0.28 s instead of 0.4 s. The microphone and its indicator are off between recordings, as before.
 
 ### Fixed
+- **Dictionary echo guard drops echoed terms separated by periods** (#4911): when a local speech model echoed dictionary terms on silence or background noise with periods between them (for example `Term A. Term B. Term C.`, or a phrase term followed by a list), Voxt previously stopped at the first period and left the earlier echoed terms in the transcript. It now checks consecutive term-only sentences together in one verification pass while keeping any earlier term sentence the user actually spoke.
 - **A long answer on the card shows its scroll bar** (#4930): a long translation scrolled inside the card, but its scroll bar showed only while you scrolled, so the text looked cut off. The card now shows a scroll thumb while its text is longer than the card.
 - **Notification cards follow the app's language however it changes**: a card such as "No language model" keeps the text of the language it was posted in, and only a language change in Settings wrote it again. Voxt now writes the cards again whenever the language it shows changes.
 - **A speech model brought from the previous Voxt gets its voice detection** (#4609): a model that came over from Voxt 1.x arrived without Silero VAD, so a long dictation found no pauses to cut at (on Whisper Large v3 Turbo, a 38 s dictation left 21–24 s to recognise after Stop) and nothing held its silence back. Voxt now downloads Silero (1.2 MB) the first time such a model is used; the recordings after that one use it.
@@ -70,6 +71,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **从第二次录音起麦克风启动更快，两次录音之间仍然关着**：录音停止后，Voxt 把录音引擎建好、准备好，但不打开麦克风；同一个输入的下一次录音约 0.28 秒出声，以前约 0.4 秒。两次录音之间麦克风和它的指示灯照旧是关的。
 
 #### 修复
+- **词典回显保护也会清掉以句号分隔的回显词条**（#4911）：本地语音模型在静音或杂音上把词典词条按句号隔开背出来时（例如“词条 A。词条 B。词条 C。”，或短语词条后面跟一串词条），Voxt 以前在第一个句号处就停下，把前面的回显词条留在了结果里。现在会在同一次核对里把末尾连续的纯词条句一并清掉，同时保留用户真正说出的词条。
 - **卡片上的长回答显示滚动条**（#4930）：很长的翻译在卡片里可以滚动，但滚动条只在滚动时出现，看起来像文字被截断。现在文字比卡片长时，卡片一直显示滚动条。
 - **通知卡片总跟着界面语言变化**：像「没有语言模型」这样的卡片保存的是发出时那种语言的文字，以前只有在设置里改语言才会重新生成。现在只要 Voxt 显示的语言变了，卡片就重新生成。
 - **用 DeepSeek 时会议总结早约一分钟出来**：校对转录稿时请求了“低强度思考”，在预设本来关闭思考的服务（如 DeepSeek、Gemini）上反而把思考打开了。现在这个档位只作为上限：预设关闭思考或设了比低更低档位的，保持原样，和 2.1.4 之前一样。一场录好的 8 分钟会议（71 句）校对从 74–86 秒降到 9 秒，总结在会议结束后约 13 秒出来，原来是 86 秒。
