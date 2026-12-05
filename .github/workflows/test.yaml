@@ -27,16 +27,8 @@ env:
 
 jobs:
   unit-test-accelerator:
-    name: ${{ matrix.name }}
+    name: unit-test-accelerator
     runs-on: [self-hosted, h100]
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: unit-test-accelerator-a
-            partition: 0
-          - name: unit-test-accelerator-b
-            partition: 1
     container:
       image: hongccc/sglang-omni@sha256:d2fbd80ec42c8a6d9dff4b8a4fdbee35d50c5a1b41aa8dc872925da6e0c82f6a
       options: >-
@@ -70,15 +62,12 @@ jobs:
         timeout-minutes: 30
         shell: bash
         env:
-          OMNI_CI_STAGE_LABEL: ${{ matrix.name }}
+          OMNI_CI_STAGE_LABEL: unit-test-accelerator
           # note (wilsonzheng0327): SGLANG_CACHE_DIR/inductor holds conv graphs compiled while a test leaked cuDNN off, and the cache key does not record cuDNN.
           TORCHINDUCTOR_CACHE_DIR: /data/omni-ci/sglang-cache/inductor-unit-test-accelerator
         run: |
           source omni/bin/activate
           export PYTHONPATH=$PWD
           bash .github/scripts/run_flaky_pytest.sh \
-            pytest tests/ -v -m "accelerator and not benchmark" -x \
-            -p scripts.ci.utils.pytest_partition \
-            --auto-partition-id "${{ matrix.partition }}" \
-            --auto-partition-size 2 \
+            "${OMNI_CI_PYTHON}" -m scripts.ci.utils.run_accelerator_unit_tests \
             --partition-model-file .github/unit_test_accelerator_durations.json
