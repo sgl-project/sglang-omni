@@ -4963,6 +4963,7 @@ def test_transcription_returns_the_n_best_in_sglext(beam_width: int) -> None:
             "model": "openai/whisper-large-v3",
             "beam_width": str(beam_width),
             "beam_search_diversity_rate": "0.3",
+            "beam_search_diversity_mode": "rank",
         },
         files={"file": ("sample.wav", b"RIFF", "audio/wav")},
     )
@@ -4988,6 +4989,7 @@ def test_transcription_returns_the_n_best_in_sglext(beam_width: int) -> None:
     extra_params = transcription_client.requests[0].extra_params
     assert extra_params["beam_width"] == beam_width
     assert extra_params["beam_search_diversity_rate"] == 0.3
+    assert extra_params["beam_search_diversity_mode"] == "rank"
 
 
 @pytest.mark.parametrize(
