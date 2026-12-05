@@ -202,6 +202,29 @@ func TestSettledUntilQuiet(t *testing.T) {
 	}
 }
 
+// A call is one the user was asked about (or Voxt recorded) while its app
+// still records: a meeting app or a browser that records unasked is none.
+func TestInCall(t *testing.T) {
+	var d Detector
+	t0 := time.Unix(1000, 0)
+	if d.InCall() {
+		t.Fatal("in a call before any Update")
+	}
+	both := []User{{PID: 704, BundleID: "us.zoom.xos"}, {PID: 4764, BundleID: "com.google.Chrome.helper"}}
+	held(&d, both, testBrowsers, t0)
+	if d.InCall() {
+		t.Fatal("in a call before anything was asked about")
+	}
+	d.Settle("us.zoom.xos")
+	if !d.InCall() {
+		t.Fatal("not in a call while the meeting asked about records")
+	}
+	d.Update(both[1:], testBrowsers, t0.Add(time.Minute))
+	if d.InCall() {
+		t.Fatal("in a call after the meeting app let go of the microphone")
+	}
+}
+
 func TestForget(t *testing.T) {
 	var d Detector
 	zoom := []User{{PID: 704, BundleID: "us.zoom.xos"}}

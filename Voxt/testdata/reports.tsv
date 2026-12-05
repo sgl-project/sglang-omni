@@ -89,6 +89,8 @@ report	fix	symptom	level	check
 #4573	#4573	Muting a chat call before the detection hold elapses restarts the wait on every unmute	L	TestChatHoldSurvivesMute
 #4573	#4573	Transcribe shows a Meetings hint while the meeting confirmation card already asks the same decision	L	TestMeetingsHintWithPendingCard
 #4573	#4573	The detected-meeting card has no direct action to persistently stop detection	L	TestMeetingDetectOff
+#4892	#5017	Transcribe pressed with no meeting in progress, in an app that keeps its input and output open, says to use Meetings instead of dictating quietly	L	TestMeetingsHintNeedsADetectedCall
+#4892	#5017	Transcribe points to Meetings when another app plays sound but meeting detection found no call	E	TestSessionPointsToMeetings
 #4926	#4926	Rewrite card says "Recognising…" while the spoken instruction is polished, and nothing when the polish fails	L	TestRewriteCardSaysThePolish
 #4930	#4930	A long translation on the answer card shows no scroll bar, so it looks cut off	L	TestAnswerCardShowsScrollThumb
 #4953	#4955	Settings → Permissions never says System audio recording is allowed: "Asked: check System Settings" after Allow, "Unknown" again after a restart	L	TestPermissionsMeetingSystemAudio

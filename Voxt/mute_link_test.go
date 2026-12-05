@@ -13,6 +13,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/helpertest"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/meetdetect"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
@@ -317,6 +318,8 @@ func TestMeetingsHintWithPendingCard(t *testing.T) {
 		return proto.OutputPlayingResult{Others: true}, nil
 	}
 	a.sess = session.Snapshot{ID: "s1", State: session.Recording, Kind: store.KindTranscribe}
+	a.detect.Update([]meetdetect.User{{PID: 30, BundleID: "com.microsoft.teams2"}}, nil, a.now())
+	a.detect.Settle("com.microsoft.teams2")
 	a.ask.key = "com.electron.lark"
 	a.meetingsHint(session.Snapshot{}, a.sess)
 	if a.pillNote.text != "" || slices.Contains(fs.methods(), proto.MethodOutputPlaying) {
@@ -340,5 +343,33 @@ func TestMeetingsHintWithPendingCard(t *testing.T) {
 	queued[0]()
 	if a.pillNote.text != meetingsHintText() {
 		t.Fatal("the hint did not return once the card was gone")
+	}
+}
+
+// Another app's sound with no call meeting detection found (an app that
+// keeps its input and output open) leaves Transcribe alone (#4892).
+func TestMeetingsHintNeedsADetectedCall(t *testing.T) {
+	a, fs, _ := newTestApp(t)
+	fs.handlers[proto.MethodOutputPlaying] = func(json.RawMessage) (any, error) {
+		return proto.OutputPlayingResult{Others: true}, nil
+	}
+	a.sess = session.Snapshot{ID: "s1", State: session.Recording, Kind: store.KindTranscribe}
+	teams := []meetdetect.User{{PID: 30, BundleID: "com.microsoft.teams2"}}
+	a.detect.Update(teams, nil, a.now())
+	a.meetingsHint(session.Snapshot{}, a.sess)
+	if a.pillNote.text != "" || slices.Contains(fs.methods(), proto.MethodOutputPlaying) {
+		t.Fatal("the hint asked without a detected call")
+	}
+	a.detect.Settle("com.microsoft.teams2")
+	var queued []func()
+	a.postQueue = func(fn func()) { queued = append(queued, fn) }
+	a.meetingsHint(session.Snapshot{}, a.sess)
+	if len(queued) != 1 {
+		t.Fatalf("output.playing queued %d answers", len(queued))
+	}
+	a.detect.Update(nil, nil, a.now()) // the call ended while output.playing answered
+	queued[0]()
+	if a.pillNote.text != "" {
+		t.Fatal("the hint showed after the call ended")
 	}
 }

@@ -232,9 +232,11 @@ func (a *app) inputSwitched(was, s session.Snapshot) {
 // another app is in a call, that Transcribe hears only the microphone and
 // Meetings records the Mac's sound too; not while a meeting already
 // records, not while the meeting card asks, and not when Meetings is hidden.
+// The call is one meeting detection found: an app that only keeps its
+// input and output open is in none (#4892).
 func (a *app) meetingsHint(was, s session.Snapshot) {
 	if s.State != session.Recording || was.State == session.Recording && was.ID == s.ID || s.Kind != store.KindTranscribe || s.Try ||
-		a.meetingActive() || a.ask.key != "" || a.prefs.Features.IsHidden(settings.HideMeetings) || !a.hstatus.Has(proto.MethodOutputPlaying) {
+		a.meetingActive() || a.ask.key != "" || !a.detect.InCall() || a.prefs.Features.IsHidden(settings.HideMeetings) || !a.hstatus.Has(proto.MethodOutputPlaying) {
 		return
 	}
 	id := s.ID
@@ -244,7 +246,7 @@ func (a *app) meetingsHint(was, s session.Snapshot) {
 			return
 		}
 		a.logs.Append(core.LogEntry{Time: time.Now(), Level: core.SeverityDebug, Source: muteSource, Message: fmt.Sprintf("session %s: another app playing: %v", id, res.Others)})
-		if res.Others && a.ask.key == "" && !a.meetingActive() {
+		if res.Others && a.ask.key == "" && !a.meetingActive() && a.detect.InCall() {
 			a.showPillNoteFor(id, meetingsHintText(), meetingsHintTime)
 		}
 	})

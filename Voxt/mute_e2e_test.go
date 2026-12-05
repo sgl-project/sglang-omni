@@ -151,19 +151,21 @@ func TestSessionMuteHelperCrash(t *testing.T) {
 }
 
 // TestSessionPointsToMeetings: Transcribe starting while another app is in
-// a call says in the pill that Meetings records calls; not when none is,
-// not for Translate, not while Meetings already records, and not when
-// Meetings is hidden.
+// a call that meeting detection found (its card was closed) says in the
+// pill that Meetings records calls; not when only another app's sound is
+// there (#4892), not when no sound is, not for Translate, not while
+// Meetings already records, and not when Meetings is hidden.
 func TestSessionPointsToMeetings(t *testing.T) {
 	for _, tc := range []struct {
-		name, opts, binding   string
-		meeting, hidden, want bool
+		name, opts, binding         string
+		call, meeting, hidden, want bool
 	}{
-		{name: "transcribe, another app playing", opts: "out-playing", binding: "transcribe/0", want: true},
-		{name: "transcribe, quiet", binding: "transcribe/0"},
-		{name: "translate, another app playing", opts: "out-playing", binding: "translate/0"},
+		{name: "transcribe, in a call", opts: "out-playing", binding: "transcribe/0", call: true, want: true},
+		{name: "transcribe, another app playing, no call", opts: "out-playing", binding: "transcribe/0"},
+		{name: "transcribe, in a call, quiet", binding: "transcribe/0", call: true},
+		{name: "translate, in a call", opts: "out-playing", binding: "translate/0", call: true},
 		{name: "transcribe, older helper", opts: "out-playing,no-output", binding: "transcribe/0"},
-		{name: "transcribe, meeting recording", opts: "out-playing", binding: "transcribe/0", meeting: true},
+		{name: "transcribe, meeting recording", opts: "out-playing", binding: "transcribe/0", call: true, meeting: true},
 		{name: "transcribe, Meetings hidden", opts: "out-playing", binding: "transcribe/0", hidden: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -171,11 +173,19 @@ func TestSessionPointsToMeetings(t *testing.T) {
 			if tc.hidden {
 				set = func(s *settings.Settings) { s.Features.Hidden = []string{settings.HideMeetings} }
 			}
-			opts := script(t, hotkeyLine(0, tc.binding, proto.PhaseTrigger), hotkeyLine(800, tc.binding, proto.PhaseTrigger))
+			opts := script(t, hotkeyLine(500, tc.binding, proto.PhaseTrigger), hotkeyLine(1300, tc.binding, proto.PhaseTrigger))
+			if tc.call {
+				opts = "recording=com.microsoft.teams2," + opts
+			}
 			if tc.opts != "" {
 				opts = tc.opts + "," + opts
 			}
 			a := newSessionApp(t, opts, set, svc)
+			if tc.call {
+				shortHold(a)
+				a.pump("the card", func() bool { return a.ask.view.Visible })
+				a.dismissMeetingAsk()
+			}
 			if tc.meeting {
 				a.meetSnap.ID, a.meetSnap.State = "m1", meeting.StateRecording
 			}
