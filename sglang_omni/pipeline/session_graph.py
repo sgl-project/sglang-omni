@@ -35,6 +35,7 @@ from sglang_omni.proto.session import (
     SessionGraph,
     SessionIdentity,
     SessionLimits,
+    TentativeBargeInContext,
     TimedChunk,
     fragment_chunk,
     wire_size,
@@ -323,6 +324,36 @@ class SessionGraphRunner(CoordinatorSessions):
     ) -> None:
         if graph.output_control_sink is not None:
             graph.output_control_sink(event)
+        else:
+            pass
+        self.queue_reply_admission(graph, event)
+
+    def reply_admission_event(self, command: str, turn: int | None) -> TimedChunk:
+        return TimedChunk(
+            CONTROL,
+            0,
+            0,
+            0,
+            {"type": command},
+            format=SESSION_CONTROL,
+            turn=turn,
+        )
+
+    def queue_reply_admission(
+        self, graph: SessionGraphRuntime, event: TimedChunk
+    ) -> None:
+        queue = graph.reply_admission_queue
+        if queue is None or graph.is_closing:
+            return
+        else:
+            pass
+        try:
+            queue.put_nowait(event)
+        except asyncio.QueueFull:
+            graph.error = graph.error or RuntimeError(
+                "reply admission sender queue is full"
+            )
+            self.begin_graph_close(graph)
         else:
             pass
 
@@ -641,12 +672,24 @@ class SessionGraphRunner(CoordinatorSessions):
         recovery_metadata: dict[str, object] = {}
         if tentative_barge_in_sources is not None:
             assert graph.reply_owner is not None
-            recovery_metadata[TENTATIVE_BARGE_IN_METADATA_KEY] = {
-                "reply_owner": graph.reply_owner,
-                "transcript_source": tentative_barge_in_sources.transcript_source,
-            }
+            context = TentativeBargeInContext(
+                reply_owner=graph.reply_owner,
+                transcript_source=tentative_barge_in_sources.transcript_source,
+            )
+            if tentative_barge_in_sources.reply_admission_target is not None:
+                context["reply_admission_target"] = (
+                    tentative_barge_in_sources.reply_admission_target
+                )
+            else:
+                pass
+            recovery_metadata[TENTATIVE_BARGE_IN_METADATA_KEY] = context
         else:
             pass
+        reply_admission_target = (
+            tentative_barge_in_sources.reply_admission_target
+            if tentative_barge_in_sources is not None
+            else None
+        )
         node_request = replace(
             request,
             metadata={**request.metadata, **recovery_metadata},
@@ -671,6 +714,7 @@ class SessionGraphRunner(CoordinatorSessions):
                 else None
             ),
             tentative_barge_in_sources=tentative_barge_in_sources,
+            reply_admission_target=reply_admission_target,
         )
         self.next_open_index += 1
         self.graphs[session_id] = runtime
@@ -723,6 +767,65 @@ class SessionGraphRunner(CoordinatorSessions):
             graph.tasks.append(
                 self.graph_task(graph, name, self.deliver_paced_outputs(graph, name))
             )
+        if graph.reply_admission_target is not None:
+            graph.reply_admission_queue = asyncio.Queue(
+                maxsize=max(1, graph.limits.max_pending_chunks)
+            )
+            graph.reply_admission_task = self.graph_task(
+                graph,
+                "reply admission sender",
+                self.reply_admission_sender(graph),
+            )
+        else:
+            pass
+
+    async def reply_admission_sender(self, graph: SessionGraphRuntime) -> None:
+        queue = graph.reply_admission_queue
+        target = graph.reply_admission_target
+        if queue is None or target is None:
+            return
+        else:
+            pass
+        identity = graph.nodes[target]
+        session = self.get_session(identity)
+        if len(session.stages) != 1:
+            raise RuntimeError("reply admission target must have one stage owner")
+        else:
+            pass
+        owner = session.stages[0]
+        while True:
+            event = await queue.get()
+            if event is None:
+                return
+            else:
+                request_id = await self.submit_session_operation(
+                    session,
+                    "reply_admission",
+                    owner=owner,
+                    chunk=event,
+                )
+                await self.finish_session_operation(
+                    session, "reply_admission", request_id
+                )
+
+    async def stop_reply_admission_sender(self, graph: SessionGraphRuntime) -> None:
+        queue = graph.reply_admission_queue
+        task = graph.reply_admission_task
+        if queue is None or task is None or task.done():
+            return
+        else:
+            pass
+        while not queue.empty():
+            queue.get_nowait()
+        else:
+            pass
+        queue.put_nowait(None)
+        try:
+            await task
+        except Exception as error:
+            graph.error = graph.error or error
+        else:
+            pass
 
     def graph_task(
         self,
@@ -1556,6 +1659,7 @@ class SessionGraphRunner(CoordinatorSessions):
         """Stop input, close the nodes downstream first (`nodes` holds them upstream first), then stop routing."""
         graph.is_closing = True
         graph.output_wake.set()
+        await self.stop_reply_admission_sender(graph)
         for name, (turn, _) in tuple(graph.pending_terminals.items()):
             self.resolve_terminal_handoff(graph, name, turn, False)
         await self.stop_graph_tasks(graph, graph.forwarders)

@@ -4,19 +4,19 @@ import wave
 from contextlib import asynccontextmanager
 from dataclasses import replace
 
+import numpy as np
 import pytest
 import yaml
 
 from examples.streaming_cascade.run import run
 from sglang_omni.audio.vad import VADConfig
 from sglang_omni.client.client import Client
-from sglang_omni.models.streaming_cascade.base import control_chunk
-from sglang_omni.models.streaming_cascade.config import StreamingCascadePipelineConfig
+from sglang_omni.models.streaming_cascade.base import control_chunk, text_chunk
 from sglang_omni.models.vad.session import VADHooks
 from sglang_omni.pipeline.mp_runner import MultiProcessPipelineRunner
 from sglang_omni.pipeline.sessions import SessionGraphRuntime
 from sglang_omni.proto import OmniRequest
-from sglang_omni.proto.session import SessionLimits, TimedChunk
+from sglang_omni.proto.session import GRAPH_INPUT, SessionLimits, TimedChunk
 from sglang_omni.proto.streams import (
     AUDIO,
     COMMIT,
@@ -26,6 +26,7 @@ from sglang_omni.proto.streams import (
     INTERRUPT,
     PCM16,
     PCM_F32,
+    REPLY_PROGRESS,
     RESUME_OUTPUT,
     SPEECH_ERROR,
     SPEECH_ID,
@@ -48,7 +49,7 @@ from sglang_omni.scheduling.session import (
     NODE_STAGE_MAX_OPEN_SESSIONS,
     SessionScheduler,
 )
-from tests.unit_test.fixtures.session_pipeline import LoudnessDetector, wait_until
+from tests.unit_test.fixtures.session_pipeline import LoudnessDetector
 
 
 def make_loudness_vad_scheduler(
@@ -213,21 +214,18 @@ async def conversation(config, *, tentative_barge_in: bool = False):
 @pytest.mark.parametrize(
     ("backends", "confirmed"),
     [
-        pytest.param("tentative_empty", False, id="empty-final-resumes"),
+        pytest.param("tentative_backlog", False, id="empty-final-resumes"),
         pytest.param("tentative_confirmed", True, id="nonempty-final-cancels"),
     ],
     indirect=["backends"],
 )
 async def test_tentative_ingress_holds_then_resumes_or_cancels_in_dialog(
-    backends, confirmed: bool, tentative_tts_gate
+    backends,
+    confirmed: bool,
+    tentative_tts_gate,
+    tentative_tts_second_gate,
 ) -> None:
-    config, _, _, messages = backends
-    if not confirmed:
-        declaration = config.model_dump(mode="json")
-        declaration["session_nodes"]["asr"]["inputs"].append("input:image_frame")
-        config = StreamingCascadePipelineConfig.model_validate(declaration)
-    else:
-        pass
+    config, _, received_words, messages = backends
     config = config.model_copy(
         update={
             "stages": [
@@ -245,21 +243,103 @@ async def test_tentative_ingress_holds_then_resumes_or_cancels_in_dialog(
         }
     )
     started, released = tentative_tts_gate
+    second_started, second_released = tentative_tts_second_gate
     async with conversation(config, tentative_barge_in=True) as session:
         coordinator = session.coordinator
         graph = coordinator.graphs[session.identity.id]
         sources = graph.graph.tentative_barge_in_sources
         assert sources is not None
-        if not confirmed:
-            assert graph.graph.reading_nodes("input", IMAGE_FRAME) == (
-                sources.transcript_source,
-            )
-        else:
-            pass
+        target = graph.reply_admission_target
+        assert target is not None
+        target_identity = graph.nodes[target]
+        text_sources = [
+            source
+            for source, formats in graph.graph.nodes[target].edges().items()
+            if source != GRAPH_INPUT and (formats is None or TEXT_DELTA in formats)
+        ]
+        assert len(text_sources) == 1
         output_controls: asyncio.Queue[TimedChunk] = asyncio.Queue()
         coordinator.set_output_control_sink(
             session.identity, output_controls.put_nowait
         )
+        admission_acknowledgements = {
+            command: asyncio.Event()
+            for command in (YIELD_OUTPUT, RESUME_OUTPUT, INTERRUPT)
+        }
+        blocked_append_started = asyncio.Event()
+        blocked_append_finished = asyncio.Event()
+        first_sentence_finished = asyncio.Event()
+        operation_chunks: dict[str, TimedChunk | None] = {}
+        original_submit_operation = coordinator.submit_session_operation
+        original_finish_operation = coordinator.finish_session_operation
+        original_observe_output = coordinator.observe_graph_output
+
+        async def submit_operation(session_owner, operation, **kwargs):
+            original_limit = coordinator.max_in_flight
+            if operation == "reply_admission":
+                coordinator.max_in_flight = sum(
+                    info.counts_toward_admission
+                    for info in coordinator.requests.values()
+                )
+            else:
+                pass
+            try:
+                request_id = await original_submit_operation(
+                    session_owner, operation, **kwargs
+                )
+            finally:
+                coordinator.max_in_flight = original_limit
+            if session_owner.session_identity == target_identity:
+                operation_chunks[request_id] = kwargs.get("chunk")
+            else:
+                pass
+            if operation == "reply_admission":
+                assert not coordinator.requests[request_id].counts_toward_admission
+            else:
+                pass
+            return request_id
+
+        async def finish_operation(session_owner, operation, request_id):
+            chunk = operation_chunks.get(request_id)
+            if (
+                session_owner.session_identity == target_identity
+                and operation == "append"
+                and chunk is not None
+                and chunk.turn == 2
+                and chunk.format == TEXT_DELTA
+            ):
+                blocked_append_started.set()
+            else:
+                pass
+            await original_finish_operation(session_owner, operation, request_id)
+            if session_owner.session_identity == target_identity:
+                if operation == "reply_admission" and chunk is not None:
+                    admission_acknowledgements[control_type(chunk)].set()
+                elif operation == "append" and chunk is not None and chunk.turn == 2:
+                    blocked_append_finished.set()
+                else:
+                    pass
+            else:
+                pass
+
+        def observe_output(graph_runtime, node_name, output):
+            result = original_observe_output(graph_runtime, node_name, output)
+            if (
+                graph_runtime.session_identity == session.identity
+                and node_name == target
+                and result is not None
+                and control_type(result) == REPLY_PROGRESS
+                and result.turn == 1
+                and result.payload["text_end"] >= len("First.")
+            ):
+                first_sentence_finished.set()
+            else:
+                pass
+            return result
+
+        coordinator.submit_session_operation = submit_operation
+        coordinator.finish_session_operation = finish_operation
+        coordinator.observe_graph_output = observe_output
 
         async def wait_for_output(kind: str, turn: int) -> None:
             await session.until(
@@ -299,9 +379,11 @@ async def test_tentative_ingress_holds_then_resumes_or_cancels_in_dialog(
 
         hold_dialog_inputs = True
         await session.audio(payload=b"\x01" * 640)
-        yield_event = await asyncio.wait_for(output_controls.get(), 10)
-        assert control_type(yield_event) == YIELD_OUTPUT
-        assert yield_event.turn == 1
+        assert (
+            control_type(await asyncio.wait_for(output_controls.get(), 10))
+            == YIELD_OUTPUT
+        )
+        await asyncio.wait_for(admission_acknowledgements[YIELD_OUTPUT].wait(), 10)
         assert graph.held_turn == 1
         await wait_until(
             lambda: any(
@@ -318,76 +400,26 @@ async def test_tentative_ingress_holds_then_resumes_or_cancels_in_dialog(
             and control_type(chunk) == SPEECH_STARTED
         )
 
-        camera = b"\xff\xd8 false barge frame"
-        if not confirmed:
-            await session.append(
-                TimedChunk(
-                    IMAGE,
-                    session.clock,
-                    0,
-                    0,
-                    camera,
-                    format=IMAGE_FRAME,
-                )
-            )
-        else:
-            pass
-        await session.audio()
-        presentation_control = await asyncio.wait_for(output_controls.get(), 10)
-        await wait_until(
-            lambda: any(
-                source == sources.transcript_source
-                and chunk.format == TRANSCRIPT_FORMAT
-                and chunk.payload["is_final"]
-                for source, chunk in held_dialog_inputs
-            ),
-            timeout=10,
-        )
-        final = next(
-            chunk
-            for source, chunk in held_dialog_inputs
-            if source == sources.transcript_source
-            and chunk.format == TRANSCRIPT_FORMAT
-            and chunk.payload["is_final"]
-        )
-        assert final.payload[TENTATIVE_BARGE_IN_SPEECH_IDS] == [
-            boundary_start.payload[SPEECH_ID]
-        ]
-        assert SPEECH_ID not in final.payload
-
         if confirmed:
+            await session.audio()
+            presentation_control = await asyncio.wait_for(output_controls.get(), 10)
             assert control_type(presentation_control) == INTERRUPT
             assert 1 in graph.interrupted_output
+            await asyncio.wait_for(admission_acknowledgements[INTERRUPT].wait(), 10)
             assert not any(
                 control_type(output) == TURN_INTERRUPTED and output.turn == 1
                 for output in session.outputs
             )
-        else:
-            assert final.payload["text"] == ""
-            assert final.payload["image"] == camera
-            assert control_type(presentation_control) == RESUME_OUTPUT
-            assert presentation_control.turn == 1
-            assert graph.held_turn is None
-            audio_before_resume = sum(
-                output.modality == AUDIO and output.turn == 1
-                for output in session.outputs
-            )
-
-        hold_dialog_inputs = False
-        for source, chunk in held_dialog_inputs:
-            await original_put_graph_inbox(graph, "dialog", source, chunk)
-        else:
-            pass
-        released.set()
-
-        if confirmed:
+            released.set()
+            hold_dialog_inputs = False
+            for source, chunk in held_dialog_inputs:
+                await original_put_graph_inbox(graph, "dialog", source, chunk)
+            else:
+                pass
             await wait_for_output(TURN_INTERRUPTED, 1)
-            await wait_until(
-                lambda: all(
-                    1 in graph.interrupted_turns.get(node, set())
-                    for node in ("llm", "tts")
-                ),
-                timeout=10,
+            assert all(
+                1 in graph.interrupted_turns.get(node, set())
+                for node in ("llm", target)
             )
             await wait_for_output(TURN_DONE, 2)
             assert len(messages) == 2
@@ -395,27 +427,52 @@ async def test_tentative_ingress_holds_then_resumes_or_cancels_in_dialog(
                 "role": "user",
                 "content": "Earlier question Follow-up",
             }
+            assert received_words == ["First.", "Next."]
+            turn_two_audio = [
+                np.frombuffer(output.payload, dtype="<f4")
+                for output in session.outputs
+                if output.kind == "data"
+                and output.turn == 2
+                and output.format == PCM_F32
+            ]
+            assert np.concatenate(turn_two_audio).tolist() == [0.0, 0.5, -0.5]
         else:
+            released.set()
+            await asyncio.wait_for(first_sentence_finished.wait(), 10)
+            assert received_words == ["First."]
+            await coordinator.put_graph_inbox(
+                graph,
+                target,
+                text_sources[0],
+                text_chunk("", 2),
+            )
+            await asyncio.wait_for(blocked_append_started.wait(), 10)
+            assert not blocked_append_finished.is_set()
+            await session.audio()
+            presentation_control = await asyncio.wait_for(output_controls.get(), 10)
+            assert control_type(presentation_control) == RESUME_OUTPUT
+            assert graph.held_turn is None
+            await asyncio.wait_for(admission_acknowledgements[RESUME_OUTPUT].wait(), 10)
+            assert await asyncio.to_thread(second_started.wait, 10)
+            assert not blocked_append_finished.is_set()
+            second_released.set()
+            hold_dialog_inputs = False
+            for source, chunk in held_dialog_inputs:
+                await original_put_graph_inbox(graph, "dialog", source, chunk)
+            else:
+                pass
             await wait_for_output(TURN_DONE, 1)
+            await asyncio.wait_for(blocked_append_finished.wait(), 10)
             assert len(messages) == 1
-            assert messages[0][-1] == {
-                "role": "user",
-                "content": "Earlier question",
-            }
-            assert not any(
-                control_type(output) == INTERRUPT for output in session.outputs
-            )
-            assert all(
-                1 not in graph.interrupted_turns.get(node, set())
-                for node in ("llm", "tts")
-            )
-            assert (
-                sum(
-                    output.modality == AUDIO and output.turn == 1
-                    for output in session.outputs
-                )
-                > audio_before_resume
-            )
+            assert received_words == ["First.", "Second."]
+            turn_one_audio = [
+                np.frombuffer(output.payload, dtype="<f4")
+                for output in session.outputs
+                if output.kind == "data"
+                and output.turn == 1
+                and output.format == PCM_F32
+            ]
+            assert np.concatenate(turn_one_audio).tolist() == [0.0, 0.5, -0.5] * 2
 
 
 @pytest.mark.asyncio

@@ -64,7 +64,9 @@ class OutputChunkDict(TypedDict):
     kind: Literal["data", "input_done"]
 
 
-SessionOperationKind = Literal["open", "append", "fragment", "close", "control", "read"]
+SessionOperationKind = Literal[
+    "open", "append", "fragment", "close", "control", "read", "reply_admission"
+]
 
 
 class SessionOperationDict(TypedDict):
@@ -93,6 +95,7 @@ class TentativeBargeInSources:
 
     speech_boundary_source: str
     transcript_source: str
+    reply_admission_target: str | None = None
 
 
 class TentativeBargeInContext(TypedDict):
@@ -100,6 +103,7 @@ class TentativeBargeInContext(TypedDict):
 
     reply_owner: str
     transcript_source: str
+    reply_admission_target: NotRequired[str]
 
 
 class TentativeBargeInSourcesResolver(Protocol):

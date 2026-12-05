@@ -31,15 +31,18 @@ from sglang_omni.models.streaming_cascade.base import (
 from sglang_omni.models.streaming_cascade.numerals import spoken_text
 from sglang_omni.proto.session import TimedChunk
 from sglang_omni.proto.streams import (
+    INTERRUPT,
     PCM_F32,
     REPLY_PROGRESS,
     REPLY_SENTENCE,
     REPLY_TRUNCATED,
+    RESUME_OUTPUT,
     SPEECH_ERROR,
     SPOKEN_TEXT_END,
     TEXT_DELTA,
     TOOL_CALL,
     TURN_DONE,
+    YIELD_OUTPUT,
     chunk_language,
     chunk_style,
     control_type,
@@ -307,12 +310,76 @@ class OpenAISpeechSynthesizer(TurnSpeaker):
             timeout=config.timeout_s, headers=bearer_headers(config.api_key_env)
         )
         self.session_language: str | None = None
+        self.reply_admission_enabled = False
+        self.held_reply_turn: int | None = None
+        self.fenced_reply_through = -1
+        self.reply_admission_changed = asyncio.Event()
+        self.reply_admission_changed.set()
 
     def adopt(self, previous: StreamComponent) -> None:
         if isinstance(previous, OpenAISpeechSynthesizer):
             self.session_language = previous.session_language
+            self.reply_admission_enabled = previous.reply_admission_enabled
+            self.held_reply_turn = previous.held_reply_turn
+            self.fenced_reply_through = previous.fenced_reply_through
         else:
             pass
+
+    def enable_reply_admission(self) -> None:
+        self.reply_admission_enabled = True
+
+    def reply_admission_blocked(self, turn: int) -> bool:
+        return turn <= self.fenced_reply_through or self.held_reply_turn == turn
+
+    async def wait_for_reply_admission(self, turn: int) -> None:
+        while self.reply_admission_enabled and self.reply_admission_blocked(turn):
+            self.reply_admission_changed.clear()
+            if self.reply_admission_blocked(turn):
+                await self.reply_admission_changed.wait()
+            else:
+                pass
+
+    async def apply_reply_admission(self, event: TimedChunk) -> None:
+        command = control_type(event)
+        if event.turn is None or command not in (
+            YIELD_OUTPUT,
+            RESUME_OUTPUT,
+            INTERRUPT,
+        ):
+            raise ValueError("reply admission requires a named output control")
+        elif not self.reply_admission_enabled:
+            raise RuntimeError("reply admission is not enabled for this component")
+        else:
+            pass
+        if command == YIELD_OUTPUT:
+            if event.turn > self.fenced_reply_through:
+                self.held_reply_turn = event.turn
+            else:
+                pass
+        elif command == RESUME_OUTPUT:
+            if (
+                self.held_reply_turn == event.turn
+                and event.turn > self.fenced_reply_through
+            ):
+                self.held_reply_turn = None
+            else:
+                pass
+        elif command == INTERRUPT:
+            self.fenced_reply_through = max(self.fenced_reply_through, event.turn)
+        else:
+            pass
+        self.reply_admission_changed.set()
+
+    async def control(self, event: TimedChunk) -> None:
+        if (
+            self.reply_admission_enabled
+            and control_type(event) == INTERRUPT
+            and event.turn is not None
+        ):
+            await self.apply_reply_admission(event)
+        else:
+            pass
+        await super().control(event)
 
     def sentence_language(self, sentence: str) -> str:
         """The language tag of one sentence."""
@@ -490,6 +557,7 @@ class OpenAISpeechSynthesizer(TurnSpeaker):
                     for text_start, delta_style in reversed(delta_styles)
                     if text_start <= spoken_start
                 )
+                await self.wait_for_reply_admission(turn)
                 async for samples in self.speak(sentence, language, style):
                     if is_pause_due:
                         audio_ms += pause_samples * 1000 / self.sample_rate_hz

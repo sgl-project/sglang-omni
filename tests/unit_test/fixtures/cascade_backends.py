@@ -28,8 +28,13 @@ def tentative_tts_gate():
     return threading.Event(), threading.Event()
 
 
+@pytest.fixture
+def tentative_tts_second_gate():
+    return threading.Event(), threading.Event()
+
+
 @pytest.fixture(params=["streaming"])
-def backends(request, backend_requests, tentative_tts_gate):
+def backends(request, backend_requests, tentative_tts_gate, tentative_tts_second_gate):
     """Loopback transcription, chat SSE, streaming speech and forced alignment on one HTTP server.
 
     In the streaming scenario the chat holds its reply until the
@@ -80,6 +85,15 @@ def backends(request, backend_requests, tentative_tts_gate):
                 received_words.append(request["input"])
                 if scenario.startswith("tentative") and len(received_words) == 1:
                     started, released = tentative_tts_gate
+                    started.set()
+                    if not released.wait(10):
+                        self.send_response(503)
+                        self.end_headers()
+                        return
+                    else:
+                        pass
+                elif scenario == "tentative_backlog" and len(received_words) == 2:
+                    started, released = tentative_tts_second_gate
                     started.set()
                     if not released.wait(10):
                         self.send_response(503)
@@ -150,7 +164,11 @@ def backends(request, backend_requests, tentative_tts_gate):
                 return
             else:
                 pass
-            deltas = [{"content": text} for text in ("Hel", "lo ", "world.")]
+            if scenario.startswith("tentative"):
+                response = "First. Second." if len(received_messages) == 1 else "Next."
+                deltas = [{"content": response}]
+            else:
+                deltas = [{"content": text} for text in ("Hel", "lo ", "world.")]
             finish_reason = {"failed_chat": "abort", "length_chat": "length"}.get(
                 scenario, "stop"
             )
@@ -208,6 +226,7 @@ def backends(request, backend_requests, tentative_tts_gate):
         yield settings, received_audio, received_words, received_messages
     finally:
         tentative_tts_gate[1].set()
+        tentative_tts_second_gate[1].set()
         server.shutdown()
         server.server_close()
         thread.join(5)

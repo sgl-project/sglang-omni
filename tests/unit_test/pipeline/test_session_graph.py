@@ -68,6 +68,7 @@ from sglang_omni.proto.streams import (
     REPLY_PROGRESS,
     REPLY_RETIRED,
     RESUME_OUTPUT,
+    SESSION_CONTROL,
     SPEECH_ID,
     SPEECH_STARTED,
     SPEECH_STOPPED,
@@ -1536,7 +1537,16 @@ async def test_session_open_resolves_opt_in_and_rejects_unsupported_modes(
     )
     runner = NodeOutputsRunner([], config.tentative_barge_in_sources_resolver())
     eligible_graph = config.session_graph()
+    static_sources = eligible_graph.tentative_barge_in_sources
+    assert static_sources is not None
+    assert static_sources.reply_admission_target == "tts"
     opened_requests: dict[str, OmniRequest] = {}
+    non_speech_target_graph = replace(
+        eligible_graph,
+        tentative_barge_in_sources=replace(
+            static_sources, reply_admission_target="asr"
+        ),
+    )
 
     async def open_nodes(request, graph, limits, session_id):
         opened_requests[session_id] = request
@@ -1546,13 +1556,14 @@ async def test_session_open_resolves_opt_in_and_rejects_unsupported_modes(
     monkeypatch.setattr(runner, "start_graph_tasks", lambda graph: None)
 
     cases = (
-        ("default", eligible_graph, OmniRequest(None), False, False),
+        ("default", eligible_graph, OmniRequest(None), False, False, None),
         (
             "manual",
             eligible_graph,
             OmniRequest(None, {"turn_detection": None}),
             True,
             False,
+            None,
         ),
         (
             "unsupported",
@@ -1560,8 +1571,16 @@ async def test_session_open_resolves_opt_in_and_rejects_unsupported_modes(
             OmniRequest(None),
             True,
             False,
+            None,
         ),
-        ("enabled", eligible_graph, OmniRequest(None), True, True),
+        (
+            "enabled",
+            eligible_graph,
+            OmniRequest(None),
+            True,
+            True,
+            static_sources.reply_admission_target,
+        ),
         (
             "supported-override",
             eligible_graph,
@@ -1572,6 +1591,15 @@ async def test_session_open_resolves_opt_in_and_rejects_unsupported_modes(
             ),
             True,
             True,
+            static_sources.reply_admission_target,
+        ),
+        (
+            "recovery-without-admission",
+            non_speech_target_graph,
+            OmniRequest(None),
+            True,
+            True,
+            None,
         ),
         (
             "replacement-recognizer",
@@ -1590,9 +1618,17 @@ async def test_session_open_resolves_opt_in_and_rejects_unsupported_modes(
             ),
             True,
             False,
+            None,
         ),
     )
-    for session_id, session_graph, request, opted_in, expected in cases:
+    for (
+        session_id,
+        session_graph,
+        request,
+        opted_in,
+        expected,
+        admission_target,
+    ) in cases:
         identity = await runner.open_graph(
             request,
             graph=session_graph,
@@ -1604,17 +1640,28 @@ async def test_session_open_resolves_opt_in_and_rejects_unsupported_modes(
         assert (runtime.tentative_barge_in_policy is not None) is expected
         assert (runtime.tentative_barge_in_sources is not None) is expected
         metadata = opened_requests[session_id].metadata
+        assert runtime.reply_admission_target == admission_target
         if session_id == "supported-override":
             assert metadata["client_tag"] == "preserved"
         else:
             pass
         if expected:
-            assert metadata[TENTATIVE_BARGE_IN_METADATA_KEY] == {
+            expected_context = {
                 "reply_owner": "dialog",
                 "transcript_source": "asr",
             }
+            if admission_target is not None:
+                expected_context["reply_admission_target"] = admission_target
+            else:
+                pass
+            assert metadata[TENTATIVE_BARGE_IN_METADATA_KEY] == expected_context
         else:
             assert TENTATIVE_BARGE_IN_METADATA_KEY not in metadata
+
+    resolved_sources = config.resolve_tentative_barge_in_sources(
+        non_speech_target_graph, {}
+    )
+    assert resolved_sources == replace(static_sources, reply_admission_target=None)
 
     with pytest.raises(ValueError, match="unknown cascade settings"):
         await runner.open_graph(
@@ -1642,6 +1689,43 @@ def automatic_final(
         return chunk
     else:
         return replace(chunk, payload={**chunk.payload, "image": image})
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("event", "interrupted"),
+    [
+        (REPLY_RETIRED, False),
+        (TURN_INTERRUPTED, True),
+    ],
+)
+async def test_reply_retirement_releases_only_a_live_worker_hold(event, interrupted):
+    runner = NodeOutputsRunner([])
+    graph, _ = output_control_runtime(runner)
+    graph.reply_admission_queue = asyncio.Queue()
+    graph.held_turn = 1
+    graph.active_reply_turn = 1
+    if interrupted:
+        graph.interrupted_output[1] = {}
+    else:
+        pass
+    runner.observe_graph_output(
+        graph,
+        "dialog",
+        OutputChunk(
+            graph.nodes["dialog"],
+            0,
+            0,
+            CONTROL,
+            0,
+            0,
+            {"type": event},
+            SESSION_CONTROL,
+            turn=1,
+        ),
+    )
+    if interrupted:
+        assert graph.reply_admission_queue.empty()
+    else:
+        assert control_type(graph.reply_admission_queue.get_nowait()) == RESUME_OUTPUT
 
 
 def bind_reply(runner: SessionGraphRunner, dialog: Session, turn: int) -> None:

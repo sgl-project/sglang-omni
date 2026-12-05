@@ -12,6 +12,7 @@ from sglang_omni.models.streaming_cascade.base import control_chunk
 from sglang_omni.models.streaming_cascade.components import COMPONENTS
 from sglang_omni.models.streaming_cascade.config import ComponentGraphConfig
 from sglang_omni.models.streaming_cascade.dialog import Dialog
+from sglang_omni.models.streaming_cascade.synthesizers import OpenAISpeechSynthesizer
 from sglang_omni.proto import OmniRequest, StagePayload
 from sglang_omni.proto.session import (
     TENTATIVE_BARGE_IN_METADATA_KEY,
@@ -56,6 +57,14 @@ class ComponentSession:
         self.component = COMPONENTS.build(settings.node(name).component)
         self.component.place(settings, name)
         self.tentative_barge_in_context = tentative_barge_in_context
+        if (
+            tentative_barge_in_context is not None
+            and tentative_barge_in_context.get("reply_admission_target") == name
+        ):
+            assert isinstance(self.component, OpenAISpeechSynthesizer)
+            self.component.enable_reply_admission()
+        else:
+            pass
         if isinstance(self.component, Dialog):
             self.component.tentative_barge_in = tentative_barge_in_context is not None
         else:
@@ -205,6 +214,14 @@ class ComponentSession:
         await self.component.control(event)
         await self.apply_pending()
 
+    async def reply_admission(self, event: TimedChunk) -> None:
+        if self.is_closing:
+            raise RuntimeError("reply admission target is closing")
+        elif not isinstance(self.component, OpenAISpeechSynthesizer):
+            raise RuntimeError("reply admission target is not openai_speech")
+        else:
+            await self.component.apply_reply_admission(event)
+
     async def close(self) -> None:
         self.is_closing = True
         if self.task is not None:
@@ -287,6 +304,25 @@ class ComponentHooks(SessionHooks):
 
     def control(self, session_identity: SessionIdentity, event: TimedChunk) -> None:
         self.call(self.sessions[session_identity].control(event))
+
+    async def reply_admission(
+        self, session_identity: SessionIdentity, event: TimedChunk
+    ) -> None:
+        session = self.sessions.get(session_identity)
+        if session is None:
+            raise ValueError("unknown or stale component session")
+        else:
+            pass
+        future = asyncio.run_coroutine_threadsafe(
+            session.reply_admission(event), self.loop
+        )
+        try:
+            await asyncio.wrap_future(future)
+        except asyncio.CancelledError:
+            future.cancel()
+            raise
+        else:
+            pass
 
     def close(self, session_identity: SessionIdentity) -> None:
         session = self.sessions.pop(session_identity, None)
