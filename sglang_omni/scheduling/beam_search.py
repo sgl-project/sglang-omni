@@ -20,7 +20,7 @@ from sglang.srt.managers import schedule_batch as schedule_batch_module
 from sglang.srt.managers.schedule_batch import Req, ScheduleBatch
 from sglang.srt.runtime_context import get_memory, get_parallel, get_schedule
 from sglang.srt.sampling.sampling_params import SamplingParams
-from sglang.srt.utils.common import async_h2d
+from sglang.srt.utils import async_h2d
 
 from sglang_omni.scheduling.types import (
     MAX_BEAM_LENGTH_PENALTY,
