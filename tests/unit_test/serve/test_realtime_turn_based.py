@@ -211,6 +211,19 @@ def test_reply_progress_projects_to_a_response_event():
     }
 
 
+def test_aligned_reply_progress_projects_both_interval_starts():
+    event = ResponseProgress("resp_0", "item_0", 4, 500, True, 0, 125, 8)
+    payload = project_output(event)
+    assert payload["aligned"] is True
+    assert payload["text_start"] == 0
+    assert payload["audio_start_ms"] == 125
+    assert payload["span_text_end"] == 8
+
+    partial = ResponseProgress("resp_0", "item_0", 4, 500, True, 0)
+    assert "text_start" not in project_output(partial)
+    assert "audio_start_ms" not in project_output(partial)
+
+
 def test_reply_heard_projects_to_a_response_event():
     assert project_output(ResponseHeard("resp_0", "item_0", 3)) == {
         "type": "sglang.response.heard",

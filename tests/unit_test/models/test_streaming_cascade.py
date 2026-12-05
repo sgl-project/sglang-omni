@@ -10,6 +10,7 @@ import threading
 import time
 import wave
 from collections.abc import AsyncIterator
+from contextlib import aclosing
 from dataclasses import replace
 from pathlib import Path
 
@@ -32,6 +33,7 @@ from sglang_omni.models.streaming_cascade.base import (
     messages_of,
     sentence_end,
     sentences,
+    speech_span_end,
     text_chunk,
     transcript_chunk,
 )
@@ -77,6 +79,7 @@ from sglang_omni.proto.streams import (
     REPLY_HEARD,
     REPLY_PROGRESS,
     REPLY_SENTENCE,
+    REPLY_TRACE,
     SEGMENTATION_MODE,
     SESSION_CONTROL,
     SESSION_CONTROL_INTERNAL,
@@ -306,6 +309,15 @@ async def test_sentences_split_after_an_abbreviation():
 async def test_a_long_sentence_is_cut_into_spans_of_at_least_half_the_cap(reply, spans):
     """A sentence one word past the cap left its last word to be synthesized alone, which sometimes ran the speech model to its length limit."""
     assert await spans_of(*(word + " " for word in reply.split()), max_words=6) == spans
+
+
+def test_incremental_speech_cuts_complete_clause_before_sentence():
+    clause = "At the edge of town,"
+    sentence = clause + " a rabbit waited."
+    assert speech_span_end(clause, 10, 5) is None
+    assert speech_span_end(clause + " ", 10, 5) == len(clause)
+    assert speech_span_end(sentence, 10, 0, is_complete=True) == len(sentence)
+    assert speech_span_end(sentence, 10, 5, is_complete=True) == len(clause)
 
 
 def test_a_long_sentence_is_cut_once_its_rest_cannot_be_shorter_than_half_the_cap():
@@ -802,6 +814,46 @@ async def test_the_next_request_to_the_language_model_has_no_empty_answer():
         {"role": "system", "content": dialog.config.system_prompt},
         {"role": "user", "content": "question wait, what?"},
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("enabled", [False, True])
+async def test_llm_trace_only_reports_the_stream_boundaries_when_enabled(
+    monkeypatch: pytest.MonkeyPatch,
+    enabled: bool,
+) -> None:
+    if enabled:
+        monkeypatch.setenv("SGLANG_OMNI_CASCADE_TRACE", "1")
+    else:
+        monkeypatch.delenv("SGLANG_OMNI_CASCADE_TRACE", raising=False)
+
+    async def complete(messages, tool_choice):
+        yield ChatChoice(delta=ChatDelta())
+        yield ChatChoice(delta=ChatDelta(content="First."))
+        yield ChatChoice(delta=ChatDelta(content=" Second."))
+        yield ChatChoice(delta=ChatDelta(), finish_reason="stop")
+
+    generator = build({"kind": "openai_chat", **HTTP_SERVICE})
+    generator.complete = complete
+    try:
+        chunks = await drain(generator, [messages_chunk([], 3)])
+    finally:
+        await generator.close()
+    assert [
+        chunk.payload["stage"] if control_type(chunk) == REPLY_TRACE else chunk.format
+        for chunk in chunks
+    ] == (
+        [
+            "llm.start",
+            "llm.first_delta",
+            TEXT_DELTA,
+            TEXT_DELTA,
+            "llm.done",
+            SESSION_CONTROL,
+        ]
+        if enabled
+        else [TEXT_DELTA, TEXT_DELTA, SESSION_CONTROL]
+    )
 
 
 @pytest.mark.asyncio
@@ -1743,11 +1795,14 @@ async def test_openai_speech_pauses_only_where_the_heard_words_end_a_sentence(
 
 
 @pytest.mark.asyncio
-async def test_openai_speech_pauses_once_across_a_sentence_that_plays_nothing():
+@pytest.mark.parametrize("quiet_samples", [0, 3600], ids=["empty", "quiet"])
+async def test_openai_speech_pauses_once_across_a_sentence_that_plays_nothing(
+    monkeypatch: pytest.MonkeyPatch, quiet_samples: int
+) -> None:
     """drop_quiet_start can drop a whole sentence, which then sends no pause, so the sentences around it get one pause between them and reply.progress does not move for it."""
     sample_rate_hz = 24000
     speech = np.full(1200, 16384, dtype="<i2")
-    room_tone = np.full(3600, 164, dtype="<i2")  # 0.005 of full scale
+    room_tone = np.full(quiet_samples, 164, dtype="<i2")  # 0.005 of full scale
 
     def answer(request: httpx.Request) -> httpx.Response:
         if json.loads(request.content)["input"] == "Middle.":
@@ -1760,6 +1815,7 @@ async def test_openai_speech_pauses_once_across_a_sentence_that_plays_nothing():
             headers={"X-Sample-Rate": str(sample_rate_hz)},
         )
 
+    monkeypatch.setenv("SGLANG_OMNI_CASCADE_TRACE", "1")
     tts = build(
         {
             "kind": "openai_speech",
@@ -1781,6 +1837,19 @@ async def test_openai_speech_pauses_once_across_a_sentence_that_plays_nothing():
     )
     progress = [o.payload for o in outputs if control_type(o) == REPLY_PROGRESS]
     assert [point["audio_ms"] for point in progress] == pytest.approx([50, 50, 110])
+    traces = [o.payload for o in outputs if control_type(o) == REPLY_TRACE]
+    assert [
+        (trace["span_text_end"], trace["audio_ms"], trace["inserted_pause_ms"])
+        for trace in traces
+        if trace["stage"] == "tts.emit"
+    ] == [(6, 0, 0), (20, 60, 10)]
+    middle = {trace["stage"]: trace for trace in traces if trace["span_text_end"] == 14}
+    assert ("tts.first_pcm" in middle) == (quiet_samples > 0)
+    assert middle["tts.done"]["audio_ms"] == pytest.approx(
+        quiet_samples * 1000 / sample_rate_hz
+    )
+    assert middle["tts.done"]["leading_quiet_ms"] is None
+    assert middle["tts.done"]["trailing_quiet_ms"] is None
 
 
 @pytest.mark.asyncio
@@ -1827,15 +1896,18 @@ async def test_openai_speech_reports_each_sentence_end_as_a_character_offset(bac
     ],
 )
 async def test_openai_speech_drops_a_sentence_quiet_start_only_when_asked(
-    drop_spec, quiet_start_samples, dropped_samples
-):
+    drop_spec: dict[str, bool],
+    quiet_start_samples: int,
+    dropped_samples: int,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """A Qwen3-TTS Base clone given its reference transcript opened every sentence with about 0.4 s of room tone, so the listener heard each sentence that much later, but another voice may speak below the onset amplitude."""
     sample_rate_hz = 24000
     preroll_samples = 1200  # 50 ms at 24 kHz
     room_tone = np.full(3 * preroll_samples, 164, dtype="<i2")  # 0.005 of full scale
     speech = np.full(preroll_samples, 16384, dtype="<i2")
     samples = np.concatenate(
-        [room_tone[:quiet_start_samples], speech, room_tone, speech]
+        [room_tone[:quiet_start_samples], speech, room_tone, speech, room_tone]
     )
     stream = samples.tobytes()
 
@@ -1848,6 +1920,7 @@ async def test_openai_speech_drops_a_sentence_quiet_start_only_when_asked(
             200, content=odd_chunks(), headers={"X-Sample-Rate": str(sample_rate_hz)}
         )
 
+    monkeypatch.setenv("SGLANG_OMNI_CASCADE_TRACE", "1")
     tts = build({"kind": "openai_speech", **HTTP_SERVICE, **drop_spec})
     tts.client = httpx.AsyncClient(transport=httpx.MockTransport(answer))
     outputs = await drain(
@@ -1860,6 +1933,15 @@ async def test_openai_speech_drops_a_sentence_quiet_start_only_when_asked(
     assert (played * 32768).round().tolist() == kept
     progress = [o.payload for o in outputs if control_type(o) == REPLY_PROGRESS]
     assert progress[-1]["audio_ms"] == pytest.approx(len(kept) * 1000 / sample_rate_hz)
+    (finished,) = (
+        chunk.payload
+        for chunk in outputs
+        if control_type(chunk) == REPLY_TRACE and chunk.payload["stage"] == "tts.done"
+    )
+    assert finished["leading_quiet_ms"] == pytest.approx(
+        quiet_start_samples * 1000 / sample_rate_hz
+    )
+    assert finished["trailing_quiet_ms"] == 150
 
 
 @pytest.mark.asyncio
@@ -3634,3 +3716,186 @@ def test_node_stages_admit_max_sessions_and_refuse_the_next(flags, admitted):
     finally:
         for session in sessions:
             dialog.close_session(session, dialog.open_sessions[session])
+
+
+def test_incremental_chinese_speech_cuts_at_a_complete_clause():
+    clause = "从前有一只小兔子，"
+    assert speech_span_end(clause, 10, 5, min_cjk_clause_chars=6) is None
+    assert speech_span_end(
+        clause + "住在森林里。", 10, 5, min_cjk_clause_chars=6
+    ) == len(clause)
+    assert (
+        speech_span_end("从前，后来才有一只小兔子", 10, 5, min_cjk_clause_chars=6)
+        is None
+    )
+
+
+@pytest.mark.asyncio
+async def test_shorter_opening_chinese_clause_applies_only_once():
+    async def stream():
+        yield text_chunk("从前啊，有只兔子，在森林里遇见小狗。", 1)
+
+    spans = [
+        span
+        async for span, _ in sentences(
+            stream(), max_words=24, min_cjk_clause_chars=6, first_cjk_clause_chars=3
+        )
+    ]
+    assert spans == ["从前啊，", "有只兔子，在森林里遇见小狗。"]
+
+
+@pytest.mark.asyncio
+async def test_first_chinese_span_cap_uses_a_word_boundary_before_text_finishes():
+    pytest.importorskip("rjieba")
+    delta_yielded = False
+
+    async def stream():
+        nonlocal delta_yielded
+        yield text_chunk("从前有只小兔子", 1)
+        yield text_chunk("在森林", 1)
+        delta_yielded = True
+        yield text_chunk("里发现被困的小狗。", 1)
+
+    spans = sentences(stream(), 24, 6, first_cjk_span_max_chars=7)
+    first, ends_sentence = await anext(spans)
+    assert (first, ends_sentence) == ("从前有只小兔子", False)
+    assert not delta_yielded
+    assert [span async for span in spans] == [("在森林里发现被困的小狗。", True)]
+
+
+@pytest.mark.asyncio
+async def test_short_comma_prefix_does_not_disable_chinese_opening_cap():
+    pytest.importorskip("rjieba")
+    opening = "好的，我将为你讲述一个关于魔法图书馆的奇幻故事。"
+    finish = asyncio.Event()
+
+    async def stream():
+        for start in range(0, 16, 2):
+            yield text_chunk(opening[start : start + 2], 1)
+        await finish.wait()
+        yield text_chunk(opening[16:], 1)
+
+    async with aclosing(
+        sentences(
+            stream(),
+            24,
+            min_cjk_clause_chars=6,
+            first_cjk_clause_chars=3,
+            first_cjk_span_max_chars=10,
+        )
+    ) as spans:
+        first, ends_sentence = await asyncio.wait_for(anext(spans), timeout=1)
+        assert first.startswith("好的，")
+        assert 3 <= len(first.rstrip("，")) <= 11
+        assert first in opening and not ends_sentence
+        finish.set()
+        assert first + "".join([span async for span, _ in spans]) == opening
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("prefix", ["", "<screen>屏幕上的句号。</screen>"])
+async def test_complete_sentence_goes_to_speech_without_waiting_for_next_delta(prefix):
+    sentence = "从前，有一只住在森林深处的小兔子；它每天出门找朋友。"
+    next_sentence = "有一天，它听见远处传来一阵哭声！"
+    finish = asyncio.Event()
+
+    async def stream():
+        yield text_chunk(prefix + sentence[:-1], 1)
+        yield text_chunk(sentence[-1:], 1)
+        await finish.wait()
+        yield text_chunk(next_sentence, 1)
+
+    async with aclosing(
+        sentences(
+            stream(),
+            4,
+            min_cjk_clause_chars=3,
+            first_cjk_span_max_chars=5,
+            max_cjk_span_chars=8,
+            skip_screen_blocks=True,
+            whole_sentences=True,
+        )
+    ) as spans:
+        assert await asyncio.wait_for(anext(spans), timeout=1) == (
+            prefix + sentence,
+            True,
+        )
+        finish.set()
+        assert [span async for span in spans] == [(next_sentence, True)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first_cap", [0, 7, 14])
+async def test_chinese_span_cap_releases_multiple_spans_before_eof(first_cap):
+    pytest.importorskip("rjieba")
+    reply = (
+        "从前有只小兔子在森林深处寻找藏起来的小狗豆豆后来终于找到朋友最后高高兴兴回家"
+    )
+    finish = asyncio.Event()
+
+    async def stream():
+        for start in range(0, len(reply), 2):
+            yield text_chunk(reply[start : start + 2], 1)
+        await finish.wait()
+        yield text_chunk("。", 1)
+
+    later_cap = 10
+    async with aclosing(
+        sentences(
+            stream(),
+            24,
+            first_cjk_span_max_chars=first_cap,
+            max_cjk_span_chars=later_cap,
+        )
+    ) as spans:
+        opening, second = [
+            await asyncio.wait_for(anext(spans), timeout=1) for _ in range(2)
+        ]
+        assert not opening[1] and not second[1]
+        assert len(opening[0]) == (first_cap or later_cap)
+        assert 0 < len(second[0]) <= later_cap
+        finish.set()
+        tail = [span async for span in spans]
+
+    assert tail[-1][1]
+    assert all(0 < len(span.rstrip("。")) <= later_cap for span, _ in tail)
+    assert "".join(span for span, _ in [opening, second, *tail]) == reply + "。"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("opening", "expected"),
+    [
+        ("从前啊，有只兔子住在森林深处。", ["从前啊，", "有只兔子住在森林深处。"]),
+        (
+            "<screen>这是一段供用户阅读不该播报的内容。</screen>从前有只小兔子在森林里。",
+            [
+                "<screen>这是一段供用户阅读不该播报的内容。",
+                "</screen>从前有只小兔子",
+                "在森林里。",
+            ],
+        ),
+        ("I know a tale about a rabbit.", ["I know a tale about a rabbit."]),
+    ],
+)
+async def test_first_chinese_span_cap_preserves_punctuation_and_screen_offsets(
+    opening, expected
+):
+    pytest.importorskip("rjieba")
+
+    async def stream():
+        yield text_chunk(opening, 1)
+
+    spans = [
+        span
+        async for span, _ in sentences(
+            stream(),
+            24,
+            6,
+            first_cjk_clause_chars=3,
+            first_cjk_span_max_chars=7,
+            skip_screen_blocks=True,
+        )
+    ]
+    assert spans == expected
+    assert "".join(spans) == opening

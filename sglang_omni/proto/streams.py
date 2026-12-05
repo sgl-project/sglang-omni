@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
+from typing import Literal
 
 from sglang_omni.proto.session import OutputChunk, TimedChunk
 
@@ -65,6 +66,23 @@ SPOKEN_TEXT_END = "spoken_text_end"
 CONFIGURED = "configured"  # {"nodes": {name: kind}}
 # {"text_end": int, "audio_ms": float}; the reply text's first text_end characters have audio, ending audio_ms after the reply's first sample
 REPLY_PROGRESS = "reply.progress"
+# A spoken word's reply-relative text and audio interval; paced with the PCM that follows it.
+REPLY_WORD_TIMING = "reply.word_timing"
+# Diagnostic markers carry host-monotonic time independently of the reply's media clock.
+REPLY_TRACE = "reply.trace"
+ReplyTraceStage = Literal[
+    "llm.start",
+    "llm.first_delta",
+    "llm.done",
+    "speech.span_ready",
+    "tts.request",
+    "tts.first_pcm",
+    "tts.pcm_progress",
+    "tts.done",
+    "align.start",
+    "align.done",
+    "tts.emit",
+]
 # {"audio_ms": float}; an interrupt stopped the reply after audio_ms of its audio reached the client
 REPLY_DELIVERED = "reply.delivered"
 # {"text_end": int}; after the client's truncate, the history keeps the cut reply's first text_end characters, sent again whenever the cut moves

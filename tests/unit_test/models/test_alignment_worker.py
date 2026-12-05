@@ -2,7 +2,7 @@
 """The forced-alignment worker's request contract; it runs where the worker's `qwen-asr` package is installed."""
 
 import base64
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass, field
 from types import SimpleNamespace
 
@@ -17,6 +17,7 @@ from sglang_omni.models.streaming_cascade.alignment import (
     SentenceAudio,
 )
 from sglang_omni.models.streaming_cascade.dialog import heard_prefix
+from sglang_omni.proto.session import TimedChunk
 
 processor_module = pytest.importorskip("qwen_asr.inference.qwen3_forced_aligner")
 
@@ -29,6 +30,7 @@ class TimestampAligner:
         default_factory=processor_module.Qwen3ForceAlignProcessor
     )
     token_texts: list[str] | None = None
+    start_times: list[float] | None = None
 
     def align(
         self, *, audio: tuple[np.ndarray, int], text: str, language: str
@@ -40,7 +42,13 @@ class TimestampAligner:
         )
         return [
             [
-                SimpleNamespace(text=token, end_time=(index + 1) / 10)
+                SimpleNamespace(
+                    text=token,
+                    start_time=(index + 0.25) / 10
+                    if self.start_times is None
+                    else self.start_times[index],
+                    end_time=(index + 1) / 10,
+                )
                 for index, token in enumerate(token_texts)
             ]
         ]
@@ -198,6 +206,55 @@ def test_worker_commits_expanded_source_units_only_after_the_last_word(
     assert text[:after_end] == expected_prefix
 
 
+@pytest.mark.parametrize(
+    "text, language, intervals",
+    [
+        ("😀 你， 好！", "Chinese", [(2, 3, 600, 2400), (5, 6, 3000, 4800)]),
+        ("21个。", "Chinese", [(0, 2, 600, 7200), (2, 3, 7800, 9600)]),
+        (
+            "Wait 3.5-5 hours.",
+            "English",
+            [
+                (0, 4, 600, 2400),
+                (5, 8, 3000, 9600),
+                (9, 10, 12600, 14400),
+                (11, 16, 15000, 16800),
+            ],
+        ),
+    ],
+)
+def test_worker_returns_actual_timestamps_for_original_word_ranges(
+    text, language, intervals, alignment_client
+):
+    client, _ = alignment_client
+    response = request_alignment(client, text, language)
+    assert response.status_code == 200, response.text
+    assert [
+        (
+            boundary["text_start_chars"],
+            boundary["text_end_chars"],
+            boundary["audio_start_samples"],
+            boundary["audio_end_samples"],
+        )
+        for boundary in response.json()["boundaries"]
+        if "text_start_chars" in boundary
+    ] == intervals
+
+
+@pytest.mark.parametrize("start", [-0.1, 0.05, 0.2, float("nan")])
+def test_worker_keeps_an_end_anchor_when_a_token_start_is_invalid(
+    start, alignment_client
+):
+    client, aligner = alignment_client
+    aligner.start_times = [0.0, start]
+    response = request_alignment(client, "one two")
+    assert response.status_code == 200, response.text
+    assert response.json()["boundaries"][1] == {
+        "text_end_chars": 7,
+        "audio_end_samples": 4800,
+    }
+
+
 @pytest.mark.asyncio
 async def test_normalized_worker_boundaries_retain_reply_offsets(
     alignment_client: tuple[TestClient, TimestampAligner],
@@ -209,19 +266,27 @@ async def test_normalized_worker_boundaries_retain_reply_offsets(
     node = Alignment(AlignmentConfig(method="forced", alignment_url="http://alignment"))
     await node.client.aclose()
     node.client = httpx.AsyncClient(transport=httpx.ASGITransport(app=client.app))
-    try:
-        progress = await node.align(
-            SentenceAudio(
-                turn=1,
-                text=sentence_text,
-                start=len(earlier_text),
-                start_ms=1000,
-                samples=np.zeros(24000, dtype=np.float32),
-                language="English",
-            )
+
+    async def sentences() -> AsyncIterator[SentenceAudio]:
+        yield SentenceAudio(
+            turn=1,
+            text=sentence_text,
+            start=len(earlier_text),
+            start_ms=1000,
+            samples=np.zeros(24000, dtype=np.float32),
+            language="English",
         )
+
+    outputs: list[TimedChunk] = []
+    try:
+        await node.align_sentences(sentences(), outputs.append)
     finally:
         await node.close()
+    assert outputs[0].payload["text_start"] == len(earlier_text) + 2
+    assert outputs[0].payload["audio_start_ms"] == 1025
+    progress = [
+        (chunk.payload["text_end"], chunk.payload["audio_ms"]) for chunk in outputs
+    ]
     full_text = earlier_text + sentence_text
     before_chars, _ = heard_prefix(progress, 1499, full_text)
     after_chars, _ = heard_prefix(progress, 1500, full_text)

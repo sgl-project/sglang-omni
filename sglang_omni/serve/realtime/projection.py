@@ -5,6 +5,7 @@ from typing import Literal
 
 from typing_extensions import TypedDict
 
+from sglang_omni.proto.streams import ReplyTraceStage
 from sglang_omni.serve.realtime.control import (
     Accepted,
     Cleared,
@@ -29,6 +30,7 @@ from sglang_omni.serve.realtime.output import (
     ResponseProgress,
     ResponseStarted,
     ResponseStatus,
+    ResponseTrace,
     SpeechStarted,
     SpeechStopped,
     TextDelta,
@@ -134,6 +136,14 @@ class ServerEvent(TypedDict, total=False):
     tail_policy: TailPolicy
     text_end: int
     audio_ms: float
+    stage: ReplyTraceStage
+    server_ms: float
+    span_text_end: int
+    audible_start_ms: float
+    audible_end_ms: float
+    leading_quiet_ms: float
+    trailing_quiet_ms: float
+    inserted_pause_ms: float
     modality: str
     format: str
     t_start_ms: float
@@ -195,7 +205,7 @@ def project_output(
         else:
             content_name = "output_text"
         server_event: ServerEvent = dict(
-            type=f'response.{content_name}.{"done" if is_done else "delta"}',
+            type=f"response.{content_name}.{'done' if is_done else 'delta'}",
             response_id=event.response_id,
             item_id=event.item_id,
             output_index=0,
@@ -215,7 +225,7 @@ def project_output(
             pass
         return server_event
     elif isinstance(event, ResponseProgress):
-        return dict(
+        server_event = dict(
             type="sglang.response.progress",
             response_id=event.response_id,
             item_id=event.item_id,
@@ -223,7 +233,60 @@ def project_output(
             content_index=0,
             text_end=event.text_end,
             audio_ms=event.audio_ms,
+            **({"aligned": True} if event.aligned else {}),
         )
+        if (
+            event.aligned
+            and event.text_start is not None
+            and event.audio_start_ms is not None
+            and 0 <= event.text_start < event.text_end
+            and 0 <= event.audio_start_ms < event.audio_ms
+        ):
+            server_event.update(
+                text_start=event.text_start, audio_start_ms=event.audio_start_ms
+            )
+            if (
+                event.span_text_end is not None
+                and event.span_text_end >= event.text_end
+            ):
+                server_event["span_text_end"] = event.span_text_end
+        return server_event
+    elif isinstance(event, ResponseTrace):
+        server_event = dict(
+            type="sglang.response.trace",
+            response_id=event.response_id,
+            stage=event.stage,
+            server_ms=event.server_ms,
+        )
+        if event.span_text_end is not None:
+            server_event["span_text_end"] = event.span_text_end
+        else:
+            pass
+        if event.audio_ms is not None:
+            server_event["audio_ms"] = event.audio_ms
+        else:
+            pass
+        if event.audible_start_ms is not None:
+            server_event["audible_start_ms"] = event.audible_start_ms
+        else:
+            pass
+        if event.audible_end_ms is not None:
+            server_event["audible_end_ms"] = event.audible_end_ms
+        else:
+            pass
+        if event.leading_quiet_ms is not None:
+            server_event["leading_quiet_ms"] = event.leading_quiet_ms
+        else:
+            pass
+        if event.trailing_quiet_ms is not None:
+            server_event["trailing_quiet_ms"] = event.trailing_quiet_ms
+        else:
+            pass
+        if event.inserted_pause_ms is not None:
+            server_event["inserted_pause_ms"] = event.inserted_pause_ms
+        else:
+            pass
+        return server_event
     elif isinstance(event, ResponseHeard):
         return dict(
             type="sglang.response.heard",

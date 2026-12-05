@@ -5,7 +5,15 @@ import asyncio
 import math
 import os
 import re
-from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Iterable
+import time
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Coroutine,
+    Iterable,
+    Iterator,
+)
 from functools import partial
 from typing import TYPE_CHECKING, Literal, Protocol
 
@@ -21,11 +29,13 @@ from sglang_omni.proto.streams import (
     MESSAGES,
     PCM16,
     PCM_F32,
+    REPLY_TRACE,
     SESSION_CONTROL,
     TEXT,
     TEXT_DELTA,
     TRANSCRIPT,
     TRANSCRIPT_FORMAT,
+    ReplyTraceStage,
     control_type,
 )
 from sglang_omni.scheduling.session import ChunkEmitter
@@ -41,7 +51,15 @@ PROBE_TIMEOUT_S = 10.0
 SENTENCE_END = re.compile(r"[.!?;。！？；…]+[\"')\]”’」』）]*$")
 # Note (Junnan Li): CJK text has no spaces between sentences, so a sentence also ends inside a word once its punctuation run is followed by more text.
 CJK_SENTENCE_END = re.compile(r"[。！？；…]+[\"')\]”’」』）]*(?=\S)")
+COMPLETE_SENTENCE_END = re.compile(
+    r"""[。！？]+["')\]”’」』）]*|[.!?]+["')\]”’」』）]*(?=\s)"""
+)
 # note (luojiaxuan): A word ending in a comma, colon or dash ends a clause, where a sentence too long for one speech request is cut when the cut may fall there.
+CJK_CLAUSE_END = re.compile(r"[，、：]+[\"')\]”’」』）]*(?=\S)")
+HAN_CHARACTER = re.compile(r"[\u3400-\u9fff]")
+CJK_OPENING = re.compile(
+    r"""[\s"'“‘「『]*([\u3400-\u9fff]+(?:[，、：]+\s*[\u3400-\u9fff]+)*)"""
+)
 CLAUSE_END = re.compile(r"[,:，、：—–]+[\"')\]”’」』）]*$")
 # note (Haoling Pu): a reply puts what the user should read, not hear, between <screen> and </screen>; a block still being written runs to the end of the text.
 SCREEN_BLOCK = re.compile(
@@ -116,6 +134,40 @@ def control_chunk(
         {"type": control_type, **fields},
         format=SESSION_CONTROL,
         turn=turn,
+    )
+
+
+def cascade_trace_enabled() -> bool:
+    return os.getenv("SGLANG_OMNI_CASCADE_TRACE") == "1"
+
+
+def emit_reply_trace(
+    emit: ChunkEmitter,
+    turn: int,
+    stage: ReplyTraceStage,
+    *,
+    span_text_end: int | None = None,
+    audio_ms: float | None = None,
+    audible_start_ms: float | None = None,
+    audible_end_ms: float | None = None,
+    leading_quiet_ms: float | None = None,
+    trailing_quiet_ms: float | None = None,
+    inserted_pause_ms: float | None = None,
+) -> None:
+    emit(
+        control_chunk(
+            REPLY_TRACE,
+            turn=turn,
+            stage=stage,
+            server_ms=time.monotonic() * 1000,
+            span_text_end=span_text_end,
+            audio_ms=audio_ms,
+            audible_start_ms=audible_start_ms,
+            audible_end_ms=audible_end_ms,
+            leading_quiet_ms=leading_quiet_ms,
+            trailing_quiet_ms=trailing_quiet_ms,
+            inserted_pause_ms=inserted_pause_ms,
+        )
     )
 
 
@@ -446,20 +498,170 @@ def sentence_end(text: str, max_words: int, *, is_complete: bool = False) -> int
     return words[count - 1].end()
 
 
+def speech_span_end(
+    text: str,
+    max_words: int,
+    min_clause_words: int,
+    *,
+    min_cjk_clause_chars: int = 0,
+    is_complete: bool = False,
+) -> int | None:
+    """Prefer a stable clause boundary when incremental speech is enabled."""
+    end = sentence_end(text, max_words, is_complete=is_complete)
+    if min_cjk_clause_chars:
+        for boundary in CJK_CLAUSE_END.finditer(text[:end]):
+            if (
+                len(HAN_CHARACTER.findall(text[: boundary.start()]))
+                >= min_cjk_clause_chars
+            ):
+                end = boundary.end()
+                break
+    if not min_clause_words:
+        return end
+
+    prefix = text[:end]
+    for count, word in enumerate(re.finditer(r"\S+(?=\s)", prefix), 1):
+        if count >= min_clause_words and CLAUSE_END.search(word.group()):
+            return word.end()
+    return end
+
+
+def cjk_opening_segmenter() -> Callable[[str], list[tuple[str, str]]]:
+    try:
+        import rjieba
+    except ImportError as error:
+        raise ValueError("CJK speech span limits require rjieba") from error
+    return rjieba.tag
+
+
+def capped_cjk_span_end(
+    text: str,
+    max_chars: int,
+    segment: Callable[[str], list[tuple[str, str]]],
+    *,
+    is_complete: bool,
+) -> int | None:
+    match = CJK_OPENING.match(text)
+    if not match:
+        return None
+    opening = match[1]
+    opening_chars = len(HAN_CHARACTER.findall(opening))
+    if opening_chars <= max_chars:
+        return None
+    # Give the segmenter two characters of context past the limit when the
+    # run is still arriving. A terminal token may continue in the next delta.
+    if not is_complete and match.end() == len(text) and opening_chars < max_chars + 2:
+        return None
+    last_boundary = 0
+    preferred_boundary = 0
+    offset = 0
+    count = 0
+    words = segment(opening)
+    for (word, part), (next_word, next_part) in zip(words, words[1:]):
+        word_chars = len(HAN_CHARACTER.findall(word))
+        if count + word_chars > max_chars:
+            break
+        count += word_chars
+        offset += len(word)
+        if not word_chars or HAN_CHARACTER.match(next_word) is None:
+            continue
+        last_boundary = offset
+        # Prepositions, conjunctions and modifiers tend to belong to the
+        # following word. Localizers and particles usually attach to this one.
+        if part[0] not in "pcdmqu" and next_part[0] not in "fu":
+            preferred_boundary = last_boundary
+    cut = preferred_boundary or last_boundary
+    return match.start(1) + cut if cut else None
+
+
 async def sentences(
-    inputs: AsyncIterator[TimedChunk], max_words: int
+    inputs: AsyncIterator[TimedChunk],
+    max_words: int,
+    min_clause_words: int = 0,
+    min_cjk_clause_chars: int = 0,
+    first_cjk_clause_chars: int | None = None,
+    *,
+    first_cjk_span_max_chars: int = 0,
+    max_cjk_span_chars: int = 0,
+    skip_screen_blocks: bool = False,
+    whole_sentences: bool = False,
 ) -> AsyncIterator[tuple[str, bool]]:
-    """The reply text cut into the spans sent to speech, each with its own spacing so the spans join back to the text, and whether the span ends its sentence rather than at a cut by max_words."""
+    """Yield speech spans and sentence-end flags while preserving source offsets."""
     pending = ""
+    clause_chars = (
+        min_cjk_clause_chars
+        if first_cjk_clause_chars is None
+        else first_cjk_clause_chars
+    )
+    segment = (
+        cjk_opening_segmenter()
+        if not whole_sentences and (first_cjk_span_max_chars or max_cjk_span_chars)
+        else None
+    )
+    is_first_spoken_span = True
+    skipped = ""
+
+    def split(is_complete: bool) -> Iterator[tuple[str, bool]]:
+        nonlocal pending, clause_chars, is_first_spoken_span, skipped
+        while pending:
+            if whole_sentences:
+                spoken = (
+                    blank_screen_blocks(skipped + pending)[len(skipped) :]
+                    if skip_screen_blocks
+                    else pending
+                )
+                boundary = COMPLETE_SENTENCE_END.search(spoken)
+                end = (
+                    boundary.end()
+                    if boundary
+                    else len(pending) if is_complete else None
+                )
+                if end is None:
+                    return
+                span, pending = pending[:end], pending[end:]
+                if skip_screen_blocks:
+                    skipped += span
+                yield span, True
+                continue
+            end = speech_span_end(
+                pending,
+                max_words,
+                min_clause_words,
+                min_cjk_clause_chars=clause_chars,
+                is_complete=is_complete,
+            )
+            spoken = pending
+            max_chars = (
+                (first_cjk_span_max_chars or max_cjk_span_chars)
+                if is_first_spoken_span
+                else max_cjk_span_chars
+            )
+            if skip_screen_blocks and segment is not None:
+                spoken = blank_screen_blocks(skipped + pending)[len(skipped) :]
+            if max_chars and segment is not None:
+                capped_end = capped_cjk_span_end(
+                    spoken, max_chars, segment, is_complete=is_complete
+                )
+                if capped_end is not None and (end is None or capped_end < end):
+                    end = capped_end
+            if end is None:
+                return
+            span, pending_tail = pending[:end], pending[end:]
+            ends_sentence = end == first_sentence_end(pending, is_complete)
+            if max_chars and any(character.isalnum() for character in spoken[:end]):
+                is_first_spoken_span = False
+            if skip_screen_blocks and segment is not None:
+                skipped += span
+            pending = pending_tail
+            clause_chars = min_cjk_clause_chars
+            yield span, ends_sentence
+
     async for text in texts(inputs):
         pending += text
-        while (end := sentence_end(pending, max_words)) is not None:
-            yield pending[:end], end == first_sentence_end(pending, False)
-            pending = pending[end:]
-    while pending:
-        end = sentence_end(pending, max_words, is_complete=True)
-        yield pending[:end], end == first_sentence_end(pending, True)
-        pending = pending[end:]
+        for span in split(False):
+            yield span
+    for span in split(True):
+        yield span
 
 
 def blank_screen_blocks(text: str) -> str:

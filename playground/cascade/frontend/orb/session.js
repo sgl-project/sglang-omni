@@ -62,28 +62,74 @@ const SCREEN_BLOCK = new RegExp(String.raw`<screen>[\s\S]*?(?:<\/screen>|$)|<\/s
 // The text of each screen block, without a tag still arriving at its end, and its closing tag when it has one.
 const SCREEN_TEXT = new RegExp(String.raw`<screen>([\s\S]*?)(?:(<\/screen>)|${SCREEN_TAG_ARRIVING}|$)`, "gi");
 
-const WORDS = new Intl.Segmenter(undefined, { granularity: "word" });
+// A completed timing milestone reveals the text up to its end. Endpoint-only
+// milestones are useful here, even though they cannot identify an active word.
+export function playingTextEnd(text, progress, playedMs, groupWords = false) {
+  const offset = heardTextEnd(progress, playedMs);
+  const textEnd = codeUnitOffset(text, offset);
+  if (!groupWords) return textEnd;
+  const point = progress.find(p => p.textEnd === offset && p.audioMs <= playedMs
+    && p.aligned && Number.isInteger(p.textStart));
+  if (!point) return textEnd;
+  const word = timedWordRange(text, point, progress);
+  return word.end > textEnd ? word.start : textEnd;
+}
 
-// note (luojiaxuan): How far into a playing reply's text the caption has reached, in UTF-16 code
-// units: past the last progress point whose audio has played, then on through the stretch being
-// played to the last whole word its played share of audio reaches.
-export function playingTextEnd(text, progress, playedMs) {
-  let start = { textEnd: 0, audioMs: 0 };
-  let next = null;
-  for (const point of progress) {
-    if (point.audioMs <= playedMs && point.textEnd > start.textEnd) start = point;
-    else if (point.audioMs > playedMs && point.textEnd > start.textEnd && (next === null || point.textEnd < next.textEnd)) next = point;
+// Backend word intervals are half-open and offsets are Unicode code points.
+// Pending text may have arrived before its timing or may still be streaming.
+const captionWords = new Intl.Segmenter("zh", { granularity: "word" });
+const MAX_WORD_GAP_MS = 80;
+
+function timedWordRange(text, point, progress) {
+  const start = codeUnitOffset(text, point.textStart);
+  const end = codeUnitOffset(text, point.textEnd);
+  const spanEnd = point.spanTextEnd;
+  if (!Number.isInteger(spanEnd) || spanEnd < point.textEnd
+      || end - start !== 1 || !/\p{Script=Han}/u.test(text[start])) return { start, end };
+  const span = text.slice(0, codeUnitOffset(text, spanEnd));
+  if ([...span].length !== spanEnd) return { start, end };
+  const word = captionWords.segment(span).containing(start);
+  if (!word?.isWordLike || !/^\p{Script=Han}{2,}$/u.test(word.segment)) return { start, end };
+  const first = [...span.slice(0, word.index)].length;
+  let previousEnd = null;
+  let nextStartMs = null;
+  for (let offset = first; offset < first + word.segment.length; offset++) {
+    const char = progress.find(p => p.spanTextEnd === spanEnd && p.aligned
+      && p.textStart === offset && p.textEnd === offset + 1
+      && Number.isFinite(p.audioStartMs) && p.audioStartMs < p.audioMs);
+    if (!char || (previousEnd !== null && char.audioStartMs - previousEnd > MAX_WORD_GAP_MS)) {
+      return { start, end };
+    }
+    if (offset === point.textEnd) nextStartMs = char.audioStartMs;
+    previousEnd = char.audioMs;
   }
-  const startUnits = codeUnitOffset(text, start.textEnd);
-  if (next === null || next.textEnd <= start.textEnd) return startUnits;
-  // note (luojiaxuan): Only the two ends of the stretch are timed, so the caption takes its words as evenly paced between them; a stretch whose end is not timed yet waits at its start.
-  const reached = codeUnitOffset(text, Math.floor(start.textEnd + ((next.textEnd - start.textEnd) * (playedMs - start.audioMs)) / (next.audioMs - start.audioMs)));
-  let end = startUnits;
-  for (const { index, segment, isWordLike } of WORDS.segment(text)) {
-    if (index + segment.length > reached) break;
-    if (isWordLike && index + segment.length > startUnits) end = index + segment.length;
+  return { start: word.index, end: word.index + word.segment.length, nextStartMs };
+}
+
+export function currentCaptionWord(reply) {
+  if (!reply || reply.stopped || !(reply.playedMs > 0)) return null;
+  if (reply.status && reply.status !== "completed") return null;
+  const textLength = [...reply.text].length;
+  for (const point of reply.progress) {
+    if (!point.aligned || !Number.isInteger(point.textStart)
+      || point.textStart < 0 || point.textStart >= point.textEnd || point.textEnd > textLength
+      || !Number.isFinite(point.audioStartMs) || point.audioStartMs < 0
+      || point.audioStartMs >= point.audioMs || reply.playedMs < point.audioStartMs
+      || reply.playedMs - point.audioMs >= MAX_WORD_GAP_MS) continue;
+    const start = codeUnitOffset(reply.text, point.textStart);
+    const end = codeUnitOffset(reply.text, point.textEnd);
+    const group = timedWordRange(reply.text, point, reply.progress);
+    const word = group.start >= (reply.captionEnd ?? 0) ? group : { start, end };
+    const elapsed = (reply.playedMs - point.audioStartMs) / (point.audioMs - point.audioStartMs);
+    // Keep the completed part of a grouped word visible during a short gap
+    // between its characters. The fill resumes with the next character.
+    if (elapsed < 1 || (Number.isFinite(word.nextStartMs) && reply.playedMs < word.nextStartMs)) {
+      const fill = (start - word.start + Math.min(1, elapsed) * (end - start))
+        / (word.end - word.start);
+      return { start: word.start, end: word.end, fill };
+    }
   }
-  return end;
+  return null;
 }
 
 export class DuplexSession {
@@ -133,30 +179,37 @@ export class DuplexSession {
     return reply ? Math.min(heardTextEnd(reply.progress, reply.playedMs), reply.text.length) : 0;
   }
 
-  // What the caption shows of a reply: the heard part and the part still to play, without its screen
-  // blocks when the reply audio skips them. A reply that ended other than completed, or that the player
-  // stopped, keeps only what was heard: the prefix the server's history kept once it reports one, else
-  // where its caption was when it stopped, and nothing when none of its audio played. A reply without
-  // progress from the server is shown whole until it is cut.
+  // The voice caption follows the player. A completed reply can reveal its
+  // untimed tail after the player consumes all of the audio that was queued.
+  advanceCaption(reply) {
+    if (reply.stopped || (reply.status !== null && reply.status !== "completed")) return;
+    const audioOutput = this.outputModalities.includes("audio");
+    const fullyPlayed = reply.status === "completed" && reply.queuedMs > 0
+      && reply.playedMs + 0.01 >= reply.queuedMs;
+    const end = !audioOutput || fullyPlayed
+      ? reply.text.length
+      : playingTextEnd(reply.text, reply.progress, reply.playedMs + 0.01, true);
+    // Late progress cannot take away text that playback already completed.
+    reply.captionEnd = Math.max(reply.captionEnd, end);
+  }
+
   captionParts(responseId) {
     const reply = this.reply(responseId);
     if (!reply) return { heard: "", pending: "" };
     const cut = (reply.status !== null && reply.status !== "completed") || reply.stopped;
-    if (cut && reply.playedMs <= 0) return { heard: "", pending: "" };
-    let end;
-    if (cut && reply.keptEnd !== null) {
-      end = codeUnitOffset(reply.text, reply.keptEnd);
-    } else if (reply.progress.length) {
-      // note (luojiaxuan): A playing reply's heard part moves word by word through the stretch being played; playedMs stops with a stopped reply, so its caption stays put until the kept prefix arrives.
-      end = playingTextEnd(reply.text, reply.progress, reply.playedMs);
-    } else if (cut) {
-      end = 0;
-    } else {
-      end = reply.text.length;
+    let end = reply.captionEnd;
+    if (cut && this.outputModalities.includes("audio")) {
+      if (reply.playedMs <= 0) end = 0;
+      else if (reply.keptEnd !== null) end = codeUnitOffset(reply.text, reply.keptEnd);
     }
     // Screen blocks turn into spaces of the same length, so the offsets into the reply still fit.
     const spoken = this.skipsScreenBlocks ? reply.text.replace(SCREEN_BLOCK, (block) => " ".repeat(block.length)) : reply.text;
     return { heard: spoken.slice(0, end), pending: cut ? "" : spoken.slice(end) };
+  }
+
+  queued(responseId, audioMs) {
+    const reply = this.reply(responseId);
+    if (reply) reply.queuedMs += audioMs;
   }
 
   // What the screen shows when the reply audio skips screen blocks: the played screen blocks of the latest reply
@@ -172,8 +225,7 @@ export class DuplexSession {
       if (cut && reply.keptEnd !== null) {
         reachedEnd = reply.keptEnd;
       } else {
-        // note (Haoling Pu): the caption runs ahead of the audio, over the whole reply before the first progress event and word by word between two points, so the card waits for a point that has played.
-        // note (Haoling Pu): the server sums audio_ms chunk by chunk and the player divides its sample count once, so a reply's last point can sit a rounding error, about 1e-11 ms, past the played ms; 0.01 ms is under one 24 kHz sample.
+        // 0.01 ms is below one 24 kHz sample and covers rounding in legacy endpoints.
         reachedEnd = heardTextEnd(reply.progress, reply.playedMs + 0.01);
       }
       const reached = codeUnitOffset(reply.text, reachedEnd);
@@ -193,10 +245,18 @@ export class DuplexSession {
     if (!reply || reply.stopped) return;
     reply.playedMs = Math.max(reply.playedMs, playedMs);
     if (cut) {
+      // Capture the final player position without taking the normal completion
+      // shortcut. The server can replace this estimate with the prefix it kept.
+      reply.captionEnd = Math.max(
+        reply.captionEnd,
+        playingTextEnd(reply.text, reply.progress, reply.playedMs),
+      );
       reply.stopped = true;
       if (this.state === "ready" && this.granted.supports_truncate && reply.itemId) {
         this.send("conversation.item.truncate", { item_id: reply.itemId, content_index: 0, audio_end_ms: reply.playedMs });
       }
+    } else {
+      this.advanceCaption(reply);
     }
     this.emit("played", responseId);
   }
@@ -328,7 +388,7 @@ export class DuplexSession {
     return found;
   }
 
-  handle(event) {
+  handle(event, receivedMs) {
     // note (ratish): A plugin chunk is traced with the size of its payload, as the pictures of a call would otherwise stay in memory until it ends.
     if (event.type === "sglang.output_chunk" && event.payload_b64) {
       const { payload_b64: payload, ...traced } = event;
@@ -376,7 +436,7 @@ export class DuplexSession {
       case "response.created":
         this.responseOpen = true;
         this.responseId = (event.response && event.response.id) || null;
-        this.replies.set(this.responseId, { text: "", itemId: null, progress: [], playedMs: 0, stopped: false, status: null, keptEnd: null });
+        this.replies.set(this.responseId, { text: "", itemId: null, progress: [], playedMs: 0, queuedMs: 0, captionEnd: 0, stopped: false, status: null, keptEnd: null });
         this.lastReplyId = this.responseId;
         if (this.replies.size > MAX_REPLIES_KEPT) this.replies.delete(this.replies.keys().next().value);
         this.emit("response", { open: true, id: this.responseId });
@@ -387,18 +447,35 @@ export class DuplexSession {
         this.unitAudio.set(unitId, (this.unitAudio.get(unitId) || 0) + bytes.byteLength / 2);
         const reply = this.reply(event.response_id);
         if (reply) reply.itemId = event.item_id;
-        this.emit("audio", { bytes, responseId: event.response_id || this.responseId });
+        this.emit("audio", { bytes, responseId: event.response_id || this.responseId, receivedMs });
         break;
       }
       case "response.output_text.delta":
-      case "response.output_audio_transcript.delta":
+      case "response.output_audio_transcript.delta": {
         this.transcript += event.delta || "";
-        if (this.reply(event.response_id)) this.reply(event.response_id).text += event.delta || "";
+        const reply = this.reply(event.response_id);
+        if (reply) {
+          reply.text += event.delta || "";
+          this.advanceCaption(reply);
+        }
         this.emit("text", event.delta || "");
         break;
+      }
       case "sglang.response.progress": {
         const reply = this.reply(event.response_id);
-        if (reply) reply.progress.push({ textEnd: event.text_end, audioMs: event.audio_ms });
+        if (reply && !reply.stopped && (reply.status === null || reply.status === "completed")
+          && Number.isInteger(event.text_end) && event.text_end >= 0
+          && Number.isFinite(event.audio_ms) && event.audio_ms >= 0) {
+          reply.progress.push({
+            textStart: event.text_start,
+            textEnd: event.text_end,
+            spanTextEnd: event.span_text_end,
+            audioStartMs: event.audio_start_ms,
+            audioMs: event.audio_ms,
+            aligned: event.aligned === true,
+          });
+          this.advanceCaption(reply);
+        }
         this.emit("progress", event.response_id);
         break;
       }
@@ -410,7 +487,10 @@ export class DuplexSession {
       }
       case "response.done": {
         const reply = this.reply(event.response && event.response.id);
-        if (reply) reply.status = event.response.status || null;
+        if (reply) {
+          reply.status = event.response.status || null;
+          this.advanceCaption(reply);
+        }
         this.responseOpen = false;
         this.responseId = null;
         if (this.transcript && !this.transcript.endsWith("\n")) this.transcript += "\n";
