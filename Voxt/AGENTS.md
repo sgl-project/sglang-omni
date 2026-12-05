@@ -93,4 +93,5 @@ scripts/benchmarks.sh /tmp/voxt-bench-change && benchstat /tmp/voxt-bench-base/a
 python3 scripts/overlap.py 3856 3965 3966                    # view/logic overlap of pull requests (read-only GitHub access)
 go run ./internal/tools/declhash . ./internal/...            # a hash per declaration: equal before and after a pure move
 go vet -tags updatecheck .                                   # the update-check build
+go test -tags updatecheck -count=1 -run '^TestUpdateCheck' . # the tests of the update-check build
 ```

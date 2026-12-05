@@ -368,7 +368,7 @@ final class CaptureRun: @unchecked Sendable {
     /// capture.system: a tap on the default output, whose buffers go
     /// through receive() like the engine's; a new default output restarts it.
     private func startSystem() throws {
-        let tap = try SystemTap(ownPIDs: [getpid(), getppid()]) { [weak self] in
+        let tap = try SystemTap(systemTapPlan(ownPIDs: [getpid(), getppid()])) { [weak self] in
             guard let self else { return }
             self.queue.async { self.restart(reason: CaptureReason.configurationChange) }
         }
@@ -569,9 +569,10 @@ final class CaptureRun: @unchecked Sendable {
     /// On the queue: convert and frame the audio. For the mic and file
     /// inputs, the first buffer also marks the start.
     private func process(_ buffer: AVAudioPCMBuffer, generation gen: Int, at: Double, hostMs: Double?) {
-        // Not "ended": finish() lets the buffers already queued through.
+        // Not "ended": finish() lets the buffers already queued through, except past maxSeconds.
         guard let res = lock.withLock({ gen == generation ? resampler : nil }) else { return }
         sendStarted(at: at)
+        if let maxSamples, framer.samplesSeen >= maxSamples { return endAsync(reason: CaptureReason.maxSeconds) }
         guard let converted = res.convert(buffer), let samples = converted.floatChannelData?[0] else { return }
         let room = hostMs.flatMap { host.room(before: $0, at: framer.samplesSeen) }
         if let missing = systemClock?.silenceBeforeBuffer(at: at, samples: Int(converted.frameLength), written: framer.samplesSeen, limit: room) {
@@ -582,7 +583,9 @@ final class CaptureRun: @unchecked Sendable {
             if host.breaks(hostMs, at: framer.samplesSeen), let last = framer.flush() { emit([last], []) }
             host.set(hostMs, at: framer.samplesSeen)
         }
-        let (fs, levels) = framer.push(UnsafeBufferPointer(start: samples, count: Int(converted.frameLength)))
+        // The buffer that reaches maxSeconds is cut there.
+        let samplesKept = min(Int(converted.frameLength), maxSamples.map { $0 - framer.samplesSeen } ?? Int.max)
+        let (fs, levels) = framer.push(UnsafeBufferPointer(start: samples, count: samplesKept))
         emit(fs, levels)
         if let maxSamples, framer.samplesSeen >= maxSamples {
             endAsync(reason: CaptureReason.maxSeconds)
