@@ -259,8 +259,16 @@ final class VoxtUITests: XCTestCase {
         row.tap()
         let ready = app.switches["keyboard.ready"]
         XCTAssertTrue(ready.waitForExistence(timeout: 5), "keyboard settings should show Ready when Voxt opens")
-        if ready.value as? String == "0" { ready.tap() }
-        XCTAssertEqual(ready.value as? String, "1", "the session should start when Voxt opens")
+        if ready.value as? String == "0" {
+            // As in Settings, the toggle itself is a switch inside the labelled one.
+            let toggle = ready.switches.firstMatch
+            if toggle.exists {
+                toggle.tap()
+            } else {
+                ready.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
+            }
+        }
+        XCTAssertTrue(until(5) { ready.value as? String == "1" }, "the session should start when Voxt opens")
         app.terminate()
         app.launch()
         sleep(2)
@@ -278,9 +286,9 @@ final class VoxtUITests: XCTestCase {
     private func keyboardElement(en: String, zh: String, timeout: TimeInterval = 5) -> XCUIElement {
         let label = NSPredicate(format: "label IN %@ OR label ENDSWITH %@ OR label ENDSWITH %@",
                                 argumentArray: [[en, zh], ", " + en, ", " + zh])
-        let keyboard = XCUIApplication(bundleIdentifier: "dev.hehehai.voxtnew.ios.keyboard")
+        // The keyboard extension's UI is part of the host app's hierarchy; it is no app to query.
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-        let matches = [app!, keyboard, springboard].map { $0.descendants(matching: .any).matching(label).firstMatch }
+        let matches = [app!, springboard].map { $0.descendants(matching: .any).matching(label).firstMatch }
         var found: XCUIElement?
         _ = until(timeout) {
             found = matches.first { $0.exists }
