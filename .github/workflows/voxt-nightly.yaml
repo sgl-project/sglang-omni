@@ -29,10 +29,14 @@ jobs:
   mac-tests:
     if: github.event_name != 'schedule' || github.repository == 'sgl-project/sglang-omni'
     uses: ./.github/workflows/mac-ci.yaml
-    # Mac CI reads a pull request's labels.
+    # Mac CI checks pull request labels, approvals, and statuses when run manually or on PRs.
     permissions:
+      actions: read
+      checks: read
       contents: read
+      issues: read
       pull-requests: read
+      statuses: read
 
   # Fails when Voxt's code can reach a known vulnerability in the Go standard
   # library or a module. Nightly because the database changes without a commit

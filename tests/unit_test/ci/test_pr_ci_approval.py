@@ -30,6 +30,7 @@ ENTRY_WORKFLOWS = (
     ".github/workflows/omni-ci.yaml",
     ".github/workflows/omni-cpu-ci.yaml",
     ".github/workflows/omni-xpu-ci.yaml",
+    ".github/workflows/mac-ci.yaml",
     ".github/workflows/mac-metal-ci.yaml",
 )
 REUSABLE_WORKFLOWS = (
@@ -706,7 +707,9 @@ def test_approve_ci_replaces_only_unauthorized_existing_labels(
     [
         ("Omni CI", ".github/workflows/omni-ci.yaml", True, (1, 0)),
         ("Omni CI", ".github/workflows/omni-ci.yaml", False, (0, 0)),
-        ("Mac CI", ".github/workflows/mac-ci.yaml", False, (0, 1)),
+        ("Mac CI", ".github/workflows/mac-ci.yaml", True, (1, 0)),
+        ("Mac CI", ".github/workflows/mac-ci.yaml", False, (0, 0)),
+        ("Voxt CI", ".github/workflows/voxtnew-ci.yaml", False, (0, 1)),
     ],
 )
 def test_failed_job_reruns_recheck_approval_for_managed_workflows(
@@ -811,7 +814,7 @@ def test_cancel_workflow_strictly_matches_pr_number_and_strips_path_ref(
         text=True,
     )
     workflows = json.loads(parse_key_value_file(output_path)["workflows"])
-    assert {"Omni CI", "CPU CI", "XPU CI", "Mac Metal CI"}.issubset(workflows)
+    assert {"Omni CI", "CPU CI", "XPU CI", "Mac CI", "Mac Metal CI"}.issubset(workflows)
     assert "ci-approved" in workflow["concurrency"]["group"]
     assert "ci-approved" in workflow["concurrency"]["cancel-in-progress"]
     script = steps["Cancel in-flight workflow runs for the PR"]["with"]["script"]
@@ -824,6 +827,7 @@ const allRuns = [
   makeRun(1004, "CPU CI", ".github/workflows/omni-cpu-ci.yaml", "CPU CI (PR #42 @ {"b" * 40})"),
   makeRun(1005, "XPU CI", ".github/workflows/omni-xpu-ci.yaml", "XPU CI (PR #42 @ {"b" * 40})"),
   makeRun(1006, "Mac Metal CI", ".github/workflows/mac-metal-ci.yaml", "Mac Metal CI (PR #42 @ {"b" * 40})"),
+  makeRun(1007, "Mac CI", ".github/workflows/mac-ci.yaml", "Mac CI (PR #42 @ {"b" * 40})"),
   makeRun(1002, "Omni CI (PR #99 @ {stale_sha})", ".github/workflows/omni-ci.yaml@refs/heads/main", "Omni CI (PR #99 @ {stale_sha})"),
   makeRun(1003, "CPU CI (PR #99 @ {stale_sha})", ".github/workflows/omni-cpu-ci.yaml", "No title", [{{ number: 99 }}]),
 ];
@@ -842,7 +846,7 @@ process.env.WORKFLOWS_TO_CANCEL = JSON.stringify({json.dumps(workflows)});
         for line in result.stdout.splitlines()
         if line.startswith("RESULT:")
     ]
-    assert json.loads(lines[-1]) == [1001, 1004, 1005, 1006]
+    assert json.loads(lines[-1]) == [1001, 1004, 1005, 1006, 1007]
 
 
 def test_mark_omni_env_complete_records_checked_out_head_sha_over_github_sha(
@@ -997,3 +1001,49 @@ def test_migrated_workflows_trigger_on_pull_request_target_and_isolate_hf_token(
     for relative_path in REUSABLE_WORKFLOWS:
         raw_text = (REPO_ROOT / relative_path).read_text(encoding="utf-8")
         assert "HF_TOKEN" not in raw_text and "secrets." not in raw_text, relative_path
+
+
+def test_mac_ci_gates_jobs_and_blocks_cache_writes_on_pull_request_target(
+    slash_module: ModuleType,
+) -> None:
+    mac_workflow = load_workflow(".github/workflows/mac-ci.yaml")
+    nightly_workflow = load_workflow(".github/workflows/voxt-nightly.yaml")
+    cancel_raw = (
+        REPO_ROOT / ".github/workflows/cancel-pr-workflow-on-merge.yaml"
+    ).read_text(encoding="utf-8")
+
+    mac_permissions = mac_workflow.get("permissions", {})
+    caller_permissions = nightly_workflow["jobs"]["mac-tests"].get("permissions", {})
+    for permission_name, permission_level in mac_permissions.items():
+        assert caller_permissions.get(permission_name) in {
+            permission_level,
+            "write",
+        }, permission_name
+
+    for job_name in ("native-runtime", "voxtnew-swift"):
+        job = mac_workflow["jobs"][job_name]
+        assert "approved == 'true'" in str(job.get("if", "")), job_name
+        assert job.get("permissions", {}).get("contents") == "read", job_name
+        for step in job.get("steps", []):
+            uses = str(step.get("uses", ""))
+            if uses.startswith("actions/cache@"):
+                condition = str(step.get("if", ""))
+                assert "pull_request_target" in condition and "!=" in condition, (
+                    job_name,
+                    step.get("name"),
+                )
+            elif uses.startswith("actions/setup-go@"):
+                cache_expr = str(step.get("with", {}).get("cache", ""))
+                assert "pull_request_target" in cache_expr and "!=" in cache_expr, (
+                    job_name,
+                    uses,
+                )
+            else:
+                pass
+
+    assert (
+        slash_module.MANAGED_WORKFLOW_NAMES_BY_PATH.get(".github/workflows/mac-ci.yaml")
+        == "Mac CI"
+    )
+    assert "'.github/workflows/mac-ci.yaml': 'Mac CI'" in cancel_raw
+    assert '"Mac CI"' in cancel_raw
