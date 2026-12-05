@@ -100,8 +100,9 @@ func overlayPill(c *ui.Context, state *sessionOverlayViewState, look pillLook, a
 	col := ui.Column(c).Fill().AlignItems(ui.Center).Justify(ui.Center).Padding(layout.PillPadY-layout.Border, layout.PillPadX-layout.Border)
 	if text != "" || look.lines {
 		col.Padding(layout.LivePadY-layout.Border, layout.LivePadX-layout.Border).Gap(layout.LiveGap)
-		if ovLight(c) {
-			// note (luojiaxuan): The light face starts the row where the text starts.
+		if ovLight(c) || look.lines {
+			// note (luojiaxuan): The light face starts the row where the text starts; so does
+			// the dark one over lines, which start at the left (wall 181).
 			col.AlignItems(ui.Start)
 		}
 	}

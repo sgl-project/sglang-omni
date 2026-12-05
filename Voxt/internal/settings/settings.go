@@ -254,9 +254,43 @@ type Overlay struct {
 	// since 11-09 (the user: the pill should grow in lines, not sideways);
 	// no omitempty, so One line is kept.
 	LiveLines bool `json:"liveLines"`
-	// note (luojiaxuan): Dark draws the overlays' dark face, Voxt 2.1's; off, the light face:
-	// white, with Voxt's blue for the icon, the waveform and the accents.
-	Dark bool `json:"dark,omitempty"`
+	// Face is the overlays' colours: "" follows the Appearance theme (wall
+	// 181: the two settings disagreed), FaceLight or FaceDark. The light
+	// face is white, with Voxt's blue for the icon, the waveform and the
+	// accents; the dark face is Voxt 2.1's.
+	Face string `json:"face,omitempty"`
+	// Dark is the face the overlays draw: Face, else the Appearance theme
+	// (the system's for a system or transparent one). The app sets it
+	// (resolveOverlayFace); it is not stored.
+	Dark bool `json:"-"`
+	// OldDark is the stored "dark": true of an earlier Colours → Dark,
+	// read once into Face.
+	OldDark bool `json:"dark,omitempty"`
+}
+
+// The overlays' Face choices; "" follows the Appearance theme.
+const (
+	FaceLight = "light"
+	FaceDark  = "dark"
+)
+
+// OverlayDark is whether the overlays draw their dark face: s's
+// Overlay.Face, else its Appearance theme, a system or transparent one
+// dark when the system is (systemDark).
+func OverlayDark(s Settings, systemDark bool) bool {
+	switch s.Overlay.Face {
+	case FaceDark:
+		return true
+	case FaceLight:
+		return false
+	}
+	switch s.Appearance.Theme {
+	case ThemeDark:
+		return true
+	case ThemeLight:
+		return false
+	}
+	return systemDark
 }
 
 // DefaultOpacity and DefaultRadius are the overlay face's: translucent

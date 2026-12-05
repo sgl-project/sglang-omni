@@ -300,5 +300,6 @@
   "Sessions (experimental)": "会话（实验功能）",
   "The language live translation (the meeting window's ⋯ menu) writes in. Automatic follows Translate.": "实时翻译（会议浮窗的 ⋯ 菜单）译成的语言。自动时和“翻译”一样。",
   "Colours": "颜色",
-  "Light: a white face with blue accents. Dark: Voxt's dark face.": "浅色：白底，蓝色点缀。深色：Voxt 原来的深色浮窗。"
+  "As Appearance": "跟随外观",
+  "As Appearance: light or dark with the app's theme. Light: a white face with blue accents. Dark: Voxt's dark face.": "跟随外观：随应用的主题变浅或变深。浅色：白底，蓝色点缀。深色：Voxt 原来的深色浮窗。"
 }
