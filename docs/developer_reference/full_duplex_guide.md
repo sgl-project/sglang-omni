@@ -1641,7 +1641,7 @@ The formats each kind consumes and produces:
 | `openai_chat` | `messages` | `text_delta`, `session` |
 | `openai_speech` | `text_delta`, `session` | `pcm_f32le` at 24 kHz, `session` |
 | `alignment` | `text_delta`, `pcm_f32le`, `session` | `session` |
-| stage `vad` | `input` | `session` |
+| stage `vad` | `input` | `session`, and `session_internal` with `pause_duration_ms` |
 | stage `asr` | `input:pcm16` | `text` |
 
 `session_publish` maps a node to the formats the client receives: `transcript` becomes `conversation.item.input_audio_transcription.*`, `text_delta` becomes `response.output_text.delta`, `pcm_f32le` becomes `response.output_audio.delta` (PCM16), and `session` carries speech boundaries, the response lifecycle and `sglang.response.progress`.
@@ -1740,7 +1740,7 @@ Streams each utterance over its own WebSocket to `<base_url>/v1/realtime?intent=
 **`openai_transcription`**
 
 
-Sends each finished utterance as a 16 kHz WAV to `<base_url>/audio/transcriptions` and reports one final transcript.
+Sends each finished utterance as a 16 kHz WAV to `<base_url>/audio/transcriptions` and reports one final transcript. With a `vad:session_internal` input from a `vad` stage that sets `pause_duration_ms`, it also sends the audio so far at each `speech.paused`, and the dialog starts the reply from that text; the final transcript keeps that text when the VAD's `speech.stopped` ends the utterance with no speech after the pause, and is transcribed again otherwise.
 
 | Option | Type | Default | Effect |
 | --- | --- | --- | --- |
@@ -1884,7 +1884,7 @@ The dialog cuts an interrupted reply at the points `reply.progress` reports, up 
 **Stage `vad`**
 
 
-Declared as `vad: {stages: [vad], inputs: [input]}`; reports `speech.started` and `speech.stopped`. Its defaults apply to every session and a session's `turn_detection` overrides them; set them under `stages.vad.factory` or as `--vad.factory.<option>`.
+Declared as `vad: {stages: [vad], inputs: [input]}`; reports `speech.started` and `speech.stopped` on `session`, and with `pause_duration_ms` set, `speech.paused` and `speech.resumed` on `session_internal`, which only graph nodes read. Its defaults apply to every session and a session's `turn_detection` overrides them; set them under `stages.vad.factory` or as `--vad.factory.<option>`.
 
 | Option | Type | Default | Effect |
 | --- | --- | --- | --- |
@@ -1892,6 +1892,7 @@ Declared as `vad: {stages: [vad], inputs: [input]}`; reports `speech.started` an
 | `prefix_padding_ms` | integer ≥ 0 | `300` | Audio before the first speech frame that belongs to the utterance. |
 | `silence_duration_ms` | integer ≥ 0 | `800` | Silence that ends an utterance. |
 | `background_margin_db` | number ≥ 0 or `null` | `6` | A voice this many dB quieter than the last utterance starts no speech, so it neither opens a turn nor interrupts the reply. `null` hears every voice. A session's `turn_detection` does not change it. |
+| `pause_duration_ms` | integer ≥ 0 or `null` | `null` | Silence after which the stage reports `speech.paused`, and speech before the stop then reports `speech.resumed`. A pause not shorter than the silence that ends the utterance reports nothing, and `null` reports none. A session's `turn_detection` does not change it. |
 | `max_open_sessions` | integer ≥ 1 | `16` | Sessions the detector holds at once. |
 | `max_concurrency` | integer ≥ 1 | `4` | Sessions it processes at once. |
 
@@ -2212,7 +2213,7 @@ Control types sent into a Session are `commit` (the utterance ends here), `confi
 **VAD node**
 
 
-Voice activity detection is a stage node: `sglang_omni.models.vad` hosts one Silero detector per Session in a CPU stage of its own, `vad`, declared with `stages: [vad]`, reading the Session input's audio and controls and publishing `session`. It emits `speech.started` and `speech.stopped` controls whose `t_ms` is the boundary on the input audio timeline, `speech.started` reaching `prefix_padding_ms` before the first speech frame; `commit` resets the detector. Nodes that place utterances read it through a `vad:session` edge. This standalone stage supports server VAD only. Its detector defaults are the stage's `factory` options `threshold`, `prefix_padding_ms` and `silence_duration_ms`; a Session's `turn_detection` overrides them for that Session alone, at open and through `configure`.
+Voice activity detection is a stage node: `sglang_omni.models.vad` hosts one Silero detector per Session in a CPU stage of its own, `vad`, declared with `stages: [vad]`, reading the Session input's audio and controls and publishing `session`. It emits `speech.started` and `speech.stopped` controls whose `t_ms` is the boundary on the input audio timeline, `speech.started` reaching `prefix_padding_ms` before the first speech frame; `commit` resets the detector. With `pause_duration_ms` it also emits `speech.paused` and `speech.resumed`, which stay inside the graph on `vad:session_internal`. Nodes that place utterances read it through a `vad:session` edge. This standalone stage supports server VAD only. Its detector defaults are the stage's `factory` options `threshold`, `prefix_padding_ms` and `silence_duration_ms`; a Session's `turn_detection` overrides them for that Session alone, at open and through `configure`.
 
 (turn-detection-node)=
 
