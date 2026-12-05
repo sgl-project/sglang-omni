@@ -496,7 +496,12 @@ class Dialog(StreamComponent):
             self.emit(control_chunk(TURN_QUEUED, turn=self.turns))
         elif control_type(chunk) == EARLY_TRANSCRIPT:
             text = str(chunk.payload["text"]).strip()
-            if self.can_start_reply and not self.waiting and text:
+            if (
+                self.can_start_reply
+                and not self.waiting
+                and text
+                and self.refusal(text) is None
+            ):
                 utterance = self.utterance_prompt(
                     self.turns + 1, text, chunk_language(chunk)
                 )
@@ -1027,19 +1032,25 @@ class Dialog(StreamComponent):
             remembered_language=remembered_language,
         )
 
-    def respond(self, turn: int, text: str, language: str | None) -> list[TimedChunk]:
+    def refusal(self, text: str) -> str | None:
+        """Why respond refuses a transcript of this text, or None: the text is longer than max_text_chars, or the history, the text and a reply of max_text_chars exceed max_history_chars."""
         history_chars = sum(message_chars(message) for message in self.messages)
-        if not text:
-            return [control_chunk(TURN_EMPTY, turn=turn)]
-        elif len(text) > self.config.max_text_chars:
-            raise ValueError("transcript exceeds max_text_chars")
+        if len(text) > self.config.max_text_chars:
+            return "transcript exceeds max_text_chars"
         elif (
             history_chars + len(text) + self.config.max_text_chars
             > self.config.max_history_chars
         ):
-            raise ValueError(
-                "conversation exceeds max_history_chars; open a new session"
-            )
+            return "conversation exceeds max_history_chars; open a new session"
+        else:
+            return None
+
+    def respond(self, turn: int, text: str, language: str | None) -> list[TimedChunk]:
+        refusal = self.refusal(text)
+        if not text:
+            return [control_chunk(TURN_EMPTY, turn=turn)]
+        elif refusal is not None:
+            raise ValueError(refusal)
         else:
             utterance = self.utterance_prompt(turn, text, language)
             self.messages.append(ChatMessage(role="user", content=text))
