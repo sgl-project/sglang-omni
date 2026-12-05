@@ -21,7 +21,7 @@ func TestLiveTextSwitch(t *testing.T) {
 	a.navigate("/settings/overlay")
 	frames(tt)
 	a.sess = session.Snapshot{ID: "s1", State: session.Recording, Partial: "so the meeting moves"}
-	if text, _ := pillLine(a.pillSession()); text != "so the meeting moves" {
+	if text, _ := pillLineFor(i18n.CurrentTranslator(), a.pillSession(), time.Now()); text != "so the meeting moves" {
 		t.Fatalf("on: %q", text)
 	}
 	for _, label := range []string{"Show live text", "Show recording time"} {
@@ -34,11 +34,11 @@ func TestLiveTextSwitch(t *testing.T) {
 	if o := a.settings.Get().Overlay; !o.HideLiveText || !o.ShowTime {
 		t.Fatalf("settings %+v", o)
 	}
-	if text, _ := pillLine(a.pillSession()); text != "" {
+	if text, _ := pillLineFor(i18n.CurrentTranslator(), a.pillSession(), time.Now()); text != "" {
 		t.Errorf("off: %q", text)
 	}
 	a.pillNote.text, a.pillNote.id = "The sound could not be muted", "s1"
-	if text, _ := pillLine(a.pillSession()); text != "The sound could not be muted" {
+	if text, _ := pillLineFor(i18n.CurrentTranslator(), a.pillSession(), time.Now()); text != "The sound could not be muted" {
 		t.Errorf("off, the note: %q", text)
 	}
 }
@@ -94,7 +94,7 @@ func TestLiveTextNoLLMDraft(t *testing.T) {
 		return buildSessionPillViewState(i18n.CurrentTranslator(), input, time.Now()).LivePreview
 	}
 	a.sess = session.Snapshot{ID: "s1", State: session.Recording, Partial: stream}
-	if text, _ := pillLine(a.pillSession()); text != stream || !preview() {
+	if text, _ := pillLineFor(i18n.CurrentTranslator(), a.pillSession(), time.Now()); text != stream || !preview() {
 		t.Fatalf("recording: %q, preview %v", text, preview())
 	}
 	a.pillNote.id, a.pillNote.text = "s1", "Switched the microphone to AirPods. Recording continues."
@@ -103,15 +103,15 @@ func TestLiveTextNoLLMDraft(t *testing.T) {
 	}
 	a.pillNote.id, a.pillNote.text = "", ""
 	a.sess = session.Snapshot{State: session.Recognizing, Partial: stream}
-	if text, _ := pillLine(a.pillSession()); text != stream || !preview() {
+	if text, _ := pillLineFor(i18n.CurrentTranslator(), a.pillSession(), time.Now()); text != stream || !preview() {
 		t.Fatalf("recognizing: %q, preview %v", text, preview())
 	}
 	a.sess = session.Snapshot{State: session.Composing, Partial: stream, Spoken: spoken, Draft: "Meet at three."}
-	if text, _ := pillLine(a.pillSession()); text != spoken || preview() {
+	if text, _ := pillLineFor(i18n.CurrentTranslator(), a.pillSession(), time.Now()); text != spoken || preview() {
 		t.Fatalf("composing: %q, preview %v", text, preview())
 	}
 	a.sess = session.Snapshot{State: session.Composing, Spoken: spoken, Draft: "Meet at three."}
-	if text, _ := pillLine(a.pillSession()); text != "" {
+	if text, _ := pillLineFor(i18n.CurrentTranslator(), a.pillSession(), time.Now()); text != "" {
 		t.Errorf("composing, a file model: %q", text)
 	}
 }
