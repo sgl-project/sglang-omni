@@ -5,6 +5,7 @@ from typing import Literal
 
 from typing_extensions import TypedDict
 
+from sglang_omni.client.types import ResponseUsageDict
 from sglang_omni.serve.realtime.control import (
     Accepted,
     Cleared,
@@ -68,7 +69,7 @@ class WireResponse(TypedDict, total=False):
     status: ResponseStatus | Literal["in_progress"]
     status_details: ResponseDetails
     output: list[ResponseMessage]
-    usage: dict[str, int | float | None] | None
+    usage: ResponseUsageDict | None
 
 
 class GrantedSessionExtension(SessionExtension, total=False):

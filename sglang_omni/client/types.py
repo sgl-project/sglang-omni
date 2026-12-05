@@ -6,7 +6,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Literal, TypedDict
+from typing import Literal, NotRequired, TypedDict
 
 from sglang_omni.scheduling.types import SpecTokensDetailsDict
 
@@ -15,6 +15,34 @@ class TokenUsageDict(TypedDict):
     prompt_tokens: int | None
     completion_tokens: int | None
     total_tokens: int | None
+
+
+class OutputTokenDetailsDict(TypedDict):
+    text_tokens: int
+    audio_tokens: int
+
+
+class ResponseUsageDict(TypedDict):
+    input_tokens: int | None
+    output_tokens: int | None
+    total_tokens: int | None
+    output_token_details: NotRequired[OutputTokenDetailsDict]
+
+
+def speech_response_usage(
+    input_tokens: int, text_tokens: int, audio_tokens: int
+) -> ResponseUsageDict:
+    """Usage of one spoken response in the Realtime shape: the context the model read as input, and its text and audio tokens as output."""
+    output_tokens = text_tokens + audio_tokens
+    return {
+        "input_tokens": input_tokens,
+        "output_tokens": output_tokens,
+        "total_tokens": input_tokens + output_tokens,
+        "output_token_details": {
+            "text_tokens": text_tokens,
+            "audio_tokens": audio_tokens,
+        },
+    }
 
 
 class UsageInfoDict(TokenUsageDict, total=False):
@@ -114,6 +142,29 @@ class UsageInfo:
         else:
             pass
         return d
+
+    def to_response_usage(self) -> ResponseUsageDict:
+        """Usage in the input/output shape of the Realtime and speech streaming APIs; speech counts win over the chat counters when set."""
+        input_tokens = (
+            self.speech_input_tokens
+            if self.speech_input_tokens is not None
+            else self.prompt_tokens
+        )
+        output_tokens = (
+            self.speech_output_tokens
+            if self.speech_output_tokens is not None
+            else self.completion_tokens
+        )
+        total_tokens = (
+            input_tokens + output_tokens
+            if input_tokens is not None and output_tokens is not None
+            else self.total_tokens
+        )
+        return {
+            "input_tokens": input_tokens,
+            "output_tokens": output_tokens,
+            "total_tokens": total_tokens,
+        }
 
 
 @dataclass

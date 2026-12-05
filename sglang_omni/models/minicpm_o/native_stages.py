@@ -317,6 +317,7 @@ class SpeechHooks(BatchedSessionHooks):
         end_of_turn: bool,
         is_speech_cut: bool,
         eos: bool,
+        unit_usage: dict[str, int] | None,
     ) -> None:
         chunk, context = append.chunk, append.context
         state = self.states[context.session_identity]
@@ -346,6 +347,7 @@ class SpeechHooks(BatchedSessionHooks):
                     ),
                     model_end_of_turn=end_of_turn,
                     is_speech_cut=is_speech_cut,
+                    usage=unit_usage,
                 ),
                 eos=eos,
                 turn=state.turn,
@@ -379,6 +381,8 @@ class SpeechHooks(BatchedSessionHooks):
                     end_of_turn=True,
                     is_speech_cut=True,
                     eos=False,
+                    # note (panxyz123): This chunk ends the previous turn, so the new unit's tokens ride on its own chunk, not on this one.
+                    unit_usage=None,
                 )
             else:
                 pass
@@ -400,6 +404,11 @@ class SpeechHooks(BatchedSessionHooks):
                 end_of_turn=is_turn_end[index],
                 is_speech_cut=talker_result["is_speech_cut"],
                 eos=appends[index].chunk.eos,
+                unit_usage=dict(
+                    context_tokens=talker_result["context_tokens"],
+                    text_tokens=talker_result["text_tokens"],
+                    audio_tokens=talker_result["audio_tokens"],
+                ),
             )
             appends[index].payload.data = None
 
