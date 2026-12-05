@@ -73,7 +73,7 @@ func checkSettingsDialogFixture(t *testing.T, locale, name string, state *settin
 	sectionStates := map[string]bool{
 		"general": state.General != nil, "permissions": state.Permissions != nil,
 		"models": state.Models != nil, "language-models": state.Remote != nil,
-		"audio": state.Audio != nil,
+		"audio":     state.Audio != nil,
 		"shortcuts": state.Shortcuts != nil, "appearance": state.Appearance != nil,
 		"privacy": state.Privacy != nil, "storage": state.Storage != nil,
 		"experimental": state.Experimental != nil, "about": state.About != nil,
