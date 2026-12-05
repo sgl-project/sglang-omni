@@ -131,6 +131,171 @@ final class VoxtUITests: XCTestCase {
         snap("write-result")
     }
 
+    func test6KeyboardUndoRemovesOnlyTheDictation() {
+        enableVoxtKeyboard()
+        turnOnReadyKeyboard()
+        let source = focusTranslateSource()
+        showSystemKeyboard()
+        if let old = source.value as? String, !old.isEmpty, old != source.placeholderValue {
+            source.coordinate(withNormalizedOffset: CGVector(dx: 0.98, dy: 0.95)).tap()
+            source.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: old.count))
+        }
+        source.typeText("Before. ")
+        showVoxtKeyboard()
+        snap("keyboard-voxt")
+        dictateIntoSource(source)
+        snap("keyboard-typed")
+        let value = source.value as? String ?? ""
+        XCTAssertTrue(value.hasPrefix("Before."), "dictation removed the prefix: \(value)")
+        XCTAssertTrue(value.hasSuffix(Self.answer), "dictation was not appended: \(value)")
+        let undo = keyboardElement(en: "Undo", zh: "撤销")
+        XCTAssertTrue(undo.exists, "Undo should appear after dictation")
+        undo.tap()
+        XCTAssertTrue(until(5) {
+            (source.value as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) == "Before." && !undo.exists
+        }, "Undo should leave only the prefix and then disappear")
+        snap("keyboard-undone")
+    }
+
+    func test7EditingAfterDictationWithdrawsUndo() {
+        let source = focusTranslateSource()
+        showVoxtKeyboard()
+        dictateIntoSource(source)
+        let undo = keyboardElement(en: "Undo", zh: "撤销")
+        XCTAssertTrue(undo.exists, "Undo should appear before the edit")
+        let space = keyboardElement(en: "space", zh: "空格")
+        XCTAssertTrue(space.exists, "the Voxt space key should be available")
+        space.tap()
+        XCTAssertTrue(until(5) {
+            (source.value as? String)?.hasSuffix(Self.answer + " ") == true && !undo.exists
+        }, "typing a space should keep the dictation and withdraw Undo")
+        snap("keyboard-undo-withdrawn")
+    }
+
+    private func focusTranslateSource() -> XCUIElement {
+        tab(0)
+        app.segmentedControls["voice.feature"].buttons.element(boundBy: 1).tap()
+        let source = app.textViews["voice.source"]
+        XCTAssertTrue(source.waitForExistence(timeout: 5), "Translate should show the source editor")
+        source.tap()
+        return source
+    }
+
+    private func enableVoxtKeyboard() {
+        let settings = XCUIApplication(bundleIdentifier: "com.apple.Preferences")
+        settings.launch()
+        defer { app.activate() }
+
+        func tapRow(_ title: String) {
+            let row = settings.cells.containing(.staticText, identifier: title).firstMatch
+            swipeTo(row, in: settings, named: title)
+            row.tap()
+        }
+        tapRow("General")
+        tapRow("Keyboard")
+        tapRow("Keyboards")
+        let voxt = settings.cells.containing(.staticText, identifier: "Voxt").firstMatch
+        if !voxt.exists {
+            let add = settings.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Add New Keyboard")).firstMatch
+            swipeTo(add, in: settings, named: "Add New Keyboard")
+            add.tap()
+            tapRow("Voxt")
+        }
+        tapRow("Voxt")
+        let access = settings.switches["Allow Full Access"]
+        XCTAssertTrue(access.waitForExistence(timeout: 5), "Settings should show Allow Full Access for Voxt")
+        if access.value as? String == "0" {
+            access.tap()
+            let allow = settings.alerts.buttons["Allow"]
+            XCTAssertTrue(allow.waitForExistence(timeout: 5), "Settings should ask to confirm full access")
+            allow.tap()
+        }
+        XCTAssertEqual(access.value as? String, "1", "Voxt needs full access to the dictation session")
+        snap("keyboard-full-access", in: settings)
+    }
+
+    private func swipeTo(_ row: XCUIElement, in screen: XCUIApplication, named title: String) {
+        for _ in 0..<8 {
+            if row.isHittable { return }
+            screen.swipeUp()
+        }
+        if !row.isHittable { snap("missing-\(title)", in: screen) }
+        XCTAssertTrue(row.isHittable, "could not reach \(title)")
+    }
+
+    private func turnOnReadyKeyboard() {
+        tab(2)
+        let row = app.buttons["settings.keyboard"]
+        swipeTo(row, in: app, named: "settings.keyboard")
+        row.tap()
+        let ready = app.switches["keyboard.ready"]
+        XCTAssertTrue(ready.waitForExistence(timeout: 5), "keyboard settings should show Ready when Voxt opens")
+        if ready.value as? String == "0" { ready.tap() }
+        XCTAssertEqual(ready.value as? String, "1", "the session should start when Voxt opens")
+        app.terminate()
+        app.launch()
+        sleep(2)
+    }
+
+    private func until(_ timeout: TimeInterval, _ condition: () -> Bool) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !condition() {
+            guard Date() < deadline else { return false }
+            Thread.sleep(forTimeInterval: 0.2)
+        }
+        return true
+    }
+
+    private func keyboardElement(en: String, zh: String, timeout: TimeInterval = 5) -> XCUIElement {
+        let label = NSPredicate(format: "label IN %@ OR label ENDSWITH %@ OR label ENDSWITH %@",
+                                argumentArray: [[en, zh], ", " + en, ", " + zh])
+        let keyboard = XCUIApplication(bundleIdentifier: "dev.hehehai.voxtnew.ios.keyboard")
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let matches = [app!, keyboard, springboard].map { $0.descendants(matching: .any).matching(label).firstMatch }
+        var found: XCUIElement?
+        _ = until(timeout) {
+            found = matches.first { $0.exists }
+            return found != nil
+        }
+        return found ?? matches[0]
+    }
+
+    private func showVoxtKeyboard() {
+        for attempt in 0...4 {
+            if keyboardElement(en: "Speak", zh: "说话", timeout: 1).exists { return }
+            guard attempt < 4 else { break }
+            let globe = app.keyboards.buttons["Next keyboard"].firstMatch
+            let next = globe.exists ? globe : keyboardElement(en: "Next keyboard", zh: "下一个键盘")
+            XCTAssertTrue(next.exists, "the system globe should switch keyboards")
+            next.tap()
+        }
+        XCTFail("could not switch to the Voxt keyboard")
+    }
+
+    private func showSystemKeyboard() {
+        for attempt in 0...4 {
+            let voxt = keyboardElement(en: "Speak", zh: "说话", timeout: 1).exists
+            if !voxt && (app.keyboards.keys["space"].exists || app.keyboards.keys["a"].exists) { return }
+            guard attempt < 4 else { break }
+            let next = keyboardElement(en: "Next keyboard", zh: "下一个键盘")
+            XCTAssertTrue(next.exists, "the globe should switch away from the current keyboard")
+            next.tap()
+        }
+        XCTFail("could not switch to the system keyboard")
+    }
+
+    private func dictateIntoSource(_ source: XCUIElement) {
+        let speak = keyboardElement(en: "Speak", zh: "说话")
+        XCTAssertTrue(speak.exists, "the Voxt keyboard should be ready to record")
+        speak.tap()
+        sleep(2)
+        let finish = keyboardElement(en: "Finish", zh: "结束")
+        XCTAssertTrue(finish.exists, "the recording should offer Finish")
+        finish.tap()
+        XCTAssertTrue(until(60) { (source.value as? String)?.contains(Self.answer) == true },
+                      "the keyboard should type the fake server's answer into the source editor")
+    }
+
     private func rewrite(source text: String?) {
         app.segmentedControls["voice.feature"].buttons.element(boundBy: 2).tap()
         let source = app.textViews["voice.source"]
@@ -186,8 +351,8 @@ final class VoxtUITests: XCTestCase {
         field.typeText(text + "\n") // return: the keyboard goes, uncovering the tab bar
     }
 
-    private func snap(_ name: String) {
-        let shot = XCTAttachment(screenshot: app.screenshot())
+    private func snap(_ name: String, in screen: XCUIApplication? = nil) {
+        let shot = XCTAttachment(screenshot: (screen ?? app).screenshot())
         shot.name = "\(language)-\(name)"
         shot.lifetime = .keepAlways
         add(shot)
