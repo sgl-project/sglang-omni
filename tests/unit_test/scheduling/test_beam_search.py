@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import itertools
+import math
 from types import SimpleNamespace
 
 import pytest
@@ -86,6 +87,8 @@ def run_beam_search(
     beam_width: int,
     max_new_tokens: int,
     logit_rules: BeamLogitRules | None = None,
+    length_penalty: float = 1.0,
+    early_stopping: bool | str = False,
 ) -> tuple[OmniBeamGroup, list[BeamResult]]:
     coordinator = make_coordinator()
     group = OmniBeamGroup(
@@ -95,6 +98,8 @@ def run_beam_search(
         diversity_rate=0.0,
         logit_rules=logit_rules,
         device=torch.device("cpu"),
+        length_penalty=length_penalty,
+        early_stopping=early_stopping,
     )
     frontier = [list(PROMPT)]
     tick = 0
@@ -124,6 +129,8 @@ def hugging_face_n_best(
     beam_width: int,
     max_new_tokens: int,
     logits_processor: LogitsProcessorList | None = None,
+    length_penalty: float = 1.0,
+    early_stopping: bool | str = False,
 ) -> list[tuple[list[int], float]]:
     input_ids = torch.tensor([PROMPT])
     output = model.generate(
@@ -133,8 +140,8 @@ def hugging_face_n_best(
         num_return_sequences=beam_width,
         max_new_tokens=max_new_tokens,
         do_sample=False,
-        early_stopping=False,
-        length_penalty=1.0,
+        early_stopping=early_stopping,
+        length_penalty=length_penalty,
         output_scores=True,
         return_dict_in_generate=True,
         use_cache=False,
@@ -177,6 +184,58 @@ def test_beam_search_matches_hugging_face_generate() -> None:
         else:
             hit_length_limit += 1
     assert stopped_early > 0 and hit_length_limit > 0
+
+
+@pytest.mark.parametrize(
+    "length_penalty,early_stopping",
+    [
+        # TensorRT-LLM's defaults: early_stopping 1 and length_penalty 0, the raw cumulative log-prob.
+        (0.0, True),
+        (0.0, False),
+        (0.0, "never"),
+        (1.0, True),
+        (1.0, "never"),
+        (2.0, False),
+        (2.0, "never"),
+        (-1.0, "never"),
+    ],
+)
+def test_length_penalty_and_early_stopping_match_hugging_face_generate(
+    length_penalty: float, early_stopping: bool | str
+) -> None:
+    """With a length penalty and early_stopping set, the N-best, its order and its scores equal Hugging Face generate with the same two settings."""
+    changed = 0
+    for seed, beam_width, max_new_tokens in itertools.product(range(6), (2, 4), (5, 9)):
+        model = make_model(seed)
+        _, results = run_beam_search(
+            model,
+            beam_width=beam_width,
+            max_new_tokens=max_new_tokens,
+            length_penalty=length_penalty,
+            early_stopping=early_stopping,
+        )
+        expected = hugging_face_n_best(
+            model,
+            beam_width=beam_width,
+            max_new_tokens=max_new_tokens,
+            length_penalty=length_penalty,
+            early_stopping=early_stopping,
+        )
+        case = f"seed={seed} beam_width={beam_width} max_new_tokens={max_new_tokens}"
+        assert [result.tokens for result in results] == [
+            tokens for tokens, _ in expected
+        ], case
+        # A negative length penalty multiplies the cumulative log-prob by the length, so the float32 error grows with it.
+        assert [result.beam_score for result in results] == pytest.approx(
+            [score for _, score in expected], rel=1e-6, abs=1e-5
+        ), case
+        _, default_results = run_beam_search(
+            model, beam_width=beam_width, max_new_tokens=max_new_tokens
+        )
+        changed += [result.tokens for result in results] != [
+            result.tokens for result in default_results
+        ]
+    assert changed > 0
 
 
 @pytest.mark.parametrize("max_new_tokens", [1, 6])
@@ -401,6 +460,50 @@ def test_beam_requests_are_rejected_on_a_speculative_server_as_a_caller_error(
     assert make_coordinator().beam_request_error(make_leader(), settings) is None
 
 
+@pytest.mark.parametrize(
+    "length_penalty", [float("inf"), float("nan"), 1000.0, -1000.0, 10.5]
+)
+def test_beam_requests_need_a_bounded_length_penalty(
+    single_gpu_runtime: None, length_penalty: float
+) -> None:
+    """At three tokens 3 ** 1000.0 overflows and 3 ** -1000.0 is 0.0, so a finished beam's score would raise mid-decode."""
+    settings = BeamSearchSettings(
+        beam_width=5,
+        diversity_rate=0.0,
+        logit_rules=None,
+        length_penalty=length_penalty,
+    )
+
+    error = make_coordinator().beam_request_error(make_leader(), settings)
+
+    assert error == (
+        "beam_width > 1 needs a beam_search_length_penalty from -10 to 10, "
+        f"got {length_penalty}."
+    )
+    assert generation_error_status_code(ValueError(error)) == 400
+
+
+@pytest.mark.parametrize("length_penalty", [-10.0, 10.0])
+def test_the_largest_length_penalties_score_at_the_full_context(
+    single_gpu_runtime: None, length_penalty: float
+) -> None:
+    settings = BeamSearchSettings(
+        beam_width=5,
+        diversity_rate=0.0,
+        logit_rules=None,
+        length_penalty=length_penalty,
+    )
+    coordinator = make_coordinator()
+    leader = make_leader()
+
+    assert coordinator.beam_request_error(leader, settings) is None
+    coordinator.attach_group(leader, settings)
+    group = leader.beam_group
+    for num_tokens in (1, 3, coordinator.max_req_len):
+        score = group.beam_score(-5.0, num_tokens)
+        assert math.isfinite(score) and score < 0.0
+
+
 def test_attached_leader_samples_greedily_and_leaves_finishing_to_its_group(
     single_gpu_runtime: None,
 ) -> None:
@@ -409,7 +512,14 @@ def test_attached_leader_samples_greedily_and_leaves_finishing_to_its_group(
     leader = make_leader()
 
     coordinator.attach_group(
-        leader, BeamSearchSettings(beam_width=5, diversity_rate=0.3, logit_rules=None)
+        leader,
+        BeamSearchSettings(
+            beam_width=5,
+            diversity_rate=0.3,
+            logit_rules=None,
+            length_penalty=0.0,
+            early_stopping=True,
+        ),
     )
 
     group = leader.beam_group
@@ -417,6 +527,7 @@ def test_attached_leader_samples_greedily_and_leaves_finishing_to_its_group(
     assert group.leader is leader and group.prompt_len == 10
     assert group.max_new_tokens == 20 and group.diversity_rate == 0.3
     assert group.diversity_mode == "parent"
+    assert group.length_penalty == 0.0 and group.early_stopping is True
     assert group.stop_token_ids.tolist() == [EOS_TOKEN_ID]
     assert leader.sampling_params.top_k == 1
     assert leader.sampling_params.ignore_eos

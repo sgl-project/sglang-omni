@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import math
+from typing import Literal
 
 import torch
 from sglang.srt.beam_search import batch_tail
@@ -21,6 +22,7 @@ from sglang.srt.runtime_context import get_memory, get_parallel, get_schedule
 from sglang.srt.sampling.sampling_params import SamplingParams
 
 from sglang_omni.scheduling.types import (
+    MAX_BEAM_LENGTH_PENALTY,
     MAX_BEAM_WIDTH,
     BeamHypothesis,
     BeamLogitRules,
@@ -164,15 +166,19 @@ class OmniBeamGroup(BeamGroup):
         logit_rules: BeamLogitRules | None,
         device: torch.device,
         diversity_mode: DiversityMode = "parent",
+        length_penalty: float = 1.0,
+        early_stopping: bool | Literal["never"] = False,
     ) -> None:
         super().__init__(
             beam_width=beam_width,
+            length_penalty=length_penalty,
             stop_token_ids=stop_token_ids,
             max_new_tokens=max_new_tokens,
             device=device,
         )
         self.diversity_rate = diversity_rate
         self.diversity_mode = diversity_mode
+        self.early_stopping = early_stopping
         self.logit_rules = logit_rules
         self.stop_token_id_set = frozenset(stop_token_ids)
 
@@ -182,6 +188,28 @@ class OmniBeamGroup(BeamGroup):
             key=lambda beam: self.beam_score(beam.cum_logprob, beam.num_tokens),
             reverse=True,
         )[: self.beam_width]
+
+    def stops_early(
+        self, best_running_cumulative_logprob: float, generated_length: int
+    ) -> bool:
+        """Hugging Face's early stop, which needs beam_width finished hypotheses.
+
+        early_stopping=True stops then. False scores the best running beam at its current length, and "never" at max_new_tokens when length_penalty > 0; both stop when that score is not above the worst kept hypothesis's.
+        """
+        if len(self.completed) < self.beam_width:
+            return False
+        elif self.early_stopping is True:
+            return True
+        else:
+            worst = self.completed[-1]
+            length = (
+                self.max_new_tokens
+                if self.early_stopping == "never" and self.length_penalty > 0.0
+                else generated_length
+            )
+            return self.beam_score(best_running_cumulative_logprob, length) <= (
+                self.beam_score(worst.cum_logprob, worst.num_tokens)
+            )
 
     def _commit_step(  # noqa: leading-underscore  # SGLang BeamGroup commit hook
         self, sel: SelectResult
@@ -216,12 +244,7 @@ class OmniBeamGroup(BeamGroup):
             self.leaves = []
             self.state = BeamGroupState.FINISHED
             return True
-        elif len(self.completed) == self.beam_width and self.beam_score(
-            max(survivor_cumulative_logprobs), generated_length
-        ) <= self.beam_score(
-            self.completed[-1].cum_logprob, self.completed[-1].num_tokens
-        ):
-            # note (zhumengzhiren): Hugging Face's early_stopping=False stops once the best running beam, scored at its current length, cannot beat the worst kept hypothesis.
+        elif self.stops_early(max(survivor_cumulative_logprobs), generated_length):
             self.leaves = []
             self.state = BeamGroupState.FINISHED
             return True
@@ -420,6 +443,16 @@ class OmniBeamCoordinator(BeamCoordinator):
                 "beam_width > 1 needs a finite beam_search_diversity_rate, "
                 f"got {settings.diversity_rate}."
             )
+        elif not (
+            -MAX_BEAM_LENGTH_PENALTY
+            <= settings.length_penalty
+            <= MAX_BEAM_LENGTH_PENALTY
+        ):
+            return (
+                "beam_width > 1 needs a beam_search_length_penalty from "
+                f"{-MAX_BEAM_LENGTH_PENALTY:g} to {MAX_BEAM_LENGTH_PENALTY:g}, "
+                f"got {settings.length_penalty}."
+            )
         elif conflicts:
             return f"beam_width > 1 does not support {', '.join(conflicts)}."
         elif get_schedule().page_size > 1:
@@ -462,6 +495,8 @@ class OmniBeamCoordinator(BeamCoordinator):
             logit_rules=settings.logit_rules,
             device=self.req_to_token_pool.device,
             diversity_mode=settings.diversity_mode,
+            length_penalty=settings.length_penalty,
+            early_stopping=settings.early_stopping,
         )
         group.leader = req
         group.prompt_len = len(req.origin_input_ids)

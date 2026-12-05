@@ -333,6 +333,8 @@ async def transcribe_planned_upload(
             beam_width=form.beam_width,
             beam_search_diversity_rate=form.beam_search_diversity_rate,
             beam_search_diversity_mode=form.beam_search_diversity_mode,
+            beam_search_length_penalty=form.beam_search_length_penalty,
+            beam_search_early_stopping=form.beam_search_early_stopping,
         )
         result = await speech_to_text.complete_speech_to_text_request(
             request,

@@ -69,6 +69,8 @@ class SpeechToTextForm:
     beam_width: int | None
     beam_search_diversity_rate: float | None
     beam_search_diversity_mode: str | None = None
+    beam_search_length_penalty: float | None = None
+    beam_search_early_stopping: str | None = None
 
 
 async def parse_speech_to_text_form(
@@ -87,6 +89,9 @@ async def parse_speech_to_text_form(
     beam_search_diversity_rate: float | None = Form(default=None, allow_inf_nan=False),
     # parent or rank; the Whisper request builder validates it.
     beam_search_diversity_mode: str | None = Form(default=None),
+    beam_search_length_penalty: float | None = Form(default=None, allow_inf_nan=False),
+    # true, false or never; the Whisper request builder validates it.
+    beam_search_early_stopping: str | None = Form(default=None),
 ) -> SpeechToTextForm:
     return SpeechToTextForm(
         file=file,
@@ -102,6 +107,8 @@ async def parse_speech_to_text_form(
         beam_width=beam_width,
         beam_search_diversity_rate=beam_search_diversity_rate,
         beam_search_diversity_mode=beam_search_diversity_mode,
+        beam_search_length_penalty=beam_search_length_penalty,
+        beam_search_early_stopping=beam_search_early_stopping,
     )
 
 
@@ -171,6 +178,8 @@ def build_speech_to_text_generate_request(
     beam_width: int | None = None,
     beam_search_diversity_rate: float | None = None,
     beam_search_diversity_mode: str | None = None,
+    beam_search_length_penalty: float | None = None,
+    beam_search_early_stopping: str | bool | None = None,
 ) -> GenerateRequest:
     """Keep endpoint policy out of model-neutral request construction."""
     params: dict[str, str | bool | int | float] = {"task": task}
@@ -201,6 +210,14 @@ def build_speech_to_text_generate_request(
         pass
     if beam_search_diversity_mode is not None:
         params["beam_search_diversity_mode"] = beam_search_diversity_mode
+    else:
+        pass
+    if beam_search_length_penalty is not None:
+        params["beam_search_length_penalty"] = beam_search_length_penalty
+    else:
+        pass
+    if beam_search_early_stopping is not None:
+        params["beam_search_early_stopping"] = beam_search_early_stopping
     else:
         pass
     # note (ratish): 0.0 is the transcription API's own default temperature.
