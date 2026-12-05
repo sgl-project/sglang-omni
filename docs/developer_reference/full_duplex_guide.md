@@ -340,7 +340,7 @@ sgl-omni serve --config examples/streaming_cascade/profiles/qwen3-asr-inkling-2-
 | `tts`, Qwen3-TTS-12Hz-1.7B-Base | GPU 1, 0.12, 27,542 tokens | GPU 0, 0.12, 27,508 tokens |
 | `chat`, Inkling-2-Mini | GPU 0, started first, 0.85, 968,724 tokens | GPU 0, 0.70, 288,101 tokens |
 
-On one H100 80 GB the GPU held at most 67,193 MiB, sampled once a second over the start and the runs below, against 66,844 and 26,409 MiB on the two GPUs; with warm compile caches the cascade was ready about 186 s after the worker on either. The time from the end of the user's speech to the first audio, measured with `benchmarks/realtime_turn_latency.py` over two fresh starts of each profile in ABBA order, each session asking 10 recorded questions, 5 English, 4 Chinese and 1 mixed, with the profile's own system prompt; every turn ended `completed`:
+Measured before these profiles set `pause_duration_ms`, on one H100 80 GB the GPU held at most 67,193 MiB, sampled once a second over the start and the runs below, against 66,844 and 26,409 MiB on the two GPUs; with warm compile caches the cascade was ready about 186 s after the worker on either. The time from the end of the user's speech to the first audio, measured with `benchmarks/realtime_turn_latency.py` over two fresh starts of each profile in ABBA order, each session asking 10 recorded questions, 5 English, 4 Chinese and 1 mixed, with the profile's own system prompt; every turn ended `completed`:
 
 | Sessions at once | Turns | Two GPUs, median / p90 | One H100, median / p90 |
 | --- | --- | --- | --- |
@@ -359,7 +359,9 @@ Inkling cannot turn its reasoning off, and it wrote about 200 tokens of reasonin
 
 The node keeps `reasoning_effort` 0.1, which now only sets the reasoning instruction in the prompt, and `max_tokens` 512, as in the other profiles.
 
-On one H100 serving the chat service alone, at 1, 4, 8 and 16 requests at once, the first piece of the text arrived a median 38, 58, 90 and 183 ms after the request, against 690 ms, 1.5 s, 1.9 s and 2.2 s when Inkling reasoned before the call, with decode graphs up to 16 in both. In the FDB v1.5 overlap selection, 20 pairs over 16 sessions on one server, the model was speaking when the overlap began in 16 to 19 of 20 pairs over four runs, against 13 when it reasoned first and 5 with decode graphs only up to 4, and the mean response latency was 0.89 to 0.99 s. The pairs it missed are short answers that ended before the overlap began, about 6 s into the pair, so the CI's floor of 3 pairs per category has little margin in the categories that ask short factual questions.
+On one H100 serving the chat service alone, at 1, 4, 8 and 16 requests at once, the first piece of the text arrived a median 38, 58, 90 and 183 ms after the request, against 690 ms, 1.5 s, 1.9 s and 2.2 s when Inkling reasoned before the call, with decode graphs up to 16 in both. In the FDB v1.5 overlap selection, measured before the profile set `pause_duration_ms`, 20 pairs over 16 sessions on one server, the model was speaking when the overlap began in 16 to 19 of 20 pairs over four runs, against 13 when it reasoned first and 5 with decode graphs only up to 4, and the mean response latency was 0.89 to 0.99 s. The pairs it missed are short answers that ended before the overlap began, about 6 s into the pair, so the CI's floor of 3 pairs per category has little margin in the categories that ask short factual questions.
+
+The four `qwen3-asr-inkling-2-mini-vivian-tts-tool` profiles start the transcript and the chat completion before the turn ends. Their `vad` stage sets `pause_duration_ms` to 300 and their `asr` node reads `vad:session_internal`, so after 300 ms of silence the recognizer transcribes the utterance so far, the dialog sends the messages that transcript would get, and the `llm` node opens that completion. At the stop, 500 ms later, the recognizer keeps the early transcript if no speech came in between, and the `llm` node streams the completion it opened if the final request is the same. Speech after the pause withdraws the early transcript and the `llm` node closes the completion at once, so a pause the user talks through costs one more ASR request and up to one more chat request. The TTS still starts at the stop, so no audio plays before the turn ends. On two H100s with the MuseTalk profile, measured with `benchmarks/realtime_turn_latency.py` over two fresh starts of each setting in ABBA order, each start asking 8 recorded questions (5 English, 2 Chinese, 1 mixed) three times and 4 questions with a pause in them twice, the first audio came a median 1,065 ms after the end of speech without the pause and 924 ms with it, and 138 ms sooner for the median pair of the same question; on the questions with a pause it came at 1,069 and 917 ms. The transcript was ready 3 ms after the stop instead of 39 ms, and the first reply text 15 ms after `response.created` instead of 77 ms. The endpoint did not change. The transcripts kept every word, differing only in number, punctuation and spacing formatting, as the two starts without the pause also differ. Premature replies stayed at 6 of 48 turns, all on one question whose speaker pauses longer than the stop, but they begin sooner: the one heard in all four starts played about 0.3 s more before the speaker went on. To turn it off, set `pause_duration_ms` to `null` in a copy of the profile.
 
 The profile runs DSpark with SGLang's defaults, 7 draft tokens per step; the [Inkling-2-Mini cookbook](https://docs.sglang.io/cookbook/autoregressive/ThinkingMachines/Inkling-2-Mini) lists DSpark flags only for RTX GPUs. On one H100, with the profile's tool, prompt and `reasoning_effort`, DSpark decoded at a median 4.5 ms per token against 6.5 ms without it, with a mean accept length of 2.5 to 2.6, and the first piece of the spoken text arrived a median 873 ms after the request against 1,344 ms, over 60 requests from five server starts with DSpark and 12 from one without. For an A/B run without DSpark, write a copy of the profile without it and start the cascade with `--config /tmp/tts-tool-inkling-no-dspark.yaml`:
 
@@ -1518,7 +1520,7 @@ The formats each kind consumes and produces:
 | `openai_chat` | `messages` | `text_delta`, `session` |
 | `openai_speech` | `text_delta`, `session` | `pcm_f32le` at 24 kHz, `session` |
 | `alignment` | `text_delta`, `pcm_f32le`, `session` | `session` |
-| stage `vad` | `input` | `session` |
+| stage `vad` | `input` | `session`, and `session_internal` with `pause_duration_ms` |
 | stage `asr` | `input:pcm16` | `text` |
 
 `session_publish` maps a node to the formats the client receives: `transcript` becomes `conversation.item.input_audio_transcription.*`, `text_delta` becomes `response.output_text.delta`, `pcm_f32le` becomes `response.output_audio.delta` (PCM16), and `session` carries speech boundaries, the response lifecycle and `sglang.response.progress`.
@@ -1617,7 +1619,7 @@ Streams each utterance over its own WebSocket to `<base_url>/v1/realtime?intent=
 **`openai_transcription`**
 
 
-Sends each finished utterance as a 16 kHz WAV to `<base_url>/audio/transcriptions` and reports one final transcript.
+Sends each finished utterance as a 16 kHz WAV to `<base_url>/audio/transcriptions` and reports one final transcript. With a `vad:session_internal` input from a `vad` stage that sets `pause_duration_ms`, it also sends the audio so far at each `speech.paused` and passes that text to the `dialog` inside the graph. The final transcript keeps that text when the VAD's `speech.stopped` ends the utterance with no speech after the pause; speech after the pause withdraws it, and the utterance is transcribed again at its end.
 
 | Option | Type | Default | Effect |
 | --- | --- | --- | --- |
@@ -1644,7 +1646,7 @@ Turns the running text of the `asr` stage into utterances: partial transcripts w
 **`dialog`**
 
 
-Keeps the conversation history, opens a turn for each final transcript and sends the history to the language model. An utterance that arrives during a reply waits for it to end; after an interruption it also waits until the audio the graph delivered (`reply.delivered`) or the client's truncate says how much of the reply the history keeps. Speech that starts during a reply interrupts it, and so does speech that started after the utterance ended and has not stopped when the reply begins, so that reply ends before any of it is heard. A clear utterance carries the language the recognizer heard. A shorter utterance leaves that remembered language unchanged and carries `language` when set, otherwise the remembered language; when the recognizer heard another language in it, or named none while `language` is set, that turn's latest user message asks for a reply in the language it carries. A reply whose deltas carry a style ([speaking styles](#speaking-styles)) shows the language model, in later prompts, the tag `[style]` before the first text of each style the history keeps of it; the client and the cut offsets see only the reply text.
+Keeps the conversation history, opens a turn for each final transcript and sends the history to the language model. An utterance that arrives during a reply waits for it to end; after an interruption it also waits until the audio the graph delivered (`reply.delivered`) or the client's truncate says how much of the reply the history keeps. Speech that starts during a reply interrupts it, and so does speech that started after the utterance ended and has not stopped when the reply begins, so that reply ends before any of it is heard. A clear utterance carries the language the recognizer heard. A shorter utterance leaves that remembered language unchanged and carries `language` when set, otherwise the remembered language; when the recognizer heard another language in it, or named none while `language` is set, that turn's latest user message asks for a reply in the language it carries. A reply whose deltas carry a style ([speaking styles](#speaking-styles)) shows the language model, in later prompts, the tag `[style]` before the first text of each style the history keeps of it; the client and the cut offsets see only the reply text. When a reply could start at once and the bounds below admit it, the text the recognizer sends at a speech pause makes the dialog send `openai_chat` the messages that text would get as the final transcript, so the completion starts early; the reply itself still starts at the final transcript. The dialog withdraws that completion when the recognizer withdraws the text, and when the turn the completion was for ends empty or is interrupted.
 
 | Option | Type | Default | Effect |
 | --- | --- | --- | --- |
@@ -1658,7 +1660,7 @@ Keeps the conversation history, opens a turn for each final transcript and sends
 **`openai_chat`**
 
 
-Streams one chat completion from `<base_url>/chat/completions` per turn.
+Streams one chat completion from `<base_url>/chat/completions` per turn. A completion the `dialog` asked for at a speech pause serves the turn whose messages are the same; different messages, a withdrawal from the `dialog` or the end of the input closes it, so a turn can cost a second request.
 
 | Option | Type | Default | Effect |
 | --- | --- | --- | --- |
@@ -1733,7 +1735,7 @@ The dialog cuts an interrupted reply at the points `reply.progress` reports, up 
 **Stage `vad`**
 
 
-Declared as `vad: {stages: [vad], inputs: [input]}`; reports `speech.started` and `speech.stopped`. Its defaults apply to every session and a session's `turn_detection` overrides them; set them under `stages.vad.factory` or as `--vad.factory.<option>`.
+Declared as `vad: {stages: [vad], inputs: [input]}`; reports `speech.started` and `speech.stopped` on `session`, and with `pause_duration_ms` set, `speech.paused` and `speech.resumed` on `session_internal`, which only graph nodes read. Its defaults apply to every session and a session's `turn_detection` overrides them; set them under `stages.vad.factory` or as `--vad.factory.<option>`.
 
 | Option | Type | Default | Effect |
 | --- | --- | --- | --- |
@@ -1741,6 +1743,7 @@ Declared as `vad: {stages: [vad], inputs: [input]}`; reports `speech.started` an
 | `prefix_padding_ms` | integer ≥ 0 | `300` | Audio before the first speech frame that belongs to the utterance. |
 | `silence_duration_ms` | integer ≥ 0 | `800` | Silence that ends an utterance. |
 | `background_margin_db` | number ≥ 0 or `null` | `6` | A voice this many dB quieter than the last utterance starts no speech, so it neither opens a turn nor interrupts the reply. `null` hears every voice. A session's `turn_detection` does not change it. |
+| `pause_duration_ms` | integer > 0 or `null` | `null` | Silence after which the stage reports `speech.paused`, and speech before the stop then reports `speech.resumed`. A pause not shorter than the silence that ends the utterance reports nothing, and `null` reports none. A session's `turn_detection` does not change it. |
 | `max_open_sessions` | integer ≥ 1 | `16` | Sessions the detector holds at once. |
 | `max_concurrency` | integer ≥ 1 | `4` | Sessions it processes at once. |
 
@@ -2017,7 +2020,7 @@ Control types sent into a Session are `commit` (the utterance ends here), `confi
 **VAD node**
 
 
-Voice activity detection is a stage node: `sglang_omni.models.vad` hosts one Silero detector per Session in a CPU stage of its own, `vad`, declared with `stages: [vad]`, reading the Session input's audio and controls and publishing `session`. It emits `speech.started` and `speech.stopped` controls whose `t_ms` is the boundary on the input audio timeline, `speech.started` reaching `prefix_padding_ms` before the first speech frame; `commit` resets the detector. Nodes that place utterances read it through a `vad:session` edge. This standalone stage supports server VAD only. Its detector defaults are the stage's `factory` options `threshold`, `prefix_padding_ms` and `silence_duration_ms`; a Session's `turn_detection` overrides them for that Session alone, at open and through `configure`.
+Voice activity detection is a stage node: `sglang_omni.models.vad` hosts one Silero detector per Session in a CPU stage of its own, `vad`, declared with `stages: [vad]`, reading the Session input's audio and controls and publishing `session`. It emits `speech.started` and `speech.stopped` controls whose `t_ms` is the boundary on the input audio timeline, `speech.started` reaching `prefix_padding_ms` before the first speech frame; `commit` resets the detector. With `pause_duration_ms` it also emits `speech.paused` and `speech.resumed`, which stay inside the graph on `vad:session_internal`. Nodes that place utterances read it through a `vad:session` edge. This standalone stage supports server VAD only. Its detector defaults are the stage's `factory` options `threshold`, `prefix_padding_ms` and `silence_duration_ms`; a Session's `turn_detection` overrides them for that Session alone, at open and through `configure`.
 
 (turn-detection-node)=
 
