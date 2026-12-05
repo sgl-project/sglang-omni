@@ -275,6 +275,10 @@ def has_authorized_approval_label_on_pr(
     pull_request: github.PullRequest.PullRequest,
     expected_head_sha: str,
 ) -> bool:
+    if getattr(pull_request, "state", None) != "open":
+        return False
+    else:
+        pass
     live_head_sha = getattr(getattr(pull_request, "head", None), "sha", None)
     if (
         not isinstance(live_head_sha, str)
@@ -695,6 +699,13 @@ def rerun_matching_workflows(
                 and not is_same_repo_authorized_pull_request(gh_repo, pr)
             ):
                 live_pr = gh_repo.get_pull(pr.number)
+                if getattr(live_pr, "state", None) != "open":
+                    print(
+                        f"Skipping {workflow_name} (ID: {run.id}) because PR #{pr.number} is not open."
+                    )
+                    continue
+                else:
+                    pass
                 live_head_sha = getattr(getattr(live_pr, "head", None), "sha", None)
                 if (
                     not isinstance(live_head_sha, str)

@@ -408,15 +408,23 @@ def fetch_commit_statuses(
     return fetch_paginated_list(token, repository, f"/commits/{commit_sha}/statuses")
 
 
+@dataclass(frozen=True, kw_only=True)
+class LivePullRequestState:
+    is_open: bool
+    labels: frozenset[str]
+    head_sha: str | None
+
+
 def fetch_pull_request_state(
     token: str, repository: str, pull_number: int
-) -> tuple[frozenset[str], str | None]:
-    """Return live PR label names and head SHA from a single pull request lookup."""
+) -> LivePullRequestState:
+    """Return live PR open state, label names, and head SHA from one API lookup."""
     payload = github_api_json(token, repository, f"/pulls/{pull_number}")
     if not isinstance(payload, Mapping):
         raise RuntimeError(f"Expected JSON object for PR #{pull_number}.")
     else:
         pass
+    is_open = payload.get("state") == "open"
     head = payload.get("head")
     live_head_sha: str | None = None
     if isinstance(head, Mapping):
@@ -430,7 +438,9 @@ def fetch_pull_request_state(
         pass
     raw_labels = payload.get("labels")
     if not isinstance(raw_labels, list):
-        return frozenset(), live_head_sha
+        return LivePullRequestState(
+            is_open=is_open, labels=frozenset(), head_sha=live_head_sha
+        )
     else:
         label_names: set[str] = set()
         for entry in raw_labels:
@@ -442,7 +452,11 @@ def fetch_pull_request_state(
                     pass
             else:
                 pass
-        return frozenset(label_names), live_head_sha
+        return LivePullRequestState(
+            is_open=is_open,
+            labels=frozenset(label_names),
+            head_sha=live_head_sha,
+        )
 
 
 def fetch_issue_events(
@@ -540,15 +554,14 @@ def has_authorized_approval_label(
     pull_number: int,
     expected_head_sha: str,
 ) -> bool:
-    """Confirm APPROVAL_LABEL is present live on the current head and applied by an authorized actor."""
-    # note (0xtoward): read live labels and head SHA rather than the event payload so reruns of superseded commits cannot borrow a newer label.
-    live_labels, live_head_sha = fetch_pull_request_state(
-        token, repository, pull_number
-    )
+    """Confirm APPROVAL_LABEL is present live on an open PR head and applied by an authorized actor."""
+    # note (0xtoward): read live state, labels, and head SHA rather than the event payload so reruns of superseded commits or closed PRs cannot reuse approval.
+    live_state = fetch_pull_request_state(token, repository, pull_number)
     if (
-        live_head_sha is None
-        or live_head_sha.lower() != expected_head_sha.lower()
-        or APPROVAL_LABEL not in live_labels
+        not live_state.is_open
+        or live_state.head_sha is None
+        or live_state.head_sha.lower() != expected_head_sha.lower()
+        or APPROVAL_LABEL not in live_state.labels
     ):
         return False
     else:

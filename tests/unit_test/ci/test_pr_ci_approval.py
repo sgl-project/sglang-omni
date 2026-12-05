@@ -126,6 +126,7 @@ class FakeRepository:
             pass
         return SimpleNamespace(
             number=source.number,
+            state=source.state,
             head=SimpleNamespace(sha=source.head.sha, ref=source.head.ref),
             labels=[SimpleNamespace(name=name) for name in source.labels],
             get_issue_events=source.get_issue_events,
@@ -251,6 +252,7 @@ def make_pull_request(
     initial_labels: tuple[str, ...] = ("run-unit-test-ci-only",),
     label_events: list[SimpleNamespace] | None = None,
     head_sha: str = HEAD_SHA,
+    state: str = "open",
 ) -> tuple[SimpleNamespace, SimpleNamespace]:
     comments: list[str] = []
     reactions: list[str] = []
@@ -282,6 +284,7 @@ def make_pull_request(
 
     pull_request = SimpleNamespace(
         number=pull_number,
+        state=state,
         user=SimpleNamespace(login="external-author"),
         head=SimpleNamespace(sha=head_sha, ref="shared-branch", repo=FORK_REPO),
         comments=comments,
@@ -473,6 +476,7 @@ def test_find_latest_label_actor_tracks_removal_and_relabeling(
     (
         "mode",
         "secbot_logins",
+        "is_open",
         "live_labels",
         "live_head_sha",
         "events",
@@ -483,6 +487,7 @@ def test_find_latest_label_actor_tracks_removal_and_relabeling(
         (
             "pr",
             "",
+            True,
             frozenset({"run-minicpm-o-4.5"}),
             HEAD_SHA,
             [],
@@ -492,6 +497,7 @@ def test_find_latest_label_actor_tracks_removal_and_relabeling(
         (
             "pr",
             "",
+            True,
             frozenset({"ci-approved"}),
             HEAD_SHA,
             [make_label_event("labeled", "maintainer")],
@@ -501,6 +507,17 @@ def test_find_latest_label_actor_tracks_removal_and_relabeling(
         (
             "pr",
             "",
+            False,
+            frozenset({"ci-approved"}),
+            HEAD_SHA,
+            [make_label_event("labeled", "maintainer")],
+            [],
+            "false",
+        ),
+        (
+            "pr",
+            "",
+            True,
             frozenset({"ci-approved"}),
             OTHER_SHA,
             [make_label_event("labeled", "maintainer")],
@@ -510,6 +527,7 @@ def test_find_latest_label_actor_tracks_removal_and_relabeling(
         (
             "pr",
             "",
+            True,
             frozenset({"ci-approved"}),
             HEAD_SHA,
             [make_label_event("labeled", "github-actions[bot]")],
@@ -519,6 +537,7 @@ def test_find_latest_label_actor_tracks_removal_and_relabeling(
         (
             "pr",
             "",
+            True,
             frozenset({"ci-approved"}),
             HEAD_SHA,
             [make_label_event("labeled", "triage-user")],
@@ -528,6 +547,7 @@ def test_find_latest_label_actor_tracks_removal_and_relabeling(
         (
             "commit",
             "sec-agent[bot]",
+            True,
             frozenset({"run-minicpm-o-4.5"}),
             HEAD_SHA,
             [],
@@ -537,6 +557,7 @@ def test_find_latest_label_actor_tracks_removal_and_relabeling(
         (
             "commit",
             "sec-agent[bot]",
+            True,
             frozenset({"ci-approved"}),
             HEAD_SHA,
             [make_label_event("labeled", "maintainer")],
@@ -546,6 +567,7 @@ def test_find_latest_label_actor_tracks_removal_and_relabeling(
         (
             "commit",
             "sec-agent[bot]",
+            True,
             frozenset({"ci-approved"}),
             HEAD_SHA,
             [make_label_event("labeled", "triage-user")],
@@ -555,6 +577,7 @@ def test_find_latest_label_actor_tracks_removal_and_relabeling(
         (
             "commit",
             "sec-agent[bot]",
+            True,
             frozenset({"ci-approved"}),
             HEAD_SHA,
             [make_label_event("labeled", "maintainer")],
@@ -564,6 +587,7 @@ def test_find_latest_label_actor_tracks_removal_and_relabeling(
         (
             "commit",
             "sec-agent[bot]",
+            True,
             frozenset({"ci-approved"}),
             HEAD_SHA,
             [make_label_event("labeled", "maintainer")],
@@ -576,6 +600,7 @@ def test_find_latest_label_actor_tracks_removal_and_relabeling(
         (
             "commit",
             "",
+            True,
             frozenset({"ci-approved"}),
             HEAD_SHA,
             [make_label_event("labeled", "maintainer")],
@@ -585,6 +610,7 @@ def test_find_latest_label_actor_tracks_removal_and_relabeling(
         (
             "commit",
             "",
+            True,
             frozenset({"ci-approved"}),
             HEAD_SHA,
             [make_label_event("labeled", "maintainer")],
@@ -595,6 +621,7 @@ def test_find_latest_label_actor_tracks_removal_and_relabeling(
     ids=[
         "pr_run_label_alone_rejected",
         "pr_authorized_label_approved",
+        "pr_closed_pr_with_label_rejected",
         "pr_stale_sha_cannot_borrow_newer_label",
         "pr_bot_slash_label_approved",
         "pr_triage_label_rejected",
@@ -613,6 +640,7 @@ def test_run_check_approval_enforces_pr_and_commit_modes(
     monkeypatch: pytest.MonkeyPatch,
     mode: str,
     secbot_logins: str,
+    is_open: bool,
     live_labels: frozenset[str],
     live_head_sha: str,
     events: list[dict[str, object]],
@@ -638,7 +666,9 @@ def test_run_check_approval_enforces_pr_and_commit_modes(
     monkeypatch.setattr(
         approval_module,
         "fetch_pull_request_state",
-        lambda *args: (live_labels, live_head_sha),
+        lambda *args: approval_module.LivePullRequestState(
+            is_open=is_open, labels=live_labels, head_sha=live_head_sha
+        ),
     )
     monkeypatch.setattr(approval_module, "fetch_issue_events", lambda *args: events)
     output_path = tmp_path / "github_output"
@@ -670,7 +700,7 @@ def test_run_check_approval_enforces_pr_and_commit_modes(
                 [make_status("pending", "sec-agent[bot]", "sec-bot/ci-agent")],
                 [make_status("success", "sec-agent[bot]", "sec-bot/ci-agent")],
             ],
-            (frozenset({"ci-approved"}), HEAD_SHA),
+            (True, frozenset({"ci-approved"}), HEAD_SHA),
             "true",
             [10.0],
         ),
@@ -681,7 +711,7 @@ def test_run_check_approval_enforces_pr_and_commit_modes(
                 [make_status("pending", "sec-agent[bot]", "sec-bot/ci-agent")],
                 [make_status("success", "sec-agent[bot]", "sec-bot/ci-agent")],
             ],
-            (frozenset(), HEAD_SHA),
+            (False, frozenset({"ci-approved"}), HEAD_SHA),
             "false",
             [10.0],
         ),
@@ -692,7 +722,18 @@ def test_run_check_approval_enforces_pr_and_commit_modes(
                 [make_status("pending", "sec-agent[bot]", "sec-bot/ci-agent")],
                 [make_status("success", "sec-agent[bot]", "sec-bot/ci-agent")],
             ],
-            (frozenset({"ci-approved"}), OTHER_SHA),
+            (True, frozenset(), HEAD_SHA),
+            "false",
+            [10.0],
+        ),
+        (
+            frozenset({"ci-approved"}),
+            "sec-agent[bot]",
+            [
+                [make_status("pending", "sec-agent[bot]", "sec-bot/ci-agent")],
+                [make_status("success", "sec-agent[bot]", "sec-bot/ci-agent")],
+            ],
+            (True, frozenset({"ci-approved"}), OTHER_SHA),
             "false",
             [10.0],
         ),
@@ -703,7 +744,7 @@ def test_run_check_approval_enforces_pr_and_commit_modes(
                 [make_status("pending", "sec-agent[bot]", "sec-bot/ci-agent")],
                 [make_status("failure", "sec-agent[bot]", "sec-bot/ci-agent")],
             ],
-            (frozenset({"ci-approved"}), HEAD_SHA),
+            (True, frozenset({"ci-approved"}), HEAD_SHA),
             "false",
             [10.0],
         ),
@@ -714,7 +755,7 @@ def test_run_check_approval_enforces_pr_and_commit_modes(
                 [make_status("pending", "sec-agent[bot]", "sec-bot/ci-agent")],
                 [make_status("success", "github-actions[bot]", "ci/run-ci-approved")],
             ],
-            (frozenset({"ci-approved"}), HEAD_SHA),
+            (True, frozenset({"ci-approved"}), HEAD_SHA),
             "true",
             [10.0],
         ),
@@ -722,7 +763,7 @@ def test_run_check_approval_enforces_pr_and_commit_modes(
             frozenset({"ci-approved"}),
             "sec-agent[bot]",
             [[], [], [], []],
-            (frozenset({"ci-approved"}), HEAD_SHA),
+            (True, frozenset({"ci-approved"}), HEAD_SHA),
             "false",
             [10.0, 10.0, 5.0],
         ),
@@ -730,7 +771,7 @@ def test_run_check_approval_enforces_pr_and_commit_modes(
             frozenset({"run-unit-test-ci-only"}),
             "sec-agent[bot]",
             [[]],
-            (frozenset({"run-unit-test-ci-only"}), HEAD_SHA),
+            (True, frozenset({"run-unit-test-ci-only"}), HEAD_SHA),
             "false",
             [],
         ),
@@ -738,13 +779,14 @@ def test_run_check_approval_enforces_pr_and_commit_modes(
             frozenset({"ci-approved"}),
             "",
             [[]],
-            (frozenset({"ci-approved"}), HEAD_SHA),
+            (True, frozenset({"ci-approved"}), HEAD_SHA),
             "false",
             [],
         ),
     ],
     ids=[
         "pending_to_success_approved",
+        "pr_closed_during_wait_rejected",
         "label_revoked_during_wait_rejected",
         "head_moved_during_wait_rejected",
         "pending_to_failure_exits_early",
@@ -761,7 +803,7 @@ def test_run_check_approval_polls_secbot_until_resolution_or_timeout(
     live_labels: frozenset[str],
     secbot_logins: str,
     status_sequence: list[list[dict[str, object]]],
-    post_poll_state: tuple[frozenset[str], str],
+    post_poll_state: tuple[bool, frozenset[str], str],
     expected_approved: str,
     expected_sleeps: list[float],
 ) -> None:
@@ -781,13 +823,18 @@ def test_run_check_approval_polls_secbot_until_resolution_or_timeout(
     )
     state_calls = [0]
 
-    def fake_pull_request_state(*args: object) -> tuple[frozenset[str], str]:
+    def fake_pull_request_state(*args: object) -> object:
         call_index = state_calls[0]
         state_calls[0] += 1
         if call_index == 0:
-            return live_labels, HEAD_SHA
+            return approval_module.LivePullRequestState(
+                is_open=True, labels=live_labels, head_sha=HEAD_SHA
+            )
         else:
-            return post_poll_state
+            post_open, post_labels, post_sha = post_poll_state
+            return approval_module.LivePullRequestState(
+                is_open=post_open, labels=post_labels, head_sha=post_sha
+            )
 
     monkeypatch.setattr(
         approval_module, "fetch_pull_request_state", fake_pull_request_state
@@ -850,6 +897,7 @@ def test_has_authorized_approval_label_paginates_issue_events_across_pages(
     ) -> object:
         if path == "/pulls/42":
             return {
+                "state": "open",
                 "labels": [{"name": "ci-approved"}],
                 "head": {"sha": HEAD_SHA},
             }
@@ -866,6 +914,33 @@ def test_has_authorized_approval_label_paginates_issue_events_across_pages(
             }
         else:
             raise AssertionError(f"Unexpected API path {path}")
+
+    monkeypatch.setattr(approval_module, "github_api_json", fake_github_api_json)
+
+    approved = approval_module.has_authorized_approval_label(
+        "token", "sgl-project/sglang-omni", 42, HEAD_SHA
+    )
+
+    assert approved is False
+
+
+def test_has_authorized_approval_label_rejects_closed_pull_request(
+    approval_module: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fake_github_api_json(
+        token: str,
+        repository: str,
+        path: str,
+        query: dict[str, str] | None = None,
+    ) -> object:
+        if path == "/pulls/42":
+            return {
+                "state": "closed",
+                "labels": [{"name": "ci-approved"}],
+                "head": {"sha": HEAD_SHA},
+            }
+        else:
+            raise AssertionError(f"Closed PR must not query {path}")
 
     monkeypatch.setattr(approval_module, "github_api_json", fake_github_api_json)
 
@@ -1471,6 +1546,42 @@ def test_rerun_failed_ci_skips_unmanaged_mac_ci_preflight_and_blocks_stale_head_
     race_outcome = slash_module.rerun_matching_workflows(race_repo, stale_pr)
     assert race_outcome.rerun_count == 0
     assert (stale_run.full_reruns, stale_run.failed_reruns) == (0, 0)
+
+    closed_live_pr, _ = make_pull_request(
+        pull_number=42,
+        initial_labels=("run-unit-test-ci-only", "ci-approved"),
+        label_events=[
+            SimpleNamespace(
+                event="labeled",
+                label=SimpleNamespace(name="ci-approved"),
+                actor=SimpleNamespace(login="maintainer"),
+            )
+        ],
+        head_sha=HEAD_SHA,
+        state="closed",
+    )
+    closed_run = FakeWorkflowRun(
+        304, workflow_id=13, conclusion="failure", skipped_for_approval=False
+    )
+    closed_repo = FakeRepository(
+        {"maintainer": "write"},
+        [closed_run],
+        commit_statuses={
+            HEAD_SHA: [
+                make_status("success", "github-actions[bot]", "ci/run-ci-approved")
+            ]
+        },
+        live_pull_request=closed_live_pr,
+    )
+    assert (
+        slash_module.has_authorized_approval_label_on_pr(
+            closed_repo, closed_live_pr, HEAD_SHA
+        )
+        is False
+    )
+    closed_outcome = slash_module.rerun_matching_workflows(closed_repo, stale_pr)
+    assert closed_outcome.rerun_count == 0
+    assert (closed_run.full_reruns, closed_run.failed_reruns) == (0, 0)
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs node")

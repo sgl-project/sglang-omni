@@ -2,9 +2,20 @@
 
 SGLang-Omni CI has two parts. A few fast checks run on GitHub-hosted runners for every pull request, though one that changes only the MLX path runs just Lint among them. Everything else runs on self-hosted runners (H100 machines for the GPU stages, an Intel Xeon host and an Intel GPU host), except Mac CI, which runs on GitHub's macOS runners but also needs its label.
 
-**A pull request runs none of the self-hosted CI until a maintainer adds CI labels.** Once labeled, every later push re-runs CI for as long as the labels stay. Draft pull requests are blocked from self-hosted CI even when they are labeled.
+**A fork pull request needs both stage selection and maintainer CI approval before self-hosted tests run.** A maintainer adds `ci-approved` for per-PR approval, runs `/approve-ci` for single-commit approval, or runs `/tag-and-rerun-ci unit-test` to approve the current head commit and select tests together. Draft pull requests remain blocked from self-hosted CI even when labeled.
 
 Two kinds of labels combine: a stage label runs a part of the self-hosted CI, and a model label picks the model it runs on. An ASR, TTS or Omni model label alone also runs the jobs that test its model. `.github/scripts/resolve_ci_labels.py` implements the [label rules](#label-rules), and every self-hosted workflow resolves its labels through that script.
+
+## PR approval
+
+`ci-approved` controls per-PR authorization for Omni CI, CPU CI, XPU CI and Mac Metal CI. The `run-*` stage and model labels only select tests and never grant approval. The approval label must be present on an open pull request whose current head matches the workflow run, and its latest `labeled` event must come from a maintainer with write, maintain or admin access, an approver delegated in `.github/CI_PERMISSIONS.json` on the default branch, or `github-actions[bot]`. A label applied by a triage-only collaborator is rejected unless that account has delegated approval permission.
+
+Repository variable `CI_APPROVAL_MODE` selects how commits on a fork pull request are gated (failing closed to `commit` when unset or unknown):
+
+- `pr`: an authorized `ci-approved` label on the open PR's current head, or a human `ci/run-ci-approved` status on `head.sha`, authorizes the PR and its later pushes until `ci-approved` is removed.
+- `commit`: requires an authorized `ci-approved` label together with a `sec-bot/ci-agent` success status on `head.sha` from an account listed in `SECBOT_AGENT_LOGINS`, or a human `ci/run-ci-approved` status override from `/approve-ci`. When `ci-approved` is present and `SECBOT_AGENT_LOGINS` is configured, preflight briefly polls for `sec-bot/ci-agent` before blocking. If `sec-bot/ci-agent` reports `failure` or `error`, `/approve-ci` requires an explicit `/approve-ci <sha> --force` override.
+
+Removing `ci-approved` revokes per-PR authorization and cancels the four protected workflows for that PR in a dedicated non-cancellable concurrency group. `/rerun-failed-ci` preserves failed-job reruns on fork PRs that remain open and currently approved for the active mode, skips stale-head or closed-PR reruns, and restarts protected workflows from preflight whenever approval is missing or revoked. Same-repository PRs from authorized authors and manual workflow dispatches retain their existing automatic approval.
 
 ## Automatic CI labels
 
@@ -12,7 +23,7 @@ The PR labeler adds `run-lint-only` to a non-draft, documentation-only pull requ
 
 The interim policy trusts authors whose GitHub association is `OWNER`, `MEMBER` or `COLLABORATOR`, and individual accounts listed in `.github/CODEOWNERS` on the repository default branch. Account matching is case-insensitive and excludes team entries. If the file cannot be read, only the three GitHub associations qualify. Every automatic `run-*` label uses this policy. Triage labels such as `bug`, `enhancement` and `documentation` remain available to all authors and drafts.
 
-For other external contributors, including first-time authors and people with previously merged contributions, a maintainer reviews the changes, approves the fork workflow when GitHub requests it, and adds the relevant CI label manually or uses `/tag-and-rerun-ci` with a target such as `unit-test`.
+For other external contributors, including first-time authors and people with previously merged contributions, a maintainer reviews the changes, approves the fork workflow when GitHub requests it, and selects tests and grants CI approval (by adding `ci-approved`, running `/approve-ci`, or running `/tag-and-rerun-ci` with a target such as `unit-test`).
 
 ## Choosing labels
 
