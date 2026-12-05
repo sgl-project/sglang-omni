@@ -16,6 +16,7 @@ from sglang.srt.mem_cache.pool_host.common import (  # noqa: leading-underscore 
     _cuda_host_unregister,
     alloc_with_host_register,
 )
+from sglang.srt.utils.common import is_pin_memory_available
 
 logger = logging.getLogger(__name__)
 
@@ -63,28 +64,42 @@ class PromptHiddenStore:
         device: str,
     ) -> None:
         allocate = ALLOC_MEMORY_FUNCS[device]
+        is_pinned = is_pin_memory_available(device)
         self.hidden_states: torch.Tensor | None = allocate(
             (slot_count, hidden_size),
             dtype=dtype,
             device="cpu",
-            pin_memory=True,
+            pin_memory=is_pinned,
             allocator=HostTensorAllocator(),
         )
-        self.is_host_registered = allocate is alloc_with_host_register
+        self.is_host_registered = allocate is alloc_with_host_register and is_pinned
+        self.runs_on_cpu = torch.device(device).type == "cpu"
         self.req_to_token_pool = req_to_token_pool
         self.device_module = torch.get_device_module(device)
         self.staged: collections.deque[StagedPromptHidden] = collections.deque()
         logger.info(
             f"Prompt hidden store: {slot_count} slots of {hidden_size} {dtype}, "
-            f"{self.hidden_states.nbytes / BYTES_PER_GIB:.2f} GiB pinned"
+            f"{self.hidden_states.nbytes / BYTES_PER_GIB:.2f} GiB "
+            f"{'pinned' if is_pinned else 'pageable'}"
         )
 
     def stage(self, slot_ids: torch.Tensor, hidden_states: torch.Tensor) -> None:
         """Copy a forward's rows and their slot ids to host behind the forward on its stream."""
+        if self.runs_on_cpu:
+            self.hidden_states[slot_ids] = hidden_states
+            return
+        else:
+            pass
         staged = StagedPromptHidden(
-            slot_ids=torch.empty(slot_ids.shape, dtype=slot_ids.dtype, pin_memory=True),
+            slot_ids=torch.empty(
+                slot_ids.shape,
+                dtype=slot_ids.dtype,
+                pin_memory=is_pin_memory_available(slot_ids.device),
+            ),
             hidden_states=torch.empty(
-                hidden_states.shape, dtype=hidden_states.dtype, pin_memory=True
+                hidden_states.shape,
+                dtype=hidden_states.dtype,
+                pin_memory=is_pin_memory_available(hidden_states.device),
             ),
             copy_done=self.device_module.Event(),
         )

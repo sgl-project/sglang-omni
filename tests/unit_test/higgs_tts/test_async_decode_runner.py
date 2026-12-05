@@ -50,6 +50,7 @@ def build_runner(
     """
     n = len(codes_BN)
     runner = object.__new__(HiggsTTSModelRunner)
+    runner.device = torch.device("cpu")
     runner.outbox = None
     runner.vocoder_target = "vocoder"
     # async-decode base-runner state (normally set in BaseModelRunner.__init__)
@@ -233,17 +234,9 @@ def pick_free_cuda_device(min_free_mib: int = 512) -> str | None:
     return None
 
 
-def test_rollout_logprob_host_staging_grows_with_async_batch(
-    monkeypatch,
-) -> None:
-    original_empty = torch.empty
-
-    def cpu_empty(*args, **kwargs):
-        kwargs.pop("pin_memory", None)
-        return original_empty(*args, **kwargs)
-
-    monkeypatch.setattr(torch, "empty", cpu_empty)
+def test_rollout_logprob_host_staging_grows_with_async_batch() -> None:
     runner = object.__new__(HiggsTTSModelRunner)
+    runner.device = torch.device("cpu")
     runner.logprob_host_buffers = None
     runner.logprob_slot = 0
 
@@ -274,6 +267,7 @@ def test_async_real_pinned_path_matches_sync():
     def build(async_enabled):
         n = 4
         runner = object.__new__(HiggsTTSModelRunner)
+        runner.device = torch.device(dev)
         runner.outbox = None
         runner.vocoder_target = "vocoder"
         runner.async_enabled = async_enabled

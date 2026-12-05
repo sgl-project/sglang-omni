@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
+import sglang_omni.model_runner.base as base_module
 from sglang_omni.model_runner.base import ModelRunner
 
 
@@ -58,8 +59,9 @@ def test_process_prefers_staged_host_copy_and_skips_device_readback():
     assert [outputs[f"r{i}"].data for i in range(3)] == host_ref.tolist()
 
 
-def bare_runner() -> ModelRunner:
+def bare_runner(device: str = "cpu") -> ModelRunner:
     runner = ModelRunner.__new__(ModelRunner)
+    runner.device = torch.device(device)
     runner.token_id_host_bufs = None
     runner.token_id_host_slot = 0
     runner.token_id_events = []
@@ -139,13 +141,7 @@ def test_finalize_host_token_ids_none_without_stage():
     assert [out.outputs[f"r{i}"].data for i in range(3)] == [1, 2, 3]
 
 
-def test_pingpong_alternates_slots_and_reuses_backing_buffer(monkeypatch):
-    real_empty = torch.empty
-    monkeypatch.setattr(
-        torch,
-        "empty",
-        lambda *a, **k: real_empty(*a, **{**k, "pin_memory": False}),
-    )
+def test_pingpong_alternates_slots_and_reuses_backing_buffer():
     runner = bare_runner()
     like = torch.zeros(3, dtype=torch.long)
 
@@ -157,10 +153,31 @@ def test_pingpong_alternates_slots_and_reuses_backing_buffer(monkeypatch):
     assert third is first
 
 
+@pytest.mark.parametrize("pin_available", [True, False])
+def test_pingpong_pins_host_buffers_only_when_the_platform_supports_it(
+    monkeypatch: pytest.MonkeyPatch, pin_available: bool
+):
+    pin_flags = []
+    real_empty = torch.empty
+
+    def recording_empty(*args, **kwargs):
+        pin_flags.append(kwargs["pin_memory"])
+        return real_empty(*args, **{**kwargs, "pin_memory": False})
+
+    monkeypatch.setattr(
+        base_module, "is_pin_memory_available", lambda device: pin_available
+    )
+    monkeypatch.setattr(base_module.torch, "empty", recording_empty)
+
+    bare_runner().next_token_id_host_buf(torch.zeros(3, dtype=torch.long), 3)
+
+    assert pin_flags == [pin_available, pin_available]
+
+
 @pytest.mark.accelerator
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
 def test_stage_token_ids_cuda_matches_reference():
-    runner = bare_runner()
+    runner = bare_runner("cuda")
     ref = torch.tensor([3, 5, 7, 9], device="cuda")
     result = SimpleNamespace()
 
@@ -174,7 +191,7 @@ def test_stage_token_ids_cuda_matches_reference():
 @pytest.mark.accelerator
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
 def test_stage_token_ids_reuses_two_events_across_steps():
-    runner = bare_runner()
+    runner = bare_runner("cuda")
     results = [SimpleNamespace() for _ in range(4)]
     events = []
     for step, result in enumerate(results):
