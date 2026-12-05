@@ -72,7 +72,7 @@ type finalResult struct {
 
 // body is the request's multipart form (Voxt's OmniMultipartBody for
 // Qwen3-ASR: streamed, with the generation metadata).
-func (r finalRequest) body(model string) (*bytes.Buffer, string) {
+func (r finalRequest) body(model string) (*pcmMultipart, string) {
 	var b bytes.Buffer
 	w := multipart.NewWriter(&b)
 	field := func(k, v string) { _ = w.WriteField(k, v) }
@@ -109,10 +109,7 @@ func (r finalRequest) body(model string) (*bytes.Buffer, string) {
 			field("guess_auto_language", "true")
 		}
 	}
-	fw, _ := w.CreateFormFile("file", "audio.wav")
-	_, _ = fw.Write(asr.WAV(r.pcm, sampleRate))
-	_ = w.Close()
-	return &b, w.FormDataContentType()
+	return pcmMultipartBody(&b, w, r.pcm)
 }
 
 // transcribe sends one request on l's server and reads its event stream.
@@ -135,11 +132,10 @@ func transcribeTimed(ctx context.Context, l *lease, r finalRequest, stall time.D
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, l.endpoint().base()+"/v1/audio/transcriptions", body)
+	req, err := body.request(ctx, l.endpoint().base()+"/v1/audio/transcriptions", ctype)
 	if err != nil {
 		return finalResult{}, &asr.Error{Kind: asr.KindProtocol, Provider: Provider, Err: err}
 	}
-	req.Header.Set("Content-Type", ctype)
 	var stalled atomic.Bool
 	watch := time.AfterFunc(stall, func() { stalled.Store(true); cancel() })
 	defer watch.Stop()

@@ -3,6 +3,7 @@ package asr_test
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"errors"
 	"net/http"
 	"net/url"
@@ -126,6 +127,26 @@ func TestWAVAndFrames(t *testing.T) {
 	}
 	if rest := r.Rest(); n != 1 || len(rest) != 3200+100 {
 		t.Errorf("%d full, rest %d", n, len(rest))
+	}
+}
+
+func TestWAVHeader(t *testing.T) {
+	for _, tc := range []struct {
+		rate int
+		hex  string
+	}{
+		{0, "524946462a00000057415645666d74201000000001000100803e0000007d0000020010006461746106000000"},
+		{-1, "524946462a00000057415645666d74201000000001000100803e0000007d0000020010006461746106000000"},
+		{8000, "524946462a00000057415645666d74201000000001000100401f0000803e0000020010006461746106000000"},
+		{48000, "524946462a00000057415645666d7420100000000100010080bb000000770100020010006461746106000000"},
+	} {
+		want, err := hex.DecodeString(tc.hex)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := asr.WAVHeader(6, tc.rate); !bytes.Equal(got, want) {
+			t.Errorf("rate %d: header %x, want %x", tc.rate, got, want)
+		}
 	}
 }
 
