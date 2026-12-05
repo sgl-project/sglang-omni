@@ -63,7 +63,6 @@ class Zonos3EngineBuilder(SGLangGenerationEngineBuilder[Zonos3RequestData]):
     """Single-GPU engine; no radix cache or chunked prefill; async decode overlaps the host and device steps."""
 
     model_name = "Zonos3"
-    # note: A breakable prefill graph replays the gated delta net extend on per-bucket static tables; NPU has no runner that captures that graph, so NPU runs the prefill eagerly and every other device keeps the declared capability.
     supports_breakable_prefill_cuda_graph = (
         CAPABILITIES.supports_breakable_prefill_cuda_graph
         and not current_platform.is_npu()
