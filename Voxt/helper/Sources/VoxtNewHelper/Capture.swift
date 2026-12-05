@@ -547,6 +547,11 @@ final class CaptureRun: @unchecked Sendable {
             return (restarts, usingDefault ? nil : deviceUID, usingDefault, step)
         }
         guard let (attempt, preferred, wasDefault, step) = restart else { return }
+        if silentGeneration != nil, let id = lock.withLock({ directTap != nil ? deviceID : nil }) {
+            // The direct read gave nothing for 1.2 s: an engine takes over, and this input is not
+            // held again, so that a repeat dictation does not wait for the watchdog each time.
+            hold?.gaveNothing(UInt32(id))
+        }
         if step == .end {
             let id = lock.withLock { deviceID }
             if system {

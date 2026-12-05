@@ -15,7 +15,10 @@ import Foundation
 // long.
 //
 // A recording that starts on the held input reads it through an IOProc of
-// its own instead of an engine (the executable's DirectInputTap).
+// its own instead of an engine (the executable's DirectInputTap). An input
+// that gave no audio that way (the watchdog rebuilt the recording on an
+// engine) is not held again while the helper runs: each repeat dictation
+// would wait for the watchdog again.
 //
 // Core Audio is behind InputHoldHardware (the executable's
 // CoreAudioInputHold), so the rules are tested with a fake (InputHoldTests).
@@ -45,6 +48,8 @@ public final class InputHold: @unchecked Sendable {
     private let timer: HoldTimer
     private let lock = NSLock()
     private var device: UInt32?
+    /// Inputs that gave no audio to a direct read: never held again.
+    private var silent: Set<UInt32> = []
     private var cancel: (@Sendable () -> Void)?
     /// Counts the deadlines set: one that fires late is not the current one.
     private var deadlines = 0
@@ -67,7 +72,7 @@ public final class InputHold: @unchecked Sendable {
     public func claim(_ device: UInt32, seconds: Double) -> Bool {
         lock.withLock {
             clearDeadline()
-            guard self.device == device, seconds.isFinite, seconds > 0, hardware.holdable(device) else {
+            guard self.device == device, seconds.isFinite, seconds > 0, !silent.contains(device), hardware.holdable(device) else {
                 end()
                 return false
             }
@@ -87,7 +92,7 @@ public final class InputHold: @unchecked Sendable {
     /// Called with the lock.
     private func hold(_ device: UInt32, seconds: Double) {
         clearDeadline()
-        guard seconds > 0, seconds.isFinite, hardware.holdable(device) else { return end() }
+        guard seconds > 0, seconds.isFinite, !silent.contains(device), hardware.holdable(device) else { return end() }
         if self.device != device {
             end()
             guard hardware.start(device) else { return }
@@ -101,6 +106,17 @@ public final class InputHold: @unchecked Sendable {
     /// The recording ended another way, or the helper exits.
     public func release() {
         lock.withLock {
+            clearDeadline()
+            end()
+        }
+    }
+
+    /// A direct read of device gave no audio and the recording moved to an
+    /// engine: device is let go and not held again while the helper runs.
+    public func gaveNothing(_ device: UInt32) {
+        lock.withLock {
+            silent.insert(device)
+            guard self.device == device else { return }
             clearDeadline()
             end()
         }

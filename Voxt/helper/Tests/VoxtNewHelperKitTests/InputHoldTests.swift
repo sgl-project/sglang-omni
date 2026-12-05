@@ -143,6 +143,21 @@ final class InputHoldTests: XCTestCase {
         XCTAssertEqual(inputs.running, [])
     }
 
+    func testAnInputThatGaveNothingToADirectReadIsNotHeldAgain() {
+        park(airpods, seconds: 20)
+        XCTAssertTrue(hold.claim(airpods, seconds: 20))
+        hold.gaveNothing(airpods)
+        XCTAssertNil(hold.held, "the watchdog rebuilds on an engine: the hold is let go first")
+        XCTAssertEqual(inputs.running, [])
+        park(airpods, seconds: 20)
+        XCTAssertNil(hold.held, "its stop does not hold it again")
+        XCTAssertFalse(hold.claim(airpods, seconds: 20), "so the next dictation opens an engine, not a silent direct read")
+        XCTAssertEqual(inputs.calls, ["start 73", "engine stops", "stop 73", "engine stops"])
+        inputs.holdable.insert(usb)
+        park(usb, seconds: 20)
+        XCTAssertEqual(hold.held, usb, "another input is still held")
+    }
+
     func testARefusedIOProcHoldsNothingAndTheNextStopTriesAgain() {
         inputs.refuse = true
         park(airpods, seconds: 20)
