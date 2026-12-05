@@ -202,7 +202,32 @@ public struct KeyboardView: View {
     /// Idle and press-to-choose: large centered monochrome hero orb and caption.
     private var readyStage: some View {
         VStack(spacing: 10) {
-            heroOrb
+            HStack(spacing: 18) {
+                if model.saved != nil {
+                    if case .failed = model.status {
+                        roundControl(symbol: "clock", prominent: false, label: K("History")) {
+                            Haptics.key()
+                            model.openHistory()
+                        }
+                    } else {
+                        roundControl(symbol: "trash", prominent: false, label: K("Delete")) {
+                            Haptics.key()
+                            model.discardSaved()
+                        }
+                    }
+                }
+                heroOrb
+                if model.saved != nil {
+                    if case .failed = model.status {
+                        roundControl(symbol: "arrow.clockwise", prominent: true, label: K("Retry")) {
+                            Haptics.key()
+                            model.retry()
+                        }
+                    } else {
+                        Color.clear.frame(width: 48, height: 48).accessibilityHidden(true)
+                    }
+                }
+            }
             captionArea
         }
         .padding(.horizontal, 16)
@@ -309,7 +334,7 @@ public struct KeyboardView: View {
             )
             .frame(minHeight: 24)
         } else {
-            Text(K("Tap to speak"))
+            Text(model.saved != nil && model.status == .ready ? K("Saved in History") : K("Tap to speak"))
                 .font(.system(size: 12.5, weight: .medium))
                 .foregroundStyle(Color.secondary)
                 .frame(minHeight: 24)
@@ -609,6 +634,7 @@ public struct KeyboardView: View {
     private var alertMessage: String? {
         switch model.status {
         case .failed(let message):
+            if model.saved != nil { return message + " " + K("Your recording is saved.") }
             return message.isEmpty ? nil : message
         case .ready:
             return model.note.isEmpty ? nil : model.note

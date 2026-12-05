@@ -27,6 +27,10 @@ public final class AppModel: ObservableObject {
     @Published public private(set) var speechPresets: [SpeechPreset] = []
     @Published public private(set) var languages: [Language] = []
     @Published public private(set) var history: [HistoryEntry] = []
+    /// Takes whose text has not been delivered.
+    @Published public private(set) var unsent: [Take] = []
+    /// The take being retried, if any.
+    @Published public private(set) var retryingID: UUID?
 
     public let session: VoiceSession
     /// The keyboard's session, when the app has its App Group.
@@ -36,6 +40,9 @@ public final class AppModel: ObservableObject {
     private let channel: DictationChannel?
     private let settingsStore: SettingsStore
     private let historyStore: HistoryStore
+    let takes: TakeStore
+    /// The session that retries takes from History.
+    private let retrying: VoiceSession
     private var pendingSave: Task<Void, Never>?
     private let saveDelay: Duration
 
@@ -48,16 +55,21 @@ public final class AppModel: ObservableObject {
         self.channel = channel
         settingsStore = SettingsStore(directory: directory)
         historyStore = HistoryStore(directory: directory)
+        takes = TakeStore(directory: directory.appendingPathComponent("Takes", isDirectory: true))
+        takes.recover()
         let loaded = settingsStore.load()
         UILanguage.current = loaded.general.language
         try? channel?.setLanguage(loaded.general.language)
         settings = loaded
         let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("recordings")
-        let env = SessionEnvironment(core: core, recorder: recorder, keys: keys, history: historyStore,
+        var env = SessionEnvironment(core: core, recorder: recorder, keys: keys, history: historyStore,
                                      speech: SessionEnvironment.speechEngine(core: core, scratch: scratch),
                                      microphoneAllowed: microphoneAllowed)
+        env.takes = takes
         session = VoiceSession(environment: env, feature: loaded.lastFeature, settings: { loaded })
+        retrying = VoiceSession(environment: env, settings: { loaded })
         history = historyStore.entries()
+        unsent = takes.takes()
         // The keyboard has a session of its own so its state is independent of the
         // Voice screen, while both share one MicRecorder (recording is exclusive).
         let keyboard = VoiceSession(environment: env, settings: { loaded })
@@ -67,6 +79,7 @@ public final class AppModel: ObservableObject {
         }
         session.settings = { [weak self] in self?.settings ?? loaded }
         keyboard.settings = session.settings
+        retrying.settings = session.settings
         session.microphoneBusy = { [weak keyboard] in keyboard?.isUsingMicrophone ?? false }
         keyboard.microphoneBusy = { [weak session] in session?.isUsingMicrophone ?? false }
     }
@@ -140,6 +153,23 @@ public final class AppModel: ObservableObject {
 
     func reloadHistory() {
         history = historyStore.entries()
+        unsent = takes.takes()
+    }
+
+    /// Runs a saved take again and reloads History.
+    func retry(_ take: Take) async {
+        guard retryingID == nil else { return }
+        dictation?.forget(take.id)
+        retryingID = take.id
+        await retrying.retry(take.id)
+        retryingID = nil
+        reloadHistory()
+    }
+
+    /// Deletes saved takes and reloads History.
+    func deleteUnsent(_ ids: Set<UUID>) {
+        for id in ids where takes.delete(id) { dictation?.forget(id) }
+        reloadHistory()
     }
 
     func deleteHistory(_ ids: Set<UUID>) {
