@@ -63,7 +63,7 @@ func cardPrimary(context *ui.Context, label, tip string) bool {
 	}
 	button.Background(fill).Border(1, fill)
 	return button.Children(func() {
-		ui.Text(context, label).FontSize(11).FontWeight(600).TextColor(theme.AccentText).SingleLine()
+		cardLabel(context, label, theme.AccentText).SingleLine()
 	}).Clicked()
 }
 
@@ -78,7 +78,7 @@ func cardCapsule(context *ui.Context, label, tip string) bool {
 	}
 	button.Background(background).Border(1, line)
 	return button.Children(func() {
-		ui.Text(context, label).FontSize(11).FontWeight(600).TextColor(ovInk(context, 0.94)).SingleLine()
+		cardLabel(context, label, ovInk(context, 0.94)).SingleLine()
 	}).Clicked()
 }
 
@@ -109,7 +109,7 @@ func cardLanguage(context *ui.Context, card *sessionCardViewState, actions sessi
 	}()
 	button.Children(func() {
 		ui.Row(context).Gap(6).AlignItems(ui.Center).Children(func() {
-			ui.Text(context, card.LanguageLabel).FontSize(11).FontWeight(600).TextColor(ovInk(context, 0.92*alpha)).
+			cardLabel(context, card.LanguageLabel, ovInk(context, 0.92*alpha)).
 				SingleLine().Ellipsis("…").MaxWidth(layout.CardLangMaxW).MinWidth(0)
 			ui.Icon(context, chevron.Bold).Size(10, 10).TextColor(ovInk(context, 0.72*alpha)).Shrink(0)
 		})

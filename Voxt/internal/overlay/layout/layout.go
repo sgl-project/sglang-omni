@@ -207,6 +207,10 @@ const (
 
 	CardIcon       = 20
 	CardTitleSize  = 15
+	CardHeadSize   = 12 // a small face's name (cardHead)
+	CardNoteSize   = 12 // a line about the content (cardNote)
+	CardRowSize    = 13 // a menu's row (cardRow)
+	CardHintSize   = 11 // a count, a hint, a button's word (cardHint)
 	CardTextSize   = 14
 	CardTextWeight = 500
 	CardBtn        = 24

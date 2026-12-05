@@ -103,7 +103,7 @@ func rewriteBoxView(context *ui.Context, state rewriteBoxViewState, actions rewr
 			// Speaking and sending live in the composer at the foot.
 			ui.Row(context).Height(layout.CardHeadH).Shrink(0).Gap(layout.CardHeadGap).AlignItems(ui.Center).Children(func() {
 				ui.Icon(context, icons.VoxtAnswer.Bold).Size(layout.CardIcon, layout.CardIcon).TextColor(tok(context.Theme()).OverlayMark).Shrink(0).Label(i18n.T("Rewrite"))
-				ui.Text(context, i18n.T("Rewrite")).FontSize(layout.CardTitleSize).FontWeight(600).TextColor(ovInk(context, 1)).SingleLine()
+				cardTitle(context, i18n.T("Rewrite")).SingleLine()
 				ui.Box(context).Grow(1).MinWidth(0)
 				if card := state.Card; card != nil && !card.Failed && card.CanCopy {
 					cardInsertCopy(context, card, actions.card)
@@ -124,12 +124,12 @@ func rewriteBoxView(context *ui.Context, state rewriteBoxViewState, actions rewr
 					if state.SubtitleError {
 						ui.Icon(context, icons.DangerCircle.Linear).Size(12, 12).TextColor(tok(context.Theme()).Danger).Shrink(0)
 					}
-					ui.Text(context, state.Subtitle).FontSize(12).TextColor(ovText2(context)).Grow(1).MinWidth(0).SingleLine().Ellipsis("…").Tooltip(state.Subtitle)
+					cardNote(context, state.Subtitle).Grow(1).MinWidth(0).SingleLine().Ellipsis("…").Tooltip(state.Subtitle)
 				})
 			}
 			if state.ShowTip && len(state.Thumbnails) == 0 { // a picture needs the room
 				ui.Row(context.Key("box-tip")).Shrink(0).Padding(6, 8, 6, 8).Gap(8).Radius(6).Background(ovInk(context, 0.06)).AlignItems(ui.Center).Children(func() {
-					ui.Text(context, i18n.T("Speak or type what to do. Paste or drop images to go with it.")).FontSize(12).TextColor(ovText2(context)).Grow(1).MinWidth(0)
+					cardNote(context, i18n.T("Speak or type what to do. Paste or drop images to go with it.")).Grow(1).MinWidth(0)
 					if cardPrimary(context.Key("box-got-it"), i18n.T("Got it"), "") {
 						actions.dismissTip()
 					}
@@ -210,7 +210,7 @@ func rewriteBoxView(context *ui.Context, state rewriteBoxViewState, actions rewr
 			if state.VoiceLine != "" {
 				ui.Row(context).Shrink(0).Gap(6).AlignItems(ui.Center).Children(func() {
 					ui.Icon(context, icons.VoxtTranscribe.Bold).Size(14, 14).TextColor(ovText2(context)).Shrink(0).Label(i18n.T("The spoken instruction"))
-					ui.Text(context, state.VoiceLine).FontSize(12).TextColor(ovText2(context)).Grow(1).MinWidth(0).SingleLine().Ellipsis("…")
+					cardNote(context, state.VoiceLine).Grow(1).MinWidth(0).SingleLine().Ellipsis("…")
 				})
 			}
 
@@ -486,6 +486,6 @@ func boxSendButton(context *ui.Context, enabled, enterSends bool) bool {
 	}
 	button.Background(background).Border(1, line)
 	return button.Children(func() {
-		ui.Text(context, i18n.T("Send")).FontSize(12).FontWeight(600).TextColor(ink).SingleLine()
+		cardLabel(context, i18n.T("Send"), ink).SingleLine()
 	}).Clicked()
 }

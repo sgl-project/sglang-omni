@@ -127,7 +127,7 @@ func overlayPill(c *ui.Context, state *sessionOverlayViewState, look pillLook, a
 				})
 			}
 			if named {
-				ui.Text(c, pill.Title).FontSize(12).FontWeight(500).TextColor(ovText(c)).SingleLine().Shrink(0).
+				cardHead(c, pill.Title).SingleLine().Shrink(0).
 					Label(i18n.T("Recording mode: %s", pill.Title))
 			}
 			if state.Mode == ovRecording {

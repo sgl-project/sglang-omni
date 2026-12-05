@@ -92,7 +92,7 @@ func menuRow(context *ui.Context, name string, chosen bool) bool {
 	}
 	return button.Children(func() {
 		ui.Row(context).Fill().Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Text(context, name).FontSize(13).TextColor(ovInk(context, 0.92)).SingleLine().Ellipsis("…").Grow(1).MinWidth(0)
+			cardRow(context, name).SingleLine().Ellipsis("…").Grow(1).MinWidth(0)
 			if chosen {
 				ui.Icon(context, icons.Check.Linear).Size(14, 14).TextColor(tok(context.Theme()).Accent).Shrink(0)
 			}

@@ -132,7 +132,7 @@ func meetingAskRow(c *ui.Context, state meetingAskViewState, actions meetingAskA
 	ui.Row(c).Height(meetingAskFaceH-2*layout.Border).Shrink(0).Padding(0, meetingAskPadX-layout.Border).Gap(10).AlignItems(ui.Center).Children(func() {
 		meetingAskBadgeIcon(c, meetingAskBadge)
 		ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-			ui.Text(c, state.Title).FontSize(13).FontWeight(600).TextColor(ovText(c)).SingleLine().Ellipsis("…")
+			cardHead(c, state.Title).SingleLine().Ellipsis("…")
 			meetingAskLiveLine(c, state.App, 11, state.End)
 		})
 		ui.Row(c).Gap(1).AlignItems(ui.Center).Shrink(0).Children(func() {
@@ -145,7 +145,7 @@ func meetingAskRow(c *ui.Context, state meetingAskViewState, actions meetingAskA
 						icon = icons.Stop
 					}
 					ui.Icon(c, icon.Bold).Size(14, 14).TextColor(meetingAskButtonInk(c)).Shrink(0)
-					ui.Text(c, state.StartLabel).FontSize(12.5).FontWeight(600).TextColor(meetingAskButtonInk(c)).SingleLine()
+					cardLabel(c, state.StartLabel, meetingAskButtonInk(c)).SingleLine()
 				})
 			}).Clicked() {
 				actions.startDetectedMeeting()
@@ -193,7 +193,7 @@ func meetingAskButtonInk(c *ui.Context) ui.Color {
 func meetingAskCompactRow(c *ui.Context, state meetingAskViewState) {
 	ui.Row(c).Height(meetingAskCompactH-2*layout.Border).Shrink(0).Padding(0, meetingAskPadX-layout.Border).Gap(10).AlignItems(ui.Center).Children(func() {
 		meetingAskBadgeIcon(c, 20)
-		ui.Text(c, state.Title).FontSize(12.5).FontWeight(600).TextColor(ovText(c)).SingleLine().Ellipsis("…").Grow(1).MinWidth(0)
+		cardHead(c, state.Title).SingleLine().Ellipsis("…").Grow(1).MinWidth(0)
 		meetingAskLiveLine(c, state.App, 11, state.End)
 	})
 }
