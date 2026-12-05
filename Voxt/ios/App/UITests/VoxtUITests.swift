@@ -186,20 +186,32 @@ final class VoxtUITests: XCTestCase {
         settings.launch()
         defer { app.activate() }
 
-        func tapRow(_ title: String) {
-            let row = settings.cells.containing(.staticText, identifier: title).firstMatch
+        func settingsRow(_ title: String, id: String?) -> XCUIElement {
+            settings.cells.matching(NSPredicate(format: "identifier == %@ OR label == %@ OR label BEGINSWITH %@",
+                                                id ?? title, title, title + ",")).firstMatch
+        }
+
+        func tapRow(_ title: String, id: String? = nil) {
+            let row = settingsRow(title, id: id)
             swipeTo(row, in: settings, named: title)
             row.tap()
         }
         tapRow("General")
         tapRow("Keyboard")
-        tapRow("Keyboards")
-        let voxt = settings.cells.containing(.staticText, identifier: "Voxt").firstMatch
+        tapRow("Keyboards", id: "KEYBOARDS")
+        let voxt = settingsRow("Voxt", id: nil)
         if !voxt.exists {
-            let add = settings.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Add New Keyboard")).firstMatch
+            let add = settings.descendants(matching: .any)
+                .matching(NSPredicate(format: "label BEGINSWITH %@", "Add New Keyboard")).firstMatch
             swipeTo(add, in: settings, named: "Add New Keyboard")
             add.tap()
-            tapRow("Voxt")
+            let label = NSPredicate(format: "label == %@ OR label BEGINSWITH %@", "Voxt", "Voxt")
+            let cell = settings.cells.matching(label).firstMatch
+            let text = settings.staticTexts.matching(label).firstMatch
+            _ = cell.waitForExistence(timeout: 5) // not the top-left back-to-Voxt button while the list animates in
+            let keyboard = cell.exists ? cell : text.exists ? text : settings.descendants(matching: .any).matching(label).firstMatch
+            swipeTo(keyboard, in: settings, named: "Voxt")
+            keyboard.tap()
         }
         tapRow("Voxt")
         let access = settings.switches["Allow Full Access"]
@@ -215,12 +227,16 @@ final class VoxtUITests: XCTestCase {
     }
 
     private func swipeTo(_ row: XCUIElement, in screen: XCUIApplication, named title: String) {
+        _ = row.waitForExistence(timeout: 5)
         for _ in 0..<8 {
-            if row.isHittable { return }
+            if row.exists {
+                let frame = row.frame
+                if !frame.isEmpty && frame.minX.isFinite && frame.minY.isFinite && row.isHittable { return }
+            }
             screen.swipeUp()
         }
-        if !row.isHittable { snap("missing-\(title)", in: screen) }
-        XCTAssertTrue(row.isHittable, "could not reach \(title)")
+        snap("missing-\(title)", in: screen)
+        XCTFail("could not reach \(title)")
     }
 
     private func turnOnReadyKeyboard() {
