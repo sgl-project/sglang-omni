@@ -3,6 +3,7 @@ package main
 import (
 	"strings"
 
+	"github.com/sgl-project/sglang-omni/Voxt/internal/compose"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/meeting"
@@ -12,6 +13,8 @@ import (
 type settingsMeetingViewState struct {
 	CaptureModeOptions           []settingsLanguageViewState `json:"capture_mode_options"`
 	CaptureModeSelected          string                      `json:"capture_mode_selected"`
+	DetectMeetings               bool                        `json:"detect_meetings"`
+	AutoStart                    bool                        `json:"auto_start"`
 	HideFromSharing              bool                        `json:"hide_from_sharing"`
 	ASROptions                   []settingsLanguageViewState `json:"asr_options"`
 	ASRSelected                  string                      `json:"asr_selected"`
@@ -20,6 +23,8 @@ type settingsMeetingViewState struct {
 	SpokenLanguageSelected       string                      `json:"spoken_language_selected"`
 	LLMOptions                   []settingsLanguageViewState `json:"llm_options"`
 	LLMSelected                  string                      `json:"llm_selected"`
+	TranslateOptions             []settingsLanguageViewState `json:"translate_options"`
+	TranslateSelected            string                      `json:"translate_selected"`
 	NoLLM                        bool                        `json:"no_llm"`
 	CorrectionStyle              string                      `json:"correction_style"`
 	CorrectionStyleResetDisabled bool                        `json:"correction_style_reset_disabled"`
@@ -35,6 +40,9 @@ type settingsMeetingStateInput struct {
 	AutomaticASR   local.Model
 	ReadyLLM       []local.Model
 	CorrectionText string
+	// AutomaticTranslate is the language live translation's Automatic
+	// writes in: Translate's (session.TranslateTarget).
+	AutomaticTranslate string
 }
 
 func buildSettingsMeetingViewState(translator *i18n.Translator, input settingsMeetingStateInput) settingsMeetingViewState {
@@ -44,6 +52,8 @@ func buildSettingsMeetingViewState(translator *i18n.Translator, input settingsMe
 			{Code: "subtitles", Label: translator.T("Subtitles (system audio only)")},
 			{Code: "recording", Label: translator.T("Recording (microphone only)")},
 		},
+		DetectMeetings:               !input.Meeting.NoDetect,
+		AutoStart:                    input.Meeting.AutoStart,
 		HideFromSharing:              input.Meeting.HideFromSharing,
 		ASRDisabled:                  len(input.ReadyASR) == 0,
 		NoLLM:                        len(input.ReadyLLM) == 0,
@@ -91,6 +101,20 @@ func buildSettingsMeetingViewState(translator *i18n.Translator, input settingsMe
 	}
 	if model, ok := local.Choose(input.ReadyLLM, input.Meeting.LLM); ok {
 		state.LLMSelected = model.Name
+	}
+
+	automaticTarget := translator.T("Automatic")
+	if input.AutomaticTranslate != "" {
+		automaticTarget = translator.T("Automatic (now: %s)", compose.LanguageName(input.AutomaticTranslate, translator.Locale()))
+	}
+	state.TranslateSelected = automaticTarget
+	state.TranslateOptions = append(state.TranslateOptions, settingsLanguageViewState{Label: automaticTarget})
+	for _, code := range compose.TargetLanguages {
+		option := settingsLanguageViewState{Code: code, Label: compose.LanguageName(code, translator.Locale())}
+		state.TranslateOptions = append(state.TranslateOptions, option)
+		if code == input.Meeting.TranslateTarget {
+			state.TranslateSelected = option.Label
+		}
 	}
 	return state
 }
