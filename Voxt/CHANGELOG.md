@@ -9,11 +9,13 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **Transcribe points to Meetings during a call**: if another app is using the microphone and the speakers (a call) as you start Transcribe, the recording bar says for a few seconds that Transcribe hears only your microphone and that Meetings records calls. A browser or chat app that is open but silent does not count, and the hint never shows when Meetings is hidden.
 - **Polish the spoken Rewrite instruction like Transcribe** (Wall 148, Wall 162, Rewrite → Polish the instruction like Transcribe, on by default, also for settings from before): what you say to Rewrite first goes through Transcribe's clean-up and your dictionary, so names and terms come out as they do in Transcribe. It costs one more language model request; turn it off on the Rewrite page and it stays off. The polish request carries no picture and waits until you approve the window picture, and retries (from the card or History) follow the polished instruction. While it is polished, the card says "Polishing the instruction…" above the words as heard, instead of "Recognising…"; if the polish fails, the answer card says the instruction was sent as heard.
 - **Anthropic's Messages API** (#4747, Language models → Anthropic → Advanced → API format): Chat Completions stays the default. With Messages, Prompt caching can keep Voxt's instructions on Anthropic's side for a few minutes, so the requests after the first cost less; it is off unless you turn it on, and what you dictate is not cached.
+- **Choose when Transcribe cleans up** (Wall 178, Transcribe → When to clean up): As you speak, ahead of time (the default, as before) gives the fastest result and the most language model requests; As you speak, by sentence sends each finished sentence, with fewer requests and a little more wait after Stop; After you stop sends one request at Stop, the fewest requests and the slowest result. A language model on this Mac, or a clean-up that sends a picture, always waits for Stop.
 - **Several custom servers at once** (Wall 132, Language models → Add another custom service): after the first Custom (OpenAI-compatible) server, you can add more, each with its own address, model and API key. They show as Custom 2, Custom 3 and so on, can be chosen for features, and take part in Switch models when one fails.
 
 ### Changed
-- **The overlays are light by default** (Settings → Overlay style → Colours): the recording bar, the answer and Rewrite cards and the meeting window have a white face. Voxt's blue marks the icons (on a soft blue disc), the waveforms, what you said and the main button (Continue, Use transcript, Send); answers sit on white cards under a bold title. Colours → Dark brings back the dark face.
-- **The recording bar's top row is centred, and the live text starts at the left** (Wall 181, Settings → Overlay style → Alignment): before, the light face put the icon and the waveform at the left edge whenever text showed under them, and the dark face centred the text. The icon and the waveform now sit in the middle on both faces; Alignment → Left moves them to the left edge. The live text starts at the left either way.
+- **The overlays follow the app's theme, and their light face is new** (Wall 181, Settings → Appearance → Overlay style → Colours): As Appearance, the default, gives the recording bar, the answer and Rewrite cards and the meeting window a white face while Voxt is light and the dark face while it is dark; Light and Dark keep one face. Voxt's blue marks the icons (on a soft blue disc), the waveforms, what you said and the main button (Continue, Use transcript, Send); answers sit on white cards under a bold title.
+- **Overlay style is part of Appearance** (Wall 181): its colours, alignment and the other overlay settings moved from their own page into Settings → Appearance.
+- **The recording bar's top row is centred, and the live text starts at the left** (Wall 181, Settings → Appearance → Overlay style → Alignment): before, the light face put the icon and the waveform at the left edge whenever text showed under them, and the dark face centred the text. The icon and the waveform now sit in the middle on both faces; Alignment → Left moves them to the left edge. The live text starts at the left either way.
 - **The language you pick on a translation card is kept** (Wall 101): the next Translate goes between that language and your main language, picking the direction from the text, so you do not pick it again each time. It also becomes the target on the Translate page. Picking your main language translates only that card and keeps the target. The card shows only with Translate → Show the result in a card on.
 - **Meetings' live translation writes in your language and shows under each line**: Settings → Meetings → Live translation picks the language. Automatic follows Translate: an English speaker gets Chinese, and a line already in the target language goes into your main language; before, it was always English. The meeting window now shows each translation on its own line under what was said, smaller and dimmer, and the meeting's details mark it with a bar and a Translation label. A line already in that language gets no copy of itself.
 - **Learn from my corrections is on for new installs** (Dictionary → •••): settings from before keep the switch as it was.
@@ -27,6 +29,10 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **The microphone starts sooner from the second recording on, and stays off in between**: after a recording stops, Voxt keeps its audio engine built and prepared, without opening the microphone, so the next recording on the same input gives its first sound in about 0.28 s instead of 0.4 s. The microphone and its indicator are off between recordings, as before.
 
 ### Fixed
+- **Local Qwen3-ASR recognises a dictation that changes language** (Wall 179): with no language set, the language detected in the first stretch was sent as the hint for the later ones, so speech in another language came out translated into the first. Each stretch now detects its own language; Whisper keeps the first one as before.
+- **The live preview stays on its side of a card as it grows** (Wall 180): next to a card high on the screen, a growing preview jumped to the card's other side, because macOS held it under the menu bar and Voxt took that for a drag.
+- **The Rewrite card and the answer card's formatted page show their scroll thumb** (Wall 176): a long translation in the Rewrite card, or a long answer on the card's Format page, now shows the thumb while its text is longer than the card, as the answer card's text does since #4930.
+- **The Rewrite card and the meeting cards stay under the pointer while dragged**: dragged over the screen's edge, they fell behind the pointer; they now follow it as the answer card does.
 - **A long answer on the card shows its scroll bar** (#4930): a long translation scrolled inside the card, but its scroll bar showed only while you scrolled, so the text looked cut off. The card now shows a scroll thumb while its text is longer than the card.
 - **Notification cards follow the app's language however it changes**: a card such as "No language model" keeps the text of the language it was posted in, and only a language change in Settings wrote it again. Voxt now writes the cards again whenever the language it shows changes.
 - **A speech model brought from the previous Voxt gets its voice detection** (#4609): a model that came over from Voxt 1.x arrived without Silero VAD, so a long dictation found no pauses to cut at (on Whisper Large v3 Turbo, a 38 s dictation left 21–24 s to recognise after Stop) and nothing held its silence back. Voxt now downloads Silero (1.2 MB) the first time such a model is used; the recordings after that one use it.
@@ -54,11 +60,13 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **通话时转录会提示改用会议**：开始转录时，如果有其他 App 同时在用麦克风和扬声器（正在通话），录音条会显示几秒“录不到其他 App 的声音，请打开会议模式。”开着但没出声的浏览器、聊天 App 不算；隐藏了会议时不提示。
 - **改写指令可以像转录一样润色**（许愿墙 148、162，改写 →「像转录一样润色指令」，默认开，以前的设置也会打开）：你对改写说的指令先经过转录的润色和词典，名字和术语会和转录里一样。会多一次语言模型请求；在改写页关掉后会一直保持关。润色请求不带图片，要等你确认窗口截图后才发；从卡片或历史记录重试时，也用润色后的指令。润色期间，卡片显示「正在润色指令…」，上方是识别原文，不再显示「识别中…」；润色失败时，答案卡片会说明指令已按识别原文发送。
 - **Anthropic 的 Messages API**（#4747，语言模型 → Anthropic → 高级 → API 格式）：默认仍是 Chat Completions。选 Messages 后可以打开“提示词缓存”，Anthropic 会把 Voxt 的指令保留几分钟，之后的请求费用更低；默认关，你说的内容不会被缓存。
+- **可以选转录什么时候整理**（许愿墙 178，转录 → 整理时机）：“边说边整理，抢先出结果”（默认，和以前一样）停止后出结果最快，语言模型请求最多；“边说边整理，逐句”边说边发送说完的句子，请求更少，停止后稍慢；“停止后整理”停止时只发一次请求，请求最少，出结果最慢。本机的语言模型，或需要发送图片的整理，总是等停止后再整理。
 - **可以同时配置多个自定义服务**（许愿墙 132，语言模型 →「再添加一个自定义服务」）：配好第一个自定义（OpenAI 兼容）服务后，可以再加，每个有自己的地址、模型和 API Key。它们显示为「自定义 2」「自定义 3」等，可以给功能选用，也会参与「模型出错时依次换用其他模型」。
 
 #### 变更
-- **浮窗默认改成浅色**（设置 → 浮窗样式 → 颜色）：录音条、回答和改写卡片、会议浮窗都是白底。图标（衬一个浅蓝圆底）、波形、你说的话和主按钮（继续、使用转写、发送）用 Voxt 的蓝色，回答放在白色卡片里、标题加粗。颜色选“深色”恢复原来的深色浮窗。
-- **录音条的第一行居中，实时文字从左边开始**（许愿墙 181，设置 → 浮窗样式 → 对齐）：以前浅色浮窗下面有文字时，图标和波形靠左，深色浮窗的文字居中。现在两种颜色下图标和波形都在中间，对齐选「靠左」会放到左边。实时文字都从左边开始。
+- **浮窗跟随应用的主题，并新增浅色样式**（许愿墙 181，设置 → 外观 → 浮窗样式 → 颜色）：默认的“跟随外观”下，Voxt 是浅色时录音条、回答和改写卡片、会议浮窗都是白底，深色时是深色浮窗；选“浅色”或“深色”就固定一种。图标（衬一个浅蓝圆底）、波形、你说的话和主按钮（继续、使用转写、发送）用 Voxt 的蓝色，回答放在白色卡片里、标题加粗。
+- **浮窗样式并入外观**（许愿墙 181）：颜色、对齐和其他浮窗设置从单独的一页移到了设置 → 外观。
+- **录音条的第一行居中，实时文字从左边开始**（许愿墙 181，设置 → 外观 → 浮窗样式 → 对齐）：以前浅色浮窗下面有文字时，图标和波形靠左，深色浮窗的文字居中。现在两种颜色下图标和波形都在中间，对齐选「靠左」会放到左边。实时文字都从左边开始。
 - **翻译卡片上选的语言会记住**（许愿墙 101）：之后的翻译在这种语言和你的主要语言之间按原文自动定方向，不用每次再选；翻译页的目标语言也随之改成它。选的是主要语言时只翻这张卡片，目标语言不变。卡片要在“翻译 → 在卡片中显示结果”打开时才出现。
 - **会议实时翻译译成你的语言，并显示在每句下面**：设置 → 会议 → 实时翻译可以选译成哪种语言。自动时和“翻译”一样：主要语言是英语的译成中文，已经是目标语言的句子译成你的主要语言；以前一律译成英文。会议浮窗在每句原话下面另起一行显示译文，字小一号、颜色淡一些；会议详情里译文前有一条竖线和“翻译”标签。本来就是这种语言的句子不再重复显示一遍。
 - **新安装默认打开「从我的改正中学习」**（词典 → •••）：已有的设置保持原来的开关。
@@ -72,6 +80,10 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **从第二次录音起麦克风启动更快，两次录音之间仍然关着**：录音停止后，Voxt 把录音引擎建好、准备好，但不打开麦克风；同一个输入的下一次录音约 0.28 秒出声，以前约 0.4 秒。两次录音之间麦克风和它的指示灯照旧是关的。
 
 #### 修复
+- **本机 Qwen3-ASR 能识别中途换语言的口述**（许愿墙 179）：没设语言时，第一段检测到的语言会作为后面各段的提示，说另一种语言的部分会被译成第一段的语言。现在每段各自检测语言；Whisper 仍沿用第一段的语言。
+- **实时预览变长时留在卡片原来那一侧**（许愿墙 180）：卡片在屏幕上方时，预览一变长就跳到卡片另一侧，因为 macOS 把它挪到菜单栏下面，Voxt 当成了拖动。
+- **改写卡片和答案卡片的格式页显示滚动条**（许愿墙 176）：改写卡片里的长翻译、答案卡片“格式”页上的长回答，文字比卡片长时现在会显示滚动条，和 #4930 之后答案卡片的文字一样。
+- **拖改写卡片和会议卡片时跟着指针走**：以前拖过屏幕边缘时会落在指针后面；现在和答案卡片一样跟手。
 - **卡片上的长回答显示滚动条**（#4930）：很长的翻译在卡片里可以滚动，但滚动条只在滚动时出现，看起来像文字被截断。现在文字比卡片长时，卡片一直显示滚动条。
 - **通知卡片总跟着界面语言变化**：像「没有语言模型」这样的卡片保存的是发出时那种语言的文字，以前只有在设置里改语言才会重新生成。现在只要 Voxt 显示的语言变了，卡片就重新生成。
 - **用 DeepSeek 时会议总结早约一分钟出来**：校对转录稿时请求了“低强度思考”，在预设本来关闭思考的服务（如 DeepSeek、Gemini）上反而把思考打开了。现在这个档位只作为上限：预设关闭思考或设了比低更低档位的，保持原样，和 2.1.4 之前一样。一场录好的 8 分钟会议（71 句）校对从 74–86 秒降到 9 秒，总结在会议结束后约 13 秒出来，原来是 86 秒。

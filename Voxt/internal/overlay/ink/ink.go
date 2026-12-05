@@ -65,8 +65,6 @@ type Ink struct {
 	// of ink rows), and the rule under it (a row lighter than the fill
 	// across the card; 0: none found).
 	headT, headB, rule float64
-	// note (luojiaxuan): light: the face is light (lightFace).
-	light bool
 }
 
 func (k Ink) String() string {
@@ -116,7 +114,7 @@ func measureOverlayInk(img image.Image, scale float64, padY float64, row, text, 
 	if x1 < x0 {
 		return Ink{}, fmt.Errorf("no face")
 	}
-	k := Ink{light: light}
+	k := Ink{}
 	k.faceW, k.faceH = float64(x1+1-x0)/scale, float64(y1+1-y0)/scale
 	inset := int(math.Ceil(2 * scale)) // past the hairline
 	// The card's bottom-right corner (32 points) is not where its content
