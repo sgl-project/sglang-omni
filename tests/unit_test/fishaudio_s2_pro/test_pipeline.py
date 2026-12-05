@@ -645,7 +645,7 @@ def test_fish_direct_builder_normalizes_explicit_tokenizer_invariants() -> None:
     assert all(type(token_id) is int for token_id in req_data.req.eos_token_ids)
 
 
-@pytest.mark.parametrize("top_k", [0, 31])
+@pytest.mark.parametrize("top_k", [-2, 0, 31])
 def test_fish_tts_rejects_top_k_outside_graph_width(top_k: int) -> None:
     tokenizer = FakeFishTokenizer()
     state = make_s2pro_state(top_k=top_k)
