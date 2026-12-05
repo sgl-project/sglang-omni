@@ -83,7 +83,7 @@ func overlaySettings(c *ui.Context, state settingsOverlayViewState, actions sett
 		}
 	})
 
-	settingRow(c, "ov-align", i18n.T("Alignment"), i18n.T("Where the overlay's top row and its live text sit."), func() {
+	settingRow(c, "ov-align", i18n.T("Alignment"), i18n.T("Where the overlay's top row sits. The live text always starts at the left."), func() {
 		if ui.Segmented(c.Key("ov-align-seg"), &local.align, state.AlignOptions...).Label(i18n.T("Alignment")).Changed() {
 			actions.overlayEdited()
 		}

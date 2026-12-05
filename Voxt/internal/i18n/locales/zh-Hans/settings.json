@@ -240,7 +240,7 @@
   "Alignment": "对齐",
   "Centred": "居中",
   "Left": "靠左",
-  "Where the overlay's top row and its live text sit.": "浮窗顶部一行和实时文字的位置。",
+  "Where the overlay's top row sits. The live text always starts at the left.": "浮窗顶部一行的位置。实时文字始终靠左。",
   "Language model for meetings": "会议用语言模型",
   "Speech model for meetings": "会议用语音识别模型",
   "Spoken language": "说话语言",
