@@ -102,3 +102,42 @@ func TestRewriteCardDraggedOverTheEdge(t *testing.T) {
 		t.Errorf("let go over the edge: x %d, want it back on the screen from %d", dropped.X, ovTestArea.X-layout.Pad)
 	}
 }
+
+// TestMeetingCardsDraggedOverTheEdge: the meeting-detected card and the
+// meeting card, held over the screen's edge, stay under the pointer and go
+// back on the screen once let go. Each sync placed them from AppKit's
+// frame, which trails a dragged window, and kept them on the screen mid-drag.
+func TestMeetingCardsDraggedOverTheEdge(t *testing.T) {
+	for _, card := range []struct {
+		name  string
+		place func(at mygo.Rectangle) mygo.Rectangle
+	}{
+		{"meeting-detected card", func(at mygo.Rectangle) mygo.Rectangle { return meetingAskFrame(at, ovTestArea, 300, 120) }},
+		{"meeting card", func(at mygo.Rectangle) mygo.Rectangle { return meetingOverlayFrame(at, ovTestArea, 420, 300) }},
+	} {
+		t.Run(card.name, func(t *testing.T) {
+			w := &fakeBoxWindow{}
+			drag := cardDrag{frame: card.place(mygo.Rectangle{})}
+			w.bounds = drag.frame // AppKit still has the window where the drag started
+			server, down := drag.frame, true
+			previousBounds, previousDown := overlayWindowBounds, overlayPointerDown
+			overlayWindowBounds = func(_ draggedWindow, fromServer bool) mygo.Rectangle {
+				if fromServer {
+					return server
+				}
+				return w.bounds
+			}
+			overlayPointerDown = func() bool { return down }
+			t.Cleanup(func() { overlayWindowBounds, overlayPointerDown = previousBounds, previousDown })
+
+			server.X = ovTestArea.X - 200 // over the screen's left edge, the button still down
+			if held, _ := drag.place(w, ovTestArea, card.place); held.X != server.X || held.Y != server.Y {
+				t.Errorf("held over the edge at %+v, placed at %+v", server, held)
+			}
+			w.bounds, down = server, false // let go there
+			if dropped, _ := drag.place(w, ovTestArea, card.place); dropped.X < ovTestArea.X-layout.Pad {
+				t.Errorf("let go over the edge: x %d, want it back on the screen from %d", dropped.X, ovTestArea.X-layout.Pad)
+			}
+		})
+	}
+}
