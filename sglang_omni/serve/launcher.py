@@ -736,9 +736,16 @@ async def run_server(
     serves_metrics = enable_metrics or bool(metrics_label_writes)
     if serves_metrics:
         pipeline_config = apply_engine_writes(pipeline_config, metrics_label_writes)
-        # note (wilsonzheng0327): each stage's scheduler writes its series to this directory,
-        # so it must exist before the stage processes start and import prometheus_client.
-        set_prometheus_multiproc_dir()
+        # note (Wes): Reinitializing the temporary directory would delete a previous launch's metrics.
+        metrics_directory = os.environ.get("PROMETHEUS_MULTIPROC_DIR")
+        if metrics_directory is None:
+            set_prometheus_multiproc_dir()
+        elif not os.path.isdir(metrics_directory):
+            raise ValueError(
+                f"PROMETHEUS_MULTIPROC_DIR must point to an existing directory: {metrics_directory!r}"
+            )
+        else:
+            pass
     else:
         pass
 

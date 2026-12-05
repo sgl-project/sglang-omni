@@ -72,6 +72,7 @@ async def test_run_server_labels_each_metrics_stage_with_its_name(
     """MiniCPM-o's thinker and talker share a model path, so only the stage label tells their series apart."""
     started: list[PipelineConfig] = []
     setup_directory = Mock()
+    monkeypatch.delenv("PROMETHEUS_MULTIPROC_DIR", raising=False)
 
     def start_runner(pipeline_config: PipelineConfig) -> None:
         assert setup_directory.call_count == int(service_metrics or bool(labels))
@@ -95,6 +96,9 @@ async def test_run_server_labels_each_metrics_stage_with_its_name(
 
 
 def scrape_image_service(config_path: str, expected_status: int) -> None:
+    arguments = ["serve", "--config", config_path, "--enable-metrics", "--port", "0"]
+    outcome = {400: "client_error", 503: "server_error"}[expected_status]
+
     def start_worker(*, timeout: float) -> None:
         pipeline_config = runner.call_args.args[0]
         runner.return_value.stage_http_routes = [
@@ -118,26 +122,23 @@ def scrape_image_service(config_path: str, expected_status: int) -> None:
         ),
     ):
         runner.return_value.start.side_effect = start_worker
-        with pytest.raises(RunnerStarted):
-            app(
-                ["serve", "--config", config_path, "--enable-metrics", "--port", "0"],
-                standalone_mode=False,
-            )
+        for expected_count in (1, 2):
+            with pytest.raises(RunnerStarted):
+                app(arguments, standalone_mode=False)
 
-    with TestClient(server.call_args.args[0].app) as client:
-        generated = client.post(
-            "/v1/images/generations", json={"prompt": "Draw", "n": 2}
-        )
-        assert generated.status_code == expected_status
-        outcome = {400: "client_error", 503: "server_error"}[expected_status]
-        for _ in range(2):
-            response = client.get("/metrics", follow_redirects=False)
-            assert response.status_code == 200
-            assert (
-                f'sglang_omni:image_requests_total{{outcome="{outcome}"}} 1.0'
-                in response.text
-            )
-            assert "test_worker_total 1.0" in response.text
+            with TestClient(server.call_args.args[0].app) as client:
+                generated = client.post(
+                    "/v1/images/generations", json={"prompt": "Draw", "n": 2}
+                )
+                assert generated.status_code == expected_status
+                for _ in range(2):
+                    response = client.get("/metrics", follow_redirects=False)
+                    assert response.status_code == 200
+                    assert (
+                        f'sglang_omni:image_requests_total{{outcome="{outcome}"}} {expected_count}.0'
+                        in response.text
+                    )
+                    assert f"test_worker_total {expected_count}.0" in response.text
 
 
 @pytest.mark.parametrize(
@@ -145,9 +146,9 @@ def scrape_image_service(config_path: str, expected_status: int) -> None:
     [("SenseNovaU1PipelineConfig", 503), ("LLaDA2UniOmniPipelineConfig", 400)],
 )
 def test_image_cli_scrapes_frontend_and_worker_metrics(
-    tmp_path: Path, config_class: str, expected_status: int
+    tmp_path: Path, pytestconfig: pytest.Config, config_class: str, expected_status: int
 ) -> None:
-    """Both processes must select multiprocess storage on their first Prometheus import."""
+    """Restarting the server in one interpreter keeps frontend and worker counters available."""
     config_path = tmp_path / "model.yaml"
     config_path.write_text(f"config_cls: {config_class}\nmodel_path: test\n")
     environment = os.environ.copy()
@@ -161,6 +162,7 @@ def test_image_cli_scrapes_frontend_and_worker_metrics(
             str(config_path),
             str(expected_status),
         ],
+        cwd=pytestconfig.rootpath,
         env=environment,
         check=True,
         timeout=90,

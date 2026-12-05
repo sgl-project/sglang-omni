@@ -4,6 +4,7 @@
 import asyncio
 import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
 import httpx
 import pytest
@@ -127,10 +128,12 @@ async def test_disconnect_only_cancels_an_undelivered_image(
     delivered: bool, registry: CollectorRegistry
 ) -> None:
     async def generate(scope: Scope, receive: Receive, send: Send) -> None:
+        clock.monotonic.return_value = 12.0
         if delivered:
             await JSONResponse({"data": []})(scope, receive, send)
         else:
             pass
+        clock.monotonic.return_value = 20.0
         assert (await receive())["type"] == "http.disconnect"
 
     async def disconnected() -> Message:
@@ -138,10 +141,19 @@ async def test_disconnect_only_cancels_an_undelivered_image(
 
     async def send(message: Message) -> None:
         assert registry.get_sample_value(DURATION_COUNT) == 0
+        if message["type"] == "http.response.body":
+            clock.monotonic.return_value = 15.5
+        else:
+            pass
 
     app = observe(generate, registry)
-    await app(
-        {"type": "http", "method": "POST", "path": IMAGE_PATH}, disconnected, send
+    with patch("sglang_omni.serve.metrics.time") as clock:
+        clock.monotonic.return_value = 10.0
+        await app(
+            {"type": "http", "method": "POST", "path": IMAGE_PATH}, disconnected, send
+        )
+    assert registry.get_sample_value("sglang_omni:image_e2e_duration_seconds_sum") == (
+        5.5 if delivered else 0.0
     )
     assert request_counts(registry) == {"success" if delivered else "cancelled": 1}
     assert registry.get_sample_value(DURATION_COUNT) == int(delivered)
