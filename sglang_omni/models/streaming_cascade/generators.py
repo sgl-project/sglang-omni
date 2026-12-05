@@ -250,7 +250,8 @@ class OpenAIChatGenerator(Replier):
                         None if prefetched is None else prefetched.stream(),
                     ),
                 )
-                if prefetched is not None and replies.task is not None:
+                if prefetched is not None:
+                    assert replies.task is not None
                     # Note (wenyao): The reply task owns the completion it took, which stops with it even when an interrupt cancels the reply before it reads a choice.
                     replies.task.add_done_callback(lambda _: prefetched.task.cancel())
                 else:
