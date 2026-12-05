@@ -15,6 +15,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
 // pillOverlaySync keeps the pill window on pillModeNow; overlaySync
@@ -161,6 +162,7 @@ func (a *app) currentPillOverlayLayout() sessionOverlayLayout {
 	model.Palette = a.prefs.Appearance.Palette
 	model.DarkFace = a.prefs.Overlay.Dark
 	model.ShowTime, model.LiveLines = a.prefs.Overlay.ShowTime, a.prefs.Overlay.LiveLines
+	model.AlignLeft = a.prefs.Overlay.Align == settings.AlignLeft
 	model.Top = a.prefs.Overlay.Position == "top"
 	model.Reveal, model.Measured = a.pill.reveal, a.pill.textW
 	return model

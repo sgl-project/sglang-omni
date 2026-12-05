@@ -186,6 +186,7 @@ Paths are JSON paths in the document; "Default" is a fresh install's value. Type
 | `overlay.liveLines` | bool | `true` | `false` = one line that scrolls | Live text layout |
 | `overlay.face` | string | `""` | `""` = as Appearance: the dark face with a dark theme, or with a system or transparent theme while the system is dark, else the light face; `"light"` = the light face: white, Voxt's blue for the icon, the waveforms and what you said; `"dark"` = the dark face. An earlier `overlay.dark: true` loads as `"dark"` | Colours |
 | `overlay.dark` | bool | absent | read only: an earlier Voxt's dark face; `true` loads as `overlay.face: "dark"`, and Voxt no longer writes it | — |
+| `overlay.align` | string | `""` | `""` = the pill's top row and its live text centred; `"left"` = both start at the left. Any other value loads as `""` | Alignment |
 
 ### Shortcuts (each feature's page)
 

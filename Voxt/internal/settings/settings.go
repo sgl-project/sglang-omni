@@ -266,6 +266,10 @@ type Overlay struct {
 	// OldDark is the stored "dark": true of an earlier Colours → Dark,
 	// read once into Face.
 	OldDark bool `json:"dark,omitempty"`
+	// Align is where the pill's row and its live text sit: "" centred,
+	// AlignLeft at the left (wall 181: the dark face centred the row
+	// over text that started at the left).
+	Align string `json:"align,omitempty"`
 }
 
 // DefaultOpacity and DefaultRadius are the overlay face's: translucent

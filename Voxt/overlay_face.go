@@ -82,6 +82,7 @@ func faceStyle(c *ui.Context, e ui.Element, radius, alpha float32) ui.Element {
 type pillLook struct {
 	time   bool
 	lines  bool
+	left   bool // the row and the text start at the left (Overlay.Align)
 	scroll *linesScroll
 	motion bool
 	phase  float64
@@ -100,9 +101,7 @@ func overlayPill(c *ui.Context, state *sessionOverlayViewState, look pillLook, a
 	col := ui.Column(c).Fill().AlignItems(ui.Center).Justify(ui.Center).Padding(layout.PillPadY-layout.Border, layout.PillPadX-layout.Border)
 	if text != "" || look.lines {
 		col.Padding(layout.LivePadY-layout.Border, layout.LivePadX-layout.Border).Gap(layout.LiveGap)
-		if ovLight(c) || look.lines {
-			// note (luojiaxuan): The light face starts the row where the text starts; so does
-			// the dark one over lines, which start at the left (wall 181).
+		if look.left {
 			col.AlignItems(ui.Start)
 		}
 	}
@@ -159,9 +158,9 @@ func overlayPill(c *ui.Context, state *sessionOverlayViewState, look pillLook, a
 				ui.Text(c, text).FontSize(layout.LiveSize).FontWeight(layout.LiveWeight).TextColor(ovText2(c)).SingleLine().Shrink(0)
 			})
 		case text != "" && look.lines:
-			liveLines(c.Key("ov-lines"), look.scroll, state.SessionID, text, pill.LivePreview)
+			liveLines(c.Key("ov-lines"), look.scroll, state.SessionID, text, pill.LivePreview, look.left)
 		case text != "":
-			liveLine(c.Key("ov-live-"+state.SessionID), text, float32(max(look.w, layout.PillW)-2*layout.LivePadX), look.motion, pill.LivePreview)
+			liveLine(c.Key("ov-live-"+state.SessionID), text, float32(max(look.w, layout.PillW)-2*layout.LivePadX), look.motion, pill.LivePreview, look.left)
 		case look.lines:
 			ui.Box(c).Height(layout.LineH).Shrink(0) // the first line's room, before any text
 		}
@@ -251,7 +250,7 @@ type linesScroll struct {
 // following the newest words unless the wheel took it up to read what
 // came before, until it is back at the end (#3644: the lines before the
 // last ten were out of reach).
-func liveLines(c *ui.Context, l *linesScroll, id, text string, preview bool) {
+func liveLines(c *ui.Context, l *linesScroll, id, text string, preview, left bool) {
 	if l == nil {
 		l = &linesScroll{}
 	}
@@ -267,7 +266,10 @@ func liveLines(c *ui.Context, l *linesScroll, id, text string, preview bool) {
 		if preview {
 			color = ovText(c).Alpha(ovPreviewA(c))
 		}
-		ui.Text(c, text).FontSize(layout.LiveSize).FontWeight(layout.LiveWeight).TextColor(color).Shrink(0)
+		lines := ui.Text(c, text).FontSize(layout.LiveSize).FontWeight(layout.LiveWeight).TextColor(color).Width(layout.LinesTextW).Shrink(0)
+		if !left {
+			lines.TextAlign(ui.Center)
+		}
 	})
 }
 
@@ -276,15 +278,15 @@ func liveLines(c *ui.Context, l *linesScroll, id, text string, preview bool) {
 // edge, sliding left as more come (180 ms, Voxt's 0.2 s ease-out), the
 // letters at the left edge fading out to say that more came before. The
 // key is the session's: a new one starts where its text is, not sliding.
-func liveLine(c *ui.Context, text string, width float32, motion, preview bool) {
+func liveLine(c *ui.Context, text string, width float32, motion, preview, left bool) {
 	measure := func(t string) float32 { w, _ := c.MeasureText(0, liveTextKey(t).span()); return w }
 	box := ui.Row(c).Width(width).Height(layout.LineH).Shrink(0).AlignItems(ui.Center).Clip().Label(text)
-	// Centred under the row while it fits; else its end at the right edge.
+	// Centred under the row while it fits (at the left with left); else
+	// its end at the right edge.
 	target := width - measure(text)
 	if target > 0 {
 		target /= 2
-		if ovLight(c) {
-			// note (luojiaxuan): The light face starts it where its row starts.
+		if left {
 			target = 0
 		}
 	}

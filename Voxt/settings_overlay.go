@@ -25,6 +25,7 @@ type overlayForm struct {
 	showTime                bool
 	liveText                bool
 	liveLayout              int // 0 one line, 1 lines (Overlay.LiveLines)
+	align                   int // 0 centred, 1 left (Overlay.Align)
 	colors                  int // 0 as Appearance, 1 light, 2 dark (Overlay.Face)
 	// saveAt is when the last change waits to be saved (zero: saved).
 	saveAt time.Time
@@ -78,6 +79,12 @@ func overlaySettings(c *ui.Context, state settingsOverlayViewState, actions sett
 	})
 	settingRow(c, "ov-lines", i18n.T("Live text layout"), "", func() {
 		if ui.Segmented(c.Key("ov-lines-seg"), &local.liveLayout, state.LiveLayoutOptions...).Label(i18n.T("Live text layout")).Disabled(!local.liveText).Changed() {
+			actions.overlayEdited()
+		}
+	})
+
+	settingRow(c, "ov-align", i18n.T("Alignment"), i18n.T("Where the overlay's top row and its live text sit."), func() {
+		if ui.Segmented(c.Key("ov-align-seg"), &local.align, state.AlignOptions...).Label(i18n.T("Alignment")).Changed() {
 			actions.overlayEdited()
 		}
 	})

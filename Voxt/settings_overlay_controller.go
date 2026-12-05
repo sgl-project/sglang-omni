@@ -38,6 +38,7 @@ func (a *app) loadOverlayForm() {
 		f.liveLayout = 1
 	}
 	f.colors = map[string]int{settings.FaceLight: 1, settings.FaceDark: 2}[o.Face]
+	f.align = map[string]int{settings.AlignLeft: 1}[o.Align]
 }
 
 // overlayEdited applies the controls: at once to the overlay and the

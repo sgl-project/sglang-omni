@@ -77,6 +77,14 @@ func TestOverlayStyleSettings(t *testing.T) {
 	if o := a.settings.Get().Overlay; !o.ShowTime || !has(tt, "0:07") {
 		t.Errorf("show time: %+v", o)
 	}
+	// Alignment: centred by default, Left saved and kept by later edits.
+	scrollSettingsToText(tt, i18n.T("Left"))
+	click(t, tt, i18n.T("Left"))
+	a.settingsForm.ovStyle.showTime = false
+	a.overlayEdited()
+	if o := a.settings.Get().Overlay; o.Align != settings.AlignLeft {
+		t.Errorf("align after Left and another edit: %q", o.Align)
+	}
 	// A change saved elsewhere reaches the form.
 	a.updateSettings(func(s *settings.Settings) { s.Overlay.Radius = 8 })
 	if a.settingsForm.ovStyle.radius != 8 {

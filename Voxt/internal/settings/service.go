@@ -220,6 +220,9 @@ func normalize(s Settings) Settings {
 		o.Face = ""
 	}
 	o.OldDark = false
+	if o.Align != AlignLeft {
+		o.Align = ""
+	}
 	f := &s.Features
 	for _, hk := range []*[]Hotkey{&f.Transcribe.Hotkeys, &f.Translate.Hotkeys, &f.Rewrite.Hotkeys} {
 		*hk = slices.DeleteFunc(*hk, func(h Hotkey) bool { return strings.TrimSpace(h.Keys) == "" })

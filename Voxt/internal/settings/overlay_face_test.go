@@ -28,3 +28,18 @@ func TestOverlayFace(t *testing.T) {
 		t.Fatalf("an earlier Colours → Dark became face %q (old %v)", got.Face, got.OldDark)
 	}
 }
+
+// TestOverlayAlign: the overlays are centred by default; "left" is kept and
+// any other value loads as centred.
+func TestOverlayAlign(t *testing.T) {
+	if got := Defaults().Overlay.Align; got != "" {
+		t.Fatalf("default align %q, want centred", got)
+	}
+	for in, want := range map[string]string{AlignLeft: AlignLeft, "right": "", "": ""} {
+		s := Defaults()
+		s.Overlay.Align = in
+		if got := normalize(s).Overlay.Align; got != want {
+			t.Errorf("align %q loads as %q, want %q", in, got, want)
+		}
+	}
+}
