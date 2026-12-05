@@ -243,6 +243,7 @@ def idle_h100() -> MpsPhysicalDevice:
         (idle_b200(), B200, MOSS_TD),
         (idle_h100(), H100, NEMOTRON),
         (idle_h200(), H200, MOSS_TD),
+        (idle_h200(), H200, WHISPER),
         (idle_4090_d(), RTX_4090_D, MOSS_TD),
     ],
 )
