@@ -1,0 +1,75 @@
+package meeting
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+)
+
+// A kept recording becomes AAC (.m4a) once the final pass is done, about a
+// tenth of the WAV's size. Everything before reads the WAVs: capture,
+// alignment, recovery and the first final pass.
+
+// trackSources are the tracks a meeting folder can hold.
+var trackSources = []Source{SourceMic, SourceSystem}
+
+// wavHeader is the size of the WAV header archive.go writes.
+const wavHeader = 44
+
+// trackPath is src's recording in dir: its .m4a once compressed, else its .wav.
+func trackPath(dir string, src Source) string {
+	m4a := filepath.Join(dir, string(src)+".m4a")
+	if _, err := os.Stat(m4a); err == nil {
+		return m4a
+	}
+	return filepath.Join(dir, string(src)+".wav")
+}
+
+// compressTracks turns each track's WAV in dir into an .m4a with
+// cfg.Compress; a track it fails on keeps its WAV.
+func compressTracks(cfg Config, dir string) {
+	if cfg.Compress == nil {
+		return
+	}
+	for _, src := range trackSources {
+		if err := compressTrack(cfg.Compress, dir, src); err != nil && cfg.Warn != nil {
+			cfg.Warn(fmt.Sprintf("meeting: the %s recording stays a WAV: %v", src, err))
+		}
+	}
+}
+
+func compressTrack(compress func(wav, out string) error, dir string, src Source) error {
+	wav := filepath.Join(dir, string(src)+".wav")
+	m4a := filepath.Join(dir, string(src)+".m4a")
+	st, err := os.Stat(wav)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if st.Size() <= wavHeader {
+		return nil // no audio
+	}
+	// An .m4a is whole once it has its name: a crash after the rename left the WAV.
+	if _, err := os.Stat(m4a); os.IsNotExist(err) {
+		part := m4a + ".part"
+		if err := compress(wav, part); err != nil {
+			return errors.Join(err, removePart(part))
+		}
+		if err := os.Rename(part, m4a); err != nil {
+			return errors.Join(err, removePart(part))
+		}
+	} else if err != nil {
+		return err
+	}
+	return os.Remove(wav)
+}
+
+func removePart(path string) error {
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
+}
