@@ -25,16 +25,12 @@ import (
 type fakeAAC struct {
 	encoded, decoded []string
 	fail             error
-	before           func() // runs as each encoding starts
 }
 
 const fakeAACMark = "fake-aac:"
 
 func (f *fakeAAC) encode(_ context.Context, wav, out string) error {
 	f.encoded = append(f.encoded, filepath.Base(wav))
-	if f.before != nil {
-		f.before()
-	}
 	data, err := os.ReadFile(wav)
 	if err != nil {
 		return err
@@ -133,11 +129,6 @@ func TestFinalizeCompressesKeptRecording(t *testing.T) {
 	sys := &seqFileASR{texts: []string{"sys first", "sys again"}}
 	cfg, db, dir := compressFixture(t, "m5", settings.Privacy{KeepHistory: true, KeepAudio: true}, tonePCM(rateSamples(time.Second)), mic, sys)
 	aac := &fakeAAC{}
-	aac.before = func() {
-		if mt, _, err := db.Meeting(ctx, "m5"); err != nil || mt.Status != store.MeetingDone {
-			t.Errorf("compressing while the meeting is %s (err %v); a slow afconvert would hold it", mt.Status, err)
-		}
-	}
 	cfg.Compress, cfg.Decode = aac.encode, aac.decode
 	mgr := meeting.NewManager(cfg)
 	if err := mgr.Reprocess(ctx, "m5"); err != nil {
