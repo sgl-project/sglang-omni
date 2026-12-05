@@ -334,6 +334,10 @@
 <li class="toctree-l2"><a class="reference internal" href="../cookbook/firered_tts3.html">FireRedTTS3</a></li>
 </ul>
 </details></li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="../cookbook/companies/higurashi_ai.html">Higurashi AI</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l2"><a class="reference internal" href="../cookbook/haru.html">Haru</a></li>
+</ul>
+</details></li>
 </ul>
 <p aria-level="2" class="caption" role="heading"><span class="caption-text">General Usage</span></p>
 <ul class="nav bd-sidenav">
@@ -613,6 +617,7 @@
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#native-full-duplex-minicpm-o">Native Full Duplex: MiniCPM-o</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#native-full-duplex-personaplex">Native Full Duplex: PersonaPlex</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#native-full-duplex-nemotron-voicechat">Native Full Duplex: Nemotron VoiceChat</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#native-full-duplex-haru">Native Full Duplex: Haru</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#turn-based-qwen3-omni">Turn-Based: Qwen3-Omni</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#streaming-cascade">Streaming Cascade</a></li>
 </ul>
@@ -692,9 +697,9 @@
 <tbody>
 <tr class="row-even"><td><p>Native full duplex</p></td>
 <td><p>One model listens and speaks at the same time and decides itself when to talk</p></td>
-<td><p>MiniCPM-o 4.5; also PersonaPlex and Nemotron VoiceChat</p></td>
-<td><p>1</p></td>
-<td><p><a class="reference internal" href="#native-full-duplex-minicpm-o"><span class="std std-ref">MiniCPM-o</span></a></p></td>
+<td><p>MiniCPM-o 4.5; also PersonaPlex, Nemotron VoiceChat, and Haru</p></td>
+<td><p>1 (4 for Haru-122B)</p></td>
+<td><p><a class="reference internal" href="#native-full-duplex-minicpm-o"><span class="std std-ref">MiniCPM-o</span></a>, <a class="reference internal" href="#native-full-duplex-haru"><span class="std std-ref">Haru</span></a></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">minicpmo</span></code> (default)</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">run-native-duplex</span></code></p></td>
 </tr>
@@ -743,11 +748,15 @@
 <td><p>None</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">hf</span> <span class="pre">download</span> <span class="pre">nvidia/NVIDIA-NemotronLabs-VoiceChat-11B</span></code> (the tokenizer comes from <code class="docutils literal notranslate"><span class="pre">nvidia/NVIDIA-Nemotron-Nano-9B-v2</span></code>; see <a class="reference internal" href="../cookbook/nemotron_voicechat.html"><span class="std std-doc">Nemotron VoiceChat</span></a>)</p></td>
 </tr>
-<tr class="row-odd"><td><p>Turn-based: Qwen3-Omni</p></td>
+<tr class="row-odd"><td><p>Native: Haru</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">haru-speech==0.1.1</span></code> (the <code class="docutils literal notranslate"><span class="pre">haru</span></code> extra)</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">hf</span> <span class="pre">download</span> <span class="pre">higurashi-ai/Haru-4B</span></code> or <code class="docutils literal notranslate"><span class="pre">hf</span> <span class="pre">download</span> <span class="pre">higurashi-ai/Haru-122B-A10B-Preview</span></code> (see <a class="reference internal" href="../cookbook/haru.html"><span class="std std-doc">Haru</span></a>)</p></td>
+</tr>
+<tr class="row-even"><td><p>Turn-based: Qwen3-Omni</p></td>
 <td><p>None</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">hf</span> <span class="pre">download</span> <span class="pre">Qwen/Qwen3-Omni-30B-A3B-Instruct</span></code></p></td>
 </tr>
-<tr class="row-even"><td><p>Cascaded</p></td>
+<tr class="row-odd"><td><p>Cascaded</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">uv</span> <span class="pre">pip</span> <span class="pre">install</span> <span class="pre">websockets</span> <span class="pre">httpx</span></code>, the dependencies of <a class="reference internal" href="../cookbook/qwen3_asr.html"><span class="std std-doc">Qwen3-ASR</span></a> and <a class="reference internal" href="../cookbook/qwen3_tts.html"><span class="std std-doc">Qwen3-TTS</span></a>, and a separate venv for the <a class="reference internal" href="#the-forced-alignment-worker"><span class="std std-ref">forced-alignment worker</span></a></p></td>
 <td><p>The profile’s models; see <a class="reference internal" href="#streaming-cascade"><span class="std std-ref">Streaming Cascade</span></a></p></td>
 </tr>
@@ -1007,6 +1016,21 @@
 </table>
 </div>
 <p>The whole session is one response, and every unit brings 80 ms of agent audio, silent while the model listens. The session variant only accepts <code class="docutils literal notranslate"><span class="pre">/v1/realtime</span></code> requests; use the default pipeline for offline recordings.</p>
+<p><a id="native-full-duplex-haru-4b"></a></p>
+</section>
+<section id="native-full-duplex-haru">
+<h3>Native Full Duplex: Haru<a class="headerlink" href="#native-full-duplex-haru" title="Link to this heading">#</a></h3>
+<p><a class="reference external" href="https://huggingface.co/higurashi-ai/Haru-4B">Haru-4B</a> and <a class="reference external" href="https://huggingface.co/higurashi-ai/Haru-122B-A10B-Preview">Haru-122B-A10B-Preview</a> serve full-duplex conversations on <code class="docutils literal notranslate"><span class="pre">/v1/realtime</span></code>; <a class="reference internal" href="../cookbook/haru.html"><span class="std std-doc">Haru</span></a> covers installation, options, and benchmarks. On Linux with CUDA, install the Haru extra and start the realtime server (<code class="docutils literal notranslate"><span class="pre">--model-path</span></code> also accepts a local checkpoint directory):</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>uv<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span>--prerelease<span class="o">=</span>allow<span class="w"> </span>-e<span class="w"> </span><span class="s1">'.[haru]'</span>
+<span class="c1"># Haru-4B on one GPU</span>
+sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>higurashi-ai/Haru-4B<span class="w"> </span>--enable-realtime<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span>
+<span class="c1"># Haru-122B-A10B-Preview on four 80 GB GPUs (TP=4)</span>
+sgl-omni<span class="w"> </span>serve<span class="w"> </span>--config<span class="w"> </span>examples/haru/session_122b_h100.yaml<span class="w"> </span>--model-path<span class="w"> </span>higurashi-ai/Haru-122B-A10B-Preview<span class="w"> </span>--enable-realtime<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+<p>The server warms up <code class="docutils literal notranslate"><span class="pre">max_sessions</span></code> sessions before reporting ready. The WebSocket at <code class="docutils literal notranslate"><span class="pre">/v1/realtime</span></code> accepts 24 kHz mono PCM16 and streams 24 kHz speech with text. Haru processes each 3,200-sample frame as it arrives. <code class="docutils literal notranslate"><span class="pre">sglang.unit.done</span></code> acknowledges each 400 ms of input. Ending input pads the last unit with silence.</p>
+<p>Set a character prompt in <code class="docutils literal notranslate"><span class="pre">session.instructions</span></code> and upload a reference voice as a base64 PCM16 WAV in <code class="docutils literal notranslate"><span class="pre">session.sglang.reference_audio</span></code>. <code class="docutils literal notranslate"><span class="pre">session.sglang.sampling</span></code> accepts <code class="docutils literal notranslate"><span class="pre">temperature</span></code>, <code class="docutils literal notranslate"><span class="pre">top_k</span></code>, <code class="docutils literal notranslate"><span class="pre">top_p</span></code>, <code class="docutils literal notranslate"><span class="pre">guidance_scale</span></code>, <code class="docutils literal notranslate"><span class="pre">seed</span></code>, <code class="docutils literal notranslate"><span class="pre">speak_first</span></code>, <code class="docutils literal notranslate"><span class="pre">eop_bias</span></code>, and <code class="docutils literal notranslate"><span class="pre">dry</span></code>. With <code class="docutils literal notranslate"><span class="pre">speak_first</span></code> enabled, the server sends the initial audio frame after <code class="docutils literal notranslate"><span class="pre">session.updated</span></code>.</p>
+<p><code class="docutils literal notranslate"><span class="pre">response.cancel</span></code> ends the current response. The next input frame continues the same model session and starts a new response.</p>
 </section>
 <section id="turn-based-qwen3-omni">
 <h3>Turn-Based: Qwen3-Omni<a class="headerlink" href="#turn-based-qwen3-omni" title="Link to this heading">#</a></h3>
@@ -3953,6 +3977,7 @@ interruption or reply-boundary detection to VoiceChat.</p>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#native-full-duplex-minicpm-o">Native Full Duplex: MiniCPM-o</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#native-full-duplex-personaplex">Native Full Duplex: PersonaPlex</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#native-full-duplex-nemotron-voicechat">Native Full Duplex: Nemotron VoiceChat</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#native-full-duplex-haru">Native Full Duplex: Haru</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#turn-based-qwen3-omni">Turn-Based: Qwen3-Omni</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#streaming-cascade">Streaming Cascade</a></li>
 </ul>
