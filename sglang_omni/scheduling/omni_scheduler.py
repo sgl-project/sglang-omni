@@ -169,6 +169,7 @@ from sglang_omni.scheduling.types import (
 )
 from sglang_omni.serve.openai_errors import is_bad_request_error
 from sglang_omni.utils.process import terminate_gpu_worker
+from sglang_omni.vendor.sglang.environ import keep_flag_values
 
 logger = logging.getLogger(__name__)
 
@@ -4031,7 +4032,7 @@ class OmniScheduler(Generic[RequestDataT]):
                 )
             else:
                 loop_stream_context = contextlib.nullcontext()
-            with loop_stream_context:
+            with loop_stream_context, keep_flag_values():
                 if self.enable_async_decode or self.enable_overlap:
                     self.event_loop_async_decode()
                 else:
