@@ -176,8 +176,8 @@ DRAFT_REGISTRY: tuple[PinnedDraft, ...] = (
         stage="thinker",
         algorithm="DSPARK",
         draft_model_path="Qun1023/MiniCPM-o-4_5-thinker-DSpark-mm",
-        draft_model_revision="1ff708cd91a2b4e13168fbec85ef2602f60849ed",
-        license="mit",
+        draft_model_revision="88fb37bbc8f1e8e150119e87b7d4e1016a03d03a",
+        license="apache-2.0",
         is_default_on=True,
     ),
     PinnedDraft(
@@ -185,8 +185,8 @@ DRAFT_REGISTRY: tuple[PinnedDraft, ...] = (
         stage="talker",
         algorithm="DSPARK",
         draft_model_path="Qun1023/MiniCPM-o-4_5-talker-DSpark",
-        draft_model_revision="0457ffd6980c2d1f19ebd3f1775f49764fa821af",
-        license=None,
+        draft_model_revision="1d326f960fa604f78f97f9bf739a80a22bcb82cb",
+        license="apache-2.0",
     ),
     PinnedDraft(
         model_path="inclusionAI/Ming-3.0-audio-flash",
