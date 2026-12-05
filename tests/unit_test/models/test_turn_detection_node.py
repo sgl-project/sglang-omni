@@ -262,7 +262,7 @@ def test_resumption_before_or_in_the_deadline_frame_keeps_the_turn_open(
     assert [
         chunk.payload[SPEECH_ID]
         for chunk in node.outputs
-        if chunk.payload.get("type") == SPEECH_STARTED
+        if control_type(chunk) == SPEECH_STARTED
     ] == [1]
     assert node.session.is_open
 
