@@ -60,6 +60,8 @@ SPEECH_PAUSED = "speech.paused"
 SPEECH_RESUMED = "speech.resumed"
 # {"text": str, "language"?: str}, internal: the transcript of the utterance up to its speech.paused
 EARLY_TRANSCRIPT = "transcript.early"
+# internal: the speech went on after the speech.paused whose transcript.early went out, so that text is not the utterance's
+EARLY_TRANSCRIPT_WITHDRAWN = "transcript.early.withdrawn"
 # {"messages": [...], "language"?: str, "tool_choice"?: str}, internal: the messages chunk the dialog sends if the early transcript is final, so a generator may start it early
 PREFETCH = "messages.prefetch"
 TURN_QUEUED = "turn.queued"  # an utterance waits for its reply

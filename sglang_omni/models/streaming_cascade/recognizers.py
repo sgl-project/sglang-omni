@@ -29,6 +29,7 @@ from sglang_omni.models.streaming_cascade.base import (
     audio_bytes,
     bearer_headers,
     early_transcript_chunk,
+    early_transcript_withdrawn_chunk,
     iterate,
     probe_models,
     stop_running,
@@ -261,7 +262,7 @@ async def probe_realtime_service(
 
 
 class OpenAITranscriptionRecognizer(UtteranceRecognizer):
-    """Buffers each utterance and transcribes it at its end; one that the VAD's stop ends with no speech after its last pause keeps the transcript taken at that pause."""
+    """Buffers each utterance and transcribes it at its end; one that the VAD's stop ends with no speech after its last pause keeps the transcript taken at that pause, and speech after a pause withdraws the transcript that pause sent."""
 
     hears_speech_events: ClassVar[bool] = True
 
@@ -293,6 +294,15 @@ class OpenAITranscriptionRecognizer(UtteranceRecognizer):
                         self.send_early_transcript(bytes(pcm))
                     )
                 elif control_type(chunk) in (SPEECH_PAUSED, SPEECH_RESUMED):
+                    if (
+                        early is not None
+                        and early.done()
+                        and early.result() is not None
+                    ):
+                        assert self.emit is not None
+                        self.emit(early_transcript_withdrawn_chunk())
+                    else:
+                        pass
                     await discard(early)
                     early = None
                 elif control_type(chunk) == SPEECH_STOPPED:

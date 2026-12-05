@@ -80,6 +80,7 @@ from sglang_omni.proto.streams import (
     COMMIT,
     CONFIGURE,
     EARLY_TRANSCRIPT,
+    EARLY_TRANSCRIPT_WITHDRAWN,
     INTERRUPT,
     MESSAGES,
     PCM16,
@@ -3655,6 +3656,47 @@ async def test_openai_transcription_sends_the_text_at_a_pause_and_keeps_it_unles
         (TRANSCRIPT_FORMAT, {"text": "text 3", "is_final": True}),
     ]
     assert len(requests) == 3
+
+
+@pytest.mark.asyncio
+async def test_speech_after_a_pause_withdraws_the_transcript_that_pause_sent():
+    """The speech went on after a pause whose transcript had gone out, and the completion prefetched from that transcript kept decoding while the user talked."""
+    asr = build(
+        {"kind": "openai_transcription", **HTTP_SERVICE, "response_format": "json"}
+    )
+    asr.client = httpx.AsyncClient(
+        transport=httpx.MockTransport(
+            lambda request: httpx.Response(200, json={"text": "hello"})
+        )
+    )
+    outputs: list[TimedChunk] = []
+    sent = asyncio.Event()
+
+    def emit(chunk: TimedChunk) -> None:
+        outputs.append(chunk)
+        if control_type(chunk) == EARLY_TRANSCRIPT:
+            sent.set()
+        else:
+            pass
+
+    async def inputs() -> AsyncIterator[TimedChunk]:
+        yield boundary_chunk(SPEECH_STARTED, 0)
+        yield TimedChunk(AUDIO, 0, 100, 0, QUIET, format=PCM16)
+        yield boundary_chunk(SPEECH_PAUSED, 100)
+        await sent.wait()
+        yield boundary_chunk(SPEECH_RESUMED, 200)
+        yield TimedChunk(AUDIO, 100, 100, 1, QUIET, format=PCM16)
+        yield boundary_chunk(SPEECH_STOPPED, 200)
+
+    try:
+        await asr.process(inputs(), emit)
+    finally:
+        await asr.close()
+    assert [control_type(output) or output.format for output in outputs] == [
+        EARLY_TRANSCRIPT,
+        EARLY_TRANSCRIPT_WITHDRAWN,
+        TRANSCRIPT_FORMAT,
+    ]
 
 
 @pytest.mark.asyncio

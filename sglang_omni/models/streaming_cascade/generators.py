@@ -29,6 +29,8 @@ from sglang_omni.models.streaming_cascade.synthesizers import (
 )
 from sglang_omni.proto.session import TimedChunk
 from sglang_omni.proto.streams import (
+    EARLY_TRANSCRIPT_WITHDRAWN,
+    INTERRUPT,
     MESSAGES,
     PREFETCH,
     REPLY_TRUNCATED,
@@ -187,6 +189,11 @@ class OpenAIChatGenerator(Replier):
 
     A tag such as [calm] naming a style of a synthesizer that reads the
     deltas leaves the reply text, and the deltas after it carry that style.
+
+    A prefetch starts the completion of the messages chunk the dialog sends
+    if its early transcript is final. The messages chunk equal to it streams
+    that completion; a different one, a withdrawn early transcript, an
+    interrupt or the end of input drops it, so a turn can cost two requests.
     """
 
     def __init__(self, config: OpenAIChatGeneratorConfig) -> None:
@@ -222,6 +229,8 @@ class OpenAIChatGenerator(Replier):
                     self.request_body(messages, tool_choice),
                     self.complete(messages, tool_choice),
                 )
+            elif control_type(chunk) == EARLY_TRANSCRIPT_WITHDRAWN:
+                await self.drop_prefetch()
             elif chunk.format == MESSAGES:
                 await replies.finish()
                 messages = messages_of(chunk)
@@ -259,6 +268,14 @@ class OpenAIChatGenerator(Replier):
             await replying(inputs, handle, self.replies)
         finally:
             await self.drop_prefetch()
+
+    async def control(self, event: TimedChunk) -> None:
+        await super().control(event)
+        # note (wenyao): The graph drops the messages chunk of an interrupted turn on its way here, so the prefetch it would have taken goes with the interrupt.
+        if control_type(event) == INTERRUPT:
+            await self.drop_prefetch()
+        else:
+            pass
 
     async def drop_prefetch(self) -> None:
         prefetched, self.prefetched = self.prefetched, None

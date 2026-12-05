@@ -3,6 +3,7 @@
 
 import asyncio
 import json
+from functools import partial
 from pathlib import Path
 
 import httpx
@@ -14,6 +15,7 @@ from sglang_omni.models.streaming_cascade.base import (
     ChatMessage,
     control_chunk,
     early_transcript_chunk,
+    early_transcript_withdrawn_chunk,
     messages_chunk,
     messages_of,
     prefetch_chunk,
@@ -30,6 +32,7 @@ from sglang_omni.models.streaming_cascade.generators import (
 )
 from sglang_omni.proto.session import TimedChunk
 from sglang_omni.proto.streams import (
+    EARLY_TRANSCRIPT_WITHDRAWN,
     INTERRUPT,
     MESSAGES,
     PCM_F32,
@@ -554,6 +557,12 @@ async def test_a_silent_first_prompt_ends_the_turn_and_the_next_utterance_joins_
 
 
 @pytest.mark.asyncio
+async def test_the_dialog_passes_on_a_withdrawn_early_transcript():
+    outputs = await drain(speech_dialog(), [early_transcript_withdrawn_chunk()])
+    assert [control_type(output) for output in outputs] == [EARLY_TRANSCRIPT_WITHDRAWN]
+
+
+@pytest.mark.asyncio
 async def test_the_arguments_of_past_speeches_count_toward_the_history_bound():
     dialog = speech_dialog(max_history_chars=2000, max_text_chars=100)
     long_speech = "word " * 19
@@ -909,6 +918,45 @@ async def test_the_generator_speaks_a_prefetched_completion_only_for_the_same_re
     ]
     assert outputs[0].payload["text"] == f"About {final}."
     assert requests.count(final) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("closer", ["interrupt", "withdrawn early transcript"])
+async def test_an_interrupt_or_a_withdrawn_early_transcript_closes_a_prefetched_completion(
+    closer: str,
+):
+    """A prefetched completion kept decoding after the speech went on past its pause, or after an interrupt dropped its turn's messages before the generator took them."""
+    generator = tool_generator()
+    requested, closed = asyncio.Event(), asyncio.Event()
+    closed_before_the_end = []
+
+    async def complete(messages: list[ChatMessage], tool_choice: str | None):
+        try:
+            requested.set()
+            await asyncio.Event().wait()
+            yield ChatChoice(delta=ChatDelta(content="Hi."))
+        finally:
+            closed.set()
+
+    async def check() -> None:
+        closed_before_the_end.append(closed.is_set())
+
+    prompt = messages_chunk([ChatMessage(role="user", content="question")], 1)
+    generator.complete = complete
+    await drain(
+        generator,
+        [
+            prefetch_chunk(prompt),
+            requested.wait,
+            (
+                partial(generator.control, control_chunk(INTERRUPT, turn=1))
+                if closer == "interrupt"
+                else early_transcript_withdrawn_chunk()
+            ),
+            check,
+        ],
+    )
+    assert closed_before_the_end == [True]
 
 
 @pytest.mark.asyncio
