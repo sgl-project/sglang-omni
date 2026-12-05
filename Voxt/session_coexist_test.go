@@ -561,7 +561,7 @@ func TestPillKeepsItsSideAsItGrows(t *testing.T) {
 	}
 	previousBounds, previousDown := overlayWindowBounds, overlayPointerDown
 	a.pill.win = new(mygo.Window) // stands in for the window, which a test does not draw
-	overlayWindowBounds = func(w *mygo.Window, _ bool) mygo.Rectangle {
+	overlayWindowBounds = func(w draggedWindow, _ bool) mygo.Rectangle {
 		if w != a.pill.win {
 			return a.ov.frame
 		}
