@@ -18,6 +18,7 @@ from sglang_omni.proto.streams import (
     AUDIO,
     CONTROL,
     EARLY_TRANSCRIPT,
+    EARLY_TRANSCRIPT_WITHDRAWN,
     INTERRUPT,
     MESSAGES,
     PCM16,
@@ -152,6 +153,17 @@ def early_transcript_chunk(text: str, language: str | None = None) -> TimedChunk
         0,
         0,
         with_language({"type": EARLY_TRANSCRIPT, "text": text}, language),
+        format=SESSION_CONTROL_INTERNAL,
+    )
+
+
+def early_transcript_withdrawn_chunk() -> TimedChunk:
+    return TimedChunk(
+        CONTROL,
+        0,
+        0,
+        0,
+        {"type": EARLY_TRANSCRIPT_WITHDRAWN},
         format=SESSION_CONTROL_INTERNAL,
     )
 

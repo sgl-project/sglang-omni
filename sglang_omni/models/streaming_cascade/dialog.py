@@ -19,6 +19,7 @@ from sglang_omni.models.streaming_cascade.base import (
     FunctionCall,
     StreamComponent,
     control_chunk,
+    early_transcript_withdrawn_chunk,
     messages_chunk,
     prefetch_chunk,
 )
@@ -26,6 +27,7 @@ from sglang_omni.proto.session import TimedChunk
 from sglang_omni.proto.streams import (
     COMMIT,
     EARLY_TRANSCRIPT,
+    EARLY_TRANSCRIPT_WITHDRAWN,
     INTERRUPT,
     MAX_HISTORY_CHARS,
     REPLY_DELIVERED,
@@ -480,6 +482,8 @@ class Dialog(StreamComponent):
                 self.emit(prefetch_chunk(utterance.messages_chunk))
             else:
                 pass
+        elif control_type(chunk) == EARLY_TRANSCRIPT_WITHDRAWN:
+            self.emit(early_transcript_withdrawn_chunk())
         elif chunk.format == TEXT_DELTA and self.is_reply(chunk):
             style = chunk_style(chunk)
             if style is not None and (
