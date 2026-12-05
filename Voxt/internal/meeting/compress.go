@@ -50,7 +50,13 @@ func trackFile(dir string, src Source) (string, bool) {
 	return wav, err == nil && st.Size() > wavHeader
 }
 
-// compressKept compresses a done meeting's recording if it is kept.
+// compressLater compresses a done meeting's recording in the background if
+// it is kept. Its context is its own: a caller's may end first (the final
+// pass's ends with the correction that follows it); the timeout bounds it.
+func (m *Manager) compressLater(mt store.Meeting) {
+	m.compressing.Go(func() { compressKept(context.Background(), m.cfg, mt) })
+}
+
 func compressKept(ctx context.Context, cfg Config, mt store.Meeting) {
 	if mt.Audio == "" || !(cfg.Privacy().KeepAudio || fromStoreMode(mt.Mode).KeepsAudio()) {
 		return
@@ -90,7 +96,7 @@ func compressTrack(ctx context.Context, compress func(ctx context.Context, wav, 
 	// crash between the rename and the WAV's removal left both.
 	if _, err := os.Stat(m4a); os.IsNotExist(err) {
 		part := m4a + ".part"
-		audio := time.Duration(st.Size()-wavHeader) * time.Second / asr.BytesPerSecond
+		audio := time.Duration((st.Size()-wavHeader)/asr.BytesPerSecond) * time.Second
 		ctx, cancel := context.WithTimeout(ctx, compressTimeout(audio))
 		err := compress(ctx, wav, part)
 		cancel()

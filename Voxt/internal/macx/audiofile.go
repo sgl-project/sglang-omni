@@ -11,7 +11,7 @@ import (
 var ErrNoAudioFile = errors.New("macx: audio files need macOS")
 
 // EncodeAAC transcodes the WAV file wav to an M4A (AAC) file at out, with
-// afconvert at an average bit rate; ctx stops it.
+// afconvert at an average bit rate; cancelling ctx stops afconvert.
 func EncodeAAC(ctx context.Context, wav, out string) error {
 	// A relative name starting with "-" would be an option to afconvert.
 	wav, err := filepath.Abs(wav)

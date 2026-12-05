@@ -49,7 +49,7 @@ func (m *Manager) Reprocess(ctx context.Context, id string) error {
 		m.mu.Unlock()
 		m.notify(m.Current())
 	}
-	compressKept(ctx, m.cfg, mt)
+	m.compressLater(mt)
 	return nil
 }
 
@@ -76,7 +76,7 @@ func (m *Manager) runFinalize(ctx context.Context, mt store.Meeting) {
 	if err != nil {
 		m.dropCorrectOverlap()
 	} else {
-		defer compressKept(ctx, m.cfg, mt) // once Done is shown
+		defer m.compressLater(mt) // once Done is shown
 	}
 	m.mu.Lock()
 	if m.id != mt.ID {

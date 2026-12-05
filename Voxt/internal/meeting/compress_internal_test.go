@@ -5,6 +5,9 @@ import (
 	"time"
 )
 
+// WaitCompressForTest waits for the recordings m is compressing.
+func WaitCompressForTest(m *Manager) { m.compressing.Wait() }
+
 // A long recording gets longer to encode than a short one; an hour takes about 3 s.
 func TestCompressTimeoutFollowsLength(t *testing.T) {
 	for _, c := range []struct{ audio, want time.Duration }{
