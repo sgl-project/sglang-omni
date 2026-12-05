@@ -557,6 +557,21 @@ async def test_a_silent_first_prompt_ends_the_turn_and_the_next_utterance_joins_
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "bounds",
+    [{"max_text_chars": 10}, {"max_history_chars": 60, "max_text_chars": 40}],
+)
+async def test_the_dialog_prefetches_nothing_for_an_early_transcript_it_would_refuse(
+    bounds: dict[str, int],
+):
+    """A prefetch went out for a transcript the dialog then refused for its length or for the history bound, so the chat service got a prompt over those bounds."""
+    outputs = await drain(
+        speech_dialog(**bounds), [early_transcript_chunk("eleven char")]
+    )
+    assert outputs == []
+
+
+@pytest.mark.asyncio
 async def test_the_dialog_passes_on_a_withdrawn_early_transcript():
     outputs = await drain(speech_dialog(), [early_transcript_withdrawn_chunk()])
     assert [control_type(output) for output in outputs] == [EARLY_TRANSCRIPT_WITHDRAWN]
