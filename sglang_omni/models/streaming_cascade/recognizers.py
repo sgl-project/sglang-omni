@@ -40,6 +40,7 @@ from sglang_omni.proto.streams import (
     SESSION_INPUT_SAMPLE_RATE_HZ,
     SPEECH_PAUSED,
     SPEECH_RESUMED,
+    SPEECH_STOPPED,
     control_type,
 )
 from sglang_omni.scheduling.session import ChunkEmitter
@@ -108,7 +109,7 @@ class OpenUtterance:
 class UtteranceRecognizer(StreamComponent):
     """Runs `utterance()` once per utterance of the session's audio.
 
-    `utterance()` receives the audio of one utterance and yields transcripts, the last one final. A commit with no audio yields an empty final transcript, so the dialog answers it with turn.empty. The speech.paused and speech.resumed controls inside an utterance reach `utterance()` only in a recognizer that hears pauses.
+    `utterance()` receives the audio of one utterance and yields transcripts, the last one final. A commit with no audio yields an empty final transcript, so the dialog answers it with turn.empty. A recognizer that hears pauses also gets the speech.paused and speech.resumed controls inside an utterance, and the speech.stopped that ends it.
     """
 
     hears_pauses: ClassVar[bool] = False
@@ -126,21 +127,15 @@ class UtteranceRecognizer(StreamComponent):
         current: OpenUtterance | None = None
         try:
             async for chunk in inputs:
-                if chunk.format == IMAGE_FRAME:
-                    self.frame = chunk
-                else:
-                    for action in self.segmenter.step(chunk):
-                        current = await self.act(action, current, emit)
-                    if control_type(chunk) == SPEECH_STARTED and current is not None:
-                        # note (wenyao): The session's first audio opens an utterance before the detector's first speech.started, so the speech, not that audio, bounds which frames were shown while the user spoke.
-                        speech_ms = float(chunk.payload["t_ms"])
-                        current.speech_start_ms = (
-                            speech_ms
-                            if current.speech_start_ms is None
-                            else max(current.speech_start_ms, speech_ms)
-                        )
+                for action in self.segmenter.step(chunk):
+                    if (
+                        action == FINISH_UTTERANCE
+                        and control_type(chunk) == SPEECH_STOPPED
+                    ):
+                        current = await self.act(chunk, current, emit)
                     else:
                         pass
+                    current = await self.act(action, current, emit)
             for action in self.segmenter.finish():
                 current = await self.act(action, current, emit)
         finally:
@@ -167,7 +162,7 @@ class UtteranceRecognizer(StreamComponent):
             self.frame = None
             return None
         elif (
-            control_type(action) in (SPEECH_PAUSED, SPEECH_RESUMED)
+            control_type(action) in (SPEECH_PAUSED, SPEECH_RESUMED, SPEECH_STOPPED)
             and not self.hears_pauses
         ):
             return current
@@ -267,7 +262,7 @@ async def probe_realtime_service(
 class OpenAITranscriptionRecognizer(UtteranceRecognizer):
     """Buffers each utterance and transcribes it once the utterance ends.
 
-    At a speech.paused it transcribes the audio so far and sends the dialog that text as an early transcript; an utterance that ends with no speech after its last pause takes that text as its final transcript, with no second request.
+    At a speech.paused it transcribes the audio so far and sends the dialog that text as an early transcript; an utterance that the VAD's speech.stopped ends with no speech.resumed after its last pause takes that text as its final transcript, with no second request.
     """
 
     hears_pauses: ClassVar[bool] = True
@@ -291,6 +286,7 @@ class OpenAITranscriptionRecognizer(UtteranceRecognizer):
     ) -> AsyncIterator[TimedChunk]:
         pcm = bytearray()
         early: asyncio.Task[TranscriptionResult | None] | None = None
+        stopped = False
         try:
             async for chunk in audio:
                 if control_type(chunk) == SPEECH_PAUSED and pcm:
@@ -299,6 +295,8 @@ class OpenAITranscriptionRecognizer(UtteranceRecognizer):
                 elif control_type(chunk) in (SPEECH_PAUSED, SPEECH_RESUMED):
                     await discard(early)
                     early = None
+                elif control_type(chunk) == SPEECH_STOPPED:
+                    stopped = True
                 else:
                     pcm.extend(audio_bytes(chunk))
             if not pcm:
@@ -306,7 +304,8 @@ class OpenAITranscriptionRecognizer(UtteranceRecognizer):
                 return
             else:
                 pass
-            result = await early if early is not None else None
+            # Note (wenyao): The VAD's speech.stopped comes after any speech.resumed it reported, but a commit or the end of input comes with the client's audio and may overtake the speech.resumed of speech before it.
+            result = await early if early is not None and stopped else None
             if result is None:
                 result = await self.transcribe(bytes(pcm))
             else:
