@@ -297,20 +297,32 @@ final class VoxtUITests: XCTestCase {
         return found ?? matches[0]
     }
 
+    private func dismissKeyboardTip() {
+        // The QuickPath tip covers the keyboard.
+        let label = NSPredicate(format: "label IN %@", argumentArray: [["Continue", "继续"]])
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let matches = [app!, springboard].map { $0.buttons.matching(label).firstMatch }
+        matches.first { $0.exists }?.tap()
+    }
+
     private func showVoxtKeyboard() {
         for attempt in 0...4 {
+            dismissKeyboardTip()
             if keyboardElement(en: "Speak", zh: "说话", timeout: 1).exists { return }
             guard attempt < 4 else { break }
             let globe = app.keyboards.buttons["Next keyboard"].firstMatch
             let next = globe.exists ? globe : keyboardElement(en: "Next keyboard", zh: "下一个键盘")
             XCTAssertTrue(next.exists, "the system globe should switch keyboards")
             next.tap()
+            // The extension can be slow to load on its first launch.
+            if keyboardElement(en: "Speak", zh: "说话", timeout: 8).exists { return }
         }
         XCTFail("could not switch to the Voxt keyboard")
     }
 
     private func showSystemKeyboard() {
         for attempt in 0...4 {
+            dismissKeyboardTip()
             let voxt = keyboardElement(en: "Speak", zh: "说话", timeout: 1).exists
             if !voxt && (app.keyboards.keys["space"].exists || app.keyboards.keys["a"].exists) { return }
             guard attempt < 4 else { break }
@@ -322,6 +334,7 @@ final class VoxtUITests: XCTestCase {
     }
 
     private func dictateIntoSource(_ source: XCUIElement) {
+        dismissKeyboardTip()
         let speak = keyboardElement(en: "Speak", zh: "说话")
         XCTAssertTrue(speak.exists, "the Voxt keyboard should be ready to record")
         speak.tap()
