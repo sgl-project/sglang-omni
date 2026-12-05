@@ -16,6 +16,8 @@ import github
 from github import Auth, Github
 from pr_ci_approval import (
     APPROVAL_CONTEXT,
+    APPROVAL_CREATOR,
+    APPROVAL_LABEL,
     PULL_REQUEST_EVENTS,
     SKIP_UNAPPROVED_STEP_NAME,
     user_can_approve,
@@ -232,6 +234,96 @@ def is_head_seen_before_comment(
     )
 
 
+def latest_issue_event_label_actor(
+    pull_request: github.PullRequest.PullRequest,
+    label_name: str,
+) -> str | None:
+    events = list(pull_request.get_issue_events())
+    for issue_event in reversed(events):
+        event_type = getattr(issue_event, "event", None)
+        if event_type not in {"labeled", "unlabeled"}:
+            continue
+        else:
+            pass
+        event_label = getattr(issue_event, "label", None)
+        if getattr(event_label, "name", None) != label_name:
+            continue
+        else:
+            pass
+        if event_type == "unlabeled":
+            return None
+        else:
+            actor = getattr(issue_event, "actor", None)
+            actor_login = getattr(actor, "login", None)
+            if isinstance(actor_login, str) and actor_login:
+                return actor_login
+            else:
+                return None
+    return None
+
+
+def has_authorized_approval_label_on_pr(
+    repository: github.Repository.Repository,
+    pull_request: github.PullRequest.PullRequest,
+) -> bool:
+    current_labels = {label.name for label in pull_request.get_labels()}
+    if APPROVAL_LABEL not in current_labels:
+        return False
+    else:
+        pass
+    latest_actor = latest_issue_event_label_actor(pull_request, APPROVAL_LABEL)
+    return latest_actor is not None and (
+        latest_actor.lower() == APPROVAL_CREATOR.lower()
+        or can_user_approve_commit(
+            repository, latest_actor, load_permissions(latest_actor)
+        )
+    )
+
+
+def is_same_repo_authorized_pull_request(
+    repository: github.Repository.Repository,
+    pull_request: github.PullRequest.PullRequest,
+) -> bool:
+    pull_head_repository = pull_request.head.repo
+    repository_full_name = getattr(repository, "full_name", None)
+    head_repo_full_name = (
+        getattr(pull_head_repository, "full_name", None)
+        if pull_head_repository is not None
+        else None
+    )
+    author_login = pull_request.user.login
+    return (
+        repository_full_name is not None
+        and head_repo_full_name == repository_full_name
+        and can_user_approve_commit(
+            repository, author_login, load_permissions(author_login)
+        )
+    )
+
+
+def ensure_approval_label(
+    repository: github.Repository.Repository,
+    pull_request: github.PullRequest.PullRequest,
+) -> None:
+    """Attach ci-approved as github-actions[bot], replacing any label applied by an unauthorized actor."""
+    current_labels = {label.name for label in pull_request.get_labels()}
+    if APPROVAL_LABEL in current_labels:
+        if has_authorized_approval_label_on_pr(repository, pull_request):
+            return
+        else:
+            # note (0xtoward): re-apply as github-actions[bot] so a prior triage labeler cannot poison per-PR approval checks.
+            try:
+                pull_request.remove_from_labels(APPROVAL_LABEL)
+            except github.GithubException as error:
+                if error.status != 404:
+                    raise
+                else:
+                    pass
+    else:
+        pass
+    pull_request.add_to_labels(APPROVAL_LABEL)
+
+
 def approve_pull_request_head(
     repository: github.Repository.Repository,
     pull_request: github.PullRequest.PullRequest,
@@ -334,7 +426,10 @@ def approve_pull_request_head(
         context=APPROVAL_CONTEXT,
         description=f"CI approved by {user_login}"[:140],
     )
-    print(f"Recorded {APPROVAL_CONTEXT} on {head_sha} by {user_login}.")
+    ensure_approval_label(repository, pull_request)
+    print(
+        f"Recorded {APPROVAL_CONTEXT} on {head_sha} and ensured {APPROVAL_LABEL} by {user_login}."
+    )
     return True, True
 
 
@@ -500,10 +595,16 @@ def rerun_matching_workflows(
 
         print(f"Processing {run.conclusion} workflow: {workflow_name} (ID: {run.id})")
         try:
+            requires_preflight_recheck = (
+                workflow_name in GATED_WORKFLOWS
+                and not is_same_repo_authorized_pull_request(gh_repo, pr)
+                and not has_authorized_approval_label_on_pr(gh_repo, pr)
+            )
             if (
                 full_rerun_workflows is not None
                 or only_approval_skipped
                 or run.conclusion == "skipped"
+                or requires_preflight_recheck
             ):
                 print("  Full rerun")
                 rerun_started = run.rerun()

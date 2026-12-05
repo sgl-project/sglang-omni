@@ -5,8 +5,9 @@ on:
     types: [closed, synchronize, unlabeled]
 
 concurrency:
-  group: cancel-pr-workflow-runs-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
+  # note (0xtoward): isolate ci-approved revocation so a follow-up label removal cannot cancel in-flight revocation cleanup.
+  group: cancel-pr-workflow-runs-${{ github.event.pull_request.number }}-${{ github.event.action == 'unlabeled' && github.event.label.name == 'ci-approved' && 'revoked' || 'default' }}
+  cancel-in-progress: ${{ !(github.event.action == 'unlabeled' && github.event.label.name == 'ci-approved') }}
 
 permissions:
   actions: write
@@ -30,8 +31,13 @@ jobs:
         id: opt_out
         env:
           LABELS_JSON: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+          REMOVED_LABEL: ${{ github.event.label.name }}
         run: |
-          workflows="$(python .github/scripts/resolve_ci_labels.py workflows-to-cancel --labels-json "${LABELS_JSON}")"
+          if [ "${REMOVED_LABEL}" = "ci-approved" ]; then
+            workflows='["Omni CI", "CPU CI", "XPU CI", "Mac Metal CI"]'
+          else
+            workflows="$(python .github/scripts/resolve_ci_labels.py workflows-to-cancel --labels-json "${LABELS_JSON}")"
+          fi
           echo "Workflows to cancel: ${workflows}"
           echo "workflows=${workflows}" >> "${GITHUB_OUTPUT}"
 

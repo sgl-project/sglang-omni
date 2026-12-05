@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Verify per-commit CI approval before running self-hosted PR jobs."""
+"""Verify PR and commit CI approval before running self-hosted PR jobs."""
 
 from __future__ import annotations
 
@@ -17,6 +17,10 @@ from pathlib import Path
 
 APPROVAL_CONTEXT = "ci/run-ci-approved"
 APPROVAL_CREATOR = "github-actions[bot]"
+APPROVAL_LABEL = "ci-approved"
+SECBOT_CONTEXT = "sec-bot/ci-agent"
+STRICT_APPROVAL_MODE = "commit"
+VALID_APPROVAL_MODES = frozenset({"pr", "commit"})
 APPROVER_REPO_PERMISSIONS = frozenset({"write", "maintain", "admin"})
 PULL_REQUEST_EVENTS = frozenset({"pull_request", "pull_request_target"})
 NON_PR_AUTO_APPROVE_EVENTS = frozenset({"workflow_dispatch"})
@@ -33,6 +37,29 @@ def is_full_commit_sha(value: object) -> bool:
     return isinstance(value, str) and SHA_PATTERN.fullmatch(value) is not None
 
 
+def parse_approval_mode(raw_mode: str | None) -> str:
+    """Return pr or commit, failing closed to commit on missing or unknown input."""
+    normalized = (raw_mode or "").strip().lower()
+    if normalized in VALID_APPROVAL_MODES:
+        return normalized
+    elif normalized:
+        print(
+            f"Unknown CI_APPROVAL_MODE {raw_mode!r}; falling back to {STRICT_APPROVAL_MODE}."
+        )
+        return STRICT_APPROVAL_MODE
+    else:
+        return STRICT_APPROVAL_MODE
+
+
+def parse_allowed_logins(raw_logins: str | None) -> frozenset[str]:
+    if not raw_logins:
+        return frozenset()
+    else:
+        return frozenset(
+            login.strip().lower() for login in raw_logins.split(",") if login.strip()
+        )
+
+
 def user_can_approve(
     collaborator_permission: str | None,
     permissions_entry: Mapping[str, object] | None,
@@ -45,19 +72,122 @@ def user_can_approve(
         return False
 
 
-def has_valid_approval_status(statuses: list[Mapping[str, object]]) -> bool:
+def has_valid_status(
+    statuses: list[Mapping[str, object]],
+    *,
+    context: str,
+    allowed_creators: frozenset[str],
+) -> bool:
+    if not allowed_creators:
+        return False
+    else:
+        pass
     for status in statuses:
         creator = status.get("creator")
+        status_context = status.get("context")
         if (
-            status.get("context") == APPROVAL_CONTEXT
-            and isinstance(creator, Mapping)
-            and creator.get("login") == APPROVAL_CREATOR
+            not isinstance(status_context, str)
+            or status_context.lower() != context.lower()
+            or not isinstance(creator, Mapping)
         ):
+            continue
+        else:
+            pass
+        creator_login = creator.get("login")
+        if isinstance(creator_login, str) and creator_login.lower() in allowed_creators:
             # note (0xtoward): GitHub returns commit statuses newest-first, so the latest trusted status controls approval.
             return status.get("state") == "success"
         else:
             pass
     return False
+
+
+def has_valid_approval_status(statuses: list[Mapping[str, object]]) -> bool:
+    return has_valid_status(
+        statuses,
+        context=APPROVAL_CONTEXT,
+        allowed_creators=frozenset({APPROVAL_CREATOR.lower()}),
+    )
+
+
+def has_valid_secbot_status(
+    statuses: list[Mapping[str, object]],
+    allowed_creators: frozenset[str],
+) -> bool:
+    return has_valid_status(
+        statuses,
+        context=SECBOT_CONTEXT,
+        allowed_creators=allowed_creators,
+    )
+
+
+def find_latest_label_actor(
+    events: list[Mapping[str, object]],
+    label_name: str,
+) -> str | None:
+    """Return the actor who most recently applied label_name, or None if removed or absent."""
+    for event in reversed(events):
+        event_type = event.get("event")
+        if event_type not in {"labeled", "unlabeled"}:
+            continue
+        else:
+            pass
+        label = event.get("label")
+        if not isinstance(label, Mapping) or label.get("name") != label_name:
+            continue
+        else:
+            pass
+        if event_type == "unlabeled":
+            return None
+        else:
+            pass
+        actor = event.get("actor")
+        if isinstance(actor, Mapping):
+            login = actor.get("login")
+            if isinstance(login, str) and login:
+                return login
+            else:
+                return None
+        else:
+            return None
+    return None
+
+
+def evaluate_approval(
+    *,
+    approval_mode: str,
+    human_pr_approved: bool,
+    human_commit_approved: bool,
+    bot_commit_approved: bool,
+) -> tuple[bool, str]:
+    if approval_mode == "pr":
+        if human_commit_approved:
+            return True, f"mode=pr: commit carries {APPROVAL_CONTEXT}"
+        elif human_pr_approved:
+            return True, f"mode=pr: PR carries authorized {APPROVAL_LABEL} label"
+        else:
+            return (
+                False,
+                f"mode=pr: PR lacks authorized {APPROVAL_LABEL} label and commit has no {APPROVAL_CONTEXT} status",
+            )
+    else:
+        if human_commit_approved:
+            return True, f"mode=commit: commit carries human {APPROVAL_CONTEXT}"
+        elif human_pr_approved and bot_commit_approved:
+            return (
+                True,
+                f"mode=commit: PR carries authorized {APPROVAL_LABEL} label and commit carries {SECBOT_CONTEXT}",
+            )
+        elif not human_pr_approved:
+            return (
+                False,
+                f"mode=commit: PR lacks authorized {APPROVAL_LABEL} label and commit has no {APPROVAL_CONTEXT} status",
+            )
+        else:
+            return (
+                False,
+                f"mode=commit: commit lacks {SECBOT_CONTEXT} or {APPROVAL_CONTEXT} status",
+            )
 
 
 def append_github_outputs(output_path: Path, values: Mapping[str, str]) -> None:
@@ -108,6 +238,36 @@ def github_api_json(
         return json.load(response)
 
 
+def fetch_paginated_list(
+    token: str,
+    repository: str,
+    path: str,
+) -> list[Mapping[str, object]]:
+    items: list[Mapping[str, object]] = []
+    page = 1
+    while True:
+        payload = github_api_json(
+            token,
+            repository,
+            path,
+            {"per_page": "100", "page": str(page)},
+        )
+        if not isinstance(payload, list) or not payload:
+            break
+        else:
+            pass
+        for entry in payload:
+            if isinstance(entry, Mapping):
+                items.append(entry)
+            else:
+                pass
+        if len(payload) < 100:
+            break
+        else:
+            page += 1
+    return items
+
+
 def fetch_collaborator_permission(
     token: str, repository: str, username: str
 ) -> str | None:
@@ -134,29 +294,50 @@ def fetch_collaborator_permission(
 def fetch_commit_statuses(
     token: str, repository: str, commit_sha: str
 ) -> list[Mapping[str, object]]:
-    statuses: list[Mapping[str, object]] = []
-    page = 1
-    while True:
-        payload = github_api_json(
-            token,
-            repository,
-            f"/commits/{commit_sha}/statuses",
-            {"per_page": "100", "page": str(page)},
-        )
-        if not isinstance(payload, list) or not payload:
-            break
+    return fetch_paginated_list(token, repository, f"/commits/{commit_sha}/statuses")
+
+
+def fetch_pull_request_state(
+    token: str, repository: str, pull_number: int
+) -> tuple[frozenset[str], str | None]:
+    """Return live PR label names and head SHA from a single pull request lookup."""
+    payload = github_api_json(token, repository, f"/pulls/{pull_number}")
+    if not isinstance(payload, Mapping):
+        raise RuntimeError(f"Expected JSON object for PR #{pull_number}.")
+    else:
+        pass
+    head = payload.get("head")
+    live_head_sha: str | None = None
+    if isinstance(head, Mapping):
+        raw_head_sha = head.get("sha")
+        if is_full_commit_sha(raw_head_sha):
+            assert isinstance(raw_head_sha, str)
+            live_head_sha = raw_head_sha
         else:
             pass
-        for entry in payload:
+    else:
+        pass
+    raw_labels = payload.get("labels")
+    if not isinstance(raw_labels, list):
+        return frozenset(), live_head_sha
+    else:
+        label_names: set[str] = set()
+        for entry in raw_labels:
             if isinstance(entry, Mapping):
-                statuses.append(entry)
+                name = entry.get("name")
+                if isinstance(name, str):
+                    label_names.add(name)
+                else:
+                    pass
             else:
                 pass
-        if len(payload) < 100:
-            break
-        else:
-            page += 1
-    return statuses
+        return frozenset(label_names), live_head_sha
+
+
+def fetch_issue_events(
+    token: str, repository: str, pull_number: int
+) -> list[Mapping[str, object]]:
+    return fetch_paginated_list(token, repository, f"/issues/{pull_number}/events")
 
 
 def load_event_payload() -> Mapping[str, object]:
@@ -239,6 +420,35 @@ def check_login_can_approve(token: str, repository: str, username: str) -> bool:
     return user_can_approve(collaborator_permission, permissions_entry)
 
 
+def has_authorized_approval_label(
+    token: str,
+    repository: str,
+    pull_number: int,
+    expected_head_sha: str,
+) -> bool:
+    """Confirm APPROVAL_LABEL is present live on the current head and applied by an authorized actor."""
+    # note (0xtoward): read live labels and head SHA rather than the event payload so reruns of superseded commits cannot borrow a newer label.
+    live_labels, live_head_sha = fetch_pull_request_state(
+        token, repository, pull_number
+    )
+    if (
+        live_head_sha is None
+        or live_head_sha.lower() != expected_head_sha.lower()
+        or APPROVAL_LABEL not in live_labels
+    ):
+        return False
+    else:
+        pass
+    events = fetch_issue_events(token, repository, pull_number)
+    actor_login = find_latest_label_actor(events, APPROVAL_LABEL)
+    if actor_login is None:
+        return False
+    elif actor_login.lower() == APPROVAL_CREATOR.lower():
+        return True
+    else:
+        return check_login_can_approve(token, repository, actor_login)
+
+
 def run_check_approval(output_path: Path) -> int:
     event_name = os.environ.get("GITHUB_EVENT_NAME", "")
     if not is_pull_request_event(event_name):
@@ -280,6 +490,9 @@ def run_check_approval(output_path: Path) -> int:
     else:
         pass
 
+    approval_mode = parse_approval_mode(os.environ.get("CI_APPROVAL_MODE"))
+    secbot_logins = parse_allowed_logins(os.environ.get("SECBOT_AGENT_LOGINS"))
+
     author_can_approve = check_login_can_approve(
         token, repository, metadata.author_login
     )
@@ -292,11 +505,24 @@ def run_check_approval(output_path: Path) -> int:
         reason = f"same-repo PR owned by {metadata.author_login}"
     else:
         statuses = fetch_commit_statuses(token, repository, metadata.head_sha)
-        is_approved = has_valid_approval_status(statuses)
-        if is_approved:
-            reason = f"commit {metadata.head_sha[:12]} carries {APPROVAL_CONTEXT}"
+        human_commit_approved = has_valid_approval_status(statuses)
+        bot_commit_approved = (
+            has_valid_secbot_status(statuses, secbot_logins)
+            if approval_mode == "commit"
+            else False
+        )
+        if not human_commit_approved and (approval_mode == "pr" or bool(secbot_logins)):
+            human_pr_approved = has_authorized_approval_label(
+                token, repository, metadata.pull_number, metadata.head_sha
+            )
         else:
-            reason = f"commit {metadata.head_sha[:12]} has no {APPROVAL_CONTEXT} status"
+            human_pr_approved = False
+        is_approved, reason = evaluate_approval(
+            approval_mode=approval_mode,
+            human_pr_approved=human_pr_approved,
+            human_commit_approved=human_commit_approved,
+            bot_commit_approved=bot_commit_approved,
+        )
 
     append_github_outputs(
         output_path,
@@ -318,7 +544,7 @@ def main() -> int:
 
     check_parser = subparsers.add_parser(
         "check-approval",
-        help="Check whether the PR head commit is approved for self-hosted CI.",
+        help="Check whether the PR or head commit is approved for self-hosted CI.",
     )
     check_parser.add_argument("--github-output", type=Path, required=True)
 
