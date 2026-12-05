@@ -3,7 +3,6 @@
 
 from sglang_omni.client.client import Client
 from sglang_omni.config.session_audio import AudioSessionPipelineConfig
-from sglang_omni.proto.streams import AUDIO_FORMATS
 from sglang_omni.serve.realtime.manager import (
     RealtimeDeployment,
     runtime_limits_for_pipeline,
@@ -21,9 +20,6 @@ def build_realtime_deployment(
         graph is not None
         and graph.reply_owner is not None
         and ports.output is not None
-        and ports.output.format in AUDIO_FORMATS
-        and any(ports.output.format in formats for formats in graph.publish.values())
-        and not graph.plugin_streams
         and not ports.plugin_output
     )
     return RealtimeDeployment(

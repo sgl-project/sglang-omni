@@ -215,7 +215,6 @@ class SessionBridge(InteractionAdapter):
         self.session_identity: SessionIdentity | None = None
         self.output_sink: OutputSink | None = None
         self.playback_control_sink: PlaybackControlSink | None = None
-        self.output_control_registered = False
         self.output_reader_task: asyncio.Task[None] | None = None
         self.params: dict[str, object] = {}
         self.append_lock = asyncio.Lock()
@@ -271,7 +270,6 @@ class SessionBridge(InteractionAdapter):
             self.client.set_output_control_sink(
                 self.session_identity, self.on_output_control
             )
-            self.output_control_registered = True
         else:
             pass
         self.output_reader_task = asyncio.create_task(self.read_session_outputs())
@@ -619,18 +617,11 @@ class SessionBridge(InteractionAdapter):
 
     async def close(self) -> None:
         self.is_closing = True
+        self.playback_control_sink = None
         try:
             if self.session_identity is not None:
-                try:
-                    if self.output_control_registered:
-                        self.client.set_output_control_sink(self.session_identity, None)
-                        self.output_control_registered = False
-                    else:
-                        pass
-                finally:
-                    await self.client.close_session(self.session_identity)
+                await self.client.close_session(self.session_identity)
             else:
                 pass
         finally:
-            self.playback_control_sink = None
             await cancel_local_tasks([self.output_reader_task], self.cleanup_timeout_s)

@@ -219,7 +219,7 @@ class SessionRuntime:
             self.mark_activity()
 
     def enqueue_playback_control(self, event: PlaybackControl) -> None:
-        if self.state != "OPEN":
+        if self.state != "OPEN" or self.close_task is not None:
             return
         else:
             pass

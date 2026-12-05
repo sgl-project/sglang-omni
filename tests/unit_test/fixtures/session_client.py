@@ -89,7 +89,9 @@ class FakeSessionClient:
 
     def set_output_control_sink(self, session_identity, sink) -> None:
         assert session_identity == self.identity
-        if sink is not None and self.output_control_sink is not None:
+        if self.closed.is_set():
+            raise ValueError("stale session reference")
+        elif sink is not None and self.output_control_sink is not None:
             raise ValueError("an output control sink is already registered")
         else:
             self.output_control_sink = sink
@@ -120,6 +122,8 @@ class FakeSessionClient:
                 yield output
 
     async def close_session(self, session_identity: SessionIdentity) -> None:
+        assert session_identity == self.identity
+        self.output_control_sink = None
         self.closed.set()
         self.outputs.put_nowait(None)
 
