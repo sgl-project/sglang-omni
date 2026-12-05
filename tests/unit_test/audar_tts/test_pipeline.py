@@ -1124,6 +1124,7 @@ def test_llama_cpp_stage_matches_official_generation_loop(
             )
             self.generate_kwargs: LlamaGenerateArgs | None = None
             self.seed: int | None = None
+            self.seed_calls: list[int] = []
             self.reset_calls = 0
             FakeLlama.instance = self
 
@@ -1158,6 +1159,7 @@ def test_llama_cpp_stage_matches_official_generation_loop(
 
         def set_seed(self, seed: int) -> None:
             self.seed = seed
+            self.seed_calls.append(seed)
 
         def reset(self) -> None:
             self.reset_calls += 1
@@ -1165,7 +1167,11 @@ def test_llama_cpp_stage_matches_official_generation_loop(
     monkeypatch.setattr(
         stages,
         "llama_cpp",
-        types.SimpleNamespace(LLAMA_SPLIT_MODE_NONE=0, Llama=FakeLlama),
+        types.SimpleNamespace(
+            LLAMA_DEFAULT_SEED=0xFFFFFFFF,
+            LLAMA_SPLIT_MODE_NONE=0,
+            Llama=FakeLlama,
+        ),
     )
     monkeypatch.setattr(stages, "resolve_gguf", lambda *args: "/model.gguf")
     monkeypatch.setattr(
@@ -1205,6 +1211,22 @@ def test_llama_cpp_stage_matches_official_generation_loop(
         repeat_penalty=1.1,
     )
     assert scheduler.max_concurrency == 1
+
+    unseeded_payload = make_payload(
+        state=AudarTTSState(
+            prompt="prompt",
+            generation_kwargs={
+                "max_new_tokens": 16,
+                "temperature": 1.0,
+                "top_k": 40,
+                "top_p": 0.9,
+                "repetition_penalty": 1.1,
+            },
+        )
+    )
+    scheduler.fn(unseeded_payload)
+
+    assert FakeLlama.instance.seed_calls == [23, 0xFFFFFFFF]
 
 
 def test_vocoder_emits_24khz_audio_payload(
