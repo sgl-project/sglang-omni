@@ -328,8 +328,8 @@ def test_base_lookahead_eligible_gates_output_history_sampling():
     assert runner.lookahead_eligible(batch(req(presence_penalty=0.5))) is False
     assert runner.lookahead_eligible(batch(req(min_new_tokens=4))) is False
     assert runner.lookahead_eligible(batch(history_dependent)) is False
-    # A beam leader's next tokens are selected after its own sample, so it runs sync.
-    assert runner.lookahead_eligible(batch(req(beam_group="group"))) is False
+    # A beam leader's own sample is discarded and its group commits after the step resolves.
+    assert runner.lookahead_eligible(batch(req(beam_group="group"))) is True
     # A single tainted row taints the whole batch.
     assert runner.lookahead_eligible(batch(req(), req(frequency_penalty=0.1))) is False
     assert runner.lookahead_eligible(batch(history_free, history_dependent)) is False
@@ -598,6 +598,7 @@ class StaleDecodeBatch:
         self.reqs = list(reqs)
         self.out_cache_loc = out_cache_loc
         self.forward_mode = ForwardMode.DECODE
+        self.beam_tail = None
         self.decoding_reqs = None
 
     def filter_batch(self, keep_indices=None):
@@ -1013,6 +1014,7 @@ class DFBatch:
 
     def __init__(self, reqs):
         self.reqs = list(reqs)
+        self.beam_tail = None
         self.forward_mode = types.SimpleNamespace(
             is_decode=lambda: True, is_extend=lambda: False
         )
@@ -1211,6 +1213,7 @@ def test_drain_resolve_failure_calls_handle_batch_failure():
 
 class MixedBatch:
     def __init__(self, lens, done, lp_start_lens=None, logprob=None):
+        self.beam_tail = None
         self.forward_mode = types.SimpleNamespace(
             is_decode=lambda: False, is_extend=lambda: True
         )
