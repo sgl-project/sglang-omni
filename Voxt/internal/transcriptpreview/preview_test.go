@@ -81,7 +81,9 @@ func TestPageSanitizesTranscriptInBrowser(t *testing.T) {
   const copy = new ClipboardEvent("copy", {bubbles: true, cancelable: true, clipboardData: clipboard});
   safeBold.dispatchEvent(copy);
   const checks = {
-    paddingInsideViewport: getComputedStyle(root).paddingRight === "10px" &&
+    // The right padding is the scroll bar's (wall 176), not the text's.
+    paddingInsideViewport: window.innerWidth - document.documentElement.clientWidth === 10 &&
+      getComputedStyle(root).paddingRight === "0px" &&
       root.getBoundingClientRect().right === document.documentElement.clientWidth,
     transcriptVisible: getComputedStyle(root).display !== "none" &&
       root.getBoundingClientRect().height > 0 &&

@@ -108,7 +108,6 @@
   "Other microphones": "其他麦克风",
   "Otherwise, Voxt goes online only to check for updates, download models and read its announcements. Reading them sends nothing about you.": "除此之外，Voxt 只在检查更新、下载模型和读取公告时联网，读取公告不会发送你的任何信息。",
   "Otherwise, Voxt goes online only to download models and read its announcements. Reading them sends nothing about you.": "除此之外，Voxt 只在下载模型和读取公告时联网，读取公告不会发送你的任何信息。",
-  "Overlay style": "浮窗样式",
   "Also follows the system setting.": "也会跟随系统的这项设置。",
   "Play %s": "试听“%s”",
   "Sound": "音效",

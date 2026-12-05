@@ -233,7 +233,7 @@ func checkSettingsAppearanceFixtures(t *testing.T, locale string, fixtures map[s
 	if variant.Opening {
 		t.Errorf("%s: the opening's switch shows on while Reduce motion is on", locale)
 	}
-	overlay := requireSettingsDialogFixture(t, locale, fixtures, "settings-overlay-top-live-lines").Overlay
+	overlay := requireSettingsDialogFixture(t, locale, fixtures, "settings-appearance-overlay-top-live-lines").Overlay
 	if overlay.Position != 1 || overlay.LiveLayout != 1 {
 		t.Errorf("%s: overlay variant has position=%d and live layout=%d", locale, overlay.Position, overlay.LiveLayout)
 	}
