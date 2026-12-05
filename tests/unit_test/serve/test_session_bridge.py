@@ -206,8 +206,10 @@ async def test_opted_in_playback_control_sink_admits_synchronously_through_runti
         assert bridge.playback_control_sink == runtime.enqueue_playback_control
         assert client.output_control_sink == bridge.on_output_control
 
-        client.notify_output_control(YIELD_OUTPUT, turn=99)
-        client.notify_output_control(RESUME_OUTPUT, turn=99)
+        client.notify_output_control(YIELD_OUTPUT, turn=9)
+        assert not runtime.output_buffer.priority_envelopes
+        assert not runtime.output_buffer.responses
+
         client.control(TURN_STARTED, turn=9)
         client.emit(AUDIO, PCM_F32, np.array([0.25], dtype="<f4").tobytes(), turn=9)
         await settle()
