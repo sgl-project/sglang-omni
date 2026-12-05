@@ -242,7 +242,7 @@ func (a *app) pillFrame(width, height int) mygo.Rectangle {
 // the card: then the card's other side, and when a tall card leaves no
 // room on either, the roomier side adjacent to the card without the
 // clamp. The work area's far edge may be crossed; the card is never
-// covered. A shown pill stays on its side of the card.
+// covered.
 func (a *app) pillFrameY(frame mygo.Rectangle, y int) int {
 	area := a.pill.area
 	clamp := func(v int) int {
@@ -252,17 +252,6 @@ func (a *app) pillFrameY(frame mygo.Rectangle, y int) int {
 		return cy
 	}
 	card, _, _ := a.pillCard()
-	// A pill already beside the card keeps its side as its live text grows
-	// (wall 180): it jumped across the card once a new line no longer fit.
-	// It keeps the side while the side has room for the pill's row.
-	if p, room := a.pill.frame, layout.PillH+layout.Pad; a.pill.shown {
-		if p.Y+p.Height <= card.Y && card.Y-area.Y >= room {
-			return card.Y - frame.Height
-		}
-		if p.Y >= card.Y+card.Height && area.Y+area.Height-(card.Y+card.Height) >= room {
-			return card.Y + card.Height
-		}
-	}
 	other := card.Y + card.Height
 	if a.prefs.Overlay.Position == "top" {
 		other = card.Y - frame.Height
