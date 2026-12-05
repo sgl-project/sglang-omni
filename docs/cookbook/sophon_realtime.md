@@ -64,9 +64,10 @@ Sound tags in the reply are kept for the talker, while markdown, bracketed aside
 `examples/sophon_realtime/realtime_4b_flash.yaml` serves the model as a voice assistant on the realtime API. The speech server above is the profile's `sophon` service, started when its port does not answer; the Session graph around it runs on the CPU:
 
 ```bash
-export SOPHON_REALTIME_MODEL=adventists-ai/Sophon-Realtime-4B-Flash
 sgl-omni serve --config examples/sophon_realtime/realtime_4b_flash.yaml --enable-realtime --port 8001
 ```
+
+The service command takes the checkpoint by its repository id; for a local copy, put its root after `--model-path` in the profile.
 
 - `policy` listens with a 20 ms energy VAD. At each pause it asks the model's own turn question at 0.2, 0.35, 0.5, 0.8, 1.3 and 2.0 s, with thresholds falling from 0.95 to 0.25, and replies after 2 s of silence at the latest. The answer is drafted 50 ms into each pause and played once the turn is judged finished; speech that resumes drops the draft.
 - Each reply hears the whole conversation: the system prompt, earlier user speech, and earlier replies as audio when they were heard whole or as the text heard when they were cut.
