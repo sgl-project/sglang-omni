@@ -119,11 +119,16 @@ class BeamLogitRules(Protocol):
         """Follow the survivors: beam i continues beam parent_indices[i] with next_token_ids[i]."""
 
 
+DiversityMode = Literal["parent", "rank"]
+
+
 @dataclass(frozen=True, kw_only=True)
 class BeamSearchSettings:
     beam_width: int
     diversity_rate: float
     logit_rules: BeamLogitRules | None
+    # "parent": TensorRT-LLM's beam kernel, rate * the parent beam's index. "rank": rate * (rank within parent % beam_width), the rule #4331 gave.
+    diversity_mode: DiversityMode = "parent"
 
 
 @dataclass(frozen=True, kw_only=True)
