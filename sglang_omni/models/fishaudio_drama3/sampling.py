@@ -56,7 +56,9 @@ def sample_top_k_top_p(
     scaled_logits = logits.float() / temperature.float().clamp(
         min=MINIMUM_TEMPERATURE
     ).unsqueeze(-1)
-    sorted_logits, sorted_token_ids = torch.sort(scaled_logits, dim=-1, descending=True)
+    sorted_logits, sorted_token_ids = torch.sort(
+        scaled_logits, dim=-1, descending=True, stable=True
+    )
     cumulative_probabilities = torch.cumsum(
         torch.softmax(sorted_logits, dim=-1), dim=-1
     )

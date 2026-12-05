@@ -26,16 +26,6 @@ __all__ = [
     "sample_semantic_candidates",
     "triton_sampling_unsupported_reason",
     "untested_gpu_reason",
-    "ordered_keys",
-    "key_scores",
-    "key_indices",
-    "exponential_noise",
-    "candidate_selection",
-    "selected_candidates",
-    "search_threshold",
-    "race_selected",
-    "race_above_threshold",
-    "draw_candidate",
 ]
 
 SELECTED_CANDIDATES = 32
@@ -74,6 +64,19 @@ if HAS_TRITON:
         search_threshold,
         selected_candidates,
     )
+
+    __all__ += [
+        "ordered_keys",
+        "key_scores",
+        "key_indices",
+        "exponential_noise",
+        "candidate_selection",
+        "selected_candidates",
+        "search_threshold",
+        "race_selected",
+        "race_above_threshold",
+        "draw_candidate",
+    ]
 
     @triton.jit
     def codebook_head_kernel(
@@ -334,7 +337,6 @@ def untested_gpu_reason(device: torch.device) -> str | None:
 def triton_sampling_unsupported_reason(
     device: torch.device, codebook_size: int, candidate_count: int
 ) -> str | None:
-    main_width = main_block_width(candidate_count)
     if not HAS_TRITON:
         return "Triton is not installed"
     elif device.type != "cuda" or not current_platform.is_cuda():
@@ -347,8 +349,8 @@ def triton_sampling_unsupported_reason(
             f"[{SELECTED_CANDIDATES}, {MAX_BLOCK_WIDTH}]"
         )
     elif (
-        main_width < SELECTED_CANDIDATES
-        or main_width > MAX_BLOCK_WIDTH
+        candidate_count < SELECTED_CANDIDATES
+        or (main_width := main_block_width(candidate_count)) > MAX_BLOCK_WIDTH
         or candidate_count - main_width > TAIL_BLOCK_WIDTH
     ):
         return (
