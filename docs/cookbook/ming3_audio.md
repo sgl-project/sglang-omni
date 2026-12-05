@@ -22,6 +22,23 @@ CUDA_VISIBLE_DEVICES=0,1 sgl-omni serve \
   --thinker.tp_size 2
 ```
 
+### Ascend NPU
+
+Start the server with the NPU pipeline configuration, selecting the checkpoint with `--model-path`. The config sets `stages.thinker.tp_size: 8` for the flash checkpoint, so eight devices must be visible; the audio encoder and the speech decoder stay on the first device.
+
+```bash
+ASCEND_RT_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 sgl-omni serve \
+  --model-path inclusionAI/Ming-3.0-audio-flash \
+  --config examples/configs/ming3_audio_npu.yaml \
+  --port 8000
+```
+
+- The thinker uses SGLang's `ascend` attention backend and PyTorch sampling. Decode graphs stay enabled; prefill graph capture is disabled because a multi-request prefill replay reuses one request's batch metadata on Ascend. `torch.compile` stays off.
+- Speculative decoding stays off: it is off by default for this checkpoint, and the MTP (NEXTN) and DFlash drafts are only validated on CUDA.
+- On Ascend, the flow-matching head of the speech decoder falls back to PyTorch scaled-dot-product attention because the legacy `flash_attn` package is unavailable; other platforms keep the checkpoint backend.
+- `routed_scaling_factor` is folded into the top-k weights by the Ascend top-k op (`apply_routed_scaling_factor_on_output`); the Ascend fused MoE runner does not apply the factor and the model layer applies it only on A2A paths, so a non-A2A NPU path would drop it. The Ascend KDA backend needs a contiguous gate input, so use an SGLang build that includes [sgl-project/sglang#54559](https://github.com/sgl-project/sglang/pull/54559).
+- Validated on Ascend 910.
+
 ## MTP decoding
 
 Multi-token prediction (MTP) accelerates transcription and audio-chat text generation with the prediction layer included in the checkpoint. The thinker decodes with MTP by default. To serve without it:
