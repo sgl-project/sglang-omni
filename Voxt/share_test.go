@@ -15,6 +15,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/activity"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/pages/home"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
@@ -206,9 +207,9 @@ func TestShareStudioDrawsUndoesAndWears(t *testing.T) {
 	if len(st.strokes) != 1 {
 		t.Errorf("undo left %d strokes, want the one before erasing", len(st.strokes))
 	}
-	a.studioLoad("outfit:" + outfitChristmas)
+	a.studioLoad("outfit:" + home.OutfitChristmas)
 	a.studioWear()
-	if a.share.outfit != outfitChristmas || a.share.hat != "" || a.share.studio != nil {
+	if a.share.outfit != home.OutfitChristmas || a.share.hat != "" || a.share.studio != nil {
 		t.Errorf("a wardrobe outfit put on as itself: %q %q", a.share.outfit, a.share.hat)
 	}
 	a.openStudio()

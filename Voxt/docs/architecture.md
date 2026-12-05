@@ -119,6 +119,9 @@ github.com/sgl-project/sglang-omni/Voxt
 │   ├── appbundle/        the version of the app bundle on disk (Info.plist), to tell an update      (leaf)
 │   │                     installed while the app runs (updates.go, helper.Config.Stale)
 │   ├── updates/          the update backend of a build: its signed feed, GitHub, or none             (leaf)
+│   ├── pages/            the pages' logic without their views (docs/root-package-migration.md); a page
+│   │                     reaches another only through package main
+│   │   └── home/         the Home page's: the outfit the mascot wears on a day                        (leaf)
 │   ├── overlay/
 │   │   ├── layout/       the overlay's geometry as numbers: the pill's, the live text's, a notice's and
 │   │   │                 the answer card's sizes (Voxt's), the shadow's margin, the frame anchored to an

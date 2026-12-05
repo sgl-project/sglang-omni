@@ -1,7 +1,7 @@
 package main
 
 // Home's mascot: the brand microphone and the logo's two stars, by the
-// page's title, in the day's outfit (mascotOutfitOn). A click plays the next of three
+// page's title, in the day's outfit (home.OutfitOn). A click plays the next of three
 // short moves: a sway with a blink, a double blink, and the stars
 // twinkling with a blink. When it puts on an outfit, it sways or blinks
 // twice, at random.
@@ -14,6 +14,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/icons"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/pages/home"
 )
 
 const (
@@ -72,11 +73,11 @@ func mascotPoseAt(move int, p float32) mascotPose {
 // mascotPieces is what an outfit puts on the microphone.
 func mascotPieces(outfit string) []icons.MascotPiece {
 	switch outfit {
-	case outfitChristmas:
+	case home.OutfitChristmas:
 		return icons.MascotChristmas
-	case outfitNewYear:
+	case home.OutfitNewYear:
 		return icons.MascotNewYear
-	case outfitSpring:
+	case home.OutfitSpring:
 		return icons.MascotSpring
 	}
 	return nil

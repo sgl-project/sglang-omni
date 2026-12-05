@@ -8,6 +8,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/activity"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/pages/home"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/uitext"
 )
@@ -39,7 +40,7 @@ type homeViewState struct {
 	Insights *insightsViewState `json:"insights,omitempty"`
 	// InsightsClosed folds Looking back to its title row.
 	InsightsClosed bool `json:"insights_closed,omitempty"`
-	// Outfit is what the mascot wears today (mascotOutfitOn), "" none.
+	// Outfit is what the mascot wears today (home.OutfitOn), "" none.
 	Outfit string `json:"outfit,omitempty"`
 }
 
@@ -66,7 +67,7 @@ func buildHomeViewState(translator *i18n.Translator, input homeViewStateInput) h
 	state := homeViewState{
 		KeepHistory: input.KeepHistory, Error: input.Error,
 		Slogan: buildHomeSloganViewState(translator, input.Features, lastModelName), Missing: missing, Ready: ready,
-		Outfit: mascotOutfitOn(input.Now), InsightsClosed: input.InsightsClosed,
+		Outfit: home.OutfitOn(input.Now), InsightsClosed: input.InsightsClosed,
 	}
 	if input.ActivityRead {
 		activity := buildHomeActivityViewState(translator, input.Activity, input.ActivityPage, input.Now, input.Usage)
