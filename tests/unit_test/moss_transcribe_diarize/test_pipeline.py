@@ -29,6 +29,7 @@ from sglang_omni.models.moss_transcribe_diarize.stages import (
     create_sglang_moss_transcribe_diarize_executor,
     missing_additional_chat_templates_compat,
 )
+from sglang_omni.platforms.rocm import ROCMOmniPlatform
 from sglang_omni.preprocessing.audio import decode_audio_bytes
 from sglang_omni.scheduling import bootstrap, engine_factory, sglang_backend
 from sglang_omni.scheduling.generation_batch_policy import (
@@ -43,6 +44,15 @@ from sglang_omni.speculative.dflash_draft import (
     ReducedVocabularyDFlashWorker,
 )
 from sglang_omni.utils.imports import import_string
+from tests.unit_test.fixtures.accelerator import fake_gcn_arch_name
+
+
+@pytest.fixture(autouse=True)
+def isolate_rocm_platform_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(engine_builder.current_platform, "is_rocm", lambda: False)
+    monkeypatch.setattr(
+        engine_factory.current_platform, "get_attention_defaults", lambda gpu_id: {}
+    )
 
 
 def make_moss_engine_builder(
@@ -111,6 +121,41 @@ def test_moss_transcribe_diarize_prefill_backend_policy(
         == defaults["chunked_prefill_size"]
         == 4096
     )
+
+
+def test_moss_transcribe_diarize_applies_platform_attention_defaults_on_consumer_rdna(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """MOSS-Transcribe-Diarize delegates consumer RDNA attention defaults to the shared platform hook while preserving explicit overrides and CPU stages."""
+    monkeypatch.setattr(engine_factory, "current_platform", ROCMOmniPlatform())
+    queried_gpu_ids = fake_gcn_arch_name(monkeypatch, "gfx1100")
+    builder = make_moss_engine_builder()
+    builder.gpu_id = 1
+
+    overrides = build_generation_batch_overrides(
+        **builder.generation_defaults(dtype="bfloat16")
+    )
+    explicit_overrides = build_generation_batch_overrides(
+        **builder.generation_defaults(dtype="bfloat16"),
+        server_args_overrides={
+            "attention_backend": "aiter",
+            "enable_lean_attention": True,
+        },
+    )
+
+    assert overrides["attention_backend"] == "triton"
+    assert overrides["enable_lean_attention"] is False
+    assert explicit_overrides["attention_backend"] == "aiter"
+    assert explicit_overrides["enable_lean_attention"] is True
+    assert queried_gpu_ids == [1, 1]
+
+    builder.device = "cpu"
+    cpu_overrides = build_generation_batch_overrides(
+        **builder.generation_defaults(dtype="bfloat16")
+    )
+    assert cpu_overrides.get("attention_backend") is None
+    assert cpu_overrides.get("enable_lean_attention") is None
+    assert queried_gpu_ids == [1, 1]
 
 
 def test_moss_transcribe_diarize_compile_cap_survives_batch_overrides() -> None:
