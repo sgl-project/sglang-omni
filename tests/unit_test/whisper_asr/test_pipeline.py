@@ -41,9 +41,11 @@ from sglang_omni.models.whisper_asr.sglang_model import WhisperForConditionalGen
 from sglang_omni.models.whisper_asr.text_streaming import (
     ExactWhisperStreamOutputBuilder,
 )
+from sglang_omni.platforms.cpu import CPUOmniPlatform
 from sglang_omni.platforms.cuda import CUDAOmniPlatform
 from sglang_omni.platforms.interface import OmniPlatform
 from sglang_omni.platforms.npu import NPUOmniPlatform
+from sglang_omni.platforms.rocm import ROCMOmniPlatform
 from sglang_omni.platforms.xpu import XPUOmniPlatform
 from sglang_omni.scheduling.generation_batch_policy import (
     CudaGraphBackend,
@@ -191,13 +193,19 @@ def test_whisper_disables_chunked_prefill_for_atomic_encoder_prefix() -> None:
 
 @pytest.mark.parametrize(
     ("platform_type", "expected_backend"),
-    [(XPUOmniPlatform, "torch_native"), (CUDAOmniPlatform, None)],
+    [
+        (XPUOmniPlatform, "torch_native"),
+        (ROCMOmniPlatform, "torch_native"),
+        (CUDAOmniPlatform, None),
+        (CPUOmniPlatform, None),
+    ],
 )
 def test_whisper_encoder_decoder_attention_backend_defaults(
     monkeypatch: pytest.MonkeyPatch,
     platform_type: type[OmniPlatform],
     expected_backend: str | None,
 ) -> None:
+    """ROCm and XPU default Whisper to torch_native; CUDA and CPU leave it unset."""
     monkeypatch.setattr(whisper_asr_builder, "current_platform", platform_type())
     defaults = whisper_asr_builder.WhisperASREngineBuilder(
         encoder_attention_backend="auto",
@@ -210,6 +218,50 @@ def test_whisper_encoder_decoder_attention_backend_defaults(
         assert "attention_backend" not in defaults
     else:
         assert defaults["attention_backend"] == expected_backend
+
+
+def test_whisper_rocm_explicit_attention_backend_overrides_default(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Explicit attention_backend overrides must take precedence over ROCm's torch_native default."""
+    monkeypatch.setattr(whisper_asr_builder, "current_platform", ROCMOmniPlatform())
+    builder = whisper_asr_builder.WhisperASREngineBuilder(
+        encoder_attention_backend="auto",
+        max_running_requests=4,
+        max_new_tokens=32,
+        mem_fraction_static=0.2,
+    )
+
+    default_overrides = build_generation_batch_overrides(
+        **builder.generation_defaults(dtype="float16")
+    )
+    explicit_overrides = build_generation_batch_overrides(
+        **builder.generation_defaults(dtype="float16"),
+        server_args_overrides={"attention_backend": "aiter"},
+    )
+
+    assert default_overrides["attention_backend"] == "torch_native"
+    assert explicit_overrides["attention_backend"] == "aiter"
+
+
+def test_whisper_cpu_stage_keeps_attention_default_unset_on_rocm_host(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A Whisper stage placed on cpu on a ROCm host must not receive ROCm's attention default."""
+    monkeypatch.setattr(whisper_asr_builder, "current_platform", ROCMOmniPlatform())
+    builder = whisper_asr_builder.WhisperASREngineBuilder(
+        encoder_attention_backend="auto",
+        max_running_requests=4,
+        max_new_tokens=32,
+        mem_fraction_static=0.2,
+    )
+    builder.device = "cpu"
+
+    defaults = builder.generation_defaults(dtype="float16")
+    overrides = build_generation_batch_overrides(**defaults)
+
+    assert "attention_backend" not in defaults
+    assert overrides.get("attention_backend") is None
 
 
 @pytest.mark.parametrize(
