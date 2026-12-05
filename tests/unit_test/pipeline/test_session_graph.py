@@ -2357,6 +2357,7 @@ async def test_turn_detection_cannot_change_after_tentative_barge_in_admission()
 async def test_reply_retirement_releases_only_the_matching_hold(terminal: str) -> None:
     runner = NodeOutputsRunner([])
     graph, dialog = output_control_runtime(runner)
+    graph.reply_admission_queue = asyncio.Queue()
     client = Client(runner)
     notifications: list[TimedChunk] = []
 
@@ -2403,6 +2404,11 @@ async def test_reply_retirement_releases_only_the_matching_hold(terminal: str) -
     else:
         pass
     assert [control_type(event) for event in notifications] == expected_notifications
+    assert [
+        control_type(graph.reply_admission_queue.get_nowait())
+        for _ in range(len(expected_notifications))
+    ] == expected_notifications
+    assert graph.reply_admission_queue.empty()
 
 
 @pytest.mark.asyncio

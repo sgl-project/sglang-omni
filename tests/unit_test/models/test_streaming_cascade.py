@@ -2056,6 +2056,7 @@ async def test_openai_speech_fence_waits_for_canonical_interrupt(
         assert not tts.reply_admission_blocked(2)
         assert spoken == []
 
+        tentative_tts_events.first_release.set()
         await feed.put(control_chunk(TURN_DONE, turn=1))
         await feed.put(text_chunk("Next. ", 2))
         await feed.put(control_chunk(TURN_DONE, turn=2))

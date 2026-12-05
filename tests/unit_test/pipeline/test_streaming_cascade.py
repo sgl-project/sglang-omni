@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 import asyncio
-import multiprocessing
+import threading
+import time
 import wave
 from contextlib import asynccontextmanager
 from dataclasses import replace
-from typing import Any
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -82,11 +83,13 @@ def make_blocked_tts_scheduler(
     settings: dict[str, object],
     timeout_s: float,
     max_open_sessions: int,
-    append_started: Any,
-    append_release: Any,
+    append_started_path: str,
+    append_release_path: str,
 ) -> SessionScheduler:
     scheduler = create_scheduler(name, settings, timeout_s, max_open_sessions)
     append = scheduler.session_hooks.append
+    append_started_marker_path = Path(append_started_path)
+    append_release_marker_path = Path(append_release_path)
 
     def hold_first_reply_append(
         chunk: TimedChunk, payload: StagePayload, context: SessionContext
@@ -95,10 +98,15 @@ def make_blocked_tts_scheduler(
         if (
             chunk.turn == 1
             and chunk.format == TEXT_DELTA
-            and not append_started.is_set()
+            and not append_started_marker_path.exists()
         ):
-            append_started.set()
-            if not append_release.wait(60):
+            append_started_marker_path.touch()
+            deadline = time.monotonic() + 60
+            while (
+                not append_release_marker_path.exists() and time.monotonic() < deadline
+            ):
+                time.sleep(0.01)
+            if not append_release_marker_path.exists():
                 raise TimeoutError("test TTS append was not released")
             else:
                 pass
@@ -231,7 +239,8 @@ async def conversation(
     *,
     tentative_barge_in: bool = False,
     operation_timeout_s: float = 10,
-    release_events: tuple[Any, ...] = (),
+    release_events: tuple[threading.Event, ...] = (),
+    release_paths: tuple[Path, ...] = (),
 ):
     runner = MultiProcessPipelineRunner(config)
     await runner.start()
@@ -248,6 +257,8 @@ async def conversation(
     finally:
         for event in release_events:
             event.set()
+        for release_path in release_paths:
+            release_path.touch()
         if session is not None:
             await session.close()
         else:
@@ -268,10 +279,11 @@ async def test_tentative_ingress_holds_then_resumes_or_cancels_in_dialog(
     backends,
     confirmed: bool,
     tentative_tts_events,
+    tmp_path: Path,
 ) -> None:
     config, _, received_words, messages = backends
-    context = multiprocessing.get_context("spawn")
-    append_started, append_release = context.Event(), context.Event()
+    append_started_path = tmp_path / "append-started"
+    append_release_path = tmp_path / "append-release"
     if not confirmed:
         config = config.model_copy(
             update={
@@ -282,8 +294,8 @@ async def test_tentative_ingress_holds_then_resumes_or_cancels_in_dialog(
                                 "factory_path": f"{__name__}.make_blocked_tts_scheduler",
                                 "factory": stage.factory.model_copy(
                                     update={
-                                        "append_started": append_started,
-                                        "append_release": append_release,
+                                        "append_started_path": str(append_started_path),
+                                        "append_release_path": str(append_release_path),
                                     }
                                 ),
                             }
@@ -320,7 +332,8 @@ async def test_tentative_ingress_holds_then_resumes_or_cancels_in_dialog(
         config,
         tentative_barge_in=True,
         operation_timeout_s=60,
-        release_events=(released, append_release),
+        release_events=(released,),
+        release_paths=(append_release_path,),
     ) as session:
         coordinator = session.coordinator
         graph = coordinator.graphs[session.identity.id]
@@ -386,8 +399,13 @@ async def test_tentative_ingress_holds_then_resumes_or_cancels_in_dialog(
         assert await asyncio.to_thread(started.wait, 10)
 
         if not confirmed:
-            assert await asyncio.to_thread(append_started.wait, 10)
-            assert not append_release.is_set()
+
+            async def wait_for_append_started() -> None:
+                while not append_started_path.exists():
+                    await asyncio.sleep(0.01)
+
+            await asyncio.wait_for(wait_for_append_started(), 10)
+            assert not append_release_path.exists()
         else:
             pass
         await session.audio(payload=b"\x01" * 640)
@@ -438,7 +456,8 @@ async def test_tentative_ingress_holds_then_resumes_or_cancels_in_dialog(
             assert graph.held_turn is None
             await asyncio.wait_for(admission_acknowledgements.get(), 10)
             assert await asyncio.to_thread(second_started.wait, 10)
-            append_release.set()
+            assert not append_release_path.exists()
+            append_release_path.touch()
             await wait_for_output(TURN_DONE, 1)
             assert len(messages) == 1
             assert received_words == ["First.", "Second."]
