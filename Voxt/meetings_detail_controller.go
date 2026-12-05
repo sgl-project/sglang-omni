@@ -165,6 +165,7 @@ func (a *app) rebuildMeetingDetail() {
 			Position: detail.playback.pos, Playing: detail.playback.playing, Highlight: detail.playback.highlight,
 		},
 	})
+	a.applySummaryTyping(a.mv.detailView, detail.meeting)
 	a.mv.locale = i18n.Locale()
 }
 
