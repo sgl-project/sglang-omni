@@ -19,7 +19,7 @@ func TestPreviewDraggedWhileItGrows(t *testing.T) {
 
 	appKit, server, down := start, start, true // AppKit still has the window where the drag started
 	previousBounds, previousDown := overlayWindowBounds, overlayPointerDown
-	overlayWindowBounds = func(_ *mygo.Window, fromServer bool) mygo.Rectangle {
+	overlayWindowBounds = func(_ draggedWindow, fromServer bool) mygo.Rectangle {
 		if fromServer {
 			return server
 		}
@@ -81,7 +81,7 @@ func TestRewriteCardDraggedOverTheEdge(t *testing.T) {
 
 	server, down := start, true
 	previousBounds, previousDown := overlayWindowBounds, overlayPointerDown
-	overlayWindowBounds = func(_ *mygo.Window, fromServer bool) mygo.Rectangle {
+	overlayWindowBounds = func(_ draggedWindow, fromServer bool) mygo.Rectangle {
 		if fromServer {
 			return server
 		}

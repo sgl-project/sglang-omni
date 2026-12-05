@@ -5,11 +5,17 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/macx"
 )
 
+// draggedWindow is a window draggedBounds reads: *mygo.Window, or a test's fake.
+type draggedWindow interface {
+	ContentBounds() mygo.Rectangle
+	NativeHandle() uintptr
+}
+
 // Tests fake both. With server, overlayWindowBounds asks the window server:
 // AppKit's frame trails it while the user drags the window.
 var (
 	overlayPointerDown  = macx.MouseButtonDown
-	overlayWindowBounds = func(w *mygo.Window, server bool) mygo.Rectangle {
+	overlayWindowBounds = func(w draggedWindow, server bool) mygo.Rectangle {
 		if server {
 			if frame, ok := macx.WindowServerFrame(w.NativeHandle()); ok {
 				return mygo.Rectangle(frame)
@@ -35,7 +41,7 @@ func (a *app) overlayDragged() {
 
 // draggedBounds is where window is, whether frame did not put it there, and
 // whether the user is dragging it. The window server checks AppKit's late reports.
-func draggedBounds(window *mygo.Window, frame mygo.Rectangle, dragging bool) (mygo.Rectangle, bool, bool) {
+func draggedBounds(window draggedWindow, frame mygo.Rectangle, dragging bool) (mygo.Rectangle, bool, bool) {
 	down := overlayPointerDown()
 	bounds := overlayWindowBounds(window, false)
 	if down || dragging || bounds.X != frame.X || bounds.Y != frame.Y {

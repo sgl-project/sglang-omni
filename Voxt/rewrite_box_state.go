@@ -176,6 +176,7 @@ func (a *app) boxSync() {
 	if !a.box.winShown {
 		a.box.area = a.overlayArea()
 	}
+	a.boxDragged() // a frame from a stale place would move it back
 	if frame := a.boxFrame(); frame != a.box.frame {
 		a.box.frame = frame
 		a.box.win.SetContentBounds(frame)
@@ -264,6 +265,9 @@ func (a *app) boxFrame() mygo.Rectangle {
 	w, h := a.boxFace()
 	frame, area := layout.Frame(a.box.area, a.prefs.Overlay, w, h), a.box.area
 	frame.X, frame.Y = frame.X+a.box.dragged.x, frame.Y+a.box.dragged.y
+	if a.box.dragging {
+		return frame // the user's place: back on the screen once it is let go
+	}
 	if a.box.resize.edges != 0 {
 		return a.box.resize.resizedFrame(frame) // on the screen once let go
 	}
@@ -271,11 +275,16 @@ func (a *app) boxFrame() mygo.Rectangle {
 }
 
 // boxDragged keeps where the user dragged the card to (its face drags
-// the window). Main thread.
+// the window), as overlayDragged does for the answer card. Main thread.
 func (a *app) boxDragged() {
 	// A resize from the left or top edge moves the window itself.
-	if a.box.win != nil && a.box.winShown && a.box.resize.edges == 0 {
-		a.boxDraggedTo(a.box.win.ContentBounds())
+	if a.box.win == nil || !a.box.winShown || a.box.resize.edges != 0 {
+		return
+	}
+	bounds, moved, dragging := draggedBounds(a.box.win, a.box.frame, a.box.dragging)
+	a.box.dragging = dragging
+	if moved {
+		a.boxDraggedTo(bounds)
 	}
 }
 
