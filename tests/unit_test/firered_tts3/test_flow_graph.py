@@ -5,10 +5,12 @@ from __future__ import annotations
 
 import pytest
 import torch
+from torch.utils._python_dispatch import TorchDispatchMode
 
 from sglang_omni.models.firered_tts3.dit import DiT
 from sglang_omni.models.firered_tts3.flow_execution import flow_t_span, prepare_flow_dit
 from sglang_omni.models.firered_tts3.flow_graph import euler_flow_loop
+from sglang_omni.models.firered_tts3.flow_graph_resources import FlowGraphResources
 from tests.unit_test.fixtures.firered_tts3 import (
     N_TIMESTEPS,
     PATCH_SIZE,
@@ -159,7 +161,9 @@ def test_capture_failure_disables_runner(device: torch.device) -> None:
 def test_foreign_stream_capture_falls_back(
     tiny_dit: DiT, device: torch.device, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: True)
+    monkeypatch.setattr(
+        torch.get_device_module(device), "is_current_stream_capturing", lambda: True
+    )
     runner = tiny_runner(tiny_dit, device)
     generator = torch.Generator(device=device).manual_seed(23)
     history_latents, noise_latents, conditioning = make_inputs(device, generator, 1)
@@ -317,3 +321,79 @@ def test_compile_fp32_graph_captures_and_runs(
     assert runner.dit is run_dit
     # note (kermit): Inductor reassociates fp32 math within the ~5e-3 batched GEMM roundoff envelope.
     torch.testing.assert_close(actual, expected, rtol=1e-2, atol=1e-4)
+
+
+@pytest.mark.accelerator
+def test_capture_failure_allows_random_operations_and_replay(
+    device: torch.device,
+) -> None:
+    device_module = torch.get_device_module(device)
+    should_fail = True
+
+    def capture_body(
+        flow_state: torch.Tensor,
+        conditioning: torch.Tensor,
+        guidance_scales: torch.Tensor,
+        active_modes: tuple[TorchDispatchMode, ...],
+        *,
+        observed: bool = False,
+    ) -> torch.Tensor:
+        flow_state.add_(1)
+        if should_fail and device_module.is_current_stream_capturing():
+            raise RuntimeError("capture probe")
+        else:
+            return flow_state
+
+    resources = FlowGraphResources(device)
+    generator = torch.Generator(device=device).manual_seed(53)
+    history_latents, noise_latents, conditioning = make_inputs(device, generator, 1)
+    flow_state = torch.cat([history_latents, noise_latents], dim=1)
+    guidance_scale = torch.full((1, 1, 1), 2.0, device=device)
+    with pytest.raises(RuntimeError, match="capture probe"):
+        resources.capture_graph(
+            flow_state,
+            conditioning,
+            guidance_scale,
+            (),
+            None,
+            [],
+            PATCH_SIZE,
+            capture_body,
+        )
+    random_values = torch.randn((1,), device=device)
+    assert torch.isfinite(random_values).all().item()
+    should_fail = False
+    graph = resources.capture_graph(
+        flow_state,
+        conditioning,
+        guidance_scale,
+        (),
+        None,
+        [],
+        PATCH_SIZE,
+        capture_body,
+    )
+    flow_state.zero_()
+    graph.replay()
+    torch.testing.assert_close(flow_state, torch.ones_like(flow_state))
+
+
+@pytest.mark.accelerator
+def test_compiled_flow_caches_stay_off_without_cuda(
+    tiny_dit: DiT, device: torch.device, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if device.type == "cuda":
+        pytest.skip("the compiled-flow caches and their replay streams are CUDA-only")
+    else:
+        pass
+    monkeypatch.setenv("FIRERED_TTS3_PRECOMPUTE_TIME", "1")
+    monkeypatch.setenv("FIREREDTTS3_CONV_LAYOUT", "conv2d_channels_last")
+    runner = tiny_runner(tiny_dit, device, mode="compile_fp32")
+    assert not runner.optimize_convolution
+    assert not runner.precompute_time_conditions
+    assert not runner.optimize
+    forced = tiny_runner(
+        tiny_dit, device, mode="compile_fp32", precompute_time_conditions=True
+    )
+    assert not forced.precompute_time_conditions
+    assert not forced.optimize

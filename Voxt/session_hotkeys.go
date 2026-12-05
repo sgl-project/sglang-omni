@@ -67,7 +67,9 @@ func (a *app) cardHotkeyGeneration() uint64 {
 	// A title being typed takes c and r, a session's empty card has
 	// nothing for them to act on, and the Rewrite card's input takes them.
 	mode := a.overlayModeNow()
-	if mode == ovAnswer && !a.renaming && (a.answer.open || !a.emptyCard) && !a.boxHoldsCard(mode) {
+	// The pointer over the card: bound whenever it showed, c and r were
+	// taken from the app the user types in (wall 146).
+	if mode == ovAnswer && a.ov.cardHover && !a.renaming && (a.answer.open || !a.emptyCard) && !a.boxHoldsCard(mode) {
 		identity = a.sess.ID + "/draft"
 		if a.answer.open {
 			identity = a.answer.id + "/open"
@@ -184,13 +186,17 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 		// In the Rewrite card holding an answer, the dictation shortcuts
 		// speak the next instruction too, as the Rewrite shortcut does:
 		// they used to dictate into its input, which then waited for Enter.
-		if (d.Feature == hotkey.Transcribe || d.Feature == hotkey.Note) && isSelf(target) && a.boxAnswered() && a.followUpAnswer(hold) {
+		if (d.Feature == hotkey.Transcribe || d.Feature == hotkey.Note) && isSelf(target) && a.boxAnswered() && a.followUpWith(hold, "", target) {
 			return
 		}
 		// In another app than the card's, the Rewrite shortcut begins a new
 		// conversation (the card waits under it, setAside); the card's
-		// Continue still follows up from any app (#4013).
-		if d.Feature == hotkey.Rewrite && a.inCardApp(target) && a.followUpAnswer(hold) {
+		// Continue still follows up from any app (#4013). With sessions on
+		// alike: a press in the card's app goes on in its session (wall
+		// 157), one in another app is a new session that reads that app's
+		// selection (wall 163), and with no card on screen it is a new
+		// session (wall 144).
+		if d.Feature == hotkey.Rewrite && a.inCardApp(target) && a.followUpWith(hold, "", target) {
 			return
 		}
 		kind := store.KindTranscribe
@@ -226,7 +232,10 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 			// The Rewrite card with the input box opens with the
 			// microphone; the next press (or the hold's release)
 			// finishes the recording and sends.
-			a.openBox(target, req)
+			undo := a.freshSession() // session_slots.go
+			if !a.openBox(target, req) && undo != nil {
+				undo() // the card stays where it was
+			}
 			return
 		}
 		a.startSession(req)

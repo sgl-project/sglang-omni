@@ -6,7 +6,7 @@ Issue: sgl-project/sglang-omni#4331. Status: implemented as described below.
 
 - `beam_width` per request, on Whisper ASR stage requests and on `/v1/audio/transcriptions`.
 - Return all `beam_width` hypotheses, best first, each with its text and its raw cumulative log-prob.
-- Optional `beam_search_diversity_rate`, TensorRT-LLM semantics: a ranking-only bonus of `rate * (rank_within_parent % beam_width)`; returned log-probs stay raw.
+- Optional `beam_search_diversity_rate`, TensorRT-LLM semantics: a ranking-only bonus of `rate * parent_beam_index`; returned log-probs stay raw. The issue gave the bonus as `rate * (rank_within_parent % beam_width)`, but TensorRT-LLM's beam search kernel ranks by the parent beam's index (#4910). `beam_search_diversity_mode=rank` keeps the issue's bonus, because the better rule depends on the model.
 - Greedy and beam requests share one server and one decode forward.
 
 ## What sglang 0.5.23 already gives us
@@ -46,7 +46,7 @@ What does not fit Whisper in omni:
 Per step, for each group with `k = beam_width` rows (one row at the leader's prefill step):
 
 1. `logprob = log_softmax(raw_logits)`, then mask with `suppress_tokens`, `begin_suppress_tokens` (first generated position only) and the timestamp rules. Masked tokens get `-inf`; the rest are not renormalized. This is the order HF uses (log-softmax, then logits processors).
-2. Each row contributes its top `2k` tokens. Ranking key: `cum_logprob[parent] + logprob + rate * (rank_within_parent % k)`. With `rate = 0` this is exactly HF's top-`2k` over `k x vocab`.
+2. Each row contributes its top `2k` tokens. Ranking key: `cum_logprob[parent] + logprob + rate * parent`, where `parent` is the parent row's index. Rows are in the previous step's ranking order, so `parent` is the parent beam's rank. With `beam_search_diversity_mode=rank` the bonus is `rate * (rank_within_parent % k)` instead. With `rate = 0` this is exactly HF's top-`2k` over `k x vocab`.
 3. Survivors: the first `k` non-EOS candidates in ranking order. They carry the raw cumulative log-prob (no bonus). A masked candidate, whose cumulative log-prob is `-inf`, neither survives nor finishes. When fewer than `k` candidates survive, as on the first step with timestamps when `max_initial_timestamp_index + 1 < k`, the empty slots repeat the first survivor at `-inf`: their rows keep decoding but never rank, as HF's `-1e9` initial beams do.
 4. Finished: EOS candidates among the top `k` ranks. Score = `raw_cum / len ** length_penalty`, with `len` counting the EOS and `length_penalty = 1.0` (HF default). The best `k` finished are kept.
 5. Stop when `k` hypotheses are finished and the best running beam's `raw_cum / len ** length_penalty` is not above the worst finished score (HF `early_stopping=False`), or at `max_new_tokens`, where the top `k` candidates are finished as `length`.

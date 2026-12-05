@@ -36,6 +36,8 @@ type overlayState struct {
 		dragging       bool // the user is moving the window (overlayDragged)
 		cardDragged    struct{ x, y int }
 		cardDraggedSet bool
+		cardHover      bool // the pointer is over the answer card: its letter keys bind
+		resize         cardResize
 		style          mygo.VibrancyStyle
 		passThrough    bool
 		reveal         bool
@@ -344,6 +346,7 @@ func (a *app) currentSessionOverlayLayout() sessionOverlayLayout {
 	model.Radius = faceRadius(a.prefs.Overlay, a.ov.mode, a.ov.h)
 	model.Alpha = layout.FaceAlpha(a.prefs.Overlay)
 	model.Palette = a.prefs.Appearance.Palette
+	model.DarkFace = a.prefs.Overlay.Dark
 	model.ShowTime, model.LiveLines = a.prefs.Overlay.ShowTime, a.prefs.Overlay.LiveLines
 	model.Top = a.prefs.Overlay.Position == "top"
 	model.Reveal, model.Measured = a.ov.reveal, a.ov.textW
@@ -355,6 +358,9 @@ func (a *app) overlayFrame(mode overlayMode, width, height int) mygo.Rectangle {
 	frame.X, frame.Y = frame.X+a.ov.dragged.x, frame.Y+a.ov.dragged.y
 	if a.ov.dragging {
 		return frame // the user's place: back on the screen once it is let go
+	}
+	if mode == ovAnswer && a.ov.resize.edges != 0 {
+		return a.ov.resize.resizedFrame(frame) // as dragging: on the screen once let go
 	}
 	if mode != ovAnswer {
 		return a.onScreen(frame, area) // the pill keeps its own place
@@ -434,7 +440,7 @@ func (a *app) syncOverlayMaterial() {
 	if a.ov.win == nil {
 		return
 	}
-	style := floatingVibrancyStyle(faceRadius(a.prefs.Overlay, a.ov.mode, a.ov.h))
+	style := floatingVibrancyStyle(faceRadius(a.prefs.Overlay, a.ov.mode, a.ov.h), a.prefs.Overlay.Dark)
 	if style != a.ov.style {
 		a.ov.style = style
 		a.ov.win.SetVibrancyStyle(style)
@@ -491,6 +497,11 @@ func (a *app) overlayRestyle() {
 		a.boxSync()
 	}
 	if !a.ov.shown {
+		// note (luojiaxuan): The pill window can show without the card's: while the Rewrite box
+		// holds the card (overlaySync's).
+		if a.pill.shown {
+			a.pillOverlaySync(a.ov.mode)
+		}
 		return
 	}
 	a.overlayDragged()
@@ -511,6 +522,21 @@ func (a *app) overlayRestyle() {
 	}
 	a.syncOverlayMaterial()
 	a.ov.win.Invalidate()
+}
+
+// note (luojiaxuan): overlayStyleChanged applies new overlay settings to every open overlay
+// window: the card, the Rewrite box and the pill (overlayRestyle), and the
+// meeting overlay and the meeting-detected card, whose blur takes the face's
+// radius and Colours when they sync. The meeting windows stay out of
+// overlayRestyle, which runs on every measured size.
+func (a *app) overlayStyleChanged() {
+	a.overlayRestyle()
+	if a.meetOvShown {
+		a.syncMeetingOverlay()
+	}
+	if a.ask.shown {
+		a.syncMeetingAsk()
+	}
 }
 
 // invalidatePaletteOverlays redraws the overlay windows in a new palette.

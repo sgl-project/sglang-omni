@@ -54,6 +54,7 @@ class TalkerSlotState:
     generated: torch.Tensor
     min_new_tokens: torch.Tensor
     penalties: torch.Tensor
+    boundary_eos: torch.Tensor
     seeds: torch.Tensor
     temperatures: torch.Tensor
     top_ps: torch.Tensor
@@ -76,6 +77,7 @@ class TalkerSlotState:
             generated=torch.zeros(rows, dtype=torch.long, device=device),
             min_new_tokens=torch.zeros(rows, dtype=torch.long, device=device),
             penalties=torch.ones(rows, dtype=torch.float32, device=device),
+            boundary_eos=torch.zeros(rows, dtype=torch.bool, device=device),
             seeds=torch.zeros(rows, dtype=torch.long, device=device),
             temperatures=torch.ones(rows, 1, dtype=torch.float32, device=device),
             top_ps=torch.ones(rows, dtype=torch.float32, device=device),
@@ -99,6 +101,7 @@ class TalkerSlotState:
         generated = torch.zeros(count, dtype=torch.long)
         min_new_tokens = torch.zeros(count, dtype=torch.long)
         penalties = torch.ones(count, dtype=torch.float32)
+        boundary_eos = torch.zeros(count, dtype=torch.bool)
         seeds = torch.zeros(count, dtype=torch.long)
         for row, sched_req in enumerate(requests):
             req = sched_req.data.req
@@ -109,6 +112,7 @@ class TalkerSlotState:
             inputs = sched_req.data.talker_model_inputs
             min_new_tokens[row] = int(inputs.get("min_new_tokens", 0))
             penalties[row] = float(inputs.get("rep_penalty", 1.0))
+            boundary_eos[row] = bool(inputs.get("masks_chunk_boundary_eos", False))
             seed = req.sampling_params.sampling_seed
             if seed is None:
                 seed = rank_shared_unseeded_sampling_seed(sched_req, row)
@@ -123,6 +127,7 @@ class TalkerSlotState:
         self.generated[rows] = generated.to(device)
         self.min_new_tokens[rows] = min_new_tokens.to(device)
         self.penalties[rows] = penalties.to(device)
+        self.boundary_eos[rows] = boundary_eos.to(device)
         if sampling_info.sampling_seed is None:
             self.seeds[rows] = seeds.to(device)
         else:
@@ -130,11 +135,18 @@ class TalkerSlotState:
             self.seeds[rows] = sampling_info.sampling_seed[:count]
         self.temperatures[rows] = sampling_info.temperatures[:count].view(count, 1)
         self.top_ps[rows] = sampling_info.top_ps[:count].to(torch.float32)
-        self.top_ks[rows] = sampling_info.top_ks[:count].to(torch.int32)
+        raw_top_ks = sampling_info.top_ks[:count].to(torch.int32)
+        self.top_ks[rows] = torch.where(
+            (raw_top_ks <= 0) | (raw_top_ks > self.vocab),
+            self.vocab,
+            raw_top_ks,
+        )
         self.min_ps[rows] = sampling_info.min_ps[:count].to(torch.float32)
         self.suppress[rows] = suppress
 
-    def sampling_info(self, rows: torch.Tensor) -> SamplingBatchInfo:
+    def sampling_info(
+        self, rows: torch.Tensor, *, is_unfiltered: bool = False
+    ) -> SamplingBatchInfo:
         return SamplingBatchInfo(
             temperatures=self.temperatures[rows],
             top_ps=self.top_ps[rows],
@@ -142,8 +154,8 @@ class TalkerSlotState:
             min_ps=self.min_ps[rows],
             is_all_greedy=False,
             is_any_greedy=False,
-            need_top_p_sampling=True,
-            need_top_k_sampling=True,
+            need_top_p_sampling=not is_unfiltered,
+            need_top_k_sampling=not is_unfiltered,
             need_min_p_sampling=False,
             vocab_size=self.vocab,
             grammars=[],
@@ -169,8 +181,15 @@ class TalkerSlotState:
         penalized = torch.where(scores < 0, scores * factors, scores / factors)
         logits.copy_(torch.where(counts > 0, penalized, scores).to(logits.dtype))
         eos_logits = logits[:, self.eos_id]
+        generated = self.generated[rows]
+        # A multi-chunk request holds the codec EOS for a few steps after every
+        # full chunk, as the host sampler's boundary rows do.
+        at_chunk_boundary = self.boundary_eos[rows] & (
+            (generated >= CODEC_CHUNK_SIZE)
+            & (generated % CODEC_CHUNK_SIZE < CHUNK_BOUNDARY_EOS_MASK_STEPS)
+        )
         logits[:, self.eos_id] = torch.where(
-            self.generated[rows] < self.min_new_tokens[rows],
+            (generated < self.min_new_tokens[rows]) | at_chunk_boundary,
             torch.full_like(eos_logits, float("-inf")),
             eos_logits,
         )
@@ -210,37 +229,47 @@ class TalkerSampleGraphs:
             largest_batch_size, dtype=torch.int32, device=device
         )
         self.graphs: dict[int, ReplayableGraph] = {}
+        self.unfiltered_graphs: dict[int, ReplayableGraph] = {}
         device_module = torch.get_device_module(device)
         pool = backend.graph_pool_handle()
         stream = device_module.Stream(device=device)
         # note (0xtoward): largest first on one stream, so smaller graphs reuse its pool.
-        for batch_size in reversed(self.batch_sizes):
-            logits = self.logits[:batch_size]
-            rows = self.rows[:batch_size]
-            positions = self.positions[:batch_size]
-            stream.wait_stream(device_module.current_stream(device))
-            with device_module.stream(stream):
-                # note (0xtoward): warm-ups on the spare slot settle lazy sampler state.
-                for _ in range(2):
-                    self.step(logits, rows, positions)
-            # note (0xtoward): code2wav runs on other threads of this process, so a
-            # capture failure there must not abort this one.
-            with backend.capture(
-                pool=pool, stream=stream, thread_local_errors=True
-            ) as graph:
-                self.next_token_ids[:batch_size].copy_(
-                    self.step(logits, rows, positions)
-                )
-            device_module.current_stream(device).wait_stream(stream)
-            self.graphs[batch_size] = graph
+        for is_unfiltered, graph_map in (
+            (False, self.graphs),
+            (True, self.unfiltered_graphs),
+        ):
+            for batch_size in reversed(self.batch_sizes):
+                logits = self.logits[:batch_size]
+                rows = self.rows[:batch_size]
+                positions = self.positions[:batch_size]
+                stream.wait_stream(device_module.current_stream(device))
+                with device_module.stream(stream):
+                    # note (0xtoward): warm-ups on the spare slot settle lazy sampler state.
+                    for _ in range(2):
+                        self.step(logits, rows, positions, is_unfiltered=is_unfiltered)
+                # note (0xtoward): code2wav runs on other threads of this process, so a
+                # capture failure there must not abort this one.
+                with backend.capture(
+                    pool=pool, stream=stream, thread_local_errors=True
+                ) as graph:
+                    self.next_token_ids[:batch_size].copy_(
+                        self.step(logits, rows, positions, is_unfiltered=is_unfiltered)
+                    )
+                device_module.current_stream(device).wait_stream(stream)
+                graph_map[batch_size] = graph
 
     def step(
-        self, logits: torch.Tensor, rows: torch.Tensor, positions: torch.Tensor
+        self,
+        logits: torch.Tensor,
+        rows: torch.Tensor,
+        positions: torch.Tensor,
+        *,
+        is_unfiltered: bool = False,
     ) -> torch.Tensor:
         self.state.apply(logits, rows)
         next_token_ids = self.sampler(
             LogitsProcessorOutput(next_token_logits=logits, hidden_states=None),
-            self.state.sampling_info(rows),
+            self.state.sampling_info(rows, is_unfiltered=is_unfiltered),
             False,
             [0] * len(rows),
             [[] for _ in range(len(rows))],
@@ -253,7 +282,12 @@ class TalkerSampleGraphs:
         return batch_size <= self.batch_sizes[-1]
 
     def sample(
-        self, logits: torch.Tensor, rows: torch.Tensor, positions: torch.Tensor
+        self,
+        logits: torch.Tensor,
+        rows: torch.Tensor,
+        positions: torch.Tensor,
+        *,
+        is_unfiltered: bool = False,
     ) -> torch.Tensor:
         count = len(rows)
         batch_size = next(size for size in self.batch_sizes if size >= count)
@@ -261,12 +295,18 @@ class TalkerSampleGraphs:
         self.rows[:count].copy_(rows)
         self.rows[count:batch_size].fill_(self.state.spare)
         self.positions[:count].copy_(positions)
-        self.graphs[batch_size].replay()
+        if is_unfiltered:
+            self.unfiltered_graphs[batch_size].replay()
+        else:
+            self.graphs[batch_size].replay()
         return self.next_token_ids[:count].clone()
 
 
 class MiniCPMOTalkerModelRunner(ModelRunner):
     """Prefill codec conditions and apply a frequency penalty over recent tokens."""
+
+    speculative_ignores_request_seed = True
+    supports_speculative_async_decode = True
 
     slot_state: TalkerSlotState | None = None
     sample_graphs: TalkerSampleGraphs | None = None
@@ -421,8 +461,14 @@ class MiniCPMOTalkerModelRunner(ModelRunner):
                 rows, requests, sampling_info, self.suppress_mask(requests, logits)
             )
         elif self.samples_in_graph(len(requests), sampling_info):
+            is_unfiltered = not (
+                sampling_info.need_top_k_sampling or sampling_info.need_top_p_sampling
+            )
             return self.sample_graphs.sample(
-                logits, rows, forward_batch.positions[: len(requests)]
+                logits,
+                rows,
+                forward_batch.positions[: len(requests)],
+                is_unfiltered=is_unfiltered,
             )
         else:
             pass
@@ -441,6 +487,20 @@ class MiniCPMOTalkerModelRunner(ModelRunner):
         self.slot_state.append(rows, next_token_ids[: len(requests)])
         return next_token_ids
 
+    def apply_speculative_verify_logits(
+        self,
+        logits_output: LogitsProcessorOutput,
+        requests: list[SchedulerRequest],
+        rows_per_request: int,
+    ) -> None:
+        """Leave verify rows raw; the talker's draft worker shapes every row itself.
+
+        The penalty window moves with each draft of a block, so the exact verify
+        (talker_dspark_sampling.target_probabilities) applies the suppress set, the
+        penalty and the stop mask per row; shaping here would apply them twice.
+        """
+        return None
+
     def suppress_mask(
         self, requests: list[SchedulerRequest], logits: torch.Tensor
     ) -> torch.Tensor:
@@ -454,13 +514,12 @@ class MiniCPMOTalkerModelRunner(ModelRunner):
     def samples_in_graph(
         self, batch_size: int, sampling_info: SamplingBatchInfo
     ) -> bool:
-        # note (0xtoward): the graph replays SGLang's sorted top-k/top-p draw; greedy and
-        # unfiltered batches take another draw there, so they sample eagerly.
+        # note (0xtoward): greedy batches take argmax eagerly; filtered and unfiltered
+        # batches each replay their own captured graph.
         return (
             self.sample_graphs is not None
             and self.sample_graphs.fits(batch_size)
             and not sampling_info.is_all_greedy
-            and (sampling_info.need_top_k_sampling or sampling_info.need_top_p_sampling)
             and not (
                 sampling_info.need_min_p_sampling
                 or sampling_info.grammars

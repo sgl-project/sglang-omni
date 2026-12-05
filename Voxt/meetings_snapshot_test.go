@@ -130,7 +130,12 @@ func snapshotsMeetingOverlay(t *testing.T, out string) {
 			suffix = "dark-" + run.lang
 			desk, line = ui.RGB(30, 31, 36), ui.RGB(120, 128, 140)
 		}
-		paused, problem, asking, finishing := rec, rec, rec, rec
+		paused, problem, asking, finishing, translating := rec, rec, rec, rec, rec
+		translating.Translate = "zh-Hans"
+		translating.Segments = []meeting.Segment{
+			{ID: "s1", Source: meeting.SourceSystem, Speaker: "s1", Text: segs[0].Text, Translation: "邮件和语音备忘录按天分组，每行显示两行。", Final: true},
+			{ID: "s2", Source: meeting.SourceMic, Speaker: "me", Text: segs[1].Text, Translation: "好的。我先发列表，再发详情面板。", Final: true},
+		}
 		paused.State = meeting.StatePaused
 		problem.Problem = &meeting.Problem{Key: meeting.ProblemKeyDiskLow}
 		asking.State = meeting.StateAsking
@@ -143,6 +148,7 @@ func snapshotsMeetingOverlay(t *testing.T, out string) {
 		}{
 			{"meeting-overlay-starting", meeting.Snapshot{ID: "ov", Mode: meeting.ModeMeeting, State: meeting.StateStarting, Started: now}, false, meetingMenuNone},
 			{"meeting-overlay-recording", rec, false, meetingMenuNone},
+			{"meeting-overlay-translating", translating, false, meetingMenuNone},
 			{"meeting-overlay-paused", paused, false, meetingMenuNone},
 			{"meeting-overlay-problem", problem, false, meetingMenuNone},
 			{"meeting-overlay-pill", rec, true, meetingMenuNone},

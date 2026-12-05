@@ -120,7 +120,7 @@ print_summary() {
 install_system_dependencies() {
   local -a system_packages=(
     "ffmpeg=${FFMPEG_VERSION:-7:4.4.2-0ubuntu0.22.04.1}"
-    "libsndfile1=${LIBSNDFILE_VERSION:-1.0.31-2ubuntu0.2}"
+    "libsndfile1=${LIBSNDFILE_VERSION:-1.0.31-2ubuntu0.3}"
     "sox=${SOX_VERSION:-14.4.2+git20190427-2+deb11u2ubuntu0.22.04.1}"
   )
   if [[ "${CHECK_ONLY}" -eq 1 ]]; then

@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import logging
-from pathlib import Path
 from typing import Annotated, Literal, NoReturn
 
 import click
@@ -18,7 +17,8 @@ from sglang_omni.config.patch import (
     SourceKind,
     Specificity,
 )
-from sglang_omni.config.path import ConfigPath, ConfigPathError
+from sglang_omni.config.path import ConfigPathError
+from sglang_omni.config.runtime import apply_engine_writes
 from sglang_omni.config.sources import (
     dump_user_config,
     patches_from_dotted_cli,
@@ -37,6 +37,7 @@ from sglang_omni.preprocessing.resource_connector import (
 from sglang_omni.serve.protocol import DEFAULT_TTS_BATCH_MAX_ITEMS
 from sglang_omni.serve.realtime.types import RuntimeLimits
 from sglang_omni.speculative.draft_registry import DRAFT_REGISTRY
+from sglang_omni.utils.checkpoint import names_hub_repo
 from sglang_omni.utils.gpu_compat import should_disable_custom_all_reduce_for_gpus
 from sglang_omni.utils.logging import configure_dependency_loggers
 from sglang_omni.utils.process import exit_without_teardown
@@ -350,15 +351,11 @@ def default_draft_engine_writes(
         return {}
     else:
         pass
-    model_path_parts = Path(pipeline_config.model_path).parts
     default_drafts = {
         draft.stage: draft
         for draft in DRAFT_REGISTRY
         if draft.is_default_on
-        and (
-            draft.model_path == pipeline_config.model_path.partition("@")[0]
-            or "models--" + draft.model_path.replace("/", "--") in model_path_parts
-        )
+        and names_hub_repo(pipeline_config.model_path, draft.model_path)
     }
     writes: dict[str, object] = {}
     for stage in pipeline_config.stages:
@@ -366,8 +363,19 @@ def default_draft_engine_writes(
         if (
             draft is not None
             and stage.engine is not None
-            and stage.tp_size == 1
+            and stage.tp_size <= draft.max_default_on_tp_size
+            and (
+                draft.max_default_on_running_requests is None
+                or (
+                    stage.engine.max_running_requests is not None
+                    and stage.engine.max_running_requests
+                    <= draft.max_default_on_running_requests
+                )
+            )
             and not stage.engine.disable_speculative_decoding
+            # note (wilsonzheng0327): a draft verifies whole blocks, so a stage that
+            # turns on mixed-chunk prefill keeps plain decoding instead of failing to start.
+            and not stage.engine.overrides().get("enable_mixed_chunk")
             and stage.engine.overrides().get("speculative_algorithm", draft.algorithm)
             == draft.algorithm
         ):
@@ -389,21 +397,6 @@ def apply_default_draft_engine_overrides(
     return apply_engine_writes(
         pipeline_config, default_draft_engine_writes(pipeline_config)
     )
-
-
-def apply_engine_writes(
-    pipeline_config: PipelineConfig, writes: dict[str, object]
-) -> PipelineConfig:
-    """Apply derived dotted-path writes through ConfigPath and re-validate."""
-    if not writes:
-        return pipeline_config
-    else:
-        pass
-    config_cls = type(pipeline_config)
-    data = pipeline_config.model_dump()
-    for path_text, value in writes.items():
-        ConfigPath.parse(path_text, config_cls).write(data, value)
-    return config_cls(**data)
 
 
 def parse_stage_offload_components(value: str | None) -> frozenset[str]:
