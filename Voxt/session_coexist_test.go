@@ -14,6 +14,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
@@ -539,5 +540,40 @@ func TestTranscribeLeavesAnIdleRewriteCardOpen(t *testing.T) {
 	}
 	if !a.box.open || !a.box.shown {
 		t.Fatalf("the Rewrite card after the transcription: open %v shown %v", a.box.open, a.box.shown)
+	}
+}
+
+// TestPillKeepsItsSideAsItGrows (wall 180): a Transcribe beside an open
+// card (behind the app in front, as Notion covers it) shows its pill in
+// its own window above the card; the card sits high, with just room for
+// the first line. As a second line comes in, the pill grows upward and
+// stays above the card. It used to jump below the card, to the bottom of
+// the screen, in the middle of the recording.
+func TestPillKeepsItsSideAsItGrows(t *testing.T) {
+	a, _, _ := newTestApp(t)
+	a.prefs.Overlay.LiveLines = true
+	a.answer = answerCard{open: true, kind: store.KindRewrite, text: "Short."}
+	a.overlaySync()
+	snap(a, session.Snapshot{Kind: store.KindTranscribe, State: session.Recording, Partial: "hello"})
+	if a.ov.mode != ovAnswer || a.pill.mode != ovRecording {
+		t.Fatalf("recording beside the card: main %s, pill %s", a.ov.mode, a.pill.mode)
+	}
+	oneLine := a.pill.frame.Height
+	// The card where the one-line pill just fits above it.
+	top := ovTestArea.Y - layout.Pad + oneLine
+	a.ov.dragged.y += top - a.ov.frame.Y
+	a.overlaySync()
+	card := a.ov.frame
+	if card.Y != top || a.pill.frame.Y+a.pill.frame.Height != card.Y {
+		t.Fatalf("setup: card %v (want its top at %d), pill %v", card, top, a.pill.frame)
+	}
+	snap(a, session.Snapshot{Kind: store.KindTranscribe, State: session.Recording,
+		Partial: strings.Repeat("more words coming in ", 8)})
+	pill := a.pill.frame
+	if pill.Height <= oneLine {
+		t.Fatalf("the pill did not grow: %v, one line %d high", pill, oneLine)
+	}
+	if a.ov.frame != card || pill.Y+pill.Height != card.Y || framesOverlap(pill, card) {
+		t.Fatalf("grown: pill %v left its place above the card %v (card now %v)", pill, card, a.ov.frame)
 	}
 }
