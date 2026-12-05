@@ -15,7 +15,6 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/icons"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/pages/home"
 )
 
 // shareStudioPalette is the palette strip, three rows of ten: pastel,
@@ -63,7 +62,7 @@ func shareStudio(c *ui.Context, state *shareCardViewState, actions shareActions)
 		ui.Box(c).Absolute().Left(0).Top(0).Size(shareCardW, shareCardH).Background(ui.RGBA(20, 18, 30, .12))
 		ui.Row(c.Key("studio-row")).Absolute().Left(0).Top(0).Size(shareCardW, shareCardH).Padding(studioPad).Gap(16).AlignItems(ui.Stretch).Children(func() {
 			h := float32(shareCardH - 2*studioPad)
-			w := h * home.HatBox[2] / home.HatBox[3]
+			w := h * shareHatBox[2] / shareHatBox[3]
 			studioBoard(c, state, studio, actions, w, h)
 			// The kit's inside: the row's width less the board, the gap,
 			// its padding and its hairline.
@@ -74,7 +73,7 @@ func shareStudio(c *ui.Context, state *shareCardViewState, actions shareActions)
 
 // studioBoard is the drawing board w×h DIPs, or the preview in its place.
 func studioBoard(c *ui.Context, state *shareCardViewState, studio *shareStudioViewState, actions shareActions, w, h float32) {
-	scale := w / home.HatBox[2] // DIPs a unit of the mascot
+	scale := w / shareHatBox[2] // DIPs a unit of the mascot
 	board := ui.Box(c.Key("studio-board")).Size(w, h).Radius(14).Clip().Shrink(0)
 	pen := ui.Local(board, "pen", func() bool { return false })
 	if !studio.Peek {
@@ -92,8 +91,8 @@ func studioBoard(c *ui.Context, state *shareCardViewState, studio *shareStudioVi
 	}
 	// "My Voxt!" sits where the mockup's board puts it: 15 units of 270
 	// high, its baseline 25 units from the top.
-	hintSize := 15 * h / home.HatBox[3]
-	hintTop := 25*h/home.HatBox[3] - hintSize*0.85
+	hintSize := 15 * h / shareHatBox[3]
+	hintTop := 25*h/shareHatBox[3] - hintSize*0.85
 	board.Children(func() {
 		hint := ui.Hex("#A7A3B6")
 		if studio.Peek {
@@ -134,7 +133,7 @@ func studioHeadPath(path *ui.Path, at func(x, y float32) (float32, float32), clo
 // what the drawing starts from, and the strokes.
 func studioDrawing(c *ui.Context, studio *shareStudioViewState, actions shareActions, w, h, scale float32) {
 	at := func(x, y float32) (float32, float32) {
-		return (x - home.HatBox[0]) * scale, (y - home.HatBox[1]) * scale
+		return (x - shareHatBox[0]) * scale, (y - shareHatBox[1]) * scale
 	}
 	ui.Box(c.Key("studio-guide")).Absolute().Left(0).Top(0).Size(w, h).Draw(func(p *ui.Painter, r ui.Rect) {
 		in := func(x, y float32) (float32, float32) { px, py := at(x, y); return r.X + px, r.Y + py }
@@ -188,13 +187,13 @@ func studioBase(c *ui.Context, base string, actions shareActions, at func(x, y f
 		}
 	case base != "":
 		if bm := actions.shareBitmap(base); bm != nil {
-			x, y := at(home.HatBox[0], home.HatBox[1])
-			ui.Image(c, bm).Absolute().Left(x).Top(y).Size(home.HatBox[2]*scale, home.HatBox[3]*scale)
+			x, y := at(shareHatBox[0], shareHatBox[1])
+			ui.Image(c, bm).Absolute().Left(x).Top(y).Size(shareHatBox[2]*scale, shareHatBox[3]*scale)
 		}
 	}
 }
 
-func studioStrokes(c *ui.Context, key string, strokes []home.Stroke, w, h float32, at func(x, y float32) (float32, float32), scale float32) {
+func studioStrokes(c *ui.Context, key string, strokes []shareStroke, w, h float32, at func(x, y float32) (float32, float32), scale float32) {
 	ui.Box(c.Key(key)).Absolute().Left(0).Top(0).Size(w, h).Draw(func(p *ui.Painter, r ui.Rect) {
 		for _, s := range strokes {
 			points := make([][2]float32, len(s.Points))
@@ -364,9 +363,9 @@ func studioCloset(c *ui.Context, studio *shareStudioViewState, actions shareActi
 		})
 		ui.Scroll(c.Key("closet-scroll")).Grow(1).MinHeight(0).AlignSelf(ui.Stretch).Children(func() {
 			ui.Row(c.Key("closet-grid")).Wrap().Gap(5).Width(4*studioTileW + 3*5).AlignSelf(ui.Center).Children(func() {
-				scale := float32(studioTileW-4) / home.HatBox[2]
+				scale := float32(studioTileW-4) / shareHatBox[2]
 				at := func(x, y float32) (float32, float32) {
-					return 2 + (x-home.HatBox[0])*scale, 2 + (y-home.HatBox[1])*scale
+					return 2 + (x-shareHatBox[0])*scale, 2 + (y-shareHatBox[1])*scale
 				}
 				for _, item := range studio.Wardrobe {
 					tile := ui.ButtonBase(c.Key(item)).Size(studioTileW, studioTileH).Radius(5).Background(k.hover).
@@ -388,15 +387,15 @@ func studioCloset(c *ui.Context, studio *shareStudioViewState, actions shareActi
 }
 
 // renderHatPicture is the board's hat at 2×: what a drawn hat is saved as.
-func renderHatPicture(base string, strokes []home.Stroke, actions shareActions) image.Image {
-	return renderTransparent(func(c *ui.Context) { shareHatPicture(c, base, strokes, actions) }, int(home.HatBox[2]), int(home.HatBox[3]), 2)
+func renderHatPicture(base string, strokes []shareStroke, actions shareActions) image.Image {
+	return renderTransparent(func(c *ui.Context) { shareHatPicture(c, base, strokes, actions) }, int(shareHatBox[2]), int(shareHatBox[3]), 2)
 }
 
 // shareHatPicture is the board's hat alone, at one DIP a unit of the
 // mascot: what a drawn hat is saved as.
-func shareHatPicture(c *ui.Context, base string, strokes []home.Stroke, actions shareActions) {
-	w, h := home.HatBox[2], home.HatBox[3]
-	at := func(x, y float32) (float32, float32) { return x - home.HatBox[0], y - home.HatBox[1] }
+func shareHatPicture(c *ui.Context, base string, strokes []shareStroke, actions shareActions) {
+	w, h := shareHatBox[2], shareHatBox[3]
+	at := func(x, y float32) (float32, float32) { return x - shareHatBox[0], y - shareHatBox[1] }
 	ui.Box(c.Key("hat-picture")).Size(w, h).Children(func() {
 		studioBase(c, base, actions, at, 1)
 		studioStrokes(c, "hat-ink", strokes, w, h, at, 1)
@@ -406,5 +405,5 @@ func shareHatPicture(c *ui.Context, base string, strokes []home.Stroke, actions 
 // shareBoardPoint maps a point on the board, (bx, by) of a board w×h
 // DIPs, to the mascot's units.
 func shareBoardPoint(bx, by, w, h float32) (float32, float32) {
-	return home.HatBox[0] + bx/w*home.HatBox[2], home.HatBox[1] + by/h*home.HatBox[3]
+	return shareHatBox[0] + bx/w*shareHatBox[2], shareHatBox[1] + by/h*shareHatBox[3]
 }

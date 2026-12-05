@@ -14,7 +14,6 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/icons"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/pages/home"
 )
 
 const (
@@ -73,11 +72,11 @@ func mascotPoseAt(move int, p float32) mascotPose {
 // mascotPieces is what an outfit puts on the microphone.
 func mascotPieces(outfit string) []icons.MascotPiece {
 	switch outfit {
-	case home.OutfitChristmas:
+	case outfitChristmas:
 		return icons.MascotChristmas
-	case home.OutfitNewYear:
+	case outfitNewYear:
 		return icons.MascotNewYear
-	case home.OutfitSpring:
+	case outfitSpring:
 		return icons.MascotSpring
 	}
 	return nil

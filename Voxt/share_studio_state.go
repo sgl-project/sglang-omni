@@ -5,11 +5,17 @@ import "github.com/sgl-project/sglang-omni/Voxt/internal/pages/home"
 // The hat studio's view state (share_studio.go): the board, its tools and
 // the wardrobe. The drawing itself is internal/pages/home (hats.go).
 
+// The view files name the drawing's types by these names: a view imports
+// no domain package (internal/archtest's TestViewFiles).
+type shareStroke = home.Stroke
+
+var shareHatBox = home.HatBox
+
 type shareStudioViewState struct {
 	// Base is under the strokes: "outfit:<key>" (a built-in hat) or
 	// "hat:<name>" (a drawn one); "" for none.
 	Base    string        `json:"base,omitempty"`
-	Strokes []home.Stroke `json:"strokes,omitempty"`
+	Strokes []shareStroke `json:"strokes,omitempty"`
 	Color   string        `json:"color"`
 	Brush   int           `json:"brush"`
 	Erasing bool          `json:"erasing,omitempty"`

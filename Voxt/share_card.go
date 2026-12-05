@@ -18,7 +18,6 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/icons"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/pages/home"
 )
 
 const (
@@ -213,8 +212,8 @@ func shareHat(c *ui.Context, outfit, hat string, actions shareActions, at func(x
 		return
 	}
 	if bm := actions.shareBitmap("hat:" + hat); bm != nil {
-		x, y := at(home.HatBox[0], home.HatBox[1])
-		ui.Image(c, bm).Absolute().Left(x).Top(y).Size(home.HatBox[2]*u, home.HatBox[3]*u)
+		x, y := at(shareHatBox[0], shareHatBox[1])
+		ui.Image(c, bm).Absolute().Left(x).Top(y).Size(shareHatBox[2]*u, shareHatBox[3]*u)
 	}
 }
 

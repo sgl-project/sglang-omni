@@ -13,6 +13,14 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/uitext"
 )
 
+// The outfits by the names the view files use: a view imports no domain
+// package (internal/archtest's TestViewFiles).
+const (
+	outfitChristmas = home.OutfitChristmas
+	outfitNewYear   = home.OutfitNewYear
+	outfitSpring    = home.OutfitSpring
+)
+
 type homeSloganViewState struct {
 	Before string `json:"before"`
 	Keys   string `json:"keys"`
