@@ -148,6 +148,13 @@ jobs:
         shell: bash
         run: |
           directory=$(python3 .github/scripts/export_mps_evidence.py "${TTS_MPS_OUTPUT_ROOT}" '*.json' '*.jsonl' 'canonical/*.json' 'overlap-canary/*.json')
+          if grep -rEiq 'GPU-|MIG-|[0-9a-f]{8}-[0-9a-f]{4}-' "$directory"; then
+            echo "::error::Device identifiers remain in exported evidence"
+            exit 1
+          else
+            status=$?
+            test "$status" -eq 1
+          fi
           echo "directory=$directory" >> "$GITHUB_OUTPUT"
 
       - name: Upload TTS MPS evidence
@@ -157,7 +164,7 @@ jobs:
           name: tts-stage-mps-nonstream-evidence-attempt-${{ github.run_attempt }}
           path: ${{ steps.evidence.outputs.directory }}
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 3
 
       - name: Remove TTS MPS run outputs
         if: always()
@@ -236,7 +243,14 @@ jobs:
         if: always()
         shell: bash
         run: |
-          directory=$(python3 .github/scripts/export_mps_evidence.py test-results/native-mps 'junit.xml' '*.log' 'gpu-metrics.csv')
+          directory=$(python3 .github/scripts/export_mps_evidence.py test-results/native-mps 'junit.xml' 'gpu-metrics.csv')
+          if grep -rEiq 'GPU-|MIG-|[0-9a-f]{8}-[0-9a-f]{4}-' "$directory"; then
+            echo "::error::Device identifiers remain in exported evidence"
+            exit 1
+          else
+            status=$?
+            test "$status" -eq 1
+          fi
           echo "directory=$directory" >> "$GITHUB_OUTPUT"
 
       - name: Upload native MPS evidence
@@ -246,7 +260,7 @@ jobs:
           name: native-mps-lifecycle-evidence-attempt-${{ github.run_attempt }}
           path: ${{ steps.evidence.outputs.directory }}
           if-no-files-found: warn
-          retention-days: 7
+          retention-days: 3
 
       - name: Post-stage cleanup
         if: always()
@@ -325,7 +339,14 @@ jobs:
         if: always()
         shell: bash
         run: |
-          directory=$(python3 .github/scripts/export_mps_evidence.py test-results/native-weight-share 'junit.xml' '*.log' 'gpu-metrics.csv')
+          directory=$(python3 .github/scripts/export_mps_evidence.py test-results/native-weight-share 'junit.xml' 'gpu-metrics.csv')
+          if grep -rEiq 'GPU-|MIG-|[0-9a-f]{8}-[0-9a-f]{4}-' "$directory"; then
+            echo "::error::Device identifiers remain in exported evidence"
+            exit 1
+          else
+            status=$?
+            test "$status" -eq 1
+          fi
           echo "directory=$directory" >> "$GITHUB_OUTPUT"
 
       - name: Upload native weight-sharing evidence
@@ -335,7 +356,7 @@ jobs:
           name: native-weight-share-lifecycle-evidence-attempt-${{ github.run_attempt }}
           path: ${{ steps.evidence.outputs.directory }}
           if-no-files-found: warn
-          retention-days: 7
+          retention-days: 3
 
       - name: Post-stage cleanup
         if: always()
