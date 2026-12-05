@@ -583,6 +583,55 @@ def test_flow_graph_capture_follows_compile_warmup(
         model.close_reference_pool()
 
 
+@pytest.mark.parametrize(
+    ("dit_compile", "hift_compile", "expected_limit"),
+    [(False, False, 8), (True, False, 8), (False, True, 8), (True, True, 64)],
+)
+def test_combined_compile_raises_dynamo_cache_limit(
+    tmp_path: Path,
+    fake_token2wav: MagicMock,
+    monkeypatch: pytest.MonkeyPatch,
+    dit_compile: bool,
+    hift_compile: bool,
+    expected_limit: int,
+) -> None:
+    import torch._dynamo as torch_dynamo
+
+    # note: torch._dynamo.config serves this name through a module __getattr__,
+    # so monkeypatch's undo would delattr it out of the backing store; set and
+    # restore it by hand instead.
+    original_limit = torch_dynamo.config.cache_size_limit
+    torch_dynamo.config.cache_size_limit = 8
+    block = MagicMock()
+    fake_token2wav.flow.decoder.estimator.blocks = [block]
+    monkeypatch.setattr(
+        torch,
+        "compile",
+        MagicMock(side_effect=lambda target, **kwargs: target),
+    )
+    monkeypatch.setattr(torch, "zeros", MagicMock(return_value=torch.empty(1)))
+    monkeypatch.setattr(torch, "tensor", MagicMock(return_value=torch.empty(1)))
+    monkeypatch.setattr(MiniCPMOCode2Wav, "flow_mel", MagicMock())
+    model = MiniCPMOCode2Wav(
+        str(tmp_path),
+        enable_dit_torch_compile=dit_compile,
+        enable_hift_torch_compile=hift_compile,
+        enable_flow_variable_length=False,
+        enable_flow_cuda_graph=False,
+        flow_cuda_graph_capture_shapes=(),
+        packed_dit_cuda_graph_capture_shapes=(),
+        reference_workers=1,
+        prompt_cache_capacity=1,
+        decode_stream_priority=0,
+        enable_flow_block_compile=False,
+    )
+    try:
+        assert torch_dynamo.config.cache_size_limit == expected_limit
+    finally:
+        model.close_reference_pool()
+        torch_dynamo.config.cache_size_limit = original_limit
+
+
 @pytest.fixture(scope="module")
 def compiled_vocoder() -> Iterator[MiniCPMOCode2Wav]:
     checkpoint = find_checkpoint_dir()
