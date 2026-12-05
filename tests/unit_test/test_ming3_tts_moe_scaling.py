@@ -11,13 +11,23 @@ from sglang_omni.modules.ming_audio import moe_scale
 
 
 class StubExperts(nn.Module):
+    def __init__(self, return_tuple: bool = False) -> None:
+        super().__init__()
+        self.return_tuple = return_tuple
+
     def forward(self, hidden_states, topk_output):
-        return hidden_states
+        if self.return_tuple:
+            return hidden_states, "aux"
+        else:
+            return hidden_states
 
 
 class StubMoE(nn.Module):
     def __init__(
-        self, routed_scaling_factor: float = 2.5, a2a_moe: bool = False
+        self,
+        routed_scaling_factor: float = 2.5,
+        a2a_moe: bool = False,
+        return_tuple: bool = False,
     ) -> None:
         super().__init__()
         self.routed_scaling_factor = routed_scaling_factor
@@ -31,7 +41,7 @@ class StubMoE(nn.Module):
         # once the expert output carries the factor.
         self._apply_routed_scaling_factor_on_output = True  # noqa: leading-underscore
         self._enable_a2a_moe = a2a_moe  # noqa: leading-underscore
-        self.experts = StubExperts()
+        self.experts = StubExperts(return_tuple)
 
 
 def apply_scaling(
@@ -39,10 +49,11 @@ def apply_scaling(
     is_npu: bool,
     factor: float = 2.5,
     a2a_moe: bool = False,
+    return_tuple: bool = False,
 ) -> StubMoE:
     monkeypatch.setattr(moe_scale.current_platform, "is_npu", lambda: is_npu)
     monkeypatch.setattr(moe_scale, "BailingMoE", StubMoE)
-    model = nn.Sequential(StubMoE(factor, a2a_moe))
+    model = nn.Sequential(StubMoE(factor, a2a_moe, return_tuple))
     moe_scale.enable_ascend_moe_routing_scale(model)
     return model[0]
 
@@ -94,3 +105,14 @@ def test_a2a_moe_is_left_alone(monkeypatch: pytest.MonkeyPatch) -> None:
     assert repeats is True
     out = run_experts(moe)
     assert torch.allclose(out, torch.full_like(out, 3.0))
+
+
+def test_tuple_output_scales_only_the_expert_output(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    moe = apply_scaling(monkeypatch, is_npu=True, return_tuple=True)
+
+    out, aux = run_experts(moe)
+    assert out.dtype is torch.bfloat16
+    assert torch.allclose(out, torch.full_like(out, 7.5))
+    assert aux == "aux"
