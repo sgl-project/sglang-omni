@@ -128,7 +128,7 @@ Measured on 2× H100, before the profiles set `pause_duration_ms` to 300, in one
 | Render time of a reply's first 200 ms chunk (5 frames) | p50 57.6 ms, p95 73.8 ms, max 78.6 ms, 84 chunks | p50 56.4 ms, p95 65.8 ms, max 69.4 ms, 82 chunks |
 | Render time of a later 200 ms chunk | p50 45.1 ms, p95 60.5 ms, max 87.4 ms, 1384 chunks | p50 43.0 ms, p95 58.4 ms, max 67.3 ms, 1429 chunks |
 
-The pause later brought the two-GPU profile's first audio from p50 1065 to 924 ms in a run that alternated the two settings ([Full-Duplex Guide](../developer_reference/full_duplex_guide.md#inkling-2-mini-the-default-chat-model)). At p50, the profiles differed by 8 ms in first audio and by 22.5 ms in the first frame's lag, less than the 37 ms and 27 ms between the two starts of the one-GPU profile. On the shared GPU the slowest renders were slower. Six of the 84 first chunks took more than 70 ms, against none of the 82 on the two-GPU profile, and the slowest, at 78.6 ms, stayed under the 80 ms `render_lead_ms`.
+In a later run that alternated the two settings, the pause brought the two-GPU profile's first audio from p50 1065 to 924 ms ({ref}`Full-Duplex Guide <inkling-2-mini-the-default-chat-model>`). At p50, the profiles differed by 8 ms in first audio and by 22.5 ms in the first frame's lag, less than the 37 ms and 27 ms between the two starts of the one-GPU profile. On the shared GPU the slowest renders were slower. Six of the 84 first chunks took more than 70 ms, against none of the 82 on the two-GPU profile, and the slowest, at 78.6 ms, stayed under the 80 ms `render_lead_ms`.
 
 ## Troubleshooting
 
