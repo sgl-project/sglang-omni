@@ -86,7 +86,7 @@ func settingsDemoControlCases() []settingsDemoCase {
 		{name: "overlay radius slider", fixture: "en/settings-appearance-normal", scroll: "Corner radius", slider: "24", steps: []historyDemoStep{{key: ui.KeyRight}}, want: []string{"overlayEdited", "overlayEdited"}},
 		{name: "overlay recording time", fixture: "en/settings-appearance-normal", scroll: "Show recording time", steps: historySteps("Show recording time"), want: []string{"overlayEdited"}},
 		{name: "overlay live text", fixture: "en/settings-appearance-normal", scroll: "Show live text", steps: historySteps("Show live text"), want: []string{"overlayEdited"}},
-		{name: "overlay live layout", fixture: "en/settings-appearance-normal", scroll: "Live text layout", steps: historySteps("Lines"), want: []string{"overlayEdited"}},
+		{name: "overlay live layout", fixture: "en/settings-appearance-normal", scroll: "Live text layout", steps: historySteps("One line"), want: []string{"overlayEdited"}},
 		{name: "shortcut permissions", fixture: "en/settings-shortcuts-duplicate-problem-strict-fn-no-accessibility", steps: historySteps("Open Permissions"), want: []string{"openShortcutPermissions"}},
 		{name: "shortcut preset", fixture: "en/settings-shortcuts-normal", steps: settingsDemoSelect("Shortcut preset", ui.KeyDown), want: []string{"applyShortcutPreset fn"}},
 		{name: "strict shortcuts", fixture: "en/settings-shortcuts-normal", steps: historySteps("Strict shortcuts"), want: []string{"setStrictShortcuts true"}},
