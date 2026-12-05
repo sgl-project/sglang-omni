@@ -1,0 +1,669 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Per-commit CI approval, slash-command matching, and dual-event workflow checks."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import shutil
+import subprocess
+import sys
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from types import ModuleType, SimpleNamespace
+
+import pytest
+import yaml
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+SCRIPTS_DIR = REPO_ROOT / ".github/scripts"
+SLASH_HANDLER_PATH = REPO_ROOT / "scripts/ci/utils/slash_command_handler.py"
+HEAD_SHA = "1" * 40
+OTHER_SHA = "2" * 40
+EARLY_TIME = datetime(2026, 12, 1, 10, 0, tzinfo=timezone.utc)
+COMMENT_TIME = datetime(2026, 12, 1, 10, 5, tzinfo=timezone.utc)
+FORK_REPO = SimpleNamespace(id=999, full_name="external-user/sglang-omni")
+ENTRY_WORKFLOWS = (
+    ".github/workflows/omni-ci.yaml",
+    ".github/workflows/omni-cpu-ci.yaml",
+    ".github/workflows/omni-xpu-ci.yaml",
+    ".github/workflows/mac-metal-ci.yaml",
+)
+REUSABLE_WORKFLOWS = (
+    ".github/workflows/test.yaml",
+    ".github/workflows/test-asr-ci.yaml",
+    ".github/workflows/test-tts-ci.yaml",
+    ".github/workflows/test-duplex-ci.yaml",
+    ".github/workflows/test-mps-ci.yaml",
+    ".github/workflows/test-qwen3-omni-ci.yaml",
+)
+
+
+class FakeGithubException(Exception):
+    def __init__(self, status: int) -> None:
+        super().__init__(f"HTTP {status}")
+        self.status = status
+
+
+@dataclass
+class FakeWorkflowRun:
+    id: int
+    workflow_id: int = 1
+    pull_number: int = 42
+    event: str = "pull_request_target"
+    conclusion: str = "failure"
+    created_at: datetime = EARLY_TIME
+    workflow_name: str = "Omni CI"
+    path: str = ".github/workflows/omni-ci.yaml@refs/heads/main"
+    display_title: str | None = None
+    pull_requests: list[SimpleNamespace] = field(default_factory=list)
+    skipped_for_approval: bool = True
+    status: str = "completed"
+    head_branch: str = "shared-branch"
+    head_repository: SimpleNamespace = field(default_factory=lambda: FORK_REPO)
+    full_reruns: int = 0
+    failed_reruns: int = 0
+
+    def __post_init__(self) -> None:
+        self.name = f"{self.workflow_name} (PR #{self.pull_number} @ {HEAD_SHA})"
+        if self.display_title is None:
+            self.display_title = self.name
+        else:
+            pass
+        self.html_url = (
+            f"https://github.com/sgl-project/sglang-omni/actions/runs/{self.id}"
+        )
+
+    def jobs(self) -> list[SimpleNamespace]:
+        if self.skipped_for_approval:
+            step = SimpleNamespace(name="Skip unapproved PR", conclusion="failure")
+            return [SimpleNamespace(steps=[step])]
+        else:
+            return []
+
+    def rerun(self) -> bool:
+        self.full_reruns += 1
+        return True
+
+    def rerun_failed_jobs(self) -> bool:
+        self.failed_reruns += 1
+        return True
+
+
+class FakeRepository:
+    def __init__(
+        self, permissions: dict[str, str], runs: list[FakeWorkflowRun]
+    ) -> None:
+        self.full_name = "sgl-project/sglang-omni"
+        self.permissions = permissions
+        self.runs = runs
+        self.statuses: dict[str, list[dict[str, str]]] = {}
+
+    def get_collaborator_permission(self, user_login: str) -> str:
+        if user_login not in self.permissions:
+            raise FakeGithubException(404)
+        else:
+            return self.permissions[user_login]
+
+    def get_workflow_runs(self, head_sha: str) -> list[FakeWorkflowRun]:
+        return list(self.runs) if head_sha == HEAD_SHA else []
+
+    def get_commit(self, commit_sha: str) -> SimpleNamespace:
+        recorded = self.statuses.setdefault(commit_sha, [])
+        return SimpleNamespace(
+            create_status=lambda state, context, description: recorded.append(
+                {"state": state, "context": context, "description": description}
+            )
+        )
+
+
+def load_module(module_name: str, file_path: Path) -> ModuleType:
+    specification = importlib.util.spec_from_file_location(module_name, file_path)
+    assert specification is not None and specification.loader is not None
+    module = importlib.util.module_from_spec(specification)
+    sys.modules[module_name] = module
+    specification.loader.exec_module(module)
+    return module
+
+
+def load_workflow(relative_path: str) -> dict[str, object]:
+    return yaml.safe_load((REPO_ROOT / relative_path).read_text(encoding="utf-8"))
+
+
+def parse_key_value_file(path: Path) -> dict[str, str]:
+    return dict(
+        line.split("=", 1) for line in path.read_text(encoding="utf-8").splitlines()
+    )
+
+
+def make_status(state: str, creator: str = "github-actions[bot]") -> dict[str, object]:
+    return {
+        "context": "ci/run-ci-approved",
+        "state": state,
+        "creator": {"login": creator},
+    }
+
+
+def write_pull_request_event(
+    directory: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    event_name: str,
+    head_repo: str | None = "sgl-project/sglang-omni",
+    pull_number: int = 11,
+) -> None:
+    monkeypatch.setenv("GITHUB_EVENT_NAME", event_name)
+    monkeypatch.setenv("GITHUB_SHA", HEAD_SHA)
+    monkeypatch.setenv("GITHUB_TOKEN", "token")
+    monkeypatch.setenv("GITHUB_REPOSITORY", "sgl-project/sglang-omni")
+    if head_repo is not None:
+        event_path = directory / "event.json"
+        head = {"sha": HEAD_SHA, "repo": {"full_name": head_repo}}
+        payload = {
+            "pull_request": {
+                "number": pull_number,
+                "head": head,
+                "base": {"ref": "main"},
+                "user": {"login": "maintainer"},
+            }
+        }
+        event_path.write_text(json.dumps(payload), encoding="utf-8")
+        monkeypatch.setenv("GITHUB_EVENT_PATH", str(event_path))
+    else:
+        pass
+
+
+def make_pull_request(
+    pull_number: int = 42, force_push_time: datetime | None = None
+) -> tuple[SimpleNamespace, SimpleNamespace]:
+    comments: list[str] = []
+    reactions: list[str] = []
+    events = (
+        [SimpleNamespace(event="head_ref_force_pushed", created_at=force_push_time)]
+        if force_push_time is not None
+        else []
+    )
+    pull_request = SimpleNamespace(
+        number=pull_number,
+        user=SimpleNamespace(login="external-author"),
+        head=SimpleNamespace(sha=HEAD_SHA, ref="shared-branch", repo=FORK_REPO),
+        comments=comments,
+        get_labels=lambda: [SimpleNamespace(name="run-unit-test-ci-only")],
+        create_issue_comment=comments.append,
+        get_issue_events=lambda: list(events),
+    )
+    comment = SimpleNamespace(
+        created_at=COMMENT_TIME, reactions=reactions, create_reaction=reactions.append
+    )
+    return pull_request, comment
+
+
+def assert_verified_checkout(
+    steps: list[dict[str, object]],
+    step_index: int,
+    sentinel: str,
+    context: tuple[str, str],
+) -> None:
+    step_with = steps[step_index].get("with", {})
+    assert isinstance(step_with, dict) and sentinel in str(
+        step_with.get("ref", "")
+    ), context
+    assert step_index + 1 < len(steps), context
+    verify = steps[step_index + 1]
+    assert verify.get("name") == "Verify checked-out commit SHA", context
+    assert "rev-parse HEAD" in str(verify.get("run", "")), context
+
+
+@pytest.fixture
+def approval_module() -> ModuleType:
+    return load_module("pr_ci_approval", SCRIPTS_DIR / "pr_ci_approval.py")
+
+
+@pytest.fixture
+def gate_module() -> ModuleType:
+    return load_module("pr_ci_gate", SCRIPTS_DIR / "pr_ci_gate.py")
+
+
+@pytest.fixture
+def slash_module(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
+    monkeypatch.syspath_prepend(str(SCRIPTS_DIR))
+    load_module("pr_ci_approval", SCRIPTS_DIR / "pr_ci_approval.py")
+    load_module("resolve_ci_labels", SCRIPTS_DIR / "resolve_ci_labels.py")
+    if "github" not in sys.modules:
+        fake_github = ModuleType("github")
+        fake_github.Auth = SimpleNamespace(Token=lambda token: token)  # type: ignore[attr-defined]
+        fake_github.Github = object  # type: ignore[attr-defined]
+        fake_github.GithubException = FakeGithubException  # type: ignore[attr-defined]
+        for submodule in ("Repository", "PullRequest", "IssueComment", "WorkflowRun"):
+            setattr(fake_github, submodule, SimpleNamespace(**{submodule: object}))
+        monkeypatch.setitem(sys.modules, "github", fake_github)
+    else:
+        pass
+    return load_module("slash_command_handler", SLASH_HANDLER_PATH)
+
+
+@pytest.mark.parametrize(
+    ("statuses", "expected"),
+    [
+        ([make_status("success", "external-user")], False),
+        ([make_status("success")], True),
+        ([make_status("failure"), make_status("success")], False),
+    ],
+    ids=["non_bot_rejected", "bot_success", "latest_failure_overrides_older_success"],
+)
+def test_has_valid_approval_status_uses_latest_bot_status_only(
+    approval_module: ModuleType, statuses: list[dict[str, object]], expected: bool
+) -> None:
+    actual = approval_module.has_valid_approval_status(statuses)
+
+    assert actual is expected
+
+
+@pytest.mark.parametrize(
+    ("event_name", "head_repo", "statuses", "expected_approved"),
+    [
+        ("workflow_dispatch", None, [], "true"),
+        ("push", None, [], "false"),
+        ("pull_request", "sgl-project/sglang-omni", [], "false"),
+        ("pull_request_target", "sgl-project/sglang-omni", [], "true"),
+        ("pull_request_target", "maintainer/sglang-omni", [], "false"),
+        (
+            "pull_request_target",
+            "maintainer/sglang-omni",
+            [make_status("success")],
+            "true",
+        ),
+    ],
+    ids=[
+        "dispatch",
+        "unexpected_push",
+        "legacy_pull_request",
+        "same_repo",
+        "unapproved_fork",
+        "approved_fork",
+    ],
+)
+def test_run_check_approval_enforces_event_source_and_bot_status(
+    approval_module: ModuleType,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    event_name: str,
+    head_repo: str | None,
+    statuses: list[dict[str, object]],
+    expected_approved: str,
+) -> None:
+    write_pull_request_event(tmp_path, monkeypatch, event_name, head_repo)
+    monkeypatch.setattr(approval_module, "load_permissions_entry", lambda *args: None)
+    monkeypatch.setattr(
+        approval_module, "fetch_collaborator_permission", lambda *args: "write"
+    )
+    monkeypatch.setattr(
+        approval_module, "fetch_commit_statuses", lambda *args: statuses
+    )
+    output_path = tmp_path / "github_output"
+
+    exit_code = approval_module.run_check_approval(output_path)
+
+    assert exit_code == 0
+    assert parse_key_value_file(output_path) == {
+        "approved": expected_approved,
+        "head_sha": HEAD_SHA,
+    }
+
+
+def test_pr_ci_gate_executes_for_pull_request_target(
+    gate_module: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_pull_request_event(
+        tmp_path, monkeypatch, "pull_request_target", pull_number=7
+    )
+    seen_paths: list[str] = []
+
+    def fake_github_json(
+        token: str, repository: str, path: str, query: dict[str, str] | None = None
+    ) -> dict[str, object]:
+        seen_paths.append(path)
+        if path == "/pulls/7":
+            return {"mergeable": True, "mergeable_state": "clean"}
+        else:
+            lint_run = {
+                "name": "lint",
+                "status": "completed",
+                "conclusion": "success",
+                "started_at": "2026-12-01T10:00:00Z",
+            }
+            return {"check_runs": [lint_run]}
+
+    monkeypatch.setattr(sys, "argv", ["pr_ci_gate.py"])
+    monkeypatch.setattr(gate_module, "_github_json", fake_github_json)
+
+    exit_code = gate_module.main()
+
+    assert exit_code == 0
+    assert seen_paths == ["/pulls/7", f"/commits/{HEAD_SHA}/check-runs"]
+
+
+@pytest.mark.parametrize(
+    ("actor", "action", "run_time", "force_push", "sha", "expected"),
+    [
+        ("maintainer", "edited", EARLY_TIME, None, None, (False, False)),
+        ("other-actor", "created", EARLY_TIME, None, None, (False, False)),
+        ("maintainer", "created", COMMENT_TIME, None, None, (False, False)),
+        ("maintainer", "created", EARLY_TIME, COMMENT_TIME, None, (False, False)),
+        ("maintainer", "created", COMMENT_TIME, None, OTHER_SHA[:10], (False, False)),
+        ("maintainer", "created", COMMENT_TIME, None, HEAD_SHA[:10], (True, True)),
+    ],
+    ids=[
+        "edited",
+        "actor_mismatch",
+        "same_sec_run",
+        "same_sec_force_push",
+        "wrong_sha",
+        "good_sha",
+    ],
+)
+def test_approve_pull_request_head_enforces_provenance_timing_and_explicit_sha(
+    slash_module: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    actor: str,
+    action: str,
+    run_time: datetime,
+    force_push: datetime | None,
+    sha: str | None,
+    expected: tuple[bool, bool],
+) -> None:
+    monkeypatch.setattr(slash_module, "load_permissions", lambda username: None)
+    monkeypatch.setattr(slash_module.github, "GithubException", FakeGithubException)
+    pull_request, comment = make_pull_request(force_push_time=force_push)
+    repository = FakeRepository(
+        {"maintainer": "write"}, [FakeWorkflowRun(10, created_at=run_time)]
+    )
+
+    result = slash_module.approve_pull_request_head(
+        repository=repository,
+        pull_request=pull_request,
+        comment=comment,
+        user_login="maintainer",
+        actor_login=actor,
+        comment_action=action,
+        user_permissions=None,
+        expected_sha=sha,
+    )
+
+    assert result == expected
+    if expected[0]:
+        assert repository.statuses[HEAD_SHA] == [
+            {
+                "state": "success",
+                "context": "ci/run-ci-approved",
+                "description": "CI approved by maintainer",
+            }
+        ]
+    else:
+        assert repository.statuses == {}
+
+
+def test_handle_approve_ci_matches_strict_pr_number_and_prefers_surviving_run(
+    slash_module: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(slash_module, "load_permissions", lambda username: None)
+    monkeypatch.setattr(slash_module.github, "GithubException", FakeGithubException)
+    pull_request, comment = make_pull_request(pull_number=42)
+    runs = [
+        FakeWorkflowRun(101, workflow_id=1, pull_number=42),
+        FakeWorkflowRun(
+            199,
+            workflow_id=1,
+            pull_number=42,
+            conclusion="cancelled",
+            skipped_for_approval=False,
+        ),
+        FakeWorkflowRun(102, workflow_id=2, pull_number=99),
+        FakeWorkflowRun(
+            103,
+            workflow_id=3,
+            pull_number=99,
+            workflow_name="CPU CI",
+            path=".github/workflows/omni-cpu-ci.yaml",
+            display_title="",
+            pull_requests=[SimpleNamespace(number=99)],
+        ),
+    ]
+    repository = FakeRepository({"maintainer": "write"}, runs)
+
+    approved = slash_module.handle_approve_ci(
+        repository=repository,
+        pull_request=pull_request,
+        comment=comment,
+        user_login="maintainer",
+        actor_login="maintainer",
+        comment_action="created",
+        user_permissions=None,
+    )
+
+    assert approved is True
+    assert [run.full_reruns for run in runs] == [1, 0, 0, 0]
+    assert comment.reactions == ["+1"]
+
+
+@pytest.mark.parametrize(
+    ("full_rerun_workflows", "only_approval_skipped"),
+    [
+        (None, True),
+        (frozenset({"Omni CI"}), False),
+    ],
+    ids=["approve_ci", "tag_and_rerun_ci"],
+)
+def test_rerun_matching_workflows_prefers_pull_request_target_over_legacy_pull_request(
+    slash_module: ModuleType,
+    full_rerun_workflows: frozenset[str] | None,
+    only_approval_skipped: bool,
+) -> None:
+    pull_request, _ = make_pull_request(pull_number=42)
+    target_run = FakeWorkflowRun(201, workflow_id=7, event="pull_request_target")
+    legacy_run = FakeWorkflowRun(
+        202,
+        workflow_id=7,
+        event="pull_request",
+        conclusion="success",
+        created_at=COMMENT_TIME,
+        skipped_for_approval=False,
+    )
+    repository = FakeRepository({"maintainer": "write"}, [target_run, legacy_run])
+
+    outcome = slash_module.rerun_matching_workflows(
+        repository,
+        pull_request,
+        full_rerun_workflows=full_rerun_workflows,
+        only_approval_skipped=only_approval_skipped,
+    )
+
+    assert (
+        outcome.rerun_count == 1
+    ), "pull_request_target run must be rerun once without also rerunning legacy pull_request"
+    assert (target_run.full_reruns, legacy_run.full_reruns) == (1, 0)
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
+def test_cancel_workflow_strictly_matches_pr_number_and_strips_path_ref() -> None:
+    workflow = load_workflow(".github/workflows/cancel-pr-workflow-on-merge.yaml")
+    steps = {step["name"]: step for step in workflow["jobs"]["cancel"]["steps"]}
+    script = steps["Cancel in-flight workflow runs for the PR"]["with"]["script"]
+    stale_sha = "a" * 40
+    harness = f"""
+const cancelledIds = [];
+const makeRun = (id, name, path, title, prs=[]) => ({{ id, name, path, display_title: title, event: "pull_request_target", status: "in_progress", head_sha: "{stale_sha}", head_branch: "shared-branch", head_repository: {{ full_name: "fork-user/sglang-omni" }}, pull_requests: prs }});
+const allRuns = [
+  makeRun(1001, "Omni CI (PR #42 @ {stale_sha})", ".github/workflows/omni-ci.yaml@refs/heads/main", "Omni CI (PR #42 @ {stale_sha})"),
+  makeRun(1002, "Omni CI (PR #99 @ {stale_sha})", ".github/workflows/omni-ci.yaml@refs/heads/main", "Omni CI (PR #99 @ {stale_sha})"),
+  makeRun(1003, "CPU CI (PR #99 @ {stale_sha})", ".github/workflows/omni-cpu-ci.yaml", "No title", [{{ number: 99 }}]),
+];
+const context = {{ runId: 9999, repo: {{ owner: "sgl-project", repo: "sglang-omni" }}, payload: {{ action: "unlabeled", label: {{ name: "run-unit-test-ci-only" }}, pull_request: {{ number: 42, merged: false, head: {{ sha: "{"b" * 40}", ref: "shared-branch", repo: {{ full_name: "fork-user/sglang-omni" }} }} }} }} }};
+const github = {{ rest: {{ actions: {{ listWorkflowRunsForRepo: "list", cancelWorkflowRun: async ({{ run_id }}) => cancelledIds.push(run_id) }} }}, paginate: async (_endpoint, {{ status }}) => status === "in_progress" ? allRuns : [] }};
+process.env.WORKFLOWS_TO_CANCEL = JSON.stringify(["Omni CI", "CPU CI"]);
+(async () => {{ {script} }})().then(() => console.log("RESULT:" + JSON.stringify(cancelledIds)));
+"""
+
+    result = subprocess.run(
+        ["node", "-e", harness], capture_output=True, text=True, check=True
+    )
+
+    lines = [
+        line.removeprefix("RESULT:")
+        for line in result.stdout.splitlines()
+        if line.startswith("RESULT:")
+    ]
+    assert json.loads(lines[-1]) == [1001]
+
+
+def test_mark_omni_env_complete_records_checked_out_head_sha_over_github_sha(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo_dir, scripts_dir, ci_home = (
+        tmp_path / "repo",
+        tmp_path / "scripts",
+        tmp_path / "ci",
+    )
+    for directory in (repo_dir, scripts_dir, ci_home):
+        directory.mkdir()
+    (repo_dir / "README.md").write_text("pr head\n", encoding="utf-8")
+    init_command = "git init -q && git add README.md && git -c user.email=ci@example.com -c user.name=CI commit -q -m head && git rev-parse HEAD"
+    actual_head = subprocess.run(
+        ["bash", "-euo", "pipefail", "-c", init_command],
+        cwd=repo_dir,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    shutil.copy2(
+        SCRIPTS_DIR / "mark_omni_env_complete.sh",
+        scripts_dir / "mark_omni_env_complete.sh",
+    )
+    (scripts_dir / "validate_omni_env_reusable.sh").write_text(
+        "#!/usr/bin/env bash\nexit 0\n", encoding="utf-8"
+    )
+    (scripts_dir / "omni_ci_deps_hash.sh").write_text(
+        "omni_ci_deps_hash() { echo hash; }\n", encoding="utf-8"
+    )
+    monkeypatch.setenv("OMNI_CI_HOME", str(ci_home))
+    monkeypatch.setenv("GITHUB_SHA", OTHER_SHA)
+
+    subprocess.run(
+        ["bash", str(scripts_dir / "mark_omni_env_complete.sh"), "omni"],
+        cwd=repo_dir,
+        check=True,
+    )
+
+    marker = parse_key_value_file(ci_home / ".omni-env-complete")
+    assert marker["setup_git_sha"] == actual_head and actual_head != OTHER_SHA
+
+
+def test_self_hosted_and_reusable_workflows_fail_closed_on_missing_approval_or_sha() -> (
+    None
+):
+    for relative_path in ENTRY_WORKFLOWS:
+        workflow = load_workflow(relative_path)
+        preflight = workflow["jobs"]["preflight"]
+        preflight_steps = {step["name"]: step for step in preflight["steps"]}
+        assert "exit 1" in preflight_steps["Skip unapproved PR"]["run"], relative_path
+        for name, value in preflight.get("outputs", {}).items():
+            assert "sha" not in name or "head_sha || github.sha" not in str(value), (
+                relative_path,
+                name,
+            )
+        for job_name, job in workflow["jobs"].items():
+            runs_on = job.get("runs-on")
+            if (
+                isinstance(runs_on, list)
+                and "self-hosted" in runs_on
+                and job_name != "cleanup"
+            ):
+                assert "approved == 'true'" in str(job.get("if", "")), (
+                    relative_path,
+                    job_name,
+                )
+            else:
+                pass
+            if str(job.get("uses", "")).startswith("./.github/workflows/test"):
+                exact_sha = str(job.get("with", {}).get("exact_sha", ""))
+                assert "MISSING_HEAD_SHA_UNDER_PULL_REQUEST_TARGET" in exact_sha, (
+                    relative_path,
+                    job_name,
+                )
+            else:
+                pass
+            job_steps = job.get("steps", [])
+            for step_index, step in enumerate(job_steps):
+                if str(step.get("uses", "")).startswith(
+                    "actions/checkout@"
+                ) and "allow-unsafe-pr-checkout" in step.get("with", {}):
+                    assert_verified_checkout(
+                        job_steps,
+                        step_index,
+                        "MISSING_HEAD_SHA_UNDER_PULL_REQUEST_TARGET",
+                        (relative_path, job_name),
+                    )
+                else:
+                    pass
+
+    for relative_path in REUSABLE_WORKFLOWS:
+        workflow = load_workflow(relative_path)
+        triggers = workflow.get(True) or workflow.get("on")
+        assert (
+            triggers["workflow_call"]["inputs"]["exact_sha"]["required"] is True
+        ), relative_path
+        for job_name, job in workflow["jobs"].items():
+            job_steps = job.get("steps", [])
+            for step_index, step in enumerate(job_steps):
+                if str(step.get("uses", "")).startswith("actions/checkout@"):
+                    assert_verified_checkout(
+                        job_steps,
+                        step_index,
+                        "MISSING_EXACT_SHA_UNDER_PULL_REQUEST_TARGET",
+                        (relative_path, job_name),
+                    )
+                else:
+                    pass
+
+    cancel = load_workflow(".github/workflows/cancel-pr-workflow-on-merge.yaml")
+    checkout = next(
+        step
+        for step in cancel["jobs"]["cancel"]["steps"]
+        if str(step.get("uses", "")).startswith("actions/checkout@")
+    )
+    assert checkout.get("with", {}).get("persist-credentials") is False
+
+
+def test_migrated_workflows_trigger_on_pull_request_target_and_isolate_hf_token() -> (
+    None
+):
+    for relative_path in ENTRY_WORKFLOWS:
+        workflow = load_workflow(relative_path)
+        triggers = workflow.get(True) or workflow.get("on")
+        assert (
+            "pull_request_target" in triggers and "pull_request" not in triggers
+        ), relative_path
+
+    omni_workflow = load_workflow(".github/workflows/omni-ci.yaml")
+    prefetch = omni_workflow["jobs"]["prefetch-weights"]
+    assert "/data/omni-ci" not in str(prefetch["container"]["options"])
+    prefetch_checkout = next(
+        step
+        for step in prefetch["steps"]
+        if str(step.get("uses", "")).startswith("actions/checkout@")
+    )
+    assert (
+        prefetch_checkout["uses"]
+        == "actions/checkout@11d5960a326750d5838078e36cf38b85af677262"
+    )
+    assert prefetch_checkout["with"]["ref"] == "${{ github.sha }}"
+    for job_name, job in omni_workflow["jobs"].items():
+        if job_name != "prefetch-weights":
+            assert "secrets" not in job and "HF_TOKEN" not in yaml.safe_dump(
+                job
+            ), job_name
+        else:
+            pass
+    for relative_path in REUSABLE_WORKFLOWS:
+        raw_text = (REPO_ROOT / relative_path).read_text(encoding="utf-8")
+        assert "HF_TOKEN" not in raw_text and "secrets." not in raw_text, relative_path
