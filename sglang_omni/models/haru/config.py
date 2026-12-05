@@ -14,6 +14,8 @@ from sglang_omni.config.schema import (
 )
 
 HARU_STAGE = "haru"
+CODEC_ENCODER_STAGE = "codec_encoder"
+VOCODER_STAGE = "vocoder"
 ARCHITECTURE = "HaruForConditionalGeneration"
 SAMPLE_RATE_HZ = 24_000
 INPUT_FRAME_SAMPLES = 3_200
@@ -46,6 +48,34 @@ def stages() -> list[StageConfig]:
     ]
 
 
+def split_codec_stages() -> list[StageConfig]:
+    codec_stages = "sglang_omni.models.haru.codec_stages"
+    return [
+        StageConfig(
+            name=CODEC_ENCODER_STAGE,
+            process="codec",
+            gpu=0,
+            factory_path=f"{codec_stages}.create_codec_encoder",
+            next=HARU_STAGE,
+        ),
+        EngineStageConfig(
+            name=HARU_STAGE,
+            process=HARU_STAGE,
+            gpu=0,
+            factory_path="sglang_omni.models.haru.engine.create_executor",
+            factory=FactoryArgs(dtype="bfloat16"),
+            next=VOCODER_STAGE,
+        ),
+        StageConfig(
+            name=VOCODER_STAGE,
+            process="codec",
+            gpu=0,
+            factory_path=f"{codec_stages}.create_vocoder",
+            terminal=True,
+        ),
+    ]
+
+
 class HaruPipelineConfig(PipelineConfig):
     architecture: ClassVar[str] = ARCHITECTURE
     realtime_deployment_factory: ClassVar[str] = (
@@ -72,5 +102,25 @@ class HaruPipelineConfig(PipelineConfig):
         }
 
 
+class HaruSplitCodecPipelineConfig(HaruPipelineConfig):
+    """The codec on a GPU of its own: the backbone's GPUs step conversations without encoding or decoding their frames."""
+
+    stages: list[StageConfig] = Field(default_factory=split_codec_stages)
+
+    def stage_factory_kwargs(
+        self, stage_name: str
+    ) -> Mapping[str, str | int | float | bool | None]:
+        if stage_name == HARU_STAGE:
+            return {**super().stage_factory_kwargs(stage_name), "streams_codec": False}
+        else:
+            return {
+                "max_sessions": self.max_sessions,
+                "codec_backend": self.codec_backend,
+            }
+
+
 EntryClass = HaruPipelineConfig
-Variants = {"session": HaruPipelineConfig}
+Variants = {
+    "session": HaruPipelineConfig,
+    "session_split_codec": HaruSplitCodecPipelineConfig,
+}
