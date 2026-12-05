@@ -86,6 +86,8 @@ final class CaptureManager: @unchecked Sendable {
         do {
             try r.begin()
         } catch {
+            // A concurrent stop or cancel already owns the job's answer.
+            guard r.markEnded() else { return }
             lock.withLock { runs.release(r) }
             throw error
         }
@@ -255,10 +257,14 @@ final class CaptureRun: @unchecked Sendable {
     /// Starts on the first device that starts, else the default input.
     func begin() throws {
         if let file {
-            return try startFile(file)
+            return try queue.sync {
+                guard !isEnded else { return }
+                try startFile(file)
+            }
         }
         if system {
             return try queue.sync {
+                guard !isEnded else { return }
                 try startSystem()
                 let now = monotonicMs()
                 systemClock = SystemCaptureClock(sampleRate: rate, startedAt: now)
@@ -268,39 +274,52 @@ final class CaptureRun: @unchecked Sendable {
                 startSystemSilenceTimer()
             }
         }
-        var reasons: [String] = []
-        for uid in params.devices ?? [] where !uid.isEmpty {
-            do {
-                try startEngine(uid: uid)
-                break
-            } catch {
-                reasons.append(errorMessage(error))
-            }
-        }
-        if lock.withLock({ engine == nil && directTap == nil }) {
-            if !reasons.isEmpty {
-                lock.withLock {
-                    fellBack = true
-                    fallbackReason = reasons.joined(separator: "; ")
+        try beginMicrophone(open: startEngine)
+    }
+
+    private var isEnded: Bool { lock.withLock { ended } }
+
+    /// Opens each preferred input in turn, then the default. Source changes and
+    /// teardown share the queue so a stopped job cannot open a mic for the next job.
+    func beginMicrophone(open: (String?) throws -> Void) throws {
+        try queue.sync {
+            var reasons: [String] = []
+            let chosen = (params.devices ?? []).filter { !$0.isEmpty }.map(Optional.some)
+            for uid in chosen + [nil] {
+                guard !isEnded else { return }
+                if uid == nil && !reasons.isEmpty {
+                    lock.withLock {
+                        fellBack = true
+                        fallbackReason = reasons.joined(separator: "; ")
+                    }
                 }
+                do {
+                    try open(uid)
+                } catch {
+                    reasons.append(errorMessage(error))
+                    continue
+                }
+                guard !isEnded else { return }
+                if uid == nil && !reasons.isEmpty {
+                    out.logLine("warning", "capture: \(reasons.joined(separator: "; ")): recording from the default input", job: job)
+                }
+                startWatchers()
+                return
             }
-            do {
-                try startEngine(uid: nil)
-            } catch {
-                // No source runs: nothing would end a hold claimed for this recording.
-                hold?.release()
-                throw RPCError(Code.deviceUnavailable, "No input could start: " + (reasons + [errorMessage(error)]).joined(separator: "; "),
-                               data: .object(["device": .string(params.devices?.first ?? "default")]))
-            }
-            if !reasons.isEmpty {
-                out.logLine("warning", "capture: \(reasons.joined(separator: "; ")): recording from the default input", job: job)
-            }
+            hold?.release()
+            guard !isEnded else { return }
+            throw RPCError(Code.deviceUnavailable, "No input could start: " + reasons.joined(separator: "; "),
+                           data: .object(["device": .string(params.devices?.first ?? "default")]))
         }
-        startWatchers()
     }
 
     /// Builds and starts an engine on uid (nil: the default input).
     private func startEngine(uid: String?) throws {
+        guard !isEnded else {
+            // A configuration change may have kept a hold for this rebuild.
+            hold?.release()
+            return
+        }
         let (ids, def) = inputDeviceIDs()
         let device: AudioObjectID
         if let uid {
@@ -311,14 +330,14 @@ final class CaptureRun: @unchecked Sendable {
             device = def
         }
         let bind = uid != nil && bindsChosenInput(device, defaultInput: def)
-        if let hold {
-            if hold.claim(UInt32(device)), startDirect(device, onDefault: uid == nil, bind: bind) { return }
-            // No engine is built while the hold runs, on this input or another. On AirPods, one
-            // recording beside the hold's IOProc lost audio mid-recording (11 of 18 recordings),
-            // and one built for the built-in microphone while the AirPods were held, after the
-            // default input changed, never got past its inputNode.
+        if let hold, hold.claim(UInt32(device), seconds: params.holdSeconds ?? 0) {
+            if startDirect(device, onDefault: uid == nil, bind: bind) { return }
+            // Release before building any engine: a held AirPods IOProc can stall inputNode.
+            // Resolve the input again in case the default changed while the direct open failed.
             hold.release()
+            return try startEngine(uid: uid)
         }
+        guard !isEnded else { return }
         let reused = warm?.take(device: device, bound: bind)
         let engine = reused ?? AVAudioEngine()
         let input = engine.inputNode
@@ -368,21 +387,11 @@ final class CaptureRun: @unchecked Sendable {
     /// Records device, which is held (InputHold), through an IOProc of its
     /// own; false when it cannot be read that way, and an engine records.
     private func startDirect(_ device: AudioObjectID, onDefault: Bool, bind: Bool) -> Bool {
-        guard let dt = DirectInputTap(deviceID: device, rateChanged: { [weak self] in
-            guard let self else { return }
-            self.queue.async { self.restart(reason: CaptureReason.configurationChange) }
-        }, defaultChanged: { [weak self] in
-            guard let self else { return }
-            self.queue.async {
-                let (id, direct, onDefault) = self.lock.withLock { (self.deviceID, self.directTap != nil && !self.ended, self.usingDefault) }
-                if direct && directInputLeftDefault(usingDefault: onDefault, device: id, defaultInput: inputDeviceIDs().defaultID) {
-                    self.restart(reason: CaptureReason.configurationChange)
-                }
-            }
+        guard let dt = DirectInputTap(deviceID: device, followsDefault: onDefault, changed: { [weak self] tap in
+            self?.directConfigurationChanged(tap)
         }), let res = MonoResampler(inputRate: dt.format.sampleRate, rate: rate) else { return false }
         let shift = -ioLatencyMs(device, input: true)
         let gen: Int? = lock.withLock {
-            // A stop or a cancel that came while the tap was made found no source to park.
             guard !ended else { return nil }
             generation += 1
             callbacksThisEngine = 0
@@ -397,7 +406,7 @@ final class CaptureRun: @unchecked Sendable {
             return generation
         }
         guard let gen else {
-            // Nothing parked the claimed hold, and no deadline would end it: it ends here.
+            // No source will park the hold claimed for this recording.
             dt.stop()
             hold?.release()
             return true
@@ -412,13 +421,15 @@ final class CaptureRun: @unchecked Sendable {
             log("capture: \(errorMessage(error)): recording through an engine")
             return false
         }
-        // A stop that came while the IOProc started parked the hold and found no IOProc running: it ends here.
-        guard lock.withLock({ !ended && directTap === dt }) else {
-            dt.stop()
-            return true
-        }
         armWatchdog(generation: gen)
         return true
+    }
+
+    private func directConfigurationChanged(_ tap: DirectInputTap) {
+        queue.async { [weak self] in
+            guard let self, self.lock.withLock({ !self.ended && self.directTap === tap }), tap.needsRestart else { return }
+            self.restart(reason: CaptureReason.configurationChange)
+        }
     }
 
     private func startSystemSilenceTimer() {
@@ -560,6 +571,7 @@ final class CaptureRun: @unchecked Sendable {
             hold?.release()
             return gone ? endAsync(reason: CaptureReason.deviceLost) : endAsync(noAudio: "restart failed: \(errorMessage(failure))")
         }
+        guard !isEnded else { return }
         let (uid, id) = lock.withLock { () -> (String, AudioObjectID) in
             if !wasDefault && !startedSent && (usingDefault || deviceUID != preferred) {
                 fellBack = true
@@ -640,14 +652,11 @@ final class CaptureRun: @unchecked Sendable {
     }
 
     private func stopSource(park: Bool = false) {
-        if system && file == nil {
-            // The tap and the timer can also be used by work on this queue.
-            queue.sync {
-                systemSilenceTimer?.cancel()
-                systemSilenceTimer = nil
-                stopEngine()
-            }
-        } else {
+        queue.sync {
+            watcher?.cancel()
+            if let o = configObserver { NotificationCenter.default.removeObserver(o) }
+            systemSilenceTimer?.cancel()
+            systemSilenceTimer = nil
             stopEngine(park: park)
         }
     }
@@ -719,7 +728,7 @@ final class CaptureRun: @unchecked Sendable {
         }
     }
 
-    private func markEnded() -> Bool {
+    fileprivate func markEnded() -> Bool {
         lock.withLock {
             if ended { return false }
             ended = true
@@ -728,8 +737,6 @@ final class CaptureRun: @unchecked Sendable {
     }
 
     private func teardown(park: Bool = false) {
-        watcher?.cancel()
-        if let o = configObserver { NotificationCenter.default.removeObserver(o) }
         stopSource(park: park)
         onEnd(self)
     }
@@ -772,7 +779,7 @@ final class CaptureRun: @unchecked Sendable {
                                  seconds: Double(framer.samplesSeen) / Double(rate), restarts: lock.withLock { restarts }, peak: peak,
                                  firstFrameMs: firstFrameMs, cpuSeconds: ((cpuSeconds() - cpu0) * 1000).rounded() / 1000)
         }
-        teardown()
+        onEnd(self)
         out.result(job, result)
         return true
     }

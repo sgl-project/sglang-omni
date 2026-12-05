@@ -108,12 +108,11 @@ public func bindsChosenInput(_ device: UInt32, defaultInput: UInt32) -> Bool {
     device != defaultInput
 }
 
-/// Whether a recording that reads the default input through its own IOProc
-/// (DirectInputTap) must move to another input: the default input changed.
-/// An engine on the default input hears of that as a configuration change;
-/// an IOProc on one device hears nothing.
-public func directInputLeftDefault(usingDefault: Bool, device: UInt32, defaultInput: UInt32) -> Bool {
-    usingDefault && defaultInput != 0 && defaultInput != device
+/// An IOProc remains bound to its original device and format. A chosen
+/// input passes nil for defaultInput; a default of zero has no replacement yet.
+public func directInputNeedsRestart(device: UInt32, defaultInput: UInt32?, initialRate: Double, currentRate: Double) -> Bool {
+    if let defaultInput, defaultInput != 0, defaultInput != device { return true }
+    return !currentRate.isFinite || currentRate <= 0 || abs(currentRate - initialRate) > 1
 }
 
 /// The engine kept ready (built and prepared, not started) for the next

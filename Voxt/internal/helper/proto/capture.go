@@ -40,7 +40,8 @@ type CaptureParams struct {
 	MaxSeconds float64 `json:"maxSeconds,omitempty"`
 	// HoldSeconds keeps a Bluetooth input that runs at 44.1 kHz or more
 	// running after a stop, with no audio read, so that a recording within
-	// that time does not begin with the headset's silence (0 = not at all).
+	// that time can reuse the link. Zero releases any earlier hold before
+	// recording and leaves none on stop.
 	HoldSeconds float64 `json:"holdSeconds,omitempty"`
 }
 

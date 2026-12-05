@@ -62,17 +62,12 @@ public final class InputHold: @unchecked Sendable {
     /// The input held now.
     public var held: UInt32? { lock.withLock { device } }
 
-    /// A recording is about to start on device. True when device is held
-    /// and still an input to hold: the hold then stays, with no deadline as
-    /// under a recording, and the recording reads the device through its
-    /// own IOProc (DirectInputTap), since the device runs already. A held
-    /// input that is no longer one to hold is let go: an engine opens it
-    /// afresh. A recording that then starts nowhere calls release().
-    public func claim(_ device: UInt32) -> Bool {
+    /// Claim a matching hold for a recording that requests it. In every
+    /// other case release it before the caller opens an audio engine.
+    public func claim(_ device: UInt32, seconds: Double) -> Bool {
         lock.withLock {
-            guard self.device == device else { return false }
             clearDeadline()
-            guard hardware.holdable(device) else {
+            guard self.device == device, seconds.isFinite, seconds > 0, hardware.holdable(device) else {
                 end()
                 return false
             }

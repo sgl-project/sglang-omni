@@ -76,7 +76,7 @@ final class InputHoldTests: XCTestCase {
 
     func testTheNextRecordingReadDirectlyKeepsTheHoldAndItsStopSetsANewDeadline() {
         park(airpods, seconds: 20)
-        XCTAssertTrue(hold.claim(airpods))
+        XCTAssertTrue(hold.claim(airpods, seconds: 20))
         XCTAssertEqual(timers.cancelled, [0])
         timers.fire(0)
         XCTAssertEqual(hold.held, airpods, "the first deadline is over: the recording runs")
@@ -88,15 +88,24 @@ final class InputHoldTests: XCTestCase {
 
     func testAnEngineOnAnyInputEndsTheHold() {
         park(airpods, seconds: 20)
-        XCTAssertFalse(hold.claim(usb))
-        hold.release()
+        XCTAssertFalse(hold.claim(usb, seconds: 20))
         XCTAssertNil(hold.held, "no engine is built while the hold runs, on the held input or another")
         XCTAssertEqual(inputs.running, [])
     }
 
+    func testMeetingAfterDictationReleasesTheHoldBeforeRecording() {
+        park(airpods, seconds: 20)
+        XCTAssertFalse(hold.claim(airpods, seconds: 0))
+        XCTAssertEqual(inputs.calls, ["start 73", "engine stops", "stop 73"])
+        XCTAssertEqual(timers.cancelled, [0])
+        park(airpods, seconds: 0)
+        XCTAssertNil(hold.held)
+        XCTAssertEqual(timers.set.count, 1)
+    }
+
     func testARecordingThatDoesNotParkEndsTheHold() {
         park(airpods, seconds: 20)
-        XCTAssertTrue(hold.claim(airpods))
+        XCTAssertTrue(hold.claim(airpods, seconds: 20))
         hold.release()
         XCTAssertNil(hold.held, "the input failed or the job was cancelled: no deadline would end it")
         XCTAssertEqual(inputs.running, [])
@@ -104,7 +113,7 @@ final class InputHoldTests: XCTestCase {
 
     func testAnInputThatIsNoLongerHoldableIsLetGo() {
         park(airpods, seconds: 20)
-        XCTAssertTrue(hold.claim(airpods))
+        XCTAssertTrue(hold.claim(airpods, seconds: 20))
         inputs.holdable = []
         park(airpods, seconds: 20)
         XCTAssertNil(hold.held, "the headset fell back to its call mode")
@@ -121,17 +130,15 @@ final class InputHoldTests: XCTestCase {
     }
 
     func testARecordingClaimsOnlyAHeldInputThatStillRunsHigh() {
-        XCTAssertFalse(hold.claim(airpods), "the first recording: nothing is held, an engine opens the input")
+        XCTAssertFalse(hold.claim(airpods, seconds: 20), "the first recording: nothing is held, an engine opens the input")
         park(airpods, seconds: 20)
-        XCTAssertFalse(hold.claim(usb))
-        XCTAssertEqual(hold.held, airpods, "asking for another input ends nothing: its recording does, once it runs")
-        XCTAssertTrue(hold.claim(airpods), "held and at 44.1 kHz or more: read through its own IOProc")
+        XCTAssertTrue(hold.claim(airpods, seconds: 20), "held and at 44.1 kHz or more: read through its own IOProc")
         XCTAssertEqual(timers.cancelled, [0], "claimed in one step: the deadline cannot end the hold while the recording starts")
         timers.fire(0)
         XCTAssertEqual(hold.held, airpods)
-        XCTAssertTrue(hold.claim(airpods), "held through the recording too: a rebuilt source reads it the same way")
+        XCTAssertTrue(hold.claim(airpods, seconds: 20), "held through the recording too: a rebuilt source reads it the same way")
         inputs.holdable = []
-        XCTAssertFalse(hold.claim(airpods), "the headset fell back to its call mode: an engine again")
+        XCTAssertFalse(hold.claim(airpods, seconds: 20), "the headset fell back to its call mode: an engine again")
         XCTAssertNil(hold.held, "and it is let go, so that the engine opens it afresh")
         XCTAssertEqual(inputs.running, [])
     }

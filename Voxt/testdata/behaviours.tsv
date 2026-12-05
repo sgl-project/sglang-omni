@@ -78,7 +78,10 @@ Audio settings	L	TestSessionMutesOutput	A changed microphone setting is checked 
 Audio settings	M	TestMacHelperMicrophoneSelection	none
 A Bluetooth headset gives sound from the start of a recording soon after another	L	testAParkedBluetoothInputIsHeldUntilItsDeadline	Whether the next recording then starts with sound, and whether the microphone indicator stays off, shows only on a Mac with the headset (docs/manual-test.md, 9.3c)
 A Bluetooth headset gives sound from the start of a recording soon after another	manual	docs/manual-test.md	Needs AirPods, or another Bluetooth headset that records at 44.1 kHz or more
-A recording soon after another on a Bluetooth headset starts sooner	L	testARecordingClaimsOnlyAHeldInputThatStillRunsHigh	How much sooner it starts, and that it follows a new default input, show only on a Mac with the headset (docs/manual-test.md, 9.3c)
+A recording soon after another on a Bluetooth headset starts sooner	L	testARecordingClaimsOnlyAHeldInputThatStillRunsHigh	Startup latency needs a Mac and headset (docs/manual-test.md, 9.3c)
+A warm dictation follows the system default or stays on the chosen microphone	L	testDirectInputRechecksTheCurrentRouteAndRate	Actual Core Audio notifications, audio from the new input and a responding stop are checked in docs/manual-test.md, 9.3c
+Stopping or cancelling a warm dictation while it starts releases the microphone	L	testStopAndCancelDuringPreferredInputStartNeverOpenAnotherInput	The microphone indicator during a fast stop or cancel needs a Mac (docs/manual-test.md, 9.3c)
+A meeting started just after a dictation uses the normal microphone input	L	testMeetingAfterDictationReleasesTheHoldBeforeRecording	Meeting audio from the real microphone is checked in docs/manual-test.md, 9.3c
 Command-line transcription	L	TestTranscribeCLIWritesSRTAndText	none
 Command-line transcription	L	TestTranscribeCLIFailures	none
 Command-line dictionary import	L	TestDictionaryCLIImports	none

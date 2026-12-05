@@ -11,6 +11,8 @@ final class DirectInputTap: @unchecked Sendable {
     let deviceID: AudioObjectID
     /// The input's own format: float PCM.
     let format: AVAudioFormat
+    private let followsDefault: Bool
+    private let nominalRate: Double
     private let queue = DispatchQueue(label: "voxtnew.capture.direct", qos: .userInteractive)
     private let lock = NSLock()
     private var procID: AudioDeviceIOProcID?
@@ -21,31 +23,59 @@ final class DirectInputTap: @unchecked Sendable {
     private var defaultAddress = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultInputDevice,
                                                             mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
 
-    /// nil when the input's format is not float PCM: the caller records
-    /// through an engine, which converts. rateChanged: the input changed
-    /// its rate, so the format here no longer holds (a headset going to
-    /// its older call mode). defaultChanged: the Mac has another default
-    /// input, which an IOProc on one device is not told otherwise.
-    init?(deviceID: AudioObjectID, rateChanged: @escaping @Sendable () -> Void, defaultChanged: @escaping @Sendable () -> Void) {
+    /// Fall back to an engine if the input is not float PCM or a required
+    /// listener cannot be installed. A chosen input follows only rate changes.
+    init?(deviceID: AudioObjectID, followsDefault: Bool, changed: @escaping @Sendable (DirectInputTap) -> Void) {
         self.deviceID = deviceID
+        self.followsDefault = followsDefault
+        // Snapshot the nominal rate before reading the stream format. Some
+        // devices expose a virtual stream rate different from their nominal rate.
+        var rate = 0.0
         var asbd = AudioStreamBasicDescription()
-        guard property(deviceID, kAudioDevicePropertyStreamFormat, scope: kAudioObjectPropertyScopeInput, &asbd),
+        guard property(deviceID, kAudioDevicePropertyNominalSampleRate, &rate), rate.isFinite, rate >= InputHold.minimumRate,
+              property(deviceID, kAudioDevicePropertyStreamFormat, scope: kAudioObjectPropertyScopeInput, &asbd),
               let f = AVAudioFormat(streamDescription: &asbd),
               f.commonFormat == .pcmFormatFloat32, f.sampleRate > 0, f.channelCount > 0 else { return nil }
+        nominalRate = rate
         format = f
-        let rate = f.sampleRate
-        let listener: AudioObjectPropertyListenerBlock = { _, _ in
-            var now = 0.0
-            if property(deviceID, kAudioDevicePropertyNominalSampleRate, &now), now > 0, abs(now - rate) > 1 { rateChanged() }
+        let listener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+            if let self { changed(self) }
         }
-        if AudioObjectAddPropertyListenerBlock(deviceID, &rateAddress, queue, listener) == noErr { rateListener = listener }
-        let moved: AudioObjectPropertyListenerBlock = { _, _ in defaultChanged() }
-        if AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &defaultAddress, queue, moved) == noErr { defaultListener = moved }
+        let rateStatus = AudioObjectAddPropertyListenerBlock(deviceID, &rateAddress, queue, listener)
+        guard rateStatus == noErr else {
+            log("capture: input \(deviceID) cannot watch its rate (\(rateStatus)): recording through an engine")
+            return nil
+        }
+        rateListener = listener
+        if followsDefault {
+            let status = AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &defaultAddress, queue, listener)
+            guard status == noErr else {
+                log("capture: input \(deviceID) cannot watch the default input (\(status)): recording through an engine")
+                stop()
+                return nil
+            }
+            defaultListener = listener
+        }
+    }
+
+    /// Read the subscribed properties at startup and when a listener fires.
+    var needsRestart: Bool {
+        var rate = 0.0
+        guard property(deviceID, kAudioDevicePropertyNominalSampleRate, &rate) else { return true }
+        var defaultInput = AudioObjectID(0)
+        if followsDefault && !property(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDefaultInputDevice, &defaultInput) {
+            return true
+        }
+        return directInputNeedsRestart(device: deviceID, defaultInput: followsDefault ? defaultInput : nil,
+                                      initialRate: nominalRate, currentRate: rate)
     }
 
     /// Starts the IOProc: deliver gets each buffer (valid only during the
     /// call) and its host time.
     func start(_ deliver: @escaping @Sendable (AVAudioPCMBuffer, UInt64?) -> Void) throws {
+        // A route or rate change between choosing the input and installing
+        // its listeners raised no notification. Check before reading any audio.
+        guard !needsRestart else { throw RPCError(Code.deviceUnavailable, "input \(deviceID) changed while opening") }
         let format = format
         var created: AudioDeviceIOProcID?
         let status = AudioDeviceCreateIOProcIDWithBlock(&created, deviceID, queue) { _, input, time, _, _ in

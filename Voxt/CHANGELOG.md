@@ -23,7 +23,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **The recording bar says "Session 2"** instead of "#2".
 - **Resize the answer card by dragging any edge or corner** (#4801): a corner changes both width and height. Each feature keeps the size you drag to, until you pick a size on its page again. The button that cycled through four sizes is gone from the card.
 - **The microphone starts sooner from the second recording on, and stays off in between**: after a recording stops, Voxt keeps its audio engine built and prepared, without opening the microphone, so the next recording on the same input gives its first sound in about 0.28 s instead of 0.4 s. The microphone and its indicator are off between recordings, as before.
-- **AirPods give sound from the start of a recording made soon after another one, and start sooner** (#4909): with AirPods as the microphone, a recording started a few seconds after the last one began with about half a second of silence, and what you said then was lost. For 20 seconds after a recording, Voxt now keeps the headset's microphone link running without reading any sound from it: the microphone is still off, and so is its indicator. A recording started in that time reads the sound from that link, and starts about 0.1 s sooner than before. The first recording after a longer pause still begins with the headset's own 1–2 seconds of silence (#4893). Measured on AirPods Pro; other Bluetooth headsets that record at 44.1 kHz or more are kept the same way, and older ones are left as they were.
+- **AirPods give sound from the start of a recording made soon after another one, and start sooner** (#4909): with AirPods as the microphone, a recording started a few seconds after the last one began with about half a second of silence, and what you said then was lost. For 20 seconds after a dictation, Voxt now keeps the headset link running with all of its audio streams disabled. A recording started in that time reads the sound from that link, and starts about 0.1 s sooner than before. The first recording after a longer pause still begins with the headset's own 1–2 seconds of silence (#4893). Measured on AirPods Pro; other Bluetooth headsets that record at 44.1 kHz or more are kept the same way, and older ones are left as they were.
 
 ### Fixed
 - **A long answer on the card shows its scroll bar** (#4930): a long translation scrolled inside the card, but its scroll bar showed only while you scrolled, so the text looked cut off. The card now shows a scroll thumb while its text is longer than the card.
@@ -66,7 +66,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **录音条显示“Session 2”**，不再是“#2”。
 - **拖答案卡片的任意一条边或一个角就能调整大小**（#4801）：拖角时宽和高一起变。每个功能记住你拖出来的大小，直到在功能页上重新选一次卡片大小。卡片上切换四档大小的按钮去掉了。
 - **从第二次录音起麦克风启动更快，两次录音之间仍然关着**：录音停止后，Voxt 把录音引擎建好、准备好，但不打开麦克风；同一个输入的下一次录音约 0.28 秒出声，以前约 0.4 秒。两次录音之间麦克风和它的指示灯照旧是关的。
-- **连着录音时，AirPods 从一开始就有声音，启动也更快**（#4909）：用 AirPods 当麦克风时，上一次录音结束几秒后再录，开头大约有半秒是静音，这时说的话会丢。现在录音结束后的 20 秒内，Voxt 让耳机的麦克风链路保持运行，但不读取任何声音：麦克风仍是关的，指示灯也不亮；这期间再开始录音，Voxt 直接从这条链路读声音，启动比以前快约 0.1 秒。停得更久之后的第一次录音，开头仍有耳机自己的 1–2 秒静音（#4893）。在 AirPods Pro 上测过；其他以 44.1 kHz 及以上录音的蓝牙耳机同样处理，老式耳机和以前一样。
+- **连着录音时，AirPods 从一开始就有声音，启动也更快**（#4909）：用 AirPods 当麦克风时，上一次录音结束几秒后再录，开头大约有半秒是静音，这时说的话会丢。现在听写结束后的 20 秒内，Voxt 保持耳机链路连接，关闭这条链路上的所有音频流。这期间再次听写时，Voxt 直接从这条链路读声音，启动比以前快约 0.1 秒。停得更久之后的第一次录音，开头仍有耳机自己的 1–2 秒静音（#4893）。在 AirPods Pro 上测过；其他以 44.1 kHz 及以上录音的蓝牙耳机同样处理，老式耳机和以前一样。
 
 #### 修复
 - **卡片上的长回答显示滚动条**（#4930）：很长的翻译在卡片里可以滚动，但滚动条只在滚动时出现，看起来像文字被截断。现在文字比卡片长时，卡片一直显示滚动条。
