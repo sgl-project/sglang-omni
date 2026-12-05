@@ -275,30 +275,8 @@ func meetingBarRule(c *ui.Context) {
 
 func meetingModeCapsule(c *ui.Context, state meetingOverlayViewState, actions meetingOverlayActions, local *meetingOverlayLocalUI) {
 	open := local.menu == meetingMenuMode
-	button := ui.ButtonBase(c.Key("mt-mode")).Height(layout.CardBtn).Padding(0, 10-layout.Border).Radius(layout.CardBtn / 2).Shrink(0).
-		Label(i18n.T("Meeting mode")).Checked(open).Tooltip(state.ModeHint)
-	background, line := ovInk(c, 0.08), ovInk(c, 0.1)
-	if open || button.Hovered() {
-		background, line = ovInk(c, 0.16), ovInk(c, 0.18)
-	}
-	if ovLight(c) {
-		// note (luojiaxuan): The light face's mode is a white menu button.
-		background, line = ui.RGB(255, 255, 255), ovInk(c, 0.12)
-		if open || button.Hovered() {
-			background = ovInk(c, 0.05)
-		}
-	}
-	button.Background(background).Border(1, line)
-	chevron := icons.AltArrowDown
-	if open {
-		chevron = icons.AltArrowUp
-	}
-	if button.Children(func() {
-		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-			cardLabel(c, state.ModeTitle, ovInk(c, 0.92)).SingleLine()
-			ui.Icon(c, chevron.Bold).Size(10, 10).TextColor(ovInk(c, 0.72)).Shrink(0)
-		})
-	}).Clicked() {
+	button := ui.ButtonBase(c.Key("mt-mode")).Label(i18n.T("Meeting mode")).Checked(open).Tooltip(state.ModeHint)
+	if cardMenuCapsule(c, button, state.ModeTitle, open, open, true, 1).Clicked() {
 		actions.toggleMeetingMenu(meetingMenuMode)
 	}
 }

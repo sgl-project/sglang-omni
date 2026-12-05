@@ -466,7 +466,7 @@ func boxSendButton(context *ui.Context, enabled, enterSends bool) bool {
 	if enterSends {
 		tip = i18n.T("Send (Enter)")
 	}
-	button := ui.ButtonBase(context).Height(layout.CardBtn).Padding(0, 12-layout.Border).Radius(layout.CardBtn / 2).Center().Shrink(0).Label(i18n.T("Send")).Tooltip(tip).Disabled(!enabled)
+	button := ui.ButtonBase(context).Height(layout.CardBtn).Padding(0, 10-layout.Border).Radius(layout.CardBtn / 2).Center().Shrink(0).Label(i18n.T("Send")).Tooltip(tip).Disabled(!enabled)
 	background, line, alpha := ovInk(context, 0.14), ovInk(context, 0.12), float32(0.92)
 	switch {
 	case !enabled:

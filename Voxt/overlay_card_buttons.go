@@ -84,34 +84,36 @@ func cardCapsule(context *ui.Context, label, tip string) bool {
 
 func cardLanguage(context *ui.Context, card *sessionCardViewState, actions sessionOverlayActions, local sessionOverlayLocal, top bool) {
 	open := local.Card.langOpen && !local.Card.thinkMenu && card.CanLanguage
-	button := ui.ButtonBase(context.Key("ov-card-lang")).Height(layout.CardBtn).Padding(0, 10-layout.Border).Radius(layout.CardBtn / 2).Shrink(0).
-		Label(i18n.T("Translate into")).Disabled(!card.CanLanguage).Checked(open)
-	line, background := ovInk(context, 0.12), ovInk(context, 0.08)
-	switch {
-	case open:
-		line, background = tok(context.Theme()).Accent.Alpha(0.5), ovInk(context, 0.14)
-	case card.CanLanguage && button.Hovered():
-		line = tok(context.Theme()).Accent.Alpha(0.28)
-	}
-	button.Background(background).Border(1, line)
+	button := ui.ButtonBase(context.Key("ov-card-lang")).Label(i18n.T("Translate into")).Disabled(!card.CanLanguage).Checked(open)
 	alpha := float32(1)
 	if !card.CanLanguage && !card.Busy {
 		alpha = 0.6
 	}
+	if cardMenuCapsule(context, button, card.LanguageLabel, open, open && !top, card.CanLanguage, alpha).Clicked() {
+		actions.toggleLangMenu()
+	}
+}
+
+// cardMenuCapsule is a card's menu button, in button (a ButtonBase): the answer
+// card's language and the meeting card's mode look alike. up: its menu is
+// open below it.
+func cardMenuCapsule(c *ui.Context, button ui.Element, label string, open, up, enabled bool, alpha float32) ui.Element {
+	line, background := ovInk(c, 0.12), ovInk(c, 0.08)
+	switch {
+	case open:
+		line, background = tok(c.Theme()).Accent.Alpha(0.5), ovInk(c, 0.14)
+	case enabled && button.Hovered():
+		line = tok(c.Theme()).Accent.Alpha(0.28)
+	}
+	button.Height(layout.CardBtn).Padding(0, 10-layout.Border).Radius(layout.CardBtn/2).Shrink(0).Background(background).Border(1, line)
 	chevron := icons.AltArrowDown
-	if open && !top {
+	if up {
 		chevron = icons.AltArrowUp
 	}
-	defer func() {
-		if button.Clicked() {
-			actions.toggleLangMenu()
-		}
-	}()
-	button.Children(func() {
-		ui.Row(context).Gap(6).AlignItems(ui.Center).Children(func() {
-			cardLabel(context, card.LanguageLabel, ovInk(context, 0.92*alpha)).
-				SingleLine().Ellipsis("…").MaxWidth(layout.CardLangMaxW).MinWidth(0)
-			ui.Icon(context, chevron.Bold).Size(10, 10).TextColor(ovInk(context, 0.72*alpha)).Shrink(0)
+	return button.Children(func() {
+		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+			cardLabel(c, label, ovInk(c, 0.92*alpha)).SingleLine().Ellipsis("…").MaxWidth(layout.CardLangMaxW).MinWidth(0)
+			ui.Icon(c, chevron.Bold).Size(10, 10).TextColor(ovInk(c, 0.72*alpha)).Shrink(0)
 		})
 	})
 }
