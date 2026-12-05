@@ -19,6 +19,7 @@ from sglang_omni.config.patch import (
 )
 from sglang_omni.config.path import ConfigPathError
 from sglang_omni.config.runtime import apply_engine_writes
+from sglang_omni.config.schema import StageConfig, stage_process_name
 from sglang_omni.config.sources import (
     dump_user_config,
     patches_from_dotted_cli,
@@ -29,7 +30,7 @@ from sglang_omni.models.llada2_uni.config import LLaDA2UniOmniPipelineConfig
 from sglang_omni.models.minimax_music3.config import MiniMaxMusic3PipelineConfig
 from sglang_omni.mps.control import SubprocessMpsControlClient
 from sglang_omni.mps.devices import NvmlDeviceInfo
-from sglang_omni.mps.replica_profiles import decide_replica_profile
+from sglang_omni.mps.replica_profiles import decide_replica_profile, placed_gpu_ids
 from sglang_omni.platforms import current_platform
 from sglang_omni.preprocessing.resource_connector import (
     resolve_allowed_local_media_path,
@@ -39,6 +40,7 @@ from sglang_omni.serve.realtime.types import RuntimeLimits
 from sglang_omni.speculative.draft_registry import DRAFT_REGISTRY
 from sglang_omni.utils.checkpoint import names_hub_repo
 from sglang_omni.utils.gpu_compat import should_disable_custom_all_reduce_for_gpus
+from sglang_omni.utils.gpu_memory import get_gpu_device_info
 from sglang_omni.utils.logging import configure_dependency_loggers
 from sglang_omni.utils.process import exit_without_teardown
 
@@ -339,6 +341,28 @@ def apply_tensor_parallel_engine_overrides(
     )
 
 
+def stage_gpu_ids(pipeline_config: PipelineConfig, stage: StageConfig) -> list[int]:
+    """Every GPU a stage runs on; its process's replica_devices override its own placement, as at launch."""
+    process = pipeline_config.processes.get(stage_process_name(stage))
+    if (
+        stage.gpu is not None
+        and process is not None
+        and process.replica_devices is not None
+    ):
+        return list(process.replica_devices)
+    else:
+        return placed_gpu_ids(stage)
+
+
+def gpus_have_memory(gpu_ids: list[int], min_gib: int) -> bool:
+    """Whether there is a GPU and every one reports at least min_gib of total memory."""
+    # note (wilsonzheng0327): a GPU whose memory is unknown counts as too small, so the stage keeps plain decoding.
+    return bool(gpu_ids) and all(
+        (get_gpu_device_info(gpu_id).total_memory_bytes or 0) >= min_gib * 2**30
+        for gpu_id in gpu_ids
+    )
+
+
 def default_draft_engine_writes(
     pipeline_config: PipelineConfig,
 ) -> dict[str, object]:
@@ -370,6 +394,13 @@ def default_draft_engine_writes(
                     stage.engine.max_running_requests is not None
                     and stage.engine.max_running_requests
                     <= draft.max_default_on_running_requests
+                )
+            )
+            and (
+                draft.min_default_on_gpu_memory_gib is None
+                or gpus_have_memory(
+                    stage_gpu_ids(pipeline_config, stage),
+                    draft.min_default_on_gpu_memory_gib,
                 )
             )
             and not stage.engine.disable_speculative_decoding
