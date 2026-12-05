@@ -295,6 +295,7 @@ def test_pinned_transfer_slot_real_cuda_query_tracks_async_copy() -> None:
 
 
 @pytest.mark.accelerator
+@pytest.mark.multi_gpu
 def test_pinned_transfer_slot_real_cuda_guards_slot_on_other_device() -> None:
     """Record/query/synchronize work with the slot and stream on ``cuda:1``
     while the process-current device is ``cuda:0``, and leave it there."""

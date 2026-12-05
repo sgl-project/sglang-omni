@@ -66,7 +66,7 @@ def two_gpus() -> bool:
         return False
 
 
-pytestmark = pytest.mark.accelerator
+pytestmark = [pytest.mark.accelerator, pytest.mark.multi_gpu]
 
 
 def run_trainer() -> None:
