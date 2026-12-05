@@ -78,9 +78,15 @@ func TestAnswerCardMathRequestsPreview(t *testing.T) {
 	}
 }
 
+// sessionDemoRow gives the fixture's card a session row of two sessions.
+func sessionDemoRow(host *meetingDemoHost) {
+	host.sessionState.Card.Sessions = []sessionChipViewState{{ID: 3, Title: "Goroutines", Current: true}, {ID: 7}}
+}
+
 type sessionDemoActionCase struct {
 	name           string
 	fixture        string
+	setup          func(*meetingDemoHost) // changes the fixture's state before it is drawn
 	methods        []string
 	steps          []meetingDemoStep
 	notice         bool
@@ -108,6 +114,54 @@ func sessionDemoActionCases() []sessionDemoActionCase {
 				t.Fatal("close did not hide the local card")
 			}
 		}},
+		{name: "session row", fixture: "en/card-short", setup: sessionDemoRow, methods: []string{"switchSession", "newSession", "deleteSession"},
+			steps: steps("Session 2", "New session", "Delete session 1"), want: []string{"switchSession 7", "newSession", "deleteSession 3"}},
+		{name: "only session", fixture: "en/card-short", setup: func(host *meetingDemoHost) {
+			host.sessionState.Card.Sessions = []sessionChipViewState{{ID: 3, Current: true}}
+		}, methods: []string{"deleteSession"}, steps: steps("Delete session 1"), want: []string{"deleteSession 3"}}, // the only session closes too
+		{name: "session row scrolls", fixture: "en/card-short", setup: func(host *meetingDemoHost) {
+			chips := []sessionChipViewState{{ID: 1, Title: "First"}}
+			for id := 2; id <= 30; id++ {
+				chips = append(chips, sessionChipViewState{ID: id, Current: id == 20})
+			}
+			host.sessionState.Card.Sessions = chips
+		}, check: func(t *testing.T, host *meetingDemoHost, tester *ui.Tester) {
+			// The current session came into view, which put the first out of it.
+			frames(tester)
+			now, ok := tester.Find("20 New session")
+			first, _ := tester.Find("1 First")
+			if !ok || now.W == 0 || first.W != 0 {
+				t.Fatalf("session 20 at %v (%v), session 1 at %v", now, ok, first)
+			}
+			// The row scrolls back to the first session and stays there.
+			tester.Scroll(now.X, now.Y+now.H/2, -100000, 0)
+			frames(tester)
+			if first, ok = tester.Find("1 First"); !ok || first.W == 0 {
+				t.Fatalf("after scrolling back, session 1 at %v (%v)", first, ok)
+			}
+		}},
+		{name: "session rename", fixture: "en/card-short", setup: sessionDemoRow, methods: []string{"renameSession", "nameSession"},
+			check: func(t *testing.T, host *meetingDemoHost, tester *ui.Tester) {
+				// A double click on the current session, a new title, Return.
+				if _, ok := tester.Find("2 New session"); !ok {
+					t.Fatalf("the untitled session is not named New session (%q)", tester.Texts())
+				}
+				box, ok := tester.Find("1 Goroutines")
+				if !ok {
+					t.Fatalf("no session chip (controls %q)", tester.AccessLabels())
+				}
+				x, y := box.X+box.W/2, box.Y+box.H/2
+				tester.ClickAt(x, y)
+				tester.ClickAt(x, y)
+				frames(tester)
+				// The field starts empty: typing needs no clearing first.
+				tester.Type("Go notes")
+				tester.Key(0, ui.KeyEnter)
+				frames(tester)
+				if want := []string{"renameSession 3", `nameSession 3 "Go notes"`}; !slices.Equal(host.calls, want) {
+					t.Fatalf("calls %q, want %q", host.calls, want)
+				}
+			}},
 		{name: "notice models", fixture: "en/session-problem-no-asr", methods: []string{"noticeAction"}, notice: true, want: []string{"noticeAction models"}},
 		{name: "notice language", fixture: "en/session-problem-no-llm", methods: []string{"noticeAction"}, notice: true, want: []string{"noticeAction language"}},
 		{name: "notice permissions", fixture: "en/session-problem-microphone", methods: []string{"noticeAction"}, notice: true, want: []string{"noticeAction permissions"}},
@@ -146,9 +200,19 @@ func sessionDemoActionCases() []sessionDemoActionCase {
 				t.Fatalf("bubble copy mark has %q", host.sessionUI.bubbleCopied)
 			}
 		}},
-		{name: "size cycle wraps", fixture: "en/card-short", methods: []string{"cycleOverlayCardSize"}, steps: steps("Make the card larger", "Make the card larger", "Make the card larger", "Make the card smaller"), want: []string{"cycleOverlayCardSize", "cycleOverlayCardSize", "cycleOverlayCardSize", "cycleOverlayCardSize"}, check: func(t *testing.T, host *meetingDemoHost, tester *ui.Tester) {
-			if host.sessionState.Card.SizeStep != 0 {
-				t.Fatalf("size step %d, want wrapped step 0", host.sessionState.Card.SizeStep)
+		{name: "resize from an edge", fixture: "en/card-short", methods: []string{"resizeCard", "endCardResize"}, check: func(t *testing.T, host *meetingDemoHost, tester *ui.Tester) {
+			edge, ok := tester.Find("Resize the card")
+			if !ok {
+				t.Fatalf("no resize handle in %q", tester.AccessLabels())
+			}
+			x, y := edge.X+edge.W/2, edge.Y+edge.H/2
+			tester.Press(x, y)
+			tester.Move(x-20, y)
+			frames(tester)
+			tester.Release(x-20, y)
+			frames(tester)
+			if len(host.calls) < 2 || host.calls[0] != "resizeCard 1" || host.calls[len(host.calls)-1] != "endCardResize" {
+				t.Fatalf("calls %q, want resizeCard 1 then endCardResize", host.calls)
 			}
 		}},
 		{name: "disabled controls", fixture: "en/card-redo", disabledLabels: []string{"Insert", "Translate into"}},
@@ -167,6 +231,9 @@ func TestSessionDemoActionControls(t *testing.T) {
 			originalText := ""
 			if original != nil && len(original.Blocks) > 0 {
 				originalText = original.Blocks[0].Text
+			}
+			if test.setup != nil {
+				test.setup(host)
 			}
 			tester := newSessionDemoActionTester(t, host)
 			if test.notice {
@@ -298,8 +365,9 @@ func clickSessionDemoBubbleCopy(t *testing.T, host *meetingDemoHost, tester *ui.
 	}
 	tester.Move(textBounds.X+textBounds.W/2, textBounds.Y+textBounds.H/2)
 	frames(tester)
-	text, _, _ := sessionCardBlockText(block, layout.CardSizes[card.SizeStep].Width(ovTestArea, host.sessionSeed.Overlay.Margin))
-	tester.ClickAt(textBounds.X+text.wrap+layout.BubblePadX-35, titleBounds.Y-layout.BubblePadY+19)
+	text, _, _ := sessionCardBlockText(block, layout.CardSizes[card.SizeStep].Width(ovTestArea, host.sessionSeed.Overlay.Margin), host.sessionSeed.Overlay.Dark)
+	// The Copy icon (24) right of the bubble, level with its top.
+	tester.ClickAt(textBounds.X+text.wrap+layout.BubblePadX+bubbleCopyGap+12, titleBounds.Y-layout.BubblePadY+12)
 	frames(tester)
 }
 
@@ -372,6 +440,7 @@ func TestSessionDemoActionCoverage(t *testing.T) {
 	}
 	covered := map[string]bool{
 		"overlayTranscriptResult": true, // TestAnswerCardMathRequestsPreview covers this automatic action.
+		"cardHovered":             true, // TestCardHoverFromTheOverlayView covers this automatic action.
 	}
 	for _, test := range sessionDemoActionCases() {
 		for _, method := range test.methods {
@@ -387,5 +456,90 @@ func TestSessionDemoActionCoverage(t *testing.T) {
 		if !required[method] {
 			t.Errorf("session demo coverage names unknown method %s", method)
 		}
+	}
+}
+
+// TestAnswerCardShowsScrollThumb: a body longer than the card shows a
+// thumb with the pointer away from it, which moves as the body scrolls.
+// MyGo draws its scroll bar only under the pointer, so a long translation
+// looked cut off (#4930).
+func TestAnswerCardShowsScrollThumb(t *testing.T) {
+	host, err := loadMeetingDemoHost("testdata/meeting")
+	if err != nil {
+		t.Fatal(err)
+	}
+	selectMeetingDemoFixture(t, host, "en/overlay-translate-card-long")
+	block := &host.sessionState.Card.Blocks[0]
+	block.Text = strings.Repeat(block.Text+"\n", 20)
+	host.sessionState.Card.Frame.H = 300 // a size the user dragged: the body scrolls inside it
+	tester := newSessionDemoActionTester(t, host)
+	tester.Move(1, 1) // off the card: MyGo's own bar hides
+	frames(tester)
+	top := slices.Clone(tester.Image().Pix)
+	bounds := tester.Image().Bounds()
+	// The card's middle: the tester is wider than the card.
+	card := host.sessionDemoPlacement().overlay
+	tester.Scroll(float32(card.X+card.Width/2), float32(card.Y+card.Height/2), 0, 400) // down
+	tester.Move(1, 1)
+	frames(tester)
+	scrolled := tester.Image().Pix
+	// The columns the scroll changed, from the right: the thumb is a narrow
+	// band right of the text, apart from it.
+	stride, width := tester.Image().Stride, bounds.Dx()
+	changed := func(x int) bool {
+		for y := range bounds.Dy() {
+			at := y*stride + x*4
+			if !slices.Equal(top[at:at+4], scrolled[at:at+4]) {
+				return true
+			}
+		}
+		return false
+	}
+	right := width - 1
+	for right >= 0 && !changed(right) {
+		right--
+	}
+	if right < 0 {
+		t.Fatal("the scroll changed nothing: the body did not scroll")
+	}
+	left := right
+	for left > 0 && changed(left-1) {
+		left--
+	}
+	gap := 0
+	for x := left - 1; x >= 0 && !changed(x); x-- {
+		gap++
+	}
+	if band := right - left + 1; band > 16 || gap < 1 {
+		t.Fatalf("no thumb right of the text: the rightmost changed band is %dpx wide, %dpx from the next", band, gap)
+	}
+}
+
+// TestAnswerCardThumbFollowsStreamingText: a scrolling answer that grows
+// draws its thumb for the new text in the frame after the text arrives,
+// not one change late (#4927 review).
+func TestAnswerCardThumbFollowsStreamingText(t *testing.T) {
+	answer := func(lines int) *meetingDemoHost {
+		host, err := loadMeetingDemoHost("testdata/meeting")
+		if err != nil {
+			t.Fatal(err)
+		}
+		selectMeetingDemoFixture(t, host, "en/overlay-translate-card-long")
+		card := host.sessionState.Card
+		card.Blocks[0].Text = strings.Repeat(card.Blocks[0].Text+"\n", lines)
+		card.Frame.H = 300 // the body scrolls inside it
+		return host
+	}
+	host := answer(20)
+	tester := newSessionDemoActionTester(t, host)
+	tester.Move(1, 1)
+	frames(tester)
+	host.sessionState.Card.Blocks[0].Text = answer(60).sessionState.Card.Blocks[0].Text
+	tester.Frame() // the frame the new text arrives in, and any it asks for
+	fresh := newSessionDemoActionTester(t, answer(60))
+	fresh.Move(1, 1)
+	frames(fresh)
+	if !slices.Equal(tester.Image().Pix, fresh.Image().Pix) {
+		t.Fatal("the grown answer's thumb is not where a card built with that text puts it")
 	}
 }

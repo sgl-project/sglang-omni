@@ -16,6 +16,9 @@ type featureOptionViewState struct {
 	Label  string `json:"label"`
 	Value  string `json:"value"`
 	Custom bool   `json:"custom"`
+	// Note is a line on what the option costs and gives, shown under the
+	// row while it is chosen.
+	Note string `json:"note,omitempty"`
 }
 
 type featureSelectViewState struct {
@@ -36,6 +39,8 @@ type featureCleanupViewState struct {
 	Enhance   bool `json:"enhance"`
 	Cleanup   bool `json:"cleanup"`
 	Structure bool `json:"structure"`
+	// When is when the clean-up runs: Value is the chosen option's label.
+	When featureSelectViewState `json:"when"`
 }
 
 type featureModelsViewState struct {
@@ -81,6 +86,11 @@ type featureModelStatusInput struct {
 	Model   *models.Model
 	Status  models.Status
 	Service *remoteServiceStateInput
+	// PackLeft is what the recommended pack still has to download, set
+	// when the row is the guide's recommendation: the click downloads the
+	// speech model and its draft, so the label counts both, as the
+	// guide's and Home's do.
+	PackLeft string
 }
 
 type featureModelsStateInput struct {
@@ -109,6 +119,7 @@ func buildFeatureModelsViewState(translator *i18n.Translator, input featureModel
 		Cleanup: featureCleanupViewState{
 			Enhance: input.Settings.Features.Transcribe.Enhance, Cleanup: input.Settings.Features.Transcribe.Cleanup,
 			Structure: input.Settings.Features.Transcribe.Structure,
+			When:      featureCleanWhen(translator, input.Settings.Features.Transcribe.CleanWhen()),
 		},
 	}
 	state.ASRStatus = buildFeatureModelStatus(translator, state.Prefix+"-asr", input.ASRStatus, input.ModelDeciding)
@@ -168,9 +179,13 @@ func buildFeatureModelsViewState(translator *i18n.Translator, input featureModel
 func buildFeatureModelStatus(translator *i18n.Translator, key string, input featureModelStatusInput, deciding string) *featureModelStatusViewState {
 	if model := input.Model; model != nil {
 		status := input.Status
+		sizeText := modelSizeTextFor(translator, *model, status)
+		if input.PackLeft != "" && !status.Downloading && !status.Installed && !status.OnDisk && status.Done == 0 {
+			sizeText = translator.T("%s download", input.PackLeft)
+		}
 		state := &featureModelStatusViewState{
 			Key: key + "-model", ModelID: model.ID,
-			Text:     uitext.ModelNameFor(translator, model.ID) + " · " + modelSizeTextFor(translator, *model, status),
+			Text:     uitext.ModelNameFor(translator, model.ID) + " · " + sizeText,
 			Actions:  buildModelActions(translator, modelsViewStateInput{ModelDeciding: deciding}, *model, status),
 			Progress: buildModelProgress(translator, *model, status),
 		}
@@ -256,4 +271,23 @@ func buildFeatureEndWordViewState(translator *i18n.Translator, input featureEndW
 
 func normalizeFeatureEndWord(word string) string {
 	return strings.Join(strings.Fields(word), " ")
+}
+
+// featureCleanWhen is the Transcribe page's choice of when the clean-up
+// runs (settings.Transcribe.CleanWhen), fastest and costliest first.
+func featureCleanWhen(translator *i18n.Translator, when string) featureSelectViewState {
+	state := featureSelectViewState{Options: []featureOptionViewState{
+		{Label: translator.T("As you speak, ahead of time"), Value: settings.CleanAhead,
+			Note: translator.T("The fastest result after you stop. Also sends the whole text at each pause: the most language model requests.")},
+		{Label: translator.T("As you speak, by sentence"), Value: settings.CleanTurns,
+			Note: translator.T("Sends each finished sentence as you speak: fewer requests, a little slower after you stop.")},
+		{Label: translator.T("After you stop"), Value: settings.CleanAtStop,
+			Note: translator.T("Sends nothing until you stop, then one request: the fewest requests and the slowest result.")},
+	}}
+	for _, option := range state.Options {
+		if option.Value == when {
+			state.Value = option.Label
+		}
+	}
+	return state
 }

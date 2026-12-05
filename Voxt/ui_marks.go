@@ -4,6 +4,8 @@ package main
 // (banner, notice).
 
 import (
+	"time"
+
 	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/icons"
@@ -92,6 +94,16 @@ func statusMark(c *ui.Context, ic icons.Icon, col ui.Color, text string) ui.Elem
 	})
 }
 
+// statusChecking is a statusMark while its status is read again: a spinner
+// for the icon, the text as it was.
+func statusChecking(c *ui.Context, text string) ui.Element {
+	t := c.Theme()
+	return ui.Row(c).Gap(px(t, 4)).AlignItems(ui.Center).MinWidth(0).Children(func() {
+		ui.Spinner(c).Size(px(t, 14), px(t, 14)).Label(i18n.T("Checking…"))
+		ui.Text(c, text).FontSize(px(t, fsCaption)).TextColor(tok(t).Text2).SingleLine().Ellipsis("…").MinWidth(0)
+	})
+}
+
 // iconMark is an icon (14) that says something as its tooltip and label:
 // a rule that matched, a term that is off.
 func iconMark(c *ui.Context, ic icons.Icon, col ui.Color, tip string) ui.Element {
@@ -156,4 +168,24 @@ func notice(c *ui.Context, key string, kind noticeKind, text, more string, actio
 			onClose()
 		}
 	}).Shrink(0)
+}
+
+// loadingDelay is how long a read runs before its "Loading…" shows: a
+// quicker one shows nothing in between, not a line that flashes for a
+// frame.
+const loadingDelay = 300 * time.Millisecond
+
+// loadingShows reports whether a loading line shows now. since holds when
+// the loading began (set on the first call); a redraw comes when the delay
+// ends.
+func loadingShows(c *ui.Context, since *time.Time) bool {
+	now := c.Now()
+	if since.IsZero() {
+		*since = now
+	}
+	if left := loadingDelay - now.Sub(*since); left > 0 {
+		c.After(left)
+		return false
+	}
+	return true
 }

@@ -56,9 +56,10 @@ func featureModelStatus(c *ui.Context, state *featureModelStatusViewState, actio
 
 func trEnhance(c *ui.Context, state *featureCleanupViewState, actions featureActions) {
 	sectionTitle(c, i18n.T("Clean-up"))
-	enhance, cleanup, structure := state.Enhance, state.Cleanup, state.Structure
-	settingRow(c, "tr-enhance", i18n.T("Clean up with a language model"),
-		i18n.T("When off, or if the model fails, the text is typed as recognised."), func() {
+	enhance, cleanup, structure, when := state.Enhance, state.Cleanup, state.Structure, state.When.Value
+	settingRowNoteTip(c, "tr-enhance", i18n.T("Clean up with a language model"),
+		i18n.T("When off, or if the model fails, the text is typed as recognised."),
+		i18n.T("Add a prompt to translate or reformat what you said."), func() {
 			if ui.Switch(c.Key("tr-enhance-switch"), &enhance).Label(i18n.T("Clean up with a language model")).Changed() {
 				actions.setFeatureEnhance(enhance)
 			}
@@ -73,6 +74,27 @@ func trEnhance(c *ui.Context, state *featureCleanupViewState, actions featureAct
 		i18n.T("Makes lists and paragraphs when you dictate steps or a long text."), func() {
 			if ui.Switch(c.Key("tr-structure-switch"), &structure).Label(i18n.T("Structure")).Disabled(!enhance).Changed() {
 				actions.setFeatureStructure(structure)
+			}
+		})
+	t, note := c.Theme(), ""
+	for _, option := range state.When.Options {
+		if option.Label == when {
+			note = option.Note
+		}
+	}
+	settingRowNoteTip(c, "tr-clean-when", i18n.T("When to clean up"),
+		i18n.T("A language model on this Mac, or a clean-up that sends a picture, always waits until you stop."), note, func() {
+			options := make([]string, len(state.When.Options))
+			for index, option := range state.When.Options {
+				options[index] = option.Label
+			}
+			// note (luojiaxuan): editable with the clean-up off too: an app's group can turn the clean-up on for it.
+			if ui.Select(c.Key("tr-clean-when-sel"), &when, options).Label(i18n.T("When to clean up")).Width(px(t, 260)).Shrink(1).MinWidth(px(t, 160)).Changed() {
+				for _, option := range state.When.Options {
+					if option.Label == when {
+						actions.setFeatureCleanWhen(option.Value)
+					}
+				}
 			}
 		})
 }
@@ -108,7 +130,7 @@ func featureModelSelectRow(c *ui.Context, key, title, label string, value *strin
 		help = i18n.T("Used when the language model fails.")
 	}
 	if key == "tl-target" {
-		help = i18n.T("The language model translates into this. Speech recognition writes what you said in your own language. Automatic is English, or Chinese when your main language is English. Text that is all in the target language goes into your main language.")
+		help = i18n.T("Automatic is English, or Chinese when your main language is English.")
 	}
 	settingRow(c, key, title, help, func() {
 		options := make([]string, len(state.Options))

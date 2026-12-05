@@ -64,7 +64,12 @@ func (a *app) strictFeature() string {
 // event acts only on the card that was visible when the helper read its id.
 func (a *app) cardHotkeyGeneration() uint64 {
 	identity := ""
-	if a.overlayModeNow() == ovAnswer {
+	// A title being typed takes c and r, a session's empty card has
+	// nothing for them to act on, and the Rewrite card's input takes them.
+	mode := a.overlayModeNow()
+	// The pointer over the card: bound whenever it showed, c and r were
+	// taken from the app the user types in (wall 146).
+	if mode == ovAnswer && a.ov.cardHover && !a.renaming && (a.answer.open || !a.emptyCard) && !a.boxHoldsCard(mode) {
 		identity = a.sess.ID + "/draft"
 		if a.answer.open {
 			identity = a.answer.id + "/open"
@@ -98,11 +103,15 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 	if a.pressDuringSelection(e) { // dictionary_selection.go
 		return
 	}
+	if e.Binding == proto.HotkeyCancel && a.renaming {
+		a.endRename() // the cancel shortcut ends the typing first, then closes the card
+		return
+	}
 	if e.Binding == proto.HotkeyCancel && a.answer.ui.langOpen {
 		a.closeLangMenu() // the cancel shortcut closes the menu first, then the card
 		return
 	}
-	if e.Binding == proto.HotkeyCancel && !a.sess.State.Live() && a.bgID != "" && a.bgSess.State.Live() {
+	if e.Binding == proto.HotkeyCancel && !a.sess.State.Live() && a.bgVisible() && a.bgSess.State.Live() {
 		// The backgrounded answer still streams (the session beside it
 		// ended): stop a partial answer, cancel one with no text yet.
 		if a.cardSnapshot().CanStop() {
@@ -156,6 +165,17 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 	d := hotkey.Route(e, phase, a.sess.HoldBinding, a.strictFeature(), finish)
 	switch d.Action {
 	case hotkey.Start:
+		if n, ok := hotkey.SessionSlot(d.Feature); ok {
+			// Session 1, 2 or 3 of the list, or the next one, around (#4005).
+			list := a.sessions()
+			if d.Feature == hotkey.SessionNext {
+				n = (a.slotIndex(a.slot) + 1) % len(list)
+			}
+			if n < len(list) {
+				a.showSession(list[n].id)
+			}
+			return
+		}
 		if phase == hotkey.Composing && d.Feature != hotkey.Transcribe {
 			return // only Transcribe starts beside a streaming answer (wall 116)
 		}
@@ -163,10 +183,20 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 		if d.Hold {
 			hold = e.Binding
 		}
+		// In the Rewrite card holding an answer, the dictation shortcuts
+		// speak the next instruction too, as the Rewrite shortcut does:
+		// they used to dictate into its input, which then waited for Enter.
+		if (d.Feature == hotkey.Transcribe || d.Feature == hotkey.Note) && isSelf(target) && a.boxAnswered() && a.followUpWith(hold, "", target) {
+			return
+		}
 		// In another app than the card's, the Rewrite shortcut begins a new
 		// conversation (the card waits under it, setAside); the card's
-		// Continue still follows up from any app (#4013).
-		if d.Feature == hotkey.Rewrite && a.inCardApp(target) && a.followUpAnswer(hold) {
+		// Continue still follows up from any app (#4013). With sessions on
+		// alike: a press in the card's app goes on in its session (wall
+		// 157), one in another app is a new session that reads that app's
+		// selection (wall 163), and with no card on screen it is a new
+		// session (wall 144).
+		if d.Feature == hotkey.Rewrite && a.inCardApp(target) && a.followUpWith(hold, "", target) {
 			return
 		}
 		kind := store.KindTranscribe
@@ -202,7 +232,10 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 			// The Rewrite card with the input box opens with the
 			// microphone; the next press (or the hold's release)
 			// finishes the recording and sends.
-			a.openBox(target, req)
+			undo := a.freshSession() // session_slots.go
+			if !a.openBox(target, req) && undo != nil {
+				undo() // the card stays where it was
+			}
 			return
 		}
 		a.startSession(req)
@@ -227,11 +260,12 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 	}
 }
 
-// returnFinishes is whether Return finishes the session: a Transcribe
-// recording (not a note) with the setting on. The plan binds Finish then,
-// and routing reads it for a paste-last tap on the same key.
+// returnFinishes is whether Return finishes the session: a Transcribe,
+// Translate or Rewrite recording (not a note) with Settings → Shortcuts'
+// switch on. The plan binds Finish then, and routing reads it for a
+// paste-last tap on the same key.
 func (a *app) returnFinishes() bool {
-	return a.sess.State == session.Recording && a.sess.Kind == store.KindTranscribe && !a.sess.Note && a.prefs.Features.Transcribe.ReturnFinishes
+	return a.sess.State == session.Recording && !a.sess.Note && a.prefs.Features.ReturnFinishes
 }
 
 // hotkeyPlan is what the settings' shortcuts become.

@@ -152,7 +152,31 @@
       "cleanup": {
         "enhance": true,
         "cleanup": true,
-        "structure": false
+        "structure": false,
+        "when": {
+          "value": "As you speak, ahead of time",
+          "options": [
+            {
+              "label": "As you speak, ahead of time",
+              "value": "ahead",
+              "custom": false,
+              "note": "The fastest result after you stop. Also sends the whole text at each pause: the most language model requests."
+            },
+            {
+              "label": "As you speak, by sentence",
+              "value": "turns",
+              "custom": false,
+              "note": "Sends each finished sentence as you speak: fewer requests, a little slower after you stop."
+            },
+            {
+              "label": "After you stop",
+              "value": "stop",
+              "custom": false,
+              "note": "Sends nothing until you stop, then one request: the fewest requests and the slowest result."
+            }
+          ],
+          "disabled": false
+        }
       }
     },
     "prompt": {

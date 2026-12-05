@@ -33,6 +33,15 @@ type meetingSummaryViewState struct {
 	Title   string   `json:"title"`
 	Body    string   `json:"body"`
 	Todos   []string `json:"todos"`
+	// Pending: the meeting just ended and its summary is being written.
+	Pending bool `json:"pending,omitempty"`
+	// Typing shows Typed instead: the title, text and to-dos (or, while
+	// Pending, the meeting's title and time) cut to the runes typed so far
+	// (meetings_summary_typing.go). PendingDone: those finished typing.
+	Typing      bool     `json:"typing,omitempty"`
+	Shown       int      `json:"shown,omitempty"`
+	Typed       []string `json:"typed,omitempty"`
+	PendingDone bool     `json:"pending_done,omitempty"`
 }
 
 type meetingChatViewState struct {
@@ -180,8 +189,9 @@ func buildMeetingDetailViewState(translator *i18n.Translator, input meetingDetai
 		ID: stored.ID, Title: meetingDisplayTitle(translator, stored), Meta: meetingMeta(translator, stored),
 		Loading: input.Loading, Error: input.Error, Correcting: input.Correcting,
 		Answering: input.Answering, CanUseLLM: input.CanUseLLM,
-		ShowMore:       stored.Status == store.MeetingDone || stored.Audio != "",
-		CanReprocess:   stored.Status == store.MeetingDone,
+		// Transcribing again needs the recording, which a finished meeting
+		// keeps only in Recording mode or with Save each recording on.
+		CanReprocess:   stored.Status == store.MeetingDone && stored.Audio != "",
 		CanCorrect:     stored.Status == store.MeetingDone && input.CanUseLLM && !input.Correcting,
 		CanRevealAudio: stored.Audio != "",
 		CanContinue:    stored.Status == store.MeetingInterrupted || stored.Status == store.MeetingFinishing,
@@ -192,6 +202,8 @@ func buildMeetingDetailViewState(translator *i18n.Translator, input meetingDetai
 			Available: input.AudioReady, Playing: input.Playback.Playing, Highlight: input.Playback.Highlight,
 		},
 	}
+	// The menu shows only with something in it.
+	state.ShowMore = state.CanReprocess || state.CanCorrect || state.CanRevealAudio
 	if input.Playback.Position > 0 || input.Playback.Playing {
 		state.Playback.PositionText = meeting.FormatPlaybackTime(input.Playback.Position)
 	}
@@ -229,7 +241,8 @@ func meetingDisplayTitle(translator *i18n.Translator, stored store.Meeting) stri
 	if stored.Title != "" {
 		return stored.Title
 	}
-	return translator.T("Untitled meeting")
+	// Named by its start until the summary names it: never "Untitled".
+	return translator.T("Meeting at %s", stored.CreatedAt.Format("15:04"))
 }
 
 func meetingStatusLabel(translator *i18n.Translator, status store.MeetingStatus) string {

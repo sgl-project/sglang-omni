@@ -74,6 +74,14 @@ type tokens struct {
 	// darker in the light theme for contrast.
 	Accent, AccentSoft, AccentInk, OnAccent ui.Color
 	OverlayFace, OverlayLine                ui.Color
+	// note (luojiaxuan): The overlay's ink (overlayTheme): OverlayInk is the base of its
+	// translucent text, fills and hairlines, white on the dark face and
+	// near-black on the light one; OverlayIcon is the pill's icon and
+	// OverlayMark the waveforms and the cards' icons (white on the dark
+	// face, the accent on the light one); OverlayOpaque is the face over a
+	// plain desktop, for previews drawn without the window's blur.
+	OverlayInk, OverlayText, OverlayText2   ui.Color
+	OverlayIcon, OverlayMark, OverlayOpaque ui.Color
 	// Record: recording and destructive actions (red-orange).
 	Record, RecordSoft ui.Color
 	Waveform           ui.Color // Try-area levels; custom palettes follow Accent
@@ -85,16 +93,20 @@ func makeTokens(dark bool, colors paletteColors) *tokens {
 	g := lightGreys
 	navTint := float32(0.13)
 	accent := colors.accent
-	k := &tokens{OnAccent: ui.Hex("#ffffff"), OverlayFace: ui.RGB(22, 22, 26), OverlayLine: ui.RGBA(255, 255, 255, 0.12)}
+	k := &tokens{OnAccent: ui.Hex("#ffffff"), OverlayFace: ui.RGB(250, 250, 252), OverlayLine: ui.RGBA(0, 0, 0, 0.1),
+		OverlayInk: ui.RGB(29, 29, 31), OverlayText: ui.RGB(29, 29, 31), OverlayText2: ui.RGBA(60, 60, 67, 0.62), OverlayOpaque: ui.RGB(246, 246, 248)}
 	if dark {
+		k.OverlayFace, k.OverlayLine = ui.RGB(22, 22, 26), ui.RGBA(255, 255, 255, 0.12)
+		k.OverlayInk, k.OverlayText, k.OverlayText2 = ui.RGB(255, 255, 255), ui.RGB(245, 245, 247), ui.RGBA(235, 235, 245, 0.62)
+		k.OverlayIcon, k.OverlayMark, k.OverlayOpaque = ui.RGBA(255, 255, 255, 0.92), ui.RGB(255, 255, 255), ui.RGB(36, 36, 40)
 		g = darkGreys
 		navTint = 0.22
 		k.OnAccent = ui.Hex("#06201c")
 		k.InkHover, k.InkPressed = ui.Hex("#dcdcdc"), ui.Hex("#c4c4c4")
-		k.Record, k.Success, k.Warning = ui.Hex("#ff6b47"), ui.Hex("#3ccb7f"), ui.Hex("#f2a53a")
+		k.Record = ui.Hex("#ff6b47")
 	} else {
 		k.InkHover, k.InkPressed = ui.Hex("#2e2e2e"), ui.Hex("#454545")
-		k.Record, k.Success, k.Warning = ui.Hex("#eb5230"), ui.Hex("#1f9d55"), ui.Hex("#c27803")
+		k.Record = ui.Hex("#eb5230")
 	}
 	if colors.background != ui.Transparent {
 		g[0] = colors.background
@@ -114,10 +126,14 @@ func makeTokens(dark bool, colors paletteColors) *tokens {
 	k.Bg, k.Sidebar, k.Subtle = g[0], g[1], g[1]
 	k.Hover, k.Pressed, k.Line = g[2], g[3], g[3]
 	k.Text, k.Text2, k.Text3 = g[9], g[7], g[6]
+	k.Success, k.Warning = k.Text2, k.Text2
 	k.Ink, k.OnInk = g[9], g[0]
 	k.Accent = accent
 	k.AccentSoft = accent.Alpha(0.12)
 	k.Selected, k.SelectedHover = accent.Alpha(0.2), accent.Alpha(0.28)
+	if !dark {
+		k.OverlayIcon, k.OverlayMark = accent, accent
+	}
 	k.AccentInk = accent
 	if !dark {
 		k.AccentInk = accent.Mix(ui.Hex("#000000"), 0.18)
@@ -159,7 +175,12 @@ func tok(t *ui.Theme) *tokens {
 
 // styleTheme puts the tokens into th, MyGo's theme.
 func styleTheme(th *ui.Theme, palette string) {
-	k := paletteTokens(palette, th.Dark)
+	styleThemeTokens(th, paletteTokens(palette, th.Dark))
+}
+
+// note (luojiaxuan): styleThemeTokens puts k into th: styleTheme's, for tokens that are
+// not a palette's (the light overlay's exact blue, overlayTheme).
+func styleThemeTokens(th *ui.Theme, k *tokens) {
 	th.Background = k.Bg
 	th.Surface = k.G[2]
 	th.SurfaceHover = k.G[3]

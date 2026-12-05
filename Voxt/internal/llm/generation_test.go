@@ -96,6 +96,12 @@ func TestGenerationThinking(t *testing.T) {
 		{"stepfun", "step-3.5-flash-2603", Thinking{Mode: ThinkEffort, Effort: "high"}, map[string]string{"reasoning_effort": `"high"`}},
 		{"stepfun", "step-2", Thinking{Mode: ThinkEffort, Effort: "high"}, map[string]string{"reasoning_effort": ""}},
 		{"anthropic", "claude-sonnet-4-5", Thinking{Mode: ThinkBudget, Budget: 1024}, map[string]string{"thinking": `{"budget_tokens":1024,"type":"enabled"}`}},
+		{"anthropic", "claude-haiku-5-5", Thinking{}, map[string]string{"thinking": `{"type":"disabled"}`}},
+		{"anthropic", "claude-sonnet-5-5", Thinking{}, map[string]string{"thinking": `{"type":"between_tools"}`}},
+		{"anthropic", "claude-sonnet-5-5", Thinking{Mode: ThinkOff}, map[string]string{"thinking": `{"type":"between_tools"}`}},
+		{"anthropic", "claude-sonnet-5-5", Thinking{Mode: ThinkBudget, Budget: 1024}, map[string]string{"thinking": `{"budget_tokens":1024,"type":"enabled"}`}},
+		{"anthropic", "claude-opus-5-5", Thinking{Mode: ThinkOff}, map[string]string{"thinking": ""}},
+		{"anthropic", "claude-fable-5-2", Thinking{}, map[string]string{"thinking": ""}},
 		{"gemini", "gemini-2.5-flash", Thinking{}, map[string]string{"reasoning_effort": `"none"`}},
 		{"gemini", "gemini-2.5-flash", Thinking{Mode: ThinkBudget, Budget: 800}, map[string]string{"reasoning_effort": "", "extra_body": `{"google":{"thinking_config":{"thinking_budget":800}}}`}},
 		{"ollama", "qwen3", Thinking{Mode: ThinkOff}, map[string]string{"reasoning_effort": `"none"`}},
@@ -162,6 +168,34 @@ func TestRequestThinkingOverrides(t *testing.T) {
 	}
 	if b = bodyFor(t, "deepseek", "deepseek-chat", off, Request{Messages: msgs("hi")}); js(b["thinking"]) != `{"type":"disabled"}` || b["reasoning_effort"] != nil {
 		t.Errorf("no override: %s", js(b))
+	}
+}
+
+// TestRequestThinkingCap: a capped level (meeting proofreading's) never
+// turns on thinking that the preset's settings turn off, and still bounds
+// a model that thinks.
+func TestRequestThinkingCap(t *testing.T) {
+	low := &Thinking{Mode: ThinkEffort, Effort: "low", Cap: true}
+	for _, c := range []struct {
+		name, preset, model     string
+		g                       Generation
+		thinking, effort, think string
+	}{
+		{"DeepSeek, Voxt's default", "deepseek", "deepseek-flash", Generation{}, `{"type":"disabled"}`, "", "null"},
+		{"DeepSeek, thinking off", "deepseek", "deepseek-flash", Generation{Thinking: Thinking{Mode: ThinkOff}}, `{"type":"disabled"}`, "", "null"},
+		{"DeepSeek, thinking on", "deepseek", "deepseek-flash", Generation{Thinking: Thinking{Mode: ThinkOn}}, "null", "low", "null"},
+		{"OpenAI, Voxt's default", "openai", "gpt-5", Generation{}, "null", "low", "null"},
+		{"OpenAI, effort none", "openai", "gpt-5.1", Generation{Thinking: Thinking{Mode: ThinkEffort, Effort: "none"}}, "null", "none", "null"},
+		{"OpenAI, effort minimal", "openai", "gpt-5", Generation{Thinking: Thinking{Mode: ThinkEffort, Effort: "minimal"}}, "null", "minimal", "null"},
+		{"OpenAI, effort high", "openai", "gpt-5", Generation{Thinking: Thinking{Mode: ThinkEffort, Effort: "high"}}, "null", "low", "null"},
+		{"Gemini, Voxt's default", "gemini", "gemini-2.5-flash", Generation{}, "null", "none", "null"},
+		{"DashScope, Voxt's default", "dashscope", "qwen-plus", Generation{}, "null", "", "false"},
+	} {
+		b := bodyFor(t, c.preset, c.model, c.g, Request{Messages: msgs("hi"), Thinking: low})
+		effort, _ := b["reasoning_effort"].(string)
+		if js(b["thinking"]) != c.thinking || effort != c.effort || js(b["enable_thinking"]) != c.think {
+			t.Errorf("%s: %s", c.name, js(b))
+		}
 	}
 }
 
