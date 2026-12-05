@@ -1,5 +1,6 @@
 // Voice page for a /v1/realtime session (native full duplex or turn based), proxied by playground/realtime/app.py.
 import { DuplexSession, drawsPluginFormat, registerPluginRenderer } from "./session.js";
+import { Camera, CameraControl } from "./camera.js";
 import { ReplyMediaGate } from "./reply_media_gate.js";
 import { JPEG_FRAME, VideoFrameView, jpegFrameRenderer } from "./video_frame.js";
 import { Orb } from "./orb.js";
@@ -23,7 +24,7 @@ const INTERRUPT_WINDOW_MS = 1500;
 const MODEL_HOLD_MS = 700;
 const MIC_HOLD_MS = 400;
 
-const ids = ["brandName", "statusPill", "statusText", "transcriptBtn", "traceBtn", "themeBtn", "warning", "orb", "orbCanvas", "statusLine", "caption", "screen", "note", "startBtn", "dock", "muteBtn", "micOn", "micOff", "interruptBtn", "endBtn", "hint", "sheet", "sheetClose", "transcript", "settingsBtn", "settingsPanel", "settingsClose", "settingsForm", "settingsLocked", "presetRow", "setPreset", "setPrompt", "voiceRow", "setVoice", "voicePreview", "voiceInfo", "voiceFile", "voiceNameRow", "setVoiceName", "outputRow", "setOutput", "setMic", "turnRow", "setTurnType", "silenceRow", "setSilence", "eagernessRow", "setEagerness", "advanced", "greedyRow", "setGreedy", "samplingFields", "sliceRow", "setSlices", "settingsReset", "avatarView"];
+const ids = ["brandName", "statusPill", "statusText", "transcriptBtn", "traceBtn", "themeBtn", "warning", "selfView", "cameraPreview", "orb", "orbCanvas", "statusLine", "caption", "screen", "note", "startBtn", "dock", "cameraBtn", "cameraOn", "cameraOff", "muteBtn", "micOn", "micOff", "interruptBtn", "endBtn", "hint", "sheet", "sheetClose", "transcript", "settingsBtn", "settingsPanel", "settingsClose", "settingsForm", "settingsLocked", "presetRow", "setPreset", "setPrompt", "voiceRow", "setVoice", "voicePreview", "voiceInfo", "voiceFile", "voiceNameRow", "setVoiceName", "outputRow", "setOutput", "setMic", "turnRow", "setTurnType", "silenceRow", "setSilence", "eagernessRow", "setEagerness", "advanced", "greedyRow", "setGreedy", "samplingFields", "sliceRow", "setSlices", "settingsReset", "avatarView"];
 const ui = Object.fromEntries(ids.map((id) => [id, document.getElementById(id)]));
 
 function wsUrl() {
@@ -79,6 +80,7 @@ let lastSpokeAt = 0;
 let lastModelLoudAt = -Infinity;
 let lastMicLoudAt = -Infinity;
 let warnTimer = null;
+const camera = new CameraControl(new Camera(ui.cameraPreview), ui);
 const orb = new Orb(ui.orbCanvas);
 const capabilitiesUrl = window.DEMO_CAPABILITIES_URL || (window.DEMO_WS_URL || "").replace(/^ws/, "http").replace(/\/v1\/realtime.*$/, "/v1/realtime/capabilities");
 // Note (ruoyu): an empty field is not sent, so a fresh page sends only output_modalities and the profile's prompt and
@@ -131,8 +133,10 @@ function setButtons() {
   ui.muteBtn.setAttribute("aria-pressed", String(muted));
   ui.muteBtn.setAttribute("aria-label", muted ? "Unmute microphone" : "Mute microphone");
   ui.muteBtn.title = muted ? "Unmute microphone" : "Mute microphone";
-  ui.micOn.hidden = muted;
-  ui.micOff.hidden = !muted;
+  // note (wenyao): hidden is an HTML property that SVG elements do not reflect, so the icons toggle the attribute.
+  ui.micOn.toggleAttribute("hidden", muted);
+  ui.micOff.toggleAttribute("hidden", !muted);
+  camera.render(Boolean(session && session.image && isReady()));
   settings.lock(call);
 }
 
@@ -305,6 +309,23 @@ function renderHeard() {
   ui.caption.dataset.below = String(lookahead > 0 && top < maxTop - 1);
 }
 
+async function startCamera() {
+  if (!session || !session.image) return;
+  const activeSession = session;
+  const started = camera.start(activeSession, () => session === activeSession && isReady());
+  setButtons();
+  try {
+    await started;
+  } finally {
+    setButtons();
+  }
+}
+
+function stopCamera() {
+  camera.stop(session);
+  setButtons();
+}
+
 function setSheet(open) {
   ui.sheet.dataset.open = String(open);
   ui.transcriptBtn.setAttribute("aria-expanded", String(open));
@@ -360,6 +381,7 @@ function pcm16ToFloat(bytes, sourceRate, targetRate) {
 function sessionListeners() {
   return {
     state: (state) => {
+      if (state !== "ready") stopCamera();
       if (state === "closed" || state === "error") stopInput();
       setButtons();
     },
@@ -410,6 +432,7 @@ async function connect() {
   if (!window.DEMO_WS_URL) throw new Error("This page is not configured with a server address.");
   connecting = true;
   await stopInput();
+  stopCamera();
   sessionStart = null;
   muted = false;
   session = null;
@@ -462,6 +485,7 @@ async function connect() {
       connecting = false;
       socket = null;
       await stopInput();
+      stopCamera();
       if (CLOSE_MESSAGES[event.code]) warn(CLOSE_MESSAGES[event.code], true);
       if (event.code === 4429) remoteBusy = true;
       if (playbackNode) playbackNode.port.postMessage({ type: "reset" });
@@ -535,6 +559,7 @@ async function startMic() {
 
 async function stopInput() {
   micGeneration += 1;
+  camera.dropGrab();
   if (captureStream) captureStream.getTracks().forEach((track) => track.stop());
   captureStream = null;
   captureNode = null;
@@ -572,6 +597,7 @@ ui.muteBtn.addEventListener("click", () => {
   muted = !muted;
   setButtons();
 });
+ui.cameraBtn.addEventListener("click", () => (camera.active ? stopCamera() : startCamera().catch((error) => warn(`Camera: ${error.message}`))));
 ui.interruptBtn.addEventListener("click", interrupt);
 ui.endBtn.addEventListener("click", () => closeNow().catch((error) => warn(error.message)));
 ui.transcriptBtn.addEventListener("click", () => setSheet(ui.sheet.dataset.open !== "true"));

@@ -81,10 +81,8 @@ export class DuplexSession {
     this.closeReason = null;
     // Camera frames: one per native unit, stamped on the audio media clock.
     this.image = null;
-    this.frameSource = null;
-    this.frameBusy = false;
-    this.frameGeneration = 0;
-    this.lastFrameUnit = -1;
+    // A FrameFeed from camera.js while the camera is on.
+    this.frameFeed = null;
     this.frames = [];
     this.framesSkipped = 0;
   }
@@ -182,43 +180,9 @@ export class DuplexSession {
     return sent;
   }
 
-  // source() resolves to {base64, bytes} or null (no frame ready); null turns frames off.
-  setFrameSource(source) {
-    this.frameSource = source;
-    this.stopFrames();
-  }
-
-  // Drops any capture in flight; called when the microphone stops.
-  stopFrames() {
-    this.frameGeneration += 1;
-    this.frameBusy = false;
-  }
-
-  // One frame per native unit: capture on the first input push at or past
-  // k x unit on the media clock. A capture still running when the next
-  // boundary passes makes that unit skip its frame; nothing is queued.
   maybeCaptureFrame() {
-    if (!this.image || !this.frameSource || this.frameBusy || this.inputPaused || this.state !== "ready") return;
-    const clockMs = this.inputClockMs;
-    const unit = Math.floor(clockMs / this.unitMs);
-    if (unit <= this.lastFrameUnit) return;
-    this.lastFrameUnit = unit;
-    this.frameBusy = true;
-    const generation = this.frameGeneration;
-    const tMs = Math.round(clockMs);
-    Promise.resolve()
-      .then(() => this.frameSource())
-      .then((frame) => {
-        if (generation !== this.frameGeneration) return;
-        this.frameBusy = false;
-        if (frame) this.sendFrame(frame, tMs);
-        else this.skipFrame(unit);
-      })
-      .catch((error) => {
-        if (generation !== this.frameGeneration) return;
-        this.frameBusy = false;
-        this.emit("warning", `camera frame: ${error.message}`);
-      });
+    if (!this.image || !this.frameFeed || this.inputPaused || this.state !== "ready") return;
+    this.frameFeed.tick(this.inputClockMs, this.unitMs, (frame, tMs, unit) => (frame ? this.sendFrame(frame, tMs) : this.skipFrame(unit)), (error) => this.emit("warning", `camera frame: ${error.message}`));
   }
 
   // The server binds a frame to unit floor(t_ms / unit) and rejects it once the
@@ -342,7 +306,7 @@ export class DuplexSession {
           this.image = { format: types[0], maxBytes: format.max_bytes, maxShortSide: IMAGE_DEFAULTS.max_short_side };
         } else {
           this.image = null;
-          this.stopFrames();
+          if (this.frameFeed) this.frameFeed.stop();
         }
         await this.emit("granted", this.granted);
         this.emit("image", this.image);
