@@ -437,7 +437,6 @@ async def test_a_waiting_utterance_is_answered_when_the_speech_ends():
 
 @pytest.mark.asyncio
 async def test_an_early_transcript_prefetches_the_prompt_its_final_transcript_gets_only_while_idle():
-    """The generator reuses a prefetched completion only for the very request of the final transcript, so a prompt built any other way saves nothing; an early transcript that joined the history would show the model the utterance twice, and one heard during a reply would start a completion for a prompt never sent."""
     dialog = speech_dialog()
     outputs = await drain(
         dialog,
@@ -872,7 +871,6 @@ async def test_the_generator_joins_call_fragments_into_one_chunk_and_leaves_the_
 async def test_the_generator_speaks_a_prefetched_completion_only_for_the_same_request(
     final: str,
 ):
-    """A prefetched completion of other words, spoken as the reply, would answer what the user did not say, and a matching one requested again would lose its head start."""
     generator = tool_generator()
     requests = []
 
@@ -899,7 +897,6 @@ async def test_the_generator_speaks_a_prefetched_completion_only_for_the_same_re
 
 @pytest.mark.asyncio
 async def test_a_prefetched_completion_that_failed_is_requested_again():
-    """A failed prefetch taken as the reply failed the node, although the request it stood for may succeed when sent again."""
     generator = tool_generator()
     calls = []
 

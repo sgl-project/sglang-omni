@@ -307,14 +307,13 @@ def test_a_voice_much_quieter_than_the_last_utterance_starts_no_speech(
 
 
 def test_a_short_silence_pauses_the_speech_inside_the_graph_and_the_stop_ends_at_its_last_pause():
-    """The user speaks for 500 ms, falls silent for 400 ms, speaks for 300 ms more and stops: a pause read as a stop would end the turn at the first silence, a published pause would reach a client that knows no such event, and a missing resumption would let the recognizer take the text before the second phrase as final."""
     stage = VADStageConfig.model_validate(
         {**vad_stage().model_dump(), "factory": {"pause_duration_ms": 300}}
     )
     config = create_scheduler(**resolve_stage_typed_kwargs(stage)).session_hooks.config
     node = Node(VADHooks(config, AnySoundIsSpeech), "a")
-    script = [5000] * 5 + [0] * 4 + [5000] * 3 + [0] * 10
-    for unit, amplitude in enumerate(script):
+    amplitude_per_100_ms = [5000] * 5 + [0] * 4 + [5000] * 3 + [0] * 10
+    for unit, amplitude in enumerate(amplitude_per_100_ms):
         node.append(
             TimedChunk(AUDIO, unit * 100, 100, unit, tone(amplitude), format=PCM16)
         )

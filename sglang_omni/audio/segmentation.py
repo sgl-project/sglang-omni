@@ -30,7 +30,10 @@ EMPTY_UTTERANCE = "empty"
 class UtteranceSegmenter:
     """Places utterance boundaries in a recognizer's mixed input stream.
 
-    Until a speech.started arrives, audio opens an utterance and only commit or the end of input closes it. After one, the recognizer is gated: speech.started opens an utterance with the held audio from its t_ms on, speech.stopped closes it, and audio between utterances is only held. A speech.paused or speech.resumed inside an utterance goes to its recognizer with the audio.
+    Until a speech.started arrives, audio opens an utterance and only commit
+    or the end of input closes it. After one, the recognizer is gated:
+    speech.started opens an utterance with the held audio from its t_ms on,
+    speech.stopped closes it, and audio between utterances is only held.
     """
 
     def __init__(self) -> None:

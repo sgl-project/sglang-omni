@@ -146,7 +146,6 @@ def transcript_chunk(
 
 
 def early_transcript_chunk(text: str, language: str | None = None) -> TimedChunk:
-    """The transcript of an utterance up to its pause, kept inside the graph."""
     return TimedChunk(
         CONTROL,
         0,
@@ -158,7 +157,6 @@ def early_transcript_chunk(text: str, language: str | None = None) -> TimedChunk
 
 
 def prefetch_chunk(messages: TimedChunk) -> TimedChunk:
-    """A messages chunk the dialog sends if the utterance ends as its early transcript says, kept inside the graph."""
     return TimedChunk(
         CONTROL,
         0,
@@ -236,7 +234,6 @@ def audio_bytes(chunk: TimedChunk) -> bytes:
 
 
 def messages_of(chunk: TimedChunk) -> list[ChatMessage]:
-    """The messages of a messages chunk or of its prefetch."""
     if (chunk.format != MESSAGES and control_type(chunk) != PREFETCH) or not isinstance(
         chunk.payload, dict
     ):

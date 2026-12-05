@@ -86,10 +86,12 @@ class OpenUtterance:
 class UtteranceRecognizer(StreamComponent):
     """Runs `utterance()` once per utterance of the session's audio.
 
-    `utterance()` receives the audio of one utterance and yields transcripts, the last one final. A commit with no audio yields an empty final transcript, so the dialog answers it with turn.empty. A recognizer that hears pauses also gets the speech.paused and speech.resumed controls inside an utterance, and the speech.stopped that ends it.
+    `utterance()` receives the audio of one utterance and yields transcripts,
+    the last one final. A commit with no audio yields an empty final
+    transcript, so the dialog answers it with turn.empty.
     """
 
-    hears_pauses: ClassVar[bool] = False
+    hears_speech_events: ClassVar[bool] = False
 
     def __init__(self) -> None:
         self.segmenter = UtteranceSegmenter()
@@ -138,7 +140,7 @@ class UtteranceRecognizer(StreamComponent):
             return None
         elif (
             control_type(action) in (SPEECH_PAUSED, SPEECH_RESUMED, SPEECH_STOPPED)
-            and not self.hears_pauses
+            and not self.hears_speech_events
         ):
             return current
         else:
@@ -173,7 +175,6 @@ class TranscriptionResult(BaseModel):
 
 
 async def discard(task: asyncio.Task[TranscriptionResult | None] | None) -> None:
-    """Stop an early transcription the utterance no longer takes."""
     if task is not None:
         task.cancel()
         await asyncio.wait({task})
@@ -234,12 +235,9 @@ async def probe_realtime_service(
 
 
 class OpenAITranscriptionRecognizer(UtteranceRecognizer):
-    """Buffers each utterance and transcribes it once the utterance ends.
+    """Buffers each utterance and transcribes it at its end; one that the VAD's stop ends with no speech after its last pause keeps the transcript taken at that pause."""
 
-    At a speech.paused it transcribes the audio so far and sends the dialog that text as an early transcript; an utterance that the VAD's speech.stopped ends with no speech.resumed after its last pause takes that text as its final transcript, with no second request.
-    """
-
-    hears_pauses: ClassVar[bool] = True
+    hears_speech_events: ClassVar[bool] = True
 
     def __init__(self, config: OpenAITranscriptionRecognizerConfig) -> None:
         super().__init__()
@@ -260,17 +258,19 @@ class OpenAITranscriptionRecognizer(UtteranceRecognizer):
     ) -> AsyncIterator[TimedChunk]:
         pcm = bytearray()
         early: asyncio.Task[TranscriptionResult | None] | None = None
-        stopped = False
+        stopped_by_vad = False
         try:
             async for chunk in audio:
                 if control_type(chunk) == SPEECH_PAUSED and pcm:
                     await discard(early)
-                    early = asyncio.ensure_future(self.transcribe_early(bytes(pcm)))
+                    early = asyncio.ensure_future(
+                        self.send_early_transcript(bytes(pcm))
+                    )
                 elif control_type(chunk) in (SPEECH_PAUSED, SPEECH_RESUMED):
                     await discard(early)
                     early = None
                 elif control_type(chunk) == SPEECH_STOPPED:
-                    stopped = True
+                    stopped_by_vad = True
                 else:
                     pcm.extend(audio_bytes(chunk))
             if not pcm:
@@ -278,8 +278,7 @@ class OpenAITranscriptionRecognizer(UtteranceRecognizer):
                 return
             else:
                 pass
-            # Note (wenyao): The VAD's speech.stopped comes after any speech.resumed it reported, but a commit or the end of input comes with the client's audio and may overtake the speech.resumed of speech before it.
-            result = await early if early is not None and stopped else None
+            result = await early if early is not None and stopped_by_vad else None
             if result is None:
                 result = await self.transcribe(bytes(pcm))
             else:
@@ -301,8 +300,7 @@ class OpenAITranscriptionRecognizer(UtteranceRecognizer):
         response.raise_for_status()
         return TranscriptionResult.model_validate(response.json())
 
-    async def transcribe_early(self, pcm: bytes) -> TranscriptionResult | None:
-        """The transcript of the utterance up to its pause, sent to the dialog, or None when the request failed, since the utterance is then transcribed again at its end."""
+    async def send_early_transcript(self, pcm: bytes) -> TranscriptionResult | None:
         assert self.emit is not None
         try:
             result = await self.transcribe(pcm)

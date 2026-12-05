@@ -29,7 +29,6 @@ class VADConfig:
     silence_duration_ms: int = 500
     # Voices this many dB below the last utterance start no speech; None turns this off
     background_margin_db: float | None = None
-    # Silence after which the speech is reported paused, short of its stop; None reports no pause
     pause_duration_ms: int | None = None
 
 

@@ -3131,7 +3131,6 @@ async def test_openai_transcription_leaves_the_language_out_when_the_service_nam
 
 @pytest.mark.asyncio
 async def test_openai_transcription_sends_the_text_at_a_pause_and_keeps_it_unless_the_speech_resumed():
-    """An utterance that ended at its pause was transcribed twice, and one whose speech resumed while its paused audio was being transcribed must not keep the text before the resumption."""
     requests = []
     entered = asyncio.Event()
 
@@ -3180,7 +3179,6 @@ async def test_openai_transcription_sends_the_text_at_a_pause_and_keeps_it_unles
 
 @pytest.mark.asyncio
 async def test_a_failed_transcription_at_a_pause_leaves_the_utterance_to_its_own():
-    """A service error on the paused audio failed the whole utterance, which the request at its end would have transcribed."""
     statuses = iter([503, 200])
 
     def answer(request: httpx.Request) -> httpx.Response:

@@ -152,13 +152,18 @@ def prompt_messages(messages: list[ChatMessage]) -> list[ChatMessage]:
     return prompt
 
 
-def joined_around(messages: list[ChatMessage], index: int) -> list[ChatMessage]:
-    """The history without the reply at index, with the user messages around it joined into one."""
+def joined_around(
+    messages: list[ChatMessage], empty_reply_index: int
+) -> list[ChatMessage]:
     joined = ChatMessage(
         role="user",
-        content=f"{messages[index - 1].content} {messages[index + 1].content}",
+        content=f"{messages[empty_reply_index - 1].content} {messages[empty_reply_index + 1].content}",
     )
-    return [*messages[: index - 1], joined, *messages[index + 2 :]]
+    return [
+        *messages[: empty_reply_index - 1],
+        joined,
+        *messages[empty_reply_index + 2 :],
+    ]
 
 
 def message_chars(message: ChatMessage) -> int:
@@ -192,11 +197,9 @@ def tool_message(
 
 @dataclass(frozen=True, kw_only=True)
 class UtterancePrompt:
-    """The messages chunk an utterance gets, the index of the empty reply its user message joins across (None when it joins none), and the language the dialog remembers after it."""
-
-    messages: TimedChunk
-    joined_index: int | None
-    language: str | None
+    messages_chunk: TimedChunk
+    empty_reply_index: int | None
+    remembered_language: str | None
 
 
 @dataclass(kw_only=True)
@@ -470,12 +473,11 @@ class Dialog(StreamComponent):
             self.emit(control_chunk(TURN_QUEUED, turn=self.turns))
         elif control_type(chunk) == EARLY_TRANSCRIPT:
             text = str(chunk.payload["text"]).strip()
-            # Note (wenyao): The generator may start the prompt a final transcript of this text would get now; none goes while a reply runs or an utterance waits, since a final transcript then waits too.
-            if self.reply is None and not self.waiting and self.is_cut_bounded and text:
+            if self.can_start_reply and not self.waiting and text:
                 utterance = self.utterance_prompt(
                     self.turns + 1, text, chunk_language(chunk)
                 )
-                self.emit(prefetch_chunk(utterance.messages))
+                self.emit(prefetch_chunk(utterance.messages_chunk))
             else:
                 pass
         elif chunk.format == TEXT_DELTA and self.is_reply(chunk):
@@ -858,9 +860,9 @@ class Dialog(StreamComponent):
             pass
 
     @property
-    def is_cut_bounded(self) -> bool:
+    def can_start_reply(self) -> bool:
         # note (luojiaxuan): The next prompt shows the interrupted reply's cut, which has no bound until the graph reports the audio it delivered or a truncate arrives.
-        return (
+        return self.reply is None and (
             not self.awaits_delivery
             or self.delivered_ms is not None
             or self.heard_ms is not None
@@ -868,7 +870,7 @@ class Dialog(StreamComponent):
 
     def respond_to_waiting(self) -> None:
         assert self.emit is not None
-        while self.reply is None and self.waiting and self.is_cut_bounded:
+        while self.can_start_reply and self.waiting:
             for output in self.respond(*self.waiting.popleft()):
                 self.emit(output)
             if self.reply is not None and self.is_user_speaking:
@@ -950,15 +952,14 @@ class Dialog(StreamComponent):
     def utterance_prompt(
         self, turn: int, text: str, language: str | None
     ) -> UtterancePrompt:
-        """The messages chunk a final transcript of this text gets as the next turn, leaving the dialog unchanged."""
         history = [*self.messages, ChatMessage(role="user", content=text)]
-        joined_index = (
+        empty_reply_index = (
             len(history) - 2
             if history[-2].role == "assistant" and not history[-2].content
             else None
         )
-        if joined_index is not None:
-            history = joined_around(history, joined_index)
+        if empty_reply_index is not None:
+            history = joined_around(history, empty_reply_index)
         else:
             pass
         is_clear = (
@@ -991,14 +992,14 @@ class Dialog(StreamComponent):
         else:
             pass
         return UtterancePrompt(
-            messages=messages_chunk(
+            messages_chunk=messages_chunk(
                 prompt,
                 turn,
                 remembered_language if is_clear else short_utterance_language,
                 (None if self.config.speech_tool is None else SPEECH_TOOL_CHOICE),
             ),
-            joined_index=joined_index,
-            language=remembered_language,
+            empty_reply_index=empty_reply_index,
+            remembered_language=remembered_language,
         )
 
     def respond(self, turn: int, text: str, language: str | None) -> list[TimedChunk]:
@@ -1017,11 +1018,11 @@ class Dialog(StreamComponent):
         else:
             utterance = self.utterance_prompt(turn, text, language)
             self.messages.append(ChatMessage(role="user", content=text))
-            if utterance.joined_index is not None:
-                self.join_around(utterance.joined_index)
+            if utterance.empty_reply_index is not None:
+                self.join_around(utterance.empty_reply_index)
             else:
                 pass
-            self.language = utterance.language
+            self.language = utterance.remembered_language
             self.has_new_instructions = False
             self.reply = []
             self.reply_style_starts = []
@@ -1031,4 +1032,4 @@ class Dialog(StreamComponent):
             self.should_follow_up = False
             self.inference_count = 1
             self.text_reader = None
-            return [control_chunk(TURN_STARTED, turn=turn), utterance.messages]
+            return [control_chunk(TURN_STARTED, turn=turn), utterance.messages_chunk]
