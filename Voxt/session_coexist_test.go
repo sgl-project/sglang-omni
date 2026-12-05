@@ -579,8 +579,12 @@ func TestPillKeepsItsSideAsItGrows(t *testing.T) {
 	if card.Y != top || a.pill.frame.Y+a.pill.frame.Height != card.Y {
 		t.Fatalf("setup: card %v (want its top at %d), pill %v", card, top, a.pill.frame)
 	}
-	grown := session.Snapshot{Kind: store.KindTranscribe, State: session.Recording, Partial: strings.Repeat("more words coming in ", 8)}
-	snap(a, grown)
+	oneLine := a.pill.frame.Height
+	var grown session.Snapshot
+	for n := 1; a.pill.frame.Height == oneLine && n < 40; n++ { // words until a second line
+		grown = session.Snapshot{Kind: store.KindTranscribe, State: session.Recording, Partial: strings.Repeat("more words ", n)}
+		snap(a, grown)
+	}
 	if pill := a.pill.frame; pill.Y >= ovTestArea.Y || pill.Y < ovTestArea.Y-layout.Pad {
 		t.Fatalf("setup: the grown pill %v does not reach into the shadow's margin over the work area %v", pill, ovTestArea)
 	}
