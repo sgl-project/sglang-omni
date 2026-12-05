@@ -3,11 +3,13 @@
 
 from __future__ import annotations
 
+import base64
 import importlib.util
 import json
 import shutil
 import subprocess
 import sys
+import urllib.error
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -97,6 +99,7 @@ class FakeRepository:
         permissions: dict[str, str],
         runs: list[FakeWorkflowRun],
         commit_statuses: dict[str, list[dict[str, object]]] | None = None,
+        live_pull_request: SimpleNamespace | None = None,
     ) -> None:
         self.full_name = "sgl-project/sglang-omni"
         self.permissions = permissions
@@ -105,12 +108,28 @@ class FakeRepository:
             sha: [dict(item) for item in items]
             for sha, items in (commit_statuses or {}).items()
         }
+        self.live_pull_request = live_pull_request
 
     def get_collaborator_permission(self, user_login: str) -> str:
         if user_login not in self.permissions:
             raise FakeGithubException(404)
         else:
             return self.permissions[user_login]
+
+    def get_pull(self, pull_number: int) -> SimpleNamespace:
+        source = self.live_pull_request
+        if source is None:
+            raise AssertionError(
+                f"FakeRepository.get_pull({pull_number}) requires live_pull_request"
+            )
+        else:
+            pass
+        return SimpleNamespace(
+            number=source.number,
+            head=SimpleNamespace(sha=source.head.sha, ref=source.head.ref),
+            labels=[SimpleNamespace(name=name) for name in source.labels],
+            get_issue_events=source.get_issue_events,
+        )
 
     def get_workflow_runs(self, head_sha: str) -> list[FakeWorkflowRun]:
         return list(self.runs) if head_sha == HEAD_SHA else []
@@ -231,6 +250,7 @@ def make_pull_request(
     force_push_time: datetime | None = None,
     initial_labels: tuple[str, ...] = ("run-unit-test-ci-only",),
     label_events: list[SimpleNamespace] | None = None,
+    head_sha: str = HEAD_SHA,
 ) -> tuple[SimpleNamespace, SimpleNamespace]:
     comments: list[str] = []
     reactions: list[str] = []
@@ -263,7 +283,7 @@ def make_pull_request(
     pull_request = SimpleNamespace(
         number=pull_number,
         user=SimpleNamespace(login="external-author"),
-        head=SimpleNamespace(sha=HEAD_SHA, ref="shared-branch", repo=FORK_REPO),
+        head=SimpleNamespace(sha=head_sha, ref="shared-branch", repo=FORK_REPO),
         comments=comments,
         labels=labels,
         added_labels=added_labels,
@@ -606,7 +626,7 @@ def test_run_check_approval_enforces_pr_and_commit_modes(
     monkeypatch.setenv("SECBOT_AGENT_LOGINS", secbot_logins)
     monkeypatch.setenv("SECBOT_WAIT_TIMEOUT_SECONDS", "0")
     permissions = {"maintainer": "write", "triage-user": "triage"}
-    monkeypatch.setattr(approval_module, "load_permissions_entry", lambda *args: None)
+    monkeypatch.setattr(approval_module, "fetch_permissions_entry", lambda *args: None)
     monkeypatch.setattr(
         approval_module,
         "fetch_collaborator_permission",
@@ -753,7 +773,7 @@ def test_run_check_approval_polls_secbot_until_resolution_or_timeout(
     monkeypatch.setenv("SECBOT_WAIT_TIMEOUT_SECONDS", "25")
     monkeypatch.setenv("SECBOT_POLL_INTERVAL_SECONDS", "10")
     permissions = {"maintainer": "write"}
-    monkeypatch.setattr(approval_module, "load_permissions_entry", lambda *args: None)
+    monkeypatch.setattr(approval_module, "fetch_permissions_entry", lambda *args: None)
     monkeypatch.setattr(
         approval_module,
         "fetch_collaborator_permission",
@@ -838,17 +858,86 @@ def test_has_authorized_approval_label_paginates_issue_events_across_pages(
             return page_one if page == "1" else page_two
         elif path == "/collaborators/triage-user/permission":
             return {"permission": "triage"}
+        elif path == "/contents/.github/CI_PERMISSIONS.json":
+            assert query is None
+            return {
+                "encoding": "base64",
+                "content": base64.b64encode(b"{}").decode("ascii"),
+            }
         else:
             raise AssertionError(f"Unexpected API path {path}")
 
     monkeypatch.setattr(approval_module, "github_api_json", fake_github_api_json)
-    monkeypatch.setattr(approval_module, "load_permissions_entry", lambda *args: None)
 
     approved = approval_module.has_authorized_approval_label(
         "token", "sgl-project/sglang-omni", 42, HEAD_SHA
     )
 
     assert approved is False
+
+
+@pytest.mark.parametrize(
+    ("contents_payload", "expected"),
+    [
+        ({}, False),
+        ({"triage-user": {"can_tag_run_ci_label": True}}, True),
+        (None, False),
+    ],
+    ids=[
+        "revoked_on_default_branch",
+        "granted_on_default_branch",
+        "missing_404_fails_closed",
+    ],
+)
+def test_check_login_can_approve_reads_live_default_branch_permissions_file(
+    approval_module: ModuleType,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    contents_payload: dict[str, object] | None,
+    expected: bool,
+) -> None:
+    stale_dir = tmp_path / ".github"
+    stale_dir.mkdir(parents=True)
+    (stale_dir / "CI_PERMISSIONS.json").write_text(
+        json.dumps({"triage-user": {"can_tag_run_ci_label": True}}),
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(tmp_path)
+
+    def fake_github_api_json(
+        token: str,
+        repository: str,
+        path: str,
+        query: dict[str, str] | None = None,
+    ) -> object:
+        if path == "/collaborators/triage-user/permission":
+            return {"permission": "triage"}
+        elif path == "/contents/.github/CI_PERMISSIONS.json":
+            assert query is None
+            if contents_payload is None:
+                raise urllib.error.HTTPError(
+                    url=path,
+                    code=404,
+                    msg="Not Found",
+                    hdrs=None,
+                    fp=None,
+                )
+            else:
+                encoded = base64.b64encode(
+                    json.dumps(contents_payload).encode("utf-8")
+                ).decode("ascii")
+                return {"encoding": "base64", "content": encoded}
+        else:
+            raise AssertionError(f"Unexpected API path {path}")
+
+    monkeypatch.setattr(approval_module, "github_api_json", fake_github_api_json)
+
+    assert (
+        approval_module.check_login_can_approve(
+            "token", "sgl-project/sglang-omni", "triage-user"
+        )
+        is expected
+    )
 
 
 @pytest.mark.parametrize(
@@ -887,7 +976,7 @@ def test_run_check_approval_enforces_event_source_and_bot_status(
     write_pull_request_event(tmp_path, monkeypatch, event_name, head_repo)
     monkeypatch.delenv("CI_APPROVAL_MODE", raising=False)
     monkeypatch.delenv("SECBOT_AGENT_LOGINS", raising=False)
-    monkeypatch.setattr(approval_module, "load_permissions_entry", lambda *args: None)
+    monkeypatch.setattr(approval_module, "fetch_permissions_entry", lambda *args: None)
     monkeypatch.setattr(
         approval_module, "fetch_collaborator_permission", lambda *args: "write"
     )
@@ -1220,28 +1309,80 @@ def test_rerun_matching_workflows_prefers_pull_request_target_over_legacy_pull_r
 
 
 @pytest.mark.parametrize(
-    ("approval_mode", "initial_labels", "label_actor", "expected_reruns"),
+    (
+        "approval_mode",
+        "secbot_logins",
+        "initial_labels",
+        "label_actor",
+        "commit_statuses",
+        "expected_reruns",
+    ),
     [
-        ("pr", ("run-unit-test-ci-only",), None, (1, 0)),
-        ("pr", ("run-unit-test-ci-only", "ci-approved"), "triage-user", (1, 0)),
-        ("pr", ("run-unit-test-ci-only", "ci-approved"), "maintainer", (0, 1)),
-        ("commit", ("run-unit-test-ci-only", "ci-approved"), "maintainer", (1, 0)),
-        ("", ("run-unit-test-ci-only", "ci-approved"), "maintainer", (1, 0)),
+        ("pr", "", ("run-unit-test-ci-only",), None, [], (1, 0)),
+        ("pr", "", ("run-unit-test-ci-only", "ci-approved"), "triage-user", [], (1, 0)),
+        ("pr", "", ("run-unit-test-ci-only", "ci-approved"), "maintainer", [], (0, 1)),
+        (
+            "commit",
+            "",
+            ("run-unit-test-ci-only", "ci-approved"),
+            "maintainer",
+            [],
+            (1, 0),
+        ),
+        ("", "", ("run-unit-test-ci-only", "ci-approved"), "maintainer", [], (1, 0)),
+        (
+            "commit",
+            "sec-agent[bot]",
+            ("run-unit-test-ci-only", "ci-approved"),
+            "maintainer",
+            [make_status("failure", "sec-agent[bot]", "sec-bot/ci-agent")],
+            (1, 0),
+        ),
+        (
+            "commit",
+            "sec-agent[bot]",
+            ("run-unit-test-ci-only",),
+            None,
+            [make_status("success", "github-actions[bot]", "ci/run-ci-approved")],
+            (0, 1),
+        ),
+        (
+            "commit",
+            "sec-agent[bot]",
+            ("run-unit-test-ci-only", "ci-approved"),
+            "maintainer",
+            [make_status("success", "sec-agent[bot]", "sec-bot/ci-agent")],
+            (0, 1),
+        ),
+        (
+            "",
+            "",
+            ("run-unit-test-ci-only",),
+            None,
+            [make_status("success", "github-actions[bot]", "ci/run-ci-approved")],
+            (0, 1),
+        ),
     ],
     ids=[
         "pr_revoked_label_forces_full_rerun",
         "pr_triage_label_forces_full_rerun",
         "pr_authorized_label_uses_rerun_failed_jobs",
-        "commit_authorized_label_still_forces_full_rerun",
-        "unset_mode_fails_closed_to_full_rerun",
+        "commit_label_alone_forces_full_rerun",
+        "unset_label_alone_fails_closed_to_full_rerun",
+        "commit_secbot_failure_forces_full_rerun",
+        "commit_human_status_preserves_rerun_failed_jobs",
+        "commit_label_and_secbot_success_preserves_rerun_failed_jobs",
+        "unset_human_status_preserves_rerun_failed_jobs",
     ],
 )
 def test_rerun_failed_ci_rechecks_preflight_when_ci_approved_is_revoked(
     slash_module: ModuleType,
     monkeypatch: pytest.MonkeyPatch,
     approval_mode: str,
+    secbot_logins: str,
     initial_labels: tuple[str, ...],
     label_actor: str | None,
+    commit_statuses: list[dict[str, object]],
     expected_reruns: tuple[int, int],
 ) -> None:
     monkeypatch.setattr(slash_module, "load_permissions", lambda username: None)
@@ -1250,6 +1391,7 @@ def test_rerun_failed_ci_rechecks_preflight_when_ci_approved_is_revoked(
         monkeypatch.setenv("CI_APPROVAL_MODE", approval_mode)
     else:
         monkeypatch.delenv("CI_APPROVAL_MODE", raising=False)
+    monkeypatch.setenv("SECBOT_AGENT_LOGINS", secbot_logins)
     label_events = (
         [
             SimpleNamespace(
@@ -1268,13 +1410,67 @@ def test_rerun_failed_ci_rechecks_preflight_when_ci_approved_is_revoked(
         301, workflow_id=9, conclusion="failure", skipped_for_approval=False
     )
     repository = FakeRepository(
-        {"maintainer": "write", "triage-user": "triage"}, [failed_run]
+        {"maintainer": "write", "triage-user": "triage"},
+        [failed_run],
+        commit_statuses={HEAD_SHA: commit_statuses},
+        live_pull_request=pull_request,
     )
 
     outcome = slash_module.rerun_matching_workflows(repository, pull_request)
 
     assert outcome.rerun_count == 1
     assert (failed_run.full_reruns, failed_run.failed_reruns) == expected_reruns
+
+
+def test_rerun_failed_ci_skips_unmanaged_mac_ci_preflight_and_blocks_stale_head_race(
+    slash_module: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(slash_module, "load_permissions", lambda username: None)
+    monkeypatch.setattr(slash_module.github, "GithubException", FakeGithubException)
+    monkeypatch.setenv("CI_APPROVAL_MODE", "commit")
+    monkeypatch.setenv("SECBOT_AGENT_LOGINS", "")
+
+    mac_run = FakeWorkflowRun(
+        302,
+        workflow_id=11,
+        workflow_name="Mac CI",
+        path=".github/workflows/mac-ci.yaml",
+        conclusion="failure",
+        skipped_for_approval=False,
+    )
+    mac_pr, _ = make_pull_request(
+        pull_number=42, initial_labels=("run-mac-ci",), label_events=[]
+    )
+    mac_repo = FakeRepository({"maintainer": "write"}, [mac_run])
+    mac_outcome = slash_module.rerun_matching_workflows(mac_repo, mac_pr)
+    assert mac_outcome.rerun_count == 1
+    assert (mac_run.full_reruns, mac_run.failed_reruns) == (0, 1)
+
+    monkeypatch.setenv("CI_APPROVAL_MODE", "pr")
+    stale_pr, _ = make_pull_request(
+        pull_number=42, initial_labels=("run-unit-test-ci-only",), head_sha=HEAD_SHA
+    )
+    moved_live_pr, _ = make_pull_request(
+        pull_number=42,
+        initial_labels=("run-unit-test-ci-only", "ci-approved"),
+        label_events=[
+            SimpleNamespace(
+                event="labeled",
+                label=SimpleNamespace(name="ci-approved"),
+                actor=SimpleNamespace(login="maintainer"),
+            )
+        ],
+        head_sha=OTHER_SHA,
+    )
+    stale_run = FakeWorkflowRun(
+        303, workflow_id=12, conclusion="failure", skipped_for_approval=False
+    )
+    race_repo = FakeRepository(
+        {"maintainer": "write"}, [stale_run], live_pull_request=moved_live_pr
+    )
+    race_outcome = slash_module.rerun_matching_workflows(race_repo, stale_pr)
+    assert race_outcome.rerun_count == 0
+    assert (stale_run.full_reruns, stale_run.failed_reruns) == (0, 0)
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs node")

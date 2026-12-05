@@ -22,6 +22,7 @@ from pr_ci_approval import (
     SECBOT_CONTEXT,
     SKIP_UNAPPROVED_STEP_NAME,
     TERMINAL_SECBOT_FAILURE_STATES,
+    evaluate_approval,
     has_valid_approval_status,
     latest_secbot_status_state,
     parse_allowed_logins,
@@ -45,6 +46,7 @@ MANAGED_WORKFLOW_NAMES_BY_PATH = {
     ".github/workflows/omni-xpu-ci.yaml": "XPU CI",
     ".github/workflows/mac-metal-ci.yaml": "Mac Metal CI",
 }
+APPROVAL_GATED_WORKFLOWS = frozenset(MANAGED_WORKFLOW_NAMES_BY_PATH.values())
 MANAGED_RUN_TITLE_PATTERN = re.compile(
     r"\(PR #(?P<pull_number>\d+) @ (?P<head_sha>[0-9a-f]{40})\)$", re.IGNORECASE
 )
@@ -271,8 +273,23 @@ def latest_issue_event_label_actor(
 def has_authorized_approval_label_on_pr(
     repository: github.Repository.Repository,
     pull_request: github.PullRequest.PullRequest,
+    expected_head_sha: str,
 ) -> bool:
-    current_labels = {label.name for label in pull_request.get_labels()}
+    live_head_sha = getattr(getattr(pull_request, "head", None), "sha", None)
+    if (
+        not isinstance(live_head_sha, str)
+        or live_head_sha.lower() != expected_head_sha.lower()
+    ):
+        return False
+    else:
+        pass
+    current_labels: set[str] = set()
+    for label in getattr(pull_request, "labels", None) or []:
+        label_name = getattr(label, "name", None)
+        if isinstance(label_name, str):
+            current_labels.add(label_name)
+        else:
+            pass
     if APPROVAL_LABEL not in current_labels:
         return False
     else:
@@ -606,10 +623,16 @@ def rerun_matching_workflows(
     full_rerun_workflows: frozenset[str] | None = None,
     only_approval_skipped: bool = False,
     approval_mode: str | None = None,
+    secbot_logins: frozenset[str] | None = None,
 ) -> RerunOutcome:
     head_sha = pr.head.sha
     resolved_approval_mode = parse_approval_mode(
         approval_mode if approval_mode is not None else os.getenv("CI_APPROVAL_MODE")
+    )
+    resolved_secbot_logins = (
+        parse_allowed_logins(os.getenv("SECBOT_AGENT_LOGINS"))
+        if secbot_logins is None
+        else secbot_logins
     )
     print(f"Checking workflows for commit: {head_sha}")
 
@@ -661,20 +684,58 @@ def rerun_matching_workflows(
 
         print(f"Processing {run.conclusion} workflow: {workflow_name} (ID: {run.id})")
         try:
-            requires_preflight_recheck = (
-                workflow_name in GATED_WORKFLOWS
-                and not is_same_repo_authorized_pull_request(gh_repo, pr)
-                and (
-                    resolved_approval_mode != "pr"
-                    or not has_authorized_approval_label_on_pr(gh_repo, pr)
-                )
-            )
-            if (
+            force_full_rerun = (
                 full_rerun_workflows is not None
                 or only_approval_skipped
                 or run.conclusion == "skipped"
-                or requires_preflight_recheck
+            )
+            if (
+                not force_full_rerun
+                and workflow_name in APPROVAL_GATED_WORKFLOWS
+                and not is_same_repo_authorized_pull_request(gh_repo, pr)
             ):
+                live_pr = gh_repo.get_pull(pr.number)
+                live_head_sha = getattr(getattr(live_pr, "head", None), "sha", None)
+                if (
+                    not isinstance(live_head_sha, str)
+                    or live_head_sha.lower() != head_sha.lower()
+                ):
+                    print(
+                        f"Skipping {workflow_name} (ID: {run.id}) because PR head moved from "
+                        f"{head_sha[:12]} to {str(live_head_sha)[:12]}."
+                    )
+                    continue
+                else:
+                    pass
+                statuses = fetch_commit_statuses_for_sha(gh_repo, head_sha)
+                human_commit_approved = has_valid_approval_status(statuses)
+                secbot_state = (
+                    latest_secbot_status_state(statuses, resolved_secbot_logins)
+                    if resolved_approval_mode == "commit"
+                    else None
+                )
+                if not human_commit_approved and (
+                    resolved_approval_mode == "pr" or bool(resolved_secbot_logins)
+                ):
+                    human_pr_approved = has_authorized_approval_label_on_pr(
+                        gh_repo, live_pr, head_sha
+                    )
+                else:
+                    human_pr_approved = False
+                is_approved, _ = evaluate_approval(
+                    approval_mode=resolved_approval_mode,
+                    human_pr_approved=human_pr_approved,
+                    human_commit_approved=human_commit_approved,
+                    bot_commit_approved=(secbot_state == "success"),
+                    bot_status_state=secbot_state,
+                )
+                if not is_approved:
+                    force_full_rerun = True
+                else:
+                    pass
+            else:
+                pass
+            if force_full_rerun:
                 print("  Full rerun")
                 rerun_started = run.rerun()
             else:

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import os
 import re
@@ -290,25 +291,6 @@ def append_github_outputs(output_path: Path, values: Mapping[str, str]) -> None:
             handle.write(f"{key}={value}\n")
 
 
-def load_permissions_entry(
-    permissions_path: Path, username: str
-) -> Mapping[str, object] | None:
-    if not permissions_path.is_file():
-        return None
-    else:
-        pass
-    raw_permissions: object = json.loads(permissions_path.read_text(encoding="utf-8"))
-    if not isinstance(raw_permissions, Mapping):
-        raise RuntimeError(f"Expected JSON object in {permissions_path}.")
-    else:
-        pass
-    entry = raw_permissions.get(username)
-    if isinstance(entry, Mapping):
-        return entry
-    else:
-        return None
-
-
 def github_api_json(
     token: str,
     repository: str,
@@ -381,6 +363,41 @@ def fetch_collaborator_permission(
             return permission
         else:
             return None
+    else:
+        return None
+
+
+def fetch_permissions_entry(
+    token: str, repository: str, username: str
+) -> Mapping[str, object] | None:
+    """Fetch a user's entry from the repository default branch permissions file."""
+    # note (0xtoward): query Contents API without a ref so reruns of older workflow commits never read a stale permissions table.
+    try:
+        payload = github_api_json(
+            token, repository, f"/contents/{PERMISSIONS_FILE_PATH.as_posix()}"
+        )
+    except urllib.error.HTTPError as error:
+        if error.code == 404:
+            return None
+        else:
+            raise
+    if (
+        not isinstance(payload, Mapping)
+        or payload.get("encoding") != "base64"
+        or not isinstance(payload.get("content"), str)
+    ):
+        raise RuntimeError(f"Expected base64 file payload for {PERMISSIONS_FILE_PATH}.")
+    else:
+        pass
+    raw_content = payload["content"]
+    raw_permissions: object = json.loads(base64.b64decode(raw_content).decode("utf-8"))
+    if not isinstance(raw_permissions, Mapping):
+        raise RuntimeError(f"Expected JSON object in {PERMISSIONS_FILE_PATH}.")
+    else:
+        pass
+    entry = raw_permissions.get(username)
+    if isinstance(entry, Mapping):
+        return entry
     else:
         return None
 
@@ -510,8 +527,11 @@ def can_auto_approve_source(
 
 def check_login_can_approve(token: str, repository: str, username: str) -> bool:
     collaborator_permission = fetch_collaborator_permission(token, repository, username)
-    permissions_entry = load_permissions_entry(PERMISSIONS_FILE_PATH, username)
-    return user_can_approve(collaborator_permission, permissions_entry)
+    if collaborator_permission in APPROVER_REPO_PERMISSIONS:
+        return True
+    else:
+        permissions_entry = fetch_permissions_entry(token, repository, username)
+        return user_can_approve(collaborator_permission, permissions_entry)
 
 
 def has_authorized_approval_label(
