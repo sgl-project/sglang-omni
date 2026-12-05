@@ -34,7 +34,7 @@ func rewriteSelecting(t *testing.T, chat *fakeChat, first, said string) (*sessio
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "selection")
 	selectNow(t, path, first)
-	a, tr := rewriteOnce(t, helpertest.Opt("selection-file", path)+",", chat, said)
+	a, tr := rewriteOnce(t, helpertest.Opt("selection-file", path)+","+helpertest.Opt("selection-log", path+".log")+",", chat, said)
 	if !a.answer.open || a.answer.input.Selection != first {
 		t.Fatalf("end %+v card %+v", a.sess, a.answer)
 	}
@@ -70,7 +70,8 @@ func TestRewriteFollowUpNewSelection(t *testing.T) {
 		t.Errorf("the system prompt does not say what the new selection is:\n%s", msgs[0][1])
 	}
 	v := a.cachedCard()
-	if len(cardBubblesForTest(v)) != 4 || cardBubblesForTest(v)[0].quote != "" || cardBubblesForTest(v)[2].text != "add the new messages" || cardBubblesForTest(v)[2].quote != chatB || cardBubblesForTest(v)[2].cut {
+	// The Rewrite card quotes each turn's selection, the first one's too.
+	if len(cardBubblesForTest(v)) != 4 || cardBubblesForTest(v)[0].quote != chatA || cardBubblesForTest(v)[2].text != "add the new messages" || cardBubblesForTest(v)[2].quote != chatB || cardBubblesForTest(v)[2].cut {
 		t.Errorf("bubbles %+v", cardBubblesForTest(v))
 	}
 	if len(a.answer.turns) != 2 || a.answer.turns[1].Selection != chatB {

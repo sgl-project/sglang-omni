@@ -56,9 +56,12 @@ func cardWindowOptions(title string, width, height int, content mygo.Content) my
 	return options
 }
 
-func floatingVibrancyStyle(radius float32) mygo.VibrancyStyle {
+// note (luojiaxuan): floatingVibrancyStyle is a floating window's material: inset by the
+// face's padding, its corners round, in the face's appearance (dark:
+// settings.Overlay.Dark) whatever the app's.
+func floatingVibrancyStyle(radius float32, dark bool) mygo.VibrancyStyle {
 	return mygo.VibrancyStyle{Top: layout.Pad, Right: layout.Pad, Bottom: layout.Pad, Left: layout.Pad,
-		Radius: float64(radius), Dark: true}
+		Radius: float64(radius), Dark: dark, Light: !dark}
 }
 
 // showFloating shows a floating window at x, y (screen DIPs) on every
@@ -201,7 +204,16 @@ var frontmostPID = func() int { return macx.Frontmost().PID }
 // the front now: not while a live session reads the selection, and only
 // while the user is still in target (or VoxtNew). Main thread.
 func (a *app) cardMayTake(target int) cardMay {
-	if a.sess.State.Live() && a.sess.ReadingSelection {
+	s := a.sess
+	if a.mgr != nil {
+		// The card opens right after Start, before the new session's first
+		// snapshot reaches a.sess: taking the front then sent the ⌘C copy
+		// of the selection to VoxtNew instead of the app (Slack, Notion).
+		if c := a.mgr.Current(); c.Rev > s.Rev {
+			s = c
+		}
+	}
+	if s.State.Live() && s.ReadingSelection {
 		return cardWait
 	}
 	if front := frontmostPID(); target == 0 || front == target || front == os.Getpid() {

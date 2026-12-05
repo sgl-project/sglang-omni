@@ -32,6 +32,7 @@ func (a *app) openAnswer(s session.Snapshot) {
 		card.images, card.ui.thumbs = a.box.images, a.box.thumbs
 	}
 	card.previews = answerInputPreviews(s, &a.box)
+	fresh := len(card.previews) // this turn's: the earlier turns' follow below
 	if s.State == session.Failed {
 		card.problem = s.Problem
 	}
@@ -41,6 +42,9 @@ func (a *app) openAnswer(s session.Snapshot) {
 	case deliver.ReasonUnconfirmed, deliver.ReasonSecureInput:
 		// Pasted, but it did not show: say so where the user looks.
 		card.msg = uitext.DeliveryText(deliver.Result{Reason: s.Delivery}, s.Target)
+	}
+	if s.PolishFailed && card.msg == "" {
+		card.msg = i18n.T("The instruction could not be polished, so it was sent as heard.")
 	}
 	if p := s.Problem; p != nil && p.Code == session.ProblemTruncated {
 		card.msg, _, _ = sessionProblemText(p) // read it before inserting it
@@ -74,6 +78,9 @@ func (a *app) openAnswer(s session.Snapshot) {
 		} else if card.problem != nil && len(card.turns) > 0 {
 			card.input.Raw, card.input.Typed = s.Raw, s.Typed // Try again asks the same follow-up
 		}
+	}
+	for index := range fresh {
+		card.previews[index].Turn = max(len(card.turns)-1, 0)
 	}
 	a.followUp = ""
 	if card.target.PID == 0 && a.answer.open {
@@ -182,15 +189,15 @@ func (a *app) redoAnswer(req session.StartRequest) {
 // translation is the conversation's first turn, its source as the
 // selection (#3897).
 func (a *app) followUpAnswer(hold string) bool {
-	return a.followUpWith(hold, "")
+	return a.followUpWith(hold, "", a.front)
 }
 
 // followUpTyped asks the follow-up typed into the card: no recording.
 func (a *app) followUpTyped(typed string) bool {
-	return a.followUpWith("", typed)
+	return a.followUpWith("", typed, proto.App{})
 }
 
-func (a *app) followUpWith(hold, typed string) bool {
+func (a *app) followUpWith(hold, typed string, selectionSource proto.App) bool {
 	a.closeLangMenu()
 	if !a.canFollowUp() {
 		return false
@@ -202,9 +209,12 @@ func (a *app) followUpWith(hold, typed string) bool {
 	}
 	card := a.answer
 	a.followUp = card.id
+	if selectionSource.PID == 0 || isSelf(selectionSource) {
+		selectionSource = card.target
+	}
 	// It is asked in the input card, as the first turn was: spoken or
 	// typed, with the answer it changes on top.
-	req := session.StartRequest{Kind: store.KindRewrite, Box: true, Target: card.target, HoldBinding: hold, Previous: card.turns, Conversation: card.conv}
+	req := session.StartRequest{Kind: store.KindRewrite, Box: true, Target: card.target, SelectionSource: selectionSource, HoldBinding: hold, Previous: card.turns, Conversation: card.conv}
 	// The box's pictures go with the follow-up too: the same bytes in
 	// the same position, so the server's prefix cache reuses them.
 	req.Images = card.images
@@ -253,10 +263,15 @@ func (a *app) closeAnswer() {
 	if a.cardSessionLive() || a.writingAnswer() || a.bgVisible() && a.bgSess.State.Live() {
 		a.cancelCardSession()
 	}
+	if i := a.slotIndex(a.slot); i >= 0 && a.answer.conv != "" {
+		a.slots[i].conv = a.answer.conv
+	}
 	target := a.answer.target.PID
 	defer a.giveFrontBack(target) // after the card's window went: VoxtNew in front with no window
 	a.answer, a.followUp, a.emptyCard = answerCard{}, "", false
-	if a.box.open { // the card that showed it
+	// The window goes before the pointer can leave it.
+	a.ov.cardHover, a.ov.resize = false, cardResize{} // nor a resize it cut short
+	if a.box.open {                                   // the card that showed it
 		a.dropBox()
 		a.boxSync()
 	}

@@ -26,6 +26,7 @@ type meetingDemoHost struct {
 	calls                 []string
 	pageUI                meetingsLocalUI
 	overlayUI             meetingOverlayLocalUI
+	askUI                 meetingAskDemoUI // meeting_ask_demo.go
 	historyUI             historyLocalUI
 	insightsClosed        bool // Home's Looking back, folded in the demo
 	historySettingsUI     historySettingsLocalUI
@@ -140,6 +141,10 @@ func (host *meetingDemoHost) selectMeetingFixture(delta int) {
 		host.pageUI.page = fixture.state.Page.Page
 	}
 	host.overlayUI = meetingOverlayLocalUI{}
+	host.askUI = meetingAskDemoUI{}
+	if ask := fixture.state.Ask; ask != nil {
+		host.askUI = meetingAskDemoUI{compact: ask.Compact, menu: ask.MenuOpen}
+	}
 	if fixture.state.Overlay != nil {
 		host.overlayUI.collapsed = fixture.state.Overlay.Collapsed
 	}
@@ -232,6 +237,7 @@ func (host *meetingDemoHost) selectMeetingFixture(delta int) {
 			host.snipUI.open(snippetEdit{id: local.ID, trigger: local.Trigger, text: local.Text})
 			host.snipUI.err = local.Error
 		}
+		host.snipUI.importOpen, host.snipUI.importExample, host.snipUI.importErr = local.ImportOpen, local.ImportExample, local.ImportError
 	}
 	host.remoteWaitUI = llmWaitLocalUI{}
 	host.remoteDialogUI = providerDialogLocalUI{}
@@ -311,7 +317,7 @@ func (host *meetingDemoHost) featureViewState(fixture *featureViewState) feature
 
 func (host *meetingDemoHost) faceStyle(model meetingOverlayModel) meetingOverlayFaceStyle {
 	mode, height := meetingOverlayFace(model)
-	return meetingOverlayFaceStyle{radius: faceRadius(host.overlayLook, mode, height), alpha: layout.FaceAlpha(host.overlayLook)}
+	return meetingOverlayFaceStyle{radius: faceRadius(host.overlayLook, mode, height), alpha: layout.FaceAlpha(host.overlayLook), dark: host.overlayLook.Dark}
 }
 
 func (host *meetingDemoHost) record(format string, arguments ...any) {
@@ -374,8 +380,12 @@ func (host *meetingDemoHost) copyLiveMeetingTranscript() {
 	host.overlayUI.menu = meetingMenuNone
 	host.record("copyLiveMeetingTranscript")
 }
-func (host *meetingDemoHost) setMeetingOverlayCardSize(size int) {
-	host.record("setMeetingOverlayCardSize %d", size)
+func (host *meetingDemoHost) resizeMeetingCard(edges uint8, dx, dy float32) {
+	host.record("resizeMeetingCard %d", edges)
+}
+
+func (host *meetingDemoHost) endMeetingCardResize() {
+	host.record("endMeetingCardResize")
 }
 func (host *meetingDemoHost) toggleMeetingMenu(menu meetingMenu) {
 	if host.overlayUI.menu == menu {
@@ -388,6 +398,7 @@ func (host *meetingDemoHost) setMeetingOverlayCollapsed(collapsed bool) {
 	host.overlayUI.collapsed = collapsed
 	host.record("setMeetingOverlayCollapsed %t", collapsed)
 }
+
 func (host *meetingDemoHost) requestMeetingDiscard() {
 	host.overlayUI.menu = meetingMenuNone
 	host.overlayUI.abandon = true
@@ -559,7 +570,7 @@ func (host *meetingDemoHost) askRequired() { host.record("askRequired") }
 func (host *meetingDemoHost) askPermission(which string, then func()) {
 	host.record("askPermission %s", which)
 }
-func (host *meetingDemoHost) recheckPermissions() { host.record("recheckPermissions") }
+func (host *meetingDemoHost) checkPermissionsAgain() { host.record("checkPermissionsAgain") }
 func (host *meetingDemoHost) onboardingOpenPrivacy(url string) {
 	host.record("onboardingOpenPrivacy %s", url)
 }

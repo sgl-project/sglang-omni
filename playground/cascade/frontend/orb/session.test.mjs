@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { DuplexSession, heardTextEnd, playingTextEnd } from "./session.js";
+import { DuplexSession, heardTextEnd, playingTextEnd, registerPluginRenderer } from "./session.js";
 
 const PROGRESS = [
   { textEnd: 2, audioMs: 400 },
@@ -64,6 +64,23 @@ function openSession(text = "One, two, three.", progress = PROGRESS, { skipsScre
   }
   return { session, sent };
 }
+
+test("a registered renderer draws sglang.output_chunk of its format and other formats are dropped", () => {
+  const { session } = openSession();
+  const drawn = [];
+  registerPluginRenderer("image_asset", (event, owner) => drawn.push([event.payload.url, owner === session]));
+  session.handle({ type: "sglang.output_chunk", response_id: "resp_0", modality: "image", format: "image_asset", t_start_ms: 0, duration_ms: 0, payload: { url: "a.png" } });
+  session.handle({ type: "sglang.output_chunk", response_id: "resp_0", modality: "motion", format: "smplx_motion", t_start_ms: 0, duration_ms: 80, payload_b64: "cG9zZQ==" });
+  assert.deepEqual(drawn, [["a.png", true]]);
+  assert.equal(session.state, "ready");
+});
+
+test("the trace keeps the size of a plugin chunk's payload in place of the payload", () => {
+  const { session } = openSession();
+  const chunk = { type: "sglang.output_chunk", response_id: "resp_0", modality: "video", format: "jpeg_frame", t_start_ms: 80, duration_ms: 40 };
+  session.handle({ ...chunk, payload_b64: "cGljdHVyZQ==" });
+  assert.deepEqual(session.trace.at(-1).event, { ...chunk, payload_b64_length: 12 });
+});
 
 test("an interruption freezes the heard text where the truncate cuts the reply", () => {
   const { session, sent } = openSession();

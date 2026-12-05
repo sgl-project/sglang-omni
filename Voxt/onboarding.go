@@ -35,10 +35,8 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/transfer"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/lang"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/models"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/omni"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
@@ -224,6 +222,7 @@ func (a *app) closeOnboarding() {
 		a.cancelSession()
 	}
 	a.ob.open = false
+	a.syncMeetingDetect() // meeting_detect.go: a meeting found during the guide
 	if !a.prefs.Setup.Done {
 		a.updateSettings(func(s *settings.Settings) { s.Setup.Done = true })
 	}
@@ -248,17 +247,8 @@ func (a *app) obGo(step int) {
 }
 
 // obSpeech is the pack's speech model: the catalogue's recommended one,
-// MOSS-Transcribe-Diarize (#4067). MTD knows only Chinese and English, so
-// a user whose main language it does not know gets Qwen3-ASR 1.7B (8bit),
-// which runs well with 8 GB of memory too.
-func (a *app) obSpeech() string {
-	if spec, ok := omni.Lookup(models.ASRMoss); ok {
-		if _, fit := lang.Match(spec.Languages, session.MainLanguage(a.prefs, i18n.Locale())); fit {
-			return models.ASRMoss
-		}
-	}
-	return models.ASRAccurate
-}
+// Qwen3-ASR 1.7B (8bit), which runs well with 8 GB of memory too.
+func (a *app) obSpeech() string { return models.ASRAccurate }
 
 // obPack is the recommended pack: what the guide downloads. The speech
 // model's draft comes with it, so that Faster transcription is on from
@@ -381,7 +371,10 @@ func (a *app) copyOnboardingResult(text string) {
 	a.toast(i18n.T("Copied"))
 }
 
-func (a *app) onboardingOpenPrivacy(url string) { openExternal(url) }
+func (a *app) onboardingOpenPrivacy(url string) {
+	a.perms.systemAudioOpened = url == privacyAudioCapture
+	openExternal(url)
+}
 
 func (a *app) completeOnboardingLegacyTodo(kind, id string) {
 	a.completeLegacyTodo(legacyTodo{kind: local.Kind(kind), id: id})

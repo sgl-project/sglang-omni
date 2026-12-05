@@ -22,6 +22,7 @@ from sglang_omni.admission import QueueFullError
 from sglang_omni.audio.segmentation import UtteranceSegmenter
 from sglang_omni.config.manager import ConfigManager
 from sglang_omni.config.runtime import resolve_stage_factory_args
+from sglang_omni.config.session_audio import StageGroup
 from sglang_omni.models.streaming_cascade.alignment import AlignmentConfig
 from sglang_omni.models.streaming_cascade.base import (
     ChatMessage,
@@ -48,7 +49,10 @@ from sglang_omni.models.streaming_cascade.dialog import (
 )
 from sglang_omni.models.streaming_cascade.generators import ChatChoice, ChatDelta
 from sglang_omni.models.streaming_cascade.numerals import spoken_text
-from sglang_omni.models.streaming_cascade.recognizers import probe_realtime_service
+from sglang_omni.models.streaming_cascade.recognizers import (
+    UtteranceRecognizer,
+    probe_realtime_service,
+)
 from sglang_omni.models.streaming_cascade.running_transcript import (
     RunningTranscript,
     RunningTranscriptConfig,
@@ -57,6 +61,7 @@ from sglang_omni.models.streaming_cascade.session import (
     ComponentHooks,
     ComponentSession,
 )
+from sglang_omni.models.vad.node import vad_stage
 from sglang_omni.proto import StagePayload
 from sglang_omni.proto.request import OmniRequest
 from sglang_omni.proto.session import SessionIdentity, TimedChunk
@@ -72,7 +77,9 @@ from sglang_omni.proto.streams import (
     REPLY_HEARD,
     REPLY_PROGRESS,
     REPLY_SENTENCE,
+    SEGMENTATION_MODE,
     SESSION_CONTROL,
+    SESSION_CONTROL_INTERNAL,
     SPEECH_STARTED,
     SPEECH_STOPPED,
     TEXT_DELTA,
@@ -83,6 +90,7 @@ from sglang_omni.proto.streams import (
     TURN_QUEUED,
     TURN_STARTED,
     AudioPort,
+    PluginPort,
     SessionPorts,
     control_type,
 )
@@ -104,6 +112,7 @@ PROFILE_NAMES = (
     "qwen3-asr-qwen3-tts-vivian",
     "qwen3-asr-qwen3-tts-vivian-dflash",
     "qwen3-asr-inkling-2-mini-vivian-tts-tool",
+    "qwen3-asr-inkling-2-mini-vivian-tts-tool-one-gpu",
     "qwen3-asr-qwen3.8-27b-vivian-screen",
     "qwen3-asr-qwen3.8-27b-vivian-styles",
     "qwen3-asr-qwen3.8-27b-vivian-tts-tool",
@@ -1145,6 +1154,54 @@ def test_settings_merge_and_standard_names():
             settings.apply(update)
 
 
+@pytest.mark.parametrize("speech_language", ["auto", "English", ""])
+def test_a_dialog_language_is_checked_only_against_auto_speech_nodes(speech_language):
+    """Under tts.language="auto", an unsupported dialog.language was accepted at load and by configure and failed the session with 400 at Qwen3-TTS, while a fixed or empty tts.language never sends dialog.language to the speech service."""
+    nodes = yaml.safe_load(HTTP_PROFILE.read_text())["session_nodes"]
+    dialog, tts = nodes["dialog"], nodes["tts"]
+    unsupported = "supported_languages of node 'tts'"
+    load = {
+        "tts": {**tts, "language": speech_language},
+        "dialog": {**dialog, "language": "Vietnamese"},
+    }
+    update = {
+        "nodes": {
+            "tts": {"language": speech_language},
+            "dialog": {"language": "Vietnamese"},
+        }
+    }
+    settings = declared().component_graph()
+    if speech_language == "auto":
+        with pytest.raises(ValueError, match=unsupported):
+            declared(nodes=load)
+        with pytest.raises(ValueError, match=unsupported):
+            settings.apply(update)
+        chinese = settings.apply({"nodes": {"dialog": {"language": "Chinese"}}})
+        assert chinese.node("dialog").component.language == "Chinese"
+        cantonese = settings.apply(
+            {
+                "nodes": {
+                    "tts": {"supported_languages": ["Cantonese"]},
+                    "dialog": {"language": "Cantonese"},
+                }
+            }
+        )
+        assert cantonese.node("dialog").component.language == "Cantonese"
+    else:
+        loaded = declared(nodes=load).component_graph()
+        assert (
+            loaded.node("tts").component.language,
+            loaded.node("dialog").component.language,
+        ) == (speech_language, "Vietnamese")
+        configured = settings.apply(update)
+        assert (
+            configured.node("tts").component.language,
+            configured.node("dialog").component.language,
+        ) == (speech_language, "Vietnamese")
+        with pytest.raises(ValueError, match=unsupported):
+            configured.apply({"nodes": {"tts": {"language": "auto"}}})
+
+
 TEXT_ONLY = """
 nodes:
   - {name: asr, kind: openai_transcription, base_url: "http://127.0.0.1:8000/v1", model: test-model, inputs: [input]}
@@ -1328,9 +1385,46 @@ def test_profile_graph_turns_formats_and_ports():
     )
     assert (text_only.output, text_only.hot_settings) == (None, hot_settings)
     chat = settings.node("llm")
-    assert (chat.consumes, chat.required) == ({MESSAGES, SESSION_CONTROL}, {MESSAGES})
+    assert (chat.consumes, chat.required) == (
+        {MESSAGES, SESSION_CONTROL, SESSION_CONTROL_INTERNAL},
+        {MESSAGES},
+    )
     dialog_formats = {TRANSCRIPT_FORMAT, TEXT_DELTA, SESSION_CONTROL}
     assert settings.node("dialog").required == dialog_formats
+
+
+def test_a_stage_group_s_plugin_ports_join_the_graph_and_the_session_once_published(
+    monkeypatch,
+):
+    """A stage group's plugin port reaches the graph and the client only once its node publishes its format."""
+    motion = PluginPort("motion", "smplh_flame_motion", {"fps": 30})
+    motion_stage = vad_stage().model_copy(
+        update={"name": "motion", "process": "motion"}
+    )
+    monkeypatch.setattr(
+        StreamingCascadePipelineConfig,
+        "stage_groups",
+        (
+            *StreamingCascadePipelineConfig.stage_groups,
+            StageGroup(
+                lambda: [motion_stage],
+                None,
+                SessionPorts(
+                    input=(CASCADE_PORTS.audio_input,),
+                    output=None,
+                    unit_ms=200,
+                    plugin_output=(motion,),
+                ),
+            ),
+        ),
+    )
+    motion_node = {"motion": {"stages": ["motion"], "inputs": ["input:pcm16"]}}
+    silent = declared(nodes=motion_node)
+    assert silent.session_graph().plugin_streams == frozenset()
+    assert silent.session_ports().plugin_output == ()
+    moving = declared(nodes=motion_node, publish={"motion": ["smplh_flame_motion"]})
+    assert moving.session_graph().plugin_streams == {("motion", "smplh_flame_motion")}
+    assert moving.session_ports().plugin_output == (motion,)
 
 
 def test_a_dialog_without_the_input_interrupt_edge_grants_no_client_stop():
@@ -1355,10 +1449,107 @@ def test_segmenter_gates_on_speech_controls():
         assert segmenter.step(chunk) == []
     assert segmenter.pending_audio[0].t_start_ms == 600
     restart = control_chunk(SPEECH_STARTED, t_ms=2350)
-    assert segmenter.step(restart) == ["open", *held[-3:]]
+    selected = segmenter.step(restart)
+    assert selected == [
+        "open",
+        TimedChunk(AUDIO, 2350, 50, 0, held[-3].payload[1600:], format=PCM16),
+        *held[-2:],
+    ]
     assert segmenter.step(control_chunk(COMMIT)) == ["finish"]
     assert segmenter.step(control_chunk(COMMIT)) == ["empty"]
     assert segmenter.finish() == []
+
+
+@pytest.mark.parametrize(
+    ("segmentation_enabled", "open_utterance"),
+    [
+        pytest.param(True, False, id="automatic-held-audio"),
+        pytest.param(True, True, id="automatic-open-utterance"),
+        pytest.param(False, False, id="manual-mode"),
+    ],
+)
+def test_segmenter_rejects_unsupported_audio_at_ingestion(
+    segmentation_enabled: bool, open_utterance: bool
+) -> None:
+    segmenter = UtteranceSegmenter()
+    segmenter.step(
+        TimedChunk(
+            "control",
+            0,
+            0,
+            0,
+            {"type": SEGMENTATION_MODE, "enabled": segmentation_enabled},
+            format=SESSION_CONTROL_INTERNAL,
+        )
+    )
+    if open_utterance:
+        segmenter.step(control_chunk(SPEECH_STARTED, t_ms=0))
+    else:
+        pass
+
+    with pytest.raises(
+        ValueError, match="utterance audio must be 16 kHz mono pcm16 bytes"
+    ):
+        segmenter.step(TimedChunk(AUDIO, 0, 100, 0, QUIET, format=PCM_F32))
+
+
+@pytest.mark.parametrize(
+    ("payload", "error_message"),
+    [
+        pytest.param({"invalid": "payload"}, "16 kHz mono pcm16 bytes", id="non-bytes"),
+        pytest.param(b"\x00", "whole samples", id="odd-pcm16"),
+    ],
+)
+def test_segmenter_rejects_malformed_pcm_at_ingestion(
+    payload: bytes | dict[str, str], error_message: str
+) -> None:
+    segmenter = UtteranceSegmenter()
+
+    with pytest.raises(ValueError, match=error_message):
+        segmenter.step(TimedChunk(AUDIO, 0, 100, 0, payload, format=PCM16))
+
+
+class CapturingUtteranceRecognizer(UtteranceRecognizer):
+    def __init__(self) -> None:
+        super().__init__()
+        self.utterances: list[bytes] = []
+
+    async def utterance(
+        self, audio: AsyncIterator[TimedChunk]
+    ) -> AsyncIterator[TimedChunk]:
+        pcm = bytearray()
+        async for chunk in audio:
+            if isinstance(chunk.payload, bytes):
+                pcm.extend(chunk.payload)
+            else:
+                pass
+        self.utterances.append(bytes(pcm))
+        yield transcript_chunk("captured", True)
+
+
+@pytest.mark.asyncio
+async def test_cascade_recognizer_receives_sample_sliced_lookback_audio() -> None:
+    recognizer = CapturingUtteranceRecognizer()
+    leading_audio = np.arange(1600, dtype="<i2").tobytes()
+    final = np.arange(1600, 2400, dtype="<i2").tobytes()
+
+    async def inputs() -> AsyncIterator[TimedChunk]:
+        yield TimedChunk(
+            "control",
+            0,
+            0,
+            0,
+            {"type": SEGMENTATION_MODE, "enabled": True},
+            format=SESSION_CONTROL_INTERNAL,
+        )
+        yield TimedChunk(AUDIO, 0, 100, 0, leading_audio, format=PCM16)
+        yield control_chunk(SPEECH_STARTED, t_ms=50)
+        yield TimedChunk(AUDIO, 100, 50, 1, final, format=PCM16)
+        yield replace(control_chunk(COMMIT), format=SESSION_CONTROL_INTERNAL)
+
+    recognizer_outputs: list[TimedChunk] = []
+    await recognizer.process(inputs(), recognizer_outputs.append)
+    assert recognizer.utterances == [leading_audio[800 * 2 :] + final]
 
 
 @pytest.mark.asyncio
@@ -2152,6 +2343,39 @@ async def test_running_transcript_cuts_an_utterance_at_commit_plus_tail():
     ]
 
 
+def test_the_one_gpu_inkling_profile_is_the_two_gpu_profile_with_every_model_on_gpu_0():
+    one_gpu = yaml.safe_load(
+        (
+            PROFILES / "qwen3-asr-inkling-2-mini-vivian-tts-tool-one-gpu/launch.yaml"
+        ).read_text()
+    )
+    two_gpu = yaml.safe_load(
+        (PROFILES / "qwen3-asr-inkling-2-mini-vivian-tts-tool/launch.yaml").read_text()
+    )
+    assert one_gpu.pop("model_path") == str(
+        PROFILES / "qwen3-asr-inkling-2-mini-vivian-tts-tool-one-gpu"
+    )
+    two_gpu.pop("model_path")
+    one_gpu_services = {
+        service.pop("name"): service for service in one_gpu.pop("services")
+    }
+    two_gpu_services = {
+        service.pop("name"): service for service in two_gpu.pop("services")
+    }
+    # note (jeffro): The speech models start before the chat model, so their fractions of the free memory buy the budgets they have on the two-GPU profile's second GPU, as in the one-GPU MuseTalk profile.
+    assert list(one_gpu_services) == ["asr", "tts", "chat"]
+    for name, one_gpu_service in one_gpu_services.items():
+        assert one_gpu_service.pop("env") == {"CUDA_VISIBLE_DEVICES": "0"}
+        two_gpu_services[name].pop("env")
+    one_gpu_chat = one_gpu_services["chat"]["command"]
+    two_gpu_chat = two_gpu_services["chat"]["command"]
+    # note (jeffro): The one-GPU memory fit was measured with chat at 0.70.
+    assert one_gpu_chat.pop(one_gpu_chat.index("--mem-fraction-static") + 1) == "0.70"
+    two_gpu_chat.pop(two_gpu_chat.index("--mem-fraction-static") + 1)
+    assert one_gpu_services == two_gpu_services
+    assert one_gpu == two_gpu
+
+
 @pytest.mark.parametrize("profile", PROFILE_NAMES)
 def test_profiles_expand_components_into_independent_session_nodes(profile):
     config = profile_config(profile)
@@ -2813,6 +3037,7 @@ async def test_the_dialog_keeps_the_heard_sentences_and_the_heard_prefix_of_the_
         "qwen3-asr-qwen3-tts-vivian",
         "qwen3-asr-qwen3-tts-vivian-dflash",
         "qwen3-asr-inkling-2-mini-vivian-tts-tool",
+        "qwen3-asr-inkling-2-mini-vivian-tts-tool-one-gpu",
         "qwen3-asr-qwen3.8-27b-vivian-screen",
         "qwen3-asr-qwen3.8-27b-vivian-styles",
         "qwen3-asr-qwen3.8-27b-vivian-tts-tool",
@@ -2973,6 +3198,71 @@ def test_a_short_switch_after_a_cut_reply_adds_both_notes():
     messages = messages_of(chunk)
     assert messages[0].content == f"{dialog.config.system_prompt} {CUT_REPLY_NOTE}"
     assert messages[-1].content == f"嗯。\n\n[{note}]"
+
+
+@pytest.mark.asyncio
+async def test_an_explicit_dialog_language_applies_only_to_short_utterances_until_cleared():
+    """A clear utterance carries its recognized language, while a short one prefers the configured language until it is cleared."""
+    dialog = build({"kind": "dialog", "language": "English"})
+    outputs = await drain(
+        dialog,
+        [
+            transcript_chunk("嗯。", True, "Chinese"),
+            text_chunk("Hi.", 1),
+            control_chunk(TURN_DONE, turn=1),
+            control_chunk(COMMIT),
+            transcript_chunk("Quel temps fait-il aujourd'hui ?", True, "French"),
+            text_chunk("Il fait beau.", 2),
+            control_chunk(TURN_DONE, turn=2),
+            control_chunk(COMMIT),
+        ],
+    )
+    chunks = [o for o in outputs if o.format == MESSAGES]
+    note = SHORT_UTTERANCE_NOTE.format(language="English")
+    assert [o.payload.get("language") for o in chunks] == ["English", "French"]
+    assert [messages_of(o)[-1].content for o in chunks] == [
+        f"嗯。\n\n[{note}]",
+        "Quel temps fait-il aujourd'hui ?",
+    ]
+    cleared = build({"kind": "dialog"})
+    cleared.adopt(dialog)
+    _, chunk = cleared.respond(3, "Okay.", "English")
+    assert chunk.payload.get("language") == "French"
+    assert (
+        messages_of(chunk)[-1].content
+        == f"Okay.\n\n[{SHORT_UTTERANCE_NOTE.format(language='French')}]"
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "configured, tag, content",
+    [
+        (
+            "English",
+            "English",
+            f"Merci.\n\n[{SHORT_UTTERANCE_NOTE.format(language='English')}]",
+        ),
+        ("", "French", "Merci."),
+    ],
+)
+async def test_an_untagged_short_utterance_asks_for_the_configured_language(
+    configured, tag, content
+):
+    """With dialog.language set, a short utterance the recognizer named no language for was tagged with the configured language while its prompt asked for none, so a reply in the remembered language was spoken in the configured one."""
+    dialog = build({"kind": "dialog", "language": configured})
+    outputs = await drain(
+        dialog,
+        [
+            transcript_chunk("Quel temps fait-il aujourd'hui ?", True, "French"),
+            text_chunk("Il fait beau.", 1),
+            control_chunk(TURN_DONE, turn=1),
+            transcript_chunk("Merci.", True),
+        ],
+    )
+    chunk = [o for o in outputs if o.format == MESSAGES][-1]
+    assert chunk.payload.get("language") == tag
+    assert messages_of(chunk)[-1].content == content
 
 
 @pytest.mark.asyncio
@@ -3139,7 +3429,7 @@ async def test_a_sentence_of_a_style_the_speech_node_lacks_clones_its_own_record
 async def synthesized(
     spec: dict, deltas: list[TimedChunk]
 ) -> tuple[list[dict], list[TimedChunk]]:
-    """The speech requests and the outputs of a synthesizer speaking the deltas of turn 1, one second of audio per request."""
+    """The speech requests and the outputs of one synthesizer speaking the deltas, whose last turn it closes, one second of audio per request."""
     bodies = []
 
     def answer(request: httpx.Request) -> httpx.Response:
@@ -3150,20 +3440,85 @@ async def synthesized(
 
     tts = build({"kind": "openai_speech", **HTTP_SERVICE, **spec})
     tts.client = httpx.AsyncClient(transport=httpx.MockTransport(answer))
-    outputs = await drain(tts, [*deltas, control_chunk(TURN_DONE, turn=1)])
+    outputs = await drain(
+        tts, [*deltas, control_chunk(TURN_DONE, turn=deltas[-1].turn)]
+    )
     return bodies, outputs
 
 
 async def spoken_requests(
     spec: dict, deltas: list[TimedChunk]
 ) -> list[tuple[str, str]]:
-    """The language tag and the input of each sentence the synthesizer speaks for the deltas of turn 1."""
+    """The language tag and the input of each sentence one synthesizer speaks for the deltas."""
     bodies, _ = await synthesized(spec, deltas)
     return [(body["language"], body["input"]) for body in bodies]
 
 
 async def spoken_languages(spec: dict, deltas: list[TimedChunk]) -> list[str]:
     return [language for language, _ in await spoken_requests(spec, deltas)]
+
+
+@pytest.mark.asyncio
+async def test_a_clear_utterance_uses_its_recognized_language_for_speech():
+    dialog = build({"kind": "dialog", "language": "English"})
+    _, prompt_chunk = dialog.respond(1, "Quel temps fait-il aujourd'hui ?", "French")
+    generator = build({"kind": "openai_chat", **HTTP_SERVICE})
+
+    async def complete(
+        prompt_messages: list[ChatMessage],
+        tool_choice: object,
+    ) -> AsyncIterator[ChatChoice]:
+        assert prompt_messages[-1].content == "Quel temps fait-il aujourd'hui ?"
+        yield ChatChoice(delta=ChatDelta(content="Il fait 25 degrés aujourd’hui."))
+
+    generator.complete = complete
+    deltas = [
+        output
+        for output in await drain(generator, [prompt_chunk])
+        if output.format == TEXT_DELTA
+    ]
+    assert await spoken_requests({"language": "auto"}, deltas) == [
+        ("French", "Il fait 25 degrés aujourd’hui.")
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "utterances, tags",
+    [
+        ([("嗯。", "Chinese")], ["French", "English"]),
+        (
+            [("¿Qué tiempo hace hoy?", "Spanish"), ("嗯。", "Chinese")],
+            ["Spanish", "French", "Spanish"],
+        ),
+    ],
+)
+async def test_clearing_the_dialog_language_reaches_the_synthesizer(utterances, tags):
+    """A short turn with dialog.language="French" left the synthesizer on French, so after the client cleared dialog.language the reply to the next short turn was still spoken as French instead of in the language the recognizer last heard, or by the English fallback when it heard none."""
+    dialog = build({"kind": "dialog", "language": "French"})
+    inputs = []
+    for turn, (text, language) in enumerate(utterances, 1):
+        inputs += [
+            transcript_chunk(text, True, language),
+            text_chunk("Bien.", turn),
+            control_chunk(TURN_DONE, turn=turn),
+            control_chunk(COMMIT),
+        ]
+    outputs = await drain(dialog, inputs)
+    cleared = build({"kind": "dialog"})
+    cleared.adopt(dialog)
+    prompt_chunks = [o for o in outputs if o.format == MESSAGES]
+    prompt_chunks += cleared.respond(len(utterances) + 1, "Okay.", "English")[1:]
+    replies = ["Bien."] * len(utterances) + ["Hello there."]
+    deltas = []
+    for chunk, reply in zip(prompt_chunks, replies):
+        deltas += [
+            text_chunk(reply, chunk.turn, chunk.payload.get("language")),
+            control_chunk(TURN_DONE, turn=chunk.turn),
+        ]
+    assert await spoken_requests({"language": "auto"}, deltas[:-1]) == list(
+        zip(tags, replies)
+    )
 
 
 @pytest.mark.asyncio

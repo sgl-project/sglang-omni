@@ -22,12 +22,16 @@ type cleanupOutput struct {
 	err         error
 	completedAt time.Time
 	generation  uint64
+	snippetsIn  bool // text has its snippets in place (fitSnippets)
 }
 
 type cleanupRequest struct {
 	generation uint64
 	ctx        context.Context
 	thinking   *llm.Thinking
+	// turns is the conversation the parts' requests join: the stretches
+	// cleaned while the recording went on (earlyclean.go); nil for none.
+	turns []llm.Message
 }
 
 type cleanupChoice uint8
@@ -76,6 +80,10 @@ func (r *run) spoken(raw string) string {
 	return text
 }
 
+func (r *run) ordinaryTranscribe() bool {
+	return r.req.Kind == store.KindTranscribe && !r.req.Note && !r.req.Try && r.req.Text == nil
+}
+
 // transcribe cleans up text with the language model (unless the feature
 // has it off or no model is ready) and delivers it. A long dictation is
 // cleaned up in pieces (compose.BuildParts); where the model fails, the
@@ -83,8 +91,14 @@ func (r *run) spoken(raw string) string {
 func (r *run) transcribe(text string) {
 	result := text
 	var problem *Problem
-	cleanupRequested := r.transcribeCleanup() && r.svc.LLM != nil
-	ordinaryTranscribe := r.req.Kind == store.KindTranscribe && !r.req.Note && !r.req.Try && r.req.Text == nil
+	placed := false // result has its snippets in place
+	cleanupEnabled := r.transcribeCleanup()
+	cleanupRequested := cleanupEnabled && r.svc.LLM != nil
+	readinessOutcome := LLMAvailable
+	if r.init.split {
+		readinessOutcome = r.init.llmOutcome
+	}
+	ordinaryTranscribe := r.ordinaryTranscribe()
 	policy := r.m.cfg.CleanupLatency
 	softDeadline := policy.AutoFallbackAfter > 0 && ordinaryTranscribe
 	if ordinaryTranscribe {
@@ -94,7 +108,13 @@ func (r *run) transcribe(text string) {
 		}
 		r.logf(level, "cleanup requested=%t", cleanupRequested)
 		if !cleanupRequested {
-			r.logf(level, "cleanup outcome=not_requested")
+			reason := "unavailable"
+			if !cleanupEnabled || readinessOutcome == LLMNotRequested {
+				reason = "not_requested"
+			} else if readinessOutcome == LLMUnavailable || r.svc.LLM == nil {
+				reason = "unavailable"
+			}
+			r.logf(level, "cleanup outcome=%s", reason)
 		}
 	}
 	if cleanupRequested {
@@ -203,10 +223,14 @@ func (r *run) transcribe(text string) {
 			r.finish(Done, &Problem{Code: ProblemNoSpeech}, "", finishOpts{})
 			return
 		default:
+			placed = output.snippetsIn
 			r.logf("info", "composed %s in %v", r.logText(result), llmTime.Round(time.Millisecond))
 		}
 	}
-	r.finish(Done, problem, r.expandSnippets(text, result), r.transcribeOpts())
+	if !placed {
+		result = r.expandSnippets(text, result)
+	}
+	r.finish(Done, problem, result, r.transcribeOpts())
 }
 
 // transcribeOpts are how a Transcribe result is delivered.
@@ -227,7 +251,7 @@ func (r *run) cleanTranscribe(text string, request cleanupRequest) cleanupOutput
 	for {
 		if nextRequest, ok := r.takeRethink(); ok {
 			request = nextRequest
-			output = r.cleanUpOutputContext(text, request.thinking, request.ctx)
+			output = r.cleanUpOutput(text, request)
 			output.generation = request.generation
 			continue
 		}
@@ -235,6 +259,12 @@ func (r *run) cleanTranscribe(text string, request cleanupRequest) cleanupOutput
 			return cleanupOutput{text: text, completedAt: r.now(), generation: request.generation}
 		}
 		if !r.useFallback(output.err) {
+			if output.err == nil {
+				output = r.fitSnippets(text, output, request) // while the clean-up may still go on
+				if r.rethink.Load() {
+					continue
+				}
+			}
 			output.generation = request.generation
 			return output
 		}
@@ -250,26 +280,28 @@ func (r *run) cleanTranscribe(text string, request cleanupRequest) cleanupOutput
 			continue
 		}
 		request = nextRequest
-		output = r.cleanUpOutputContext(text, request.thinking, request.ctx)
+		output = r.cleanUpOutput(text, request)
 		output.generation = request.generation
 	}
 }
 
 // cleanUpFirstContext is a dictation's first clean-up: what the early clean-up
 // finished while the recording went on is not asked again, only the
-// tail left at Stop is (earlyclean.go). A Rethink reruns cleanUp on the
-// whole text instead.
+// tail left at Stop is (earlyclean.go), as the next message of the
+// stretches' conversation. A Rethink reruns cleanUp on the whole text
+// instead, alone.
 //
 // note (luojiaxuan): without the speech model's stretches, the clean-ups of
 // the live text (livepolish.go) count the same way; their tail goes with the
 // end of the cleaned text before it (liveContext), after the last sentences
 // of that text that are asked again (redo).
 func (r *run) cleanUpFirstContext(text string, request cleanupRequest) cleanupOutput {
-	if r.head.enabled && r.earlyCleanup().working() {
+	if r.head.enabled.Load() && r.earlyCleanup().working() {
 		// The tail does not wait for the stretch under way.
 		r.head.send(text)
 	}
 	parts, answers, tail, failed, completedAt, ok := r.earlyCleanup().drain(text)
+	var turns []llm.Message
 	before := ""
 	livePath := false
 	var flight *liveFlight
@@ -298,12 +330,13 @@ func (r *run) cleanUpFirstContext(text string, request cleanupRequest) cleanupOu
 			if livePath && !r.publishCleanupDraft(request, "") {
 				return cleanupOutput{text: text, completedAt: r.now()}
 			}
-			return r.cleanUpOutputContext(text, nil, request.ctx)
+			return r.cleanUpOutput(text, cleanupRequest{generation: request.generation, ctx: request.ctx})
 		}
 		before = liveContext(compose.JoinParts(parts, answers))
 		tail = joinRedo(redo, tail)
 	} else if len(answers) > 0 {
 		r.logf("info", "%d characters were cleaned while the recording went on", len([]rune(text))-len([]rune(tail)))
+		turns = r.earlyCleanup().turns()
 	}
 	if strings.TrimSpace(tail) == "" {
 		return cleanupOutput{text: compose.JoinParts(parts, answers), profile: parts[0].Profile(), err: failed, completedAt: completedAt}
@@ -323,7 +356,7 @@ func (r *run) cleanUpFirstContext(text string, request cleanupRequest) cleanupOu
 	if err != nil {
 		return cleanupOutput{text: text, err: err, completedAt: r.now()}
 	}
-	result, profile, err := r.cleanPartsContext(text, append(parts, tailParts...), answers, nil, request.ctx)
+	result, profile, err := r.cleanParts(text, append(parts, tailParts...), answers, cleanupRequest{generation: request.generation, ctx: request.ctx, turns: turns})
 	if err == nil {
 		err = failed
 	}
@@ -355,21 +388,15 @@ func joinRedo(redo, tail string) string {
 	return redo + tail
 }
 
-// cleanUp runs the language model over text, a request per part, each
-// answer streaming into the snapshot's Draft after those before it. A
-// part that fails keeps its text as recognised; err is the first
-// failure (the text itself when the request could not be composed).
-// think overrides the service's thinking (nil: its setting).
+// cleanUpOutput runs the language model over text, one request per part.
+// Request state travels together so a Rethink cannot borrow another
+// generation's context or Thinking level.
 func (r *run) cleanUp(text string, think *llm.Thinking) (string, string, error) {
-	output := r.cleanUpOutput(text, think)
+	output := r.cleanUpOutput(text, cleanupRequest{ctx: r.currentLLMContext(), thinking: think})
 	return output.text, output.profile, output.err
 }
 
-func (r *run) cleanUpOutput(text string, think *llm.Thinking) cleanupOutput {
-	return r.cleanUpOutputContext(text, think, r.currentLLMContext())
-}
-
-func (r *run) cleanUpOutputContext(text string, think *llm.Thinking, ctx context.Context) cleanupOutput {
+func (r *run) cleanUpOutput(text string, request cleanupRequest) cleanupOutput {
 	parts, err := compose.BuildParts(r.transcribeInput(text))
 	if err != nil {
 		return cleanupOutput{text: text, err: err, completedAt: r.now()}
@@ -377,7 +404,7 @@ func (r *run) cleanUpOutputContext(text string, think *llm.Thinking, ctx context
 	if len(parts) > 1 {
 		r.logf("info", "cleaning up %d characters in %d pieces", len([]rune(text)), len(parts))
 	}
-	result, profile, err := r.cleanPartsContext(text, parts, nil, think, ctx)
+	result, profile, err := r.cleanParts(text, parts, nil, request)
 	return cleanupOutput{text: result, profile: profile, err: err, completedAt: r.now()}
 }
 
@@ -387,13 +414,9 @@ func (r *run) cleanUpOutputContext(text string, think *llm.Thinking, ctx context
 // them all. err is the first failure (the text itself when the request
 // could not be composed). think overrides the service's thinking (nil:
 // its setting).
-func (r *run) cleanParts(text string, parts []compose.Part, answers []string, think *llm.Thinking) (string, string, error) {
-	return r.cleanPartsContext(text, parts, answers, think, r.currentLLMContext())
-}
-
-func (r *run) cleanPartsContext(text string, parts []compose.Part, answers []string, think *llm.Thinking, ctx context.Context) (string, string, error) {
+func (r *run) cleanParts(text string, parts []compose.Part, answers []string, request cleanupRequest) (string, string, error) {
 	if len(parts)-len(answers) > 1 && r.svc.LLMInfo.Remote && !r.m.resting(r.svc.LLMInfo.ID) {
-		return r.cleanPartsTogether(text, parts, answers, think, ctx)
+		return r.cleanPartsTogether(text, parts, answers, request)
 	}
 	var failed error
 	for i := len(answers); i < len(parts); i++ {
@@ -401,10 +424,10 @@ func (r *run) cleanPartsContext(text string, parts []compose.Part, answers []str
 		if !r.cleanupMayContinue() {
 			return text, p.Profile(), context.DeadlineExceeded
 		}
-		draft := newDrafter(r, ctx, parts[:i+1], answers)
-		resp, err := r.askPart(ctx, r.partRequest(text, p, think, draft.add), p.Text)
+		draft := newDrafter(r, request.ctx, parts[:i+1], answers, request.generation)
+		resp, err := r.askPart(request.ctx, r.partRequest(text, p, request.turns, request.thinking, draft.add))
 		switch {
-		case r.ctx.Err() != nil || r.skipped.Load() || r.rethink.Load():
+		case r.ctx.Err() != nil || request.ctx.Err() != nil || r.skipped.Load() || r.rethink.Load():
 			return text, p.Profile(), err
 		case err != nil:
 			if len(parts) > 1 {
@@ -438,16 +461,21 @@ func llmMessages(out compose.Output) []llm.Message {
 // drafter streams the clean-up of a part into the snapshot's Draft,
 // after the answers of the parts before it, every draftEvery at most.
 type drafter struct {
-	r       *run
-	ctx     context.Context
-	parts   []compose.Part
-	answers []string
-	buf     strings.Builder
-	last    time.Time
+	r          *run
+	ctx        context.Context
+	generation uint64
+	attempt    uint64
+	parts      []compose.Part
+	answers    []string
+	buf        strings.Builder
+	last       time.Time
 }
 
-func newDrafter(r *run, ctx context.Context, parts []compose.Part, answers []string) *drafter {
-	return &drafter{r: r, ctx: ctx, parts: parts, answers: answers[:len(answers):len(answers)]}
+func newDrafter(r *run, ctx context.Context, parts []compose.Part, answers []string, generation uint64) *drafter {
+	r.m.mu.Lock()
+	attempt := r.cleanupAttempt
+	r.m.mu.Unlock()
+	return &drafter{r: r, ctx: ctx, generation: generation, attempt: attempt, parts: parts, answers: answers[:len(answers):len(answers)]}
 }
 
 func (d *drafter) add(delta string) {
@@ -455,7 +483,7 @@ func (d *drafter) add(delta string) {
 		return
 	}
 	d.buf.WriteString(delta)
-	if now := time.Now(); now.Sub(d.last) >= draftEvery {
+	if now := d.r.now(); now.Sub(d.last) >= draftEvery {
 		d.last = now
 		d.publish()
 	}
@@ -471,10 +499,15 @@ func (d *drafter) publish() {
 	part := d.parts[len(d.parts)-1]
 	draft := compose.JoinParts(d.parts, append(d.answers, compose.PartialOutput(d.buf.String(), part.Text, part.Custom())))
 	draft = d.r.draftSnippets(draft, d.parts)
-	d.r.m.update(d.r, func(s *Snapshot) {
-		if d.ctx.Err() == nil && d.r.ctx.Err() == nil && !d.r.skipped.Load() && d.r.cleanupDecisionOpenLocked() {
+	if strings.TrimSpace(draft) == "" {
+		return
+	}
+	d.r.m.updateIf(d.r, func(s *Snapshot) bool {
+		if d.ctx.Err() == nil && d.r.ctx.Err() == nil && !d.r.skipped.Load() && d.generation == d.r.cleanupGeneration && d.attempt == d.r.cleanupAttempt && d.r.cleanupDecisionOpenLocked() {
 			s.Draft = draft
+			return true
 		}
+		return false
 	})
 }
 
@@ -485,10 +518,15 @@ func (d *drafter) done(answers []string) {
 	}
 	draft := compose.JoinParts(d.parts, answers)
 	draft = d.r.draftSnippets(draft, d.parts)
-	d.r.m.update(d.r, func(s *Snapshot) {
-		if d.ctx.Err() == nil && d.r.ctx.Err() == nil && !d.r.skipped.Load() && d.r.cleanupDecisionOpenLocked() {
+	if strings.TrimSpace(draft) == "" {
+		return
+	}
+	d.r.m.updateIf(d.r, func(s *Snapshot) bool {
+		if d.ctx.Err() == nil && d.r.ctx.Err() == nil && !d.r.skipped.Load() && d.generation == d.r.cleanupGeneration && d.attempt == d.r.cleanupAttempt && d.r.cleanupDecisionOpenLocked() {
 			s.Draft = draft
+			return true
 		}
+		return false
 	})
 }
 
