@@ -389,7 +389,10 @@ class StreamRecorder:
     def add_sse_done(
         self, event: dict[str, Any], frame_bytes: int, observed_at: float
     ) -> None:
-        self.sse_done = event
+        if self.sse_done is None:
+            self.sse_done = event
+        else:
+            self.fail("duplicate_done_event", "Received more than one SSE done event")
         self.raw_bytes_total += frame_bytes
         self.append_chunk(frame_bytes, 0, observed_at, kind="sse_done")
 
