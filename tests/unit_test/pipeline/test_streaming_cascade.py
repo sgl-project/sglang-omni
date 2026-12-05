@@ -13,6 +13,7 @@ from sglang_omni.client.client import Client
 from sglang_omni.models.streaming_cascade.base import control_chunk
 from sglang_omni.models.vad.session import VADHooks
 from sglang_omni.pipeline.mp_runner import MultiProcessPipelineRunner
+from sglang_omni.pipeline.sessions import SessionGraphRuntime
 from sglang_omni.proto import OmniRequest
 from sglang_omni.proto.session import SessionLimits, TimedChunk
 from sglang_omni.proto.streams import (
