@@ -64,6 +64,7 @@ from sglang_omni.proto.streams import (
     TURN_DONE,
     TURN_EMPTY,
     TURN_INTERRUPTED,
+    TURN_QUEUED,
     TURN_STARTED,
     YIELD_OUTPUT,
     control_type,
