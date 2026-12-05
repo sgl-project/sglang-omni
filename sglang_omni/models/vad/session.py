@@ -20,6 +20,7 @@ from sglang_omni.proto.streams import (
     SEMANTIC_VAD,
     SESSION_CONTROL,
     SESSION_INPUT_SAMPLE_RATE_HZ,
+    SPEECH_ID,
     SPEECH_STARTED,
     SPEECH_STOPPED,
     control_type,
@@ -97,6 +98,12 @@ class DetectorSession:
     detector: SpeechDetector
     is_enabled: bool = True
     origin_ms: float | None = None
+    speech_id: int = 0
+
+    def speech_started_chunk(self, t_ms: float) -> TimedChunk:
+        self.speech_id += 1
+        chunk = boundary_chunk(True, t_ms)
+        return replace(chunk, payload={**chunk.payload, SPEECH_ID: self.speech_id})
 
     @property
     def completed_frame_end_ms(self) -> float | None:
@@ -219,7 +226,10 @@ class VADHooks(SessionHooks):
         chunk_control_type = control_type(chunk)
         if chunk.modality == AUDIO:
             for started, boundary_time_ms in session.process_audio(chunk):
-                context.emit(boundary_chunk(started, boundary_time_ms))
+                if started:
+                    context.emit(session.speech_started_chunk(boundary_time_ms))
+                else:
+                    context.emit(boundary_chunk(False, boundary_time_ms))
         elif chunk_control_type == COMMIT:
             session.reset()
         elif chunk_control_type == CONFIGURE:

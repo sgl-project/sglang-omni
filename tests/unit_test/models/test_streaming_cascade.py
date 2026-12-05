@@ -64,7 +64,11 @@ from sglang_omni.models.streaming_cascade.session import (
 from sglang_omni.models.vad.node import vad_stage
 from sglang_omni.proto import StagePayload
 from sglang_omni.proto.request import OmniRequest
-from sglang_omni.proto.session import SessionIdentity, TimedChunk
+from sglang_omni.proto.session import (
+    SessionIdentity,
+    TentativeBargeInSources,
+    TimedChunk,
+)
 from sglang_omni.proto.streams import (
     AUDIO,
     COMMIT,
@@ -80,6 +84,7 @@ from sglang_omni.proto.streams import (
     SEGMENTATION_MODE,
     SESSION_CONTROL,
     SESSION_CONTROL_INTERNAL,
+    SPEECH_ID,
     SPEECH_STARTED,
     SPEECH_STOPPED,
     TEXT_DELTA,
@@ -152,6 +157,27 @@ async def test_speech_over_a_reply_makes_the_dialog_interrupt_before_turn_interr
         INTERRUPT,
         TURN_INTERRUPTED,
     ]
+
+
+@pytest.mark.asyncio
+async def test_a_named_interrupt_for_an_old_turn_keeps_the_current_reply_open():
+    dialog = build({"kind": "dialog"})
+    outputs = await drain(
+        dialog,
+        [
+            transcript_chunk("first", True),
+            text_chunk("First answer.", 1),
+            control_chunk(TURN_DONE, turn=1),
+            transcript_chunk("second", True),
+            text_chunk("Second answer.", 2),
+            lambda: dialog.control(control_chunk(INTERRUPT, turn=1)),
+        ],
+    )
+
+    assert dialog.reply_turn == 2
+    assert dialog.reply is not None
+    assert INTERRUPT not in [control_type(output) for output in outputs]
+    assert TURN_INTERRUPTED not in [control_type(output) for output in outputs]
 
 
 @pytest.mark.asyncio
@@ -1510,9 +1536,10 @@ def test_segmenter_rejects_malformed_pcm_at_ingestion(
 
 
 class CapturingUtteranceRecognizer(UtteranceRecognizer):
-    def __init__(self) -> None:
+    def __init__(self, *, emit_final: bool = True) -> None:
         super().__init__()
         self.utterances: list[bytes] = []
+        self.emit_final = emit_final
 
     async def utterance(
         self, audio: AsyncIterator[TimedChunk]
@@ -1524,7 +1551,10 @@ class CapturingUtteranceRecognizer(UtteranceRecognizer):
             else:
                 pass
         self.utterances.append(bytes(pcm))
-        yield transcript_chunk("captured", True)
+        if self.emit_final:
+            yield transcript_chunk("captured", True)
+        else:
+            return
 
 
 @pytest.mark.asyncio
@@ -1550,6 +1580,51 @@ async def test_cascade_recognizer_receives_sample_sliced_lookback_audio() -> Non
     recognizer_outputs: list[TimedChunk] = []
     await recognizer.process(inputs(), recognizer_outputs.append)
     assert recognizer.utterances == [leading_audio[800 * 2 :] + final]
+    assert all(SPEECH_ID not in output.payload for output in recognizer_outputs)
+
+
+async def automatic_utterance_input(speech_id: int = 37) -> AsyncIterator[TimedChunk]:
+    yield replace(
+        control_chunk(SEGMENTATION_MODE, enabled=True),
+        format=SESSION_CONTROL_INTERNAL,
+    )
+    yield replace(
+        control_chunk(SPEECH_STARTED, t_ms=0, **{SPEECH_ID: speech_id}),
+        format=SESSION_CONTROL_INTERNAL,
+    )
+    yield TimedChunk(AUDIO, 0, 20, 0, bytes(640), format=PCM16)
+    yield replace(
+        control_chunk(SPEECH_STOPPED, t_ms=20),
+        format=SESSION_CONTROL_INTERNAL,
+    )
+
+
+@pytest.mark.asyncio
+async def test_cascade_recognizer_carries_boundary_identity_to_automatic_final() -> (
+    None
+):
+    recognizer = CapturingUtteranceRecognizer()
+    outputs: list[TimedChunk] = []
+    await recognizer.process(automatic_utterance_input(), outputs.append)
+    finals = [
+        output
+        for output in outputs
+        if output.format == TRANSCRIPT_FORMAT and output.payload["is_final"]
+    ]
+    assert len(finals) == 1
+    assert finals[0].payload[SPEECH_ID] == 37
+
+
+@pytest.mark.asyncio
+async def test_cascade_recognizer_without_a_final_fails_instead_of_emitting_empty():
+    recognizer = CapturingUtteranceRecognizer(emit_final=False)
+    outputs: list[TimedChunk] = []
+    with pytest.raises(RuntimeError, match="ended before the final transcript"):
+        await recognizer.process(automatic_utterance_input(1), outputs.append)
+    assert all(
+        output.format != TRANSCRIPT_FORMAT or not output.payload["is_final"]
+        for output in outputs
+    )
 
 
 @pytest.mark.asyncio
@@ -2384,6 +2459,7 @@ def test_profiles_expand_components_into_independent_session_nodes(profile):
     assert graph.publish == {
         name: tuple(formats) for name, formats in config.session_publish.items()
     }
+    assert graph.reply_owner == "dialog"
     # note (Haoling Pu): the client shows a screen only when the server says its audio skips the blocks, since any other profile speaks a screen tag.
     assert config.session_ports() == replace(
         CASCADE_PORTS,
@@ -2404,6 +2480,19 @@ def test_profiles_expand_components_into_independent_session_nodes(profile):
             assert graph.nodes[name].stages == tuple(node.stages)
     assert graph.nodes["dialog"].bound("llm").feedback
     assert graph.nodes["dialog"].bound("tts").feedback
+
+
+def test_tentative_recovery_sources_are_derived_only_for_supported_profiles():
+    supported = profile_config("qwen3-asr-qwen3-tts-vivian").session_graph()
+    unsupported = profile_config(
+        "qwen3-asr-inkling-2-mini-vivian-tts-tool-musetalk"
+    ).session_graph()
+
+    assert supported.tentative_barge_in_sources == TentativeBargeInSources(
+        speech_boundary_source="vad",
+        transcript_source="asr",
+    )
+    assert unsupported.tentative_barge_in_sources is None
 
 
 ALIGNED_PROFILE = PROFILES / "qwen3-asr-qwen3-tts-vivian" / "launch.yaml"

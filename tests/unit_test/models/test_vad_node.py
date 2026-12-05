@@ -28,6 +28,7 @@ from sglang_omni.proto.streams import (
     COMMIT,
     CONFIGURE,
     PCM16,
+    SPEECH_ID,
     SPEECH_STARTED,
     SPEECH_STOPPED,
 )
@@ -143,6 +144,11 @@ def test_boundaries_follow_the_input_timeline_and_commit_resets_the_detector():
         (SPEECH_STARTED, 5000, 5000),
         (SPEECH_STOPPED, 5000, 5000),
     ]
+    assert [
+        output.payload[SPEECH_ID]
+        for output in node.outputs
+        if output.payload["type"] == SPEECH_STARTED
+    ] == [1, 2, 3]
     assert detectors[0].resets == 1 and detectors[0].script == []
     with pytest.raises(ValueError, match="pcm16"):
         node.append(TimedChunk(AUDIO, 0, 100, 2, QUIET, format="pcm_f32le"))
