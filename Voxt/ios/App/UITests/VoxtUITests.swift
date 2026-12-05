@@ -186,9 +186,15 @@ final class VoxtUITests: XCTestCase {
         settings.launch()
         defer { app.activate() }
 
+        // Settings' root rows are labelled buttons in unlabelled cells; deeper pages label the cells.
         func settingsRow(_ title: String, id: String?) -> XCUIElement {
-            settings.cells.matching(NSPredicate(format: "identifier == %@ OR label == %@ OR label BEGINSWITH %@",
-                                                id ?? title, title, title + ",")).firstMatch
+            let named = NSPredicate(format: "identifier == %@ OR label == %@ OR label BEGINSWITH %@",
+                                    id ?? title, title, title + ",")
+            let cell = settings.cells.matching(named).firstMatch
+            let button = settings.cells.buttons.matching(named).firstMatch
+            let holder = settings.cells.containing(.staticText, identifier: title).firstMatch
+            _ = until(5) { cell.exists || button.exists || holder.exists }
+            return cell.exists ? cell : button.exists ? button : holder
         }
 
         func tapRow(_ title: String, id: String? = nil) {
@@ -196,7 +202,7 @@ final class VoxtUITests: XCTestCase {
             swipeTo(row, in: settings, named: title)
             row.tap()
         }
-        tapRow("General")
+        tapRow("General", id: "com.apple.settings.general")
         tapRow("Keyboard")
         tapRow("Keyboards", id: "KEYBOARDS")
         let voxt = settingsRow("Voxt", id: nil)
