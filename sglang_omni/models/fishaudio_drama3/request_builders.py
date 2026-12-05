@@ -241,9 +241,9 @@ class Drama3RequestBuilder:
             input_ids=prompt_rows[:, 0].clone(),
             stage_payload=payload,
             max_new_tokens=max_new_tokens,
-            temperature=generation_input.temperature,
-            top_k=generation_input.top_k,
-            top_p=generation_input.top_p,
+            temperature=sampling_params.temperature,
+            top_k=sampling_params.top_k,
+            top_p=sampling_params.top_p,
             frame_rows=frame_rows,
             prompt_frames=prompt_rows.to(
                 device="cpu", memory_format=torch.contiguous_format, copy=True

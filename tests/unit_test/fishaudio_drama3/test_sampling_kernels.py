@@ -847,6 +847,16 @@ def test_rows_of_32_columns_keep_the_pytorch_path(
     assert triton_sampling_unsupported_reason(cuda, 33, 33) is None
 
 
+def test_zero_main_token_candidates_keep_the_pytorch_path(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    patch_cuda_platform(monkeypatch, (9, 0))
+
+    reason = triton_sampling_unsupported_reason(torch.device("cuda"), 4096, 0)
+
+    assert reason is not None and "0 main-token candidates" in reason
+
+
 def test_compute_capability_9_0_takes_the_triton_kernels(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
