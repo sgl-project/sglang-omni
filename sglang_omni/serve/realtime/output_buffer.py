@@ -188,17 +188,17 @@ class OutputBuffer:
         self.append_unbounded(envelope, size_bytes)
 
     def dequeue(self) -> Envelope | None:
-        while self.priority_envelopes:
-            priority_envelope = self.priority_envelopes[0]
-            event = priority_envelope.event
+        if self.priority_envelopes:
+            envelope = self.priority_envelopes[0]
+            event = envelope.event
             assert isinstance(event, PlaybackControl)
             response_state = self.responses.get(event.response_id)
-            if response_state is None:
-                return self.priority_envelopes.popleft()
-            elif response_state.is_visible:
+            if response_state is None or response_state.is_visible:
                 return self.priority_envelopes.popleft()
             else:
-                break
+                pass
+        else:
+            pass
         if not self.queued_envelopes:
             return None
         elif self.held_response_id is not None and self.blocks_held_response(

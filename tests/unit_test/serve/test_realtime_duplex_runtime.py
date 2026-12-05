@@ -40,6 +40,7 @@ from sglang_omni.proto.streams import (
 from sglang_omni.serve.realtime.control import (
     Closed,
     ControlEvent,
+    Created,
     Drained,
     Failure,
     UnitCompleted,
@@ -1156,6 +1157,13 @@ async def test_priority_reserve_is_bounded_and_fails_through_session_close() -> 
         },
         "open",
     )
+    created = runtime.output_buffer.dequeue()
+    updated = runtime.output_buffer.dequeue()
+    assert created is not None and isinstance(created.event, Created)
+    assert updated is not None and isinstance(updated.event, Updated)
+    assert runtime.output_buffer.dequeue() is None
+    assert runtime.output_buffer.queued_bytes == 0
+    assert runtime.output_buffer.buffered_bytes == 0
     assert adapter.output_sink is not None
     await adapter.output_sink(ResponseStarted("resp_budget"))
     audio = AudioDelta("resp_budget", "item_budget", b"\1\2")
