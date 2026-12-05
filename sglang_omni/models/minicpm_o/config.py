@@ -243,6 +243,18 @@ class MiniCPMOSpeechPipelineConfig(MiniCPMOPipelineConfig):
             pass
         return {}
 
+    def resolved_stage_env_defaults(self, stage_name: str) -> dict[str, str]:
+        # note (ratish): this module loads without the serving stack; the platform comes with it.
+        from sglang_omni.platforms import current_platform
+
+        env_defaults = super().resolved_stage_env_defaults(stage_name)
+        if stage_name == "talker" and current_platform.is_cuda():
+            # note (ratish): a graph load whose batch and token count are not padded skips the reset pass over its input slots, and its dense integer inputs copy in one launch.
+            env_defaults.setdefault("SGLANG_OPT_CUDA_GRAPH_FILL_FAST_PATH", "1")
+        else:
+            pass
+        return env_defaults
+
 
 EntryClass = MiniCPMOSpeechPipelineConfig
 
