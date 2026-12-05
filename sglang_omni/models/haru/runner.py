@@ -276,15 +276,16 @@ class HaruModelRunner(ModelRunner):
             0,
             probabilities,
         )
-        choices = []
+        # Note (Junnan Li): torch.multinomial validates its input with a synchronization per call. Each conversation's generator gives one uniform number instead, and the step picks every token by inverse CDF in one pass, with no synchronization.
+        uniforms = []
         noise = []
-        for state, row_probabilities in zip(states, probabilities, strict=True):
+        for state in states:
             if state.sampling.temperature > 0:
-                choices.append(
-                    torch.multinomial(row_probabilities, 1, generator=state.generator)
+                uniforms.append(
+                    torch.rand((1, 1), device=device, generator=state.generator)
                 )
             else:
-                choices.append(torch.zeros(1, dtype=torch.long, device=device))
+                uniforms.append(torch.zeros((1, 1), device=device))
             noise.append(
                 torch.randn(
                     (1, config.latent_dim),
@@ -293,9 +294,15 @@ class HaruModelRunner(ModelRunner):
                     generator=state.generator,
                 )
             )
+        cumulative = probabilities.cumsum(dim=-1)
+        choices = (
+            (cumulative < torch.cat(uniforms) * cumulative[:, -1:])
+            .sum(dim=-1, keepdim=True)
+            .clamp(max=cumulative.shape[-1] - 1)
+        )
         next_token_ids = torch.where(
             temperatures[:, 0] > 0,
-            candidates.gather(-1, torch.stack(choices))[:, 0],
+            candidates.gather(-1, choices)[:, 0],
             logits_rows.argmax(dim=-1),
         )
         tokens = next_token_ids.split(1)
