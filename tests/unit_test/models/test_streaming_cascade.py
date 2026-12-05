@@ -3206,6 +3206,35 @@ async def test_a_failed_transcription_at_a_pause_leaves_the_utterance_to_its_own
 
 
 @pytest.mark.asyncio
+async def test_a_commit_after_a_pause_transcribes_the_whole_utterance():
+    """A commit comes with the client's audio, ahead of the VAD's speech.resumed for speech before it, and the utterance kept the text of its pause without the resumed words."""
+    requests = []
+    paused_request = asyncio.Event()
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        paused_request.set()
+        return httpx.Response(200, json={"text": f"text {len(requests)}"})
+
+    asr = build(
+        {"kind": "openai_transcription", **HTTP_SERVICE, "response_format": "json"}
+    )
+    asr.client = httpx.AsyncClient(transport=httpx.MockTransport(answer))
+    inputs = [
+        boundary_chunk(SPEECH_STARTED, 0),
+        TimedChunk(AUDIO, 0, 100, 0, QUIET, format=PCM16),
+        boundary_chunk(SPEECH_PAUSED, 100),
+        paused_request.wait,
+        TimedChunk(AUDIO, 100, 100, 1, QUIET, format=PCM16),
+        control_chunk(COMMIT),
+    ]
+    outputs = await asyncio.wait_for(drain(asr, inputs), timeout=10)
+    assert [o.payload for o in outputs if o.format == TRANSCRIPT_FORMAT] == [
+        {"text": "text 2", "is_final": True}
+    ]
+
+
+@pytest.mark.asyncio
 async def test_a_short_utterance_in_another_language_keeps_the_session_language():
     """A noise recognized as Chinese ("嗯。") switched an English session to Chinese, and the next reply came in Chinese."""
     dialog = build({"kind": "dialog"})
