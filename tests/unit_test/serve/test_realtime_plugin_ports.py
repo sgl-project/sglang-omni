@@ -1,23 +1,29 @@
 # SPDX-License-Identifier: Apache-2.0
 """Plugin ports over /v1/realtime: advertised only when a Session declares them, forwarded to the client as they are."""
 
+import asyncio
 import base64
 from dataclasses import replace
 
 import pytest
 
-from sglang_omni.proto.session import OutputChunk, SessionIdentity
+from sglang_omni.client.client import Client
+from sglang_omni.proto.session import OutputChunk, SessionIdentity, TimedChunk
 from sglang_omni.proto.streams import (
+    AUDIO,
     IMAGE,
+    PCM16,
     TURN_DONE,
     TURN_INTERRUPTED,
     TURN_STARTED,
     PluginPort,
 )
+from sglang_omni.serve.realtime.adapters import CoordinatorAdapter
 from sglang_omni.serve.realtime.output import (
     PluginChunk,
     ResponseFinished,
     ResponseStarted,
+    TextDelta,
     TextFinished,
 )
 from sglang_omni.serve.realtime.output_buffer import OutputBuffer
@@ -25,6 +31,15 @@ from sglang_omni.serve.realtime.session_bridge import capabilities_of
 from sglang_omni.serve.realtime.types import Capabilities, RuntimeLimits
 from tests.unit_test.fixtures.realtime_fakes import ScriptedAdapter
 from tests.unit_test.fixtures.session_client import PORTS
+from tests.unit_test.serve.test_realtime_coordinator_adapter import (
+    PROCESS_TIMEOUT_S,
+    SESSION_CONFIG,
+    RecordingSink,
+    SessionCoordinator,
+    build_request,
+    build_unit,
+    convert_output,
+)
 from tests.unit_test.serve.test_realtime_duplex_session import (
     UNIT_BYTES,
     append_audio,
@@ -215,3 +230,83 @@ def test_plugin_output_chunks_go_out_as_output_chunk_events() -> None:
         },
     ]
     assert published[0]["sglang"]["unit_id"] == "unit_0"
+
+
+def plugin_adapter(
+    coordinator: SessionCoordinator, ports: tuple[PluginPort, ...]
+) -> CoordinatorAdapter:
+    return CoordinatorAdapter(
+        Client(coordinator),
+        request_builder=build_request,
+        output_converter=convert_output,
+        atomic_consumption=True,
+        plugin_output_ports=ports,
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_native_duplex_adapter_sends_plugin_chunks_as_they_arrive_and_converts_only_the_reply():
+    coordinator = SessionCoordinator([])
+
+    def answer(chunk: TimedChunk) -> None:
+        coordinator.emit("motion", "smplx_motion", b"pose", input_seq=chunk.seq)
+        coordinator.emit("text", None, b"hi", input_seq=chunk.seq)
+
+    coordinator.answer = answer
+    sink = RecordingSink()
+    adapter = plugin_adapter(coordinator, (MOTION,))
+    await adapter.open("sess_1", SESSION_CONFIG, sink)
+    unit = build_unit(0)
+    await asyncio.wait_for(adapter.process(unit), PROCESS_TIMEOUT_S)
+    coordinator.emit("motion", "smplx_motion", b"late", input_seq=0)
+    coordinator.emit("motion", "smplx_motion", b"next", input_seq=1)
+    coordinator.emit("motion", "smplx_motion", b"", input_seq=1)
+    coordinator.outputs.put_nowait(
+        OutputChunk(
+            coordinator.identity, 0, 1, "motion", 0, 0, b"", "smplx_motion", eos=True
+        )
+    )
+    await asyncio.sleep(0.01)
+    await adapter.close()
+
+    def motion(payload: bytes) -> tuple[PluginChunk, None]:
+        return PluginChunk(None, "motion", "smplx_motion", 0, 0, payload), None
+
+    assert sink.published == [
+        motion(b"pose"),
+        (TextDelta("resp", "item", "hi"), unit),
+        motion(b"late"),
+        motion(b"next"),
+        motion(b""),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_plugin_port_of_the_input_s_own_format_leaves_the_unit_s_input_done_alone():
+    coordinator = SessionCoordinator([])
+    coordinator.auto_done = False
+
+    def answer(chunk: TimedChunk) -> None:
+        coordinator.emit("text", None, b"hi", input_seq=chunk.seq)
+        coordinator.outputs.put_nowait(
+            OutputChunk(
+                coordinator.identity,
+                0,
+                chunk.seq,
+                AUDIO,
+                0,
+                0,
+                None,
+                PCM16,
+                kind="input_done",
+            )
+        )
+
+    coordinator.answer = answer
+    sink = RecordingSink()
+    adapter = plugin_adapter(coordinator, (PluginPort(AUDIO, PCM16),))
+    await adapter.open("sess_1", SESSION_CONFIG, sink)
+    unit = build_unit(0)
+    await asyncio.wait_for(adapter.process(unit), PROCESS_TIMEOUT_S)
+    await adapter.close()
+    assert sink.published == [(TextDelta("resp", "item", "hi"), unit)]

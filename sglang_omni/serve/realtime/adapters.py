@@ -18,8 +18,9 @@ from sglang_omni.proto.session import (
     SessionLimits,
     TimedChunk,
 )
+from sglang_omni.proto.streams import PluginPort
 from sglang_omni.serve.realtime.constants import CLOSE_REASON_INTERNAL
-from sglang_omni.serve.realtime.output import OutputEvent, TurnFailure
+from sglang_omni.serve.realtime.output import OutputEvent, PluginChunk, TurnFailure
 from sglang_omni.serve.realtime.schema import SessionConfiguration
 from sglang_omni.serve.realtime.task_cleanup import cancel_local_tasks
 from sglang_omni.serve.realtime.types import (
@@ -70,6 +71,7 @@ class CoordinatorAdapter(InteractionAdapter):
         input_sample_rate_hz: int | None = None,
         atomic_consumption: bool = False,
         limits: SessionLimits | None = None,
+        plugin_output_ports: tuple[PluginPort, ...] = (),
     ) -> None:
         if not atomic_consumption:
             raise ValueError("a producer atomic-consumption contract is required")
@@ -78,6 +80,9 @@ class CoordinatorAdapter(InteractionAdapter):
         self.client = client
         self.request_builder = request_builder
         self.output_converter = output_converter
+        self.plugin_outputs = {
+            (port.modality, port.format) for port in plugin_output_ports
+        }
         self.input_sample_rate_hz = input_sample_rate_hz
         self.limits = limits or SessionLimits()
         self.cleanup_timeout_s = self.limits.operation_timeout_s
@@ -126,6 +131,15 @@ class CoordinatorAdapter(InteractionAdapter):
         try:
             async for output in self.client.session_outputs(self.session_identity):
                 if (
+                    output.kind == "data"
+                    and (output.modality, output.format) in self.plugin_outputs
+                ):
+                    # Note (Junnan Li): A node downstream of the input node publishes after the unit's input_done under a later seq, so its chunks bypass the reply. An empty eos chunk only ends its stream, which sglang.output_chunk cannot carry.
+                    if output.payload or not output.eos:
+                        await self.output_sink(PluginChunk.from_output(output, None))
+                    else:
+                        pass
+                elif (
                     self.active_unit is None
                     or output.input_seq != self.active_unit.index
                 ):
