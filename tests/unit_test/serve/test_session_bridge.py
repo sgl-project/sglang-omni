@@ -12,7 +12,7 @@ from sglang_omni.admission import QueueFullError
 from sglang_omni.models.qwen3_omni.session_node import SESSION_PORTS as QWEN3_OMNI_PORTS
 from sglang_omni.models.streaming_cascade.config import StreamingCascadePipelineConfig
 from sglang_omni.pipeline.types import SessionIdleTimeoutError, SessionOutputBudgetError
-from sglang_omni.proto.session import SessionLimits
+from sglang_omni.proto.session import SessionGraph, SessionLimits, SessionNode
 from sglang_omni.proto.streams import (
     AUDIO,
     COMMIT,
@@ -26,6 +26,7 @@ from sglang_omni.proto.streams import (
     PCM_F32,
     REPLY_HEARD,
     REPLY_PROGRESS,
+    RESUME_OUTPUT,
     SESSION_CONTROL,
     SPEECH_STARTED,
     SPEECH_STOPPED,
@@ -39,14 +40,17 @@ from sglang_omni.proto.streams import (
     TURN_INTERRUPTED,
     TURN_QUEUED,
     TURN_STARTED,
+    YIELD_OUTPUT,
     AudioPort,
     ImagePort,
+    PluginPort,
     SessionPorts,
 )
 from sglang_omni.serve.realtime.output import (
     AudioDelta,
     AudioFinished,
     InputTranscription,
+    PlaybackControl,
     ResponseFinished,
     ResponseHeard,
     ResponseProgress,
@@ -148,6 +152,118 @@ async def test_realtime_idle_limit_preserves_pipeline_session_timeout(
         assert session_limits.idle_timeout_s > runtime_idle_seconds
     finally:
         await runtime.close("client_closed")
+
+
+def test_deployment_capability_requires_authoritative_audio_only_presentation() -> None:
+    ports = SessionPorts(
+        input=(AudioPort(PCM16, RATE),),
+        output=AudioPort(PCM_F32, 24000),
+        unit_ms=200,
+    )
+    graph = SessionGraph(
+        nodes={
+            "dialog": SessionNode(stages=("dialog",), inputs=("input:session",)),
+            "speaker": SessionNode(stages=("speaker",), inputs=("dialog:pcm_f32le",)),
+        },
+        publish={"speaker": (PCM_F32,)},
+        reply_owner="dialog",
+    )
+
+    class DeploymentConfig:
+        realtime_session_update_timeout_s = 60
+        realtime_idle_timeout_s = 300
+
+        def __init__(self, configured_graph, configured_ports) -> None:
+            self.configured_graph = configured_graph
+            self.configured_ports = configured_ports
+
+        def session_graph(self):
+            return self.configured_graph
+
+        def session_ports(self):
+            return self.configured_ports
+
+        def session_limits(self):
+            return SessionLimits()
+
+    assert build_realtime_deployment(
+        FakeSessionClient(), DeploymentConfig(graph, ports)
+    ).capabilities.supports_priority_output_control
+
+    unsupported_graphs = (
+        replace(graph, reply_owner=None),
+        replace(graph, publish={"speaker": ("session",)}),
+        replace(graph, plugin_streams=frozenset({("speaker", "smplx_motion")})),
+    )
+    for unsupported_graph in unsupported_graphs:
+        deployment = build_realtime_deployment(
+            FakeSessionClient(), DeploymentConfig(unsupported_graph, ports)
+        )
+        assert not deployment.capabilities.supports_priority_output_control
+    else:
+        pass
+
+    plugin_ports = replace(ports, plugin_output=(PluginPort("motion", "smplx_motion"),))
+    deployment = build_realtime_deployment(
+        FakeSessionClient(), DeploymentConfig(graph, plugin_ports)
+    )
+    assert not deployment.capabilities.supports_priority_output_control
+
+
+@pytest.mark.asyncio
+async def test_opted_in_playback_control_sink_admits_synchronously_through_runtime() -> (
+    None
+):
+    client = FakeSessionClient()
+    bridge = SessionBridge(client, PORTS)
+    capabilities = replace(
+        capabilities_of(PORTS), supports_priority_output_control=True
+    )
+    runtime = SessionRuntime(
+        "control-test", capabilities, lambda: bridge, RuntimeLimits()
+    )
+    runtime.start()
+    try:
+        await runtime.update(
+            {
+                "output_modalities": ["audio"],
+                "sglang": {"priority_output_control": True},
+            },
+            "open",
+        )
+        assert bridge.output_control_registered
+        assert client.output_control_sink == bridge.on_output_control
+
+        client.notify_output_control(YIELD_OUTPUT, turn=99)
+        client.control(TURN_STARTED, turn=9)
+        client.emit(AUDIO, PCM_F32, np.array([0.25], dtype="<f4").tobytes(), turn=9)
+        await settle()
+        client.notify_output_control(RESUME_OUTPUT, turn=9)
+        assert not runtime.output_buffer.priority_envelopes
+
+        client.notify_output_control(YIELD_OUTPUT, turn=9)
+        assert [
+            envelope.event for envelope, _ in runtime.output_buffer.priority_envelopes
+        ] == [PlaybackControl("resp_0", "yield_output")]
+        assert runtime.output_buffer.held_response_id == "resp_0"
+        assert set(runtime.output_buffer.responses) == {"resp_0"}
+
+        client.notify_output_control(RESUME_OUTPUT, turn=9)
+        client.control(TURN_DONE, turn=9)
+        client.control(TURN_STARTED, turn=10)
+        client.emit(AUDIO, PCM_F32, np.array([-0.25], dtype="<f4").tobytes(), turn=10)
+        await settle()
+        client.notify_output_control(INTERRUPT, turn=9)
+        assert runtime.output_buffer.responses["resp_0"].is_terminal
+        assert not runtime.output_buffer.responses["resp_1"].is_presentation_interrupted
+        assert [
+            envelope.event.command
+            for envelope, _ in runtime.output_buffer.priority_envelopes
+        ] == ["yield_output", "resume_output"]
+    finally:
+        await runtime.close("client_closed")
+
+    assert client.output_control_sink is None
 
 
 @pytest.mark.asyncio

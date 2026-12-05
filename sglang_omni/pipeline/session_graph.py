@@ -81,11 +81,20 @@ class SessionGraphRunner(CoordinatorSessions):
             pass
         event = control_type(output)
         if event in (REPLY_RETIRED, TURN_EMPTY, TURN_INTERRUPTED):
+            released = self.release_hold(graph, output.turn)
+            if (
+                released
+                and event != TURN_INTERRUPTED
+                and output.turn not in graph.interrupted_output
+            ):
+                resume = replace(output_chunk(output), payload={"type": RESUME_OUTPUT})
+                self.notify_output_control(graph, resume)
+            else:
+                pass
             if graph.active_reply_turn == output.turn:
                 graph.active_reply_turn = None
             else:
                 pass
-            self.release_hold(graph, output.turn)
         elif event == INTERRUPT:
             self.apply_output_control(
                 graph.session_identity,
@@ -165,15 +174,17 @@ class SessionGraphRunner(CoordinatorSessions):
         else:
             return False
 
-    def release_hold(self, graph: SessionGraphRuntime, turn: int | None) -> None:
+    def release_hold(self, graph: SessionGraphRuntime, turn: int | None) -> bool:
         if turn is not None and graph.held_turn == turn:
             graph.held_turn = None
             now = asyncio.get_running_loop().time()
             for pacer in graph.pacers.values():
                 pacer.resume(turn, now)
+            released = True
         else:
-            pass
+            released = False
         graph.output_wake.set()
+        return released
 
     def notify_output_control(
         self, graph: SessionGraphRuntime, event: TimedChunk
