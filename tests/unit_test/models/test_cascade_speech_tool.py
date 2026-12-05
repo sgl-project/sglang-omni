@@ -13,7 +13,10 @@ import yaml
 from sglang_omni.models.streaming_cascade.base import (
     ChatMessage,
     control_chunk,
+    early_transcript_chunk,
+    messages_chunk,
     messages_of,
+    prefetch_chunk,
     text_chunk,
     transcript_chunk,
 )
@@ -30,6 +33,7 @@ from sglang_omni.proto.streams import (
     INTERRUPT,
     MESSAGES,
     PCM_F32,
+    PREFETCH,
     REPLY_DELIVERED,
     REPLY_PROGRESS,
     REPLY_TRUNCATED,
@@ -429,6 +433,36 @@ async def test_a_waiting_utterance_is_answered_when_the_speech_ends():
     assert prompt[-1].content == "next"
     assert answers(prompt)["call_1"] == COMPLETED
     assert turn_events(outputs) == [(TURN_STARTED, 2)]
+
+
+@pytest.mark.asyncio
+async def test_an_early_transcript_prefetches_the_prompt_its_final_transcript_gets_only_while_idle():
+    """The generator reuses a prefetched completion only for the very request of the final transcript, so a prompt built any other way saves nothing; an early transcript that joined the history would show the model the utterance twice, and one heard during a reply would start a completion for a prompt never sent."""
+    dialog = speech_dialog()
+    outputs = await drain(
+        dialog,
+        [
+            transcript_chunk("question", True),
+            early_transcript_chunk("more"),
+            speech_call(),
+            control_chunk(TURN_DONE, turn=1),
+        ],
+    )
+    assert PREFETCH not in [control_type(output) for output in outputs]
+
+    outputs = await drain(
+        dialog, [early_transcript_chunk("next"), transcript_chunk("next", True)]
+    )
+    prefetch, messages = [
+        output
+        for output in outputs
+        if control_type(output) == PREFETCH or output.format == MESSAGES
+    ]
+    assert prefetch.payload == {**messages.payload, "type": PREFETCH}
+    assert [m.content for m in dialog.messages if m.role == "user"] == [
+        "question",
+        "next",
+    ]
 
 
 @pytest.mark.asyncio
@@ -847,6 +881,59 @@ async def test_the_generator_joins_call_fragments_into_one_chunk_and_leaves_the_
         ToolCall(id="call_a", name="tts_start", arguments={"text": "Hi."})
     ]
     assert REPLY_TRUNCATED not in outputs[3].payload
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("final", ["question", "question and more"])
+async def test_the_generator_speaks_a_prefetched_completion_only_for_the_same_request(
+    final: str,
+):
+    """A prefetched completion of other words, spoken as the reply, would answer what the user did not say, and a matching one requested again would lose its head start."""
+    generator = tool_generator()
+    requests = []
+
+    async def complete(messages: list[ChatMessage], tool_choice: str | None):
+        requests.append(messages[-1].content)
+        yield ChatChoice(delta=ChatDelta(content=f"About {messages[-1].content}."))
+
+    def prompt(text: str) -> TimedChunk:
+        return messages_chunk(
+            [ChatMessage(role="user", content=text)], 1, None, "required"
+        )
+
+    generator.complete = complete
+    outputs = await drain(
+        generator, [prefetch_chunk(prompt("question")), prompt(final)]
+    )
+    assert [(output.format, output.turn) for output in outputs] == [
+        (TEXT_DELTA, 1),
+        (SESSION_CONTROL, 1),
+    ]
+    assert outputs[0].payload["text"] == f"About {final}."
+    assert requests.count(final) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_prefetched_completion_that_failed_is_requested_again():
+    """A failed prefetch taken as the reply failed the node, although the request it stood for may succeed when sent again."""
+    generator = tool_generator()
+    calls = []
+
+    async def complete(messages: list[ChatMessage], tool_choice: str | None):
+        calls.append(len(calls))
+        if len(calls) == 1:
+            raise httpx.ConnectError("refused")
+        else:
+            pass
+        yield ChatChoice(delta=ChatDelta(content="Hi."))
+
+    prompt = messages_chunk([ChatMessage(role="user", content="question")], 1)
+    generator.complete = complete
+    outputs = await drain(
+        generator, [prefetch_chunk(prompt), lambda: asyncio.sleep(0), prompt]
+    )
+    assert outputs[0].payload["text"] == "Hi."
+    assert len(calls) == 2
 
 
 @pytest.mark.asyncio

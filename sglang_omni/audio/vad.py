@@ -29,11 +29,15 @@ class VADConfig:
     silence_duration_ms: int = 500
     # Voices this many dB below the last utterance start no speech; None turns this off
     background_margin_db: float | None = None
+    # Silence after which the speech is reported paused, short of its stop; None reports no pause
+    pause_duration_ms: int | None = None
 
 
 class VADEvent:
     SPEECH_STARTED = "speech_started"
     SPEECH_STOPPED = "speech_stopped"
+    SPEECH_PAUSED = "speech_paused"
+    SPEECH_RESUMED = "speech_resumed"
 
 
 @dataclass
@@ -209,6 +213,7 @@ class StreamingVAD:
         self.leftover_pcm = bytearray()
         self.samples_consumed = 0
         self.is_speech = False
+        self.is_paused = False
         self.silence_run_samples = 0
         self.last_speech_offset = 0
         self.run_start_offset: int | None = None
@@ -245,6 +250,16 @@ class StreamingVAD:
             if speech:
                 self.silence_run_samples = 0
                 self.last_speech_offset = self.samples_consumed
+                if self.is_paused:
+                    self.is_paused = False
+                    emits.append(
+                        Emit(
+                            event_type=VADEvent.SPEECH_RESUMED,
+                            sample_offset=self.samples_consumed - VAD_FRAME_SAMPLES,
+                        )
+                    )
+                else:
+                    pass
                 if self.run_start_offset is None:
                     self.run_start_offset = self.samples_consumed - VAD_FRAME_SAMPLES
                 else:
@@ -280,14 +295,29 @@ class StreamingVAD:
                     silence_threshold = (
                         self.config.silence_duration_ms * VAD_SAMPLE_RATE // 1000
                     )
+                    pause_ms = self.config.pause_duration_ms
                     if self.silence_run_samples >= silence_threshold:
                         self.is_speech = False
+                        self.is_paused = False
                         self.reference_db = power_db(
                             self.utterance_power / self.utterance_frames
                         )
                         emits.append(
                             Emit(
                                 event_type=VADEvent.SPEECH_STOPPED,
+                                sample_offset=self.last_speech_offset,
+                            )
+                        )
+                    elif (
+                        pause_ms is not None
+                        and not self.is_paused
+                        and self.silence_run_samples
+                        >= pause_ms * VAD_SAMPLE_RATE // 1000
+                    ):
+                        self.is_paused = True
+                        emits.append(
+                            Emit(
+                                event_type=VADEvent.SPEECH_PAUSED,
                                 sample_offset=self.last_speech_offset,
                             )
                         )
@@ -309,6 +339,7 @@ class StreamingVAD:
         self.leftover_pcm.clear()
         self.samples_consumed = 0
         self.is_speech = False
+        self.is_paused = False
         self.silence_run_samples = 0
         self.last_speech_offset = 0
         self.run_start_offset = None

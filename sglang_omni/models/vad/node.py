@@ -38,6 +38,8 @@ class VADFactoryArgs(FactoryArgs):
     silence_duration_ms: int | None = Field(default=800, ge=0)
     # note (wenyao): On the Full-Duplex-Bench v1.5 dev split, 6 dB still heard every interruption, backchannel and side remark, and ignored 71 of 75 background voices.
     background_margin_db: float | None = Field(default=6.0, ge=0)
+    # Silence after which the stage reports a speech.paused inside the graph, so the recognizer may transcribe the utterance before its speech.stopped; None reports none.
+    pause_duration_ms: int | None = Field(default=None, ge=0)
     max_open_sessions: int | None = Field(default=None, ge=1)
     max_concurrency: int | None = Field(default=None, ge=1)
 

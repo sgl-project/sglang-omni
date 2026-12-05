@@ -115,7 +115,9 @@ def test_the_musetalk_profile_is_the_inkling_profile_with_a_speech_video_node_on
 ):
     musetalk = yaml.safe_load(musetalk_profile.read_text())
     inkling = yaml.safe_load(audio_profile.read_text())
-    assert musetalk.pop("stages").keys() == {SPEECH_VIDEO_STAGE}
+    stages = musetalk.pop("stages")
+    del stages[SPEECH_VIDEO_STAGE]
+    assert stages == inkling.pop("stages", {})
     assert musetalk["session_nodes"].pop("speech_video") == SPEECH_VIDEO_NODE
     assert musetalk["session_publish"].pop("speech_video") == [JPEG_FRAME]
     assert musetalk.pop("model_path") == str(musetalk_profile.parent.relative_to(ROOT))

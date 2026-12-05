@@ -71,6 +71,7 @@ from sglang_omni.models.streaming_cascade.speaker_transcription import (
     parse_speaker_segments,
 )
 from sglang_omni.models.vad.node import vad_stage
+from sglang_omni.models.vad.session import boundary_chunk
 from sglang_omni.proto import StagePayload
 from sglang_omni.proto.request import OmniRequest
 from sglang_omni.proto.session import GRAPH_INPUT, SessionIdentity, TimedChunk
@@ -78,8 +79,7 @@ from sglang_omni.proto.streams import (
     AUDIO,
     COMMIT,
     CONFIGURE,
-    IMAGE,
-    IMAGE_FRAME,
+    EARLY_TRANSCRIPT,
     INTERRUPT,
     MESSAGES,
     PCM16,
@@ -91,6 +91,8 @@ from sglang_omni.proto.streams import (
     SEGMENTATION_MODE,
     SESSION_CONTROL,
     SESSION_CONTROL_INTERNAL,
+    SPEECH_PAUSED,
+    SPEECH_RESUMED,
     SPEECH_STARTED,
     SPEECH_STOPPED,
     TEXT_DELTA,
@@ -3605,6 +3607,82 @@ def test_speaker_segments_keep_the_words_after_a_missing_end_or_a_bracketed_numb
 ):
     """A segment without its closing time marker, or with a bracketed number in its words, ended at that number, and the words after it were dropped."""
     assert parse_speaker_segments(markup, 3000) == segments
+
+
+@pytest.mark.asyncio
+async def test_openai_transcription_sends_the_text_at_a_pause_and_keeps_it_unless_the_speech_resumed():
+    """An utterance that ended at its pause was transcribed twice, and one whose speech resumed while its paused audio was being transcribed must not keep the text before the resumption."""
+    requests = []
+    entered = asyncio.Event()
+
+    async def answer(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        index = len(requests)
+        if index == 2:
+            entered.set()
+            await asyncio.Event().wait()
+        else:
+            pass
+        return httpx.Response(200, json={"text": f"text {index}"})
+
+    asr = build(
+        {"kind": "openai_transcription", **HTTP_SERVICE, "response_format": "json"}
+    )
+    asr.client = httpx.AsyncClient(transport=httpx.MockTransport(answer))
+
+    def audio(unit: int) -> TimedChunk:
+        return TimedChunk(AUDIO, unit * 100, 100, unit, QUIET, format=PCM16)
+
+    first = [
+        boundary_chunk(SPEECH_STARTED, 0),
+        audio(0),
+        boundary_chunk(SPEECH_PAUSED, 100),
+        audio(1),
+        boundary_chunk(SPEECH_STOPPED, 100),
+    ]
+    resumed = [
+        boundary_chunk(SPEECH_STARTED, 200),
+        audio(2),
+        boundary_chunk(SPEECH_PAUSED, 300),
+        entered.wait,
+        boundary_chunk(SPEECH_RESUMED, 300),
+        audio(3),
+        boundary_chunk(SPEECH_STOPPED, 400),
+    ]
+    outputs = await asyncio.wait_for(drain(asr, [*first, *resumed]), timeout=10)
+    assert [(output.format, output.payload) for output in outputs] == [
+        (SESSION_CONTROL_INTERNAL, {"type": EARLY_TRANSCRIPT, "text": "text 1"}),
+        (TRANSCRIPT_FORMAT, {"text": "text 1", "is_final": True}),
+        (TRANSCRIPT_FORMAT, {"text": "text 3", "is_final": True}),
+    ]
+    assert len(requests) == 3
+
+
+@pytest.mark.asyncio
+async def test_a_failed_transcription_at_a_pause_leaves_the_utterance_to_its_own():
+    """A service error on the paused audio failed the whole utterance, which the request at its end would have transcribed."""
+    statuses = iter([503, 200])
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(next(statuses), json={"text": "hello"})
+
+    asr = build(
+        {"kind": "openai_transcription", **HTTP_SERVICE, "response_format": "json"}
+    )
+    asr.client = httpx.AsyncClient(transport=httpx.MockTransport(answer))
+    audio = TimedChunk(AUDIO, 0, 100, 0, QUIET, format=PCM16)
+    outputs = await drain(
+        asr,
+        [
+            boundary_chunk(SPEECH_STARTED, 0),
+            audio,
+            boundary_chunk(SPEECH_PAUSED, 100),
+            boundary_chunk(SPEECH_STOPPED, 100),
+        ],
+    )
+    assert [(output.format, output.payload) for output in outputs] == [
+        (TRANSCRIPT_FORMAT, {"text": "hello", "is_final": True})
+    ]
 
 
 @pytest.mark.asyncio

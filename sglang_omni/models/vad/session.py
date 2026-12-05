@@ -19,7 +19,10 @@ from sglang_omni.proto.streams import (
     PCM16,
     SEMANTIC_VAD,
     SESSION_CONTROL,
+    SESSION_CONTROL_INTERNAL,
     SESSION_INPUT_SAMPLE_RATE_HZ,
+    SPEECH_PAUSED,
+    SPEECH_RESUMED,
     SPEECH_STARTED,
     SPEECH_STOPPED,
     control_type,
@@ -32,24 +35,31 @@ from sglang_omni.scheduling.session import (
     SessionScheduler,
 )
 
+SPEECH_EVENTS = {
+    VADEvent.SPEECH_STARTED: SPEECH_STARTED,
+    VADEvent.SPEECH_STOPPED: SPEECH_STOPPED,
+    VADEvent.SPEECH_PAUSED: SPEECH_PAUSED,
+    VADEvent.SPEECH_RESUMED: SPEECH_RESUMED,
+}
+
 
 class SpeechDetector(Protocol):
-    """Frame-level detection over 16 kHz PCM; sample offsets reset with the detector."""
+    """Frame-level detection over 16 kHz PCM as (speech event, sample offset); sample offsets reset with the detector."""
 
     config: VADConfig
     is_speech: bool
     last_speech_offset: int
     samples_consumed: int
 
-    def boundaries(self, pcm: bytes) -> list[tuple[bool, int]]: ...
+    def boundaries(self, pcm: bytes) -> list[tuple[str, int]]: ...
 
     def reset(self) -> None: ...
 
 
 class SileroSpeechDetector(StreamingVAD):
-    def boundaries(self, pcm: bytes) -> list[tuple[bool, int]]:
+    def boundaries(self, pcm: bytes) -> list[tuple[str, int]]:
         return [
-            (emit.event_type == VADEvent.SPEECH_STARTED, emit.sample_offset)
+            (SPEECH_EVENTS[emit.event_type], emit.sample_offset)
             for emit in self.process(pcm)
         ]
 
@@ -81,14 +91,19 @@ def turn_detection_config(
         )
 
 
-def boundary_chunk(started: bool, t_ms: float) -> TimedChunk:
+def boundary_chunk(event: str, t_ms: float) -> TimedChunk:
+    """A speech event at t_ms; a pause and its resumption stay inside the graph."""
     return TimedChunk(
         CONTROL,
         t_ms,
         0,
         0,
-        {"type": SPEECH_STARTED if started else SPEECH_STOPPED, "t_ms": t_ms},
-        format=SESSION_CONTROL,
+        {"type": event, "t_ms": t_ms},
+        format=(
+            SESSION_CONTROL_INTERNAL
+            if event in (SPEECH_PAUSED, SPEECH_RESUMED)
+            else SESSION_CONTROL
+        ),
     )
 
 
@@ -115,7 +130,7 @@ class DetectorSession:
         *,
         expected_start_sample: int | None = None,
         require_duration_match: bool = False,
-    ) -> list[tuple[bool, float]]:
+    ) -> list[tuple[str, float]]:
         self.validate_audio_chunk(
             chunk,
             expected_start_sample=expected_start_sample,
@@ -179,13 +194,13 @@ class DetectorSession:
             pass
         return sample_count
 
-    def process_pcm(self, pcm: bytes) -> list[tuple[bool, float]]:
+    def process_pcm(self, pcm: bytes) -> list[tuple[str, float]]:
         if not pcm or not self.is_enabled:
             return []
         else:
             return [
-                (started, self.boundary_ms(sample_offset))
-                for started, sample_offset in self.detector.boundaries(pcm)
+                (event, self.boundary_ms(sample_offset))
+                for event, sample_offset in self.detector.boundaries(pcm)
             ]
 
     def reset(self) -> None:
@@ -218,8 +233,8 @@ class VADHooks(SessionHooks):
         session = self.sessions[context.session_identity]
         chunk_control_type = control_type(chunk)
         if chunk.modality == AUDIO:
-            for started, boundary_time_ms in session.process_audio(chunk):
-                context.emit(boundary_chunk(started, boundary_time_ms))
+            for event, boundary_time_ms in session.process_audio(chunk):
+                context.emit(boundary_chunk(event, boundary_time_ms))
         elif chunk_control_type == COMMIT:
             session.reset()
         elif chunk_control_type == CONFIGURE:
@@ -244,7 +259,8 @@ class VADHooks(SessionHooks):
         if chunk.eos and session.detector.is_speech:
             context.emit(
                 boundary_chunk(
-                    False, session.boundary_ms(session.detector.last_speech_offset)
+                    SPEECH_STOPPED,
+                    session.boundary_ms(session.detector.last_speech_offset),
                 )
             )
         else:
@@ -259,6 +275,7 @@ def create_scheduler(
     prefix_padding_ms: int = VADConfig.prefix_padding_ms,
     silence_duration_ms: int = VADConfig.silence_duration_ms,
     background_margin_db: float | None = VADConfig.background_margin_db,
+    pause_duration_ms: int | None = VADConfig.pause_duration_ms,
     max_open_sessions: int = NODE_STAGE_MAX_OPEN_SESSIONS,
     max_concurrency: int = DEFAULT_MAX_CONCURRENCY,
 ) -> SessionScheduler:
@@ -267,6 +284,7 @@ def create_scheduler(
         prefix_padding_ms=prefix_padding_ms,
         silence_duration_ms=silence_duration_ms,
         background_margin_db=background_margin_db,
+        pause_duration_ms=pause_duration_ms,
     )
     return SessionScheduler(
         VADHooks(config, SileroSpeechDetector),
