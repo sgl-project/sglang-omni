@@ -99,6 +99,8 @@ def score_session(
             return max(packet_ready_s, input_end_s)
 
     unit_lags_s: list[float] = []
+    first_unit_span_s: tuple[float, float] | None = None
+    later_unit_spans_s: list[tuple[float, float]] = []
     reply_created_s: dict[str, float] = {}
     reply_opening_unit: dict[str, MediaTime] = {}
     reply_first_audio_unit: dict[str, MediaTime] = {}
@@ -108,7 +110,12 @@ def score_session(
         if event.type == "sglang.unit.done" and is_native:
             media_time = unit_media_time(event)
             if media_time.duration_ms > 0:
-                unit_lags_s.append(record.time_s - ready_s(media_time))
+                unit_ready_s = ready_s(media_time)
+                unit_lags_s.append(record.time_s - unit_ready_s)
+                if media_time.t_start_ms == 0:
+                    first_unit_span_s = (unit_ready_s, record.time_s)
+                else:
+                    later_unit_spans_s.append((unit_ready_s, record.time_s))
             else:
                 pass
         elif event.type == "response.created":
@@ -199,8 +206,45 @@ def score_session(
             else None
         ),
         "unit_lag_s": unit_lags_s,
+        "first_unit_span_s": first_unit_span_s,
+        "later_unit_spans_s": later_unit_spans_s,
         "replies": replies,
     }
+
+
+def split_unit_lags_by_join(
+    sessions: list[dict[str, JsonValue]],
+) -> tuple[list[float], list[float]]:
+    """Unit lags served while another session's first unit was, and the other unit lags.
+
+    A session's first unit carries the work of joining, such as its prompt prefill, and is in neither list.
+    """
+    spans_s = np.array(
+        [span_s for session in sessions for span_s in session["later_unit_spans_s"]],
+        dtype=float,
+    ).reshape(-1, 2)
+    owners = np.array(
+        [
+            index
+            for index, session in enumerate(sessions)
+            for _ in session["later_unit_spans_s"]
+        ],
+        dtype=int,
+    )
+    is_during_join = np.zeros(len(spans_s), dtype=bool)
+    for index, session in enumerate(sessions):
+        join_span_s = session["first_unit_span_s"]
+        if join_span_s is None:
+            continue
+        else:
+            join_ready_s, join_done_s = join_span_s
+        is_during_join |= (
+            (owners != index)
+            & (spans_s[:, 0] < join_done_s)
+            & (join_ready_s < spans_s[:, 1])
+        )
+    lags_s = spans_s[:, 1] - spans_s[:, 0]
+    return lags_s[is_during_join].tolist(), lags_s[~is_during_join].tolist()
 
 
 def summarize_level(run_dir: Path, playback_reserve_s: float) -> dict[str, JsonValue]:
@@ -313,8 +357,13 @@ def summarize_level(run_dir: Path, playback_reserve_s: float) -> dict[str, JsonV
             f"unit miss rate at most {MAX_UNIT_MISS_RATE:.0%}",
             unit_miss_rate is not None and unit_miss_rate > MAX_UNIT_MISS_RATE,
         )
+        join_lags_s, steady_lags_s = split_unit_lags_by_join(sessions)
+        units_during_join = len(join_lags_s)
+        units_missed_during_join = sum(lag_s > unit_ms / 1000 for lag_s in join_lags_s)
     else:
         units_expected = units_missed = unit_miss_rate = None
+        join_lags_s = steady_lags_s = []
+        units_during_join = units_missed_during_join = None
         pacing_target = (
             f"reply real-time factor p90 below {MAX_REPLY_REAL_TIME_FACTOR:g}",
             real_time_factor["p90"] is None
@@ -351,6 +400,17 @@ def summarize_level(run_dir: Path, playback_reserve_s: float) -> dict[str, JsonV
         "unit_lag_s": quantiles(
             [lag_s for session in sessions for lag_s in session["unit_lag_s"]]
         ),
+        "first_unit_lag_s": quantiles(
+            [
+                session["first_unit_span_s"][1] - session["first_unit_span_s"][0]
+                for session in sessions
+                if session["first_unit_span_s"] is not None
+            ]
+        ),
+        "units_during_join": units_during_join,
+        "units_missed_during_join": units_missed_during_join,
+        "unit_lag_during_join_s": quantiles(join_lags_s),
+        "unit_lag_outside_join_s": quantiles(steady_lags_s),
         "replies": len(replies),
         "replies_with_audio_after_text": (
             sum(reply["units_before_first_audio"] > 0 for reply in replies)

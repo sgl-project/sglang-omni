@@ -43,8 +43,9 @@ def record_session(
     rejected_updates: int = 0,
     http_denied: bool = False,
     is_admission_rejected: bool = False,
+    start_s: float = START_S,
 ) -> Path:
-    """Write a paced 80 ms session whose unit k completes at unit_done_s[k].
+    """Write a paced 80 ms session from start_s whose unit k completes at unit_done_s[k].
 
     A legacy reply carries no unit metadata and uses the legacy audio event name.
     """
@@ -63,8 +64,8 @@ def record_session(
                     {
                         "event_id": f"input{seq}",
                         "seq": seq,
-                        "start_s": START_S + seq * 0.08,
-                        "completed_s": START_S + seq * 0.08,
+                        "start_s": start_s + seq * 0.08,
+                        "completed_s": start_s + seq * 0.08,
                     }
                     for seq in range(0 if is_admission_rejected else packets)
                 ]
@@ -96,7 +97,7 @@ def record_session(
         }
 
     attempt_interval_s = ADMISSION_BACKOFF_S + REJECTION_RESPONSE_SECONDS
-    first_update_s = START_S - rejected_updates * attempt_interval_s
+    first_update_s = start_s - rejected_updates * attempt_interval_s
     if http_denied:
         add(
             first_update_s - ADMISSION_BACKOFF_S - 2 * REJECTION_RESPONSE_SECONDS,
@@ -140,7 +141,7 @@ def record_session(
             reason="client_closed",
         )
     else:
-        add(START_S + input_s, "send", "sglang.input_audio.end")
+        add(start_s + input_s, "send", "sglang.input_audio.end")
     for unit, done_s in enumerate(unit_done_s):
         add(
             done_s,
@@ -185,8 +186,9 @@ def record_run(
     reply_audio_s: list[float] | None = None,
     rejected_updates: int = 0,
     rejected_session_index: int | None = None,
+    start_s: list[float] | None = None,
 ) -> Path:
-    """Write a complete recording whose sessions are (status, unit_done_s) pairs."""
+    """Write a complete recording whose sessions are (status, unit_done_s) pairs, each from its start_s."""
     samples = []
     for index, (status, unit_done_s) in enumerate(sessions):
         is_admission_rejected = index == rejected_session_index
@@ -199,6 +201,7 @@ def record_run(
             rejected_updates=rejected_updates,
             http_denied=index < admission_denials,
             is_admission_rejected=is_admission_rejected,
+            start_s=START_S if start_s is None else start_s[index],
         )
         variant_state = {"directory": directory, "status": status}
         if is_admission_rejected:
@@ -491,6 +494,104 @@ def test_failed_session_uses_trace_when_admission_counts_are_unavailable(
     level = summarize_level(run_dir, PLAYBACK_RESERVE_S)
     assert level["sessions_failed"] == 1
     assert level["session_admission_rejection_events"] == 1
+
+
+def test_level_splits_unit_lag_by_another_sessions_join(tmp_path: Path) -> None:
+    # The second session's first unit is served from 101.96 to 102.4. The first
+    # session's unit 1 (101.92 to 103.0) overlaps it and its unit 2 (102.5 to 103.1)
+    # does not; neither session's own first unit is in either group.
+    level = summarize_level(
+        record_run(
+            tmp_path / "run",
+            2,
+            [("pass", [101.16, 103.0, 103.1]), ("pass", [102.4, 103.12, 103.7])],
+            start_s=[START_S, START_S + 1.0],
+        ),
+        PLAYBACK_RESERVE_S,
+    )
+
+    assert level["units_during_join"] == 1
+    assert level["units_missed_during_join"] == 1
+    assert level["unit_lag_during_join_s"]["max"] == pytest.approx(1.08)
+    assert level["unit_lag_outside_join_s"]["count"] == 3
+    assert level["unit_lag_outside_join_s"]["max"] == pytest.approx(0.6)
+    assert level["first_unit_lag_s"]["count"] == 2
+    assert level["first_unit_lag_s"]["max"] == pytest.approx(0.44)
+    assert level["unit_lag_s"]["count"] == 6
+
+
+def test_a_session_alone_has_no_units_during_a_join(tmp_path: Path) -> None:
+    level = summarize_level(
+        record_run(tmp_path / "run", 1, [("pass", [101.16, 103.0, 103.1])]),
+        PLAYBACK_RESERVE_S,
+    )
+
+    assert level["units_during_join"] == 0
+    assert level["units_missed_during_join"] == 0
+    assert level["unit_lag_during_join_s"]["p50"] is None
+    assert level["unit_lag_outside_join_s"]["count"] == 2
+    assert level["first_unit_lag_s"]["p50"] == pytest.approx(0.2)
+
+
+def test_sessions_that_join_together_count_each_others_later_units(
+    tmp_path: Path,
+) -> None:
+    # Both first units are served from 100.96 to 102.0, past each session's unit 1
+    # becoming ready at 101.92.
+    level = summarize_level(
+        record_run(
+            tmp_path / "run",
+            2,
+            [("pass", [102.0, 102.12, 102.7]), ("pass", [102.0, 102.12, 102.7])],
+        ),
+        PLAYBACK_RESERVE_S,
+    )
+
+    assert level["units_during_join"] == 2
+    assert level["unit_lag_during_join_s"]["max"] == pytest.approx(0.2)
+    assert level["unit_lag_outside_join_s"]["count"] == 2
+
+
+def test_table_shows_join_lag_for_native_levels_only(tmp_path: Path) -> None:
+    native = serving_report(
+        [
+            record_run(
+                tmp_path / "native",
+                2,
+                [("pass", [101.16, 103.0, 103.1]), ("pass", [102.4, 103.12, 103.7])],
+                start_s=[START_S, START_S + 1.0],
+            )
+        ],
+        PLAYBACK_RESERVE_S,
+    )
+    turn_based = serving_report(
+        [
+            record_run(
+                tmp_path / "turn-based",
+                1,
+                [("pass", [])],
+                profile=TURN_BASED_PROFILE,
+                reply_audio_s=[103.0, 104.2],
+            )
+        ],
+        PLAYBACK_RESERVE_S,
+    )
+
+    native_table = benchmark_duplex_serving.format_table(native)
+    turn_based_table = benchmark_duplex_serving.format_table(turn_based)
+
+    header, _, native_row = native_table.splitlines()[:3]
+    cells = [cell.strip() for cell in native_row.split("|")]
+    columns = [cell.strip() for cell in header.split("|")]
+    assert cells[columns.index("join lag p50 / p90 / p99 (ms)")] == "1080 / 1080 / 1080"
+    assert cells[columns.index("join miss")] == "1/1"
+    turn_based_cells = [
+        cell.strip() for cell in turn_based_table.splitlines()[2].split("|")
+    ]
+    assert (
+        turn_based_cells[columns.index("join lag p50 / p90 / p99 (ms)")] == "- / - / -"
+    )
+    assert turn_based_cells[columns.index("join miss")] == "-"
 
 
 def test_capacity_is_the_level_below_the_first_unmet_target(tmp_path: Path) -> None:
