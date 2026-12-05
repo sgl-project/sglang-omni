@@ -563,9 +563,12 @@ class WhisperASREngineBuilder(AsrEngineBuilder[WhisperASRRequestData]):
             "dtype": dtype,
             "cuda_graph_backend_prefill": CudaGraphBackend.BREAKABLE,
         }
-        attention_backend = current_platform.get_encoder_decoder_attention_backend()
-        if attention_backend is not None:
-            defaults["attention_backend"] = attention_backend
+        if not (current_platform.is_rocm() and self.uses_cpu()):
+            attention_backend = current_platform.get_encoder_decoder_attention_backend()
+            if attention_backend is not None:
+                defaults["attention_backend"] = attention_backend
+            else:
+                pass
         else:
             pass
         return defaults
