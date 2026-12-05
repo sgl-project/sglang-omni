@@ -440,7 +440,17 @@ func boxConversation(context *ui.Context, state rewriteBoxViewState, actions rew
 		local.turnsKey, local.turnScroll.Y = key, math.MaxFloat32 // the newest turn is in view
 	}
 	overlayLocal := actions.cardLocal()
-	ui.Scroll(context.Key("box-turns")).Grow(1).MinHeight(0).MinWidth(0).TrackScroll(&local.turnScroll).Children(func() {
+	// MyGo draws a scroll bar only under the pointer, so a long answer here
+	// (a translation followed up in this card, wall 176) looked cut off:
+	// the turns show a thumb where MyGo's goes, as the answer card's body
+	// does (#4930). It is painted after layout, which set MaxY this frame.
+	thumbColor := context.Theme().Scrollbar
+	ui.Scroll(context.Key("box-turns")).Grow(1).MinHeight(0).MinWidth(0).TrackScroll(&local.turnScroll).DrawOver(func(p *ui.Painter, r ui.Rect) {
+		if top, height, ok := cardScrollThumb(r.H, local.turnScroll.Y, local.turnScroll.MaxY); ok {
+			const width = 6 // MyGo's default scroll bar width
+			p.Fill(ui.Rect{X: r.X + r.W - 3 - width, Y: r.Y + top, W: width, H: height}, thumbColor, width/2)
+		}
+	}).Children(func() {
 		ui.Column(context).Padding(0, layout.CardInset, 0, 0).Children(func() {
 			for index := range count {
 				cardBlockView(context.Key(index), state.CardSessionID, card, sessionCardBlockAt(card, index), index, state.CardWidth, actions.card, overlayLocal, actions.cardMeasured)
