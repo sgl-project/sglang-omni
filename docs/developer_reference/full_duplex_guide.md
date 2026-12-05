@@ -219,7 +219,9 @@ The cascade composes independent speech recognition, language model and speech s
 | --- | --- | --- | --- | --- | --- |
 | `qwen3-asr-qwen3-tts-base-clone` | Qwen3-ASR-1.7B on 8002 | Qwen3-4B-Instruct-2507 on 8000 | Qwen3-TTS-12Hz-1.7B-Base on 8005, cloning `reference_zh.wav` in the profile directory, with Smart Turn v3.2 turn detection | 1 | Alignment worker on 8010 |
 | `qwen3-asr-inkling-2-mini-vivian-tts-tool` (benchmark and CI) | Qwen3-ASR-1.7B on 8002 | Inkling-2-Mini with DSpark on 8003, from {ref}`a venv of its own <inkling-2-mini-the-default-chat-model>`, its reasoning kept out of the speech, speaking through `tts_start` ([speaking through a tool](#speaking-through-a-tool)) | Qwen3-TTS-12Hz-1.7B-Base on 8005, cloning `voices/vivian.wav` with its transcript | 2: the language model on GPU 0, both speech models on GPU 1 | Alignment worker on 8010 |
+| `qwen3-asr-inkling-2-mini-vivian-tts-tool-one-gpu` (voice demo) | As above | As above | As above | 1: every model on GPU 0, {ref}`the speech models started before the language model <inkling-2-mini-on-one-gpu>` | Alignment worker on 8010 |
 | `qwen3-asr-inkling-2-mini-vivian-tts-tool-musetalk` | As above | As above | As above, with a `speech_video` node running the [`speech_video` stage](#stage-speech_video), MuseTalk 1.5 in process, and publishing `jpeg_frame` | 2, as above, the `speech_video` stage on GPU 1 | Alignment worker on 8010 |
+| `qwen3-asr-inkling-2-mini-vivian-tts-tool-musetalk-one-gpu` (avatar demo) | As above | As above | As above | 1: every model and the `speech_video` stage on GPU 0, the speech models started before the language model | Alignment worker on 8010 |
 | `qwen3-asr-qwen3.8-27b-vivian-tts-tool` (rollback) | Qwen3-ASR-1.7B on 8002 | Qwen3.8-27B on 8003, thinking off, speaking through `tts_start` ([speaking through a tool](#speaking-through-a-tool)) | Qwen3-TTS-12Hz-1.7B-Base on 8005, cloning `voices/vivian.wav` with its transcript | 2: the language model on GPU 0, both speech models on GPU 1; one H200 with {ref}`other memory fractions <a-live-demo-of-the-reference-profile>` | Alignment worker on 8010 |
 | `qwen3-asr-qwen3.8-27b-vivian-screen` | As above | Qwen3.8-27B on 8003, thinking off, writing what the user should read between `<screen>` and `</screen>` | As above | 2, as above | Alignment worker on 8010 |
 | `qwen3-asr-qwen3.8-27b-vivian-styles` | Qwen3-ASR-1.7B on 8002 | Qwen3.8-27B on 8003, thinking off, starting every reply with a style tag such as `[calm]`, held to the styles by a `regex` | Qwen3-TTS-12Hz-1.7B-Base on 8005, cloning `voices/vivian.wav`, or the Vivian recording of the reply's style, with its transcript ([speaking styles](#speaking-styles)) | 2, as above | Alignment worker on 8010 |
@@ -326,6 +328,26 @@ The FDB runbook's `setup` builds the same venv into `$FDB_WORK/inkling-venv` for
 ```bash
 sgl-omni serve --config examples/streaming_cascade/profiles/qwen3-asr-inkling-2-mini-vivian-tts-tool/launch.yaml --enable-realtime --port 8765
 ```
+
+(inkling-2-mini-on-one-gpu)=
+
+`qwen3-asr-inkling-2-mini-vivian-tts-tool-one-gpu` is the same cascade on one H100 80 GB, for a demo that one or a few people use at a time. Each `--mem-fraction-static` is a share of the memory still free when its service starts, so the profile starts the speech models first, after the forced-alignment worker, and they get the memory they have on the second GPU of the two-GPU profile; the chat model starts last and takes 0.70 of what is left. Start the worker with `--device cuda:0` and wait for its `/health` before starting the cascade with this profile:
+
+| Service, in start order | Two GPUs, as shipped | One H100 |
+| --- | --- | --- |
+| Forced-alignment worker | GPU 1 | GPU 0 |
+| `asr`, Qwen3-ASR-1.7B | GPU 1, `--mem-fraction-static 0.08`, KV cache of 9,743 tokens | GPU 0, 0.08, 9,708 tokens |
+| `tts`, Qwen3-TTS-12Hz-1.7B-Base | GPU 1, 0.12, 27,542 tokens | GPU 0, 0.12, 27,508 tokens |
+| `chat`, Inkling-2-Mini | GPU 0, started first, 0.85, 968,724 tokens | GPU 0, 0.70, 288,101 tokens |
+
+On one H100 80 GB the GPU held at most 67,193 MiB, sampled once a second over the start and the runs below, against 66,844 and 26,409 MiB on the two GPUs; with warm compile caches the cascade was ready about 186 s after the worker on either. The time from the end of the user's speech to the first audio, measured with `benchmarks/realtime_turn_latency.py` over two fresh starts of each profile in ABBA order, each session asking 10 recorded questions, 5 English, 4 Chinese and 1 mixed, with the profile's own system prompt; every turn ended `completed`:
+
+| Sessions at once | Turns | Two GPUs, median / p90 | One H100, median / p90 |
+| --- | --- | --- | --- |
+| 1 | 80 | 1,105 / 1,290 ms | 1,151 / 1,327 ms |
+| 16 | 320 | 1,184 / 1,559 ms | 1,421 / 2,104 ms |
+
+With one session the shared GPU adds about 46 ms to the median, and the two starts of each profile differed by up to 33 ms. With 16 the speech and chat models contend for it, and the slowest tenth of turns waited about 0.55 s longer, so the benchmark and the CI keep the two-GPU profile.
 
 The `tts_start` call streams. With `--reasoning-parser inkling`, SGLang reads Inkling's output token by token in `InklingOutputParser`, which sends a tool call only at the call's closing `end_message` token, so the first sentence would wait for the whole reply. `chat_service` replaces that parser with one that sends the call's name as soon as the model has written it, then each piece of the arguments while the model writes them, holding back only the brace that may close the call. The first sentence is therefore spoken while the model writes the rest of the reply, as with Qwen3.8-27B. On one H100 with DSpark, over 12 questions asked twice per server start and five server starts, the first piece of the text arrived a median 153 ms before the end of the call, where SGLang's parser sends it, and at most 0.77 s before. Through `/v1/realtime` on one H100 that served all three models, over 8 recorded questions asked twice each with a fresh session per turn, the median time from the end of the user's speech to the first audio was 1.85 s against 1.93 s with SGLang's parser, with 9 of 15 paired turns faster. The gain was small because most replies are one sentence, which ends where the call does, and because most of the 210 to 260 tokens Inkling then wrote per reply were reasoning before the call, which the opening below removes.
 
@@ -1774,10 +1796,10 @@ which runs MuseTalk's preparation in-process: the S3FD face detector, the DWPose
 | `tail_ms` | number ≥ 0 | `0` | Chunks keep rendering this long past a reply, so the mouth settles before the picture holds. |
 | `max_open_sessions` | integer ≥ 1 | `1` | Sessions the stage holds; its one renderer draws one chunk at a time. |
 
-`qwen3-asr-inkling-2-mini-vivian-tts-tool-musetalk` is the bundled profile; it serves one Session at a time:
+`qwen3-asr-inkling-2-mini-vivian-tts-tool-musetalk-one-gpu` runs the avatar cascade on one H100 80 GB, and `qwen3-asr-inkling-2-mini-vivian-tts-tool-musetalk` runs it on two GPUs with the language model on a GPU of its own. Each serves one Session at a time:
 
 ```bash
-sgl-omni serve --config examples/streaming_cascade/profiles/qwen3-asr-inkling-2-mini-vivian-tts-tool-musetalk/launch.yaml \
+sgl-omni serve --config examples/streaming_cascade/profiles/qwen3-asr-inkling-2-mini-vivian-tts-tool-musetalk-one-gpu/launch.yaml \
   --speech_video.factory.avatar_dir /path/to/prepared/avatar --enable-realtime
 ```
 

@@ -71,14 +71,14 @@ func TestRewriteBoxSurfaceMatchesAnswer(t *testing.T) {
 	a.ov.mode, a.ov.h = ovAnswer, boxWinH
 	answer := a.currentSessionOverlayLayout()
 	box := a.boxViewState()
-	if box.Radius != answer.Radius || box.Alpha != answer.Alpha || box.Palette != answer.Palette {
+	if box.Radius != answer.Radius || box.Alpha != answer.Alpha || box.Palette != answer.Palette || box.DarkFace != answer.DarkFace {
 		t.Fatalf("box surface (%v, %v, %q), answer surface (%v, %v, %q)", box.Radius, box.Alpha, box.Palette, answer.Radius, answer.Alpha, answer.Palette)
 	}
 	tt := hudTester(a.boxView, boxWinW, boxWinH)
 	tt.SetDark(false)
 	frames(tt)
 	got := tt.Image().RGBAAt(boxWinW/2, layout.Pad+2)
-	want := tok(overlayTheme(answer.Palette)).OverlayFace.Alpha(answer.Alpha)
+	want := tok(overlayTheme(answer.Palette, answer.DarkFace)).OverlayFace.Alpha(answer.Alpha)
 	want.R = uint8(float32(want.R)*float32(want.A)/255 + 0.5)
 	want.G = uint8(float32(want.G)*float32(want.A)/255 + 0.5)
 	want.B = uint8(float32(want.B)*float32(want.A)/255 + 0.5)
@@ -117,7 +117,7 @@ func TestRewriteBoxSyncsAnswerVibrancy(t *testing.T) {
 	a.box = rewriteBox{open: true, shown: true, winShown: true} // already placed: no screen to ask in a test
 	a.boxSync()
 	want := mygo.VibrancyStyle{Top: layout.Pad, Right: layout.Pad, Bottom: layout.Pad, Left: layout.Pad,
-		Radius: float64(faceRadius(a.prefs.Overlay, ovAnswer, boxWinH)), Dark: true}
+		Radius: float64(faceRadius(a.prefs.Overlay, ovAnswer, boxWinH)), Light: true}
 	if native.style != want {
 		t.Fatalf("box vibrancy %+v, answer vibrancy %+v", native.style, want)
 	}

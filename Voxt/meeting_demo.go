@@ -317,7 +317,7 @@ func (host *meetingDemoHost) featureViewState(fixture *featureViewState) feature
 
 func (host *meetingDemoHost) faceStyle(model meetingOverlayModel) meetingOverlayFaceStyle {
 	mode, height := meetingOverlayFace(model)
-	return meetingOverlayFaceStyle{radius: faceRadius(host.overlayLook, mode, height), alpha: layout.FaceAlpha(host.overlayLook)}
+	return meetingOverlayFaceStyle{radius: faceRadius(host.overlayLook, mode, height), alpha: layout.FaceAlpha(host.overlayLook), dark: host.overlayLook.Dark}
 }
 
 func (host *meetingDemoHost) record(format string, arguments ...any) {
@@ -570,7 +570,7 @@ func (host *meetingDemoHost) askRequired() { host.record("askRequired") }
 func (host *meetingDemoHost) askPermission(which string, then func()) {
 	host.record("askPermission %s", which)
 }
-func (host *meetingDemoHost) recheckPermissions() { host.record("recheckPermissions") }
+func (host *meetingDemoHost) checkPermissionsAgain() { host.record("checkPermissionsAgain") }
 func (host *meetingDemoHost) onboardingOpenPrivacy(url string) {
 	host.record("onboardingOpenPrivacy %s", url)
 }

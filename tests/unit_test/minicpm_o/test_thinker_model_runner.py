@@ -2084,3 +2084,18 @@ def test_mixed_decode_tail_prefill_rows_follow_the_batch_span() -> None:
     assert torch.equal(rows[:3], runner.embed_tokens(torch.tensor([5, 6, 9])))
     assert torch.equal(rows[3], span_rows[2])
     assert (tail_request.prefix_len, tail_request.extend_end) == (100, 104)
+
+
+def test_a_speculative_target_forward_leaves_minicpm_o_hidden_states_to_its_draft() -> (
+    None
+):
+    """MiniCPM-o skips the Qwen thinker initializer, yet the target worker calls this hook on every speculative prefill and verify."""
+    runner = speculative_runner(torch.zeros(4, 2), None)
+    hidden_states = torch.arange(8, dtype=torch.float32).reshape(4, 2)
+    result = SimpleNamespace(logits_output=SimpleNamespace(hidden_states=hidden_states))
+    schedule_batch = SimpleNamespace(reqs=[], prefix_lens=[], extend_lens=[])
+
+    for batch in (schedule_batch, None):
+        runner.post_speculative_target_forward(result, SimpleNamespace(), batch, [])
+
+    assert result.logits_output.hidden_states is hidden_states
