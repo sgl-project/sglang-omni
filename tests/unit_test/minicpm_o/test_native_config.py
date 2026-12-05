@@ -581,7 +581,7 @@ def test_duplex_speech_settings_reach_the_vocoder(
     config_path = tmp_path / "duplex.yaml"
     config_path.write_text(
         "config_cls: MiniCPMODuplexPipelineConfig\nmodel_path: unused\n"
-        "speech:\n  dtype: float16\n  enable_dit_torch_compile: true\n"
+        "speech:\n  dtype: float32\n  enable_dit_torch_compile: true\n"
         "  enable_hift_torch_compile: true\n  n_timesteps: 6\n"
     )
     manager = ConfigManager.from_file(str(config_path))
@@ -589,7 +589,7 @@ def test_duplex_speech_settings_reach_the_vocoder(
         manager.config = MiniCPMODuplexPipelineConfig(model_path="unused")
         config = manager.merge_config(
             {
-                "speech.dtype": "float16",
+                "speech.dtype": "float32",
                 "speech.enable_dit_torch_compile": "true",
                 "speech.enable_hift_torch_compile": "true",
                 "speech.n_timesteps": "6",
@@ -602,7 +602,7 @@ def test_duplex_speech_settings_reach_the_vocoder(
         config.model_path, device="cpu", **config.stage_factory_kwargs("speech")
     )
     codec_kwargs = native_stages.MiniCPMOCode2Wav.call_args.kwargs
-    assert codec_kwargs["dtype"] == "float16"
+    assert codec_kwargs["dtype"] == "float32"
     assert codec_kwargs["enable_dit_torch_compile"] is True
     assert codec_kwargs["enable_hift_torch_compile"] is True
     assert codec_kwargs["n_timesteps"] == 6
@@ -625,6 +625,20 @@ def test_duplex_speech_decodes_five_flow_steps_by_default(
         config.model_path, device="cpu", **config.stage_factory_kwargs("speech")
     )
     assert native_stages.MiniCPMOCode2Wav.call_args.kwargs["n_timesteps"] == 5
+
+
+def test_duplex_speech_decodes_in_float16_by_default(
+    tmp_path: Path, stub_stage_models: None
+) -> None:
+    """A deployment without speech settings runs the flow model in float16."""
+    reference_path = tmp_path / "reference.wav"
+    reference_path.write_bytes(b"reference")
+    config = MiniCPMODuplexPipelineConfig(model_path="unused")
+    native_stages.MiniCPMOCode2Wav.return_value.default_prompt_wav = str(reference_path)
+    native_stages.create_speech_scheduler(
+        config.model_path, device="cpu", **config.stage_factory_kwargs("speech")
+    )
+    assert native_stages.MiniCPMOCode2Wav.call_args.kwargs["dtype"] == "float16"
 
 
 @pytest.mark.parametrize(

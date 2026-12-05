@@ -61,6 +61,8 @@ For video input, use inline `video_url` content parts or the top-level `videos` 
 
 Use `/v1/audio/speech` to generate speech from text. In the shared [cURL example](../basic_usage/tts.md#use-curl), omit the Qwen3-TTS-specific `model` and `voice` fields; MiniCPM-o uses the served model and default voice. Set `language` to `Chinese` for Chinese text, or provide a base64 audio data URI as `ref_audio` for voice cloning. Output is non-streaming, and sampling fields such as `temperature`, `top_p`, and `max_new_tokens` apply to the Talker.
 
+Code2Wav decodes each request with 5 flow-matching steps, as the full-duplex path does. `--code2wav.factory.n_timesteps 10` restores the 10 steps of the checkpoint's reference non-streaming decode.
+
 ## Full duplex
 
 MiniCPM-o 4.5 serves live voice and video calls on `/v1/realtime` with its `session` variant:

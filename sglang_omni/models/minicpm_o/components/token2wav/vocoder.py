@@ -312,7 +312,7 @@ class Token2Wav(torch.nn.Module):
             dtype=prompt_speech_tokens.dtype,
         )
         with torch.amp.autocast(
-            "cuda", dtype=self.dtype, enabled=self.dtype != torch.float32
+            self.device.type, dtype=self.dtype, enabled=self.dtype != torch.float32
         ):
             flow_cache = self.flow.setup_cache(
                 torch.cat([prompt_speech_tokens, right_pad_speech_tokens], dim=1),
@@ -377,7 +377,7 @@ class Token2Wav(torch.nn.Module):
     ) -> list[tuple[bytes, StreamCaches]]:
         """Decode one token chunk of each of several streams; each caller owns its caches and receives new ones."""
         with torch.amp.autocast(
-            "cuda", dtype=self.dtype, enabled=self.dtype != torch.float32
+            self.device.type, dtype=self.dtype, enabled=self.dtype != torch.float32
         ):
             decoded = self.flow.inference_chunks(
                 token_ids=[
