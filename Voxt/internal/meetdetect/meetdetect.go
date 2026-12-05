@@ -330,3 +330,13 @@ func (d *Detector) Since(key string) (time.Time, bool) {
 // Recording reports whether the app with key records now (as of the last
 // Update).
 func (d *Detector) Recording(key string) bool { return slices.Contains(d.present, key) }
+
+// InCall reports whether a meeting is in progress as far as detection
+// knows: an app settled for its current use (the user was asked about it,
+// or Voxt recorded it) still records, as of the last Update.
+func (d *Detector) InCall() bool {
+	return slices.ContainsFunc(d.present, func(key string) bool {
+		_, settled := d.settled[key]
+		return settled
+	})
+}
