@@ -43,6 +43,7 @@ from sglang_omni.preprocessing.cache_key import hash_bytes
 from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.proto.session import SessionIdentity, TimedChunk
 from sglang_omni.scheduling.session import SessionAppend
+from sglang_omni.scheduling.stage_cache import StageCacheRegistry, stage_cache_scope
 from tests.unit_test.minicpm_o.test_audio_encoder import (
     checkpoint_dir,
     tiny_audio_encoder,
@@ -570,3 +571,42 @@ def test_warm_up_keeps_no_session_state() -> None:
     hooks.warm_up(2)
     assert hooks.states == {}
     assert list(hooks.reference_embeds_cache) == [hash_bytes(hooks.reference_audio)]
+
+
+def test_flush_reencodes_reference_without_discarding_open_session_embeddings() -> None:
+    registry = StageCacheRegistry()
+    encoder = tiny_audio_encoder(pool_step=5)
+    encoder.forward = Mock(wraps=encoder.forward)
+    tokenizer = Mock(unk_token_id=0)
+    tokenizer.encode.return_value = [7]
+    with stage_cache_scope(registry):
+        hooks = PerceptionHooks(
+            tokenizer,
+            reference_processor(),
+            encoder,
+            reference_audio=wav_bytes(seed=1),
+            image_encoder=Mock(),
+            mel_filter_bank=Mock(),
+            reference_cache_capacity=1,
+        )
+    request = OmniRequest(None, params={"instructions": "", "max_slice_nums": 1})
+    first_session = SessionIdentity("first")
+    hooks.open(first_session, request)
+    first_embeddings = hooks.states[first_session].prefix_embeds
+
+    (counters,) = registry.cache_stats().values()
+    assert counters == {
+        "hits": None,
+        "misses": None,
+        "merged": None,
+        "evictions": None,
+        "entries": 1,
+        "bytes": None,
+    }
+    assert registry.clear() == []
+    assert tuple(registry.cache_stats().values()) == ({**counters, "entries": 0},)
+    second_session = SessionIdentity("second")
+    hooks.open(second_session, request)
+    assert encoder.forward.call_count == 2
+    assert hooks.states[first_session].prefix_embeds is first_embeddings
+    assert torch.equal(hooks.states[second_session].prefix_embeds, first_embeddings)

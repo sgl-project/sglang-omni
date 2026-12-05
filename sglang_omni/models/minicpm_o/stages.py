@@ -134,6 +134,7 @@ def create_encoder_executor(
         max_size=ENCODER_CACHE_MAX_ENTRIES,
         max_bytes=ENCODER_CACHE_MAX_BYTES,
         cache_device="cpu",
+        name=f"{stage_name}_outputs",
     )
 
     @contextmanager

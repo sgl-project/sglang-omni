@@ -2,14 +2,24 @@
 
 from __future__ import annotations
 
+import gc
+import subprocess
 import sys
+import textwrap
 import threading
+import weakref
 from types import FrameType
+from unittest.mock import Mock
 
 import pytest
 import torch
 
-from sglang_omni.scheduling.stage_cache import StageOutputCache, value_size_bytes
+from sglang_omni.scheduling.stage_cache import (
+    StageCacheRegistry,
+    StageOutputCache,
+    stage_cache_scope,
+    value_size_bytes,
+)
 
 
 def fixed_size(_value: object) -> int:
@@ -29,6 +39,60 @@ def test_stage_output_cache_evicts_on_byte_buffer_size() -> None:
     cache.put("b", {"payload": b"y" * 800})
     assert cache.get("a") is None
     assert cache.get("b") is not None
+
+
+def test_stage_cache_flush_clears_live_caches_without_keeping_dead_caches() -> None:
+    registry = StageCacheRegistry()
+    with stage_cache_scope(registry):
+        cache = StageOutputCache(max_size=1)
+        unused_cache = StageOutputCache()
+    unused_cache_ref = weakref.ref(unused_cache)
+    del unused_cache
+    gc.collect()
+    assert unused_cache_ref() is None
+
+    cache.put("evicted", b"old")
+    cache.put("key", b"output")
+    before = registry.cache_stats()
+    [(cache_id, counters)] = before.items()
+    assert counters == {
+        "hits": None,
+        "misses": None,
+        "merged": None,
+        "evictions": 1,
+        "entries": 1,
+        "bytes": 6,
+    }
+    cache.clear = Mock(wraps=cache.clear)
+    assert registry.clear() == []
+    cache.clear.assert_called_once_with()
+    assert cache.get("key") is None
+    assert cache.current_bytes == 0
+    assert registry.cache_stats() == {cache_id: {**counters, "entries": 0, "bytes": 0}}
+
+
+def test_module_caches_keep_process_scope_when_imported_inside_a_stage() -> None:
+    script = textwrap.dedent(
+        """
+        from importlib import import_module
+
+        from sglang_omni.scheduling.stage_cache import (
+            PROCESS_STAGE_CACHES,
+            StageCacheRegistry,
+            stage_cache_scope,
+        )
+
+        stage_caches = StageCacheRegistry()
+        with stage_cache_scope(stage_caches):
+            import_module("sglang_omni.scheduling.speaker_cache")
+            import_module("sglang_omni.models.zonos2.components.text_frontend")
+
+        assert stage_caches.cache_stats() == {}
+        names = {cache_id.split(":")[0] for cache_id in PROCESS_STAGE_CACHES.cache_stats()}
+        assert {"speaker_artifacts", "normalized_text"} <= names, names
+        """
+    )
+    subprocess.run([sys.executable, "-c", script], check=True)
 
 
 @pytest.mark.parametrize("capacity", ["max_size", "max_bytes"])
@@ -276,3 +340,45 @@ def test_pinned_cache_falls_back_to_pageable_on_alloc_failure(
     assert cached is not None
     assert cached.device.type == "cpu" and not cached.is_pinned()
     assert torch.equal(cached, src.cpu())
+
+
+def test_registry_clear_and_busy_ids_match_cache_stats_keys() -> None:
+    class RefusingCache:
+        def __init__(self, busy: bool) -> None:
+            self.busy = busy
+            self.clear_calls = 0
+
+        def can_clear(self) -> bool:
+            return not self.busy
+
+        def clear(self) -> bool:
+            self.clear_calls += 1
+            return not self.busy
+
+        def cache_stats(self) -> dict[str, int | None]:
+            return {
+                "hits": None,
+                "misses": None,
+                "merged": None,
+                "evictions": 0,
+                "entries": 1 if self.busy else 0,
+                "bytes": None,
+            }
+
+    registry = StageCacheRegistry()
+    first = RefusingCache(busy=True)
+    second = RefusingCache(busy=True)
+    idle = RefusingCache(busy=False)
+    registry.register(first)
+    registry.register(second)
+    registry.register(idle)
+
+    stats = registry.cache_stats()
+    assert list(stats) == ["RefusingCache:1", "RefusingCache:2", "RefusingCache:3"]
+    assert registry.busy_cache_ids() == ["RefusingCache:1", "RefusingCache:2"]
+    assert (first.clear_calls, second.clear_calls, idle.clear_calls) == (0, 0, 0)
+
+    busy_ids = registry.clear()
+    assert busy_ids == ["RefusingCache:1", "RefusingCache:2"]
+    assert set(busy_ids) <= set(stats)
+    assert (first.clear_calls, second.clear_calls, idle.clear_calls) == (1, 1, 1)

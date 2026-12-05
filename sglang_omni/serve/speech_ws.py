@@ -289,10 +289,19 @@ class SpeechWebSocketSession:
             )
         else:
             pass
-        prepared = await asyncio.to_thread(
-            self.speech_service.prepare_generation_request,
-            self.speech_request_from_config(config, "probe"),
-        )
+        probe_req = self.speech_request_from_config(config, "probe")
+        coordinator = getattr(self.client, "coordinator", None)
+        prep_runner = getattr(coordinator, "run_api_preparation", None)
+        if callable(prep_runner):
+            prepared = await prep_runner(
+                self.speech_service.prepare_generation_request,
+                probe_req,
+            )
+        else:
+            prepared = await asyncio.to_thread(
+                self.speech_service.prepare_generation_request,
+                probe_req,
+            )
         config_fields = set(SpeechStreamSessionConfig.model_fields)
         prepared_updates = {
             key: value

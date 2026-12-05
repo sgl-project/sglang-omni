@@ -31,6 +31,7 @@ from typing import Callable, Generic, Literal
 
 import sglang.srt.runtime_context as runtime_context
 import torch
+import torch.distributed as dist
 from sglang.srt.configs.model_config import ModelConfig
 from sglang.srt.disaggregation.utils import DisaggregationMode
 from sglang.srt.environ import envs
@@ -55,6 +56,10 @@ from sglang.srt.managers.scheduler import (
 )
 from sglang.srt.managers.scheduler import Scheduler as _Upstream
 from sglang.srt.managers.scheduler import validate_input_length
+from sglang.srt.managers.scheduler_components.metrics_reporter import (
+    PrefillStats,
+    SchedulerMetricsReporter,
+)
 from sglang.srt.managers.utils import allocate_distinct_stream
 from sglang.srt.mem_cache.allocation_sizing import get_alloc_reserve_per_decode
 from sglang.srt.mem_cache.allocator import BaseTokenToKVPoolAllocator
@@ -66,6 +71,7 @@ from sglang.srt.mem_cache.memory_pool import (
     MHATokenToKVPool,
     ReqToTokenPool,
 )
+from sglang.srt.observability.metrics_collector import DPCooperationInfo
 from sglang.srt.runtime_context import get_model, get_parallel, get_serving, get_spec
 from sglang.srt.server_args import ServerArgs
 from sglang.srt.session.session_controller import SessionController
@@ -96,8 +102,11 @@ from sglang_omni.profiler.event_recorder import (
 )
 from sglang_omni.profiler.event_recorder import get_active_stage as _get_active_stage
 from sglang_omni.proto.admin import (
+    ADMIN_CACHE_STATS,
+    ADMIN_CHECK_FLUSH_CACHE,
     ADMIN_CONTINUE_GENERATION,
     ADMIN_DESTROY_WEIGHTS_UPDATE_GROUP,
+    ADMIN_FLUSH_CACHE,
     ADMIN_INIT_WEIGHTS_UPDATE_GROUP,
     ADMIN_MODEL_INFO,
     ADMIN_PAUSE_GENERATION,
@@ -105,6 +114,7 @@ from sglang_omni.proto.admin import (
     ADMIN_UPDATE_WEIGHTS_FROM_DISTRIBUTED,
     ADMIN_UPDATE_WEIGHTS_FROM_TENSOR,
     ADMIN_WEIGHTS_CHECKER,
+    PrefixCacheStats,
 )
 from sglang_omni.proto.request import StagePayload
 from sglang_omni.proto.session import find_session_operation
@@ -157,6 +167,37 @@ class RequiredAdminActionResult(TypedDict):
 class AdminActionResult(RequiredAdminActionResult, total=False):
     data: dict[str, object] | WeightCheckResult
     error: str | None
+
+
+@dataclass(kw_only=True)
+class OmniSchedulerMetricsReporter(SchedulerMetricsReporter):
+    """Retain the prefill log counters across flushes and metrics resets."""
+
+    prefix_cache_new_tokens: int = 0
+    prefix_cache_cached_tokens: int = 0
+
+    def report_prefill_stats(
+        self,
+        batch: ScheduleBatch | None,
+        prefill_stats: PrefillStats,
+        can_run_cuda_graph: bool,
+        dp_cooperation_info: DPCooperationInfo | None = None,
+    ) -> None:
+        super().report_prefill_stats(
+            batch, prefill_stats, can_run_cuda_graph, dp_cooperation_info
+        )
+        self.prefix_cache_new_tokens += prefill_stats.log_input_tokens
+        self.prefix_cache_cached_tokens += prefill_stats.log_hit_tokens
+
+    def prefix_cache_stats(self) -> PrefixCacheStats:
+        new_tokens = self.prefix_cache_new_tokens
+        cached_tokens = self.prefix_cache_cached_tokens
+        total_tokens = new_tokens + cached_tokens
+        return {
+            "new_tokens": new_tokens,
+            "cached_tokens": cached_tokens,
+            "cached_share": cached_tokens / total_tokens if total_tokens else None,
+        }
 
 
 TorchProfiler = current_platform.get_torch_profiler()
@@ -1063,6 +1104,15 @@ class OmniScheduler(Generic[RequestDataT]):
         )
         self.device_module = torch.get_device_module(self.device)
 
+    def init_metrics_reporter(self) -> None:
+        self.metrics_reporter: OmniSchedulerMetricsReporter = (
+            OmniSchedulerMetricsReporter(
+                scheduler=self,
+                metrics_collector_context=self.metrics_collector_context,
+                metrics_collector=self.metrics_collector,
+            )
+        )
+
     def init_upstream_scheduler_components(self) -> None:
         """Install the scheduler components required by upstream hot paths."""
         from sglang.srt.managers.scheduler_components.batch_result_processor import (
@@ -1419,7 +1469,17 @@ class OmniScheduler(Generic[RequestDataT]):
                 self.abort(msg.request_id)
                 continue
             elif msg.type == "admin":
-                self.tp_admin_results.append(self.run_admin_action_safely(*msg.data))
+                action, payload = msg.data
+                result = self.run_admin_action_safely(action, payload)
+                op_id = (
+                    payload.get("_admin_op_id")
+                    if isinstance(payload, Mapping)
+                    else None
+                )
+                if isinstance(op_id, str):
+                    self.record_tp_keyed_admin_result(op_id, result)
+                else:
+                    self.tp_admin_results.append(result)
                 self.answer_tp_admin_waiters()
                 continue
             else:
@@ -4151,7 +4211,32 @@ class OmniScheduler(Generic[RequestDataT]):
         self, action: str, payload: dict[str, object] | None = None
     ) -> AdminActionResult:
         payload = dict(payload or {})
-        if self.should_enqueue_admin():
+        if action in (
+            ADMIN_CHECK_FLUSH_CACHE,
+            ADMIN_FLUSH_CACHE,
+            ADMIN_CACHE_STATS,
+        ):
+            scheduler_thread_id = self.scheduler_thread_id
+            if not self.running or scheduler_thread_id is None:
+                return {
+                    "success": False,
+                    "message": "scheduler thread is not running",
+                    "error": "scheduler thread is not running",
+                }
+            elif threading.get_ident() != scheduler_thread_id:
+                deadline = payload.get("_deadline")
+                if isinstance(deadline, (int, float)):
+                    remaining = max(0.0, float(deadline) - time.monotonic())
+                    if remaining <= 0.0 and self.tp_size == 1:
+                        return self.expired_cache_admin_result(action)
+                    else:
+                        payload = {**payload, "_admin_timeout_s": remaining}
+                else:
+                    pass
+                return self.enqueue_admin(action, payload)
+            else:
+                pass
+        elif self.should_enqueue_admin():
             return self.enqueue_admin(action, payload)
         else:
             pass
@@ -4238,47 +4323,142 @@ class OmniScheduler(Generic[RequestDataT]):
             and threading.get_ident() != scheduler_thread_id
         )
 
+    def ensure_tp_admin_state(self) -> None:
+        if not hasattr(self, "tp_admin_lock"):
+            self.tp_admin_lock = threading.Lock()
+        else:
+            pass
+        if not hasattr(self, "tp_keyed_admin_waiters"):
+            self.tp_keyed_admin_waiters: dict[
+                str, _queue_mod.Queue[AdminActionResult]
+            ] = {}
+        else:
+            pass
+        if not hasattr(self, "tp_keyed_admin_results"):
+            self.tp_keyed_admin_results: dict[str, AdminActionResult] = {}
+        else:
+            pass
+
+    def set_stage_busy_check(self, check: Callable[..., bool] | None) -> None:
+        self.stage_busy_check = check
+
+    def is_stage_busy_for_flush(
+        self, payload: Mapping[str, object] | None = None
+    ) -> bool:
+        check = getattr(self, "stage_busy_check", None)
+        if not callable(check):
+            return False
+        else:
+            return bool(check(payload))
+
+    def record_tp_keyed_admin_result(
+        self, op_id: str, result: AdminActionResult
+    ) -> None:
+        self.ensure_tp_admin_state()
+        with self.tp_admin_lock:
+            self.tp_keyed_admin_results[op_id] = result
+            while len(self.tp_keyed_admin_results) > 256:
+                oldest = next(iter(self.tp_keyed_admin_results))
+                self.tp_keyed_admin_results.pop(oldest, None)
+
+    def tp_all_gather_objects(self, local_value: object) -> list[object]:
+        tp_size = int(getattr(self, "tp_size", 1) or 1)
+        if tp_size <= 1:
+            return [local_value]
+        else:
+            cpu_group = getattr(self, "tp_cpu_group", None)
+            if cpu_group is None:
+                raise RuntimeError(
+                    "TP CPU process group unavailable for coordinated cache admin"
+                )
+            else:
+                gathered: list[object] = [None] * tp_size
+                dist.all_gather_object(gathered, local_value, group=cpu_group)
+                return gathered
+
     def enqueue_admin(
         self, action: str, payload: Mapping[str, object]
     ) -> AdminActionResult:
-        timeout_s = float(payload.get("_admin_timeout_s", 300.0))
+        self.ensure_tp_admin_state()
+        timeout_s = max(0.0, float(payload.get("_admin_timeout_s", 300.0)))
         queued_payload = dict(payload)
         queued_payload.pop("_admin_timeout_s", None)
+        tp_size = int(getattr(self, "tp_size", 1) or 1)
+        op_id = queued_payload.get("_admin_op_id")
         response_queue: _queue_mod.Queue[AdminActionResult] = _queue_mod.Queue(
             maxsize=1
         )
-        self.admin_queue.put((action, queued_payload, response_queue))
+        cancellable = action in (
+            ADMIN_CHECK_FLUSH_CACHE,
+            ADMIN_FLUSH_CACHE,
+            ADMIN_CACHE_STATS,
+        ) and (tp_size == 1 or isinstance(op_id, str))
+        cancelled = threading.Event() if cancellable else None
+        self.admin_queue.put((action, queued_payload, response_queue, cancelled))
         try:
             return response_queue.get(timeout=timeout_s)
         except _queue_mod.Empty:
+            if cancelled is not None:
+                cancelled.set()
+                if isinstance(op_id, str):
+                    with self.tp_admin_lock:
+                        self.tp_keyed_admin_waiters.pop(op_id, None)
+                        self.tp_keyed_admin_results.pop(op_id, None)
+                else:
+                    pass
+            else:
+                pass
             return {
                 "success": False,
                 "message": f"admin operation timed out after {timeout_s:.1f}s",
                 "error": "admin operation timed out",
+                "data": {"timed_out": True},
             }
 
     def process_admin_requests(self) -> int:
+        self.ensure_tp_admin_state()
         processed = 0
         while True:
             try:
-                action, payload, response_queue = self.admin_queue.get_nowait()
+                queued_item = self.admin_queue.get_nowait()
             except _queue_mod.Empty:
                 break
+            if len(queued_item) == 4:
+                action, payload, response_queue, cancelled = queued_item
+            else:
+                action, payload, response_queue = queued_item
+                cancelled = None
             if self.tp_size > 1:
-                # note (Richard Wang): every TP rank must apply an admin action in
-                # the same pass, or one rank waits on a step the other never runs.
-                # The entry rank broadcast carries it, and each rank answers its
-                # own caller in order once applied.
-                self.tp_admin_waiters.append(response_queue)
-                if self.is_entry_rank:
+                op_id = (
+                    payload.get("_admin_op_id")
+                    if isinstance(payload, Mapping)
+                    else None
+                )
+                is_cancelled = cancelled is not None and cancelled.is_set()
+                if not is_cancelled:
+                    with self.tp_admin_lock:
+                        if cancelled is None or not cancelled.is_set():
+                            if isinstance(op_id, str):
+                                self.tp_keyed_admin_waiters[op_id] = response_queue
+                            else:
+                                self.tp_admin_waiters.append(response_queue)
+                        else:
+                            is_cancelled = True
+                else:
+                    pass
+                if self.is_entry_rank and not is_cancelled:
                     self.inbox.put(
                         IncomingMessage(
-                            request_id="", type="admin", data=(action, payload)
+                            request_id="",
+                            type="admin",
+                            data=(action, payload),
                         )
                     )
                 else:
                     pass
                 self.answer_tp_admin_waiters()
+            elif cancelled is not None and cancelled.is_set():
+                pass
             else:
                 response_queue.put(self.run_admin_action_safely(action, payload))
             processed += 1
@@ -4291,7 +4471,7 @@ class OmniScheduler(Generic[RequestDataT]):
             return self.run_admin_action(action, payload)
         except Exception as exc:
             logger.exception(f"OmniScheduler admin operation failed: {action}")
-            if self.enable_overlap and action in (
+            if getattr(self, "enable_overlap", False) and action in (
                 ADMIN_PAUSE_GENERATION,
                 ADMIN_CONTINUE_GENERATION,
             ):
@@ -4304,7 +4484,54 @@ class OmniScheduler(Generic[RequestDataT]):
                 "error": str(exc),
             }
 
+    def is_cache_admin_expired(self, payload: Mapping[str, object]) -> bool:
+        deadline = payload.get("_deadline")
+        return isinstance(deadline, (int, float)) and time.monotonic() > float(deadline)
+
+    def expired_cache_admin_result(self, action: str) -> AdminActionResult:
+        message = f"{action} request expired before the scheduler thread ran it"
+        logger.warning("Skipping expired cache admin action %s", action)
+        return {
+            "success": False,
+            "message": message,
+            "error": message,
+            "data": {"prefix_cache": "expired", "expired": True},
+        }
+
+    def can_flush_prefix_cache(self) -> bool:
+        """Read-only check mirroring flush_cache without mutating pools or trees."""
+        session_bridge = getattr(self, "session_bridge", None)
+        has_retained_sessions = bool(
+            session_bridge is not None and getattr(session_bridge, "sessions", None)
+        )
+        if (
+            self.active_request_ids()
+            or self.async_pending is not None
+            or self.previous_pending_decode is not None
+            or has_retained_sessions
+        ):
+            return False
+        else:
+            return bool(self.is_fully_idle())
+
     def answer_tp_admin_waiters(self) -> None:
+        self.ensure_tp_admin_state()
+        deliveries: list[
+            tuple[_queue_mod.Queue[AdminActionResult], AdminActionResult]
+        ] = []
+        with self.tp_admin_lock:
+            for op_id in list(self.tp_keyed_admin_results):
+                if op_id in self.tp_keyed_admin_waiters:
+                    waiter = self.tp_keyed_admin_waiters.pop(op_id)
+                    result = self.tp_keyed_admin_results.pop(op_id)
+                    deliveries.append((waiter, result))
+                else:
+                    pass
+        for waiter, result in deliveries:
+            try:
+                waiter.put_nowait(result)
+            except _queue_mod.Full:
+                pass
         while self.tp_admin_waiters and self.tp_admin_results:
             self.tp_admin_waiters.popleft().put(self.tp_admin_results.popleft())
 
@@ -4314,6 +4541,200 @@ class OmniScheduler(Generic[RequestDataT]):
         payload = dict(payload or {})
         if action in (ADMIN_TORCH_PROFILER_START, ADMIN_TORCH_PROFILER_STOP):
             return self.run_torch_profiler_admin(action, payload)
+        elif action == ADMIN_CACHE_STATS:
+            if self.is_cache_admin_expired(payload):
+                return self.expired_cache_admin_result(action)
+            else:
+                pass
+            stats = self.metrics_reporter.prefix_cache_stats()
+            if self.is_cache_admin_expired(payload):
+                return self.expired_cache_admin_result(action)
+            else:
+                return {
+                    "success": True,
+                    "message": "ok",
+                    "data": {"prefix_cache": stats},
+                }
+        elif action == ADMIN_CHECK_FLUSH_CACHE:
+            if self.is_cache_admin_expired(payload):
+                return self.expired_cache_admin_result(action)
+            else:
+                pass
+            readiness_error: str | None = None
+            try:
+                is_ready = (
+                    self.can_flush_prefix_cache()
+                    and not self.is_stage_busy_for_flush(payload)
+                )
+            except Exception as exc:
+                is_ready = False
+                readiness_error = f"{type(exc).__name__}: {exc}"
+            if self.is_cache_admin_expired(payload):
+                return self.expired_cache_admin_result(action)
+            elif readiness_error is not None:
+                return {
+                    "success": False,
+                    "message": readiness_error,
+                    "error": readiness_error,
+                    "data": {"prefix_cache": "failed"},
+                }
+            elif not is_ready:
+                message = "prefix cache busy with active requests or retained sessions"
+                return {
+                    "success": False,
+                    "message": message,
+                    "error": message,
+                    "data": {"prefix_cache": "busy"},
+                }
+            else:
+                return {
+                    "success": True,
+                    "message": "ok",
+                    "data": {"prefix_cache": "idle"},
+                }
+        elif action == ADMIN_FLUSH_CACHE:
+            tp_size = int(getattr(self, "tp_size", 1) or 1)
+            is_entry = bool(getattr(self, "is_entry_rank", True))
+            if tp_size == 1 and self.is_cache_admin_expired(payload):
+                return self.expired_cache_admin_result(action)
+            else:
+                pass
+            local_ready_error: str | None = None
+            try:
+                local_ready = bool(
+                    self.can_flush_prefix_cache()
+                    and not self.is_stage_busy_for_flush(payload)
+                )
+            except Exception as exc:
+                local_ready = False
+                local_ready_error = f"{type(exc).__name__}: {exc}"
+            local_expired = (
+                self.is_cache_admin_expired(payload)
+                if (tp_size == 1 or is_entry)
+                else False
+            )
+            gathered = self.tp_all_gather_objects(
+                (local_expired, local_ready, local_ready_error)
+            )
+            ready_errors = [
+                str(item[2])
+                for item in gathered
+                if len(item) > 2 and item[2] is not None
+            ]
+            if any(bool(item[0]) for item in gathered):
+                return self.expired_cache_admin_result(action)
+            elif ready_errors:
+                message = "; ".join(ready_errors)
+                return {
+                    "success": False,
+                    "message": message,
+                    "error": message,
+                    "data": {"prefix_cache": "failed"},
+                }
+            elif not all(bool(item[1]) for item in gathered):
+                message = "prefix cache busy with active requests or retained sessions"
+                return {
+                    "success": False,
+                    "message": message,
+                    "error": message,
+                    "data": {"prefix_cache": "busy"},
+                }
+            else:
+                # Re-verify expiry right before reset after the readiness collective completes.
+                commit_expired = (
+                    self.is_cache_admin_expired(payload)
+                    if (tp_size == 1 or is_entry)
+                    else False
+                )
+                if any(
+                    bool(flag) for flag in self.tp_all_gather_objects(commit_expired)
+                ):
+                    return self.expired_cache_admin_result(action)
+                else:
+                    pass
+                local_error: str | None = None
+                try:
+                    local_reset = bool(self.flush_cache(empty_cache=False))
+                except Exception as exc:
+                    local_reset = False
+                    local_error = f"{type(exc).__name__}: {exc}"
+                try:
+                    gathered_resets = self.tp_all_gather_objects(
+                        (local_reset, local_error)
+                    )
+                except Exception as collective_exc:
+                    if tp_size > 1:
+                        logger.critical(
+                            "TP prefix cache reset outcome collective failed (%s: %s); terminating worker to avoid diverged KV state",
+                            type(collective_exc).__name__,
+                            str(collective_exc),
+                        )
+                        terminate_gpu_worker()
+                    else:
+                        pass
+                    message = (
+                        "TP prefix cache reset outcome could not be confirmed across ranks: "
+                        f"{type(collective_exc).__name__}: {collective_exc}"
+                    )
+                    return {
+                        "success": False,
+                        "message": message,
+                        "error": message,
+                        "data": {"prefix_cache": "partial_failure"},
+                    }
+                reset_flags = [
+                    bool(item[0]) if isinstance(item, tuple) else bool(item)
+                    for item in gathered_resets
+                ]
+                reset_errors = [
+                    str(item[1])
+                    for item in gathered_resets
+                    if isinstance(item, tuple) and item[1] is not None
+                ]
+                if all(reset_flags) and not reset_errors:
+                    return {
+                        "success": True,
+                        "message": "ok",
+                        "data": {"prefix_cache": "flushed"},
+                    }
+                elif not any(reset_flags) and not reset_errors:
+                    message = (
+                        "prefix cache busy with active requests or retained sessions"
+                    )
+                    return {
+                        "success": False,
+                        "message": message,
+                        "error": message,
+                        "data": {"prefix_cache": "busy"},
+                    }
+                elif tp_size == 1 and not any(reset_flags):
+                    message = "; ".join(reset_errors)
+                    return {
+                        "success": False,
+                        "message": message,
+                        "error": message,
+                        "data": {"prefix_cache": "failed"},
+                    }
+                else:
+                    # On TP>1, any mixed outcome OR any exception inside flush_cache()
+                    # can leave tree_cache and token_to_kv_pool diverged across ranks.
+                    logger.critical(
+                        "Uncertain or partial TP prefix cache flush across ranks %s (errors=%s); terminating worker to avoid diverged KV state",
+                        reset_flags,
+                        reset_errors,
+                    )
+                    terminate_gpu_worker()
+                    message = "partial or uncertain TP prefix cache flush left rank state inconsistent"
+                    if reset_errors:
+                        message = f"{message}: {'; '.join(reset_errors)}"
+                    else:
+                        pass
+                    return {
+                        "success": False,
+                        "message": message,
+                        "error": message,
+                        "data": {"prefix_cache": "partial_failure"},
+                    }
         elif action == ADMIN_MODEL_INFO:
             return self.admin_model_info()
         else:

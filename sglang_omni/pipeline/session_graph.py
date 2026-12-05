@@ -240,6 +240,7 @@ class SessionGraphRunner(CoordinatorSessions):
         session_id: str | None,
     ) -> SessionIdentity:
         """Open one node session per node, then route between them."""
+        await self.wait_for_flush_admission()
         limits = limits or SessionLimits()
         session_id = session_id or str(uuid.uuid4())
         if session_id in self.sessions or session_id in self.graphs:

@@ -5,8 +5,12 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import TypedDict
 
+from typing_extensions import TypedDict
+
+ADMIN_CHECK_FLUSH_CACHE = "check_flush_cache"
+ADMIN_FLUSH_CACHE = "flush_cache"
+ADMIN_CACHE_STATS = "cache_stats"
 ADMIN_MODEL_INFO = "model_info"
 ADMIN_PAUSE_GENERATION = "pause_generation"
 ADMIN_CONTINUE_GENERATION = "continue_generation"
@@ -36,6 +40,26 @@ class AdminResponse(TypedDict):
     success: bool
     message: str
     results: list[SerializedAdminResult]
+
+
+class AdminErrorResponse(TypedDict):
+    detail: AdminResponse
+
+
+class AdminTimeoutError(TimeoutError):
+    """Raised when an admin operation times out, carrying partial stage results."""
+
+    def __init__(self, response: AdminResponse) -> None:
+        self.response = response
+        super().__init__(response["message"])
+
+
+class PrefixCacheStats(TypedDict):
+    """Lifetime totals for the new and cached token fields of prefill logs."""
+
+    new_tokens: int
+    cached_tokens: int
+    cached_share: float | None
 
 
 @dataclass
