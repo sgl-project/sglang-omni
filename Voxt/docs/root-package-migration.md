@@ -24,8 +24,8 @@ Patterns match root basenames. `meeting*` covers both `meeting_*.go` and `meetin
 |---|---|---|
 | `legacy_openai.go` | `internal/providers` | #4298 |
 | `legacy_hotkey.go` and its test | `internal/hotkey` | #4524 |
-| `cleanup_latency_config.go` and its unit test | `internal/session` (`CleanupLatencyFromEnv`); the app's test stays in root as `session_cleanup_latency_env_test.go` | this plan's revision |
-| `overlay_stream.go` and `TestRevealRunes` | `internal/overlay/reveal` (`Frame`, `Runes`) | this plan's revision |
+| `cleanup_latency_config.go` and its unit test | `internal/session` (`CleanupLatencyFromEnv`); the app's test stays in root as `session_cleanup_latency_env_test.go` | #5024 |
+| `overlay_stream.go` and `TestRevealRunes` | `internal/overlay/reveal` (`Frame`, `Runes`) | #5024 |
 
 ## Target map and current blockers
 
