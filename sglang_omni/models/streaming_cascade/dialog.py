@@ -279,8 +279,9 @@ class Dialog(StreamComponent):
     graph delivered (`reply.delivered`), and a client `truncate` of that
     reply's turn moves the cut back to what the listener heard; from then on
     each cut is published as reply.heard. In a graph that sends audio, the
-    next reply after an interrupted one begins once the delivered audio or a
-    truncate bounds the cut, so its prompt holds what could have been heard of
+    next reply after an interrupted one begins once the delivered audio
+    bounds the cut, and a truncate that comes first waits for it, so its
+    prompt holds what could have been heard of
     it, and these reports keep cutting the ended reply until a later reply
     ends, other than one interrupted before its first text, so one that
     arrives after the next reply began still cuts the history later prompts
@@ -829,15 +830,11 @@ class Dialog(StreamComponent):
 
     def respond_to_waiting(self) -> None:
         assert self.emit is not None
-        # note (luojiaxuan): The next prompt shows the interrupted reply's cut, which has no bound until the graph reports the audio it delivered or a truncate arrives.
+        # note (luojiaxuan): The next prompt shows the interrupted reply's cut, which has no bound until the graph reports the audio it delivered.
         while (
             self.reply is None
             and self.waiting
-            and (
-                not self.awaits_delivery
-                or self.delivered_ms is not None
-                or self.heard_ms is not None
-            )
+            and (not self.awaits_delivery or self.delivered_ms is not None)
         ):
             for output in self.respond(*self.waiting.popleft()):
                 self.emit(output)
@@ -863,7 +860,13 @@ class Dialog(StreamComponent):
             (ms for ms in (self.heard_ms, self.delivered_ms) if ms is not None),
             default=0.0,
         )
-        if math.isinf(heard_ms):
+        # note (Ruilin Gao): A client truncate can arrive before reply.delivered; cutting at the client value alone could keep audio the connection never took.
+        is_waiting_for_delivery = (
+            self.awaits_delivery
+            and self.delivered_ms is None
+            and self.heard_ms is not None
+        )
+        if math.isinf(heard_ms) or is_waiting_for_delivery:
             pass
         else:
             content = self.truncatable_text
