@@ -460,7 +460,7 @@ Session settings go in the `sglang` field of `session.update`, before the first 
 
 | Setting | Field | Notes |
 |---|---|---|
-| Voice | `reference_audio` | `{"media_type": "audio/wav", "data": "<base64>"}`, a PCM16 WAV of at most 30 s and 1 MiB; `tts_reference_audio` changes only the output voice |
+| Voice | `reference_audio` | `{"media_type": "audio/wav", "data": "<base64>"}`, a PCM16 WAV of at most 30 s and 1 MiB (Haru: 180 s and 9 MiB); `tts_reference_audio` changes only the output voice |
 | Sampling | `sampling` | For example `temperature`, `top_p` and `listen_prob_scale`; unset fields keep the server's defaults (`sampling` above) |
 | Image detail | `max_slice_nums` | Higher is sharper but accepts fewer frames per second |
 

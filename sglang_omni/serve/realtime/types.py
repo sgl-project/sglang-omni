@@ -23,6 +23,10 @@ from sglang_omni.serve.realtime.constants import (
 )
 from sglang_omni.serve.realtime.control import ControlEvent
 from sglang_omni.serve.realtime.output import OutputEvent
+from sglang_omni.serve.realtime.reference_audio import (
+    MAX_REFERENCE_AUDIO_BYTES,
+    MAX_REFERENCE_AUDIO_SECONDS,
+)
 from sglang_omni.serve.realtime.schema import (
     GrantedCapabilities,
     Interaction,
@@ -120,6 +124,8 @@ class Capabilities:
     max_image_bytes: int = 512 * 1024
     sampling_parameters: tuple[str, ...] = ()
     supports_reference_audio: bool = False
+    max_reference_audio_bytes: int = MAX_REFERENCE_AUDIO_BYTES
+    max_reference_audio_seconds: int = MAX_REFERENCE_AUDIO_SECONDS
     voices: tuple[str, ...] = ()
     supports_instruction_updates: bool = False
     supports_sampling_updates: bool = False

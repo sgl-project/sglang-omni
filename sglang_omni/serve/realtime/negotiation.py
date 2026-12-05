@@ -69,7 +69,8 @@ class SessionNegotiation:
                         if isinstance(patch, dict)
                         else patch
                     )
-                }
+                },
+                context=self.capabilities,
             ).session
         except ValidationError as exc:
             location = ".".join(str(part) for part in exc.errors()[0]["loc"])

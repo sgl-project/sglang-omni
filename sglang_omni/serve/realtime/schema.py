@@ -12,12 +12,14 @@ from pydantic import (
     ConfigDict,
     Field,
     TypeAdapter,
+    ValidationInfo,
     field_validator,
 )
 from typing_extensions import TypedDict
 
 from sglang_omni.serve.realtime.reference_audio import (
     MAX_REFERENCE_AUDIO_BYTES,
+    MAX_REFERENCE_AUDIO_SECONDS,
     normalize_reference_wav,
 )
 
@@ -121,21 +123,32 @@ class AudioReference(BaseModel):
 
     @field_validator("data", mode="before", json_schema_input_type=str)
     @classmethod
-    def decode_wav(cls, value: JsonValue) -> bytes:
+    def decode_wav(cls, value: JsonValue, info: ValidationInfo) -> bytes:
+        capabilities = info.context
+        if capabilities is None:
+            max_bytes, max_seconds = (
+                MAX_REFERENCE_AUDIO_BYTES,
+                MAX_REFERENCE_AUDIO_SECONDS,
+            )
+        else:
+            max_bytes, max_seconds = (
+                capabilities.max_reference_audio_bytes,
+                capabilities.max_reference_audio_seconds,
+            )
         if not isinstance(value, str):
             raise ValueError("reference audio must be base64 text")
-        elif len(value) > (MAX_REFERENCE_AUDIO_BYTES + 2) // 3 * 4:
-            raise ValueError("reference audio exceeds byte limit")
+        elif len(value) > (max_bytes + 2) // 3 * 4:
+            raise ValueError(f"reference audio exceeds {max_bytes} bytes")
         else:
             pass
         try:
             audio = base64.b64decode(value, validate=True)
         except (ValueError, binascii.Error) as exc:
             raise ValueError("invalid base64 reference audio") from exc
-        if len(audio) > MAX_REFERENCE_AUDIO_BYTES:
-            raise ValueError("reference audio exceeds byte limit")
+        if len(audio) > max_bytes:
+            raise ValueError(f"reference audio exceeds {max_bytes} bytes")
         else:
-            return normalize_reference_wav(audio)
+            return normalize_reference_wav(audio, max_seconds)
 
 
 class SessionExtension(TypedDict, total=False):

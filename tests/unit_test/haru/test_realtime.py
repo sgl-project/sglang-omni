@@ -2,18 +2,27 @@
 """Test Haru admission, first-frame output and audio input through realtime."""
 
 import asyncio
+import base64
+import io
+import wave
 from contextlib import aclosing
 
 import pytest
 
 from sglang_omni.client.client import Client
-from sglang_omni.models.haru.config import INPUT_FRAME_SAMPLES, HaruPipelineConfig
+from sglang_omni.models.haru.config import (
+    INPUT_FRAME_SAMPLES,
+    MAX_REFERENCE_AUDIO_BYTES,
+    SAMPLE_RATE_HZ,
+    HaruPipelineConfig,
+)
 from sglang_omni.models.haru.realtime import (
     build_session_request,
     create_realtime_deployment,
 )
 from sglang_omni.proto.session import SessionIdentity, TimedChunk
 from sglang_omni.serve.realtime.control import Accepted, Drained, Updated
+from sglang_omni.serve.realtime.negotiation import SessionNegotiation
 from sglang_omni.serve.realtime.output import (
     AudioDelta,
     ResponseFinished,
@@ -21,6 +30,7 @@ from sglang_omni.serve.realtime.output import (
     TextDelta,
 )
 from sglang_omni.serve.realtime.runtime import SessionRuntime
+from sglang_omni.serve.realtime.types import ProtocolError
 from tests.unit_test.fixtures.session_client import FakeSessionClient
 
 FRAME_PCM = bytes(2 * INPUT_FRAME_SAMPLES)
@@ -179,3 +189,63 @@ def test_a_session_request_always_carries_its_seed() -> None:
     assert all(type(seed) is int and 0 <= seed < 2**63 for seed in drawn)
     assert drawn[0] != drawn[1]
     assert chosen == 7
+
+
+def reference_patch(data: bytes) -> dict[str, object]:
+    return {
+        "sglang": {
+            "reference_audio": {
+                "media_type": "audio/wav",
+                "data": base64.b64encode(data).decode("ascii"),
+            }
+        }
+    }
+
+
+def wav(seconds: int, extra_frames: int = 0) -> bytes:
+    output = io.BytesIO()
+    with wave.open(output, "wb") as audio:
+        audio.setnchannels(1)
+        audio.setsampwidth(2)
+        audio.setframerate(SAMPLE_RATE_HZ)
+        audio.writeframes(bytes((seconds * SAMPLE_RATE_HZ + extra_frames) * 2))
+    return output.getvalue()
+
+
+def haru_negotiation() -> SessionNegotiation:
+    deployment = create_realtime_deployment(
+        Client(HaruSessionClient()), HaruPipelineConfig(model_path="Haru-4B")
+    )
+    return SessionNegotiation(
+        model="Haru-4B",
+        capabilities=deployment.capabilities,
+        limits=deployment.limits,
+    )
+
+
+def test_haru_accepts_the_official_180_second_reference() -> None:
+    reference = wav(180)
+    config, _ = haru_negotiation().negotiate({}, "CREATED", reference_patch(reference))
+    request = build_session_request(HaruPipelineConfig(model_path="Haru-4B"), config)
+
+    assert request.params["reference_audio"] == reference
+
+
+@pytest.mark.parametrize(
+    ("data", "message"),
+    [
+        pytest.param(wav(180, 1), "at most 180 seconds", id="over_180_seconds"),
+        pytest.param(
+            bytes(MAX_REFERENCE_AUDIO_BYTES + 1),
+            f"exceeds {MAX_REFERENCE_AUDIO_BYTES} bytes",
+            id="over_byte_limit",
+        ),
+    ],
+)
+def test_haru_rejects_a_reference_over_its_limit(data: bytes, message: str) -> None:
+    with pytest.raises(ProtocolError) as error:
+        haru_negotiation().negotiate({}, "CREATED", reference_patch(data))
+
+    assert error.value.code == "invalid_request"
+    assert error.value.param == "session.sglang.reference_audio.data"
+    assert message in str(error.value.__cause__)
