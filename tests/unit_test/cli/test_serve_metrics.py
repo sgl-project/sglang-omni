@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import errno
 import os
 import subprocess
 import sys
@@ -93,6 +94,31 @@ async def test_run_server_labels_each_metrics_stage_with_its_name(
         assert launched.stage_named(stage_name).engine.overrides().get(
             "extra_metric_labels"
         ) == labels.get(stage_name)
+
+
+@pytest.mark.asyncio
+async def test_unwritable_metrics_directory_fails_before_startup(
+    tmp_path: Path,
+) -> None:
+    """The server must reject an unwritable metrics volume before starting any process."""
+    open_file = os.open
+
+    def open_with_read_only_metrics(path: str, flags: int, mode: int = 0o777) -> int:
+        if flags & os.O_CREAT and Path(path).parent == tmp_path:
+            raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), path)
+        else:
+            return open_file(path, flags, mode)
+
+    config = MiniCPMOSpeechPipelineConfig(model_path="openbmb/MiniCPM-o-4_5")
+    with (
+        patch.dict(os.environ, PROMETHEUS_MULTIPROC_DIR=str(tmp_path)),
+        patch.object(os, "open", open_with_read_only_metrics),
+        patch.object(launcher, "ServiceProcesses", side_effect=RunnerStarted),
+        patch.object(launcher, "MultiProcessPipelineRunner", side_effect=RunnerStarted),
+        pytest.raises(ValueError, match="PROMETHEUS_MULTIPROC_DIR") as error,
+    ):
+        await launcher.run_server(config, host="127.0.0.1", port=0, enable_metrics=True)
+    assert str(tmp_path) in str(error.value)
 
 
 def scrape_image_service(config_path: str, expected_status: int) -> None:

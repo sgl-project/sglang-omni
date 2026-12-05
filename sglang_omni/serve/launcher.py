@@ -36,6 +36,7 @@ import time
 from collections.abc import Awaitable, Callable, Generator
 from contextlib import contextmanager, suppress
 from dataclasses import replace
+from tempfile import NamedTemporaryFile
 from types import FrameType
 from typing import TypedDict
 
@@ -745,7 +746,13 @@ async def run_server(
                 f"PROMETHEUS_MULTIPROC_DIR must point to an existing directory: {metrics_directory!r}"
             )
         else:
-            pass
+            try:
+                with NamedTemporaryFile(dir=metrics_directory) as probe:
+                    probe.write(b"\0")
+            except OSError as exc:
+                raise ValueError(
+                    f"Cannot write metrics to PROMETHEUS_MULTIPROC_DIR={metrics_directory!r}"
+                ) from exc
     else:
         pass
 
