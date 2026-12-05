@@ -12,6 +12,10 @@ on:
         description: TTS CI model preset selected by the parent omni-ci preflight.
         type: string
         default: higgs
+      exact_sha:
+        description: Verified commit SHA to check out from the parent omni-ci preflight.
+        type: string
+        required: true
       omni_ci_home:
         description: PR-scoped CI home from the parent omni-ci workflow.
         type: string
@@ -49,6 +53,17 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.exact_sha || (github.event_name == 'pull_request_target' && 'MISSING_EXACT_SHA_UNDER_PULL_REQUEST_TARGET' || github.sha) }}
+          persist-credentials: false
+          allow-unsafe-pr-checkout: ${{ github.event_name == 'pull_request_target' }}
+
+      - name: Verify checked-out commit SHA
+        if: ${{ github.event_name == 'pull_request_target' }}
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ inputs.exact_sha }}
+        run: test -n "${EXPECTED_SHA}" && test "$(git -c safe.directory="${PWD}" rev-parse HEAD)" = "${EXPECTED_SHA}"
 
       - id: setup
         uses: ./.github/actions/omni-setup
@@ -73,7 +88,6 @@ jobs:
             pytest tests/test_model/test_tts_ci.py -v -s -x --concurrency 16 --tts-stage tts-stage-1-nonstream
         env:
           HF_ENDPOINT: https://huggingface.co
-          HF_TOKEN: ${{ secrets.HF_TOKEN }}
           SEEDTTS_SIM_CACHE_DIR: /github/home/seedtts-wavlm-sim
           TTS_CI_MODEL: ${{ inputs.tts_ci_model }}
           TTS_STAGE_OUTPUT_ROOT: ${{ env.OMNI_CI_HOME }}/tts-stage-results/nonstream/run-${{ github.run_id }}/attempt-${{ github.run_attempt }}
@@ -115,7 +129,6 @@ jobs:
             pytest tests/test_model/test_tts_ci.py -v -s -x --concurrency 16 --tts-stage tts-stage-2-stream
         env:
           HF_ENDPOINT: https://huggingface.co
-          HF_TOKEN: ${{ secrets.HF_TOKEN }}
           TTS_CI_MODEL: ${{ inputs.tts_ci_model }}
           TTS_STAGE_OUTPUT_ROOT: ${{ env.OMNI_CI_HOME }}/tts-stage-results/stream/run-${{ github.run_id }}/attempt-${{ github.run_attempt }}
           TORCHINDUCTOR_CACHE_DIR: ${{ env.OMNI_CI_HOME }}/.torchinductor
@@ -174,6 +187,17 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.exact_sha || (github.event_name == 'pull_request_target' && 'MISSING_EXACT_SHA_UNDER_PULL_REQUEST_TARGET' || github.sha) }}
+          persist-credentials: false
+          allow-unsafe-pr-checkout: ${{ github.event_name == 'pull_request_target' }}
+
+      - name: Verify checked-out commit SHA
+        if: ${{ github.event_name == 'pull_request_target' }}
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ inputs.exact_sha }}
+        run: test -n "${EXPECTED_SHA}" && test "$(git -c safe.directory="${PWD}" rev-parse HEAD)" = "${EXPECTED_SHA}"
 
       - uses: ./.github/actions/omni-setup
         with:
@@ -188,7 +212,6 @@ jobs:
             pytest tests/test_model/test_tts_latency_ci.py -v -s -x
         env:
           HF_ENDPOINT: https://huggingface.co
-          HF_TOKEN: ${{ secrets.HF_TOKEN }}
           OMNI_CI_MAX_ATTEMPTS: "1"
           TTS_CI_MODEL: ${{ inputs.tts_ci_model }}
           TTS_STAGE_OUTPUT_ROOT: >-
@@ -237,6 +260,17 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.exact_sha || (github.event_name == 'pull_request_target' && 'MISSING_EXACT_SHA_UNDER_PULL_REQUEST_TARGET' || github.sha) }}
+          persist-credentials: false
+          allow-unsafe-pr-checkout: ${{ github.event_name == 'pull_request_target' }}
+
+      - name: Verify checked-out commit SHA
+        if: ${{ github.event_name == 'pull_request_target' }}
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ inputs.exact_sha }}
+        run: test -n "${EXPECTED_SHA}" && test "$(git -c safe.directory="${PWD}" rev-parse HEAD)" = "${EXPECTED_SHA}"
 
       - uses: ./.github/actions/omni-setup
         with:
@@ -251,7 +285,6 @@ jobs:
             pytest tests/test_model/test_tts_serving_ci.py -v -s -x
         env:
           HF_ENDPOINT: https://huggingface.co
-          HF_TOKEN: ${{ secrets.HF_TOKEN }}
           TTS_SERVING_STAGE_OUTPUT_ROOT: >-
             ${{ env.OMNI_CI_HOME }}/tts-stage-results/serving/run-attempt-${{ github.run_attempt }}
           TORCHINDUCTOR_CACHE_DIR: ${{ env.OMNI_CI_HOME }}/.torchinductor

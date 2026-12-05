@@ -58,7 +58,11 @@ func newSessionAppIn(t *testing.T, dir, opts string, set func(*settings.Settings
 		t.Fatal(err)
 	}
 	t.Cleanup(lib.close)
-	if err := lib.settings.Update(context.Background(), set); err != nil {
+	if err := lib.settings.Update(context.Background(), func(s *settings.Settings) {
+		// One chat request per Rewrite in these scenarios; a test turns the polish pass on in set.
+		s.Features.Rewrite.PolishInstruction = false
+		set(s)
+	}); err != nil {
 		t.Fatal(err)
 	}
 	if svc == nil {
@@ -269,7 +273,7 @@ func TestSessionReturnFinishes(t *testing.T) {
 			set, keys, _ := fileSetup(t, "finished sentence", chat)
 			ev := script(t, hotkeyLine(0, "transcribe/0", proto.PhaseTrigger))
 			a := newSessionApp(t, ev, set, keys)
-			a.pump("the recording", func() bool { return a.sess.State == session.Recording })
+			a.pump("the recording's audio", func() bool { return a.sess.State == session.Recording && len(a.sess.Levels) >= 5 })
 			if !strings.Contains(a.hotkeysSent, `"id":"finish"`) {
 				t.Fatal("Return is not bound while Transcribe records")
 			}

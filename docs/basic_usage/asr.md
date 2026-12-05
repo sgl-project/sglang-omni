@@ -279,15 +279,15 @@ applies to transcription only.
 ## Benchmarking
 
 The shared ASR benchmark sweeps concurrency on SeedTTS reference audio through
-`/v1/audio/transcriptions`. It defaults to Qwen3-ASR and accepts other
-checkpoints through `--model-path`:
+`/v1/audio/transcriptions`. Without `--model` it requests the first model the
+server lists:
 
 ```bash
-python -m benchmarks.eval.benchmark_asr_seedtts \
-  --port 8000 \
-  --model-path Qwen/Qwen3-ASR-1.7B \
-  --concurrencies 1,2,4,8,16,32,64 \
-  --repeats 3 --warmup
+python -m benchmarks run asr/seedtts-en \
+  --base-url http://127.0.0.1:8000 \
+  --model Qwen/Qwen3-ASR-1.7B \
+  --concurrency 1,2,4,8,16,32,64 \
+  --repeats 3 --cache warm
 ```
 
 The report includes RTF (processing time divided by audio duration) and RTFx
