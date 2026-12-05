@@ -593,14 +593,19 @@ class SessionScheduler(SimpleScheduler[StagePayload, StagePayload]):
             pass
 
     def close_session(
-        self, session_identity: SessionIdentity, session: StageSession
+        self,
+        session_identity: SessionIdentity,
+        session: StageSession,
+        *,
+        error: BaseException | None = None,
     ) -> None:
         """Release one session's state on this stage.
 
         Note (chenyang):
 
         close_session is used when a session is closed. The other sessions
-        on the stage/scheduler should not be affected.
+        on the stage/scheduler should not be affected. A held output read
+        fails with error when supplied, or completes with closed=True.
         """
         if session.is_open:
             self.session_hooks.close(session_identity)
@@ -611,11 +616,13 @@ class SessionScheduler(SimpleScheduler[StagePayload, StagePayload]):
             self.open_sessions.pop(session_identity, None)
             reader = session.output_read
             session.output_read = None
-        if reader is not None:
+        if reader is None:
+            pass
+        elif error is not None:
+            self.emit_error(reader.request_id, error, self.outbox)
+        else:
             reader.data = {"closed": True}
             self.emit_result(reader.request_id, reader, self.outbox)
-        else:
-            pass
 
     def emit_output(self, session_identity: SessionIdentity, chunk: TimedChunk) -> None:
         """Stream a chunk emitted outside an append on the session's read, from any thread."""
@@ -758,9 +765,9 @@ class SessionScheduler(SimpleScheduler[StagePayload, StagePayload]):
                             )
                             self.check_usage(session_identity)
                             return updated_payload
-                        except BaseException:
+                        except BaseException as error:
                             # note (Junnan Li): A later unit of this session may already be queued; closing keeps it off the state this unit left behind.
-                            self.close_session(session_identity, session)
+                            self.close_session(session_identity, session, error=error)
                             raise
                         finally:
                             with self.session_table_lock:
@@ -830,7 +837,7 @@ class SessionScheduler(SimpleScheduler[StagePayload, StagePayload]):
 
         def fail(append: SessionAppend, session: StageSession, exc: Exception) -> None:
             # note (Junnan Li): A later unit of this session may already be queued; closing keeps it off the state this unit left behind.
-            self.close_session(append.context.session_identity, session)
+            self.close_session(append.context.session_identity, session, error=exc)
             results[append.payload.request_id] = exc
 
         try:
