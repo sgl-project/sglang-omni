@@ -165,7 +165,7 @@ jobs:
         if: ${{ github.event_name == 'workflow_dispatch' || steps.plan.outputs.run_intel_cpu == 'true' }}
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          CI_APPROVAL_MODE: ${{ vars.CI_APPROVAL_MODE || 'pr' }}
+          CI_APPROVAL_MODE: ${{ vars.CI_APPROVAL_MODE }}
           SECBOT_AGENT_LOGINS: ${{ vars.SECBOT_AGENT_LOGINS || '' }}
         run: python .github/scripts/pr_ci_approval.py check-approval --github-output "${GITHUB_OUTPUT}"
 
@@ -173,7 +173,7 @@ jobs:
         if: ${{ (github.event_name == 'pull_request' || github.event_name == 'pull_request_target') && steps.plan.outputs.run_intel_cpu == 'true' && steps.approval.outputs.approved != 'true' }}
         env:
           HEAD_SHA: ${{ steps.approval.outputs.head_sha }}
-          APPROVAL_MODE: ${{ vars.CI_APPROVAL_MODE || 'pr' }}
+          APPROVAL_MODE: ${{ steps.approval.outputs.approval_mode || 'commit' }}
         run: |
           echo "::error::Commit ${HEAD_SHA} requires CI approval (mode=${APPROVAL_MODE}). Add the 'ci-approved' label (with sec-bot/ci-agent in commit mode) or comment '/approve-ci ${HEAD_SHA:0:12}' before running CPU CI."
           exit 1

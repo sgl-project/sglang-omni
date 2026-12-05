@@ -93,12 +93,18 @@ class FakeWorkflowRun:
 
 class FakeRepository:
     def __init__(
-        self, permissions: dict[str, str], runs: list[FakeWorkflowRun]
+        self,
+        permissions: dict[str, str],
+        runs: list[FakeWorkflowRun],
+        commit_statuses: dict[str, list[dict[str, object]]] | None = None,
     ) -> None:
         self.full_name = "sgl-project/sglang-omni"
         self.permissions = permissions
         self.runs = runs
-        self.statuses: dict[str, list[dict[str, str]]] = {}
+        self.statuses: dict[str, list[dict[str, object]]] = {
+            sha: [dict(item) for item in items]
+            for sha, items in (commit_statuses or {}).items()
+        }
 
     def get_collaborator_permission(self, user_login: str) -> str:
         if user_login not in self.permissions:
@@ -111,10 +117,41 @@ class FakeRepository:
 
     def get_commit(self, commit_sha: str) -> SimpleNamespace:
         recorded = self.statuses.setdefault(commit_sha, [])
-        return SimpleNamespace(
-            create_status=lambda state, context, description: recorded.append(
-                {"state": state, "context": context, "description": description}
+
+        def list_statuses() -> list[SimpleNamespace]:
+            result: list[SimpleNamespace] = []
+            for item in recorded:
+                if "creator" in item:
+                    raw_creator = item["creator"]
+                    creator_login = (
+                        raw_creator.get("login")
+                        if isinstance(raw_creator, dict)
+                        else raw_creator
+                    )
+                else:
+                    creator_login = "github-actions[bot]"
+                result.append(
+                    SimpleNamespace(
+                        context=item.get("context"),
+                        state=item.get("state"),
+                        creator=(
+                            SimpleNamespace(login=creator_login)
+                            if isinstance(creator_login, str)
+                            else None
+                        ),
+                    )
+                )
+            return result
+
+        def create_status(state: str, context: str, description: str) -> None:
+            recorded.insert(
+                0,
+                {"state": state, "context": context, "description": description},
             )
+
+        return SimpleNamespace(
+            create_status=create_status,
+            get_statuses=list_statuses,
         )
 
 
@@ -567,6 +604,7 @@ def test_run_check_approval_enforces_pr_and_commit_modes(
     )
     monkeypatch.setenv("CI_APPROVAL_MODE", mode)
     monkeypatch.setenv("SECBOT_AGENT_LOGINS", secbot_logins)
+    monkeypatch.setenv("SECBOT_WAIT_TIMEOUT_SECONDS", "0")
     permissions = {"maintainer": "write", "triage-user": "triage"}
     monkeypatch.setattr(approval_module, "load_permissions_entry", lambda *args: None)
     monkeypatch.setattr(
@@ -591,6 +629,185 @@ def test_run_check_approval_enforces_pr_and_commit_modes(
     assert parse_key_value_file(output_path) == {
         "approved": expected_approved,
         "head_sha": HEAD_SHA,
+        "approval_mode": mode,
+    }
+
+
+@pytest.mark.parametrize(
+    (
+        "live_labels",
+        "secbot_logins",
+        "status_sequence",
+        "post_poll_state",
+        "expected_approved",
+        "expected_sleeps",
+    ),
+    [
+        (
+            frozenset({"ci-approved"}),
+            "sec-agent[bot]",
+            [
+                [make_status("pending", "sec-agent[bot]", "sec-bot/ci-agent")],
+                [make_status("success", "sec-agent[bot]", "sec-bot/ci-agent")],
+            ],
+            (frozenset({"ci-approved"}), HEAD_SHA),
+            "true",
+            [10.0],
+        ),
+        (
+            frozenset({"ci-approved"}),
+            "sec-agent[bot]",
+            [
+                [make_status("pending", "sec-agent[bot]", "sec-bot/ci-agent")],
+                [make_status("success", "sec-agent[bot]", "sec-bot/ci-agent")],
+            ],
+            (frozenset(), HEAD_SHA),
+            "false",
+            [10.0],
+        ),
+        (
+            frozenset({"ci-approved"}),
+            "sec-agent[bot]",
+            [
+                [make_status("pending", "sec-agent[bot]", "sec-bot/ci-agent")],
+                [make_status("success", "sec-agent[bot]", "sec-bot/ci-agent")],
+            ],
+            (frozenset({"ci-approved"}), OTHER_SHA),
+            "false",
+            [10.0],
+        ),
+        (
+            frozenset({"ci-approved"}),
+            "sec-agent[bot]",
+            [
+                [make_status("pending", "sec-agent[bot]", "sec-bot/ci-agent")],
+                [make_status("failure", "sec-agent[bot]", "sec-bot/ci-agent")],
+            ],
+            (frozenset({"ci-approved"}), HEAD_SHA),
+            "false",
+            [10.0],
+        ),
+        (
+            frozenset({"ci-approved"}),
+            "sec-agent[bot]",
+            [
+                [make_status("pending", "sec-agent[bot]", "sec-bot/ci-agent")],
+                [make_status("success", "github-actions[bot]", "ci/run-ci-approved")],
+            ],
+            (frozenset({"ci-approved"}), HEAD_SHA),
+            "true",
+            [10.0],
+        ),
+        (
+            frozenset({"ci-approved"}),
+            "sec-agent[bot]",
+            [[], [], [], []],
+            (frozenset({"ci-approved"}), HEAD_SHA),
+            "false",
+            [10.0, 10.0, 5.0],
+        ),
+        (
+            frozenset({"run-unit-test-ci-only"}),
+            "sec-agent[bot]",
+            [[]],
+            (frozenset({"run-unit-test-ci-only"}), HEAD_SHA),
+            "false",
+            [],
+        ),
+        (
+            frozenset({"ci-approved"}),
+            "",
+            [[]],
+            (frozenset({"ci-approved"}), HEAD_SHA),
+            "false",
+            [],
+        ),
+    ],
+    ids=[
+        "pending_to_success_approved",
+        "label_revoked_during_wait_rejected",
+        "head_moved_during_wait_rejected",
+        "pending_to_failure_exits_early",
+        "human_override_during_wait_approved",
+        "timeout_rejected",
+        "missing_ci_approved_skips_poll",
+        "empty_bot_allowlist_skips_poll",
+    ],
+)
+def test_run_check_approval_polls_secbot_until_resolution_or_timeout(
+    approval_module: ModuleType,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    live_labels: frozenset[str],
+    secbot_logins: str,
+    status_sequence: list[list[dict[str, object]]],
+    post_poll_state: tuple[frozenset[str], str],
+    expected_approved: str,
+    expected_sleeps: list[float],
+) -> None:
+    write_pull_request_event(
+        tmp_path, monkeypatch, "pull_request_target", "external-user/sglang-omni"
+    )
+    monkeypatch.setenv("CI_APPROVAL_MODE", "commit")
+    monkeypatch.setenv("SECBOT_AGENT_LOGINS", secbot_logins)
+    monkeypatch.setenv("SECBOT_WAIT_TIMEOUT_SECONDS", "25")
+    monkeypatch.setenv("SECBOT_POLL_INTERVAL_SECONDS", "10")
+    permissions = {"maintainer": "write"}
+    monkeypatch.setattr(approval_module, "load_permissions_entry", lambda *args: None)
+    monkeypatch.setattr(
+        approval_module,
+        "fetch_collaborator_permission",
+        lambda token, repository, username: permissions.get(username),
+    )
+    state_calls = [0]
+
+    def fake_pull_request_state(*args: object) -> tuple[frozenset[str], str]:
+        call_index = state_calls[0]
+        state_calls[0] += 1
+        if call_index == 0:
+            return live_labels, HEAD_SHA
+        else:
+            return post_poll_state
+
+    monkeypatch.setattr(
+        approval_module, "fetch_pull_request_state", fake_pull_request_state
+    )
+    monkeypatch.setattr(
+        approval_module,
+        "fetch_issue_events",
+        lambda *args: [make_label_event("labeled", "maintainer")],
+    )
+    status_index = [0]
+
+    def fake_commit_statuses(*args: object) -> list[dict[str, object]]:
+        current = status_index[0]
+        status_index[0] += 1
+        return status_sequence[min(current, len(status_sequence) - 1)]
+
+    monkeypatch.setattr(approval_module, "fetch_commit_statuses", fake_commit_statuses)
+
+    clock = [0.0]
+    sleeps: list[float] = []
+
+    def fake_monotonic() -> float:
+        return clock[0]
+
+    def fake_sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+        clock[0] += seconds
+
+    monkeypatch.setattr(approval_module.time, "monotonic", fake_monotonic)
+    monkeypatch.setattr(approval_module.time, "sleep", fake_sleep)
+    output_path = tmp_path / "github_output"
+
+    exit_code = approval_module.run_check_approval(output_path)
+
+    assert exit_code == 0
+    assert sleeps == expected_sleeps
+    assert parse_key_value_file(output_path) == {
+        "approved": expected_approved,
+        "head_sha": HEAD_SHA,
+        "approval_mode": "commit",
     }
 
 
@@ -668,6 +885,8 @@ def test_run_check_approval_enforces_event_source_and_bot_status(
     expected_approved: str,
 ) -> None:
     write_pull_request_event(tmp_path, monkeypatch, event_name, head_repo)
+    monkeypatch.delenv("CI_APPROVAL_MODE", raising=False)
+    monkeypatch.delenv("SECBOT_AGENT_LOGINS", raising=False)
     monkeypatch.setattr(approval_module, "load_permissions_entry", lambda *args: None)
     monkeypatch.setattr(
         approval_module, "fetch_collaborator_permission", lambda *args: "write"
@@ -680,10 +899,12 @@ def test_run_check_approval_enforces_event_source_and_bot_status(
     exit_code = approval_module.run_check_approval(output_path)
 
     assert exit_code == 0
-    assert parse_key_value_file(output_path) == {
-        "approved": expected_approved,
-        "head_sha": HEAD_SHA,
-    }
+    expected_output = {"approved": expected_approved, "head_sha": HEAD_SHA}
+    if event_name == "pull_request_target":
+        expected_output["approval_mode"] = "commit"
+    else:
+        pass
+    assert parse_key_value_file(output_path) == expected_output
 
 
 def test_pr_ci_gate_executes_for_pull_request_target(
@@ -766,6 +987,7 @@ def test_approve_pull_request_head_enforces_provenance_timing_and_explicit_sha(
     )
 
     assert result == expected
+    assert "ci-approved" not in pull_request.labels
     if expected[0]:
         assert repository.statuses[HEAD_SHA] == [
             {
@@ -774,32 +996,128 @@ def test_approve_pull_request_head_enforces_provenance_timing_and_explicit_sha(
                 "description": "CI approved by maintainer",
             }
         ]
-        assert "ci-approved" in pull_request.labels
     else:
         assert repository.statuses == {}
-        assert "ci-approved" not in pull_request.labels
 
 
-def test_approve_pull_request_head_replaces_triage_applied_ci_approved_label(
-    slash_module: ModuleType, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("arguments", "expected"),
+    [
+        ([], (None, False)),
+        ([HEAD_SHA[:10]], (HEAD_SHA[:10], False)),
+        ([HEAD_SHA[:10], "--force"], (HEAD_SHA[:10], True)),
+        (["--force", HEAD_SHA[:10]], (HEAD_SHA[:10], True)),
+    ],
+    ids=["empty", "sha_only", "sha_then_force", "force_then_sha"],
+)
+def test_parse_approve_ci_arguments_valid_forms(
+    slash_module: ModuleType,
+    arguments: list[str],
+    expected: tuple[str | None, bool],
+) -> None:
+    assert slash_module.parse_approve_ci_arguments(arguments) == expected
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ["--force"],
+        ["--unknown"],
+        [HEAD_SHA[:10], "--force", "--force"],
+        [HEAD_SHA[:10], OTHER_SHA[:10]],
+    ],
+    ids=["force_without_sha", "unknown_flag", "duplicate_force", "multiple_shas"],
+)
+def test_parse_approve_ci_arguments_rejects_invalid_forms(
+    slash_module: ModuleType, arguments: list[str]
+) -> None:
+    with pytest.raises(ValueError):
+        slash_module.parse_approve_ci_arguments(arguments)
+
+
+@pytest.mark.parametrize(
+    (
+        "secbot_logins",
+        "initial_statuses",
+        "expected_sha",
+        "force",
+        "expected_result",
+        "expected_description",
+    ),
+    [
+        (
+            "sec-agent[bot]",
+            [make_status("failure", "sec-agent[bot]", "sec-bot/ci-agent")],
+            None,
+            False,
+            (False, False),
+            None,
+        ),
+        (
+            "sec-agent[bot]",
+            [make_status("error", "sec-agent[bot]", "sec-bot/ci-agent")],
+            HEAD_SHA[:10],
+            False,
+            (False, False),
+            None,
+        ),
+        (
+            "sec-agent[bot]",
+            [make_status("failure", "sec-agent[bot]", "sec-bot/ci-agent")],
+            HEAD_SHA[:10],
+            True,
+            (True, True),
+            "CI approved by maintainer (override)",
+        ),
+        (
+            "sec-agent[bot]",
+            [
+                make_status("success", "github-actions[bot]", "ci/run-ci-approved"),
+                make_status("failure", "sec-agent[bot]", "sec-bot/ci-agent"),
+            ],
+            None,
+            False,
+            (True, True),
+            "CI approved by maintainer",
+        ),
+        (
+            "sec-agent[bot]",
+            [make_status("failure", "other-bot[bot]", "sec-bot/ci-agent")],
+            None,
+            False,
+            (True, True),
+            "CI approved by maintainer",
+        ),
+    ],
+    ids=[
+        "failure_blocks_plain_approve_and_tag_rerun",
+        "error_blocks_sha_without_force",
+        "explicit_sha_force_overrides_failure",
+        "existing_human_override_allows_subsequent_tag_rerun",
+        "untrusted_bot_failure_ignored",
+    ],
+)
+def test_approve_pull_request_head_guards_secbot_failures_until_forced(
+    slash_module: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    secbot_logins: str,
+    initial_statuses: list[dict[str, object]],
+    expected_sha: str | None,
+    force: bool,
+    expected_result: tuple[bool, bool],
+    expected_description: str | None,
 ) -> None:
     monkeypatch.setattr(slash_module, "load_permissions", lambda username: None)
     monkeypatch.setattr(slash_module.github, "GithubException", FakeGithubException)
-    triage_label_event = SimpleNamespace(
-        event="labeled",
-        label=SimpleNamespace(name="ci-approved"),
-        actor=SimpleNamespace(login="triage-user"),
-    )
-    pull_request, comment = make_pull_request(
-        initial_labels=("run-unit-test-ci-only", "ci-approved"),
-        label_events=[triage_label_event],
-    )
+    monkeypatch.setenv("SECBOT_AGENT_LOGINS", secbot_logins)
+    pull_request, comment = make_pull_request(initial_labels=("run-unit-test-ci-only",))
     repository = FakeRepository(
-        {"maintainer": "write", "triage-user": "triage"},
+        {"maintainer": "write"},
         [FakeWorkflowRun(10, created_at=EARLY_TIME)],
+        commit_statuses={HEAD_SHA: initial_statuses},
     )
 
-    approved, recorded = slash_module.approve_pull_request_head(
+    result = slash_module.approve_pull_request_head(
         repository=repository,
         pull_request=pull_request,
         comment=comment,
@@ -807,12 +1125,17 @@ def test_approve_pull_request_head_replaces_triage_applied_ci_approved_label(
         actor_login="maintainer",
         comment_action="created",
         user_permissions=None,
+        expected_sha=expected_sha,
+        force=force,
     )
 
-    assert (approved, recorded) == (True, True)
-    assert pull_request.removed_labels == ["ci-approved"]
-    assert pull_request.added_labels == ["ci-approved"]
-    assert "ci-approved" in pull_request.labels
+    assert result == expected_result
+    assert "ci-approved" not in pull_request.labels
+    if expected_description is not None:
+        assert repository.statuses[HEAD_SHA][0]["description"] == expected_description
+    else:
+        assert comment.reactions == ["confused"]
+        assert "--force" in pull_request.comments[-1]
 
 
 def test_handle_approve_ci_matches_strict_pr_number_and_prefers_surviving_run(
@@ -897,27 +1220,36 @@ def test_rerun_matching_workflows_prefers_pull_request_target_over_legacy_pull_r
 
 
 @pytest.mark.parametrize(
-    ("initial_labels", "label_actor", "expected_reruns"),
+    ("approval_mode", "initial_labels", "label_actor", "expected_reruns"),
     [
-        (("run-unit-test-ci-only",), None, (1, 0)),
-        (("run-unit-test-ci-only", "ci-approved"), "triage-user", (1, 0)),
-        (("run-unit-test-ci-only", "ci-approved"), "maintainer", (0, 1)),
+        ("pr", ("run-unit-test-ci-only",), None, (1, 0)),
+        ("pr", ("run-unit-test-ci-only", "ci-approved"), "triage-user", (1, 0)),
+        ("pr", ("run-unit-test-ci-only", "ci-approved"), "maintainer", (0, 1)),
+        ("commit", ("run-unit-test-ci-only", "ci-approved"), "maintainer", (1, 0)),
+        ("", ("run-unit-test-ci-only", "ci-approved"), "maintainer", (1, 0)),
     ],
     ids=[
-        "revoked_label_forces_full_rerun",
-        "triage_label_forces_full_rerun",
-        "authorized_label_uses_rerun_failed_jobs",
+        "pr_revoked_label_forces_full_rerun",
+        "pr_triage_label_forces_full_rerun",
+        "pr_authorized_label_uses_rerun_failed_jobs",
+        "commit_authorized_label_still_forces_full_rerun",
+        "unset_mode_fails_closed_to_full_rerun",
     ],
 )
 def test_rerun_failed_ci_rechecks_preflight_when_ci_approved_is_revoked(
     slash_module: ModuleType,
     monkeypatch: pytest.MonkeyPatch,
+    approval_mode: str,
     initial_labels: tuple[str, ...],
     label_actor: str | None,
     expected_reruns: tuple[int, int],
 ) -> None:
     monkeypatch.setattr(slash_module, "load_permissions", lambda username: None)
     monkeypatch.setattr(slash_module.github, "GithubException", FakeGithubException)
+    if approval_mode:
+        monkeypatch.setenv("CI_APPROVAL_MODE", approval_mode)
+    else:
+        monkeypatch.delenv("CI_APPROVAL_MODE", raising=False)
     label_events = (
         [
             SimpleNamespace(
@@ -1031,8 +1363,16 @@ def test_self_hosted_and_reusable_workflows_fail_closed_on_missing_approval_or_s
         assert "vars.CI_APPROVAL_MODE" in str(
             approval_env.get("CI_APPROVAL_MODE", "")
         ), relative_path
+        assert "|| 'pr'" not in str(
+            approval_env.get("CI_APPROVAL_MODE", "")
+        ), relative_path
         assert "vars.SECBOT_AGENT_LOGINS" in str(
             approval_env.get("SECBOT_AGENT_LOGINS", "")
+        ), relative_path
+        skip_env = preflight_steps["Skip unapproved PR"].get("env", {})
+        assert "|| 'pr'" not in str(skip_env.get("APPROVAL_MODE", "")), relative_path
+        assert "steps.approval.outputs.approval_mode" in str(
+            skip_env.get("APPROVAL_MODE", "")
         ), relative_path
         assert "exit 1" in preflight_steps["Skip unapproved PR"]["run"], relative_path
         for name, value in preflight.get("outputs", {}).items():
@@ -1111,6 +1451,15 @@ def test_self_hosted_and_reusable_workflows_fail_closed_on_missing_approval_or_s
         REPO_ROOT / ".github/workflows/pr-documentation-labeler.yml"
     ).read_text(encoding="utf-8")
     assert "ci-approved" not in labeler_text
+
+    slash_workflow = load_workflow(".github/workflows/slash-command-handler.yml")
+    slash_steps = {
+        step["name"]: step for step in slash_workflow["jobs"]["slash_command"]["steps"]
+    }
+    slash_env = slash_steps["Handle Slash Command"].get("env", {})
+    assert "vars.CI_APPROVAL_MODE" in str(slash_env.get("CI_APPROVAL_MODE", ""))
+    assert "|| 'pr'" not in str(slash_env.get("CI_APPROVAL_MODE", ""))
+    assert "vars.SECBOT_AGENT_LOGINS" in str(slash_env.get("SECBOT_AGENT_LOGINS", ""))
 
 
 def test_migrated_workflows_trigger_on_pull_request_target_and_isolate_hf_token() -> (

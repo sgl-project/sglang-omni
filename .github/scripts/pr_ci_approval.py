@@ -8,6 +8,7 @@ import json
 import os
 import re
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -21,6 +22,10 @@ APPROVAL_LABEL = "ci-approved"
 SECBOT_CONTEXT = "sec-bot/ci-agent"
 STRICT_APPROVAL_MODE = "commit"
 VALID_APPROVAL_MODES = frozenset({"pr", "commit"})
+TERMINAL_SECBOT_FAILURE_STATES = frozenset({"failure", "error"})
+DEFAULT_SECBOT_WAIT_TIMEOUT_SECONDS = 120
+MAX_SECBOT_WAIT_TIMEOUT_SECONDS = 300
+DEFAULT_SECBOT_POLL_INTERVAL_SECONDS = 10
 APPROVER_REPO_PERMISSIONS = frozenset({"write", "maintain", "admin"})
 PULL_REQUEST_EVENTS = frozenset({"pull_request", "pull_request_target"})
 NON_PR_AUTO_APPROVE_EVENTS = frozenset({"workflow_dispatch"})
@@ -60,6 +65,23 @@ def parse_allowed_logins(raw_logins: str | None) -> frozenset[str]:
         )
 
 
+def parse_wait_seconds(raw_value: str | None, *, default: int, maximum: int) -> int:
+    if raw_value is None or not raw_value.strip():
+        return default
+    else:
+        pass
+    try:
+        parsed = int(raw_value.strip())
+    except ValueError:
+        print(f"Invalid wait duration {raw_value!r}; disabling wait.")
+        return 0
+    if parsed < 0:
+        print(f"Negative wait duration {raw_value!r}; disabling wait.")
+        return 0
+    else:
+        return min(parsed, maximum)
+
+
 def user_can_approve(
     collaborator_permission: str | None,
     permissions_entry: Mapping[str, object] | None,
@@ -72,14 +94,14 @@ def user_can_approve(
         return False
 
 
-def has_valid_status(
+def latest_trusted_status_state(
     statuses: list[Mapping[str, object]],
     *,
     context: str,
     allowed_creators: frozenset[str],
-) -> bool:
+) -> str | None:
     if not allowed_creators:
-        return False
+        return None
     else:
         pass
     for status in statuses:
@@ -96,10 +118,28 @@ def has_valid_status(
         creator_login = creator.get("login")
         if isinstance(creator_login, str) and creator_login.lower() in allowed_creators:
             # note (0xtoward): GitHub returns commit statuses newest-first, so the latest trusted status controls approval.
-            return status.get("state") == "success"
+            state = status.get("state")
+            if isinstance(state, str):
+                return state.lower()
+            else:
+                return None
         else:
             pass
-    return False
+    return None
+
+
+def has_valid_status(
+    statuses: list[Mapping[str, object]],
+    *,
+    context: str,
+    allowed_creators: frozenset[str],
+) -> bool:
+    return (
+        latest_trusted_status_state(
+            statuses, context=context, allowed_creators=allowed_creators
+        )
+        == "success"
+    )
 
 
 def has_valid_approval_status(statuses: list[Mapping[str, object]]) -> bool:
@@ -110,15 +150,22 @@ def has_valid_approval_status(statuses: list[Mapping[str, object]]) -> bool:
     )
 
 
-def has_valid_secbot_status(
+def latest_secbot_status_state(
     statuses: list[Mapping[str, object]],
     allowed_creators: frozenset[str],
-) -> bool:
-    return has_valid_status(
+) -> str | None:
+    return latest_trusted_status_state(
         statuses,
         context=SECBOT_CONTEXT,
         allowed_creators=allowed_creators,
     )
+
+
+def has_valid_secbot_status(
+    statuses: list[Mapping[str, object]],
+    allowed_creators: frozenset[str],
+) -> bool:
+    return latest_secbot_status_state(statuses, allowed_creators) == "success"
 
 
 def find_latest_label_actor(
@@ -159,6 +206,7 @@ def evaluate_approval(
     human_pr_approved: bool,
     human_commit_approved: bool,
     bot_commit_approved: bool,
+    bot_status_state: str | None = None,
 ) -> tuple[bool, str]:
     if approval_mode == "pr":
         if human_commit_approved:
@@ -183,11 +231,57 @@ def evaluate_approval(
                 False,
                 f"mode=commit: PR lacks authorized {APPROVAL_LABEL} label and commit has no {APPROVAL_CONTEXT} status",
             )
+        elif bot_status_state in TERMINAL_SECBOT_FAILURE_STATES:
+            return (
+                False,
+                f"mode=commit: {SECBOT_CONTEXT} reported {bot_status_state}; requires human {APPROVAL_CONTEXT} override",
+            )
         else:
             return (
                 False,
                 f"mode=commit: commit lacks {SECBOT_CONTEXT} or {APPROVAL_CONTEXT} status",
             )
+
+
+def poll_for_commit_approval(
+    *,
+    token: str,
+    repository: str,
+    pull_number: int,
+    head_sha: str,
+    secbot_logins: frozenset[str],
+    initial_secbot_state: str | None,
+    wait_timeout_seconds: int,
+    poll_interval_seconds: int,
+) -> tuple[bool, bool, str | None]:
+    deadline = time.monotonic() + wait_timeout_seconds
+    secbot_state = initial_secbot_state
+    print(
+        f"PR #{pull_number} ({head_sha[:12]}) awaits {SECBOT_CONTEXT}; "
+        f"polling up to {wait_timeout_seconds}s every {poll_interval_seconds}s."
+    )
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False, True, secbot_state
+        else:
+            pass
+        time.sleep(min(poll_interval_seconds, remaining))
+        statuses = fetch_commit_statuses(token, repository, head_sha)
+        if has_valid_approval_status(statuses):
+            return True, True, latest_secbot_status_state(statuses, secbot_logins)
+        else:
+            pass
+        secbot_state = latest_secbot_status_state(statuses, secbot_logins)
+        if secbot_state == "success":
+            still_pr_approved = has_authorized_approval_label(
+                token, repository, pull_number, head_sha
+            )
+            return False, still_pr_approved, secbot_state
+        elif secbot_state in TERMINAL_SECBOT_FAILURE_STATES:
+            return False, True, secbot_state
+        else:
+            pass
 
 
 def append_github_outputs(output_path: Path, values: Mapping[str, str]) -> None:
@@ -506,10 +600,10 @@ def run_check_approval(output_path: Path) -> int:
     else:
         statuses = fetch_commit_statuses(token, repository, metadata.head_sha)
         human_commit_approved = has_valid_approval_status(statuses)
-        bot_commit_approved = (
-            has_valid_secbot_status(statuses, secbot_logins)
+        secbot_state = (
+            latest_secbot_status_state(statuses, secbot_logins)
             if approval_mode == "commit"
-            else False
+            else None
         )
         if not human_commit_approved and (approval_mode == "pr" or bool(secbot_logins)):
             human_pr_approved = has_authorized_approval_label(
@@ -517,11 +611,49 @@ def run_check_approval(output_path: Path) -> int:
             )
         else:
             human_pr_approved = False
+        if (
+            approval_mode == "commit"
+            and not human_commit_approved
+            and human_pr_approved
+            and bool(secbot_logins)
+            and secbot_state not in ({"success"} | TERMINAL_SECBOT_FAILURE_STATES)
+        ):
+            wait_timeout = parse_wait_seconds(
+                os.environ.get("SECBOT_WAIT_TIMEOUT_SECONDS"),
+                default=DEFAULT_SECBOT_WAIT_TIMEOUT_SECONDS,
+                maximum=MAX_SECBOT_WAIT_TIMEOUT_SECONDS,
+            )
+            poll_interval = max(
+                1,
+                parse_wait_seconds(
+                    os.environ.get("SECBOT_POLL_INTERVAL_SECONDS"),
+                    default=DEFAULT_SECBOT_POLL_INTERVAL_SECONDS,
+                    maximum=MAX_SECBOT_WAIT_TIMEOUT_SECONDS,
+                ),
+            )
+            if wait_timeout > 0:
+                human_commit_approved, human_pr_approved, secbot_state = (
+                    poll_for_commit_approval(
+                        token=token,
+                        repository=repository,
+                        pull_number=metadata.pull_number,
+                        head_sha=metadata.head_sha,
+                        secbot_logins=secbot_logins,
+                        initial_secbot_state=secbot_state,
+                        wait_timeout_seconds=wait_timeout,
+                        poll_interval_seconds=poll_interval,
+                    )
+                )
+            else:
+                pass
+        else:
+            pass
         is_approved, reason = evaluate_approval(
             approval_mode=approval_mode,
             human_pr_approved=human_pr_approved,
             human_commit_approved=human_commit_approved,
-            bot_commit_approved=bot_commit_approved,
+            bot_commit_approved=(secbot_state == "success"),
+            bot_status_state=secbot_state,
         )
 
     append_github_outputs(
@@ -529,6 +661,7 @@ def run_check_approval(output_path: Path) -> int:
         {
             "approved": "true" if is_approved else "false",
             "head_sha": metadata.head_sha,
+            "approval_mode": approval_mode,
         },
     )
     print(
