@@ -173,7 +173,7 @@ Paths are JSON paths in the document; "Default" is a fresh install's value. Type
 | `audio.clean.noiseCeilDB` | number | `-50` | -120 to under 0 | dBFS the noise floor is never raised above |
 | `audio.clean.ceilingDB` | number | `-1` | -120 to under 0 | dBFS no sample exceeds |
 
-### Overlay (Settings → Overlay style)
+### Overlay (Settings → Appearance → Overlay style; its own section until wall 181)
 
 | Path | Type | Default | Allowed values | On the page |
 |---|---|---|---|---|

@@ -273,10 +273,6 @@ func (a *app) settingsDialogModel(now time.Time) settingsDialogViewState {
 		a.lastSettings = "audio"
 		section := a.audioSettingsModel(now)
 		state.Audio = &section
-	case "overlay":
-		a.lastSettings = "overlay"
-		section := a.overlaySettingsModel()
-		state.Overlay = &section
 	case "shortcuts":
 		a.lastSettings = "shortcuts"
 		section := a.shortcutsSettingsModel()
@@ -285,6 +281,8 @@ func (a *app) settingsDialogModel(now time.Time) settingsDialogViewState {
 		a.lastSettings = "appearance"
 		section := a.appearanceSettingsModel()
 		state.Appearance = &section
+		overlay := a.overlaySettingsModel()
+		state.Overlay = &overlay
 	case "privacy":
 		a.lastSettings = "privacy"
 		section := a.privacySettingsModel(now)

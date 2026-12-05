@@ -3,8 +3,8 @@
   "kind": "settings",
   "settings": {
     "open": true,
-    "path": "/overlay",
-    "shown_path": "/settings/overlay",
+    "path": "/appearance",
+    "shown_path": "/settings/appearance",
     "sections": [
       {
         "id": "general",
@@ -32,11 +32,6 @@
         "english": "Audio microphone input device sounds silence"
       },
       {
-        "id": "overlay",
-        "title": "浮窗样式",
-        "english": "Overlay style position opacity corners recording pill"
-      },
-      {
         "id": "shortcuts",
         "title": "快捷键",
         "english": "Shortcuts hotkeys keys fn"
@@ -44,7 +39,7 @@
       {
         "id": "appearance",
         "title": "外观",
-        "english": "Appearance theme color palette transparency size sidebar"
+        "english": "Appearance theme color palette transparency size sidebar overlay style position opacity corners recording pill"
       },
       {
         "id": "privacy",
@@ -67,6 +62,63 @@
         "english": "Diagnostics about version bug report"
       }
     ],
+    "appearance": {
+      "theme": 0,
+      "theme_options": [
+        "系统",
+        "深色",
+        "浅色",
+        "透明"
+      ],
+      "theme_values": [
+        "system",
+        "dark",
+        "light",
+        "transparent"
+      ],
+      "scale": 1,
+      "scale_options": [
+        "90%",
+        "100%",
+        "110%",
+        "125%"
+      ],
+      "scale_values": [
+        0.9,
+        1,
+        1.1,
+        1.25
+      ],
+      "sidebar": 0,
+      "sidebar_options": [
+        "自动",
+        "名称和图标",
+        "只显示图标"
+      ],
+      "sidebar_values": [
+        "automatic",
+        "names",
+        "icons"
+      ],
+      "reduce_motion": false,
+      "opening": true,
+      "opening_length": 1,
+      "opening_length_options": [
+        "3 秒",
+        "2 秒",
+        "1 秒"
+      ],
+      "opening_length_values": [
+        3000,
+        2000,
+        1000
+      ],
+      "palette": "#0d9384",
+      "default_palette": "#0d9384",
+      "transparent": false,
+      "min_transparency": 5,
+      "max_transparency": 15
+    },
     "overlay": {
       "position": 1,
       "position_options": [

@@ -3,8 +3,8 @@
   "kind": "settings",
   "settings": {
     "open": true,
-    "path": "/overlay",
-    "shown_path": "/settings/overlay",
+    "path": "/appearance",
+    "shown_path": "/settings/appearance",
     "sections": [
       {
         "id": "general",
@@ -32,11 +32,6 @@
         "english": "Audio microphone input device sounds silence"
       },
       {
-        "id": "overlay",
-        "title": "Overlay style",
-        "english": "Overlay style position opacity corners recording pill"
-      },
-      {
         "id": "shortcuts",
         "title": "Shortcuts",
         "english": "Shortcuts hotkeys keys fn"
@@ -44,7 +39,7 @@
       {
         "id": "appearance",
         "title": "Appearance",
-        "english": "Appearance theme color palette transparency size sidebar"
+        "english": "Appearance theme color palette transparency size sidebar overlay style position opacity corners recording pill"
       },
       {
         "id": "privacy",
@@ -67,6 +62,63 @@
         "english": "Diagnostics about version bug report"
       }
     ],
+    "appearance": {
+      "theme": 0,
+      "theme_options": [
+        "System",
+        "Dark",
+        "Light",
+        "Transparent"
+      ],
+      "theme_values": [
+        "system",
+        "dark",
+        "light",
+        "transparent"
+      ],
+      "scale": 1,
+      "scale_options": [
+        "90%",
+        "100%",
+        "110%",
+        "125%"
+      ],
+      "scale_values": [
+        0.9,
+        1,
+        1.1,
+        1.25
+      ],
+      "sidebar": 0,
+      "sidebar_options": [
+        "Automatic",
+        "Names and icons",
+        "Icons only"
+      ],
+      "sidebar_values": [
+        "automatic",
+        "names",
+        "icons"
+      ],
+      "reduce_motion": false,
+      "opening": true,
+      "opening_length": 1,
+      "opening_length_options": [
+        "3 seconds",
+        "2 seconds",
+        "1 second"
+      ],
+      "opening_length_values": [
+        3000,
+        2000,
+        1000
+      ],
+      "palette": "#0d9384",
+      "default_palette": "#0d9384",
+      "transparent": false,
+      "min_transparency": 5,
+      "max_transparency": 15
+    },
     "overlay": {
       "position": 0,
       "position_options": [

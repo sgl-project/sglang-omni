@@ -33,6 +33,18 @@ func TestSettingsSectionNavigation(t *testing.T) {
 func TestOverlayStyleSettings(t *testing.T) {
 	a, _, tt := newTestApp(t)
 	a.navigate("/settings/overlay")
+	// wall 181: Overlay style is part of Appearance, one page with one theme.
+	if p := a.setRouter.Path(); p != "/appearance" {
+		t.Fatalf("/settings/overlay opened %q, want Appearance", p)
+	}
+	if !has(tt, i18n.T("Theme")) {
+		t.Fatalf("Appearance's theme is not on the page with the overlay style: %q", firstTexts(tt))
+	}
+	for _, s := range settingsSections() {
+		if s.id == "overlay" {
+			t.Fatal("Overlay style is still a section of its own")
+		}
+	}
 	if !has(tt, "Preview") {
 		t.Fatalf("section: %q", firstTexts(tt))
 	}
