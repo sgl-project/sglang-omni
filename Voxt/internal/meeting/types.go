@@ -130,6 +130,12 @@ type Config struct {
 	Diarizer func(ctx context.Context) (asr.Diarizer, error)
 	// VAD finds speech regions for the final pass; nil uses energy analysis.
 	VAD vad.Model
+	// Compress writes a kept recording's WAV as AAC at out once the meeting
+	// is filed (compress.go); nil keeps the WAVs.
+	Compress func(ctx context.Context, wav, out string) error
+	// Decode decodes a compressed track to PCM16 mono and its rate, for
+	// reprocessing; nil leaves compressed tracks unread.
+	Decode func(path string) ([]byte, int, error)
 	// Context is what the language model corrects a transcript with;
 	// nil for none.
 	Context func(ctx context.Context) TranscriptContext

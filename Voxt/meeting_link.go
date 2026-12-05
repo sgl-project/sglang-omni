@@ -17,6 +17,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/llm"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/macx"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/meeting"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
@@ -60,6 +61,8 @@ func (a *app) openMeetings() {
 		},
 		Diarizer: a.meetingDiarizer,
 		VAD:      a.meetingVAD(),
+		Compress: macx.EncodeAAC,
+		Decode:   macx.ReadAudioFile,
 		LLM: func(ctx context.Context, id string) (meeting.SummaryChat, error) {
 			chat, _, err := a.local.LLM(ctx, id)
 			return chat, err

@@ -2,12 +2,14 @@ package main
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"sync"
 	"time"
 
 	"github.com/egoist/mygo/audio"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/macx"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/meeting"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
@@ -86,7 +88,10 @@ func (a *app) seekMeetingPlayback(id string, startMS int64) {
 			return
 		}
 		players, err := openMeetingAudio(meeting.TrackPaths(directory), at)
-		duration := meeting.MaxTrackDuration(directory)
+		var duration time.Duration
+		for _, player := range players {
+			duration = max(duration, player.Duration())
+		}
 		a.post(func() {
 			current := a.mv.detail
 			if current == nil || current.id != id || current.playback.seq != seq {
@@ -143,16 +148,8 @@ func (a *app) seekMeetingPlayback(id string, startMS int64) {
 func openMeetingAudio(paths []string, at time.Duration) ([]*audio.Player, error) {
 	var players []*audio.Player
 	for _, path := range paths {
-		file, err := os.Open(path)
+		player, err := openMeetingTrack(path)
 		if err != nil {
-			for _, player := range players {
-				player.Close()
-			}
-			return nil, err
-		}
-		player, err := audio.OpenStream(file)
-		if err != nil {
-			file.Close()
 			for _, other := range players {
 				other.Close()
 			}
@@ -162,6 +159,27 @@ func openMeetingAudio(paths []string, at time.Duration) ([]*audio.Player, error)
 		players = append(players, player)
 	}
 	return players, nil
+}
+
+// openMeetingTrack opens a WAV with MyGo's decoder and a compressed track
+// (.m4a) with macOS's.
+func openMeetingTrack(path string) (*audio.Player, error) {
+	if filepath.Ext(path) == ".m4a" {
+		file, err := macx.OpenAudioFile(path)
+		if err != nil {
+			return nil, err
+		}
+		return audio.NewPlayer(file), nil
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	player, err := audio.OpenStream(file)
+	if err != nil {
+		return nil, errors.Join(err, file.Close())
+	}
+	return player, nil
 }
 
 func meetingAudioPosition(players []*audio.Player) (time.Duration, bool) {
