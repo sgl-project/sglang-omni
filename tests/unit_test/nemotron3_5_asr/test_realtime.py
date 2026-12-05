@@ -17,9 +17,6 @@ from fastapi.testclient import TestClient
 
 from sglang_omni.client.client import Client
 from sglang_omni.config.session_audio import (
-    MAX_PENDING_OUTPUT_BYTES,
-    MAX_PENDING_OUTPUT_CHUNKS,
-    REALTIME_IDLE_TIMEOUT_S,
     REALTIME_MAX_PENDING_CHUNKS,
     REALTIME_OPERATION_TIMEOUT_S,
 )
@@ -28,6 +25,8 @@ from sglang_omni.models.nemotron3_5_asr.realtime import create_realtime_deployme
 from sglang_omni.models.nemotron3_5_asr.session import NemotronSessionScheduler
 from sglang_omni.pipeline.coordinator import Coordinator
 from sglang_omni.pipeline.stage_workers import StageLaunchConfig, construct_stage
+from sglang_omni.platforms import current_platform
+from sglang_omni.proto.session import SessionLimits
 from sglang_omni.serve.openai_api import create_app
 from sglang_omni.utils.imports import import_string
 from tests.unit_test.nemotron3_5_asr.test_session import make_engine
@@ -43,17 +42,34 @@ def create_fake_scheduler() -> NemotronSessionScheduler:
     )
 
 
-def test_realtime_session_limits_cover_npu_first_window_compile() -> None:
+def test_realtime_session_limits_keep_the_non_npu_defaults(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(current_platform, "device_type", "cuda")
     pipeline_config = Nemotron3_5ASRPipelineConfig(model_path="nemotron-test")
     deployment = create_realtime_deployment(Mock(spec=Client), pipeline_config)
     adapter = deployment.adapter_factory()
 
-    assert adapter.limits.operation_timeout_s == REALTIME_OPERATION_TIMEOUT_S
-    assert adapter.limits.idle_timeout_s == REALTIME_IDLE_TIMEOUT_S
-    assert adapter.limits.max_pending_chunks == REALTIME_MAX_PENDING_CHUNKS
-    assert adapter.limits.max_output_chunks == MAX_PENDING_OUTPUT_CHUNKS
-    assert adapter.limits.max_output_bytes == MAX_PENDING_OUTPUT_BYTES
+    assert deployment.session_limits == SessionLimits()
+    assert adapter.limits == SessionLimits()
+
+
+def test_realtime_session_limits_cover_the_npu_first_window_compile(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(current_platform, "device_type", "npu")
+    pipeline_config = Nemotron3_5ASRPipelineConfig(model_path="nemotron-test")
+    deployment = create_realtime_deployment(Mock(spec=Client), pipeline_config)
+    adapter = deployment.adapter_factory()
+
+    defaults = SessionLimits()
     assert deployment.session_limits == adapter.limits
+    assert deployment.session_limits.operation_timeout_s == REALTIME_OPERATION_TIMEOUT_S
+    assert deployment.session_limits.max_pending_chunks == REALTIME_MAX_PENDING_CHUNKS
+    # Only the two first-window limits change; budgets and idle stay default.
+    assert deployment.session_limits.idle_timeout_s == defaults.idle_timeout_s
+    assert deployment.session_limits.max_output_chunks == defaults.max_output_chunks
+    assert deployment.session_limits.max_output_bytes == defaults.max_output_bytes
 
 
 @pytest.mark.parametrize("sample_count", [0, 4040, 10000])

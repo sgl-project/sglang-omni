@@ -343,7 +343,6 @@ def test_streaming_batch_synchronizes_the_stream_device(
     chunk = Mock()
     chunk.input_features = torch.zeros(1, 1, 1)
     chunk.prompt_ids = torch.tensor([0])
-    monkeypatch.setattr(model_runner, "has_device_streams", lambda device: True)
     monkeypatch.setattr(
         model_runner,
         "encode_pooled_streaming_batch",
