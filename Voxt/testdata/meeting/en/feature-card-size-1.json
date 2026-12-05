@@ -143,6 +143,7 @@
     "prompt": {
       "target_warning": false,
       "cleanup": true,
+      "polish_instruction": true,
       "card": {
         "show": true,
         "size": 1

@@ -19,7 +19,16 @@ from sglang_omni.config.schema import (
     SessionNodeConfig,
     StageConfig,
 )
-from sglang_omni.config.session_audio import AudioSessionPipelineConfig, StageGroup
+from sglang_omni.config.session_audio import (
+    AudioSessionPipelineConfig,
+    StageGroup,
+    validate_fused_endpoint_graph,
+)
+from sglang_omni.models.musetalk.node import (
+    SPEECH_VIDEO_STAGE,
+    SpeechVideoStageConfig,
+    speech_video_stage,
+)
 from sglang_omni.models.nemotron3_5_asr.config import (
     Nemotron3_5ASRPipelineConfig,
     Nemotron3_5ASRStageConfig,
@@ -51,6 +60,7 @@ from sglang_omni.proto.streams import (
     REPLY_DELIVERED,
     REPLY_PROGRESS,
     SESSION_CONTROL,
+    SESSION_CONTROL_INTERNAL,
     SESSION_INPUT_SAMPLE_RATE_HZ,
     TEXT_DELTA,
     TOOL_CALL,
@@ -181,7 +191,10 @@ class NodeSettings(BaseModel):
 
     @property
     def consumes(self) -> frozenset[str]:
-        return COMPONENTS.kind(self.component.kind).consumes | {SESSION_CONTROL}
+        return COMPONENTS.kind(self.component.kind).consumes | {
+            SESSION_CONTROL,
+            SESSION_CONTROL_INTERNAL,
+        }
 
     @property
     def required(self) -> frozenset[str]:
@@ -282,7 +295,14 @@ class ComponentGraphConfig(BaseModel):
             offered = frozenset().union(
                 *(formats & produced[name] for name, formats in edges.items())
             )
-            missing = node.required - offered - {SESSION_CONTROL}
+            missing = (
+                node.required
+                - offered
+                - {
+                    SESSION_CONTROL,
+                    SESSION_CONTROL_INTERNAL,
+                }
+            )
             if node.name in node.sources:
                 raise ValueError(f"node {node.name!r} reads itself")
             elif unusable:
@@ -638,10 +658,12 @@ class StreamingCascadePipelineConfig(AudioSessionPipelineConfig):
             None,
             NEMOTRON_ASR_MODEL_PATH,
         ),
+        StageGroup(lambda: [speech_video_stage()], None, None),
     )
     stage_config_types: ClassVar[dict[str, type[StageConfig]]] = {
         **AudioSessionPipelineConfig.stage_config_types,
         **Nemotron3_5ASRPipelineConfig.stage_config_types,
+        SPEECH_VIDEO_STAGE: SpeechVideoStageConfig,
     }
     timeout_s: float = Field(default=120, gt=0, allow_inf_nan=False)
     max_sessions: int = Field(default=NODE_STAGE_MAX_OPEN_SESSIONS, ge=1)
@@ -698,7 +720,8 @@ class StreamingCascadePipelineConfig(AudioSessionPipelineConfig):
             self.component_graph()
         else:
             pass
-        self.session_graph()
+        graph = self.session_graph()
+        validate_fused_endpoint_graph(graph)
         return self
 
     def session_graph(self) -> SessionGraph:
@@ -707,7 +730,8 @@ class StreamingCascadePipelineConfig(AudioSessionPipelineConfig):
         for name, node in self.session_nodes.items():
             inputs = []
             consumes = (
-                COMPONENTS.kind(node.kind).consumes | {SESSION_CONTROL}
+                COMPONENTS.kind(node.kind).consumes
+                | {SESSION_CONTROL, SESSION_CONTROL_INTERNAL}
                 if node.kind
                 else None
             )
@@ -748,6 +772,9 @@ class StreamingCascadePipelineConfig(AudioSessionPipelineConfig):
             publish={
                 name: tuple(formats) for name, formats in self.session_publish.items()
             },
+            plugin_streams=frozenset(
+                (name, port.format) for name, port in self.published_plugin_ports()
+            ),
         )
 
     def component_graph(self) -> ComponentGraphConfig:
@@ -787,6 +814,10 @@ class StreamingCascadePipelineConfig(AudioSessionPipelineConfig):
             }
         elif stage_name in {VAD_STAGE, TURN_DETECTION_STAGE}:
             return {"max_open_sessions": self.max_sessions}
+        elif stage_name == SPEECH_VIDEO_STAGE:
+            return {
+                "max_output_lead_ms": self.max_output_lead_ms,
+            }
         else:
             return super().stage_factory_kwargs(stage_name)
 
@@ -795,6 +826,8 @@ class StreamingCascadePipelineConfig(AudioSessionPipelineConfig):
     ) -> SessionPorts | None:
         if node.kind is not None:
             return self.component_graph().ports(self.unit_ms)
+        elif node.stages[0] == SPEECH_VIDEO_STAGE:
+            return self.stage_named(SPEECH_VIDEO_STAGE).session_ports()
         else:
             return super().node_ports(name, node)
 

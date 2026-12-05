@@ -1,0 +1,117 @@
+package main
+
+// note (luojiaxuan): The answer card's buttons: icon buttons, capsules and the
+// translation's language capsule.
+
+import (
+	"github.com/egoist/mygo/ui"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/icons"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
+)
+
+// note (luojiaxuan): cardBadgeD is the light face's disc behind the card's icon.
+const cardBadgeD = layout.CardHeadH + 4
+
+func cardIconButton(context *ui.Context, label, tip string, icon icons.Icon, enabled bool) bool {
+	button := ui.ButtonBase(context).Size(layout.CardBtn, layout.CardBtn).Radius(layout.CardBtn / 2).Center().Shrink(0).Label(label).Disabled(!enabled)
+	if tip != "" {
+		button.Tooltip(tip)
+	}
+	hover := enabled && button.Hovered()
+	light := ovLight(context)
+	background, line := ovInk(context, 0.08), ovInk(context, 0)
+	switch {
+	case light && hover:
+		background = ovInk(context, 0.07)
+	case light:
+		// note (luojiaxuan): The light face's icon buttons are bare grey icons until hovered.
+		background = ui.Transparent
+	case !enabled:
+		background = ovInk(context, 0.04)
+	case hover:
+		background, line = ovInk(context, 0.16), ovInk(context, 0.18)
+	}
+	button.Background(background).Border(1, line)
+	alpha := float32(0.92)
+	if light {
+		alpha = 0.62
+	}
+	if !enabled {
+		alpha *= 0.42
+	}
+	return button.Children(func() {
+		ui.Icon(context, icon.Linear).Size(layout.CardBtnIcon, layout.CardBtnIcon).TextColor(ovInk(context, alpha))
+	}).Clicked()
+}
+
+// note (luojiaxuan): cardPrimary is the capsule of a view's one forward action (Continue,
+// Use transcript, Done, Send): filled with the accent on the light face,
+// cardCapsule on the dark one.
+func cardPrimary(context *ui.Context, label, tip string) bool {
+	if !ovLight(context) {
+		return cardCapsule(context, label, tip)
+	}
+	theme := context.Theme()
+	button := ui.ButtonBase(context).Height(layout.CardBtn).Padding(0, 10-layout.Border).Radius(layout.CardBtn / 2).Center().Shrink(0).Label(label)
+	if tip != "" {
+		button.Tooltip(tip)
+	}
+	fill := theme.Accent
+	if button.Hovered() {
+		fill = theme.AccentHover
+	}
+	button.Background(fill).Border(1, fill)
+	return button.Children(func() {
+		ui.Text(context, label).FontSize(11).FontWeight(600).TextColor(theme.AccentText).SingleLine()
+	}).Clicked()
+}
+
+func cardCapsule(context *ui.Context, label, tip string) bool {
+	button := ui.ButtonBase(context).Height(layout.CardBtn).Padding(0, 10-layout.Border).Radius(layout.CardBtn / 2).Center().Shrink(0).Label(label)
+	if tip != "" {
+		button.Tooltip(tip)
+	}
+	background, line := ovInk(context, 0.08), ovInk(context, 0.1)
+	if button.Hovered() {
+		background, line = ovInk(context, 0.16), ovInk(context, 0.18)
+	}
+	button.Background(background).Border(1, line)
+	return button.Children(func() {
+		ui.Text(context, label).FontSize(11).FontWeight(600).TextColor(ovInk(context, 0.94)).SingleLine()
+	}).Clicked()
+}
+
+func cardLanguage(context *ui.Context, card *sessionCardViewState, actions sessionOverlayActions, local sessionOverlayLocal, top bool) {
+	open := local.Card.langOpen && !local.Card.thinkMenu && card.CanLanguage
+	button := ui.ButtonBase(context.Key("ov-card-lang")).Height(layout.CardBtn).Padding(0, 10-layout.Border).Radius(layout.CardBtn / 2).Shrink(0).
+		Label(i18n.T("Translate into")).Disabled(!card.CanLanguage).Checked(open)
+	line, background := ovInk(context, 0.12), ovInk(context, 0.08)
+	switch {
+	case open:
+		line, background = tok(context.Theme()).Accent.Alpha(0.5), ovInk(context, 0.14)
+	case card.CanLanguage && button.Hovered():
+		line = tok(context.Theme()).Accent.Alpha(0.28)
+	}
+	button.Background(background).Border(1, line)
+	alpha := float32(1)
+	if !card.CanLanguage && !card.Busy {
+		alpha = 0.6
+	}
+	chevron := icons.AltArrowDown
+	if open && !top {
+		chevron = icons.AltArrowUp
+	}
+	defer func() {
+		if button.Clicked() {
+			actions.toggleLangMenu()
+		}
+	}()
+	button.Children(func() {
+		ui.Row(context).Gap(6).AlignItems(ui.Center).Children(func() {
+			ui.Text(context, card.LanguageLabel).FontSize(11).FontWeight(600).TextColor(ovInk(context, 0.92*alpha)).
+				SingleLine().Ellipsis("…").MaxWidth(layout.CardLangMaxW).MinWidth(0)
+			ui.Icon(context, chevron.Bold).Size(10, 10).TextColor(ovInk(context, 0.72*alpha)).Shrink(0)
+		})
+	})
+}

@@ -14,6 +14,7 @@ from sglang.srt.lora.layers import unwrap_lora_layer
 from sglang.srt.managers.schedule_batch import ScheduleBatch
 from sglang.srt.managers.utils import GenerationBatchResult
 from sglang.srt.model_executor.forward_batch_info import PPProxyTensors
+from sglang.srt.model_executor.model_runner import SamplingPrewarmResult
 from sglang.srt.models.dspark import VanillaMarkov
 from sglang.srt.runtime_context import get_parallel
 from sglang.srt.sampling.sampling_batch_info import SamplingBatchInfo
@@ -35,7 +36,9 @@ from sglang.srt.speculative.dspark_components.dspark_verify import (
 from sglang.srt.speculative.dspark_components.dspark_worker_v2 import DSparkWorkerV2
 from sglang.srt.speculative.ragged_verify import RaggedVerifyLayout
 from sglang.srt.speculative.spec_tp_sync import SpecTpSyncSite
+from sglang.srt.utils import DynamicGradMode
 
+from sglang_omni.platforms import current_platform
 from sglang_omni.sampling.speculative_noise import (
     ACCEPTANCE_NOISE_SEED_SALT,
     DRAFT_NOISE_SEED_SALT,
@@ -45,6 +48,8 @@ from sglang_omni.sampling.speculative_noise import (
     seeded_uniform_noise,
 )
 from sglang_omni.speculative.dspark_sampling import (
+    compiled_sample_draft_block,
+    compiled_verify_draft_block,
     filter_min_p,
     prepare_seeded_batch,
     sample_draft_block,
@@ -64,6 +69,7 @@ class GrammarBarrier(Protocol):
 
 
 class SeededDraftProposer(DraftBlockProposer):
+    sample_block = staticmethod(sample_draft_block)
     step_state: tuple[torch.Tensor, torch.Tensor] | None = None
 
     def propose(
@@ -112,9 +118,10 @@ class SeededDraftProposer(DraftBlockProposer):
             column_count=self.gamma * logits.shape[-1],
         ).view_as(logits)
         head = self.draft_model.markov_head
-        tokens, corrected = sample_draft_block(
+        tokens, corrected = self.sample_block(
             logits,
-            forward.draft_block_ids[:, 0],
+            # note (IcyDesert): Dynamo must not guard on the capacity of the backing token buffer.
+            forward.draft_block_ids[:, 0].detach(),
             head.markov_w1.weight,
             head.markov_w2.weight,
             params.step_temperatures,
@@ -149,6 +156,7 @@ class SeededDraftProposer(DraftBlockProposer):
 
 
 class SeededVerifyExecutor(TargetVerifyExecutor):
+    verify_block = staticmethod(verify_draft_block)
     step_state: tuple[torch.Tensor, torch.Tensor] | None = None
 
     def accept_and_finalize(
@@ -213,7 +221,7 @@ class SeededVerifyExecutor(TargetVerifyExecutor):
         temperatures = torch.where(
             draft_block.greedy_mask, 0.0, draft_block.temperatures
         )
-        accepted, bonus = verify_draft_block(
+        accepted, bonus = self.verify_block(
             probabilities,
             draft_block.corrected_logits,
             draft_tokens,
@@ -293,6 +301,11 @@ class SeededDSparkWorker(DSparkWorkerV2):
                 kv_injector=self._kv_injector,
                 tp_sync=self._tp_sync,
             )  # noqa: leading-underscore  # upstream spelling
+            if current_platform.is_cuda():
+                self.seeded_proposer.sample_block = compiled_sample_draft_block
+                self.seeded_verifier.verify_block = compiled_verify_draft_block
+            else:
+                pass
         else:
             pass
 
@@ -307,6 +320,71 @@ class SeededDSparkWorker(DSparkWorkerV2):
             )  # noqa: leading-underscore  # upstream spelling
         else:
             pass
+
+    @DynamicGradMode()
+    def prewarm_sampling(self) -> SamplingPrewarmResult:
+        result = super().prewarm_sampling()
+        if not self.supports_request_seed or not current_platform.is_cuda():
+            return result
+        else:
+            pass
+
+        proposer = self.seeded_proposer
+        head = self.draft_model.markov_head
+        for batch_size in (1, 2):
+            hidden = torch.zeros(
+                batch_size * self.gamma,
+                self.draft_model_runner.model_config.hidden_size,
+                device=self.device,
+                dtype=self.draft_model_runner.dtype,
+            )
+            with (
+                proposer._base_logits_context()
+            ):  # noqa: leading-underscore  # upstream spelling
+                base_logits, _ = self.draft_model.compute_base_logits(hidden)
+            logits = base_logits.view(batch_size, self.gamma, -1)
+            anchors = torch.zeros(
+                batch_size,
+                proposer.query_token_num,
+                device=self.device,
+                dtype=torch.long,
+            )
+            temperatures = torch.ones(
+                batch_size, device=self.device, dtype=torch.float32
+            )
+            noise = torch.ones(
+                batch_size,
+                self.gamma * head.vocab_size,
+                device=self.device,
+                dtype=torch.float32,
+            )
+            tokens, corrected = proposer.sample_block(
+                logits,
+                anchors[:, 0].detach(),
+                head.markov_w1.weight,
+                head.markov_w2.weight,
+                temperatures[:batch_size],
+                noise.view_as(logits),
+            )
+
+            probabilities = torch.full(
+                (batch_size * self.verify_num_draft_tokens, head.vocab_size),
+                1 / head.vocab_size,
+                device=self.device,
+                dtype=torch.float32,
+            ).view(batch_size, self.verify_num_draft_tokens, head.vocab_size)
+            uniforms = torch.full(
+                tokens.shape, 0.5, device=self.device, dtype=torch.float32
+            )
+            residual = torch.ones(
+                batch_size, head.vocab_size, device=self.device, dtype=torch.float32
+            )
+            # note (IcyDesert): warm up both forms of target probabilities that verify_block receives: a view of flat softmax rows and a freshly allocated filtered distribution.
+            for target in (probabilities, probabilities.clone()):
+                self.seeded_verifier.verify_block(
+                    target, corrected, tokens, temperatures, uniforms, residual
+                )
+        return result
 
     def forward_batch_generation(
         self,
