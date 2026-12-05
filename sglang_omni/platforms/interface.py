@@ -61,6 +61,17 @@ class RMSNormKernel(Protocol):
     ) -> torch.Tensor: ...
 
 
+class BackendPolicyModelConfig(Protocol):
+    quantization: str | None
+
+
+class BackendPolicyServerArgs(Protocol):
+    quantization: str | None
+    attention_backend: str | None
+    prefill_attention_backend: str | None
+    decode_attention_backend: str | None
+
+
 class RMSNormCall(Protocol):
     """A norm call with the ``F.rms_norm`` signature.
 
@@ -214,8 +225,8 @@ class OmniPlatform(DeviceMixin):
 
     def apply_model_worker_backend_policy(
         self,
-        server_args: ServerArgs,
-        model_config: ModelConfig,
+        server_args: BackendPolicyServerArgs,
+        model_config: BackendPolicyModelConfig,
         model_arch_override: str | None,
     ) -> str | None:
         """Apply Omni backend policy after checkpoint quantization is known."""
