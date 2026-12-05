@@ -768,7 +768,11 @@ Hugging Face cache snapshot of it, only on CUDA, and only to a stage with
 <code class="docutils literal notranslate"><span class="pre">tp_size</span></code> 1, or at most the entry’s <code class="docutils literal notranslate"><span class="pre">max_default_on_tp_size</span></code>, that sets neither <code class="docutils literal notranslate"><span class="pre">disable_speculative_decoding</span></code>,
 <code class="docutils literal notranslate"><span class="pre">enable_mixed_chunk</span></code> nor a <code class="docutils literal notranslate"><span class="pre">speculative_algorithm</span></code> other than the entry’s. An entry with
 <code class="docutils literal notranslate"><span class="pre">max_default_on_running_requests</span></code> goes only to a stage whose
-<code class="docutils literal notranslate"><span class="pre">max_running_requests</span></code> is set and at most that. Like the TP derivation, it
+<code class="docutils literal notranslate"><span class="pre">max_running_requests</span></code> is set and at most that. An entry with
+<code class="docutils literal notranslate"><span class="pre">min_default_on_gpu_memory_gib</span></code> goes only to a stage whose every GPU reports at
+least that much total memory, reading the GPUs from its process’s
+<code class="docutils literal notranslate"><span class="pre">replica_devices</span></code> when those are set; a GPU whose memory cannot be read counts
+as too small. Like the TP derivation, it
 fills only the <code class="docutils literal notranslate"><span class="pre">speculative_*</span></code> keys no source set.
 <code class="docutils literal notranslate"><span class="pre">sgl-omni</span> <span class="pre">config</span> <span class="pre">resolve</span></code> shows these keys and the engine block as written,
 and the pinned revision is added when the stage’s server args are built.

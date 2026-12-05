@@ -122,7 +122,11 @@ Hugging Face cache snapshot of it, only on CUDA, and only to a stage with
 `tp_size` 1, or at most the entry's `max_default_on_tp_size`, that sets neither `disable_speculative_decoding`,
 `enable_mixed_chunk` nor a `speculative_algorithm` other than the entry's. An entry with
 `max_default_on_running_requests` goes only to a stage whose
-`max_running_requests` is set and at most that. Like the TP derivation, it
+`max_running_requests` is set and at most that. An entry with
+`min_default_on_gpu_memory_gib` goes only to a stage whose every GPU reports at
+least that much total memory, reading the GPUs from its process's
+`replica_devices` when those are set; a GPU whose memory cannot be read counts
+as too small. Like the TP derivation, it
 fills only the `speculative_*` keys no source set.
 `sgl-omni config resolve` shows these keys and the engine block as written,
 and the pinned revision is added when the stage's server args are built.
