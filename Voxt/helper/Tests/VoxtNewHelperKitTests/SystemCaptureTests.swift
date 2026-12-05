@@ -21,6 +21,16 @@ final class SystemCaptureTests: XCTestCase {
         XCTAssertTrue(p.mono && p.mixdown && p.isPrivate)
     }
 
+    /// macOS 15.5 gave a tap on the output without a stream no format, so
+    /// system audio never recorded (#4939).
+    func testTapFallsBackToTheOutputStreamThenEveryDevice() {
+        XCTAssertEqual(systemTapScopes(outputUID: "BuiltInSpeakerDevice"), [
+            SystemTapScope(deviceUID: "BuiltInSpeakerDevice"),
+            SystemTapScope(deviceUID: "BuiltInSpeakerDevice", stream: 0),
+            SystemTapScope(),
+        ])
+    }
+
     func testSelfTestHearsItsToneAndNotSilence() {
         // The tone comes back at 0.7 times its level over Bluetooth.
         let tone: [Float] = [0, 0.7 * systemAudioTestTone, -0.7 * systemAudioTestTone]
