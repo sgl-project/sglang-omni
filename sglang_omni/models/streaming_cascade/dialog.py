@@ -362,6 +362,7 @@ class Dialog(StreamComponent):
         self.reply_style_starts: list[tuple[int, str]] = []
         self.reply_turn = 0
         self.turns = 0
+        self.prefetched_turn: int | None = None
         # The speech the synthesizer holds: the TTS status of the Session, on while it is not None.
         self.speech: Speech | None = None
         # The latest turn the client was told about; a prompt after a speech stays unannounced until the model speaks.
@@ -403,6 +404,7 @@ class Dialog(StreamComponent):
             self.reply_style_starts = previous.reply_style_starts
             self.reply_turn = previous.reply_turn
             self.turns = previous.turns
+            self.prefetched_turn = previous.prefetched_turn
             self.speech = previous.speech
             self.announced_turn = previous.announced_turn
             self.should_follow_up = previous.should_follow_up
@@ -481,8 +483,9 @@ class Dialog(StreamComponent):
                 and text
                 and self.refusal(text) is None
             ):
+                self.prefetched_turn = self.turns + 1
                 utterance = self.utterance_prompt(
-                    self.turns + 1, text, chunk_language(chunk)
+                    self.prefetched_turn, text, chunk_language(chunk)
                 )
                 self.emit(prefetch_chunk(utterance.messages_chunk))
             else:
@@ -865,6 +868,11 @@ class Dialog(StreamComponent):
         self.emit(control_chunk(INTERRUPT, turn=turn))
         if self.announced_turn == turn:
             self.emit(control_chunk(TURN_INTERRUPTED, turn=turn))
+        else:
+            pass
+        if self.prefetched_turn == turn:
+            # note (wenyao): The interrupt goes out of band and can reach the llm before the turn's prefetch, which no fence drops since it carries no turn; the withdrawal follows the prefetch on the ordered path and closes it in either order.
+            self.emit(early_transcript_withdrawn_chunk())
         else:
             pass
 

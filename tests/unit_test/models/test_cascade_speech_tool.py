@@ -3,7 +3,6 @@
 
 import asyncio
 import json
-from functools import partial
 from pathlib import Path
 
 import httpx
@@ -578,6 +577,22 @@ async def test_the_dialog_passes_on_a_withdrawn_early_transcript():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("prefetched", [True, False])
+async def test_the_dialog_withdraws_the_prefetch_of_a_turn_it_interrupts(
+    prefetched: bool,
+):
+    """The interrupt of a turn overtook the turn's prefetch on its way to the llm, which then decoded that completion for no one."""
+    early = [early_transcript_chunk("question")] if prefetched else []
+    outputs = await drain(
+        speech_dialog(),
+        [*early, transcript_chunk("question", True), control_chunk(SPEECH_STARTED)],
+    )
+    kinds = [control_type(output) for output in outputs]
+    assert INTERRUPT in kinds
+    assert (EARLY_TRANSCRIPT_WITHDRAWN in kinds) == prefetched
+
+
+@pytest.mark.asyncio
 async def test_the_arguments_of_past_speeches_count_toward_the_history_bound():
     dialog = speech_dialog(max_history_chars=2000, max_text_chars=100)
     long_speech = "word " * 19
@@ -920,11 +935,8 @@ async def test_the_generator_speaks_a_prefetched_completion_only_for_the_same_re
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("closer", ["interrupt", "withdrawn early transcript"])
-async def test_an_interrupt_or_a_withdrawn_early_transcript_closes_a_prefetched_completion(
-    closer: str,
-):
-    """A prefetched completion kept decoding after the speech went on past its pause, or after an interrupt dropped its turn's messages before the generator took them."""
+async def test_a_withdrawn_early_transcript_closes_a_prefetched_completion():
+    """A prefetched completion kept decoding after the dialog withdrew it."""
     generator = tool_generator()
     requested, closed = asyncio.Event(), asyncio.Event()
     closed_before_the_end = []
@@ -947,11 +959,7 @@ async def test_an_interrupt_or_a_withdrawn_early_transcript_closes_a_prefetched_
         [
             prefetch_chunk(prompt),
             requested.wait,
-            (
-                partial(generator.control, control_chunk(INTERRUPT, turn=1))
-                if closer == "interrupt"
-                else early_transcript_withdrawn_chunk()
-            ),
+            early_transcript_withdrawn_chunk(),
             check,
         ],
     )
