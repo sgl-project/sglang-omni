@@ -209,6 +209,29 @@ def test_per_stream_queue_default_is_npu_only(monkeypatch: pytest.MonkeyPatch) -
     assert "PER_STREAM_QUEUE" not in config.resolved_env_defaults()
 
 
+def test_graph_fill_fast_path_default_is_cuda_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from sglang_omni.models.moss_transcribe_diarize import config as config_module
+
+    config = config_module.MossTranscribeDiarizePipelineConfig(model_path="dummy")
+    monkeypatch.setattr(config_module.current_platform, "is_npu", lambda: False)
+
+    monkeypatch.setattr(config_module.current_platform, "is_cuda", lambda: True)
+    assert config.resolved_env_defaults()["SGLANG_OPT_CUDA_GRAPH_FILL_FAST_PATH"] == "1"
+
+    overridden = config_module.MossTranscribeDiarizePipelineConfig(
+        model_path="dummy", env_defaults={"SGLANG_OPT_CUDA_GRAPH_FILL_FAST_PATH": "0"}
+    )
+    assert (
+        overridden.resolved_env_defaults()["SGLANG_OPT_CUDA_GRAPH_FILL_FAST_PATH"]
+        == "0"
+    )
+
+    monkeypatch.setattr(config_module.current_platform, "is_cuda", lambda: False)
+    assert "SGLANG_OPT_CUDA_GRAPH_FILL_FAST_PATH" not in config.resolved_env_defaults()
+
+
 def test_compile_encoder_sets_runner_and_warms_each_bucket(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

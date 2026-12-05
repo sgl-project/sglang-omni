@@ -1375,6 +1375,31 @@ def test_qwen3_asr_glue_graph_stage_override_is_preserved() -> None:
     )
 
 
+def test_qwen3_asr_graph_fill_fast_path_default_is_cuda_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config = Qwen3ASRPipelineConfig(model_path="Qwen/Qwen3-ASR-1.7B")
+    assert "SGLANG_OPT_CUDA_GRAPH_FILL_FAST_PATH" not in (
+        config.resolved_stage_env_defaults("asr")
+    )
+
+    monkeypatch.setattr(qwen3_asr_builder.current_platform, "is_cuda", lambda: True)
+    assert (
+        config.resolved_stage_env_defaults("asr")[
+            "SGLANG_OPT_CUDA_GRAPH_FILL_FAST_PATH"
+        ]
+        == "1"
+    )
+
+    config.stage_named("asr").env["SGLANG_OPT_CUDA_GRAPH_FILL_FAST_PATH"] = "0"
+    assert (
+        config.resolved_stage_env_defaults("asr")[
+            "SGLANG_OPT_CUDA_GRAPH_FILL_FAST_PATH"
+        ]
+        == "0"
+    )
+
+
 @pytest.mark.parametrize(
     "is_xpu, device, expected_enabled",
     [(True, "xpu", False), (False, "cuda", True)],
