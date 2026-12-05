@@ -33,6 +33,11 @@ from sglang_omni.models.streaming_cascade.recognizers import (
 from sglang_omni.models.streaming_cascade.running_transcript import (
     RunningTranscriptConfig,
 )
+from sglang_omni.models.streaming_cascade.speaker_transcription import (
+    SpeakerTranscriptionRecognizer,
+    SpeakerTranscriptionRecognizerConfig,
+    probe_speaker_transcription,
+)
 from sglang_omni.models.streaming_cascade.synthesizers import (
     OpenAISpeechSynthesizer,
     OpenAISpeechSynthesizerConfig,
@@ -178,6 +183,13 @@ COMPONENTS.register(
     consumes=RECOGNIZER_INPUTS,
     produces=frozenset({TRANSCRIPT_FORMAT}),
     probe=probe_openai_service,
+)
+COMPONENTS.register(
+    SpeakerTranscriptionRecognizerConfig,
+    SpeakerTranscriptionRecognizer,
+    consumes=RECOGNIZER_INPUTS,
+    produces=frozenset({TRANSCRIPT_FORMAT}),
+    probe=probe_speaker_transcription,
 )
 
 
