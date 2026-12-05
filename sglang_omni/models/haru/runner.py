@@ -14,7 +14,7 @@ from haru.config import HaruConfig
 from haru.models.loaders import load_tokenizer
 from haru.models.vibevoice_codec import open_stream
 from haru.prompt import Prompt, build_prompt
-from haru.sampling import DryConfig, DryState, StreamDetokenizer, sample_token
+from haru.sampling import DryConfig, DryState, StreamDetokenizer
 from sglang.srt.managers.schedule_batch import Req, ScheduleBatch
 from sglang.srt.managers.utils import GenerationBatchResult
 from sglang.srt.model_executor.forward_batch_info import (
@@ -200,40 +200,81 @@ class HaruModelRunner(ModelRunner):
         stream_ids = [config.pad_token_id, config.eop_token_id]
         banned_token_ids = sorted(set(stream_ids) | ({config.eos_token_id} - {None}))
         states = [request.data.state for request in requests]
+        # Note (Junnan Li): One step samples every conversation's text token from one top-k over the batch; only the draws stay per conversation, each from its own generator in the order token, then noise.
+        device = hidden_rows.device
         logits_rows = logits_rows.float()
-        tokens = []
-        noise = []
-        for state, logits, stream_logits in zip(
-            states, logits_rows, model.stream_logits(hidden_rows), strict=True
-        ):
-            sampling = state.sampling
-            if state.dry_state is not None:
-                state.dry_state.apply(logits)
-            else:
-                pass
-            logits[stream_ids] = stream_logits
-            logits[config.eop_token_id] += sampling.eop_bias
-            if state.previous_token is None and sampling.speak_first:
+        penalty_rows = [
+            (row, token_id, penalty)
+            for row, state in enumerate(states)
+            if state.dry_state is not None
+            for token_id, penalty in state.dry_state.penalties.items()
+        ]
+        if penalty_rows:
+            rows, token_ids, penalties = zip(*penalty_rows, strict=True)
+            logits_rows[list(rows), list(token_ids)] -= torch.tensor(
+                penalties, device=device, dtype=logits_rows.dtype
+            )
+        else:
+            pass
+        logits_rows[:, stream_ids] = hidden_rows.float() @ model.stream_weight.T
+        logits_rows[:, config.eop_token_id] += torch.tensor(
+            [state.sampling.eop_bias for state in states],
+            device=device,
+            dtype=logits_rows.dtype,
+        )
+        for state, logits in zip(states, logits_rows, strict=True):
+            if state.previous_token is None and state.sampling.speak_first:
                 logits[banned_token_ids] = -torch.inf
             else:
                 pass
-            tokens.append(
-                sample_token(
-                    logits.unsqueeze(0),
-                    sampling.temperature,
-                    sampling.top_k,
-                    sampling.top_p,
-                    state.generator,
-                )
+
+        def sampling_column(name: str) -> torch.Tensor:
+            return torch.tensor(
+                [[getattr(state.sampling, name)] for state in states], device=device
             )
+
+        temperatures = sampling_column("temperature").to(logits_rows.dtype)
+        top_ks = sampling_column("top_k")
+        top_ps = sampling_column("top_p").to(logits_rows.dtype)
+        values, candidates = torch.topk(
+            logits_rows / temperatures,
+            min(max(state.sampling.top_k for state in states), logits_rows.shape[-1]),
+            dim=-1,
+        )
+        probabilities = torch.softmax(
+            values.masked_fill(
+                torch.arange(values.shape[-1], device=device) >= top_ks, -torch.inf
+            ),
+            dim=-1,
+        )
+        probabilities = torch.where(
+            (top_ps < 1) & (probabilities.cumsum(dim=-1) - probabilities >= top_ps),
+            0,
+            probabilities,
+        )
+        choices = []
+        noise = []
+        for state, row_probabilities in zip(states, probabilities, strict=True):
+            if state.sampling.temperature > 0:
+                choices.append(
+                    torch.multinomial(row_probabilities, 1, generator=state.generator)
+                )
+            else:
+                choices.append(torch.zeros(1, dtype=torch.long, device=device))
             noise.append(
                 torch.randn(
                     (1, config.latent_dim),
-                    device=hidden_rows.device,
+                    device=device,
                     dtype=model.dtype,
                     generator=state.generator,
                 )
             )
+        next_token_ids = torch.where(
+            temperatures[:, 0] > 0,
+            candidates.gather(-1, torch.stack(choices))[:, 0],
+            logits_rows.argmax(dim=-1),
+        )
+        tokens = next_token_ids.split(1)
         latents = model.unscale_latents(
             model.head.sample(
                 hidden_rows,
@@ -264,12 +305,18 @@ class HaruModelRunner(ModelRunner):
                 .astype("<i2", copy=False)
             )
             latent_rows = [None] * len(states)
-        for request, state, token, latent, pcm, latent_row in zip(
-            requests, states, tokens, latents, pcm_rows, latent_rows, strict=True
+        for request, state, token, token_id, latent, pcm, latent_row in zip(
+            requests,
+            states,
+            tokens,
+            next_token_ids.tolist(),
+            latents,
+            pcm_rows,
+            latent_rows,
+            strict=True,
         ):
             state.previous_token = token
             state.previous_latent = latent[None]
-            token_id = int(token)
             if state.dry_state is not None:
                 state.dry_state.update(token_id)
             else:
@@ -289,7 +336,7 @@ class HaruModelRunner(ModelRunner):
                     payload={"text": text, "pcm": pcm.tobytes()},
                 )
             state.frame_index += 1
-        result.next_token_ids = torch.cat(tokens)
+        result.next_token_ids = next_token_ids
 
 
 class HaruSessionAdapter(ARSessionAdapter):
