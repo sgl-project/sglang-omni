@@ -130,6 +130,7 @@ func TestHeadStartEligibilityIncludesRemoteCleanupAndImageRules(t *testing.T) {
 		{name: "local model", set: func(r *run) { r.svc.LLMInfo.Remote = false }},
 		{name: "cleanup off", set: func(r *run) { r.settings.Features.Transcribe.Enhance = false }},
 		{name: "clean after stop", set: func(r *run) { r.settings.Features.Transcribe.CleanAfterStop = true }},
+		{name: "clean by turn", set: func(r *run) { r.settings.Features.Transcribe.SetCleanWhen(settings.CleanTurns) }},
 		{name: "window image", set: func(r *run) { r.shot = func() []byte { return []byte("jpeg") } }},
 		{name: "request image", set: func(r *run) { r.req.Images = [][]byte{{1}} }},
 		{name: "rate limited", set: func(r *run) { r.m.noteRate("deepseek", llmRateLimited(), nil) }},

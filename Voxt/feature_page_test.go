@@ -28,7 +28,7 @@ import (
 func trTester(t *testing.T) (*app, *ui.Tester) {
 	t.Helper()
 	a, _, tt := newTestApp(t)
-	tt.SetSize(windowWidth, 2400)
+	tt.SetSize(windowWidth, 2800) // the whole page: a click below the window misses
 	a.navigate("/transcribe")
 	frames(tt)
 	return a, tt

@@ -333,7 +333,7 @@ func TestLivePolishBlocks(t *testing.T) {
 }
 
 // note (luojiaxuan): TestLivePolishOff: nothing goes to the language model
-// before Stop with Clean up while you speak off (neither the live text nor
+// before Stop with the clean-up After you stop (neither the live text nor
 // the speech model's own stretches), when a picture goes with the clean-up,
 // or when the language model runs on this Mac.
 func TestLivePolishOff(t *testing.T) {
