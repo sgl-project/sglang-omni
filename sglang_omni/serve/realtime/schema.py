@@ -139,6 +139,7 @@ class SessionExtension(TypedDict, total=False):
     tail_policy: TailPolicy
     timebase: TimebaseConfig
     sampling: SamplingConfig
+    priority_output_control: bool
     voice: str
     reference_audio: AudioReference
     tts_reference_audio: AudioReference
@@ -180,6 +181,7 @@ class GrantedCapabilities(TypedDict, total=False):
     supports_truncate: bool
     supports_cancel: bool
     supports_resume: bool
+    supports_priority_output_control: bool
     partial_style: PartialStyle
     pressure_policy: Literal["reject"]
     strict_order: bool

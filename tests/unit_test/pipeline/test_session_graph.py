@@ -1322,6 +1322,16 @@ async def test_reply_retirement_releases_only_the_matching_hold(terminal: str) -
     runner = NodeOutputsRunner([])
     graph, dialog = output_control_runtime(runner)
     client = Client(runner)
+    notifications: list[TimedChunk] = []
+
+    def record_control(event: TimedChunk) -> None:
+        if control_type(event) == RESUME_OUTPUT:
+            assert graph.active_reply_turn == event.turn
+        else:
+            pass
+        notifications.append(event)
+
+    client.set_output_control_sink(graph.session_identity, record_control)
 
     bind_reply(runner, dialog, 1)
     assert graph.active_reply_turn == 1
@@ -1346,6 +1356,17 @@ async def test_reply_retirement_releases_only_the_matching_hold(terminal: str) -
     assert graph.active_reply_turn == 2 and graph.held_turn == 2
     runner.emit_session_output(dialog, "prompt", 0, control_chunk(terminal, turn=2))
     assert graph.active_reply_turn is None and graph.held_turn is None
+    expected_notifications = [YIELD_OUTPUT]
+    if terminal != TURN_INTERRUPTED:
+        expected_notifications.append(RESUME_OUTPUT)
+    else:
+        pass
+    expected_notifications.append(YIELD_OUTPUT)
+    if terminal != TURN_INTERRUPTED:
+        expected_notifications.append(RESUME_OUTPUT)
+    else:
+        pass
+    assert [control_type(event) for event in notifications] == expected_notifications
 
 
 @pytest.mark.asyncio

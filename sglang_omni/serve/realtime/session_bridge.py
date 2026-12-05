@@ -33,6 +33,7 @@ from sglang_omni.proto.streams import (
     REPLY_HEARD,
     REPLY_PROGRESS,
     REPLY_TRUNCATED,
+    RESUME_OUTPUT,
     SESSION_CONTROL,
     SPEECH_ERROR,
     SPEECH_STARTED,
@@ -47,8 +48,10 @@ from sglang_omni.proto.streams import (
     TURN_INTERRUPTED,
     TURN_QUEUED,
     TURN_STARTED,
+    YIELD_OUTPUT,
     ImagePort,
     SessionPorts,
+    control_type,
 )
 from sglang_omni.serve.realtime.adapters import pipeline_limits_with_idle_backup
 from sglang_omni.serve.realtime.constants import CLOSE_REASON_INTERNAL
@@ -57,6 +60,8 @@ from sglang_omni.serve.realtime.output import (
     AudioFinished,
     InputTranscription,
     OutputEvent,
+    PlaybackControl,
+    PlaybackControlCommand,
     PluginChunk,
     ResponseFinished,
     ResponseHeard,
@@ -76,6 +81,7 @@ from sglang_omni.serve.realtime.types import (
     Capabilities,
     InteractionAdapter,
     OutputSink,
+    PlaybackControlSink,
     ProtocolError,
     RuntimeLimits,
     Unit,
@@ -107,7 +113,9 @@ OUTPUT_DECODERS: dict[str, Callable[[bytes], bytes]] = {
 }
 
 
-def capabilities_of(ports: SessionPorts) -> Capabilities:
+def capabilities_of(
+    ports: SessionPorts, *, supports_priority_output_control: bool = False
+) -> Capabilities:
     output_modalities = ("text", "audio") if ports.output is not None else ("text",)
     return Capabilities(
         interaction="turn_based",
@@ -128,6 +136,7 @@ def capabilities_of(ports: SessionPorts) -> Capabilities:
         supports_sampling_updates="sampling" in ports.hot_settings,
         supports_truncate=TRUNCATE in ports.controls,
         supports_cancel=INTERRUPT in ports.controls,
+        supports_priority_output_control=supports_priority_output_control,
         supports_client_commit=COMMIT in ports.controls,
         skips_screen_blocks=ports.skips_screen_blocks,
         plugin_output_ports=ports.plugin_output,
@@ -205,6 +214,8 @@ class SessionBridge(InteractionAdapter):
         }
         self.session_identity: SessionIdentity | None = None
         self.output_sink: OutputSink | None = None
+        self.playback_control_sink: PlaybackControlSink | None = None
+        self.output_control_registered = False
         self.output_reader_task: asyncio.Task[None] | None = None
         self.params: dict[str, object] = {}
         self.append_lock = asyncio.Lock()
@@ -235,6 +246,9 @@ class SessionBridge(InteractionAdapter):
         self.cleanup_timeout_s = runtime_limits.cleanup_timeout_s
         self.limits = pipeline_limits_with_idle_backup(self.limits, runtime_limits)
 
+    def set_playback_control_sink(self, sink: PlaybackControlSink | None) -> None:
+        self.playback_control_sink = sink
+
     async def open(
         self, session_id: str, config: SessionConfiguration, emit: OutputSink
     ) -> None:
@@ -253,6 +267,13 @@ class SessionBridge(InteractionAdapter):
             limits=self.limits,
             session_id=session_id,
         )
+        if self.playback_control_sink is not None:
+            self.client.set_output_control_sink(
+                self.session_identity, self.on_output_control
+            )
+            self.output_control_registered = True
+        else:
+            pass
         self.output_reader_task = asyncio.create_task(self.read_session_outputs())
 
     async def append_chunk(self, chunk: TimedChunk) -> None:
@@ -411,6 +432,27 @@ class SessionBridge(InteractionAdapter):
             )
         else:
             return projection(output)
+
+    def on_output_control(self, event: TimedChunk) -> None:
+        command = control_type(event)
+        if command not in (YIELD_OUTPUT, RESUME_OUTPUT, INTERRUPT):
+            raise ValueError(f"unsupported playback control {command!r}")
+        else:
+            pass
+        response_id = self.turn_responses.get(event.turn)
+        if response_id is None:
+            return
+        elif self.playback_control_sink is not None:
+            playback_commands: dict[str, PlaybackControlCommand] = {
+                YIELD_OUTPUT: "yield_output",
+                RESUME_OUTPUT: "resume_output",
+                INTERRUPT: "interrupt",
+            }
+            self.playback_control_sink(
+                PlaybackControl(response_id, playback_commands[command])
+            )
+        else:
+            pass
 
     def on_plugin_chunk(self, output: OutputChunk) -> list[OutputEvent]:
         """A chunk of a format the protocol does not interpret goes out as it is, with the response id of its turn's reply, or none; a cancelled reply's chunks are dropped."""
@@ -579,8 +621,16 @@ class SessionBridge(InteractionAdapter):
         self.is_closing = True
         try:
             if self.session_identity is not None:
-                await self.client.close_session(self.session_identity)
+                try:
+                    if self.output_control_registered:
+                        self.client.set_output_control_sink(self.session_identity, None)
+                        self.output_control_registered = False
+                    else:
+                        pass
+                finally:
+                    await self.client.close_session(self.session_identity)
             else:
                 pass
         finally:
+            self.playback_control_sink = None
             await cancel_local_tasks([self.output_reader_task], self.cleanup_timeout_s)

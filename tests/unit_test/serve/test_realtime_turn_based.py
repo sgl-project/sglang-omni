@@ -22,6 +22,7 @@ from sglang_omni.serve.realtime.control import ImageAccepted, UnitCompleted
 from sglang_omni.serve.realtime.negotiation import SessionNegotiation
 from sglang_omni.serve.realtime.output import (
     InputTranscription,
+    PlaybackControl,
     ResponseHeard,
     ResponseProgress,
     SpeechStarted,
@@ -219,6 +220,23 @@ def test_reply_heard_projects_to_a_response_event():
         "output_index": 0,
         "content_index": 0,
         "text_end": 3,
+    }
+
+
+@pytest.mark.parametrize(
+    ("command", "event_type"),
+    [
+        ("yield_output", "sglang.output.pause"),
+        ("resume_output", "sglang.output.resume"),
+        ("interrupt", "sglang.output.stop"),
+    ],
+)
+def test_playback_controls_project_only_the_public_response_scope(
+    command: Literal["yield_output", "resume_output", "interrupt"], event_type: str
+) -> None:
+    assert project_output(PlaybackControl("resp_4", command)) == {
+        "type": event_type,
+        "response_id": "resp_4",
     }
 
 
