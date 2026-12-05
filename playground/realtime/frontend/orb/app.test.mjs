@@ -4,6 +4,8 @@ import test from "node:test";
 import vm from "node:vm";
 
 import { DuplexSession, registerPluginRenderer } from "./session.js";
+// The jpeg_frame renderer is the cascade page's module, served under this page's path by playground/realtime/app.py.
+import { JPEG_FRAME, VideoFrameView, jpegFrameRenderer } from "../../../cascade/frontend/orb/video_frame.js";
 
 const appSource = readFileSync(new URL("./app.js", import.meta.url), "utf8").replace(/^import .+;$/gm, "");
 const workletSource = readFileSync(new URL("./worklet.js", import.meta.url), "utf8");
@@ -17,6 +19,10 @@ function createApp({ actualSampleRate, loadModule = async () => {}, sessionOptio
   let microphoneRequests = 0;
   const context = vm.createContext({
     DuplexSession,
+    registerPluginRenderer,
+    JPEG_FRAME,
+    VideoFrameView,
+    jpegFrameRenderer,
     window: { DEMO_WS_URL: "ws://localhost/v1/realtime", addEventListener() {} },
     location: { search: "" },
     URLSearchParams,
@@ -523,4 +529,66 @@ test("a stop's mute does not carry into the next session", async () => {
   const playback = app.nodes[0];
   assert.equal(playback.messages.filter((message) => message.type === "push").length, 2);
   assert.notEqual(app.run("mood(0, 0, performance.now()).line"), "Muted until you speak");
+});
+
+const JPEG_FRAME_PORT = { modality: "video", format: "jpeg_frame", params: { fps: 24, width: 576, height: 768 } };
+
+test("a video deployment gets every frame of a unit before the audio that completes it", async () => {
+  const sent = [];
+  const session = new DuplexSession({ transport: (event) => sent.push(event), now: () => 0 });
+  const unitSamples = { numerator: 34000, denominator: 3 };
+  await session.handle({ type: "session.created", session: { id: "duo" } });
+  await session.handle({ type: "session.updated", session: { sglang: { granted: {
+    interaction: "native",
+    input_audio_format: { type: "audio/pcm", rate: 16000 },
+    input_modalities: ["audio", "image"],
+    output_modalities: ["audio"],
+    plugin_output_ports: [JPEG_FRAME_PORT],
+    native_unit_ms: 708,
+    native_unit_samples: unitSamples,
+    input_image_format: { types: ["image/jpeg"], max_bytes: 524288, max_frames_per_unit: 17, max_slice_nums: 1 },
+  } } } });
+  session.setFrameSource(async () => ({ base64: "AA==", bytes: 1 }));
+  for (let packet = 0; packet < 30; packet += 1) {
+    session.pushInput(new Int16Array(1280));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+  const unitStart = (unit) => Math.floor((unit * unitSamples.numerator) / unitSamples.denominator);
+  const unitOf = (sample) => {
+    let unit = 0;
+    while (unitStart(unit + 1) <= sample) unit += 1;
+    return unit;
+  };
+  let frames = 0;
+  let audioSamples = 0;
+  for (const event of sent) {
+    if (event.type === "sglang.input_image.append") {
+      assert.equal(unitOf(Math.floor(event.sglang.t_ms * 16)), Math.floor(frames / 17));
+      frames += 1;
+    } else if (event.type === "input_audio_buffer.append") {
+      audioSamples += 1280;
+      assert.ok(frames >= 17 * unitOf(audioSamples), `audio up to sample ${audioSamples} sent after ${frames} frames`);
+    }
+  }
+  assert.ok(frames >= 3 * 17 && audioSamples >= 3 * 11333);
+});
+
+test("jpeg_frame chunks are drawn on their own clock and a new session starts without the old frames", async () => {
+  const app = createApp();
+  await app.connect();
+  const socket = app.sockets.at(-1);
+  socket.open();
+  socket.receive({ type: "session.updated", session: { sglang: { granted: { interaction: "native", native_unit_ms: 708, input_audio_format: { rate: 16000 }, output_audio_format: { rate: 32000, channels: 2 }, plugin_output_ports: [JPEG_FRAME_PORT] } } } });
+  const frame = (name, tStartMs) => ({ type: "sglang.output_chunk", response_id: "duo-o1", modality: "video", format: "jpeg_frame", t_start_ms: tStartMs, duration_ms: 1000 / 24, payload_b64: Buffer.from(name).toString("base64") });
+  socket.receive(frame("first", 0));
+  socket.receive(frame("second", 1000 / 24));
+  await app.settled();
+  assert.equal(Buffer.from(app.run("videoView.due()")).toString(), "first");
+  assert.equal(app.run("videoView.due()"), null);
+  app.advance(1000 / 24);
+  assert.equal(Buffer.from(app.run("videoView.due()")).toString(), "second");
+  socket.receive(frame("late", 2000 / 24));
+  await socket.close();
+  app.advance(1000);
+  assert.equal(app.run("videoView.due()"), null);
 });

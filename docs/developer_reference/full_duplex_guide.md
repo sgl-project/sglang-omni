@@ -23,6 +23,7 @@ Then add what the strategy needs:
 | Native: MiniCPM-o | `uv pip install onnx einops` (the `minicpm-o` extra) | `hf download openbmb/MiniCPM-o-4_5` |
 | Native: PersonaPlex | `pyloudnorm`, only for recorded voice prompts | `hf download nvidia/personaplex-7b-v1` (gated: accept the license and `hf auth login` first) |
 | Native: Nemotron VoiceChat | None | `hf download nvidia/NVIDIA-NemotronLabs-VoiceChat-11B` (the tokenizer comes from `nvidia/NVIDIA-Nemotron-Nano-9B-v2`; see [Nemotron VoiceChat](../cookbook/nemotron_voicechat.md)) |
+| Native: Duo | None | `inclusionAI/Duo-1.0-distill`, `inclusionAI/Duo-1.0-causal-base` and `Qwen/Qwen3-ASR-1.7B`; see [Duo](../cookbook/duo.md) |
 | Turn-based: Qwen3-Omni | None | `hf download Qwen/Qwen3-Omni-30B-A3B-Instruct` |
 | Cascaded | `uv pip install websockets httpx`, the dependencies of [Qwen3-ASR](../cookbook/qwen3_asr.md) and [Qwen3-TTS](../cookbook/qwen3_tts.md), and a separate venv for the {ref}`forced-alignment worker <the-forced-alignment-worker>` | The profile's models; see [Streaming Cascade](#streaming-cascade) |
 
@@ -168,6 +169,50 @@ The protocol follows the {ref}`MiniCPM-o steps <full-duplex-protocol>`, with the
 | Prompt | `instructions` | Not accepted: the model uses its checkpoint's system prompt, and a session that sends `instructions` is refused |
 
 The whole session is one response, and every unit brings 80 ms of agent audio, silent while the model listens. The session variant only accepts `/v1/realtime` requests; use the default pipeline for offline recordings.
+
+### Native Full Duplex: Duo
+
+[Duo](https://huggingface.co/inclusionAI/Duo-1.0-distill) is a full-duplex audio-video model: it watches the user's camera and hears their speech, and generates a talking video of an agent with stereo audio, 17 frames (about 708 ms) at a time. Three models run each block: Intent (a Qwen3-VL) plans the reply, Realization (a diffusion transformer, four denoising steps) generates the block's video and audio latents, and the Codec decodes them. Speech reaches Intent as text from a Qwen3-ASR service the server starts itself. The default deployment takes eight H200s and serves one conversation at a time.
+
+[Duo](../cookbook/duo.md) covers its downloads, launch and the playground. The stage settings:
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `--duo.runtime_gpu_ids` | `[0, 1, 2, 3, 4, 5, 6, 7]` | The GPUs the stage's workers run on; the three placements below index this list |
+| `--duo.factory.intent_gpus` | `[0, 1, 2, 3]` | Intent's tensor-parallel ranks |
+| `--duo.factory.realization_gpus` | `[0, 1, 2, 3, 4, 5, 6, 7]` | Realization's tensor-parallel ranks |
+| `--duo.factory.codec_gpus` | `[4, 5, 6, 7]` | One video tile worker per GPU; the first also decodes audio. A block's decode overlaps the next block's Intent, so the two share no GPU |
+| `--duo.factory.height`, `width` | 768, 576 | Size of the generated video and of the reference image |
+| `--duo.factory.steps`, `flow_shift` | 4, 5 | Realization's denoising steps and their flow shift |
+| `--duo.factory.max_new_tokens` | 128 | Intent's reply tokens per block; a longer reply ends the session |
+| `--duo.factory.intent_kv_window_tokens` | 32768 | Intent keeps this many tokens and drops the oldest blocks beyond them |
+| `--duo.factory.realization_kv_window_tokens` | 65536 | Realization keeps this many rows of generated blocks |
+| `--duo.factory.realization_reference_window_chunks` | 14 | Blocks Realization attends to, the current one included; `0` keeps every block its KV window fits |
+| `--duo.factory.max_blocks` | 360 | Blocks in one conversation, about 4 minutes; the next unit ends the session |
+| `--duo.factory.reference_image` | none | Path of a JPEG or PNG of the configured size, the portrait of every session that sends no `reference_image`. The operator provides it, as the Duo release requires, and should have the rights to it. The server fails to start if it does not decode or has another size |
+| `base_model_path` | `inclusionAI/Duo-1.0-causal-base` | The release Duo-1.0-distill runs over |
+| `asr_model_path` | `Qwen/Qwen3-ASR-1.7B` | The speech recognizer |
+| `asr_port`, `asr_gpu` | 18084, 3 | Port and GPU of the Qwen3-ASR service. A service already answering on the port is used as it is |
+| `warmup_sample_directory` | none | A directory with `frames/*.jpg` at 24 FPS and `audio.pcm` (16 kHz mono PCM16) for the session of `warmup_blocks` (default 40) blocks the server runs before it reports ready; without it that session is silence over a gray frame |
+
+The full-duplex server is ready when this returns JSON containing `"native_full_duplex":true`, `"native_unit_ms":708` and the `jpeg_frame` port under `plugin_output_ports`:
+
+```bash
+curl --fail http://localhost:8000/v1/realtime/capabilities
+```
+
+The protocol follows the {ref}`MiniCPM-o steps <full-duplex-protocol>`, with these differences:
+
+| Setting | Field | Notes |
+|---|---|---|
+| Units | `input_audio_buffer.append`, `sglang.input_image.append` | A unit is 17 frames at 24 FPS with their 16 kHz mono PCM16 audio, 17/24 s, which `session.updated` reports as `native_unit_samples` of 34000/3. Send frame `n` with `sglang.t_ms` of `n * 1000 / 24`, each a JPEG or PNG of at most 512 KiB, before the audio that completes its unit. A unit with another number of frames ends the session; a trailing partial unit is dropped |
+| Output | `response.output_audio.delta`, `sglang.output_chunk` | 32 kHz stereo PCM16 (interleaved left, right) timed by `sglang.media_time`, and one JPEG per frame on the `video`/`jpeg_frame` plugin port (`params`: `fps`, `width`, `height`) timed by `t_start_ms`, both on the session's output clock. A block's frames and audio arrive as soon as the block is decoded, while the next unit runs |
+| Agent | `sglang.model_options.description` | `appearance`, `environment` and `initial_pose`, each a sentence |
+| Reference image | `sglang.model_options.reference_image` | A base64 JPEG or PNG of the configured size, the agent's portrait for this session; without it the session takes `--duo.factory.reference_image`, and with neither the session is refused with `invalid_request_error` |
+| Seed | `sglang.sampling.seed`, `sglang.model_options.sample_id` | Each block's Realization noise is seeded from the seed (42 when unset), the sample id (`realtime` when unset) and the block index |
+| Forget history | `sglang.model_options.kv_reset_generation` | Raising it in a later `session.update` makes Realization drop its generated history at the next block |
+
+The whole session is one response: `response.created` arrives with the first output and `response.done` follows the end of the input. `response.cancel` and `conversation.item.truncate` are answered with `not_supported`. The deployment only accepts `/v1/realtime` requests.
 
 ### Turn-Based: Qwen3-Omni
 
@@ -395,7 +440,7 @@ To run both cascades side by side, for example on two H200s with the one-H200 co
 
 Thanks to the OpenMoss team for the demo page.
 
-Once the terminal prints `Running on`, open <http://localhost:8080> (<http://localhost:8090> for the cascade page) and click **Start talking** to talk through your microphone; the camera can be turned on during the call. If the server is remote, first run `ssh -N -L 8080:127.0.0.1:8080 USER@SERVER` on your own machine (`8090:127.0.0.1:8090` for the cascade page). Open the page through `localhost`, or the browser will not grant microphone access.
+Once the terminal prints `Running on`, open <http://localhost:8080> (<http://localhost:8090> for the cascade page) and click **Start talking** to talk through your microphone; the camera can be turned on during the call. On a deployment with a `video` plugin port, such as Duo, the camera starts with the microphone, every unit gets the frames it takes, and the `jpeg_frame` video replaces the orb. If the server is remote, first run `ssh -N -L 8080:127.0.0.1:8080 USER@SERVER` on your own machine (`8090:127.0.0.1:8090` for the cascade page). Open the page through `localhost`, or the browser will not grant microphone access.
 
 The settings panel shows only the controls the deployment declares in `/v1/realtime/capabilities`: the system prompt, the presets and a reference voice when `supports_reference_audio` is true (a preset pairs a MiniCPM-o duplex prompt with a voice, so no other backend gets them), a named voice when `voices` is listed, turn detection when `turn_control` lists `server_vad` or `semantic_vad`, camera detail when `input_image_format` allows more than one slice, and one numeric field per key in `sampling_parameters`, labelled for that backend (`max_new_tokens_per_unit` is tokens per 1 s unit on a native model and the reply token limit on a turn-based one). An empty field is not sent, so the deployment's default applies. The page sends every setting in its first `session.update`, so a change applies to the next conversation. Everything under `sglang` (sampling, voice, reference audio, image detail) is fixed once the session is open. Turn detection and `output_modalities` may change in a later `session.update`, and `instructions` only on a deployment that supports instruction updates, which is the cascade with a `system_prompt` node; MiniCPM-o, PersonaPlex and Qwen3-Omni freeze them with the first `session.update`. Settings are kept in the browser per deployment model. The download button in the top bar saves the conversation trace; attach it when reporting a problem.
 
@@ -442,8 +487,11 @@ Session settings go in the `sglang` field of `session.update`, before the first 
 | Voice | `reference_audio` | `{"media_type": "audio/wav", "data": "<base64>"}`, a PCM16 WAV of at most 30 s and 1 MiB; `tts_reference_audio` changes only the output voice |
 | Sampling | `sampling` | For example `temperature`, `top_p` and `listen_prob_scale`; unset fields keep the server's defaults (`sampling` above) |
 | Image detail | `max_slice_nums` | Higher is sharper but accepts fewer frames per second |
+| Model options | `model_options` | An object of options the deployment's model defines; `session.updated` lists the accepted keys under `model_options`, and those under `hot_model_options` may also change during the session |
 
 Send camera frames with `sglang.input_image.append`: a base64 JPEG or PNG in `image`, and its position on the audio timeline in `sglang.t_ms`. By default up to 4 frames per second are accepted; `session.updated` reports the actual limit.
+
+A unit whose length is not whole milliseconds is reported in `session.updated` both as `native_unit_ms`, rounded, and as `native_unit_samples`, an exact fraction of input samples (`numerator` over `denominator`); unit `k` then starts at input sample `floor(k * numerator / denominator)`. Output audio with more than one channel is interleaved, and its `output_audio_format` lists `channels`.
 
 `response.cancel` ends the reply in progress: the turn ends, the server drops the audio of that reply it has not sent yet, and `response.done` arrives with status `cancelled` and reason `interrupted` about one second later, once the unit that was running completes. The unit the client did not receive is dropped from the session history, and the thinker then listens on every unit until the user speaks again, so the model does not resume the stopped answer. A cancel with no reply in progress, or a second cancel of the same reply, does nothing. `conversation.item.truncate` with `audio_end_ms` cuts a reply the client stopped, or one the model ended, at the last unit whose audio fully played, never past what the client received.
 

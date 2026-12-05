@@ -207,3 +207,20 @@ test("turn-based cancellation preserves the next reply and clear stops playback"
   playback.send({ type: "clear" });
   assert.ok(playback.render(480).subarray(240).every((sample) => sample === 0));
 });
+
+test("pushedMs counts every pushed sample, so trimmed audio counts as elapsed media time", () => {
+  const playback = createPlayback(24000);
+  playback.send({ type: "open" });
+  playback.send({ type: "push", samples: new Float32Array(24000).fill(0.2), responseId: "reply" });
+  playback.render(2400);
+  playback.send({ type: "trim", keepSamples: 4800 });
+  playback.render(2400);
+  const status = playback.statuses.at(-1);
+  assert.equal(status.pushedMs, 1000);
+  assert.ok(status.droppedMs > 650);
+  const elapsedMs = status.pushedMs - status.queueMs;
+  assert.ok(elapsedMs - status.droppedMs >= 90 && elapsedMs - status.droppedMs <= 125, `${elapsedMs} ${status.droppedMs}`);
+  playback.send({ type: "reset", generation: 2 });
+  playback.render();
+  assert.equal(playback.statuses.at(-1).pushedMs, 0);
+});

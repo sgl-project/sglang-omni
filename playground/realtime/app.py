@@ -21,6 +21,10 @@ from scipy.signal import resample_poly
 ROOT = Path(__file__).parent
 FRONTEND = ROOT / "frontend"
 DEFAULT_PRESET_ROOT = ROOT / "assets" / "minicpmo" / "presets"
+# Note (Junnan Li): The jpeg_frame renderer is the cascade page's module, served under this page's own path so its ./session.js import resolves to the realtime session.
+SHARED_VIDEO_FRAME_MODULE = (
+    ROOT.parent / "cascade" / "frontend" / "orb" / "video_frame.js"
+)
 logger = logging.getLogger(__name__)
 REFERENCE_SAMPLE_RATE_HZ = 16000
 # Note (ruoyu): Deterministic and quick on MiniCPM-o, sent only where declared.
@@ -41,6 +45,17 @@ async def warmup(api_base: str) -> None:
             logger.info(
                 f"Skipping warmup: {capabilities['interaction']} deployments "
                 "generate through their own services"
+            )
+            return
+        else:
+            pass
+        if any(
+            port["modality"] == "video"
+            for port in capabilities.get("plugin_output_ports", [])
+        ):
+            logger.info(
+                "Skipping warmup: it sends one camera frame, and a deployment "
+                "that answers with video takes every frame of a unit"
             )
             return
         else:
@@ -310,6 +325,11 @@ def create_app(
         app.router.add_get("/static/orb/config.js", deployment_config)
     else:
         pass
+
+    async def video_frame_module(request: web.Request) -> web.FileResponse:
+        return web.FileResponse(SHARED_VIDEO_FRAME_MODULE)
+
+    app.router.add_get("/static/orb/video_frame.js", video_frame_module)
     app.router.add_static("/static/", FRONTEND)
     return app
 

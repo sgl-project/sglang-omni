@@ -1,6 +1,7 @@
 // Voice page for a /v1/realtime session (native full duplex or turn based), proxied by playground/realtime/app.py.
-import { DuplexSession } from "./session.js";
+import { DuplexSession, registerPluginRenderer } from "./session.js";
 import { Camera } from "./camera.js";
+import { JPEG_FRAME, VideoFrameView, jpegFrameRenderer } from "./video_frame.js";
 import { Orb } from "./orb.js";
 import { Settings } from "./settings.js";
 
@@ -21,7 +22,7 @@ const STOPPED_HOLD_MS = 2000;
 const MODEL_HOLD_MS = 700;
 const MIC_HOLD_MS = 400;
 
-const ids = ["brandName", "statusPill", "statusText", "transcriptBtn", "traceBtn", "themeBtn", "warning", "selfView", "cameraPreview", "frameCount", "orb", "orbCanvas", "statusLine", "caption", "note", "startBtn", "dock", "cameraBtn", "cameraOn", "cameraOff", "muteBtn", "micOn", "micOff", "interruptBtn", "endBtn", "hint", "sheet", "sheetClose", "transcript", "settingsBtn", "settingsPanel", "settingsClose", "settingsForm", "settingsLocked", "presetRow", "setPreset", "setPrompt", "voiceRow", "setVoice", "voicePreview", "voiceInfo", "voiceFile", "voiceNameRow", "setVoiceName", "outputRow", "setOutput", "setMic", "turnRow", "setTurnType", "silenceRow", "setSilence", "eagernessRow", "setEagerness", "advanced", "greedyRow", "setGreedy", "samplingFields", "sliceRow", "setSlices", "settingsReset"];
+const ids = ["brandName", "statusPill", "statusText", "transcriptBtn", "traceBtn", "themeBtn", "warning", "selfView", "cameraPreview", "frameCount", "agentVideo", "orb", "orbCanvas", "statusLine", "caption", "note", "startBtn", "dock", "cameraBtn", "cameraOn", "cameraOff", "muteBtn", "micOn", "micOff", "interruptBtn", "endBtn", "hint", "sheet", "sheetClose", "transcript", "settingsBtn", "settingsPanel", "settingsClose", "settingsForm", "settingsLocked", "presetRow", "setPreset", "setPrompt", "voiceRow", "setVoice", "voicePreview", "voiceInfo", "voiceFile", "voiceNameRow", "setVoiceName", "outputRow", "setOutput", "setMic", "turnRow", "setTurnType", "silenceRow", "setSilence", "eagernessRow", "setEagerness", "advanced", "greedyRow", "setGreedy", "samplingFields", "sliceRow", "setSlices", "settingsReset"];
 const ui = Object.fromEntries(ids.map((id) => [id, document.getElementById(id)]));
 
 function wsUrl() {
@@ -71,6 +72,8 @@ let lastSpokeAt = 0;
 let lastModelLoudAt = -Infinity;
 let lastMicLoudAt = -Infinity;
 let warnTimer = null;
+const videoView = new VideoFrameView(ui.agentVideo, { now: () => performance.now() });
+registerPluginRenderer(JPEG_FRAME, jpegFrameRenderer(videoView));
 // The camera is offered only when the server declares image input in
 // session.updated; window.DEMO_CAMERA = false hides it even then.
 const OFFER_CAMERA = window.DEMO_CAMERA !== false;
@@ -203,6 +206,8 @@ function render(now) {
   const state = mood(micLevel, modelLevel, now);
   if (state.mood === "speaking") lastSpokeAt = now;
   orb.frame(now, state.level, state.mood);
+  videoView.draw();
+  ui.orb.hidden = !ui.agentVideo.hidden;
   if (ui.statusLine.textContent !== state.line) ui.statusLine.textContent = state.line;
   ui.caption.dataset.fade = String(!(session && session.responseOpen) && now - lastSpokeAt > CAPTION_FADE_MS);
   requestAnimationFrame(render);
@@ -312,6 +317,11 @@ async function startCamera() {
   }
 }
 
+function clearVideo() {
+  videoView.reset();
+  ui.agentVideo.hidden = true;
+}
+
 function stopCamera() {
   if (session) session.setFrameSource(null);
   camera.stop();
@@ -353,10 +363,15 @@ function configurePlayback(unitMs, turnBased) {
   playbackNode.port.postMessage({ type: "config", initialSamples: samples(jitterMs), maxJitterSamples: samples(maxJitterMs), maxSamples: samples(maxMs), keepSamples: samples(keepMs), catchUp, nativeUnitSamples, turnBased });
 }
 
-function pcm16ToFloat(bytes, sourceRate, targetRate) {
+// Interleaved channels are averaged, since playback is mono.
+function pcm16ToFloat(bytes, sourceRate, targetRate, channels = 1) {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const source = new Float32Array(bytes.byteLength >> 1);
-  for (let index = 0; index < source.length; index += 1) source[index] = view.getInt16(index * 2, true) / 32768;
+  const source = new Float32Array(Math.floor(bytes.byteLength / (2 * channels)));
+  for (let index = 0; index < source.length; index += 1) {
+    let sum = 0;
+    for (let channel = 0; channel < channels; channel += 1) sum += view.getInt16((index * channels + channel) * 2, true);
+    source[index] = sum / channels / 32768;
+  }
   if (targetRate === sourceRate || source.length < 2) return source;
   const target = new Float32Array(Math.max(1, Math.round(source.length * targetRate / sourceRate)));
   const ratio = sourceRate / targetRate;
@@ -391,18 +406,20 @@ function sessionListeners(activeSession) {
         node.port.onmessage = ({ data }) => {
           if (session !== activeSession || playbackNode !== node || data.type !== "status" || data.generation !== generation) return;
           const { droppedMs, rate, queueMs, targetMs, playedMs, buffering, underruns, outputRms, responseOpen } = data;
+          videoView.voiceAt(data.pushedMs - queueMs - (playbackContext.outputLatency || 0) * 1000, !buffering);
           activeSession.record("local", { type: "playback.status", generation, droppedMs, rate, queueMs, targetMs, playedMs, buffering, underruns, outputRms, responseOpen });
         };
         node.port.postMessage({ type: "reset", generation });
       }
       setButtons();
-      // One tap starts everything: the microphone follows the grant.
+      // One tap starts everything: the microphone follows the grant, and so does the camera where every unit needs frames.
       startMic().catch((error) => warn(`Microphone: ${error.message}`, true));
+      if (activeSession.image && activeSession.image.framesPerUnit) startCamera().catch((error) => warn(`Camera: ${error.message}`, true));
     },
     audio: ({ bytes, responseId }) => {
       if (!playbackNode) return;
       awaitingAudio = false;
-      const samples = pcm16ToFloat(bytes, activeSession.outputRate, playbackContext.sampleRate);
+      const samples = pcm16ToFloat(bytes, activeSession.outputRate, playbackContext.sampleRate, activeSession.outputChannels);
       if (mutedResponse) {
         // Note (ruoyu): A new response id is no proof of a new answer, a stopped model can continue the old one under it; only the user's next utterance lifts the mute, the server's speech_started where it has turn detection, the microphone's own level on a native model.
         if (!spokeSinceMute(activeSession)) return;
@@ -453,6 +470,7 @@ async function connect() {
   mutedAt = -Infinity;
   stoppedAt = -Infinity;
   session = null;
+  clearVideo();
   renderTranscript();
   warn("");
   if (playbackNode) playbackNode.port.postMessage({ type: "reset", generation: ++playbackGeneration });
@@ -500,6 +518,7 @@ async function connect() {
       socket = null;
       await stopInput();
       stopCamera();
+      clearVideo();
       if (CLOSE_MESSAGES[event.code]) warn(CLOSE_MESSAGES[event.code], true);
       if (event.code === 4429) remoteBusy = true;
       if (playbackNode) playbackNode.port.postMessage({ type: "reset", generation: ++playbackGeneration });

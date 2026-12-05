@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 from collections.abc import Awaitable
 from dataclasses import asdict, dataclass
+from fractions import Fraction
 from typing import Protocol, get_args
 
 from sglang_omni.pipeline.types import SessionIdleTimeoutError, SessionOutputBudgetError
@@ -110,10 +111,13 @@ class Capabilities:
     interaction: Interaction = "native"
     input_sample_rate_hz: int = DEFAULT_SAMPLE_RATE_HZ
     output_sample_rate_hz: int = DEFAULT_SAMPLE_RATE_HZ
+    output_audio_channels: int = 1
     output_modalities: tuple[str, ...] = ("text",)
     max_granted_modalities: int = 1
     turn_control: tuple[str | None, ...] = (None,)
     native_unit_ms: int = 20
+    # Note (Junnan Li): The exact unit, in input samples, of a cadence that is not whole samples. Units then differ by one sample so their boundaries never drift from it, and native_unit_ms is its rounded wire value.
+    native_unit_samples: Fraction | None = None
     tail_policy: TailPolicy = "flush"
     partial_style: PartialStyle = "append_only"
     input_modalities: tuple[str, ...] = ("audio",)
@@ -130,6 +134,9 @@ class Capabilities:
     # note (Junnan Li): Frame cap per unit, indexed by the session's max_slice_nums minus one.
     image_frames_per_unit: tuple[int, ...] = (1,)
     default_max_slice_nums: int = 1
+    # Note (Junnan Li): Keys of sglang.model_options the deployment's model defines; the adapter owns their values. The hot ones may change while the session is OPEN.
+    model_options: tuple[str, ...] = ()
+    hot_model_options: tuple[str, ...] = ()
     # Note (Junnan Li): Only the ports the protocol does not interpret; reply audio is the granted output format above.
     plugin_output_ports: tuple[PluginPort, ...] = ()
 
@@ -144,6 +151,10 @@ class Capabilities:
             raise ValueError("positive rates and cadence required")
         elif self.input_sample_rate_hz * self.native_unit_ms % MS_PER_SECOND:
             raise ValueError("native cadence must contain whole samples")
+        elif self.native_unit_samples is not None and self.native_unit_ms != round(
+            samples_to_ms(self.native_unit_samples, self.input_sample_rate_hz)
+        ):
+            raise ValueError("native_unit_ms must round the declared unit samples")
         elif self.max_image_bytes <= 0 or min(self.image_frames_per_unit) <= 0:
             raise ValueError("positive image byte and frame limits required")
         elif not 1 <= self.default_max_slice_nums <= len(self.image_frames_per_unit):
@@ -166,6 +177,50 @@ class Capabilities:
             self.input_sample_rate_hz * self.native_unit_ms // MS_PER_SECOND
         )
         return native_unit_samples * PCM16_BYTES_PER_SAMPLE
+
+    def unit_start_sample(self, unit_index: int) -> int:
+        """The first sample of a unit on the declared cadence."""
+        if self.native_unit_samples is None:
+            return unit_index * self.native_unit_bytes // PCM16_BYTES_PER_SAMPLE
+        else:
+            return math.floor(unit_index * self.native_unit_samples)
+
+    def unit_bytes(self, unit_index: int) -> int:
+        if self.native_unit_samples is None:
+            return self.native_unit_bytes
+        else:
+            return (
+                self.unit_start_sample(unit_index + 1)
+                - self.unit_start_sample(unit_index)
+            ) * PCM16_BYTES_PER_SAMPLE
+
+    def split_units(self, first_unit_index: int, byte_count: int) -> tuple[int, int]:
+        """Whole units in the audio that starts unit first_unit_index, and the bytes left after them."""
+        if self.native_unit_samples is None:
+            return divmod(byte_count, self.native_unit_bytes)
+        else:
+            start_sample = self.unit_start_sample(first_unit_index)
+            end_sample = start_sample + byte_count // PCM16_BYTES_PER_SAMPLE
+            end_unit_index = math.ceil((end_sample + 1) / self.native_unit_samples) - 1
+            return (
+                end_unit_index - first_unit_index,
+                (end_sample - self.unit_start_sample(end_unit_index))
+                * PCM16_BYTES_PER_SAMPLE,
+            )
+
+    def unit_offset_at(self, first_unit_index: int, offset_ms: float) -> int:
+        """Units between first_unit_index and the unit holding the instant offset_ms after it starts."""
+        if self.native_unit_samples is None:
+            return math.floor(offset_ms / self.native_unit_ms)
+        else:
+            sample = self.unit_start_sample(first_unit_index) + math.floor(
+                offset_ms * self.input_sample_rate_hz / MS_PER_SECOND
+            )
+            return (
+                math.ceil((sample + 1) / self.native_unit_samples)
+                - 1
+                - first_unit_index
+            )
 
     def input_duration_ms(self, sample_count: int) -> float:
         return samples_to_ms(sample_count, self.input_sample_rate_hz)
@@ -198,6 +253,22 @@ class Capabilities:
             supports_sampling_updates=self.supports_sampling_updates,
             skips_screen_blocks=self.skips_screen_blocks,
         )
+        if self.native_unit_samples is not None:
+            granted["native_unit_samples"] = dict(
+                numerator=self.native_unit_samples.numerator,
+                denominator=self.native_unit_samples.denominator,
+            )
+        else:
+            pass
+        if self.output_audio_channels != 1:
+            granted["output_audio_format"]["channels"] = self.output_audio_channels
+        else:
+            pass
+        if self.model_options:
+            granted["model_options"] = list(self.model_options)
+            granted["hot_model_options"] = list(self.hot_model_options)
+        else:
+            pass
 
         if self.voices:
             granted["voices"] = list(self.voices)

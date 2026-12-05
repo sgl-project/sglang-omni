@@ -120,6 +120,7 @@ class SharedRealtimeSession:
             server_event["event_id"] = "evt_" + uuid.uuid4().hex
             if envelope.unit is not None:
                 unit = envelope.unit
+                producer_media_time = server_event.get("sglang", {}).get("media_time")
                 server_event.setdefault("sglang", {}).update(
                     {
                         "unit_id": unit.unit_id,
@@ -134,6 +135,10 @@ class SharedRealtimeSession:
                         ),
                     }
                 )
+                if producer_media_time is not None:
+                    server_event["sglang"]["media_time"] = producer_media_time
+                else:
+                    pass
             else:
                 pass
             self.runtime.output_buffer.before_send(envelope)
