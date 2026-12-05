@@ -352,6 +352,8 @@ async def transcribe_planned_upload(
                     cum_logprob=hypothesis.cum_logprob,
                     score=hypothesis.score,
                     finish_reason=hypothesis.finish_reason,
+                    token_ids=list(hypothesis.token_ids),
+                    token_logprobs=list(hypothesis.token_logprobs),
                 )
                 for hypothesis in result.n_best
             ]

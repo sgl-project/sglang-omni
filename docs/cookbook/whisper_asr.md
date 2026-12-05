@@ -257,13 +257,20 @@ curl -X POST http://localhost:8000/v1/audio/transcriptions \
   "text": "...",
   "sglext": {
     "n_best": [
-      {"text": "...", "cum_logprob": -0.14, "score": -0.005, "finish_reason": "stop"}
+      {
+        "text": "...",
+        "cum_logprob": -0.14,
+        "score": -0.07,
+        "finish_reason": "stop",
+        "token_ids": [286, 50257],
+        "token_logprobs": [-0.12, -0.02]
+      }
     ]
   }
 }
 ```
 
-`cum_logprob` is the hypothesis's raw cumulative log-probability and `score` is `cum_logprob` divided by the number of generated tokens, which is the order of the list. Selection and stopping follow Hugging Face `generate` with `num_beams`, `length_penalty=1.0` and `early_stopping=False`, and every beam gets Whisper's suppress, begin-suppress and timestamp rules before selection. `beam_search_diversity_rate` adds `rate * (rank_within_parent % beam_width)` to each candidate's ranking, as TensorRT-LLM does; the returned log-probabilities stay raw.
+`token_ids` and `token_logprobs` list the generated decoder tokens after the prompt (including the ending stop token when `finish_reason` is `stop`) and each token's unrenormalized log-probability without the diversity bonus; `cum_logprob` equals their sum up to float32 rounding, and `score` is `cum_logprob` divided by the number of generated tokens, which orders the list. Selection and stopping follow Hugging Face `generate` with `num_beams`, `length_penalty=1.0` and `early_stopping=False`, and every beam gets Whisper's suppress, begin-suppress and timestamp rules before selection. `beam_search_diversity_rate` adds `rate * (rank_within_parent % beam_width)` to each candidate's ranking, as TensorRT-LLM does; the returned log-probabilities stay raw.
 
 Greedy and beam requests share one server and one decode step. While a beam request is decoding, its decode steps run without the async-decode lookahead, as timestamped requests do.
 

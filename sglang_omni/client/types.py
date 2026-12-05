@@ -47,12 +47,14 @@ class DiarizationResult:
 
 @dataclass(frozen=True, kw_only=True)
 class TranscriptHypothesis:
-    """One beam search hypothesis, with its raw cumulative log-prob and length-normalized score."""
+    """One beam search hypothesis, with its token IDs, per-token and cumulative log-probs, and length-normalized score."""
 
     text: str
     cum_logprob: float
     score: float
     finish_reason: str
+    token_ids: list[int] = field(default_factory=list)
+    token_logprobs: list[float] = field(default_factory=list)
 
 
 DiarizationOperation = Literal["open", "append", "finish", "close", "reset"]
