@@ -23,19 +23,32 @@ final class DirectInputTap: @unchecked Sendable {
     private var defaultAddress = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultInputDevice,
                                                             mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
 
-    /// Fall back to an engine if the input is not float PCM or a required
-    /// listener cannot be installed. A chosen input follows only rate changes.
-    init?(deviceID: AudioObjectID, followsDefault: Bool, changed: @escaping @Sendable (DirectInputTap) -> Void) {
+    /// Fall back to an engine if the input is not float PCM, runs below
+    /// minimumRate, or a required listener cannot be installed; the log says
+    /// which. A chosen input follows only rate changes.
+    init?(deviceID: AudioObjectID, followsDefault: Bool, minimumRate: Double = InputHold.minimumRate,
+          changed: @escaping @Sendable (DirectInputTap) -> Void) {
         self.deviceID = deviceID
         self.followsDefault = followsDefault
         // Snapshot the nominal rate before reading the stream format. Some
         // devices expose a virtual stream rate different from their nominal rate.
         var rate = 0.0
         var asbd = AudioStreamBasicDescription()
-        guard property(deviceID, kAudioDevicePropertyNominalSampleRate, &rate), rate.isFinite, rate >= InputHold.minimumRate,
-              property(deviceID, kAudioDevicePropertyStreamFormat, scope: kAudioObjectPropertyScopeInput, &asbd),
+        guard property(deviceID, kAudioDevicePropertyNominalSampleRate, &rate), rate.isFinite else {
+            log("capture: input \(deviceID) cannot be read directly: no nominal rate")
+            return nil
+        }
+        guard rate >= minimumRate else {
+            log("capture: input \(deviceID) cannot be read directly: it runs at \(Int(rate)) Hz")
+            return nil
+        }
+        guard property(deviceID, kAudioDevicePropertyStreamFormat, scope: kAudioObjectPropertyScopeInput, &asbd),
               let f = AVAudioFormat(streamDescription: &asbd),
-              f.commonFormat == .pcmFormatFloat32, f.sampleRate > 0, f.channelCount > 0 else { return nil }
+              f.commonFormat == .pcmFormatFloat32, f.sampleRate > 0, f.channelCount > 0 else {
+            log("capture: input \(deviceID) cannot be read directly: its stream is not float PCM "
+                + "(format \(asbd.mFormatID), flags \(asbd.mFormatFlags), \(Int(asbd.mSampleRate)) Hz, \(asbd.mChannelsPerFrame) channels)")
+            return nil
+        }
         nominalRate = rate
         format = f
         let listener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in

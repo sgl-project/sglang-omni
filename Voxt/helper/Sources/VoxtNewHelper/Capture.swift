@@ -126,6 +126,8 @@ final class WarmInput: @unchecked Sendable {
         e.prepare()
         let o = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: e, queue: nil) { [weak self] _ in
             self?.drop(e)
+            // Not released inside its own notification (AVAudioEngine.h): retire keeps it.
+            WarmInput.retire(e)
         }
         let (old, oldObserver): (AVAudioEngine?, NSObjectProtocol?) = lock.withLock {
             let r = (engine, observer)
@@ -135,7 +137,7 @@ final class WarmInput: @unchecked Sendable {
             return r
         }
         if let oldObserver { NotificationCenter.default.removeObserver(oldObserver) }
-        if let old, old !== e { old.reset() }
+        if let old, old !== e { WarmInput.retire(old) }
     }
 
     /// The ready engine for device, bound or not, else nil (and the
@@ -151,8 +153,20 @@ final class WarmInput: @unchecked Sendable {
         if let o { NotificationCenter.default.removeObserver(o) }
         guard let e, let p else { return nil }
         if p.serves(device: device, bound: bound) { return e }
-        e.reset()
+        WarmInput.retire(e)
         return nil
+    }
+
+    /// Lets go of an engine that is no longer kept: released 3 s later on
+    /// another queue, not reset. A kept engine follows the default input, so
+    /// it goes stale exactly when the inputs change. Resetting or releasing it
+    /// then, on the capture queue while the next source opens, held the next
+    /// engine's inputNode for more than 20 s (AirPods: the default input
+    /// changed during a direct read, docs/manual-test.md 9.3c), and releasing it
+    /// inside its own configuration-change notification can deadlock
+    /// (AVAudioEngine.h). The release is not waited for.
+    static func retire(_ e: AVAudioEngine) {
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 3) { withExtendedLifetime(e) {} }
     }
 
     /// A configuration change (a new default input, a device gone) makes
@@ -196,6 +210,8 @@ final class CaptureRun: @unchecked Sendable {
     private var engine: AVAudioEngine?
     /// A held input read through its own IOProc, instead of an engine.
     private var directTap: DirectInputTap?
+    /// Whether directTap reads a held input (InputHold.claim) rather than one taken over after a change.
+    private var directHeld = false
     private var tap: SystemTap?
     private var deviceID: AudioObjectID = 0
     private var deviceUID = ""
@@ -274,7 +290,7 @@ final class CaptureRun: @unchecked Sendable {
                 startSystemSilenceTimer()
             }
         }
-        try beginMicrophone(open: startEngine)
+        try beginMicrophone(open: { try self.startEngine(uid: $0) })
     }
 
     private var isEnded: Bool { lock.withLock { ended } }
@@ -313,8 +329,10 @@ final class CaptureRun: @unchecked Sendable {
         }
     }
 
-    /// Builds and starts an engine on uid (nil: the default input).
-    private func startEngine(uid: String?) throws {
+    /// Builds and starts an engine on uid (nil: the default input), or reads
+    /// it directly: a held input, or any input right after one was let go.
+    /// directNext: a direct read was just stopped by a change of input.
+    private func startEngine(uid: String?, directNext: Bool = false) throws {
         guard !isEnded else {
             // A configuration change may have kept a hold for this rebuild.
             hold?.release()
@@ -330,14 +348,23 @@ final class CaptureRun: @unchecked Sendable {
             device = def
         }
         let bind = uid != nil && bindsChosenInput(device, defaultInput: def)
-        if let hold, hold.claim(UInt32(device), seconds: params.holdSeconds ?? 0) {
-            if startDirect(device, onDefault: uid == nil, bind: bind) { return }
+        // Inputs are still changing right after a hold or a direct read is let go. An engine built
+        // then stayed in inputNode for more than 20 s, or raised in installTap (AirPods, default
+        // input switched during a direct read, docs/manual-test.md 9.3c), so the next input is read
+        // through an IOProc as well when it allows.
+        let leaving = directNext || hold?.held != nil
+        if let hold, hold.claim(UInt32(device)) {
+            if startDirect(device, onDefault: uid == nil, bind: bind, held: true) { return }
             // Release before building any engine: a held AirPods IOProc can stall inputNode.
             // Resolve the input again in case the default changed while the direct open failed.
             hold.release()
             return try startEngine(uid: uid)
         }
         guard !isEnded else { return }
+        if leaving {
+            if startDirect(device, onDefault: uid == nil, bind: bind, held: false) { return }
+            log("capture: input \(device) cannot be read directly after a change: recording through an engine")
+        }
         let reused = warm?.take(device: device, bound: bind)
         let engine = reused ?? AVAudioEngine()
         let input = engine.inputNode
@@ -384,10 +411,13 @@ final class CaptureRun: @unchecked Sendable {
         armWatchdog(generation: gen)
     }
 
-    /// Records device, which is held (InputHold), through an IOProc of its
-    /// own; false when it cannot be read that way, and an engine records.
-    private func startDirect(_ device: AudioObjectID, onDefault: Bool, bind: Bool) -> Bool {
-        guard let dt = DirectInputTap(deviceID: device, followsDefault: onDefault, changed: { [weak self] tap in
+    /// Records device through an IOProc of its own: a held input (held,
+    /// InputHold), or one taken over right after an input was let go. False
+    /// when it cannot be read that way, and an engine records.
+    private func startDirect(_ device: AudioObjectID, onDefault: Bool, bind: Bool, held: Bool) -> Bool {
+        // A held input must run at InputHold.minimumRate (the hold keeps it there); a recording that
+        // takes an input over after a change needs only a rate the resampler converts from.
+        guard let dt = DirectInputTap(deviceID: device, followsDefault: onDefault, minimumRate: held ? InputHold.minimumRate : 8000, changed: { [weak self] tap in
             self?.directConfigurationChanged(tap)
         }), let res = MonoResampler(inputRate: dt.format.sampleRate, rate: rate) else { return false }
         let shift = -ioLatencyMs(device, input: true)
@@ -396,6 +426,7 @@ final class CaptureRun: @unchecked Sendable {
             generation += 1
             callbacksThisEngine = 0
             directTap = dt
+            directHeld = held
             deviceID = device
             deviceUID = stringProperty(device, kAudioDevicePropertyDeviceUID) ?? ""
             usingDefault = onDefault
@@ -547,9 +578,9 @@ final class CaptureRun: @unchecked Sendable {
             return (restarts, usingDefault ? nil : deviceUID, usingDefault, step)
         }
         guard let (attempt, preferred, wasDefault, step) = restart else { return }
-        if silentGeneration != nil, let id = lock.withLock({ directTap != nil ? deviceID : nil }) {
-            // The direct read gave nothing for 1.2 s: an engine takes over, and this input is not
-            // held again, so that a repeat dictation does not wait for the watchdog each time.
+        if silentGeneration != nil, let id = lock.withLock({ directTap != nil && directHeld ? deviceID : nil }) {
+            // The direct read of a held input gave nothing for 1.2 s: an engine takes over, and this
+            // input is not held again, so that a repeat dictation does not wait for the watchdog each time.
             hold?.gaveNothing(UInt32(id))
         }
         if step == .end {
@@ -559,12 +590,15 @@ final class CaptureRun: @unchecked Sendable {
             }
             return endAsync(noAudio: "No input gave audio: \(deviceName(id)) delivered nothing on three consecutive starts")
         }
+        // A direct read moved by a change of input hands over to a direct read of the next input;
+        // a watchdog restart (no audio) goes to an engine.
+        let directNext = reason == CaptureReason.configurationChange && lock.withLock { directTap != nil }
         stopEngine(keepHold: reason == CaptureReason.configurationChange)
         let gone = !system && preferred.map { findDevice(uid: $0).map(isAlive) != true } ?? false
         var failure: Error?
         for uid in system ? [nil] : restartOrder(devices: params.devices ?? [], current: preferred, gone: gone, toDefault: step == .default) {
             do {
-                try system ? startSystem() : startEngine(uid: uid)
+                try system ? startSystem() : startEngine(uid: uid, directNext: directNext)
                 failure = nil
                 break
             } catch {
