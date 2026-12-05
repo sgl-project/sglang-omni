@@ -215,16 +215,8 @@ const (
 	CardTextWeight = 500
 	CardBtn        = 24
 	CardBtnIcon    = 15
-	// The size button sits in the card's corner, in the padding under
-	// the text (CardPadY), CardSizeBtnInset from the edges: far enough
-	// in that the whole button stays inside the rounded corner at the
-	// widest corner radius (40: its corner's centre is 40 from each
-	// edge, and (40-12)·√2 < 40).
-	CardSizeBtn      = 20
-	CardSizeBtnIcon  = 14
-	CardSizeBtnInset = 12
-	CardLangMaxW     = 128 // the language's name in its capsule, at most (Voxt 92: "Simplified Chinese" did not fit)
-	CardWaveW        = 96  // a conversation's waveform
+	CardLangMaxW   = 128 // the language's name in its capsule, at most (Voxt 92: "Simplified Chinese" did not fit)
+	CardWaveW      = 96  // a conversation's waveform
 
 	// A conversation's bubbles.
 	BubbleW         = 340
