@@ -23,12 +23,16 @@ import (
 type fakeAAC struct {
 	encoded, decoded []string
 	fail             error
+	before           func() // runs as each encoding starts
 }
 
 const fakeAACMark = "fake-aac:"
 
 func (f *fakeAAC) encode(_ context.Context, wav, out string) error {
 	f.encoded = append(f.encoded, filepath.Base(wav))
+	if f.before != nil {
+		f.before()
+	}
 	data, err := os.ReadFile(wav)
 	if err != nil {
 		return err
@@ -119,20 +123,22 @@ func finalText(t *testing.T, db store.Meetings, id string, src store.SegmentSour
 	return strings.Join(texts, " ")
 }
 
-// A kept recording becomes .m4a after the final pass, which still reads
-// the WAVs; playback and reprocessing read the .m4a.
+// A kept recording becomes .m4a once the meeting is done, after the final
+// pass, which still reads the WAVs; playback and reprocessing read the .m4a.
 func TestFinalizeCompressesKeptRecording(t *testing.T) {
 	ctx := context.Background()
 	mic := &seqFileASR{texts: []string{"first", "again"}}
 	sys := &seqFileASR{texts: []string{"sys first", "sys again"}}
 	cfg, db, dir := compressFixture(t, "m5", settings.Privacy{KeepHistory: true, KeepAudio: true}, tonePCM(rateSamples(time.Second)), mic, sys)
 	aac := &fakeAAC{}
-	cfg.Compress, cfg.Decode = aac.encode, aac.decode
-	mt, _, err := db.Meeting(ctx, "m5")
-	if err != nil {
-		t.Fatal(err)
+	aac.before = func() {
+		if mt, _, err := db.Meeting(ctx, "m5"); err != nil || mt.Status != store.MeetingDone {
+			t.Errorf("compressing while the meeting is %s (err %v); a slow afconvert would hold it", mt.Status, err)
+		}
 	}
-	if err := meeting.FinalizePass(ctx, cfg, mt, nil); err != nil {
+	cfg.Compress, cfg.Decode = aac.encode, aac.decode
+	mgr := meeting.NewManager(cfg)
+	if err := mgr.Reprocess(ctx, "m5"); err != nil {
 		t.Fatal(err)
 	}
 	if got := finalText(t, db, "m5", store.SegmentMic); got != "first" {
@@ -155,7 +161,7 @@ func TestFinalizeCompressesKeptRecording(t *testing.T) {
 		t.Fatal("a compressed folder is not ready to play")
 	}
 
-	if err := meeting.NewManager(cfg).Reprocess(ctx, "m5"); err != nil {
+	if err := mgr.Reprocess(ctx, "m5"); err != nil {
 		t.Fatal(err)
 	}
 	if got := finalText(t, db, "m5", store.SegmentMic); got != "again" {
@@ -188,11 +194,7 @@ func TestFinalizeKeepsWAVWhenCompressFails(t *testing.T) {
 	}
 	var warned []string
 	cfg.Warn = func(msg string) { warned = append(warned, msg) }
-	mt, _, err := db.Meeting(ctx, "m6")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := meeting.FinalizePass(ctx, cfg, mt, nil); err != nil {
+	if err := meeting.NewManager(cfg).Reprocess(ctx, "m6"); err != nil {
 		t.Fatal(err)
 	}
 	if got := names(t, dir); !slices.Equal(got, []string{"mic.wav", "system.m4a"}) {
@@ -215,14 +217,10 @@ func TestFinalizeKeepsWAVWhenCompressFails(t *testing.T) {
 func TestFinalizeDropsEmptyTrack(t *testing.T) {
 	ctx := context.Background()
 	mic := &seqFileASR{texts: []string{"ok"}}
-	cfg, db, dir := compressFixture(t, "m7", settings.Privacy{KeepHistory: true, KeepAudio: true}, nil, mic, &seqFileASR{})
+	cfg, _, dir := compressFixture(t, "m7", settings.Privacy{KeepHistory: true, KeepAudio: true}, nil, mic, &seqFileASR{})
 	aac := &fakeAAC{}
 	cfg.Compress, cfg.Decode = aac.encode, aac.decode
-	mt, _, err := db.Meeting(ctx, "m7")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := meeting.FinalizePass(ctx, cfg, mt, nil); err != nil {
+	if err := meeting.NewManager(cfg).Reprocess(ctx, "m7"); err != nil {
 		t.Fatal(err)
 	}
 	if got := names(t, dir); !slices.Equal(got, []string{"mic.m4a"}) {
@@ -260,5 +258,65 @@ func TestFinishCompressesWithoutFinalPass(t *testing.T) {
 	}
 	if got := names(t, filepath.Join(root, "meetings", id)); !slices.Equal(got, []string{"mic.m4a"}) {
 		t.Fatalf("folder %v, want the recording kept as M4A", got)
+	}
+}
+
+// After the final pass, Done is shown before the recording is compressed,
+// so a slow afconvert does not hold the meeting in Finishing.
+func TestFinishCompressesAfterDone(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	db, err := sqlitestore.Open(ctx, filepath.Join(root, "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	pcm := tonePCM(rateSamples(time.Second))
+	micASR, sysASR := &seqFileASR{texts: []string{"mic"}}, &seqFileASR{texts: []string{"sys"}}
+	var m *meeting.Manager
+	aac := &fakeAAC{}
+	second := make(chan struct{})
+	aac.before = func() {
+		if s := m.Current(); s.State == meeting.StateFinishing {
+			t.Error("compressing while the meeting shows Finishing")
+		}
+		if len(aac.encoded) == 2 { // the system track: the mic's is done
+			close(second)
+		}
+	}
+	m = meeting.NewManager(meeting.Config{
+		Mic:       newFakeAudio(pcm),
+		System:    newFakeAudio(pcm),
+		Store:     db.Meetings(),
+		Dir:       filepath.Join(root, "meetings"),
+		Settings:  func() settings.Meeting { return settings.Meeting{NoAutoSummary: true} },
+		Privacy:   func() settings.Privacy { return settings.Privacy{KeepHistory: true, KeepAudio: true} },
+		FreeSpace: func(string) (int64, error) { return meeting.DiskMinStartBytes() + 1, nil },
+		Compress:  aac.encode,
+		ASR: func(_ context.Context, src meeting.Source) (meeting.TrackASR, error) {
+			if src == meeting.SourceMic {
+				return meeting.TrackASR{Caps: micASR.Caps(), File: micASR}, nil
+			}
+			return meeting.TrackASR{Caps: sysASR.Caps(), File: sysASR}, nil
+		},
+	})
+	id, err := m.Start(ctx, meeting.StartRequest{Mode: meeting.ModeMeeting})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Finish(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	// It ended at once with nothing heard: it asks, and the user keeps it.
+	if err := m.Save(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-second:
+	case <-time.After(10 * time.Second):
+		t.Fatalf("encoded %v, want both tracks", aac.encoded)
+	}
+	if got := names(t, filepath.Join(root, "meetings", id)); !slices.Contains(got, "mic.m4a") || slices.Contains(got, "mic.wav") {
+		t.Fatalf("folder %v, want the mic track kept as M4A", got)
 	}
 }

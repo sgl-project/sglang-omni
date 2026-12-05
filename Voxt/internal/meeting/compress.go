@@ -8,15 +8,21 @@ import (
 	"path/filepath"
 	"sync"
 	"time"
+
+	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
 
-// A kept recording becomes AAC (.m4a) once the meeting is filed, after its
+// A kept recording becomes AAC (.m4a) once the meeting is done, after its
 // final pass if it has one: about a tenth of the WAV's size. Everything
 // before reads the WAVs: capture, alignment, recovery and the first final
-// pass.
+// pass. Done comes first, so a slow afconvert only delays the M4A.
 
-// compressTimeout bounds one track's encoding: an hour takes about 3 s.
-const compressTimeout = 10 * time.Minute
+// compressTimeout bounds encoding a track of the given length: about 20
+// times what afconvert takes (3 s an hour), and 10 s to start.
+func compressTimeout(audio time.Duration) time.Duration {
+	return 10*time.Second + audio/60
+}
 
 // compressMu keeps two passes over one folder from writing the same .part.
 var compressMu sync.Mutex
@@ -42,6 +48,14 @@ func trackFile(dir string, src Source) (string, bool) {
 	wav := filepath.Join(dir, string(src)+".wav")
 	st, err := os.Stat(wav)
 	return wav, err == nil && st.Size() > wavHeader
+}
+
+// compressKept compresses a done meeting's recording if it is kept.
+func compressKept(ctx context.Context, cfg Config, mt store.Meeting) {
+	if mt.Audio == "" || !(cfg.Privacy().KeepAudio || fromStoreMode(mt.Mode).KeepsAudio()) {
+		return
+	}
+	compressTracks(ctx, cfg, filepath.Join(cfg.Dir, mt.Audio))
 }
 
 // compressTracks turns each track's WAV in dir into an .m4a with
@@ -76,7 +90,8 @@ func compressTrack(ctx context.Context, compress func(ctx context.Context, wav, 
 	// crash between the rename and the WAV's removal left both.
 	if _, err := os.Stat(m4a); os.IsNotExist(err) {
 		part := m4a + ".part"
-		ctx, cancel := context.WithTimeout(ctx, compressTimeout)
+		audio := time.Duration(st.Size()-wavHeader) * time.Second / asr.BytesPerSecond
+		ctx, cancel := context.WithTimeout(ctx, compressTimeout(audio))
 		err := compress(ctx, wav, part)
 		cancel()
 		if err != nil {

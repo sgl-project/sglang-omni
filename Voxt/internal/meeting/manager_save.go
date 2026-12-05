@@ -6,7 +6,6 @@ package meeting
 import (
 	"context"
 	"fmt"
-	"path/filepath"
 	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
@@ -26,19 +25,16 @@ func (m *Manager) fileLocked(ctx context.Context, mt store.Meeting, elapsed time
 			return err
 		}
 		m.mu.Lock()
-		keep := m.cfg.Privacy().KeepAudio || m.mode.KeepsAudio()
 		m.resetAfterDone()
 		s := m.snap
 		m.mu.Unlock()
 		m.notify(s)
-		if keep { // no final pass to compress it after
-			compressTracks(ctx, m.cfg, filepath.Join(m.cfg.Dir, mt.Audio))
-		}
 		if auto {
 			go func() {
 				_ = m.GenerateMeetingSummary(context.Background(), meetingID)
 			}()
 		}
+		compressKept(ctx, m.cfg, mt)
 		return nil
 	}
 	m.state = StateFinishing
