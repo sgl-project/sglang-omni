@@ -29,6 +29,7 @@ from sglang_omni.proto.streams import (
     INTERRUPT,
     PCM_F32,
     RESUME_OUTPUT,
+    SPEECH_STARTED,
     TEXT,
     TEXT_DELTA,
     TURN_DONE,
@@ -257,6 +258,28 @@ class GatedWebSocketTransport:
         self.incoming_messages: asyncio.Queue[Message] = asyncio.Queue()
         self.incoming_messages.put_nowait({"type": "websocket.connect"})
 
+    def response_events(self) -> list[ServerEvent]:
+        return [
+            event
+            for event in self.sent_events
+            if event["type"].startswith(("response.", "sglang.output."))
+        ]
+
+    async def wait_for_event(self, event_type: str, occurrence: int = 1) -> ServerEvent:
+        while True:
+            matching_events = [
+                event for event in self.sent_events if event["type"] == event_type
+            ]
+            if len(matching_events) >= occurrence:
+                return matching_events[occurrence - 1]
+            self.sent_event.clear()
+            matching_events = [
+                event for event in self.sent_events if event["type"] == event_type
+            ]
+            if len(matching_events) >= occurrence:
+                return matching_events[occurrence - 1]
+            await asyncio.wait_for(self.sent_event.wait(), TEST_WAIT_TIMEOUT_SECONDS)
+
     async def receive(self) -> Message:
         return await self.incoming_messages.get()
 
@@ -365,36 +388,18 @@ async def test_bridge_controls_pause_resume_fifo_after_inflight_audio_without_lo
             client.notify_output_control(YIELD_OUTPUT, turn=3)
             transport.send_releases.put_nowait(None)
 
-            def response_events() -> list[ServerEvent]:
-                return [
-                    event
-                    for event in transport.sent_events
-                    if event["type"].startswith(("response.", "sglang.output."))
-                ]
-
-            async def wait_for_sent_count(count: int) -> None:
-                while len(response_events()) < count:
-                    transport.sent_event.clear()
-                    if len(response_events()) < count:
-                        await asyncio.wait_for(
-                            transport.sent_event.wait(), TEST_WAIT_TIMEOUT_SECONDS
-                        )
-                    else:
-                        pass
-
-            await wait_for_sent_count(3)
-            assert [event["type"] for event in response_events()] == [
+            await transport.wait_for_event("sglang.output.pause")
+            assert [event["type"] for event in transport.response_events()] == [
                 "response.created",
                 "response.output_audio.delta",
                 "sglang.output.pause",
             ]
-            await asyncio.sleep(0)
             assert transport.send_started.empty()
 
             client.notify_output_control(RESUME_OUTPUT, turn=3)
             client.notify_output_control(YIELD_OUTPUT, turn=3)
-            await wait_for_sent_count(5)
-            assert [event["type"] for event in response_events()] == [
+            await transport.wait_for_event("sglang.output.pause", occurrence=2)
+            assert [event["type"] for event in transport.response_events()] == [
                 "response.created",
                 "response.output_audio.delta",
                 "sglang.output.pause",
@@ -403,7 +408,7 @@ async def test_bridge_controls_pause_resume_fifo_after_inflight_audio_without_lo
             ]
             control_events = [
                 event
-                for event in response_events()
+                for event in transport.response_events()
                 if event["type"].startswith("sglang.output.")
             ]
             assert all(
@@ -421,23 +426,11 @@ async def test_bridge_controls_pause_resume_fifo_after_inflight_audio_without_lo
             assert base64.b64decode(second_audio["delta"]) == expected_b
             transport.send_releases.put_nowait(None)
             client.control(TURN_DONE, turn=3)
-
-            while not any(
-                event["type"] == "response.done" for event in transport.sent_events
-            ):
-                transport.sent_event.clear()
-                if not any(
-                    event["type"] == "response.done" for event in transport.sent_events
-                ):
-                    await asyncio.wait_for(
-                        transport.sent_event.wait(), TEST_WAIT_TIMEOUT_SECONDS
-                    )
-                else:
-                    pass
+            await transport.wait_for_event("response.done")
 
             assert [
                 event["type"]
-                for event in response_events()
+                for event in transport.response_events()
                 if event["type"].startswith(
                     ("sglang.output.", "response.output_audio.")
                 )
@@ -452,11 +445,32 @@ async def test_bridge_controls_pause_resume_fifo_after_inflight_audio_without_lo
             ]
             assert [
                 base64.b64decode(event["delta"])
-                for event in response_events()
+                for event in transport.response_events()
                 if event["type"] == "response.output_audio.delta"
             ] == [expected_a, expected_b]
             assert (
-                sum(event["type"] == "response.done" for event in response_events())
+                sum(
+                    event["type"] == "response.done"
+                    for event in transport.response_events()
+                )
+                == 1
+            )
+            assert "resp_0" not in runtime.output_buffer.responses
+            client.notify_output_control(INTERRUPT, turn=3)
+            late_stop = await transport.wait_for_event("sglang.output.stop")
+            assert late_stop["response_id"] == "resp_0"
+            assert (
+                sum(
+                    event["type"] == "response.created"
+                    for event in transport.response_events()
+                )
+                == 1
+            )
+            assert (
+                sum(
+                    event["type"] == "response.done"
+                    for event in transport.response_events()
+                )
                 == 1
             )
 
@@ -491,35 +505,49 @@ async def test_bridge_interrupt_purges_queued_and_late_audio_before_canonical_te
                 transport.send_started.get(), TEST_WAIT_TIMEOUT_SECONDS
             )
             assert base64.b64decode(audio_send["delta"]) == expected_pcm
-            client.notify_output_control(YIELD_OUTPUT, turn=5)
             client.notify_output_control(INTERRUPT, turn=5)
-            client.emit(AUDIO, PCM_F32, late_pcm, turn=5)
-            client.control(TURN_INTERRUPTED, turn=5)
+            assert [
+                envelope.event for envelope in runtime.output_buffer.priority_envelopes
+            ] == [PlaybackControl("resp_0", "interrupt")]
+            assert not any(
+                isinstance(envelope.event, AudioDelta)
+                and envelope.event.response_id == "resp_0"
+                for envelope, _ in runtime.output_buffer.queued_envelopes
+            )
             transport.send_releases.put_nowait(None)
-
-            while not any(
+            stop_event = await transport.wait_for_event("sglang.output.stop")
+            assert stop_event["response_id"] == "resp_0"
+            assert not any(
                 event["type"] == "response.done" for event in transport.sent_events
-            ):
-                transport.sent_event.clear()
-                if not any(
-                    event["type"] == "response.done" for event in transport.sent_events
-                ):
-                    await asyncio.wait_for(
-                        transport.sent_event.wait(), TEST_WAIT_TIMEOUT_SECONDS
-                    )
-                else:
-                    pass
+            )
 
-            response_events = [
+            client.emit(AUDIO, PCM_F32, late_pcm, turn=5)
+            client.control(SPEECH_STARTED, turn=5, t_ms=100.0)
+            await transport.wait_for_event("input_audio_buffer.speech_started")
+            sent_audio = [
                 event
-                for event in transport.sent_events
-                if event["type"].startswith(("response.", "sglang.output."))
+                for event in transport.response_events()
+                if event["type"] == "response.output_audio.delta"
             ]
-            assert [event["type"] for event in response_events] == [
+            assert [base64.b64decode(event["delta"]) for event in sent_audio] == [
+                expected_pcm
+            ]
+            assert not any(
+                isinstance(envelope.event, AudioDelta)
+                and envelope.event.response_id == "resp_0"
+                for envelope, _ in runtime.output_buffer.queued_envelopes
+            )
+            assert not any(
+                event["type"] == "response.done" for event in transport.sent_events
+            )
+
+            client.control(TURN_INTERRUPTED, turn=5)
+            await transport.wait_for_event("response.done")
+
+            assert [event["type"] for event in transport.response_events()] == [
                 "response.created",
                 "response.output_text.delta",
                 "response.output_audio.delta",
-                "sglang.output.pause",
                 "sglang.output.stop",
                 "response.output_text.done",
                 "response.output_audio.done",
@@ -527,7 +555,7 @@ async def test_bridge_interrupt_purges_queued_and_late_audio_before_canonical_te
             ]
             audio_events = [
                 event
-                for event in transport.sent_events
+                for event in transport.response_events()
                 if event["type"] == "response.output_audio.delta"
             ]
             assert [base64.b64decode(event["delta"]) for event in audio_events] == [
@@ -535,7 +563,7 @@ async def test_bridge_interrupt_purges_queued_and_late_audio_before_canonical_te
             ]
             terminal_events = [
                 event
-                for event in transport.sent_events
+                for event in transport.response_events()
                 if event["type"] == "response.done"
             ]
             assert len(terminal_events) == 1
@@ -1111,40 +1139,15 @@ def test_priority_controls_hold_and_resume_the_unchanged_fifo_after_response_cre
     assert buffer.next_chunk_index == 6
 
 
-def test_priority_control_reserve_is_bounded_and_outside_regular_output_budget() -> (
-    None
-):
-    buffer = OutputBuffer(RuntimeLimits(max_output_bytes=ENVELOPE_BYTES))
-    response_id = "resp_priority"
-    buffer.emit(ResponseStarted(response_id), None, ("text", "audio"))
-
-    for _ in range(8):
-        assert buffer.enqueue_playback_control(
-            PlaybackControl(response_id, "yield_output")
-        )
-        assert buffer.enqueue_playback_control(
-            PlaybackControl(response_id, "resume_output")
-        )
-    else:
-        pass
-
-    assert len(buffer.priority_envelopes) == 16
-    assert buffer.priority_queued_bytes == 16 * ENVELOPE_BYTES
-    assert buffer.queued_bytes == ENVELOPE_BYTES
-    assert buffer.buffered_bytes == 17 * ENVELOPE_BYTES
-    with pytest.raises(OutputBudgetError, match="priority playback control budget"):
-        buffer.enqueue_playback_control(PlaybackControl(response_id, "yield_output"))
-    assert buffer.held_response_id is None
-
-
 @pytest.mark.asyncio
-async def test_priority_control_exhaustion_uses_session_output_budget_close() -> None:
+async def test_priority_reserve_is_bounded_and_fails_through_session_close() -> None:
+    limits = RuntimeLimits(max_output_bytes=ENVELOPE_BYTES + 260)
     adapter = GatedAdapter([])
     capabilities = Capabilities(
         output_modalities=("audio",),
         supports_priority_output_control=True,
     )
-    runtime = SessionRuntime(MODEL_NAME, capabilities, lambda: adapter, RuntimeLimits())
+    runtime = SessionRuntime(MODEL_NAME, capabilities, lambda: adapter, limits)
     runtime.start()
     await runtime.update(
         {
@@ -1155,6 +1158,12 @@ async def test_priority_control_exhaustion_uses_session_output_budget_close() ->
     )
     assert adapter.output_sink is not None
     await adapter.output_sink(ResponseStarted("resp_budget"))
+    audio = AudioDelta("resp_budget", "item_budget", b"\1\2")
+    await adapter.output_sink(audio)
+    ordinary_bytes = runtime.output_buffer.queued_bytes
+    assert ordinary_bytes == limits.max_output_bytes
+    assert runtime.output_buffer.buffered_bytes == ordinary_bytes
+
     for _ in range(8):
         runtime.enqueue_playback_control(PlaybackControl("resp_budget", "yield_output"))
         runtime.enqueue_playback_control(
@@ -1163,21 +1172,40 @@ async def test_priority_control_exhaustion_uses_session_output_budget_close() ->
     else:
         pass
 
+    assert len(runtime.output_buffer.priority_envelopes) == 16
+    assert runtime.output_buffer.priority_queued_bytes == 16 * ENVELOPE_BYTES
+    assert runtime.output_buffer.buffered_bytes == ordinary_bytes + 16 * ENVELOPE_BYTES
+    assert any(
+        envelope.event == audio
+        for envelope, _ in runtime.output_buffer.queued_envelopes
+    )
+
     runtime.enqueue_playback_control(PlaybackControl("resp_budget", "yield_output"))
+    assert runtime.state == "OPEN"
+    assert runtime.close_task is not None
+    assert not runtime.output_buffer.priority_envelopes
+    assert runtime.output_buffer.priority_queued_bytes == 0
+    assert runtime.output_buffer.held_response_id is None
+    runtime.enqueue_playback_control(PlaybackControl("resp_budget", "yield_output"))
+    assert not runtime.output_buffer.priority_envelopes
+
     await runtime.close("client_closed")
 
     assert runtime.close_reason == "output_budget_exhausted"
     assert adapter.close_call_count == 1
-    assert any(
-        isinstance(envelope.event, Failure)
-        and envelope.event.code == "output_budget_exhausted"
-        for envelope, _ in runtime.output_buffer.queued_envelopes
-    )
+    assert [
+        envelope.event for envelope, _ in runtime.output_buffer.queued_envelopes
+    ] == [
+        Failure(
+            "output_budget_exhausted",
+            "priority playback control budget exhausted",
+            True,
+        ),
+        Closed("output_budget_exhausted"),
+    ]
 
 
-def test_interrupt_stops_only_target_audio_and_rejects_late_audio_until_terminal() -> (
-    None
-):
+def test_interrupt_purges_only_target_queued_audio() -> None:
     buffer = OutputBuffer(RuntimeLimits())
     target_id = "resp_target"
     other_id = "resp_other"
@@ -1185,58 +1213,32 @@ def test_interrupt_stops_only_target_audio_and_rejects_late_audio_until_terminal
     other_audio = AudioDelta(other_id, "item_other", b"\3\4")
     buffer.emit(ResponseStarted(target_id), None, ("text", "audio"))
     buffer.emit(target_audio, None, ("text", "audio"))
-    buffer.emit(
-        TextDelta(target_id, "item_target", "kept history"), None, ("text", "audio")
-    )
     buffer.emit(ResponseStarted(other_id), None, ("text", "audio"))
     buffer.emit(other_audio, None, ("text", "audio"))
-    created = buffer.dequeue()
-    assert created is not None
-    buffer.before_send(created)
 
     assert buffer.enqueue_playback_control(PlaybackControl(target_id, "interrupt"))
-    assert not buffer.responses[target_id].is_terminal
-    buffer.emit(AudioDelta(target_id, "item_target", b"\5\6"), None, ("text", "audio"))
-    buffer.emit(
-        ResponseFinished(
-            target_id, "item_target", "kept history", True, "cancelled", "interrupted"
-        ),
-        None,
-        ("text", "audio"),
+    assert not any(
+        isinstance(envelope.event, AudioDelta)
+        and envelope.event.response_id == target_id
+        for envelope, _ in buffer.queued_envelopes
+    )
+    assert any(
+        isinstance(envelope.event, AudioDelta) and envelope.event == other_audio
+        for envelope, _ in buffer.queued_envelopes
     )
 
-    expected_queued_events = [
-        TextDelta(target_id, "item_target", "kept history"),
-        ResponseStarted(other_id),
-        other_audio,
-        ResponseFinished(
-            target_id, "item_target", "kept history", True, "cancelled", "interrupted"
-        ),
-    ]
-    assert buffer.queued_bytes == sum(
-        envelope_size_bytes(Envelope(event=event)) for event in expected_queued_events
+    target_created = buffer.dequeue()
+    assert target_created is not None and target_created.event == ResponseStarted(
+        target_id
     )
-    assert buffer.priority_queued_bytes == ENVELOPE_BYTES
-    drained = [buffer.dequeue() for _ in range(5)]
-    assert [envelope.event for envelope in drained if envelope is not None] == [
-        PlaybackControl(target_id, "interrupt"),
-        TextDelta(target_id, "item_target", "kept history"),
-        ResponseStarted(other_id),
-        other_audio,
-        ResponseFinished(
-            target_id, "item_target", "kept history", True, "cancelled", "interrupted"
-        ),
-    ]
-    assert (
-        sum(
-            isinstance(envelope.event, ResponseFinished)
-            and envelope.event.response_id == target_id
-            for envelope in drained
-            if envelope is not None
-        )
-        == 1
+    buffer.before_send(target_created)
+    assert buffer.dequeue().event == PlaybackControl(target_id, "interrupt")
+    other_created = buffer.dequeue()
+    assert other_created is not None and other_created.event == ResponseStarted(
+        other_id
     )
-    assert buffer.queued_bytes == 0
+    buffer.before_send(other_created)
+    assert buffer.dequeue().event == other_audio
 
 
 def test_closing_a_held_visible_response_releases_its_terminal() -> None:
@@ -1258,8 +1260,8 @@ def test_closing_a_held_visible_response_releases_its_terminal() -> None:
         drained.append(envelope.event)
 
     assert buffer.held_response_id is None
+    assert buffer.priority_queued_bytes == 0
     assert drained == [
-        PlaybackControl(response_id, "yield_output"),
         TextFinished(response_id, "item_held_close", ""),
         ResponseFinished(
             response_id, "item_held_close", "", False, "cancelled", "client_closed"
