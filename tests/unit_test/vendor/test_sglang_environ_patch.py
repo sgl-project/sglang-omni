@@ -39,3 +39,15 @@ def test_a_flag_is_kept_only_while_a_scheduler_loop_runs(
     assert flag.get() == 5
     monkeypatch.setenv("SGLANG_SWA_EVICTION_INTERVAL", "7")
     assert flag.get() == 7
+
+
+def test_a_flag_outside_the_kept_set_is_read_each_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("SGLANG_DETOKENIZER_MAX_STATES", "3")
+    flag = envs.SGLANG_DETOKENIZER_MAX_STATES
+
+    with keep_flag_values():
+        assert flag.get() == 3
+        monkeypatch.setenv("SGLANG_DETOKENIZER_MAX_STATES", "5")
+        assert flag.get() == 5
