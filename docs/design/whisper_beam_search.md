@@ -54,6 +54,8 @@ Per step, for each group with `k = beam_width` rows (one row at the leader's pre
 
 Selection is a fixed-shape tensor function with no host sync, like sglang's `joint_select`; the group state machine commits on the host after the step's D2H, where early stopping is decided.
 
+Repetition penalty: with `repetition_penalty` other than 1, step 1's log-probs are penalized as TensorRT-LLM's beam search (its penalty layer turns the logits into log-probs first when `beam_width > 1`) and HF's `RepetitionPenaltyLogitsProcessor` in beam search do: a token already in the row's sequence, decoder prompt included, has its log-prob multiplied by the penalty, and the row is not renormalized. The penalty comes before the suppress and timestamp rules, the order in which HF runs its processors, so the rule that forces a timestamp compares penalized scores. Each row's set of tokens is a device bool mask, gathered by parent index on every step like the timestamp state.
+
 Omni's greedy path does not apply `begin_suppress_tokens` today, while HF and openai-whisper do. The beam path applies it for parity; fixing greedy is a separate change.
 
 ## Admission, retraction and aborts
@@ -69,6 +71,7 @@ Omni's greedy path does not apply `begin_suppress_tokens` today, while HF and op
 - Whisper stage request params: `beam_width` (int, default 1), `beam_search_diversity_rate` (float, default 0.0), `beam_search_length_penalty` (float, default 1.0) and `beam_search_early_stopping` (`true`, `false` or `"never"`, default `false`). Stage params are untyped, so a `beam_width` that is not an integer (such as `1.5` or `true`), a diversity rate or length penalty that is not a number, or any other early-stopping value gets 400 instead of being converted.
 - `/v1/audio/transcriptions` form fields: the same four names; `beam_search_early_stopping` takes `true`, `false` or `never`.
 - Validation (400): `beam_width` above 16; with `beam_width > 1` also reject models whose transcription adapter has no beam-search capability (every model but Whisper), `temperature > 0`, `stream=true`, `detect_language`, chunked long audio, `/v1/audio/translations`, and speculative servers. A `beam_width` below 1 is a form validation error (422), like the other numeric form fields.
+- `repetition_penalty`, a shared sampling field, reaches both greedy and beam Whisper requests. Greedy requests go through SGLang's penalizer, which scales logits and counts generated tokens only; beam requests penalize log-probs and also count the decoder prompt, as TensorRT-LLM's beam search and HF do.
 - The HTTP checks run before the audio is decoded. The chunked-audio check uses the probed duration that decides chunking, so a beam request for long audio gets its 400 before it waits for a long-audio admission slot.
 - Response: OpenAI has no N-best field, so it is `sglext.n_best`, a list of `{text, cum_logprob, score, finish_reason}` in score order, present only when `beam_width > 1`. Top-level `text` stays the best hypothesis. `sglext` is the repo's existing home for fields outside the OpenAI schema.
 - `json` and `verbose_json` carry `sglext.n_best`. On HTTP, model timestamps come only with `srt` and `vtt`, which are plain text, so those return the best hypothesis only; a stage request with `segment_timestamps` and `beam_width` gets the timestamped N-best.

@@ -267,6 +267,22 @@ def make_whisper_scheduler_adapters(
     def request_builder(payload: StagePayload) -> WhisperASRRequestData:
         params = payload.request.params or {}
         temperature = float(params.get("temperature") or 0.0)
+        raw_repetition_penalty = params.get("repetition_penalty")
+        if raw_repetition_penalty is not None and (
+            isinstance(raw_repetition_penalty, bool)
+            or not isinstance(raw_repetition_penalty, numbers.Real)
+            or not 0.0 < raw_repetition_penalty <= 2.0
+        ):
+            # note (zhumengzhiren): SGLang's sampler takes (0, 2], as does the transcription form.
+            raise ValueError(
+                "repetition_penalty must be in (0, 2], "
+                f"got {raw_repetition_penalty!r}"
+            )
+        else:
+            pass
+        repetition_penalty = (
+            1.0 if raw_repetition_penalty is None else float(raw_repetition_penalty)
+        )
         segment_timestamps = bool(params.get("segment_timestamps"))
         prepared = prepare_audio(
             payload,
@@ -412,6 +428,7 @@ def make_whisper_scheduler_adapters(
             max_new_tokens=request_max_new_tokens,
             temperature=temperature,
             top_p=1.0,
+            repetition_penalty=repetition_penalty,
             stop_token_ids=[eos_token_id],
             logit_bias=language_token_bias if detect_language else logit_bias,
             custom_params=(
@@ -446,6 +463,8 @@ def make_whisper_scheduler_adapters(
             if beam_width == 1
             else BeamSearchSettings(
                 beam_width=beam_width,
+                repetition_penalty=repetition_penalty,
+                prompt_token_ids=tuple(prompt_token_ids),
                 diversity_rate=beam_search_diversity_rate,
                 diversity_mode=beam_search_diversity_mode,
                 length_penalty=beam_search_length_penalty,

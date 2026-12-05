@@ -128,6 +128,9 @@ DiversityMode = Literal["parent", "rank"]
 class BeamSearchSettings:
     beam_width: int
     diversity_rate: float
+    # The beam repetition penalty of TensorRT-LLM and Hugging Face when not 1; it counts each beam's decoder prompt, prompt_token_ids, as well as its generated tokens.
+    repetition_penalty: float = 1.0
+    prompt_token_ids: tuple[int, ...] = ()
     logit_rules: BeamLogitRules | None
     # "parent": TensorRT-LLM's beam kernel, rate * the parent beam's index. "rank": rate * (rank within parent % beam_width), the rule #4331 gave.
     diversity_mode: DiversityMode = "parent"
