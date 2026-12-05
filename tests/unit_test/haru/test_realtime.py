@@ -228,7 +228,8 @@ def test_haru_accepts_the_official_180_second_reference() -> None:
     config, _ = haru_negotiation().negotiate({}, "CREATED", reference_patch(reference))
     request = build_session_request(HaruPipelineConfig(model_path="Haru-4B"), config)
 
-    assert request.params["reference_audio"] == reference
+    assert request.inputs == reference
+    assert "reference_audio" not in request.params
 
 
 @pytest.mark.parametrize(

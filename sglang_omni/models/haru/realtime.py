@@ -78,11 +78,11 @@ def build_session_request(
         raise ValueError("Haru has one voice reference per session")
     else:
         reference_audio = reference_audio or tts_reference_audio
-    if reference_audio is not None:
-        params["reference_audio"] = reference_audio.data
-    else:
-        pass
-    return OmniRequest(inputs=None, params=params)
+    # Note (Junnan Li): The coordinator sends params with every frame but inputs only with the open, so the voice reference is an input.
+    return OmniRequest(
+        inputs=None if reference_audio is None else reference_audio.data,
+        params=params,
+    )
 
 
 class HaruOutput:
