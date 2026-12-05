@@ -8,12 +8,13 @@ from unittest.mock import patch
 
 import httpx
 import pytest
-from prometheus_client import CollectorRegistry, values
+from prometheus_client import CollectorRegistry, multiprocess
 from starlette.applications import Starlette
+from starlette.datastructures import UploadFile
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
-from starlette.types import ASGIApp, Message, Receive, Scope, Send
+from starlette.types import Message, Receive, Scope, Send
 
 from sglang_omni.serve.metrics import ImageGenerationMetricsMiddleware
 from sglang_omni.serve.stage_routes import StageHttpServer, StageRoutes
@@ -30,17 +31,11 @@ ZERO_COUNTS = {
 
 
 @pytest.fixture
-def registry(monkeypatch: pytest.MonkeyPatch) -> CollectorRegistry:
-    # note (Wes): Keep requests in each test independent even when pytest inherits a multiprocess directory.
-    monkeypatch.setattr(values, "ValueClass", values.MutexValue)
-    return CollectorRegistry()
-
-
-def observe(app: ASGIApp, registry: CollectorRegistry) -> ASGIApp:
-    middleware = ImageGenerationMetricsMiddleware(app)
-    registry.register(middleware.requests)
-    registry.register(middleware.duration)
-    return middleware
+def registry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> CollectorRegistry:
+    monkeypatch.setenv("PROMETHEUS_MULTIPROC_DIR", str(tmp_path))
+    registry = CollectorRegistry()
+    multiprocess.MultiProcessCollector(registry)
+    return registry
 
 
 def request_counts(registry: CollectorRegistry) -> dict[tuple[str, str], float]:
@@ -61,25 +56,51 @@ async def test_image_requests_through_stage_routes(registry: CollectorRegistry) 
         else:
             return JSONResponse({"data": [{"url": f"/{i}"} for i in range(count)]})
 
-    stage = Starlette(routes=[Route(IMAGE_PATH, generate, methods=["POST"])])
+    async def edit(request: Request) -> JSONResponse:
+        async with request.form() as form:
+            image = form.get("image")
+            if isinstance(image, UploadFile):
+                return JSONResponse({"data": [{"url": f"/{image.filename}"}]})
+            else:
+                return JSONResponse({"detail": "image is required"}, status_code=422)
+
+    stage = Starlette(
+        routes=[
+            Route(IMAGE_PATH, generate, methods=["POST"]),
+            Route(EDIT_PATH, edit, methods=["POST"]),
+        ]
+    )
     with tempfile.TemporaryDirectory() as socket_directory:
         socket_path = str(Path(socket_directory) / "images.sock")
         server = StageHttpServer("generation", stage, socket_path)
         front = Starlette(
             routes=[StageRoutes("generation", ["/v1/images"], socket_path)]
         )
-        transport = httpx.ASGITransport(app=observe(front, registry))
+        transport = httpx.ASGITransport(app=ImageGenerationMetricsMiddleware(front))
         assert request_counts(registry) == ZERO_COUNTS
         async with httpx.AsyncClient(
             transport=transport, base_url="http://omni"
         ) as client:
             server.start(timeout=10)
             try:
+                edited = await client.post(
+                    EDIT_PATH,
+                    data={"prompt": "Change the background"},
+                    files={"image": ("source.png", b"png", "image/png")},
+                )
+                assert edited.status_code == 200
+                assert edited.json()["data"] == [{"url": "/source.png"}]
+                assert request_counts(registry) == ZERO_COUNTS | {
+                    (EDIT_PATH, "success"): 1
+                }
+                assert (
+                    registry.get_sample_value(DURATION_COUNT, {"path": EDIT_PATH}) == 1
+                )
                 response = await client.post(IMAGE_PATH, json={"n": 2})
                 assert response.json()["data"] == [{"url": "/0"}, {"url": "/1"}]
                 assert (await client.post(IMAGE_PATH, json={"n": 0})).status_code == 422
                 assert (await client.get(IMAGE_PATH)).status_code == 405
-                assert (await client.post(EDIT_PATH)).status_code == 404
+                assert (await client.post(EDIT_PATH)).status_code == 422
                 assert (await client.post("/v1/images/variations")).status_code == 404
             finally:
                 server.stop(timeout=10)
@@ -89,10 +110,11 @@ async def test_image_requests_through_stage_routes(registry: CollectorRegistry) 
         (IMAGE_PATH, "success"): 1,
         (IMAGE_PATH, "client_error"): 1,
         (IMAGE_PATH, "server_error"): 1,
+        (EDIT_PATH, "success"): 1,
         (EDIT_PATH, "client_error"): 1,
     }
     assert registry.get_sample_value(DURATION_COUNT, {"path": IMAGE_PATH}) == 1
-    assert registry.get_sample_value(DURATION_COUNT, {"path": EDIT_PATH}) == 0
+    assert registry.get_sample_value(DURATION_COUNT, {"path": EDIT_PATH}) == 1
 
 
 @pytest.mark.parametrize(
@@ -124,7 +146,7 @@ async def test_incomplete_image_response_preserves_failure(
         else:
             pass
 
-    app = observe(generate, registry)
+    app = ImageGenerationMetricsMiddleware(generate)
     with pytest.raises(failure):
         await app({"type": "http", "method": "POST", "path": IMAGE_PATH}, receive, send)
 
@@ -152,11 +174,11 @@ async def test_disconnect_only_cancels_an_undelivered_image(
     async def send(message: Message) -> None:
         assert registry.get_sample_value(DURATION_COUNT, {"path": IMAGE_PATH}) == 0
         if message["type"] == "http.response.body":
-            clock.monotonic.return_value = 15.5
+            clock.monotonic.return_value = 15.0
         else:
             pass
 
-    app = observe(generate, registry)
+    app = ImageGenerationMetricsMiddleware(generate)
     with patch("sglang_omni.serve.metrics.time") as clock:
         clock.monotonic.return_value = 10.0
         await app(
@@ -164,7 +186,18 @@ async def test_disconnect_only_cancels_an_undelivered_image(
         )
     assert registry.get_sample_value(
         "sglang_omni:image_e2e_duration_seconds_sum", {"path": IMAGE_PATH}
-    ) == (5.5 if delivered else 0.0)
+    ) == (5.0 if delivered else 0.0)
+    assert registry.get_sample_value(
+        "sglang_omni:image_e2e_duration_seconds_bucket",
+        {"path": IMAGE_PATH, "le": "5.0"},
+    ) == int(delivered)
+    assert (
+        registry.get_sample_value(
+            "sglang_omni:image_e2e_duration_seconds_bucket",
+            {"path": IMAGE_PATH, "le": "2.0"},
+        )
+        == 0
+    )
     assert request_counts(registry) == ZERO_COUNTS | {
         (IMAGE_PATH, "success" if delivered else "cancelled"): 1
     }

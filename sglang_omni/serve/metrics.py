@@ -2,11 +2,25 @@
 """Public HTTP request metrics for image generation and editing."""
 
 import asyncio
+import os
+import re
 import time
-from typing import Literal, get_args
+from bisect import bisect_left
+from collections.abc import Iterable
+from pathlib import Path
+from typing import Literal, Protocol, get_args
+from uuid import uuid4
 
-from prometheus_client import Counter, Histogram
+from fastapi import FastAPI
+from prometheus_client import CollectorRegistry, make_asgi_app
+from prometheus_client.core import Metric
+from prometheus_client.multiprocess import MultiProcessCollector
+from prometheus_client.utils import floatToGoString
+from prometheus_client.values import MultiProcessValue
+from starlette.routing import Mount
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
+
+from sglang_omni.utils.port_claim import process_is_alive
 
 IMAGE_DURATION_BUCKETS_SECONDS = (
     0.01,
@@ -24,32 +38,62 @@ IMAGE_DURATION_BUCKETS_SECONDS = (
     300,
     600,
     1200,
+    float("inf"),
 )
 IMAGE_PATHS = ("/v1/images/generations", "/v1/images/edits")
+IMAGE_REQUESTS = "sglang_omni:image_requests"
+IMAGE_DURATION = "sglang_omni:image_e2e_duration_seconds"
 ImageRequestOutcome = Literal["success", "client_error", "server_error", "cancelled"]
+
+
+class MetricValue(Protocol):
+    def inc(self, amount: float) -> None: ...
 
 
 class ImageGenerationMetricsMiddleware:
     def __init__(self, app: ASGIApp) -> None:
         self.app: ASGIApp = app
-        self.requests: Counter = Counter(
-            "sglang_omni:image_requests_total",
-            "Image generation and editing HTTP requests by path and final outcome.",
-            ("path", "outcome"),
-            registry=None,
-        )
-        self.duration: Histogram = Histogram(
-            "sglang_omni:image_e2e_duration_seconds",
-            "Seconds from HTTP request entry to the final successful image response body.",
-            ("path",),
-            buckets=IMAGE_DURATION_BUCKETS_SECONDS,
-            registry=None,
-        )
-        # note (Wes): Rates and error ratios need every series at zero before its first request.
-        for path in IMAGE_PATHS:
-            self.duration.labels(path=path)
-            for outcome in get_args(ImageRequestOutcome):
-                self.requests.labels(path=path, outcome=outcome)
+        # note (Wes): Give each frontend its own Prometheus files without changing the embedding application's storage backend.
+        launch_id = uuid4().hex
+        make_value = MultiProcessValue(lambda: f"{os.getpid()}-{launch_id}")
+        self.requests: dict[tuple[str, ImageRequestOutcome], MetricValue] = {
+            (path, outcome): make_value(
+                "counter",
+                IMAGE_REQUESTS,
+                IMAGE_REQUESTS + "_total",
+                ("path", "outcome"),
+                (path, outcome),
+                "Image generation and editing HTTP requests by path and final outcome.",
+            )
+            for path in IMAGE_PATHS
+            for outcome in get_args(ImageRequestOutcome)
+        }
+        duration_help = "Seconds from HTTP request entry to the final successful image response body."
+        self.duration_sums: dict[str, MetricValue] = {
+            path: make_value(
+                "histogram",
+                IMAGE_DURATION,
+                IMAGE_DURATION + "_sum",
+                ("path",),
+                (path,),
+                duration_help,
+            )
+            for path in IMAGE_PATHS
+        }
+        self.duration_buckets: dict[str, list[MetricValue]] = {
+            path: [
+                make_value(
+                    "histogram",
+                    IMAGE_DURATION,
+                    IMAGE_DURATION + "_bucket",
+                    ("path", "le"),
+                    (path, floatToGoString(bound_seconds)),
+                    duration_help,
+                )
+                for bound_seconds in IMAGE_DURATION_BUCKETS_SECONDS
+            ]
+            for path in IMAGE_PATHS
+        }
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if (
@@ -74,12 +118,15 @@ class ImageGenerationMetricsMiddleware:
             else:
                 is_finished = True
             if outcome == "success":
-                self.duration.labels(path=path).observe(
-                    time.monotonic() - started_seconds
+                duration_seconds = time.monotonic() - started_seconds
+                self.duration_sums[path].inc(duration_seconds)
+                bucket_index = bisect_left(
+                    IMAGE_DURATION_BUCKETS_SECONDS, duration_seconds
                 )
+                self.duration_buckets[path][bucket_index].inc(1)
             else:
                 pass
-            self.requests.labels(path=path, outcome=outcome).inc()
+            self.requests[path, outcome].inc(1)
 
         async def receive_request() -> Message:
             message = await receive()
@@ -117,3 +164,37 @@ class ImageGenerationMetricsMiddleware:
             raise
         finally:
             finish("server_error")
+
+
+class ServingMetricsCollector:
+    def __init__(self, directory: Path) -> None:
+        self.directory: Path = directory
+
+    def collect(self) -> Iterable[Metric]:
+        files = []
+        for path in self.directory.glob("*.db"):
+            gauge_writer = re.fullmatch(r"gauge_[^_]+_([0-9]+)", path.stem)
+            if gauge_writer is not None:
+                # note (Wes): Unlinking a stopped worker's gauge can break a sibling service's in-flight scrape.
+                try:
+                    if not process_is_alive(int(gauge_writer[1])):
+                        continue
+                    else:
+                        pass
+                except OverflowError:
+                    pass
+            else:
+                pass
+            files.append(str(path))
+        return MultiProcessCollector.merge(files, accumulate=True)
+
+
+def mount_metrics_route(app: FastAPI) -> None:
+    registry = CollectorRegistry()
+    registry.register(
+        ServingMetricsCollector(Path(os.environ["PROMETHEUS_MULTIPROC_DIR"]))
+    )
+    route = Mount("/metrics", app=make_asgi_app(registry=registry))
+    # note (Wes): Starlette normally redirects /metrics to the mount's trailing slash.
+    route.path_regex = re.compile(r"^/metrics(?P<path>.*)$")
+    app.routes.append(route)

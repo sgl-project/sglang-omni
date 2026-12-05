@@ -200,7 +200,7 @@ overrode. Both run the same merge as `serve`.
 
 Add `--enable-metrics` to your `sgl-omni serve` command to expose Prometheus metrics at `GET /metrics` on the service port. On deployments that serve the image API, the endpoint reports `POST /v1/images/generations` and `POST /v1/images/edits` requests handled locally or forwarded to a native generation stage.
 
-In Python, use `launch_server(config, enable_metrics=True)`. Successive launches in the same Python process reuse the metrics directory, so request counts and histograms accumulate across launches, while gauges from a stopped launch's workers are dropped. To choose the directory, set `PROMETHEUS_MULTIPROC_DIR` to an empty, writable directory dedicated to this server.
+In Python, use `launch_server(config, enable_metrics=True)`. Successive launches in the same Python process reuse the metrics directory, so request counts and histograms accumulate across launches. Each scrape omits gauges whose writer PID no longer exists. To choose the directory, set `PROMETHEUS_MULTIPROC_DIR` to an empty, writable directory dedicated to this server.
 
 | Metric | What it measures |
 | --- | --- |

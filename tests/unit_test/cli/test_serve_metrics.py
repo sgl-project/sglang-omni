@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import errno
 import os
 import subprocess
@@ -13,7 +14,8 @@ from unittest.mock import Mock, patch
 import pytest
 import yaml
 from fastapi.testclient import TestClient
-from prometheus_client import values
+from prometheus_client import Counter, Histogram
+from prometheus_client.multiprocess import MultiProcessCollector
 from typer.testing import CliRunner
 
 from sglang_omni.cli import app
@@ -22,7 +24,6 @@ from sglang_omni.config import PipelineConfig
 from sglang_omni.config.runtime import apply_engine_writes
 from sglang_omni.models.minicpm_o.config import MiniCPMOSpeechPipelineConfig
 from sglang_omni.serve import launcher
-from sglang_omni.serve.metrics import ImageGenerationMetricsMiddleware
 
 
 class RunnerStarted(Exception):
@@ -127,37 +128,65 @@ async def test_unwritable_metrics_directory_fails_before_startup(
 async def test_relaunch_reuses_metrics_directory_without_stopped_gauges(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A relaunch kept the stopped workers' gauges, and lost its own series when prometheus_client was imported first."""
-    stopped_pid = os.getpid() + 1
-    for name in (
-        f"gauge_mostrecent_{stopped_pid}.db",
-        f"gauge_livesum_{stopped_pid}.db",
-        f"gauge_mostrecent_{os.getpid()}.db",
-        f"counter_{stopped_pid}.db",
-        f"histogram_{stopped_pid}.db",
-    ):
-        (tmp_path / name).touch()
+    """A sibling's running worker keeps publishing when another launcher reuses the directory."""
     monkeypatch.setenv("PROMETHEUS_MULTIPROC_DIR", str(tmp_path))
-    monkeypatch.setattr(values, "ValueClass", values.MutexValue)
-    monkeypatch.setattr(launcher, "find_available_port", lambda host, port: port)
-    monkeypatch.setattr(launcher, "export_server_port", lambda port: None)
-    monkeypatch.setattr(
-        launcher, "MultiProcessPipelineRunner", Mock(side_effect=RunnerStarted)
-    )
-    config = MiniCPMOSpeechPipelineConfig(model_path="openbmb/MiniCPM-o-4_5")
-    with pytest.raises(RunnerStarted):
-        await launcher.run_server(config, enable_metrics=True)
+    writer = """
+import sys
+from prometheus_client import Gauge, Histogram
 
-    ImageGenerationMetricsMiddleware(Mock())
-    assert sorted(path.name for path in tmp_path.iterdir()) == sorted(
-        [
-            f"counter_{os.getpid()}.db",
-            f"counter_{stopped_pid}.db",
-            f"gauge_mostrecent_{os.getpid()}.db",
-            f"histogram_{os.getpid()}.db",
-            f"histogram_{stopped_pid}.db",
-        ]
+gauge = Gauge("test_queue", "Queued requests", ["writer"], multiprocess_mode="mostrecent")
+queue = gauge.labels(writer=sys.argv[1])
+queue.set(1)
+Histogram("test_work_seconds", "Seconds per request").observe(1)
+print("ready", flush=True)
+for queued_requests in sys.stdin:
+    queue.set(int(queued_requests))
+    print("updated", flush=True)
+"""
+    command = [sys.executable, "-c", writer]
+    subprocess.run([*command, "stopped"], input=b"", check=True, timeout=10)
+    live = await asyncio.create_subprocess_exec(
+        *command, "live", stdin=subprocess.PIPE, stdout=subprocess.PIPE
     )
+    try:
+        assert await asyncio.wait_for(live.stdout.readline(), 10) == b"ready\n"
+        # note (Wes): A sibling's scrape can list the files before startup and open them after it.
+        sibling_scrape_files = list(tmp_path.glob("*.db"))
+        config = MiniCPMOSpeechPipelineConfig(model_path="openbmb/MiniCPM-o-4_5")
+        with (
+            patch.object(launcher, "MultiProcessPipelineRunner", autospec=True),
+            patch.object(
+                launcher, "PipelineUvicornServer", side_effect=RunnerStarted
+            ) as server,
+            pytest.raises(RunnerStarted),
+        ):
+            await launcher.run_server(
+                config, host="127.0.0.1", port=0, enable_metrics=True
+            )
+        live.stdin.write(b"2\n")
+        assert await asyncio.wait_for(live.stdout.readline(), 10) == b"updated\n"
+        assert {
+            sample.labels["writer"]: sample.value
+            for metric in MultiProcessCollector.merge(sibling_scrape_files)
+            if metric.name == "test_queue"
+            for sample in metric.samples
+        } == {"live": 2, "stopped": 1}
+        with TestClient(server.call_args.args[0].app) as client:
+            response = client.get("/metrics", follow_redirects=False)
+            head = client.head(
+                "/metrics/",
+                headers={"Accept": "application/openmetrics-text"},
+                follow_redirects=False,
+            )
+        assert head.status_code == 200
+        assert head.headers["content-type"].startswith("application/openmetrics-text")
+        assert response.status_code == 200
+        assert 'test_queue{writer="live"} 2.0' in response.text
+        assert 'test_queue{writer="stopped"}' not in response.text
+        assert "test_work_seconds_count 2.0" in response.text
+    finally:
+        live.stdin.close()
+        await asyncio.wait_for(live.wait(), 10)
 
 
 def scrape_image_service(config_path: str, expected_status: int) -> None:
@@ -186,12 +215,21 @@ def scrape_image_service(config_path: str, expected_status: int) -> None:
             "sglang_omni.cli.serve.exit_without_teardown", side_effect=AssertionError
         ),
     ):
+        runner.return_value.start.side_effect = RunnerStarted
+        with patch.dict(os.environ), pytest.raises(RunnerStarted):
+            app(arguments, standalone_mode=False)
+        assert not server.called
+        Histogram(
+            "private_host_duration_seconds", "Host request duration.", registry=None
+        ).observe(0.5)
+
         runner.return_value.start.side_effect = start_worker
         for expected_count in (1, 2):
             with pytest.raises(RunnerStarted):
                 app(arguments, standalone_mode=False)
 
             with TestClient(server.call_args.args[0].app) as client:
+                Counter("private_host_requests", "Host requests.", registry=None).inc()
                 generated = client.post(
                     "/v1/images/generations", json={"prompt": "Draw", "n": 2}
                 )
@@ -199,6 +237,7 @@ def scrape_image_service(config_path: str, expected_status: int) -> None:
                 for _ in range(2):
                     response = client.get("/metrics", follow_redirects=False)
                     assert response.status_code == 200
+                    assert "private_host_requests_total" not in response.text
                     assert (
                         "sglang_omni:image_requests_total"
                         f'{{outcome="{outcome}",path="/v1/images/generations"}} {expected_count}.0'

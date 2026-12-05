@@ -36,7 +36,6 @@ import time
 from collections.abc import Awaitable, Callable, Generator
 from contextlib import contextmanager, suppress
 from dataclasses import replace
-from pathlib import Path
 from tempfile import NamedTemporaryFile
 from types import FrameType
 from typing import TypedDict
@@ -44,12 +43,8 @@ from typing import TypedDict
 import httpx
 import uvicorn
 from fastapi import APIRouter, Depends, FastAPI, HTTPException
-from prometheus_client import values as prometheus_values
 from pydantic import BaseModel, Field
-from sglang.srt.utils.common import (
-    add_prometheus_middleware,
-    set_prometheus_multiproc_dir,
-)
+from sglang.srt.utils.common import set_prometheus_multiproc_dir
 from sglang.srt.utils.network import NetworkAddress
 
 from sglang_omni.client import Client
@@ -65,7 +60,11 @@ from sglang_omni.profiler.event_recorder import DEFAULT_FINALIZATION_TIMEOUT_SEC
 from sglang_omni.profiler.event_recorder import get_recorder as _get_event_recorder
 from sglang_omni.profiler.profiler_control import ProfilerControlClient
 from sglang_omni.proto.messages import StreamMessage
-from sglang_omni.serve.metrics import IMAGE_PATHS, ImageGenerationMetricsMiddleware
+from sglang_omni.serve.metrics import (
+    IMAGE_PATHS,
+    ImageGenerationMetricsMiddleware,
+    mount_metrics_route,
+)
 from sglang_omni.serve.openai_api import ServerStatus, create_app
 from sglang_omni.serve.protocol import (
     DEFAULT_TTS_BATCH_MAX_ITEMS,
@@ -756,17 +755,6 @@ async def run_server(
                 raise ValueError(
                     f"Cannot write metrics to PROMETHEUS_MULTIPROC_DIR={metrics_directory!r}"
                 ) from exc
-            # note (Wes): A gauge is current state, so a stopped launch's workers must not report one.
-            for gauge_path in Path(metrics_directory).glob("gauge_*.db"):
-                if gauge_path.stem.rsplit("_", 1)[1] != str(os.getpid()):
-                    gauge_path.unlink(missing_ok=True)
-                else:
-                    pass
-        # note (Wes): prometheus_client picks its value storage on import, which can precede the directory.
-        if prometheus_values.ValueClass is prometheus_values.MutexValue:
-            prometheus_values.ValueClass = prometheus_values.get_value_class()
-        else:
-            pass
     else:
         pass
 
@@ -883,7 +871,7 @@ async def run_server(
             mount_profiler_routes(app, profiler_ctl, profiler_dir)
             stage_http_routes = mp_runner.stage_http_routes
             if serves_metrics:
-                add_prometheus_middleware(app)
+                mount_metrics_route(app)
             else:
                 pass
             if enable_metrics and (
