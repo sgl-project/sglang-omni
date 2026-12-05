@@ -130,7 +130,7 @@ class ComponentSession:
         await self.apply_pending()
 
     async def configure(self, chunk: TimedChunk) -> None:
-        settings = (self.pending_settings or self.settings).apply(
+        settings = (self.pending_settings or self.settings).apply_session(
             {k: v for k, v in chunk.payload.items() if k != "type"}
         )
         current = self.settings.node(self.name).component
@@ -213,7 +213,7 @@ class ComponentHooks(SessionHooks):
     def open(self, session_identity: SessionIdentity, request: OmniRequest) -> None:
         async def create() -> None:
             self.sessions[session_identity] = ComponentSession(
-                self.name, self.settings.apply(dict(request.params))
+                self.name, self.settings.apply_session(dict(request.params))
             )
 
         self.call(create())
