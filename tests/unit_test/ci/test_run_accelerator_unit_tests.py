@@ -21,6 +21,9 @@ from scripts.ci.utils.run_accelerator_unit_tests import (
 
 EXPECTED_FAILURE_EXIT_CODE = 2
 SHARD_CONCURRENCY_DELAY_SECONDS = 0.2
+FULL_TEST_CPUSET = "16-31,80-95"
+FIRST_HALF_CPUSET = "16-23,80-87"
+SECOND_HALF_CPUSET = "24-31,88-95"
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -156,6 +159,7 @@ def write_recording_runner_modules(
             "    'module_name': MODULE_NAME,",
             "    'cuda_visible_devices': os.environ.get('CUDA_VISIBLE_DEVICES', ''),",
             "    'omni_ci_cpuset': os.environ.get('OMNI_CI_CPUSET', ''),",
+            "    'taskset_cpuset': os.environ.get('RECORDED_TASKSET_CPUSET', ''),",
             "    'tmpdir': os.environ.get('TMPDIR', ''),",
             "    'master_port': os.environ.get('MASTER_PORT', ''),",
             "    'stage_label': os.environ.get('OMNI_CI_STAGE_LABEL', ''),",
@@ -187,7 +191,7 @@ def write_recording_runner_modules(
 @pytest.mark.parametrize(
     ("cpuset_specification", "expected_halves"),
     [
-        ("16-31,80-95", ("16-23,80-87", "24-31,88-95")),
+        (FULL_TEST_CPUSET, (FIRST_HALF_CPUSET, SECOND_HALF_CPUSET)),
         ("2-15,66-79", ("2-8,66-72", "9-15,73-79")),
         ("56-69,168-181", ("56-62,168-174", "63-69,175-181")),
         ("0-2", ("0,2", "1")),
@@ -221,8 +225,10 @@ def assert_dual_gpu_shard_isolation(
     """Verify dual-GPU shard isolation, overlap, and coupling arguments."""
     assert shard_zero["cuda_visible_devices"] == "0"
     assert shard_one["cuda_visible_devices"] == "1"
-    assert shard_zero["omni_ci_cpuset"] == "16-23,80-87"
-    assert shard_one["omni_ci_cpuset"] == "24-31,88-95"
+    assert shard_zero["omni_ci_cpuset"] == FIRST_HALF_CPUSET
+    assert shard_one["omni_ci_cpuset"] == SECOND_HALF_CPUSET
+    assert shard_zero["taskset_cpuset"] == FIRST_HALF_CPUSET
+    assert shard_one["taskset_cpuset"] == SECOND_HALF_CPUSET
     assert shard_zero["tmpdir"] != shard_one["tmpdir"]
     assert shard_zero["master_port"] != shard_one["master_port"]
     assert shard_zero["stage_label"] == "unit-test-accelerator-shard-0"
@@ -273,8 +279,36 @@ def test_execute_dual_gpu_run_contracts(
         if existing_pythonpath
         else str(overlay_directory)
     )
+    taskset_directory = tmp_path / "bin"
+    taskset_directory.mkdir()
+    taskset_shim = taskset_directory / "taskset"
+    taskset_shim.write_text(
+        "\n".join(
+            [
+                "#!/bin/sh",
+                'if [ "$#" -lt 3 ] || [ "$1" != "-c" ]; then',
+                '    echo "unexpected taskset args: $*" >&2',
+                "    exit 64",
+                "fi",
+                'export RECORDED_TASKSET_CPUSET="$2"',
+                "shift 2",
+                'exec "$@"',
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    taskset_shim.chmod(0o755)
+    existing_path = os.environ.get("PATH", "")
+    combined_path = (
+        f"{taskset_directory}{os.pathsep}{existing_path}"
+        if existing_path
+        else str(taskset_directory)
+    )
+    monkeypatch.setenv("PATH", combined_path)
+    monkeypatch.delenv("RECORDED_TASKSET_CPUSET", raising=False)
     monkeypatch.setenv("PYTHONPATH", combined_pythonpath)
-    monkeypatch.setenv("OMNI_CI_CPUSET", "16-31,80-95")
+    monkeypatch.setenv("OMNI_CI_CPUSET", FULL_TEST_CPUSET)
 
     return_code = execute_dual_gpu_run(
         python_executable=sys.executable,
@@ -292,18 +326,23 @@ def test_execute_dual_gpu_run_contracts(
         assert_dual_gpu_shard_isolation(shard_zero, shard_one, scenario)
     elif scenario.failing_partition_id == "0":
         assert shard_zero["cuda_visible_devices"] == "0"
+        assert shard_zero["omni_ci_cpuset"] == FULL_TEST_CPUSET
+        assert shard_zero["taskset_cpuset"] == FULL_TEST_CPUSET
         assert not (records_directory / "shard_1.json").exists()
     else:
         shard_one = json.loads((records_directory / "shard_1.json").read_text())
         assert shard_zero["cuda_visible_devices"] == "0"
         assert shard_one["cuda_visible_devices"] == "0"
-        assert shard_zero["omni_ci_cpuset"] == "16-31,80-95"
-        assert shard_one["omni_ci_cpuset"] == "16-31,80-95"
+        assert shard_zero["omni_ci_cpuset"] == FULL_TEST_CPUSET
+        assert shard_one["omni_ci_cpuset"] == FULL_TEST_CPUSET
+        assert shard_zero["taskset_cpuset"] == FULL_TEST_CPUSET
+        assert shard_one["taskset_cpuset"] == FULL_TEST_CPUSET
         assert shard_one["start_monotonic"] >= shard_zero["end_monotonic"]
     if scenario.expect_multi_gpu_invoked:
         multi_gpu = json.loads((records_directory / "multi_gpu.json").read_text())
         assert multi_gpu["cuda_visible_devices"] == "0,1"
-        assert multi_gpu["omni_ci_cpuset"] == "16-31,80-95"
+        assert multi_gpu["omni_ci_cpuset"] == FULL_TEST_CPUSET
+        assert multi_gpu["taskset_cpuset"] == FULL_TEST_CPUSET
         if junit_directory is not None:
             assert any(
                 f"--junitxml={junit_directory / 'multi_gpu.xml'}" == arg
