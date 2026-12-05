@@ -32,6 +32,7 @@ func TestSettingsSectionNavigation(t *testing.T) {
 
 func TestOverlayStyleSettings(t *testing.T) {
 	a, _, tt := newTestApp(t)
+	tt.SetSize(windowWidth, 2600) // Overlay style sits under Appearance's controls (wall 181)
 	a.navigate("/settings/overlay")
 	// wall 181: Overlay style is part of Appearance, one page with one theme.
 	if p := a.setRouter.Path(); p != "/appearance" {
@@ -410,7 +411,7 @@ func TestHideFeatures(t *testing.T) {
 // drew at the bottom).
 func TestOverlayPreviewKeepsItsSide(t *testing.T) {
 	a, _, tt := newTestApp(t)
-	tt.SetSize(windowWidth, 1600) // the preview on screen
+	tt.SetSize(windowWidth, 2600) // the preview on screen, under Appearance's controls
 	a.navigate("/settings/overlay")
 	for _, pos := range []string{"top", "bottom"} {
 		var from [2]float32 // the pill's middle from its edge, at margin 0 and the largest

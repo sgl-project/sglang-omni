@@ -62,6 +62,30 @@
         "english": "Diagnostics about version bug report"
       }
     ],
+    "overlay": {
+      "position": 0,
+      "position_options": [
+        "Bottom centre",
+        "Top centre"
+      ],
+      "opacity": 0.8,
+      "radius": 24,
+      "margin": 96,
+      "show_time": false,
+      "live_text": true,
+      "live_layout": 1,
+      "live_layout_options": [
+        "One line",
+        "Lines"
+      ],
+      "colors": 0,
+      "colors_options": [
+        "As Appearance",
+        "Light",
+        "Dark"
+      ],
+      "palette": "#0d9384"
+    },
     "appearance": {
       "theme": 1,
       "theme_options": [
@@ -118,30 +142,6 @@
       "transparent": false,
       "min_transparency": 5,
       "max_transparency": 15
-    },
-    "overlay": {
-      "position": 0,
-      "position_options": [
-        "Bottom centre",
-        "Top centre"
-      ],
-      "opacity": 0.8,
-      "radius": 24,
-      "margin": 96,
-      "show_time": false,
-      "live_text": true,
-      "live_layout": 0,
-      "live_layout_options": [
-        "One line",
-        "Lines"
-      ],
-      "colors": 0,
-      "colors_options": [
-        "As Appearance",
-        "Light",
-        "Dark"
-      ],
-      "palette": "#0d9384"
     }
   }
 }

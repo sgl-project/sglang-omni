@@ -18,6 +18,7 @@ import (
 // a note the pill must show; another overlay setting changed keeps it.
 func TestLiveTextSwitch(t *testing.T) {
 	a, _, tt := newTestApp(t)
+	tt.SetSize(windowWidth, 2600) // Overlay style sits under Appearance's controls (wall 181)
 	a.navigate("/settings/overlay")
 	frames(tt)
 	a.sess = session.Snapshot{ID: "s1", State: session.Recording, Partial: "so the meeting moves"}
@@ -144,6 +145,7 @@ func TestLiveTextCard(t *testing.T) {
 // lines).
 func TestLiveLines(t *testing.T) {
 	a, _, tt := newTestApp(t)
+	tt.SetSize(windowWidth, 2600) // Overlay style sits under Appearance's controls (wall 181)
 	if !a.prefs.Overlay.LiveLines || !settings.Defaults().Overlay.LiveLines {
 		t.Fatal("Lines is not the default")
 	}

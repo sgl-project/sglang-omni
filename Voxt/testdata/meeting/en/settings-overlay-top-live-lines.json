@@ -3,8 +3,8 @@
   "kind": "settings",
   "settings": {
     "open": true,
-    "path": "/appearance",
-    "shown_path": "/settings/appearance",
+    "path": "/overlay",
+    "shown_path": "/settings/overlay",
     "sections": [
       {
         "id": "general",
@@ -61,87 +61,6 @@
         "title": "About",
         "english": "Diagnostics about version bug report"
       }
-    ],
-    "appearance": {
-      "theme": 0,
-      "theme_options": [
-        "System",
-        "Dark",
-        "Light",
-        "Transparent"
-      ],
-      "theme_values": [
-        "system",
-        "dark",
-        "light",
-        "transparent"
-      ],
-      "scale": 1,
-      "scale_options": [
-        "90%",
-        "100%",
-        "110%",
-        "125%"
-      ],
-      "scale_values": [
-        0.9,
-        1,
-        1.1,
-        1.25
-      ],
-      "sidebar": 0,
-      "sidebar_options": [
-        "Automatic",
-        "Names and icons",
-        "Icons only"
-      ],
-      "sidebar_values": [
-        "automatic",
-        "names",
-        "icons"
-      ],
-      "reduce_motion": false,
-      "opening": true,
-      "opening_length": 1,
-      "opening_length_options": [
-        "3 seconds",
-        "2 seconds",
-        "1 second"
-      ],
-      "opening_length_values": [
-        3000,
-        2000,
-        1000
-      ],
-      "palette": "#0d9384",
-      "default_palette": "#0d9384",
-      "transparent": false,
-      "min_transparency": 5,
-      "max_transparency": 15
-    },
-    "overlay": {
-      "position": 1,
-      "position_options": [
-        "Bottom centre",
-        "Top centre"
-      ],
-      "opacity": 0.8,
-      "radius": 24,
-      "margin": 96,
-      "show_time": false,
-      "live_text": true,
-      "live_layout": 1,
-      "live_layout_options": [
-        "One line",
-        "Lines"
-      ],
-      "colors": 0,
-      "colors_options": [
-        "As Appearance",
-        "Light",
-        "Dark"
-      ],
-      "palette": "#0d9384"
-    }
+    ]
   }
 }

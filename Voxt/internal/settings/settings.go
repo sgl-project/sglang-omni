@@ -268,31 +268,6 @@ type Overlay struct {
 	OldDark bool `json:"dark,omitempty"`
 }
 
-// The overlays' Face choices; "" follows the Appearance theme.
-const (
-	FaceLight = "light"
-	FaceDark  = "dark"
-)
-
-// OverlayDark is whether the overlays draw their dark face: s's
-// Overlay.Face, else its Appearance theme, a system or transparent one
-// dark when the system is (systemDark).
-func OverlayDark(s Settings, systemDark bool) bool {
-	switch s.Overlay.Face {
-	case FaceDark:
-		return true
-	case FaceLight:
-		return false
-	}
-	switch s.Appearance.Theme {
-	case ThemeDark:
-		return true
-	case ThemeLight:
-		return false
-	}
-	return systemDark
-}
-
 // DefaultOpacity and DefaultRadius are the overlay face's: translucent
 // over the blurred material behind it, its corners round (version 3,
 // near Voxt's 82 % and 24; version 2's were 0.72 and 16, version 1's 1
