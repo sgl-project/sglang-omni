@@ -50,8 +50,6 @@ else:
 
 logger = logging.getLogger(__name__)
 
-CONSUMER_RDNA_GCN_ARCH_PREFIXES = ("gfx11", "gfx120")
-
 
 def normalize_context_length(value: object, *, model_name: str) -> int:
     if isinstance(value, bool) or not isinstance(value, Integral):
@@ -124,22 +122,13 @@ class SGLangGenerationEngineBuilder(ABC, Generic[RequestDataT]):
     def uses_cpu(self) -> bool:
         return self.device is not None and torch.device(self.device).type == "cpu"
 
-    def apply_consumer_rdna_attention_defaults(
-        self, defaults: GenerationDefaults
-    ) -> None:
-        """Default consumer RDNA stages to Triton attention with Lean attention off."""
-        # note (shawnka1zhang): SGLang 0.5.23 AITER fails on consumer RDNA and Lean decode overflows 64 KB LDS; keep cpu stages untouched.
-        if (
-            current_platform.is_rocm()
-            and not self.uses_cpu()
-            and torch.cuda.get_device_properties(self.gpu_id).gcnArchName.startswith(
-                CONSUMER_RDNA_GCN_ARCH_PREFIXES
-            )
-        ):
-            defaults["attention_backend"] = "triton"
-            defaults["enable_lean_attention"] = False
+    def apply_platform_attention_defaults(self, defaults: GenerationDefaults) -> None:
+        """Apply platform GPU attention defaults unless this stage runs on CPU."""
+        if self.uses_cpu():
+            return
         else:
             pass
+        defaults.update(current_platform.get_attention_defaults(self.gpu_id))
 
     def allowed_prefill_cuda_graph_backends(self) -> tuple[str, ...]:
         """Prefill graph backends the policy may accept for this model.

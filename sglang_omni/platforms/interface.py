@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 from collections.abc import Mapping
 from contextlib import AbstractContextManager, nullcontext
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Protocol, TypedDict
 
 import torch
 from sglang.srt.arg_groups.model_override_base import resolved_view
@@ -33,6 +33,11 @@ else:
 # are read-only; this operation does not apply Q/K norm or write KV caches.
 # is_neox selects half-split (True) or interleaved (False) rotation. Providers
 # use the caller's stream and support graph capture after their real warmup.
+class AttentionDefaults(TypedDict, total=False):
+    attention_backend: str
+    enable_lean_attention: bool
+
+
 class JointRopeInplaceKernel(Protocol):
     def __call__(
         self,
@@ -281,6 +286,10 @@ class OmniPlatform(DeviceMixin):
 
     def get_decode_cuda_graph_backend(self) -> str | None:
         return None
+
+    def get_attention_defaults(self, gpu_id: int) -> AttentionDefaults:
+        """Default attention settings for a GPU stage, if needed."""
+        return {}
 
     def get_encoder_decoder_attention_backend(self) -> str | None:
         """Default backend for all attention in encoder-decoder models, if needed."""

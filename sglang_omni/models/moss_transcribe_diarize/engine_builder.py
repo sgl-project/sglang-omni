@@ -188,7 +188,7 @@ class MossTranscribeDiarizeEngineBuilder(
             },
             "dtype": dtype,
         }
-        self.apply_consumer_rdna_attention_defaults(defaults)
+        self.apply_platform_attention_defaults(defaults)
         return defaults
 
     def validate_before_infrastructure(self, server_args: ServerArgs) -> None:
