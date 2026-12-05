@@ -192,7 +192,7 @@ class ModelRunner(Generic[RequestDataInput]):
     speculative_verify_takes_logits_hooks: bool = False
     # True when the model's sampled DFlash or DSpark verify draws without the request seed.
     speculative_ignores_request_seed: bool = False
-    # True when the model's sampled DSpark verify filters the target distribution by min_p.
+    # True when the model's sampled DFlash or DSpark verify filters the target distribution by min_p.
     speculative_verify_applies_min_p: bool = False
     # True when apply_speculative_min_p drops each sampled verify row's tokens below min_p.
     # It is exact only when top_p is 1, so a request with a lower top_p is still refused.
@@ -1202,6 +1202,15 @@ class ModelRunner(Generic[RequestDataInput]):
         requests: list[SchedulerRequest],
     ) -> None:
         """Called after prefill forward."""
+
+    def post_speculative_target_forward(
+        self,
+        result: GenerationBatchResult,
+        forward_batch: ForwardBatch,
+        schedule_batch: ScheduleBatch | None,
+        requests: list[SchedulerRequest],
+    ) -> None:
+        """Called after a target prefill (schedule_batch set) or verify forward a draft drives, before the draft reads it."""
 
     def post_decode(
         self,

@@ -12,16 +12,19 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **Several custom servers at once** (Wall 132, Language models → Add another custom service): after the first Custom (OpenAI-compatible) server, you can add more, each with its own address, model and API key. They show as Custom 2, Custom 3 and so on, can be chosen for features, and take part in Switch models when one fails.
 
 ### Changed
+- **The overlays are light by default** (Settings → Overlay style → Colours): the recording bar, the answer and Rewrite cards and the meeting window have a white face. Voxt's blue marks the icons (on a soft blue disc), the waveforms, what you said and the main button (Continue, Use transcript, Send); answers sit on white cards under a bold title. Colours → Dark brings back the dark face.
 - **The language you pick on a translation card is kept** (Wall 101): the next Translate goes between that language and your main language, picking the direction from the text, so you do not pick it again each time. It also becomes the target on the Translate page. Picking your main language translates only that card and keeps the target. The card shows only with Translate → Show the result in a card on.
 - **Meetings' live translation writes in your language and shows under each line**: Settings → Meetings → Live translation picks the language. Automatic follows Translate: an English speaker gets Chinese, and a line already in the target language goes into your main language; before, it was always English. The meeting window now shows each translation on its own line under what was said, smaller and dimmer, and the meeting's details mark it with a bar and a Translation label. A line already in that language gets no copy of itself.
 - **Learn from my corrections is on for new installs** (Dictionary → •••): settings from before keep the switch as it was.
 - **Local Qwen3-ASR's result comes even sooner after you stop** (#4747): while you speak, the speech model recognises the recording so far in the background every 8 seconds, and the result after Stop starts from that and from the live preview, picking the preview up again after a word that differs; the GPU stays at speed while you record. On an M4 MacBook Air with the 1.7B model and Faster transcription, 40 dictations of 4 to 50 seconds came in 0.29 s on average instead of 0.53 s, with the same text but for a few punctuation marks.
 - **Long dictations answer sooner too** (#4747): the stretches recognised while you speak (from 20 seconds on) now reuse what the live preview has worked out, with a dictionary of any size (before, more than 30 terms turned them off), and a stretch still being recognised at Stop no longer holds the result up. On 18 dictations of 20 to 50 seconds, the result came in 0.33 s on average instead of 0.47 s, and with a dictionary of 463 terms in 0.42 s instead of 0.53 s without the stretches.
+- **Long dictations are cleaned up better** (#4950): from 45 seconds on, the stretches recognised while you speak go to the language model as one conversation, each after the ones before it, and the rest after Stop joins that conversation. The stretches from before 45 seconds join it then, one by one; a dictation stopped sooner is cleaned up as before. On 36 dictations of 44 seconds to 5 minutes with DeepSeek V4.1 Flash, the cleaned text scored 2.9 points higher on the AASR judge (3.2 with a 30-term dictionary), and the wait after Stop was 534 ms on average instead of 575 ms. With a dictionary of more than 30 terms, the stretches are now cleaned up while you speak too, each with the terms it mentions (before, the whole text waited for Stop): 5.7 points higher, and 620 ms after Stop instead of 942 ms.
 - **Transcribe, Translate and Rewrite are back in the sidebar**: their shortcuts, models, prompts and Try areas have their own pages again, opened with ⌘3–⌘5, instead of sections of Settings (#4478). Links to the Settings sections open the pages.
 - **With sessions on, the Rewrite shortcut starts a new session in another app or with no card on screen** (#4799, Wall 144): pressed in the card's app it follows the card up, as with sessions off (Wall 157). The Dock menu lists the sessions to switch to.
 - **The recording bar says "Session 2"** instead of "#2".
 - **Resize the answer card by dragging any edge or corner** (#4801): a corner changes both width and height. Each feature keeps the size you drag to, until you pick a size on its page again. The button that cycled through four sizes is gone from the card.
 - **The microphone starts sooner from the second recording on, and stays off in between**: after a recording stops, Voxt keeps its audio engine built and prepared, without opening the microphone, so the next recording on the same input gives its first sound in about 0.28 s instead of 0.4 s. The microphone and its indicator are off between recordings, as before.
+- **Saved meeting recordings take about a tenth of the space**: once a meeting is saved, its audio is kept as M4A (AAC) instead of WAV; earlier recordings stay WAV until transcribed again.
 
 ### Fixed
 - **A long answer on the card shows its scroll bar** (#4930): a long translation scrolled inside the card, but its scroll bar showed only while you scrolled, so the text looked cut off. The card now shows a scroll thumb while its text is longer than the card.
@@ -42,6 +45,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **The microphone starts at once again when the chosen input is the default one**: with a microphone chosen in Settings → Audio that is also the system's default input, Voxt bound the recording to it explicitly, and a USB microphone then gave no sound until Voxt rebuilt the recording twice and fell back to the default input: 3.1–3.6 s of "Starting the microphone…" at every start, and the first words lost. Voxt now records such an input as the default input, which gives sound in about 0.35 s, and binds it only once another input becomes the default.
 - **A meeting's microphone and system audio recordings line up**: played back, a meeting no longer echoes. Even after switching to another capture mode (Subtitles, Recording) and back to Meeting, the final transcript has both tracks' speech at the right times.
 - **Recording keeps working after an update installs while Voxt runs** (Wall 168, #4882): the update removed the old Voxt at once, and macOS then refused the microphone to the Voxt still running, so every recording said Voxt had no microphone access until a restart, though System Settings showed it allowed. The old version now stays until Voxt next starts.
+- **Settings → Permissions shows whether System audio recording is allowed** (Wall 169, #4953): after Ask and Allow the row read "Asked: check System Settings", and "Unknown" again after a restart, though meetings recorded fine. macOS has no call that reads this permission, so Ask and Check again now play a short tone you do not hear and read it back: the row says Allowed or Not allowed, and Voxt remembers it. The row shows a spinner while the check runs, and macOS shows its recording indicator for a few seconds.
 
 ### 中文
 
@@ -53,16 +57,19 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **可以同时配置多个自定义服务**（许愿墙 132，语言模型 →「再添加一个自定义服务」）：配好第一个自定义（OpenAI 兼容）服务后，可以再加，每个有自己的地址、模型和 API Key。它们显示为「自定义 2」「自定义 3」等，可以给功能选用，也会参与「模型出错时依次换用其他模型」。
 
 #### 变更
+- **浮窗默认改成浅色**（设置 → 浮窗样式 → 颜色）：录音条、回答和改写卡片、会议浮窗都是白底。图标（衬一个浅蓝圆底）、波形、你说的话和主按钮（继续、使用转写、发送）用 Voxt 的蓝色，回答放在白色卡片里、标题加粗。颜色选“深色”恢复原来的深色浮窗。
 - **翻译卡片上选的语言会记住**（许愿墙 101）：之后的翻译在这种语言和你的主要语言之间按原文自动定方向，不用每次再选；翻译页的目标语言也随之改成它。选的是主要语言时只翻这张卡片，目标语言不变。卡片要在“翻译 → 在卡片中显示结果”打开时才出现。
 - **会议实时翻译译成你的语言，并显示在每句下面**：设置 → 会议 → 实时翻译可以选译成哪种语言。自动时和“翻译”一样：主要语言是英语的译成中文，已经是目标语言的句子译成你的主要语言；以前一律译成英文。会议浮窗在每句原话下面另起一行显示译文，字小一号、颜色淡一些；会议详情里译文前有一条竖线和“翻译”标签。本来就是这种语言的句子不再重复显示一遍。
 - **新安装默认打开「从我的改正中学习」**（词典 → •••）：已有的设置保持原来的开关。
 - **本地 Qwen3-ASR 松键后出结果更快了**（#4747）：你说话时，语音识别模型每 8 秒在后台把已录的部分识别一遍，松键后的结果从这份结果和实时预览接着算，预览中途有字对不上也能接回去；录音期间 GPU 保持在高速状态。M4 MacBook Air 上用 1.7B 模型并开启“转录加速”，40 段 4 到 50 秒的口述平均 0.29 秒出结果，原来 0.53 秒，文字除了个别标点都相同。
 - **长口述也更快出结果**（#4747）：说话时就识别好的分段（20 秒起）现在会复用实时预览算好的部分，词典多大都行（原来超过 30 个词条就不分段），松键时还在识别的那一段也不再拖住结果。18 段 20 到 50 秒的口述平均 0.33 秒出结果，原来 0.47 秒；词典有 463 个词条时 0.42 秒，不分段要 0.53 秒。
+- **长口述整理得更好**（#4950）：从 45 秒起，说话时识别好的各段在同一个对话里交给语言模型整理，每段接着前面各段，停止后剩下的部分也接在这段对话后面；45 秒前识别好的各段这时逐段补上，45 秒内停止的口述照旧整理。36 段 44 秒到 5 分钟的口述用 DeepSeek V4.1 Flash 整理，AASR 评分高 2.9 分（30 个词条的词典高 3.2 分），停止后平均等 534 ms，原来 575 ms。词典超过 30 个词条时，各段现在也边说边整理，每段只带自己提到的词条（原来等停止后整理全文）：高 5.7 分，停止后等 620 ms，原来 942 ms。
 - **转录、翻译、改写回到侧栏**：它们的快捷键、模型、提示词和试用区重新有了自己的页面，⌘3–⌘5 打开，不再是设置里的分区（#4478）。指向设置分区的旧链接会打开这些页面。
 - **打开多会话后，在别的 App 里或屏幕上没有卡片时，改写快捷键开一个新会话**（#4799、许愿墙 144）：在卡片所在的 App 里按是追问，和不开多会话时一样（许愿墙 157）。Dock 菜单列出所有会话，可以切换。
 - **录音条显示“Session 2”**，不再是“#2”。
 - **拖答案卡片的任意一条边或一个角就能调整大小**（#4801）：拖角时宽和高一起变。每个功能记住你拖出来的大小，直到在功能页上重新选一次卡片大小。卡片上切换四档大小的按钮去掉了。
 - **从第二次录音起麦克风启动更快，两次录音之间仍然关着**：录音停止后，Voxt 把录音引擎建好、准备好，但不打开麦克风；同一个输入的下一次录音约 0.28 秒出声，以前约 0.4 秒。两次录音之间麦克风和它的指示灯照旧是关的。
+- **保存的会议录音只占原来约十分之一的空间**：会议保存后，录音改存为 M4A（AAC）而非 WAV；之前的录音在重新转录后才转换。
 
 #### 修复
 - **卡片上的长回答显示滚动条**（#4930）：很长的翻译在卡片里可以滚动，但滚动条只在滚动时出现，看起来像文字被截断。现在文字比卡片长时，卡片一直显示滚动条。
@@ -82,6 +89,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **空会话卡片立即跟随「保存历史」设置更新**：关闭或打开该设置时，已打开的卡片会立即更新会话能否在重启后保留的说明，不再需要调整卡片大小。
 - **会议的麦克风和系统声音录音对齐了**：回放会议不再有回音。即使中间切换到其他采集模式（字幕、录音）再切回会议模式，会后的转录稿里两个音轨的说话时间也正确。
 - **Voxt 开着时装了更新，录音不再失去麦克风权限**（许愿墙 168，#4882）：更新会马上删掉旧版 Voxt，macOS 随后拒绝仍在运行的 Voxt 使用麦克风，重启前每次录音都提示没有麦克风权限，系统设置里却显示已允许。现在旧版会留到下次启动 Voxt 时再删。
+- **设置 → 权限会显示系统音频录制是否已允许**（许愿墙 169，#4953）：点「请求授权」并允许后，这一行仍显示「已请求，请在系统设置里确认」，重启后又变回「未知」，其实会议能正常录到声音。macOS 没有读取这项权限的接口，所以现在点「请求授权」或「重新检查」时，Voxt 会播放一段听不见的提示音再把它读回来，这一行就会显示「已允许」或「未允许」，并记住结果。检查时这一行会显示加载符号，macOS 也会显示几秒录音提示。
 
 ## [2.1.4] - 2026-11-26
 

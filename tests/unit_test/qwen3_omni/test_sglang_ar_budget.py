@@ -625,26 +625,11 @@ def test_qwen_colocated_thinker_explicit_mem_fraction_skips_default_reserve(
 
 
 @pytest.mark.parametrize("speculative_algorithm", ["DFLASH", "EAGLE3"])
-def test_a_request_speech_thinker_refuses_a_speculative_draft(
-    monkeypatch, speculative_algorithm: str
+@pytest.mark.parametrize("execution_mode", ["request", "session"])
+def test_a_speech_thinker_keeps_its_speculative_draft(
+    monkeypatch, execution_mode: str, speculative_algorithm: str
 ) -> None:
-    """The talker's prompt capture shares the layers a draft reads, so speech output
-    of a request thinker is refused before the draft loads."""
-    patch_thinker_startup(monkeypatch)
-
-    with pytest.raises(ValueError, match="does not support speech output"):
-        qwen_stages.create_sglang_thinker_executor_from_config(
-            "dummy",
-            speech_enabled=True,
-            server_args_overrides={
-                "speculative_algorithm": speculative_algorithm,
-                "speculative_draft_model_path": "draft",
-            },
-        )
-
-
-def test_a_session_speech_thinker_keeps_its_speculative_draft(monkeypatch) -> None:
-    """A session thinker captures no talker rows and streams only token ids, so speech output keeps its draft."""
+    """The talker's capture and the draft's run side by side, so speech output keeps the draft."""
     scheduler_calls = patch_thinker_startup(monkeypatch, expected_context_length=8192)
     monkeypatch.setattr(
         qwen_stages.AutoConfig,
@@ -655,10 +640,10 @@ def test_a_session_speech_thinker_keeps_its_speculative_draft(monkeypatch) -> No
     qwen_stages.create_sglang_thinker_executor_from_config(
         "dummy",
         speech_enabled=True,
-        execution_mode="session",
+        execution_mode=execution_mode,
         total_gpu_memory_fraction=0.75,
         server_args_overrides={
-            "speculative_algorithm": "DFLASH",
+            "speculative_algorithm": speculative_algorithm,
             "speculative_draft_model_path": "draft",
         },
     )

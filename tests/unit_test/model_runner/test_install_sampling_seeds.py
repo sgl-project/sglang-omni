@@ -11,7 +11,13 @@ from sglang.srt.runtime_context import get_context
 from sglang.srt.sampling.sampling_batch_info import SamplingBatchInfo
 
 from sglang_omni.model_runner.base import ModelRunner
+from sglang_omni.platforms import current_platform
 from sglang_omni.sampling.seed import derive_sampling_seed, resolve_row_seed
+
+if current_platform.is_cuda():
+    from flashinfer.sampling import top_k_top_p_sampling_from_probs
+else:
+    pass
 
 VOCAB_SIZE = 3072
 
@@ -179,3 +185,22 @@ def test_replaces_seeds_the_batch_builder_filled() -> None:
             derive_sampling_seed("sglang-omni-unseeded-row", "unseeded"),
         ]
     )
+
+
+@pytest.mark.accelerator
+@pytest.mark.skipif(not current_platform.is_cuda(), reason="CUDA is required")
+def test_a_pytorch_draw_after_a_flashinfer_sample_is_independent_of_it() -> None:
+    """A draft verify's acceptance uniform drawn right after the prefill's FlashInfer sample repeated that sample's uniform, so the first verify round under-accepted."""
+    vocab_size = 1000
+    uniform_probs = torch.full((1, vocab_size), 1 / vocab_size, device="cuda")
+    repeats = 0
+    for _ in range(200):
+        token_id = int(
+            top_k_top_p_sampling_from_probs(
+                uniform_probs, vocab_size, 1.0, filter_apply_order="joint"
+            )
+        )
+        next_uniform = float(torch.rand(1, device="cuda"))
+        # Inverse CDF of the uniform distribution: the token a repeated uniform would pick.
+        repeats += token_id == int(next_uniform * vocab_size)
+    assert repeats < 10

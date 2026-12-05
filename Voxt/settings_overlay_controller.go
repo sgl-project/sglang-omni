@@ -35,6 +35,10 @@ func (a *app) loadOverlayForm() {
 	if o.LiveLines {
 		f.liveLayout = 1
 	}
+	f.colors = 0
+	if o.Dark {
+		f.colors = 1
+	}
 }
 
 // overlayEdited applies the controls: at once to the overlay and the
@@ -43,7 +47,7 @@ func (a *app) overlayEdited() {
 	f := &a.settingsForm.ovStyle
 	o := f.overlay()
 	a.prefs.Overlay = o
-	a.overlayRestyle() // overlay.go
+	a.overlayStyleChanged()
 	if a.win == nil {
 		a.updateSettings(func(s *settings.Settings) { s.Overlay = o })
 		return

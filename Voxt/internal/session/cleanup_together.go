@@ -64,7 +64,7 @@ func (r *run) cleanPartsTogether(text string, parts []compose.Part, answered []s
 				return
 			}
 			p := parts[i]
-			resp, err := r.askPart(request.ctx, r.partRequest(text, p, request.thinking, func(delta string) {
+			resp, err := r.askPart(request.ctx, r.partRequest(text, p, request.turns, request.thinking, func(delta string) {
 				mu.Lock()
 				defer mu.Unlock()
 				drafts[i].WriteString(delta)
@@ -72,7 +72,7 @@ func (r *run) cleanPartsTogether(text string, parts []compose.Part, answered []s
 					published = now
 					publish()
 				}
-			}), p.Text)
+			}))
 			if request.ctx.Err() != nil || r.ctx.Err() != nil || r.skipped.Load() || r.rethink.Load() {
 				return
 			}

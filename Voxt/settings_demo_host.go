@@ -52,7 +52,7 @@ func (host *meetingDemoHost) resetSettingsDemo(fixture meetingDemoFixture) {
 		if overlay := state.Overlay; overlay != nil {
 			host.settingsForm.ovStyle = overlayForm{
 				position: overlay.Position, opacity: overlay.Opacity, radius: overlay.Radius, margin: overlay.Margin,
-				showTime: overlay.ShowTime, liveText: overlay.LiveText, liveLayout: overlay.LiveLayout,
+				showTime: overlay.ShowTime, liveText: overlay.LiveText, liveLayout: overlay.LiveLayout, colors: overlay.Colors,
 			}
 		}
 		if storage := state.Storage; storage != nil {

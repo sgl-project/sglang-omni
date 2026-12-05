@@ -41,6 +41,7 @@ from sglang.srt.utils import get_available_gpu_memory
 from torch import nn
 
 from sglang_omni.model_runner.prefill_inputs import get_omni_prefill_inputs
+from sglang_omni.platforms import current_platform
 from sglang_omni.utils.gpu_memory import (
     calculate_stage_budget_available_bytes,
     calculate_stage_load_delta_bytes,
@@ -622,8 +623,6 @@ class SGLModelRunner(ModelRunner):
         else:
             pass
         install_prefill_runner_dispatch()
-
-        from sglang_omni.platforms import current_platform
 
         with contextlib.ExitStack() as pins:
             if current_platform.is_xpu():

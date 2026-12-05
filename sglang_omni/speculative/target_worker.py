@@ -69,6 +69,8 @@ class SpeculativeTargetWorker:
     ) -> GenerationBatchResult:
         if pp_proxy_tensors is not None:
             raise ValueError("speculative decoding does not support pipeline parallel")
+        elif self.omni_runner is None:
+            raise RuntimeError("the speculative target runner is not attached")
         elif forward_batch is not None:
             assert batch is None and is_verify
             forward_batch.apply_deprecated_skip_attn_backend_init(
@@ -81,12 +83,7 @@ class SpeculativeTargetWorker:
             # before these hooks would run, so the scheduler admits under it only requests
             # whose hooks change nothing (speculative_request_error).
             is_compact_verify = forward_batch.ragged_verify_layout is not None
-            if (
-                self.omni_runner is not None
-                and requests
-                and logits is not None
-                and not is_compact_verify
-            ):
+            if requests and logits is not None and not is_compact_verify:
                 assert logits.shape[0] % len(requests) == 0, (
                     f"{logits.shape[0]} verify rows do not split over "
                     f"{len(requests)} requests"
@@ -123,7 +120,7 @@ class SpeculativeTargetWorker:
                     pass
             else:
                 pass
-            return GenerationBatchResult(
+            batch_result = GenerationBatchResult(
                 logits_output=output.logits_output,
                 can_run_cuda_graph=output.can_run_graph,
                 expert_distribution_metrics=output.expert_distribution_metrics,
@@ -134,8 +131,10 @@ class SpeculativeTargetWorker:
                 ),
                 kv_weight_version_record=output.kv_weight_version_record,
             )
-        elif self.omni_runner is None:
-            raise RuntimeError("the speculative target runner is not attached")
+            self.omni_runner.post_speculative_target_forward(
+                batch_result, forward_batch, None, []
+            )
+            return batch_result
         else:
             # Prefill runs the model's own hooks and samples with its own sampler.
             assert batch is not None and not is_verify
@@ -152,6 +151,9 @@ class SpeculativeTargetWorker:
             ]
             batch_result = omni_runner.prepare_and_forward(
                 forward_batch, batch, requests, is_prefill=True
+            )
+            omni_runner.post_speculative_target_forward(
+                batch_result, forward_batch, batch, requests
             )
             if omni_runner.retain_prefill_input_embeds:
                 batch_result.logits_output.mm_input_embeds = (

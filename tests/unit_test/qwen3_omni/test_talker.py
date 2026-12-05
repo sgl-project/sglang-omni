@@ -823,6 +823,7 @@ def test_qwen_predictor_one_token_step_keeps_the_pre_norm_residual_chain(
 
 
 @pytest.mark.accelerator
+@pytest.mark.multi_gpu
 @pytest.mark.skipif(
     not torch.cuda.is_available() or torch.cuda.device_count() < 2,
     reason="requires two visible CUDA devices",
