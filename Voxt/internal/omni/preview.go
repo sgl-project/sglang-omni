@@ -167,9 +167,6 @@ func (s *live) previewBatch(ctx context.Context) {
 		var texts []string
 		if pc := s.pc; pc != nil {
 			done, texts = pc.done, slices.Clone(pc.texts)
-			if pc.language != "" {
-				language = pc.language
-			}
 		}
 		s.mu.Unlock()
 		if finished {

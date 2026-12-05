@@ -1,6 +1,7 @@
 package omni
 
 import (
+	"cmp"
 	"context"
 	"slices"
 	"time"
@@ -12,8 +13,10 @@ import (
 // pieces is the incremental Final of a long live session (behavior.md
 // 3.7a): once the audio passes ASRTuning.PiecesAfter, stretches that
 // end in a pause are recognised in the background, each by a Final
-// request with the session's language hint (else the first piece's
-// language) and context bias; at Finish only the rest is left. Its
+// request with the session's language hint and context bias; without a
+// hint each piece detects its own language (wall 179: a call that mixes
+// languages must not have its later pieces translated into the first
+// piece's). At Finish only the rest is left. Its
 // fields are guarded by the live session's mu.
 type pieces struct {
 	wake   chan struct{} // new audio (cap 1)
@@ -26,7 +29,8 @@ type pieces struct {
 	policy          uint64    // bumped when a safe late policy change takes effect
 	claimed         bool      // a piece has started; its boundaries can no longer change
 	// done is the bytes of audio recognised, texts their text in order,
-	// language the language they carry ("" until known when no hint).
+	// language the hint or the first piece's detected language, for the
+	// result only: it is never sent as a later request's hint.
 	done     int
 	texts    []string
 	language string
@@ -126,13 +130,12 @@ func (s *live) recognisePieces(planningContext context.Context, language string,
 			}
 			return
 		}
-		if language == "" {
-			language = r.language
-		}
 		s.mu.Lock()
 		pc.done += len(piece)
 		pc.texts = append(pc.texts, r.text)
-		pc.language = language
+		if pc.language == "" {
+			pc.language = cmp.Or(language, r.language)
+		}
 		pc.busy += took
 		n := len(pc.texts)
 		close(activePieceDone)
