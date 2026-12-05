@@ -132,7 +132,7 @@ func TestCardLeftEdgeResizeIsNoWindowDrag(t *testing.T) {
 	a.overlaySync()
 	start, w := a.ov.frame, a.ov.w
 	previousBounds, previousDown := overlayWindowBounds, overlayPointerDown
-	overlayWindowBounds = func(*mygo.Window, bool) mygo.Rectangle { return start } // trails the resize
+	overlayWindowBounds = func(draggedWindow, bool) mygo.Rectangle { return start } // trails the resize
 	overlayPointerDown = func() bool { return true }
 	t.Cleanup(func() { overlayWindowBounds, overlayPointerDown = previousBounds, previousDown })
 	a.ov.win = new(mygo.Window) // stands in for the window, which a test does not draw

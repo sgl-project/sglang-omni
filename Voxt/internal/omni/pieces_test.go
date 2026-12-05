@@ -490,8 +490,10 @@ func TestClaimedPieceHandoffPreservesAudioAndFailureFallback(t *testing.T) {
 					t.Fatalf("fallback audio does not cover the uncommitted recording: %v", err)
 				}
 			} else {
-				if finals[1].Fields["language"] != "Chinese" {
-					t.Fatalf("detected language was not propagated: %+v", finals[1].Fields)
+				// wall 179: the first piece's detected language is no hint for
+				// the rest; Qwen3-ASR given one translates speech in another.
+				if language := finals[1].Fields["language"]; language != "" {
+					t.Fatalf("the tail got the first piece's detected language %q as its hint: %+v", language, finals[1].Fields)
 				}
 				var transcribed []byte
 				for _, request := range finals {

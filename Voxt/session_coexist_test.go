@@ -14,6 +14,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
@@ -568,5 +569,57 @@ func TestTranslateWithoutCardLeavesTheRewriteCard(t *testing.T) {
 	}
 	if !a.box.open || !a.box.shown {
 		t.Fatalf("the Rewrite card after the translation: open %v shown %v", a.box.open, a.box.shown)
+	}
+}
+
+// TestPillKeepsItsSideAsItGrows (wall 180): a Transcribe beside an open
+// card (behind the app in front, as Notion covers it) shows its pill in
+// its own window above the card; the card sits high. As a second line
+// comes in, the pill grows upward past the work area's top into its
+// shadow's margin, and macOS keeps the window below the menu bar. That
+// was read as the user dragging the pill down, onto the card, and the
+// pill jumped below the card in the middle of the recording.
+func TestPillKeepsItsSideAsItGrows(t *testing.T) {
+	a, _, _ := newTestApp(t)
+	a.prefs.Overlay.LiveLines = true
+	a.answer = answerCard{open: true, kind: store.KindRewrite, text: "Short."}
+	a.overlaySync()
+	snap(a, session.Snapshot{Kind: store.KindTranscribe, State: session.Recording, Partial: "hello"})
+	if a.ov.mode != ovAnswer || a.pill.mode != ovRecording {
+		t.Fatalf("recording beside the card: main %s, pill %s", a.ov.mode, a.pill.mode)
+	}
+	previousBounds, previousDown := overlayWindowBounds, overlayPointerDown
+	a.pill.win = new(mygo.Window) // stands in for the window, which a test does not draw
+	overlayWindowBounds = func(w draggedWindow, _ bool) mygo.Rectangle {
+		if w != a.pill.win {
+			return a.ov.frame
+		}
+		frame := a.pill.frame
+		frame.Y = max(frame.Y, ovTestArea.Y) // as macOS: never over the menu bar
+		return frame
+	}
+	overlayPointerDown = func() bool { return false }
+	t.Cleanup(func() { overlayWindowBounds, overlayPointerDown, a.pill.win = previousBounds, previousDown, nil })
+	// The card two points below where the one-line pill fits under the menu bar.
+	top := ovTestArea.Y + a.pill.frame.Height + 2
+	a.ov.dragged.y += top - a.ov.frame.Y
+	a.overlaySync()
+	card := a.ov.frame
+	if card.Y != top || a.pill.frame.Y+a.pill.frame.Height != card.Y {
+		t.Fatalf("setup: card %v (want its top at %d), pill %v", card, top, a.pill.frame)
+	}
+	oneLine := a.pill.frame.Height
+	var grown session.Snapshot
+	for n := 1; a.pill.frame.Height == oneLine && n < 40; n++ { // words until a second line
+		grown = session.Snapshot{Kind: store.KindTranscribe, State: session.Recording, Partial: strings.Repeat("more words ", n)}
+		snap(a, grown)
+	}
+	if pill := a.pill.frame; pill.Y >= ovTestArea.Y || pill.Y < ovTestArea.Y-layout.Pad {
+		t.Fatalf("setup: the grown pill %v does not reach into the shadow's margin over the work area %v", pill, ovTestArea)
+	}
+	snap(a, grown) // the next frame reads where the window is
+	pill := a.pill.frame
+	if a.ov.frame != card || pill.Y+pill.Height != card.Y || framesOverlap(pill, card) {
+		t.Fatalf("grown: pill %v left its place above the card %v (card now %v)", pill, card, a.ov.frame)
 	}
 }

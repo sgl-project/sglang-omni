@@ -12,9 +12,20 @@ const (
 	meetingOvCollapsedW = 400 + 2*layout.Pad
 	meetingOvCollapsedH = layout.PillH + 2*layout.Pad
 	meetingOvMaxFaceH   = 340
-	meetingOvWhoH       = 15
 	meetingOvRowGap     = 8
 	meetingOvMenuRowH   = 40
+)
+
+// note (luojiaxuan): A caption row: the speaker's name in a column meetingOvWhoW wide, a rule
+// meetingOvRuleW wide, then the text, meetingOvWhoGap apart.
+const (
+	meetingOvWhoW    = 72
+	meetingOvWhoSize = 12
+	meetingOvWhoTop  = 2 // note (luojiaxuan): the name's baseline near the text's first line
+	meetingOvWhoGap  = 8
+	meetingOvRuleW   = 2
+	// note (luojiaxuan): meetingOvTextIndent is the text's distance from the row's left edge.
+	meetingOvTextIndent = meetingOvWhoW + meetingOvRuleW + 2*meetingOvWhoGap
 )
 
 // The question with a line under it ("Started by mistake?") is a card:
@@ -167,13 +178,10 @@ func meetingOverlayBodyHeight(rows []meetingOverlayTranscriptRow, textWidth int)
 		if index > 0 {
 			height += meetingOvRowGap
 		}
-		if row.First {
-			height += meetingOvWhoH + 2
-		}
-		_, textHeight := guessText(ovSized{row.Text, layout.CardTextSize, layout.CardTextWeight, float32(textWidth), ""})
+		_, textHeight := guessText(ovSized{row.Text, layout.CardTextSize, layout.CardTextWeight, float32(textWidth - meetingOvTextIndent), ""})
 		height += int(math.Ceil(float64(textHeight)))
 		if row.Translation != "" {
-			_, translationHeight := guessText(ovSized{row.Translation, layout.CardTextSize - 1, 0, float32(textWidth), ""})
+			_, translationHeight := guessText(ovSized{row.Translation, layout.CardTextSize - 1, 0, float32(textWidth - meetingOvTextIndent), ""})
 			height += 2 + int(math.Ceil(float64(translationHeight)))
 		}
 	}
