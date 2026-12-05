@@ -105,6 +105,8 @@ class SpecTokensDetailsDict(TypedDict):
 
 
 MAX_BEAM_WIDTH = 16
+# A finished beam scores cum_logprob / num_tokens ** length_penalty in Python floats; within +-10 that power stays finite and nonzero for any context length below 1e30 tokens.
+MAX_BEAM_LENGTH_PENALTY = 10.0
 
 
 class BeamLogitRules(Protocol):
@@ -129,6 +131,8 @@ class BeamSearchSettings:
     logit_rules: BeamLogitRules | None
     # "parent": TensorRT-LLM's beam kernel, rate * the parent beam's index. "rank": rate * (rank within parent % beam_width), the rule #4331 gave.
     diversity_mode: DiversityMode = "parent"
+    length_penalty: float = 1.0
+    early_stopping: bool | Literal["never"] = False
 
 
 @dataclass(frozen=True, kw_only=True)

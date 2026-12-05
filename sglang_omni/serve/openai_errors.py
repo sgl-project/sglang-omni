@@ -12,6 +12,8 @@ _BAD_REQUEST_MARKERS = (
     "beam_width",
     "beam_search_diversity_rate",
     "beam_search_diversity_mode",
+    "beam_search_length_penalty",
+    "beam_search_early_stopping",
     "longer than the model's context length",
     "Requested token count exceeds the model's maximum context length",
     "Request has no prompt tokens",
