@@ -39,6 +39,7 @@ from transformers.utils import (
     TransformersKwargs,
     auto_docstring,
     can_return_tuple,
+    is_torch_npu_available,
     is_torchdynamo_compiling,
     logging,
 )
@@ -744,13 +745,20 @@ class NemotronAsrStreamingEncoderAttention(nn.Module):
                 attention_mask.logical_not(), float("-inf")
             )
 
-        # will compute matrix_ac - terms (a) and (c) - and add matrix_bd
+        if self.config._attn_implementation == "sdpa" and is_torch_npu_available():
+            # note (celestial-micha): Transformers converts float attention masks to bool when torch_npu is available.
+            attention_mask = None
+            kwargs["position_bias"] = matrix_bd
+            kwargs["is_causal"] = False
+        else:
+            attention_mask = matrix_bd
+
         attn_output, attn_weights = attention_interface(
             self,
             query=query_states_with_bias_u,
             key=key_states,
             value=value_states,
-            attention_mask=matrix_bd,
+            attention_mask=attention_mask,
             dropout=0.0 if not self.training else self.attention_dropout,
             scaling=self.scaling,
             **kwargs,

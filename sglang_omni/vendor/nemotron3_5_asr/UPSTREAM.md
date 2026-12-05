@@ -41,6 +41,8 @@ Regenerate this directory from the pinned upstream commit and reapply those
 compatibility changes and scope reductions when updating it. Remove the
 backport once the repository dependency moves to Transformers 5.13 or newer.
 
+When regenerating the encoder, retain the Ascend relative-position bias fix and its regression test (#4385).
+
 Mixed-progress batching is implemented outside this backport in
 [`../../models/nemotron3_5_asr/encoder.py`](../../models/nemotron3_5_asr/encoder.py)
 and [`../../models/nemotron3_5_asr/cache.py`](../../models/nemotron3_5_asr/cache.py).
