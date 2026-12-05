@@ -518,7 +518,7 @@ func TestFinalizeDeletesAudioWithoutKeep(t *testing.T) {
 		ASR: func(context.Context, meeting.Source) (meeting.TrackASR, error) {
 			return meeting.TrackASR{Caps: micASR.Caps(), File: micASR}, nil
 		},
-		Compress: func(string, string) error {
+		Compress: func(context.Context, string, string) error {
 			t.Error("compressed a recording that is not kept")
 			return nil
 		},

@@ -571,7 +571,7 @@ func applyAudioRetention(ctx context.Context, cfg Config, mt store.Meeting, mode
 	}
 	dir := filepath.Join(cfg.Dir, mt.Audio)
 	if keep {
-		compressTracks(cfg, dir)
+		compressTracks(ctx, cfg, dir)
 		return nil
 	}
 	_ = os.RemoveAll(dir)

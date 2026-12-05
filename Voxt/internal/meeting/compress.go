@@ -1,15 +1,25 @@
 package meeting
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
+	"time"
 )
 
-// A kept recording becomes AAC (.m4a) once the final pass is done, about a
-// tenth of the WAV's size. Everything before reads the WAVs: capture,
-// alignment, recovery and the first final pass.
+// A kept recording becomes AAC (.m4a) once the meeting is filed, after its
+// final pass if it has one: about a tenth of the WAV's size. Everything
+// before reads the WAVs: capture, alignment, recovery and the first final
+// pass.
+
+// compressTimeout bounds one track's encoding: an hour takes about 3 s.
+const compressTimeout = 10 * time.Minute
+
+// compressMu keeps two passes over one folder from writing the same .part.
+var compressMu sync.Mutex
 
 // trackSources are the tracks a meeting folder can hold.
 var trackSources = []Source{SourceMic, SourceSystem}
@@ -36,18 +46,20 @@ func trackFile(dir string, src Source) (string, bool) {
 
 // compressTracks turns each track's WAV in dir into an .m4a with
 // cfg.Compress; a track it fails on keeps its WAV.
-func compressTracks(cfg Config, dir string) {
+func compressTracks(ctx context.Context, cfg Config, dir string) {
 	if cfg.Compress == nil {
 		return
 	}
+	compressMu.Lock()
+	defer compressMu.Unlock()
 	for _, src := range trackSources {
-		if err := compressTrack(cfg.Compress, dir, src); err != nil && cfg.Warn != nil {
+		if err := compressTrack(ctx, cfg.Compress, dir, src); err != nil && cfg.Warn != nil {
 			cfg.Warn(fmt.Sprintf("meeting: compressing the %s track failed, keeping its WAV: %v", src, err))
 		}
 	}
 }
 
-func compressTrack(compress func(wav, out string) error, dir string, src Source) error {
+func compressTrack(ctx context.Context, compress func(ctx context.Context, wav, out string) error, dir string, src Source) error {
 	wav := filepath.Join(dir, string(src)+".wav")
 	m4a := filepath.Join(dir, string(src)+".m4a")
 	st, err := os.Stat(wav)
@@ -64,7 +76,10 @@ func compressTrack(compress func(wav, out string) error, dir string, src Source)
 	// crash between the rename and the WAV's removal left both.
 	if _, err := os.Stat(m4a); os.IsNotExist(err) {
 		part := m4a + ".part"
-		if err := compress(wav, part); err != nil {
+		ctx, cancel := context.WithTimeout(ctx, compressTimeout)
+		err := compress(ctx, wav, part)
+		cancel()
+		if err != nil {
 			return errors.Join(err, removePart(part))
 		}
 		if err := os.Rename(part, m4a); err != nil {

@@ -3,6 +3,7 @@
 package macx
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -14,8 +15,8 @@ import (
 	"github.com/ebitengine/purego"
 )
 
-func encodeAAC(wav, out string) error {
-	msg, err := exec.Command("/usr/bin/afconvert", "-f", "m4af", "-d", "aac", "-s", "1", wav, out).CombinedOutput()
+func encodeAAC(ctx context.Context, wav, out string) error {
+	msg, err := exec.CommandContext(ctx, "/usr/bin/afconvert", "-f", "m4af", "-d", "aac", "-s", "1", wav, out).CombinedOutput()
 	if err != nil {
 		if m := strings.TrimSpace(string(msg)); m != "" {
 			return fmt.Errorf("afconvert: %w (%s)", err, m)

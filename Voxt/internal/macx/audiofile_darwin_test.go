@@ -3,6 +3,7 @@
 package macx
 
 import (
+	"context"
 	"encoding/binary"
 	"errors"
 	"io"
@@ -52,7 +53,7 @@ func TestAACRoundTrip(t *testing.T) {
 	wav, m4a := filepath.Join(dir, "mic.wav"), filepath.Join(dir, "mic.m4a.part")
 	const rate, frames = 16000, 3 * 16000
 	writeTone(t, wav, rate, frames)
-	if err := EncodeAAC(wav, m4a); err != nil {
+	if err := EncodeAAC(context.Background(), wav, m4a); err != nil {
 		t.Fatal(err)
 	}
 	pcm, gotRate, err := ReadAudioFile(m4a)
@@ -103,5 +104,16 @@ func TestOpenAudioFileFailsOnText(t *testing.T) {
 	}
 	if _, err := OpenAudioFile(path); err == nil {
 		t.Fatal("opened text as audio")
+	}
+}
+
+func TestEncodeAACStopsWithContext(t *testing.T) {
+	dir := t.TempDir()
+	wav := filepath.Join(dir, "mic.wav")
+	writeTone(t, wav, 16000, 16000)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := EncodeAAC(ctx, wav, filepath.Join(dir, "mic.m4a")); err == nil {
+		t.Fatal("encoded with a cancelled context")
 	}
 }

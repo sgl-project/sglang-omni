@@ -27,7 +27,7 @@ type fakeAAC struct {
 
 const fakeAACMark = "fake-aac:"
 
-func (f *fakeAAC) encode(wav, out string) error {
+func (f *fakeAAC) encode(_ context.Context, wav, out string) error {
 	f.encoded = append(f.encoded, filepath.Base(wav))
 	data, err := os.ReadFile(wav)
 	if err != nil {
@@ -230,5 +230,35 @@ func TestFinalizeDropsEmptyTrack(t *testing.T) {
 	}
 	if !slices.Equal(aac.encoded, []string{"mic.wav"}) {
 		t.Fatalf("encoded %v", aac.encoded)
+	}
+}
+
+func TestFinishCompressesWithoutFinalPass(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	db, err := sqlitestore.Open(ctx, filepath.Join(root, "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	aac := &fakeAAC{}
+	m := meeting.NewManager(meeting.Config{
+		Mic:       newFakeAudio(tonePCM(rateSamples(time.Second))),
+		Store:     db.Meetings(),
+		Dir:       filepath.Join(root, "meetings"),
+		Privacy:   func() settings.Privacy { return settings.Privacy{KeepHistory: true} },
+		Settings:  func() settings.Meeting { return settings.Meeting{NoFinalPass: true, NoAutoSummary: true} },
+		FreeSpace: func(string) (int64, error) { return meeting.DiskMinStartBytes() + 1, nil },
+		Compress:  aac.encode,
+	})
+	id, err := m.Start(ctx, meeting.StartRequest{Mode: meeting.ModeRecording})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Finish(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if got := names(t, filepath.Join(root, "meetings", id)); !slices.Equal(got, []string{"mic.m4a"}) {
+		t.Fatalf("folder %v, want the recording kept as M4A", got)
 	}
 }

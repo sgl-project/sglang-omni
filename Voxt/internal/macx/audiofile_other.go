@@ -2,7 +2,9 @@
 
 package macx
 
-func encodeAAC(string, string) error { return ErrNoAudioFile }
+import "context"
+
+func encodeAAC(context.Context, string, string) error { return ErrNoAudioFile }
 
 func openAudioFile(string) (*AudioFile, error) { return nil, ErrNoAudioFile }
 

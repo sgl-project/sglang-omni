@@ -1,6 +1,7 @@
 package macx
 
 import (
+	"context"
 	"errors"
 	"io"
 	"path/filepath"
@@ -10,8 +11,8 @@ import (
 var ErrNoAudioFile = errors.New("macx: audio files need macOS")
 
 // EncodeAAC transcodes the WAV file wav to an M4A (AAC) file at out, with
-// afconvert at an average bit rate.
-func EncodeAAC(wav, out string) error {
+// afconvert at an average bit rate; ctx stops it.
+func EncodeAAC(ctx context.Context, wav, out string) error {
 	// A relative name starting with "-" would be an option to afconvert.
 	wav, err := filepath.Abs(wav)
 	if err != nil {
@@ -20,7 +21,7 @@ func EncodeAAC(wav, out string) error {
 	if out, err = filepath.Abs(out); err != nil {
 		return err
 	}
-	return encodeAAC(wav, out)
+	return encodeAAC(ctx, wav, out)
 }
 
 // AudioFile decodes an audio file macOS can read (ExtAudioFile) as mono
