@@ -93,3 +93,7 @@ class ROCMOmniPlatform(RocmDeviceMixin, OmniPlatform):
 
     def enable_code2wav_graph(self) -> bool:
         return False
+
+    def get_encoder_decoder_attention_backend(self) -> str | None:
+        # note (Prum0107): SGLang's ROCm attention backends do not support Whisper cross-attention; torch_native does.
+        return "torch_native"
