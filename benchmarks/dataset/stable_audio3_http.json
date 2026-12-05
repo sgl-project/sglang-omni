@@ -1,0 +1,734 @@
+{
+  "cases": [
+    {
+      "name": "single_10",
+      "payload": {
+        "input": "House music that encapsulates the feeling of being at a festival in the sunny weather with all your friends 124 BPM",
+        "seed": 42,
+        "response_format": "wav",
+        "stage_params": {
+          "generation": {
+            "duration_seconds": 10
+          }
+        }
+      },
+      "sample_rate_hz": 44100,
+      "channels": 2,
+      "exact_duration_seconds": 10,
+      "parity_group": "single_10"
+    },
+    {
+      "name": "single_30",
+      "payload": {
+        "input": "House music that encapsulates the feeling of being at a festival in the sunny weather with all your friends 124 BPM",
+        "seed": 42,
+        "response_format": "wav",
+        "stage_params": {
+          "generation": {
+            "duration_seconds": 30
+          }
+        }
+      },
+      "sample_rate_hz": 44100,
+      "channels": 2,
+      "exact_duration_seconds": 30,
+      "parity_group": "single_30"
+    },
+    {
+      "name": "single_120",
+      "payload": {
+        "input": "House music that encapsulates the feeling of being at a festival in the sunny weather with all your friends 124 BPM",
+        "seed": 42,
+        "response_format": "wav",
+        "stage_params": {
+          "generation": {
+            "duration_seconds": 120
+          }
+        }
+      },
+      "sample_rate_hz": 44100,
+      "channels": 2,
+      "exact_duration_seconds": 120,
+      "parity_group": "single_120"
+    },
+    {
+      "name": "single_380",
+      "payload": {
+        "input": "House music that encapsulates the feeling of being at a festival in the sunny weather with all your friends 124 BPM",
+        "seed": 42,
+        "response_format": "wav",
+        "stage_params": {
+          "generation": {
+            "duration_seconds": 380
+          }
+        }
+      },
+      "sample_rate_hz": 44100,
+      "channels": 2,
+      "exact_duration_seconds": 380,
+      "parity_group": "single_380"
+    },
+    {
+      "name": "mixed_0",
+      "payload": {
+        "input": "House music that encapsulates the feeling of being at a festival in the sunny weather with all your friends 124 BPM",
+        "seed": 1000,
+        "response_format": "wav",
+        "stage_params": {
+          "generation": {
+            "duration_seconds": 5
+          }
+        }
+      },
+      "sample_rate_hz": 44100,
+      "channels": 2,
+      "exact_duration_seconds": 5,
+      "parity_group": "mixed_0"
+    },
+    {
+      "name": "mixed_1",
+      "payload": {
+        "input": "A dream-like Synthpop instrumental that would accompany a dream-sequence in a surrealist movie 120 BPM",
+        "seed": 1001,
+        "response_format": "wav",
+        "stage_params": {
+          "generation": {
+            "duration_seconds": 10
+          }
+        }
+      },
+      "sample_rate_hz": 44100,
+      "channels": 2,
+      "exact_duration_seconds": 10,
+      "parity_group": "mixed_1"
+    },
+    {
+      "name": "mixed_2",
+      "payload": {
+        "input": "Solo acoustic guitar fingerpicking, warm and intimate, folk ballad 80 BPM",
+        "seed": 1002,
+        "response_format": "wav",
+        "stage_params": {
+          "generation": {
+            "duration_seconds": 20
+          }
+        }
+      },
+      "sample_rate_hz": 44100,
+      "channels": 2,
+      "exact_duration_seconds": 20,
+      "parity_group": "mixed_2"
+    },
+    {
+      "name": "mixed_3",
+      "payload": {
+        "input": "Epic orchestral trailer music with taiko drums and brass, building to a climax 140 BPM",
+        "seed": 1003,
+        "response_format": "wav",
+        "stage_params": {
+          "generation": {
+            "duration_seconds": 30
+          }
+        }
+      },
+      "sample_rate_hz": 44100,
+      "channels": 2,
+      "exact_duration_seconds": 30,
+      "parity_group": "mixed_3"
+    },
+    {
+      "name": "mixed_4",
+      "payload": {
+        "input": "House music that encapsulates the feeling of being at a festival in the sunny weather with all your friends 124 BPM",
+        "seed": 1004,
+        "response_format": "wav",
+        "stage_params": {
+          "generation": {
+            "duration_seconds": 45
+          }
+        }
+      },
+      "sample_rate_hz": 44100,
+      "channels": 2,
+      "exact_duration_seconds": 45,
+      "parity_group": "mixed_4"
+    },
+    {
+      "name": "mixed_5",
+      "payload": {
+        "input": "A dream-like Synthpop instrumental that would accompany a dream-sequence in a surrealist movie 120 BPM",
+        "seed": 1005,
+        "response_format": "wav",
+        "stage_params": {
+          "generation": {
+            "duration_seconds": 60
+          }
+        }
+      },
+      "sample_rate_hz": 44100,
+      "channels": 2,
+      "exact_duration_seconds": 60,
+      "parity_group": "mixed_5"
+    },
+    {
+      "name": "mixed_6",
+      "payload": {
+        "input": "Solo acoustic guitar fingerpicking, warm and intimate, folk ballad 80 BPM",
+        "seed": 1006,
+        "response_format": "wav",
+        "stage_params": {
+          "generation": {
+            "duration_seconds": 90
+          }
+        }
+      },
+      "sample_rate_hz": 44100,
+      "channels": 2,
+      "exact_duration_seconds": 90,
+      "parity_group": "mixed_6"
+    },
+    {
+      "name": "mixed_7",
+      "payload": {
+        "input": "Epic orchestral trailer music with taiko drums and brass, building to a climax 140 BPM",
+        "seed": 1007,
+        "response_format": "wav",
+        "stage_params": {
+          "generation": {
+            "duration_seconds": 120
+          }
+        }
+      },
+      "sample_rate_hz": 44100,
+      "channels": 2,
+      "exact_duration_seconds": 120,
+      "parity_group": "mixed_7"
+    },
+    {
+      "name": "mixed_8",
+      "payload": {
+        "input": "House music that encapsulates the feeling of being at a festival in the sunny weather with all your friends 124 BPM",
+        "seed": 1008,
+        "response_format": "wav",
+        "stage_params": {
+          "generation": {
+            "duration_seconds": 5
+          }
+        }
+      },
+      "sample_rate_hz": 44100,
+      "channels": 2,
+      "exact_duration_seconds": 5,
+      "parity_group": "mixed_8"
+    },
+    {
+      "name": "mixed_9",
+      "payload": {
+        "input": "A dream-like Synthpop instrumental that would accompany a dream-sequence in a surrealist movie 120 BPM",
+        "seed": 1009,
+        "response_format": "wav",
+        "stage_params": {
+          "generation": {
+            "duration_seconds": 10
+          }
+        }
+      },
+      "sample_rate_hz": 44100,
+      "channels": 2,
+      "exact_duration_seconds": 10,
+      "parity_group": "mixed_9"
+    },
+    {
+      "name": "mixed_10",
+      "payload": {
+        "input": "Solo acoustic guitar fingerpicking, warm and intimate, folk ballad 80 BPM",
+        "seed": 1010,
+        "response_format": "wav",
+        "stage_params": {
+          "generation": {
+            "duration_seconds": 20
+          }
+        }
+      },
+      "sample_rate_hz": 44100,
+      "channels": 2,
+      "exact_duration_seconds": 20,
+      "parity_group": "mixed_10"
+    },
+    {
+      "name": "mixed_11",
+      "payload": {
+        "input": "Epic orchestral trailer music with taiko drums and brass, building to a climax 140 BPM",
+        "seed": 1011,
+        "response_format": "wav",
+        "stage_params": {
+          "generation": {
+            "duration_seconds": 30
+          }
+        }
+      },
+      "sample_rate_hz": 44100,
+      "channels": 2,
+      "exact_duration_seconds": 30,
+      "parity_group": "mixed_11"
+    },
+    {
+      "name": "mixed_12",
+      "payload": {
+        "input": "House music that encapsulates the feeling of being at a festival in the sunny weather with all your friends 124 BPM",
+        "seed": 1012,
+        "response_format": "wav",
+        "stage_params": {
+          "generation": {
+            "duration_seconds": 45
+          }
+        }
+      },
+      "sample_rate_hz": 44100,
+      "channels": 2,
+      "exact_duration_seconds": 45,
+      "parity_group": "mixed_12"
+    },
+    {
+      "name": "mixed_13",
+      "payload": {
+        "input": "A dream-like Synthpop instrumental that would accompany a dream-sequence in a surrealist movie 120 BPM",
+        "seed": 1013,
+        "response_format": "wav",
+        "stage_params": {
+          "generation": {
+            "duration_seconds": 60
+          }
+        }
+      },
+      "sample_rate_hz": 44100,
+      "channels": 2,
+      "exact_duration_seconds": 60,
+      "parity_group": "mixed_13"
+    },
+    {
+      "name": "mixed_14",
+      "payload": {
+        "input": "Solo acoustic guitar fingerpicking, warm and intimate, folk ballad 80 BPM",
+        "seed": 1014,
+        "response_format": "wav",
+        "stage_params": {
+          "generation": {
+            "duration_seconds": 90
+          }
+        }
+      },
+      "sample_rate_hz": 44100,
+      "channels": 2,
+      "exact_duration_seconds": 90,
+      "parity_group": "mixed_14"
+    },
+    {
+      "name": "mixed_15",
+      "payload": {
+        "input": "Epic orchestral trailer music with taiko drums and brass, building to a climax 140 BPM",
+        "seed": 1015,
+        "response_format": "wav",
+        "stage_params": {
+          "generation": {
+            "duration_seconds": 120
+          }
+        }
+      },
+      "sample_rate_hz": 44100,
+      "channels": 2,
+      "exact_duration_seconds": 120,
+      "parity_group": "mixed_15"
+    },
+    {
+      "name": "mixed_16",
+      "payload": {
+        "input": "House music that encapsulates the feeling of being at a festival in the sunny weather with all your friends 124 BPM",
+        "seed": 1016,
+        "response_format": "wav",
+        "stage_params": {
+          "generation": {
+            "duration_seconds": 5
+          }
+        }
+      },
+      "sample_rate_hz": 44100,
+      "channels": 2,
+      "exact_duration_seconds": 5,
+      "parity_group": "mixed_16"
+    },
+    {
+      "name": "mixed_17",
+      "payload": {
+        "input": "A dream-like Synthpop instrumental that would accompany a dream-sequence in a surrealist movie 120 BPM",
+        "seed": 1017,
+        "response_format": "wav",
+        "stage_params": {
+          "generation": {
+            "duration_seconds": 10
+          }
+        }
+      },
+      "sample_rate_hz": 44100,
+      "channels": 2,
+      "exact_duration_seconds": 10,
+      "parity_group": "mixed_17"
+    },
+    {
+      "name": "mixed_18",
+      "payload": {
+        "input": "Solo acoustic guitar fingerpicking, warm and intimate, folk ballad 80 BPM",
+        "seed": 1018,
+        "response_format": "wav",
+        "stage_params": {
+          "generation": {
+            "duration_seconds": 20
+          }
+        }
+      },
+      "sample_rate_hz": 44100,
+      "channels": 2,
+      "exact_duration_seconds": 20,
+      "parity_group": "mixed_18"
+    },
+    {
+      "name": "mixed_19",
+      "payload": {
+        "input": "Epic orchestral trailer music with taiko drums and brass, building to a climax 140 BPM",
+        "seed": 1019,
+        "response_format": "wav",
+        "stage_params": {
+          "generation": {
+            "duration_seconds": 30
+          }
+        }
+      },
+      "sample_rate_hz": 44100,
+      "channels": 2,
+      "exact_duration_seconds": 30,
+      "parity_group": "mixed_19"
+    },
+    {
+      "name": "mixed_20",
+      "payload": {
+        "input": "House music that encapsulates the feeling of being at a festival in the sunny weather with all your friends 124 BPM",
+        "seed": 1020,
+        "response_format": "wav",
+        "stage_params": {
+          "generation": {
+            "duration_seconds": 45
+          }
+        }
+      },
+      "sample_rate_hz": 44100,
+      "channels": 2,
+      "exact_duration_seconds": 45,
+      "parity_group": "mixed_20"
+    },
+    {
+      "name": "mixed_21",
+      "payload": {
+        "input": "A dream-like Synthpop instrumental that would accompany a dream-sequence in a surrealist movie 120 BPM",
+        "seed": 1021,
+        "response_format": "wav",
+        "stage_params": {
+          "generation": {
+            "duration_seconds": 60
+          }
+        }
+      },
+      "sample_rate_hz": 44100,
+      "channels": 2,
+      "exact_duration_seconds": 60,
+      "parity_group": "mixed_21"
+    },
+    {
+      "name": "mixed_22",
+      "payload": {
+        "input": "Solo acoustic guitar fingerpicking, warm and intimate, folk ballad 80 BPM",
+        "seed": 1022,
+        "response_format": "wav",
+        "stage_params": {
+          "generation": {
+            "duration_seconds": 90
+          }
+        }
+      },
+      "sample_rate_hz": 44100,
+      "channels": 2,
+      "exact_duration_seconds": 90,
+      "parity_group": "mixed_22"
+    },
+    {
+      "name": "mixed_23",
+      "payload": {
+        "input": "Epic orchestral trailer music with taiko drums and brass, building to a climax 140 BPM",
+        "seed": 1023,
+        "response_format": "wav",
+        "stage_params": {
+          "generation": {
+            "duration_seconds": 120
+          }
+        }
+      },
+      "sample_rate_hz": 44100,
+      "channels": 2,
+      "exact_duration_seconds": 120,
+      "parity_group": "mixed_23"
+    },
+    {
+      "name": "mixed_24",
+      "payload": {
+        "input": "House music that encapsulates the feeling of being at a festival in the sunny weather with all your friends 124 BPM",
+        "seed": 1024,
+        "response_format": "wav",
+        "stage_params": {
+          "generation": {
+            "duration_seconds": 5
+          }
+        }
+      },
+      "sample_rate_hz": 44100,
+      "channels": 2,
+      "exact_duration_seconds": 5,
+      "parity_group": "mixed_24"
+    },
+    {
+      "name": "mixed_25",
+      "payload": {
+        "input": "A dream-like Synthpop instrumental that would accompany a dream-sequence in a surrealist movie 120 BPM",
+        "seed": 1025,
+        "response_format": "wav",
+        "stage_params": {
+          "generation": {
+            "duration_seconds": 10
+          }
+        }
+      },
+      "sample_rate_hz": 44100,
+      "channels": 2,
+      "exact_duration_seconds": 10,
+      "parity_group": "mixed_25"
+    },
+    {
+      "name": "mixed_26",
+      "payload": {
+        "input": "Solo acoustic guitar fingerpicking, warm and intimate, folk ballad 80 BPM",
+        "seed": 1026,
+        "response_format": "wav",
+        "stage_params": {
+          "generation": {
+            "duration_seconds": 20
+          }
+        }
+      },
+      "sample_rate_hz": 44100,
+      "channels": 2,
+      "exact_duration_seconds": 20,
+      "parity_group": "mixed_26"
+    },
+    {
+      "name": "mixed_27",
+      "payload": {
+        "input": "Epic orchestral trailer music with taiko drums and brass, building to a climax 140 BPM",
+        "seed": 1027,
+        "response_format": "wav",
+        "stage_params": {
+          "generation": {
+            "duration_seconds": 30
+          }
+        }
+      },
+      "sample_rate_hz": 44100,
+      "channels": 2,
+      "exact_duration_seconds": 30,
+      "parity_group": "mixed_27"
+    },
+    {
+      "name": "mixed_28",
+      "payload": {
+        "input": "House music that encapsulates the feeling of being at a festival in the sunny weather with all your friends 124 BPM",
+        "seed": 1028,
+        "response_format": "wav",
+        "stage_params": {
+          "generation": {
+            "duration_seconds": 45
+          }
+        }
+      },
+      "sample_rate_hz": 44100,
+      "channels": 2,
+      "exact_duration_seconds": 45,
+      "parity_group": "mixed_28"
+    },
+    {
+      "name": "mixed_29",
+      "payload": {
+        "input": "A dream-like Synthpop instrumental that would accompany a dream-sequence in a surrealist movie 120 BPM",
+        "seed": 1029,
+        "response_format": "wav",
+        "stage_params": {
+          "generation": {
+            "duration_seconds": 60
+          }
+        }
+      },
+      "sample_rate_hz": 44100,
+      "channels": 2,
+      "exact_duration_seconds": 60,
+      "parity_group": "mixed_29"
+    },
+    {
+      "name": "mixed_30",
+      "payload": {
+        "input": "Solo acoustic guitar fingerpicking, warm and intimate, folk ballad 80 BPM",
+        "seed": 1030,
+        "response_format": "wav",
+        "stage_params": {
+          "generation": {
+            "duration_seconds": 90
+          }
+        }
+      },
+      "sample_rate_hz": 44100,
+      "channels": 2,
+      "exact_duration_seconds": 90,
+      "parity_group": "mixed_30"
+    },
+    {
+      "name": "mixed_31",
+      "payload": {
+        "input": "Epic orchestral trailer music with taiko drums and brass, building to a climax 140 BPM",
+        "seed": 1031,
+        "response_format": "wav",
+        "stage_params": {
+          "generation": {
+            "duration_seconds": 120
+          }
+        }
+      },
+      "sample_rate_hz": 44100,
+      "channels": 2,
+      "exact_duration_seconds": 120,
+      "parity_group": "mixed_31"
+    }
+  ],
+  "phases": [
+    {
+      "name": "single_10",
+      "cases": [
+        "single_10"
+      ],
+      "concurrency": 1,
+      "repeats": 7,
+      "warmup": 2
+    },
+    {
+      "name": "single_30",
+      "cases": [
+        "single_30"
+      ],
+      "concurrency": 1,
+      "repeats": 7,
+      "warmup": 2
+    },
+    {
+      "name": "single_120",
+      "cases": [
+        "single_120"
+      ],
+      "concurrency": 1,
+      "repeats": 7,
+      "warmup": 2
+    },
+    {
+      "name": "single_380",
+      "cases": [
+        "single_380"
+      ],
+      "concurrency": 1,
+      "repeats": 7,
+      "warmup": 2
+    },
+    {
+      "name": "mixed_concurrency1",
+      "cases": [
+        "mixed_0",
+        "mixed_1",
+        "mixed_2",
+        "mixed_3",
+        "mixed_4",
+        "mixed_5",
+        "mixed_6",
+        "mixed_7",
+        "mixed_8",
+        "mixed_9",
+        "mixed_10",
+        "mixed_11",
+        "mixed_12",
+        "mixed_13",
+        "mixed_14",
+        "mixed_15",
+        "mixed_16",
+        "mixed_17",
+        "mixed_18",
+        "mixed_19",
+        "mixed_20",
+        "mixed_21",
+        "mixed_22",
+        "mixed_23",
+        "mixed_24",
+        "mixed_25",
+        "mixed_26",
+        "mixed_27",
+        "mixed_28",
+        "mixed_29",
+        "mixed_30",
+        "mixed_31"
+      ],
+      "concurrency": 1,
+      "repeats": 2,
+      "warmup": 2
+    },
+    {
+      "name": "mixed_concurrency32",
+      "cases": [
+        "mixed_0",
+        "mixed_1",
+        "mixed_2",
+        "mixed_3",
+        "mixed_4",
+        "mixed_5",
+        "mixed_6",
+        "mixed_7",
+        "mixed_8",
+        "mixed_9",
+        "mixed_10",
+        "mixed_11",
+        "mixed_12",
+        "mixed_13",
+        "mixed_14",
+        "mixed_15",
+        "mixed_16",
+        "mixed_17",
+        "mixed_18",
+        "mixed_19",
+        "mixed_20",
+        "mixed_21",
+        "mixed_22",
+        "mixed_23",
+        "mixed_24",
+        "mixed_25",
+        "mixed_26",
+        "mixed_27",
+        "mixed_28",
+        "mixed_29",
+        "mixed_30",
+        "mixed_31"
+      ],
+      "concurrency": 32,
+      "repeats": 2,
+      "warmup": 2
+    }
+  ]
+}
