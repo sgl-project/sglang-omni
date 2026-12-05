@@ -193,7 +193,8 @@ class OpenAIChatGenerator(Replier):
     if its early transcript is final. The messages chunk equal to it streams
     that completion; a different one, a withdrawal or the end of input drops
     it, so a turn can cost two requests. The dialog withdraws it when speech
-    goes on after the pause and when it interrupts that turn.
+    goes on after the pause, when that turn ends empty and when the dialog
+    interrupts it.
     """
 
     def __init__(self, config: OpenAIChatGeneratorConfig) -> None:
