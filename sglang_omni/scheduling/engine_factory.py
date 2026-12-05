@@ -15,6 +15,7 @@ from typing_extensions import TypedDict
 
 from sglang_omni.model_runner.base import ModelRunner
 from sglang_omni.model_runner.model_worker import ModelWorker
+from sglang_omni.platforms import current_platform
 from sglang_omni.proto import StagePayload
 from sglang_omni.scheduling.bootstrap import InfrastructureOptions
 from sglang_omni.scheduling.generation_batch_policy import (
@@ -48,6 +49,8 @@ else:
     pass
 
 logger = logging.getLogger(__name__)
+
+CONSUMER_RDNA_GCN_ARCH_PREFIXES = ("gfx11", "gfx120")
 
 
 def normalize_context_length(value: object, *, model_name: str) -> int:
@@ -107,6 +110,8 @@ class SGLangGenerationEngineBuilder(ABC, Generic[RequestDataT]):
 
     model_name: str
     context_length: int
+    device: str | None = None
+    gpu_id: int = 0
     # The operator's overrides, to tell a set value from one the policy derived.
     server_args_overrides: Mapping[str, object]
     model_arch_override: str | None = None
@@ -115,6 +120,26 @@ class SGLangGenerationEngineBuilder(ABC, Generic[RequestDataT]):
     # CUDA graph contract; a deployment override cannot enable it otherwise.
     supports_breakable_prefill_cuda_graph: bool = False
     supports_full_prefill_cuda_graph: bool = False
+
+    def uses_cpu(self) -> bool:
+        return self.device is not None and torch.device(self.device).type == "cpu"
+
+    def apply_consumer_rdna_attention_defaults(
+        self, defaults: GenerationDefaults
+    ) -> None:
+        """Default consumer RDNA stages to Triton attention with Lean attention off."""
+        # note (shawnka1zhang): SGLang 0.5.23 AITER fails on consumer RDNA and Lean decode overflows 64 KB LDS; keep cpu stages untouched.
+        if (
+            current_platform.is_rocm()
+            and not self.uses_cpu()
+            and torch.cuda.get_device_properties(self.gpu_id).gcnArchName.startswith(
+                CONSUMER_RDNA_GCN_ARCH_PREFIXES
+            )
+        ):
+            defaults["attention_backend"] = "triton"
+            defaults["enable_lean_attention"] = False
+        else:
+            pass
 
     def allowed_prefill_cuda_graph_backends(self) -> tuple[str, ...]:
         """Prefill graph backends the policy may accept for this model.
@@ -138,7 +163,6 @@ class SGLangGenerationEngineBuilder(ABC, Generic[RequestDataT]):
         server_args_overrides: Mapping[str, object] | None = None,
         total_gpu_memory_fraction: float | None = None,
     ) -> "OmniScheduler[RequestDataT]":
-        from sglang_omni.platforms import current_platform
         from sglang_omni.scheduling import bootstrap as scheduling_bootstrap
         from sglang_omni.scheduling import sglang_backend
         from sglang_omni.utils.device import resolve_concrete_device

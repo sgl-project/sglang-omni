@@ -164,7 +164,7 @@ class MossTranscribeDiarizeEngineBuilder(
         prefill_cuda_graph_bs = build_default_prefill_cuda_graph_bs(
             4096, extra_token_buckets=(2,)
         )
-        return {
+        defaults: GenerationDefaults = {
             "max_running_requests": self.max_running_requests,
             "disable_cuda_graph": False,
             "disable_overlap_schedule": True,
@@ -188,6 +188,8 @@ class MossTranscribeDiarizeEngineBuilder(
             },
             "dtype": dtype,
         }
+        self.apply_consumer_rdna_attention_defaults(defaults)
+        return defaults
 
     def validate_before_infrastructure(self, server_args: ServerArgs) -> None:
         """Reject runtime settings that deadlock the scheduler after the first batch."""
