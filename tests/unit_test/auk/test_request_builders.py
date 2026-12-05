@@ -3,10 +3,11 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import numpy as np
 import pytest
-import torch
-import torchaudio
+import soundfile as sf
 
 from sglang_omni.models.auk.constants import (
     MAX_SECONDS,
@@ -36,9 +37,9 @@ def context():
 
 
 @pytest.fixture
-def reference(tmp_path):
+def reference(tmp_path: Path) -> str:
     path = tmp_path / "ref.wav"
-    torchaudio.save(str(path), torch.zeros(1, 24240), SAMPLE_RATE)
+    sf.write(path, np.zeros(24240, dtype=np.float32), SAMPLE_RATE, subtype="FLOAT")
     return str(path)
 
 
@@ -138,11 +139,13 @@ def test_reference_speech_requires_duration_or_transcript(context, reference):
         )
 
 
-def test_generate_preserves_raw_editing_instruction(context, reference):
+@pytest.mark.parametrize("name", ["AuK", "AuK-Flash"])
+def test_generate_preserves_raw_editing_instruction(context, reference, name):
     from sglang_omni.client.client import Client
     from sglang_omni.serve.openai_api import build_rollout_generate_request
     from sglang_omni.serve.protocol import RolloutGenerateRequest
 
+    context.name = name
     request = RolloutGenerateRequest(
         prompt="Remove the background noise.",
         metadata={"tts_params": {"ref_audio": reference}},
