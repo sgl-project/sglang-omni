@@ -82,7 +82,7 @@ class HaruSessionState:
 class HaruRequestData(SGLangARRequestData):
     state: HaruSessionState
     input_embeddings: torch.Tensor | None
-    user_latent: torch.Tensor | None
+    user_latent_mean: torch.Tensor | None
     retained_positions: int
     frame: TimedChunk | None = None
 
@@ -130,9 +130,35 @@ class HaruModelRunner(ModelRunner):
         frame_requests = [
             haru_request
             for haru_request in haru_requests
-            if haru_request.user_latent is not None
+            if haru_request.user_latent_mean is not None
         ]
         if frame_requests:
+            # Note (Junnan Li): The codec's sample(), over the step: the latent means go to the GPU in one copy, and each conversation's generator still gives its own noise scale and noise.
+            codec = self.model.codec
+            latent_means = torch.cat(
+                [haru_request.user_latent_mean for haru_request in frame_requests]
+            ).to(self.model.device, codec.dtype)
+            noise_scales = []
+            noise = []
+            for haru_request in frame_requests:
+                for draws, width in (
+                    (noise_scales, 1),
+                    (noise, latent_means.shape[-1]),
+                ):
+                    draws.append(
+                        torch.randn(
+                            (1, 1, width),
+                            device=latent_means.device,
+                            dtype=latent_means.dtype,
+                            generator=haru_request.state.generator,
+                        )
+                    )
+            user_latents = (
+                latent_means
+                + torch.cat(noise_scales)
+                * (codec.config.latent_std / 0.8)
+                * torch.cat(noise)
+            ).float()
             frame_embeddings = self.model.embed(
                 torch.stack(
                     [
@@ -146,9 +172,7 @@ class HaruModelRunner(ModelRunner):
                         for haru_request in frame_requests
                     ]
                 ),
-                torch.cat(
-                    [haru_request.user_latent for haru_request in frame_requests]
-                ),
+                user_latents,
             )
             for haru_request, embeddings in zip(
                 frame_requests, frame_embeddings, strict=True
@@ -474,7 +498,7 @@ class HaruSessionAdapter(ARSessionAdapter):
                 prompt.model_mask.unsqueeze(0),
                 prompt.user_mask.unsqueeze(0),
             )[0]
-            user_latent = None
+            user_latent_mean = None
             new_positions = input_embeddings.shape[0]
         else:
             assert (
@@ -482,17 +506,11 @@ class HaruSessionAdapter(ARSessionAdapter):
             )
             if state.codec is None:
                 # Note (Junnan Li): The codec encoder stage encoded the frame; the noise around its mean is still drawn here, from the conversation's generator on every rank.
-                latent_mean = (
-                    torch.frombuffer(
-                        bytearray(payload.data["user_latent_mean"]),
-                        dtype=torch.float32,
-                    )
-                    .to(model.device, model.codec.dtype)
-                    .view(1, 1, -1)
-                )
+                user_latent_mean = torch.frombuffer(
+                    bytearray(payload.data["user_latent_mean"]), dtype=torch.float32
+                ).view(1, 1, -1)
             else:
-                latent_mean = state.codec.encode(pcm16_waveform(chunk, config))
-            user_latent = model.codec.sample(latent_mean, state.generator).float()
+                user_latent_mean = state.codec.encode(pcm16_waveform(chunk, config))
             input_ids = []
             input_embeddings = None
             new_positions = 1
@@ -524,7 +542,7 @@ class HaruSessionAdapter(ARSessionAdapter):
             temperature=0.0,
             state=state,
             input_embeddings=input_embeddings,
-            user_latent=user_latent,
+            user_latent_mean=user_latent_mean,
             retained_positions=retained_positions,
         )
 
