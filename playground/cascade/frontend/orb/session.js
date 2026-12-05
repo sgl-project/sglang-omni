@@ -376,11 +376,11 @@ export class DuplexSession {
         this.userSpeaking = event.type === "input_audio_buffer.speech_started";
         if (this.userSpeaking && this.turnBased && !this.responseOpen) {
           const reply = this.reply(this.lastReplyId);
-          // Note (ruiling): response.done can precede the end of browser playback; the server no longer has an open reply to cancel.
+          // note (Ruilin Gao): response.done can precede the end of browser playback; the server no longer has an open reply to cancel.
           if (reply?.status === "completed" && !reply.stopped && reply.playedMs < reply.audioSamples * 1000 / this.outputRate) {
             this.emit("playback", { type: "cancel", responseId: this.lastReplyId });
-          } else {}
-        } else {}
+          }
+        }
         break;
       case "response.created":
         this.responseOpen = true;
@@ -398,7 +398,7 @@ export class DuplexSession {
         if (reply) {
           reply.itemId = event.item_id;
           reply.audioSamples += bytes.byteLength / 2;
-        } else {}
+        }
         this.emit("audio", { bytes, responseId: event.response_id || this.responseId });
         break;
       }

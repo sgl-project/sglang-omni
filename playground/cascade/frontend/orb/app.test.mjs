@@ -202,10 +202,10 @@ for (const scenario of ["completed tail", "active reply", "native duplex", "play
     assert.ok(app.renderAudio(playedSamples).every((sample) => sample > 0.2));
     if (scenario === "played reply") {
       assert.ok(app.renderAudio(128).every((sample) => sample === 0));
-    } else {}
+    }
     if (scenario !== "active reply") {
       socket.receive({ type: "response.done", response: { id: "reply", status: "completed" } });
-    } else {}
+    }
     socket.receive({ type: "input_audio_buffer.speech_started" });
     await app.settled();
     const tail = app.renderAudio(4800);
