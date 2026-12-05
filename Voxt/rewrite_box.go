@@ -52,11 +52,11 @@ const boxMaxImages = 4
 
 // rewriteBox is the input box's state (rewrite_box_view.go draws it).
 type rewriteBox struct {
-	open   bool
-	shown  bool           // the window shows
-	area   mygo.Rectangle // the screen the window opened on
-	frame  mygo.Rectangle
-	target proto.App // the app in front when the box opened
+	open, shown bool           // shown: the window shows
+	area        mygo.Rectangle // the screen the window opened on
+	frame       mygo.Rectangle
+	dragging    bool      // the user holds the card (draggedBounds): boxFrame leaves it there
+	target      proto.App // the app in front when the box opened
 	// dragged is how far the user moved the card from where it opens
 	// (boxDraggedTo): showBox restores the shared card position after a close.
 	dragged struct{ x, y int }
@@ -185,7 +185,7 @@ type rewriteBoxActions struct {
 type boxWindow interface {
 	Invalidate()
 	SetContentBounds(mygo.Rectangle)
-	ContentBounds() mygo.Rectangle
+	draggedWindow // ContentBounds, and NativeHandle for draggedBounds
 	SetAlwaysOnTop(bool)
 	SetVisibleOnAllWorkspaces(bool)
 	ShowInactive()
