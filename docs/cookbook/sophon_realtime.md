@@ -14,6 +14,8 @@ uv pip install --no-deps sox einops
 uv pip install --no-deps qwen-tts==0.1.1
 ```
 
+The CUDA 13 wheels need a driver for CUDA 13 (580 or newer). On an older driver no stage finds the GPU (`NotImplementedError` from `set_device`); put the `cuda-compat-13-0` libraries first on `LD_LIBRARY_PATH`. Without `nvcc`, the thinker fails at startup in `deep_gemm.set_pdl`; set `SGLANG_ENABLE_JIT_DEEPGEMM=0`.
+
 The checkpoint holds three folders, `thinker/`, `talker/` and `voices/`, named in its root `config.json`. `--model-path` takes the repository id or a local copy:
 
 ```bash
