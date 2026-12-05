@@ -18,6 +18,7 @@ import torch
 from torch import nn
 
 from sglang_omni.models.fishaudio_drama3.sampling_kernels import (
+    INVALID_SAMPLED_CODE,
     SAMPLER_WARPS,
     SELECTED_CANDIDATES,
     CodebookSampler,
@@ -77,6 +78,7 @@ if HAS_TRITON:
     from sglang_omni.models.fishaudio_drama3.sampling_selection import (
         ordered_keys,
         race_selected,
+        sampling_score_maximum,
         selected_candidates,
     )
     from sglang_omni.models.fishaudio_drama3.tower_tiles import row_tile, weight_tile
@@ -219,6 +221,7 @@ if HAS_TRITON:
         SELECTED: tl.constexpr,
         MINIMUM_TEMPERATURE: tl.constexpr,
         TOP_K_LIMIT: tl.constexpr,
+        INVALID_CODE: tl.constexpr,
     ) -> None:
         """codebook_head_kernel's draw from the tiles' candidate keys. The row maximum
         and weight sum use codebook_head_kernel's block shape and reductions."""
@@ -236,31 +239,34 @@ if HAS_TRITON:
             tl.math.div_rn(logits, tl.broadcast_to(temperature, logits.shape)),
             float("-inf"),
         )
-        row_maximum = tl.maximum(tl.max(scores, axis=0), float("-inf"))
-        weight_sum = tl.sum(libdevice.exp(scores - row_maximum), axis=0) + 0.0
-        candidate_keys = tl.load(
-            keys_pointer + row * CANDIDATES + tl.arange(0, CANDIDATES)
-        )
-        top_keys = tl.topk(candidate_keys, SELECTED)
-        top_k = tl.minimum(tl.load(top_k_pointer + row), TOP_K_LIMIT)
-        selected_indices, selected_weights, is_kept, _ = selected_candidates(
-            top_keys,
-            row_maximum,
-            weight_sum,
-            top_k,
-            tl.load(top_p_pointer + row),
-            INDEX_BITS,
-            False,
-        )
-        sampled_code = race_selected(
-            selected_indices,
-            selected_weights,
-            is_kept,
-            seed,
-            tl.load(step_pointer),
-            row,
-            stream_id,
-        )
+        row_maximum = sampling_score_maximum(scores)
+        if tl.abs(row_maximum) < float("inf"):
+            weight_sum = tl.sum(libdevice.exp(scores - row_maximum), axis=0) + 0.0
+            candidate_keys = tl.load(
+                keys_pointer + row * CANDIDATES + tl.arange(0, CANDIDATES)
+            )
+            top_keys = tl.topk(candidate_keys, SELECTED)
+            top_k = tl.minimum(tl.load(top_k_pointer + row), TOP_K_LIMIT)
+            selected_indices, selected_weights, is_kept, _ = selected_candidates(
+                top_keys,
+                row_maximum,
+                weight_sum,
+                top_k,
+                tl.load(top_p_pointer + row),
+                INDEX_BITS,
+                False,
+            )
+            sampled_code = race_selected(
+                selected_indices,
+                selected_weights,
+                is_kept,
+                seed,
+                tl.load(step_pointer),
+                row,
+                stream_id,
+            )
+        else:
+            sampled_code = tl.full([], INVALID_CODE, tl.int32)
         tl.store(
             sampled_codes_pointer + row * sampled_codes_row_stride,
             sampled_code.to(tl.int64),
@@ -435,6 +441,7 @@ class HeadSampling:
             SELECTED=SELECTED_CANDIDATES,
             MINIMUM_TEMPERATURE=self.minimum_temperature,
             TOP_K_LIMIT=self.top_k_limit,
+            INVALID_CODE=INVALID_SAMPLED_CODE,
             num_warps=SAMPLER_WARPS,
         )
         return logits

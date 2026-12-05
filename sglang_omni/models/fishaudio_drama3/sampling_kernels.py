@@ -22,12 +22,14 @@ except ImportError:
 
 __all__ = [
     "CodebookSampler",
+    "INVALID_SAMPLED_CODE",
     "sample_codebook_head",
     "sample_semantic_candidates",
     "triton_sampling_unsupported_reason",
     "untested_gpu_reason",
 ]
 
+INVALID_SAMPLED_CODE = -1
 SELECTED_CANDIDATES = 32
 TAIL_BLOCK_WIDTH = 32
 MAX_BLOCK_WIDTH = 4096
@@ -99,6 +101,7 @@ if HAS_TRITON:
         MINIMUM_TEMPERATURE: tl.constexpr,
         KEEP_TOP_P_CROSSING_TOKEN: tl.constexpr,
         TOP_K_LIMIT: tl.constexpr,
+        INVALID_CODE: tl.constexpr,
     ) -> None:
         row = tl.program_id(0)
         columns = tl.arange(0, BLOCK_WIDTH)
@@ -134,24 +137,27 @@ if HAS_TRITON:
             top_k = tl.minimum(top_k, TOP_K_LIMIT)
         else:
             pass
-        sampled_code = draw_candidate(
-            main_keys,
-            main_weights,
-            tail_keys,
-            tail_weights,
-            row_maximum,
-            weight_sum,
-            top_keys,
-            top_k,
-            tl.load(top_p_pointer + row),
-            seed,
-            tl.load(step_pointer),
-            row,
-            stream_id,
-            INDEX_BITS,
-            KEY_BITS,
-            KEEP_TOP_P_CROSSING_TOKEN,
-        )
+        if tl.abs(row_maximum) < float("inf"):
+            sampled_code = draw_candidate(
+                main_keys,
+                main_weights,
+                tail_keys,
+                tail_weights,
+                row_maximum,
+                weight_sum,
+                top_keys,
+                top_k,
+                tl.load(top_p_pointer + row),
+                seed,
+                tl.load(step_pointer),
+                row,
+                stream_id,
+                INDEX_BITS,
+                KEY_BITS,
+                KEEP_TOP_P_CROSSING_TOKEN,
+            )
+        else:
+            sampled_code = tl.full([], INVALID_CODE, tl.int32)
         tl.store(
             sampled_codes_pointer + row * sampled_codes_row_stride,
             sampled_code.to(tl.int64),
@@ -191,6 +197,7 @@ if HAS_TRITON:
         RAS_TOP_P: tl.constexpr,
         FIRST_STREAM: tl.constexpr,
         RAS_STREAM: tl.constexpr,
+        INVALID_CODE: tl.constexpr,
     ) -> None:
         row = tl.program_id(0)
         main_candidates = tl.arange(0, MAIN_WIDTH)
@@ -255,60 +262,68 @@ if HAS_TRITON:
                 SELECTED,
                 True,
             )
-        first_candidate = draw_candidate(
-            first_main_keys,
-            first_main_weights,
-            first_tail_keys,
-            first_tail_weights,
-            first_row_maximum,
-            first_weight_sum,
-            first_top_keys,
-            tl.load(top_k_pointer + row),
-            tl.load(top_p_pointer + row),
-            seed,
-            step,
-            row,
-            FIRST_STREAM,
-            INDEX_BITS,
-            KEY_BITS,
-            True,
-        )
-        ras_candidate = draw_candidate(
-            ras_main_keys,
-            ras_main_weights,
-            ras_tail_keys,
-            ras_tail_weights,
-            ras_row_maximum,
-            ras_weight_sum,
-            ras_top_keys,
-            tl.full([], RAS_TOP_K, tl.int64),
-            tl.full([], RAS_TOP_P, tl.float32),
-            seed,
-            step,
-            row,
-            RAS_STREAM,
-            INDEX_BITS,
-            KEY_BITS,
-            True,
-        )
-        first_token = tl.load(candidate_token_ids_pointer + first_candidate)
-        ras_token = tl.load(candidate_token_ids_pointer + ras_candidate)
-        window = tl.load(
-            previous_main_tokens_pointer
-            + row * previous_main_tokens_row_stride
-            + tl.arange(0, WINDOW_FRAMES)
-        )
-        is_repeat = tl.max((window == first_token).to(tl.int32), axis=0) > 0
-        is_semantic = (first_token >= semantic_begin_id) & (
-            first_token < semantic_begin_id + CODEBOOK_SIZE
-        )
-        main_token = tl.where(is_repeat & is_semantic, ras_token, first_token)
+        if (tl.abs(first_row_maximum) < float("inf")) & (
+            tl.abs(ras_row_maximum) < float("inf")
+        ):
+            first_candidate = draw_candidate(
+                first_main_keys,
+                first_main_weights,
+                first_tail_keys,
+                first_tail_weights,
+                first_row_maximum,
+                first_weight_sum,
+                first_top_keys,
+                tl.load(top_k_pointer + row),
+                tl.load(top_p_pointer + row),
+                seed,
+                step,
+                row,
+                FIRST_STREAM,
+                INDEX_BITS,
+                KEY_BITS,
+                True,
+            )
+            ras_candidate = draw_candidate(
+                ras_main_keys,
+                ras_main_weights,
+                ras_tail_keys,
+                ras_tail_weights,
+                ras_row_maximum,
+                ras_weight_sum,
+                ras_top_keys,
+                tl.full([], RAS_TOP_K, tl.int64),
+                tl.full([], RAS_TOP_P, tl.float32),
+                seed,
+                step,
+                row,
+                RAS_STREAM,
+                INDEX_BITS,
+                KEY_BITS,
+                True,
+            )
+            first_token = tl.load(candidate_token_ids_pointer + first_candidate)
+            ras_token = tl.load(candidate_token_ids_pointer + ras_candidate)
+            window = tl.load(
+                previous_main_tokens_pointer
+                + row * previous_main_tokens_row_stride
+                + tl.arange(0, WINDOW_FRAMES)
+            )
+            is_repeat = tl.max((window == first_token).to(tl.int32), axis=0) > 0
+            is_semantic = (first_token >= semantic_begin_id) & (
+                first_token < semantic_begin_id + CODEBOOK_SIZE
+            )
+            main_token = tl.where(is_repeat & is_semantic, ras_token, first_token)
+            codebook_zero = tl.minimum(
+                tl.maximum(main_token - semantic_begin_id, 0), CODEBOOK_SIZE - 1
+            )
+        else:
+            # note (Yucheng Hu): lookahead can embed this token before the host sees the invalid code.
+            main_token = tl.load(candidate_token_ids_pointer)
+            codebook_zero = tl.full([], INVALID_CODE, tl.int64)
         tl.store(main_tokens_pointer + row * main_tokens_row_stride, main_token)
         tl.store(
             codebook_zero_pointer + row * codebook_zero_row_stride,
-            tl.minimum(
-                tl.maximum(main_token - semantic_begin_id, 0), CODEBOOK_SIZE - 1
-            ),
+            codebook_zero,
         )
         if HAS_LABEL_OUTPUT:
             tl.store(
@@ -411,6 +426,7 @@ def sample_codebook_head(
         MINIMUM_TEMPERATURE=minimum_temperature,
         KEEP_TOP_P_CROSSING_TOKEN=keep_top_p_crossing_token,
         TOP_K_LIMIT=0 if top_k_limit is None else top_k_limit,
+        INVALID_CODE=INVALID_SAMPLED_CODE,
         num_warps=SAMPLER_WARPS,
     )
     return sampled_codes
@@ -494,6 +510,7 @@ def sample_semantic_candidates(
         RAS_TOP_P=ras_top_p,
         FIRST_STREAM=FIRST_DRAW_STREAM,
         RAS_STREAM=RAS_DRAW_STREAM,
+        INVALID_CODE=INVALID_SAMPLED_CODE,
         num_warps=SAMPLER_WARPS,
     )
     return main_tokens, codebook_zero

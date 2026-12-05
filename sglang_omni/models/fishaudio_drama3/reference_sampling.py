@@ -13,6 +13,7 @@ from sglang_omni.models.fishaudio_drama3.sampling import (
     RAS_TOP_K,
     RAS_TOP_P,
 )
+from sglang_omni.models.fishaudio_drama3.sampling_kernels import INVALID_SAMPLED_CODE
 
 # Codes per residual codebook of the codec (quantizer codebook_size in the S2-Pro
 # modded_dac_vq.yaml); the codebook heads are wider.
@@ -90,15 +91,20 @@ def truncated_sample(
     sorted_logits, sorted_columns, is_kept = truncate_candidates(
         logits, temperature, top_k, top_p, epsilon_cutoff, legal_column_count
     )
+    kept_logits = sorted_logits.masked_fill(~is_kept, float("-inf"))
+    has_valid_scores = torch.isfinite(sorted_logits.amax(dim=-1)) & torch.isfinite(
+        kept_logits.amax(dim=-1)
+    )
     kept_probabilities = torch.softmax(
-        sorted_logits.masked_fill(~is_kept, float("-inf")), dim=-1
+        kept_logits.masked_fill(~has_valid_scores.unsqueeze(-1), 0.0), dim=-1
     )
     # The argmax of p / E with E ~ Exp(1) per column is a draw from p.
     exponential_noise = torch.empty_like(kept_probabilities).exponential_(1.0)
     sorted_choice = torch.argmax(
         kept_probabilities / exponential_noise, dim=-1, keepdim=True
     )
-    return torch.gather(sorted_columns, -1, sorted_choice).squeeze(-1)
+    sampled_columns = torch.gather(sorted_columns, -1, sorted_choice).squeeze(-1)
+    return sampled_columns.masked_fill(~has_valid_scores, INVALID_SAMPLED_CODE)
 
 
 def sample_main_tokens(
@@ -120,23 +126,28 @@ def sample_main_tokens(
         candidate_logits = semantic_logits
     else:
         candidate_logits = semantic_logits.index_select(-1, candidate_token_ids)
-    first_draw = candidate_token_ids[
-        truncated_sample(candidate_logits, temperature, top_k, top_p, epsilon_cutoff)
-    ]
+    first_columns = truncated_sample(
+        candidate_logits, temperature, top_k, top_p, epsilon_cutoff
+    )
+    first_draw = candidate_token_ids[first_columns.clamp_min(0)]
     if fallback == "argmax":
-        fallback_tokens = candidate_token_ids[candidate_logits.float().argmax(dim=-1)]
+        fallback_columns = candidate_logits.float().argmax(dim=-1)
     elif fallback == "ras":
-        fallback_tokens = candidate_token_ids[
-            truncated_sample(
-                candidate_logits, RAS_TEMPERATURE, RAS_TOP_K, RAS_TOP_P, 0.0
-            )
-        ]
+        fallback_columns = truncated_sample(
+            candidate_logits, RAS_TEMPERATURE, RAS_TOP_K, RAS_TOP_P, 0.0
+        )
     else:
         raise ValueError(f"fallback must be 'argmax' or 'ras'; got {fallback!r}")
     is_repeat = (previous_main_tokens == first_draw.unsqueeze(-1)).any(dim=-1)
-    main_tokens = torch.where(is_repeat, fallback_tokens, first_draw)
+    has_valid_scores = (first_columns != INVALID_SAMPLED_CODE) & (
+        ~is_repeat | (fallback_columns != INVALID_SAMPLED_CODE)
+    )
+    sampled_columns = torch.where(is_repeat, fallback_columns, first_columns)
+    main_tokens = candidate_token_ids[sampled_columns.masked_fill(~has_valid_scores, 0)]
     codebook_zero = (main_tokens - semantic_begin_id).clamp(0, codebook_size - 1)
-    return main_tokens, codebook_zero
+    return main_tokens, codebook_zero.masked_fill(
+        ~has_valid_scores, INVALID_SAMPLED_CODE
+    )
 
 
 def sample_residual_codes(

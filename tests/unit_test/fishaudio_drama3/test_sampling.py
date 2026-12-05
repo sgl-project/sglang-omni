@@ -22,6 +22,7 @@ from sglang_omni.models.fishaudio_drama3.sampling import (
 from sglang_omni.models.fishaudio_drama3.sampling_kernels import (
     FIRST_CODEBOOK_HEAD_STREAM,
     FIRST_DRAW_STREAM,
+    INVALID_SAMPLED_CODE,
     RAS_DRAW_STREAM,
 )
 
@@ -73,6 +74,23 @@ def test_top_k_one_takes_the_argmax() -> None:
     )
 
     assert torch.equal(sampled, logits.argmax(dim=-1))
+
+
+def test_sampling_distinguishes_invalid_rows_from_masked_candidates() -> None:
+    logits = torch.tensor(
+        [
+            [float("nan"), 1.0, 2.0],
+            [float("inf"), 1.0, 2.0],
+            [float("-inf"), float("-inf"), float("-inf")],
+            [float("-inf"), 1.0, 2.0],
+        ]
+    )
+
+    sampled = sample_top_k_top_p(
+        logits, *request_parameters(4, 1.0, 1, 1.0), None, FIRST_CODEBOOK_HEAD_STREAM
+    )
+
+    assert sampled.tolist() == [INVALID_SAMPLED_CODE] * 3 + [2]
 
 
 def test_top_k_one_takes_the_lowest_of_tied_top_columns_like_the_kernels() -> None:

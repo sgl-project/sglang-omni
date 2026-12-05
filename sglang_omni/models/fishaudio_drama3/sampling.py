@@ -7,6 +7,7 @@ import torch
 
 from sglang_omni.models.fishaudio_drama3.sampling_kernels import (
     FIRST_DRAW_STREAM,
+    INVALID_SAMPLED_CODE,
     RAS_DRAW_STREAM,
     CodebookSampler,
     sample_codebook_head,
@@ -35,7 +36,7 @@ def sample_top_k_top_p(
     *,
     keep_top_p_crossing_token: bool = False,
 ) -> torch.Tensor:
-    """Sample one token per row in fp32.
+    """Sample one column per row in fp32, or INVALID_SAMPLED_CODE for invalid logits.
 
     Acoustic heads exclude the top-p crossing token. Semantic draws retain it;
     both policies respect top-k and always keep rank 0.
@@ -56,6 +57,8 @@ def sample_top_k_top_p(
     scaled_logits = logits.float() / temperature.float().clamp(
         min=MINIMUM_TEMPERATURE
     ).unsqueeze(-1)
+    has_valid_scores = torch.isfinite(scaled_logits.amax(dim=-1))
+    scaled_logits = scaled_logits.masked_fill(~has_valid_scores.unsqueeze(-1), 0.0)
     sorted_logits, sorted_token_ids = torch.sort(
         scaled_logits, dim=-1, descending=True, stable=True
     )
@@ -77,7 +80,8 @@ def sample_top_k_top_p(
     sorted_choice = torch.argmax(
         probabilities / exponential_noise, dim=-1, keepdim=True
     )
-    return torch.gather(sorted_token_ids, -1, sorted_choice).squeeze(-1)
+    sampled_columns = torch.gather(sorted_token_ids, -1, sorted_choice).squeeze(-1)
+    return sampled_columns.masked_fill(~has_valid_scores, INVALID_SAMPLED_CODE)
 
 
 def sample_semantic_with_ras(
@@ -125,36 +129,37 @@ def sample_semantic_with_ras(
     else:
         pass
     candidate_logits = semantic_logits.float()
-    first_draw = candidate_token_ids[
-        sample_top_k_top_p(
-            candidate_logits,
-            temperature,
-            top_k,
-            top_p,
-            None,
-            FIRST_DRAW_STREAM,
-            keep_top_p_crossing_token=True,
-        )
-    ]
+    first_columns = sample_top_k_top_p(
+        candidate_logits,
+        temperature,
+        top_k,
+        top_p,
+        None,
+        FIRST_DRAW_STREAM,
+        keep_top_p_crossing_token=True,
+    )
+    first_draw = candidate_token_ids[first_columns.clamp_min(0)]
     row_count = candidate_logits.shape[0]
     device = candidate_logits.device
-    ras_draw = candidate_token_ids[
-        sample_top_k_top_p(
-            candidate_logits,
-            torch.full(
-                (row_count,), RAS_TEMPERATURE, dtype=torch.float32, device=device
-            ),
-            torch.full((row_count,), RAS_TOP_K, dtype=torch.int64, device=device),
-            torch.full((row_count,), RAS_TOP_P, dtype=torch.float32, device=device),
-            None,
-            RAS_DRAW_STREAM,
-            keep_top_p_crossing_token=True,
-        )
-    ]
+    ras_columns = sample_top_k_top_p(
+        candidate_logits,
+        torch.full((row_count,), RAS_TEMPERATURE, dtype=torch.float32, device=device),
+        torch.full((row_count,), RAS_TOP_K, dtype=torch.int64, device=device),
+        torch.full((row_count,), RAS_TOP_P, dtype=torch.float32, device=device),
+        None,
+        RAS_DRAW_STREAM,
+        keep_top_p_crossing_token=True,
+    )
+    ras_draw = candidate_token_ids[ras_columns.clamp_min(0)]
     is_repeat = (previous_main_tokens == first_draw.unsqueeze(-1)).any(dim=-1)
     is_semantic = (first_draw >= semantic_begin_id) & (
         first_draw < semantic_begin_id + codebook_size
     )
     main_tokens = torch.where(is_repeat & is_semantic, ras_draw, first_draw)
     codebook_zero = (main_tokens - semantic_begin_id).clamp(0, codebook_size - 1)
-    return main_tokens, codebook_zero
+    has_invalid_scores = (first_columns == INVALID_SAMPLED_CODE) | (
+        ras_columns == INVALID_SAMPLED_CODE
+    )
+    return main_tokens, codebook_zero.masked_fill(
+        has_invalid_scores, INVALID_SAMPLED_CODE
+    )
