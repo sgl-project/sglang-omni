@@ -77,8 +77,8 @@ jobs:
           source omni/bin/activate
           export PYTHONPATH=$PWD
           bash .github/scripts/run_flaky_pytest.sh \
-            pytest tests/ -v -m "accelerator and not benchmark" -x \
-            -p scripts.ci.utils.pytest_partition \
-            --auto-partition-id "${{ matrix.partition }}" \
-            --auto-partition-size 2 \
-            --partition-model-file .github/unit_test_accelerator_durations.json
+            python -m scripts.ci.utils.run_parallel_accelerator_pytest \
+            --partition-id "${{ matrix.partition }}" \
+            --partition-size 2 \
+            --partition-model-file .github/unit_test_accelerator_durations.json \
+            --marker-expression "accelerator and not benchmark"

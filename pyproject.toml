@@ -74,6 +74,7 @@ dependencies = [
     # Testing
     "pytest>=7.0.0",
     "pytest-asyncio>=0.21.0",
+    "pytest-xdist>=3.8.0",
     "jiwer",
     "zhon>=2.0.2",            # note (yzxiao): shared Chinese WER normalization uses zhon.hanzi punctuation.
     "scipy>=1.10.0",
@@ -172,6 +173,7 @@ markers = [
     "benchmark: performance benchmark tests (may require GPU and long runtime)",
     "tts_stage(name): select an in-file TTS benchmark CI stage",
     "accelerator: requires accelerator hardware",
+    "serial: accelerator tests that require exclusive GPU memory or process state",
 ]
 
 [tool.ruff.lint]
