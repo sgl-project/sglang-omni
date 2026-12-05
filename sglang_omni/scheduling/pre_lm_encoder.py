@@ -105,9 +105,35 @@ class PreLMEncoderServiceBase(ABC, Generic[ItemT, EncodedT, EmbeddingT, ResultT]
             pass
         return future
 
-    @abstractmethod
     def next_batch(self) -> tuple[list[QueueEntry[ItemT, ResultT]], bool]:
-        raise NotImplementedError
+        return self.drain_batch()
+
+    def drain_batch(self) -> tuple[list[QueueEntry[ItemT, ResultT]], bool]:
+        first = self.queue.get()
+        if first is QueueSignal.SHUTDOWN:
+            return [], True
+        else:
+            pass
+        batch = [first]
+        deadline = time.monotonic() + self.max_batch_wait_s
+        shutdown = False
+        while len(batch) < self.max_batch_size:
+            try:
+                remaining = deadline - time.monotonic()
+                queued = (
+                    self.queue.get(timeout=remaining)
+                    if remaining > 0
+                    else self.queue.get_nowait()
+                )
+            except queue.Empty:
+                break
+            if queued is QueueSignal.SHUTDOWN:
+                shutdown = True
+                break
+            else:
+                pass
+            batch.append(queued)
+        return batch, shutdown
 
     def batch_context(self) -> AbstractContextManager[None]:
         return contextlib.nullcontext()
