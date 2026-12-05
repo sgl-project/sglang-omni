@@ -56,6 +56,7 @@ permissions:
   actions: read
   contents: read
   checks: read
+  issues: read
   pull-requests: read
   statuses: read
 
@@ -154,14 +155,17 @@ jobs:
         if: ${{ github.event_name == 'workflow_dispatch' || steps.plan.outputs.run_self_hosted == 'true' }}
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          CI_APPROVAL_MODE: ${{ vars.CI_APPROVAL_MODE }}
+          SECBOT_AGENT_LOGINS: ${{ vars.SECBOT_AGENT_LOGINS || '' }}
         run: python .github/scripts/pr_ci_approval.py check-approval --github-output "${GITHUB_OUTPUT}"
 
       - name: Skip unapproved PR
         if: ${{ (github.event_name == 'pull_request' || github.event_name == 'pull_request_target') && steps.plan.outputs.run_self_hosted == 'true' && steps.approval.outputs.approved != 'true' }}
         env:
           HEAD_SHA: ${{ steps.approval.outputs.head_sha }}
+          APPROVAL_MODE: ${{ steps.approval.outputs.approval_mode || 'commit' }}
         run: |
-          echo "::error::Commit ${HEAD_SHA} requires maintainer approval. Comment '/approve-ci ${HEAD_SHA:0:12}' (or '/approve-ci' / '/tag-and-rerun-ci') before running CI."
+          echo "::error::Commit ${HEAD_SHA} requires CI approval (mode=${APPROVAL_MODE}). Add the 'ci-approved' label (with sec-bot/ci-agent in commit mode) or comment '/approve-ci ${HEAD_SHA:0:12}' before running CI."
           exit 1
 
       - name: Check PR lint and mergeability

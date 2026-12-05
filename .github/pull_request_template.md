@@ -31,6 +31,8 @@
 
 ## CI
 
+Fork PRs require an independent `ci-approved` label or a per-commit `/approve-ci` status in addition to `run-*` test-selection labels for Omni CI, CPU CI, XPU CI and Mac Metal CI. Stage `run-*` labels only select tests and never grant approval. When `CI_APPROVAL_MODE` is `pr`, an authorized `ci-approved` label on the open PR authorizes subsequent commits until removed; when `CI_APPROVAL_MODE` is `commit` (the fail-closed default when unset), each commit also requires an allowlisted `sec-bot/ci-agent` status or a human `/approve-ci` status override (use `/approve-ci <sha> --force` to override a `sec-bot/ci-agent` failure).
+
 Lint runs on GitHub-hosted runners for every PR, and Test Layout, Docs Check, Playground Test and Rust Router for every PR that changes more than the MLX path (`sglang_omni_mlx/`, `Voxt/` and their workflows); the NPU image build runs for PRs that change its Dockerfile, installer, pyproject files or workflows, and `lint` must pass before merging. The rest of CI runs on self-hosted runners, starts only after lint passes, and requires a maintainer to add CI labels. A PR that changes only the MLX path does not start Omni CI, but Mac CI fails without a label: `run-mac-ci` runs its Mac tests, and `run-lint-only` runs none. Once labeled, every subsequent push re-triggers CI as long as the labels remain. Draft PRs are skipped even if labeled.
 
 - `run-lint-only` runs lint only. The self-hosted gates succeed and run no tests. Use `/tag-and-rerun-ci lint` to add it. It does not turn off a stage label that is also present.
@@ -44,6 +46,6 @@ Lint runs on GitHub-hosted runners for every PR, and Test Layout, Docs Check, Pl
   - MPS: `run-mps-ci` is the only MPS stage label. With it, `run-higgs-tts-3-4b` or `run-moss-tts-local-transformer-v1.5` pins the MPS model and adds no TTS job; with both stage labels, one model label selects that model for both.
   - Omni: `run-omni-ci` runs the Omni stage. A model label alone runs it on that model: `run-qwen3-omni-30b-a3b-instruct`, `run-minicpm-o-4.5`.
 
-Use `/tag-and-rerun-ci` with short targets, for example `/tag-and-rerun-ci tts asr` or `/tag-and-rerun-ci qwen3-tts qwen3-asr`. Bare `/tag-and-rerun-ci` and full GitHub label arguments are not accepted. Existing stage selections stay enabled. Use `/rerun-failed-ci` to retry failed jobs.
+Use `/tag-and-rerun-ci` with short targets, for example `/tag-and-rerun-ci tts asr` or `/tag-and-rerun-ci qwen3-tts qwen3-asr`. Bare `/tag-and-rerun-ci` and full GitHub label arguments are not accepted. Existing stage selections stay enabled. Use `/rerun-failed-ci` to retry failed jobs (if a fork PR lacks current approval for the active mode, protected workflows restart from preflight to recheck approval).
 
 The rules live in `.github/scripts/resolve_ci_labels.py`, and [docs/developer_reference/ci_labels.md](https://github.com/sgl-project/sglang-omni/blob/main/docs/developer_reference/ci_labels.md) describes what every stage covers.

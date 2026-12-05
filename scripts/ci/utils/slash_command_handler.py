@@ -16,8 +16,17 @@ import github
 from github import Auth, Github
 from pr_ci_approval import (
     APPROVAL_CONTEXT,
+    APPROVAL_CREATOR,
+    APPROVAL_LABEL,
     PULL_REQUEST_EVENTS,
+    SECBOT_CONTEXT,
     SKIP_UNAPPROVED_STEP_NAME,
+    TERMINAL_SECBOT_FAILURE_STATES,
+    evaluate_approval,
+    has_valid_approval_status,
+    latest_secbot_status_state,
+    parse_allowed_logins,
+    parse_approval_mode,
     user_can_approve,
 )
 from resolve_ci_labels import (
@@ -37,6 +46,7 @@ MANAGED_WORKFLOW_NAMES_BY_PATH = {
     ".github/workflows/omni-xpu-ci.yaml": "XPU CI",
     ".github/workflows/mac-metal-ci.yaml": "Mac Metal CI",
 }
+APPROVAL_GATED_WORKFLOWS = frozenset(MANAGED_WORKFLOW_NAMES_BY_PATH.values())
 MANAGED_RUN_TITLE_PATTERN = re.compile(
     r"\(PR #(?P<pull_number>\d+) @ (?P<head_sha>[0-9a-f]{40})\)$", re.IGNORECASE
 )
@@ -232,6 +242,142 @@ def is_head_seen_before_comment(
     )
 
 
+def latest_issue_event_label_actor(
+    pull_request: github.PullRequest.PullRequest,
+    label_name: str,
+) -> str | None:
+    events = list(pull_request.get_issue_events())
+    for issue_event in reversed(events):
+        event_type = getattr(issue_event, "event", None)
+        if event_type not in {"labeled", "unlabeled"}:
+            continue
+        else:
+            pass
+        event_label = getattr(issue_event, "label", None)
+        if getattr(event_label, "name", None) != label_name:
+            continue
+        else:
+            pass
+        if event_type == "unlabeled":
+            return None
+        else:
+            actor = getattr(issue_event, "actor", None)
+            actor_login = getattr(actor, "login", None)
+            if isinstance(actor_login, str) and actor_login:
+                return actor_login
+            else:
+                return None
+    return None
+
+
+def has_authorized_approval_label_on_pr(
+    repository: github.Repository.Repository,
+    pull_request: github.PullRequest.PullRequest,
+    expected_head_sha: str,
+) -> bool:
+    if getattr(pull_request, "state", None) != "open":
+        return False
+    else:
+        pass
+    live_head_sha = getattr(getattr(pull_request, "head", None), "sha", None)
+    if (
+        not isinstance(live_head_sha, str)
+        or live_head_sha.lower() != expected_head_sha.lower()
+    ):
+        return False
+    else:
+        pass
+    current_labels: set[str] = set()
+    for label in getattr(pull_request, "labels", None) or []:
+        label_name = getattr(label, "name", None)
+        if isinstance(label_name, str):
+            current_labels.add(label_name)
+        else:
+            pass
+    if APPROVAL_LABEL not in current_labels:
+        return False
+    else:
+        pass
+    latest_actor = latest_issue_event_label_actor(pull_request, APPROVAL_LABEL)
+    return latest_actor is not None and (
+        latest_actor.lower() == APPROVAL_CREATOR.lower()
+        or can_user_approve_commit(
+            repository, latest_actor, load_permissions(latest_actor)
+        )
+    )
+
+
+def is_same_repo_authorized_pull_request(
+    repository: github.Repository.Repository,
+    pull_request: github.PullRequest.PullRequest,
+) -> bool:
+    pull_head_repository = pull_request.head.repo
+    repository_full_name = getattr(repository, "full_name", None)
+    head_repo_full_name = (
+        getattr(pull_head_repository, "full_name", None)
+        if pull_head_repository is not None
+        else None
+    )
+    author_login = pull_request.user.login
+    return (
+        repository_full_name is not None
+        and head_repo_full_name == repository_full_name
+        and can_user_approve_commit(
+            repository, author_login, load_permissions(author_login)
+        )
+    )
+
+
+def parse_approve_ci_arguments(arguments: list[str]) -> tuple[str | None, bool]:
+    expected_sha: str | None = None
+    force = False
+    for argument in arguments:
+        if argument == "--force":
+            if force:
+                raise ValueError(
+                    "Usage: /approve-ci [sha] [--force] (duplicate --force flag)."
+                )
+            else:
+                force = True
+        elif argument.startswith("-"):
+            raise ValueError(
+                f"Usage: /approve-ci [sha] [--force] (unknown option {argument!r})."
+            )
+        elif expected_sha is not None:
+            raise ValueError(
+                "Usage: /approve-ci [sha] [--force] (pass at most one commit SHA prefix)."
+            )
+        else:
+            expected_sha = argument
+    if force and expected_sha is None:
+        raise ValueError(
+            "Usage: /approve-ci <sha> --force (--force requires an explicit commit SHA prefix)."
+        )
+    else:
+        return expected_sha, force
+
+
+def fetch_commit_statuses_for_sha(
+    repository: github.Repository.Repository,
+    head_sha: str,
+) -> list[dict[str, object]]:
+    commit = repository.get_commit(head_sha)
+    statuses: list[dict[str, object]] = []
+    for status in commit.get_statuses():
+        creator = getattr(status, "creator", None)
+        creator_login = getattr(creator, "login", None) if creator is not None else None
+        statuses.append(
+            {
+                "context": getattr(status, "context", None),
+                "state": getattr(status, "state", None),
+                "creator": (
+                    {"login": creator_login} if isinstance(creator_login, str) else None
+                ),
+            }
+        )
+    return statuses
+
+
 def approve_pull_request_head(
     repository: github.Repository.Repository,
     pull_request: github.PullRequest.PullRequest,
@@ -241,6 +387,8 @@ def approve_pull_request_head(
     comment_action: str,
     user_permissions: Mapping[str, object] | None,
     expected_sha: str | None = None,
+    force: bool = False,
+    secbot_logins: frozenset[str] | None = None,
 ) -> tuple[bool, bool]:
     """Verify comment provenance and permissions, then post ci/run-ci-approved on the PR head."""
     if comment_action != "created":
@@ -329,10 +477,40 @@ def approve_pull_request_head(
     else:
         pass
 
+    resolved_secbot_logins = (
+        parse_allowed_logins(os.getenv("SECBOT_AGENT_LOGINS"))
+        if secbot_logins is None
+        else secbot_logins
+    )
+    if resolved_secbot_logins:
+        statuses = fetch_commit_statuses_for_sha(repository, head_sha)
+        secbot_state = latest_secbot_status_state(statuses, resolved_secbot_logins)
+        if (
+            secbot_state in TERMINAL_SECBOT_FAILURE_STATES
+            and not has_valid_approval_status(statuses)
+            and not (force and expected_sha is not None)
+        ):
+            pull_request.create_issue_comment(
+                f"No commit was approved for CI: {SECBOT_CONTEXT} reported "
+                f"{secbot_state} on {head_sha[:12]}. Review the security finding and "
+                f"comment '/approve-ci {head_sha[:12]} --force' to override."
+            )
+            comment.create_reaction("confused")
+            return False, False
+        else:
+            pass
+    else:
+        pass
+
+    description = (
+        f"CI approved by {user_login} (override)"[:140]
+        if force
+        else f"CI approved by {user_login}"[:140]
+    )
     repository.get_commit(head_sha).create_status(
         state="success",
         context=APPROVAL_CONTEXT,
-        description=f"CI approved by {user_login}"[:140],
+        description=description,
     )
     print(f"Recorded {APPROVAL_CONTEXT} on {head_sha} by {user_login}.")
     return True, True
@@ -448,8 +626,18 @@ def rerun_matching_workflows(
     pr: github.PullRequest.PullRequest,
     full_rerun_workflows: frozenset[str] | None = None,
     only_approval_skipped: bool = False,
+    approval_mode: str | None = None,
+    secbot_logins: frozenset[str] | None = None,
 ) -> RerunOutcome:
     head_sha = pr.head.sha
+    resolved_approval_mode = parse_approval_mode(
+        approval_mode if approval_mode is not None else os.getenv("CI_APPROVAL_MODE")
+    )
+    resolved_secbot_logins = (
+        parse_allowed_logins(os.getenv("SECBOT_AGENT_LOGINS"))
+        if secbot_logins is None
+        else secbot_logins
+    )
     print(f"Checking workflows for commit: {head_sha}")
 
     runs = list_pull_request_runs(gh_repo, pr, head_sha)
@@ -500,11 +688,65 @@ def rerun_matching_workflows(
 
         print(f"Processing {run.conclusion} workflow: {workflow_name} (ID: {run.id})")
         try:
-            if (
+            force_full_rerun = (
                 full_rerun_workflows is not None
                 or only_approval_skipped
                 or run.conclusion == "skipped"
+            )
+            if (
+                not force_full_rerun
+                and workflow_name in APPROVAL_GATED_WORKFLOWS
+                and not is_same_repo_authorized_pull_request(gh_repo, pr)
             ):
+                live_pr = gh_repo.get_pull(pr.number)
+                if getattr(live_pr, "state", None) != "open":
+                    print(
+                        f"Skipping {workflow_name} (ID: {run.id}) because PR #{pr.number} is not open."
+                    )
+                    continue
+                else:
+                    pass
+                live_head_sha = getattr(getattr(live_pr, "head", None), "sha", None)
+                if (
+                    not isinstance(live_head_sha, str)
+                    or live_head_sha.lower() != head_sha.lower()
+                ):
+                    print(
+                        f"Skipping {workflow_name} (ID: {run.id}) because PR head moved from "
+                        f"{head_sha[:12]} to {str(live_head_sha)[:12]}."
+                    )
+                    continue
+                else:
+                    pass
+                statuses = fetch_commit_statuses_for_sha(gh_repo, head_sha)
+                human_commit_approved = has_valid_approval_status(statuses)
+                secbot_state = (
+                    latest_secbot_status_state(statuses, resolved_secbot_logins)
+                    if resolved_approval_mode == "commit"
+                    else None
+                )
+                if not human_commit_approved and (
+                    resolved_approval_mode == "pr" or bool(resolved_secbot_logins)
+                ):
+                    human_pr_approved = has_authorized_approval_label_on_pr(
+                        gh_repo, live_pr, head_sha
+                    )
+                else:
+                    human_pr_approved = False
+                is_approved, _ = evaluate_approval(
+                    approval_mode=resolved_approval_mode,
+                    human_pr_approved=human_pr_approved,
+                    human_commit_approved=human_commit_approved,
+                    bot_commit_approved=(secbot_state == "success"),
+                    bot_status_state=secbot_state,
+                )
+                if not is_approved:
+                    force_full_rerun = True
+                else:
+                    pass
+            else:
+                pass
+            if force_full_rerun:
                 print("  Full rerun")
                 rerun_started = run.rerun()
             else:
@@ -569,6 +811,7 @@ def handle_approve_ci(
     comment_action: str,
     user_permissions: dict[str, bool | str] | None,
     expected_sha: str | None = None,
+    force: bool = False,
 ) -> bool:
     """Approve the PR head commit and rerun gated workflows waiting on approval."""
     ok, _ = approve_pull_request_head(
@@ -580,6 +823,7 @@ def handle_approve_ci(
         comment_action=comment_action,
         user_permissions=user_permissions,
         expected_sha=expected_sha,
+        force=force,
     )
     if not ok:
         return False
@@ -639,14 +883,12 @@ def main() -> None:
     command, *label_arguments = comment_body.split("\n")[0].split()
 
     if command == "/approve-ci":
-        if len(label_arguments) > 1:
-            pr.create_issue_comment(
-                "Usage: /approve-ci [sha] (pass at most one commit SHA prefix)."
-            )
+        try:
+            expected_sha, force = parse_approve_ci_arguments(label_arguments)
+        except ValueError as error:
+            pr.create_issue_comment(str(error))
             comment.create_reaction("confused")
             return
-        else:
-            expected_sha = label_arguments[0] if label_arguments else None
         handle_approve_ci(
             repository=repo,
             pull_request=pr,
@@ -656,6 +898,7 @@ def main() -> None:
             comment_action=comment_action,
             user_permissions=user_perms,
             expected_sha=expected_sha,
+            force=force,
         )
         return
     else:
