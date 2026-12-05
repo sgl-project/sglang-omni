@@ -18,8 +18,9 @@ import (
 // A line with its own colour (a warning, a timer, the quoted selection)
 // keeps its own style.
 func TestCardsShareTextStyles(t *testing.T) {
-	sized := regexp.MustCompile(`FontSize\(\d+(\.\d+)?\)`)
-	own := regexp.MustCompile(`monospace|tnum|mtWarn|Danger|ovCardText`)
+	// A plain name catches a size handed in as a variable (size, 11 at the call).
+	sized := regexp.MustCompile(`FontSize\((\d+(\.\d+)?|[a-z]\w*)\)`)
+	own := regexp.MustCompile(`monospace|tnum|mtWarn|Danger|ovCardText|block\.Quote|row\.Who`)
 	for _, file := range []string{
 		"overlay_card_view.go", "overlay_card_inputs.go", "overlay_card_buttons.go", "overlay_face.go", "overlay_lang.go",
 		"overlay_session_row.go", "rewrite_box_view.go", "rewrite_box_preview_view.go", "meeting_overlay.go", "meeting_ask_view.go",
@@ -57,6 +58,24 @@ func TestCardsShareCapsules(t *testing.T) {
 				t.Errorf("%s:%d draws a capsule of its own; use overlay_card_buttons.go's: %s", file, i+1, strings.TrimSpace(line))
 			} else if !shape.MatchString(line) {
 				t.Errorf("%s:%d: a capsule with another inset: %s", file, i+1, strings.TrimSpace(line))
+			}
+		}
+	}
+}
+
+// TestCardsShareIconButtons: a card's round icon buttons come from
+// cardIconButton. The meeting overlay drew Pause, End, More and Collapse as
+// squares with corners of 6 of its own.
+func TestCardsShareIconButtons(t *testing.T) {
+	button := regexp.MustCompile(`Size\(layout\.CardBtn, layout\.CardBtn\)`)
+	for _, file := range []string{"rewrite_box_view.go", "meeting_overlay.go", "meeting_ask_view.go", "overlay_face.go", "overlay_card_view.go", "overlay_lang.go"} {
+		src, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, line := range strings.Split(string(src), "\n") {
+			if button.MatchString(line) {
+				t.Errorf("%s:%d draws an icon button of its own; use cardIconButton: %s", file, i+1, strings.TrimSpace(line))
 			}
 		}
 	}

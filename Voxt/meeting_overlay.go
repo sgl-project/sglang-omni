@@ -201,17 +201,17 @@ func meetingOverlayBar(c *ui.Context, state meetingOverlayViewState, model meeti
 		})
 		ui.Row(c.Key("mt-actions")).Gap(meetingOvActionGap).AlignItems(ui.Center).Shrink(0).Children(func() {
 			if state.Live {
-				label, icon := i18n.T("Pause meeting"), icons.Pause.Bold
+				label, icon := i18n.T("Pause meeting"), icons.Pause
 				if state.Paused {
-					label, icon = i18n.T("Resume meeting"), icons.Play.Bold
+					label, icon = i18n.T("Resume meeting"), icons.Play
 				}
-				if meetingOverlayKey(c.Key("mt-pause"), label, icon, 14) {
+				if cardIconButton(c.Key("mt-pause"), label, label, icon, true) {
 					local.menu = meetingMenuNone
 					actions.meetingPauseResume()
 				}
 			}
 			if state.Live || state.Starting { // a start that hangs can be ended
-				if meetingOverlayKey(c.Key("mt-end"), i18n.T("End meeting"), icons.Stop.Bold, 14) {
+				if cardIconButton(c.Key("mt-end"), i18n.T("End meeting"), i18n.T("End meeting"), icons.Stop, true) {
 					local.menu = meetingMenuNone
 					if state.Starting {
 						actions.meetingFinish() // a start that hangs: nothing recorded to keep
@@ -220,52 +220,18 @@ func meetingOverlayBar(c *ui.Context, state meetingOverlayViewState, model meeti
 					}
 				}
 			}
-			if model.ShowExpanded && state.Live && meetingOverlayButton(c.Key("mt-more"), i18n.T("More"), icons.MenuDots.Linear, 14) {
+			if model.ShowExpanded && state.Live && cardIconButton(c.Key("mt-more"), i18n.T("More"), i18n.T("More"), icons.MenuDots, true) {
 				actions.toggleMeetingMenu(meetingMenuMore)
 			}
-			label, icon := i18n.T("Collapse"), icons.Minimize.Linear
+			label, icon := i18n.T("Collapse"), icons.Minimize
 			if model.Layout.Collapsed {
-				label, icon = i18n.T("Expand"), icons.Maximize.Linear
+				label, icon = i18n.T("Expand"), icons.Maximize
 			}
-			if meetingOverlayButton(c.Key("mt-ov-collapse"), label, icon, 12) {
+			if cardIconButton(c.Key("mt-ov-collapse"), label, label, icon, true) {
 				actions.setMeetingOverlayCollapsed(!model.Layout.Collapsed)
 			}
 		})
 	})
-}
-
-func meetingOverlayButton(c *ui.Context, label string, icon *ui.SVG, iconSize float32) bool {
-	b := ui.ButtonBase(c).Size(layout.CardBtn, layout.CardBtn).Radius(6).Center().Shrink(0).Label(label).Tooltip(label)
-	background := ui.Transparent
-	if b.Hovered() {
-		background = ovInk(c, 0.1)
-	}
-	b.Background(background)
-	color := ovText(c)
-	if ovLight(c) {
-		color = ovInk(c, 0.62)
-	}
-	return b.Children(func() {
-		ui.Icon(c, icon).Size(iconSize, iconSize).TextColor(color)
-	}).Clicked()
-}
-
-// note (luojiaxuan): meetingOverlayKey is Pause or End: on the light face a key, the mark's
-// colour on a white square with a hairline; on the dark face a plain
-// button (meetingOverlayButton).
-func meetingOverlayKey(c *ui.Context, label string, icon *ui.SVG, iconSize float32) bool {
-	if !ovLight(c) {
-		return meetingOverlayButton(c, label, icon, iconSize)
-	}
-	b := ui.ButtonBase(c).Size(layout.CardBtn, layout.CardBtn).Radius(6).Center().Shrink(0).Label(label).Tooltip(label)
-	background := ui.RGB(255, 255, 255)
-	if b.Hovered() {
-		background = tok(c.Theme()).Accent.Alpha(0.1)
-	}
-	b.Background(background).Border(1, ovInk(c, 0.1))
-	return b.Children(func() {
-		ui.Icon(c, icon).Size(iconSize-2, iconSize-2).TextColor(tok(c.Theme()).OverlayMark)
-	}).Clicked()
 }
 
 // note (luojiaxuan): meetingBarRule is a hairline between the light face's bar's parts.
@@ -446,11 +412,11 @@ func meetingOverlayAsking(c *ui.Context, state meetingOverlayViewState, actions 
 
 // meetingAskingButton is a button of the question, height high: the
 // answer that loses nothing (primary) is light, the other one quiet. Under
-// 28 high (End's bubble) its padding and text are smaller.
+// 28 high (End's bubble) its padding is smaller.
 func meetingAskingButton(c *ui.Context, label string, height float32, primary bool) bool {
-	padX, size := float32(14), float32(12.5)
+	padX := float32(14)
 	if height < 28 {
-		padX, size = 10, 12
+		padX = 10
 	}
 	button := ui.ButtonBase(c).Height(height).MinWidth(2*height).Padding(0, padX-layout.Border).Radius(min(height/2, 9)).Center().Shrink(0).Label(label)
 	fill, line, ink := ovInk(c, 0.1), ovInk(c, 0.12), ovText(c)
@@ -465,9 +431,7 @@ func meetingAskingButton(c *ui.Context, label string, height float32, primary bo
 	}
 	button.Background(fill).Border(layout.Border, line)
 	return button.Children(func() {
-		// Half a point up: the line box leaves more room above the
-		// strokes than below (measured on Chinese and English labels).
-		ui.Text(c, label).FontSize(size).FontWeight(600).FixedLineHeight(16).TextColor(ink).SingleLine().Translate(0, -0.5)
+		cardLabel(c, label, ink).SingleLine()
 	}).Clicked()
 }
 
