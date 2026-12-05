@@ -62,7 +62,7 @@ Editing accepts at most 64 references and rejects an edit whose estimated prefix
 
 On CUDA, the worker enables expandable segments unless `PYTORCH_CUDA_ALLOC_CONF` or `PYTORCH_ALLOC_CONF` is set. On devices that share host memory, startup sets `PYTORCH_CUDA_ALLOC_CONF` to expandable segments when that variable is unset, and it takes precedence over `PYTORCH_ALLOC_CONF`, so opt out there through `PYTORCH_CUDA_ALLOC_CONF`.
 
-On Ascend, `sgl-omni` sets `PYTORCH_NPU_ALLOC_CONF=expandable_segments:True` before starting the worker if both `PYTORCH_NPU_ALLOC_CONF` and `PYTORCH_ALLOC_CONF` are unset. To opt out, set `PYTORCH_NPU_ALLOC_CONF=expandable_segments:False` before launch.
+On Ascend, `sgl-omni` sets `PYTORCH_NPU_ALLOC_CONF=expandable_segments:True` before starting the worker if both `PYTORCH_NPU_ALLOC_CONF` and `PYTORCH_ALLOC_CONF` are unset. `torch_npu 2.10.0.post6` ignores `PYTORCH_ALLOC_CONF`. If you have set it, run `unset PYTORCH_ALLOC_CONF` and use `PYTORCH_NPU_ALLOC_CONF` to configure the allocator. To opt out, set `PYTORCH_NPU_ALLOC_CONF=expandable_segments:False` before launch.
 
 ## Cache-DiT
 
