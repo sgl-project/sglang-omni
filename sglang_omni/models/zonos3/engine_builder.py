@@ -44,12 +44,19 @@ from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputP
 from sglang_omni.utils.checkpoint import resolve_checkpoint
 from sglang_omni.vendor.sglang.server_args import override_server_args
 
-ATTENTION_BACKEND = "triton"
-PAGE_SIZE = 1
 # note (zhaochenyang20): A 60 s voice reference is about 900 prompt rows at 15 frames per second; larger prefills run eagerly. SeedTTS EN prompts (sheared reference, three condition rows, three silence rows) are 69-178 rows, and at concurrency 16 every prefill batch, at most 1275 rows, replayed a captured bucket on one H100.
 PREFILL_CUDA_GRAPH_MAX_TOKENS = 2048
 # The file name the SGLang loader looks for next to config.json.
 SHIM_CHECKPOINT_FILE_NAME = "pytorch_model.bin"
+
+
+def _attention_backend_settings() -> tuple[str, int]:
+    """Ascend's fused attention serves NPU and reads KV pages in multiples of 128; every other device keeps the triton backend with single-token pages."""
+    if current_platform.is_npu():
+        return "ascend", 128
+    else:
+        pass
+    return "triton", 1
 
 
 class Zonos3EngineBuilder(SGLangGenerationEngineBuilder[Zonos3RequestData]):
@@ -58,6 +65,7 @@ class Zonos3EngineBuilder(SGLangGenerationEngineBuilder[Zonos3RequestData]):
     model_name = "Zonos3"
     supports_breakable_prefill_cuda_graph = (
         CAPABILITIES.supports_breakable_prefill_cuda_graph
+        and not current_platform.is_npu()
     )
 
     def __init__(
@@ -101,16 +109,23 @@ class Zonos3EngineBuilder(SGLangGenerationEngineBuilder[Zonos3RequestData]):
         """Register the classes the shim config names and the gated delta net backend; the directory is the contract."""
         AutoConfig.register(MODEL_TYPE, Zonos3Config, exist_ok=True)
         ModelRegistry.models[SGLANG_ARCHITECTURE] = Zonos3SGLangModel
-        install_gdn_prefill_graph()
+        if current_platform.is_npu():
+            # A decode graph bucket carries padding rows on Ascend; keep them out of the real batch.
+            from sglang_omni.models.zonos3.gdn_pad_mask import install_gdn_pad_mask
+
+            install_gdn_pad_mask()
+        else:
+            install_gdn_prefill_graph()
 
     def generation_defaults(self, *, dtype: str) -> GenerationDefaults:
+        attention_backend, _ = _attention_backend_settings()
         return {
             "max_running_requests": self.max_running_requests,
             "disable_cuda_graph": not self.cuda_graph,
             # note (zhaochenyang20): an eager prefill launches every kernel of the residual mixing and the experts from Python while the running requests wait.
             "cuda_graph_backend_prefill": (
                 CudaGraphBackend.BREAKABLE
-                if self.cuda_graph
+                if self.cuda_graph and self.supports_breakable_prefill_cuda_graph
                 else CudaGraphBackend.DISABLED
             ),
             "cuda_graph_max_bs_prefill": PREFILL_CUDA_GRAPH_MAX_TOKENS,
@@ -118,7 +133,7 @@ class Zonos3EngineBuilder(SGLangGenerationEngineBuilder[Zonos3RequestData]):
             "disable_radix_cache": True,
             "enable_mixed_chunk": False,
             "chunked_prefill_size": -1,
-            "attention_backend": ATTENTION_BACKEND,
+            "attention_backend": attention_backend,
             "enable_torch_compile": False,
             "mem_fraction_static": self.mem_fraction_static,
             "sampling_backend": "pytorch",
@@ -127,9 +142,11 @@ class Zonos3EngineBuilder(SGLangGenerationEngineBuilder[Zonos3RequestData]):
         }
 
     def adjust_overrides(self, overrides: dict[str, object]) -> None:
-        overrides.setdefault("page_size", PAGE_SIZE)
+        _, page_size = _attention_backend_settings()
+        overrides.setdefault("page_size", page_size)
 
     def validate_before_infrastructure(self, server_args: ServerArgs) -> None:
+        _, page_size = _attention_backend_settings()
         chunked_prefill_size = server_args.chunked_prefill_size or 0
         if not server_args.disable_radix_cache:
             raise ValueError("Zonos3 needs disable_radix_cache=True")
@@ -140,8 +157,8 @@ class Zonos3EngineBuilder(SGLangGenerationEngineBuilder[Zonos3RequestData]):
             )
         elif not server_args.disable_overlap_schedule:
             raise ValueError("Zonos3 runs without overlap scheduling")
-        elif server_args.page_size != PAGE_SIZE:
-            raise ValueError(f"Zonos3 keeps page_size={PAGE_SIZE}")
+        elif server_args.page_size != page_size:
+            raise ValueError(f"Zonos3 keeps page_size={page_size}")
         elif (server_args.tp_size, server_args.pp_size, server_args.dp_size) != (
             1,
             1,
