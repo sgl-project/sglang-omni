@@ -218,6 +218,15 @@ def test_request_builder_keeps_the_rows_and_stops_on_eos() -> None:
     assert (data.temperature, data.top_k, data.top_p) == (0.8, 5, 0.9)
 
 
+def test_first_frame_eos_is_suppressed() -> None:
+    logits = torch.tensor([[0.0, 1.0e4, 2.0]])
+
+    sglang_model.suppress_first_frame_eos(logits, eos_column=1)
+
+    assert torch.isneginf(logits[0, 1])
+    assert logits.argmax(dim=-1).item() == 2
+
+
 def changed_rows(rows: torch.Tensor) -> GenerationInputChange:
     def change(generation_input: Drama3GenerationInput) -> Drama3GenerationInput:
         return replace(generation_input, prompt_rows=rows)

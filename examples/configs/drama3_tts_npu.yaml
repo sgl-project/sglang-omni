@@ -1,0 +1,21 @@
+config_cls: Drama3PipelineConfig
+model_path: fishaudio/drama-3-int4@a6f588691a13b6607cb09f9800556487ab7aa0fe
+
+stages:
+  preprocessing:
+    factory:
+      reference_encode_graph_max_seconds: 8
+  tts_engine:
+    factory:
+      max_running_requests: 8
+    engine:
+      # A3 chunked GDN requires a low-precision recurrent state.
+      mamba_ssm_dtype: bfloat16
+      cuda_graph_backend_decode: full
+      cuda_graph_max_bs: 8
+  vocoder:
+    # The FP32 codec needs extra workspace for a 2048-frame utterance.
+    gpu_memory_fraction: 0.19
+    factory:
+      decode_dtype: float32
+      non_streaming_cuda_graph_max_frames: 128
