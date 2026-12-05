@@ -296,6 +296,9 @@ class OmniPlatform(DeviceMixin):
     def supports_graph_captured_fft(self) -> bool:
         return True
 
+    def supports_paged_fa3(self, device: torch.device) -> bool:
+        return False
+
     def get_overlap_add_impl(self) -> "OverlapAddImpl | None":
         """Optional platform overlap-add; None keeps the built-in fold path."""
         return None

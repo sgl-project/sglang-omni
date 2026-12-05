@@ -23,6 +23,7 @@ from urllib.parse import unquote, urlparse
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
+from sglang.multimodal_gen.runtime.entrypoints.openai import video_cancel
 from starlette.types import Receive, Scope, Send
 
 from sglang_omni.native_generation import ROUTE_PREFIXES
@@ -159,9 +160,9 @@ class NativeMediaApp:
     and stats routes without Omni's admin key, and the action websocket stays
     out. The app reuses the native scheduler client and video job shutdown,
     and starts no native broker, since nothing in Omni sends offline jobs
-    through one. Its lifespan starts the scheduler client and the prompt
-    enhancer before the stage reports ready, so a failure to start fails the
-    stage with its cause.
+    through one. Its lifespan starts the scheduler client, the video cancel
+    publisher and the prompt enhancer before the stage reports ready, so a
+    failure to start fails the stage with its cause.
 
     A request in flight fails with 503 as soon as a native scheduler socket
     closes, which happens when its process exits, because native SGLang before
@@ -226,6 +227,12 @@ class NativeMediaApp:
         # A failure before serving still releases what started.
         try:
             watch = asyncio.create_task(self.watch_scheduler())
+            if self.server_args.cancel_endpoint is not None:
+                video_cancel.start_cancel_publisher(
+                    self.server_args.cancel_endpoint, self.server_args.dp_size
+                )
+            else:
+                pass
             config = self.server_args.prompt_enhancer_config
             enhancer = None if config is None else PromptEnhancer.from_file(config)
             app.state.prompt_enhancer = enhancer
@@ -242,6 +249,7 @@ class NativeMediaApp:
                 await enhancer.close()
             else:
                 pass
+            video_cancel.stop_cancel_publisher()
             async_scheduler_client.close()
 
     async def police_request(self, request: Request) -> None:

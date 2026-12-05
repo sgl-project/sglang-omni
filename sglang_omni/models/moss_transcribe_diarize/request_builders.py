@@ -34,6 +34,7 @@ from sglang_omni.scheduling.token_text_streaming import (
     make_token_text_stream_output_builder,
 )
 from sglang_omni.scheduling.types import RequestOutput
+from sglang_omni.utils.audio import audio_item_identity
 
 logger = logging.getLogger(__name__)
 
@@ -517,7 +518,6 @@ def make_moss_transcribe_diarize_scheduler_adapters(
 
         audio_item = MultimodalDataItem(
             modality=Modality.AUDIO,
-            hash=prepared.fingerprint_int,
             feature=features,
             model_specific_data={
                 "audio_feature_lengths": audio_feature_lengths,
@@ -525,7 +525,7 @@ def make_moss_transcribe_diarize_scheduler_adapters(
                 "audio_fingerprint": fingerprint,
             },
         )
-        audio_item.set_pad_value()
+        audio_item.set_identity(audio_item_identity(fingerprint))
         audio_item.offsets = offsets
 
         if audio_encoder_service is not None:

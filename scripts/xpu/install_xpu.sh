@@ -35,7 +35,7 @@ PYPROJECT="${REPO_ROOT}/pyproject.toml"
 PYPROJECT_XPU="${REPO_ROOT}/pyproject_xpu.toml"
 BACKUP="${REPO_ROOT}/.pyproject.cuda.bak"
 
-SGLANG_VERIFIED_VERSION="v0.5.23"
+SGLANG_VERIFIED_VERSION="v1.0.0"
 WHISPER_VERSION="20250625"
 
 [[ -f "${PYPROJECT_XPU}" ]] || { echo "ERROR: ${PYPROJECT_XPU} not found" >&2; exit 1; }
@@ -202,7 +202,7 @@ else
   echo "           git clone https://github.com/sgl-project/sglang && cd sglang"
   echo "           git checkout ${SGLANG_VERIFIED_VERSION}"
   echo "           cd python && cp pyproject_xpu.toml pyproject.toml"
-  echo "           pip install -e . --no-build-isolation --extra-index-url ${XPU_INDEX}"
+  echo "           pip install -e . --no-build-isolation --extra-index-url ${XPU_INDEX} --extra-index-url https://docs.sglang.io/whl/xpu/"
   echo "           pip install --no-deps xgrammar==0.1.33"
 fi
 

@@ -10,6 +10,7 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+from sglang.srt.server_args import ServerArgs
 
 import sglang_omni.platforms as platforms
 from sglang_omni.platforms.cuda import CUDAOmniPlatform
@@ -19,6 +20,8 @@ from sglang_omni.scheduling.sglang_backend import server_args_builder
 
 class CapturedServerArgs:
     """Stands in for ServerArgs so no HF checkpoint is needed."""
+
+    __struct_fields__ = ServerArgs.__struct_fields__
 
     def __init__(self, **kwargs: Any) -> None:
         self.kwargs = kwargs
