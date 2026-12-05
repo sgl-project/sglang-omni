@@ -870,11 +870,9 @@ class Dialog(StreamComponent):
             self.emit(control_chunk(TURN_INTERRUPTED, turn=turn))
         else:
             pass
-        if self.prefetched_turn == turn:
-            # note (wenyao): The interrupt goes out of band and can reach the llm before the turn's prefetch, which no fence drops since it carries no turn; the withdrawal follows the prefetch on the ordered path and closes it in either order.
-            self.emit(early_transcript_withdrawn_chunk())
-        else:
-            pass
+        # note (wenyao): The interrupt goes out of band and can reach the llm before the turn's prefetch, which no fence drops since it carries no turn; the withdrawal follows the prefetch on the ordered path and closes it in either order.
+        for output in self.prefetch_withdrawal(turn):
+            self.emit(output)
 
     @property
     def can_start_reply(self) -> bool:
@@ -1032,10 +1030,19 @@ class Dialog(StreamComponent):
         else:
             return None
 
+    def prefetch_withdrawal(self, turn: int) -> list[TimedChunk]:
+        """The withdrawal of the completion prefetched for this turn, for a turn whose messages chunk may never claim it."""
+        return (
+            [early_transcript_withdrawn_chunk()] if self.prefetched_turn == turn else []
+        )
+
     def respond(self, turn: int, text: str, language: str | None) -> list[TimedChunk]:
         refusal = self.refusal(text)
         if not text:
-            return [control_chunk(TURN_EMPTY, turn=turn)]
+            return [
+                control_chunk(TURN_EMPTY, turn=turn),
+                *self.prefetch_withdrawal(turn),
+            ]
         elif refusal is not None:
             raise ValueError(refusal)
         else:

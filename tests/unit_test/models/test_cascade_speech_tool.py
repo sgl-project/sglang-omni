@@ -578,18 +578,31 @@ async def test_the_dialog_passes_on_a_withdrawn_early_transcript():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("prefetched", [True, False])
-async def test_the_dialog_withdraws_the_prefetch_of_a_turn_it_interrupts(
-    prefetched: bool,
+@pytest.mark.parametrize("final", ["question", ""], ids=["interrupted", "empty"])
+async def test_the_dialog_withdraws_the_prefetch_of_a_turn_interrupted_or_ended_empty(
+    prefetched: bool, final: str
 ):
-    """The interrupt of a turn overtook the turn's prefetch on its way to the llm, which then decoded that completion for no one."""
+    """The prefetch of a turn that ended empty, or whose interrupt overtook it on its way to the llm, decoded that completion for no one."""
     early = [early_transcript_chunk("question")] if prefetched else []
     outputs = await drain(
         speech_dialog(),
-        [*early, transcript_chunk("question", True), control_chunk(SPEECH_STARTED)],
+        [*early, transcript_chunk(final, True), control_chunk(SPEECH_STARTED)],
     )
     kinds = [control_type(output) for output in outputs]
-    assert INTERRUPT in kinds
     assert (EARLY_TRANSCRIPT_WITHDRAWN in kinds) == prefetched
+
+
+@pytest.mark.asyncio
+async def test_a_replacement_dialog_withdraws_the_prefetch_of_the_turn_it_interrupts():
+    dialog = speech_dialog()
+    await drain(dialog, [early_transcript_chunk("question")])
+    replacement = speech_dialog(system_prompt="Be terse.")
+    replacement.adopt(dialog)
+    outputs = await drain(
+        replacement,
+        [transcript_chunk("question", True), control_chunk(SPEECH_STARTED)],
+    )
+    assert EARLY_TRANSCRIPT_WITHDRAWN in [control_type(output) for output in outputs]
 
 
 @pytest.mark.asyncio
