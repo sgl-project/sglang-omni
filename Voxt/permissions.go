@@ -20,7 +20,7 @@ import (
 type permissionsActions interface {
 	askRequired()
 	requestPermission(which string)
-	recheckPermissions()
+	checkPermissionsAgain()
 	openPrivacy(services permissionServices, url string)
 }
 
@@ -35,7 +35,9 @@ func permissionsSettings(c *ui.Context, state permissionsViewState, actions perm
 func permissionRows(c *ui.Context, state permissionsViewState, actions permissionsActions, row func(c *ui.Context, key, title, desc string, control func())) {
 	t := c.Theme()
 	badge := func(permission permissionRowViewState) {
-		if !permission.Known {
+		if permission.Checking {
+			statusChecking(c, permission.Status)
+		} else if !permission.Known {
 			statusMark(c, icons.InfoCircle, tok(t).Text2, permission.Status).Tooltip(permission.Tip)
 		} else if permission.Allowed {
 			statusMark(c, icons.CheckCircle, t.Success, permission.Status)
@@ -108,7 +110,7 @@ func permissionRows(c *ui.Context, state permissionsViewState, actions permissio
 	})
 	ui.Row(c).Gap(px(t, sp2)).AlignItems(ui.Center).Margin(px(t, sp2), 0, 0, 0).Children(func() {
 		if secondaryIconButton(c.Key("perm-recheck"), icons.Refresh, i18n.T("Check again")).Label(i18n.T("Check again")).Clicked() {
-			actions.recheckPermissions()
+			actions.checkPermissionsAgain()
 		}
 		infoTip(c.Key("perm-note"), i18n.T("After changing a permission, you may need to reopen Voxt."))
 	})

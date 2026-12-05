@@ -2,6 +2,7 @@ package session
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -15,7 +16,10 @@ import (
 
 // earlyClean runs the clean-up of the stretches the speech model
 // finalised while the recording went on (asr.EventPiece), so Stop leaves
-// the remaining early work and tail to clean. add is the
+// the remaining early work and tail to clean. The stretches are one
+// conversation (inConversation): a stretch's request has those before it
+// and their answers as earlier turns, and so do the requests of the text
+// after them, the head start's and Stop's (turns). add is the
 // stream's reader goroutine's, work the worker's, drain the session
 // goroutine's (which runs after the reader returned); mu guards the
 // rest, and cond (on mu) wakes the worker for new stretches, the
@@ -28,7 +32,8 @@ type earlyClean struct {
 	cancel     context.CancelFunc
 
 	mu        sync.Mutex
-	stable    string // the last EventPiece's text
+	held      []string // the EventPiece texts before the recording was long enough (hold)
+	stable    string   // the last EventPiece's text queued
 	jobs      []segJob
 	covered   string // the stretches joined as recognised, aliases replaced
 	chars     int    // covered's length in characters
@@ -52,6 +57,7 @@ type segResult struct {
 	replaced    string // the stretch with the dictionary's aliases replaced
 	parts       []compose.Part
 	answers     []string
+	turns       []llm.Message // the parts' user messages and the model's answers, failed requests left out
 	done        bool
 	completedAt time.Time
 	publishedAt time.Time
@@ -132,21 +138,28 @@ func (r *run) hearPiece(stable string) {
 		return
 	}
 	r.head.hearFinal(stable)
+	e := r.earlyCleanup()
 	if r.head.enabled.Load() && asr.Duration(r.pcm.bytes(), asr.SampleRate) < earlyCleanAfter {
-		return // not yet long: the whole text goes in one request, which knows what is said later
+		// Not yet long: the whole text goes in one request, which knows
+		// what is said later, unless the recording goes on long enough.
+		e.hold(stable)
+		return
 	}
-	r.earlyCleanup().add(stable)
+	e.add(stable)
 }
 
 // earlyCleanAfter is how long a recording is when its finalised stretches
-// are cleaned one by one, for a service that the head start serves.
-const earlyCleanAfter = 60 * time.Second
+// are cleaned one by one, for a service that the head start serves; those
+// finalised sooner are cleaned then, each a stretch of its own. A shorter
+// recording is cleaned whole at Stop, which reads it better than its
+// stretches would.
+const earlyCleanAfter = 45 * time.Second
 
 // earlyPieces says whether stretches sooner are worth it: the head start
 // puts them before the live text, and a Final has less left to recognise.
 // The live session decodes every stretch with the dictionary it prefilled
-// once, so a dictionary of any size; a larger glossary only leaves their
-// clean-up to Stop (earlyClean.work).
+// once, so a dictionary of any size; with a larger glossary, each stretch's
+// request carries the terms its own text mentions (compose.Build).
 func (r *run) earlyPieces() bool {
 	return r.head.enabled.Load() && r.head.under == 0 && !r.settings.Audio.LiveResult
 }
@@ -169,7 +182,19 @@ func (e *earlyClean) working() bool {
 	return !e.broken && len(e.segs) < len(e.jobs)
 }
 
-// add queues the stretch the text grew by since the last event. The
+// hold keeps an event that comes before the recording is long enough for
+// its stretches to be cleaned (earlyCleanAfter): the next add queues its
+// stretch then.
+func (e *earlyClean) hold(stable string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if !e.finalized && !e.closed {
+		e.held = append(e.held, stable)
+	}
+}
+
+// add queues the stretch the text grew by since the last event, after
+// those of the events held (hold), each a stretch of its own. The
 // stretches join as the speech model joined them (a space between
 // Latin-script sides, nothing otherwise): an event that is not the last
 // one plus one stretch breaks that, and the whole text is cleaned at
@@ -177,6 +202,14 @@ func (e *earlyClean) working() bool {
 func (e *earlyClean) add(stable string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	events := append(e.held, stable)
+	e.held = nil
+	for _, event := range events {
+		e.addLocked(event)
+	}
+}
+
+func (e *earlyClean) addLocked(stable string) {
 	if e.finalized || e.closed || e.ctx.Err() != nil {
 		return
 	}
@@ -221,12 +254,6 @@ func (e *earlyClean) work() {
 	if client == nil {
 		return // no clean-up at all: the text goes on as recognised
 	}
-	// Later text can add terms to a large glossary, so only whole-text
-	// clean-up can give every part the same prompt.
-	if len(r.glossary()) > compose.GlossaryAllUpTo {
-		e.stop()
-		return
-	}
 	thinkOffUnder := r.thinkOffUnder(llmInfo.ID)
 	next := 0
 	for {
@@ -249,6 +276,7 @@ func (e *earlyClean) clean(job segJob, thinkOffUnder int) {
 	r := e.r
 	e.mu.Lock()
 	chars := e.chars
+	turns := e.turnsLocked()
 	e.mu.Unlock()
 	// A shorter prefix must not turn thinking off when the finished
 	// dictation would leave it on.
@@ -279,7 +307,8 @@ func (e *earlyClean) clean(job segJob, thinkOffUnder int) {
 			}
 			e.mu.Unlock()
 		}
-		req := llm.Request{Messages: llmMessages(p.Output), Skill: llm.SkillTranscribeEnhance, InputChars: chars}
+		own := llmMessages(p.Output)
+		req := llm.Request{Messages: inConversation(own, p.Language, slices.Concat(turns, res.turns)), Skill: llm.SkillTranscribeEnhance, InputChars: chars}
 		if !r.cleanupMayContinue() {
 			return
 		}
@@ -293,6 +322,7 @@ func (e *earlyClean) clean(job segJob, thinkOffUnder int) {
 			continue
 		}
 		res.answers = append(res.answers, compose.CleanOutput(resp.Text, p.Text, p.Custom()))
+		res.turns = append(res.turns, own[len(own)-1], answerTurn(resp.Text))
 	}
 	res.done, res.completedAt = true, r.now()
 	e.mu.Lock()
@@ -312,16 +342,62 @@ func (e *earlyClean) fail(err error) {
 	e.mu.Unlock()
 }
 
+// inConversation is own, a part's request (its system prompt, then its
+// user message), as the next message of one conversation: the system
+// prompt says that the dictation comes as several messages
+// (compose.TurnsNote, in the prompt's language), then come the turns
+// before it, then own's user message.
+func inConversation(own []llm.Message, set string, turns []llm.Message) []llm.Message {
+	last := len(own) - 1
+	system := own[0]
+	system.Content += "\n\n" + compose.TurnsNote(set)
+	msgs := make([]llm.Message, 0, len(own)+len(turns))
+	msgs = append(msgs, system)
+	msgs = append(msgs, own[1:last]...)
+	msgs = append(msgs, turns...)
+	return append(msgs, own[last])
+}
+
+// answerTurn is a stretch's answer as a turn of the conversation: the
+// model's text as it came, an empty output for none.
+func answerTurn(text string) llm.Message {
+	if text = strings.TrimSpace(text); text == "" {
+		text = "<output>\n</output>"
+	}
+	return llm.Message{Role: llm.Assistant, Content: text}
+}
+
+// turns is the conversation that the requests of the text after the
+// stretches cleaned join: theirs, in order, up to the first that was not
+// cleaned whole (as drain covers them).
+func (e *earlyClean) turns() []llm.Message {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.turnsLocked()
+}
+
+func (e *earlyClean) turnsLocked() []llm.Message {
+	var turns []llm.Message
+	for _, segment := range e.segs {
+		if !segment.done || len(segment.parts) == 0 {
+			break
+		}
+		turns = append(turns, segment.turns...)
+	}
+	return turns
+}
+
 // rest is what Stop would leave of text to clean after the stretches
-// cleaned while the recording went on, and false when text does not start
-// with them.
-func (e *earlyClean) rest(text string) (string, bool) {
+// cleaned while the recording went on, with the conversation its requests
+// join (turns), and false when text does not start with them.
+func (e *earlyClean) rest(text string) (string, []llm.Message, bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.broken {
-		return text, true
+		return text, nil, true
 	}
-	return strings.CutPrefix(text, e.covered)
+	rest, ok := strings.CutPrefix(text, e.covered)
+	return rest, e.turnsLocked(), ok
 }
 
 // completedCompatible returns only a full result whose segments were

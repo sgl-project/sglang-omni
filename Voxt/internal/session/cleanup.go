@@ -22,12 +22,16 @@ type cleanupOutput struct {
 	err         error
 	completedAt time.Time
 	generation  uint64
+	snippetsIn  bool // text has its snippets in place (fitSnippets)
 }
 
 type cleanupRequest struct {
 	generation uint64
 	ctx        context.Context
 	thinking   *llm.Thinking
+	// turns is the conversation the parts' requests join: the stretches
+	// cleaned while the recording went on (earlyclean.go); nil for none.
+	turns []llm.Message
 }
 
 type cleanupChoice uint8
@@ -87,6 +91,7 @@ func (r *run) ordinaryTranscribe() bool {
 func (r *run) transcribe(text string) {
 	result := text
 	var problem *Problem
+	placed := false // result has its snippets in place
 	cleanupEnabled := r.transcribeCleanup()
 	cleanupRequested := cleanupEnabled && r.svc.LLM != nil
 	readinessOutcome := LLMAvailable
@@ -218,10 +223,14 @@ func (r *run) transcribe(text string) {
 			r.finish(Done, &Problem{Code: ProblemNoSpeech}, "", finishOpts{})
 			return
 		default:
+			placed = output.snippetsIn
 			r.logf("info", "composed %s in %v", r.logText(result), llmTime.Round(time.Millisecond))
 		}
 	}
-	r.finish(Done, problem, r.expandSnippets(text, result), r.transcribeOpts())
+	if !placed {
+		result = r.expandSnippets(text, result)
+	}
+	r.finish(Done, problem, result, r.transcribeOpts())
 }
 
 // transcribeOpts are how a Transcribe result is delivered.
@@ -250,6 +259,12 @@ func (r *run) cleanTranscribe(text string, request cleanupRequest) cleanupOutput
 			return cleanupOutput{text: text, completedAt: r.now(), generation: request.generation}
 		}
 		if !r.useFallback(output.err) {
+			if output.err == nil {
+				output = r.fitSnippets(text, output, request) // while the clean-up may still go on
+				if r.rethink.Load() {
+					continue
+				}
+			}
 			output.generation = request.generation
 			return output
 		}
@@ -272,8 +287,9 @@ func (r *run) cleanTranscribe(text string, request cleanupRequest) cleanupOutput
 
 // cleanUpFirstContext is a dictation's first clean-up: what the early clean-up
 // finished while the recording went on is not asked again, only the
-// tail left at Stop is (earlyclean.go). A Rethink reruns cleanUp on the
-// whole text instead.
+// tail left at Stop is (earlyclean.go), as the next message of the
+// stretches' conversation. A Rethink reruns cleanUp on the whole text
+// instead, alone.
 //
 // note (luojiaxuan): without the speech model's stretches, the clean-ups of
 // the live text (livepolish.go) count the same way; their tail goes with the
@@ -285,6 +301,7 @@ func (r *run) cleanUpFirstContext(text string, request cleanupRequest) cleanupOu
 		r.head.send(text)
 	}
 	parts, answers, tail, failed, completedAt, ok := r.earlyCleanup().drain(text)
+	var turns []llm.Message
 	before := ""
 	livePath := false
 	var flight *liveFlight
@@ -319,6 +336,7 @@ func (r *run) cleanUpFirstContext(text string, request cleanupRequest) cleanupOu
 		tail = joinRedo(redo, tail)
 	} else if len(answers) > 0 {
 		r.logf("info", "%d characters were cleaned while the recording went on", len([]rune(text))-len([]rune(tail)))
+		turns = r.earlyCleanup().turns()
 	}
 	if strings.TrimSpace(tail) == "" {
 		return cleanupOutput{text: compose.JoinParts(parts, answers), profile: parts[0].Profile(), err: failed, completedAt: completedAt}
@@ -338,7 +356,7 @@ func (r *run) cleanUpFirstContext(text string, request cleanupRequest) cleanupOu
 	if err != nil {
 		return cleanupOutput{text: text, err: err, completedAt: r.now()}
 	}
-	result, profile, err := r.cleanParts(text, append(parts, tailParts...), answers, cleanupRequest{generation: request.generation, ctx: request.ctx})
+	result, profile, err := r.cleanParts(text, append(parts, tailParts...), answers, cleanupRequest{generation: request.generation, ctx: request.ctx, turns: turns})
 	if err == nil {
 		err = failed
 	}
@@ -407,7 +425,7 @@ func (r *run) cleanParts(text string, parts []compose.Part, answers []string, re
 			return text, p.Profile(), context.DeadlineExceeded
 		}
 		draft := newDrafter(r, request.ctx, parts[:i+1], answers, request.generation)
-		resp, err := r.askPart(request.ctx, r.partRequest(text, p, request.thinking, draft.add), p.Text)
+		resp, err := r.askPart(request.ctx, r.partRequest(text, p, request.turns, request.thinking, draft.add))
 		switch {
 		case r.ctx.Err() != nil || request.ctx.Err() != nil || r.skipped.Load() || r.rethink.Load():
 			return text, p.Profile(), err

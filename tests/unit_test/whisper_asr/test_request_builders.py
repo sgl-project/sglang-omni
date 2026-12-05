@@ -553,6 +553,14 @@ def test_request_builder_pre_lm_cache_hit_skips_mel(monkeypatch) -> None:
             {"beam_width": 5, "beam_search_diversity_rate": "wide"},
             "beam_search_diversity_rate must be a number, got 'wide'",
         ),
+        (
+            {"beam_width": 5, "beam_search_diversity_mode": "sibling"},
+            'beam_search_diversity_mode must be "parent" or "rank", got \'sibling\'',
+        ),
+        (
+            {"beam_width": 5, "beam_search_diversity_mode": 1},
+            'beam_search_diversity_mode must be "parent" or "rank", got 1',
+        ),
         ({"beam_width": 5, "temperature": 0.7}, "needs temperature 0"),
         ({"beam_width": 5, "detect_language": True}, "detect_language"),
         ({"beam_width": 5, "stream": True}, "final transcripts only"),
@@ -565,6 +573,30 @@ def test_request_builder_rejects_beam_options_it_cannot_honor(
         build(monkeypatch, params)
 
     assert generation_error_status_code(raised.value) == 400
+
+
+@pytest.mark.parametrize(
+    "diversity_mode,expected",
+    [
+        (None, "parent"),
+        ("parent", "parent"),
+        ("rank", "rank"),
+        # The transcription form sends it as typed.
+        (" RANK ", "rank"),
+    ],
+)
+def test_beam_request_takes_a_diversity_mode(
+    monkeypatch, diversity_mode: str | None, expected: str
+) -> None:
+    params: dict[str, object] = {"beam_width": 5, "beam_search_diversity_rate": 0.3}
+    if diversity_mode is not None:
+        params["beam_search_diversity_mode"] = diversity_mode
+    else:
+        pass
+
+    data = build(monkeypatch, params)
+
+    assert data.beam_search.diversity_mode == expected
 
 
 def test_beam_request_carries_whisper_rules_for_its_beams(monkeypatch) -> None:

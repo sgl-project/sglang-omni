@@ -30,6 +30,7 @@ type rewriteBoxLocalUI struct {
 	expandedText  map[string]bool
 	previewImage  int
 	addOpen       bool
+	resizing      bool // a resize handle is held
 	editorID      int
 	editorStart   int
 	editorEnd     int
@@ -80,7 +81,7 @@ func newBoxWindow(state func() rewriteBoxViewState, actions rewriteBoxActions, l
 
 // rewriteBoxView draws the input box from its state, actions and local text.
 func rewriteBoxView(context *ui.Context, state rewriteBoxViewState, actions rewriteBoxActions, local *rewriteBoxLocalUI) {
-	context.SetTheme(overlayTheme(state.Palette))
+	context.SetTheme(overlayTheme(state.Palette, state.DarkFace))
 	defer context.Root().Background(ui.Transparent)
 	hadPaste := local.paste != nil
 	applyBoxPaste(local, state)
@@ -101,8 +102,8 @@ func rewriteBoxView(context *ui.Context, state rewriteBoxViewState, actions rewr
 			// answer's Insert and Copy (dimmed until there is one), Close.
 			// Speaking and sending live in the composer at the foot.
 			ui.Row(context).Height(layout.CardHeadH).Shrink(0).Gap(layout.CardHeadGap).AlignItems(ui.Center).Children(func() {
-				ui.Icon(context, icons.VoxtAnswer.Bold).Size(layout.CardIcon, layout.CardIcon).TextColor(ui.RGB(255, 255, 255)).Shrink(0).Label(i18n.T("Rewrite"))
-				ui.Text(context, i18n.T("Rewrite")).FontSize(layout.CardTitleSize).FontWeight(600).TextColor(ui.RGB(255, 255, 255)).SingleLine()
+				ui.Icon(context, icons.VoxtAnswer.Bold).Size(layout.CardIcon, layout.CardIcon).TextColor(tok(context.Theme()).OverlayMark).Shrink(0).Label(i18n.T("Rewrite"))
+				ui.Text(context, i18n.T("Rewrite")).FontSize(layout.CardTitleSize).FontWeight(600).TextColor(ovInk(context, 1)).SingleLine()
 				ui.Box(context).Grow(1).MinWidth(0)
 				if card := state.Card; card != nil && !card.Failed && card.CanCopy {
 					cardInsertCopy(context, card, actions.card)
@@ -110,15 +111,12 @@ func rewriteBoxView(context *ui.Context, state rewriteBoxViewState, actions rewr
 					cardIconButton(context.Key("box-insert-off"), i18n.T("Insert"), "", icons.Pen, false)
 					cardIconButton(context.Key("box-copy-off"), i18n.T("Copy"), "", icons.Copy, false)
 				}
-				if label, icon := sizeStepLabel(state.SizeStep); cardIconButton(context.Key("box-size"), label, label, icon, true) {
-					actions.cycleSize()
-				}
 				if cardIconButton(context.Key("box-close"), i18n.T("Close"), "", icons.Close, true) {
 					actions.close()
 				}
 			})
 			if !sessionRow(context, state.Sessions, 0, actions.card, actions.cardLocal().Card) {
-				ui.Box(context).Height(1).Shrink(0).Margin(layout.CardRuleTop, 0, 0, 0).Background(ovCardRule)
+				ui.Box(context).Height(1).Shrink(0).Margin(layout.CardRuleTop, 0, 0, 0).Background(ovCardRule(context))
 			}
 
 			if state.Subtitle != "" {
@@ -126,13 +124,13 @@ func rewriteBoxView(context *ui.Context, state rewriteBoxViewState, actions rewr
 					if state.SubtitleError {
 						ui.Icon(context, icons.DangerCircle.Linear).Size(12, 12).TextColor(tok(context.Theme()).Danger).Shrink(0)
 					}
-					ui.Text(context, state.Subtitle).FontSize(12).TextColor(ovText2).Grow(1).MinWidth(0).SingleLine().Ellipsis("…").Tooltip(state.Subtitle)
+					ui.Text(context, state.Subtitle).FontSize(12).TextColor(ovText2(context)).Grow(1).MinWidth(0).SingleLine().Ellipsis("…").Tooltip(state.Subtitle)
 				})
 			}
 			if state.ShowTip && len(state.Thumbnails) == 0 { // a picture needs the room
-				ui.Row(context.Key("box-tip")).Shrink(0).Padding(6, 8, 6, 8).Gap(8).Radius(6).Background(ui.RGBA(255, 255, 255, 0.06)).AlignItems(ui.Center).Children(func() {
-					ui.Text(context, i18n.T("Speak or type what to do. Paste or drop images to go with it.")).FontSize(12).TextColor(ovText2).Grow(1).MinWidth(0)
-					if cardCapsule(context.Key("box-got-it"), i18n.T("Got it"), "") {
+				ui.Row(context.Key("box-tip")).Shrink(0).Padding(6, 8, 6, 8).Gap(8).Radius(6).Background(ovInk(context, 0.06)).AlignItems(ui.Center).Children(func() {
+					ui.Text(context, i18n.T("Speak or type what to do. Paste or drop images to go with it.")).FontSize(12).TextColor(ovText2(context)).Grow(1).MinWidth(0)
+					if cardPrimary(context.Key("box-got-it"), i18n.T("Got it"), "") {
 						actions.dismissTip()
 					}
 				})
@@ -211,8 +209,8 @@ func rewriteBoxView(context *ui.Context, state rewriteBoxViewState, actions rewr
 			// The voice line carries actual speech, not another hint.
 			if state.VoiceLine != "" {
 				ui.Row(context).Shrink(0).Gap(6).AlignItems(ui.Center).Children(func() {
-					ui.Icon(context, icons.VoxtTranscribe.Bold).Size(14, 14).TextColor(ovText2).Shrink(0).Label(i18n.T("The spoken instruction"))
-					ui.Text(context, state.VoiceLine).FontSize(12).TextColor(ovText2).Grow(1).MinWidth(0).SingleLine().Ellipsis("…")
+					ui.Icon(context, icons.VoxtTranscribe.Bold).Size(14, 14).TextColor(ovText2(context)).Shrink(0).Label(i18n.T("The spoken instruction"))
+					ui.Text(context, state.VoiceLine).FontSize(12).TextColor(ovText2(context)).Grow(1).MinWidth(0).SingleLine().Ellipsis("…")
 				})
 			}
 
@@ -263,6 +261,7 @@ func rewriteBoxView(context *ui.Context, state rewriteBoxViewState, actions rewr
 					actions.send()
 				}
 			})
+			cardResizeEdges(context, actions.resize, actions.endResize, &local.resizing)
 		})
 	})
 	actions.textChanged(local.text)
@@ -320,11 +319,11 @@ func boxTextEditor(context *ui.Context, index int, text *string, state rewriteBo
 	textArea := ui.TextAreaBase(context.Key(key), text).
 		Label(i18n.T("More text for the rewrite")).
 		Placeholder(state.EditorPlaceholder).
-		Lines(1, 4).FontSize(layout.CardTextSize).TextColor(ovCardText)
+		Lines(1, 4).FontSize(layout.CardTextSize).TextColor(ovCardText(context))
 	if index == -1 {
 		// The same panel as the selected text above it: a field to type
 		// in, not a loose line of grey text.
-		textArea.Lines(2, 6).Padding(6, 8, 6, 8).Radius(6).Background(ui.RGBA(255, 255, 255, 0.06))
+		textArea.Lines(2, 6).Padding(6, 8, 6, 8).Radius(6).Background(ovInk(context, 0.06))
 	}
 	changed := func() {
 		if index == -1 {
@@ -414,7 +413,7 @@ func boxThumbView(context *ui.Context, bitmap *ui.Bitmap, info boxImageInfo, rem
 				if bitmap != nil {
 					ui.Image(context, bitmap).Width(boxThumb).Height(boxThumb).Fit(ui.Cover).Radius(6)
 				} else {
-					ui.Box(context).Width(boxThumb).Height(boxThumb).Radius(6).Background(ui.RGBA(255, 255, 255, 0.1))
+					ui.Box(context).Width(boxThumb).Height(boxThumb).Radius(6).Background(ovInk(context, 0.1))
 				}
 			}).Clicked() {
 				preview()
@@ -458,15 +457,25 @@ func boxSendButton(context *ui.Context, enabled, enterSends bool) bool {
 		tip = i18n.T("Send (Enter)")
 	}
 	button := ui.ButtonBase(context).Height(layout.CardBtn).Padding(0, 12-layout.Border).Radius(layout.CardBtn / 2).Center().Shrink(0).Label(i18n.T("Send")).Tooltip(tip).Disabled(!enabled)
-	background, line, alpha := ui.RGBA(255, 255, 255, 0.14), ui.RGBA(255, 255, 255, 0.12), float32(0.92)
+	background, line, alpha := ovInk(context, 0.14), ovInk(context, 0.12), float32(0.92)
 	switch {
 	case !enabled:
-		background, line, alpha = ui.RGBA(255, 255, 255, 0.04), ui.RGBA(255, 255, 255, 0), 0.42*0.92
+		background, line, alpha = ovInk(context, 0.04), ovInk(context, 0), 0.42*0.92
 	case button.Hovered():
-		background, line = ui.RGBA(255, 255, 255, 0.22), ui.RGBA(255, 255, 255, 0.18)
+		background, line = ovInk(context, 0.22), ovInk(context, 0.18)
+	}
+	ink := ovInk(context, alpha)
+	if ovLight(context) && enabled {
+		// note (luojiaxuan): The light face fills Send with the accent, as its other primary buttons (cardPrimary).
+		theme := context.Theme()
+		background, ink = theme.Accent, theme.AccentText
+		if button.Hovered() {
+			background = theme.AccentHover
+		}
+		line = background
 	}
 	button.Background(background).Border(1, line)
 	return button.Children(func() {
-		ui.Text(context, i18n.T("Send")).FontSize(12).FontWeight(600).TextColor(ui.RGBA(255, 255, 255, alpha)).SingleLine()
+		ui.Text(context, i18n.T("Send")).FontSize(12).FontWeight(600).TextColor(ink).SingleLine()
 	}).Clicked()
 }

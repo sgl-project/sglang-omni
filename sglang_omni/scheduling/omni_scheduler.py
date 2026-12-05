@@ -159,6 +159,8 @@ class AdminActionResult(RequiredAdminActionResult, total=False):
     error: str | None
 
 
+TorchProfiler = current_platform.get_torch_profiler()
+
 _FAILED_BATCH_RESULT = object()
 
 _ABORTED_REQUEST_ID_LIMIT = 10000
@@ -168,6 +170,11 @@ _PENDING_STREAM_REQUEST_LIMIT = 10000
 _PENDING_STREAM_REQUEST_RETAINED = 5000
 _IDLE_WAIT_S = 0.02
 MAX_STREAM_ALLOCATION_ATTEMPTS = 65
+ADMIN_TORCH_PROFILER_START = "torch_profiler_start"
+ADMIN_TORCH_PROFILER_STOP = "torch_profiler_stop"
+# note (Estella Liu): the admin queue drains every loop step, so far below the 300s generic admin timeout that would pin the stage control thread.
+PROFILER_ADMIN_TIMEOUT_S = 30.0
+SCHEDULER_THREAD_READY_POLL_S = 0.01
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -2552,16 +2559,36 @@ class OmniScheduler(Generic[RequestDataT]):
         else:
             pass
         # note (wilsonzheng0327): SGLang's draft workers drop min_p and apply each
-        # penalty once per verify block; logprobs come from the runner's sampler, which
-        # speculative decode bypasses, and hidden-state results need the per-request
+        # penalty once per verify block, and hidden-state results need the per-request
         # extend lengths run_speculative_batch leaves unset. A greedy request keeps
-        # min_p, since min_p never drops the most likely token.
+        # min_p, since min_p never drops the most likely token, and so does a sampled
+        # one when the runner's verify filters the target distribution by it. DFlash
+        # and EAGLE3 verify rows give each accepted token's logprob as the sampler
+        # would; other drafts sample their own way, so they keep refusing logprobs.
         unsupported_options = [
             option_name
             for option_name, is_set in (
-                ("logprobs", request_data.return_logprob),
+                (
+                    "logprobs",
+                    request_data.return_logprob
+                    and self.draft_algorithm
+                    not in (SpeculativeAlgorithm.DFLASH, SpeculativeAlgorithm.EAGLE3),
+                ),
                 ("return_hidden_states", request.return_hidden_states),
-                ("min_p", sampling_params.min_p > 0.0 and sampling_params.top_k != 1),
+                (
+                    "min_p",
+                    sampling_params.min_p > 0.0
+                    and sampling_params.top_k != 1
+                    and not self.model_runner.speculative_verify_applies_min_p
+                    # note (wilsonzheng0327): the mask writes -inf into the verify logits the
+                    # spec logprobs read, so masked rows would report logprobs renormalized
+                    # over the tokens min_p keeps instead of the full softmax.
+                    and not (
+                        self.model_runner.speculative_verify_masks_min_p
+                        and sampling_params.top_p >= 1.0
+                        and not request_data.return_logprob
+                    ),
+                ),
                 (
                     "seed",
                     sampling_params.sampling_seed is not None
@@ -3058,6 +3085,14 @@ class OmniScheduler(Generic[RequestDataT]):
             self.emit_prefill_end_for_batch(batch)
         else:
             pass
+        if (
+            self.draft_worker is not None
+            and batch.return_logprob
+            and batch.forward_mode.is_decode()
+        ):
+            self.hold_verify_token_logprobs(batch, result)
+        else:
+            pass
         _Upstream.process_batch_result(self, batch, result)
         # note (Richard Wang): cache prompt before blocking tail inserts
         for req in batch.reqs:
@@ -3107,6 +3142,26 @@ class OmniScheduler(Generic[RequestDataT]):
         self.emit_stream_output(sched_output, mr_output)
         return self.make_batch_result(mr_output)
 
+    def hold_verify_token_logprobs(
+        self, batch: ScheduleBatch, result: GenerationBatchResult
+    ) -> None:
+        """Give each logprob request its verify row before upstream commits, streams and may finish it."""
+        result.copy_done.synchronize()
+        verify_rows = result.logits_output.next_token_logprobs.tolist()
+        for request, verify_row in zip(batch.reqs, verify_rows, strict=True):
+            request_data = request.omni_data
+            # note (wilsonzheng0327): upstream skips a finished or retracted row under
+            # overlap, so a held row would land on the request's next emission.
+            if (
+                request_data is not None
+                and request_data.return_logprob
+                and not request.finished()
+                and not request.is_retracted
+            ):
+                request_data.verify_token_logprobs = verify_row
+            else:
+                pass
+
     def run_speculative_batch(self, batch: ScheduleBatch) -> GenerationBatchResult:
         """Submit a draft/verify round; stream_output emits the committed tokens."""
         is_prefill = batch.forward_mode.is_extend()
@@ -3115,7 +3170,19 @@ class OmniScheduler(Generic[RequestDataT]):
             # here, and speculative decode never cumulates penalty history.
             self.model_runner.restore_output_penalty_history(batch)
         else:
-            pass
+            # note (wilsonzheng0327): requests keep Req.return_logprob off, which would
+            # rescore the prompt and skip the prefix cache, so the batch asks the draft
+            # worker for the verified tokens' logprobs itself. The runner's sampler
+            # still records each prefill token's.
+            batch.return_logprob = any(
+                request.omni_data is not None and request.omni_data.return_logprob
+                for request in batch.reqs
+            )
+            if batch.return_logprob:
+                batch.top_logprobs_nums = [0] * len(batch.reqs)
+                batch.token_ids_logprobs = [None] * len(batch.reqs)
+            else:
+                pass
         if self.enable_overlap:
             self.future_map.resolve_seq_lens_cpu(batch)
             if (
@@ -3216,16 +3283,20 @@ class OmniScheduler(Generic[RequestDataT]):
         return result
 
     def publish_verify_requests(self, batch: ScheduleBatch) -> None:
-        """Hand this step's verify its requests in row order, when the runner hooks or penalizes verify rows."""
+        """Hand this step's verify its requests in row order, when the runner hooks, penalizes or masks verify rows."""
         if (
             self.model_runner.speculative_verify_takes_logits_hooks
             or self.model_runner.speculative_penalized_rows(batch.reqs)
+            or self.model_runner.speculative_masks_min_p_of(batch.reqs)
         ):
             self.tp_worker.speculative_target_worker.verify_requests = (
                 self.build_sched_output(batch).requests
             )
-        elif self.model_runner.speculative_repetition_penalty_owner == "verify_logits":
-            # An earlier step's list would penalize this step's rows.
+        elif (
+            self.model_runner.speculative_repetition_penalty_owner == "verify_logits"
+            or self.model_runner.speculative_verify_masks_min_p
+        ):
+            # An earlier step's list would penalize or mask this step's rows.
             self.tp_worker.speculative_target_worker.verify_requests = []
         else:
             pass
@@ -3703,6 +3774,20 @@ class OmniScheduler(Generic[RequestDataT]):
             pass
         request_data.emitted_token_count = len(committed_ids)
         request_data.generation_steps += len(new_token_ids)
+        verify_logprobs = request_data.verify_token_logprobs
+        request_data.verify_token_logprobs = []
+        # A prefill's token has no verify row: the runner's sampler logged its logprob.
+        if verify_logprobs:
+            assert len(new_token_ids) <= len(verify_logprobs), (
+                f"{len(new_token_ids)} committed tokens but "
+                f"{len(verify_logprobs)} verify logprobs"
+            )
+            request_data.output_token_logprobs.extend(
+                [logprob, token_id]
+                for logprob, token_id in zip(verify_logprobs, new_token_ids)
+            )
+        else:
+            pass
         scheduler_request = SchedulerRequest(request_id=request_id, data=request_data)
         self.model_runner.on_speculative_tokens(scheduler_request, new_token_ids)
         stream_output_builder = self.stream_output_builder
@@ -4072,6 +4157,79 @@ class OmniScheduler(Generic[RequestDataT]):
             pass
         return self.run_admin_action(action, payload)
 
+    def wait_until_scheduler_thread_ready(self, timeout_s: float) -> bool:
+        """Wait until admin actions would reach the scheduler thread instead of running inline on the caller."""
+
+        deadline = time.monotonic() + timeout_s
+        while time.monotonic() < deadline:
+            if self.running and self.scheduler_thread_id is not None:
+                return True
+            else:
+                time.sleep(SCHEDULER_THREAD_READY_POLL_S)
+        return self.running and self.scheduler_thread_id is not None
+
+    def run_profiler_admin(
+        self, action: str, payload: dict[str, str | None]
+    ) -> AdminActionResult:
+        """Run a profiler action on the scheduler thread, or fail; never inline on the caller's thread."""
+
+        scheduler_thread_id = self.scheduler_thread_id
+        if not self.running or scheduler_thread_id is None:
+            return {
+                "success": False,
+                "error": "scheduler thread is not running",
+                "message": "scheduler thread is not running",
+            }
+        elif threading.get_ident() == scheduler_thread_id:
+            return self.run_admin_action(action, payload)
+        else:
+            # note (Estella Liu): the deadline travels with the request, so a scheduler that drains a start after the caller timed out drops it instead of leaving an orphan profiler running.
+            return self.enqueue_admin(
+                action,
+                {
+                    **payload,
+                    "_admin_timeout_s": PROFILER_ADMIN_TIMEOUT_S,
+                    "_deadline": time.monotonic() + PROFILER_ADMIN_TIMEOUT_S,
+                },
+            )
+
+    def start_torch_profiler(
+        self, trace_path_template: str, run_id: str | None
+    ) -> AdminActionResult:
+        return self.run_profiler_admin(
+            ADMIN_TORCH_PROFILER_START,
+            {"trace_path_template": trace_path_template, "run_id": run_id},
+        )
+
+    def stop_torch_profiler(self, run_id: str | None) -> AdminActionResult:
+        return self.run_profiler_admin(ADMIN_TORCH_PROFILER_STOP, {"run_id": run_id})
+
+    def run_torch_profiler_admin(
+        self, action: str, payload: Mapping[str, object]
+    ) -> AdminActionResult:
+        deadline = payload.get("_deadline")
+        run_id = payload.get("run_id")
+        assert run_id is None or isinstance(run_id, str)
+        # note (Estella Liu): only a start expires; a late stop still runs, because dropping it would leave the profiler recording.
+        if (
+            action == ADMIN_TORCH_PROFILER_START
+            and isinstance(deadline, float)
+            and time.monotonic() > deadline
+        ):
+            logger.warning(
+                f"Skipping expired profiler admin action {action} (run_id={run_id}): the caller timed out before the scheduler thread reached it"
+            )
+            message = "profiler request expired before the scheduler thread ran it"
+            return {"success": False, "error": message, "message": message}
+        elif action == ADMIN_TORCH_PROFILER_START:
+            trace_path_template = payload["trace_path_template"]
+            assert isinstance(trace_path_template, str)
+            trace = TorchProfiler.start(trace_path_template, run_id=run_id)
+            return {"success": True, "message": trace, "data": {"trace": trace}}
+        else:
+            TorchProfiler.stop(run_id=run_id)
+            return {"success": True, "message": "", "data": {}}
+
     def should_enqueue_admin(self) -> bool:
         scheduler_thread_id = self.scheduler_thread_id
         return (
@@ -4154,7 +4312,9 @@ class OmniScheduler(Generic[RequestDataT]):
         self, action: str, payload: dict[str, object] | None = None
     ) -> AdminActionResult:
         payload = dict(payload or {})
-        if action == ADMIN_MODEL_INFO:
+        if action in (ADMIN_TORCH_PROFILER_START, ADMIN_TORCH_PROFILER_STOP):
+            return self.run_torch_profiler_admin(action, payload)
+        elif action == ADMIN_MODEL_INFO:
             return self.admin_model_info()
         else:
             pass

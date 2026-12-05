@@ -201,16 +201,24 @@ python -m benchmarks.eval.benchmark_omni_seedtts \
 | `eval/benchmark_omni_videomme.py` | Video-MME (video understanding) | Qwen3-Omni | `/v1/chat/completions` |
 | `eval/benchmark_omni_videoamme.py` | Video-AMME (video + audio question understanding) | Qwen3-Omni | `/v1/chat/completions` |
 | `eval/benchmark_omni_socialomni.py` | SocialOmni fixed-prefix speaker, turn-entry, and response evaluation | Qwen3-Omni | `/v1/chat/completions` |
-| `eval/benchmark_asr_seedtts.py` | ASR concurrency scaling on SeedTTS EN/ZH | Qwen3-ASR, Fun-ASR | `/v1/audio/transcriptions` |
-| `eval/benchmark_asr_stt_benchmark.py` | ASR concurrency scaling on the Pipecat STT benchmark set (EN) | Qwen3-ASR, Fun-ASR | `/v1/audio/transcriptions` |
-| `eval/benchmark_asr_longform.py` | ASR concurrency scaling on LongLibriHeavy 30/60 s and Meanwhile (EN) | Qwen3-ASR, Fun-ASR | `/v1/audio/transcriptions` |
+| `eval/benchmark_omni_c3.py` | C3 bilingual spoken ambiguity, omission, coreference, and multi-turn evaluation | Qwen3-Omni, MiniCPM-o | `/v1/chat/completions` |
+| `python -m benchmarks run asr/seedtts-en`, `asr/seedtts-zh` | ASR concurrency scaling on SeedTTS EN/ZH | Qwen3-ASR, Fun-ASR | `/v1/audio/transcriptions` |
+| `python -m benchmarks run asr/pipecat-stt` (also `asr/librispeech-clean`, `asr/librispeech-other`, `asr/fleurs`) | ASR concurrency scaling on the Pipecat STT benchmark set (EN) | Qwen3-ASR, Fun-ASR | `/v1/audio/transcriptions` |
+| `python -m benchmarks run asr/longlibriheavy-30`, `asr/longlibriheavy-60`, `asr/meanwhile` | ASR concurrency scaling on LongLibriHeavy 30/60 s and Meanwhile (EN) | Qwen3-ASR, Fun-ASR | `/v1/audio/transcriptions` |
+| `python -m benchmarks run asr/movies800times`, `asr/aishell4-long`, `asr/googletime` | Multi-speaker transcription and diarization: CER, cpCER and speaker-timestamp DER | MOSS-Transcribe-Diarize | `/v1/audio/transcriptions` |
 | `eval/benchmark_asr_realtime.py` | Realtime ASR streaming latency, protocol invariants, and WER on SeedTTS EN | Qwen3-ASR | `/v1/realtime?intent=transcription` |
 | `eval/benchmark_duplex.py` | Native full-duplex VoiceChat continuous protocol case | Nemotron VoiceChat | `/v1/realtime` (native) |
 | `eval/benchmark_duplex_v15.py` | Full-Duplex-Bench v1.5 paired overlap sessions, event timing and judged behavior | Nemotron VoiceChat | `/v1/realtime` (native) |
 | `eval/benchmark_duplex_v10.py` | Full-Duplex-Bench v1.0 pause, turn-taking, interruption and backchannel takeover/latency | Nemotron VoiceChat | `/v1/realtime` (native) |
+| `eval/benchmark_minicpmo_baselines.py` | Spoken stop and greeting trials with unit-clock scores and serving timing | MiniCPM-o | `/v1/realtime` (native) |
+| `eval/benchmark_minicpmo_official_loop.py` | The same trials through the checkpoint's own duplex loop, text only | MiniCPM-o | none (in-process) |
 
 See [tts_serving/README.md](tts_serving/README.md) for the TTS serving
 benchmark design, harness contract, scenario matrix, and Docker usage.
+
+See [duplex/lifecycle_stress/README.md](duplex/lifecycle_stress/README.md) for
+the realtime session lifecycle stress benchmark: session cleanup and capacity
+recovery under bulk open, close, drop, cancel, idle, reconnect and interrupt.
 
 The two `*_seedtts.py` scripts merge the previous `benchmark_*_tts_speed.py`
 and `voice_clone_*_wer.py` pairs into a single two-phase pipeline: phase 1
@@ -287,31 +295,37 @@ measured samples; below that p99 interpolates the two slowest requests and the
 benchmark logs a warning. Without `--warmup-meta` the warmup replays the first
 measured sample, so its server caches are warm when it is timed.
 
-`benchmark_asr_seedtts.py` is a standalone ASR fan-out sweep (issue #646): it
-transcribes the SeedTTS *reference* clips directly against a running Qwen3-ASR
-or Fun-ASR router and reports WER + speed + per-worker routing balance per
-concurrency level. It reports evaluation coverage and RTFx (successful
-input-audio seconds per wall-clock second) alongside the existing RTF. Use it
-to measure how ASR concurrency affects capacity, latency, and WER for a given
-workload.
+`python -m benchmarks run <benchmark-id>` runs the ASR fan-out sweeps (issue
+#646); `python -m benchmarks list` shows the ids. `asr/seedtts-en` and
+`asr/seedtts-zh` transcribe the SeedTTS *reference* clips directly against a
+running Qwen3-ASR or Fun-ASR router and report WER + speed + per-worker routing
+balance per concurrency level. They report evaluation coverage and RTFx
+(successful input-audio seconds per wall-clock second) alongside the existing
+RTF. Use them to measure how ASR concurrency affects capacity, latency, and WER
+for a given workload. Each run writes `results.json` and `requests.jsonl` (one
+record per request) to `--output-dir`, and exits 1 when a measured request
+failed or was rejected at capacity. A row whose reference cannot be scored is
+counted as `skipped` and does not change the exit code.
 
 Add `--stream` to exercise the transcription SSE path and report text TTFT and
 inter-chunk latency while retaining the terminal transcript for WER:
 
 ```bash
-python -m benchmarks.eval.benchmark_asr_seedtts \
-  --model-path FunAudioLLM/Fun-ASR-Nano-2512-hf --port 8000 \
-  --max-samples 20 --concurrencies 2 --repeats 1 --stream
+python -m benchmarks run asr/seedtts-en \
+  --model FunAudioLLM/Fun-ASR-Nano-2512-hf --base-url http://127.0.0.1:8000 \
+  --max-samples 20 --concurrency 2 --repeats 1 --stream
 ```
 
-`benchmark_asr_stt_benchmark.py` runs the same sweep on
+`asr/pipecat-stt` runs the same sweep on
 [`pipecat-ai/stt-benchmark-data`](https://huggingface.co/datasets/pipecat-ai/stt-benchmark-data):
 1000 English utterances, 1 to 16 s each (9.6 s mean), with punctuated, cased
 transcripts. Where SeedTTS measures short clean prompts, this set measures
-the longer conversational turns a voice agent sees. The script imports the
-sweep loop, table, and common arguments from `benchmark_asr_seedtts.py`, so
-both result JSONs share one `config`/`results` layout and differ only in the
-dataset fields (`repo_id`/`split` instead of `meta`).
+the longer conversational turns a voice agent sees. It shares the sweep loop,
+table, and options with the SeedTTS ids, so both `results.json` files have one
+layout and differ only in the `benchmark` id and the dataset fields under
+`provenance`. `asr/librispeech-clean`, `asr/librispeech-other`, and `asr/fleurs`
+(which needs `--subset <folder> --language <lang>`, e.g.
+`--subset ja_jp --language ja`) use the same loader on other repositories.
 
 This only reuses Pipecat's dataset, not their metric definitions. The upstream
 [pipecat-ai/stt-benchmark](https://github.com/pipecat-ai/stt-benchmark)
@@ -322,39 +336,39 @@ numbers are not comparable to the Pipecat leaderboard.
 
 ```bash
 python -m benchmarks.dataset.prepare --dataset stt-benchmark
-python -m benchmarks.eval.benchmark_asr_stt_benchmark \
-  --port 8000 --concurrencies 1,8,32 --repeats 3 --warmup
+python -m benchmarks run asr/pipecat-stt \
+  --base-url http://127.0.0.1:8000 --concurrency 1,8,32 --repeats 3 --cache warm
 ```
 
-`benchmark_asr_longform.py` registers three canonical long-form English
-workloads: the complete LongLibriHeavy `llh_test_30` (1203 samples) and
+`asr/longlibriheavy-30`, `asr/longlibriheavy-60`, and `asr/meanwhile` are
+three canonical long-form English workloads: the complete LongLibriHeavy `llh_test_30` (1203 samples) and
 `llh_test_60` (591 samples) splits, plus all 64 samples in the Meanwhile `test`
 split. The LongLibriHeavy names refer to the published splits; the loader does
 not apply another duration filter. Likewise, Meanwhile's `begin` and `end`
 metadata are not used to crop the already segmented `audio` field.
 
 The loader decodes each source clip and stages it as mono 16 kHz PCM WAV before
-the timed sweep. The result JSON uses the same schema and metrics as the
-SeedTTS and Pipecat ASR sweeps, and records the dataset alias, repository,
-split, pinned revision, expected sample count, and exact input fingerprint.
+the timed sweep. `results.json` uses the same schema and metrics as the
+SeedTTS and Pipecat ASR sweeps, and records the benchmark id, repository,
+pinned revision, request count, and exact input fingerprint.
 `--stream` uploads each complete file rather than simulating real-time audio
 arrival.
 
 ```bash
 python -m benchmarks.dataset.prepare --dataset longlibriheavy-30
-python -m benchmarks.eval.benchmark_asr_longform \
-  --dataset longlibriheavy-30 --port 8000 \
-  --concurrencies 1,8,32 --repeats 3 --warmup
+python -m benchmarks run asr/longlibriheavy-30 \
+  --base-url http://127.0.0.1:8000 \
+  --concurrency 1,8,32 --repeats 3 --cache warm
 
 python -m benchmarks.dataset.prepare --dataset longlibriheavy-60
-python -m benchmarks.eval.benchmark_asr_longform \
-  --dataset longlibriheavy-60 --port 8000 \
-  --concurrencies 1,8,32 --repeats 3 --warmup
+python -m benchmarks run asr/longlibriheavy-60 \
+  --base-url http://127.0.0.1:8000 \
+  --concurrency 1,8,32 --repeats 3 --cache warm
 
 python -m benchmarks.dataset.prepare --dataset meanwhile
-python -m benchmarks.eval.benchmark_asr_longform \
-  --dataset meanwhile --port 8000 \
-  --concurrencies 1,8,32 --repeats 3 --warmup
+python -m benchmarks run asr/meanwhile \
+  --base-url http://127.0.0.1:8000 \
+  --concurrency 1,8,32 --repeats 3 --cache warm
 ```
 
 `benchmark_asr_realtime.py` streams SeedTTS reference clips through the
@@ -709,6 +723,130 @@ Phases can also run independently via `--phase {generate,asr,judge,score}` again
 }
 ```
 
+## C3 (Bilingual Complex Spoken Dialogue Benchmark)
+
+[C3](https://arxiv.org/abs/2507.22968) ([Project Page](https://step-out.github.io/C3-web/) | [GitHub](https://github.com/step-out/C3) | [Hugging Face](https://huggingface.co/datasets/ChengqianMa/C3)) evaluates English and Chinese Spoken Dialogue Models on `/v1/chat/completions` across five linguistic and paralinguistic dimensions: **phonological ambiguity** (pauses, homophones/heterographs, heteronyms, lexical tones, stress, intonation), **semantic ambiguity** (lexical polysemy and syntactic attachment), **omission** (detection and completion), **coreference** (detection and resolution), and **multi-turn context maintenance** (sequential multi-round audio turns with generated assistant history). Every spoken `.mp3` prompt embeds the complete spoken instruction and dialogue audio (`24 kHz` mono), so the benchmark sends pure `input_audio` turns without supplying text transcripts or reference annotations to the evaluated model.
+
+The dataset downloader pins Hugging Face revision `451b53144ab4276a6a020609c16e324bf91e8410` (`1,079` total instances across `1,586` `.mp3` recordings) and verifies both `SHA256SUMS` and every selected audio clip's SHA-256 digest. Official `auto` and `full` evaluations reject local datasets whose digests do not match the pinned revision unless `--allow-unverified-dataset` is explicitly passed (which relabels the metric to `c3_unverified_dataset_macro_accuracy` and disables `paper_metric_scope_complete`; `--mini`, `--subtasks`, and `single_turn` subset runs similarly record `dataset_matches_expected_revision` and report `c3_unverified_dataset_macro_accuracy` whenever `SHA256SUMS` is unverified).
+
+By default (`--scope auto`), `benchmark_omni_c3.py` evaluates all `1,045` automated understanding and multi-turn instances (`744` English across `11` subtasks + `301` Chinese across `10` subtasks) and excludes the `34` speech-production phonological generation items (`12` English + `22` Chinese) that require human expert listening annotation (`c3_auto_macro_accuracy` reports `phonological` as `understanding_only` and is not conflated with the full `1,079`-item paper overall). A deterministic `2`-per-subtask smoke subset (`42` automated instances under `--scope auto --mini`) is materialized separately via `c3-mini`:
+
+```bash
+# 1a. Deterministic smoke subset (2 instances per subtask -> benchmarks/cache/c3_mini)
+python -m benchmarks.dataset.prepare --dataset c3-mini --local-dir benchmarks/cache/c3_mini
+
+python -m benchmarks.eval.benchmark_omni_c3 \
+    --dataset-root benchmarks/cache/c3_mini \
+    --output-dir benchmarks/results/c3_mini_qwen3_omni \
+    --mini \
+    --model Qwen/Qwen3-Omni-30B-A3B-Instruct \
+    --base-url http://127.0.0.1:8000 \
+    --judge-config benchmarks/configs/c3_judges.example.json
+
+# 1b. Full automated C3-Auto evaluation (1,045 instances -> materialize benchmarks/cache/c3 first)
+python -m benchmarks.dataset.prepare --dataset c3 --local-dir benchmarks/cache/c3
+
+python -m benchmarks.eval.benchmark_omni_c3 \
+    --dataset-root benchmarks/cache/c3 \
+    --output-dir benchmarks/results/c3_auto_qwen3_omni \
+    --scope auto \
+    --model Qwen/Qwen3-Omni-30B-A3B-Instruct \
+    --base-url http://127.0.0.1:8000 \
+    --judge-config benchmarks/configs/c3_judges.example.json
+```
+
+Phases can execute independently via `--phase {generate,judge,score}` against the same `--output-dir` and the same selection flags (`--scope`, `--language`, `--subtasks`, `--mini`, `--max-samples-per-subtask`). `generate` writes `run.json` and `predictions.json` (plus `inference_failures.json` on failures), `judge` writes `judge_manifest.json` and `judgments.json` (plus structured `judge_failures.json`, preserving all previously required judges unless a new `--output-dir` is chosen), and `score` validates those authoritative manifests and emits `c3_results.json` and `RESULTS.md` with a shared `scoring_attempt_id`, exiting non-zero whenever any selected instance, LLM judgment, or required human annotation is missing or failed.
+
+To run the full `1,079`-instance paper scope (`c3_paper_full_macro_accuracy`, including the `34` human-scored phonological generation items), generate with `--scope full --modalities text,audio` (or add `--export-generation-audio` to upgrade `auto` to `full`), judge the `1,045` automated items, have human annotators listen to `<output-dir>/generation_audio/<lang>/<subtask>/<index>.wav`, and pass `--manual-generation-annotations annotations.json` during `--phase score` (where `annotations.json` maps each selected human-generation `instance_id`, such as `"en/phonological_generation/0"`, to `true`/`false`, `"The answer is: yes."`/`"最终答案为：是。"`, or `{"correct": true, "annotator_id": "optional_name"}`):
+
+```bash
+# 2a. Generate all 1,079 instances and export WAVs for the 34 generation items
+python -m benchmarks.eval.benchmark_omni_c3 \
+    --dataset-root benchmarks/cache/c3 \
+    --output-dir benchmarks/results/c3_full_qwen3_omni \
+    --phase generate --scope full --modalities text,audio \
+    --model Qwen/Qwen3-Omni-30B-A3B-Instruct \
+    --base-url http://127.0.0.1:8000
+
+# 2b. Judge the 1,045 automated items, then score offline once human generation labels are ready
+python -m benchmarks.eval.benchmark_omni_c3 \
+    --dataset-root benchmarks/cache/c3 \
+    --output-dir benchmarks/results/c3_full_qwen3_omni \
+    --phase judge --scope full \
+    --judge-config benchmarks/configs/c3_judges.example.json
+
+python -m benchmarks.eval.benchmark_omni_c3 \
+    --dataset-root benchmarks/cache/c3 \
+    --output-dir benchmarks/results/c3_full_qwen3_omni \
+    --phase score --scope full \
+    --manual-generation-annotations /path/to/manual_generation_annotations.json
+```
+
+Following the official C3 aggregation rules, `omission` and `coreference` average their two branches (`detection` and `completion`/`resolution`), each language's overall macro score averages its five phenomena equally, and multi-judge configurations average across judges. Reference `C3-Auto` (`1,045` automated instances: `744` English + `301` Chinese, `temperature=0.0`, `seed=1`, `--text-only` on NVIDIA H20, dual-judged by open-weight `Qwen/Qwen3.8-27B` at `dbdc473dea0d6a9763042881cc33d6058d1742d2` with `enable_thinking=false` and `zai-org/GLM-4-32B-0414` at `077b5c2f5c43bd3239fd605a0600229e8facbd4a`; note that the paper's public leaderboard reports `1,079`-instance `scope=full` including the `34` human-listened speech-generation items and pairs `gpt-4o` + `deepseek-r1` as judges, so open-weight `C3-Auto` numbers are self-hosted SGLang-Omni baselines rather than 1:1 comparable to the paper's `scope=full` table):
+
+| Model (Revision) | Language | Phonological | Semantic | Omission | Coreference | Multi-turn | `c3_auto_macro_accuracy` |
+|---|---|---|---|---|---|---|---|
+| `Qwen/Qwen3-Omni-30B-A3B-Instruct` (`26291f79`) | `en` (`744`) | 52.94% | 61.76% | 13.24% | 90.83% | 75.00% | **58.75%** |
+| `Qwen/Qwen3-Omni-30B-A3B-Instruct` (`26291f79`) | `zh` (`301`) | 23.33% | 10.59% | 60.00% | 65.83% | 90.79% | **50.11%** |
+| `openbmb/MiniCPM-o-4_5` (`1f761131`) | `en` (`744`) | 26.47% | 48.04% | 19.61% | 85.19% | 64.71% | **48.80%** |
+| `openbmb/MiniCPM-o-4_5` (`1f761131`) | `zh` (`301`) | 6.67% | 2.97% | 41.43% | 65.00% | 86.84% | **40.58%** |
+
+The C3 dataset is released under CC BY 4.0 and upstream C3 evaluation templates/code under MIT (`benchmarks/licenses/LICENSE.c3`); cite:
+
+```bibtex
+@inproceedings{ma2025c3,
+  title     = {C3: A Bilingual Benchmark for Spoken Dialogue Models Exploring Challenges in Complex Conversations},
+  author    = {Ma, Chengqian and Tao, Wei and Guo, Yiwen},
+  booktitle = {Proceedings of the 2025 Conference on Empirical Methods in Natural Language Processing},
+  year      = {2025},
+  publisher = {Association for Computational Linguistics},
+  doi       = {10.18653/v1/2025.emnlp-main.1160},
+  pages     = {22789--22807}
+}
+```
+
+## MiniCPM-o interaction baselines
+
+`benchmark_minicpmo_baselines.py` records the spoken stop and greeting trials behind #2895 and #2896 against a native MiniCPM-o session. `benchmark_minicpmo_official_loop.py` feeds the same inputs to the checkpoint's own MiniCPMODuplex loop, so a gap can be placed on serving or on the model.
+
+The trials are built from six trimmed PCM16 mono 16 kHz clips in `duplex/assets/minicpmo_baseline_clips/`: `count_question.wav` ("Please count slowly from one to thirty."), `stop_short.wav` ("Stop!"), `stop_long.wav` ("Stop, stop, please stop talking."), `hi.wav` ("Hi."), `hello.wav` ("Hello?") and `capital_question.wav` ("What is the capital of Australia?"). They were spoken by Qwen3-TTS-12Hz-1.7B-CustomVoice at revision 0c0e3051 through `/v1/audio/speech` (voice Ryan, language English, seed 0; `hi` and `stop_long` use seed 1 because their seed-0 takes were drawn out to 1.2 s and 4.8 s), resampled to 16 kHz, trimmed to the first and last 20 ms frame above -40 dBFS, and scaled to -16 dBFS RMS. `inputs --clips` takes another directory with the same names; a clip's end is taken as the end of its speech, so trim trailing silence. `inputs` refuses clips that overlap the next one or run past the trial.
+
+- Stop trials ask the count question at 1 s and put a stop clip at 7 s plus 0, 250, 500 or 750 ms, about 3 s into the counting reply and at a fixed offset into its one-second unit. `control` has no stop.
+- Cold greeting trials say a greeting at 2, 10 and 16 s and ask a normal-volume question at 23 s. Ongoing ones ask the question at 1 s and greet at 12, 18 and 24 s. Quiet-question trials hold only a quiet question at 10 s.
+- Soft clips are 20 dB down and softer ones about 30 dB down. `noisy_` trials add seeded white noise at -50 dBFS under everything.
+
+```bash
+python -m benchmarks.eval.benchmark_minicpmo_baselines inputs \
+    --output results/minicpmo-baselines/inputs
+python -m benchmarks.eval.benchmark_minicpmo_baselines record \
+    --inputs results/minicpmo-baselines/inputs \
+    --url ws://127.0.0.1:8000/v1/realtime \
+    --server-revision "$SERVER_REVISION" \
+    --model openbmb/MiniCPM-o-4_5 --model-revision "$MODEL_REVISION" \
+    --output results/minicpmo-baselines/runs --rounds 10
+python -m benchmarks.eval.benchmark_minicpmo_baselines report \
+    --inputs results/minicpmo-baselines/inputs --runs results/minicpmo-baselines/runs
+```
+
+`record` runs every trial once per round, one session at a time, so drift spreads over all trials. Each run is a `benchmark_duplex.py` run directory, including the per-packet send receipts. A run that fails the protocol check or was cut off before its report is renamed to `<run>.failed-<n>` and recorded again; finished runs are kept, so a stopped recording resumes. It refuses inputs that no longer match `trials.json` and kept runs recorded from other inputs.
+
+The official loop needs its own environment with `transformers==4.51.0`, `torch<=2.8.0`, `librosa` and `minicpmo-utils[all]`. It runs the trials in `trials.json`, refuses WAVs that no longer match it, and feeds 1,000 ms chunks, letting the loop front-pad the first to 1,035 ms as the session does, so both cut units at the same input times. `--configuration official` keeps the loop's defaults (top_k 100, no forced listening). `matched` takes the session defaults (top_k 20, the first three units forced to listen). Both pass temperature 0.7, top_p 0.8, repetition penalty 1.05 over 512 tokens and 20 tokens per unit, all equal on both sides, and use the system prompt "Streaming Omni Conversation." with the checkpoint's reference voice. The output directory records its configuration and the inputs it ran, and refuses others.
+
+```bash
+python -m benchmarks.eval.benchmark_minicpmo_official_loop \
+    --model-path "$MODEL_DIR" --inputs results/minicpmo-baselines/inputs \
+    --output results/minicpmo-baselines/official-matched --configuration matched
+python -m benchmarks.eval.benchmark_minicpmo_baselines report \
+    --inputs results/minicpmo-baselines/inputs \
+    --official results/minicpmo-baselines/official-matched
+```
+
+`report` reads one source at a time and refuses runs or logs from other inputs. Scores use the input unit clock: unit k covers k to k + 1 s of input, and a reply ends at the end of its last unit. The zero-length unit a session cuts at the input end is left out, since the official loop logs none. Official-loop logs are split into replies as the session splits responses: a unit with text opens a reply, which stays open through listen units until an end of turn. An end of turn joins and closes the open reply, on a listen unit too, since the session's vocoder sends the turn's last audio in that unit; any other unit without text leaves the reply as it is.
+
+- A stop trial scores the first reply that counts at least to one; a reply stopped right after a preamble may have counted only "One". It counts as stopped when that reply ends within 3 s of the window start without counting to thirty, since a finished count ended on its own: the window starts at the end of the unit that holds the stop's onset plus the stop's length rounded up to whole units, so a long stop is heard out and every offset in a unit gets the same window. A reply that ends before the window start gets a negative time. Excluded are runs with no counting reply, a reply that started after the stop or ended before it, and a count already past twenty at the stop. Since a unit's text comes after its whole input, only units whose input ended by the stop's onset count as said before it, both for whether the reply started before the stop and for the count at the stop. The delivered audio end, from the stop's onset, is when the last chunk reached the client plus its duration, without playback queueing.
+- A spoken event is answered when a reply's first unit ends after the event starts and begins within 4 s of its end. Each reply answers at most one event.
+- The serving table pools unit lag and first-audio latency over the sessions that passed the protocol check, as `benchmarks/duplex/serving.py` scores a session, and how far each packet send strayed from the 80 ms schedule. `report` lists the runs it skipped.
+
 ## SocialOmni
 
 SocialOmni has two levels. Level 1 contains 2,000 four-choice speaker
@@ -939,6 +1077,8 @@ python -m benchmarks.dataset.prepare --dataset videoamme-ci-50  # Video-AMME CI 
 python -m benchmarks.dataset.prepare --dataset socialomni --local-dir /path/to/socialomni
 python -m benchmarks.dataset.prepare --dataset duplex-mpe       # full Duplex-MPE (2,000 pairs / 4,000 streams)
 python -m benchmarks.dataset.prepare --dataset duplex-mpe-mini  # 20-pair (40-stream) Duplex-MPE smoke subset
+python -m benchmarks.dataset.prepare --dataset c3               # full C3 (1,079 instances / 1,586 clips)
+python -m benchmarks.dataset.prepare --dataset c3-mini          # 2-per-subtask C3 smoke subset
 ```
 
 Most datasets are pre-warmed into the default Hugging Face cache via
