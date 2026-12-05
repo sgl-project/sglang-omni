@@ -36,6 +36,7 @@ import time
 from collections.abc import Awaitable, Callable, Generator
 from contextlib import contextmanager, suppress
 from dataclasses import replace
+from pathlib import Path
 from tempfile import NamedTemporaryFile
 from types import FrameType
 from typing import TypedDict
@@ -43,6 +44,7 @@ from typing import TypedDict
 import httpx
 import uvicorn
 from fastapi import APIRouter, Depends, FastAPI, HTTPException
+from prometheus_client import values as prometheus_values
 from pydantic import BaseModel, Field
 from sglang.srt.utils.common import (
     add_prometheus_middleware,
@@ -63,6 +65,7 @@ from sglang_omni.profiler.event_recorder import DEFAULT_FINALIZATION_TIMEOUT_SEC
 from sglang_omni.profiler.event_recorder import get_recorder as _get_event_recorder
 from sglang_omni.profiler.profiler_control import ProfilerControlClient
 from sglang_omni.proto.messages import StreamMessage
+from sglang_omni.serve.metrics import IMAGE_PATHS, ImageGenerationMetricsMiddleware
 from sglang_omni.serve.openai_api import ServerStatus, create_app
 from sglang_omni.serve.protocol import (
     DEFAULT_TTS_BATCH_MAX_ITEMS,
@@ -753,6 +756,17 @@ async def run_server(
                 raise ValueError(
                     f"Cannot write metrics to PROMETHEUS_MULTIPROC_DIR={metrics_directory!r}"
                 ) from exc
+            # note (Wes): A gauge is current state, so a stopped launch's workers must not report one.
+            for gauge_path in Path(metrics_directory).glob("gauge_*.db"):
+                if gauge_path.stem.rsplit("_", 1)[1] != str(os.getpid()):
+                    gauge_path.unlink(missing_ok=True)
+                else:
+                    pass
+        # note (Wes): prometheus_client picks its value storage on import, which can precede the directory.
+        if prometheus_values.ValueClass is prometheus_values.MutexValue:
+            prometheus_values.ValueClass = prometheus_values.get_value_class()
+        else:
+            pass
     else:
         pass
 
@@ -875,17 +889,13 @@ async def run_server(
             if enable_metrics and (
                 pipeline_config.supports_image_api
                 or any(
-                    covers(prefix, "/v1/images/generations")
+                    covers(prefix, image_path)
                     for _, prefixes, _ in stage_http_routes
                     for prefix in prefixes
+                    for image_path in IMAGE_PATHS
                 )
             ):
-                # note (Wes): Prometheus selects its storage backend when the module is first imported.
-                app.add_middleware(
-                    import_string(
-                        "sglang_omni.serve.metrics.ImageGenerationMetricsMiddleware"
-                    )
-                )
+                app.add_middleware(ImageGenerationMetricsMiddleware)
             else:
                 pass
             # Added last, and refused where a stage prefix reaches Omni's own routes.
@@ -1053,7 +1063,7 @@ def launch_server(
         log_level: Uvicorn log level.
         client_kwargs: Extra keyword arguments forwarded to
             :class:`~sglang_omni.client.Client`.
-        enable_metrics: Serve Prometheus metrics for public image generation requests.
+        enable_metrics: Serve Prometheus metrics, including public image generation and editing requests, at /metrics.
         enable_realtime: If True, mount the WebSocket ``/v1/realtime``
             endpoint (OpenAI Realtime API).
         realtime_session_update_timeout_s: Set the timeout for the first session.update, in seconds. To keep the pipeline configuration, use None.

@@ -198,14 +198,14 @@ overrode. Both run the same merge as `serve`.
 
 ## Metrics
 
-Add `--enable-metrics` to your `sgl-omni serve` command to expose Prometheus metrics at `GET /metrics` on the service port. On deployments that serve `POST /v1/images/generations`, the endpoint reports requests handled locally or forwarded to a native generation stage.
+Add `--enable-metrics` to your `sgl-omni serve` command to expose Prometheus metrics at `GET /metrics` on the service port. On deployments that serve the image API, the endpoint reports `POST /v1/images/generations` and `POST /v1/images/edits` requests handled locally or forwarded to a native generation stage.
 
-In Python, use `launch_server(config, enable_metrics=True)`. Successive launches in the same Python process reuse the metrics directory, so request counts and histograms accumulate across launches. If the host application imports `prometheus_client` itself, set `PROMETHEUS_MULTIPROC_DIR` to an empty, writable directory dedicated to this server before that import.
+In Python, use `launch_server(config, enable_metrics=True)`. Successive launches in the same Python process reuse the metrics directory, so request counts and histograms accumulate across launches, while gauges from a stopped launch's workers are dropped. To choose the directory, set `PROMETHEUS_MULTIPROC_DIR` to an empty, writable directory dedicated to this server.
 
 | Metric | What it measures |
 | --- | --- |
-| `sglang_omni:image_requests_total{outcome}` | One count per HTTP request, including requests that generate several images. Outcomes are `success`, `client_error` (4xx), `server_error` (including 503), and `cancelled` for an observed disconnect or cancellation. |
-| `sglang_omni:image_e2e_duration_seconds` | A histogram from HTTP request entry through the final successful response body send. It includes time spent in the stage, image encoding, and returning the response through the server. |
+| `sglang_omni:image_requests_total{path,outcome}` | One count per HTTP request, including requests that generate several images. Outcomes are `success`, `client_error` (4xx), `server_error` (including 503), and `cancelled` for an observed disconnect or cancellation. Every series starts at 0. |
+| `sglang_omni:image_e2e_duration_seconds{path}` | A histogram from HTTP request entry through the final successful response body send. It includes time spent in the stage, image encoding, and returning the response through the server. |
 
 For SenseNova, enable the native scheduler's metrics in the same deployment YAML to see where time is spent within the worker. With `--enable-metrics`, the same scrape also includes `sglang:diffusion_queue_time_seconds`, `sglang:diffusion_request_latency_seconds`, and `sglang:diffusion_stage_host_latency_seconds`. The last measures host wall time per stage invocation, which can serve a batch of requests.
 

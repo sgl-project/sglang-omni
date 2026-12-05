@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Public HTTP request metrics for image generation."""
+"""Public HTTP request metrics for image generation and editing."""
 
 import asyncio
 import time
-from typing import Literal
+from typing import Literal, get_args
 
 from prometheus_client import Counter, Histogram
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -25,6 +25,7 @@ IMAGE_DURATION_BUCKETS_SECONDS = (
     600,
     1200,
 )
+IMAGE_PATHS = ("/v1/images/generations", "/v1/images/edits")
 ImageRequestOutcome = Literal["success", "client_error", "server_error", "cancelled"]
 
 
@@ -33,28 +34,35 @@ class ImageGenerationMetricsMiddleware:
         self.app: ASGIApp = app
         self.requests: Counter = Counter(
             "sglang_omni:image_requests_total",
-            "Image generation HTTP requests by final outcome.",
-            ("outcome",),
+            "Image generation and editing HTTP requests by path and final outcome.",
+            ("path", "outcome"),
             registry=None,
         )
         self.duration: Histogram = Histogram(
             "sglang_omni:image_e2e_duration_seconds",
             "Seconds from HTTP request entry to the final successful image response body.",
+            ("path",),
             buckets=IMAGE_DURATION_BUCKETS_SECONDS,
             registry=None,
         )
+        # note (Wes): Rates and error ratios need every series at zero before its first request.
+        for path in IMAGE_PATHS:
+            self.duration.labels(path=path)
+            for outcome in get_args(ImageRequestOutcome):
+                self.requests.labels(path=path, outcome=outcome)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if (
             scope["type"] != "http"
             or scope["method"] != "POST"
-            or scope["path"] != "/v1/images/generations"
+            or scope["path"] not in IMAGE_PATHS
         ):
             await self.app(scope, receive, send)
             return
         else:
             pass
 
+        path: str = scope["path"]
         started_seconds = time.monotonic()
         status_code = 500
         is_finished = False
@@ -66,10 +74,12 @@ class ImageGenerationMetricsMiddleware:
             else:
                 is_finished = True
             if outcome == "success":
-                self.duration.observe(time.monotonic() - started_seconds)
+                self.duration.labels(path=path).observe(
+                    time.monotonic() - started_seconds
+                )
             else:
                 pass
-            self.requests.labels(outcome=outcome).inc()
+            self.requests.labels(path=path, outcome=outcome).inc()
 
         async def receive_request() -> Message:
             message = await receive()

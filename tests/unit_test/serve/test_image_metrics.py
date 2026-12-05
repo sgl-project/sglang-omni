@@ -19,8 +19,14 @@ from sglang_omni.serve.metrics import ImageGenerationMetricsMiddleware
 from sglang_omni.serve.stage_routes import StageHttpServer, StageRoutes
 
 IMAGE_PATH = "/v1/images/generations"
+EDIT_PATH = "/v1/images/edits"
 REQUESTS = "sglang_omni:image_requests_total"
 DURATION_COUNT = "sglang_omni:image_e2e_duration_seconds_count"
+ZERO_COUNTS = {
+    (path, outcome): 0.0
+    for path in (IMAGE_PATH, EDIT_PATH)
+    for outcome in ("success", "client_error", "server_error", "cancelled")
+}
 
 
 @pytest.fixture
@@ -37,12 +43,12 @@ def observe(app: ASGIApp, registry: CollectorRegistry) -> ASGIApp:
     return middleware
 
 
-def request_counts(registry: CollectorRegistry) -> dict[str, float]:
+def request_counts(registry: CollectorRegistry) -> dict[tuple[str, str], float]:
     return {
-        sample.labels["outcome"]: sample.value
+        (sample.labels["path"], sample.labels["outcome"]): sample.value
         for metric in registry.collect()
         for sample in metric.samples
-        if sample.name == REQUESTS and sample.value
+        if sample.name == REQUESTS
     }
 
 
@@ -63,6 +69,7 @@ async def test_image_requests_through_stage_routes(registry: CollectorRegistry) 
             routes=[StageRoutes("generation", ["/v1/images"], socket_path)]
         )
         transport = httpx.ASGITransport(app=observe(front, registry))
+        assert request_counts(registry) == ZERO_COUNTS
         async with httpx.AsyncClient(
             transport=transport, base_url="http://omni"
         ) as client:
@@ -72,17 +79,20 @@ async def test_image_requests_through_stage_routes(registry: CollectorRegistry) 
                 assert response.json()["data"] == [{"url": "/0"}, {"url": "/1"}]
                 assert (await client.post(IMAGE_PATH, json={"n": 0})).status_code == 422
                 assert (await client.get(IMAGE_PATH)).status_code == 405
-                assert (await client.post("/v1/images/edits")).status_code == 404
+                assert (await client.post(EDIT_PATH)).status_code == 404
+                assert (await client.post("/v1/images/variations")).status_code == 404
             finally:
                 server.stop(timeout=10)
             assert (await client.post(IMAGE_PATH, json={"n": 1})).status_code == 503
 
-    assert request_counts(registry) == {
-        "success": 1,
-        "client_error": 1,
-        "server_error": 1,
+    assert request_counts(registry) == ZERO_COUNTS | {
+        (IMAGE_PATH, "success"): 1,
+        (IMAGE_PATH, "client_error"): 1,
+        (IMAGE_PATH, "server_error"): 1,
+        (EDIT_PATH, "client_error"): 1,
     }
-    assert registry.get_sample_value(DURATION_COUNT) == 1
+    assert registry.get_sample_value(DURATION_COUNT, {"path": IMAGE_PATH}) == 1
+    assert registry.get_sample_value(DURATION_COUNT, {"path": EDIT_PATH}) == 0
 
 
 @pytest.mark.parametrize(
@@ -118,8 +128,8 @@ async def test_incomplete_image_response_preserves_failure(
     with pytest.raises(failure):
         await app({"type": "http", "method": "POST", "path": IMAGE_PATH}, receive, send)
 
-    assert request_counts(registry) == {outcome: 1}
-    assert registry.get_sample_value(DURATION_COUNT) == 0
+    assert request_counts(registry) == ZERO_COUNTS | {(IMAGE_PATH, outcome): 1}
+    assert registry.get_sample_value(DURATION_COUNT, {"path": IMAGE_PATH}) == 0
 
 
 @pytest.mark.parametrize("delivered", [False, True])
@@ -140,7 +150,7 @@ async def test_disconnect_only_cancels_an_undelivered_image(
         return {"type": "http.disconnect"}
 
     async def send(message: Message) -> None:
-        assert registry.get_sample_value(DURATION_COUNT) == 0
+        assert registry.get_sample_value(DURATION_COUNT, {"path": IMAGE_PATH}) == 0
         if message["type"] == "http.response.body":
             clock.monotonic.return_value = 15.5
         else:
@@ -152,8 +162,12 @@ async def test_disconnect_only_cancels_an_undelivered_image(
         await app(
             {"type": "http", "method": "POST", "path": IMAGE_PATH}, disconnected, send
         )
-    assert registry.get_sample_value("sglang_omni:image_e2e_duration_seconds_sum") == (
-        5.5 if delivered else 0.0
+    assert registry.get_sample_value(
+        "sglang_omni:image_e2e_duration_seconds_sum", {"path": IMAGE_PATH}
+    ) == (5.5 if delivered else 0.0)
+    assert request_counts(registry) == ZERO_COUNTS | {
+        (IMAGE_PATH, "success" if delivered else "cancelled"): 1
+    }
+    assert registry.get_sample_value(DURATION_COUNT, {"path": IMAGE_PATH}) == int(
+        delivered
     )
-    assert request_counts(registry) == {"success" if delivered else "cancelled": 1}
-    assert registry.get_sample_value(DURATION_COUNT) == int(delivered)

@@ -562,7 +562,7 @@ def serve(
         typer.Option(
             "--enable-metrics",
             "--enable_metrics",
-            help="Serve Prometheus metrics, including image generation requests, at /metrics.",
+            help="Serve Prometheus metrics, including image generation and editing requests, at /metrics.",
         ),
     ] = False,
     enable_realtime: Annotated[

@@ -13,6 +13,7 @@ from unittest.mock import Mock, patch
 import pytest
 import yaml
 from fastapi.testclient import TestClient
+from prometheus_client import values
 from typer.testing import CliRunner
 
 from sglang_omni.cli import app
@@ -21,6 +22,7 @@ from sglang_omni.config import PipelineConfig
 from sglang_omni.config.runtime import apply_engine_writes
 from sglang_omni.models.minicpm_o.config import MiniCPMOSpeechPipelineConfig
 from sglang_omni.serve import launcher
+from sglang_omni.serve.metrics import ImageGenerationMetricsMiddleware
 
 
 class RunnerStarted(Exception):
@@ -121,6 +123,43 @@ async def test_unwritable_metrics_directory_fails_before_startup(
     assert str(tmp_path) in str(error.value)
 
 
+@pytest.mark.asyncio
+async def test_relaunch_reuses_metrics_directory_without_stopped_gauges(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A relaunch kept the stopped workers' gauges, and lost its own series when prometheus_client was imported first."""
+    stopped_pid = os.getpid() + 1
+    for name in (
+        f"gauge_mostrecent_{stopped_pid}.db",
+        f"gauge_livesum_{stopped_pid}.db",
+        f"gauge_mostrecent_{os.getpid()}.db",
+        f"counter_{stopped_pid}.db",
+        f"histogram_{stopped_pid}.db",
+    ):
+        (tmp_path / name).touch()
+    monkeypatch.setenv("PROMETHEUS_MULTIPROC_DIR", str(tmp_path))
+    monkeypatch.setattr(values, "ValueClass", values.MutexValue)
+    monkeypatch.setattr(launcher, "find_available_port", lambda host, port: port)
+    monkeypatch.setattr(launcher, "export_server_port", lambda port: None)
+    monkeypatch.setattr(
+        launcher, "MultiProcessPipelineRunner", Mock(side_effect=RunnerStarted)
+    )
+    config = MiniCPMOSpeechPipelineConfig(model_path="openbmb/MiniCPM-o-4_5")
+    with pytest.raises(RunnerStarted):
+        await launcher.run_server(config, enable_metrics=True)
+
+    ImageGenerationMetricsMiddleware(Mock())
+    assert sorted(path.name for path in tmp_path.iterdir()) == sorted(
+        [
+            f"counter_{os.getpid()}.db",
+            f"counter_{stopped_pid}.db",
+            f"gauge_mostrecent_{os.getpid()}.db",
+            f"histogram_{os.getpid()}.db",
+            f"histogram_{stopped_pid}.db",
+        ]
+    )
+
+
 def scrape_image_service(config_path: str, expected_status: int) -> None:
     arguments = ["serve", "--config", config_path, "--enable-metrics", "--port", "0"]
     outcome = {400: "client_error", 503: "server_error"}[expected_status]
@@ -161,7 +200,8 @@ def scrape_image_service(config_path: str, expected_status: int) -> None:
                     response = client.get("/metrics", follow_redirects=False)
                     assert response.status_code == 200
                     assert (
-                        f'sglang_omni:image_requests_total{{outcome="{outcome}"}} {expected_count}.0'
+                        "sglang_omni:image_requests_total"
+                        f'{{outcome="{outcome}",path="/v1/images/generations"}} {expected_count}.0'
                         in response.text
                     )
                     assert f"test_worker_total {expected_count}.0" in response.text
