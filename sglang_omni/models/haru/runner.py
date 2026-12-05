@@ -42,11 +42,14 @@ PCM16_SCALE = 32768.0
 
 
 class CodecStream(Protocol):
-    def encode(self, waveform: torch.Tensor) -> torch.Tensor: ...
+    def encode(self, waveform: torch.Tensor) -> torch.Tensor:
+        pass
 
-    def decode(self, latents: torch.Tensor) -> torch.Tensor: ...
+    def decode(self, latents: torch.Tensor) -> torch.Tensor:
+        pass
 
-    def reset(self) -> None: ...
+    def reset(self) -> None:
+        pass
 
 
 @dataclass(kw_only=True)
@@ -287,7 +290,8 @@ class HaruSessionAdapter(ARSessionAdapter):
             for _ in range(max_sessions)
         ]
         silence = torch.zeros((1, self.model.config.frame_samples))
-        with torch.inference_mode():
+        # Note (Dayuxiaoshui): The scheduler event loop steps and resets codec streams under DynamicGradMode (torch.no_grad), so codec state tensors must not be allocated as inference tensors under torch.inference_mode.
+        with torch.no_grad():
             for codec_stream in self.codec_streams:
                 codec_stream.decode(codec_stream.encode(silence))
                 codec_stream.reset()
@@ -322,7 +326,7 @@ class HaruSessionAdapter(ARSessionAdapter):
         banned_token_ids = silent_ids | ({config.eos_token_id} - {None})
         device_module = torch.get_device_module(self.model.device)
 
-        @torch.inference_mode()
+        @torch.no_grad()
         def prepare_prompt() -> tuple[Prompt, torch.cuda.Event | None]:
             reference = (
                 torch.from_numpy(
@@ -372,7 +376,7 @@ class HaruSessionAdapter(ARSessionAdapter):
     ) -> StagePayload:
         return payload
 
-    @torch.inference_mode()
+    @torch.no_grad()
     def build(
         self,
         session_identity: SessionIdentity,

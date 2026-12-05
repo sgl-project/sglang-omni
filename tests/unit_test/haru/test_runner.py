@@ -7,6 +7,8 @@ from unittest.mock import Mock
 
 import pytest
 import torch
+from haru.config import CodecConfig
+from haru.models.vibevoice_codec import VibeVoiceCodec
 from sglang.srt.model_executor.forward_batch_info import ForwardMode
 
 from sglang_omni.model_runner.base import ModelRunner
@@ -167,3 +169,55 @@ def test_a_prompt_that_fails_to_build_fails_the_first_step_of_its_conversation(
         )
     adapter.close(session)
     assert len(adapter.codec_streams) == MAX_SESSIONS
+
+
+def test_a_torch_codec_stream_resets_outside_inference_mode_after_stepping(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(haru_runner, "load_tokenizer", lambda model_path: Mock())
+    codec = VibeVoiceCodec(
+        CodecConfig(
+            base_channels=2,
+            encoder_depths=[1, 1, 1, 1, 1, 1, 1],
+            decoder_depths=[1, 1, 1, 1, 1, 1, 1],
+        )
+    )
+    model = SimpleNamespace(
+        config=SimpleNamespace(
+            frame_samples=codec.config.frame_samples,
+            pad_token_id=100,
+            eop_token_id=101,
+            eos_token_id=None,
+            latent_dim=64,
+            lm={"vocab_size": 128},
+        ),
+        codec=codec,
+        device=torch.device("cpu"),
+        user_audio_proj=lambda latents: latents,
+    )
+    session_adapter = HaruSessionAdapter(
+        Mock(model=model),
+        model_path="Haru-4B",
+        context_length=64,
+        codec_backend="torch",
+        max_sessions=1,
+    )
+    try:
+        session = SessionIdentity("torch-codec-session")
+        request = OmniRequest(inputs=None, params={})
+        session_adapter.open(session, request)
+        state = session_adapter.states[session]
+        state.positions = 1
+        state.previous_token = 100
+        state.previous_latent = torch.zeros((1, 1, 64))
+        frame = bytes(2 * codec.config.frame_samples)
+        with torch.no_grad():
+            session_adapter.build(
+                session,
+                TimedChunk("audio", 1, 0, 0, frame, format="pcm16"),
+                StagePayload(request_id="frame-1", request=request, data=None),
+            )
+            session_adapter.close(session)
+        assert len(session_adapter.codec_streams) == 1
+    finally:
+        session_adapter.prompt_builder.shutdown()
