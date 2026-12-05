@@ -5292,6 +5292,11 @@ class OmniScheduler(Generic[RequestDataT]):
         drop = [r.finished() or r.is_retracted for r in batch.reqs]
         if not any(drop):
             return batch
+        elif batch.beam_tail is not None:
+            # note (zhumengzhiren): only a prefill makes a decode batch stale, and it drains the lookahead first; filtering would strip the member rows this step was prepared with.
+            raise RuntimeError(
+                "a stale decode batch with beam member rows cannot drop finished requests"
+            )
         else:
             pass
         keep = [i for i, d in enumerate(drop) if not d]
