@@ -50,6 +50,11 @@ from sglang_omni.utils.gpu_memory import (
     get_process_gpu_memory_bytes,
 )
 
+if current_platform.is_cuda():
+    from sglang_omni.vendor.flashinfer.norm import keep_norm_kernel_choice
+else:
+    pass
+
 logger = logging.getLogger(__name__)
 _PREFILL_RUNNER_DISPATCH_LOCK = Lock()
 _PREFILL_RUNNER_DISPATCH_DEFAULT: type | None = None
@@ -427,6 +432,10 @@ class SGLModelRunner(ModelRunner):
         # note (ratish): engine builders turn enable_torch_compile off after the capture flags
         # were seeded; seed them again.
         get_flags().capture.enable_torch_compile = get_exec().graph.enable_torch_compile
+        if current_platform.is_cuda():
+            keep_norm_kernel_choice()
+        else:
+            pass
 
         super().__init__(
             model_config=model_config,
