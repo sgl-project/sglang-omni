@@ -37,6 +37,8 @@ from sglang_omni.proto.streams import (
     SESSION_CONTROL,
     SESSION_CONTROL_INTERNAL,
     SESSION_INPUT_SAMPLE_RATE_HZ,
+    SPEECH_STARTED,
+    SPEECH_STOPPED,
     control_type,
 )
 from sglang_omni.scheduling.session import (
@@ -269,9 +271,11 @@ class TurnDetectionHooks(SessionHooks):
                 pending_audio.append(audio_slice)
                 byte_offset = end_byte
                 if session.detector_session.detector.samples_consumed > consumed_before:
-                    for started, boundary_time_ms in boundaries:
+                    for event, boundary_time_ms in boundaries:
+                        # Note (wenyao): The detector of this stage has no pause_duration_ms, so it reports no speech.paused for a stop to be mistaken for.
+                        assert event in (SPEECH_STARTED, SPEECH_STOPPED)
                         boundary = self.append_boundary(
-                            session, started, boundary_time_ms
+                            session, event == SPEECH_STARTED, boundary_time_ms
                         )
                         if boundary is not None:
                             self.emit_audio_span(pending_audio, context)
@@ -425,14 +429,14 @@ class TurnDetectionHooks(SessionHooks):
                 session.is_open = True
                 session.turn_start_ms = t_ms
                 session.clear_pause()
-                return boundary_chunk(True, t_ms)
+                return boundary_chunk(SPEECH_STARTED, t_ms)
             else:
                 session.clear_pause()
                 return None
         elif session.mode == SERVER_VAD:
             session.is_open = False
             session.clear_pause()
-            return boundary_chunk(False, t_ms)
+            return boundary_chunk(SPEECH_STOPPED, t_ms)
         elif session.mode == SEMANTIC_VAD and session.is_open:
             session.pause_start_ms = t_ms
             assert session.policy is not None
@@ -505,7 +509,7 @@ class TurnDetectionHooks(SessionHooks):
         )
         session.is_open = False
         session.clear_pause()
-        return boundary_chunk(False, boundary_time_ms)
+        return boundary_chunk(SPEECH_STOPPED, boundary_time_ms)
 
 
 def create_scheduler(

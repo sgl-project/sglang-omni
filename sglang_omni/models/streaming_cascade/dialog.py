@@ -20,10 +20,12 @@ from sglang_omni.models.streaming_cascade.base import (
     StreamComponent,
     control_chunk,
     messages_chunk,
+    prefetch_chunk,
 )
 from sglang_omni.proto.session import TimedChunk
 from sglang_omni.proto.streams import (
     COMMIT,
+    EARLY_TRANSCRIPT,
     INTERRUPT,
     MAX_HISTORY_CHARS,
     REPLY_DELIVERED,
@@ -150,6 +152,15 @@ def prompt_messages(messages: list[ChatMessage]) -> list[ChatMessage]:
     return prompt
 
 
+def joined_around(messages: list[ChatMessage], index: int) -> list[ChatMessage]:
+    """The history without the reply at index, with the user messages around it joined into one."""
+    joined = ChatMessage(
+        role="user",
+        content=f"{messages[index - 1].content} {messages[index + 1].content}",
+    )
+    return [*messages[: index - 1], joined, *messages[index + 2 :]]
+
+
 def message_chars(message: ChatMessage) -> int:
     """The characters an entry adds to the prompt: its text and the arguments of its calls, which hold the text of a speech."""
     return len(message.content) + sum(
@@ -177,6 +188,15 @@ def tool_message(
         tool_call_id=tool_call_id,
         is_cut=is_cut,
     )
+
+
+@dataclass(frozen=True, kw_only=True)
+class UtterancePrompt:
+    """The messages chunk an utterance gets, the index of the empty reply its user message joins across (None when it joins none), and the language the dialog remembers after it."""
+
+    messages: TimedChunk
+    joined_index: int | None
+    language: str | None
 
 
 @dataclass(kw_only=True)
@@ -448,6 +468,16 @@ class Dialog(StreamComponent):
                 )
             )
             self.emit(control_chunk(TURN_QUEUED, turn=self.turns))
+        elif control_type(chunk) == EARLY_TRANSCRIPT:
+            text = str(chunk.payload["text"]).strip()
+            # Note (wenyao): The generator may start the prompt a final transcript of this text would get now; none goes while a reply runs or an utterance waits, since a final transcript then waits too.
+            if self.reply is None and not self.waiting and self.is_cut_bounded and text:
+                utterance = self.utterance_prompt(
+                    self.turns + 1, text, chunk_language(chunk)
+                )
+                self.emit(prefetch_chunk(utterance.messages))
+            else:
+                pass
         elif chunk.format == TEXT_DELTA and self.is_reply(chunk):
             style = chunk_style(chunk)
             if style is not None and (
@@ -827,18 +857,18 @@ class Dialog(StreamComponent):
         else:
             pass
 
+    @property
+    def is_cut_bounded(self) -> bool:
+        # note (luojiaxuan): The next prompt shows the interrupted reply's cut, which has no bound until the graph reports the audio it delivered or a truncate arrives.
+        return (
+            not self.awaits_delivery
+            or self.delivered_ms is not None
+            or self.heard_ms is not None
+        )
+
     def respond_to_waiting(self) -> None:
         assert self.emit is not None
-        # note (luojiaxuan): The next prompt shows the interrupted reply's cut, which has no bound until the graph reports the audio it delivered or a truncate arrives.
-        while (
-            self.reply is None
-            and self.waiting
-            and (
-                not self.awaits_delivery
-                or self.delivered_ms is not None
-                or self.heard_ms is not None
-            )
-        ):
+        while self.reply is None and self.waiting and self.is_cut_bounded:
             for output in self.respond(*self.waiting.popleft()):
                 self.emit(output)
             if self.reply is not None and self.is_user_speaking:
@@ -911,15 +941,65 @@ class Dialog(StreamComponent):
 
     def join_around(self, index: int) -> None:
         """Drop the reply at index, which the history keeps nothing of, and join the user messages around it: nothing of the reply was heard, so the user kept talking, and an empty assistant entry would only show the model an empty answer to copy."""
-        self.messages[index - 1] = ChatMessage(
-            role="user",
-            content=f"{self.messages[index - 1].content} {self.messages[index + 1].content}",
-        )
-        del self.messages[index : index + 2]
+        self.messages = joined_around(self.messages, index)
         if self.truncatable is not None and self.truncatable[1] == index:
             self.truncatable = None
         else:
             pass
+
+    def utterance_prompt(
+        self, turn: int, text: str, language: str | None
+    ) -> UtterancePrompt:
+        """The messages chunk a final transcript of this text gets as the next turn, leaving the dialog unchanged."""
+        history = [*self.messages, ChatMessage(role="user", content=text)]
+        joined_index = (
+            len(history) - 2
+            if history[-2].role == "assistant" and not history[-2].content
+            else None
+        )
+        if joined_index is not None:
+            history = joined_around(history, joined_index)
+        else:
+            pass
+        is_clear = (
+            len(CJK_CHAR.findall(text)) >= MIN_LANGUAGE_CJK_CHARS
+            or len(text.split()) >= MIN_LANGUAGE_WORDS
+        )
+        remembered_language = (
+            language if language is not None and is_clear else self.language
+        )
+        short_utterance_language = self.config.language or remembered_language
+        is_short_switch = (
+            not is_clear
+            and short_utterance_language is not None
+            and language != short_utterance_language
+            and (language is not None or bool(self.config.language))
+        )
+        prompt = prompt_messages(history)
+        if is_short_switch:
+            note = SHORT_UTTERANCE_NOTE.format(language=short_utterance_language)
+            prompt[-1] = ChatMessage(
+                role="user", content=f"{prompt[-1].content}\n\n[{note}]"
+            )
+        else:
+            pass
+        if self.has_new_instructions and self.config.speech_tool is not None:
+            prompt[-1] = ChatMessage(
+                role="user",
+                content=f"{prompt[-1].content}\n\n[{self.config.system_prompt}]",
+            )
+        else:
+            pass
+        return UtterancePrompt(
+            messages=messages_chunk(
+                prompt,
+                turn,
+                remembered_language if is_clear else short_utterance_language,
+                (None if self.config.speech_tool is None else SPEECH_TOOL_CHOICE),
+            ),
+            joined_index=joined_index,
+            language=remembered_language,
+        )
 
     def respond(self, turn: int, text: str, language: str | None) -> list[TimedChunk]:
         history_chars = sum(message_chars(message) for message in self.messages)
@@ -935,42 +1015,13 @@ class Dialog(StreamComponent):
                 "conversation exceeds max_history_chars; open a new session"
             )
         else:
+            utterance = self.utterance_prompt(turn, text, language)
             self.messages.append(ChatMessage(role="user", content=text))
-            if self.messages[-2].role == "assistant" and not self.messages[-2].content:
-                self.join_around(len(self.messages) - 2)
+            if utterance.joined_index is not None:
+                self.join_around(utterance.joined_index)
             else:
                 pass
-            is_clear = (
-                len(CJK_CHAR.findall(text)) >= MIN_LANGUAGE_CJK_CHARS
-                or len(text.split()) >= MIN_LANGUAGE_WORDS
-            )
-            if language is not None and is_clear:
-                self.language = language
-            else:
-                pass
-            short_utterance_language = self.config.language or self.language
-            is_short_switch = (
-                not is_clear
-                and short_utterance_language is not None
-                and language != short_utterance_language
-                and (language is not None or bool(self.config.language))
-            )
-            prompt = prompt_messages(self.messages)
-            if is_short_switch:
-                note = SHORT_UTTERANCE_NOTE.format(language=short_utterance_language)
-                prompt[-1] = ChatMessage(
-                    role="user", content=f"{prompt[-1].content}\n\n[{note}]"
-                )
-            else:
-                pass
-            reply_language = self.language if is_clear else short_utterance_language
-            if self.has_new_instructions and self.config.speech_tool is not None:
-                prompt[-1] = ChatMessage(
-                    role="user",
-                    content=f"{prompt[-1].content}\n\n[{self.config.system_prompt}]",
-                )
-            else:
-                pass
+            self.language = utterance.language
             self.has_new_instructions = False
             self.reply = []
             self.reply_style_starts = []
@@ -980,12 +1031,4 @@ class Dialog(StreamComponent):
             self.should_follow_up = False
             self.inference_count = 1
             self.text_reader = None
-            return [
-                control_chunk(TURN_STARTED, turn=turn),
-                messages_chunk(
-                    prompt,
-                    turn,
-                    reply_language,
-                    (None if self.config.speech_tool is None else SPEECH_TOOL_CHOICE),
-                ),
-            ]
+            return [control_chunk(TURN_STARTED, turn=turn), utterance.messages]

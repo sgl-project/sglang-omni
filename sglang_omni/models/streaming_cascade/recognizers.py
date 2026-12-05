@@ -4,6 +4,7 @@
 import asyncio
 import base64
 import json
+import logging
 import re
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
@@ -27,6 +28,7 @@ from sglang_omni.models.streaming_cascade.base import (
     StreamComponent,
     audio_bytes,
     bearer_headers,
+    early_transcript_chunk,
     iterate,
     probe_models,
     stop_running,
@@ -34,8 +36,15 @@ from sglang_omni.models.streaming_cascade.base import (
     with_language,
 )
 from sglang_omni.proto.session import TimedChunk
-from sglang_omni.proto.streams import SESSION_INPUT_SAMPLE_RATE_HZ
+from sglang_omni.proto.streams import (
+    SESSION_INPUT_SAMPLE_RATE_HZ,
+    SPEECH_PAUSED,
+    SPEECH_RESUMED,
+    control_type,
+)
 from sglang_omni.scheduling.session import ChunkEmitter
+
+logger = logging.getLogger(__name__)
 
 
 class OpenUtterance:
@@ -76,10 +85,10 @@ class OpenUtterance:
 class UtteranceRecognizer(StreamComponent):
     """Runs `utterance()` once per utterance of the session's audio.
 
-    `utterance()` receives the audio of one utterance and yields transcripts,
-    the last one final. A commit with no audio yields an empty final
-    transcript, so the dialog answers it with turn.empty.
+    `utterance()` receives the audio of one utterance and yields transcripts, the last one final. A commit with no audio yields an empty final transcript, so the dialog answers it with turn.empty. The speech.paused and speech.resumed controls inside an utterance reach `utterance()` only in a recognizer that hears pauses.
     """
+
+    hears_pauses: ClassVar[bool] = False
 
     def __init__(self) -> None:
         self.segmenter = UtteranceSegmenter()
@@ -119,6 +128,11 @@ class UtteranceRecognizer(StreamComponent):
         elif action == FINISH_UTTERANCE:
             await current.finish()
             return None
+        elif (
+            control_type(action) in (SPEECH_PAUSED, SPEECH_RESUMED)
+            and not self.hears_pauses
+        ):
+            return current
         else:
             current.feed(action)
             return current
@@ -148,6 +162,15 @@ class OpenAITranscriptionRecognizerConfig(ComponentConfig):
 class TranscriptionResult(BaseModel):
     text: str
     language: str | None = None
+
+
+async def discard(task: asyncio.Task[TranscriptionResult | None] | None) -> None:
+    """Stop an early transcription the utterance no longer takes."""
+    if task is not None:
+        task.cancel()
+        await asyncio.wait({task})
+    else:
+        pass
 
 
 async def request_transcription(
@@ -203,7 +226,12 @@ async def probe_realtime_service(
 
 
 class OpenAITranscriptionRecognizer(UtteranceRecognizer):
-    """Buffers each utterance and transcribes it once the utterance ends."""
+    """Buffers each utterance and transcribes it once the utterance ends.
+
+    At a speech.paused it transcribes the audio so far and sends the dialog that text as an early transcript; an utterance that ends with no speech after its last pause takes that text as its final transcript, with no second request.
+    """
+
+    hears_pauses: ClassVar[bool] = True
 
     def __init__(self, config: OpenAITranscriptionRecognizerConfig) -> None:
         super().__init__()
@@ -211,30 +239,69 @@ class OpenAITranscriptionRecognizer(UtteranceRecognizer):
         self.client = httpx.AsyncClient(
             timeout=config.timeout_s, headers=bearer_headers(config.api_key_env)
         )
+        self.emit: ChunkEmitter | None = None
+
+    async def process(
+        self, inputs: AsyncIterator[TimedChunk], emit: ChunkEmitter
+    ) -> None:
+        self.emit = emit
+        await super().process(inputs, emit)
 
     async def utterance(
         self, audio: AsyncIterator[TimedChunk]
     ) -> AsyncIterator[TimedChunk]:
         pcm = bytearray()
-        async for chunk in audio:
-            pcm.extend(audio_bytes(chunk))
-        if not pcm:
-            yield transcript_chunk("", True)
-            return
-        else:
-            pass
+        early: asyncio.Task[TranscriptionResult | None] | None = None
+        try:
+            async for chunk in audio:
+                if control_type(chunk) == SPEECH_PAUSED and pcm:
+                    await discard(early)
+                    early = asyncio.ensure_future(self.transcribe_early(bytes(pcm)))
+                elif control_type(chunk) in (SPEECH_PAUSED, SPEECH_RESUMED):
+                    await discard(early)
+                    early = None
+                else:
+                    pcm.extend(audio_bytes(chunk))
+            if not pcm:
+                yield transcript_chunk("", True)
+                return
+            else:
+                pass
+            result = await early if early is not None else None
+            if result is None:
+                result = await self.transcribe(bytes(pcm))
+            else:
+                pass
+        finally:
+            await discard(early)
+        yield transcript_chunk(result.text.strip(), True, result.language or None)
+
+    async def transcribe(self, pcm: bytes) -> TranscriptionResult:
         response = await request_transcription(
             self.client,
             self.config.base_url,
             self.config.model,
-            bytes(pcm),
+            pcm,
             SESSION_INPUT_SAMPLE_RATE_HZ,
             language=self.config.language or None,
             response_format=self.config.response_format,
         )
         response.raise_for_status()
-        result = TranscriptionResult.model_validate(response.json())
-        yield transcript_chunk(result.text.strip(), True, result.language or None)
+        return TranscriptionResult.model_validate(response.json())
+
+    async def transcribe_early(self, pcm: bytes) -> TranscriptionResult | None:
+        """The transcript of the utterance up to its pause, sent to the dialog, or None when the request failed, since the utterance is then transcribed again at its end."""
+        assert self.emit is not None
+        try:
+            result = await self.transcribe(pcm)
+        except (httpx.HTTPError, ValueError) as error:
+            logger.warning(f"early transcription failed: {error!r}")
+            return None
+        else:
+            self.emit(
+                early_transcript_chunk(result.text.strip(), result.language or None)
+            )
+            return result
 
     async def close(self) -> None:
         await self.client.aclose()

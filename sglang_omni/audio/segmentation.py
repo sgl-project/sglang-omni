@@ -13,6 +13,8 @@ from sglang_omni.proto.streams import (
     PCM16,
     SEGMENTATION_MODE,
     SESSION_INPUT_SAMPLE_RATE_HZ,
+    SPEECH_PAUSED,
+    SPEECH_RESUMED,
     SPEECH_STARTED,
     SPEECH_STOPPED,
     control_type,
@@ -28,10 +30,7 @@ EMPTY_UTTERANCE = "empty"
 class UtteranceSegmenter:
     """Places utterance boundaries in a recognizer's mixed input stream.
 
-    Until a speech.started arrives, audio opens an utterance and only commit
-    or the end of input closes it. After one, the recognizer is gated:
-    speech.started opens an utterance with the held audio from its t_ms on,
-    speech.stopped closes it, and audio between utterances is only held.
+    Until a speech.started arrives, audio opens an utterance and only commit or the end of input closes it. After one, the recognizer is gated: speech.started opens an utterance with the held audio from its t_ms on, speech.stopped closes it, and audio between utterances is only held. A speech.paused or speech.resumed inside an utterance goes to its recognizer with the audio.
     """
 
     def __init__(self) -> None:
@@ -98,6 +97,8 @@ class UtteranceSegmenter:
         elif event_type in (SPEECH_STOPPED, COMMIT) and self.is_open:
             self.is_open = False
             return [FINISH_UTTERANCE]
+        elif event_type in (SPEECH_PAUSED, SPEECH_RESUMED) and self.is_open:
+            return [chunk]
         elif event_type == COMMIT:
             return [EMPTY_UTTERANCE]
         else:
