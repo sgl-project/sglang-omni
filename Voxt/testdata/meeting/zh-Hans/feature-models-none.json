@@ -321,7 +321,30 @@
         "enhance": true,
         "cleanup": true,
         "structure": false,
-        "while_speaking": true
+        "when": {
+          "value": "边说边整理，抢先出结果",
+          "options": [
+            {
+              "label": "边说边整理，抢先出结果",
+              "value": "ahead",
+              "custom": false,
+              "note": "停止后出结果最快。每次停顿还会发送全文，语言模型请求最多。"
+            },
+            {
+              "label": "边说边整理，逐句",
+              "value": "turns",
+              "custom": false,
+              "note": "边说边发送说完的句子：请求更少，停止后稍慢一点。"
+            },
+            {
+              "label": "停止后整理",
+              "value": "stop",
+              "custom": false,
+              "note": "停止录音之前什么都不发送，之后只发一次请求：请求最少，出结果最慢。"
+            }
+          ],
+          "disabled": false
+        }
       }
     },
     "prompt": {

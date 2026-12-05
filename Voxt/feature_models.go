@@ -56,7 +56,7 @@ func featureModelStatus(c *ui.Context, state *featureModelStatusViewState, actio
 
 func trEnhance(c *ui.Context, state *featureCleanupViewState, actions featureActions) {
 	sectionTitle(c, i18n.T("Clean-up"))
-	enhance, cleanup, structure, whileSpeaking := state.Enhance, state.Cleanup, state.Structure, state.WhileSpeaking
+	enhance, cleanup, structure, when := state.Enhance, state.Cleanup, state.Structure, state.When.Value
 	settingRowNoteTip(c, "tr-enhance", i18n.T("Clean up with a language model"),
 		i18n.T("When off, or if the model fails, the text is typed as recognised."),
 		i18n.T("Add a prompt to translate or reformat what you said."), func() {
@@ -76,11 +76,25 @@ func trEnhance(c *ui.Context, state *featureCleanupViewState, actions featureAct
 				actions.setFeatureStructure(structure)
 			}
 		})
-	settingRow(c, "tr-while-speaking", i18n.T("Clean up while you speak"),
-		i18n.T("Sends each finished sentence to the language model as you speak, so the text is ready sooner after you stop, at the cost of more requests. Not with a language model on this Mac. When off, nothing is sent until you stop."), func() {
+	t, note := c.Theme(), ""
+	for _, option := range state.When.Options {
+		if option.Label == when {
+			note = option.Note
+		}
+	}
+	settingRowNoteTip(c, "tr-while-speaking", i18n.T("When to clean up"),
+		i18n.T("A language model on this Mac, or a clean-up that sends a picture, always waits until you stop."), note, func() {
+			options := make([]string, len(state.When.Options))
+			for index, option := range state.When.Options {
+				options[index] = option.Label
+			}
 			// note (luojiaxuan): editable with the clean-up off too: an app's group can turn the clean-up on for it.
-			if ui.Switch(c.Key("tr-while-speaking-switch"), &whileSpeaking).Label(i18n.T("Clean up while you speak")).Changed() {
-				actions.setFeatureCleanWhileSpeaking(whileSpeaking)
+			if ui.Select(c.Key("tr-while-speaking-sel"), &when, options).Label(i18n.T("When to clean up")).Width(px(t, 260)).Shrink(1).MinWidth(px(t, 160)).Changed() {
+				for _, option := range state.When.Options {
+					if option.Label == when {
+						actions.setFeatureCleanWhen(option.Value)
+					}
+				}
 			}
 		})
 }
