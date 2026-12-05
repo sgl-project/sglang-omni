@@ -213,6 +213,8 @@ def test_the_vad_stage_is_its_own_process():
     assert tuned.factory.silence_duration_ms == 1200
     with pytest.raises(ValueError, match="threshold"):
         VADStageConfig.model_validate({**declared, "factory": {"threshold": 1.5}})
+    with pytest.raises(ValueError, match="pause_duration_ms"):
+        VADStageConfig.model_validate({**declared, "factory": {"pause_duration_ms": 0}})
 
 
 @pytest.mark.parametrize(
