@@ -38,6 +38,11 @@ type CaptureParams struct {
 	// MaxSeconds ends the recording on its own (0 = until stopped): a
 	// guard against a capture.stop that never comes.
 	MaxSeconds float64 `json:"maxSeconds,omitempty"`
+	// HoldSeconds keeps a Bluetooth input that runs at 44.1 kHz or more
+	// running after a stop, with no audio read, so that a recording within
+	// that time can reuse the link. Zero releases any earlier hold before
+	// recording and leaves none on stop.
+	HoldSeconds float64 `json:"holdSeconds,omitempty"`
 }
 
 // SystemParams starts capture.system: the sound the Mac plays (every
