@@ -57,6 +57,11 @@ from sglang_omni.admission import (
 )
 from sglang_omni.model_runner.base import ModelRunner
 from sglang_omni.model_runner.thinker_model_runner import ThinkerModelRunner
+from sglang_omni.platforms.cpu import CPUOmniPlatform
+from sglang_omni.platforms.interface import OmniPlatform
+from sglang_omni.platforms.npu import NPUOmniPlatform
+from sglang_omni.platforms.rocm import ROCMOmniPlatform
+from sglang_omni.platforms.xpu import XPUOmniPlatform
 from sglang_omni.proto import OmniRequest, StagePayload
 from sglang_omni.proto.session import (
     SESSION_METADATA_KEY,
@@ -64,6 +69,7 @@ from sglang_omni.proto.session import (
     SessionOperation,
     TimedChunk,
 )
+from sglang_omni.scheduling import bootstrap as scheduling_bootstrap
 from sglang_omni.scheduling import omni_scheduler as omni_scheduler_module
 from sglang_omni.scheduling.message import (
     IncomingMessage,
@@ -2766,6 +2772,99 @@ def test_speculative_admission_refuses_sampling_the_draft_cannot_reproduce(
 
 
 @pytest.mark.parametrize(
+    (
+        "draft_algorithm",
+        "platform",
+        "dflash_verify_samples",
+        "has_selector",
+        "top_k",
+        "refused",
+    ),
+    [
+        (SpeculativeAlgorithm.DFLASH, "xpu", False, False, -1, True),
+        (SpeculativeAlgorithm.DFLASH, "xpu", False, False, 1, False),
+        (SpeculativeAlgorithm.DFLASH, "xpu", True, False, -1, False),
+        (SpeculativeAlgorithm.DFLASH, "xpu", False, True, -1, False),
+        (SpeculativeAlgorithm.DFLASH, "npu", False, False, -1, False),
+        (SpeculativeAlgorithm.DFLASH, "cuda", False, False, -1, False),
+        (SpeculativeAlgorithm.DFLASH, "rocm", False, False, -1, False),
+        (SpeculativeAlgorithm.EAGLE3, "xpu", False, False, -1, True),
+        (SpeculativeAlgorithm.STANDALONE, "xpu", False, False, -1, True),
+        (SpeculativeAlgorithm.EAGLE, "xpu", False, False, -1, True),
+        (SpeculativeAlgorithm.FROZEN_KV_MTP, "xpu", False, False, -1, True),
+        (SpeculativeAlgorithm.NGRAM, "xpu", False, False, -1, True),
+        (SpeculativeAlgorithm.EAGLE3, "xpu", False, False, 1, False),
+        (SpeculativeAlgorithm.EAGLE3, "cuda", True, False, -1, False),
+        (SpeculativeAlgorithm.EAGLE3, "npu", False, False, -1, False),
+        (SpeculativeAlgorithm.DSPARK, "xpu", False, False, -1, False),
+    ],
+)
+def test_a_verify_that_cannot_sample_refuses_a_sampled_request(
+    monkeypatch: pytest.MonkeyPatch,
+    draft_algorithm: SpeculativeAlgorithm,
+    platform: str,
+    dflash_verify_samples: bool,
+    has_selector: bool,
+    top_k: int,
+    refused: bool,
+) -> None:
+    """On XPU, DFlash verify without its sampling kernel or a sampling candidate selector, and EAGLE-family verify, commit argmax, so a sampled request would silently decode greedily; its refusal names XPU and serving without the draft, a one-token request samples in the target prefill and is admitted, and other platforms keep admitting it."""
+    monkeypatch.setattr(
+        omni_scheduler_module,
+        "is_dflash_sampling_verify_available",
+        lambda: dflash_verify_samples,
+    )
+    for device_type in ("cuda", "xpu", "npu", "rocm"):
+        monkeypatch.setattr(
+            omni_scheduler_module.current_platform,
+            f"is_{device_type}",
+            lambda device_type=device_type: platform == device_type,
+        )
+    scheduler = object.__new__(OmniScheduler)
+    scheduler.draft_worker = SimpleNamespace(
+        selector=SimpleNamespace() if has_selector else None
+    )
+    scheduler.draft_algorithm = draft_algorithm
+    scheduler.model_runner = SimpleNamespace(
+        speculative_repetition_penalty_owner=None,
+        speculative_ignores_request_seed=False,
+        speculative_verify_applies_min_p=False,
+        speculative_verify_masks_min_p=False,
+    )
+    request = SimpleNamespace(
+        sampling_params=SimpleNamespace(
+            min_p=0.0,
+            top_p=1.0,
+            frequency_penalty=0.0,
+            presence_penalty=0.0,
+            repetition_penalty=1.0,
+            sampling_seed=None,
+            top_k=top_k,
+            max_new_tokens=2,
+        ),
+        return_hidden_states=False,
+    )
+    request_data = SimpleNamespace(return_logprob=False)
+
+    error = scheduler.speculative_request_error(request, request_data)
+
+    if refused:
+        assert "temperature" in error
+        assert "Intel XPU" in error
+        assert "--<stage>.engine.disable_speculative_decoding true" in error
+        assert_refusal_is_a_caller_error(error)
+    else:
+        assert error is None
+    request.sampling_params.frequency_penalty = 0.5
+    penalty_error = scheduler.speculative_request_error(request, request_data)
+    assert "frequency_penalty" in penalty_error
+    assert ("disable_speculative_decoding" in penalty_error) is refused
+    request.sampling_params.frequency_penalty = 0.0
+    request.sampling_params.max_new_tokens = 1
+    assert scheduler.speculative_request_error(request, request_data) is None
+
+
+@pytest.mark.parametrize(
     ("applies_min_p", "masks_min_p", "top_p", "return_logprob", "is_admitted"),
     [
         (True, False, 0.9, False, True),
@@ -2777,6 +2876,7 @@ def test_speculative_admission_refuses_sampling_the_draft_cannot_reproduce(
     ids=["filters", "masks", "masks-under-top-p", "masks-with-logprobs", "neither"],
 )
 def test_a_verify_that_applies_min_p_admits_a_sampled_min_p(
+    monkeypatch: pytest.MonkeyPatch,
     applies_min_p: bool,
     masks_min_p: bool,
     top_p: float,
@@ -2784,6 +2884,7 @@ def test_a_verify_that_applies_min_p_admits_a_sampled_min_p(
     is_admitted: bool,
 ) -> None:
     """A logit mask matches plain min_p only without top_p, and it would renormalize the logprobs read from the same logits."""
+    monkeypatch.setattr(omni_scheduler_module.current_platform, "is_xpu", lambda: False)
     scheduler = object.__new__(OmniScheduler)
     scheduler.draft_worker = SimpleNamespace()
     scheduler.draft_algorithm = SpeculativeAlgorithm.EAGLE3
@@ -2852,8 +2953,11 @@ def test_a_verify_that_masks_min_p_gets_its_requests(
     ],
 )
 def test_speculative_admission_takes_logprobs_only_from_drafts_whose_verify_scores_them(
-    draft_algorithm: SpeculativeAlgorithm, is_refused: bool
+    monkeypatch: pytest.MonkeyPatch,
+    draft_algorithm: SpeculativeAlgorithm,
+    is_refused: bool,
 ) -> None:
+    monkeypatch.setattr(omni_scheduler_module.current_platform, "is_xpu", lambda: False)
     scheduler = object.__new__(OmniScheduler)
     scheduler.draft_worker = SimpleNamespace()
     scheduler.draft_algorithm = draft_algorithm
@@ -2958,6 +3062,9 @@ def test_plain_fallback_admission_preserves_sampling_contract(
     scheduler.max_req_len = 100
     monkeypatch.setattr(
         omni_scheduler_module, "get_alloc_reserve_per_decode", lambda: 16
+    )
+    monkeypatch.setattr(
+        omni_scheduler_module, "is_dflash_sampling_verify_available", lambda: True
     )
     scheduler.draft_worker = SimpleNamespace()
     scheduler.draft_algorithm = SpeculativeAlgorithm.DFLASH
@@ -4616,6 +4723,7 @@ def construct_omni_scheduler(
     server_max_queued_requests: int | None = 7,
     prefill_decode_interval: int | None = 0,
     is_hybrid_swa: bool = False,
+    speculative_worker: object | None = None,
     **kwargs,
 ) -> OmniScheduler | tuple[OmniScheduler, object]:
     """Build an OmniScheduler over the minimum stub surface __init__ touches."""
@@ -4733,7 +4841,7 @@ def construct_omni_scheduler(
         ),
         random_seed=0,
         device=torch.device("cpu"),
-        speculative_worker=None,
+        speculative_worker=speculative_worker,
     )
     monkeypatch.setattr(
         "sglang.srt.managers.scheduler_components.new_token_ratio_tracker.get_schedule",
@@ -4772,6 +4880,43 @@ def test_omni_scheduler_initializes_window_memory(
         assert scheduler.full_tokens_per_layer is None
         assert scheduler.swa_tokens_per_layer is None
         assert scheduler.sliding_window_size is None
+
+
+def construct_omni_scheduler_with_a_draft_on(
+    monkeypatch: pytest.MonkeyPatch, platform: OmniPlatform
+) -> OmniScheduler:
+    """Build a DFlash draft stage's scheduler on platform, asking for async decode."""
+    monkeypatch.setattr(scheduling_bootstrap, "current_platform", platform)
+    monkeypatch.setattr(omni_scheduler_module, "current_platform", platform)
+    monkeypatch.setattr(
+        omni_scheduler_module,
+        "get_spec",
+        lambda: SimpleNamespace(speculative_algorithm="DFLASH"),
+    )
+    return construct_omni_scheduler(
+        monkeypatch, speculative_worker=object(), enable_async_decode=True
+    )
+
+
+def test_an_xpu_draft_scheduler_asked_to_overlap_decodes_synchronously(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """XPU has no speculative overlap, so the scheduler drops the async decode a draft stage asks for instead of refusing the stage."""
+    scheduler = construct_omni_scheduler_with_a_draft_on(monkeypatch, XPUOmniPlatform())
+
+    assert scheduler.enable_overlap is False
+    assert scheduler.enable_async_decode is False
+
+
+@pytest.mark.parametrize(
+    "platform", [NPUOmniPlatform(), ROCMOmniPlatform(), CPUOmniPlatform()]
+)
+def test_a_draft_scheduler_asked_to_overlap_off_cuda_and_xpu_is_refused(
+    monkeypatch: pytest.MonkeyPatch, platform: OmniPlatform
+) -> None:
+    """Only XPU turns a draft stage's async decode into synchronous decoding; the other platforms without CUDA still refuse the stage."""
+    with pytest.raises(ValueError, match="Speculative async decode requires CUDA"):
+        construct_omni_scheduler_with_a_draft_on(monkeypatch, platform)
 
 
 def test_omni_scheduler_initializes_upstream_queue_limit(monkeypatch) -> None:

@@ -820,10 +820,11 @@ def test_qwen3_asr_stage_import_without_dflash() -> None:
 @pytest.mark.parametrize(
     ("platform", "tp_size", "algorithm", "message"),
     [
-        ("cpu", 1, "DFLASH", "one CUDA GPU or Ascend NPU"),
-        ("mps", 1, "DFLASH", "one CUDA GPU or Ascend NPU"),
-        ("cuda", 2, "DFLASH", "one CUDA GPU or Ascend NPU"),
-        ("npu", 2, "DFLASH", "one CUDA GPU or Ascend NPU"),
+        ("cpu", 1, "DFLASH", "one CUDA GPU, Ascend NPU or Intel XPU"),
+        ("mps", 1, "DFLASH", "one CUDA GPU, Ascend NPU or Intel XPU"),
+        ("cuda", 2, "DFLASH", "one CUDA GPU, Ascend NPU or Intel XPU"),
+        ("npu", 2, "DFLASH", "one CUDA GPU, Ascend NPU or Intel XPU"),
+        ("xpu", 2, "DFLASH", "one CUDA GPU, Ascend NPU or Intel XPU"),
         ("npu", 1, "EAGLE3", "supports DFLASH only"),
     ],
 )
@@ -839,6 +840,9 @@ def test_qwen3_asr_dflash_rejects_unsupported_runtime_before_loading_draft(
     )
     monkeypatch.setattr(
         qwen3_asr_builder.current_platform, "is_npu", lambda: platform == "npu"
+    )
+    monkeypatch.setattr(
+        qwen3_asr_builder.current_platform, "is_xpu", lambda: platform == "xpu"
     )
     builder = make_engine_builder()
     with pytest.raises(ValueError, match=message):
@@ -867,7 +871,7 @@ def write_dflash_checkpoint(directory: Path, *, non_causal: bool) -> None:
     (directory / "model.safetensors").touch()
 
 
-@pytest.mark.parametrize("platform", ["cuda", "npu"])
+@pytest.mark.parametrize("platform", ["cuda", "npu", "xpu"])
 @pytest.mark.parametrize("non_causal", [False, True])
 def test_qwen3_asr_dflash_build_overlaps_by_default_and_cleans_resources(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, non_causal: bool, platform: str
@@ -882,6 +886,9 @@ def test_qwen3_asr_dflash_build_overlaps_by_default_and_cleans_resources(
     )
     monkeypatch.setattr(
         qwen3_asr_builder.current_platform, "is_npu", lambda: platform == "npu"
+    )
+    monkeypatch.setattr(
+        qwen3_asr_builder.current_platform, "is_xpu", lambda: platform == "xpu"
     )
     monkeypatch.setattr(qwen3_asr_builder.current_platform, "is_cpu", lambda: False)
     monkeypatch.setenv("PER_STREAM_QUEUE", "1")

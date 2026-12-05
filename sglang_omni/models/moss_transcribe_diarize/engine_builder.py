@@ -266,8 +266,8 @@ class MossTranscribeDiarizeEngineBuilder(
             raise ValueError(
                 "speculative_algorithm=DFLASH needs speculative_draft_model_path"
             )
-        elif not current_platform.is_cuda():
-            raise ValueError(f"{self.model_name} DFLASH needs a CUDA GPU")
+        elif not (current_platform.is_cuda() or current_platform.is_xpu()):
+            raise ValueError(f"{self.model_name} DFLASH needs a CUDA GPU or Intel XPU")
         else:
             # note (wilsonzheng0327): hosts without a draft never load its kernels.
             from sglang_omni.speculative.dflash_draft import (
@@ -322,9 +322,11 @@ class MossTranscribeDiarizeEngineBuilder(
     ) -> ModelRunner[MossTranscribeDiarizeRequestData]:
         model_runner = MossTranscribeDiarizeModelRunner(model_worker, output_proc)
         model_runner.speculative_ignores_request_seed = True
-        # note (wilsonzheng0327): the shared verify penalty is validated on CUDA only, where MOSS-TD's draft runs.
+        # note (wilsonzheng0327, siju-samuel): the shared verify penalty is validated on CUDA and Intel XPU, where MOSS-TD's draft runs.
         model_runner.speculative_repetition_penalty_owner = (
-            "verify_logits" if current_platform.is_cuda() else None
+            "verify_logits"
+            if current_platform.is_cuda() or current_platform.is_xpu()
+            else None
         )
         return model_runner
 

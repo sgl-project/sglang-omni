@@ -24,6 +24,7 @@ if TYPE_CHECKING:
 else:
     pass
 
+from sglang_omni.platforms import current_platform
 from sglang_omni.utils.gpu_compat import (
     get_visible_gpu_sm_version,
     gpu_architecture_for_sm,
@@ -31,6 +32,11 @@ from sglang_omni.utils.gpu_compat import (
 from sglang_omni.vendor.sglang.server_args import override_server_args
 
 logger = logging.getLogger(__name__)
+
+
+def resolve_speculative_async_decode(enable_async_decode: bool) -> bool:
+    """Whether a draft stage that asks for async decode gets speculative overlap on this platform."""
+    return enable_async_decode and not current_platform.decodes_draft_synchronously()
 
 
 class SGLangServerArgsForDiagnostics(Protocol):
@@ -155,6 +161,17 @@ def create_sglang_infrastructure(
         resolved_view(server_args).speculative_algorithm
     )
     if speculative_algorithm.is_some():
+        if enable_async_decode and not resolve_speculative_async_decode(
+            enable_async_decode
+        ):
+            logger.info(
+                f"{resolved_view(server_args).model_path} decodes its draft "
+                f"synchronously on {current_platform.device_type}, where speculative "
+                "overlap is unsupported"
+            )
+            enable_async_decode = False
+        else:
+            pass
         override_server_args(
             server_args,
             "sglang_omni.speculative_async_decode",

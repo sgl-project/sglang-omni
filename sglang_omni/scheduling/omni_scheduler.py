@@ -70,6 +70,7 @@ from sglang.srt.runtime_context import get_model, get_parallel, get_serving, get
 from sglang.srt.server_args import ServerArgs
 from sglang.srt.session.session_controller import SessionController
 from sglang.srt.speculative.base_spec_worker import BaseSpecWorker
+from sglang.srt.speculative.dflash_utils import is_dflash_sampling_verify_available
 from sglang.srt.speculative.ragged_verify import ragged_verify_compact_enabled
 from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
 from sglang.srt.utils import DynamicGradMode, broadcast_pyobj
@@ -115,6 +116,7 @@ from sglang_omni.scheduling.beam_search import (
     install_encoder_beam_tail,
     strip_encoder_beam_tail,
 )
+from sglang_omni.scheduling.bootstrap import resolve_speculative_async_decode
 from sglang_omni.scheduling.generation_batch_policy import (
     CudaGraphBackend,
     get_prefill_cuda_graph_backend,
@@ -528,6 +530,10 @@ class OmniScheduler(Generic[RequestDataT]):
         self.pp_size = get_parallel().pp_size
         self.attn_cp_size = get_parallel().attn_cp_size
         self.page_size = get_schedule().page_size
+        if tp_worker.speculative_worker is not None:
+            enable_async_decode = resolve_speculative_async_decode(enable_async_decode)
+        else:
+            pass
         self.enable_overlap = enable_overlap or (
             tp_worker.speculative_worker is not None and enable_async_decode
         )
@@ -2558,6 +2564,25 @@ class OmniScheduler(Generic[RequestDataT]):
             return None
         else:
             pass
+        is_sampled_under_xpu_greedy_verify = (
+            current_platform.is_xpu()
+            and sampling_params.top_k != 1
+            and (
+                (
+                    self.draft_algorithm == SpeculativeAlgorithm.DFLASH
+                    and not is_dflash_sampling_verify_available()
+                    and self.draft_worker.selector is None
+                )
+                or self.draft_algorithm
+                in (
+                    SpeculativeAlgorithm.EAGLE,
+                    SpeculativeAlgorithm.EAGLE3,
+                    SpeculativeAlgorithm.FROZEN_KV_MTP,
+                    SpeculativeAlgorithm.STANDALONE,
+                    SpeculativeAlgorithm.NGRAM,
+                )
+            )
+        )
         # note (wilsonzheng0327): SGLang's draft workers drop min_p and apply each
         # penalty once per verify block, and hidden-state results need the per-request
         # extend lengths run_speculative_batch leaves unset. A greedy request keeps
@@ -2597,6 +2622,7 @@ class OmniScheduler(Generic[RequestDataT]):
                     in (SpeculativeAlgorithm.DFLASH, SpeculativeAlgorithm.DSPARK)
                     and self.model_runner.speculative_ignores_request_seed,
                 ),
+                ("temperature", is_sampled_under_xpu_greedy_verify),
                 ("frequency_penalty", sampling_params.frequency_penalty != 0.0),
                 ("presence_penalty", sampling_params.presence_penalty != 0.0),
                 (
@@ -2607,7 +2633,14 @@ class OmniScheduler(Generic[RequestDataT]):
             )
             if is_set
         ]
-        if unsupported_options:
+        if unsupported_options and is_sampled_under_xpu_greedy_verify:
+            return (
+                f"Speculative decoding does not support "
+                f"{', '.join(unsupported_options)}. Unset them for this request. On "
+                "Intel XPU this draft verifies greedily, so to sample, serve the stage "
+                "without its draft: --<stage>.engine.disable_speculative_decoding true."
+            )
+        elif unsupported_options:
             return (
                 f"Speculative decoding does not support "
                 f"{', '.join(unsupported_options)}. Unset them for this request."

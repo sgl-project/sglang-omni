@@ -26,6 +26,7 @@ class PinnedDraft:
     # note (Haoling Pu): None means the model card states no license, so the draft stays off by default.
     license: str | None
     is_default_on: bool = False
+    is_default_on_xpu: bool = False
     # Largest stage tp_size that gets the draft by default; a draft measured only on one GPU stays at 1.
     max_default_on_tp_size: int = 1
     # Largest stage max_running_requests that gets the draft by default; None leaves it unbounded.
@@ -84,6 +85,7 @@ DRAFT_REGISTRY: tuple[PinnedDraft, ...] = (
         engine_settings={"speculative_num_draft_tokens": 8},
         license="apache-2.0",
         is_default_on=True,
+        is_default_on_xpu=True,
     ),
     PinnedDraft(
         model_path="OpenMOSS-Team/MOSS-Transcribe-Diarize",
@@ -139,6 +141,7 @@ DRAFT_REGISTRY: tuple[PinnedDraft, ...] = (
         draft_model_revision="695fbc9d88a99389cbe70a26b81c5fc404dcc83a",
         license="apache-2.0",
         is_default_on=True,
+        is_default_on_xpu=True,
     ),
     # note (wilsonzheng0327): configs written before the Apache-2.0 draft name only this path, so it keeps the revision they were measured on.
     PinnedDraft(

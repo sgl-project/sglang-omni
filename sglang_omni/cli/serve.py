@@ -38,6 +38,7 @@ from sglang_omni.serve.protocol import DEFAULT_TTS_BATCH_MAX_ITEMS
 from sglang_omni.serve.realtime.types import RuntimeLimits
 from sglang_omni.speculative.draft_registry import DRAFT_REGISTRY
 from sglang_omni.utils.checkpoint import names_hub_repo
+from sglang_omni.utils.device import resolve_device_spec
 from sglang_omni.utils.gpu_compat import should_disable_custom_all_reduce_for_gpus
 from sglang_omni.utils.logging import configure_dependency_loggers
 from sglang_omni.utils.process import exit_without_teardown
@@ -347,15 +348,20 @@ def default_draft_engine_writes(
     docs/developer_reference/config.md states the rules. The revision is left
     to EngineArgs.overrides, so a draft path a source sets does not inherit it.
     """
-    if not current_platform.is_cuda():
-        return {}
+    if current_platform.is_cuda():
+        platform_default_drafts = [
+            draft for draft in DRAFT_REGISTRY if draft.is_default_on
+        ]
+    elif current_platform.is_xpu():
+        platform_default_drafts = [
+            draft for draft in DRAFT_REGISTRY if draft.is_default_on_xpu
+        ]
     else:
-        pass
+        return {}
     default_drafts = {
         draft.stage: draft
-        for draft in DRAFT_REGISTRY
-        if draft.is_default_on
-        and names_hub_repo(pipeline_config.model_path, draft.model_path)
+        for draft in platform_default_drafts
+        if names_hub_repo(pipeline_config.model_path, draft.model_path)
     }
     writes: dict[str, object] = {}
     for stage in pipeline_config.stages:
@@ -363,6 +369,10 @@ def default_draft_engine_writes(
         if (
             draft is not None
             and stage.engine is not None
+            and (
+                stage.factory.device is None
+                or resolve_device_spec(stage.factory.device) != "cpu"
+            )
             and stage.tp_size <= draft.max_default_on_tp_size
             and (
                 draft.max_default_on_running_requests is None
