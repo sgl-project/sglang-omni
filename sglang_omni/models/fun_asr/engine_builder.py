@@ -341,6 +341,7 @@ class FunASREngineBuilder(AsrEngineBuilder[request_builders.FunASRRequestData]):
             "sampling_backend": "pytorch",
             "dtype": dtype,
         }
+        self.apply_platform_attention_defaults(defaults)
         if self.mm_attention_backend is not None:
             defaults["mm_attention_backend"] = self.mm_attention_backend
         else:

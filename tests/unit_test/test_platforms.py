@@ -537,8 +537,22 @@ def test_cpu_cuda_rocm_xpu_and_musa_implement_the_shared_device_operations() -> 
 @pytest.mark.parametrize(
     ("gcn_arch_name", "expected_defaults"),
     [
-        ("gfx1100", {"attention_backend": "triton", "enable_lean_attention": False}),
-        ("gfx1201", {"attention_backend": "triton", "enable_lean_attention": False}),
+        (
+            "gfx1100",
+            {
+                "attention_backend": "triton",
+                "mm_attention_backend": "triton_attn",
+                "enable_lean_attention": False,
+            },
+        ),
+        (
+            "gfx1201",
+            {
+                "attention_backend": "triton",
+                "mm_attention_backend": "triton_attn",
+                "enable_lean_attention": False,
+            },
+        ),
         ("gfx942", {}),
         ("gfx950", {}),
         ("gfx1250", {}),

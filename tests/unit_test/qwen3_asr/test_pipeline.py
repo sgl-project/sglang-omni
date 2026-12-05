@@ -402,8 +402,11 @@ def test_qwen3_asr_applies_platform_attention_defaults_on_consumer_rdna(
     """Qwen3-ASR delegates consumer RDNA attention defaults to the shared platform hook while preserving explicit overrides and CPU stages."""
     monkeypatch.setattr(platforms, "current_platform", ROCMOmniPlatform())
     monkeypatch.setattr(qwen3_asr_builder, "is_gfx95_supported", lambda: False)
+    monkeypatch.setattr(
+        qwen3_asr_builder, "get_visible_gpu_sm_version", lambda gpu_id: None
+    )
     queried_gpu_ids = fake_gcn_arch_name(monkeypatch, "gfx1201")
-    builder = make_engine_builder(mm_attention_backend="triton_attn")
+    builder = make_engine_builder(mm_attention_backend=None)
     builder.gpu_id = 1
 
     overrides = build_generation_batch_overrides(
@@ -413,13 +416,16 @@ def test_qwen3_asr_applies_platform_attention_defaults_on_consumer_rdna(
         **builder.generation_defaults(dtype="bfloat16"),
         server_args_overrides={
             "attention_backend": "aiter",
+            "mm_attention_backend": "aiter_attn",
             "enable_lean_attention": True,
         },
     )
 
     assert overrides["attention_backend"] == "triton"
+    assert overrides["mm_attention_backend"] == "triton_attn"
     assert overrides["enable_lean_attention"] is False
     assert explicit_overrides["attention_backend"] == "aiter"
+    assert explicit_overrides["mm_attention_backend"] == "aiter_attn"
     assert explicit_overrides["enable_lean_attention"] is True
     assert queried_gpu_ids == [1, 1]
 
@@ -428,6 +434,7 @@ def test_qwen3_asr_applies_platform_attention_defaults_on_consumer_rdna(
         **builder.generation_defaults(dtype="bfloat16")
     )
     assert cpu_overrides.get("attention_backend") is None
+    assert cpu_overrides.get("mm_attention_backend") is None
     assert cpu_overrides.get("enable_lean_attention") is None
     assert queried_gpu_ids == [1, 1]
 
