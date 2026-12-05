@@ -34,8 +34,10 @@ from sglang_omni.models.ming3_tts.acoustic import (
 from sglang_omni.modules.ming_audio.flow.aggregator import Aggregator
 from sglang_omni.modules.ming_audio.flow.cfm import get_epss_timesteps
 from sglang_omni.modules.ming_audio.flow.flow_loss import FlowLoss
+from sglang_omni.modules.ming_audio.moe_scale import enable_ascend_moe_routing_scale
 from sglang_omni.platforms import current_platform
 from sglang_omni.platforms.device_graph import ReplayableGraph
+from sglang_omni.vendor.sglang import ascend_kda  # noqa: F401  Patch Ascend KDA.
 
 logger = logging.getLogger(__name__)
 
@@ -287,6 +289,13 @@ class SpeechHeadModel:
             pass
         device_module = torch.get_device_module(device)
         latent_dim = int(self.config.tts_config["latent_dim"])
+        native_fp32_sampling = (
+            str(self.config.tts_config.get("sampling_contract", "")) == "native_fp32"
+        )
+        # Graph inputs fix their dtypes, so the fp32 Flow contract needs fp32 rows.
+        flow_dtype = (
+            torch.float32 if native_fp32_sampling else torch.get_default_dtype()
+        )
         memory_pool = graph_backend.graph_pool_handle()
         # note (rsi): a replay pays for every padded row of its bucket, so
         # small batches, where decode spends most steps, get exact buckets.
@@ -302,10 +311,16 @@ class SpeechHeadModel:
                     device=device,
                     dtype=self.stop_head.weight.dtype,
                 ),
-                latent_history=torch.zeros((batch_size, 1, latent_dim), device=device),
-                initial_noise=torch.zeros((batch_size, latent_dim, 1), device=device),
+                latent_history=torch.zeros(
+                    (batch_size, 1, latent_dim), device=device, dtype=flow_dtype
+                ),
+                initial_noise=torch.zeros(
+                    (batch_size, latent_dim, 1), device=device, dtype=flow_dtype
+                ),
                 solver_noise=torch.zeros(
-                    (FLOW_STEPS - 1, batch_size, 1, latent_dim), device=device
+                    (FLOW_STEPS - 1, batch_size, 1, latent_dim),
+                    device=device,
+                    dtype=flow_dtype,
                 ),
                 temperatures=torch.zeros(batch_size, device=device),
             )
@@ -405,6 +420,7 @@ class Ming3TTSModel(SpeechHeadModel, BailingMoeV3ForCausalLM):
     ) -> None:
         super().__init__(config=config, quant_config=quant_config, prefix=prefix)
         install_speech_heads(self, config)
+        enable_ascend_moe_routing_scale(self)
 
     def forward(
         self,
