@@ -223,10 +223,17 @@ final class VoxtUITests: XCTestCase {
         let access = settings.switches["Allow Full Access"]
         XCTAssertTrue(access.waitForExistence(timeout: 5), "Settings should show Allow Full Access for Voxt")
         if access.value as? String == "0" {
-            access.tap()
-            let allow = settings.alerts.buttons["Allow"]
-            XCTAssertTrue(allow.waitForExistence(timeout: 5), "Settings should ask to confirm full access")
-            allow.tap()
+            // iOS 26 wraps the toggle in the labelled switch: tapping the label does not flip it.
+            let toggle = access.switches.firstMatch
+            if toggle.exists {
+                toggle.tap()
+            } else {
+                access.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
+            }
+            let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+            let allows = [settings.alerts.buttons["Allow"], springboard.alerts.buttons["Allow"]]
+            XCTAssertTrue(until(5) { allows.contains { $0.exists } }, "Settings should ask to confirm full access")
+            allows.first { $0.exists }?.tap()
         }
         XCTAssertEqual(access.value as? String, "1", "Voxt needs full access to the dictation session")
         snap("keyboard-full-access", in: settings)
