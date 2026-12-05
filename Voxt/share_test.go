@@ -125,14 +125,14 @@ func TestShareCardShortcutsOnHome(t *testing.T) {
 }
 
 // TestShareWardrobeKeepsSixty: putting on a drawn hat past
-// shareWardrobeMax drops the oldest, on disk and in the wardrobe.
+// home.WardrobeMax drops the oldest, on disk and in the wardrobe.
 func TestShareWardrobeKeepsSixty(t *testing.T) {
 	a, _, _ := newTestApp(t)
 	dir := a.hatsDir()
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	for i := range shareWardrobeMax {
+	for i := range home.WardrobeMax {
 		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("%019d.png", i+1)), []byte("old"), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -142,7 +142,7 @@ func TestShareWardrobeKeepsSixty(t *testing.T) {
 	a.studioPoint(150, -100, true)
 	a.studioWear()
 	got := readWardrobe(dir)
-	if len(got) != shareWardrobeMax || got[0] != a.share.hat || slices.Contains(got, fmt.Sprintf("%019d.png", 1)) {
+	if len(got) != home.WardrobeMax || got[0] != a.share.hat || slices.Contains(got, fmt.Sprintf("%019d.png", 1)) {
 		t.Errorf("wardrobe on disk after a 61st hat: %d hats, first %q", len(got), got[0])
 	}
 	if !slices.Equal(a.share.wardrobe, got) {
@@ -242,7 +242,7 @@ func TestShareStudioDrawsUndoesAndWears(t *testing.T) {
 		t.Errorf("the hat's corner is not transparent (alpha %d)", alpha>>8)
 	}
 	// The stroke ran from (150, -100) to (250, -100): its middle, at 2×.
-	r, g, b, alpha := hat.At(int((200-shareHatBox[0])*2), int((-100-shareHatBox[1])*2)).RGBA()
+	r, g, b, alpha := hat.At(int((200-home.HatBox[0])*2), int((-100-home.HatBox[1])*2)).RGBA()
 	if alpha>>8 < 250 || r>>8 < 180 || g>>8 > 90 || b>>8 > 100 {
 		t.Errorf("the stroke's middle is %d,%d,%d alpha %d, want the opaque red pen", r>>8, g>>8, b>>8, alpha>>8)
 	}

@@ -121,7 +121,7 @@ github.com/sgl-project/sglang-omni/Voxt
 │   ├── updates/          the update backend of a build: its signed feed, GitHub, or none             (leaf)
 │   ├── pages/            the pages' logic without their views (docs/root-package-migration.md); a page
 │   │                     reaches another only through package main
-│   │   └── home/         the Home page's: the outfit the mascot wears on a day                        (leaf)
+│   │   └── home/         the Home page's: the outfit the mascot wears on a day, the hat studio's strokes (leaf)
 │   ├── overlay/
 │   │   ├── layout/       the overlay's geometry as numbers: the pill's, the live text's, a notice's and
 │   │   │                 the answer card's sizes (Voxt's), the shadow's margin, the frame anchored to an
