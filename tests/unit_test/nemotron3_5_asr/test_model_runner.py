@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import os
 import threading
 from typing import Literal, TypedDict
 from unittest.mock import Mock
@@ -49,6 +50,10 @@ NPU_ACCELERATOR_MARKS = [
     pytest.mark.accelerator,
     NPU_REQUIRED,
 ]
+
+
+def test_npu_graph_capture_is_enabled_for_the_model() -> None:
+    assert "npu" in model_runner.GRAPH_CAPTURE_DEVICE_TYPES
 
 
 class ProcessorCall(TypedDict):
@@ -268,9 +273,9 @@ def test_streaming_encoder_routes_graph_and_eager_batches(
         pytest.param(
             "npu",
             True,
-            False,
+            True,
             marks=NPU_ACCELERATOR_MARKS,
-            id="npu-eager-fallback",
+            id="npu-enabled",
         ),
         pytest.param("cpu", True, False, id="cpu-no-backend"),
     ],
@@ -310,6 +315,10 @@ def test_runner_selects_graph_execution_from_the_device_platform(
 
     assert runner.enable_encoder_cuda_graph is expects_graph
     assert (runner.graph_backend is not None) is expects_graph
+    if device_type == "npu" and enable_encoder_cuda_graph:
+        config = model_runner.Nemotron3_5AsrConfig.from_pretrained.return_value
+        assert config._attn_implementation == "sdpa"
+        assert config.encoder_config._attn_implementation == "sdpa"
 
     runner.configure_encoder_state_pool(2)
     if expects_graph:
@@ -377,3 +386,25 @@ def test_encoder_pool_close_synchronizes_the_stream_device(
     pool.close()
 
     device_module.synchronize.assert_called_once_with(layout.device)
+
+
+@pytest.mark.accelerator
+@NPU_REQUIRED
+@pytest.mark.skipif(
+    not os.environ.get("NEMOTRON_MODEL_PATH"),
+    reason="NEMOTRON_MODEL_PATH is required for the real graph capture test",
+)
+def test_npu_encoder_graph_captures_the_streaming_batches() -> None:
+    runner = Nemotron3_5ASRModelRunner(
+        os.environ["NEMOTRON_MODEL_PATH"],
+        device="npu",
+        enable_encoder_cuda_graph=True,
+        encoder_graph_max_batch_size=2,
+        dtype="float32",
+    )
+    try:
+        runner.configure_encoder_state_pool(2)
+        assert runner.encoder_graph_runner is not None
+        assert sorted(runner.encoder_graph_runner.captured_batches) == [1, 2]
+    finally:
+        runner.close()
