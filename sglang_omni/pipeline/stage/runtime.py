@@ -32,6 +32,7 @@ from typing import (
 
 import torch
 
+from sglang_omni.admission import QueueFullError
 from sglang_omni.comm import stage_io
 from sglang_omni.comm.data_ref import DataKind, DataRef
 from sglang_omni.comm.engine import CommEngine, KVTransferCancelled, KVTransferRejected
@@ -79,6 +80,7 @@ from sglang_omni.scheduling.message import (
     ResultOwningScheduler,
     StageScheduler,
 )
+from sglang_omni.serve.openai_errors import is_bad_request_error
 from sglang_omni.serve.stage_routes import StageHttpServer, StageRoutesError
 from sglang_omni.utils.process import name_native_thread
 
@@ -271,6 +273,7 @@ class Stage:
         self.local_stream_targets: dict[str, set[str]] = {}
         self.nonlocal_stream_targets: dict[str, set[str]] = {}
         self.receive_tasks: set[asyncio.Task[None]] = set()
+        self.kv_transfer_tasks: set[asyncio.Task[None]] = set()
         self.receive_lane_tails: dict[tuple[str, str], asyncio.Future[None]] = {}
         self.profiler_operation_queue: asyncio.Queue[ProfilerOperation] | None = None
         self.profiler_operation_worker: asyncio.Task[None] | None = None
@@ -496,6 +499,11 @@ class Stage:
         else:
             pass
         await self.finish_outbox_drain()
+        kv_transfer_tasks = list(self.kv_transfer_tasks)
+        for task in kv_transfer_tasks:
+            task.cancel()
+        await asyncio.gather(*kv_transfer_tasks, return_exceptions=True)
+        self.kv_transfer_tasks.clear()
         try:
             self.control_plane.close()
         except Exception as exc:
@@ -1596,7 +1604,7 @@ class Stage:
                         else:
                             pass
                     elif out.type == "kv_transfer":
-                        if out.request_id in self.active_requests:
+                        if self.running and out.request_id in self.active_requests:
                             self.launch_kv_transfer(out.data)
                         else:
                             self.discard_kv_transfer(out.data)
@@ -1739,11 +1747,11 @@ class Stage:
                 self.discard_kv_transfer(transfer)
             else:
                 pass
-            self.receive_tasks.discard(task)
+            self.kv_transfer_tasks.discard(task)
             self.on_background_task_done(task, f"KV transfer {transfer.request_id}")
 
         task = asyncio.create_task(send())
-        self.receive_tasks.add(task)
+        self.kv_transfer_tasks.add(task)
         task.add_done_callback(done)
 
     async def send_kv_transfer(self, transfer: KVPageTransfer) -> None:
@@ -1775,26 +1783,43 @@ class Stage:
             # From here CommEngine owns the lease, including cancellation and
             # copies retained while their remote completion is uncertain.
             lease = None
-            await self.comm.send_kv_pages(
-                request_id=transfer.request_id,
-                source_pool_id=transfer.source_pool_id,
-                source_page_indices=transfer.source_page_indices,
-                target_pool_id=target_pool_id,
-                to_stage=to_stage,
-                metadata=metadata,
-                transfer_id=transfer.transfer_id,
-                lease=transfer.lease,
-            )
+            if transfer.ready_event is not None:
+                await self.comm.send_kv_pages(
+                    request_id=transfer.request_id,
+                    source_pool_id=transfer.source_pool_id,
+                    source_page_indices=transfer.source_page_indices,
+                    target_pool_id=target_pool_id,
+                    to_stage=to_stage,
+                    metadata=metadata,
+                    transfer_id=transfer.transfer_id,
+                    lease=transfer.lease,
+                    ready_event=transfer.ready_event,
+                )
+            else:
+                await self.comm.send_kv_pages(
+                    request_id=transfer.request_id,
+                    source_pool_id=transfer.source_pool_id,
+                    source_page_indices=transfer.source_page_indices,
+                    target_pool_id=target_pool_id,
+                    to_stage=to_stage,
+                    metadata=metadata,
+                    transfer_id=transfer.transfer_id,
+                    lease=transfer.lease,
+                )
         except KVTransferCancelled:
             # Request cleanup is terminal for this transfer, but not for the
             # stage's long-lived outbox drain.
             return
         except Exception as exc:
-            logger.exception(
-                "Stage %s KV transfer failed for %s",
-                self.name,
-                transfer.request_id,
-            )
+            if QueueFullError.matches(exc) or is_bad_request_error(exc):
+                logger.warning(
+                    f"Stage {self.name} KV transfer rejected for "
+                    f"{transfer.request_id}: {exc}"
+                )
+            else:
+                logger.exception(
+                    f"Stage {self.name} KV transfer failed for {transfer.request_id}"
+                )
             await self.send_failure(transfer.request_id, error_text(exc))
             return
         finally:

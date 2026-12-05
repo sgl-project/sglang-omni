@@ -118,7 +118,7 @@ class StageLaunchConfig:
     project_payload: dict[str, str] = field(default_factory=dict)
 
     # Communication pool/options. Transport selection belongs to CommRouter.
-    comm_config: dict[str, int | str | None] = field(default_factory=dict)
+    comm_config: dict[str, int | float | str | None] = field(default_factory=dict)
 
     # Unix socket of the stage's HTTP routes, set on the instance that serves
     # them (the single stage or the TP leader) when the stage declares any.
