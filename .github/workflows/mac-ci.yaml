@@ -243,6 +243,9 @@ jobs:
       - name: Helper tests
         run: swift test --package-path Voxt/helper
 
+      - name: iOS VoxtKit tests
+        run: Voxt/ios/scripts/test-kit.sh
+
       # The MyGo SQLite plugin loads a prebuilt library. The session test
       # would download it on first use, and its temporary HOME links to the
       # real cache; CI fetches it once, checks its sha256 against the
