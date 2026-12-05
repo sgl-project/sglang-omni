@@ -75,12 +75,13 @@ func (m *Manager) runFinalize(ctx context.Context, mt store.Meeting) {
 	err := FinalizePass(ctx, m.cfg, mt, m.finalizeProgress(mt.ID))
 	if err != nil {
 		m.dropCorrectOverlap()
-	} else {
-		defer m.compressLater(mt) // once Done is shown
 	}
 	m.mu.Lock()
 	if m.id != mt.ID {
 		m.mu.Unlock()
+		if err == nil {
+			m.compressLater(mt) // done, though no longer the live meeting
+		}
 		return
 	}
 	if err != nil {
@@ -105,6 +106,7 @@ func (m *Manager) runFinalize(ctx context.Context, mt store.Meeting) {
 	s := m.snap
 	m.mu.Unlock()
 	m.notify(s)
+	m.compressLater(mt) // once Done is shown; counted before the correction starts
 	if auto {
 		go m.correctAndSummarize(context.Background(), meetingID)
 	}

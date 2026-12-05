@@ -54,7 +54,10 @@ func trackFile(dir string, src Source) (string, bool) {
 // it is kept. Its context is its own: a caller's may end first (the final
 // pass's ends with the correction that follows it); the timeout bounds it.
 func (m *Manager) compressLater(mt store.Meeting) {
-	m.compressing.Go(func() { compressKept(context.Background(), m.cfg, mt) })
+	m.mu.Lock()
+	cfg := m.cfg // correctOverlap changes under mu
+	m.mu.Unlock()
+	m.compressing.Go(func() { compressKept(context.Background(), cfg, mt) })
 }
 
 func compressKept(ctx context.Context, cfg Config, mt store.Meeting) {
