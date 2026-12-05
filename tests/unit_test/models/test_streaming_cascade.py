@@ -70,6 +70,7 @@ from sglang_omni.models.streaming_cascade.session import (
 from sglang_omni.models.streaming_cascade.speaker_transcription import (
     parse_speaker_segments,
 )
+from sglang_omni.models.streaming_cascade.synthesizers import OpenAISpeechSynthesizer
 from sglang_omni.models.vad.node import vad_stage
 from sglang_omni.proto import StagePayload
 from sglang_omni.proto.request import OmniRequest
@@ -1907,173 +1908,174 @@ async def test_openai_speech_flushes_each_reply_before_turn_done(backends):
     assert np.concatenate(samples).tolist() == [0.0, 0.5, -0.5] * 3
 
 
+class ChunkFeed:
+    def __init__(self) -> None:
+        self.chunks: asyncio.Queue[tuple[TimedChunk | None, asyncio.Future[None]]] = (
+            asyncio.Queue()
+        )
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self) -> TimedChunk:
+        chunk, consumed = await self.chunks.get()
+        consumed.set_result(None)
+        if chunk is None:
+            raise StopAsyncIteration
+        else:
+            return chunk
+
+    async def put(self, chunk: TimedChunk | None) -> None:
+        consumed = asyncio.get_running_loop().create_future()
+        await self.chunks.put((chunk, consumed))
+        await asyncio.wait_for(asyncio.shield(consumed), 10)
+
+
+def observe_reply_admissions(
+    tts: OpenAISpeechSynthesizer,
+) -> asyncio.Queue[int]:
+    admissions: asyncio.Queue[int] = asyncio.Queue()
+    wait = tts.wait_for_reply_admission
+
+    async def observe(turn: int) -> None:
+        admissions.put_nowait(turn)
+        await wait(turn)
+
+    tts.wait_for_reply_admission = observe
+    return admissions
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("yield_before_first", [False, True])
 @pytest.mark.parametrize("backends", ["tentative_sentences"], indirect=True)
 async def test_openai_speech_admits_sentences_around_tentative_hold(
-    backends, tentative_tts_gate, yield_before_first: bool
+    backends, tentative_tts_events, yield_before_first: bool
 ):
     settings, _, spoken, _ = backends
     tts = build(settings.component_graph().node("tts").component.model_dump())
     tts.enable_reply_admission()
-    first_admission = asyncio.Event()
-    second_admission = asyncio.Event()
-    admission_count = 0
-    wait_for_admission = tts.wait_for_reply_admission
-
-    async def observe_admission(turn: int) -> None:
-        nonlocal admission_count
-        admission_count += 1
-        if admission_count == 1:
-            first_admission.set()
-        elif admission_count == 2:
-            second_admission.set()
-        else:
-            pass
-        await wait_for_admission(turn)
-
-    tts.wait_for_reply_admission = observe_admission
-
-    class ChunkFeed:
-        def __init__(self):
-            self.queue = asyncio.Queue()
-            self.requests = 0
-            self.changed = asyncio.Event()
-
-        def __aiter__(self):
-            return self
-
-        async def __anext__(self):
-            self.requests += 1
-            self.changed.set()
-            item = await self.queue.get()
-            if item is None:
-                raise StopAsyncIteration
-            else:
-                return item
-
-        async def put(self, chunk):
-            await self.queue.put(chunk)
-
-        async def wait_until_requested(self, count: int) -> None:
-            while self.requests < count:
-                self.changed.clear()
-                if self.requests < count:
-                    await self.changed.wait()
-                else:
-                    pass
-
+    admissions = observe_reply_admissions(tts)
     feed = ChunkFeed()
     outputs = []
     process = asyncio.create_task(tts.process(feed, outputs.append))
-    if yield_before_first:
+    try:
+        if yield_before_first:
+            await tts.apply_reply_admission(control_chunk(YIELD_OUTPUT, turn=1))
+        else:
+            pass
+        await feed.put(text_chunk("First. Second. ", 1))
+
+        if yield_before_first:
+            assert await asyncio.wait_for(admissions.get(), 10) == 1
+            assert spoken == []
+            await tts.apply_reply_admission(control_chunk(RESUME_OUTPUT, turn=1))
+        else:
+            pass
+        assert await asyncio.to_thread(tentative_tts_events.first_started.wait, 10)
+        if not yield_before_first:
+            assert await asyncio.wait_for(admissions.get(), 10) == 1
+        else:
+            pass
         await tts.apply_reply_admission(control_chunk(YIELD_OUTPUT, turn=1))
-    else:
-        pass
-    await feed.put(text_chunk("First. Second.", 1))
-    await feed.wait_until_requested(2)
+        tentative_tts_events.first_release.set()
+        assert await asyncio.wait_for(admissions.get(), 10) == 1
+        assert await asyncio.to_thread(tentative_tts_events.first_completed.wait, 10)
+        assert spoken == ["First."]
 
-    if yield_before_first:
-        await first_admission.wait()
-        assert spoken == []
+        await feed.put(text_chunk(" Third. ", 1))
+        await feed.put(control_chunk(TURN_DONE, turn=1))
+        assert spoken == ["First."]
         await tts.apply_reply_admission(control_chunk(RESUME_OUTPUT, turn=1))
-    else:
-        pass
-    assert await asyncio.to_thread(tentative_tts_gate[0].wait, 10)
-    await tts.apply_reply_admission(control_chunk(YIELD_OUTPUT, turn=1))
-    tentative_tts_gate[1].set()
-    await second_admission.wait()
-    assert spoken == ["First."]
+        await feed.put(None)
+        await asyncio.wait_for(process, 10)
 
-    await feed.put(text_chunk(" Third.", 1))
-    await feed.put(control_chunk(TURN_DONE, turn=1))
-    await feed.wait_until_requested(4)
-    assert spoken == ["First."]
-    await tts.apply_reply_admission(control_chunk(RESUME_OUTPUT, turn=1))
-    await feed.put(None)
-    await asyncio.wait_for(process, 10)
-
-    assert spoken == ["First.", "Second.", "Third."]
-    samples = [
-        np.frombuffer(output.payload, dtype="<f4")
-        for output in outputs
-        if output.format == PCM_F32
-    ]
-    assert np.concatenate(samples).tolist() == [0.0, 0.5, -0.5] * 3
-    await tts.close()
+        assert spoken == ["First.", "Second.", "Third."]
+        samples = [
+            np.frombuffer(output.payload, dtype="<f4")
+            for output in outputs
+            if output.format == PCM_F32
+        ]
+        assert np.concatenate(samples).tolist() == [0.0, 0.5, -0.5] * 3
+    finally:
+        tentative_tts_events.first_release.set()
+        if not process.done():
+            process.cancel()
+        else:
+            pass
+        await asyncio.gather(process, return_exceptions=True)
+        await tts.close()
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("canonical_first", [False, True])
 @pytest.mark.parametrize("backends", ["tentative_sentences"], indirect=True)
 async def test_openai_speech_fence_waits_for_canonical_interrupt(
-    backends, tentative_tts_gate, canonical_first: bool
+    backends, tentative_tts_events, canonical_first: bool
 ):
     settings, _, spoken, _ = backends
     tts = build(settings.component_graph().node("tts").component.model_dump())
     tts.enable_reply_admission()
-    gate_waiting = asyncio.Event()
-    wait_for_admission = tts.wait_for_reply_admission
+    admissions = observe_reply_admissions(tts)
 
-    async def observe_admission(turn: int) -> None:
-        gate_waiting.set()
-        await wait_for_admission(turn)
-
-    tts.wait_for_reply_admission = observe_admission
-
-    class ChunkFeed:
+    class ReplyAdmissionEvent(asyncio.Event):
         def __init__(self):
-            self.queue = asyncio.Queue()
+            super().__init__()
+            self.clears: asyncio.Queue[None] = asyncio.Queue()
 
-        def __aiter__(self):
-            return self
+        def clear(self) -> None:
+            super().clear()
+            self.clears.put_nowait(None)
 
-        async def __anext__(self):
-            item = await self.queue.get()
-            if item is None:
-                raise StopAsyncIteration
-            else:
-                return item
-
-        async def put(self, chunk):
-            await self.queue.put(chunk)
-
+    changed = ReplyAdmissionEvent()
+    tts.reply_admission_changed = changed
     feed = ChunkFeed()
     outputs = []
     await tts.apply_reply_admission(control_chunk(YIELD_OUTPUT, turn=1))
     process = asyncio.create_task(tts.process(feed, outputs.append))
-    await feed.put(text_chunk("Old reply.", 1))
-    await gate_waiting.wait()
+    try:
+        await feed.put(text_chunk("Old reply. ", 1))
+        assert await asyncio.wait_for(admissions.get(), 10) == 1
+        await asyncio.wait_for(changed.clears.get(), 10)
 
-    interrupt = control_chunk(INTERRUPT, turn=1)
-    resume = control_chunk(RESUME_OUTPUT, turn=1)
-    if canonical_first:
-        await tts.control(interrupt)
+        interrupt = control_chunk(INTERRUPT, turn=1)
+        resume = control_chunk(RESUME_OUTPUT, turn=1)
+        if canonical_first:
+            await tts.control(interrupt)
+        else:
+            await tts.apply_reply_admission(interrupt)
+            await tts.apply_reply_admission(resume)
+            await asyncio.wait_for(changed.clears.get(), 10)
+            assert tts.replies.is_running(1)
+            assert spoken == []
+            await tts.control(interrupt)
         await tts.apply_reply_admission(interrupt)
+        await tts.apply_reply_admission(control_chunk(YIELD_OUTPUT, turn=1))
         await tts.apply_reply_admission(resume)
-    else:
-        await tts.apply_reply_admission(interrupt)
-        await tts.apply_reply_admission(resume)
-        assert tts.replies.is_running(1)
-        await tts.control(interrupt)
-    assert tts.reply_admission_blocked(1)
-    assert not tts.reply_admission_blocked(2)
-    assert spoken == []
+        assert not tts.replies.is_running(1)
+        assert tts.reply_admission_blocked(1)
+        assert not tts.reply_admission_blocked(2)
+        assert spoken == []
 
-    tentative_tts_gate[1].set()
-    await feed.put(control_chunk(TURN_DONE, turn=1))
-    await feed.put(text_chunk("Next.", 2))
-    await feed.put(control_chunk(TURN_DONE, turn=2))
-    await feed.put(None)
-    await asyncio.wait_for(process, 10)
+        await feed.put(control_chunk(TURN_DONE, turn=1))
+        await feed.put(text_chunk("Next. ", 2))
+        await feed.put(control_chunk(TURN_DONE, turn=2))
+        await feed.put(None)
+        await asyncio.wait_for(process, 10)
 
-    assert spoken == ["Next."]
-    assert [
-        np.frombuffer(output.payload, dtype="<f4").tolist()
-        for output in outputs
-        if output.format == PCM_F32
-    ] == [[0.0, 0.5, -0.5]]
-    await tts.close()
+        assert spoken == ["Next."]
+        assert [
+            np.frombuffer(output.payload, dtype="<f4").tolist()
+            for output in outputs
+            if output.format == PCM_F32
+        ] == [[0.0, 0.5, -0.5]]
+    finally:
+        tentative_tts_events.first_release.set()
+        if not process.done():
+            process.cancel()
+        else:
+            pass
+        await asyncio.gather(process, return_exceptions=True)
+        await tts.close()
 
 
 @pytest.mark.asyncio
@@ -4710,19 +4712,25 @@ async def test_reply_admission_does_not_cross_session_open_index():
             ),
         },
     )
-    hooks.open(first, request)
-    await hooks.reply_admission(first, control_chunk(YIELD_OUTPUT, turn=1))
-    hooks.close(first)
-
     reopened = SessionIdentity("same-session", 2)
-    hooks.open(reopened, request)
-    with pytest.raises(ValueError, match="unknown or stale component session"):
-        await hooks.reply_admission(first, control_chunk(RESUME_OUTPUT, turn=1))
-    replacement = hooks.sessions[reopened].component
-    assert not replacement.reply_admission_blocked(1)
-    hooks.close(reopened)
-    hooks.loop.call_soon_threadsafe(hooks.loop.stop)
-    hooks.thread.join(5)
+    try:
+        hooks.open(first, request)
+        await hooks.reply_admission(first, control_chunk(YIELD_OUTPUT, turn=1))
+        hooks.close(first)
+
+        hooks.open(reopened, request)
+        await hooks.reply_admission(reopened, control_chunk(YIELD_OUTPUT, turn=1))
+        with pytest.raises(ValueError, match="unknown or stale component session"):
+            await hooks.reply_admission(first, control_chunk(RESUME_OUTPUT, turn=1))
+        replacement = hooks.sessions[reopened].component
+        assert replacement.reply_admission_blocked(1)
+        await hooks.reply_admission(reopened, control_chunk(RESUME_OUTPUT, turn=1))
+        assert not replacement.reply_admission_blocked(1)
+    finally:
+        hooks.close(first)
+        hooks.close(reopened)
+        hooks.loop.call_soon_threadsafe(hooks.loop.stop)
+        hooks.thread.join(5)
 
 
 @pytest.mark.parametrize("profile", PROFILE_NAMES)

@@ -969,12 +969,16 @@ class StreamingCascadePipelineConfig(AudioSessionPipelineConfig):
             return None
         else:
             pass
-        chat_sources = {
-            name
-            for name, node in self.session_nodes.items()
-            if node.kind == "openai_chat"
-            and MESSAGES in graph.nodes[name].edges().get(dialog, frozenset())
-        }
+        chat_sources = set()
+        for name, node in self.session_nodes.items():
+            if node.kind == "openai_chat":
+                dialog_formats = graph.nodes[name].edges().get(dialog, frozenset())
+                if dialog_formats is None or MESSAGES in dialog_formats:
+                    chat_sources.add(name)
+                else:
+                    pass
+            else:
+                pass
         admission_candidates = []
         for name, node in self.session_nodes.items():
             speech_inputs = graph.nodes[name].edges()

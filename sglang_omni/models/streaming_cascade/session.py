@@ -308,21 +308,14 @@ class ComponentHooks(SessionHooks):
     async def reply_admission(
         self, session_identity: SessionIdentity, event: TimedChunk
     ) -> None:
-        session = self.sessions.get(session_identity)
-        if session is None:
-            raise ValueError("unknown or stale component session")
-        else:
-            pass
-        future = asyncio.run_coroutine_threadsafe(
-            session.reply_admission(event), self.loop
-        )
-        try:
-            await asyncio.wrap_future(future)
-        except asyncio.CancelledError:
-            future.cancel()
-            raise
-        else:
-            pass
+        async def apply() -> None:
+            session = self.sessions.get(session_identity)
+            if session is None:
+                raise ValueError("unknown or stale component session")
+            else:
+                await session.reply_admission(event)
+
+        await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(apply(), self.loop))
 
     def close(self, session_identity: SessionIdentity) -> None:
         session = self.sessions.pop(session_identity, None)

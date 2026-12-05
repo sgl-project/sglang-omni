@@ -334,10 +334,7 @@ class OpenAISpeechSynthesizer(TurnSpeaker):
     async def wait_for_reply_admission(self, turn: int) -> None:
         while self.reply_admission_enabled and self.reply_admission_blocked(turn):
             self.reply_admission_changed.clear()
-            if self.reply_admission_blocked(turn):
-                await self.reply_admission_changed.wait()
-            else:
-                pass
+            await self.reply_admission_changed.wait()
 
     async def apply_reply_admission(self, event: TimedChunk) -> None:
         command = control_type(event)
@@ -366,6 +363,13 @@ class OpenAISpeechSynthesizer(TurnSpeaker):
                 pass
         elif command == INTERRUPT:
             self.fenced_reply_through = max(self.fenced_reply_through, event.turn)
+            if (
+                self.held_reply_turn is not None
+                and self.held_reply_turn <= self.fenced_reply_through
+            ):
+                self.held_reply_turn = None
+            else:
+                pass
         else:
             pass
         self.reply_admission_changed.set()

@@ -326,7 +326,9 @@ class SessionGraphRunner(CoordinatorSessions):
             graph.output_control_sink(event)
         else:
             pass
-        self.queue_reply_admission(graph, event)
+        self.queue_reply_admission(
+            graph, self.reply_admission_event(control_type(event), event.turn)
+        )
 
     def reply_admission_event(self, command: str, turn: int | None) -> TimedChunk:
         return TimedChunk(

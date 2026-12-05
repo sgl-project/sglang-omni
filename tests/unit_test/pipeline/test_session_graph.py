@@ -2516,6 +2516,7 @@ async def test_eos_does_not_resume_a_reply_already_interrupted() -> None:
 async def test_reply_output_controls_reject_stale_and_interrupted_replies() -> None:
     runner = NodeOutputsRunner([])
     graph, dialog = output_control_runtime(runner)
+    graph.reply_admission_queue = asyncio.Queue()
     client = Client(runner)
     notifications: list[TimedChunk] = []
     client.set_output_control_sink(graph.session_identity, notifications.append)
@@ -2539,9 +2540,17 @@ async def test_reply_output_controls_reject_stale_and_interrupted_replies() -> N
     assert not client.apply_runtime_output_control(
         graph.session_identity, control_chunk(RESUME_OUTPUT, turn=2)
     )
-    assert runner.apply_output_control(
-        graph.session_identity, control_chunk(INTERRUPT, turn=2)
-    )
+    accepted_interrupt = control_chunk(INTERRUPT, turn=2, source="dialog")
+    assert runner.apply_output_control(graph.session_identity, accepted_interrupt)
+    admission_commands = [graph.reply_admission_queue.get_nowait() for _ in range(3)]
+    assert [control_type(event) for event in admission_commands] == [
+        YIELD_OUTPUT,
+        RESUME_OUTPUT,
+        INTERRUPT,
+    ]
+    assert admission_commands[-1].payload == {"type": INTERRUPT}
+    assert admission_commands[-1].format == SESSION_CONTROL
+    assert notifications[-1] == accepted_interrupt
     runner.emit_session_output(dialog, "prompt", 0, control_chunk(TURN_STARTED, turn=2))
     assert graph.active_reply_turn is None
     with pytest.raises(ValueError, match="only yield and resume"):

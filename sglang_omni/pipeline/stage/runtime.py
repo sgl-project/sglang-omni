@@ -1328,12 +1328,6 @@ class Stage:
         else:
             pass
         session_operation = find_session_operation(payload.request.metadata)
-        if session_operation is not None:
-            # Note (Junnan Li): A preempted append dies here as the control arrives: its result here and anything it sends here later are dropped.
-            for preempted_request_id in session_operation.preempted_request_ids:
-                self.on_abort(preempted_request_id)
-        else:
-            pass
         if (
             session_operation is not None
             and session_operation.operation == "reply_admission"
@@ -1370,6 +1364,12 @@ class Stage:
                 payload.data = {"applied": True}
                 await self.route_result(request_id, payload)
             return
+        else:
+            pass
+        if session_operation is not None:
+            # Note (Junnan Li): A preempted append dies here as the control arrives: its result here and anything it sends here later are dropped.
+            for preempted_request_id in session_operation.preempted_request_ids:
+                self.on_abort(preempted_request_id)
         else:
             pass
         if (
