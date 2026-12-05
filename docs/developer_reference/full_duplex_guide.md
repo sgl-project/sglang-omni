@@ -441,6 +441,8 @@ Clients connect to `/v1/realtime` over WebSocket. They send 16 kHz mono PCM16 au
 2. Send audio with `input_audio_buffer.append` at the pace it is captured; replies arrive while you send.
 3. When the audio ends, send `sglang.input_audio.end`, wait for `sglang.input_audio.drained`, then send `session.close`.
 
+If the server emits `sglang.turn.listening` after `sglang.input_audio.drained` (see `realtime_listening_event_enabled` below), the model has consumed all input and has not started a response. The event is informational only: the model may still start replying later, and it does not reset the idle timeout.
+
 When the session ends, the server closes the WebSocket with one of these codes:
 
 | Close code | Meaning | Close reason |
@@ -453,6 +455,8 @@ When the session ends, the server closes the WebSocket with one of these codes:
 The server closes a session with `session_capacity_exhausted` when its next unit does not fit: the KV cache shared by all sessions, after what the sessions in flight have reserved, or the request slots have no room for it. This depends on the load, not on the session, so a new session may succeed once other sessions finish.
 
 If a session has no input and no output for `realtime_idle_timeout_s`, the server closes it with `idle_timeout`. The pipeline configuration defaults to 300 seconds for native sessions and 6 hours for audio Session graphs, including the streaming cascade. WebSocket pings do not count as activity. Set `realtime_idle_timeout_s` in the pipeline YAML or override it with `--realtime-idle-timeout-s`. The server also waits for the first `session.update` up to `realtime_session_update_timeout_s` (default 60 seconds), which can be overridden with `--realtime-session-update-timeout-s`.
+
+When `realtime_listening_event_enabled` is set (pipeline YAML or `--realtime-listening-event-enabled`), a session whose input has ended and drained without a started response emits one `sglang.turn.listening` event after `realtime_listening_event_grace_s` (default 1 second, `--realtime-listening-event-grace-s`), so a client can tell a listening model from a silent session instead of waiting for the idle close. The event carries `accepted_end_ms`, `consumed_ms`, `since_end_ms`, and the `client_event_id` of the input end.
 
 For a Python client, see `warmup` in `playground/realtime/app.py`.
 
