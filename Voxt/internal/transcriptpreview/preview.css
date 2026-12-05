@@ -1,8 +1,13 @@
 html, body { margin: 0; background: var(--background); }
-html.streaming { scrollbar-width: none; }
-html.streaming::-webkit-scrollbar { display: none; }
+/* The card's thumb, always shown, as cardScrollThumb draws it on the native
+   body (wall 176): WebKit's overlay scroller showed only while scrolling.
+   The bar takes the page's right padding, so the text keeps its width. */
+html { overflow-y: scroll; }
+::-webkit-scrollbar { width: var(--padding-right); background: transparent; }
+::-webkit-scrollbar-track { background: transparent; margin: 2px 0; }
+::-webkit-scrollbar-thumb { min-height: 24px; border-radius: 6px; border: solid transparent; border-width: 0 3px 0 max(0px, calc(var(--padding-right) - 9px)); background: color-mix(in srgb, currentColor 22%, transparent) padding-box; }
 body { font: 1rem/1.55 -apple-system, BlinkMacSystemFont, sans-serif; overflow-wrap: anywhere; }
-main { display: flow-root; box-sizing: border-box; padding-right: var(--padding-right); }
+main { display: flow-root; box-sizing: border-box; }
 main > :first-child { margin-top: 0; }
 main > :last-child { margin-bottom: 0; }
 p, ul, ol, blockquote, pre, .table-viewport, .math.display { margin: .8em 0; }

@@ -23,6 +23,19 @@ func TestPageKeepsPreviewDataInJSON(t *testing.T) {
 	}
 }
 
+// TestPageAlwaysShowsItsThumb: a long answer in the page shows a thumb
+// while it streams and after, as the native card body does (wall 176:
+// WebKit's overlay scroller showed only while scrolling).
+func TestPageAlwaysShowsItsThumb(t *testing.T) {
+	html := Page(Update{HTML: "<p>text</p>", Streaming: true}, 13, 10, "#123456", "#123456", "#fafafa", false)
+	if !strings.Contains(html, "::-webkit-scrollbar-thumb") || !strings.Contains(html, "overflow-y: scroll") {
+		t.Fatal("the page has no thumb of its own")
+	}
+	if strings.Contains(html, "html.streaming") {
+		t.Fatal("the page hides its thumb while the answer streams")
+	}
+}
+
 // TestPageSanitizesTranscriptInBrowser exercises the rendered document,
 // including markup that would execute code or hide the transcript.
 func TestPageSanitizesTranscriptInBrowser(t *testing.T) {
