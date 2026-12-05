@@ -5,8 +5,9 @@
 // mygo.WindowOptions.NonActivating). macOS 14 activates cooperatively:
 // only the active app can hand activation over, so this runs in the app,
 // not in the helper. It also reads the system's proxies for the model
-// downloads, and encodes and decodes the kept meeting recordings (AAC). (The recording's cues are actnowkit's sounds package's,
-// settings_sounds.go.) Off macOS it does nothing.
+// downloads, and encodes and decodes AAC audio files. (The recording's
+// cues are actnowkit's sounds package's, settings_sounds.go.) Off macOS it
+// does nothing.
 //
 // Imports: nothing internal.
 package macx

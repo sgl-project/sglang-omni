@@ -3,18 +3,29 @@ package macx
 import (
 	"errors"
 	"io"
+	"path/filepath"
 )
 
-// ErrNoAudioFile means audio files are not read or written off macOS.
+// ErrNoAudioFile is returned off macOS: only macOS reads and writes audio files here.
 var ErrNoAudioFile = errors.New("macx: audio files need macOS")
 
-// EncodeAAC writes the WAV at wav as AAC in an M4A file at out (afconvert,
-// average bit rate: speech about 25 kbps, silence about 0.5 kbps).
-func EncodeAAC(wav, out string) error { return encodeAAC(wav, out) }
+// EncodeAAC transcodes the WAV file wav to an M4A (AAC) file at out, with
+// afconvert at an average bit rate.
+func EncodeAAC(wav, out string) error {
+	// A relative name starting with "-" would be an option to afconvert.
+	wav, err := filepath.Abs(wav)
+	if err != nil {
+		return err
+	}
+	if out, err = filepath.Abs(out); err != nil {
+		return err
+	}
+	return encodeAAC(wav, out)
+}
 
 // AudioFile decodes an audio file macOS can read (ExtAudioFile) as mono
-// samples at the file's own rate. It is a MyGo audio.Decoder; one
-// goroutine uses it at a time.
+// samples at the file's own rate. It is a MyGo audio.Decoder, not safe for
+// concurrent use.
 type AudioFile struct {
 	ref     uintptr
 	rate    int
@@ -28,7 +39,7 @@ func OpenAudioFile(path string) (*AudioFile, error) { return openAudioFile(path)
 // SampleRate is the file's frames per second.
 func (f *AudioFile) SampleRate() int { return f.rate }
 
-// Channels is 1: the file is mixed down to mono.
+// Channels is 1: the output is mono.
 func (f *AudioFile) Channels() int { return 1 }
 
 // Len is the file's length in frames.
@@ -66,21 +77,19 @@ func ReadAudioFile(path string) ([]byte, int, error) {
 	if err != nil {
 		return nil, 0, err
 	}
-	samples := make([]int16, 0, max(f.length, 0))
+	pcm := make([]byte, 0, 2*max(f.length, 0))
 	chunk := make([]int16, 64*1024)
 	for {
 		n, err := f.read(chunk)
-		samples = append(samples, chunk[:n]...)
+		for _, s := range chunk[:n] {
+			pcm = append(pcm, byte(s), byte(s>>8))
+		}
 		if err != nil {
 			return nil, 0, errors.Join(err, f.Close())
 		}
 		if n == 0 {
 			break
 		}
-	}
-	pcm := make([]byte, 2*len(samples))
-	for i, s := range samples {
-		pcm[2*i], pcm[2*i+1] = byte(s), byte(s>>8)
 	}
 	return pcm, f.rate, f.Close()
 }

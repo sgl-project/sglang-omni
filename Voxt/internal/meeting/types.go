@@ -133,8 +133,8 @@ type Config struct {
 	// Compress writes a kept recording's WAV as AAC at out once the final
 	// pass is done (compress.go); nil keeps the WAVs.
 	Compress func(wav, out string) error
-	// Decode reads a compressed track as PCM16 mono and its rate, for a
-	// final pass run again; nil cannot read one.
+	// Decode decodes a compressed track to PCM16 mono and its rate, for
+	// reprocessing; nil leaves compressed tracks unread.
 	Decode func(path string) ([]byte, int, error)
 	// Context is what the language model corrects a transcript with;
 	// nil for none.

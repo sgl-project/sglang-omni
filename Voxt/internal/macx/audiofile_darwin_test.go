@@ -59,7 +59,7 @@ func TestAACRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The encoder's priming is trimmed: the length and the level come back.
+	// ExtAudioFile trims the AAC priming: the frame count and the RMS are kept.
 	if gotRate != rate || len(pcm) != 2*frames {
 		t.Fatalf("rate %d, %d frames; want %d, %d", gotRate, len(pcm)/2, rate, frames)
 	}
@@ -71,7 +71,6 @@ func TestAACRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer f.Close()
 	if f.SampleRate() != rate || f.Channels() != 1 || f.Len() != frames {
 		t.Fatalf("rate %d channels %d len %d", f.SampleRate(), f.Channels(), f.Len())
 	}
@@ -85,6 +84,15 @@ func TestAACRoundTrip(t *testing.T) {
 	}
 	if n, err := f.Read(buf); n != 0 || !errors.Is(err, io.EOF) {
 		t.Fatalf("read %d at the end, err %v", n, err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Read(buf); !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("read after close: %v", err)
+	}
+	if err := f.SetPosition(0); !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("seek after close: %v", err)
 	}
 }
 

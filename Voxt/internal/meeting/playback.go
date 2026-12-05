@@ -1,7 +1,6 @@
 package meeting
 
 import (
-	"os"
 	"path/filepath"
 	"time"
 )
@@ -45,8 +44,7 @@ func AudioFolderReady(meetingsDir, folder string) bool {
 func TrackPaths(dir string) []string {
 	var out []string
 	for _, src := range trackSources {
-		p := trackPath(dir, src)
-		if st, err := os.Stat(p); err == nil && st.Size() > wavHeader {
+		if p, ok := trackFile(dir, src); ok {
 			out = append(out, p)
 		}
 	}

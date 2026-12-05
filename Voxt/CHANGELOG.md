@@ -24,7 +24,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **The recording bar says "Session 2"** instead of "#2".
 - **Resize the answer card by dragging any edge or corner** (#4801): a corner changes both width and height. Each feature keeps the size you drag to, until you pick a size on its page again. The button that cycled through four sizes is gone from the card.
 - **The microphone starts sooner from the second recording on, and stays off in between**: after a recording stops, Voxt keeps its audio engine built and prepared, without opening the microphone, so the next recording on the same input gives its first sound in about 0.28 s instead of 0.4 s. The microphone and its indicator are off between recordings, as before.
-- **Kept meeting recordings take about a tenth of the space**: once a meeting is transcribed, its kept recording is saved as M4A (AAC) instead of WAV.
+- **Saved meeting recordings take about a tenth of the space**: once transcription finishes, the audio is saved as M4A (AAC) instead of WAV.
 
 ### Fixed
 - **A long answer on the card shows its scroll bar** (#4930): a long translation scrolled inside the card, but its scroll bar showed only while you scrolled, so the text looked cut off. The card now shows a scroll thumb while its text is longer than the card.
@@ -69,7 +69,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **录音条显示“Session 2”**，不再是“#2”。
 - **拖答案卡片的任意一条边或一个角就能调整大小**（#4801）：拖角时宽和高一起变。每个功能记住你拖出来的大小，直到在功能页上重新选一次卡片大小。卡片上切换四档大小的按钮去掉了。
 - **从第二次录音起麦克风启动更快，两次录音之间仍然关着**：录音停止后，Voxt 把录音引擎建好、准备好，但不打开麦克风；同一个输入的下一次录音约 0.28 秒出声，以前约 0.4 秒。两次录音之间麦克风和它的指示灯照旧是关的。
-- **保存的会议录音只占原来约十分之一的空间**：会议转录完成后，保存的录音从 WAV 改存为 M4A（AAC）。
+- **保存的会议录音只占原来约十分之一的空间**：会议转录完成后，录音改存为 M4A（AAC）而非 WAV。
 
 #### 修复
 - **卡片上的长回答显示滚动条**（#4930）：很长的翻译在卡片里可以滚动，但滚动条只在滚动时出现，看起来像文字被截断。现在文字比卡片长时，卡片一直显示滚动条。

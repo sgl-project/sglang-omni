@@ -19,11 +19,19 @@ const wavHeader = 44
 
 // trackPath is src's recording in dir: its .m4a once compressed, else its .wav.
 func trackPath(dir string, src Source) string {
+	path, _ := trackFile(dir, src)
+	return path
+}
+
+// trackFile is trackPath, and whether that file holds audio.
+func trackFile(dir string, src Source) (string, bool) {
 	m4a := filepath.Join(dir, string(src)+".m4a")
-	if _, err := os.Stat(m4a); err == nil {
-		return m4a
+	if st, err := os.Stat(m4a); err == nil {
+		return m4a, st.Size() > 0
 	}
-	return filepath.Join(dir, string(src)+".wav")
+	wav := filepath.Join(dir, string(src)+".wav")
+	st, err := os.Stat(wav)
+	return wav, err == nil && st.Size() > wavHeader
 }
 
 // compressTracks turns each track's WAV in dir into an .m4a with
@@ -34,7 +42,7 @@ func compressTracks(cfg Config, dir string) {
 	}
 	for _, src := range trackSources {
 		if err := compressTrack(cfg.Compress, dir, src); err != nil && cfg.Warn != nil {
-			cfg.Warn(fmt.Sprintf("meeting: the %s recording stays a WAV: %v", src, err))
+			cfg.Warn(fmt.Sprintf("meeting: compressing the %s track failed, keeping its WAV: %v", src, err))
 		}
 	}
 }
@@ -50,9 +58,10 @@ func compressTrack(compress func(wav, out string) error, dir string, src Source)
 		return err
 	}
 	if st.Size() <= wavHeader {
-		return nil // no audio
+		return os.Remove(wav) // no audio to keep
 	}
-	// An .m4a is whole once it has its name: a crash after the rename left the WAV.
+	// The .m4a appears only by rename, so one that exists is complete: a
+	// crash between the rename and the WAV's removal left both.
 	if _, err := os.Stat(m4a); os.IsNotExist(err) {
 		part := m4a + ".part"
 		if err := compress(wav, part); err != nil {

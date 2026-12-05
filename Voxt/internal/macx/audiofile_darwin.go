@@ -4,6 +4,7 @@ package macx
 
 import (
 	"fmt"
+	"os"
 	"os/exec"
 	"runtime"
 	"strings"
@@ -128,8 +129,8 @@ func (f *AudioFile) configure() error {
 	if st := ext.getProperty(f.ref, propFileDataFormat, &size, unsafe.Pointer(&file)); st != 0 {
 		return statusError("ExtAudioFileGetProperty(FileDataFormat)", st)
 	}
-	if file.sampleRate <= 0 {
-		return fmt.Errorf("macx: audio file has no sample rate")
+	if !(file.sampleRate >= 1 && file.sampleRate <= 1e6) { // NaN fails too
+		return fmt.Errorf("macx: audio file's sample rate %v", file.sampleRate)
 	}
 	client := streamFormat{
 		sampleRate: file.sampleRate, formatID: formatLinearPCM, formatFlags: formatSignedPacked,
@@ -149,6 +150,9 @@ func (f *AudioFile) configure() error {
 
 // read decodes up to len(s) frames into s; 0 at the end.
 func (f *AudioFile) read(s []int16) (int, error) {
+	if f.ref == 0 {
+		return 0, os.ErrClosed
+	}
 	if len(s) == 0 {
 		return 0, nil
 	}
@@ -164,6 +168,9 @@ func (f *AudioFile) read(s []int16) (int, error) {
 }
 
 func (f *AudioFile) seek(frame int64) error {
+	if f.ref == 0 {
+		return os.ErrClosed
+	}
 	if st := ext.seek(f.ref, frame); st != 0 {
 		return statusError("ExtAudioFileSeek", st)
 	}
