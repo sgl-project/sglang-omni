@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import logging
-from typing import Literal
+from typing import ClassVar, Literal
 
 import httpx
 import numpy as np
@@ -51,6 +51,35 @@ class HistoryText(BaseModel):
 
 class SophonPolicyConfig(ComponentConfig):
     """The turn-taking policy; base_url is the Sophon-Realtime server's /v1."""
+
+    session_fields: ClassVar[frozenset[str]] = frozenset(
+        {
+            "system_prompt",
+            "language",
+            "voice",
+            "temperature",
+            "top_p",
+            "checks",
+            "thresholds",
+            "fallback_s",
+            "ignore_short",
+            "spec_at_s",
+            "spec_min_speech_s",
+            "min_release_s",
+            "min_release_after_s",
+            "merge_window_s",
+            "bc_resume",
+            "bc_threshold",
+            "bc_window_s",
+            "periodic_s",
+            "periodic_min_speech_s",
+            "periodic_threshold",
+            "periodic_dynamic_range",
+            "barge_in",
+            "history",
+            "assistant_audio",
+        }
+    )
 
     kind: Literal["sophon_policy"] = "sophon_policy"
     base_url: str = Field(pattern=r"^https?://[^/]+")

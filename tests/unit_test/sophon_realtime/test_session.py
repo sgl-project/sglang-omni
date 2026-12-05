@@ -5,9 +5,12 @@ import asyncio
 import base64
 import json
 from collections import deque
+from pathlib import Path
 
 import httpx
 import numpy as np
+import pytest
+import yaml
 
 from sglang_omni.models.sophon_realtime.history import CUT_MARK
 from sglang_omni.models.sophon_realtime.policy import SophonPolicy
@@ -24,6 +27,7 @@ from sglang_omni.models.sophon_realtime.speaker import (
     SophonReplyConfig,
 )
 from sglang_omni.models.streaming_cascade.base import control_chunk, text_chunk
+from sglang_omni.models.streaming_cascade.config import StreamingCascadePipelineConfig
 from sglang_omni.proto.session import TimedChunk
 from sglang_omni.proto.streams import (
     AUDIO,
@@ -119,6 +123,9 @@ class Session:
         await self.feed(0.3, voiced=False)
         assert self.policy.reply is not None
         return self.policy.reply.turn
+
+
+PROFILE = Path(__file__).parents[3] / "examples/sophon_realtime/realtime_4b_flash.yaml"
 
 
 def test_finished_turn_releases_the_draft() -> None:
@@ -326,3 +333,32 @@ def test_speaker_holds_a_draft_until_released() -> None:
         assert 1 in link.generated
 
     asyncio.run(scenario())
+
+
+def test_a_session_sets_only_the_tuning_options_of_the_sophon_nodes() -> None:
+    profile = yaml.safe_load(PROFILE.read_text())
+    settings = StreamingCascadePipelineConfig(
+        model_path="m",
+        session_nodes=profile["session_nodes"],
+        session_publish=profile["session_publish"],
+    ).component_graph()
+    tuned = settings.apply_session(
+        {
+            "nodes": {
+                "policy": {"language": "zh", "fallback_s": 1.5},
+                "speaker": {"lead_trim_s": 0.5},
+            }
+        }
+    )
+    assert (
+        tuned.node("policy").component.language,
+        tuned.node("policy").component.fallback_s,
+    ) == ("zh", 1.5)
+    for node, options in [
+        ("policy", {"base_url": "http://attacker.example/v1"}),
+        ("policy", {"api_key_env": "AWS_SECRET_ACCESS_KEY"}),
+        ("speaker", {"base_url": "http://attacker.example/v1"}),
+        ("speaker", {"kind": "openai_speech"}),
+    ]:
+        with pytest.raises(ValueError, match="a session cannot set"):
+            settings.apply_session({"nodes": {node: options}})

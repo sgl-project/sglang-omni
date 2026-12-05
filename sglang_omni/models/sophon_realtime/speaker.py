@@ -9,7 +9,7 @@ import logging
 import time
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
-from typing import Literal
+from typing import ClassVar, Literal
 
 import httpx
 import numpy as np
@@ -73,6 +73,8 @@ REPLY_LINKS: dict[str, ReplyLink] = {}
 
 class SophonReplyConfig(ComponentConfig):
     """Streams each reply from the Sophon-Realtime server's chat API at base_url."""
+
+    session_fields: ClassVar[frozenset[str]] = frozenset({"lead_trim_s"})
 
     kind: Literal["sophon_reply"] = "sophon_reply"
     base_url: str = Field(pattern=r"^https?://[^/]+")

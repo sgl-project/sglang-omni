@@ -73,4 +73,4 @@ sgl-omni serve --config examples/sophon_realtime/realtime_4b_flash.yaml --enable
 - Speech over a reply stops it (`vad` reads a Silero VAD node; `energy` the policy's own onset). Speech within 2 s of a reply's start is merged with the utterance before it. A back-channel right after a cut continues the cut reply from the words already heard. `conversation.item.truncate` shortens the last reply in the history.
 - `speaker` streams each reply's text and 24 kHz speech from the speech server.
 
-Per-session options go in `session.sglang.nodes.policy`, for example `{"language": "zh", "voice": "chelsie", "fallback_s": 1.5}`; `instructions` replaces the system prompt.
+Per-session options go in `session.sglang.nodes.policy`, for example `{"language": "zh", "voice": "chelsie", "fallback_s": 1.5}`; `instructions` replaces the system prompt. A session may set only the tuning options a node lists in `session_fields`; its address, model, credentials and limits stay as the server declared them.
