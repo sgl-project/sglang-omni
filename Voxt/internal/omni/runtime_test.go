@@ -358,7 +358,9 @@ func TestFinalChunks(t *testing.T) {
 		t.Fatal(err)
 	}
 	finals := f.records("final")
-	for i, want := range []struct{ lang, tokens string }{{"", "256"}, {"Chinese", "246"}, {"Chinese", "236"}} {
+	// wall 179: no hint, so every chunk detects its own language; the first
+	// chunk's is no hint for the next (Qwen3-ASR would translate into it).
+	for i, want := range []struct{ lang, tokens string }{{"", "256"}, {"", "246"}, {"", "236"}} {
 		if got := finals[i].Fields; got["language"] != want.lang || got["max_new_tokens"] != want.tokens {
 			t.Errorf("request %d: language %q budget %q, want %q %q", i, got["language"], got["max_new_tokens"], want.lang, want.tokens)
 		}
