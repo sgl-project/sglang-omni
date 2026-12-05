@@ -142,7 +142,7 @@ def pack_projections(module: DiT | Aggregator) -> list[PackedProjection]:
     return packed
 
 
-def _bsnd_rotary_cache(
+def bsnd_rotary_cache(
     cos_sin_cache: torch.Tensor, sequence_length: int, dtype: torch.dtype
 ) -> RotaryCache:
     """Expand the gathered angles into BSND coefficients the Ascend op broadcasts."""
@@ -165,7 +165,7 @@ def build_rotary_cache(
     phase = frequencies[0, :, 0::2]
     cos_sin_cache = torch.cat([phase.cos(), phase.sin()], dim=-1).contiguous()
     if current_platform.is_npu() and dtype is not None:
-        return _bsnd_rotary_cache(cos_sin_cache, sequence_length, dtype)
+        return bsnd_rotary_cache(cos_sin_cache, sequence_length, dtype)
     else:
         return RotaryCache(cos_sin_cache=cos_sin_cache)
 
