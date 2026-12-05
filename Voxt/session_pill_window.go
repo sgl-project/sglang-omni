@@ -281,7 +281,7 @@ func (a *app) pillDragged() {
 	if a.pill.win == nil || !a.pill.shown {
 		return
 	}
-	bounds, moved, dragging := draggedBounds(a.pill.win, a.pill.frame, a.pill.dragging)
+	bounds, moved, dragging := draggedBounds(a.pill.win, a.pill.frame, a.pill.dragging, a.pill.area)
 	a.pill.dragging = dragging
 	if !moved {
 		return
