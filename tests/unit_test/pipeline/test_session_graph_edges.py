@@ -12,13 +12,18 @@ from multiprocessing.queues import Queue
 from multiprocessing.synchronize import Event
 from pathlib import Path
 
+import msgpack
 import pytest
 
 from sglang_omni.admission import QueueFullError
+from sglang_omni.config.manager import ConfigManager
 from sglang_omni.config.session_audio import REALTIME_MAX_PENDING_CHUNKS
 from sglang_omni.pipeline.coordinator import Coordinator
+from sglang_omni.pipeline.types import SessionOutputBudgetError
 from sglang_omni.proto import OmniRequest, StagePayload
+from sglang_omni.proto.messages import SubmitMessage
 from sglang_omni.proto.session import (
+    SESSION_METADATA_KEY,
     ControlEdge,
     DataEdge,
     OutputChunk,
@@ -26,11 +31,18 @@ from sglang_omni.proto.session import (
     SessionIdentity,
     SessionLimits,
     SessionNode,
+    SessionOperation,
     TimedChunk,
+    TimedChunkDict,
+    find_session_operation,
 )
 from sglang_omni.proto.streams import (
+    AUDIO,
+    COMMIT,
     INTERRUPT,
+    PCM16,
     SESSION_CONTROL,
+    TEXT_DELTA,
     TOOL,
     TOOL_CALL,
     TOOL_RESPONSE,
@@ -686,3 +698,310 @@ async def test_an_open_waits_for_a_closing_session_to_free_its_stage(
         await closing
         second = await asyncio.wait_for(opening, OUTPUT_TIMEOUT_S)
         await coordinator.close_session(second)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("should_preempt", "use_client_input", "disable_batching", "expected_requests"),
+    [
+        pytest.param(None, False, False, 3, id="same-turn"),
+        pytest.param(True, False, False, 3, id="interrupted-turn"),
+        pytest.param(False, False, False, 3, id="non-preempting-interrupt"),
+        pytest.param(None, True, False, 5, id="client-input"),
+        pytest.param(None, False, True, 5, id="batching-disabled"),
+    ],
+)
+async def test_queued_text_reaches_owner_in_order_without_a_round_trip_per_piece(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    should_preempt: bool | None,
+    use_client_input: bool,
+    disable_batching: bool,
+    expected_requests: int,
+) -> None:
+    """Small text pieces behind a busy speech node delayed the first playable span by one transport round trip apiece."""
+    profile = ConfigManager.from_file(
+        "examples/streaming_cascade/profiles/qwen3-asr-qwen3-tts-base-clone/launch.yaml"
+    ).config
+    tts = profile.session_graph().nodes["tts"]
+    if use_client_input:
+        tts = replace(tts, inputs=("input:text_delta",))
+    if disable_batching:
+        tts = replace(tts, should_batch_appends=False)
+    if should_preempt is False:
+        tts = replace(tts, controls=(ControlEdge("dialog", INTERRUPT),))
+    graph = SessionGraph(
+        {
+            "dialog": SessionNode(("front",), ("input:pcm16",)),
+            "llm": SessionNode(("llm",), ("input:text_delta",)),
+            "tts": tts,
+        },
+        {"tts": (TEXT_DELTA,)},
+    )
+    turns = [1, 1, 1, 2, 2]
+    async with open_graph(
+        tmp_path, graph, ("front", "llm", "tts"), limits=SessionLimits()
+    ) as (
+        coordinator,
+        identity,
+        gates,
+        log,
+    ):
+        operations: list[SessionOperation] = []
+        submit = coordinator.control_plane.submit_to_stage
+
+        async def record(stage: str, endpoint: str, message: SubmitMessage) -> None:
+            assert isinstance(message.data, StagePayload)
+            operation = find_session_operation(message.data.request.metadata)
+            if (
+                stage == "tts"
+                and operation is not None
+                and operation.operation == "append"
+            ):
+                operations.append(operation)
+                if should_preempt is not None and len(operations) == 2:
+                    gates.hold("tts")
+            await submit(stage, endpoint, message)
+            if (
+                stage == "tts"
+                and operation is not None
+                and operation.operation == "control"
+                and not operation.should_preempt
+            ):
+                gates.release("tts")
+            else:
+                pass
+
+        monkeypatch.setattr(coordinator.control_plane, "submit_to_stage", record)
+        gates.hold("tts")
+        for seq, turn in enumerate(turns):
+            await append(
+                coordinator,
+                identity,
+                replace(text_chunk(str(seq), seq, turn), format=TEXT_DELTA),
+            )
+            if seq == 0:
+                await wait_until(lambda: len(log.of("append", "tts")) == 1)
+        node = coordinator.sessions[coordinator.graphs[identity.id].nodes["tts"].id]
+        await wait_until(lambda: len(node.pending) == len(turns) - 1)
+        gates.release("tts")
+        outputs = coordinator.session_outputs(identity)
+        try:
+            start = 0
+            if should_preempt is not None:
+                first = await next_data(outputs)
+                assert first.turn == 1 and first.payload == {"text": "tts(llm(0))"}
+                await wait_until(lambda: len(log.of("append", "tts")) == 2)
+                await append(coordinator, identity, speech_chunk(len(turns), turn=1))
+                await wait_until(lambda: log.names("control") == ["tts"])
+                gates.release("tts")
+                start = 3
+            for seq in range(start, len(turns)):
+                turn = turns[seq]
+                output = await next_data(outputs)
+                assert output.turn == turn
+                text = str(seq) if use_client_input else f"llm({seq})"
+                assert output.payload == {"text": f"tts({text})"}
+            if should_preempt is not None:
+                ran_last_chunk = f"{TEXT_DELTA}:llm(2)" in log.of("append", "tts")
+                assert ran_last_chunk == (not should_preempt)
+            assert len(operations) == expected_requests
+            assert all(
+                chunk.turn == operation.chunks[0].turn
+                for operation in operations
+                for chunk in operation.chunks
+            )
+        finally:
+            await outputs.aclose()
+
+
+@pytest.mark.asyncio
+async def test_batch_stops_at_an_ordered_control(tmp_path: Path) -> None:
+    graph = SessionGraph(
+        {
+            "reader": SessionNode(
+                ("reader",), ("input:text",), should_batch_appends=True
+            )
+        },
+        {},
+    )
+    async with open_graph(tmp_path, graph, ("reader",), limits=SessionLimits()) as (
+        coordinator,
+        identity,
+        gates,
+        log,
+    ):
+        reader = coordinator.graphs[identity.id].nodes["reader"]
+        session = coordinator.get_session(reader)
+
+        def enqueue(seq: int) -> None:
+            coordinator.enqueue_session_input(
+                session,
+                text_chunk(str(seq), seq, turn=1),
+                input_kind="inter_stage_chunk",
+            )
+
+        gates.hold("reader")
+        enqueue(0)
+        await wait_until(lambda: bool(log.of("append", "reader")))
+        enqueue(1)
+        enqueue(2)
+        control = asyncio.create_task(
+            coordinator.control_session(reader, control_chunk("configure"))
+        )
+        await asyncio.sleep(0)
+        enqueue(3)
+        gates.release("reader")
+        await asyncio.wait_for(control, OUTPUT_TIMEOUT_S)
+        await wait_until(lambda: len(log.of("append", "reader")) == 4)
+        assert [
+            event[-1] for event in log.read() if event[0] in {"append", "control"}
+        ] == ["text:0", "text:1", "text:2", "configure", "text:3"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("limits", "should_batch_appends", "stall_reader", "should_emit_data"),
+    [
+        pytest.param(
+            SessionLimits(max_output_chunks=2), True, False, False, id="receipt-count"
+        ),
+        pytest.param(
+            SessionLimits(max_output_bytes=256), True, False, False, id="receipt-bytes"
+        ),
+        pytest.param(
+            SessionLimits(max_output_chunks=2, operation_timeout_s=1),
+            True,
+            True,
+            False,
+            id="stalled-reader",
+        ),
+        pytest.param(
+            SessionLimits(max_output_chunks=2),
+            False,
+            True,
+            False,
+            id="batching-disabled",
+        ),
+        pytest.param(
+            SessionLimits(max_output_chunks=1),
+            True,
+            True,
+            True,
+            id="first-receipt-full",
+        ),
+    ],
+)
+async def test_receipts_respect_the_readers_output_budget(
+    tmp_path: Path,
+    limits: SessionLimits,
+    should_batch_appends: bool,
+    stall_reader: bool,
+    should_emit_data: bool,
+) -> None:
+    """A batch used to wait for room even if its data filled the queue before its first receipt."""
+    input_count = 6
+    emit_every = input_count if should_emit_data else input_count + 1
+    async with pipeline(tmp_path, names=["reader"]) as (coordinator, events, _):
+        identity = await coordinator.open_route(
+            OmniRequest(None, {"emit_every": emit_every}),
+            stages=["reader"],
+            limits=limits,
+            session_id="reader",
+            is_node=True,
+            should_batch_appends=should_batch_appends,
+        )
+        session = coordinator.get_session(identity)
+        outputs = coordinator.session_outputs(identity)
+        try:
+            async with asyncio.timeout(OUTPUT_TIMEOUT_S):
+                await coordinator.append_session(identity, text_chunk("x", 0, turn=1))
+                first = await anext(outputs)
+                assert (first.kind, first.input_seq) == ("input_done", 0)
+                for seq in range(1, input_count):
+                    coordinator.enqueue_session_input(
+                        session,
+                        text_chunk("x", seq, turn=1),
+                        input_kind="inter_stage_chunk",
+                    )
+                if stall_reader:
+                    log = Log(events)
+                    await wait_until(lambda: log.names("close") == ["reader"])
+                    with pytest.raises(SessionOutputBudgetError):
+                        await anext(outputs)
+                else:
+                    receipts = [await anext(outputs) for _ in range(1, input_count)]
+                    assert [(out.kind, out.input_seq) for out in receipts] == [
+                        ("input_done", seq) for seq in range(1, input_count)
+                    ]
+        finally:
+            await outputs.aclose()
+
+
+@pytest.mark.asyncio
+async def test_queued_pcm_batches_obey_byte_limit_and_dispatch_commit_separately(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Queued PCM chunks share a transport request and keep their individual receipts."""
+    chunks = [
+        TimedChunk(AUDIO, seq, 1, seq, bytes([seq, 0]) * 16, PCM16, turn=1)
+        for seq in range(21)
+    ]
+    chunks[18] = control_chunk(COMMIT, seq=18, turn=1)
+    chunks[-1] = replace(chunks[-1], eos=True)
+    expected_fields = [chunk.to_dict() for chunk in chunks]
+    limits = SessionLimits(
+        max_pending_chunks=len(chunks),
+        max_chunk_bytes=sum(
+            len(msgpack.packb(fields, use_bin_type=True))
+            for fields in expected_fields[:17]
+        ),
+    )
+    async with pipeline(tmp_path, names=["reader"]) as (coordinator, _, _):
+        identity = await coordinator.open_route(
+            OmniRequest(None),
+            stages=["reader"],
+            limits=limits,
+            session_id="audio-reader",
+            is_node=True,
+            should_batch_appends=True,
+        )
+        batches: list[list[TimedChunkDict]] = []
+        submit = coordinator.control_plane.submit_to_stage
+
+        async def record(stage: str, endpoint: str, message: SubmitMessage) -> None:
+            assert isinstance(message.data, StagePayload)
+            operation = message.data.request.metadata.get(SESSION_METADATA_KEY)
+            if isinstance(operation, dict) and operation["operation"] == "append":
+                batches.append(operation["chunks"])
+            else:
+                pass
+            await submit(stage, endpoint, message)
+
+        monkeypatch.setattr(coordinator.control_plane, "submit_to_stage", record)
+        session = coordinator.get_session(identity)
+        for chunk in chunks:
+            coordinator.enqueue_session_input(
+                session, chunk, input_kind="inter_stage_chunk"
+            )
+
+        receipts: list[int] = []
+        outputs = coordinator.session_outputs(identity)
+        try:
+            while len(receipts) < len(chunks):
+                output = await asyncio.wait_for(anext(outputs), OUTPUT_TIMEOUT_S)
+                if output.kind == "input_done":
+                    receipts.append(output.input_seq)
+                else:
+                    pass
+            assert receipts == list(range(len(chunks)))
+            assert len(batches) == 4
+            assert [fields for batch in batches for fields in batch] == expected_fields
+            assert [expected_fields[18]] in batches
+            assert all(
+                sum(len(msgpack.packb(fields, use_bin_type=True)) for fields in batch)
+                <= limits.max_chunk_bytes
+                for batch in batches
+            )
+        finally:
+            await outputs.aclose()

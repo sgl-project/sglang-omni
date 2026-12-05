@@ -15,15 +15,19 @@ from sglang_omni.utils.json import JsonValue
 ScalarValue = str | int | float | None
 SessionIdentityKey = tuple[str, int, int]
 
-SESSION_EVENT_NAMES = frozenset(
+UNIT_EVENT_NAMES = frozenset(
     {
         "session_unit_admitted",
+        "session_unit_batched",
         "session_unit_ready",
-        "session_stage_started",
-        "session_stage_bypassed",
-        "session_output_emitted",
         "session_unit_finished",
     }
+)
+SESSION_STAGE_EVENT_NAMES = frozenset(
+    {"session_stage_started", "session_stage_bypassed"}
+)
+SESSION_EVENT_NAMES = (
+    UNIT_EVENT_NAMES | SESSION_STAGE_EVENT_NAMES | {"session_output_emitted"}
 )
 GENERIC_STAGE_EVENT_NAMES = frozenset(
     {
@@ -33,9 +37,7 @@ GENERIC_STAGE_EVENT_NAMES = frozenset(
         "stage_complete",
     }
 )
-STAGE_EVENT_NAMES = frozenset({"session_stage_started", "session_stage_bypassed"}) | (
-    GENERIC_STAGE_EVENT_NAMES
-)
+STAGE_EVENT_NAMES = SESSION_STAGE_EVENT_NAMES | GENERIC_STAGE_EVENT_NAMES
 
 
 @dataclass
@@ -337,12 +339,56 @@ def unit_report(unit_timing: UnitTiming) -> dict[str, JsonValue]:
     }
 
 
+def batch_member_request_ids(
+    trace: Iterable[Mapping[str, JsonValue]],
+) -> dict[str, dict[SessionIdentityKey, str]]:
+    """Join worker observations to the logical request IDs recorded by the coordinator."""
+    batch_members: dict[str, dict[SessionIdentityKey, str]] = defaultdict(dict)
+    unit_request_ids: dict[SessionIdentityKey, set[str]] = defaultdict(set)
+    stage_inputs: set[tuple[str, SessionIdentityKey]] = set()
+    for event in trace:
+        event_name = event.get("event_name")
+        if not isinstance(event_name, str) or event_name not in SESSION_EVENT_NAMES:
+            continue
+        else:
+            pass
+        identity = session_identity_from_event(event)
+        request_id = event.get("request_id")
+        if identity is None or not isinstance(request_id, str):
+            continue
+        elif event_name in SESSION_STAGE_EVENT_NAMES:
+            stage_inputs.add((request_id, identity))
+        elif event_name in UNIT_EVENT_NAMES:
+            unit_request_ids[identity].add(request_id)
+        else:
+            pass
+        if event_name == "session_unit_batched":
+            metadata = event["metadata"]
+            if isinstance(metadata, dict) and isinstance(
+                batch_id := metadata.get("batch_request_id"), str
+            ):
+                batch_members[batch_id][identity] = request_id
+            else:
+                pass
+        else:
+            pass
+    for transport_id, identity in stage_inputs:
+        candidates = unit_request_ids.get(identity)
+        if candidates and len(candidates) == 1 and transport_id not in candidates:
+            batch_members[transport_id].setdefault(identity, next(iter(candidates)))
+        else:
+            pass
+    return batch_members
+
+
 def build_duplex_session_metrics(
     events: Iterable[Mapping[str, JsonValue]] | str | Path,
 ) -> dict[str, JsonValue]:
     """Build auditable Full Duplex Unit and stage timing metrics."""
+    trace = load_duplex_events(events)
+    batch_members = batch_member_request_ids(trace)
     events_by_request_id: dict[str, list[Mapping[str, JsonValue]]] = defaultdict(list)
-    for event in load_duplex_events(events):
+    for event in trace:
         event_name = event.get("event_name")
         request_id = event.get("request_id")
         if (
@@ -353,6 +399,18 @@ def build_duplex_session_metrics(
             )
             and isinstance(request_id, str)
         ):
+            members = batch_members.get(request_id)
+            if members and event_name in {"stage_dispatch", "stage_complete"}:
+                for member_id in members.values():
+                    events_by_request_id[member_id].append(event)
+            elif (
+                members
+                and event_name in SESSION_STAGE_EVENT_NAMES
+                and (identity := session_identity_from_event(event)) is not None
+            ):
+                request_id = members.get(identity, request_id)
+            else:
+                pass
             events_by_request_id[request_id].append(event)
         else:
             pass
@@ -362,8 +420,9 @@ def build_duplex_session_metrics(
         identity: SessionIdentityKey | None = next(
             (
                 candidate
+                for names in (UNIT_EVENT_NAMES, SESSION_EVENT_NAMES)
                 for event in request_events
-                if event.get("event_name") in SESSION_EVENT_NAMES
+                if event.get("event_name") in names
                 if (candidate := session_identity_from_event(event)) is not None
             ),
             None,
@@ -382,6 +441,14 @@ def build_duplex_session_metrics(
 
         for event in request_events:
             event_name = event.get("event_name")
+            if (
+                event_name in SESSION_STAGE_EVENT_NAMES
+                and (stage_input := session_identity_from_event(event)) is not None
+                and stage_input != identity
+            ):
+                continue
+            else:
+                pass
             timestamp_value = event.get("timestamp_ns")
             timestamp_ns = timestamp_value if isinstance(timestamp_value, int) else None
             metadata = event.get("metadata")
