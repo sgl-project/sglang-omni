@@ -567,6 +567,21 @@ class SessionBridge(InteractionAdapter):
         self.is_closing = True
         try:
             if self.session_identity is not None:
+                # Note: A departed client will never hear the rest of the reply.
+                # Preempt in-flight appends the same way response.cancel does, so
+                # cleanup_session does not hold the admission slot until generation
+                # finishes (see #4629). Pipelines without INTERRUPT keep the old
+                # wait-for-inflight close path.
+                if INTERRUPT in self.ports.controls:
+                    try:
+                        await self.cancel()
+                    except Exception:
+                        logger.exception(
+                            "failed to preempt session %s before close",
+                            self.session_identity.id,
+                        )
+                else:
+                    pass
                 await self.client.close_session(self.session_identity)
             else:
                 pass
