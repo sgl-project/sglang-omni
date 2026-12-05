@@ -205,8 +205,8 @@ func TestModelsDemoTooltips(t *testing.T) {
 				want   string
 			}{
 				{name: "family languages", anchor: family.FamilyName, want: family.Languages},
-				{name: "single-model languages", anchor: single.Name, want: uitext.ModelLanguages(single.ID)},
-				{name: "dictation languages", anchor: state.Dictation.Rows[0].Name, want: uitext.ModelLanguages(state.Dictation.Rows[0].ID)},
+				{name: "single-model languages", anchor: single.Name, want: uitext.ModelLanguagesFor(i18n.CurrentTranslator(), single.ID)},
+				{name: "dictation languages", anchor: state.Dictation.Rows[0].Name, want: uitext.ModelLanguagesFor(i18n.CurrentTranslator(), state.Dictation.Rows[0].ID)},
 				{name: "family status", anchor: family.Rows[0].SizeText, want: family.Rows[0].FamilyText},
 			} {
 				t.Run(test.name, func(t *testing.T) {

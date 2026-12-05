@@ -308,10 +308,6 @@ func (a *app) applyKeepLoaded(m settings.Models) {
 	})
 }
 
-func keepLabel(value string) string {
-	return keepLabelFor(i18n.CurrentTranslator(), value)
-}
-
 func (a *app) setModelsKeepLoaded(value string) {
 	a.updateSettings(func(s *settings.Settings) { s.Models.KeepLoaded = value })
 }

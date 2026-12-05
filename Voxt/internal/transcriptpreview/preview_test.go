@@ -23,6 +23,19 @@ func TestPageKeepsPreviewDataInJSON(t *testing.T) {
 	}
 }
 
+// TestPageAlwaysShowsItsThumb: a long answer in the page shows a thumb
+// while it streams and after, as the native card body does (wall 176:
+// WebKit's overlay scroller showed only while scrolling).
+func TestPageAlwaysShowsItsThumb(t *testing.T) {
+	html := Page(Update{HTML: "<p>text</p>", Streaming: true}, 13, 10, "#123456", "#123456", "#fafafa", false)
+	if !strings.Contains(html, "::-webkit-scrollbar-thumb") || !strings.Contains(html, "overflow-y: scroll") {
+		t.Fatal("the page has no thumb of its own")
+	}
+	if strings.Contains(html, "html.streaming") {
+		t.Fatal("the page hides its thumb while the answer streams")
+	}
+}
+
 // TestPageSanitizesTranscriptInBrowser exercises the rendered document,
 // including markup that would execute code or hide the transcript.
 func TestPageSanitizesTranscriptInBrowser(t *testing.T) {
@@ -68,7 +81,9 @@ func TestPageSanitizesTranscriptInBrowser(t *testing.T) {
   const copy = new ClipboardEvent("copy", {bubbles: true, cancelable: true, clipboardData: clipboard});
   safeBold.dispatchEvent(copy);
   const checks = {
-    paddingInsideViewport: getComputedStyle(root).paddingRight === "10px" &&
+    // The right padding is the scroll bar's (wall 176), not the text's.
+    paddingInsideViewport: window.innerWidth - document.documentElement.clientWidth === 10 &&
+      getComputedStyle(root).paddingRight === "0px" &&
       root.getBoundingClientRect().right === document.documentElement.clientWidth,
     transcriptVisible: getComputedStyle(root).display !== "none" &&
       root.getBoundingClientRect().height > 0 &&

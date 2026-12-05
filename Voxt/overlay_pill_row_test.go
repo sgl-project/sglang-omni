@@ -8,6 +8,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
 
@@ -78,5 +79,46 @@ func TestPillRowKeepsItsWidthWhenWorking(t *testing.T) {
 				t.Errorf("the skip capsule ends at %.1f from the middle, the waveform's slot at %.1f", c[1][1], slotEnd)
 			}
 		})
+	}
+}
+
+// TestPillAlignment: Overlay.Align places the pill's row alike on both
+// faces: centred by default, at the left where the text starts with
+// "left" (wall 181: the dark face centred the row over text at the left,
+// the light face did not).
+func TestPillAlignment(t *testing.T) {
+	title := i18n.T("Transcribe")
+	at := func(dark bool, align string) float32 {
+		t.Helper()
+		a, _, _ := newTestApp(t)
+		a.prefs.Overlay.LiveLines, a.prefs.Overlay.Dark, a.prefs.Overlay.Align = true, dark, align
+		now := time.Now()
+		snap(a, session.Snapshot{ID: "s1", Kind: store.KindTranscribe, State: session.Recording, StartedAt: now, HeardAt: now,
+			Levels: wave(), Partial: "Meet at three tomorrow, no, on Thursday"})
+		a.refreshSessionOverlay(now)
+		w, h := a.ov.w+2*layout.Pad, a.ov.h+2*layout.Pad
+		tt := hudTester(func(c *ui.Context) {
+			sessionOverlayView(c, &a.ov.projection.view, a.currentSessionOverlayLayout(), a,
+				sessionOverlayLocal{Overlay: &a.ov.ui, Card: &a.answer.ui}, sessionOverlayAnimation{},
+				a.postSessionOverlayMeasurements, func() { a.ov.reveal = false })
+		}, w, h)
+		tt.Frame()
+		tt.Frame()
+		r, ok := tt.Find(title)
+		if !ok {
+			t.Fatalf("dark=%v align=%q: no %q in the pill", dark, align, title)
+		}
+		return r.X
+	}
+	near := func(a, b float32) bool { return a-b <= 0.75 && b-a <= 0.75 }
+	centred, left := at(false, ""), at(false, settings.AlignLeft)
+	if dark := at(true, ""); !near(centred, dark) {
+		t.Errorf("centred: the row starts at %.1f on the dark face, %.1f on the light one", dark, centred)
+	}
+	if dark := at(true, settings.AlignLeft); !near(left, dark) {
+		t.Errorf("left: the row starts at %.1f on the dark face, %.1f on the light one", dark, left)
+	}
+	if centred <= left+20 {
+		t.Errorf("the centred row starts at %.1f, the left one at %.1f", centred, left)
 	}
 }

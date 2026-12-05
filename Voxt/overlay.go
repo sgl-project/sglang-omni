@@ -59,6 +59,7 @@ type sessionOverlayLayout struct {
 	DarkFace      bool // note (luojiaxuan): settings.Overlay.Dark
 	ShowTime      bool
 	LiveLines     bool
+	AlignLeft     bool // settings.Overlay.Align
 	Top           bool
 	Reveal        bool
 	Measured      map[ovSized]ovMeasured
@@ -125,7 +126,7 @@ func sessionOverlayView(
 	case state.Mode == ovRecording && layoutState.ShowTime:
 		context.After(250 * time.Millisecond)
 	}
-	look := pillLook{time: layoutState.ShowTime, lines: layoutState.LiveLines, scroll: &local.Overlay.lines,
+	look := pillLook{time: layoutState.ShowTime, lines: layoutState.LiveLines, left: layoutState.AlignLeft, scroll: &local.Overlay.lines,
 		motion: animation.Motion, phase: animation.Phase, wave: animation.Wave, w: layoutState.Width}
 	ui.Column(context).Fill().Padding(layout.Pad).Children(func() {
 		switch state.Mode {

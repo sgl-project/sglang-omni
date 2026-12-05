@@ -116,10 +116,6 @@ func llmAction(err error, other string) string {
 	return other
 }
 
-func noticeActionLabel(action string) string {
-	return noticeActionLabelFor(i18n.CurrentTranslator(), action)
-}
-
 func noticeActionLabelFor(translator *i18n.Translator, action string) string {
 	switch action {
 	case actionSignIn:

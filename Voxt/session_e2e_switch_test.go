@@ -7,6 +7,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/deliver"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/helpertest"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/uitext"
@@ -52,7 +53,7 @@ func TestSessionSwitchedApp(t *testing.T) {
 			if e.AppName != "Slack" || e.AppBundle != "com.tinyspeck.slackmacgap" || e.Delivery != "insert" || e.InsertedBundle != "com.apple.TextEdit" || e.InsertedName != tc.into {
 				t.Errorf("history %+v", e)
 			}
-			if got := uitext.DeliveryLabel(e); got != "Inserted into TextEdit" {
+			if got := uitext.DeliveryLabelFor(i18n.CurrentTranslator(), e); got != "Inserted into TextEdit" {
 				t.Errorf("the details say %q", got)
 			}
 		})
@@ -101,7 +102,7 @@ func TestCardInsertSwitchedApp(t *testing.T) {
 	if e.AppBundle != "com.tinyspeck.slackmacgap" || e.AppName != "Slack" || e.InsertedBundle != "com.apple.TextEdit" || e.InsertedName != "TextEdit" {
 		t.Errorf("history %+v", e)
 	}
-	if got := uitext.DeliveryLabel(e); got != "Inserted into TextEdit" {
+	if got := uitext.DeliveryLabelFor(i18n.CurrentTranslator(), e); got != "Inserted into TextEdit" {
 		t.Errorf("the details say %q", got)
 	}
 }

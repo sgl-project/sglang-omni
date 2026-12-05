@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/meeting"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/uitext"
@@ -27,7 +28,7 @@ func TestMeetingFeatureLabels(t *testing.T) {
 	if uitext.FeaturePrefix(hotkey.Meeting) != "mt" {
 		t.Fatal("prefix")
 	}
-	if uitext.FeatureTitle(hotkey.Meeting) == "" {
+	if uitext.FeatureTitleFor(i18n.CurrentTranslator(), hotkey.Meeting) == "" {
 		t.Fatal("title")
 	}
 }

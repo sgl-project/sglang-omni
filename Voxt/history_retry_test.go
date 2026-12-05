@@ -11,6 +11,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
@@ -172,7 +173,7 @@ func TestRetryNotice(t *testing.T) {
 	e := seedRetryEntry(t, a)
 	text, _, _ := sessionProblemText(&session.Problem{Code: session.ProblemASR, Err: &asr.Error{Kind: asr.KindTimeout}})
 	a.notice = &sessionNotice{text: text, action: actionRetry, entry: e.ID}
-	if got := noticeActionLabel(actionRetry); got != "Retry" {
+	if got := noticeActionLabelFor(i18n.CurrentTranslator(), actionRetry); got != "Retry" {
 		t.Errorf("label %q", got)
 	}
 	a.noticeAction(actionRetry)

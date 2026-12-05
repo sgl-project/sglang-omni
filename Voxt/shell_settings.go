@@ -51,8 +51,6 @@ func settingsSectionIcon(id string) icons.Icon {
 		return permissionsIcon
 	case "audio":
 		return icons.VoxtMicrophone
-	case "overlay":
-		return icons.Monitor
 	case "shortcuts":
 		return icons.Keyboard
 	case "appearance":
@@ -256,12 +254,16 @@ func settingsSection(c *ui.Context, r *ui.Route, state settingsDialogViewState, 
 			permissionsSettings(c, *state.Permissions, actions)
 		case "audio":
 			audioSettings(c, *state.Audio, actions, &local.Form.settingsAudioLocalUI)
-		case "overlay":
-			overlaySettings(c, *state.Overlay, actions, &local.Form.ovStyle)
 		case "shortcuts":
 			shortcutsSettings(c, *state.Shortcuts, actions, &local.Form.settingsShortcutsLocalUI)
 		case "appearance":
 			appearanceSettings(c, *state.Appearance, actions, &local.Form.settingsAppearanceLocalUI)
+			// The overlays' style, its own section until wall 181: the two
+			// pages each had a theme, and they disagreed.
+			if state.Overlay != nil {
+				sectionTitle(c, i18n.T("Overlay style"))
+				overlaySettings(c, *state.Overlay, actions, &local.Form.ovStyle)
+			}
 		case "privacy":
 			privacySettings(c, *state.Privacy, actions, &local.Form.settingsPrivacyLocalUI, local.HistoryAccess)
 		case "storage":

@@ -36,6 +36,9 @@ type Want struct {
 	// row sits in the text's padding, with or without text under it; the
 	// lines themselves, left-aligned and wrapped, are not measured.
 	Lines bool
+	// left: the row starts at the text's padding when text or the lines'
+	// face is under it (Overlay.Align "left"); else it is centred.
+	Left bool
 	// card: the answer card: its ink starts at its left padding and
 	// ends above its bottom one, at most gap DIPs above it (no empty
 	// space under a short text; a long one scrolls to the padding).
@@ -62,8 +65,6 @@ type Ink struct {
 	// of ink rows), and the rule under it (a row lighter than the fill
 	// across the card; 0: none found).
 	headT, headB, rule float64
-	// note (luojiaxuan): light: the face is light (lightFace).
-	light bool
 }
 
 func (k Ink) String() string {
@@ -113,12 +114,14 @@ func measureOverlayInk(img image.Image, scale float64, padY float64, row, text, 
 	if x1 < x0 {
 		return Ink{}, fmt.Errorf("no face")
 	}
-	k := Ink{light: light}
+	k := Ink{}
 	k.faceW, k.faceH = float64(x1+1-x0)/scale, float64(y1+1-y0)/scale
 	inset := int(math.Ceil(2 * scale)) // past the hairline
-	// The answer card's size button sits in its bottom-right corner, in the
-	// padding under the text: its ink is not where the content ends.
-	corner := int(math.Ceil(float64(layout.CardSizeBtnInset+layout.CardSizeBtn) * scale))
+	// The card's bottom-right corner (32 points) is not where its content
+	// ends: a size button sat there until the
+	// cards resized from their edges (#4800).
+	// shortcut: still left out, as the always-shown scroll thumb can end there; drop it once a long card's check passes without it.
+	corner := int(math.Ceil(32 * scale))
 	il, ib := math.MaxInt, -1
 	for y := y0 + inset; y <= y1-inset; y++ {
 		for x := x0 + inset; x <= x1-inset; x++ {
@@ -341,10 +344,10 @@ func Check(img image.Image, scale float64, want Want) (Ink, []string) {
 		return k, bad
 	}
 	left, right := k.iconL, k.faceW-k.restR
-	// note (luojiaxuan): the light face starts its row at the text's padding when text
-	// is under it or the lines' wide face shows (overlayPill); the icon's
-	// glyph sits a little inside its slot.
-	start := k.light && (want.Text || want.Lines)
+	// note (luojiaxuan): a left-aligned face starts its row at the text's padding when
+	// text is under it or the lines' wide face shows (overlayPill); the
+	// icon's glyph sits a little inside its slot.
+	start := want.Left && (want.Text || want.Lines)
 	switch {
 	case start && (left < layout.LivePadX || left > layout.LivePadX+4):
 		failf("the row's ink starts %.1f from the left edge, not %d", left, layout.LivePadX)
@@ -372,11 +375,9 @@ func Check(img image.Image, scale float64, want Want) (Ink, []string) {
 			failf("the face with long text is %.1f wide, not %d", k.faceW, layout.LiveMaxW)
 		}
 	default:
-		switch {
-		case start && (tl < layout.LivePadX-ovInkTol || tl > layout.LivePadX+ovInkTextTol):
+		// The text starts at the left padding on either alignment.
+		if tl < layout.LivePadX-ovInkTol || tl > layout.LivePadX+ovInkTextTol {
 			failf("the text is %.1f from the left edge, not %d", tl, layout.LivePadX)
-		case !start && math.Abs(tl-tr) > ovInkTol:
-			failf("the text is %.1f from the left edge, %.1f from the right", tl, tr)
 		}
 		// As wide as the text and the padding (its ink a little narrower
 		// than its advance), or else as the row and the padding (the

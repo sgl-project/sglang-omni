@@ -130,14 +130,43 @@ type Transcribe struct {
 	// note (luojiaxuan): CleanAfterStop sends nothing to the language model while the user
 	// speaks: the whole clean-up runs after Stop. Off by default: the
 	// clean-up starts on what the speech model has written so far (the
-	// session's live and early clean-ups), the Transcribe page's "Clean up
-	// while you speak".
+	// session's live and early clean-ups). The Transcribe page sets both
+	// through CleanWhen.
 	CleanAfterStop bool `json:"cleanAfterStop,omitempty"`
+	// CleanByTurn, with CleanAfterStop off, cleans up while the user speaks
+	// one turn at a time only: no head start request for the whole text at
+	// pauses (session's headstart.go). Off: both, the fastest and costliest.
+	CleanByTurn bool `json:"cleanByTurn,omitempty"`
 	// note (luojiaxuan): RecleanSentences is how many sentences of the text
 	// the live clean-up cleaned go back to the model with the text left at
 	// Stop, so that what was said last can correct them; 0: only the text
 	// left (DefaultRecleanSentences, no page).
 	RecleanSentences int `json:"recleanSentences"`
+}
+
+// The Transcribe page's "Clean up" choices (Transcribe.CleanWhen).
+const (
+	CleanAhead  = "ahead" // while speaking, with the head start: the default
+	CleanTurns  = "turns" // while speaking, by turn only
+	CleanAtStop = "stop"  // once, after Stop
+)
+
+// CleanWhen is when the clean-up runs, read from CleanAfterStop and
+// CleanByTurn; CleanAfterStop wins, so documents from before CleanByTurn
+// keep their meaning.
+func (t Transcribe) CleanWhen() string {
+	switch {
+	case t.CleanAfterStop:
+		return CleanAtStop
+	case t.CleanByTurn:
+		return CleanTurns
+	}
+	return CleanAhead
+}
+
+// SetCleanWhen stores a CleanWhen value; an unknown one is the default.
+func (t *Transcribe) SetCleanWhen(when string) {
+	t.CleanAfterStop, t.CleanByTurn = when == CleanAtStop, when == CleanTurns
 }
 
 // note (luojiaxuan): DefaultRecleanSentences is Transcribe.RecleanSentences's

@@ -113,8 +113,8 @@ func (host *meetingDemoHost) setFeatureRewritePolish(on bool) {
 func (host *meetingDemoHost) setFeatureStructure(on bool) {
 	host.record("setFeatureStructure %t", on)
 }
-func (host *meetingDemoHost) setFeatureCleanWhileSpeaking(on bool) {
-	host.record("setFeatureCleanWhileSpeaking %t", on)
+func (host *meetingDemoHost) setFeatureCleanWhen(when string) {
+	host.record("setFeatureCleanWhen %q", when)
 }
 func (host *meetingDemoHost) selectFeatureTarget(code string) {
 	host.record("selectFeatureTarget %q", code)

@@ -36,7 +36,7 @@ func cardInputChips(context *ui.Context, local sessionOverlayLocal) {
 						if preview.Image != nil {
 							ui.Image(context, preview.Image).Size(18, 18).Fit(ui.Cover).Radius(3)
 						}
-						ui.Text(context, preview.Label).FontSize(11).TextColor(ovText2(context)).SingleLine()
+						cardHint(context, preview.Label).SingleLine()
 					})
 				}).Clicked() {
 					local.Card.preview = index + 1
@@ -57,14 +57,14 @@ func cardInputOriginal(context *ui.Context, card *sessionCardViewState, local se
 	preview := local.Overlay.cardPreviews[index]
 	ui.Column(context).Height(bodyHeight).Shrink(0).Margin(layout.CardRuleGap, 0, 0, 0).Gap(6).Children(func() {
 		ui.Row(context).Shrink(0).Gap(8).AlignItems(ui.Center).Children(func() {
-			if cardCapsule(context.Key("close-input-preview"), i18n.T("Back to answer"), "") {
+			if cardCapsule(context.Key("close-input-preview"), i18n.T("Back to answer"), "", true) {
 				local.Card.preview = 0
 			}
-			ui.Text(context, preview.Label).FontSize(12).TextColor(ovText2(context)).SingleLine().Ellipsis("…")
+			cardNote(context, preview.Label).SingleLine().Ellipsis("…")
 			if preview.Text != "" {
-				ui.Text(context, i18n.T("%d chars · %d lines", preview.Chars, preview.Lines)).FontSize(11).TextColor(ovText2(context)).SingleLine()
+				cardHint(context, i18n.T("%d chars · %d lines", preview.Chars, preview.Lines)).SingleLine()
 			} else if preview.Image != nil {
-				ui.Text(context, i18n.T("%d × %d", preview.Width, preview.Height)).FontSize(11).TextColor(ovText2(context)).SingleLine()
+				cardHint(context, i18n.T("%d × %d", preview.Width, preview.Height)).SingleLine()
 			}
 		})
 		if preview.Text != "" {

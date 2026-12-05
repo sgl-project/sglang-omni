@@ -105,11 +105,7 @@ func keyGlyphFor(translator *i18n.Translator, k string) string {
 	return k
 }
 
-// ParseErrorText says why typed keys do not parse.
-func ParseErrorText(err error) string {
-	return ParseErrorTextFor(i18n.CurrentTranslator(), err)
-}
-
+// ParseErrorTextFor says why typed keys do not parse.
 func ParseErrorTextFor(translator *i18n.Translator, err error) string {
 	switch {
 	case err == nil:
@@ -209,11 +205,7 @@ func FeaturePrefix(feature string) string {
 	return "tr"
 }
 
-// FeatureTitle names a feature (or paste-last) in a problem.
-func FeatureTitle(feature string) string {
-	return FeatureTitleFor(i18n.CurrentTranslator(), feature)
-}
-
+// FeatureTitleFor names a feature (or paste-last) in a problem.
 func FeatureTitleFor(translator *i18n.Translator, feature string) string {
 	switch feature {
 	case hotkey.Translate:

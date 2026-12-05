@@ -82,6 +82,7 @@ func faceStyle(c *ui.Context, e ui.Element, radius, alpha float32) ui.Element {
 type pillLook struct {
 	time   bool
 	lines  bool
+	left   bool // the row starts at the left, where the text does (Overlay.Align)
 	scroll *linesScroll
 	motion bool
 	phase  float64
@@ -100,8 +101,7 @@ func overlayPill(c *ui.Context, state *sessionOverlayViewState, look pillLook, a
 	col := ui.Column(c).Fill().AlignItems(ui.Center).Justify(ui.Center).Padding(layout.PillPadY-layout.Border, layout.PillPadX-layout.Border)
 	if text != "" || look.lines {
 		col.Padding(layout.LivePadY-layout.Border, layout.LivePadX-layout.Border).Gap(layout.LiveGap)
-		if ovLight(c) {
-			// note (luojiaxuan): The light face starts the row where the text starts.
+		if look.left {
 			col.AlignItems(ui.Start)
 		}
 	}
@@ -126,7 +126,7 @@ func overlayPill(c *ui.Context, state *sessionOverlayViewState, look pillLook, a
 				})
 			}
 			if named {
-				ui.Text(c, pill.Title).FontSize(12).FontWeight(500).TextColor(ovText(c)).SingleLine().Shrink(0).
+				cardHead(c, pill.Title).SingleLine().Shrink(0).
 					Label(i18n.T("Recording mode: %s", pill.Title))
 			}
 			if state.Mode == ovRecording {
@@ -135,10 +135,10 @@ func overlayPill(c *ui.Context, state *sessionOverlayViewState, look pillLook, a
 				overlayLoader(c, pill.WorkingLabel, look, loader)
 			}
 			if pill.CanSkip {
-				skip = cardPrimary(c.Key("ov-skip"), pill.SkipLabel, pill.SkipTooltip)
+				skip = cardPrimary(c.Key("ov-skip"), pill.SkipLabel, pill.SkipTooltip, true)
 			}
 			if pill.CanThink && pill.ThinkingLabel != "" {
-				thinkClicked = cardCapsule(c.Key("ov-think"), pill.ThinkingLabel, "")
+				thinkClicked = cardCapsule(c.Key("ov-think"), pill.ThinkingLabel, "", true)
 			}
 			if showTime {
 				ui.Box(c).Height(layout.RowH).Shrink(0).Center().Children(func() {
@@ -270,23 +270,16 @@ func liveLines(c *ui.Context, l *linesScroll, id, text string, preview bool) {
 	})
 }
 
-// liveLine is the live text on one line, width DIPs wide: centred while
-// it fits, else scrolled so that its newest words show at the right
+// liveLine is the live text on one line, width DIPs wide: at the left
+// while it fits (wall 181: the text is never centred), else scrolled so that its newest words show at the right
 // edge, sliding left as more come (180 ms, Voxt's 0.2 s ease-out), the
 // letters at the left edge fading out to say that more came before. The
 // key is the session's: a new one starts where its text is, not sliding.
 func liveLine(c *ui.Context, text string, width float32, motion, preview bool) {
 	measure := func(t string) float32 { w, _ := c.MeasureText(0, liveTextKey(t).span()); return w }
 	box := ui.Row(c).Width(width).Height(layout.LineH).Shrink(0).AlignItems(ui.Center).Clip().Label(text)
-	// Centred under the row while it fits; else its end at the right edge.
-	target := width - measure(text)
-	if target > 0 {
-		target /= 2
-		if ovLight(c) {
-			// note (luojiaxuan): The light face starts it where its row starts.
-			target = 0
-		}
-	}
+	// At the left while it fits; else its end at the right edge.
+	target := min(width-measure(text), 0)
 	x := target
 	if motion {
 		x = box.AnimateTo("x", target, ui.Animation{Duration: 180 * time.Millisecond, Ease: ui.EaseOut})

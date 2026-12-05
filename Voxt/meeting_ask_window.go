@@ -13,6 +13,7 @@ type meetingAskWindow struct {
 	shown  bool
 	view   meetingAskViewState
 	locale string // the language view was written in
+	drag   cardDrag
 }
 
 // syncMeetingAsk shows the card as its state says, or hides it. The
@@ -27,6 +28,7 @@ func (a *app) syncMeetingAsk() {
 			a.ask.win.Hide()
 			a.ask.shown = false
 		}
+		a.ask.drag = cardDrag{}
 		return
 	}
 	size := meetingAskLayoutModel(a.ask.view)
@@ -44,15 +46,15 @@ func (a *app) syncMeetingAsk() {
 		a.ask.win = mygo.NewWindow(opts)
 		a.ask.win.SetMovable(true)
 	}
-	at := mygo.Rectangle{}
+	at, area := mygo.Rectangle{}, a.overlayArea()
+	place := func(at mygo.Rectangle) mygo.Rectangle { return meetingAskFrame(at, area, size.Width, size.Height) }
+	frame := place(at)
 	if a.ask.shown {
-		at = a.ask.win.ContentBounds()
+		area = mygo.Screen.DisplayMatching(a.ask.win.ContentBounds()).WorkArea
+		frame, at = a.ask.drag.place(a.ask.win, area, place)
+	} else {
+		a.ask.drag = cardDrag{frame: frame}
 	}
-	area := a.overlayArea()
-	if at.Width > 0 {
-		area = mygo.Screen.DisplayMatching(at).WorkArea
-	}
-	frame := meetingAskFrame(at, area, size.Width, size.Height)
 	if frame != at {
 		a.ask.win.SetContentBounds(frame)
 	}

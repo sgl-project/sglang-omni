@@ -43,11 +43,7 @@ func FamilyName(family string) string {
 	return family
 }
 
-// ModelLanguages says which languages model id knows ("" for none).
-func ModelLanguages(id string) string {
-	return ModelLanguagesFor(i18n.CurrentTranslator(), id)
-}
-
+// ModelLanguagesFor says which languages model id knows ("" for none).
 func ModelLanguagesFor(translator *i18n.Translator, id string) string {
 	switch id {
 	case models.ASRAccurate, models.ASRFast, models.ASRQwen6bit:

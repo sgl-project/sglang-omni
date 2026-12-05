@@ -72,7 +72,7 @@ func sessionChip(context *ui.Context, number int, chip sessionChipViewState, act
 		// The field starts empty over the automatic title, so typing needs
 		// no clearing first; nothing typed gives that title back.
 		input := ui.TextInputBase(context.Key("name"), &local.sessionName).Label(i18n.T("Session title")).Placeholder(title).
-			Width(sessionChipNameW).Height(sessionChipH).Padding(0, 8).Radius(sessionChipH / 2).FontSize(11).
+			Width(sessionChipNameW).Height(sessionChipH).Padding(0, 8).Radius(sessionChipH / 2).FontSize(layout.CardHintSize).
 			TextColor(ovInk(context, 0.94)).Background(ovInk(context, 0.16)).Shrink(0).AutoFocus()
 		if input.Submitted() {
 			actions.nameSession(chip.ID, local.sessionName)
@@ -105,7 +105,7 @@ func sessionChip(context *ui.Context, number int, chip sessionChipViewState, act
 		}
 		button := ui.ButtonBase(context.Key("go")).Height(sessionChipH).Padding(0, right, 0, 7).Center().Label(i18n.T("Session %d", number)).Tooltip(tip).Checked(chip.Current)
 		button.Children(func() {
-			ui.Text(context, strconv.Itoa(number)+" "+title).FontSize(11).FontWeight(600).TextColor(text).SingleLine()
+			cardLabel(context, strconv.Itoa(number)+" "+title, text).SingleLine()
 		})
 		switch {
 		case button.DoubleClicked():

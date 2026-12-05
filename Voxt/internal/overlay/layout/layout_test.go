@@ -123,18 +123,6 @@ func TestCardFillW(t *testing.T) {
 	}
 }
 
-// TestCardSizeButtonInsideCorner: at any corner radius the settings
-// allow (0 to 40), the size button's outer corner stays inside the
-// rounded corner: its distance from the corner's centre is at most the
-// radius.
-func TestCardSizeButtonInsideCorner(t *testing.T) {
-	for r := float64(CardSizeBtnInset); r <= 40; r++ {
-		if d := (r - CardSizeBtnInset) * math.Sqrt2; d > r {
-			t.Errorf("radius %.0f: the button's corner %.2f from the corner's centre, past the rounded corner", r, d)
-		}
-	}
-}
-
 // TestCardSizeStepsMatch: the settings' size count and the sizes
 // themselves move together (Features.CardSize clamps by one, the
 // layout indexes by the other).

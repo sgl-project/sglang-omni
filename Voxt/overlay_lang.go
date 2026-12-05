@@ -75,7 +75,7 @@ func sessionLanguageMenuView(context *ui.Context, state sessionMenuViewState, pa
 						return
 					}
 					for _, option := range state.Options {
-						if menuRow(context.Key("ov-lang-"+option.Language), option.Label, option.Selected) {
+						if menuRow(context.Key("ov-lang-"+option.Language), option.Label, "", option.Selected, false) {
 							actions.chooseLanguage(option.Language)
 						}
 					}
@@ -85,14 +85,29 @@ func sessionLanguageMenuView(context *ui.Context, state sessionMenuViewState, pa
 	})
 }
 
-func menuRow(context *ui.Context, name string, chosen bool) bool {
-	button := ui.ButtonBase(context).Height(ovLangRowH).Padding(0, 10).Radius(8).Label(name).Checked(chosen)
+// menuRow is a row of a card's menu (the language, the thinking, the
+// meeting card's modes and More, the Rewrite card's Add), with the line
+// under it that hint is, if any; danger: it discards something.
+func menuRow(context *ui.Context, name, hint string, chosen, danger bool) bool {
+	height := float32(ovLangRowH)
+	if hint != "" {
+		height = meetingOvMenuRowH
+	}
+	button := ui.ButtonBase(context).Height(height).Padding(0, 10).Radius(8).Shrink(0).Label(name).Checked(chosen)
 	if button.Hovered() {
 		button.Background(ovInk(context, 0.08))
 	}
 	return button.Children(func() {
 		ui.Row(context).Fill().Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Text(context, name).FontSize(13).TextColor(ovInk(context, 0.92)).SingleLine().Ellipsis("…").Grow(1).MinWidth(0)
+			ui.Column(context).Grow(1).MinWidth(0).Gap(1).Children(func() {
+				row := cardRow(context, name).SingleLine().Ellipsis("…")
+				if danger {
+					row.TextColor(mtRecDot)
+				}
+				if hint != "" {
+					cardHint(context, hint).SingleLine().Ellipsis("…")
+				}
+			})
 			if chosen {
 				ui.Icon(context, icons.Check.Linear).Size(14, 14).TextColor(tok(context.Theme()).Accent).Shrink(0)
 			}

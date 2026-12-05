@@ -113,8 +113,8 @@ func settingsDemoSelect(label string, keys ...ui.Key) []historyDemoStep {
 
 func settingsDemoGeneralCases() []settingsDemoCase {
 	return []settingsDemoCase{
-		{name: "sections", fixture: "en/settings-normal", steps: historySteps("General", "Permissions", "Audio", "Overlay style", "Shortcuts", "Appearance", "Privacy", "Storage", "Experimental", "About"), want: []string{
-			"navigate /settings/general", "navigate /settings/permissions", "navigate /settings/audio", "navigate /settings/overlay",
+		{name: "sections", fixture: "en/settings-normal", steps: historySteps("General", "Permissions", "Audio", "Shortcuts", "Appearance", "Privacy", "Storage", "Experimental", "About"), want: []string{
+			"navigate /settings/general", "navigate /settings/permissions", "navigate /settings/audio",
 			"navigate /settings/shortcuts", "navigate /settings/appearance", "navigate /settings/privacy", "navigate /settings/storage", "navigate /settings/experimental", "navigate /settings/about",
 		}},
 		{name: "close", fixture: "en/settings-normal", steps: historySteps("Close"), check: func(t *testing.T, host *meetingDemoHost) {

@@ -197,7 +197,7 @@ func snapshotsMain(t *testing.T, out string) {
 				frames(tt)
 				save("settings-audio-sounds-macos")
 			}
-			if s.id == "overlay" { // its preview, under the controls
+			if s.id == "appearance" { // the overlay style's preview, under the controls (wall 181)
 				w, h := snapshotSize()
 				tt.Scroll(float32(w)*0.7, float32(h)*0.6, 0, 600)
 				save("settings-overlay-preview")

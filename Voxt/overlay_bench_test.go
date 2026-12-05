@@ -18,6 +18,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/deliver"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/helpertest"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/llm"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/meeting"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
@@ -126,13 +127,13 @@ func overlayBenchmarkSentinel(a *app) string {
 		text, _, _ := sessionProblemText(a.sess.Problem)
 		return text
 	}
-	text, _ := pillLine(a.sess)
+	text, _ := pillLineFor(i18n.CurrentTranslator(), a.sess, time.Now())
 	if text != "" {
 		return text
 	}
 	if a.sess.State == session.Recording {
 		if a.sess.Waiting != session.WaitNone {
-			return uitext.WaitText(a.sess)
+			return uitext.WaitTextFor(i18n.CurrentTranslator(), a.sess)
 		}
 		return uitext.KindTitle(a.sess.Kind)
 	}

@@ -87,7 +87,9 @@ func (a *app) settingsChanged(old, new settings.Settings) {
 	// The live detail width moves only on the main thread (a drag save or
 	// a reset); a notification published before a reset must not restore it.
 	new.Appearance.HistoryDetailWidth = a.prefs.Appearance.HistoryDetailWidth
+	new.Overlay.Dark = a.prefs.Overlay.Dark // resolved, not stored: resolveOverlayFace compares
 	a.prefs = new
+	a.resolveOverlayFace()
 	a.familySettingsChanged(old, new) // family.go: the shared settings, the manifest
 	if (old.Dictionary.Learn && !new.Dictionary.Learn) || (old.Dictionary.Enabled && !new.Dictionary.Enabled) {
 		a.learner.Stop() // learn_link.go: nothing read from now on, nothing proposed
@@ -271,10 +273,6 @@ func (a *app) settingsDialogModel(now time.Time) settingsDialogViewState {
 		a.lastSettings = "audio"
 		section := a.audioSettingsModel(now)
 		state.Audio = &section
-	case "overlay":
-		a.lastSettings = "overlay"
-		section := a.overlaySettingsModel()
-		state.Overlay = &section
 	case "shortcuts":
 		a.lastSettings = "shortcuts"
 		section := a.shortcutsSettingsModel()
@@ -283,6 +281,8 @@ func (a *app) settingsDialogModel(now time.Time) settingsDialogViewState {
 		a.lastSettings = "appearance"
 		section := a.appearanceSettingsModel()
 		state.Appearance = &section
+		overlay := a.overlaySettingsModel()
+		state.Overlay = &overlay
 	case "privacy":
 		a.lastSettings = "privacy"
 		section := a.privacySettingsModel(now)

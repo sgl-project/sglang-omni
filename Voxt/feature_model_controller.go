@@ -181,8 +181,8 @@ func (a *app) setFeatureStructure(on bool) {
 	a.updateSettings(func(settings *settings.Settings) { settings.Features.Transcribe.Structure = on })
 }
 
-func (a *app) setFeatureCleanWhileSpeaking(on bool) {
-	a.updateSettings(func(settings *settings.Settings) { settings.Features.Transcribe.CleanAfterStop = !on })
+func (a *app) setFeatureCleanWhen(when string) {
+	a.updateSettings(func(settings *settings.Settings) { settings.Features.Transcribe.SetCleanWhen(when) })
 }
 
 func (a *app) setFeatureEndWord(word string) {

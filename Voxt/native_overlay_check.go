@@ -350,6 +350,7 @@ func (a *app) overlayInkWant() ink.Want {
 	// (it moves) a working pill's size is checked; TestOverlayInk checks
 	// its row still.
 	w.Row = a.ov.mode == ovRecording
+	w.Left = a.prefs.Overlay.Align == settings.AlignLeft
 	w.Even = a.ov.mode == ovRecording && !a.prefs.Overlay.ShowTime && uitext.SceneShort(a.sess) == ""
 	if a.prefs.Overlay.LiveLines {
 		w.Lines = true // the wide face: its lines are TestLiveLines' and the snapshots'
