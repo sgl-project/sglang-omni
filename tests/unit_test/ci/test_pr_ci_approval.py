@@ -28,6 +28,7 @@ ENTRY_WORKFLOWS = (
     ".github/workflows/omni-ci.yaml",
     ".github/workflows/omni-cpu-ci.yaml",
     ".github/workflows/omni-xpu-ci.yaml",
+    ".github/workflows/mac-ci.yaml",
     ".github/workflows/mac-metal-ci.yaml",
 )
 REUSABLE_WORKFLOWS = (
@@ -667,3 +668,48 @@ def test_migrated_workflows_trigger_on_pull_request_target_and_isolate_hf_token(
     for relative_path in REUSABLE_WORKFLOWS:
         raw_text = (REPO_ROOT / relative_path).read_text(encoding="utf-8")
         assert "HF_TOKEN" not in raw_text and "secrets." not in raw_text, relative_path
+
+
+def test_mac_ci_gates_jobs_and_blocks_cache_writes_on_pull_request_target(
+    slash_module: ModuleType,
+) -> None:
+    mac_workflow = load_workflow(".github/workflows/mac-ci.yaml")
+    nightly_workflow = load_workflow(".github/workflows/voxt-nightly.yaml")
+    cancel_raw = (
+        REPO_ROOT / ".github/workflows/cancel-pr-workflow-on-merge.yaml"
+    ).read_text(encoding="utf-8")
+
+    mac_permissions = mac_workflow.get("permissions", {})
+    caller_permissions = nightly_workflow["jobs"]["mac-tests"].get("permissions", {})
+    for permission_name, permission_level in mac_permissions.items():
+        assert caller_permissions.get(permission_name) in {
+            permission_level,
+            "write",
+        }, permission_name
+
+    for job_name in ("native-runtime", "voxtnew-swift"):
+        job = mac_workflow["jobs"][job_name]
+        assert "approved == 'true'" in str(job.get("if", "")), job_name
+        assert job.get("permissions", {}).get("contents") == "read", job_name
+        for step in job.get("steps", []):
+            uses = str(step.get("uses", ""))
+            if uses.startswith("actions/cache@"):
+                condition = str(step.get("if", ""))
+                assert "pull_request_target" in condition and "!=" in condition, (
+                    job_name,
+                    step.get("name"),
+                )
+            elif uses.startswith("actions/setup-go@"):
+                cache_expr = str(step.get("with", {}).get("cache", ""))
+                assert "pull_request_target" in cache_expr and "!=" in cache_expr, (
+                    job_name,
+                    uses,
+                )
+            else:
+                pass
+
+    assert (
+        slash_module.MANAGED_WORKFLOW_NAMES_BY_PATH.get(".github/workflows/mac-ci.yaml")
+        == "Mac CI"
+    )
+    assert "'.github/workflows/mac-ci.yaml': 'Mac CI'" in cancel_raw
