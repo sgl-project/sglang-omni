@@ -89,6 +89,7 @@ from sglang_omni.scheduling.generation_batch_policy import (
     build_generation_batch_overrides,
 )
 from sglang_omni.scheduling.message import OutgoingMessage
+from sglang_omni.scheduling.omni_scheduler import OmniScheduler
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
 from sglang_omni.scheduling.types import (
     ModelRunnerOutput,
@@ -324,12 +325,12 @@ def unset_max_new_tokens_payload(prompt_row_count: int) -> StagePayload:
             CONTEXT_LENGTH, MAX_NEW_TOKENS_CAP, 4, MAX_NEW_TOKENS_CAP, id="cap"
         ),
         pytest.param(
-            CONTEXT_LENGTH, CONTEXT_LENGTH, 4, CONTEXT_LENGTH - 4, id="context-left"
+            CONTEXT_LENGTH, CONTEXT_LENGTH, 4, CONTEXT_LENGTH - 1 - 4, id="context-left"
         ),
         pytest.param(
             MAX_PROMPT_ROWS,
             MAX_NEW_TOKENS_CAP,
-            MAX_PROMPT_ROWS - 1,
+            MAX_PROMPT_ROWS - 2,
             1,
             id="one-row-left",
         ),
@@ -365,6 +366,56 @@ def test_unset_max_new_tokens_with_no_context_left_is_a_bad_request() -> None:
 
     with pytest.raises(ValueError, match="leaves no room") as rejection:
         builder(unset_max_new_tokens_payload(MAX_PROMPT_ROWS))
+
+    assert is_bad_request_error(rejection.value)
+
+
+@pytest.mark.parametrize("max_new_tokens", [None, CONTEXT_LENGTH - 1 - 4])
+def test_scheduler_admits_a_request_that_fills_the_context(
+    max_new_tokens: int | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A request the builder sizes to the context edge passes the scheduler's length check."""
+    builder = Drama3RequestBuilder(
+        config=FishOmniConfig(**fish_config_dict()),
+        context_length=CONTEXT_LENGTH,
+        max_prompt_rows=MAX_PROMPT_ROWS,
+        max_new_tokens_cap=CONTEXT_LENGTH,
+    )
+    payload = unset_max_new_tokens_payload(4)
+    payload.data = replace(payload.data, max_new_tokens=max_new_tokens)
+    scheduler = object.__new__(OmniScheduler)
+    scheduler.draft_worker = None
+    scheduler.model_config = SimpleNamespace(context_len=CONTEXT_LENGTH)
+    scheduler.max_req_len = CONTEXT_LENGTH - 1
+    scheduler.max_total_num_tokens = 4 * CONTEXT_LENGTH
+    scheduler.page_size = 1
+    scheduler.token_to_kv_pool_allocator = Mock()
+    monkeypatch.setattr(
+        "sglang.srt.runtime_context.get_schedule",
+        lambda: SimpleNamespace(max_total_tokens=None, mem_fraction_static=0.65),
+    )
+
+    request_data = builder(payload)
+
+    assert request_data.req is not None
+    assert scheduler.request_kv_capacity_error(request_data.req) is None
+    assert request_data.prompt_row_count + request_data.max_new_tokens == (
+        CONTEXT_LENGTH - 1
+    )
+
+
+def test_max_new_tokens_reaching_the_last_context_row_is_a_bad_request() -> None:
+    builder = Drama3RequestBuilder(
+        config=FishOmniConfig(**fish_config_dict()),
+        context_length=CONTEXT_LENGTH,
+        max_prompt_rows=MAX_PROMPT_ROWS,
+        max_new_tokens_cap=CONTEXT_LENGTH,
+    )
+    payload = unset_max_new_tokens_payload(4)
+    payload.data = replace(payload.data, max_new_tokens=CONTEXT_LENGTH - 4)
+
+    with pytest.raises(ValueError, match="context length") as rejection:
+        builder(payload)
 
     assert is_bad_request_error(rejection.value)
 
@@ -420,12 +471,12 @@ def test_default_prompt_cap_reaches_the_request_builder() -> None:
             data=replace(generation_input(prompt_rows), max_new_tokens=max_new_tokens),
         )
 
-    request_data = request_builder(payload(capped_rows, max_new_tokens=5))
+    request_data = request_builder(payload(capped_rows, max_new_tokens=4))
     assert request_data.prompt_row_count == SERVING_PROMPT_CAP_ROWS
     with pytest.raises(ValueError, match="exceeds the maximum allowed length"):
-        request_builder(payload(past_cap_rows, max_new_tokens=4))
+        request_builder(payload(past_cap_rows, max_new_tokens=3))
     with pytest.raises(ValueError, match="context length"):
-        request_builder(payload(capped_rows, max_new_tokens=6))
+        request_builder(payload(capped_rows, max_new_tokens=5))
 
 
 def test_engine_builder_wires_the_default_cap_and_a_frame_streamer() -> None:

@@ -119,7 +119,9 @@ class Drama3RequestBuilder:
         else:
             pass
         prompt_row_count = prompt_rows.shape[0]
-        remaining_rows = self.context_length - prompt_row_count
+        # note (Dundy Pasupuleti): the scheduler admits at most context_length - 1 tokens per request.
+        usable_rows = self.context_length - 1
+        remaining_rows = usable_rows - prompt_row_count
         requested_max_new_tokens = generation_input.max_new_tokens
         requested_epsilon_cutoff = generation_input.epsilon_cutoff
         if prompt_row_count < MINIMUM_PROMPT_ROWS:
@@ -151,7 +153,8 @@ class Drama3RequestBuilder:
         elif requested_max_new_tokens is None and remaining_rows < 1:
             raise ValueError(
                 f"{REQUEST_ERROR_PREFIX} a prompt of {prompt_row_count} rows leaves "
-                f"no room for new frames in the context length {self.context_length}"
+                f"no room for new frames in the {usable_rows} rows a request may use "
+                f"of the context length {self.context_length}"
             )
         elif requested_max_new_tokens is not None and requested_max_new_tokens < 1:
             raise ValueError(
@@ -164,8 +167,8 @@ class Drama3RequestBuilder:
         ):
             raise ValueError(
                 f"{REQUEST_ERROR_PREFIX} {prompt_row_count} prompt rows plus "
-                f"max_new_tokens={requested_max_new_tokens} exceed the context "
-                f"length {self.context_length}"
+                f"max_new_tokens={requested_max_new_tokens} exceed the {usable_rows} "
+                f"rows a request may use of the context length {self.context_length}"
             )
         elif (
             requested_max_new_tokens is not None
