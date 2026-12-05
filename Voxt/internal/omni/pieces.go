@@ -14,9 +14,9 @@ import (
 // 3.7a): once the audio passes ASRTuning.PiecesAfter, stretches that
 // end in a pause are recognised in the background, each by a Final
 // request with the session's language hint and context bias; without a
-// hint each piece detects its own language (wall 179: a call that mixes
-// languages must not have its later pieces translated into the first
-// piece's). At Finish only the rest is left. Its
+// hint Qwen3-ASR detects each piece's own language (wall 179: a call that
+// mixes languages must not have its later pieces translated into the
+// first piece's), others keep the first piece's (pinsDetected). At Finish only the rest is left. Its
 // fields are guarded by the live session's mu.
 type pieces struct {
 	wake   chan struct{} // new audio (cap 1)
@@ -29,8 +29,8 @@ type pieces struct {
 	policy          uint64    // bumped when a safe late policy change takes effect
 	claimed         bool      // a piece has started; its boundaries can no longer change
 	// done is the bytes of audio recognised, texts their text in order,
-	// language the hint or the first piece's detected language, for the
-	// result only: it is never sent as a later request's hint.
+	// language the hint or the first piece's detected language, a later
+	// request's hint only when pinsDetected.
 	done     int
 	texts    []string
 	language string
@@ -129,6 +129,9 @@ func (s *live) recognisePieces(planningContext context.Context, language string,
 				s.a.rt.logf("warning", "%s: a piece of the recording failed after %v, the rest waits for Stop: %v", s.a.spec.ID, took.Round(time.Millisecond), err)
 			}
 			return
+		}
+		if language == "" && s.a.pinsDetected() {
+			language = r.language
 		}
 		s.mu.Lock()
 		pc.done += len(piece)

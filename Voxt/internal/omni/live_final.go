@@ -42,7 +42,10 @@ func (s *live) finalPass(pcm []byte) {
 	text := ""
 	var err error
 	if tail := pcm[done:]; len(tail) > 0 && (done == 0 || !s.silentTail(tail)) {
-		hint := s.language // a piece's detected language is no hint (pieces.go)
+		hint := s.language // a piece's detected language is no hint for Qwen3-ASR (pinsDetected)
+		if s.a.pinsDetected() {
+			hint = language
+		}
 		var known prior
 		if s.a.spec.Kind == kindQwen3ASR {
 			// The server has prefilled the Final's audio, from the last piece

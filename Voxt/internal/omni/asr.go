@@ -245,10 +245,10 @@ func (a *ASR) finalBias(b bias) bias {
 
 // final transcribes quiet-cut chunks in order, with a shared token budget
 // for Qwen3-ASR and one budget per Whisper window. Every chunk gets the
-// hint language; without one each chunk detects its own (a detected
-// language as the next chunk's hint makes Qwen3-ASR translate speech in
-// another language, wall 179). It returns the hint, else the first
-// detected language. known is of the recording's start: the chunks after
+// hint language; without one Qwen3-ASR detects each chunk's own (a
+// detected language as its next hint makes it translate speech in another
+// language, wall 179), and Whisper keeps the first detected one
+// (pinsDetected). It returns the hint, else the first detected language. known is of the recording's start: the chunks after
 // the first have no part of it.
 func (a *ASR) final(ctx context.Context, l *lease, pcm []byte, language string, b bias, known prior) (string, string, error) {
 	t := a.spec.ASR
@@ -292,6 +292,9 @@ func (a *ASR) final(ctx context.Context, l *lease, pcm []byte, language string, 
 				if texts != nil {
 					parts = append(parts, texts...)
 					firstDetected = cmp.Or(firstDetected, detected)
+					if a.pinsDetected() {
+						language = cmp.Or(language, detected)
+					}
 					chunks = chunks[len(chunkWindows):]
 					continue
 				}
@@ -323,10 +326,19 @@ func (a *ASR) final(ctx context.Context, l *lease, pcm []byte, language string, 
 			budget -= r.tokens
 		}
 		firstDetected = cmp.Or(firstDetected, r.language)
+		if a.pinsDetected() {
+			language = cmp.Or(language, r.language)
+		}
 		parts = append(parts, r.text)
 	}
 	return joinParts(parts), cmp.Or(language, firstDetected), nil
 }
+
+// pinsDetected: without a hint, the first detected language is the hint of
+// the recording's later requests. Not for Qwen3-ASR, which translates
+// speech in another language into a hint (wall 179); Whisper keeps the
+// pin, which steadies its per-window detection.
+func (a *ASR) pinsDetected() bool { return a.spec.Kind != kindQwen3ASR }
 
 // filterSpeechChunks runs Silero speech gating on each chunk before Whisper
 // batching packs them, dropping non-speech chunks and compacting long pauses.

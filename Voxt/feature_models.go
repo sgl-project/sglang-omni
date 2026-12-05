@@ -82,14 +82,14 @@ func trEnhance(c *ui.Context, state *featureCleanupViewState, actions featureAct
 			note = option.Note
 		}
 	}
-	settingRowNoteTip(c, "tr-while-speaking", i18n.T("When to clean up"),
+	settingRowNoteTip(c, "tr-clean-when", i18n.T("When to clean up"),
 		i18n.T("A language model on this Mac, or a clean-up that sends a picture, always waits until you stop."), note, func() {
 			options := make([]string, len(state.When.Options))
 			for index, option := range state.When.Options {
 				options[index] = option.Label
 			}
 			// note (luojiaxuan): editable with the clean-up off too: an app's group can turn the clean-up on for it.
-			if ui.Select(c.Key("tr-while-speaking-sel"), &when, options).Label(i18n.T("When to clean up")).Width(px(t, 260)).Shrink(1).MinWidth(px(t, 160)).Changed() {
+			if ui.Select(c.Key("tr-clean-when-sel"), &when, options).Label(i18n.T("When to clean up")).Width(px(t, 260)).Shrink(1).MinWidth(px(t, 160)).Changed() {
 				for _, option := range state.When.Options {
 					if option.Label == when {
 						actions.setFeatureCleanWhen(option.Value)
