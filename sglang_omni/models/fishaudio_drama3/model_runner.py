@@ -342,7 +342,9 @@ class Drama3ModelRunner(ModelRunner[Drama3RequestData]):
             assert request is not None
             request.skip_radix_cache_insert = True
         else:
-            request_data.frame_rows.append(frame_row)
+            pass
+        # A retracted request's prefill must replay every frame, invalid ones included.
+        request_data.frame_rows.append(frame_row)
 
     def post_prefill(
         self,

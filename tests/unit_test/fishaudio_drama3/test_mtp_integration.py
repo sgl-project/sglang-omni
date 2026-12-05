@@ -1611,15 +1611,13 @@ def test_invalid_frame_fails_only_its_own_request(is_lookahead: bool) -> None:
     healthy_data = request_data_of(healthy_request)
     invalid_history = list(invalid_data.frame_rows)
     healthy_history = list(healthy_data.frame_rows)
+    invalid_frame = [81, 1, INVALID_SAMPLED_CODE, 3, 4]
     healthy_frame = [82, 2, 3, 4, 5]
-    decode.forward.next_frames = [
-        [81, 1, INVALID_SAMPLED_CODE, 3, 4],
-        healthy_frame,
-    ]
+    decode.forward.next_frames = [invalid_frame, healthy_frame]
 
     decode_step(decode.runner, requests, is_lookahead=is_lookahead)
 
-    assert invalid_data.frame_rows == invalid_history
+    assert invalid_data.frame_rows == invalid_history + [invalid_frame]
     assert healthy_data.frame_rows == healthy_history + [healthy_frame]
     assert invalid_data.req is not None and invalid_data.req.skip_radix_cache_insert
     assert healthy_data.req is not None and not healthy_data.req.skip_radix_cache_insert
@@ -1638,6 +1636,23 @@ def test_invalid_frame_fails_only_its_own_request(is_lookahead: bool) -> None:
         )
         == []
     )
+
+
+@pytest.mark.parametrize("is_lookahead", [False, True], ids=["sync", "lookahead"])
+def test_a_retracted_request_with_an_invalid_frame_rebuilds_its_prefill_rows(
+    is_lookahead: bool,
+) -> None:
+    decode = decode_runner(row_count=1)
+    requests = decoding_scheduler_requests(decode, [3])
+    request_data = request_data_of(requests[0])
+    history = list(request_data.frame_rows)
+    invalid_frame = [81, 1, INVALID_SAMPLED_CODE, 3, 4]
+    decode.forward.next_frames = [invalid_frame]
+    decode_step(decode.runner, requests, is_lookahead=is_lookahead)
+
+    admitted_for_prefill(request_data, 0, len(history) + 1)
+
+    assert extend_frame_rows(request_data) == history + [invalid_frame]
 
 
 def test_next_token_ids_from_post_decode_outlive_later_steps() -> None:
