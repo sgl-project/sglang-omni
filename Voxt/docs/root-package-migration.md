@@ -1,6 +1,6 @@
 # Root Go file migration plan
 
-Base: `b81dfd84a82a9b983fa237b84ebe2a71337862af` (2026-12-05). At this commit, after the moves listed under "Done", `Voxt/` has 648 root Go files: 373 production files and 275 test files. Every file declares `package main`.
+Base: `b81dfd84a82a9b983fa237b84ebe2a71337862af` (2026-12-05). At this commit, after the moves listed under "Done", `Voxt/` has 647 root Go files: 372 production files and 275 test files. Every file declares `package main`.
 
 ## Package boundaries
 
@@ -26,6 +26,8 @@ Patterns match root basenames. `meeting*` covers both `meeting_*.go` and `meetin
 | `legacy_hotkey.go` and its test | `internal/hotkey` | #4524 |
 | `cleanup_latency_config.go` and its unit test | `internal/session` (`CleanupLatencyFromEnv`); the app's test stays in root as `session_cleanup_latency_env_test.go` | #5024 |
 | `overlay_stream.go` and `TestRevealRunes` | `internal/overlay/reveal` (`Frame`, `Runes`) | #5024 |
+| `home_mascot_outfits.go` and `TestOutfitOn` | `internal/pages/home` (`OutfitOn`); `TestMascotPieces` stays in root | #5024 |
+| The strokes, eraser, hat box and brushes of `share_studio_state.go` | `internal/pages/home` (`Stroke`, `Erase`, `HatBox`); the studio's view state stays in root | #5024 |
 
 ## Target map and current blockers
 
@@ -55,14 +57,14 @@ The blocking PR column lists the open PRs updated since 2026-11-21 whose file li
 | 7 | `app.go`, `main.go`, `library.go`, `events.go`, `helperlink.go`, `family.go`, `family_runtime.go`, `logs_check.go`, `smoke*`, `sysinfo.go` | `main` | 11 | 4347 |
 | With its feature | `eval_*`, `mac_e2e_*`, `access_reach_test.go`, `button_heights_test.go`, `dialogs_*`, `family_runtime_test.go`, `family_ui_test.go`, `live_text_test.go`, `local_fakes_test.go`, `name_test.go`, `render_bench_test.go`, `resource_bench_test.go`, `snapshot_*`, `testutil_test.go`, `text_fit_test.go`, `behaviours_test.go`, `box_shots_test.go`, `changelog_test.go`, `check_script_test.go`, `docs_env_test.go`, `docs_test.go`, `long_tmpdir_test.go`, `mac_ci_test.go`, `network_privacy_test.go`, `release_preflight_test.go` | `main` | 38 | 3861, 4162, 4423, 4424, 4431, 4657, 4692, 4749, 4759, 4812, 4863, 4969 |
 
-A set-partition check over these include and exclude patterns assigned all 648 files to exactly one row, with no unmatched or duplicate paths. Recheck coverage whenever a PR adds, removes, or renames a root file.
+A set-partition check over these include and exclude patterns assigned all 647 files to exactly one row, with no unmatched or duplicate paths. Recheck coverage whenever a PR adds, removes, or renames a root file.
 
 ## Move order
 
-Each step is one PR, small enough to review as a move.
+Each move is one commit, small enough to review as a move. While little else changes in `Voxt/`, one PR carries several moves, so that fewer open PRs conflict with them.
 
-1. Move leaf files first. A leaf file holds no `app` method, imports no MyGo UI package, has no build constraint or `go:embed`, and compiles alone in a package, or with a few names that move with it. Find them by copying each root prefix's such files into a scratch package and counting the undefined names. Move a leaf into the internal package that owns its types (`cleanup_latency_config.go` went to `session`, which defines `CleanupLatencyPolicy`), or into a small new package when none does (`internal/overlay/reveal`).
-2. Extract leaf logic from History, Snippets, App enhancement, Dictionary, and Models after their blockers clear. Keep each feature's views and app adapters in root. Use one package per PR.
+1. Move leaf files first. A leaf file holds no `app` method, imports no MyGo UI package, has no build constraint or `go:embed`, and compiles alone in a package, or with a few names that move with it. Find them by copying each root prefix's such files into a scratch package and counting the undefined names. Move a leaf into the internal package that owns its types (`cleanup_latency_config.go` went to `session`, which defines `CleanupLatencyPolicy`), or into a small new package when none does (`internal/overlay/reveal`). On 2026-12-05 the leaf files left are views' action structs (`*_actions.go`), one-line helpers, demos, files that import MyGo outside the archtest's list (`legacy_import_meetings.go`, `settings_sounds_native.go`), and files that active PRs touch (`legacy_settings.go`, `history_cli.go`, `rewrite_box_share.go`); after them, a move splits a file.
+2. Extract leaf logic from History, Snippets, App enhancement, Dictionary, and Models after their blockers clear. Keep each feature's views and app adapters in root. Use one package per commit.
 3. Move Updates, Remote, and file transcription next. Leave release checks, startup hooks, and CLI dispatch in root.
 4. Split Session workflows. Rewrite, Transcribe, and Translate stay in the Session and Feature packages rather than starting duplicate packages around the same workflow.
 5. Move the Session overlay and Feature pages after the Session interfaces stabilize.
