@@ -76,18 +76,38 @@ final class TextIO: @unchecked Sendable {
         try requireTrust()
         let frontApp = await front.current()
         let pid = frontApp.pid
-        guard let e = focusedElement(pid: pid_t(pid)) else { return FocusResult(pid: pid, app: pid != 0 ? frontApp : nil, error: "no focused element") }
+        guard let focused = focusedElement(pid: pid_t(pid)) else { return FocusResult(pid: pid, app: pid != 0 ? frontApp : nil, error: "no focused element") }
+        let focusedRole = string(focused, kAXRoleAttribute)
+        let field = wrappedField(focused, role: focusedRole)
+        let e = field ?? focused
         var p: pid_t = 0
         AXUIElementGetPid(e, &p)
         var settable = DarwinBoolean(false)
         AXUIElementIsAttributeSettable(e, kAXValueAttribute as CFString, &settable)
-        let role = string(e, kAXRoleAttribute)
+        let role = field != nil ? string(e, kAXRoleAttribute) : focusedRole
         let r = range(e)
         let owner = Int(p) == pid ? frontApp : NSRunningApplication(processIdentifier: p).map(FrontApps.describe)
         return FocusResult(pid: Int(p), app: owner, role: role, subrole: string(e, kAXSubroleAttribute),
                            editable: settable.boolValue || Self.textRoles.contains(role ?? "") || inEditableRegion(e),
                            selection: r.map { TextRange(location: $0.location, length: $0.length) },
-                           valueLength: string(e, kAXValueAttribute)?.utf16.count ?? 0)
+                           valueLength: string(e, kAXValueAttribute)?.utf16.count ?? 0,
+                           container: field != nil ? focusedRole : nil)
+    }
+
+    /// The one text field whose value can be set inside a focused element
+    /// that only wraps it (WrappedField); nil for any other element.
+    private func wrappedField(_ focused: AXUIElement, role: String?) -> AXUIElement? {
+        WrappedField.find(role: role, in: focused, children: { e in
+            var v: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(e, kAXChildrenAttribute as CFString, &v) == .success,
+                  let children = v as? [AXUIElement] else { return [] }
+            for child in children { AXUIElementSetMessagingTimeout(child, 0.25) }
+            return children
+        }, isEditable: { e in
+            var settable = DarwinBoolean(false)
+            AXUIElementIsAttributeSettable(e, kAXValueAttribute as CFString, &settable)
+            return settable.boolValue && Self.textRoles.contains(self.string(e, kAXRoleAttribute) ?? "")
+        })
     }
 
     /// A web page's contenteditable region (WebKit and Chromium name its
@@ -293,7 +313,7 @@ final class TextIO: @unchecked Sendable {
         var before = FieldReading(length: nil, selection: nil)
         if verifyMs > 0 {
             if frontPid == 0 { frontPid = await front.current().pid }
-            watched = focusedElement(pid: pid_t(frontPid))
+            watched = pasteTarget(pid: pid_t(frontPid))
             if let e = watched {
                 // A hung app must not hold the check up: 0.25 s a read.
                 AXUIElementSetMessagingTimeout(e, 0.25)
@@ -337,7 +357,7 @@ final class TextIO: @unchecked Sendable {
                     }
                     if monotonicMs() >= deadline { break }
                 }
-                if !saw, let now = focusedElement(pid: pid_t(frontPid)) { moved = !CFEqual(now, e) }
+                if !saw, let now = pasteTarget(pid: pid_t(frontPid)) { moved = !CFEqual(now, e) }
             }
             check = PasteChecker.outcome(sawChange: saw, before: before, last: last, focusMoved: moved)
             if check == PasteCheck.unchanged, let e = watched,
@@ -389,6 +409,13 @@ final class TextIO: @unchecked Sendable {
         return PasteResult(posted: true, restored: restored, clipboardTaken: taken, ms: round1(monotonicMs() - t0),
                            check: check, checkMs: checkMs, field: field, secureInput: secure,
                            pressSkipped: pressSkipped ? true : nil, kept: kept ? true : nil)
+    }
+
+    /// The element a paste's check watches: the focused one, or the field
+    /// it wraps (as textio.focus describes it).
+    private func pasteTarget(pid: pid_t) -> AXUIElement? {
+        guard let focused = focusedElement(pid: pid) else { return nil }
+        return wrappedField(focused, role: string(focused, kAXRoleAttribute)) ?? focused
     }
 
     /// What a paste's check reads of e: the value's length and digest

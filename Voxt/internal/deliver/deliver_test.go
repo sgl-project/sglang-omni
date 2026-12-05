@@ -65,6 +65,7 @@ func TestInsert(t *testing.T) {
 		{name: "a password field, the user chose", req: Request{Text: "hi", Target: slack, AnyEditable: true}, io: fakeIO{focus: []proto.FocusResult{{PID: 530, Role: "AXTextField", Subrole: "AXSecureTextField", Editable: true}}}, reason: ReasonSecure},
 		{name: "nothing focused", req: Request{Text: "hi", Target: slack}, io: fakeIO{focus: []proto.FocusResult{{PID: 812}}}, reason: ReasonNotEditable},
 		{name: "a button", req: Request{Text: "hi", Target: slack}, io: fakeIO{focus: []proto.FocusResult{{PID: 812, Role: "AXButton"}}}, reason: ReasonNotEditable},
+		{name: "a text area wrapped in a button (#5006)", req: Request{Text: "hi", Target: slack}, io: fakeIO{focus: []proto.FocusResult{{PID: 812, Role: "AXTextArea", Editable: true, Container: "AXButton"}}, paste: posted}, inserted: true, pastes: 1},
 		{name: "a button, the user chose", req: Request{Text: "hi", Target: slack, AnyEditable: true}, io: fakeIO{focus: []proto.FocusResult{{PID: 812, Role: "AXButton"}}, paste: posted}, inserted: true, pastes: 1},
 		{name: "a web area may be an editor", req: Request{Text: "hi", Target: slack}, io: fakeIO{focus: []proto.FocusResult{{PID: 812, Role: "AXWebArea"}}, paste: posted}, inserted: true, pastes: 1},
 		{name: "a selection needs an editable element", req: Request{Text: "hi", Target: slack, Replace: true}, io: fakeIO{focus: []proto.FocusResult{{PID: 812, Role: "AXWebArea"}}}, reason: ReasonNotEditable},
@@ -258,6 +259,19 @@ func TestInsertChecked(t *testing.T) {
 func TestDiagNotPasted(t *testing.T) {
 	res := Insert(context.Background(), &fakeIO{focus: []proto.FocusResult{{PID: 530, App: &textEdit, Error: "no focused element"}}}, Request{Text: "hi", Target: slack})
 	if d := res.Diag(); d != "focus no role in TextEdit (pid 530, value 0, no focused element); not pasted (notEditable)" {
+		t.Errorf("diag %q", d)
+	}
+}
+
+func TestDiagWrappedField(t *testing.T) {
+	muse := proto.App{PID: 744, BundleID: "com.meta.endo", Name: "Muse"}
+	focus := proto.FocusResult{PID: 744, App: &muse, Role: "AXTextArea", Editable: true, Container: "AXButton"}
+	res := Insert(context.Background(), &fakeIO{focus: []proto.FocusResult{focus}, paste: proto.PasteResult{Posted: true, Check: proto.CheckInserted}},
+		Request{Text: "hi", Target: muse, Press: []proto.KeyPress{{Key: 36}}})
+	if !res.Inserted || !res.Pressed {
+		t.Errorf("%+v: inserted and Return pressed", res)
+	}
+	if d := res.Diag(); !strings.HasPrefix(d, "focus AXTextArea in AXButton in Muse (pid 744, editable, value 0); ⌘V posted") {
 		t.Errorf("diag %q", d)
 	}
 }

@@ -18,6 +18,9 @@ type FocusResult struct {
 	Selection   *TextRange `json:"selection,omitempty"`
 	ValueLength int        `json:"valueLength"` // UTF-16 units of its value (0: none or unknown)
 	Error       string     `json:"error,omitempty"`
+	// Container is the focused element's role when the rest describes the
+	// one text field it wraps: a composer exposed as an AXButton (#5006).
+	Container string `json:"container,omitempty"`
 }
 
 // TextRange is a range of UTF-16 units.
