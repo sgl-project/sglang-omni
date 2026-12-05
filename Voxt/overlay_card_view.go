@@ -165,23 +165,23 @@ func cardHeader(context *ui.Context, card *sessionCardViewState, top bool, actio
 	}
 	switch {
 	case card.CanStopAnswer:
-		if cardPrimary(context.Key("ov-card-stop-answer"), i18n.T("Stop"), i18n.T("Stop writing and keep the text so far")) {
+		if cardPrimary(context.Key("ov-card-stop-answer"), i18n.T("Stop"), i18n.T("Stop writing and keep the text so far"), true) {
 			actions.stopLLM()
 		}
 	case card.CanUseTranscript:
-		if cardPrimary(context.Key("ov-card-use-transcript"), i18n.T("Use transcript"), "") {
+		if cardPrimary(context.Key("ov-card-use-transcript"), i18n.T("Use transcript"), "", true) {
 			actions.skipLLM()
 		}
 	case card.CanStop:
-		if cardPrimary(context.Key("ov-card-stop"), i18n.T("Done"), i18n.T("Stop recording the follow-up")) {
+		if cardPrimary(context.Key("ov-card-stop"), i18n.T("Done"), i18n.T("Stop recording the follow-up"), true) {
 			actions.stopSession()
 		}
 	case card.CanFollowUp:
-		if cardPrimary(context.Key("ov-card-continue"), i18n.T("Continue"), card.FollowTooltip) {
+		if cardPrimary(context.Key("ov-card-continue"), i18n.T("Continue"), card.FollowTooltip, true) {
 			actions.followUpAnswer("")
 		}
 	case card.CanRetry:
-		if cardPrimary(context.Key("ov-card-retry"), i18n.T("Try again"), "") {
+		if cardPrimary(context.Key("ov-card-retry"), i18n.T("Try again"), "", true) {
 			actions.retryAnswer("")
 		}
 	}

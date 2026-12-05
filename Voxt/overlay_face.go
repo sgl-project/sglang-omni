@@ -136,10 +136,10 @@ func overlayPill(c *ui.Context, state *sessionOverlayViewState, look pillLook, a
 				overlayLoader(c, pill.WorkingLabel, look, loader)
 			}
 			if pill.CanSkip {
-				skip = cardPrimary(c.Key("ov-skip"), pill.SkipLabel, pill.SkipTooltip)
+				skip = cardPrimary(c.Key("ov-skip"), pill.SkipLabel, pill.SkipTooltip, true)
 			}
 			if pill.CanThink && pill.ThinkingLabel != "" {
-				thinkClicked = cardCapsule(c.Key("ov-think"), pill.ThinkingLabel, "")
+				thinkClicked = cardCapsule(c.Key("ov-think"), pill.ThinkingLabel, "", true)
 			}
 			if showTime {
 				ui.Box(c).Height(layout.RowH).Shrink(0).Center().Children(func() {

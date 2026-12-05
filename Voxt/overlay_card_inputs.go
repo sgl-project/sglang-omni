@@ -57,7 +57,7 @@ func cardInputOriginal(context *ui.Context, card *sessionCardViewState, local se
 	preview := local.Overlay.cardPreviews[index]
 	ui.Column(context).Height(bodyHeight).Shrink(0).Margin(layout.CardRuleGap, 0, 0, 0).Gap(6).Children(func() {
 		ui.Row(context).Shrink(0).Gap(8).AlignItems(ui.Center).Children(func() {
-			if cardCapsule(context.Key("close-input-preview"), i18n.T("Back to answer"), "") {
+			if cardCapsule(context.Key("close-input-preview"), i18n.T("Back to answer"), "", true) {
 				local.Card.preview = 0
 			}
 			cardNote(context, preview.Label).SingleLine().Ellipsis("…")

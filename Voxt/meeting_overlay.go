@@ -384,14 +384,14 @@ func meetingOverlayMenu(c *ui.Context, state meetingOverlayViewState, actions me
 	ui.Column(c.Key("mt-menu")).Gap(4).Shrink(0).Margin(layout.CardRuleGap, 0, 0, 0).Children(func() {
 		if local.menu == meetingMenuMode {
 			for _, option := range state.Modes {
-				if meetingMenuRow(c.Key("mt-mode-"+option.ID), option.Title, option.Hint, option.Selected, false) {
+				if menuRow(c.Key("mt-mode-"+option.ID), option.Title, option.Hint, option.Selected, false) {
 					actions.meetingSetModeID(option.ID)
 				}
 			}
 			return
 		}
 		for _, option := range state.MoreItems {
-			clicked := meetingMenuRow(c.Key("mt-"+option.ID), option.Label, "", option.Selected, option.Danger)
+			clicked := menuRow(c.Key("mt-"+option.ID), option.Label, "", option.Selected, option.Danger)
 			if !clicked {
 				continue
 			}
@@ -405,34 +405,6 @@ func meetingOverlayMenu(c *ui.Context, state meetingOverlayViewState, actions me
 			}
 		}
 	})
-}
-
-func meetingMenuRow(c *ui.Context, label, hint string, on, danger bool) bool {
-	height := float32(30)
-	if hint != "" {
-		height = meetingOvMenuRowH
-	}
-	button := ui.ButtonBase(c).Height(height).Padding(0, 10).Radius(8).Shrink(0).Label(label).Checked(on)
-	if button.Hovered() {
-		button.Background(ovInk(c, 0.1))
-	}
-	textColor := ovText(c)
-	if danger {
-		textColor = mtRecDot
-	}
-	return button.Children(func() {
-		ui.Row(c).Fill().Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
-				cardRow(c, label).TextColor(textColor).SingleLine().Ellipsis("…")
-				if hint != "" {
-					cardHint(c, hint).SingleLine().Ellipsis("…")
-				}
-			})
-			if on {
-				ui.Icon(c, icons.Check.Linear).Size(14, 14).TextColor(ovText(c)).Shrink(0)
-			}
-		})
-	}).Clicked()
 }
 
 // meetingOverlayAsking is the question a meeting ends with (history off,

@@ -39,7 +39,8 @@ func TestCardsShareTextStyles(t *testing.T) {
 // TestCardsShareCapsules: a card's capsule buttons (Continue, Copy, Send, the
 // answer card's language, the meeting card's mode) are drawn in
 // overlay_card_buttons.go, with one height, corner and inset. The meeting
-// card drew its mode as a white capsule of its own, and Send was wider.
+// card drew its mode as a white capsule of its own, and Send was a copy of
+// cardPrimary in rewrite_box_view.go.
 func TestCardsShareCapsules(t *testing.T) {
 	capsule := regexp.MustCompile(`Radius\(layout\.CardBtn / 2\)`)
 	shape := regexp.MustCompile(`Padding\(0, 10-layout\.Border\)|Size\(layout\.CardBtn, layout\.CardBtn\)`)
@@ -52,7 +53,7 @@ func TestCardsShareCapsules(t *testing.T) {
 			if !capsule.MatchString(line) {
 				continue
 			}
-			if file != "overlay_card_buttons.go" && file != "rewrite_box_view.go" {
+			if file != "overlay_card_buttons.go" {
 				t.Errorf("%s:%d draws a capsule of its own; use overlay_card_buttons.go's: %s", file, i+1, strings.TrimSpace(line))
 			} else if !shape.MatchString(line) {
 				t.Errorf("%s:%d: a capsule with another inset: %s", file, i+1, strings.TrimSpace(line))
@@ -106,3 +107,19 @@ func TestCardMarkdownMatchesItsPage(t *testing.T) {
 
 // em writes v as the CSS does: .75, not 0.75.
 func em(v float32) string { return strings.TrimPrefix(fmt.Sprintf("%g", v), "0") }
+
+// TestCardsShareTheirMenuRow: every card's menu (the language, the thinking,
+// the meeting card's modes and More, the Rewrite card's Add) draws its rows
+// with overlay_lang.go's menuRow. The meeting cards had a copy of their own.
+func TestCardsShareTheirMenuRow(t *testing.T) {
+	row := regexp.MustCompile(`(?m)^func \w*[mM]enuRow\(`)
+	for _, file := range []string{"overlay_lang.go", "overlay_think.go", "meeting_overlay.go", "meeting_ask_view.go", "rewrite_box_view.go"} {
+		src, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n := len(row.FindAll(src, -1)); n != 0 && (file != "overlay_lang.go" || n != 1) {
+			t.Errorf("%s draws a menu row of its own; use overlay_lang.go's menuRow", file)
+		}
+	}
+}

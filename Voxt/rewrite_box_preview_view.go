@@ -101,7 +101,7 @@ func boxFullImagePreview(context *ui.Context, state rewriteBoxViewState, local *
 	}
 	ui.Column(context).Grow(1).Gap(6).Children(func() {
 		ui.Row(context).Shrink(0).Gap(8).AlignItems(ui.Center).Children(func() {
-			if cardCapsule(context.Key("close-image-preview"), i18n.T("Back to input"), "") {
+			if cardCapsule(context.Key("close-image-preview"), i18n.T("Back to input"), "", true) {
 				local.previewImage = 0
 			}
 			cardNote(context, info.Source).SingleLine().Ellipsis("…")

@@ -202,7 +202,7 @@ func meetingAskMenu(c *ui.Context, state meetingAskViewState, actions meetingAsk
 	line := tok(c.Theme()).OverlayLine
 	ui.Column(c.Key("ask-menu-rows")).Shrink(0).Padding(meetingAskMenuPad, meetingAskMenuPad, 0).Gap(meetingAskMenuGap).Children(func() {
 		for _, item := range state.Menu {
-			if meetingMenuRow(c.Key("ask-item-"+item.ID), item.Label, "", false, false) {
+			if menuRow(c.Key("ask-item-"+item.ID), item.Label, "", false, false) {
 				actions.chooseMeetingAskMenu(item.ID)
 			}
 			if item.Rule {

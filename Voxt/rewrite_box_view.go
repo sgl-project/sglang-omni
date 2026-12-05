@@ -130,7 +130,7 @@ func rewriteBoxView(context *ui.Context, state rewriteBoxViewState, actions rewr
 			if state.ShowTip && len(state.Thumbnails) == 0 { // a picture needs the room
 				ui.Row(context.Key("box-tip")).Shrink(0).Padding(6, 8, 6, 8).Gap(8).Radius(6).Background(ovInk(context, 0.06)).AlignItems(ui.Center).Children(func() {
 					cardNote(context, i18n.T("Speak or type what to do. Paste or drop images to go with it.")).Grow(1).MinWidth(0)
-					if cardPrimary(context.Key("box-got-it"), i18n.T("Got it"), "") {
+					if cardPrimary(context.Key("box-got-it"), i18n.T("Got it"), "", true) {
 						actions.dismissTip()
 					}
 				})
@@ -221,15 +221,15 @@ func rewriteBoxView(context *ui.Context, state rewriteBoxViewState, actions rewr
 				}
 				ui.Popover(context, add, &local.addOpen, func() {
 					ui.Column(context).MinWidth(180).Children(func() {
-						if menuRow(context.Key("box-choose-images"), i18n.T("Choose images…"), false) {
+						if menuRow(context.Key("box-choose-images"), i18n.T("Choose images…"), "", false, false) {
 							local.addOpen = false
 							actions.chooseImages()
 						}
-						if menuRow(context.Key("box-choose-file"), i18n.T("Choose file…"), false) {
+						if menuRow(context.Key("box-choose-file"), i18n.T("Choose file…"), "", false, false) {
 							local.addOpen = false
 							actions.chooseFile()
 						}
-						if menuRow(context.Key("box-paste-clipboard"), i18n.T("Paste clipboard"), false) {
+						if menuRow(context.Key("box-paste-clipboard"), i18n.T("Paste clipboard"), "", false, false) {
 							local.addOpen = false
 							services := context.Services()
 							if !actions.paste(services) {
@@ -256,7 +256,11 @@ func rewriteBoxView(context *ui.Context, state rewriteBoxViewState, actions rewr
 					actions.speak()
 				}
 				ui.Box(context).Grow(1).MinWidth(0)
-				if boxSendButton(context.Key("box-send"), state.CanSend, state.EnterSends) {
+				tip := i18n.T("Send")
+				if state.EnterSends {
+					tip = i18n.T("Send (Enter)")
+				}
+				if cardPrimary(context.Key("box-send"), i18n.T("Send"), tip, state.CanSend) {
 					actions.textChanged(local.text)
 					actions.send()
 				}
@@ -457,35 +461,4 @@ func boxConversation(context *ui.Context, state rewriteBoxViewState, actions rew
 			}
 		})
 	})
-}
-
-// boxSendButton is the composer's Send: always there, dimmed with nothing
-// to send, so the foot of the card keeps its shape from turn to turn.
-func boxSendButton(context *ui.Context, enabled, enterSends bool) bool {
-	tip := i18n.T("Send")
-	if enterSends {
-		tip = i18n.T("Send (Enter)")
-	}
-	button := ui.ButtonBase(context).Height(layout.CardBtn).Padding(0, 10-layout.Border).Radius(layout.CardBtn / 2).Center().Shrink(0).Label(i18n.T("Send")).Tooltip(tip).Disabled(!enabled)
-	background, line, alpha := ovInk(context, 0.14), ovInk(context, 0.12), float32(0.92)
-	switch {
-	case !enabled:
-		background, line, alpha = ovInk(context, 0.04), ovInk(context, 0), 0.42*0.92
-	case button.Hovered():
-		background, line = ovInk(context, 0.22), ovInk(context, 0.18)
-	}
-	ink := ovInk(context, alpha)
-	if ovLight(context) && enabled {
-		// note (luojiaxuan): The light face fills Send with the accent, as its other primary buttons (cardPrimary).
-		theme := context.Theme()
-		background, ink = theme.Accent, theme.AccentText
-		if button.Hovered() {
-			background = theme.AccentHover
-		}
-		line = background
-	}
-	button.Background(background).Border(1, line)
-	return button.Children(func() {
-		cardLabel(context, i18n.T("Send"), ink).SingleLine()
-	}).Clicked()
 }
