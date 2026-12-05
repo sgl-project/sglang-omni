@@ -226,6 +226,12 @@ _ADHOC_REFERENCE_SERVICE_ENTRY: (
 _PREPARED_REQUESTS_LOCK = threading.Lock()
 
 
+def get_qwen3_tts_preprocessing_context() -> Qwen3TTSPreprocessingContext | None:
+    """The engine's prompt model and prompt constants, for stages that build their own prompts."""
+    with _PREPARED_REQUESTS_LOCK:
+        return _PREPROCESSING_CONTEXT
+
+
 def set_qwen3_tts_preprocessing_context(
     *,
     model: PromptModel,
