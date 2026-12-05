@@ -58,7 +58,7 @@ def test_every_target_forward_runs_the_runner_hook_before_the_draft_reads_it(
 ) -> None:
     """Without the hook on prefill the talker's prompt rows are never stored, and
     without it on verify the draft reads the talker's layer as one of its own."""
-    prefill_forward_batch = SimpleNamespace(kv_loc_plan=None)
+    prefill_forward_batch = SimpleNamespace(iteration_ids=None)
     monkeypatch.setattr(
         ForwardBatch,
         "init_new",
@@ -74,6 +74,7 @@ def test_every_target_forward_runs_the_runner_hook_before_the_draft_reads_it(
                 expert_distribution_metrics=None,
                 routed_experts_output=None,
                 indexer_topk_output=None,
+                kv_weight_version_record=None,
             )
         ),
         model_config=None,
@@ -91,9 +92,9 @@ def test_every_target_forward_runs_the_runner_hook_before_the_draft_reads_it(
         is_prefill_only=False,
     )
     verify_forward_batch = SimpleNamespace(
-        kv_loc_plan=None,
+        iteration_ids=None,
         apply_deprecated_skip_attn_backend_init=lambda skip_attn_backend_init: None,
-        spec_info=SimpleNamespace(ragged_verify_layout=None),
+        ragged_verify_layout=None,
     )
 
     prefill = target_worker.forward_batch_generation(batch)
