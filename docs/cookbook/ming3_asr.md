@@ -28,7 +28,7 @@ ASCEND_RT_VISIBLE_DEVICES=0 sgl-omni serve \
 - The language model uses SGLang's `ascend` attention backend and PyTorch sampling. Decode graphs stay enabled; prefill graph capture is disabled because a multi-request prefill replay reuses one request's batch metadata on Ascend. `torch.compile` stays off.
 - The DSpark draft is CUDA-only, so the NPU stage runs without speculative decoding.
 - `routed_scaling_factor` is folded into the top-k weights by the Ascend top-k op. The Ascend fused MoE runner does not apply the factor and the model layer applies it only on A2A paths, so without this the non-A2A NPU path drops it and ASR WER goes from 1.39% to 2.54%. `enable_ascend_moe_routing_scale` sets `apply_routed_scaling_factor_on_output` on the top-k config, which makes `npu_moe_gating_top_k` scale the routed weights.
-- The audio encoder computes GELU with its erf definition. Ascend maps `GELU(approximate="none")` to the tanh variant, which drifts from the CUDA reference.
+- The audio encoder uses `torch_npu.npu_gelu` in fp32, which implements the erf definition. Ascend maps `GELU(approximate="none")` to the tanh variant, which drifts from the CUDA reference.
 - The KDA gate fix is in [sgl-project/sglang#54559](https://github.com/sgl-project/sglang/pull/54559), which must be in the installed SGLang build; `sglang==0.5.23` and `1.0.0` on PyPI predate it, and without it long utterances lose segments.
 - Validated on Ascend 910.
 
