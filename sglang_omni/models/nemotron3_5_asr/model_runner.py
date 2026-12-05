@@ -43,7 +43,7 @@ from sglang_omni.platforms import current_platform
 from sglang_omni.platforms.device_graph import DeviceGraphBackend
 from sglang_omni.proto.request import StagePayload
 from sglang_omni.utils.checkpoint import resolve_checkpoint
-from sglang_omni.utils.device import supports_device_streams
+from sglang_omni.utils.device import has_device_streams
 from sglang_omni.vendor.nemotron3_5_asr.configuration_nemotron3_5_asr import (
     Nemotron3_5AsrConfig,
 )
@@ -58,9 +58,12 @@ from sglang_omni.vendor.nemotron3_5_asr.processing_nemotron3_5_asr import (
 )
 
 logger = logging.getLogger(__name__)
-# Capture is measured on these two only; MUSA and NPU stay eager even though
-# their platforms record graphs.
-GRAPH_CAPTURE_DEVICE_TYPES = frozenset({"cuda", "xpu"})
+# Capture is supported on CUDA, XPU and NPU; MUSA stays eager even though its
+# platform records graphs. On NPU the attention implementation must be `sdpa`:
+# torch_npu routes it through npu_fusion_attention_v3, whose capture guard keeps
+# the legacy auxiliary-stream event tail out of the captured region. `eager`
+# attention would hit a synchronous host->device copy in Transformers' eager_mask.
+GRAPH_CAPTURE_DEVICE_TYPES = frozenset({"cuda", "xpu", "npu"})
 
 
 @dataclass(slots=True)
@@ -109,6 +112,12 @@ class Nemotron3_5ASRModelRunner:
             checkpoint,
             local_files_only=True,
         )
+        if enable_encoder_cuda_graph and self.device.type == "npu":
+            # Keep graph capture on the v3/capture-safe SDPA path. The eager
+            # mask creates a device scalar inside capture, which is an
+            # unsupported synchronous host->device copy on Ascend.
+            config._attn_implementation = "sdpa"
+            config.encoder_config._attn_implementation = "sdpa"
         self.model = Nemotron3_5AsrForRNNT.from_pretrained(
             checkpoint,
             config=config,
@@ -246,7 +255,7 @@ class Nemotron3_5ASRModelRunner:
         )
 
         with self.model_lock, torch.inference_mode():
-            if supports_device_streams(self.device):
+            if has_device_streams(self.device):
                 self.device_module.synchronize(self.device)
             else:
                 pass
@@ -262,7 +271,7 @@ class Nemotron3_5ASRModelRunner:
                 graph_runner=self.encoder_graph_runner,
             )
             decode_streaming_batch(self.model, states, encoded_frames, token_limits)
-            if supports_device_streams(self.device):
+            if has_device_streams(self.device):
                 self.device_module.synchronize(self.device)
             else:
                 pass
