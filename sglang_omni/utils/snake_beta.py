@@ -22,15 +22,20 @@ bf16 conversion after every step and is bitwise identical to eager:
     m  = bf16(f32(r) * f32(p))       # (1/..) * pow
     y  = bf16(f32(x) + f32(m))       # x + ...
 
-Triton is compiled with enable_reflect_ftz=False so libdevice
-expf/sinf/div.rn keep denormal handling identical to PyTorch's (nvcc
-default -ftz=false), and with enable_fp_fusion=False so LLVM
-cannot contract mul + add across the intermediate bf16 roundings into an
-FMA (which would skip one rounding step and break exact ties). Both were
-validated exhaustively over all 65536 bf16 input encodings per op.
+Triton is compiled with enable_reflect_ftz=False on NVIDIA CUDA so libdevice
+expf/sinf keep denormal handling identical to PyTorch's (nvcc default
+-ftz=false), and with enable_fp_fusion=False so LLVM cannot contract mul + add
+across the intermediate bf16 roundings into an FMA (which would skip one
+rounding step and break exact ties). Both were validated exhaustively over all
+65536 bf16 input encodings per op.
 
 The Intel backend takes enable_fp_fusion and has no reflect-ftz option;
 bitwise identity there was validated over every finite bf16 encoding.
+AMD ROCm also omits enable_reflect_ftz and uses Triton's built-in tl.div_rn
+because hip.libdevice does not expose div_rn; bitwise identity across all
+65280 finite bf16 input encodings with selected alpha/beta values was
+validated on ROCm HIP while keeping the NVIDIA CUDA and Intel XPU paths
+unchanged.
 
 This module must import on hosts without a GPU: Triton usage is guarded
 and every entry point degrades to None / the eager arithmetic.
@@ -75,6 +80,7 @@ if HAS_TRITON:
         T,
         eps,
         BLOCK: tl.constexpr,
+        USE_TRITON_DIV_RN: tl.constexpr,
     ):
         # One program handles BLOCK elements of one (b, c) row. Every
         # intermediate is rounded fp32 -> bf16 (RNE) exactly where the eager
@@ -86,7 +92,10 @@ if HAS_TRITON:
         a = libdevice.exp(a_raw).to(tl.bfloat16).to(tl.float32)
         b = libdevice.exp(b_raw).to(tl.bfloat16).to(tl.float32)
         t = (b + eps).to(tl.bfloat16).to(tl.float32)
-        r = libdevice.div_rn(1.0, t).to(tl.bfloat16).to(tl.float32)
+        if USE_TRITON_DIV_RN:
+            r = tl.div_rn(1.0, t).to(tl.bfloat16).to(tl.float32)
+        else:
+            r = libdevice.div_rn(1.0, t).to(tl.bfloat16).to(tl.float32)
 
         offs = tl.program_id(1) * BLOCK + tl.arange(0, BLOCK)
         mask = offs < T
@@ -110,6 +119,7 @@ if HAS_TRITON:
         eps,
         BLOCK_POSITIONS: tl.constexpr,
         BLOCK_CHANNELS: tl.constexpr,
+        USE_TRITON_DIV_RN: tl.constexpr,
     ):
         # The same rounding chain as snake_beta_kernel over a [B, T, C] layout: one
         # program handles BLOCK_POSITIONS (b, t) positions by BLOCK_CHANNELS channels.
@@ -123,7 +133,10 @@ if HAS_TRITON:
         a = libdevice.exp(a_raw).to(tl.bfloat16).to(tl.float32)
         b = libdevice.exp(b_raw).to(tl.bfloat16).to(tl.float32)
         t = (b + eps).to(tl.bfloat16).to(tl.float32)
-        r = libdevice.div_rn(1.0, t).to(tl.bfloat16).to(tl.float32)
+        if USE_TRITON_DIV_RN:
+            r = tl.div_rn(1.0, t).to(tl.bfloat16).to(tl.float32)
+        else:
+            r = libdevice.div_rn(1.0, t).to(tl.bfloat16).to(tl.float32)
 
         mask = (rows < positions)[:, None] & channel_mask[None, :]
         ptrs = rows[:, None] * C + c[None, :]
@@ -150,13 +163,13 @@ def block_for(t: int) -> int:
         return 1024
 
 
-# note (ratish): opaque to torch.compile, which cannot trace the Triton launch
-@register_custom_op(op_name="fused_snake_beta", mutates_args=[], out_shape=0)
-def launch(
+def launch_snake_beta_kernel(
     x: torch.Tensor, alpha: torch.Tensor, beta: torch.Tensor, eps: float
 ) -> torch.Tensor:
     batch, channels, t = x.shape
     out = torch.empty_like(x)
+    is_hip = x.is_cuda and torch.version.hip is not None
+    is_nvidia_cuda = x.is_cuda and torch.version.hip is None
     if x.is_contiguous():
         block = block_for(t)
         grid = (batch * channels, triton.cdiv(t, block))
@@ -170,9 +183,10 @@ def launch(
                 t,
                 eps,
                 BLOCK=block,
+                USE_TRITON_DIV_RN=is_hip,
                 num_warps=4,
                 enable_fp_fusion=False,
-                **({"enable_reflect_ftz": False} if x.is_cuda else {}),
+                **({"enable_reflect_ftz": False} if is_nvidia_cuda else {}),
             )
     else:
         grid = (
@@ -190,11 +204,21 @@ def launch(
                 eps,
                 BLOCK_POSITIONS=CHANNELS_LAST_BLOCK_POSITIONS,
                 BLOCK_CHANNELS=CHANNELS_LAST_BLOCK_CHANNELS,
+                USE_TRITON_DIV_RN=is_hip,
                 num_warps=4,
                 enable_fp_fusion=False,
-                **({"enable_reflect_ftz": False} if x.is_cuda else {}),
+                **({"enable_reflect_ftz": False} if is_nvidia_cuda else {}),
             )
     return out
+
+
+# note (ratish): opaque to torch.compile, which cannot trace the Triton launch
+launch = register_custom_op(
+    launch_snake_beta_kernel,
+    op_name="fused_snake_beta",
+    mutates_args=[],
+    out_shape=0,
+)
 
 
 def fused_snake_beta(

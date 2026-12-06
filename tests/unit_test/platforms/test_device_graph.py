@@ -279,13 +279,18 @@ def test_each_backend_pools_through_its_own_module(
 @pytest.mark.parametrize(
     "backend, graph_attr, module_name",
     [
+        (
+            CudaDeviceGraphBackend(opens_outside_inference_mode=True),
+            "CUDAGraph",
+            "cuda",
+        ),
         (NpuDeviceGraphBackend(), "NPUGraph", "npu"),
         (XpuDeviceGraphBackend(), "XPUGraph", "xpu"),
     ],
 )
 @pytest.mark.parametrize("inference_mode_enabled", [False, True])
 def test_backend_opens_the_capture_outside_inference_mode(
-    backend: NpuDeviceGraphBackend | XpuDeviceGraphBackend,
+    backend: CudaDeviceGraphBackend | NpuDeviceGraphBackend | XpuDeviceGraphBackend,
     graph_attr: str,
     module_name: str,
     inference_mode_enabled: bool,
