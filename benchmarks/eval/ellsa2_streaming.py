@@ -183,7 +183,7 @@ def main() -> None:
     parser.add_argument(
         "--cudnn-attention",
         action="store_true",
-        help="let the backbone's attention use cuDNN, as the reference and ellsa2_parity do",
+        help="let the backbone's attention, and the encoder's under sdpa, use cuDNN, as the reference and ellsa2_parity do",
     )
     parser.add_argument("--output-dir", type=Path, required=True)
     args = parser.parse_args()
