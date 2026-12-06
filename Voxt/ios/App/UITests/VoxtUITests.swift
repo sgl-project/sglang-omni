@@ -177,7 +177,16 @@ final class VoxtUITests: XCTestCase {
         app.segmentedControls["voice.feature"].buttons.element(boundBy: 1).tap()
         let source = app.textViews["voice.source"]
         XCTAssertTrue(source.waitForExistence(timeout: 5), "Translate should show the source editor")
-        source.tap()
+        var keyboardShown = false
+        // The first tap after a relaunch can be lost.
+        for _ in 0..<3 {
+            source.tap()
+            keyboardShown = until(3) {
+                app.keyboards.firstMatch.exists || keyboardElement(en: "Speak", zh: "说话", timeout: 1).exists
+            }
+            if keyboardShown { break }
+        }
+        XCTAssertTrue(keyboardShown, "tapping the source editor should show a keyboard")
         return source
     }
 
