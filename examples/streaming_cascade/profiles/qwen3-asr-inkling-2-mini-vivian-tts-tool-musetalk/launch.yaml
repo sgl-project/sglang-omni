@@ -53,6 +53,7 @@ session_nodes:
     turn_end_judge:
       base_url: "http://127.0.0.1:8003/v1"
       model: thinkingmachines/Inkling-2-Mini
+      # Note (wenyao): At 600 ms a turn the judge calls finished got its first audio 187 ms sooner, paired median, and premature replies rose from 6 to 8 of 64 turns.
       silence_duration_ms: 600
       # A one-line thought and the start of a turn_state call up to its answer, as Inkling writes them, so the model's first token is the yes or no.
       answer_opening: '<|message_model|><|content_thinking|>I check whether the user''s words so far are a finished thought.<|end_message|><|message_model|>turn_state<|content_invoke_tool_json|>{"name":"turn_state","args":{"finished":"'
