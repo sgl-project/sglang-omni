@@ -13,12 +13,14 @@ import pytest
 import torch
 from haru.config import CodecConfig
 from haru.models.vibevoice_codec import VibeVoiceCodec
-from sglang.srt.model_executor.forward_batch_info import ForwardMode
+from sglang.srt.model_executor.forward_batch_info import ForwardBatch, ForwardMode
 
 from sglang_omni.model_runner.base import ModelRunner
+from sglang_omni.model_runner.prefill_inputs import OmniPrefillInputs
 from sglang_omni.models.haru import runner as haru_runner
 from sglang_omni.models.haru.runner import (
     HaruModelRunner,
+    HaruRequestData,
     HaruSessionAdapter,
     HaruSessionState,
 )
@@ -113,21 +115,62 @@ class FakeTritonCodecStream(FakeCodecStreamBehavior):
     pass
 
 
-class FakeDynamicDecoder:
-    def __init__(self, audio_values: list[float] | None = None) -> None:
+class FakeDynamicCodecDirection:
+    def __init__(
+        self,
+        direction: Literal["encode", "decode"],
+        audio_values: list[float] | None = None,
+    ) -> None:
+        self.direction = direction
         self.audio_values = audio_values
         self.calls: list[tuple[list[int], torch.Tensor]] = []
         self.reset_slots: list[int] = []
 
-    def decode(self, decoder_slots: list[int], latents: torch.Tensor) -> torch.Tensor:
-        self.calls.append((decoder_slots.copy(), latents.clone()))
-        if self.audio_values is None:
-            return latents[:, 0, :1]
+    def step(self, slots: list[int], frames: torch.Tensor) -> torch.Tensor:
+        self.calls.append((slots.copy(), frames.clone()))
+        if self.direction == "encode":
+            return frames.mean(dim=-1, keepdim=True).unsqueeze(-1).expand(-1, 1, 2)
+        elif self.audio_values is None:
+            return frames[:, 0, :1]
         else:
-            return torch.tensor(self.audio_values, device=latents.device).view(-1, 1)
+            return torch.tensor(self.audio_values, device=frames.device).view(-1, 1)
 
-    def reset(self, decoder_slot: int) -> None:
-        self.reset_slots.append(decoder_slot)
+    def reset(self, codec_slot: int) -> None:
+        self.reset_slots.append(codec_slot)
+
+
+class FakeCodecModel:
+    def __init__(self) -> None:
+        self.device = torch.device("cpu")
+        self.dtype = torch.float32
+        self.config = SimpleNamespace(frame_samples=8, latent_dim=2)
+        self.sample_shapes: list[tuple[int, ...]] = []
+
+    def sample(self, mean: torch.Tensor, generator: torch.Generator) -> torch.Tensor:
+        self.sample_shapes.append(tuple(mean.shape))
+        return mean + torch.randn(mean.shape, generator=generator)
+
+
+def make_fake_dynamic_codec_direction(
+    codec: FakeCodecModel,
+    slot_capacity: int,
+    direction: Literal["encode", "decode"],
+) -> FakeDynamicCodecDirection:
+    return FakeDynamicCodecDirection(direction)
+
+
+def install_fake_dynamic_codec(monkeypatch: pytest.MonkeyPatch) -> None:
+    dynamic_module = ModuleType("sglang_omni.models.haru.dynamic_codec")
+    dynamic_module.DynamicCodecDirection = make_fake_dynamic_codec_direction
+    monkeypatch.setitem(
+        sys.modules, "sglang_omni.models.haru.dynamic_codec", dynamic_module
+    )
+
+
+def remove_dynamic_codec_module(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delitem(
+        sys.modules, "sglang_omni.models.haru.dynamic_codec", raising=False
+    )
 
 
 def make_session_adapter(
@@ -137,17 +180,39 @@ def make_session_adapter(
 ) -> HaruSessionAdapter:
     monkeypatch.setattr(haru_runner, "build_prompt", Mock())
     monkeypatch.setattr(haru_runner, "load_tokenizer", lambda model_path: Mock())
-    monkeypatch.setattr(
-        haru_runner, "open_stream", lambda codec, backend: stream_class()
-    )
+    opened_streams: list[FakeCodecStreamBehavior] = []
+
+    def open_fake_stream(
+        codec: FakeCodecModel,
+        backend: Literal["torch", "triton", "auto"],
+    ) -> FakeCodecStreamBehavior:
+        stream = stream_class()
+        opened_streams.append(stream)
+        return stream
+
+    monkeypatch.setattr(haru_runner, "open_stream", open_fake_stream)
+    if stream_class is FakeTritonCodecStream:
+        install_fake_dynamic_codec(monkeypatch)
+    else:
+        remove_dynamic_codec_module(monkeypatch)
     model = SimpleNamespace(
         config=SimpleNamespace(
-            frame_samples=8, pad_token_id=100, eop_token_id=101, eos_token_id=None
+            frame_samples=8,
+            pad_token_id=100,
+            eop_token_id=101,
+            eos_token_id=None,
+            sample_rate=24_000,
+            lm={"vocab_size": 128},
         ),
-        codec=Mock(),
+        codec=FakeCodecModel(),
         device=torch.device("cpu"),
     )
-    runner = SimpleNamespace(model=model, dynamic_decoder=None)
+    runner = SimpleNamespace(
+        model=model,
+        dynamic_encoder=None,
+        dynamic_decoder=None,
+        opened_streams=opened_streams,
+    )
     return HaruSessionAdapter(
         runner,
         model_path="Haru-4B",
@@ -175,9 +240,9 @@ def test_every_conversation_opens_on_a_reset_codec_stream(
         for session in sessions:
             adapter.open(session, OmniRequest(inputs=None, params={}))
         codecs = [adapter.states[session].codec for session in sessions]
-        decoder_slots = [adapter.states[session].decoder_slot for session in sessions]
+        codec_slots = [adapter.states[session].codec_slot for session in sessions]
         assert len({id(codec) for codec in codecs}) == MAX_SESSIONS
-        assert len(set(decoder_slots)) == MAX_SESSIONS
+        assert len(set(codec_slots)) == MAX_SESSIONS
         assert not adapter.codec_slots
         for session, codec in zip(sessions, codecs, strict=True):
             assert codec.frames == 0
@@ -222,28 +287,122 @@ def test_a_prompt_that_fails_to_build_fails_the_first_step_of_its_conversation(
     assert len(adapter.codec_slots) == MAX_SESSIONS
 
 
-def test_close_resets_the_decoder_slot_before_reuse(
-    adapter: HaruSessionAdapter,
+def test_close_resets_the_codec_slot_before_reuse(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    decoder = FakeDynamicDecoder()
-    adapter.runner.dynamic_decoder = decoder
+    adapter = make_session_adapter(monkeypatch, "triton", FakeTritonCodecStream)
+    encoder = adapter.runner.dynamic_encoder
+    decoder = adapter.runner.dynamic_decoder
+    assert isinstance(encoder, FakeDynamicCodecDirection)
+    assert isinstance(decoder, FakeDynamicCodecDirection)
     first_session = SessionIdentity("first-session")
     adapter.open(first_session, OmniRequest(inputs=None, params={}))
-    decoder_slot = adapter.states[first_session].decoder_slot
+    codec_slot = adapter.states[first_session].codec_slot
     adapter.close(first_session)
 
-    assert decoder.reset_slots == [decoder_slot]
-    assert adapter.codec_slots[-1][1] == decoder_slot
+    assert encoder.reset_slots == [codec_slot]
+    assert decoder.reset_slots == [codec_slot]
+    assert adapter.codec_slots[-1] == (None, codec_slot)
 
     next_session = SessionIdentity("next-session")
     adapter.open(next_session, OmniRequest(inputs=None, params={}))
-    assert adapter.states[next_session].decoder_slot == decoder_slot
+    assert adapter.states[next_session].codec_slot == codec_slot
     adapter.close(next_session)
-    assert decoder.reset_slots == [decoder_slot, decoder_slot]
+    assert encoder.reset_slots == [codec_slot, codec_slot]
+    assert decoder.reset_slots == [codec_slot, codec_slot]
+    adapter.close(next_session)
+    assert len(adapter.codec_slots) == MAX_SESSIONS
+    assert encoder.reset_slots == [codec_slot, codec_slot]
+    assert decoder.reset_slots == [codec_slot, codec_slot]
+    adapter.prompt_builder.shutdown()
+
+
+def test_a_pending_frame_cannot_reach_a_reused_codec_slot(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    adapter = make_session_adapter(monkeypatch, "triton", FakeTritonCodecStream)
+    encoder = adapter.runner.dynamic_encoder
+    assert isinstance(encoder, FakeDynamicCodecDirection)
+
+    def fake_embed(
+        tokens: torch.Tensor,
+        previous_latents: torch.Tensor,
+        user_latents: torch.Tensor,
+    ) -> torch.Tensor:
+        return user_latents.reshape(user_latents.shape[0], -1)[:, :1].unsqueeze(1)
+
+    adapter.model.embed = fake_embed
+    attached_embeddings: list[torch.Tensor] = []
+
+    def capture_prefill(
+        forward_batch: ForwardBatch, prefill: OmniPrefillInputs
+    ) -> None:
+        attached_embeddings.append(prefill.input_embeds.clone())
+
+    monkeypatch.setattr(
+        haru_runner,
+        "attach_omni_prefill_inputs",
+        capture_prefill,
+    )
+
+    first_session = SessionIdentity("pending-session")
+    first_payload = OmniRequest(inputs=None, params={})
+    adapter.open(first_session, first_payload)
+    first_state = adapter.states[first_session]
+    first_state.positions = 1
+    first_state.previous_token = torch.tensor([1])
+    first_state.previous_latent = torch.zeros((1, 2))
+    first_waveform = torch.full((8,), 1000, dtype=torch.int16).numpy().tobytes()
+    stale_request = adapter.build(
+        first_session,
+        TimedChunk("audio", 1, 0, 0, first_waveform, format="pcm16"),
+        StagePayload(request_id="stale-frame", request=first_payload, data=None),
+    )
+    assert stale_request.input_waveform is not None
+    assert first_state.positions == 1
+    assert not encoder.calls
+    codec_slot = first_state.codec_slot
+    adapter.close(first_session)
+
+    second_session = SessionIdentity("reused-session")
+    second_payload = OmniRequest(inputs=None, params={})
+    adapter.open(second_session, second_payload)
+    second_state = adapter.states[second_session]
+    assert second_state.codec_slot == codec_slot
+    second_state.positions = 1
+    second_state.previous_token = torch.tensor([2])
+    second_state.previous_latent = torch.zeros((1, 2))
+    second_waveform = torch.full((8,), 3000, dtype=torch.int16).numpy().tobytes()
+    current_request = adapter.build(
+        second_session,
+        TimedChunk("audio", 1, 0, 0, second_waveform, format="pcm16"),
+        StagePayload(request_id="current-frame", request=second_payload, data=None),
+    )
+    runner = object.__new__(HaruModelRunner)
+    runner.model = adapter.model
+    runner.dynamic_encoder = encoder
+    runner.dynamic_decoder = adapter.runner.dynamic_decoder
+    runner.before_prefill(
+        SimpleNamespace(forward_mode=ForwardMode.EXTEND),
+        SimpleNamespace(prefix_lens=[1], extend_lens=[1]),
+        [SimpleNamespace(data=current_request)],
+    )
+
+    assert encoder.calls[0][0] == [codec_slot]
+    assert torch.equal(
+        encoder.calls[0][1], torch.full((1, 8), 3000 / 32768, dtype=torch.float32)
+    )
+    assert stale_request.input_waveform is not None
+    assert first_state.positions == 1
+    assert second_state.positions == 2
+    assert len(attached_embeddings) == 1
+    adapter.close(second_session)
+    assert len(adapter.codec_slots) == MAX_SESSIONS
+    adapter.prompt_builder.shutdown()
 
 
 @pytest.mark.parametrize(
-    ("requested_backend", "stream_class", "uses_dynamic_decoder"),
+    ("requested_backend", "stream_class", "uses_dynamic_codec"),
     [
         ("torch", FakeCodecStream, False),
         ("triton", FakeTritonCodecStream, True),
@@ -256,47 +415,213 @@ def test_adapter_uses_the_factory_selected_backend(
     monkeypatch: pytest.MonkeyPatch,
     requested_backend: Literal["torch", "triton", "auto"],
     stream_class: type[FakeCodecStreamBehavior],
-    uses_dynamic_decoder: bool,
+    uses_dynamic_codec: bool,
 ) -> None:
-    if uses_dynamic_decoder:
-        dynamic_module = ModuleType("sglang_omni.models.haru.dynamic_decoder")
-        dynamic_module.DynamicDecoder = (
-            lambda codec, slot_capacity: FakeDynamicDecoder()
-        )
-        monkeypatch.setitem(
-            sys.modules, "sglang_omni.models.haru.dynamic_decoder", dynamic_module
-        )
-    else:
-        monkeypatch.delitem(
-            sys.modules,
-            "sglang_omni.models.haru.dynamic_decoder",
-            raising=False,
-        )
     session_adapter = make_session_adapter(monkeypatch, requested_backend, stream_class)
     try:
-        if uses_dynamic_decoder:
+        if uses_dynamic_codec:
             assert isinstance(
-                session_adapter.runner.dynamic_decoder, FakeDynamicDecoder
+                session_adapter.runner.dynamic_encoder, FakeDynamicCodecDirection
             )
-            assert all(
-                stream.encode_calls == 1 and stream.decode_calls == 0
-                for stream, _ in session_adapter.codec_slots
+            assert isinstance(
+                session_adapter.runner.dynamic_decoder, FakeDynamicCodecDirection
             )
+            assert (
+                session_adapter.runner.dynamic_encoder
+                is not session_adapter.runner.dynamic_decoder
+            )
+            assert len(session_adapter.runner.opened_streams) == 1
+            assert session_adapter.runner.opened_streams[0].encode_calls == 0
+            assert session_adapter.runner.opened_streams[0].decode_calls == 0
+            assert all(stream is None for stream, _ in session_adapter.codec_slots)
+            assert session_adapter.runner.dynamic_encoder.direction == "encode"
+            assert session_adapter.runner.dynamic_decoder.direction == "decode"
         else:
+            assert session_adapter.runner.dynamic_encoder is None
             assert session_adapter.runner.dynamic_decoder is None
+            assert len(session_adapter.runner.opened_streams) == MAX_SESSIONS
+            assert any(
+                stream is session_adapter.runner.opened_streams[0] and slot == 0
+                for stream, slot in session_adapter.codec_slots
+            )
             assert all(
                 stream.encode_calls == 1 and stream.decode_calls == 1
                 for stream, _ in session_adapter.codec_slots
             )
-            assert "sglang_omni.models.haru.dynamic_decoder" not in sys.modules
+            assert "sglang_omni.models.haru.dynamic_codec" not in sys.modules
     finally:
         session_adapter.prompt_builder.shutdown()
 
 
+def test_before_prefill_batches_pending_frames_in_scheduler_order_and_samples_per_session(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    codec = FakeCodecModel()
+    model = SimpleNamespace(codec=codec)
+
+    def fake_embed(
+        tokens: torch.Tensor,
+        previous_latents: torch.Tensor,
+        user_latents: torch.Tensor,
+    ) -> torch.Tensor:
+        return user_latents.reshape(user_latents.shape[0], -1)[:, :1].unsqueeze(1)
+
+    model.embed = fake_embed
+    encoder = FakeDynamicCodecDirection("encode")
+    runner = object.__new__(HaruModelRunner)
+    runner.model = model
+    runner.dynamic_encoder = encoder
+    runner.dynamic_decoder = None
+    attached_embeddings: list[torch.Tensor] = []
+
+    def capture_prefill(
+        forward_batch: ForwardBatch, prefill: OmniPrefillInputs
+    ) -> None:
+        attached_embeddings.append(prefill.input_embeds.clone())
+
+    monkeypatch.setattr(
+        haru_runner,
+        "attach_omni_prefill_inputs",
+        capture_prefill,
+    )
+
+    def make_state(codec_slot: int, positions: int, seed: int) -> HaruSessionState:
+        return HaruSessionState(
+            sampling=SimpleNamespace(),
+            prompt=Future(),
+            codec=None,
+            codec_slot=codec_slot,
+            generator=torch.Generator().manual_seed(seed),
+            detokenizer=Mock(),
+            dry_state=None,
+            positions=positions,
+            previous_token=torch.tensor([codec_slot]),
+            previous_latent=torch.zeros((1, 2)),
+        )
+
+    def make_request(
+        state: HaruSessionState,
+        retained_positions: int,
+        *,
+        input_embeddings: torch.Tensor | None = None,
+        user_latent: torch.Tensor | None = None,
+        input_waveform: torch.Tensor | None = None,
+    ) -> HaruRequestData:
+        return HaruRequestData(
+            state=state,
+            input_embeddings=input_embeddings,
+            user_latent=user_latent,
+            retained_positions=retained_positions,
+            input_waveform=input_waveform,
+        )
+
+    pending_first_state = make_state(1, 5, 101)
+    prompt_state = make_state(3, 2, 303)
+    prepared_state = make_state(2, 8, 404)
+    pending_second_state = make_state(0, 3, 202)
+    unselected_state = make_state(4, 9, 505)
+    prompt_embeddings = torch.tensor([[20.0], [21.0]])
+    prompt_snapshot = prompt_embeddings.clone()
+    prepared_generator_state = prepared_state.generator.get_state().clone()
+    unselected_generator_state = unselected_state.generator.get_state().clone()
+    pending_first_waveform = torch.full((1, 8), 0.2)
+    pending_second_waveform = torch.full((1, 8), 0.7)
+    unselected_waveform = torch.full((1, 8), 0.9)
+    prepared_latent = torch.full((1, 1, 2), 4.0)
+
+    pending_first = make_request(
+        pending_first_state, 5, input_waveform=pending_first_waveform.clone()
+    )
+    prompt = make_request(prompt_state, 0, input_embeddings=prompt_embeddings)
+    prepared = make_request(prepared_state, 7, user_latent=prepared_latent.clone())
+    pending_second = make_request(
+        pending_second_state, 3, input_waveform=pending_second_waveform.clone()
+    )
+    unselected = make_request(
+        unselected_state, 9, input_waveform=unselected_waveform.clone()
+    )
+    requests = [pending_first, prompt, prepared, pending_second]
+    scheduled = [SimpleNamespace(data=request) for request in requests]
+    schedule_batch = SimpleNamespace(prefix_lens=[5, 0, 7, 3], extend_lens=[1, 2, 1, 1])
+
+    expected_first_generator = torch.Generator().manual_seed(101)
+    expected_first = torch.full((1, 1, 2), 0.2) + torch.randn(
+        (1, 1, 2), generator=expected_first_generator
+    )
+    expected_second_generator = torch.Generator().manual_seed(202)
+    expected_second = torch.full((1, 1, 2), 0.7) + torch.randn(
+        (1, 1, 2), generator=expected_second_generator
+    )
+
+    runner.before_prefill(
+        SimpleNamespace(forward_mode=ForwardMode.EXTEND), schedule_batch, scheduled
+    )
+
+    assert len(encoder.calls) == 1
+    assert encoder.calls[0][0] == [1, 0]
+    assert torch.equal(
+        encoder.calls[0][1],
+        torch.cat((pending_first_waveform, pending_second_waveform)),
+    )
+    assert torch.equal(pending_first.user_latent, expected_first)
+    assert torch.equal(pending_second.user_latent, expected_second)
+    assert pending_first.input_waveform is None
+    assert pending_second.input_waveform is None
+    assert torch.equal(prepared.user_latent, prepared_latent)
+    assert unselected.input_waveform is not None
+    assert torch.equal(unselected.input_waveform, unselected_waveform)
+    assert pending_first_state.positions == 6
+    assert pending_second_state.positions == 4
+    assert prepared_state.positions == 8
+    assert unselected_state.positions == 9
+    assert torch.equal(
+        pending_first_state.generator.get_state(), expected_first_generator.get_state()
+    )
+    assert torch.equal(
+        pending_second_state.generator.get_state(),
+        expected_second_generator.get_state(),
+    )
+    assert torch.equal(prepared_state.generator.get_state(), prepared_generator_state)
+    assert torch.equal(
+        unselected_state.generator.get_state(), unselected_generator_state
+    )
+    assert codec.sample_shapes == [(1, 1, 2), (1, 1, 2)]
+    assert torch.equal(prompt.input_embeddings, prompt_snapshot)
+    assert torch.equal(
+        attached_embeddings[0],
+        torch.cat(
+            (
+                expected_first[0, 0, 0].reshape(1, 1),
+                prompt_snapshot,
+                prepared_latent[0, 0, 0].reshape(1, 1),
+                expected_second[0, 0, 0].reshape(1, 1),
+            )
+        ),
+    )
+
+    runner.before_prefill(
+        SimpleNamespace(forward_mode=ForwardMode.EXTEND), schedule_batch, scheduled
+    )
+
+    assert len(encoder.calls) == 1
+    assert codec.sample_shapes == [(1, 1, 2), (1, 1, 2)]
+    assert pending_first_state.positions == 6
+    assert pending_second_state.positions == 4
+    assert torch.equal(
+        pending_first_state.generator.get_state(), expected_first_generator.get_state()
+    )
+    assert torch.equal(
+        pending_second_state.generator.get_state(),
+        expected_second_generator.get_state(),
+    )
+    assert torch.equal(prompt.input_embeddings, prompt_snapshot)
+    assert torch.equal(attached_embeddings[1], attached_embeddings[0])
+
+
 def run_post_prefill(
     codec_streams: list[FakeCodecStreamBehavior],
-    decoder_slots: list[int],
-    dynamic_decoder: FakeDynamicDecoder | None,
+    codec_slots: list[int],
+    dynamic_decoder: FakeDynamicCodecDirection | None,
 ) -> tuple[SimpleNamespace, list[SimpleNamespace]]:
     batch_size = len(codec_streams)
     model = SimpleNamespace(
@@ -332,12 +657,12 @@ def run_post_prefill(
             ),
             prompt=Future(),
             codec=codec_stream,
-            decoder_slot=decoder_slot,
+            codec_slot=codec_slot,
             generator=torch.Generator(),
             detokenizer=Mock(push=Mock(return_value="")),
             dry_state=None,
         )
-        for codec_stream, decoder_slot in zip(codec_streams, decoder_slots, strict=True)
+        for codec_stream, codec_slot in zip(codec_streams, codec_slots, strict=True)
     ]
     requests = [
         SimpleNamespace(data=SimpleNamespace(state=state, frame=None))
@@ -361,7 +686,9 @@ def test_post_prefill_routes_audio_in_scheduler_order(
 ) -> None:
     codec_streams = [FakeCodecStream(0.25), FakeCodecStream(0.5)]
     dynamic_decoder = (
-        FakeDynamicDecoder(audio_values=[0.25, 0.5]) if use_dynamic_decoder else None
+        FakeDynamicCodecDirection("decode", audio_values=[0.25, 0.5])
+        if use_dynamic_decoder
+        else None
     )
 
     result, requests = run_post_prefill(codec_streams, [3, 1], dynamic_decoder)

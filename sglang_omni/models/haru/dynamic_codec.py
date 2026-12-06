@@ -1,6 +1,9 @@
-"""Persistent Haru decoder state with prebuilt Triton graph buckets."""
+# SPDX-License-Identifier: Apache-2.0
+"""Persistent Haru codec state with prebuilt Triton graph buckets."""
 
 from __future__ import annotations
+
+from typing import Literal
 
 import torch
 import triton
@@ -8,20 +11,20 @@ import triton.language as tl
 from haru.codec_triton.stream import TritonCodecStream, _FrameGraph
 from haru.models.vibevoice_codec import VibeVoiceCodec, open_stream
 
-from sglang_omni.models.haru.decoder_batches import (
-    DECODER_BATCH_BUCKETS,
-    MAX_DECODER_GRAPH_BATCH_SIZE,
-    plan_decoder_batches,
+from sglang_omni.models.haru.codec_batches import (
+    CODEC_BATCH_BUCKETS,
+    MAX_CODEC_GRAPH_BATCH_SIZE,
+    plan_codec_batches,
 )
 
-STATE_MOVE_BLOCK_SIZE = 512
+CODEC_STATE_MOVE_BLOCK_SIZE = 512
 
 
 @triton.jit
-def move_decoder_state(
+def move_codec_state(
     canonical_state,
     packed_state,
-    decoder_slots,
+    codec_slots,
     layer_offsets,
     layer_sizes,
     total_state_size: tl.constexpr,
@@ -35,8 +38,8 @@ def move_decoder_state(
     column = tl.program_id(0) * block_size + tl.arange(0, block_size)
     layer_offset = tl.load(layer_offsets + layer)
     layer_size = tl.load(layer_sizes + layer)
-    decoder_slot = tl.load(decoder_slots + row, row < live_row_count, other=0)
-    canonical_row = canonical_state + decoder_slot * total_state_size + layer_offset
+    codec_slot = tl.load(codec_slots + row, row < live_row_count, other=0)
+    canonical_row = canonical_state + codec_slot * total_state_size + layer_offset
     packed_row = packed_state + layer_offset * graph_batch_size + row * layer_size
     valid_state_element = (column < layer_size) & (row < live_row_count)
     if scatter:
@@ -47,9 +50,15 @@ def move_decoder_state(
         tl.store(packed_row + column, state_values, column < layer_size)
 
 
-class DynamicDecoder:
-    def __init__(self, codec: VibeVoiceCodec, slot_capacity: int) -> None:
+class DynamicCodecDirection:
+    def __init__(
+        self,
+        codec: VibeVoiceCodec,
+        slot_capacity: int,
+        direction: Literal["encode", "decode"],
+    ) -> None:
         self.codec = codec
+        self.direction = direction
         self.state_layout: list[tuple[int, int, tuple[int, ...]]] = []
         self.total_state_size = 0
         self.max_layer_size = 0
@@ -58,15 +67,15 @@ class DynamicDecoder:
         self.layer_sizes: torch.Tensor
         self.buckets: dict[int, tuple[_FrameGraph, torch.Tensor]] = {}
 
-        max_batch_size = min(slot_capacity, MAX_DECODER_GRAPH_BATCH_SIZE)
+        max_batch_size = min(slot_capacity, MAX_CODEC_GRAPH_BATCH_SIZE)
         max_graph_batch_size = next(
             bucket_size
-            for bucket_size in DECODER_BATCH_BUCKETS
+            for bucket_size in CODEC_BATCH_BUCKETS
             if bucket_size >= max_batch_size
         )
         graph_batch_sizes = tuple(
             bucket_size
-            for bucket_size in DECODER_BATCH_BUCKETS
+            for bucket_size in CODEC_BATCH_BUCKETS
             if bucket_size <= max_graph_batch_size
         )
 
@@ -74,28 +83,35 @@ class DynamicDecoder:
             codec_stream: TritonCodecStream = open_stream(
                 codec, batch=graph_batch_size, backend="triton"
             )
-            decoder_graph = (
-                codec_stream._decoder
-            )  # noqa: leading-underscore -- Haru 0.1.1 has no public graph handle.
+            if direction == "encode":
+                frame_graph = (
+                    codec_stream._encoder
+                )  # noqa: leading-underscore -- Haru 0.1.1 has no public graph handle.
+            elif direction == "decode":
+                frame_graph = (
+                    codec_stream._decoder
+                )  # noqa: leading-underscore -- Haru 0.1.1 has no public graph handle.
+            else:
+                raise ValueError(f"unsupported Haru codec direction: {direction}")
             if (
-                decoder_graph.graphs
-                or decoder_graph.current != 0
-                or len(decoder_graph.states) != 2
+                frame_graph.graphs
+                or frame_graph.current != 0
+                or len(frame_graph.states) != 2
             ):
-                raise RuntimeError("unexpected Haru decoder graph initialization")
+                raise RuntimeError("unexpected Haru codec graph initialization")
             else:
                 pass
 
-            layer_shapes = [tuple(state.shape[1:]) for state in decoder_graph.states[0]]
-            layer_sizes = [state[0].numel() for state in decoder_graph.states[0]]
+            layer_shapes = [tuple(state.shape[1:]) for state in frame_graph.states[0]]
+            layer_sizes = [state[0].numel() for state in frame_graph.states[0]]
             if any(
                 state.shape[0] != graph_batch_size
                 or state.dtype != torch.bfloat16
                 or not state.is_contiguous()
-                for state_bank in decoder_graph.states
+                for state_bank in frame_graph.states
                 for state in state_bank
             ):
-                raise RuntimeError("unsupported Haru decoder state layout")
+                raise RuntimeError("unsupported Haru codec state layout")
             else:
                 pass
 
@@ -126,7 +142,7 @@ class DynamicDecoder:
                 (layer_size, layer_shape)
                 for _, layer_size, layer_shape in self.state_layout
             ] != list(zip(layer_sizes, layer_shapes, strict=True)):
-                raise RuntimeError("inconsistent Haru decoder state layouts")
+                raise RuntimeError("inconsistent Haru codec state layouts")
             else:
                 pass
 
@@ -135,7 +151,7 @@ class DynamicDecoder:
                 device=codec.device,
                 dtype=torch.bfloat16,
             )
-            decoder_graph.states = [
+            frame_graph.states = [
                 [
                     state_bank[
                         layer_offset
@@ -146,47 +162,55 @@ class DynamicDecoder:
                 ]
                 for state_bank in packed_state_banks
             ]
-            decoder_graph.build()
-            self.buckets[graph_batch_size] = (decoder_graph, packed_state_banks)
+            frame_graph.build()
+            self.buckets[graph_batch_size] = (frame_graph, packed_state_banks)
 
         with torch.no_grad():
             for live_row_count in range(
-                1, min(slot_capacity, MAX_DECODER_GRAPH_BATCH_SIZE) + 1
+                1, min(slot_capacity, MAX_CODEC_GRAPH_BATCH_SIZE) + 1
             ):
-                self.decode(
-                    list(range(live_row_count)),
-                    torch.zeros(
+                if direction == "encode":
+                    frames = torch.zeros(
+                        live_row_count,
+                        codec.config.frame_samples,
+                        device=codec.device,
+                        dtype=codec.dtype,
+                    )
+                elif direction == "decode":
+                    frames = torch.zeros(
                         live_row_count,
                         1,
                         codec.config.latent_dim,
                         device=codec.device,
                         dtype=codec.dtype,
-                    ),
-                )
+                    )
+                else:
+                    raise ValueError(f"unsupported Haru codec direction: {direction}")
+                self.step(list(range(live_row_count)), frames)
             self.canonical_state.zero_()
             torch.cuda.synchronize(codec.device)
 
     @torch.no_grad()
-    def decode(self, decoder_slots: list[int], latents: torch.Tensor) -> torch.Tensor:
-        audio_chunks: list[torch.Tensor] = []
-        for batch_start, live_row_count, graph_batch_size in plan_decoder_batches(
-            len(decoder_slots)
+    def step(self, slots: list[int], frames: torch.Tensor) -> torch.Tensor:
+        output_chunks: list[torch.Tensor] = []
+        for batch_start, live_row_count, graph_batch_size in plan_codec_batches(
+            len(slots)
         ):
-            decoder_graph, packed_state_banks = self.buckets[graph_batch_size]
+            frame_graph, packed_state_banks = self.buckets[graph_batch_size]
             chunk_slots = torch.tensor(
-                decoder_slots[batch_start : batch_start + live_row_count],
+                slots[batch_start : batch_start + live_row_count],
                 device=self.codec.device,
                 dtype=torch.long,
             )
-            chunk_latents = latents[batch_start : batch_start + live_row_count]
+            chunk_frames = frames[batch_start : batch_start + live_row_count]
             if live_row_count < graph_batch_size:
-                chunk_latents = torch.cat(
+                chunk_frames = torch.cat(
                     (
-                        chunk_latents,
-                        chunk_latents.new_zeros(
+                        chunk_frames,
+                        chunk_frames.new_zeros(
                             (
                                 graph_batch_size - live_row_count,
-                                *chunk_latents.shape[1:],
+                                *chunk_frames.shape[1:],
                             )
                         ),
                     )
@@ -195,55 +219,55 @@ class DynamicDecoder:
                 pass
 
             self.move_state(
-                packed_state_banks[decoder_graph.current],
+                packed_state_banks[frame_graph.current],
                 chunk_slots,
                 live_row_count,
                 graph_batch_size,
                 scatter=False,
             )
-            decoded_audio = decoder_graph.step(chunk_latents, self.codec.dtype)
+            output = frame_graph.step(chunk_frames, self.codec.dtype)
             self.move_state(
-                packed_state_banks[decoder_graph.current],
+                packed_state_banks[frame_graph.current],
                 chunk_slots,
                 live_row_count,
                 graph_batch_size,
                 scatter=True,
             )
-            audio_chunks.append(decoded_audio[:live_row_count])
+            output_chunks.append(output[:live_row_count])
 
-        if len(audio_chunks) == 1:
-            return audio_chunks[0]
+        if len(output_chunks) == 1:
+            return output_chunks[0]
         else:
-            return torch.cat(audio_chunks)
+            return torch.cat(output_chunks)
 
     @torch.no_grad()
-    def reset(self, decoder_slot: int) -> None:
-        self.canonical_state[decoder_slot].zero_()
+    def reset(self, slot: int) -> None:
+        self.canonical_state[slot].zero_()
 
     def move_state(
         self,
         packed_state: torch.Tensor,
-        decoder_slots: torch.Tensor,
+        codec_slots: torch.Tensor,
         live_row_count: int,
         graph_batch_size: int,
         *,
         scatter: bool,
     ) -> None:
-        move_decoder_state[
+        move_codec_state[
             (
-                triton.cdiv(self.max_layer_size, STATE_MOVE_BLOCK_SIZE),
+                triton.cdiv(self.max_layer_size, CODEC_STATE_MOVE_BLOCK_SIZE),
                 graph_batch_size,
                 len(self.state_layout),
             )
         ](
             self.canonical_state,
             packed_state,
-            decoder_slots,
+            codec_slots,
             self.layer_offsets,
             self.layer_sizes,
             self.total_state_size,
             graph_batch_size,
             live_row_count,
             scatter,
-            STATE_MOVE_BLOCK_SIZE,
+            CODEC_STATE_MOVE_BLOCK_SIZE,
         )
