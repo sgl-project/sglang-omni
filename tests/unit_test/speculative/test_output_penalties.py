@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import random
+from array import array
 from types import SimpleNamespace
 
 import pytest
@@ -138,9 +139,15 @@ def penalized_request(
     )
 
 
+# SGLang keeps a request's output in an array, and a shorter history is padded to the longest.
+@pytest.mark.parametrize(
+    "retained_history", [[3], array("q", [3])], ids=["list", "array"]
+)
 @pytest.mark.parametrize("chunk_bytes", [64 << 20, 1])
 def test_runner_history_follows_each_request_through_its_slot_and_committed_prefix(
-    monkeypatch: pytest.MonkeyPatch, chunk_bytes: int
+    monkeypatch: pytest.MonkeyPatch,
+    chunk_bytes: int,
+    retained_history: list[int] | array,
 ) -> None:
     """A slot's new request starts from its own retained output, only a block's committed prefix counts, and rows without a penalty stay as they are, whether adjacent penalized rows share a chunk or not."""
     monkeypatch.setattr(
@@ -171,7 +178,7 @@ def test_runner_history_follows_each_request_through_its_slot_and_committed_pref
         is_prefill=False,
     )
 
-    retracted = penalized_request(2.0, [3])
+    retracted = penalized_request(2.0, retained_history)
     unpenalized = penalized_request(1.0, [])
     fresh = penalized_request(0.5, [])
     batch = SimpleNamespace(

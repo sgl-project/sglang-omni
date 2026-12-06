@@ -942,7 +942,7 @@ class ModelRunner(Generic[RequestDataInput]):
                 longest_history = max(len(history) for history in histories)
                 history_ids = torch.tensor(
                     [
-                        history + [0] * (longest_history - len(history))
+                        list(history) + [0] * (longest_history - len(history))
                         for history in histories
                     ],
                     dtype=torch.int64,
