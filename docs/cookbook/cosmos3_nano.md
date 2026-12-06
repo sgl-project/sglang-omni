@@ -50,6 +50,23 @@ For native generation without interleaving, change `config_cls` to `Cosmos3Pipel
 
 The Policy-DROID checkpoint uses `raw_action_dim=8` in the joint position action space, as NVIDIA's reference policy server does. Match observation layout, units and normalization to the checkpoint.
 
+## Ascend NPU
+
+[Install the NPU dependencies](../../scripts/npu/install_npu.sh), expose one NPU as logical device 0, and set `COSMOS_MODEL_PATH` to the local checkpoint. Choose one of the three commands below.
+
+```bash
+serve_args=(--model-path "$COSMOS_MODEL_PATH" --model-name cosmos3 --host 127.0.0.1 --port 8000)
+
+# Text, image and video understanding
+sgl-omni serve "${serve_args[@]}" --text-only --reasoner.gpu 0
+# Standalone generation
+sgl-omni serve "${serve_args[@]}" --config examples/configs/cosmos3_npu_generation.yaml
+# Interleaved understanding and generation
+sgl-omni serve "${serve_args[@]}" --config examples/configs/cosmos3_npu_umm.yaml
+```
+
+All three modes ran on one 64 GiB Ascend910_9362 with CANN 9.1.0 and SGLang 0.5.23 ([test results](https://github.com/sgl-project/sglang-omni/pull/4873)). Interleaved serving needs about 26 GiB of additional pinned host memory for DiT layer offload.
+
 ## Intel XPU
 
 On Intel GPUs, first follow the [Intel XPU installation instructions](../other_platforms/installation_xpu.md). The configurations above need no other change: both stages take an XPU memory default, because the resident placement this checkpoint asks for needs more device memory than the Intel cards serving it today hold. The generation stage streams the DiT layer by layer, which native SGLang selects on CUDA only; on a card large enough to hold the DiT resident, `layerwise_offload_components: null` under `stages.generation.factory.server_args_overrides` in the config file clears the selection. The Reasoner stage carries a `gpu_memory_fraction` of 0.80, because native's own automatic fraction of 0.591 leaves no room for the KV cache once the 16.33 GiB understanding tower has loaded. Set `stages.reasoner.gpu_memory_fraction` to another budget, or to `null` for native's automatic fraction; an `engine.mem_fraction_static` entry wins over the budget as on every engine stage.
