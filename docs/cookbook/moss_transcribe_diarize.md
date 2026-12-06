@@ -154,14 +154,13 @@ buckets; `0.80` leaves too little graph-capture headroom on a 24 GB card.
 
 **Ascend NPU**
 
+On one 64 GB Ascend 910B1, the default configuration serves MOSS-TD with SGLang 0.5.23, torch and torch_npu 2.10.0, Transformers 5.19.0 and CANN 9.0.0.
+
 ```bash
-sgl-omni serve \
-  --model-path OpenMOSS-Team/MOSS-Transcribe-Diarize \
-  --port 8000 \
-  --asr.engine.max_running_requests 16 \
-  --asr.engine.cuda_graph_max_bs 16 \
-  --mem-fraction-static 0.80
+sgl-omni serve --model-path OpenMOSS-Team/MOSS-Transcribe-Diarize --port 8000
 ```
+
+To cap the decode graph and reduce the static memory budget, add `--asr.engine.max_running_requests 16 --asr.engine.cuda_graph_max_bs 16 --mem-fraction-static 0.80`.
 
 SGLang selects the NPU graph backend on Ascend, so decode, breakable prefill, and all eight encoder buckets are captured. The engine turns `torch.compile` off on NPU because the fused QKV RMSNorm+RoPE path queries the triton driver while dynamo traces the decoder, which aborts decode graph capture; eager decode keeps graph replay. The engine also exports `PER_STREAM_QUEUE=1` before the stage process starts, because the shared host task queue lets a decode-graph replay overlap the update that rebinds KV lengths and the scheduler deadlocks. Keep that value: startup rejects any NPU decode graph without it, and also rejects `TASK_QUEUE_ENABLE` other than unset or `1` and launch blocking on. To serve without decode graphs, pass `--asr.engine.disable_cuda_graph true`.
 
