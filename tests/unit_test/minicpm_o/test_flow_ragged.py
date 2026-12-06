@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from unittest.mock import patch
+
 import numpy as np
 import pytest
 import torch
@@ -400,3 +402,44 @@ def test_sessions_decoded_together_match_each_session_alone() -> None:
         together.sessions["2"].caches[0]["estimator_attention_cache"].shape[4]
         == PROMPT_TOKENS * UP_RATE + FLOW_CACHE_TAIL_FRAMES
     )
+
+
+@pytest.mark.parametrize("ragged_frames", [False, True])
+@pytest.mark.parametrize("is_channels_last", [False, True])
+def test_eager_convolution_history_when_attention_lengths_differ(
+    ragged_frames: bool, is_channels_last: bool
+) -> None:
+    """Mixed attention history lengths alone must not require per-row convolution gathers."""
+    flow = tiny_flow()
+    if is_channels_last:
+        for block in flow.decoder.estimator.blocks:
+            block.conv.use_channels_last()
+    else:
+        pass
+    speakers, caches = warmed_caches(flow, [0, 1])
+    lengths = [28, 9] if ragged_frames else [28, 28]
+    token_ids = [
+        random_token_ids(length, 101 + row) for row, length in enumerate(lengths)
+    ]
+    with patch("torch.gather", wraps=torch.gather) as gather:
+        together = flow.inference_chunks(
+            token_ids,
+            torch.cat(speakers),
+            [clone(cache) for cache in caches],
+            is_last_chunk=[True, True],
+            n_timesteps=N_TIMESTEPS,
+        )
+    assert gather.call_count == (
+        2 * len(flow.decoder.estimator.blocks) * N_TIMESTEPS if ragged_frames else 0
+    )
+    for row, (batched_mel, batched_cache) in enumerate(together):
+        ((mel, cache),) = flow.inference_chunks(
+            [token_ids[row]],
+            speakers[row],
+            [clone(caches[row])],
+            is_last_chunk=[True],
+            n_timesteps=N_TIMESTEPS,
+        )
+        torch.testing.assert_close(batched_mel, mel, rtol=1e-4, atol=1e-4)
+        for name, value in cache.items():
+            torch.testing.assert_close(batched_cache[name], value, rtol=1e-4, atol=1e-4)
