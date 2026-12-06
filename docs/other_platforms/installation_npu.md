@@ -260,6 +260,21 @@ On NPU the reference audio for voice cloning is decoded through the soundfile
 fallback because torchcodec is not usable in NPU images. Validated on Ascend
 910 / CANN 9.1.0 / torch 2.10 / torch_npu 2.10.0.post6 / SGLang 0.5.22.
 
+For [native full-duplex sessions](../cookbook/minicpm_o.md#full-duplex) on Ascend 910C, you can tune the eager speech vocoder's host dispatch queue by merging the following settings into your `MiniCPMODuplexPipelineConfig` YAML file.
+
+```yaml
+speech:
+  enable_chunk_cuda_graph: false
+stages:
+  speech:
+    env:
+      PER_STREAM_QUEUE: "1"
+      TASK_QUEUE_ENABLE: "2"
+      ASCEND_LAUNCH_BLOCKING: "0"
+```
+
+Scope level 2 to the speech worker. Thinker and Talker use NPU decode graphs and need their graph-compatible queue settings. To compare against level 1, change only `stages.speech.env.TASK_QUEUE_ENABLE` to `"1"`, restart the server, and repeat the same [full-duplex serving sweep](../developer_reference/full_duplex_guide.md#serving-metrics).
+
 ### MiniMax-Music3
 
 See the [MiniMax Music 3 cookbook](../cookbook/minimax_music3.md#ascend-npu) for the Ascend NPU launch command.
