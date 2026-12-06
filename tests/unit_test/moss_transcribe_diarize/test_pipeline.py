@@ -48,8 +48,9 @@ from tests.unit_test.fixtures.accelerator import fake_gcn_arch_name
 
 
 @pytest.fixture(autouse=True)
-def isolate_rocm_platform_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(engine_builder.current_platform, "is_rocm", lambda: False)
+def isolate_platform_attention_defaults_by_default(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setattr(
         engine_factory.current_platform, "get_attention_defaults", lambda gpu_id: {}
     )

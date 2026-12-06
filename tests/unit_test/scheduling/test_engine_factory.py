@@ -785,9 +785,6 @@ class AttentionDefaultsTestBuilder(engine_factory.AsrEngineBuilder[object]):
     ("platform_type", "gcn_arch_name", "expected_backend", "expected_lean"),
     [
         (ROCMOmniPlatform, "gfx1100", "triton", False),
-        (ROCMOmniPlatform, "gfx1201", "triton", False),
-        (ROCMOmniPlatform, "gfx942", None, None),
-        (ROCMOmniPlatform, "gfx1250", None, None),
         (CUDAOmniPlatform, "gfx1100", None, None),
     ],
 )

@@ -25,6 +25,11 @@ else:
     pass
 
 
+class AttentionDefaults(TypedDict, total=False):
+    attention_backend: str
+    enable_lean_attention: bool
+
+
 # Note(yzxiao): Joint RoPE rotates all supplied Q/K heads in place. Same-dtype
 # Q/K have shapes [T, Hq, D] and [T, Hk, D], a contiguous last dimension,
 # and matching head strides.
@@ -33,11 +38,6 @@ else:
 # are read-only; this operation does not apply Q/K norm or write KV caches.
 # is_neox selects half-split (True) or interleaved (False) rotation. Providers
 # use the caller's stream and support graph capture after their real warmup.
-class AttentionDefaults(TypedDict, total=False):
-    attention_backend: str
-    enable_lean_attention: bool
-
-
 class JointRopeInplaceKernel(Protocol):
     def __call__(
         self,
