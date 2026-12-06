@@ -621,13 +621,11 @@ class SessionGraphRunner(CoordinatorSessions):
             raise ValueError("session ID already reserved")
         else:
             pass
-        recovery_enabled = (
-            tentative_barge_in
-            and graph.tentative_barge_in_sources is not None
-            and request.params.get("turn_detection", True) is not None
-        )
         tentative_barge_in_sources = (
-            graph.tentative_barge_in_sources if recovery_enabled else None
+            graph.tentative_barge_in_sources
+            if tentative_barge_in
+            and request.params.get("turn_detection", True) is not None
+            else None
         )
         if (
             tentative_barge_in_sources is not None

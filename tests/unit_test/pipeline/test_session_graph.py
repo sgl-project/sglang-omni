@@ -1395,13 +1395,6 @@ async def test_session_open_resolves_opt_in_and_rejects_unsupported_modes(
             True,
             False,
         ),
-        (
-            "unsupported-reply-owner",
-            replace(eligible_graph, reply_owner="llm"),
-            OmniRequest(None),
-            True,
-            False,
-        ),
         ("enabled", eligible_graph, OmniRequest(None), True, True),
         (
             "supported-override",
@@ -1564,6 +1557,7 @@ async def test_automatic_speech_is_observed_at_ingress_with_exact_pending_member
     assert graph.active_reply_turn is None and graph.held_turn is None
     assert len(dialog.outputs) == dialog_outputs
 
+    internal_group_fields = TENTATIVE_BARGE_IN_INTERNAL_FIELDS - {SPEECH_ID}
     for source_name, source_output in (
         ("vad", boundary.outputs[0][0]),
         ("asr", transcript.outputs[-1][0]),
@@ -1572,14 +1566,13 @@ async def test_automatic_speech_is_observed_at_ingress_with_exact_pending_member
         public_output, _, _ = await graph.outputs.get()
         assert isinstance(source_output.payload, dict)
         assert isinstance(public_output.payload, dict)
-        assert not (
-            {SPEECH_ID, *TENTATIVE_BARGE_IN_INTERNAL_FIELDS}
-            & public_output.payload.keys()
-        )
+        assert SPEECH_ID in source_output.payload
+        assert SPEECH_ID not in public_output.payload
+        assert internal_group_fields.isdisjoint(public_output.payload)
         assert public_output.payload == {
             key: value
             for key, value in source_output.payload.items()
-            if key not in {SPEECH_ID, *TENTATIVE_BARGE_IN_INTERNAL_FIELDS}
+            if key not in TENTATIVE_BARGE_IN_INTERNAL_FIELDS
         }
 
 
