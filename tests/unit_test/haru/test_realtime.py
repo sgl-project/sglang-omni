@@ -171,7 +171,9 @@ async def test_cancelling_an_in_flight_frame_only_ends_the_current_reply() -> No
 
 def test_a_session_request_always_carries_its_seed() -> None:
     pipeline_config = HaruPipelineConfig(model_path="Haru-4B")
-    drawn = [build_session_request(pipeline_config, {}).params["seed"] for _ in "ab"]
+    drawn = [
+        build_session_request(pipeline_config, {}).params["seed"] for _ in range(2)
+    ]
     chosen = build_session_request(
         pipeline_config, {"sglang": {"sampling": {"seed": 7}}}
     ).params["seed"]

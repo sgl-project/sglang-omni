@@ -192,7 +192,10 @@ class HaruModelRunner(ModelRunner):
         tokens = []
         noise = []
         for state, logits, stream_logits in zip(
-            states, logits_rows, model.stream_logits(hidden_rows), strict=True
+            states,
+            logits_rows,
+            hidden_rows.float() @ model.stream_weight.T,
+            strict=True,
         ):
             sampling = state.sampling
             if state.dry_state is not None:

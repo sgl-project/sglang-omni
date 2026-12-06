@@ -163,10 +163,6 @@ class HaruSGLangModel(HaruModel):
             forward_batch,
         )
 
-    def stream_logits(self, hidden: torch.Tensor) -> torch.Tensor:
-        """Float32 logits of PAD and EOP, in that order."""
-        return hidden.float() @ self.stream_weight.T
-
     def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> set[str]:
         speech_weights: dict[str, torch.Tensor] = {}
         loaded_head: set[str] = set()
