@@ -77,6 +77,12 @@ func TestCardResizesFromItsEdges(t *testing.T) {
 	open()
 	tt := hudTester(a.overlayView, layout.CardFillW(ovTestArea, a.prefs.Overlay.Margin)+2*layout.Pad, 900)
 	frames(tt)
+	// The card grows to its text as drawn at its own width (wall 176):
+	// let it settle in a window of its size before measuring the drag.
+	for range 2 {
+		tt.SetSize(a.ov.w+2*layout.Pad, a.ov.h+2*layout.Pad)
+		frames(tt)
+	}
 	drag := func(x, y, dx, dy float32) {
 		t.Helper()
 		// The window is the card's face and its margin, as on screen: the
