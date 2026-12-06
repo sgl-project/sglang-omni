@@ -621,7 +621,7 @@
                 }
               ],
               "lanes": 4,
-              "note": "1000 words: 4 parts, 4 at a time, 1 rounds."
+              "note": "1000 words: 4 parts, 4 at a time. Rounds: 1."
             },
             {
               "label": "Pieces while you speak",

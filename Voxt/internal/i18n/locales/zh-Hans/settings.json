@@ -347,7 +347,6 @@
   "ms": "毫秒",
   "s": "秒",
   "words": "词",
-  "1000 words: %d parts, %d at a time, %d rounds.": "1000 词：分 %d 块，每次同时 %d 块，共 %d 轮。",
   "A 3-minute recording: %d pieces while you speak, %d s left after you stop.": "3 分钟的录音：说话时识别 %d 段，停下后还剩 %d 秒。",
   "A correction request carries at most this many lines.": "一次纠错请求最多带这么多行。",
   "A larger dictionary still cleans up while you speak; each block carries the whole dictionary.": "词典再大也边说边整理；每块都带上整本词典。",
@@ -435,5 +434,6 @@
   "Carry an unfinished sentence to the next piece": "没说完的句子带到下一段",
   "When pieces are cleaned up while you speak: a piece that ends inside a sentence leaves that sentence to the next piece.": "边说边分段整理时：一段停在句子中间，这半句留给下一段一起整理。",
   "In the evaluation, 5-minute recordings scored about 5 points higher; the last sentence waits for the next piece.": "评测里 5 分钟的录音高约 5 分；每段最后半句要等下一段。",
-  "A sentence cut between two pieces is cleaned up in two halves.": "被两段切开的句子分成两半各自整理。"
+  "A sentence cut between two pieces is cleaned up in two halves.": "被两段切开的句子分成两半各自整理。",
+  "1000 words: %d parts, %d at a time. Rounds: %d.": "1000 词：分 %d 块，每次同时 %d 块，共 %d 轮。"
 }

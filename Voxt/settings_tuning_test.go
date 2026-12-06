@@ -73,7 +73,7 @@ func TestTuningPictures(t *testing.T) {
 	if b := g[0].Picture[0]; len(b.Blocks) != 1 || !b.Blocks[0].Dark || b.Mark != 0 {
 		t.Errorf("a recording under the threshold is not one piece after you stop: %+v", b)
 	}
-	if b := g[1].Picture[0]; b.Note != "1000 words: 10 parts, 4 at a time, 3 rounds." || b.Lanes != 4 {
+	if b := g[1].Picture[0]; b.Note != "1000 words: 10 parts, 4 at a time. Rounds: 3." || b.Lanes != 4 {
 		t.Errorf("parts %+v", b)
 	}
 	correct := g[2].Picture[0]

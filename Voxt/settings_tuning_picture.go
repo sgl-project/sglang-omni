@@ -90,7 +90,7 @@ func partsBar(translator *i18n.Translator, words, together float64) tuningBarVie
 	for i := range parts {
 		bar.Blocks = append(bar.Blocks, tuningBlockViewState{From: float64(i/lanes) / float64(rounds), Size: 1 / float64(rounds), Lane: i % lanes, Dark: true})
 	}
-	bar.Note = translator.T("1000 words: %d parts, %d at a time, %d rounds.", parts, lanes, rounds)
+	bar.Note = translator.T("1000 words: %d parts, %d at a time. Rounds: %d.", parts, lanes, rounds)
 	return bar
 }
 
