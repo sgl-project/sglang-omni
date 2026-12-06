@@ -12,6 +12,12 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/lang"
 )
 
+// bluetoothHold is how long the helper keeps a Bluetooth headset's input
+// running after a recording (proto.CaptureParams.HoldSeconds): a recording
+// within that time does not begin with the headset's silence. Meetings
+// record without it.
+const bluetoothHold = 20 * time.Second
+
 // listen records and recognises: the recognised text, or false when the
 // session ended (cancelled, failed, too short, nothing heard).
 func (r *run) listen() (string, bool) {
@@ -26,7 +32,8 @@ func (r *run) listen() (string, bool) {
 	capDone := make(chan capResult, 1)
 	go func() {
 		// MaxSeconds: the user's length limit only (0: a podcast runs until Stop; StopGrace covers a lost stop).
-		params := proto.CaptureParams{Devices: r.settings.Audio.Devices, SampleRate: asr.SampleRate, MaxSeconds: float64(r.settings.Audio.MaxSeconds)}
+		params := proto.CaptureParams{Devices: r.settings.Audio.Devices, SampleRate: asr.SampleRate, MaxSeconds: float64(r.settings.Audio.MaxSeconds),
+			HoldSeconds: bluetoothHold.Seconds()}
 		res, err := cfg.Audio.Record(capCtx, r.id, params, r.onAudio)
 		r.pcm.close()
 		capDone <- capResult{res, err}

@@ -80,6 +80,15 @@ Remote language models	L	TestRemoteErrorKeepsNoKey	none
 Remote language models	L	TestMessagesRequest	Anthropic's own answers and its cache reads are checked by hand (docs/manual-test.md 8.9)
 Audio settings	L	TestSessionMutesOutput	A changed microphone setting is checked on a real device only
 Audio settings	M	TestMacHelperMicrophoneSelection	none
+A Bluetooth headset gives sound from the start of a recording soon after another	L	testAParkedBluetoothInputIsHeldUntilItsDeadline	Whether the next recording then starts with sound, and whether the microphone indicator stays off, shows only on a Mac with the headset (docs/manual-test.md, 9.3c)
+A Bluetooth headset gives sound from the start of a recording soon after another	manual	docs/manual-test.md	Needs AirPods, or another Bluetooth headset that records at 44.1 kHz or more
+A recording soon after another on a Bluetooth headset starts sooner	L	testARecordingClaimsOnlyAHeldInputThatStillRunsHigh	Startup latency needs a Mac and headset (docs/manual-test.md, 9.3c)
+A headset that gives a direct read no audio is not held again	L	testAnInputThatGaveNothingToADirectReadIsNotHeldAgain	The watchdog's move to an engine on a real headset that delivers no buffers is not reproduced: the AirPods here always deliver
+A warm dictation follows the system default or stays on the chosen microphone	L	testDirectInputRechecksTheCurrentRouteAndRate	Actual Core Audio notifications, audio from the new input and a responding stop are checked in docs/manual-test.md, 9.3c
+A recording moved from AirPods to the built-in microphone and back keeps recording	manual	docs/manual-test.md	Needs AirPods; no unit test reaches Capture.swift's take-over reads (9.3c step 10)
+A dictation started after the default input changed during the hold records from the new input	manual	docs/manual-test.md	Needs AirPods; no unit test reaches Capture.swift's take-over reads (9.3c step 11)
+Stopping or cancelling a warm dictation while it starts releases the microphone	L	testStopAndCancelDuringPreferredInputStartNeverOpenAnotherInput	The microphone indicator during a fast stop or cancel needs a Mac (docs/manual-test.md, 9.3c)
+A meeting started just after a dictation reads the held headset and leaves no hold	L	testAMeetingAfterADictationReadsTheHeldInputAndLeavesNoHold	Meeting audio from the real microphone is checked in docs/manual-test.md, 9.3c
 Command-line transcription	L	TestTranscribeCLIWritesSRTAndText	none
 Command-line transcription	L	TestTranscribeCLIFailures	none
 Command-line dictionary import	L	TestDictionaryCLIImports	none
