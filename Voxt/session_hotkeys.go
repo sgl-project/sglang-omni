@@ -243,8 +243,11 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 			// as Rewrite is (wall 144): it never takes the place of the
 			// session's own card, nor its title (VX-177).
 			undo := a.freshSession()
-			if id, _ := a.startSessionID(req); id == "" && undo != nil {
-				undo()
+			if id, n := a.startSessionID(req); id == "" && undo != nil {
+				undo() // switching back clears the overlay's notice
+				if n != nil {
+					a.showNotice(*n)
+				}
 			}
 			return
 		}

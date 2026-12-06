@@ -36,3 +36,22 @@ func TestTranslateCardOpensItsOwnSession(t *testing.T) {
 		t.Fatalf("session 1's card is a %s card", a.answer.kind)
 	}
 }
+
+// A refused Translate shows its notice, though the new session it
+// opened gives way to the Rewrite session again.
+func TestRefusedTranslateCardKeepsItsNotice(t *testing.T) {
+	chat := &fakeChat{texts: []string{"one"}}
+	a, _, _ := rewriteSelecting(t, chat, chatA, "summarize")
+	sessionsOn(a)
+	a.updateSettings(func(s *settings.Settings) {
+		s.Features.Translate.ShowCard, s.Features.Translate.LLM, s.Features.Translate.Fallback = true, "gone", ""
+	})
+	first := a.slot
+	tap(a, "translate/0", textEditApp)
+	if len(a.slots) != 1 || a.slot != first {
+		t.Fatalf("sessions %d, current %d, want only %d", len(a.slots), a.slot, first)
+	}
+	if a.notice == nil || a.notice.text != "No language model is set up." {
+		t.Fatalf("notice = %+v", a.notice)
+	}
+}
