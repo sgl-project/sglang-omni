@@ -1,7 +1,7 @@
 """Vendor wrapper for sglang.srt.environ.
 
 Patches applied to EnvField:
-  - While a scheduler loop runs, the value of a flag in KEPT_FLAGS is kept from its first read until the flag's own set, override or clear changes it. Every other flag is read as before.
+  - While a scheduler loop runs, the value of a flag in KEPT_FLAGS is kept from its first read until a set, override or clear of any flag. Every other flag is read as before.
 """
 
 from __future__ import annotations
@@ -114,26 +114,29 @@ def read_kept_value(self: EnvField) -> FlagValue:
         # note (ratish): a write that lands during the read leaves the value unkept, so the next read sees it.
         writes = kept.writes
         value = field_get(self)
-        if writes == kept.writes:
-            kept.values[self.name] = value
-        else:
-            pass
+        with kept.lock:
+            if writes == kept.writes:
+                kept.values[self.name] = value
+            else:
+                pass
         return value
 
 
-def drop_kept_value(name: str) -> None:
-    kept.values.pop(name, None)
-    kept.writes += 1
+def drop_kept_values() -> None:
+    # note (ratish): a flag's default can read another flag, so a write to one flag drops every kept value.
+    with kept.lock:
+        kept.values.clear()
+        kept.writes += 1
 
 
 def set_and_drop(self: EnvField, value: FlagValue) -> None:
     field_set(self, value)
-    drop_kept_value(self.name)
+    drop_kept_values()
 
 
 def clear_and_drop(self: EnvField) -> None:
     field_clear(self)
-    drop_kept_value(self.name)
+    drop_kept_values()
 
 
 @contextmanager
@@ -142,7 +145,7 @@ def override_and_drop(self: EnvField, value: FlagValue) -> Generator[None, None,
         with field_override(self, value):
             yield
     finally:
-        drop_kept_value(self.name)
+        drop_kept_values()
 
 
 @contextmanager
@@ -157,6 +160,7 @@ def keep_flag_values() -> Generator[None, None, None]:
             kept.running_loops -= 1
             if kept.running_loops == 0:
                 kept.values.clear()
+                kept.writes += 1
             else:
                 pass
 
