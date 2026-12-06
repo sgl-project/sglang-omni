@@ -14,15 +14,16 @@ stages:
       # Sessions one H100 80GB keeps up with (p95 block latency within the 0.8 s block): benchmarks/eval/ellsa2_streaming.py measured 8 at 101-105 ms a block.
       max_open_sessions: 8
 
+# note (ratish): A fraction is a share of the memory still free when its service starts, so behind the chat service on one H100 the base profile's 0.08 and 0.12 leave the ASR and TTS no KV cache.
 services:
   - name: chat
     command: [python, -m, sglang.launch_server, --model-path, Qwen/Qwen3-4B-Instruct-2507, --port, "8000", --mem-fraction-static, "0.30"]
     port: 8000
   - name: asr
-    command: [sgl-omni, serve, --model-path, Qwen/Qwen3-ASR-1.7B, --port, "8002", --mem-fraction-static, "0.08"]
+    command: [sgl-omni, serve, --model-path, Qwen/Qwen3-ASR-1.7B, --port, "8002", --mem-fraction-static, "0.15"]
     port: 8002
   - name: tts
-    command: [sgl-omni, serve, --model-path, Qwen/Qwen3-TTS-12Hz-1.7B-Base, --config, examples/configs/qwen3_tts_1_7b.yaml, --port, "8005", --mem-fraction-static, "0.12"]
+    command: [sgl-omni, serve, --model-path, Qwen/Qwen3-TTS-12Hz-1.7B-Base, --config, examples/configs/qwen3_tts_1_7b.yaml, --port, "8005", --mem-fraction-static, "0.15"]
     port: 8005
 
 session_nodes:
