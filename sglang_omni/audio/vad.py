@@ -34,9 +34,8 @@ class VADConfig:
 
 @dataclass
 class ReportedPause:
-    """The speech.paused of the current silence run; the next speech frame or the stop discards it, and its mark with it."""
+    """The speech.paused of the current silence run, which began at the detector's last_speech_offset; the next speech frame or the stop discards it, and its mark with it."""
 
-    last_speech_offset: int
     # Silence that ends the utterance at this pause once a mark called it complete; None waits silence_duration_ms
     complete_silence_ms: int | None = None
 
@@ -328,7 +327,7 @@ class StreamingVAD:
                         and self.silence_run_samples
                         >= pause_ms * VAD_SAMPLE_RATE // 1000
                     ):
-                        self.pause = ReportedPause(self.last_speech_offset)
+                        self.pause = ReportedPause()
                         emits.append(
                             Emit(
                                 event_type=VADEvent.SPEECH_PAUSED,
@@ -346,10 +345,7 @@ class StreamingVAD:
         self, last_speech_offset: int, silence_duration_ms: int
     ) -> None:
         """Let the reported pause whose silence began at this offset end the utterance after silence_duration_ms of silence, never later than the config's; a mark for any other silence run changes nothing."""
-        if (
-            self.pause is not None
-            and self.pause.last_speech_offset == last_speech_offset
-        ):
+        if self.pause is not None and self.last_speech_offset == last_speech_offset:
             self.pause.complete_silence_ms = silence_duration_ms
         else:
             pass
