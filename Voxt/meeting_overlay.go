@@ -1,382 +1,460 @@
 package main
 
-// The meeting overlay: timer, levels, live transcript, controls, and
-// warnings while a meeting is active (design §4.12).
+// Meeting overlay rendering. Native window ownership lives in meeting_overlay_window.go.
 
 import (
-	"fmt"
-	"time"
-
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/icons"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/meeting"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/uitext"
 )
 
-type meetingOverlayState struct {
-	meetOvWin       *mygo.Window
-	meetOvShown     bool
-	meetOvFrame     mygo.Rectangle
-	meetOvCollapsed bool
+// meetingTimeW is the least room the meeting's elapsed time keeps ("0:00"
+// at 12 pt), so the controls do not move as it ticks.
+const meetingTimeW = 30
+
+type meetingOverlayLocalUI struct {
+	collapsed bool
+	list      ui.ListState
+	menu      meetingMenu
+	abandon   bool
+	// endAsk: the overlay's End button asks first; it sits next to Pause
+	// (11-25: the user asked for it). Meetings and the menu bar end at
+	// once, as the end card's End recording does: there it was chosen.
+	endAsk bool
+	// endBelow: End's bubble goes below the face (high on the screen),
+	// else above it.
+	endBelow bool
+	resizing bool
 }
 
-// meetingContentProtectionHook is set in tests to observe SetContentProtection.
-var meetingContentProtectionHook func(bool)
-
-func (a *app) meetingOverlayCollapsed() bool {
-	if a.meetOvCollapsed {
-		return true
-	}
-	return a.prefs.Features.Meeting.Collapsed
+type meetingOverlayAnimation struct {
+	motion bool
+	phase  float64
 }
 
-func (a *app) syncMeetingOverlay() {
-	if !a.overlayNative() || !a.meetingEnabled() {
-		return
-	}
-	show := a.meetingActive() || a.meetSnap.State == meeting.StateFinishing
-	if !show {
-		if a.meetOvWin != nil && a.meetOvShown {
-			a.meetOvWin.Hide()
-			a.meetOvShown = false
-		}
-		return
-	}
-	model := overlayModel(a.meetSnap, a.meetingOverlayCollapsed())
-	w, h := model.Layout.Width, model.Layout.Height
-	if a.meetOvWin == nil {
-		opts := floatingWindowOptions("Voxt meeting", w, h, hudContent(a.meetingOverlayView))
-		opts.Vibrancy = mygo.VibrancyHUD
-		opts.StateKey = "meeting-overlay"
-		a.meetOvWin = mygo.NewWindow(opts)
-		a.meetOvWin.SetMovable(true)
-	}
-	area := a.overlayArea()
-	x := area.X + (area.Width-w)/2
-	y := area.Y + area.Height - h - 28
-	if a.meetOvFrame.Width > 0 {
-		x, y = a.meetOvFrame.X, a.meetOvFrame.Y
-	}
-	frame := mygo.Rectangle{X: x, Y: y, Width: w, Height: h}
-	a.meetOvFrame = frame
-	a.meetOvWin.SetContentBounds(frame)
-	mode, faceH := meetingOverlayFace(model)
-	a.meetOvWin.SetVibrancyStyle(mygo.VibrancyStyle{Top: layout.Pad, Right: layout.Pad, Bottom: layout.Pad, Left: layout.Pad,
-		Radius: float64(faceRadius(a.prefs.Overlay, mode, faceH)), Dark: true})
-	a.meetOvWin.Invalidate()
-	a.applyMeetingOverlayProtection()
-	if !a.meetOvShown {
-		showFloating(a.meetOvWin, x, y)
-		a.meetOvShown = true
-	}
+type meetingOverlayFaceStyle struct {
+	radius  float32
+	alpha   float32
+	palette string
+	dark    bool // note (luojiaxuan): settings.Overlay.Dark
 }
 
-func (a *app) applyMeetingOverlayProtection() {
-	hide := a.prefs.Features.Meeting.HideFromSharing
-	if meetingContentProtectionHook != nil {
-		meetingContentProtectionHook(hide)
-	}
-	if a.meetOvWin != nil {
-		a.meetOvWin.SetContentProtection(hide)
-	}
+func meetingOverlayContent(
+	state func() meetingOverlayViewState,
+	model func() meetingOverlayModel,
+	actions meetingOverlayActions,
+	local *meetingOverlayLocalUI,
+	animation func() meetingOverlayAnimation,
+	style func() meetingOverlayFaceStyle,
+) mygo.Content {
+	return hudContent(func(c *ui.Context) {
+		meetingOverlayView(c, state(), model(), actions, local, animation(), style())
+	})
 }
 
-func (a *app) meetingOverlayView(c *ui.Context) {
-	c.SetTheme(overlayTheme())
-	// Only the face shows in this transparent window (overlayView's).
+func meetingOverlayView(
+	c *ui.Context,
+	state meetingOverlayViewState,
+	model meetingOverlayModel,
+	actions meetingOverlayActions,
+	local *meetingOverlayLocalUI,
+	animation meetingOverlayAnimation,
+	style meetingOverlayFaceStyle,
+) {
+	c.SetTheme(overlayTheme(style.palette, style.dark))
 	defer c.Root().Background(ui.Transparent)
-	s := a.meetSnap
-	model := overlayModel(s, a.meetingOverlayCollapsed())
-	motion := a.overlayMotion()
-	if !motion {
+	if !animation.motion {
 		c.DisableAnimations()
 	} else if model.ShowFinishing {
 		c.After(layout.Tick)
 	}
-	mode, faceH := meetingOverlayFace(model)
 	ui.Column(c).Fill().Padding(layout.Pad).Children(func() {
-		faceStyle(ui.Column(c.Key("mt-face")), a.prefs.Overlay, mode, faceH).Padding(0, 14-layout.Border).Children(func() {
+		if model.EndAsk && !local.endBelow {
+			meetingEndBubble(c, actions, style, model.ShowExpanded, true)
+		}
+		face := faceStyle(c, ui.Column(c.Key("mt-face")), style.radius, style.alpha).Padding(layout.PillPadY-layout.Border, layout.PillPadX-layout.Border)
+		if model.EndAsk {
+			_, height := meetingOverlayFace(model)
+			face.Height(float32(height)).Shrink(0) // the bubble has the rest
+		}
+		if model.ShowExpanded {
+			face.Padding(layout.CardPadTop-layout.Border, layout.CardPadX-layout.Border, layout.CardPadY-layout.Border)
+		}
+		if model.AskingCard {
+			face.Padding(0, meetingOvAskPadX-layout.Border)
+		}
+		if model.ShowFinishing {
+			face.Justify(ui.Center)
+		}
+		face.DragWindow().Children(func() {
 			switch {
 			case model.ShowAsking:
-				a.meetingOverlayAsking(c)
+				meetingOverlayAsking(c, state, actions)
 			case model.ShowFinishing:
-				meetingOverlayFinishing(c, s, pillLook{motion: motion, phase: a.overlayPhase()})
+				meetingOverlayFinishing(c, state.FinishingText, pillLook{motion: animation.motion, phase: animation.phase})
 			default:
-				a.meetingOverlayBar(c, s, model)
-				meetingOverlayProblem(c, model.ProblemKey, !model.ShowExpanded)
+				meetingOverlayBar(c, state, model, actions, local)
+				meetingOverlayProblem(c, state.ProblemText, !model.ShowExpanded)
 				if model.ShowExpanded {
-					a.meetingOverlayExpanded(c, s)
+					meetingOverlayExpanded(c, state, actions, local)
 				}
 			}
+			if model.ShowExpanded {
+				cardResizeEdges(c, actions.resizeMeetingCard, actions.endMeetingCardResize, &local.resizing)
+			}
+		})
+		if model.EndAsk && local.endBelow {
+			meetingEndBubble(c, actions, style, model.ShowExpanded, false)
+		}
+	})
+	meetingAbandonDialog(c, actions, local)
+}
+
+// meetingEndBubble is End's question: a small box out of the overlay, its
+// End in line with the overlay's End (above the face, or below it), in the overlay's own face,
+// line and shadow, with squared corners and the question's buttons
+// (meetingAskingButton): Keep recording and End. Not a dialog over the
+// overlay (11-25, the user: a card in the card looked odd; then: the same
+// colour and style, square corners).
+func meetingEndBubble(c *ui.Context, actions meetingOverlayActions, style meetingOverlayFaceStyle, expanded, above bool) {
+	k := tok(c.Theme())
+	row := ui.Row(c).Height(meetingOvEndAskH).Shrink(0).Justify(ui.End).Padding(0, meetingEndBubbleRight(expanded), 0, 0)
+	if above {
+		row.AlignItems(ui.Start)
+	} else {
+		row.AlignItems(ui.End)
+	}
+	row.Children(func() {
+		// No blur under the box (the window's is the face's): a face as
+		// opaque as the overlay looks over it.
+		face := k.OverlayFace.Alpha(max(style.alpha, 0.94))
+		bubble := ui.Row(c.Key("mt-end-ask")).Height(meetingOvEndBubbleH).Shrink(0).Gap(8).AlignItems(ui.Center).
+			Padding(0, meetingOvEndBubblePadR, 0, 12).Radius(meetingOvEndRadius).Background(face).Border(1, k.OverlayLine).
+			Shadow(0, layout.ShadowY, layout.ShadowBlur, 0, ui.RGBA(0, 0, 0, layout.ShadowA)).Label(i18n.T("End this meeting?"))
+		bubble.Children(func() {
+			cardHead(c, i18n.T("End this meeting?")).SingleLine().Shrink(0)
+			ui.Row(c).Gap(5).AlignItems(ui.Center).Shrink(0).Children(func() {
+				if meetingAskingButton(c.Key("mt-end-no"), i18n.T("Keep recording"), meetingOvEndBtnH, false) {
+					actions.keepMeetingRecording()
+				}
+				if meetingAskingButton(c.Key("mt-end-yes"), i18n.T("End"), meetingOvEndBtnH, true) {
+					actions.meetingFinish()
+				}
+			})
 		})
 	})
-	a.meetingAbandonDialog(c)
 }
 
-// meetingOverlayFace is the face's look and height for model: a capsule
-// unless it shows the expanded card.
-func meetingOverlayFace(model meetingOverlayModel) (overlayMode, int) {
-	mode := ovRecording
-	if model.ShowExpanded {
-		mode = ovAnswer
-	}
-	return mode, model.Layout.Height - 2*layout.Pad
-}
-
-// Colours of the meeting face beyond overlay_face.go's.
 var (
 	mtRecDot = ui.RGB(255, 69, 58)
 	mtWarn   = ui.RGB(255, 196, 92)
 )
 
-func (a *app) meetingOverlayBar(c *ui.Context, s meeting.Snapshot, model meetingOverlayModel) {
-	live := s.State == meeting.StateRecording || s.State == meeting.StatePaused
-	ui.Row(c).Height(meetingOvBarH).Shrink(0).Gap(10).AlignItems(ui.Center).Children(func() {
-		dot, status := mtRecDot, i18n.T("Meeting in progress")
-		if s.State == meeting.StatePaused {
-			dot, status = ovText2, i18n.T("Meeting paused")
+func meetingOverlayBar(c *ui.Context, state meetingOverlayViewState, model meetingOverlayModel, actions meetingOverlayActions, local *meetingOverlayLocalUI) {
+	rowHeight, gap := float32(layout.RowH), float32(layout.Gap)
+	if model.ShowExpanded {
+		rowHeight, gap = layout.CardHeadH, layout.CardHeadGap
+	}
+	ui.Row(c).Height(rowHeight).Shrink(0).Gap(gap).AlignItems(ui.Center).Children(func() {
+		color := ovIcon(c)
+		if state.Paused {
+			color = ovText2(c)
 		}
-		ui.Box(c).Size(8, 8).Radius(4).Background(dot).Shrink(0).Label(status)
-		ui.Text(c, formatMeetingElapsed(s.Elapsed)).FontSize(13).Font("monospace").TextColor(ovText).SingleLine().Shrink(0)
-		if s.State == meeting.StatePaused {
-			ui.Text(c, i18n.T("Meeting paused")).FontSize(12).TextColor(ovText2).SingleLine().Shrink(0)
+		ui.Box(c).Size(layout.IconSlot, rowHeight).Shrink(0).Center().Children(func() {
+			ovBadge(c, layout.IconSlot, rowHeight, ovBadgeD)
+			ui.Icon(c, meetingIcon.Linear).Size(layout.IconSize, layout.IconSize).TextColor(color).Shrink(0).Label(state.StatusText)
+		})
+		if model.ShowExpanded && state.Live {
+			meetingModeCapsule(c, state, actions, local)
 		} else {
-			if s.Mode != meeting.ModeSubtitles {
-				meetingLevel(c, icons.MicrophoneLarge, i18n.T("Microphone"), s.Level[meeting.SourceMic])
-			}
-			if s.Mode != meeting.ModeRecording {
-				meetingLevel(c, icons.VolumeLoud, i18n.T("System audio"), s.Level[meeting.SourceSystem])
+			// Align the text's visible strokes with the waveform and SVG centers.
+			cardHead(c, state.ModeTitle).FixedLineHeight(layout.LineH).SingleLine().Shrink(0).Translate(0, -1.5)
+		}
+		if state.Paused {
+			cardNote(c, i18n.T("Paused")).FixedLineHeight(layout.LineH).SingleLine().Shrink(0).Translate(0, -1.5)
+		} else {
+			// note (luojiaxuan): The light face rules the expanded bar into its parts.
+			ruled := model.ShowExpanded && ovLight(c)
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
+				if state.ShowMicrophone {
+					meetingWave(c.Key("mt-wave-mic"), icons.VoxtMicrophone, i18n.T("Microphone"), state.MicrophoneLevels)
+				}
+				if ruled && state.ShowMicrophone && state.ShowSystem {
+					meetingBarRule(c)
+				}
+				if state.ShowSystem {
+					meetingWave(c.Key("mt-wave-system"), icons.VolumeLoud, i18n.T("System audio"), state.SystemLevels)
+				}
+			})
+			if ruled {
+				meetingBarRule(c)
 			}
 		}
-		ui.Box(c).Grow(1)
-		if live {
-			label, icon := i18n.T("Pause meeting"), icons.Pause
-			if s.State == meeting.StatePaused {
-				label, icon = i18n.T("Resume meeting"), icons.Play
+		timeColor := ovText2(c)
+		if ovLight(c) && !state.Paused {
+			timeColor = ovText(c)
+		}
+		ui.Box(c).Grow(1).MinWidth(meetingTimeW).Height(rowHeight).Center().Children(func() {
+			ui.Text(c, state.ElapsedText).FontSize(12).FontFeatures("tnum").FixedLineHeight(layout.LineH).TextColor(timeColor).SingleLine().Shrink(0).Translate(0, -0.75)
+		})
+		ui.Row(c.Key("mt-actions")).Gap(meetingOvActionGap).AlignItems(ui.Center).Shrink(0).Children(func() {
+			if state.Live {
+				label, icon := i18n.T("Pause meeting"), icons.Pause
+				if state.Paused {
+					label, icon = i18n.T("Resume meeting"), icons.Play
+				}
+				if cardIconButton(c.Key("mt-pause"), label, label, icon, true) {
+					local.menu = meetingMenuNone
+					actions.meetingPauseResume()
+				}
 			}
-			if cardIconButton(c.Key("mt-pause"), label, label, icon, true) {
-				a.meetingPauseResume()
+			if state.Live || state.Starting { // a start that hangs can be ended
+				if cardIconButton(c.Key("mt-end"), i18n.T("End meeting"), i18n.T("End meeting"), icons.Stop, true) {
+					local.menu = meetingMenuNone
+					if state.Starting {
+						actions.meetingFinish() // a start that hangs: nothing recorded to keep
+					} else {
+						actions.requestMeetingFinish()
+					}
+				}
 			}
-		}
-		if live || s.State == meeting.StateStarting { // a start that hangs can be ended
-			if cardIconButton(c.Key("mt-end"), i18n.T("End meeting"), i18n.T("End meeting"), icons.Stop, true) {
-				a.meetingFinish()
+			if model.ShowExpanded && state.Live && cardIconButton(c.Key("mt-more"), i18n.T("More"), i18n.T("More"), icons.MenuDots, true) {
+				actions.toggleMeetingMenu(meetingMenuMore)
 			}
-		}
-		label, icon := i18n.T("Collapse"), icons.MinimizeSquareMinimalistic
-		if model.Layout.Collapsed {
-			label, icon = i18n.T("Expand"), icons.MaximizeSquareMinimalistic
-		}
-		if cardIconButton(c.Key("mt-ov-collapse"), label, label, icon, true) {
-			next := !model.Layout.Collapsed
-			a.meetOvCollapsed = next
-			a.updateSettings(func(st *settings.Settings) { st.Features.Meeting.Collapsed = next })
-			a.syncMeetingOverlay()
-		}
+			label, icon := i18n.T("Collapse"), icons.Minimize
+			if model.Layout.Collapsed {
+				label, icon = i18n.T("Expand"), icons.Maximize
+			}
+			if cardIconButton(c.Key("mt-ov-collapse"), label, label, icon, true) {
+				actions.setMeetingOverlayCollapsed(!model.Layout.Collapsed)
+			}
+		})
 	})
 }
 
-// meetingLevel is one track's input level: its icon and four bars that
-// light up with it.
-func meetingLevel(c *ui.Context, icon icons.Icon, label string, rms float64) {
-	v := session.Level(rms)
-	ui.Row(c).Gap(3).AlignItems(ui.Center).Shrink(0).Label(label).Children(func() {
-		ui.Icon(c, icon.Linear).Size(13, 13).TextColor(ovText2).Shrink(0)
-		for i := range 4 {
-			alpha := float32(0.22)
-			if v > float64(i)/4 {
-				alpha = 0.92
+// note (luojiaxuan): meetingBarRule is a hairline between the light face's bar's parts.
+func meetingBarRule(c *ui.Context) {
+	ui.Box(c).Size(1, layout.CardIcon).Shrink(0).Background(ovCardRule(c))
+}
+
+func meetingModeCapsule(c *ui.Context, state meetingOverlayViewState, actions meetingOverlayActions, local *meetingOverlayLocalUI) {
+	open := local.menu == meetingMenuMode
+	button := ui.ButtonBase(c.Key("mt-mode")).Label(i18n.T("Meeting mode")).Checked(open).Tooltip(state.ModeHint)
+	if cardMenuCapsule(c, button, state.ModeTitle, open, open, true, 1).Clicked() {
+		actions.toggleMeetingMenu(meetingMenuMode)
+	}
+}
+
+func meetingWave(c *ui.Context, icon icons.Icon, label string, levels []float64) {
+	const scaleX, scaleY = 0.6, 0.7
+	bars := layout.WaveBars(levels)
+	light := ovLight(c)
+	iconColor := ovText2(c)
+	if light {
+		// note (luojiaxuan): The light face draws each source's icon in its waveform's colour.
+		iconColor = tok(c.Theme()).OverlayMark
+	}
+	ui.Row(c).Gap(4).AlignItems(ui.Center).Shrink(0).Label(label).Children(func() {
+		ui.Icon(c, icon.Linear).Size(12, 12).TextColor(iconColor).Shrink(0)
+		ui.Row(c).Height(layout.WaveBarMaxH * scaleY).Gap(layout.WaveBarGap * scaleX).AlignItems(ui.Center).Shrink(0).Children(func() {
+			for index, value := range bars {
+				height := (layout.WaveBarMinH + (layout.WaveBarMaxH-layout.WaveBarMinH)*float32(value)) * scaleY
+				edge := float32(1)
+				if light {
+					edge = waveEdge(index, len(bars))
+				}
+				ui.Box(c).Width(layout.WaveBarW*scaleX).Height(height).Radius(layout.WaveBarR).Gradient(tok(c.Theme()).OverlayMark.Alpha(0.98*edge), tok(c.Theme()).OverlayMark.Alpha(0.8*edge), 180).Shrink(0)
 			}
-			ui.Box(c).Size(3, 5+float32(i)*2.5).Radius(1.5).Background(ui.RGBA(255, 255, 255, alpha)).Shrink(0)
-		}
+		})
 	})
 }
 
-// meetingOverlayProblem is the meeting's warning under the bar: two lines
-// at most in the capsule.
-func meetingOverlayProblem(c *ui.Context, key string, short bool) {
-	msg := meetingOverlayProblemText(key)
-	if msg == "" {
+func meetingOverlayProblem(c *ui.Context, message string, short bool) {
+	if message == "" {
 		return
 	}
-	ui.Row(c.Key("mt-problem")).Gap(6).AlignItems(ui.Start).Shrink(0).Padding(0, 0, 10, 0).Children(func() {
+	ui.Row(c.Key("mt-problem")).Gap(6).AlignItems(ui.Start).Shrink(0).Margin(layout.LiveGap, 0, 0, 0).Children(func() {
 		ui.Icon(c, icons.DangerTriangle.Linear).Size(14, 14).TextColor(mtWarn).Shrink(0)
-		text := ui.Text(c, msg).FontSize(12).TextColor(mtWarn).Grow(1).Shrink(1).MinWidth(0)
+		text := ui.Text(c, message).FontSize(12).TextColor(mtWarn).Grow(1).Shrink(1).MinWidth(0)
 		if short {
-			text.MaxLines(2).Ellipsis("…").Tooltip(msg)
+			text.MaxLines(2).Ellipsis("…").Tooltip(message)
 		}
 	})
 }
 
-func (a *app) meetingOverlayExpanded(c *ui.Context, s meeting.Snapshot) {
-	if s.State == meeting.StateRecording || s.State == meeting.StatePaused {
-		ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Padding(0, 0, 10, 0).Children(func() {
-			modes := []meeting.Mode{meeting.ModeMeeting, meeting.ModeSubtitles, meeting.ModeRecording}
-			for i, label := range []string{i18n.T("Meeting"), i18n.T("Subtitles"), i18n.T("Recording")} {
-				if meetingChip(c.Key("mt-mode-"+string(modes[i])), label, meetingModeHint(modes[i]), s.Mode == modes[i]) && s.Mode != modes[i] {
-					a.meetingSetMode(modes[i])
-				}
+func meetingOverlayExpanded(c *ui.Context, state meetingOverlayViewState, actions meetingOverlayActions, local *meetingOverlayLocalUI) {
+	ui.Box(c).Height(1).Shrink(0).Margin(layout.CardRuleTop, 0, 0, 0).Background(ovCardRule(c))
+	if local.menu != meetingMenuNone && state.Live {
+		meetingOverlayMenu(c, state, actions, local)
+	} else {
+		meetingOverlayTranscript(c, state.Rows, local)
+	}
+}
+
+func meetingOverlayTranscript(c *ui.Context, rows []meetingOverlayTranscriptRow, local *meetingOverlayLocalUI) {
+	count := max(len(rows), 1)
+	local.list.FollowEnd = true
+	ui.List(c.Key("mt-live"), &local.list, count).Grow(1).MinHeight(0).Margin(layout.CardRuleGap, 0, 0, 0).Gap(meetingOvRowGap).Padding(0, layout.CardInset, 0, 0).
+		ItemKey(func(index int) any {
+			if index < len(rows) {
+				return rows[index].Key
 			}
-			ui.Box(c).Grow(1)
-			translate := i18n.T("Live translation")
-			if s.Translate != "" {
-				translate = i18n.T("Translating to %s", uitext.TargetLanguageLabel(s.Translate))
+			return nil
+		}).Rows(func(row ui.ListRow) {
+		if row.Index >= len(rows) {
+			ui.Text(c, i18n.T("Listening…")).FontSize(layout.CardTextSize).TextColor(ovText2(c))
+			return
+		}
+		meetingOverlayLine(c, rows[row.Index], row.Index > 0)
+	})
+}
+
+// note (luojiaxuan): meetingOverlayLine is one caption: the speaker's name in a column of its
+// own on a turn's first line, a rule down the turn, and the text beside it.
+func meetingOverlayLine(c *ui.Context, row meetingOverlayTranscriptRow, after bool) {
+	ui.Row(c).Gap(meetingOvWhoGap).AlignItems(ui.Stretch).Shrink(0).Children(func() {
+		who := ui.Box(c).Width(meetingOvWhoW).Shrink(0)
+		if row.First {
+			whoColor := ovText2(c)
+			if row.Me && !ovLight(c) {
+				whoColor = ovText(c)
 			}
-			if meetingChip(c.Key("mt-translate"), translate, "", s.Translate != "") {
-				a.toggleMeetingTranslation(s.ID)
-			}
-			if s.State == meeting.StatePaused && cardIconButton(c.Key("mt-copy"), i18n.T("Copy transcript"), i18n.T("Copy transcript"), icons.Copy, true) {
-				a.copyLiveMeetingExport()
-				a.toast(i18n.T("Copied"))
-			}
-			if cardIconButton(c.Key("mt-abandon"), i18n.T("Cancel meeting"), i18n.T("Cancel meeting"), icons.TrashBinMinimalistic, true) {
-				a.meetingAbandon = true
+			who.Children(func() {
+				ui.Text(c, row.Who).FontSize(meetingOvWhoSize).FontWeight(600).TextColor(whoColor).
+					Margin(meetingOvWhoTop, 0, 0, 0).SingleLine().Ellipsis("…").Tooltip(row.Who)
+			})
+		}
+		ui.Box(c).Width(meetingOvRuleW).Radius(meetingOvRuleW / 2).Background(ovCardRule(c)).Shrink(0).Children(func() {
+			if !row.First && after {
+				// note (luojiaxuan): A turn's lines share one rule across the gap between them.
+				ui.Box(c).Absolute().Left(0).Right(0).Top(-meetingOvRowGap).Height(meetingOvRowGap).Background(ovCardRule(c))
 			}
 		})
-	}
-	ui.Scroll(c.Key("mt-live")).Grow(1).MinHeight(0).Padding(0, 0, 12, 0).Children(func() {
-		ui.Column(c).Gap(8).Children(func() {
-			if len(s.Segments) == 0 && s.Live[meeting.SourceMic] == "" && s.Live[meeting.SourceSystem] == "" {
-				ui.Text(c, i18n.T("Listening…")).FontSize(13).TextColor(ovText2)
+		ui.Column(c).Gap(2).Grow(1).Shrink(1).MinWidth(0).Children(func() {
+			color := ovText(c)
+			if row.Live {
+				color = ovLiveColor(c)
 			}
-			for _, seg := range s.Segments {
-				me := seg.Speaker == "me" || seg.Speaker == "" && seg.Source == meeting.SourceMic
-				meetingOverlayLine(c, meetingSpeaker(seg.Speaker, seg.Source), seg.Text, me, false)
-			}
-			for _, src := range []meeting.Source{meeting.SourceMic, meeting.SourceSystem} {
-				if live := s.Live[src]; live != "" {
-					meetingOverlayLine(c, meetingSpeaker("", src), live, src == meeting.SourceMic, true)
-				}
+			ui.Text(c, row.Text).FontSize(layout.CardTextSize).FontWeight(layout.CardTextWeight).TextColor(color)
+			if row.Translation != "" {
+				// Its own line, smaller and dimmer: read apart from what was said.
+				ui.Text(c, row.Translation).FontSize(layout.CardTextSize - 1).TextColor(ovText2(c))
 			}
 		})
 	})
 }
 
-// meetingChip is a capsule that shows whether it is on; it reports a click.
-func meetingChip(c *ui.Context, label, tip string, on bool) bool {
-	b := ui.ButtonBase(c).Height(layout.CardBtn).Padding(0, 10-layout.Border).Radius(layout.CardBtn / 2).Center().Shrink(0).Label(label)
-	if tip != "" {
-		b.Tooltip(tip)
+func meetingOverlayMenu(c *ui.Context, state meetingOverlayViewState, actions meetingOverlayActions, local *meetingOverlayLocalUI) {
+	ui.Column(c.Key("mt-menu")).Gap(4).Shrink(0).Margin(layout.CardRuleGap, 0, 0, 0).Children(func() {
+		if local.menu == meetingMenuMode {
+			for _, option := range state.Modes {
+				if menuRow(c.Key("mt-mode-"+option.ID), option.Title, option.Hint, option.Selected, false) {
+					actions.meetingSetModeID(option.ID)
+				}
+			}
+			return
+		}
+		for _, option := range state.MoreItems {
+			clicked := menuRow(c.Key("mt-"+option.ID), option.Label, "", option.Selected, option.Danger)
+			if !clicked {
+				continue
+			}
+			switch option.ID {
+			case "translate":
+				actions.toggleMeetingTranslation(state.ID)
+			case "copy":
+				actions.copyLiveMeetingTranscript()
+			case "cancel":
+				actions.requestMeetingDiscard()
+			}
+		}
+	})
+}
+
+// meetingOverlayAsking is the question a meeting ends with (history off,
+// or hardly anything heard): keep it or discard it. With a line saying
+// why it asks, it is a card: an icon, the question over the line, and the
+// buttons centred beside both; without, one row in the pill.
+func meetingOverlayAsking(c *ui.Context, state meetingOverlayViewState, actions meetingOverlayActions) {
+	card := state.AskingHint != ""
+	// One row either way (each ui.Row is an element): the card's fills the
+	// face and centres its parts, the pill's is the pill's row.
+	row, button := ui.Row(c).AlignItems(ui.Center), float32(layout.CardBtn+2)
+	if card {
+		row, button = row.Grow(1).Gap(10), meetingOvAskBtnH
+	} else {
+		row = row.Height(layout.RowH).Shrink(0).Gap(8)
 	}
-	bg, line, text := ui.RGBA(255, 255, 255, 0.06), ui.RGBA(255, 255, 255, 0.08), ovText2
-	switch {
-	case on:
-		bg, line, text = ui.RGBA(255, 255, 255, 0.2), ui.RGBA(255, 255, 255, 0.24), ovText
-	case b.Hovered():
-		bg, line = ui.RGBA(255, 255, 255, 0.14), ui.RGBA(255, 255, 255, 0.18)
+	row.Children(func() {
+		if card {
+			ui.Box(c).Size(meetingOvAskBadge, meetingOvAskBadge).Radius(meetingOvAskBadge / 2).Background(mtWarn.Alpha(0.16)).Center().Shrink(0).Children(func() {
+				ui.Icon(c, icons.DangerTriangle.Bold).Size(15, 15).TextColor(mtWarn).Shrink(0)
+			})
+		}
+		ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+			ui.Text(c, state.AskingText).FontSize(layout.NoticeSize).FontWeight(600).FixedLineHeight(18).TextColor(ovText(c)).SingleLine().Ellipsis("…")
+			if card {
+				cardHint(c.Key("mt-ask-hint"), state.AskingHint).FixedLineHeight(15).SingleLine().Ellipsis("…")
+			}
+		})
+		ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
+			if meetingAskingButton(c.Key("mt-discard"), state.DiscardLabel, button, false) {
+				actions.meetingDiscard()
+			}
+			if meetingAskingButton(c.Key("mt-save"), state.KeepLabel, button, true) {
+				actions.meetingSave()
+			}
+		})
+	})
+}
+
+// meetingAskingButton is a button of the question, height high: the
+// answer that loses nothing (primary) is light, the other one quiet. Under
+// 28 high (End's bubble) its padding is smaller.
+func meetingAskingButton(c *ui.Context, label string, height float32, primary bool) bool {
+	padX := float32(14)
+	if height < 28 {
+		padX = 10
 	}
-	b.Background(bg).Border(1, line)
-	return b.Children(func() {
-		ui.Text(c, label).FontSize(11).FontWeight(600).TextColor(text).SingleLine()
+	button := ui.ButtonBase(c).Height(height).MinWidth(2*height).Padding(0, padX-layout.Border).Radius(min(height/2, 9)).Center().Shrink(0).Label(label)
+	fill, line, ink := ovInk(c, 0.1), ovInk(c, 0.12), ovText(c)
+	if primary {
+		fill, line, ink = meetingAskButtonFill(c, false), meetingAskButtonFill(c, false), meetingAskButtonInk(c)
+	}
+	if button.Hovered() {
+		fill, line = ovInk(c, 0.18), ovInk(c, 0.2)
+		if primary {
+			fill, line = meetingAskButtonFill(c, true), meetingAskButtonFill(c, true)
+		}
+	}
+	button.Background(fill).Border(layout.Border, line)
+	return button.Children(func() {
+		cardLabel(c, label, ink).SingleLine()
 	}).Clicked()
 }
 
-// meetingOverlayLine is one line of the live transcript; live is the
-// sentence still being heard; me brightens the speaker, as the details do.
-func meetingOverlayLine(c *ui.Context, who, text string, me, live bool) {
-	ui.Column(c).Gap(2).Shrink(0).Children(func() {
-		whoColor := ovText2
-		if me {
-			whoColor = ovText
-		}
-		ui.Text(c, who).FontSize(11).FontWeight(600).TextColor(whoColor)
-		line := ui.Text(c, text).FontSize(13).TextColor(ovText)
-		if live {
-			line.Italic().TextColor(ovLiveColor)
-		}
+func meetingOverlayFinishing(c *ui.Context, message string, look pillLook) {
+	ui.Row(c).Height(layout.RowH).Shrink(0).Gap(8).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
+		overlayLoader(c, message, look, layout.LoaderDotsW)
+		ui.Text(c, message).FontSize(layout.NoticeSize).TextColor(ovText(c)).SingleLine().Ellipsis("…").MinWidth(0).Shrink(1)
 	})
 }
 
-func meetingModeHint(m meeting.Mode) string {
-	switch m {
-	case meeting.ModeSubtitles:
-		return i18n.T("System audio only")
-	case meeting.ModeRecording:
-		return i18n.T("Microphone only")
-	default:
-		return i18n.T("Microphone and system audio")
-	}
-}
-
-// meetingSpeaker is who said a line, as the meeting's details say it;
-// a line without a speaker is Me from the microphone, else Other.
-func meetingSpeaker(name string, src meeting.Source) string {
-	if name == "" && src == meeting.SourceMic {
-		return i18n.T("Me")
-	}
-	return meetingSpeakerText(name, nil)
-}
-
-func (a *app) meetingOverlayAsking(c *ui.Context) {
-	ui.Row(c).Height(meetingOvBarH).Shrink(0).Gap(8).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, i18n.T("Save this meeting?")).FontSize(13).FontWeight(500).TextColor(ovText).SingleLine().Grow(1).MinWidth(0)
-		if cardCapsule(c.Key("mt-save"), i18n.T("Save"), "") {
-			a.meetingSave()
-		}
-		if cardCapsule(c.Key("mt-discard"), i18n.T("Discard"), "") {
-			a.meetingDiscard()
-		}
-	})
-}
-
-// meetingOverlayFinishing is the capsule while the meeting is saved,
-// transcribed again and summarised.
-func meetingOverlayFinishing(c *ui.Context, s meeting.Snapshot, look pillLook) {
-	msg := i18n.T("Finishing the meeting…")
-	switch s.Stage {
-	case meeting.StageTranscribing:
-		msg = i18n.T("Finalising transcript…")
-		if s.Progress > 0 {
-			msg += fmt.Sprintf(" %.0f%%", s.Progress*100)
-		}
-	case meeting.StageSummary:
-		msg = i18n.T("Summarising…")
-	}
-	ui.Row(c).Height(meetingOvBarH).Shrink(0).Gap(8).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
-		overlayLoader(c, msg, look, 0)
-		ui.Text(c, msg).FontSize(13).TextColor(ovText).SingleLine().Ellipsis("…").MinWidth(0).Shrink(1)
-	})
-}
-
-func (a *app) meetingAbandonDialog(c *ui.Context) {
+func meetingAbandonDialog(c *ui.Context, actions meetingOverlayActions, local *meetingOverlayLocalUI) {
 	t := c.Theme()
-	ui.Modal(c.Key("mt-abandon-ask"), &a.meetingAbandon, func() {
+	ui.Modal(c.Key("mt-abandon-ask"), &local.abandon, func() {
 		ui.Text(c, i18n.T("Cancel this meeting?")).Bold()
 		ui.Text(c, i18n.T("The recording and any unsaved text are deleted. This cannot be undone.")).Width(px(t, 380))
 		ui.Row(c).Gap(px(t, sp2)).Justify(ui.End).Children(func() {
 			if ui.Button(c.Key("mt-abandon-no"), i18n.T("Keep recording")).AutoFocus().Clicked() {
-				a.meetingAbandon = false
+				local.abandon = false
 			}
 			if recordButton(c.Key("mt-abandon-yes"), i18n.T("Cancel meeting")).Clicked() {
-				a.meetingAbandon = false
-				a.meetingDiscard()
+				local.abandon = false
+				actions.meetingDiscard()
 			}
 		})
 	})
-}
-
-func formatMeetingElapsed(d time.Duration) string {
-	d = d.Round(time.Second)
-	h := int(d.Hours())
-	m := int(d.Minutes()) % 60
-	sec := int(d.Seconds()) % 60
-	if h > 0 {
-		return fmt.Sprintf("%d:%02d:%02d", h, m, sec)
-	}
-	return fmt.Sprintf("%02d:%02d", m, sec)
-}
-
-func (a *app) destroyMeetingOverlay() {
-	if a.meetOvWin != nil {
-		a.meetOvWin.Destroy()
-		a.meetOvWin = nil
-		a.meetOvShown = false
-		a.meetOvFrame = mygo.Rectangle{}
-		a.meetOvCollapsed = false
-	}
 }

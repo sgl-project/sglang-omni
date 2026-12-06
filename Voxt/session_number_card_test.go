@@ -1,0 +1,53 @@
+package main
+
+import (
+	"testing"
+
+	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
+)
+
+// TestNoSessionNumberWithoutCard: with several sessions, only a run of a
+// feature that opens a card shows the session number on the pill and
+// titles the session (wall 147, wall 159). Transcribe and Translate with
+// their card off just type, so they belong to no session.
+func TestNoSessionNumberWithoutCard(t *testing.T) {
+	for _, c := range []struct {
+		kind store.Kind
+		card bool
+		want int
+	}{
+		{store.KindTranscribe, false, 0},
+		{store.KindTranslate, false, 0},
+		{store.KindTranscribe, true, 2},
+		{store.KindTranslate, true, 2},
+		{store.KindRewrite, false, 2},
+	} {
+		a := &app{slots: []parkedSlot{{id: 0, title: "earlier"}, {id: 1}}, slot: 1}
+		a.prefs.Features.SessionsOn = true
+		a.prefs.Features.Transcribe.ShowCard, a.prefs.Features.Translate.ShowCard = c.card, c.card
+		a.sess = session.Snapshot{Kind: c.kind, State: session.Recording}
+		if got := a.sessionNumber(); got != c.want {
+			t.Errorf("%s card=%t: session number %d, want %d", c.kind, c.card, got, c.want)
+		}
+		if c.want != 0 {
+			continue
+		}
+		a.titleSession(session.Snapshot{ID: "run", Kind: c.kind, State: session.Done, Raw: "what I said"})
+		if title := a.slots[1].title; title != "" {
+			t.Errorf("%s without its card titled the session %q", c.kind, title)
+		}
+	}
+}
+
+// TestCardlessTranslateTitlesWhenItLandsOnACard: Translate with its card
+// off still answers on a card when the target cannot take typing; that
+// card belongs to the session, so the session gets its title.
+func TestCardlessTranslateTitlesWhenItLandsOnACard(t *testing.T) {
+	a := &app{slots: []parkedSlot{{id: 0, title: "earlier"}, {id: 1}}, slot: 1}
+	a.prefs.Features.SessionsOn = true
+	a.titleSession(session.Snapshot{ID: "run", Kind: store.KindTranslate, State: session.Done, Card: true, Raw: "what I said"})
+	if title := a.slots[1].title; title == "" {
+		t.Error("a Translate answer on a card left its session untitled")
+	}
+}

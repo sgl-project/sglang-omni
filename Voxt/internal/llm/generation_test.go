@@ -96,6 +96,12 @@ func TestGenerationThinking(t *testing.T) {
 		{"stepfun", "step-3.5-flash-2603", Thinking{Mode: ThinkEffort, Effort: "high"}, map[string]string{"reasoning_effort": `"high"`}},
 		{"stepfun", "step-2", Thinking{Mode: ThinkEffort, Effort: "high"}, map[string]string{"reasoning_effort": ""}},
 		{"anthropic", "claude-sonnet-4-5", Thinking{Mode: ThinkBudget, Budget: 1024}, map[string]string{"thinking": `{"budget_tokens":1024,"type":"enabled"}`}},
+		{"anthropic", "claude-haiku-5-5", Thinking{}, map[string]string{"thinking": `{"type":"disabled"}`}},
+		{"anthropic", "claude-sonnet-5-5", Thinking{}, map[string]string{"thinking": `{"type":"between_tools"}`}},
+		{"anthropic", "claude-sonnet-5-5", Thinking{Mode: ThinkOff}, map[string]string{"thinking": `{"type":"between_tools"}`}},
+		{"anthropic", "claude-sonnet-5-5", Thinking{Mode: ThinkBudget, Budget: 1024}, map[string]string{"thinking": `{"budget_tokens":1024,"type":"enabled"}`}},
+		{"anthropic", "claude-opus-5-5", Thinking{Mode: ThinkOff}, map[string]string{"thinking": ""}},
+		{"anthropic", "claude-fable-5-2", Thinking{}, map[string]string{"thinking": ""}},
 		{"gemini", "gemini-2.5-flash", Thinking{}, map[string]string{"reasoning_effort": `"none"`}},
 		{"gemini", "gemini-2.5-flash", Thinking{Mode: ThinkBudget, Budget: 800}, map[string]string{"reasoning_effort": "", "extra_body": `{"google":{"thinking_config":{"thinking_budget":800}}}`}},
 		{"ollama", "qwen3", Thinking{Mode: ThinkOff}, map[string]string{"reasoning_effort": `"none"`}},
@@ -140,5 +146,82 @@ func TestAnthropicBudgetRaisesMaxTokens(t *testing.T) {
 	g := Generation{MaxOutputTokens: ptr(4096), Thinking: budget}
 	if got := bodyFor(t, "zhipu", "m", g, Request{Messages: msgs("hi")})["max_tokens"]; got != 4096.0 {
 		t.Errorf("zhipu max_tokens %v", got)
+	}
+}
+
+// TestRequestThinkingOverrides: a request's Thinking (the answer card's
+// menu) replaces the setup's for that request only, and a Default one
+// brings the preset's own fields back.
+func TestRequestThinkingOverrides(t *testing.T) {
+	off := Generation{Thinking: Thinking{Mode: ThinkOff}}
+	b := bodyFor(t, "deepseek", "deepseek-chat", off, Request{Messages: msgs("hi"), Thinking: &Thinking{Mode: ThinkEffort, Effort: "high"}})
+	if b["reasoning_effort"] != "high" || b["thinking"] != nil {
+		t.Errorf("effort over off: %s", js(b))
+	}
+	b = bodyFor(t, "deepseek", "deepseek-chat", Generation{Thinking: Thinking{Mode: ThinkOn}}, Request{Messages: msgs("hi"), Thinking: &Thinking{}})
+	if js(b["thinking"]) != `{"type":"disabled"}` {
+		t.Errorf("default over on: the preset's extra body, got %s", js(b))
+	}
+	b = bodyFor(t, "anthropic", "m", Generation{MaxOutputTokens: ptr(512)}, Request{Messages: msgs("hi"), Thinking: &Thinking{Mode: ThinkBudget, Budget: 4096}})
+	if js(b["thinking"]) != `{"budget_tokens":4096,"type":"enabled"}` || b["max_tokens"] != 4097.0 {
+		t.Errorf("budget: %s", js(b))
+	}
+	if b = bodyFor(t, "deepseek", "deepseek-chat", off, Request{Messages: msgs("hi")}); js(b["thinking"]) != `{"type":"disabled"}` || b["reasoning_effort"] != nil {
+		t.Errorf("no override: %s", js(b))
+	}
+}
+
+// TestRequestThinkingCap: a capped level (meeting proofreading's) never
+// turns on thinking that the preset's settings turn off, and still bounds
+// a model that thinks.
+func TestRequestThinkingCap(t *testing.T) {
+	low := &Thinking{Mode: ThinkEffort, Effort: "low", Cap: true}
+	for _, c := range []struct {
+		name, preset, model     string
+		g                       Generation
+		thinking, effort, think string
+	}{
+		{"DeepSeek, Voxt's default", "deepseek", "deepseek-flash", Generation{}, `{"type":"disabled"}`, "", "null"},
+		{"DeepSeek, thinking off", "deepseek", "deepseek-flash", Generation{Thinking: Thinking{Mode: ThinkOff}}, `{"type":"disabled"}`, "", "null"},
+		{"DeepSeek, thinking on", "deepseek", "deepseek-flash", Generation{Thinking: Thinking{Mode: ThinkOn}}, "null", "low", "null"},
+		{"OpenAI, Voxt's default", "openai", "gpt-5", Generation{}, "null", "low", "null"},
+		{"OpenAI, effort none", "openai", "gpt-5.1", Generation{Thinking: Thinking{Mode: ThinkEffort, Effort: "none"}}, "null", "none", "null"},
+		{"OpenAI, effort minimal", "openai", "gpt-5", Generation{Thinking: Thinking{Mode: ThinkEffort, Effort: "minimal"}}, "null", "minimal", "null"},
+		{"OpenAI, effort high", "openai", "gpt-5", Generation{Thinking: Thinking{Mode: ThinkEffort, Effort: "high"}}, "null", "low", "null"},
+		{"Gemini, Voxt's default", "gemini", "gemini-2.5-flash", Generation{}, "null", "none", "null"},
+		{"DashScope, Voxt's default", "dashscope", "qwen-plus", Generation{}, "null", "", "false"},
+	} {
+		b := bodyFor(t, c.preset, c.model, c.g, Request{Messages: msgs("hi"), Thinking: low})
+		effort, _ := b["reasoning_effort"].(string)
+		if js(b["thinking"]) != c.thinking || effort != c.effort || js(b["enable_thinking"]) != c.think {
+			t.Errorf("%s: %s", c.name, js(b))
+		}
+	}
+}
+
+// TestThinkOffUnder (#3951): with ThinkOffUnder set, a short input goes
+// out with Voxt's default thinking (off), a long one at the service's
+// level, and the one-input override wins over both.
+func TestThinkOffUnder(t *testing.T) {
+	g := Generation{Thinking: Thinking{Mode: ThinkOn}, ThinkOffUnder: 200}
+	on := &Thinking{Mode: ThinkOn}
+	for _, c := range []struct {
+		name string
+		req  Request
+		want string
+	}{
+		{"short", Request{InputChars: 20}, `{"type":"disabled"}`},
+		{"long", Request{InputChars: 500}, `{"type":"enabled"}`},
+		{"at the limit", Request{InputChars: 200}, `{"type":"enabled"}`},
+		{"unknown length", Request{}, `{"type":"enabled"}`},
+		{"short, a level chosen for it", Request{InputChars: 20, Thinking: on}, `{"type":"enabled"}`},
+	} {
+		c.req.Messages = msgs("hi")
+		if got := js(bodyFor(t, "zhipu", "glm-4.6", g, c.req)["thinking"]); got != c.want {
+			t.Errorf("%s: thinking = %s, want %s", c.name, got, c.want)
+		}
+	}
+	if got := js(bodyFor(t, "zhipu", "glm-4.6", Generation{Thinking: Thinking{Mode: ThinkOn}}, Request{Messages: msgs("hi"), InputChars: 20})["thinking"]); got != `{"type":"enabled"}` {
+		t.Errorf("option off, short input: thinking = %s", got)
 	}
 }

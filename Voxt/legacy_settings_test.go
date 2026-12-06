@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"encoding/xml"
 	"os"
@@ -120,8 +121,8 @@ func TestParseLegacySettings(t *testing.T) {
 			t.Errorf("%s at %q, want the preset's address", id, by[id].Endpoint)
 		}
 	}
-	if g := by["gemini"].Endpoint; g != "https://example.com/v1beta/openai" || strings.Join(l.checkLLM, ",") != "ollama,gemini" {
-		t.Errorf("a custom Gemini address %q, to check %v (the Ollama on another Mac is plain http)", g, l.checkLLM)
+	if g := by["gemini"].Endpoint; g != "https://example.com/v1beta/openai" || strings.Join(l.checkLLM, ",") != "gemini" {
+		t.Errorf("a custom Gemini address %q, to check %v", g, l.checkLLM)
 	}
 	if u := by["omlx"].Generation.IncludeUsage; u == nil || *u {
 		t.Errorf("oMLX usage %v, want off as the previous Voxt had it", u)
@@ -321,9 +322,8 @@ func TestImportLegacySettings(t *testing.T) {
 			t.Errorf("imported %q lacks %q", r.imported, want)
 		}
 	}
-	// The services' keys stay behind: those that need one are to
-	// complete (not oMLX or the Whisper server on this Mac); so are the
-	// setups to check (the Ollama on another Mac's address never connects).
+	// Keys that need to be pasted again and changed API formats are to
+	// check; a LAN HTTP address no longer needs a separate to-do.
 	var todo []string
 	for _, d := range r.todo {
 		todo = append(todo, string(d.kind)+"/"+d.id)
@@ -333,7 +333,7 @@ func TestImportLegacySettings(t *testing.T) {
 			t.Errorf("to do %v lacks %s", todo, want)
 		}
 	}
-	if !slices.Contains(todo, "llm/ollama") || slices.Contains(todo, "llm/omlx") || !strings.Contains(r.text(), "Check ") || !strings.Contains(r.text(), "Change the address of Ollama") {
+	if slices.Contains(todo, "llm/ollama") || slices.Contains(todo, "llm/omlx") || !strings.Contains(r.text(), "Check ") || strings.Contains(r.text(), "Change the address of Ollama") {
 		t.Errorf("to do %v (%q)", todo, r.text())
 	}
 }
@@ -362,5 +362,64 @@ func TestLegacyAPIFormat(t *testing.T) {
 		if p, _, ok := s.provider(); !ok || p.APIFormat != c.want {
 			t.Errorf("%+v: %q (ok %v)", c, p.APIFormat, ok)
 		}
+	}
+}
+
+// Who imported before 2.0.2 with Show in Dock off in Voxt 1.x gets it at
+// the next start, once: turned back on, the Dock stays (#3788). Who
+// imported since read it then, and may have changed the switch since.
+func TestLegacyDockAtStart(t *testing.T) {
+	fakeLegacyPlutil(t, map[string]string{"showInDock": "false"}) // runs where there is no plutil
+	home := t.TempDir()
+	lib := filepath.Join(home, "Library", "Containers", legacyBundleID, "Data", "Library")
+	voxtDir := filepath.Join(lib, "Application Support", "Voxt")
+	prefs := filepath.Join(lib, "Preferences", legacyBundleID+".plist")
+	for _, d := range []string{voxtDir, filepath.Dir(prefs)} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(voxtDir, "voxt.sqlite"), []byte("SQLite format 3\x00"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(prefs, []byte(`<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict><key>showInDock</key><false/></dict></plist>`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("VOXTNEW_LEGACY_HOME", home)
+	ctx := context.Background()
+	start := func(dir string, done bool) *app {
+		a, _, tt := newTestAppIn(t, dir)
+		a.prefs.Setup.Done = done
+		a.prefs.General.MenuBar = false
+		a.legacyDockAtStart()
+		frames(tt)
+		return a
+	}
+
+	dir := testDir(t)
+	if a := start(dir, false); a.prefs.General.HideDock { // the setup guide's import reads it
+		t.Fatal("out of the Dock before the setup guide is done")
+	} else {
+		a.quit()
+	}
+	a := start(dir, true)
+	if g := a.prefs.General; !g.HideDock || !g.MenuBar {
+		t.Fatalf("set up before 2.0.2: %+v", g)
+	}
+	a.updateSettings(func(s *settings.Settings) { s.General.HideDock = false })
+	a.quit()
+	if b := start(dir, true); b.prefs.General.HideDock {
+		t.Error("the Dock switch turned back on did not stay")
+	}
+
+	dir = testDir(t)
+	c, _, _ := newTestAppIn(t, dir)
+	if err := c.lib.store.Documents().Put(ctx, legacyEnhanceSettled, []byte("true")); err != nil {
+		t.Fatal(err)
+	}
+	c.quit()
+	if d := start(dir, true); d.prefs.General.HideDock {
+		t.Error("imported since 2.0.2: the switch changed again")
 	}
 }

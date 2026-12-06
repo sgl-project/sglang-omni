@@ -96,7 +96,14 @@ Supporting events used for finer-grained breakdown:
 | Code2Wav | `code2wav_decode_launched` | Pipelined window whose vocoder work and asynchronous D2H copy have been enqueued; includes execution mode, window/new-frame counts and `rows` |
 | Code2Wav | `code2wav_decode_end` | Repeats start metadata and adds the current decode's `audio_samples` plus execution metadata; output-overlap runs also include `pipelined` and the previous window's post-EOS-scan `d2h_wait_ns` |
 | Drama 3 vocoder | `drama3_vocoder_window_decode_started` | Each streaming window's decode start, and the tail flush's when frames remain after the last window: `window_index`, `chunk_id` (the stream chunk that completed the window, -1 for frames only the final result holds and for the tail), `is_final`, `emitted_frames`, `decoded_frames` (with the overlap context) and `emitted_audio_s` (audio the earlier windows produced) |
-| Drama 3 vocoder | `drama3_vocoder_window_decode_finished` | Repeats the start metadata once the window's audio chunk is built. The span from the start event is the scheduler thread's wall time for the window, not GPU decode time alone: it includes copying the audio to the host and serializing it, and for the tail flush, building the request's final result |
+| Drama 3 vocoder | `drama3_vocoder_window_decode_finished` | Repeats the start metadata once the window's audio chunk is built. The span from the start event is the scheduler thread's wall time for the window, not GPU decode time alone: it includes copying the audio to the host and serializing it, and for the tail flush, building the request's final result. Same-length windows of several requests that decode in one batch all start before that decode, so their spans overlap |
+
+With the incremental vocoder, windows of several streams are decoded in one
+CUDA graph replay. Every window in that group carries the whole batch decode in
+its started-to-finished span, plus its own audio-chunk serialization, not just
+one window's GPU time. The incremental path has no overlap context, so
+`decoded_frames` equals `emitted_frames`; its last window is decoded in a group
+too and is marked `is_final=1` with `chunk_id=-1`.
 
 Read `d2h_wait_ns` narrowly. With output overlap on, the lazy codec-EOS scan
 calls `.tolist()` on the staged frame heads, which is itself a host
@@ -331,6 +338,33 @@ trace stays small enough to load in `chrome://tracing` or
 With all four off (the default), a typical 10-sample MMMU run produces a
 trace in the tens of MB. With all four on, the same workload can produce a
 multi-GB trace — only opt in when you need that specific information.
+
+### Capturing CPU operators from the scheduler thread
+
+By default the profiler records CPU operators from every thread. Memory profiling (`SGLANG_TORCH_PROFILER_PROFILE_MEMORY=1`) turns that off and records only the thread that starts the profiler, which is the stage control thread, while AR model execution runs on a separate scheduler thread. A memory-profiling trace then has CUDA activity but no CPU operators from model execution.
+
+| Env var | Effect |
+|---|---|
+| `SGLANG_TORCH_PROFILER_SCHEDULER_THREAD=1` | Start and stop the profiler on the scheduler thread, so a single-thread capture records CPU operators and memory events from model execution |
+
+This flag needs a stage to own the process-wide profiler singleton, declared in pipeline config:
+
+```yaml
+stages:
+  tts_engine:
+    torch_profiler_owner: true
+```
+
+Ownership is per OS process, because one process can host several stages on a single event loop:
+
+| Process | Behavior |
+|---|---|
+| has an owner | the owner drives the profiler from its scheduler thread; colocated stages leave the singleton alone |
+| has no owner | every stage keeps the default direct start and stop, so it still exports a trace |
+
+Startup fails if one process declares more than one owner, or if the flag is set with no owner declared anywhere (it would silently do nothing). The flag is read from both the launcher environment and pipeline or stage `env` config.
+
+A failed start or stop is reported in the owning stage's logs rather than in the HTTP response, because the profiler control plane broadcasts without a reply channel.
 
 ## HTTP surface
 
