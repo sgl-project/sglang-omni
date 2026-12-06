@@ -385,28 +385,28 @@ class MotionHooks(SessionHooks):
                 rows = self.generate(
                     work.session, work.target_audio, work.partner_audio
                 )
+                with self.lock:
+                    if self.sessions.get(work.session_identity) is work.session:
+                        assert work.session.emit is not None
+                        work.session.emit(
+                            TimedChunk(
+                                MOTION,
+                                work.start * 1000 / SESSION_INPUT_SAMPLE_RATE_HZ,
+                                BLOCK_MS,
+                                0,
+                                rows.tobytes(),
+                                format=SMPLH_FLAME_MOTION,
+                                turn=work.turn,
+                            )
+                        )
+                    else:
+                        pass
+            # note (ratish): One thread serves every Session, so an error in a block or in its emit fails that Session and the thread serves the others.
             except Exception as error:
                 with self.lock:
                     work.session.error = error
                 assert work.session.fail is not None
                 work.session.fail(error)
-                continue
-            with self.lock:
-                if self.sessions.get(work.session_identity) is work.session:
-                    assert work.session.emit is not None
-                    work.session.emit(
-                        TimedChunk(
-                            MOTION,
-                            work.start * 1000 / SESSION_INPUT_SAMPLE_RATE_HZ,
-                            BLOCK_MS,
-                            0,
-                            rows.tobytes(),
-                            format=SMPLH_FLAME_MOTION,
-                            turn=work.turn,
-                        )
-                    )
-                else:
-                    pass
 
 
 def create_scheduler(

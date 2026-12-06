@@ -241,6 +241,42 @@ def test_a_failed_warm_up_is_raised_where_the_stage_waits_for_it():
     assert [str(error) for error in raised] == ["out of memory"]
 
 
+def test_an_emit_that_raises_fails_its_session_and_the_next_session_is_served():
+    """An error in a block's emit ends the worker, and every Session's motion with it."""
+    session = Session()
+    unread = SessionIdentity("unread")
+    errors: queue.Queue[BaseException] = queue.Queue()
+
+    def refuse(chunk: TimedChunk) -> None:
+        raise RuntimeError("session has no output reader")
+
+    session.hooks.open(unread, OmniRequest(None))
+    session.hooks.attach_output_stream(unread, refuse)
+    session.hooks.attach_output_error_handler(unread, errors.put)
+    session.hooks.append(
+        TimedChunk(
+            AUDIO,
+            0.0,
+            800.0,
+            0,
+            np.zeros(BLOCK_SAMPLES, dtype="<i2").tobytes(),
+            format=PCM16,
+        ),
+        StagePayload("x", OmniRequest(None), None),
+        SessionContext(
+            session_identity=unread, cancelled=threading.Event(), emit=refuse
+        ),
+    )
+    error = errors.get(timeout=WAIT_S)
+    session.user(800)
+
+    chunks = session.motion(1)
+    session.close()
+
+    assert str(error) == "session has no output reader"
+    assert [chunk.turn for chunk in chunks] == [None]
+
+
 def test_the_warm_up_runs_every_history_length_on_the_worker_before_returning():
     models = Models()
     hooks = MotionHooks(models, SPEECH_RATE_HZ)
