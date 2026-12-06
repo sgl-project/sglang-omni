@@ -32,6 +32,8 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 ### Fixed
 - **Local Qwen3-ASR recognises a dictation that changes language** (Wall 179): with no language set, the language detected in the first stretch was sent as the hint for the later ones, so speech in another language came out translated into the first. Each stretch now detects its own language; Whisper keeps the first one as before.
 - **The live preview stays on its side of a card as it grows** (Wall 180): next to a card high on the screen, a growing preview jumped to the card's other side, because macOS held it under the menu bar and Voxt took that for a drag.
+- **The answer card no longer cuts off its last line** (Wall 176): a translation in plain text with emoji came out a few points taller than Voxt measured, and the card, sized to the measure, cut its last line in half with no scroll bar. The card now grows to its text as drawn, and a finished answer that does not fit scrolls.
+- **c and r work on a card that opens under the pointer**: with the pointer still on a card that had just opened or grown under it, c and r did nothing until the pointer moved. They now work at once, and stop when the pointer leaves the card.
 - **The Rewrite card and the answer card's formatted page show their scroll thumb** (Wall 176): a long translation in the Rewrite card, or a long answer on the card's Format page, now shows the thumb while its text is longer than the card, as the answer card's text does since #4930.
 - **The Rewrite card and the meeting cards stay under the pointer while dragged**: dragged over the screen's edge, they fell behind the pointer; they now follow it as the answer card does.
 - **A long answer on the card shows its scroll bar** (#4930): a long translation scrolled inside the card, but its scroll bar showed only while you scrolled, so the text looked cut off. The card now shows a scroll thumb while its text is longer than the card.
@@ -84,6 +86,8 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 #### 修复
 - **本机 Qwen3-ASR 能识别中途换语言的口述**（许愿墙 179）：没设语言时，第一段检测到的语言会作为后面各段的提示，说另一种语言的部分会被译成第一段的语言。现在每段各自检测语言；Whisper 仍沿用第一段的语言。
 - **实时预览变长时留在卡片原来那一侧**（许愿墙 180）：卡片在屏幕上方时，预览一变长就跳到卡片另一侧，因为 macOS 把它挪到菜单栏下面，Voxt 当成了拖动。
+- **答案卡片不再切掉最后一行**（许愿墙 176）：带 emoji 的纯文本翻译，实际画出来比 Voxt 量的高几个点，卡片按量的高度显示，最后一行被切掉一半，也没有滚动条。现在卡片按文字实际画出来的高度长，写完的答案放不下时在卡片里滚动。
+- **卡片在鼠标下面弹出时 c 和 r 也能用**：卡片刚弹出或长大时正好在鼠标下面，鼠标不动的话，按 c、r 没反应，要动一下鼠标才行。现在马上就能用，鼠标离开卡片后不再起作用。
 - **改写卡片和答案卡片的格式页显示滚动条**（许愿墙 176）：改写卡片里的长翻译、答案卡片“格式”页上的长回答，文字比卡片长时现在会显示滚动条，和 #4930 之后答案卡片的文字一样。
 - **拖改写卡片和会议卡片时跟着指针走**：以前拖过屏幕边缘时会落在指针后面；现在和答案卡片一样跟手。
 - **卡片上的长回答显示滚动条**（#4930）：很长的翻译在卡片里可以滚动，但滚动条只在滚动时出现，看起来像文字被截断。现在文字比卡片长时，卡片一直显示滚动条。

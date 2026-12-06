@@ -6,6 +6,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/transfer"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
 )
 
 func (a *app) copyOverlayText(text string) {
@@ -51,11 +52,46 @@ const bubbleMark = 1200 * time.Millisecond
 // card and unbinds them when it leaves (wall 146: bound whenever the card
 // showed, c and r could not be typed in other apps).
 func (a *app) cardHovered(on bool) {
+	// A card that shows or grows under a pointer that stays still gets no
+	// pointer event, and c did nothing until the pointer moved: ask where
+	// the pointer is. Nor does the pointer leaving it then, so look again
+	// until the pointer is off the card.
+	if !on && a.pointerOnCard() {
+		on = true
+		a.watchCardPointer()
+	}
 	if on == a.ov.cardHover {
 		return
 	}
 	a.ov.cardHover = on
 	a.post(a.syncHotkeys)
+}
+
+// cardPointerPoll is how often a card bound under a still pointer looks
+// where the pointer is.
+const cardPointerPoll = 250 * time.Millisecond
+
+func (a *app) watchCardPointer() {
+	if a.ov.pointerWatch {
+		return
+	}
+	a.ov.pointerWatch = true
+	a.later(cardPointerPoll, func() {
+		a.ov.pointerWatch = false
+		if a.ov.cardHover {
+			a.cardHovered(false)
+		}
+	})
+}
+
+// pointerOnCard says the pointer is on the shown card's face: the window
+// less its margin.
+func (a *app) pointerOnCard() bool {
+	if !a.overlayNative() || !a.ov.shown || a.ov.mode != ovAnswer {
+		return false
+	}
+	p, f := overlayCursor(), a.ov.frame
+	return p.X >= f.X+layout.Pad && p.X < f.X+f.Width-layout.Pad && p.Y >= f.Y+layout.Pad && p.Y < f.Y+f.Height-layout.Pad
 }
 
 // copyBubble copies the displayed block bytes, including their trimming and

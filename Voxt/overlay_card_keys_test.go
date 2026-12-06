@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/egoist/mygo"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/deliver"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
@@ -335,5 +336,40 @@ func TestClosedCardForgetsTheHover(t *testing.T) {
 	openAnswerKeyCard(a, "second", "Answer two")
 	if copyID, insertID := configuredCardKeys(fs); copyID != "" || insertID != "" {
 		t.Errorf("the next card bound keys with no pointer on it: copy %q, insert %q", copyID, insertID)
+	}
+}
+
+// A card that opens under a pointer that stays still binds c and r: no
+// pointer event says the pointer is on it, so the card asks where the
+// pointer is. Without that, c did nothing until the pointer moved. Nor
+// does an event say the pointer left: the card looks again, and unbinds
+// the keys once it is off.
+func TestCardUnderAStillPointerBindsItsKeys(t *testing.T) {
+	a, fs, copied, _ := newAnswerKeyTest(t)
+	timers := (&fakeTimers{}).install(a)
+	a.ov.cardHover, a.ov.native = false, true
+	saved := overlayCursor
+	t.Cleanup(func() { overlayCursor = saved })
+	overlayCursor = func() mygo.Point { return mygo.Point{X: -10000, Y: -10000} }
+	openAnswerKeyCard(a, "still", "Answer still")
+	if copyID, _ := configuredCardKeys(fs); copyID != "" {
+		t.Fatalf("bound with the pointer elsewhere: copy %q", copyID)
+	}
+	f := a.ov.frame
+	overlayCursor = func() mygo.Point { return mygo.Point{X: f.X + f.Width/2, Y: f.Y + f.Height/2} }
+	a.cardHovered(false) // a build of the view: MyGo saw no pointer on the face
+	copyID, _ := configuredCardKeys(fs)
+	fireAnswerKey(a, copyID)
+	if copyID == "" || len(*copied) != 1 {
+		t.Fatalf("a still pointer on the card: copy %q, copied %v", copyID, *copied)
+	}
+	timers.advance(cardPointerPoll)
+	if copyID, _ := configuredCardKeys(fs); copyID == "" {
+		t.Fatal("unbound with the pointer still on the card")
+	}
+	overlayCursor = func() mygo.Point { return mygo.Point{X: f.X - 50, Y: f.Y} }
+	timers.advance(cardPointerPoll)
+	if copyID, insertID := configuredCardKeys(fs); copyID != "" || insertID != "" {
+		t.Errorf("bound after the pointer left without an event: copy %q, insert %q", copyID, insertID)
 	}
 }
