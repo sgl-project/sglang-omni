@@ -176,8 +176,8 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 			}
 			return
 		}
-		if phase == hotkey.Composing && d.Feature != hotkey.Transcribe {
-			return // only Transcribe starts beside a streaming answer (wall 116)
+		if phase == hotkey.Composing && d.Feature != hotkey.Transcribe && (d.Feature != hotkey.Translate || !a.leavesCard(store.KindTranslate, false)) {
+			return // only a run without a card starts beside a streaming answer (wall 116, wall 177)
 		}
 		hold := ""
 		if d.Hold {
