@@ -26,6 +26,9 @@ Tuning the speech pieces, the clean-up and the meeting correction	L	TestLiveOnLo
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestCarrySentenceOff	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestCorrectionUntuned	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestSummarySmallWindowEnds	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestTogether	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestCorrectionBatchesTogether	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestSummaryWindowsTogether	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestTuningTextInTips	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestCleanWhenShortNames	none
 Language model output limit and warm-up	L	TestOutputPerInput	none

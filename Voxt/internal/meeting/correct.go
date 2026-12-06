@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/compose"
@@ -92,27 +93,38 @@ func (m *Manager) CorrectTranscript(ctx context.Context, id string) error {
 	}
 	fixed := map[int]string{}
 	var firstErr error
-	c := &corrector{chat: chat, tc: tc, style: currentSettings.CorrectionStyle, tuning: m.cfg.tuning(), log: m.cfg.Log, now: m.cfg.clock()}
+	c := &corrector{chat: chat, tc: tc, style: currentSettings.CorrectionStyle, tuning: m.cfg.tuning(), together: m.cfg.together(), log: m.cfg.Log, now: m.cfg.clock()}
+	var ask [][]store.MeetingSegment
 	for _, batch := range c.batches(segs) {
-		if speculativelyCorrected(batch, speculative) {
-			for _, s := range batch {
-				if t := speculative[s.Text]; t != s.Text {
-					fixed[s.Idx] = t
-				}
-			}
+		if !speculativelyCorrected(batch, speculative) {
+			ask = append(ask, batch)
 			continue
 		}
-		got, err := overlap.correctBatch(ctx, c, batch)
-		if err != nil {
-			if firstErr == nil {
-				firstErr = err
-			}
-			continue // this batch's lines stay as recognised; the rest land
-		}
 		for _, s := range batch {
+			if t := speculative[s.Text]; t != s.Text {
+				fixed[s.Idx] = t
+			}
+		}
+	}
+	errs := make([]error, len(ask))
+	var mu sync.Mutex
+	llm.Together(len(ask), c.at(), func(i int) {
+		got, err := overlap.correctBatch(ctx, c, ask[i])
+		mu.Lock()
+		defer mu.Unlock()
+		if errs[i] = err; err != nil {
+			return // this batch's lines stay as recognised; the rest land
+		}
+		for _, s := range ask[i] {
 			if t, ok := got[s.Idx]; ok && t != s.Text {
 				fixed[s.Idx] = t
 			}
+		}
+	})
+	for _, err := range errs {
+		if err != nil {
+			firstErr = err
+			break
 		}
 	}
 	// A failed save still lands nothing: no half-written transcript.
@@ -172,15 +184,25 @@ type correctLine struct {
 
 // corrector asks one pass's batches (settings.MeetingTuning): with
 // CorrectTurns, each batch after the ones before it, as earlier turns of
-// one conversation; else each on its own.
+// one conversation; else each on its own, together at a time.
 type corrector struct {
-	chat   SummaryChat
-	tc     TranscriptContext
-	style  string
-	tuning settings.MeetingTuning
-	turns  []llm.Message // the batches asked so far and their answers
-	log    func(msg string)
-	now    func() time.Time // the meeting's clock, for the log's timing
+	chat     SummaryChat
+	tc       TranscriptContext
+	style    string
+	tuning   settings.MeetingTuning
+	together int
+	turns    []llm.Message // the batches asked so far and their answers
+	log      func(msg string)
+	now      func() time.Time // the meeting's clock, for the log's timing
+}
+
+// at is how many batches are asked at once: one with CorrectTurns, whose
+// batches each carry the answers before it.
+func (c *corrector) at() int {
+	if c.tuning.CorrectTurns {
+		return 1
+	}
+	return max(c.together, 1)
 }
 
 // batches splits segs as the tuning says.

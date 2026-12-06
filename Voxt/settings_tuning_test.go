@@ -105,7 +105,7 @@ var tuningEffectTests = map[string][]string{
 	"asr.earlyMin":     {"TestEarlyPieceTuningTakesEffect"},
 	"asr.earlyMax":     {"TestEarlyPieceTuningTakesEffect"},
 	"clean.partWords":  {"TestPartWordsTuned"},
-	"clean.together":   {"TestPartsTogetherTuned", "TestLongDictationTogetherLimit"},
+	"clean.together":   {"TestPartsTogetherTuned", "TestLongDictationTogetherLimit", "TestCorrectionBatchesTogether", "TestSummaryWindowsTogether"},
 	"clean.earlyAfter": {"TestEarlyCleanAfterTuned", "TestEarlyCleanCatchesUpAt45Seconds"},
 	"clean.separate":   {"TestSeparateParts", "TestEarlyCleanCatchesUpAt45Seconds"},
 	"clean.carry":      {"TestCarrySentence", "TestCarrySentenceOff"},

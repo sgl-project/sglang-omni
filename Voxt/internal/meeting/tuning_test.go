@@ -190,7 +190,7 @@ func (w *wordyChat) Chat(context.Context, llm.Request) (llm.Response, error) {
 func TestSummarySmallWindowEnds(t *testing.T) {
 	transcript := strings.TrimSpace(strings.Repeat("Box ships today and the team agrees on it.\n", 500)) // 21500 characters
 	chat := &wordyChat{}
-	if _, err := generateSummary(context.Background(), chat, "", "en", transcript, 2000); err != nil {
+	if _, err := generateSummary(context.Background(), chat, "", "en", transcript, 2000, 1); err != nil {
 		t.Fatalf("after %d requests: %v", chat.n, err)
 	}
 }

@@ -150,6 +150,10 @@ type Config struct {
 	// correction does not overlap the final pass: it would share the GPU
 	// and memory with recognition (as live polish avoids, 5.31b).
 	LLMIsLocal func(id string) bool
+	// Together is how many correction batches or summary windows a remote
+	// model is asked at once, as many as a dictation's parts
+	// (settings.CleanTuning.PartsTogether); nil asks one at a time.
+	Together func() int
 	// correctOverlap carries the first track's speculative correction
 	// from the final pass to CorrectTranscript; runFinalize arms it.
 	correctOverlap *correctionOverlap
@@ -200,6 +204,15 @@ func (cfg Config) clock() func() time.Time {
 		return time.Now
 	}
 	return cfg.Now
+}
+
+// together is Config.Together for a remote model, one for a model on this
+// Mac (as dictation asks it, behavior.md 5.31b) or without the setting.
+func (cfg Config) together() int {
+	if cfg.Together == nil || cfg.LLMIsLocal != nil && cfg.LLMIsLocal(cfg.Settings().LLM) {
+		return 1
+	}
+	return max(cfg.Together(), 1)
 }
 
 // tuning is cfg.Tuning's value, zero without it.

@@ -363,7 +363,7 @@
             {
               "key": "clean.together",
               "title": "Parts sent at once",
-              "help": "For a remote language model: how many parts go out together.",
+              "help": "For a remote language model: how many parts of a long text, or of a meeting's correction and summary, go out together.",
               "kind": "number",
               "value": 4,
               "lo": 1,
@@ -373,11 +373,11 @@
               "effects": [
                 {
                   "label": "Higher",
-                  "text": "A long text finishes sooner; a service with a rate limit refuses more requests."
+                  "text": "A long text and a meeting's summary finish sooner; a service with a rate limit refuses more requests."
                 },
                 {
                   "label": "Lower",
-                  "text": "Fewer refused requests; a long text takes longer."
+                  "text": "Fewer refused requests; a long text and a meeting's summary take longer."
                 }
               ],
               "stage": "Affects writing the answer (decode)"

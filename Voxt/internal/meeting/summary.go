@@ -428,12 +428,13 @@ type SummaryChat interface {
 
 // GenerateSummary runs a hierarchical summary over transcriptRecord (Voxt 1.x flow).
 func GenerateSummary(ctx context.Context, chat SummaryChat, template, mainLanguage, transcriptRecord string) (Summary, error) {
-	return generateSummary(ctx, chat, template, mainLanguage, transcriptRecord, summaryWindowMax)
+	return generateSummary(ctx, chat, template, mainLanguage, transcriptRecord, summaryWindowMax, 1)
 }
 
 // generateSummary is GenerateSummary with windows of at most window runes
-// (settings.MeetingTuning.SummaryWindowRunes).
-func generateSummary(ctx context.Context, chat SummaryChat, template, mainLanguage, transcriptRecord string, window int) (Summary, error) {
+// (settings.MeetingTuning.SummaryWindowRunes), together of a round's
+// requests at once (Config.together).
+func generateSummary(ctx context.Context, chat SummaryChat, template, mainLanguage, transcriptRecord string, window, together int) (Summary, error) {
 	if chat == nil {
 		return Summary{}, fmt.Errorf("meeting: no language model")
 	}
@@ -446,7 +447,7 @@ func generateSummary(ctx context.Context, chat SummaryChat, template, mainLangua
 		return Summary{}, fmt.Errorf("meeting: empty transcript")
 	}
 	for {
-		outputs, err := summarizeWindowGroup(ctx, chat, template, mainLanguage, units, window)
+		outputs, err := summarizeWindowGroup(ctx, chat, template, mainLanguage, units, window, together)
 		if err != nil {
 			return Summary{}, err
 		}
@@ -468,17 +469,19 @@ func generateSummary(ctx context.Context, chat SummaryChat, template, mainLangua
 	}
 }
 
-func summarizeWindowGroup(ctx context.Context, chat SummaryChat, template, mainLanguage string, units []string, window int) ([]string, error) {
+func summarizeWindowGroup(ctx context.Context, chat SummaryChat, template, mainLanguage string, units []string, window, together int) ([]string, error) {
 	groups := groupSummaryUnits(units, window)
-	out := make([]string, 0, len(groups))
-	for _, group := range groups {
-		chunk := strings.Join(group, "\n\n")
-		prompt := RenderSummaryPrompt(template, mainLanguage, chunk)
+	out := make([]string, len(groups))
+	errs := make([]error, len(groups))
+	llm.Together(len(groups), together, func(i int) {
+		prompt := RenderSummaryPrompt(template, mainLanguage, strings.Join(groups[i], "\n\n"))
 		resp, err := chat.Chat(ctx, llm.Request{Messages: []llm.Message{{Role: llm.User, Content: prompt}}})
+		out[i], errs[i] = strings.TrimSpace(resp.Text), err
+	})
+	for _, err := range errs {
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, strings.TrimSpace(resp.Text))
 	}
 	return out, nil
 }
