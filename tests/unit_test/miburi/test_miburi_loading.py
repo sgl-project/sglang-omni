@@ -8,6 +8,7 @@ from sglang_omni.models.miburi.components.gesture_model import GestureModel
 from sglang_omni.models.miburi.components.motion_codec import MotionCodec
 from sglang_omni.models.miburi.loading import (
     gesture_lm_state,
+    load_gesture_runtime,
     motion_codec_state,
     read_checkpoint,
 )
@@ -145,6 +146,25 @@ def test_a_tensor_the_loader_does_not_know_is_refused(tmp_path):
             gesture_lm_state(
                 read_checkpoint(save_release(tmp_path, checkpoint)), LM_SPEC
             )
+        )
+
+
+def test_an_experiment_at_another_frame_rate_than_the_ports_is_refused(tmp_path):
+    experiment_dir = tmp_path / "experiments" / "faster"
+    experiment_dir.mkdir(parents=True)
+    (experiment_dir / "config.yaml").write_text("motion_fps: 30\n")
+
+    with pytest.raises(ValueError, match="30 fps.*25 fps"):
+        load_gesture_runtime(
+            checkpoint=str(tmp_path),
+            experiment="faster",
+            speaker_id=0,
+            cfg_coef=1.0,
+            temporal_temperature=0.0,
+            temporal_top_p=1.0,
+            depth_temperature=0.0,
+            depth_top_p=1.0,
+            device=torch.device("cpu"),
         )
 
 

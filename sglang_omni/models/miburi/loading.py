@@ -15,6 +15,7 @@ from safetensors import safe_open
 from sglang_omni.models.miburi.architecture import GestureLMSpec, MotionCodecSpec
 from sglang_omni.models.miburi.components.gesture_model import GestureModel
 from sglang_omni.models.miburi.components.motion_codec import MotionCodec
+from sglang_omni.models.miburi.formats import MOTION_FPS
 from sglang_omni.models.miburi.motion import BodyPartMasks
 
 IDLE_DIR = "tokens_idle_slices"
@@ -188,6 +189,14 @@ def load_gesture_runtime(
     experiment_dir = f"experiments/{experiment}"
     root = fetch(checkpoint, [f"{experiment_dir}/*"])
     config = yaml.safe_load((root / experiment_dir / "config.yaml").read_text())
+    # note (ratish): The port and the page that draws it carry one frame rate, so an experiment trained at another would be stamped at its own and drawn at theirs.
+    motion_fps = float(config["motion_fps"])
+    if motion_fps != MOTION_FPS:
+        raise ValueError(
+            f"experiment {experiment} makes motion at {config['motion_fps']} fps, and the smplx_motion port carries {MOTION_FPS} fps"
+        )
+    else:
+        pass
     speakers = json.loads(
         (root / experiment_dir / "speaker_id_to_index.json").read_text()
     )
@@ -236,7 +245,7 @@ def load_gesture_runtime(
         idle_upper_codes=idle_codes("idle_upper_tokens_slices.npz"),
         idle_face_codes=idle_codes("idle_face_tokens_slices.npz"),
         masks=BodyPartMasks.smplx(),
-        motion_fps=float(config["motion_fps"]),
+        motion_fps=motion_fps,
         device=device,
     )
 
