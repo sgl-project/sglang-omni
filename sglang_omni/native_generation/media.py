@@ -17,7 +17,7 @@ import json
 import logging
 import os
 from collections.abc import AsyncIterator, Iterator
-from contextlib import asynccontextmanager, suppress
+from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from urllib.parse import unquote, urlparse
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
@@ -222,35 +222,33 @@ class NativeMediaApp:
             async_scheduler_client,
         )
 
-        async_scheduler_client.initialize(self.server_args)
-        watch = enhancer = None
-        # A failure before serving still releases what started.
-        try:
-            watch = asyncio.create_task(self.watch_scheduler())
+        async def stop_watch(watch: asyncio.Task[None]) -> None:
+            watch.cancel()
+            with suppress(asyncio.CancelledError):
+                await watch
+
+        # note (ratish): each release runs even when an earlier one raises, in the reverse of this order.
+        async with AsyncExitStack() as started:
+            async_scheduler_client.initialize(self.server_args)
+            started.callback(async_scheduler_client.close)
             if self.server_args.cancel_endpoint is not None:
                 video_cancel.start_cancel_publisher(
                     self.server_args.cancel_endpoint, self.server_args.dp_size
                 )
+                started.callback(video_cancel.stop_cancel_publisher)
             else:
                 pass
             config = self.server_args.prompt_enhancer_config
-            enhancer = None if config is None else PromptEnhancer.from_file(config)
-            app.state.prompt_enhancer = enhancer
+            if config is not None:
+                enhancer = PromptEnhancer.from_file(config)
+                started.push_async_callback(enhancer.close)
+                app.state.prompt_enhancer = enhancer
+            else:
+                pass
+            started.push_async_callback(shutdown_video_jobs)
+            watch = asyncio.create_task(self.watch_scheduler())
+            started.push_async_callback(stop_watch, watch)
             yield
-        finally:
-            if watch is not None:
-                watch.cancel()
-                with suppress(asyncio.CancelledError):
-                    await watch
-            else:
-                pass
-            await shutdown_video_jobs()
-            if enhancer is not None:
-                await enhancer.close()
-            else:
-                pass
-            video_cancel.stop_cancel_publisher()
-            async_scheduler_client.close()
 
     async def police_request(self, request: Request) -> None:
         """Apply the server media policy before a native route reads a request.

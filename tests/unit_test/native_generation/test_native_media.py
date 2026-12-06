@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
+import zmq
 from sglang.multimodal_gen.runtime.entrypoints.openai import video_cancel
 
 from sglang_omni.native_generation import ROUTE_PREFIXES, media
@@ -149,6 +150,25 @@ def test_video_cancels_reach_the_cancel_channel_while_the_routes_serve(native):
         serve(native.build(), check)
         video_cancel.publish_cancel("video-1")
         assert not os.path.exists(socket_path)
+
+
+def test_a_failed_scheduler_watch_still_releases_the_cancel_channel_and_the_client(
+    native,
+):
+    """A scheduler watch that failed leaves the cancel socket bound and the scheduler client open after the routes stop."""
+    with tempfile.TemporaryDirectory() as socket_dir:
+        socket_path = os.path.join(socket_dir, "cancel")
+        native.args.cancel_endpoint = f"ipc://{socket_path}"
+        native.args.scheduler_endpoints = ["unknown://scheduler"]
+
+        async def check(client, app):
+            await asyncio.sleep(0)
+            assert os.path.exists(socket_path)
+
+        with pytest.raises(zmq.ZMQError):
+            serve(native.build(), check)
+        assert not os.path.exists(socket_path)
+    assert native.events == ["build", "initialize", "close"]
 
 
 def test_in_flight_native_request_fails_when_the_scheduler_is_lost(native):
