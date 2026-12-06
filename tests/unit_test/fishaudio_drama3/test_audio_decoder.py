@@ -17,9 +17,10 @@ import pytest
 import torch
 from sglang.kernels.fused_op import get_fused_op_backend, set_fused_op_backend
 from sglang.kernels.spec import KernelBackend
+from sglang.srt.layers.layernorm import GemmaRMSNorm
 from sglang.srt.model_loader.utils import set_default_torch_dtype
 
-from sglang_omni.models.fishaudio_drama3 import decoder_layers
+from sglang_omni.models.fishaudio_drama3 import decoder_layers, weights
 from sglang_omni.models.fishaudio_drama3.audio_decoder import (
     CODEBOOK_TOP_K,
     AudioDecoder,
@@ -893,6 +894,21 @@ def test_loading_rejects_incomplete_or_foreign_weights(
 
     with pytest.raises(ValueError, match=error):
         load_audio_decoder_weights(decoder, broken_checkpoint(problem))
+
+
+def test_loading_refreshes_the_gemma_norm_buffer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The NPU residual path reads gemma_weight, which must stay at weight + 1."""
+    monkeypatch.setattr(weights.current_platform, "is_npu", lambda: True)
+    decoder = AudioDecoder(small_config())
+    load_audio_decoder_weights(decoder, random_checkpoint(seed=0).items())
+    layer_norms = [
+        module for module in decoder.modules() if isinstance(module, GemmaRMSNorm)
+    ]
+    assert len(layer_norms) == 7 * (SHARED_LAYER_COUNT + RESIDUAL_LAYER_COUNT)
+    for layer_norm in layer_norms:
+        assert torch.equal(layer_norm.gemma_weight, layer_norm.weight + 1.0)
 
 
 def test_checkpoint_keys_route_by_namespace() -> None:

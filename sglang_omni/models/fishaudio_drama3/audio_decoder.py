@@ -35,6 +35,7 @@ from sglang_omni.models.fishaudio_drama3.head_sampling import (
 )
 from sglang_omni.models.fishaudio_drama3.hf_config import FishOmniConfig
 from sglang_omni.models.fishaudio_drama3.reference_sampling import (
+    RESIDUAL_CODEBOOK_SIZE,
     sample_main_tokens,
     sample_residual_codes,
 )
@@ -510,16 +511,23 @@ class AudioDecoder(nn.Module):
                 attention,
                 True,
             )
+            residual_logits = head(hidden_states)
             if reference_sampling_fallback is not None:
                 codes.append(
                     sample_residual_codes(
-                        head(hidden_states), temperature, codebook_top_k, top_p
+                        residual_logits, temperature, codebook_top_k, top_p
                     )
                 )
             else:
+                if sampler is None:
+                    # The codec holds 1024 residual codes; the PyTorch sampler
+                    # would otherwise sample the full head width.
+                    residual_logits[..., RESIDUAL_CODEBOOK_SIZE:] = float("-inf")
+                else:
+                    pass
                 codes.append(
                     sample_top_k_top_p(
-                        head(hidden_states),
+                        residual_logits,
                         temperature,
                         codebook_top_k,
                         top_p,
