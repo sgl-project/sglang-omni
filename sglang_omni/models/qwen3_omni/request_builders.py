@@ -848,6 +848,7 @@ def build_sglang_thinker_request(
         top_k=top_k,
         min_p=min_p,
         repetition_penalty=repetition_penalty,
+        presence_penalty=params.get("presence_penalty", 0.0),
         stop=stop,
         stop_token_ids=stop_token_ids,
         sampling_seed=seed,

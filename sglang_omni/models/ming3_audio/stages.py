@@ -326,6 +326,7 @@ def create_thinker_executor(
             top_p=parameters.get("top_p", 1.0),
             top_k=parameters.get("top_k", -1),
             repetition_penalty=parameters.get("repetition_penalty", 1.0),
+            presence_penalty=parameters.get("presence_penalty", 0.0),
             sampling_seed=parameters.get("seed"),
         )
         sampling.normalize(tokenizer)

@@ -164,13 +164,13 @@ class VerifyRunner:
     ) -> None:
         self.applied_hooks.append(f"logits hooks, {rows_per_request} rows per request")
 
-    def apply_speculative_repetition_penalty(
+    def apply_speculative_output_penalties(
         self,
         verify_logits: torch.Tensor,
         verify_batch: SimpleNamespace,
         requests: list[SimpleNamespace],
     ) -> None:
-        self.applied_hooks.append(f"repetition penalty on {tuple(verify_logits.shape)}")
+        self.applied_hooks.append(f"output penalties on {tuple(verify_logits.shape)}")
 
     def apply_speculative_min_p(
         self, verify_logits: torch.Tensor, requests: list[SimpleNamespace]
@@ -197,7 +197,7 @@ class VerifyRunner:
     ),
     [
         (True, None, 6, None, ["logits hooks, 3 rows per request"]),
-        (False, "verify_logits", 6, None, ["repetition penalty on (2, 3, 5)"]),
+        (False, "verify_logits", 6, None, ["output penalties on (2, 3, 5)"]),
         (False, "draft_worker", 6, None, []),
         # A compact verify packs 2 and 3 rows and pads them to a 7-row graph tier.
         (True, "verify_logits", 7, SimpleNamespace(), []),
@@ -278,7 +278,7 @@ def test_an_eagle_verify_leaves_repetition_penalty_to_the_exact_one(
 
     target_worker.forward_batch_generation(None, verify_batch, is_verify=True)
 
-    assert runner.applied_hooks == ["repetition penalty on (2, 3, 5)"]
+    assert runner.applied_hooks == ["output penalties on (2, 3, 5)"]
     if keeps_relaxed_penalty:
         assert verify_batch.sampling_info.acc_scaling_penalties is relaxed_penalty
     else:
@@ -315,6 +315,6 @@ def test_a_verify_masks_min_p_after_the_penalty_it_scales_by() -> None:
 
     assert runner.applied_hooks == [
         "logits hooks, 3 rows per request",
-        "repetition penalty on (2, 3, 5)",
+        "output penalties on (2, 3, 5)",
         "min_p mask on (2, 3, 5)",
     ]

@@ -1403,6 +1403,7 @@ def build_chat_generate_request(req: ChatCompletionRequest) -> GenerateRequest:
         top_k=req.top_k,
         min_p=req.min_p,
         repetition_penalty=req.repetition_penalty,
+        presence_penalty=req.presence_penalty,
         stop=stop,
         seed=req.seed,
         max_new_tokens=req.effective_max_tokens,
