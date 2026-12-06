@@ -41,16 +41,18 @@ class SpeechDetector(Protocol):
     last_speech_offset: int
     samples_consumed: int
 
-    def boundaries(self, pcm: bytes) -> list[tuple[bool, int]]: ...
+    def boundaries(
+        self, pcm: bytes, *, is_turn_open: bool
+    ) -> list[tuple[bool, int]]: ...
 
     def reset(self) -> None: ...
 
 
 class SileroSpeechDetector(StreamingVAD):
-    def boundaries(self, pcm: bytes) -> list[tuple[bool, int]]:
+    def boundaries(self, pcm: bytes, *, is_turn_open: bool) -> list[tuple[bool, int]]:
         return [
             (emit.event_type == VADEvent.SPEECH_STARTED, emit.sample_offset)
-            for emit in self.process(pcm)
+            for emit in self.process(pcm, is_turn_open=is_turn_open)
         ]
 
 
@@ -125,7 +127,7 @@ class DetectorSession:
             return []
         else:
             assert isinstance(chunk.payload, bytes)
-            return self.process_pcm(chunk.payload)
+            return self.process_pcm(chunk.payload, is_turn_open=False)
 
     def validate_audio_chunk(
         self,
@@ -179,13 +181,17 @@ class DetectorSession:
             pass
         return sample_count
 
-    def process_pcm(self, pcm: bytes) -> list[tuple[bool, float]]:
+    def process_pcm(
+        self, pcm: bytes, *, is_turn_open: bool
+    ) -> list[tuple[bool, float]]:
         if not pcm or not self.is_enabled:
             return []
         else:
             return [
                 (started, self.boundary_ms(sample_offset))
-                for started, sample_offset in self.detector.boundaries(pcm)
+                for started, sample_offset in self.detector.boundaries(
+                    pcm, is_turn_open=is_turn_open
+                )
             ]
 
     def reset(self) -> None:
@@ -259,6 +265,7 @@ def create_scheduler(
     prefix_padding_ms: int = VADConfig.prefix_padding_ms,
     silence_duration_ms: int = VADConfig.silence_duration_ms,
     background_margin_db: float | None = VADConfig.background_margin_db,
+    min_speech_duration_ms: int = VADConfig.min_speech_duration_ms,
     max_open_sessions: int = NODE_STAGE_MAX_OPEN_SESSIONS,
     max_concurrency: int = DEFAULT_MAX_CONCURRENCY,
 ) -> SessionScheduler:
@@ -267,6 +274,7 @@ def create_scheduler(
         prefix_padding_ms=prefix_padding_ms,
         silence_duration_ms=silence_duration_ms,
         background_margin_db=background_margin_db,
+        min_speech_duration_ms=min_speech_duration_ms,
     )
     return SessionScheduler(
         VADHooks(config, SileroSpeechDetector),
