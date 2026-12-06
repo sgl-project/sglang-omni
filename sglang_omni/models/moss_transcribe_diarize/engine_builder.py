@@ -51,7 +51,6 @@ else:
 # Request slots baked into each full prefill graph; larger prefill batches
 # replay eagerly, so this covers the coalesced admission bursts of a C32 load.
 FULL_PREFILL_MAX_REQUESTS = 16
-CONSUMER_RDNA_GCN_ARCH_PREFIXES = ("gfx11", "gfx120")
 
 
 class MossTranscribeDiarizeModelRunner(ModelRunner[MossTranscribeDiarizeRequestData]):
@@ -140,7 +139,6 @@ class MossTranscribeDiarizeEngineBuilder(
         self.context_length = 0
         self.full_prefill_enabled = False
         self.device: str | None = None
-        self.gpu_id: int = 0
 
     def uses_cpu(self) -> bool:
         return self.device is not None and torch.device(self.device).type == "cpu"
@@ -205,20 +203,6 @@ class MossTranscribeDiarizeEngineBuilder(
             and get_hip_version()[:2] == (7, 2)
         ):
             defaults["prefill_attention_backend"] = "triton"
-        else:
-            pass
-        # On consumer RDNA, AITER CK attention kernels fail JIT compilation and
-        # Triton's Lean decode kernel exceeds LDS when decode graphs for batch
-        # 16 and above are captured. Keep a CPU stage on the CPU default.
-        if (
-            current_platform.is_rocm()
-            and not self.uses_cpu()
-            and torch.cuda.get_device_properties(self.gpu_id).gcnArchName.startswith(
-                CONSUMER_RDNA_GCN_ARCH_PREFIXES
-            )
-        ):
-            defaults["attention_backend"] = "triton"
-            defaults["enable_lean_attention"] = False
         else:
             pass
         return defaults

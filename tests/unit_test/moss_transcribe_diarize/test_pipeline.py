@@ -1267,20 +1267,6 @@ def test_early_request_builds_default_on_only_with_a_draft(
         pass
 
 
-def fake_gcn_arch_name(
-    monkeypatch: pytest.MonkeyPatch, gcn_arch_name: str
-) -> list[int]:
-    """Report gcn_arch_name for every GPU; return the GPU ids that were queried."""
-    queried_gpu_ids: list[int] = []
-    monkeypatch.setattr(
-        torch.cuda,
-        "get_device_properties",
-        lambda gpu_id: queried_gpu_ids.append(gpu_id)
-        or SimpleNamespace(gcnArchName=gcn_arch_name),
-    )
-    return queried_gpu_ids
-
-
 @pytest.mark.parametrize(
     ("is_rocm", "gfx95_supported", "hip_version", "expected_backend"),
     [
@@ -1302,9 +1288,7 @@ def test_moss_td_defaults_prefill_to_triton_only_on_rocm_72_gfx95(
     monkeypatch.setattr(engine_builder.current_platform, "is_rocm", lambda: is_rocm)
     monkeypatch.setattr(engine_builder, "is_gfx95_supported", lambda: gfx95_supported)
     monkeypatch.setattr(engine_builder, "get_hip_version", lambda: hip_version)
-    fake_gcn_arch_name(monkeypatch, "gfx950" if gfx95_supported else "gfx942")
     builder = make_moss_engine_builder()
-    builder.gpu_id = 0
 
     defaults = builder.generation_defaults(dtype="bfloat16")
 
@@ -1321,9 +1305,7 @@ def test_moss_td_explicit_prefill_backend_overrides_rocm_default(
     monkeypatch.setattr(engine_builder.current_platform, "is_rocm", lambda: True)
     monkeypatch.setattr(engine_builder, "is_gfx95_supported", lambda: True)
     monkeypatch.setattr(engine_builder, "get_hip_version", lambda: (7, 2, 0))
-    fake_gcn_arch_name(monkeypatch, "gfx950")
     builder = make_moss_engine_builder()
-    builder.gpu_id = 0
 
     overrides = build_generation_batch_overrides(
         **builder.generation_defaults(dtype="bfloat16"),
@@ -1331,67 +1313,6 @@ def test_moss_td_explicit_prefill_backend_overrides_rocm_default(
     )
 
     assert overrides["prefill_attention_backend"] == "aiter"
-
-
-@pytest.mark.parametrize(
-    ("is_rocm", "gcn_arch_name", "expected_backend", "expected_lean"),
-    [
-        (True, "gfx1201", "triton", False),
-        (True, "gfx1100", "triton", False),
-        (True, "gfx1250", None, None),
-        (True, "gfx942:sramecc+:xnack-", None, None),
-        (False, "gfx1201", None, None),
-    ],
-)
-def test_moss_td_defaults_attention_to_triton_on_consumer_rdna(
-    monkeypatch: pytest.MonkeyPatch,
-    is_rocm: bool,
-    gcn_arch_name: str,
-    expected_backend: str | None,
-    expected_lean: bool | None,
-) -> None:
-    monkeypatch.setattr(engine_builder.current_platform, "is_cuda", lambda: False)
-    monkeypatch.setattr(engine_builder.current_platform, "is_rocm", lambda: is_rocm)
-    monkeypatch.setattr(engine_builder, "is_gfx95_supported", lambda: False)
-    queried_gpu_ids = fake_gcn_arch_name(monkeypatch, gcn_arch_name)
-    builder = make_moss_engine_builder()
-    builder.gpu_id = 1
-
-    overrides = build_generation_batch_overrides(
-        **builder.generation_defaults(dtype="bfloat16")
-    )
-    explicit_overrides = build_generation_batch_overrides(
-        **builder.generation_defaults(dtype="bfloat16"),
-        server_args_overrides={
-            "attention_backend": "aiter",
-            "enable_lean_attention": True,
-        },
-    )
-
-    assert overrides.get("attention_backend") == expected_backend
-    assert overrides.get("enable_lean_attention") == expected_lean
-    assert explicit_overrides["attention_backend"] == "aiter"
-    assert explicit_overrides["enable_lean_attention"] is True
-    assert queried_gpu_ids == ([1, 1] if is_rocm else [])
-
-
-def test_moss_td_cpu_stage_keeps_cpu_attention_default_on_consumer_rdna(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(engine_builder.current_platform, "is_cuda", lambda: False)
-    monkeypatch.setattr(engine_builder.current_platform, "is_rocm", lambda: True)
-    monkeypatch.setattr(engine_builder, "is_gfx95_supported", lambda: False)
-    fake_gcn_arch_name(monkeypatch, "gfx1201")
-    builder = make_moss_engine_builder()
-    builder.device = "cpu"
-    builder.gpu_id = 0
-
-    overrides = build_generation_batch_overrides(
-        **builder.generation_defaults(dtype="bfloat16")
-    )
-
-    assert overrides.get("attention_backend") is None
-    assert overrides.get("enable_lean_attention") is None
 
 
 @pytest.mark.parametrize(
