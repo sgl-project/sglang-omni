@@ -8,9 +8,16 @@ import shutil
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
+from pydantic import ValidationError
+
 from sglang_omni.config.patch import ConfigPatch
 from sglang_omni.config.path import ConfigPath
+from sglang_omni.config.placement import build_stage_placement_plan
 from sglang_omni.config.schema import PipelineConfig, StageConfig, stage_process_name
+from sglang_omni.config.topology import (
+    build_process_topology_plan,
+    compile_logical_processes,
+)
 from sglang_omni.mps.manager import MpsControlClient, MpsManager
 from sglang_omni.mps.runtime import (
     UNSUPPORTED_PROCESS_ENV,
@@ -18,6 +25,7 @@ from sglang_omni.mps.runtime import (
     default_state_root,
 )
 from sglang_omni.mps.state import MpsGpuPaths
+from sglang_omni.pipeline.replicas import expand_replica_stages
 from sglang_omni.platforms import current_platform
 from sglang_omni.utils.checkpoint import names_hub_repo
 
@@ -407,7 +415,7 @@ def decide_replica_profile(
 ) -> ReplicaProfileDecision:
     """Return the writes of this model's profile for the detected GPU, or why the launch keeps its own config.
 
-    It applies when no source sizes or places the replicas, the pipeline sits on one idle GPU of the measured model, and MPS can start there: no state left by an earlier run blocks a new launch from joining the GPU's daemon.
+    It applies when no source sizes or places the replicas, the pipeline sits on one idle GPU of the measured model, MPS can start there (no state left by an earlier run blocks a new launch from joining the GPU's daemon), and the launch accepts the profiled config.
     """
     candidates = [
         profile
@@ -589,6 +597,34 @@ def decide_replica_profile(
         writes["mps"] = "on"
     else:
         pass
+    # note (Yuanfan Chen): a config the launch would refuse with the profile applied, such as a model that needs one replica, keeps serving as it is.
+    launch_data = config.model_dump()
+    for path_text, value in writes.items():
+        ConfigPath.parse(path_text, type(config)).write(launch_data, value)
+    try:
+        launch_config = type(config)(**launch_data)
+        logical_plan, launch_stages = compile_logical_processes(launch_config)
+        launch_stages, replica_topology = expand_replica_stages(
+            launch_stages, logical_plan
+        )
+        placement_plan = build_stage_placement_plan(
+            launch_config,
+            stages_cfg=launch_stages,
+            replica_instances=replica_topology.replicas,
+        )
+        build_process_topology_plan(
+            launch_config, placement_plan, stages_cfg=launch_stages
+        )
+    except ValidationError as exc:
+        return not_applied(
+            config,
+            "the launch would refuse the profiled config: "
+            + "; ".join(error["msg"] for error in exc.errors()),
+        )
+    except ValueError as exc:
+        return not_applied(
+            config, f"the launch would refuse the profiled config: {exc}"
+        )
     return ReplicaProfileDecision(
         profile=profile,
         writes=writes,
