@@ -35,7 +35,7 @@ from sglang_omni.utils.json import JsonValue
 
 # note (siju-samuel): MUSA and NPU expose an accelerator runtime but no FireRedTTS3
 # measurements, so they keep failing the engine stages as they did on CUDA-only gates.
-SERVING_DEVICE_TYPES = frozenset({"cuda", "xpu"})
+SERVING_DEVICE_TYPES = frozenset({"cuda", "xpu", "npu"})
 
 
 def require_serving_device(device: torch.device, *, stage_name: str) -> None:
@@ -92,8 +92,13 @@ def create_reference_encode_executor(
     reference_cache: bool,
 ) -> SimpleScheduler[StagePayload, StagePayload]:
     resolved_device = resolve_concrete_device(device, gpu_id)
-    if resolved_device.type == "cuda" and (not torch.cuda.is_available()):
-        raise RuntimeError("FireRedTTS3 reference encode requires CUDA")
+    if (
+        resolved_device.type in ("cuda", "npu")
+        and not torch.get_device_module(resolved_device).is_available()
+    ):
+        raise RuntimeError(
+            f"FireRedTTS3 reference_encode device {resolved_device} is unavailable"
+        )
     else:
         pass
     checkpoint_directory = str(resolve_checkpoint(model_path))
