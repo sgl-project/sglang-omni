@@ -19,7 +19,7 @@ replicas), pass `--mps auto`:
 sgl-omni serve --model-path <model> --mps auto
 ```
 
-Modes (`--mps` on the CLI or `mps:` in the pipeline config; default `off`, except where a measured replica profile applies, as described under [Default replica counts on a B200](#default-replica-counts-on-a-b200), [on an RTX 4090 D](#default-replica-counts-on-an-rtx-4090-d), [on an H200](#default-replica-counts-on-an-h200) and [on an H100](#default-replica-counts-on-an-h100). MOSS-TTS Local defaults to `auto` in every layout, and the Qwen3-Omni H100 colocated configs set `auto` ([Qwen3-Omni speech deployment](../cookbook/qwen3_omni.md#launch-a-speech-server))):
+Modes (`--mps` on the CLI or `mps:` in the pipeline config; default `off`, except where a measured replica profile applies, as described under [Default replica counts on a B200](#default-replica-counts-on-a-b200), [on an RTX 4090 D](#default-replica-counts-on-an-rtx-4090-d), [on an H200](#default-replica-counts-on-an-h200) and [on an H100](#default-replica-counts-on-an-h100). MOSS-TTS Local defaults to `auto` in every layout, and the Qwen3-Omni H100 BF16 colocated config sets `auto` ([Qwen3-Omni speech deployment](../cookbook/qwen3_omni.md#launch-a-speech-server))):
 
 * `off`: MPS is never touched.
 * `auto`: MPS is enabled on every GPU that hosts two or more single-GPU,

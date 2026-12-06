@@ -163,7 +163,7 @@ def test_colocated_topology_is_opt_in_and_uses_one_gpu() -> None:
     ("config_name", "mps_mode"),
     [
         ("qwen3_omni_colocated_h100_bf16.yaml", "auto"),
-        ("qwen3_omni_colocated_h100_fp8.yaml", "auto"),
+        ("qwen3_omni_colocated_h100_fp8.yaml", "off"),
         ("qwen3_omni_colocated_h200.yaml", "off"),
         ("qwen3_omni_colocated_h20.yaml", "off"),
         ("qwen3_omni_colocated_gfx950_bf16.yaml", "off"),
