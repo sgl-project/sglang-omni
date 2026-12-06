@@ -8,7 +8,7 @@ MAX_REFERENCE_AUDIO_BYTES = 1024 * 1024
 MAX_REFERENCE_AUDIO_SECONDS = 30
 
 
-def normalize_reference_wav(audio: bytes) -> bytes:
+def normalize_reference_wav(audio: bytes, max_seconds: int) -> bytes:
     # note (Junnan Li): Streamed WAV writers leave placeholder sizes, so the samples decide the length.
     try:
         with wave.open(io.BytesIO(audio), "rb") as reference:
@@ -20,12 +20,14 @@ def normalize_reference_wav(audio: bytes) -> bytes:
                     "reference requires PCM16 WAV, 8-48 kHz, mono or stereo"
                 )
             else:
-                pcm = reference.readframes(rate * MAX_REFERENCE_AUDIO_SECONDS + 1)
+                pcm = reference.readframes(rate * max_seconds + 1)
     except (wave.Error, EOFError, RuntimeError) as exc:
         raise ValueError("invalid PCM WAV reference") from exc
     frames = len(pcm) // (channels * width)
-    if not 0 < frames <= rate * MAX_REFERENCE_AUDIO_SECONDS:
-        raise ValueError("reference audio must be nonempty and at most 30 seconds")
+    if not 0 < frames <= rate * max_seconds:
+        raise ValueError(
+            f"reference audio must be nonempty and at most {max_seconds} seconds"
+        )
     else:
         pass
     # note (Junnan Li): Rewrite the header so its sizes match the validated samples.

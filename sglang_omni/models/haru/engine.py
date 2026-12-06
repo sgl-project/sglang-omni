@@ -35,7 +35,7 @@ from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputP
 from sglang_omni.scheduling.sglang_backend.request_data import SGLangARRequestData
 
 DEFAULT_CONTEXT_LENGTH = 32_768
-# Note (Junnan Li): The longest voice reference is 180 seconds, 1350 positions, and the character card takes the rest.
+# Note (Junnan Li): The realtime route caps a voice reference at 180 seconds, 1350 positions, and the character card takes the rest; a longer prompt runs eagerly.
 PROMPT_CUDA_GRAPH_MAX_POSITIONS = 2048
 
 

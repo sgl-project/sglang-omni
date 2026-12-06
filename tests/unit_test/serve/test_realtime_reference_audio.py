@@ -122,3 +122,23 @@ def test_reference_is_never_echoed() -> None:
         updated = websocket.receive_json()
     assert updated["type"] == "session.updated"
     assert len(json.dumps(updated)) < 4096
+
+
+def test_default_capabilities_keep_the_30_second_limit() -> None:
+    negotiation = SessionNegotiation(
+        model="test",
+        capabilities=Capabilities(supports_reference_audio=True),
+        limits=RuntimeLimits(),
+    )
+    patch = {
+        "sglang": {
+            "reference_audio": {
+                "media_type": "audio/wav",
+                "data": wav_reference(8000, 31 * 8000),
+            }
+        }
+    }
+    with pytest.raises(ProtocolError) as error:
+        negotiation.negotiate({}, "CREATED", patch)
+    assert error.value.param == "session.sglang.reference_audio.data"
+    assert "at most 30 seconds" in str(error.value.__cause__)

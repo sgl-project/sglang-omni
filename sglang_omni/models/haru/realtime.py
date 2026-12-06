@@ -12,6 +12,8 @@ from functools import partial
 from sglang_omni.client.client import Client
 from sglang_omni.models.haru.config import (
     INPUT_FRAME_SAMPLES,
+    MAX_REFERENCE_AUDIO_BYTES,
+    MAX_REFERENCE_AUDIO_SECONDS,
     NATIVE_UNIT_MILLISECONDS,
     SAMPLE_RATE_HZ,
     HaruPipelineConfig,
@@ -76,11 +78,11 @@ def build_session_request(
         raise ValueError("Haru has one voice reference per session")
     else:
         reference_audio = reference_audio or tts_reference_audio
-    if reference_audio is not None:
-        params["reference_audio"] = reference_audio.data
-    else:
-        pass
-    return OmniRequest(inputs=None, params=params)
+    # Note (Junnan Li): The coordinator sends params with every frame but inputs only with the open, so the voice reference is an input.
+    return OmniRequest(
+        inputs=None if reference_audio is None else reference_audio.data,
+        params=params,
+    )
 
 
 class HaruOutput:
@@ -314,6 +316,8 @@ def create_realtime_deployment(
             max_granted_modalities=2,
             sampling_parameters=tuple(HaruSampling.model_fields),
             supports_reference_audio=True,
+            max_reference_audio_bytes=MAX_REFERENCE_AUDIO_BYTES,
+            max_reference_audio_seconds=MAX_REFERENCE_AUDIO_SECONDS,
             supports_cancel=True,
         ),
         adapter_factory=partial(HaruRealtimeAdapter, client, pipeline_config),

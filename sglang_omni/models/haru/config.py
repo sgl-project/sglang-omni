@@ -18,6 +18,10 @@ ARCHITECTURE = "HaruForConditionalGeneration"
 SAMPLE_RATE_HZ = 24_000
 INPUT_FRAME_SAMPLES = 3_200
 NATIVE_UNIT_MILLISECONDS = 400
+# Note (Junnan Li): REFERENCE_MAX_SECONDS of the Haru server and MAX_REFERENCE_SECONDS of haru_vllm.
+MAX_REFERENCE_AUDIO_SECONDS = 180
+# Note (Junnan Li): 180 seconds of 24 kHz mono PCM16 is 8.24 MiB; the WAV header fits in the rest of the 9 MiB, and its base64 stays under the 16 MiB WebSocket message limit of uvicorn.
+MAX_REFERENCE_AUDIO_BYTES = 9 * 1024 * 1024
 
 
 class HaruSampling(BaseModel):

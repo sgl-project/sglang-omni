@@ -310,7 +310,7 @@ class HaruSessionAdapter(ARSessionAdapter):
             }
         )
         instructions = request.params.get("instructions", "")
-        reference_wav = request.params.get("reference_audio")
+        reference_wav = request.inputs
         if not isinstance(instructions, str):
             raise ValueError("Haru instructions must be a string")
         elif reference_wav is not None and not isinstance(reference_wav, bytes):
