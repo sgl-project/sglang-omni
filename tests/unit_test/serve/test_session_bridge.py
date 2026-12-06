@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 
 from sglang_omni.admission import QueueFullError
+from sglang_omni.config.manager import ConfigManager
 from sglang_omni.models.qwen3_omni.session_node import SESSION_PORTS as QWEN3_OMNI_PORTS
 from sglang_omni.models.streaming_cascade.config import StreamingCascadePipelineConfig
 from sglang_omni.pipeline.types import SessionIdleTimeoutError, SessionOutputBudgetError
@@ -26,6 +27,7 @@ from sglang_omni.proto.streams import (
     PCM_F32,
     REPLY_HEARD,
     REPLY_PROGRESS,
+    RESUME_OUTPUT,
     SESSION_CONTROL,
     SPEECH_STARTED,
     SPEECH_STOPPED,
@@ -39,6 +41,7 @@ from sglang_omni.proto.streams import (
     TURN_INTERRUPTED,
     TURN_QUEUED,
     TURN_STARTED,
+    YIELD_OUTPUT,
     AudioPort,
     ImagePort,
     SessionPorts,
@@ -47,6 +50,7 @@ from sglang_omni.serve.realtime.output import (
     AudioDelta,
     AudioFinished,
     InputTranscription,
+    PlaybackControl,
     ResponseFinished,
     ResponseHeard,
     ResponseProgress,
@@ -148,6 +152,164 @@ async def test_realtime_idle_limit_preserves_pipeline_session_timeout(
         assert session_limits.idle_timeout_s > runtime_idle_seconds
     finally:
         await runtime.close("client_closed")
+
+
+def cascade_profile(profile_name: str) -> StreamingCascadePipelineConfig:
+    config = ConfigManager.from_file(
+        f"examples/streaming_cascade/profiles/{profile_name}/launch.yaml"
+    ).config
+    assert isinstance(config, StreamingCascadePipelineConfig)
+    return config
+
+
+def test_deployment_capability_requires_an_audio_reply_without_plugin_streams() -> None:
+    supported = cascade_profile("nemotron-qwen3-tts")
+    avatar = cascade_profile("qwen3-asr-inkling-2-mini-vivian-tts-tool-musetalk")
+    generic = StreamingCascadePipelineConfig(
+        model_path="unused",
+        session_nodes={"vad": {"stages": ["vad"], "inputs": ["input:pcm16"]}},
+        session_publish={"vad": ["session"]},
+    )
+
+    assert build_realtime_deployment(
+        FakeSessionClient(), supported
+    ).capabilities.supports_priority_output_control
+    assert not build_realtime_deployment(
+        FakeSessionClient(), avatar
+    ).capabilities.supports_priority_output_control
+    assert not build_realtime_deployment(
+        FakeSessionClient(), generic
+    ).capabilities.supports_priority_output_control
+
+
+@pytest.mark.asyncio
+async def test_opted_in_playback_control_sink_admits_synchronously_through_runtime() -> (
+    None
+):
+    client = FakeSessionClient()
+    bridge = SessionBridge(client, PORTS)
+    capabilities = replace(
+        capabilities_of(PORTS), supports_priority_output_control=True
+    )
+    runtime = SessionRuntime(
+        "control-test", capabilities, lambda: bridge, RuntimeLimits()
+    )
+    runtime.start()
+    try:
+        await runtime.update(
+            {
+                "output_modalities": ["audio"],
+                "sglang": {"priority_output_control": True},
+            },
+            "open",
+        )
+        assert bridge.playback_control_sink == runtime.enqueue_playback_control
+        assert client.output_control_sink == bridge.on_output_control
+
+        client.notify_output_control(YIELD_OUTPUT, turn=9)
+        assert not runtime.output_buffer.priority_envelopes
+        assert not runtime.output_buffer.responses
+
+        client.control(TURN_STARTED, turn=9)
+        client.emit(AUDIO, PCM_F32, np.array([0.25], dtype="<f4").tobytes(), turn=9)
+        await settle()
+        client.notify_output_control(RESUME_OUTPUT, turn=9)
+        assert not runtime.output_buffer.priority_envelopes
+
+        client.notify_output_control(YIELD_OUTPUT, turn=9)
+        assert [
+            envelope.event for envelope in runtime.output_buffer.priority_envelopes
+        ] == [PlaybackControl("resp_0", "yield_output")]
+        assert runtime.output_buffer.held_response_id == "resp_0"
+        assert set(runtime.output_buffer.responses) == {"resp_0"}
+
+        client.notify_output_control(RESUME_OUTPUT, turn=9)
+        client.control(TURN_DONE, turn=9)
+        client.control(TURN_STARTED, turn=10)
+        client.emit(AUDIO, PCM_F32, np.array([-0.25], dtype="<f4").tobytes(), turn=10)
+        await settle()
+        client.notify_output_control(INTERRUPT, turn=9)
+        assert runtime.output_buffer.responses["resp_0"].is_terminal
+        assert runtime.output_buffer.responses["resp_0"].is_presentation_interrupted
+        assert not runtime.output_buffer.responses["resp_1"].is_presentation_interrupted
+        assert not any(
+            isinstance(envelope.event, AudioDelta)
+            and envelope.event.response_id == "resp_0"
+            for envelope, _ in runtime.output_buffer.queued_envelopes
+        )
+        assert any(
+            isinstance(envelope.event, AudioDelta)
+            and envelope.event.response_id == "resp_1"
+            for envelope, _ in runtime.output_buffer.queued_envelopes
+        )
+        old_terminal = next(
+            envelope.event
+            for envelope, _ in runtime.output_buffer.queued_envelopes
+            if isinstance(envelope.event, ResponseFinished)
+            and envelope.event.response_id == "resp_0"
+        )
+        assert old_terminal.status == "completed"
+        assert (
+            sum(
+                isinstance(envelope.event, ResponseFinished)
+                and envelope.event.response_id == "resp_0"
+                for envelope, _ in runtime.output_buffer.queued_envelopes
+            )
+            == 1
+        )
+        assert [
+            envelope.event for envelope in runtime.output_buffer.priority_envelopes
+        ] == [
+            PlaybackControl("resp_0", "yield_output"),
+            PlaybackControl("resp_0", "resume_output"),
+            PlaybackControl("resp_0", "interrupt"),
+        ]
+    finally:
+        await runtime.close("client_closed")
+
+    assert client.output_control_sink is None
+    assert bridge.playback_control_sink is None
+
+
+@pytest.mark.asyncio
+async def test_non_opted_session_does_not_register_output_control_sink() -> None:
+    client = FakeSessionClient()
+    bridge = SessionBridge(client, PORTS)
+    runtime = SessionRuntime(
+        "control-test",
+        replace(capabilities_of(PORTS), supports_priority_output_control=True),
+        lambda: bridge,
+        RuntimeLimits(),
+    )
+    runtime.start()
+    try:
+        await runtime.update({}, "open")
+        assert bridge.playback_control_sink is None
+        assert client.output_control_sink is None
+        client.notify_output_control(YIELD_OUTPUT, turn=9)
+        assert not runtime.output_buffer.priority_envelopes
+    finally:
+        await runtime.close("client_closed")
+
+
+@pytest.mark.asyncio
+async def test_backend_close_before_bridge_close_keeps_sink_cleanup_idempotent() -> (
+    None
+):
+    harness = Harness()
+    harness.bridge.set_playback_control_sink(lambda event: None)
+    await harness.open()
+    session_identity = harness.bridge.session_identity
+    assert session_identity is not None
+    assert harness.client.output_control_sink == harness.bridge.on_output_control
+
+    await harness.client.close_session(session_identity)
+    with pytest.raises(ValueError, match="stale session reference"):
+        harness.client.set_output_control_sink(session_identity, None)
+    await harness.bridge.close()
+
+    assert harness.bridge.playback_control_sink is None
+    assert harness.client.output_control_sink is None
 
 
 @pytest.mark.asyncio
@@ -297,6 +459,31 @@ async def test_reply_progress_maps_to_the_open_response_of_its_turn():
     await settle()
     assert [event for event in h.published if isinstance(event, ResponseProgress)] == [
         ResponseProgress("resp_0", "item_0", 4, 500.0)
+    ]
+    await h.bridge.close()
+
+
+@pytest.mark.asyncio
+async def test_a_late_terminal_cannot_duplicate_or_finish_a_newer_response():
+    h = Harness()
+    await h.open()
+    h.client.control(TURN_STARTED, turn=1)
+    h.client.emit(TEXT, TEXT_DELTA, {"text": "First."}, turn=1)
+    h.client.control(TURN_DONE, turn=1)
+    h.client.control(TURN_INTERRUPTED, turn=1)
+    h.client.control(TURN_STARTED, turn=2)
+    h.client.emit(TEXT, TEXT_DELTA, {"text": "Second."}, turn=2)
+    h.client.control(TURN_INTERRUPTED, turn=1)
+    h.client.control(TURN_DONE, turn=2)
+    await settle()
+
+    assert [event for event in h.published if isinstance(event, ResponseFinished)] == [
+        ResponseFinished("resp_0", "item_0", "First.", False, "completed", "stop"),
+        ResponseFinished("resp_1", "item_1", "Second.", False, "completed", "stop"),
+    ]
+    assert [event for event in h.published if isinstance(event, ResponseStarted)] == [
+        ResponseStarted("resp_0"),
+        ResponseStarted("resp_1"),
     ]
     await h.bridge.close()
 

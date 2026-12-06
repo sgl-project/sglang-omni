@@ -56,6 +56,7 @@ def test_empty_update_grants_deployment_defaults() -> None:
     }
     assert granted["native_full_duplex"] is True
     assert granted["client_commit"] is False
+    assert granted["supports_priority_output_control"] is False
     assert granted["native_unit_ms"] == 20
     assert granted["microturn_ms"] is None
     assert granted["limits"] == asdict(limits)
@@ -92,6 +93,29 @@ def test_requested_microturn_is_rejected_without_failing_the_update() -> None:
     ]
 
 
+def test_priority_output_control_is_explicit_and_admission_only() -> None:
+    negotiation = build_negotiation(
+        Capabilities(
+            output_modalities=("text", "audio"),
+            max_granted_modalities=2,
+            supports_priority_output_control=True,
+        )
+    )
+    config, granted = negotiation.negotiate(
+        {}, "CREATED", {"sglang": {"priority_output_control": True}}
+    )
+
+    assert config["sglang"]["priority_output_control"] is True
+    assert granted["supports_priority_output_control"] is True
+    with pytest.raises(ProtocolError) as exc_info:
+        negotiation.negotiate(
+            config,
+            "OPEN",
+            {"sglang": {"priority_output_control": False}},
+        )
+    assert exc_info.value.code == "invalid_state"
+
+
 @pytest.mark.parametrize(
     ("patch", "code", "param"),
     [
@@ -121,6 +145,11 @@ def test_requested_microturn_is_rejected_without_failing_the_update() -> None:
             {"sglang": {"reference_audio": REFERENCE}},
             "not_applicable",
             "session.sglang.reference_audio",
+        ),
+        (
+            {"sglang": {"priority_output_control": True}},
+            "not_applicable",
+            "session.sglang.priority_output_control",
         ),
         (
             {"sglang": {"max_slice_nums": 1}},

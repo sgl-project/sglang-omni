@@ -155,6 +155,27 @@ async def test_speech_over_a_reply_makes_the_dialog_interrupt_before_turn_interr
 
 
 @pytest.mark.asyncio
+async def test_a_named_interrupt_for_an_old_turn_keeps_the_current_reply_open():
+    dialog = build({"kind": "dialog"})
+    outputs = await drain(
+        dialog,
+        [
+            transcript_chunk("first", True),
+            text_chunk("First answer.", 1),
+            control_chunk(TURN_DONE, turn=1),
+            transcript_chunk("second", True),
+            text_chunk("Second answer.", 2),
+            lambda: dialog.control(control_chunk(INTERRUPT, turn=1)),
+        ],
+    )
+
+    assert dialog.reply_turn == 2
+    assert dialog.reply is not None
+    assert INTERRUPT not in [control_type(output) for output in outputs]
+    assert TURN_INTERRUPTED not in [control_type(output) for output in outputs]
+
+
+@pytest.mark.asyncio
 async def test_a_truncate_after_turn_done_cuts_the_reply_that_was_still_playing():
     dialog = build({"kind": "dialog"})
     await drain(
@@ -2384,6 +2405,7 @@ def test_profiles_expand_components_into_independent_session_nodes(profile):
     assert graph.publish == {
         name: tuple(formats) for name, formats in config.session_publish.items()
     }
+    assert graph.reply_owner == "dialog"
     # note (Haoling Pu): the client shows a screen only when the server says its audio skips the blocks, since any other profile speaks a screen tag.
     assert config.session_ports() == replace(
         CASCADE_PORTS,

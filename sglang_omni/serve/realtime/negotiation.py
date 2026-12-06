@@ -154,6 +154,17 @@ class SessionNegotiation:
 
     def validate_extension(self, candidate: SessionConfiguration) -> None:
         extension = candidate.get("sglang", {})
+        if (
+            extension.get("priority_output_control", False)
+            and not self.capabilities.supports_priority_output_control
+        ):
+            raise ProtocolError(
+                "not_applicable",
+                "priority output control is unavailable",
+                "session.sglang.priority_output_control",
+            )
+        else:
+            pass
         unsupported_sampling = set(extension.get("sampling", {})) - set(
             self.capabilities.sampling_parameters
         )

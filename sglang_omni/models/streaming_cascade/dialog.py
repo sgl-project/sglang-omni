@@ -29,6 +29,7 @@ from sglang_omni.proto.streams import (
     REPLY_DELIVERED,
     REPLY_HEARD,
     REPLY_PROGRESS,
+    REPLY_RETIRED,
     REPLY_TRUNCATED,
     SPEECH_ERROR,
     SPEECH_STARTED,
@@ -418,7 +419,11 @@ class Dialog(StreamComponent):
             self.respond_to_waiting()
 
     async def control(self, event: TimedChunk) -> None:
-        if control_type(event) == INTERRUPT and self.reply is not None:
+        if (
+            control_type(event) == INTERRUPT
+            and self.reply is not None
+            and (event.turn is None or event.turn == self.reply_turn)
+        ):
             self.interrupt_reply()
             self.respond_to_waiting()
         elif control_type(event) == REPLY_PROGRESS:
@@ -762,7 +767,7 @@ class Dialog(StreamComponent):
         if self.announced_turn == self.reply_turn:
             self.emit(control_chunk(TURN_EMPTY, turn=self.reply_turn))
         else:
-            pass
+            self.emit(control_chunk(REPLY_RETIRED, turn=self.reply_turn))
 
     def follow_up(self) -> None:
         """Prompt the model again after a call was refused or its speech failed, with no turn announced, since the utterance has no spoken answer yet."""
