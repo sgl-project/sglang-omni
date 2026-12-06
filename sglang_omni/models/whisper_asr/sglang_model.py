@@ -55,7 +55,8 @@ _KV_SHARDS = {"k_proj": 0, "v_proj": 1}
 class WhisperDecoderLayerNorm(nn.LayerNorm):
     def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
         if (
-            flashinfer_layer_norm is not None
+            not torch.compiler.is_compiling()
+            and flashinfer_layer_norm is not None
             and os.environ.get("FLASHINFER_USE_CUDA_NORM") != "1"
             and hidden_states.is_cuda
             and hidden_states.dtype == torch.float16
@@ -68,8 +69,7 @@ class WhisperDecoderLayerNorm(nn.LayerNorm):
                 hidden_states, self.weight, self.bias, self.eps
             )
         else:
-            pass
-        return super().forward(hidden_states)
+            return super().forward(hidden_states)
 
 
 def admits_audio(forward_batch: ForwardBatch) -> bool:
