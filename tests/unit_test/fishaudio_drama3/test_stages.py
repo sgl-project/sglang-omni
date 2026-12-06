@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from pathlib import Path
-from types import SimpleNamespace
+from types import MethodType, SimpleNamespace
 from typing import Literal
 
 import pytest
@@ -29,6 +29,9 @@ from sglang_omni.models.fishaudio_drama3.vocoder import (
     Drama3VocoderScheduler,
 )
 from sglang_omni.models.fishaudio_drama3.window_graphs import WindowGraphDecoder
+from sglang_omni.models.fishaudio_s2_pro.fish_speech.models.dac.modded_dac import (
+    WindowLimitedTransformer,
+)
 from sglang_omni.models.fishaudio_s2_pro.stages import FishReferenceEncodeHook
 from sglang_omni.models.fishaudio_s2_pro.streaming_vocoder import WindowDecoder
 from tests.unit_test.fishaudio_drama3.test_prompt import (
@@ -1047,3 +1050,189 @@ def test_the_default_share_holds_one_longest_request_with_incremental_state(
             total_gpu_memory_fraction=0.10,
             max_new_tokens=2048,
         )
+
+
+def mock_cuda_budget(
+    monkeypatch: pytest.MonkeyPatch, total_bytes: int, held_bytes: int = 0
+) -> None:
+    monkeypatch.setattr(
+        torch.cuda,
+        "get_device_properties",
+        lambda *args, **kwargs: SimpleNamespace(total_memory=total_bytes),
+    )
+    monkeypatch.setattr(
+        torch.cuda, "memory_reserved", lambda *args, **kwargs: held_bytes
+    )
+
+
+@pytest.mark.parametrize(
+    ("max_length", "window_size"), [(8, 3), (16, 16), (16, 32), (64, 16), (32, None)]
+)
+def test_window_limited_mask_matches_reference_with_bool_dtype(
+    max_length: int, window_size: int | None
+) -> None:
+    transformer = object.__new__(WindowLimitedTransformer)
+    transformer.causal = True
+    transformer.window_size = window_size
+    device = torch.device("cpu")
+
+    mask = transformer.make_window_limited_mask(max_length, device)
+    row_indices = torch.arange(max_length, device=device).view(-1, 1)
+    valid_range = (row_indices - (window_size or max_length) + 1).clamp(min=0)
+    tril_ref = torch.tril(torch.ones(max_length, max_length, device=device)).bool()
+    reference = ((torch.arange(max_length, device=device) >= valid_range) & tril_ref)[
+        None, None
+    ]
+    assert mask.dtype == torch.bool and torch.equal(mask, reference)
+
+    plain_mask = transformer.make_mask(max_length, device)
+    assert plain_mask.dtype == torch.bool and torch.equal(
+        plain_mask, tril_ref[None, None]
+    )
+
+
+@pytest.mark.accelerator
+def test_quadratic_memory_probe_accounts_for_square_attention_mask(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Shared O(L^2) buffers are accounted for at both large and small max_new_tokens."""
+    device = torch.device("cuda")
+    linear_b, quad_b = 4096, 128
+
+    def quadratic_decoder(indices: torch.Tensor) -> torch.Tensor:
+        batch_size, _, frames = indices.shape
+        lin = torch.empty(
+            (batch_size * frames * linear_b,), dtype=torch.uint8, device=device
+        )
+        quad = torch.empty(
+            (frames * frames * quad_b,), dtype=torch.uint8, device=device
+        )
+        return lin[:1] + quad[:1]
+
+    def measure(max_tokens: int) -> int:
+        return stages.measure_max_padded_frames_per_decode(
+            quadratic_decoder,
+            device=device,
+            num_codebooks=4,
+            total_gpu_memory_fraction=1.0,
+            max_new_tokens=max_tokens,
+        )
+
+    mock_cuda_budget(monkeypatch, 400 * 2**20)
+    with pytest.raises(ValueError, match="--vocoder.gpu_memory_fraction"):
+        measure(2048)
+
+    total_fit = 600 * 2**20
+    mock_cuda_budget(monkeypatch, total_fit)
+    assert 2048 <= measure(2048) <= (total_fit - 2048**2 * quad_b) // linear_b
+
+    mock_cuda_budget(monkeypatch, 2 * 2**20)
+    with pytest.raises(ValueError, match="--vocoder.gpu_memory_fraction"):
+        measure(128)
+
+
+@pytest.mark.accelerator
+def test_batch_scaled_quadratic_memory_probe_caps_multi_request_batches(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Batch-scaled O(B * L^2) allocations keep multi-request batches within budget."""
+    device = torch.device("cuda")
+    linear_b, quad_b, max_tokens = 4096, 32, 2048
+
+    def batch_quadratic_decoder(indices: torch.Tensor) -> torch.Tensor:
+        batch_size, _, frames = indices.shape
+        lin = torch.empty(
+            (batch_size * frames * linear_b,), dtype=torch.uint8, device=device
+        )
+        attn = torch.empty(
+            (batch_size * frames * frames * quad_b,), dtype=torch.uint8, device=device
+        )
+        return lin[:1] + attn[:1]
+
+    budget = 300 * 2**20
+    mock_cuda_budget(monkeypatch, budget)
+    frames = stages.measure_max_padded_frames_per_decode(
+        batch_quadratic_decoder,
+        device=device,
+        num_codebooks=4,
+        total_gpu_memory_fraction=1.0,
+        max_new_tokens=max_tokens,
+    )
+    admitted = frames // max_tokens
+    assert admitted == 2
+    assert admitted * (max_tokens * linear_b + max_tokens**2 * quad_b) <= budget
+
+
+@pytest.mark.accelerator
+@pytest.mark.parametrize("decoder_kind", ["wrapped", "bound_method"])
+def test_dac_decoder_memory_probe_reserves_quadratic_mask_floor(
+    monkeypatch: pytest.MonkeyPatch, decoder_kind: str
+) -> None:
+    """DAC decoders reserve the (1, 1, L, L) bool mask floor even when conv peaks mask it."""
+    device = torch.device("cuda")
+    codec = tiny_codec().to(device)
+    codec.quantizer.post_module.window_size = 128
+    linear_decode = bytes_per_frame_decoder(4096)
+
+    class WrappedDecoder:
+        def __init__(self, inner_codec: object) -> None:
+            self.codec = inner_codec
+
+        def __call__(self, indices: torch.Tensor) -> torch.Tensor:
+            return linear_decode(indices)
+
+    def bound_body(owner: object, indices: torch.Tensor) -> torch.Tensor:
+        del owner
+        return linear_decode(indices)
+
+    decode: WindowDecoder = (
+        WrappedDecoder(codec)
+        if decoder_kind == "wrapped"
+        else MethodType(bound_body, codec)
+    )
+    mock_cuda_budget(monkeypatch, 50 * 2**20)
+    with pytest.raises(ValueError, match="--vocoder.gpu_memory_fraction"):
+        stages.measure_max_padded_frames_per_decode(
+            decode,
+            device=device,
+            num_codebooks=4,
+            total_gpu_memory_fraction=1.0,
+            max_new_tokens=4096,
+        )
+
+    mock_cuda_budget(monkeypatch, 80 * 2**20)
+    assert (
+        stages.measure_max_padded_frames_per_decode(
+            decode,
+            device=device,
+            num_codebooks=4,
+            total_gpu_memory_fraction=1.0,
+            max_new_tokens=4096,
+        )
+        >= 4096
+    )
+
+
+@pytest.mark.accelerator
+@pytest.mark.parametrize("max_new_tokens", [1, 16, 64, 101, 200])
+def test_short_max_new_tokens_caps_probe_frame_count(
+    monkeypatch: pytest.MonkeyPatch, max_new_tokens: int
+) -> None:
+    """Probes never exceed max_new_tokens on tight-memory deployments."""
+    device = torch.device("cuda")
+    probed: list[int] = []
+    linear_decode = bytes_per_frame_decoder(4096)
+
+    def recording_decoder(indices: torch.Tensor) -> torch.Tensor:
+        probed.append(int(indices.shape[-1]))
+        return linear_decode(indices)
+
+    mock_cuda_budget(monkeypatch, 64 * 2**20)
+    frames = stages.measure_max_padded_frames_per_decode(
+        recording_decoder,
+        device=device,
+        num_codebooks=4,
+        total_gpu_memory_fraction=1.0,
+        max_new_tokens=max_new_tokens,
+    )
+    assert frames >= max_new_tokens and max(probed) <= max_new_tokens
