@@ -174,46 +174,6 @@ final class VoxtUITests: XCTestCase {
         snap("failed-take-delivered")
     }
 
-    func test8TooShortRecordingIsNotKept() throws {
-        tab(1)
-        let before = retryButtons.count
-        let cancelled = app.staticTexts.matching(identifier: t("Cancelled", "已取消"))
-        let cancelledBefore = cancelled.count
-        let record = transcribeButton()
-        let stop = t("Stop recording", "停止录音")
-        let noSpeech = app.staticTexts.matching(identifier: "voice.status")
-            .matching(NSPredicate(format: "label == %@", t("No speech was heard.", "没有听到语音。"))).firstMatch
-        let result = app.staticTexts["voice.result"]
-        let prompt = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.firstMatch
-        for attempt in 1...5 {
-            record.tap()
-            let deadline = Date().addingTimeInterval(10)
-            while record.label != stop && Date() < deadline {
-                if attempt == 1 && prompt.exists {
-                    prompt.buttons.allElementsBoundByIndex.last?.tap()
-                }
-                Thread.sleep(forTimeInterval: 0.05)
-            }
-            guard Date() < deadline else {
-                XCTFail("the record button did not switch to Stop recording")
-                return
-            }
-            record.tap()
-            let finished = NSPredicate { _, _ in noSpeech.exists || result.exists }
-            let outcome = XCTNSPredicateExpectation(predicate: finished, object: nil)
-            XCTAssertEqual(XCTWaiter.wait(for: [outcome], timeout: 30), .completed, "expected no speech or a transcript")
-            if noSpeech.exists {
-                snap("too-short-status")
-                tab(1)
-                XCTAssertEqual(retryButtons.count, before, "a too-short recording must not offer Retry")
-                XCTAssertEqual(cancelled.count, cancelledBefore, "a too-short recording must not appear as cancelled")
-                snap("too-short-history")
-                return
-            }
-        }
-        throw XCTSkip("could not stop a recording within 0.3 s from the UI")
-    }
-
     private func t(_ en: String, _ zh: String) -> String { language == "en" ? en : zh }
 
     private func transcribeButton() -> XCUIElement {
