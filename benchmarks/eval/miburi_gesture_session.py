@@ -21,17 +21,23 @@ from sglang_omni.proto.session import OutputChunkDict
 from sglang_omni.utils.audio import load_audio
 
 UNIT_MILLISECONDS = SAMPLES_PER_FRAME * 1000 / SAMPLE_RATE
+REJECTED_APPEND_RETRY_SECONDS = 0.01
 
 
 async def receive_outputs(
     socket: websockets.ClientConnection,
     started: float,
     outputs: list[tuple[float, OutputChunkDict]],
+    append_acceptances: asyncio.Queue[bool],
 ) -> None:
     async for frame in socket:
         message = msgpack.unpackb(frame, raw=False)
         if message["op"] == "output":
             outputs.append((time.monotonic() - started, message["chunk"]))
+        elif message["op"] == "accepted":
+            append_acceptances.put_nowait(True)
+        elif message["op"] == "rejected":
+            append_acceptances.put_nowait(False)
         elif message["op"] == "error":
             raise RuntimeError(message["message"])
         elif message["op"] == "closed":
@@ -41,10 +47,14 @@ async def receive_outputs(
 
 
 async def send_units(
-    socket: websockets.ClientConnection, audio: np.ndarray, started: float
-) -> None:
+    socket: websockets.ClientConnection,
+    audio: np.ndarray,
+    started: float,
+    append_acceptances: asyncio.Queue[bool],
+) -> int:
     pcm = (np.clip(audio, -1.0, 1.0) * 32767).astype("<i2")
     num_units = len(pcm) // SAMPLES_PER_FRAME
+    rejected_appends = 0
     for seq in range(num_units + 1):
         unit = (
             pcm[seq * SAMPLES_PER_FRAME : (seq + 1) * SAMPLES_PER_FRAME].tobytes()
@@ -61,20 +71,27 @@ async def send_units(
             "eos": seq == num_units,
             "turn": None,
         }
-        await socket.send(
-            msgpack.packb({"op": "append", "chunk": chunk}, use_bin_type=True)
+        append_frame = msgpack.packb(
+            {"op": "append", "chunk": chunk}, use_bin_type=True
         )
+        await socket.send(append_frame)
+        # note (ratish): A unit the server rejects, its queue full behind a slow unit, is sent again; the next seq in its place ends the Session.
+        while not await append_acceptances.get():
+            rejected_appends += 1
+            await asyncio.sleep(REJECTED_APPEND_RETRY_SECONDS)
+            await socket.send(append_frame)
         await asyncio.sleep(
             max(
                 0.0,
                 started + (seq + 1) * UNIT_MILLISECONDS / 1000 - time.monotonic(),
             )
         )
+    return rejected_appends
 
 
 async def run(
     url: str, audio: np.ndarray, params: dict[str, str], end_format: str
-) -> list[tuple[float, OutputChunkDict]]:
+) -> tuple[list[tuple[float, OutputChunkDict]], int]:
     outputs: list[tuple[float, OutputChunkDict]] = []
     async with websockets.connect(url, max_size=None) as socket:
         await socket.send(
@@ -86,8 +103,21 @@ async def run(
         else:
             pass
         started = time.monotonic()
-        receiver = asyncio.create_task(receive_outputs(socket, started, outputs))
-        await send_units(socket, audio, started)
+        append_acceptances: asyncio.Queue[bool] = asyncio.Queue()
+        receiver = asyncio.create_task(
+            receive_outputs(socket, started, outputs, append_acceptances)
+        )
+        sender = asyncio.create_task(
+            send_units(socket, audio, started, append_acceptances)
+        )
+        await asyncio.wait({sender, receiver}, return_when=asyncio.FIRST_COMPLETED)
+        if receiver.done():
+            # note (ratish): The server's error is raised, not the sender's, which only saw the socket close.
+            sender.cancel()
+            receiver.result()
+            raise RuntimeError("session ended before the client closed it")
+        else:
+            rejected_appends = sender.result()
         while not any(
             chunk["eos"] and chunk["format"] == end_format for _, chunk in outputs
         ):
@@ -98,7 +128,7 @@ async def run(
                 await asyncio.sleep(0.05)
         await socket.send(msgpack.packb({"op": "close"}, use_bin_type=True))
         await receiver
-    return outputs
+    return outputs, rejected_appends
 
 
 def parse_args() -> argparse.Namespace:
@@ -131,6 +161,7 @@ def parse_args() -> argparse.Namespace:
 def build_report(
     replies: list[tuple[float, OutputChunkDict]],
     motions: list[tuple[float, OutputChunkDict]],
+    rejected_appends: int,
 ) -> dict[str, object]:
     reply_arrival_by_ms: dict[float, float] = {}
     for arrival, chunk in replies:
@@ -168,6 +199,7 @@ def build_report(
         "reply_max_gap_ms": max(reply_gaps_ms) if reply_gaps_ms else None,
         "first_reply_s": replies[0][0] if replies else None,
         "first_motion_s": motions[0][0] if motions else None,
+        "rejected_appends": rejected_appends,
     }
 
 
@@ -181,7 +213,7 @@ def main() -> None:
     audio = load_audio(
         str(args.audio), source_name="caller", target_sample_rate=SAMPLE_RATE, mono=True
     )
-    outputs = asyncio.run(
+    outputs, rejected_appends = asyncio.run(
         run(
             args.url,
             np.asarray(audio, dtype=np.float32).reshape(-1),
@@ -201,7 +233,7 @@ def main() -> None:
         and chunk["kind"] == "data"
         and chunk["payload"]
     ]
-    report = build_report(replies, motions)
+    report = build_report(replies, motions, rejected_appends)
     args.out.mkdir(parents=True, exist_ok=True)
     with wave.open(str(args.out / "reply.wav"), "wb") as reply_wav:
         reply_wav.setnchannels(1)
