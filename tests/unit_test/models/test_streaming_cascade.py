@@ -3304,7 +3304,7 @@ def judge_answer(answer: str) -> httpx.Response:
         ("Book a flight to Hangzhou.", judge_answer("yes"), 1, True),
         ("Book a flight to Hangzhou.", judge_answer("no"), 1, False),
         ("Book a flight to, um.", judge_answer("yes"), 0, False),
-        ("帮我订一张机票，然后。", judge_answer("yes"), 0, False),
+        ("帮我订一张机票，然后～」", judge_answer("yes"), 0, False),
         ("Book a flight to Hangzhou.", httpx.Response(503), 1, False),
     ],
 )
