@@ -2111,11 +2111,15 @@ class OmniScheduler(Generic[RequestDataT]):
         else:
             pass
         if req_data.enforce_request_limits:
-            speculative_reserve_tokens = (
-                self.session_bridge.speculative_reserve_tokens
-                if session_unit is not None and self.session_bridge is not None
-                else 0
-            )
+            if session_unit is not None and self.session_bridge is not None:
+                speculative_reserve_tokens = (
+                    self.session_bridge.speculative_reserve_tokens
+                )
+            elif self.draft_worker is not None and not self.enable_plain_fallback:
+                # note (jiaxuan030331): request_kv_capacity_error() adds this reserve to a drafted request, and on a small KV pool max_req_len sits below the context.
+                speculative_reserve_tokens = get_alloc_reserve_per_decode()
+            else:
+                speculative_reserve_tokens = 0
             error_msg = self.prepare_request_limits(
                 req_data,
                 speculative_reserve_tokens=speculative_reserve_tokens,
