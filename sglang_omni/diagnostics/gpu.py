@@ -9,6 +9,7 @@ import os
 import subprocess
 import sys
 from collections.abc import Mapping
+from pathlib import Path
 from types import ModuleType
 from typing import TYPE_CHECKING, TypedDict
 
@@ -92,6 +93,8 @@ VISIBLE_DEVICES_VARIABLES = {
     "xpu": "ZE_AFFINITY_MASK",
     "npu": "ASCEND_RT_VISIBLE_DEVICES",
 }
+AMDGPU_DRIVER_VERSION_PATH = Path("/sys/module/amdgpu/version")
+ROCM_BACKENDS = (("attention", "aiter", "aiter"),)
 
 _BACKENDS = (
     ("attention", "flash-attn-4", "flash_attn.cute"),
@@ -191,7 +194,18 @@ def distribution_info(module: str) -> tuple[str | None, str | None]:
 
 def backend_inventory() -> list[BackendInfo]:
     backends: list[BackendInfo] = []
-    for category, name, module in _BACKENDS:
+    if current_platform.is_rocm():
+        include_rocm_backends = True
+    elif current_platform.device_type == "cpu":
+        loaded_torch = sys.modules.get("torch")
+        torch_version = (
+            getattr(loaded_torch, "version", None) if loaded_torch is not None else None
+        )
+        include_rocm_backends = getattr(torch_version, "hip", None) is not None
+    else:
+        include_rocm_backends = False
+    backend_specs = (*ROCM_BACKENDS, *_BACKENDS) if include_rocm_backends else _BACKENDS
+    for category, name, module in backend_specs:
         import_error = module_import_error(module)
         distribution, version = distribution_info(module)
         importable = import_error is None
@@ -519,6 +533,144 @@ def accelerator_logical_devices(
     return devices, driver_version
 
 
+def rocm_visibility_env(
+    source_env: Mapping[str, str],
+) -> tuple[str, str | None, bool]:
+    """Return the active ROCm visibility variable, its raw value, and whether any mask is set."""
+
+    rocr_value = source_env.get("ROCR_VISIBLE_DEVICES")
+    hip_value = source_env.get("HIP_VISIBLE_DEVICES")
+    cuda_value = source_env.get("CUDA_VISIBLE_DEVICES")
+
+    if hip_value is not None:
+        return "HIP_VISIBLE_DEVICES", hip_value, True
+    elif cuda_value is not None:
+        return "CUDA_VISIBLE_DEVICES", cuda_value, True
+    elif rocr_value is not None:
+        return "ROCR_VISIBLE_DEVICES", rocr_value, True
+    else:
+        return "HIP_VISIBLE_DEVICES", None, False
+
+
+def rocm_runtime_device_count(torch: ModuleType) -> int:
+    """Return the HIP runtime device count without relying on PyTorch's AMD SMI env parser."""
+
+    torch_c = getattr(
+        torch, "_C", None
+    )  # noqa: leading-underscore  # PyTorch upstream C extension module
+    get_device_count = getattr(
+        torch_c, "_cuda_getDeviceCount", None
+    )  # noqa: leading-underscore  # PyTorch upstream C extension runtime count API
+    if get_device_count is not None:
+        return get_device_count()
+    else:
+        pass
+    if not torch.cuda.is_available():
+        return 0
+    else:
+        pass
+    return torch.cuda.device_count()
+
+
+def rocm_logical_devices(
+    torch: ModuleType,
+    has_active_mask: bool,
+    warnings: list[str],
+) -> tuple[list[LogicalGpuInfo], str | None]:
+    """Enumerate ROCm GPUs through PyTorch HIP APIs and amdgpu sysfs."""
+
+    driver_version: str | None = None
+    try:
+        driver_text = AMDGPU_DRIVER_VERSION_PATH.read_text(encoding="utf-8").strip()
+        if driver_text:
+            driver_version = driver_text
+        else:
+            pass
+    except OSError:
+        pass
+
+    device_count = rocm_runtime_device_count(torch)
+    if device_count <= 0:
+        return [], driver_version
+    else:
+        pass
+
+    cuda_init = getattr(torch.cuda, "init", None)
+    if cuda_init is not None:
+        try:
+            cuda_init()
+        except Exception as exc:
+            warnings.append(f"PyTorch ROCm initialization failed: {exc}")
+    else:
+        pass
+    raw_get_device_properties = getattr(
+        torch.cuda, "_get_device_properties", None
+    )  # noqa: leading-underscore  # PyTorch upstream C++ binding bypassing Python device_count validation
+
+    devices: list[LogicalGpuInfo] = []
+    for logical_index in range(device_count):
+        try:
+            if raw_get_device_properties is not None:
+                device_properties = raw_get_device_properties(logical_index)
+            else:
+                device_properties = torch.cuda.get_device_properties(logical_index)
+        except Exception as exc:
+            warnings.append(f"PyTorch ROCm GPU {logical_index} query failed: {exc}")
+            device_properties = None
+
+        # note (shawnka1zhang): Without host-wide physical inventory (like NVML),
+        # masked ROCm processes cannot reliably reconstruct physical ordinals from
+        # ROCR/HIP/CUDA strings alone, so report None whenever any mask is active.
+        visible_device: int | str = logical_index
+        physical_index: int | None = None if has_active_mask else logical_index
+
+        if device_properties is not None:
+            device_name: str | None = device_properties.name
+            total_memory_bytes: int | None = device_properties.total_memory
+            gcn_arch_name = getattr(device_properties, "gcnArchName", None)
+            compute_capability = str(gcn_arch_name) if gcn_arch_name else None
+            pci_domain_id = getattr(device_properties, "pci_domain_id", None)
+            pci_bus_id = getattr(device_properties, "pci_bus_id", None)
+            pci_device_id = getattr(device_properties, "pci_device_id", None)
+            pci_bus_address = (
+                f"{pci_domain_id:04x}:{pci_bus_id:02x}:{pci_device_id:02x}.0"
+                if isinstance(pci_domain_id, int)
+                and isinstance(pci_bus_id, int)
+                and isinstance(pci_device_id, int)
+                else None
+            )
+            device_uuid = normalize_uuid(getattr(device_properties, "uuid", None))
+        else:
+            device_name = None
+            total_memory_bytes = None
+            compute_capability = None
+            pci_bus_address = None
+            device_uuid = None
+
+        free_memory_bytes: int | None = None
+        try:
+            free_memory_bytes = torch.cuda.mem_get_info(logical_index)[0]
+        except Exception as exc:
+            warnings.append(
+                f"free memory on rocm:{logical_index} is unavailable: {exc}"
+            )
+
+        devices.append(
+            {
+                "logical_index": logical_index,
+                "visible_device": visible_device,
+                "physical_index": physical_index,
+                "uuid": device_uuid,
+                "pci_bus_id": pci_bus_address,
+                "name": device_name,
+                "compute_capability": compute_capability,
+                "total_memory_bytes": total_memory_bytes,
+                "free_memory_bytes": free_memory_bytes,
+            }
+        )
+    return devices, driver_version
+
+
 def collect_gpu_diagnostics(
     *,
     env: Mapping[str, str] | None = None,
@@ -529,17 +681,29 @@ def collect_gpu_diagnostics(
 
     source_env = os.environ if env is None else env
     device_type = current_platform.device_type
-    visible_variable = VISIBLE_DEVICES_VARIABLES.get(
-        device_type, "CUDA_VISIBLE_DEVICES"
-    )
-    visible_value = source_env.get(visible_variable)
-    visible_devices = parse_cuda_visible_devices(visible_value or "")
     torch = torch_module or importlib.import_module("torch")
     uses_accelerator_device_module = (
         current_platform.is_xpu()
         or current_platform.is_npu()
         or current_platform.is_musa()
     )
+    torch_version = torch.version
+    # note (shawnka1zhang): SGLang falls back to CPU platform when ROCm masks hide all GPUs, so detect HIP from torch.version.hip as well.
+    is_rocm_platform = current_platform.is_rocm() or (
+        device_type == "cpu" and getattr(torch_version, "hip", None) is not None
+    )
+    if is_rocm_platform:
+        visible_variable, visible_value, has_active_rocm_mask = rocm_visibility_env(
+            source_env
+        )
+        visible_devices: list[int | str] = []
+    else:
+        visible_variable = VISIBLE_DEVICES_VARIABLES.get(
+            device_type, "CUDA_VISIBLE_DEVICES"
+        )
+        visible_value = source_env.get(visible_variable)
+        visible_devices = parse_cuda_visible_devices(visible_value or "")
+        has_active_rocm_mask = False
 
     if uses_accelerator_device_module:
         warnings: list[str] = []
@@ -550,6 +714,19 @@ def collect_gpu_diagnostics(
             "driver_version": driver_version,
             "cuda_driver_api_version": None,
         }
+        detected_cuda_runtime_version = cuda_runtime_version()
+    elif is_rocm_platform:
+        warnings = []
+        devices, driver_version = rocm_logical_devices(
+            torch,
+            has_active_rocm_mask,
+            warnings,
+        )
+        system = {
+            "driver_version": driver_version,
+            "cuda_driver_api_version": None,
+        }
+        detected_cuda_runtime_version = None
     else:
         pynvml = pynvml_module if pynvml_module is not None else try_import_pynvml()
         inventory, system, warnings = nvml_inventory(pynvml)
@@ -560,10 +737,10 @@ def collect_gpu_diagnostics(
                 shutdown_nvml(pynvml)
             else:
                 pass
+        detected_cuda_runtime_version = cuda_runtime_version()
 
-    torch_version = torch.version
     build_device_type = device_type if uses_accelerator_device_module else "cuda"
-    if current_platform.is_rocm():
+    if is_rocm_platform:
         build_device_type = "hip"
         accelerator_build = torch_version.hip
     elif current_platform.is_musa():
@@ -586,12 +763,14 @@ def collect_gpu_diagnostics(
             "visible_devices": visible_value,
             "cuda_visible_devices": source_env.get("CUDA_VISIBLE_DEVICES"),
             **system,
-            "cuda_runtime_version": cuda_runtime_version(),
+            "cuda_runtime_version": detected_cuda_runtime_version,
             "pytorch_version": getattr(torch, "__version__", None),
             "pytorch_accelerator_build_type": build_device_type,
             "pytorch_accelerator_build": accelerator_build,
             "pytorch_cuda_build": torch_version.cuda,
-            "cuda_available": bool(torch.cuda.is_available()),
+            "cuda_available": (
+                bool(devices) if is_rocm_platform else bool(torch.cuda.is_available())
+            ),
             "logical_device_count": len(devices),
         },
         "gpus": devices,
