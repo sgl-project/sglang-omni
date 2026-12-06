@@ -35,10 +35,11 @@ source /usr/local/Ascend/cann/set_env.sh
 ./Ascend-cann-nnal_9.1.0_linux-"$(uname -i)".run --install
 source /usr/local/Ascend/nnal/atb/set_env.sh
 
-# Install torch 2.10
-pip install torch==2.10.0 torchvision==0.25.0 torchaudio==2.10.0 --index-url ${TORCH_CACHE_URL:="https://download.pytorch.org/whl/cpu"} --extra-index-url ${PYPI_CACHE_URL:="https://pypi.org/simple/"}
+# Install torch 2.11
+pip install torch==2.11.0 torchvision==0.26.0 torchaudio==2.11.0 --index-url ${TORCH_CACHE_URL:="https://download.pytorch.org/whl/cpu"} --extra-index-url ${PYPI_CACHE_URL:="https://pypi.org/simple/"}
 pip install torchcodec==0.13.0 --index-url https://download.pytorch.org/whl/cpu
-pip install torch-npu==2.10.0.post6 --extra-index-url https://ascend.devcloud.huaweicloud.com/pypi/simple/
+PTA_URL="https://gitcode.com/Ascend/pytorch/releases/download/v26.1.0-pytorch2.11.0/torch_npu-2.11.0-cp311-cp311-manylinux_2_28_"$(uname -i)".whl"
+pip install ${PTA_URL}
 
 # Install sgl-kernel-npu
 SGLANG_KERNEL_NPU_TAG="2026.11.0.post8"

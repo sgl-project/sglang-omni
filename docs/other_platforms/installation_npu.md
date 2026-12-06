@@ -234,7 +234,7 @@ installation and do not run this stack upgrade inside those containers.
 The helper script `scripts/npu/install_npu_torchcodec.sh` automatically installs:
 * **Audio codec:** `ffmpeg`
 * **CANN 9.1.0 stack:** `toolkit`, `A3-ops`, `nnal`
-* **PyTorch 2.10 stack:** `torch`, `torchvision`, `torchaudio`, `torch_npu`, `torchcodec`
+* **PyTorch 2.11 stack:** `torch`, `torchvision`, `torchaudio`, `torch_npu`, `torchcodec`
 
 To run the installation:
 
