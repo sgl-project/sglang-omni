@@ -108,17 +108,14 @@ func (a *app) syncFeatureModelControls(input featureModelsStateInput) {
 	f := featureOf(input.Settings, input.Feature)
 	optionsA, automaticA := modelOptions(input.ReadyASR, input.ShownASR)
 	optionsL, automaticL := modelOptions(input.ReadyLLM, input.ReadyLLM)
-	fallback := input.Settings.Features.Translate.Fallback
-	seen := strings.Join([]string{f.ASR, f.LLM, fallback, strings.Join(optionsA, "\x00"), strings.Join(optionsL, "\x00")}, "\x01")
+	seen := strings.Join([]string{f.ASR, f.LLM, strings.Join(optionsA, "\x00"), strings.Join(optionsL, "\x00")}, "\x01")
 	local := input.Local
 	if local.svcSeen == seen {
 		return
 	}
 	local.svcSeen = seen
-	fallbackOptions := []string{i18n.T("None")}
 	local.asr = modelLabel(input.ReadyASR, f.ASR, automaticA)
 	local.llm = modelLabel(input.ReadyLLM, f.LLM, automaticL)
-	local.fallback = modelLabel(input.ReadyLLM, fallback, fallbackOptions[0])
 }
 
 func (a *app) featureEndWordModel() *featureEndWordViewState {

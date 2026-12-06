@@ -5,6 +5,37 @@ Transcribe	M	TestMacHelperCaptureFile	none
 Transcript clean-up by the language model	L	TestStopAnswerEndToEnd	No check of a real model's answer format
 Transcript clean-up by the language model	L	TestSkipLLMEndToEnd	none
 Transcript clean-up while the user speaks	L	TestLivePolishLeavesNothingAfterStop	The wait after Stop with a real speech model and a remote language model is measured by hand on a Mac
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestTuningRows	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestCleanTuning	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestTunedPieces	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestCorrectionTuning	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestTuningPictures	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestCarrySentence	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestCorrectionTurnsBounded	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestEveryTuningRowTested	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestPieceTuningTakesEffect	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestEarlyPieceTuningTakesEffect	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestPartsTogetherTuned	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestLiveBlockCharsTuned	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestLiveContextCharsTuned	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestHeadPauseTuned	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestHeadAsksTuned	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestHeadKeepTuned	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestLiveMaxTermsTuned	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestLiveOnLocalLLMTuned	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestCarrySentenceOff	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestCorrectionUntuned	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestSummarySmallWindowEnds	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestTogether	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestCorrectionBatchesTogether	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestSummaryWindowsTogether	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestPlanPiecesAsDictation	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestFinalizeCutsAsDictation	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestPiecesForMeetings	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestTuningTextInTips	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestCleanWhenShortNames	none
+Language model output limit and warm-up	L	TestOutputPerInput	none
+Language model output limit and warm-up	L	TestWarmUpPrefill	Whether a real service's prompt cache hits after the warm-up is not checked
 Transcribe: when to clean up (ahead, by sentence, after Stop)	L	TestFeatureCleanWhenChoices	none
 Transcribe: when to clean up (ahead, by sentence, after Stop)	L	TestHeadStartNothingEarly	none
 Spoken translation	L	TestTranslateSpeechCard	none

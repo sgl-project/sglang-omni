@@ -20,9 +20,6 @@ func (host *meetingDemoHost) selectFeatureFixture(state *featureViewState) {
 	if state.Prompt.Target != nil {
 		host.feature.local.lang = state.Prompt.Target.Value
 	}
-	if state.Models.Fallback != nil {
-		host.feature.local.fallback = state.Models.Fallback.Value
-	}
 	host.feature.local.rows = make([]keyRow, len(state.Shortcuts.Rows))
 	for index, row := range state.Shortcuts.Rows {
 		host.feature.local.rows[index] = featureDemoKeyRow(row)

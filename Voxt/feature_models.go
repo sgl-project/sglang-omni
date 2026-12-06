@@ -21,9 +21,6 @@ func featureModels(c *ui.Context, feature string, state *featureModelsViewState,
 		actions.selectFeatureModel(feature, "llm", id)
 	})
 	featureModelStatus(c, state.LLMStatus, actions)
-	if state.Fallback != nil {
-		featureModelSelectRow(c, prefix+"-fallback", i18n.T("Fallback model"), i18n.T("Fallback language model for Translate"), &local.fallback, state.Fallback, actions.selectFeatureFallback)
-	}
 	for _, item := range state.After {
 		featureModelNotice(c, prefix, item, actions)
 	}
@@ -97,6 +94,7 @@ func trEnhance(c *ui.Context, state *featureCleanupViewState, actions featureAct
 				}
 			}
 		})
+	cleanStrategyPicture(c, state.When) // clean_strategy_view.go
 }
 
 func featureModelNoticeAction(actions featureActions, action string) {
@@ -126,7 +124,7 @@ func featureModelNotice(c *ui.Context, prefix string, state featureModelNoticeVi
 func featureModelSelectRow(c *ui.Context, key, title, label string, value *string, state *featureSelectViewState, save func(string)) {
 	t := c.Theme()
 	help := ""
-	if key == "tl-fallback" {
+	if key == "llm-tl-first" {
 		help = i18n.T("Used when the language model fails.")
 	}
 	if key == "tl-target" {

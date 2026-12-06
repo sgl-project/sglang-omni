@@ -246,3 +246,52 @@ func joinWords(w []string) string {
 	}
 	return s
 }
+
+// planPieces cuts a track's speech as dictation cuts a long recording
+// (asr.Pieces, omni's findCut): from the first speech not yet planned, a
+// piece of Min to Max ends in the middle of the longest pause of at least
+// PauseMin there, else at Max, overlapping the next by HardOverlap as
+// PlanChunks' hard cuts do. The silence between pieces is left out, and
+// Max never passes the model's own limit (CapMaxDur).
+func planPieces(speech []vad.Segment, total int, pc asr.Pieces, p ChunkParams) []Chunk {
+	samples := func(d time.Duration) int { return int(int64(d) * int64(p.rate()) / int64(time.Second)) }
+	if p.CapMaxDur > 0 {
+		pc.Max = min(pc.Max, p.CapMaxDur)
+	}
+	lo, hi, pause, overlap := samples(pc.Min), samples(pc.Max), samples(pc.PauseMin), p.overlapSamples()
+	if len(speech) == 0 || total <= 0 || hi <= lo || hi <= overlap {
+		return PlanChunks(speech, total, p)
+	}
+	end := speech[len(speech)-1].End
+	var out []Chunk
+	cur := 0
+	for i := 0; i < len(speech); {
+		cur = max(cur, speech[i].Start)
+		if end-cur <= hi {
+			out = append(out, clampChunk(cur, end, total, p))
+			break
+		}
+		from, to := cur+lo, cur+hi
+		var window []vad.Segment
+		for _, s := range speech[i:] {
+			if s.Start >= to {
+				break
+			}
+			if s.End > from {
+				window = append(window, vad.Segment{Start: max(s.Start, from) - from, End: min(s.End, to) - from})
+			}
+		}
+		cut, hard := to, true
+		if at, ok := vad.LongestPause(window, to-from, pause, false); ok {
+			cut, hard = from+at, false
+		}
+		out = append(out, clampChunk(cur, cut, total, p))
+		if cur = cut; hard {
+			cur -= overlap
+		}
+		for i < len(speech) && speech[i].End <= cur {
+			i++
+		}
+	}
+	return out
+}

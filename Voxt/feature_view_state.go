@@ -19,6 +19,11 @@ type featureOptionViewState struct {
 	// Note is a line on what the option costs and gives, shown under the
 	// row while it is chosen.
 	Note string `json:"note,omitempty"`
+	// Short names it in the Transcribe page's picture: "Fastest".
+	Short string `json:"short,omitempty"`
+	// Effects: what choosing it does, from the clean-up evaluation (the
+	// Transcribe page's picture lists them under it).
+	Effects []string `json:"effects,omitempty"`
 }
 
 type featureSelectViewState struct {
@@ -51,7 +56,6 @@ type featureModelsViewState struct {
 	LLMLabel string                        `json:"llm_label"`
 	ASR      featureSelectViewState        `json:"asr"`
 	LLM      featureSelectViewState        `json:"llm"`
-	Fallback *featureSelectViewState       `json:"fallback,omitempty"`
 	Cleanup  featureCleanupViewState       `json:"cleanup"`
 	// ASRStatus and LLMStatus are the models the pickers stand for, with
 	// their actions beside them (no trip to Settings).
@@ -156,12 +160,6 @@ func buildFeatureModelsViewState(translator *i18n.Translator, input featureModel
 	switch feature {
 	case hotkey.Translate:
 		state.ASRLabel, state.LLMLabel = translator.T("Speech model for Translate"), translator.T("Language model for Translate")
-		fallbackOptions := append([]string{translator.T("None")}, optionsL[1:]...)
-		fallback := featureModelSelect(fallbackOptions, input.ReadyLLM, modelLabel(input.ReadyLLM, input.Settings.Features.Translate.Fallback, fallbackOptions[0]), len(input.ReadyLLM) < 2)
-		if input.Local != nil {
-			fallback.Value = selectValue(input.Local.fallback, fallback)
-		}
-		state.Fallback = &fallback
 	case hotkey.Rewrite:
 		state.ASRLabel, state.LLMLabel = translator.T("Speech model for Rewrite"), translator.T("Language model for Rewrite")
 	default:
@@ -277,12 +275,27 @@ func normalizeFeatureEndWord(word string) string {
 // runs (settings.Transcribe.CleanWhen), fastest and costliest first.
 func featureCleanWhen(translator *i18n.Translator, when string) featureSelectViewState {
 	state := featureSelectViewState{Options: []featureOptionViewState{
-		{Label: translator.T("As you speak, ahead of time"), Value: settings.CleanAhead,
-			Note: translator.T("The fastest result after you stop. Also sends the whole text at each pause: the most language model requests.")},
-		{Label: translator.T("As you speak, by sentence"), Value: settings.CleanTurns,
-			Note: translator.T("Sends each finished sentence as you speak: fewer requests, a little slower after you stop.")},
-		{Label: translator.T("After you stop"), Value: settings.CleanAtStop,
-			Note: translator.T("Sends nothing until you stop, then one request: the fewest requests and the slowest result.")},
+		{Label: translator.T("Fastest: clean up at each pause"), Short: translator.T("Fastest"), Value: settings.CleanAhead,
+			Note: translator.T("The result is ready as soon as you stop. Sends the whole text at every pause, so it makes the most requests."),
+			Effects: []string{
+				translator.T("After you stop: well under a second, however long you spoke."),
+				translator.T("Up to 20 requests a recording."),
+				translator.T("Past 45 s: about 12 times the input tokens, and some models leave more fillers in."),
+			}},
+		{Label: translator.T("Balanced: clean up finished sentences"), Short: translator.T("Balanced"), Value: settings.CleanTurns,
+			Note: translator.T("Sends each sentence once you finish it. Fewer requests; the result comes a little later."),
+			Effects: []string{
+				translator.T("After you stop: about a second, however long you spoke."),
+				translator.T("Clean-up within 2 points of Fewest requests in the evaluation."),
+				translator.T("One request per block of sentences."),
+			}},
+		{Label: translator.T("Fewest requests: clean up once you stop"), Short: translator.T("Fewest requests"), Value: settings.CleanAtStop,
+			Note: translator.T("Sends one request after you stop. The fewest requests and the longest wait, with the best clean-up."),
+			Effects: []string{
+				translator.T("One request: the fewest tokens."),
+				translator.T("The wait grows with the recording: about 7 s for 5 minutes, 50 s for 40 minutes, on a fast remote model."),
+				translator.T("The model reads the whole text at once and catches every correction: the best clean-up in the evaluation."),
+			}},
 	}}
 	for _, option := range state.Options {
 		if option.Value == when {

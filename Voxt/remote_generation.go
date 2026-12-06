@@ -86,7 +86,14 @@ func remoteGenerationFields(c *ui.Context, state *remoteGenerationViewState, for
 			fieldInfo(c, i18n.T("Prompt caching"), i18n.T("Anthropic keeps Voxt's instructions for a few minutes, so the requests after the first cost less. What you dictate is not cached."), func() {
 				ui.Switch(c.Key("gen-cache"), &form.promptCache).Label(i18n.T("Prompt caching"))
 			})
+		} else {
+			fieldInfo(c, i18n.T("Warm up when recording starts"), i18n.T("Sends the clean-up's instructions with a one-token answer as you start recording, so that the service has them in its prompt cache. One more request a recording; in the evaluation, the wait after you stop did not get shorter."), func() {
+				ui.Switch(c.Key("gen-warm"), &form.warmUp).Label(i18n.T("Warm up when recording starts"))
+			})
 		}
+		fieldInfo(c, i18n.T("Output limit, times the input"), i18n.T("Transcribe's clean-up and Translate only: an answer stops at this many times its input, so a runaway answer ends. Not while the model thinks, whose thinking counts in the output. A model that thinks by default with Thinking left at the service's default still gets the limit: leave it empty there, or turn Thinking off. In the evaluation, an answer without a limit was sometimes 2 to 3 times the text."), func() {
+			ui.TextInput(c.Key("gen-outcap"), &form.outputCap).Placeholder(i18n.T("None")).Label(i18n.T("Output limit, times the input"))
+		})
 		pair(func() {
 			if state.ShowTemperature {
 				half("gen-temp", i18n.T("Temperature"), state.ServiceDefault, &form.temperature)

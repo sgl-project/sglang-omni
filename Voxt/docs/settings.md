@@ -210,6 +210,12 @@ Settings → Shortcuts → presets set the four main shortcuts at once; no field
 |---|---|---|---|
 | `features.sessionsOn` | boolean | `false`: no session row on the cards, no session list in the menu bar menu, and the session shortcuts do nothing (sessions are an experiment). While on with `privacy.keepHistory` on, the session list is kept over a restart in the database's `sessions` document; with history off it is not saved | Settings → Experimental → Sessions (experimental) |
 | `features.sessions` | array of 4 shortcuts: Go to session 1, 2, 3 (go to that session when it exists; set only in the settings file, the page lists Next session alone), then Next session (the next one in the list, around) | `[{"keys": ""}, {"keys": ""}, {"keys": ""}, {"keys": "Option+Tab", "trigger": "tap"}]` (tap only; `"keys": ""` = that shortcut off) | Settings → Experimental → Sessions |
+| `tuning.asr.piecesAfterSec`, `tuning.asr.pieceMinSec`, `tuning.asr.pieceMaxSec`, `tuning.asr.earlyPiecesAfterSec`, `tuning.asr.earlyPieceMinSec`, `tuning.asr.earlyPieceMaxSec`, `tuning.asr.pauseMinMS` | integers | absent or `0`: the speech model's own (60, 20, 45 s; early 20, 10, 25 s; 300 ms). Below zero is `0`; a shortest piece not below the longest keeps the model's range | Settings → Experimental → Speech pieces |
+| `tuning.clean.partWords`, `tuning.clean.partsTogether`, `tuning.clean.earlyCleanAfterSec`, `tuning.clean.liveBlockChars`, `tuning.clean.liveContextChars`, `tuning.clean.headPauseMS`, `tuning.clean.headAsks`, `tuning.clean.headKeep`, `tuning.clean.liveMaxTerms` | integers | absent or `0`: Voxt's own (300 words, 4, 45 s, 300, 300, 500 ms, 20, 3, 30 terms) | Settings → Experimental → Dictation clean-up |
+| `tuning.clean.separateParts`, `tuning.clean.carrySentence`, `tuning.clean.liveOnLocalLLM` | bools | `false` | Clean up each piece on its own; Carry an unfinished sentence to the next piece; Clean up as you speak with a model on this Mac |
+| `tuning.meeting.correctBatchLines`, `tuning.meeting.correctBatchRunes`, `tuning.meeting.summaryWindowRunes` | integers | absent or `0`: 250 lines, 20,000 and 12,000 characters | Settings → Experimental → Meetings |
+| `tuning.meeting.correctThinking` | string | `""`: `low`; `none`, `medium`, `high` | Thinking for the correction |
+| `tuning.meeting.correctTurns`, `tuning.meeting.overlapOnLocalLLM` | bools | `false` | Correct with the earlier requests; Correct during the last pass with a model on this Mac |
 
 ### Transcribe, Translate and Rewrite (their pages in the sidebar)
 
@@ -230,12 +236,12 @@ And their own fields:
 | `features.transcribe.cleanup` | bool | `true` | | Basic clean-up |
 | `features.transcribe.structure` | bool | `false` | | Structure |
 | `features.transcribe.cleanAfterStop` | bool | `false` | | When to clean up → After you stop: `true` sends nothing to the language model until Stop. With it `false`, a dictation costs more requests and input tokens (a block goes again each time it gains a sentence); a language model on this Mac, or a clean-up that sends a picture, waits for Stop all the same |
-| `features.transcribe.cleanByTurn` | bool | `false` | | When to clean up → As you speak, by sentence: with `cleanAfterStop` off, `true` sends no head start request for the whole text at pauses, only the sentences one by one; `false` sends both (the default, As you speak, ahead of time). `cleanAfterStop` wins over it |
+| `features.transcribe.cleanByTurn` | bool | `false` | | When to clean up → Balanced: clean up finished sentences: with `cleanAfterStop` off, `true` sends no head start request for the whole text at pauses, only the sentences one by one; `false` sends both (the default, Fastest: clean up at each pause). `cleanAfterStop` wins over it |
 | `features.transcribe.recleanSentences` | integer | `2` | `0` or more: how many sentences of the text cleaned while you speak go back to the language model with the text left at Stop | none (settings file only) |
 | `features.endWord` | string | `""` | a word that ends the recording; `""` = off (streaming speech models only) | Transcribe → End with a word |
 | `features.translate.target` | string | `""` | a language code; `""` = English, or Chinese when the main language is English | Target language |
 | `features.translate.cleanup` | bool | `true` | | Basic clean-up |
-| `features.translate.fallback` | string | `""` | a language model id; `""` = none | Fallback model |
+| `features.translate.fallback` | string | `""` | a language model id; `""` = none | Language models → Translate asks first (on the Translate page until the tuning change) |
 | `features.rewrite.cleanup` | bool | `true` | | Clean up the instruction |
 | `features.rewrite.polishInstruction` | bool | `true` | | Polish the instruction like Transcribe |
 | `features.cardSizes` | object, string → integer | `{}` | `transcribe`/`translate`/`rewrite` → `0` small, `1` medium, `2` large, `3` fill (the available work-area width) | The feature page's card size |
@@ -329,6 +335,8 @@ In `generation`, an absent field leaves Voxt's or the service's default. A field
 | `keepAlive` | string | Ollama only: how long it keeps the model loaded, such as `5m` |
 | `includeUsage` | bool or absent | oMLX only: usage in stream events; absent = on |
 | `promptCache` | bool | Anthropic's Messages API only: the system prompt goes to its prompt cache; absent = off |
+| `warmUp` | bool | The other APIs: at record start, Transcribe's clean-up or Translate's prompt is sent for one output token (16 on the Responses API) so that it is in the service's prompt cache; absent = off |
+| `outputCapRatio` | number | Output limit, times the input: the most output tokens are this times the last user message's estimated tokens, at least 16; a smaller `maxOutputTokens` wins; Transcribe's clean-up and Translate only, and not while the model thinks; absent, `0` or below zero = no cap |
 | `extraBodyJSON` | string | Request parameters: a JSON object **as a string**, merged into the request last (JSON merge patch: its keys win, `null` removes a field) |
 
 ### Updates and network (Settings → About, Speech models → Network)

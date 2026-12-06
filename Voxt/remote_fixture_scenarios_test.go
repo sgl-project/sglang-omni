@@ -28,6 +28,10 @@ func remoteFixtureScenarios() []meetingFixtureScenario {
 		input.Cards.Services[0].Test = providerTest{running: true}
 	})
 	addPage("remote-page-normal", func(input *remotePageStateInput) {})
+	addPage("remote-translate-first", func(input *remotePageStateInput) {
+		input.Models = []local.Model{{Kind: local.LLM, ID: "fixture-language", Name: "Fixture language model"}, {Kind: local.LLM, ID: "fixture-language-fallback", Name: "Fixture fallback language model"}}
+		input.TranslateFirst = "fixture-language-fallback"
+	})
 	addPage("remote-page-error", func(input *remotePageStateInput) {
 		input.Cards.Services[0].Test = remoteFixtureTest(&llm.Error{Code: llm.CodeNetwork})
 	})

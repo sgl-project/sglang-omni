@@ -34,7 +34,9 @@ type genForm struct {
 	// api is the API format's title (it is saved in settings.Provider, not
 	// in Generation).
 	api         string
-	promptCache bool // the Messages API's
+	promptCache bool   // the Messages API's
+	warmUp      bool   // the other APIs': prompt cache warm-up
+	outputCap   string // the output limit, times the input
 }
 
 // The menus' choices: values and their titles.
@@ -147,7 +149,7 @@ func genFormOf(g settings.Generation) genForm {
 		logprobs: g.Logprobs, topLogprobs: numText(g.TopLogprobs),
 		format: formatTitle(g.ResponseFormat), schema: g.JSONSchema, stop: strings.Join(g.Stop, "\n"),
 		verbosity: verbosityTitle(g.Verbosity), keepAlive: g.KeepAlive, usage: g.IncludeUsage == nil || *g.IncludeUsage,
-		extraBody: g.ExtraBodyJSON, promptCache: g.PromptCache,
+		extraBody: g.ExtraBodyJSON, promptCache: g.PromptCache, warmUp: g.WarmUp, outputCap: ratioText(g.OutputCapRatio),
 	}
 	if g.ThinkingBudget > 0 {
 		f.budget = strconv.Itoa(g.ThinkingBudget)
@@ -247,7 +249,19 @@ func (f *genForm) settings() (g settings.Generation, bad string) {
 	}
 	g.ExtraBodyJSON = strings.TrimSpace(f.extraBody)
 	g.PromptCache = f.promptCache && f.api == apiFormatTitle(llm.APIMessages)
+	g.WarmUp = f.warmUp && f.api != apiFormatTitle(llm.APIMessages)
+	if r, err := strconv.ParseFloat(strings.TrimSpace(f.outputCap), 64); err == nil && r > 0 {
+		g.OutputCapRatio = r
+	}
 	return g, bad
+}
+
+// ratioText is an output limit ratio for its field, "" for none.
+func ratioText(r float64) string {
+	if r <= 0 {
+		return ""
+	}
+	return strconv.FormatFloat(r, 'f', -1, 64)
 }
 
 // fit makes f's Think, and its effort, ones that caps offers, as the

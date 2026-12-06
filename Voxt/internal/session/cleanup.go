@@ -245,6 +245,7 @@ func (r *run) transcribeOpts() finishOpts {
 func (r *run) cleanTranscribe(text string, request cleanupRequest) cleanupOutput {
 	output := cleanupOutput{text: text, completedAt: r.now()}
 	if r.cleanupMayContinue() && request.ctx.Err() == nil {
+		r.logTuning()
 		output = r.cleanUpFirstContext(text, request)
 	}
 	r.head.drop() // what is asked again is asked anew
@@ -332,7 +333,7 @@ func (r *run) cleanUpFirstContext(text string, request cleanupRequest) cleanupOu
 			}
 			return r.cleanUpOutput(text, cleanupRequest{generation: request.generation, ctx: request.ctx})
 		}
-		before = liveContext(compose.JoinParts(parts, answers))
+		before = liveContext(compose.JoinParts(parts, answers), r.contextChars())
 		tail = joinRedo(redo, tail)
 	} else if len(answers) > 0 {
 		r.logf("info", "%d characters were cleaned while the recording went on", len([]rune(text))-len([]rune(tail)))

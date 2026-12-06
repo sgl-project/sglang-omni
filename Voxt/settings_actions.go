@@ -86,6 +86,7 @@ type settingsShortcutsActions interface {
 
 type settingsExperimentalActions interface {
 	keyRecorderActions
+	tuningActions
 	openShortcutFeature(path string)
 	setSessionKeys(slot int, keys string)
 	setSessionsOn(on bool)

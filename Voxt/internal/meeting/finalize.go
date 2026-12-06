@@ -208,6 +208,9 @@ func finalizeTrack(ctx context.Context, cfg Config, dir string, src Source, ts *
 		}
 		file := asr.FileTranscriber(scriptedFile{ta.File, ta.Script})
 		chunks := PlanChunks(speech, total, chunkP)
+		if ta.Pieces.Max > 0 {
+			chunks = planPieces(speech, total, ta.Pieces, chunkP)
+		}
 		req := asr.FileRequest{
 			SampleRate: rate, Lang: ta.Lang, Prompt: ta.Prompt, Hints: ta.Hints, Format: "pcm",
 		}

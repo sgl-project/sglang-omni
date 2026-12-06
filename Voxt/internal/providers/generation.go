@@ -117,7 +117,7 @@ func Generation(g settings.Generation) llm.Generation {
 		RepetitionPenalty: g.RepetitionPenalty, Logprobs: g.Logprobs, TopLogprobs: g.TopLogprobs,
 		ResponseFormat: g.ResponseFormat, Verbosity: g.Verbosity, KeepAlive: g.KeepAlive, IncludeUsage: g.IncludeUsage,
 		Thinking: llm.Thinking{Mode: g.Thinking, Effort: g.ThinkingEffort, Budget: g.ThinkingBudget}, ThinkOffUnder: g.ThinkingOffUnder,
-		PromptCache: g.PromptCache,
+		PromptCache: g.PromptCache, OutputPerInput: max(g.OutputCapRatio, 0), WarmUp: g.WarmUp,
 	}
 	out.JSONSchema, _ = jsonObject(g.JSONSchema)
 	out.ExtraBody, _ = jsonObject(g.ExtraBodyJSON)

@@ -155,9 +155,12 @@ func (h *headStart) canAsk() bool {
 	return r.cleanupDecisionOpenLocked() && !r.skipped.Load()
 }
 
+// keep is how many texts are asked about at a time (headKeep).
+func (h *headStart) keep() int { return h.r.clean().headKeep }
+
 // pause asks about the live text while the user is silent.
 func (h *headStart) pause(live string) {
-	if h.asks < headAsks && h.ask(live) {
+	if h.asks < h.r.clean().headAsks && h.ask(live) {
 		h.asks++
 	}
 }
@@ -234,7 +237,7 @@ func (h *headStart) prepare(cleaned string) (headPlan, bool, bool) {
 		return plan, false, false
 	}
 	plan.rest = rest
-	for _, part := range parts[:min(len(parts), partsTogether)] {
+	for _, part := range parts[:min(len(parts), r.clean().partsTogether)] {
 		ask := r.partRequest(cleaned, part, turns, nil, nil)
 		plan.parts = append(plan.parts, headPart{partAsk: ask, reuse: h.find(ask)})
 	}
@@ -270,7 +273,7 @@ func (h *headStart) lateAllowed() bool {
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return len(h.gens) < headKeep
+	return len(h.gens) < h.keep()
 }
 
 func (h *headStart) submitLate(plan headPlan) bool {
@@ -358,7 +361,7 @@ func (h *headStart) push(gen []*headCall) {
 	before := h.all()
 	h.mu.Lock()
 	h.gens = append(slices.Clone(h.gens), gen)
-	h.gens = h.gens[max(0, len(h.gens)-headKeep):]
+	h.gens = h.gens[max(0, len(h.gens)-h.keep()):]
 	h.mu.Unlock()
 	kept := h.all()
 	for _, c := range before {
