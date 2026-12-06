@@ -177,7 +177,8 @@ def main() -> None:
     parser.add_argument(
         "--encoder-attn-implementation",
         choices=("sdpa", "flash_attention_2"),
-        default="flash_attention_2",
+        default="sdpa",
+        help="sdpa is what the node serves with; flash_attention_2 is the reference's and needs flash_attn",
     )
     parser.add_argument(
         "--cudnn-attention",
