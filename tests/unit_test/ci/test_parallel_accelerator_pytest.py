@@ -2,7 +2,6 @@
 """Contracts for Torch global state guard and parallel accelerator pytest runner."""
 
 import importlib.util
-import json
 import os
 import subprocess
 import sys
@@ -29,23 +28,27 @@ class TorchGuardScenario:
 
 
 @dataclass(frozen=True, kw_only=True)
-class RunnerTriageScenario:
-    """Declarative failure/retry triage contract for run_parallel_shard."""
+class RunnerOrchestrationScenario:
+    """Declarative contract for attempt-1 xdist split and attempt-2 serial fallback."""
 
     scenario_name: str
+    omni_ci_attempt: str | None
+    workers: int
     serial_returncode: int
     serial_tests: int
     parallel_returncode: int
     parallel_tests: int
     parallel_failures: int
-    parallel_output: str
-    reverify_returncode: int
+    full_serial_returncode: int
+    full_serial_tests: int
+    full_serial_failures: int
     extra_pytest_arguments: tuple[str, ...]
     expected_returncode: int
     expected_lane_sequence: tuple[str, ...]
     expected_report_tests: int | None
     expected_report_failures: int | None
-    expect_reverify_warning: bool
+    expected_warning_fragment: str | None
+    expect_step_summary: bool
 
 
 TORCH_GUARD_SCENARIOS = [
@@ -177,118 +180,206 @@ TORCH_GUARD_SCENARIOS = [
 ]
 
 
-RUNNER_TRIAGE_SCENARIOS = [
-    RunnerTriageScenario(
-        scenario_name="precise_pass_serial_and_parallel",
+RUNNER_ORCHESTRATION_SCENARIOS = [
+    RunnerOrchestrationScenario(
+        scenario_name="attempt_1_pass_serial_and_parallel",
+        omni_ci_attempt="1",
+        workers=4,
         serial_returncode=0,
         serial_tests=1,
         parallel_returncode=0,
         parallel_tests=2,
         parallel_failures=0,
-        parallel_output="",
-        reverify_returncode=0,
+        full_serial_returncode=0,
+        full_serial_tests=0,
+        full_serial_failures=0,
         extra_pytest_arguments=(),
         expected_returncode=0,
         expected_lane_sequence=("serial", "parallel"),
         expected_report_tests=3,
         expected_report_failures=0,
-        expect_reverify_warning=False,
+        expected_warning_fragment=None,
+        expect_step_summary=False,
     ),
-    RunnerTriageScenario(
-        scenario_name="empty_serial_lane_still_passes",
+    RunnerOrchestrationScenario(
+        scenario_name="attempt_1_empty_serial_lane_passes",
+        omni_ci_attempt=None,
+        workers=4,
         serial_returncode=5,
         serial_tests=0,
         parallel_returncode=0,
         parallel_tests=2,
         parallel_failures=0,
-        parallel_output="",
-        reverify_returncode=0,
+        full_serial_returncode=0,
+        full_serial_tests=0,
+        full_serial_failures=0,
         extra_pytest_arguments=(),
         expected_returncode=0,
         expected_lane_sequence=("serial", "parallel"),
         expected_report_tests=2,
         expected_report_failures=0,
-        expect_reverify_warning=False,
+        expected_warning_fragment=None,
+        expect_step_summary=False,
     ),
-    RunnerTriageScenario(
-        scenario_name="both_lanes_empty_preserve_exit_5",
+    RunnerOrchestrationScenario(
+        scenario_name="attempt_1_both_lanes_empty_preserves_exit_5",
+        omni_ci_attempt="1",
+        workers=4,
         serial_returncode=5,
         serial_tests=0,
         parallel_returncode=5,
         parallel_tests=0,
         parallel_failures=0,
-        parallel_output="",
-        reverify_returncode=0,
+        full_serial_returncode=0,
+        full_serial_tests=0,
+        full_serial_failures=0,
         extra_pytest_arguments=(),
         expected_returncode=5,
         expected_lane_sequence=("serial", "parallel"),
         expected_report_tests=None,
         expected_report_failures=None,
-        expect_reverify_warning=False,
+        expected_warning_fragment=None,
+        expect_step_summary=False,
     ),
-    RunnerTriageScenario(
-        scenario_name="precise_retry_clears_parallel_only_flaky",
+    RunnerOrchestrationScenario(
+        scenario_name="attempt_1_serial_failure_skips_parallel",
+        omni_ci_attempt="1",
+        workers=4,
+        serial_returncode=1,
+        serial_tests=1,
+        parallel_returncode=0,
+        parallel_tests=2,
+        parallel_failures=0,
+        full_serial_returncode=0,
+        full_serial_tests=0,
+        full_serial_failures=0,
+        extra_pytest_arguments=(),
+        expected_returncode=1,
+        expected_lane_sequence=("serial",),
+        expected_report_tests=1,
+        expected_report_failures=1,
+        expected_warning_fragment=None,
+        expect_step_summary=False,
+    ),
+    RunnerOrchestrationScenario(
+        scenario_name="attempt_1_parallel_failure_propagates_without_in_process_retry",
+        omni_ci_attempt="1",
+        workers=4,
         serial_returncode=0,
         serial_tests=1,
         parallel_returncode=1,
         parallel_tests=2,
         parallel_failures=1,
-        parallel_output="1 failed, 1 passed",
-        reverify_returncode=0,
+        full_serial_returncode=0,
+        full_serial_tests=0,
+        full_serial_failures=0,
+        extra_pytest_arguments=(),
+        expected_returncode=1,
+        expected_lane_sequence=("serial", "parallel"),
+        expected_report_tests=3,
+        expected_report_failures=1,
+        expected_warning_fragment="skipping in-process retry",
+        expect_step_summary=False,
+    ),
+    RunnerOrchestrationScenario(
+        scenario_name="attempt_1_parallel_interrupt_exit_2_propagates",
+        omni_ci_attempt="1",
+        workers=4,
+        serial_returncode=0,
+        serial_tests=1,
+        parallel_returncode=2,
+        parallel_tests=1,
+        parallel_failures=1,
+        full_serial_returncode=0,
+        full_serial_tests=0,
+        full_serial_failures=0,
+        extra_pytest_arguments=(),
+        expected_returncode=2,
+        expected_lane_sequence=("serial", "parallel"),
+        expected_report_tests=2,
+        expected_report_failures=1,
+        expected_warning_fragment="exit=2",
+        expect_step_summary=False,
+    ),
+    RunnerOrchestrationScenario(
+        scenario_name="attempt_1_parallel_internal_error_exit_3_propagates",
+        omni_ci_attempt="1",
+        workers=4,
+        serial_returncode=0,
+        serial_tests=1,
+        parallel_returncode=3,
+        parallel_tests=1,
+        parallel_failures=1,
+        full_serial_returncode=0,
+        full_serial_tests=0,
+        full_serial_failures=0,
+        extra_pytest_arguments=(),
+        expected_returncode=3,
+        expected_lane_sequence=("serial", "parallel"),
+        expected_report_tests=2,
+        expected_report_failures=1,
+        expected_warning_fragment="exit=3",
+        expect_step_summary=False,
+    ),
+    RunnerOrchestrationScenario(
+        scenario_name="attempt_2_runs_full_serial_fallback_and_passes",
+        omni_ci_attempt="2",
+        workers=4,
+        serial_returncode=0,
+        serial_tests=0,
+        parallel_returncode=0,
+        parallel_tests=0,
+        parallel_failures=0,
+        full_serial_returncode=0,
+        full_serial_tests=3,
+        full_serial_failures=0,
         extra_pytest_arguments=(),
         expected_returncode=0,
-        expected_lane_sequence=("serial", "parallel", "reverify"),
+        expected_lane_sequence=("full_serial",),
         expected_report_tests=3,
         expected_report_failures=0,
-        expect_reverify_warning=True,
+        expected_warning_fragment="OMNI_CI_ATTEMPT=2: running full single-process serial pytest",
+        expect_step_summary=True,
     ),
-    RunnerTriageScenario(
-        scenario_name="precise_fail_propagates_persistent_bug",
+    RunnerOrchestrationScenario(
+        scenario_name="attempt_2_full_serial_failure_propagates",
+        omni_ci_attempt="2",
+        workers=4,
         serial_returncode=0,
-        serial_tests=1,
-        parallel_returncode=1,
-        parallel_tests=2,
-        parallel_failures=1,
-        parallel_output="1 failed, 1 passed",
-        reverify_returncode=1,
+        serial_tests=0,
+        parallel_returncode=0,
+        parallel_tests=0,
+        parallel_failures=0,
+        full_serial_returncode=1,
+        full_serial_tests=3,
+        full_serial_failures=1,
         extra_pytest_arguments=(),
         expected_returncode=1,
-        expected_lane_sequence=("serial", "parallel", "reverify"),
+        expected_lane_sequence=("full_serial",),
         expected_report_tests=3,
         expected_report_failures=1,
-        expect_reverify_warning=False,
+        expected_warning_fragment="OMNI_CI_ATTEMPT=2: running full single-process serial pytest",
+        expect_step_summary=False,
     ),
-    RunnerTriageScenario(
-        scenario_name="precise_fail_fast_on_xdist_worker_crash",
+    RunnerOrchestrationScenario(
+        scenario_name="workers_1_runs_full_serial_directly",
+        omni_ci_attempt="1",
+        workers=1,
         serial_returncode=0,
-        serial_tests=1,
-        parallel_returncode=1,
-        parallel_tests=2,
-        parallel_failures=1,
-        parallel_output="node down: not properly terminated",
-        reverify_returncode=0,
+        serial_tests=0,
+        parallel_returncode=0,
+        parallel_tests=0,
+        parallel_failures=0,
+        full_serial_returncode=0,
+        full_serial_tests=3,
+        full_serial_failures=0,
         extra_pytest_arguments=(),
-        expected_returncode=1,
-        expected_lane_sequence=("serial", "parallel"),
+        expected_returncode=0,
+        expected_lane_sequence=("full_serial",),
         expected_report_tests=3,
-        expected_report_failures=1,
-        expect_reverify_warning=False,
-    ),
-    RunnerTriageScenario(
-        scenario_name="precise_fail_fast_on_early_maxfail_abort",
-        serial_returncode=0,
-        serial_tests=1,
-        parallel_returncode=1,
-        parallel_tests=2,
-        parallel_failures=1,
-        parallel_output="stopping after 1 failures",
-        reverify_returncode=0,
-        extra_pytest_arguments=("-x",),
-        expected_returncode=1,
-        expected_lane_sequence=("serial", "parallel"),
-        expected_report_tests=3,
-        expected_report_failures=1,
-        expect_reverify_warning=False,
+        expected_report_failures=0,
+        expected_warning_fragment=None,
+        expect_step_summary=False,
     ),
 ]
 
@@ -408,6 +499,9 @@ def test_torch_state_guard_contracts(
 
 
 def test_cpu_affinity_and_command_builders(tmp_path: Path) -> None:
+    assert parallel_runner.resolve_ci_attempt({}) == 1
+    assert parallel_runner.resolve_ci_attempt({"OMNI_CI_ATTEMPT": "2"}) == 2
+    assert parallel_runner.resolve_ci_attempt({"OMNI_CI_ATTEMPT": "invalid"}) == 1
     assert (
         parallel_runner.resolve_available_cpu_count({"OMNI_CI_CPUSET": "16-23,80-87"})
         == 16
@@ -435,6 +529,12 @@ def test_cpu_affinity_and_command_builders(tmp_path: Path) -> None:
         tmp_path / "p.xml",
         tmp_path / "c-p",
     )
+    full_serial_cmd = parallel_runner.build_full_serial_command(
+        config,
+        tmp_path / "b-f",
+        tmp_path / "f.xml",
+        tmp_path / "c-f",
+    )
     assert serial_cmd is not None
     assert "tests/" not in serial_cmd
     assert any(
@@ -443,9 +543,12 @@ def test_cpu_affinity_and_command_builders(tmp_path: Path) -> None:
     )
     assert "-x" in serial_cmd
     assert "no:xdist" in serial_cmd
-    assert "--maxfail=10" in parallel_cmd
+    assert "-x" in parallel_cmd
     assert "--dist" in parallel_cmd
     assert "worksteal" in parallel_cmd
+    assert "-x" in full_serial_cmd
+    assert "no:xdist" in full_serial_cmd
+    assert "accelerator and not benchmark and not multi_gpu" in full_serial_cmd
 
     parallel_env = parallel_runner.build_lane_environment(
         {"PATH": "/usr/bin", "MASTER_PORT": "29500"},
@@ -460,64 +563,59 @@ def test_cpu_affinity_and_command_builders(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize(
     "scenario",
-    RUNNER_TRIAGE_SCENARIOS,
+    RUNNER_ORCHESTRATION_SCENARIOS,
     ids=lambda scenario: scenario.scenario_name,
 )
-def test_runner_triage_matrix(
+def test_runner_orchestration_matrix(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
-    scenario: RunnerTriageScenario,
+    scenario: RunnerOrchestrationScenario,
 ) -> None:
     recorded_lanes: list[str] = []
     recorded_envs: dict[str, dict[str, str]] = {}
 
-    def fake_stream_subprocess(
+    def fake_run_pytest_subprocess(
         command: Sequence[str],
         environment: dict[str, str],
-    ) -> parallel_runner.SubprocessRunResult:
-        if "no:xdist" in command and "--auto-partition-id" in command:
+    ) -> int:
+        pytest_args = list(command[3:])
+        marker_value = (
+            pytest_args[pytest_args.index("-m") + 1] if "-m" in pytest_args else ""
+        )
+        if "-n" in command:
+            lane = "parallel"
+            returncode = scenario.parallel_returncode
+            case_specs = [
+                (
+                    "tests.p",
+                    f"test_p_{idx}",
+                    "boom" if idx < scenario.parallel_failures else None,
+                )
+                for idx in range(scenario.parallel_tests)
+            ]
+        elif "and serial" in marker_value:
             lane = "serial"
             returncode = scenario.serial_returncode
             case_specs = [
-                ("tests.s", f"test_s_{idx}", None)
+                (
+                    "tests.s",
+                    f"test_s_{idx}",
+                    "serial boom" if returncode != 0 and idx == 0 else None,
+                )
                 for idx in range(scenario.serial_tests)
             ]
-            output_text = ""
-        elif "-n" in command:
-            lane = "parallel"
-            returncode = scenario.parallel_returncode
-            case_specs = []
-            for idx in range(scenario.parallel_tests):
-                is_failing = idx < scenario.parallel_failures
-                case_specs.append(
-                    (
-                        "tests.p",
-                        f"test_p_{idx}",
-                        "boom" if is_failing else None,
-                    )
-                )
-            cache_dir = extract_cli_flag_value(command, "cache_dir=")
-            if scenario.parallel_failures > 0 and cache_dir is not None:
-                lastfailed_path = cache_dir / "v" / "cache" / "lastfailed"
-                lastfailed_path.parent.mkdir(parents=True, exist_ok=True)
-                failed_map = {
-                    f"tests/p.py::test_p_{idx}": True
-                    for idx in range(scenario.parallel_failures)
-                }
-                lastfailed_path.write_text(json.dumps(failed_map), encoding="utf-8")
-            else:
-                pass
-            output_text = scenario.parallel_output
         else:
-            lane = "reverify"
-            returncode = scenario.reverify_returncode
-            fail_msg = "still failing" if returncode != 0 else None
+            lane = "full_serial"
+            returncode = scenario.full_serial_returncode
             case_specs = [
-                ("tests.p", f"test_p_{idx}", fail_msg)
-                for idx in range(scenario.parallel_failures)
+                (
+                    "tests.f",
+                    f"test_f_{idx}",
+                    "full serial boom" if idx < scenario.full_serial_failures else None,
+                )
+                for idx in range(scenario.full_serial_tests)
             ]
-            output_text = ""
         recorded_lanes.append(lane)
         recorded_envs[lane] = dict(environment)
         junit_path = extract_cli_flag_value(command, "--junitxml=")
@@ -525,22 +623,29 @@ def test_runner_triage_matrix(
             write_junit_xml(junit_path, case_specs)
         else:
             pass
-        return parallel_runner.SubprocessRunResult(
-            returncode=returncode,
-            output_text=output_text,
-        )
+        return returncode
 
-    monkeypatch.setattr(parallel_runner, "stream_subprocess", fake_stream_subprocess)
+    monkeypatch.setattr(
+        parallel_runner,
+        "run_pytest_subprocess",
+        fake_run_pytest_subprocess,
+    )
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("OMNI_CI_CPUSET", "0-7,16-23")
     monkeypatch.setenv("MASTER_PORT", "29500")
+    step_summary_path = tmp_path / "step_summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(step_summary_path))
+    if scenario.omni_ci_attempt is not None:
+        monkeypatch.setenv("OMNI_CI_ATTEMPT", scenario.omni_ci_attempt)
+    else:
+        monkeypatch.delenv("OMNI_CI_ATTEMPT", raising=False)
     junit_report = tmp_path / "merged.xml"
     configuration = parallel_runner.ParallelRunnerConfiguration(
         partition_id=0,
         partition_size=2,
         partition_model_file=tmp_path / "durations.json",
         marker_expression="accelerator and not benchmark",
-        workers=4,
+        workers=scenario.workers,
         basetemp=tmp_path / "basetemp",
         junit_report=junit_report,
         extra_pytest_arguments=scenario.extra_pytest_arguments,
@@ -551,18 +656,34 @@ def test_runner_triage_matrix(
 
     assert returncode == scenario.expected_returncode
     assert tuple(recorded_lanes) == scenario.expected_lane_sequence
-    assert "MASTER_PORT" not in recorded_envs["parallel"]
-    assert recorded_envs["parallel"]["OMP_NUM_THREADS"] == "4"
-    assert recorded_envs["parallel"]["TORCHINDUCTOR_COMPILE_THREADS"] == "1"
+    if "parallel" in recorded_envs:
+        assert "MASTER_PORT" not in recorded_envs["parallel"]
+        assert recorded_envs["parallel"]["OMP_NUM_THREADS"] == "4"
+        assert recorded_envs["parallel"]["TORCHINDUCTOR_COMPILE_THREADS"] == "1"
+    else:
+        pass
     if "serial" in recorded_envs:
         assert recorded_envs["serial"]["MASTER_PORT"] == "29500"
         assert recorded_envs["serial"]["OMP_NUM_THREADS"] == "16"
     else:
         pass
-    if scenario.expect_reverify_warning:
-        assert "::warning::Parallel-only pytest failure(s)" in captured.out
+    if "full_serial" in recorded_envs:
+        assert recorded_envs["full_serial"]["MASTER_PORT"] == "29500"
+        assert recorded_envs["full_serial"]["OMP_NUM_THREADS"] == "16"
     else:
-        assert "::warning::Parallel-only pytest failure(s)" not in captured.out
+        pass
+    if scenario.expected_warning_fragment is not None:
+        assert scenario.expected_warning_fragment in captured.out
+    else:
+        assert "OMNI_CI_ATTEMPT=" not in captured.out
+        assert "skipping in-process retry" not in captured.out
+    if scenario.expect_step_summary:
+        assert step_summary_path.exists()
+        assert "passed via full serial fallback" in step_summary_path.read_text(
+            encoding="utf-8"
+        )
+    else:
+        assert not step_summary_path.exists()
     if scenario.expected_report_tests is not None:
         suite = element_tree.parse(junit_report).getroot().find("testsuite")
         assert suite is not None
@@ -579,29 +700,80 @@ def test_runner_triage_matrix(
 @pytest.mark.parametrize(
     (
         "mode",
+        "ci_attempt",
         "extra_args",
         "expected_returncodes",
-        "expect_warning",
+        "expected_warning",
         "expected_tests",
         "expected_failures",
+        "expect_step_summary",
     ),
     [
-        ("pass", (), (0,), False, 3, 0),
-        ("parallel_only", (), (0,), True, 3, 0),
-        ("persistent_fail", (), (1,), False, 3, 1),
-        ("parallel_only", ("-x",), (1, 2), False, None, None),
+        ("pass", "1", (), (0,), None, 4, 0, False),
+        (
+            "parallel_only",
+            "1",
+            (),
+            (1, 2),
+            "skipping in-process retry",
+            None,
+            None,
+            False,
+        ),
+        (
+            "parallel_only",
+            "2",
+            (),
+            (0,),
+            "OMNI_CI_ATTEMPT=2: running full single-process serial pytest",
+            4,
+            0,
+            True,
+        ),
+        (
+            "skip_plus_persistent_fail",
+            "1",
+            (),
+            (1, 2),
+            "skipping in-process retry",
+            None,
+            None,
+            False,
+        ),
+        (
+            "skip_plus_persistent_fail",
+            "2",
+            (),
+            (1,),
+            "OMNI_CI_ATTEMPT=2: running full single-process serial pytest",
+            None,
+            None,
+            False,
+        ),
+        (
+            "parallel_only",
+            "1",
+            ("-x",),
+            (1, 2),
+            "skipping in-process retry",
+            None,
+            None,
+            False,
+        ),
     ],
 )
-def test_real_xdist_pass_fail_retry_integration(
+def test_real_xdist_pass_fail_and_attempt_fallback(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     mode: str,
+    ci_attempt: str,
     extra_args: tuple[str, ...],
     expected_returncodes: tuple[int, ...],
-    expect_warning: bool,
+    expected_warning: str | None,
     expected_tests: int | None,
     expected_failures: int | None,
+    expect_step_summary: bool,
 ) -> None:
     tests_dir = tmp_path / "tests"
     tests_dir.mkdir(parents=True)
@@ -626,18 +798,29 @@ def test_real_xdist_pass_fail_retry_integration(
                 "import pytest",
                 "",
                 "@pytest.mark.accelerator",
-                "def test_parallel_clears_master_port():",
-                "    assert 'MASTER_PORT' not in os.environ",
+                "def test_master_port_scoped_by_lane():",
+                "    if 'PYTEST_XDIST_WORKER' in os.environ:",
+                "        assert 'MASTER_PORT' not in os.environ",
+                "    else:",
+                "        assert os.environ.get('MASTER_PORT') == '29500'",
                 "",
                 "@pytest.mark.accelerator",
                 "def test_conditional_mode():",
                 "    run_mode = os.environ.get('OMNI_TEST_MODE', 'pass')",
                 "    if run_mode == 'parallel_only':",
                 "        assert 'PYTEST_XDIST_WORKER' not in os.environ",
-                "    elif run_mode == 'persistent_fail':",
-                "        raise AssertionError('persistent failure')",
+                "    elif run_mode == 'skip_plus_persistent_fail':",
+                "        if 'PYTEST_XDIST_WORKER' in os.environ:",
+                "            raise AssertionError('failed in xdist')",
+                "        pytest.skip('prerequisite unavailable in serial')",
                 "    else:",
                 "        assert True",
+                "",
+                "@pytest.mark.accelerator",
+                "def test_secondary_persistent_bug():",
+                "    if os.environ.get('OMNI_TEST_MODE') == 'skip_plus_persistent_fail':",
+                "        raise AssertionError('persistent failure')",
+                "    assert True",
                 "",
             ]
         ),
@@ -685,6 +868,9 @@ def test_real_xdist_pass_fail_retry_integration(
     monkeypatch.setenv("MASTER_PORT", "29500")
     monkeypatch.setenv("OMNI_CI_CPUSET", "0-3")
     monkeypatch.setenv("OMNI_TEST_MODE", mode)
+    monkeypatch.setenv("OMNI_CI_ATTEMPT", ci_attempt)
+    step_summary_path = tmp_path / "e2e_step_summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(step_summary_path))
     monkeypatch.chdir(tmp_path)
 
     junit_report = tmp_path / "e2e_merged.xml"
@@ -702,10 +888,18 @@ def test_real_xdist_pass_fail_retry_integration(
     captured = capsys.readouterr()
 
     assert returncode in expected_returncodes
-    if expect_warning:
-        assert "::warning::Parallel-only pytest failure(s)" in captured.out
+    if expected_warning is not None:
+        assert expected_warning in captured.out
     else:
-        assert "::warning::Parallel-only pytest failure(s)" not in captured.out
+        assert "OMNI_CI_ATTEMPT=" not in captured.out
+        assert "skipping in-process retry" not in captured.out
+    if expect_step_summary:
+        assert step_summary_path.exists()
+        assert "passed via full serial fallback" in step_summary_path.read_text(
+            encoding="utf-8"
+        )
+    else:
+        assert not step_summary_path.exists()
     if expected_tests is not None:
         suite = element_tree.parse(junit_report).getroot().find("testsuite")
         assert suite is not None

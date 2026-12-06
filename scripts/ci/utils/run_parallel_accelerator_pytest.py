@@ -1,13 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Run accelerator unit tests with serial/xdist split and targeted serial reverify."""
+"""Run accelerator unit tests with attempt-1 xdist split and full-shard serial fallback."""
 
 import argparse
-import json
 import os
 import subprocess
 import sys
 import tempfile
-import threading
 import xml.etree.ElementTree as element_tree
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -15,27 +13,7 @@ from pathlib import Path
 
 DEFAULT_MARKER_EXPRESSION = "accelerator and not benchmark"
 DEFAULT_PARTITION_MODEL = Path(".github/unit_test_accelerator_durations.json")
-DEFAULT_PARALLEL_MAXFAIL = 10
-EARLY_ABORT_MARKER = "stopping after "
 EXIT_NO_TESTS_COLLECTED = 5
-EXIT_INTERNAL_ERROR = 3
-CRASH_OUTPUT_MARKERS = (
-    "INTERNALERROR>",
-    "node down:",
-    "Worker crashed",
-    "Segmentation fault",
-    "Fatal Python error",
-    "Aborted (core dumped)",
-    "pytest.UsageError",
-)
-
-
-@dataclass(frozen=True, kw_only=True)
-class SubprocessRunResult:
-    """Captured result from executing a streaming pytest subprocess."""
-
-    returncode: int
-    output_text: str
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -59,6 +37,23 @@ class ParallelRunnerConfiguration:
     basetemp: Path | None
     junit_report: Path | None
     extra_pytest_arguments: tuple[str, ...]
+
+
+def resolve_ci_attempt(environment: dict[str, str]) -> int:
+    """Return the 1-based outer CI retry attempt from OMNI_CI_ATTEMPT."""
+    raw_attempt = environment.get("OMNI_CI_ATTEMPT", "").strip()
+    if not raw_attempt:
+        return 1
+    else:
+        pass
+    try:
+        parsed_attempt = int(raw_attempt)
+    except ValueError:
+        return 1
+    if parsed_attempt >= 1:
+        return parsed_attempt
+    else:
+        return 1
 
 
 def resolve_available_cpu_count(environment: dict[str, str]) -> int:
@@ -173,31 +168,6 @@ def discover_serial_candidate_paths(tests_root: Path) -> list[str] | None:
         else:
             pass
     return candidate_paths
-
-
-def resolve_maxfail_limit(extra_pytest_arguments: Sequence[str]) -> int | None:
-    """Resolve the active maxfail threshold for the parallel pytest lane."""
-    unused_targets, option_arguments = split_extra_pytest_arguments(
-        extra_pytest_arguments
-    )
-    resolved_limit: int | None = DEFAULT_PARALLEL_MAXFAIL
-    index = 0
-    while index < len(option_arguments):
-        argument = option_arguments[index]
-        if argument == "-x" or argument == "--exitfirst":
-            resolved_limit = 1
-        elif argument.startswith("--maxfail="):
-            raw_value = argument.split("=", maxsplit=1)[1]
-            parsed_value = int(raw_value)
-            resolved_limit = parsed_value if parsed_value > 0 else None
-        elif argument == "--maxfail" and index + 1 < len(option_arguments):
-            parsed_value = int(option_arguments[index + 1])
-            resolved_limit = parsed_value if parsed_value > 0 else None
-            index += 1
-        else:
-            pass
-        index += 1
-    return resolved_limit
 
 
 def extract_target_and_base_flags(
@@ -333,7 +303,7 @@ def build_parallel_lane_command(
         configuration=configuration,
         marker_filter=marker_filter,
         default_targets=("tests/",),
-        default_fail_flag=f"--maxfail={DEFAULT_PARALLEL_MAXFAIL}",
+        default_fail_flag="-x",
         basetemp_path=basetemp_path,
         junit_path=junit_path,
         cache_dir=cache_dir,
@@ -351,34 +321,25 @@ def build_parallel_lane_command(
     return command
 
 
-def build_reverify_command(
+def build_full_serial_command(
     configuration: ParallelRunnerConfiguration,
-    failed_nodeids: Sequence[str],
     basetemp_path: Path,
     junit_path: Path,
     cache_dir: Path,
 ) -> list[str]:
-    """Build targeted serial reverify command for parallel-only failures."""
-    unused_targets, extra_flags = split_extra_pytest_arguments(
-        configuration.extra_pytest_arguments
+    """Build single-process serial pytest invocation for an entire shard."""
+    command = build_common_pytest_command(
+        configuration=configuration,
+        marker_filter=configuration.marker_expression,
+        default_targets=("tests/",),
+        default_fail_flag="-x",
+        basetemp_path=basetemp_path,
+        junit_path=junit_path,
+        cache_dir=cache_dir,
+        include_partition_plugin=True,
     )
-    command = [
-        sys.executable,
-        "-m",
-        "pytest",
-        *failed_nodeids,
-        "-v",
-        "-x",
-        "-p",
-        "no:xdist",
-        "-p",
-        "scripts.ci.utils.pytest_torch_state_guard",
-        f"--basetemp={basetemp_path}",
-        f"--junitxml={junit_path}",
-        "-o",
-        f"cache_dir={cache_dir}",
-    ]
-    command.extend(extra_flags)
+    command.extend(["-p", "no:xdist"])
+    command.extend(configuration.extra_pytest_arguments)
     return command
 
 
@@ -404,47 +365,31 @@ def build_lane_environment(
     return lane_environment
 
 
-def stream_subprocess(
+def run_pytest_subprocess(
     command: Sequence[str],
     environment: dict[str, str],
-) -> SubprocessRunResult:
-    """Run a subprocess streaming combined output live and capturing lines."""
-    process = subprocess.Popen(
-        command,
-        env=environment,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        bufsize=1,
-    )
-    captured_lines: list[str] = []
+) -> int:
+    """Run a pytest subprocess inheriting stdout/stderr and return its exit code."""
+    completed = subprocess.run(command, env=environment, check=False)
+    return completed.returncode
 
-    def pump_output() -> None:
-        stdout_pipe = process.stdout
-        if stdout_pipe is None:
-            return
-        else:
-            pass
-        for output_line in stdout_pipe:
-            sys.stdout.write(output_line)
-            sys.stdout.flush()
-            captured_lines.append(output_line)
 
-    reader_thread = threading.Thread(target=pump_output, daemon=True)
-    reader_thread.start()
-    returncode = process.wait()
-    reader_thread.join(timeout=2.0)
-    if reader_thread.is_alive():
-        sys.stderr.write(
-            "warning: subprocess stdout pump remained open after process exit\n"
-        )
-        sys.stderr.flush()
+def append_step_summary_note(
+    environment: dict[str, str],
+    message: str,
+) -> None:
+    """Append a markdown line to GITHUB_STEP_SUMMARY when running in GitHub Actions."""
+    summary_path = environment.get("GITHUB_STEP_SUMMARY", "").strip()
+    if not summary_path:
+        return
     else:
         pass
-    return SubprocessRunResult(
-        returncode=returncode,
-        output_text="".join(captured_lines),
-    )
+    try:
+        with Path(summary_path).open("a", encoding="utf-8") as summary_handle:
+            summary_handle.write(f"{message}\n")
+    except OSError as error:
+        sys.stderr.write(f"warning: failed to write GITHUB_STEP_SUMMARY: {error}\n")
+        sys.stderr.flush()
 
 
 def parse_junit_summary(junit_path: Path) -> JUnitSummary | None:
@@ -471,38 +416,9 @@ def parse_junit_summary(junit_path: Path) -> JUnitSummary | None:
     return JUnitSummary(total_tests=total_tests, failures=failures, errors=errors)
 
 
-def contains_crash_marker(output_text: str) -> bool:
-    """Return whether subprocess output shows non-test crash or worker abort signatures."""
-    for marker in CRASH_OUTPUT_MARKERS:
-        if marker in output_text:
-            return True
-        else:
-            pass
-    return False
-
-
-def read_lastfailed_nodeids(cache_dir: Path) -> list[str]:
-    """Read exact failed nodeids from pytest lastfailed cache JSON."""
-    lastfailed_path = cache_dir / "v" / "cache" / "lastfailed"
-    if not lastfailed_path.exists():
-        return []
-    else:
-        pass
-    try:
-        payload = json.loads(lastfailed_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return []
-    if not isinstance(payload, dict):
-        return []
-    else:
-        pass
-    return [str(nodeid) for nodeid in payload.keys()]
-
-
 def merge_junit_reports(
     report_paths: Sequence[Path],
     output_path: Path,
-    cleared_reverify_cases: set[tuple[str, str]] | None,
 ) -> None:
     """Combine valid JUnit XML reports into a single testsuite XML file."""
     merged_suite = element_tree.Element("testsuite", name="pytest")
@@ -530,21 +446,6 @@ def merge_junit_reports(
             except ValueError:
                 pass
             for testcase in suite.findall("testcase"):
-                case_key = (
-                    testcase.attrib.get("classname", ""),
-                    testcase.attrib.get("name", ""),
-                )
-                if (
-                    cleared_reverify_cases is not None
-                    and case_key in cleared_reverify_cases
-                    and (
-                        testcase.find("failure") is not None
-                        or testcase.find("error") is not None
-                    )
-                ):
-                    continue
-                else:
-                    pass
                 merged_suite.append(testcase)
                 total_tests += 1
                 if testcase.find("failure") is not None:
@@ -574,43 +475,16 @@ def merge_junit_reports(
     )
 
 
-def collect_passing_case_keys(junit_path: Path) -> set[tuple[str, str]]:
-    """Collect (classname, name) pairs that passed in a reverify JUnit XML report."""
-    passing_keys: set[tuple[str, str]] = set()
-    if not junit_path.exists():
-        return passing_keys
-    else:
-        pass
-    try:
-        root = element_tree.parse(junit_path).getroot()
-    except element_tree.ParseError:
-        return passing_keys
-    if root.tag == "testsuite":
-        suites = [root]
-    else:
-        suites = list(root.findall("testsuite"))
-    for suite in suites:
-        for testcase in suite.findall("testcase"):
-            if (
-                testcase.find("failure") is None
-                and testcase.find("error") is None
-                and testcase.find("skipped") is None
-            ):
-                passing_keys.add(
-                    (
-                        testcase.attrib.get("classname", ""),
-                        testcase.attrib.get("name", ""),
-                    )
-                )
-            else:
-                pass
-    return passing_keys
-
-
 def run_parallel_shard(configuration: ParallelRunnerConfiguration) -> int:
-    """Execute serial lane, parallel xdist lane, and targeted serial reverify."""
+    """Execute attempt-1 xdist split or full-shard serial fallback on retries."""
     base_environment = dict(os.environ)
+    attempt = resolve_ci_attempt(base_environment)
     available_cpus = resolve_available_cpu_count(base_environment)
+    serial_environment = build_lane_environment(
+        base_environment=base_environment,
+        omp_threads=available_cpus,
+        compile_threads=None,
+    )
     with tempfile.TemporaryDirectory(prefix="omni-parallel-pytest-") as managed_temp:
         if configuration.basetemp is not None:
             workspace_root = configuration.basetemp
@@ -619,12 +493,49 @@ def run_parallel_shard(configuration: ParallelRunnerConfiguration) -> int:
         workspace_root.mkdir(parents=True, exist_ok=True)
         reports_dir = workspace_root / "reports"
         reports_dir.mkdir(parents=True, exist_ok=True)
+
+        if attempt >= 2 or configuration.workers <= 1:
+            if attempt >= 2:
+                sys.stdout.write(
+                    f"::warning::OMNI_CI_ATTEMPT={attempt}: running full single-process "
+                    f"serial pytest for partition {configuration.partition_id} "
+                    f"(parallel -n {configuration.workers} only runs on attempt 1).\n"
+                )
+                sys.stdout.flush()
+            else:
+                pass
+            full_serial_junit = reports_dir / "serial_full.xml"
+            full_serial_command = build_full_serial_command(
+                configuration=configuration,
+                basetemp_path=workspace_root / "basetemp-serial-full",
+                junit_path=full_serial_junit,
+                cache_dir=workspace_root / "cache-serial-full",
+            )
+            full_serial_returncode = run_pytest_subprocess(
+                full_serial_command,
+                serial_environment,
+            )
+            if configuration.junit_report is not None:
+                merge_junit_reports([full_serial_junit], configuration.junit_report)
+            else:
+                pass
+            if attempt >= 2 and full_serial_returncode == 0:
+                append_step_summary_note(
+                    base_environment,
+                    f"- Warning: partition {configuration.partition_id} passed via full "
+                    f"serial fallback on attempt {attempt} after parallel -n "
+                    f"{configuration.workers} failed on attempt 1.",
+                )
+            else:
+                pass
+            return full_serial_returncode
+        else:
+            pass
+
         serial_junit = reports_dir / "serial.xml"
         parallel_junit = reports_dir / "parallel.xml"
-        reverify_junit = reports_dir / "reverify.xml"
         serial_cache = workspace_root / "cache-serial"
         parallel_cache = workspace_root / "cache-parallel"
-        reverify_cache = workspace_root / "cache-reverify"
 
         serial_command = build_serial_lane_command(
             configuration=configuration,
@@ -632,31 +543,24 @@ def run_parallel_shard(configuration: ParallelRunnerConfiguration) -> int:
             junit_path=serial_junit,
             cache_dir=serial_cache,
         )
-        serial_environment = build_lane_environment(
-            base_environment=base_environment,
-            omp_threads=available_cpus,
-            compile_threads=None,
-        )
         serial_ran_tests = False
         if serial_command is not None:
-            serial_result = stream_subprocess(serial_command, serial_environment)
+            serial_returncode = run_pytest_subprocess(
+                serial_command, serial_environment
+            )
             serial_summary = parse_junit_summary(serial_junit)
             serial_ran_tests = True
-            if serial_result.returncode == EXIT_NO_TESTS_COLLECTED and (
+            if serial_returncode == EXIT_NO_TESTS_COLLECTED and (
                 serial_summary is None
                 or (serial_summary.failures == 0 and serial_summary.errors == 0)
             ):
                 serial_ran_tests = False
-            elif serial_result.returncode != 0:
+            elif serial_returncode != 0:
                 if configuration.junit_report is not None:
-                    merge_junit_reports(
-                        [serial_junit],
-                        configuration.junit_report,
-                        cleared_reverify_cases=None,
-                    )
+                    merge_junit_reports([serial_junit], configuration.junit_report)
                 else:
                     pass
-                return serial_result.returncode
+                return serial_returncode
             else:
                 pass
         else:
@@ -674,112 +578,49 @@ def run_parallel_shard(configuration: ParallelRunnerConfiguration) -> int:
             compile_threads=1,
             clear_master_port=True,
         )
-        parallel_result = stream_subprocess(parallel_command, parallel_environment)
+        parallel_returncode = run_pytest_subprocess(
+            parallel_command,
+            parallel_environment,
+        )
         parallel_summary = parse_junit_summary(parallel_junit)
 
-        if parallel_result.returncode == 0:
+        if parallel_returncode == 0:
             if configuration.junit_report is not None:
                 merge_junit_reports(
                     [serial_junit, parallel_junit],
                     configuration.junit_report,
-                    cleared_reverify_cases=None,
                 )
             else:
                 pass
             return 0
-        elif parallel_result.returncode == EXIT_NO_TESTS_COLLECTED and (
+        elif parallel_returncode == EXIT_NO_TESTS_COLLECTED and (
             parallel_summary is None
             or (parallel_summary.failures == 0 and parallel_summary.errors == 0)
         ):
             if serial_ran_tests:
                 if configuration.junit_report is not None:
-                    merge_junit_reports(
-                        [serial_junit],
-                        configuration.junit_report,
-                        cleared_reverify_cases=None,
-                    )
+                    merge_junit_reports([serial_junit], configuration.junit_report)
                 else:
                     pass
                 return 0
             else:
                 return EXIT_NO_TESTS_COLLECTED
         else:
-            pass
-
-        maxfail_limit = resolve_maxfail_limit(configuration.extra_pytest_arguments)
-        has_crash_signature = (
-            parallel_result.returncode >= EXIT_INTERNAL_ERROR
-            or contains_crash_marker(parallel_result.output_text)
-            or parallel_summary is None
-            or (parallel_summary.failures + parallel_summary.errors) == 0
-        )
-        aborted_early = EARLY_ABORT_MARKER in parallel_result.output_text or (
-            parallel_summary is not None
-            and maxfail_limit is not None
-            and (parallel_summary.failures + parallel_summary.errors) >= maxfail_limit
-        )
-        if has_crash_signature or aborted_early:
             if configuration.junit_report is not None:
                 merge_junit_reports(
                     [serial_junit, parallel_junit],
                     configuration.junit_report,
-                    cleared_reverify_cases=None,
                 )
             else:
                 pass
-            return parallel_result.returncode
-        else:
-            pass
-
-        failed_nodeids = read_lastfailed_nodeids(parallel_cache)
-        if not failed_nodeids:
-            if configuration.junit_report is not None:
-                merge_junit_reports(
-                    [serial_junit, parallel_junit],
-                    configuration.junit_report,
-                    cleared_reverify_cases=None,
-                )
-            else:
-                pass
-            return parallel_result.returncode
-        else:
-            pass
-
-        reverify_command = build_reverify_command(
-            configuration=configuration,
-            failed_nodeids=failed_nodeids,
-            basetemp_path=workspace_root / "basetemp-reverify",
-            junit_path=reverify_junit,
-            cache_dir=reverify_cache,
-        )
-        reverify_result = stream_subprocess(reverify_command, serial_environment)
-        if reverify_result.returncode == 0:
-            joined_nodeids = ", ".join(failed_nodeids)
             sys.stdout.write(
-                f"::warning::Parallel-only pytest failure(s) passed serial reverify "
-                f"(candidate for @pytest.mark.serial): {joined_nodeids}\n"
+                f"::warning::Parallel -n {configuration.workers} lane failed on "
+                f"partition {configuration.partition_id} (exit={parallel_returncode}); "
+                f"skipping in-process retry so outer CI retry can clean GPUs and "
+                f"rerun the full partition serially.\n"
             )
             sys.stdout.flush()
-            if configuration.junit_report is not None:
-                cleared_cases = collect_passing_case_keys(reverify_junit)
-                merge_junit_reports(
-                    [serial_junit, parallel_junit, reverify_junit],
-                    configuration.junit_report,
-                    cleared_reverify_cases=cleared_cases,
-                )
-            else:
-                pass
-            return 0
-        else:
-            if configuration.junit_report is not None:
-                merge_junit_reports(
-                    [serial_junit, parallel_junit],
-                    configuration.junit_report,
-                    cleared_reverify_cases=None,
-                )
-            else:
-                pass
-            return reverify_result.returncode
+            return parallel_returncode
 
 
 def build_argument_parser() -> argparse.ArgumentParser:
