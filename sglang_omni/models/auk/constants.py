@@ -17,7 +17,6 @@ NO_PROMPT_AUDIO_MARKER: str = "|<no_prompt_audio>|"
 DEFAULT_NFE: int = 32
 DEFAULT_CFG_STRENGTH: float = 2.0
 DEFAULT_SWAY_SAMPLING_COEF: float = -1.0
-DEFAULT_ODE_METHOD: str = "euler"
 
 FLASH_NFE: int = 4
 FLASH_CFG_STRENGTH: float = 0.0

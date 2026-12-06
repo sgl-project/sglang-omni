@@ -22,6 +22,7 @@ from sglang_omni.platforms.device_graph import (
     ReplayableGraph,
     XpuGraphPoolHandle,
 )
+from sglang_omni.sampling.flow_ode import VelocityField
 
 logger = logging.getLogger(__name__)
 
@@ -68,10 +69,6 @@ class AuKStepFunction(Protocol):
         x: torch.Tensor,
         /,
     ) -> torch.Tensor: ...
-
-
-class AuKStepReplay(Protocol):
-    def __call__(self, time: torch.Tensor, x: torch.Tensor, /) -> torch.Tensor: ...
 
 
 class AuKTrajectoryRun(Protocol):
@@ -234,7 +231,7 @@ class AuKStepCudaGraphRunner:
         x: torch.Tensor,
         time: torch.Tensor,
         baked: Sequence[float] = (),
-    ) -> AuKStepReplay | None:
+    ) -> VelocityField | None:
         """Load this trajectory's constants into a captured step, or return None.
 
         baked names the values the step closes over rather than reads from its
