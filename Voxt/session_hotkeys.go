@@ -238,7 +238,7 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 			}
 			return
 		}
-		if !a.besideCard(kind) {
+		if a.prefs.Features.ShowsCard(string(kind)) {
 			// A Translate that answers on its card is a new session too,
 			// as Rewrite is (wall 144): it never takes the place of the
 			// session's own card, nor its title (VX-177).

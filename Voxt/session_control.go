@@ -84,13 +84,6 @@ func (a *app) startSession(req session.StartRequest) *sessionNotice {
 	return n
 }
 
-// besideCard says whether a run of kind leaves the answer card on screen:
-// a Transcribe, or a Translate with its card off (VX-177), types into the
-// app in front instead of opening a card of its own.
-func (a *app) besideCard(kind store.Kind) bool {
-	return kind == store.KindTranscribe || kind == store.KindTranslate && !a.prefs.Features.ShowsCard(string(kind))
-}
-
 // startSessionID is startSession that also returns the session's id ("" when
 // none started), so a Try area can tell its own session from any other.
 func (a *app) startSessionID(req session.StartRequest) (string, *sessionNotice) {
@@ -120,17 +113,16 @@ func (a *app) startSessionID(req session.StartRequest) (string, *sessionNotice) 
 			return "", nil
 		}
 	}
-	beside := a.besideCard(req.Kind) && !req.Try
-	if a.box.open && !req.Box && !beside {
-		// A session that is not the box's replaces it; a run beside the
-		// card leaves it alone, answered or not (wall 116, wall 158): it
-		// types into the app in front, the card's own field included.
+	if a.box.open && !req.Box && !(req.Kind == store.KindTranscribe && !req.Try) {
+		// A session that is not the box's replaces it; a Transcribe
+		// leaves the card alone, answered or not (wall 116, wall 158):
+		// it types into the app in front, the card's own field included.
 		a.closeBox()
 	}
-	// A run beside the card leaves the answer card alone: it stays where
-	// it is (wall 116); any other new session sets it aside (#4013), and
-	// a try on a settings page clears it, as before.
-	if len(req.Previous) == 0 && !beside {
+	// A Transcribe leaves the answer card alone: it stays where it is
+	// (wall 116); any other new session sets it aside (#4013), and a try
+	// on a settings page clears it, as before.
+	if len(req.Previous) == 0 && (req.Kind != store.KindTranscribe || req.Try) {
 		a.setAside(req.Try)
 	}
 	a.notice = nil
