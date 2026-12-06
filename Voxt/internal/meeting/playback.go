@@ -1,11 +1,8 @@
 package meeting
 
 import (
-	"os"
 	"path/filepath"
 	"time"
-
-	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
 )
 
 // PlaybackSegment is one sentence for playback highlight and seek.
@@ -37,27 +34,17 @@ func SegmentIndexAt(segs []PlaybackSegment, pos time.Duration) int {
 }
 
 // AudioFolderReady reports whether a meeting's audio folder still has at
-// least one non-empty track WAV (Audio is the folder name under meetings/).
+// least one non-empty track (Audio is the folder name under meetings/).
 func AudioFolderReady(meetingsDir, folder string) bool {
-	if folder == "" {
-		return false
-	}
-	dir := filepath.Join(meetingsDir, folder)
-	for _, name := range []string{"mic.wav", "system.wav"} {
-		st, err := os.Stat(filepath.Join(dir, name))
-		if err == nil && st.Size() > 44 {
-			return true
-		}
-	}
-	return false
+	return folder != "" && len(TrackPaths(filepath.Join(meetingsDir, folder))) > 0
 }
 
-// TrackPaths lists existing per-track WAV paths under a meeting audio dir.
+// TrackPaths lists the non-empty tracks under a meeting audio dir: each
+// one's .m4a once compressed, else its .wav.
 func TrackPaths(dir string) []string {
 	var out []string
-	for _, name := range []string{"mic.wav", "system.wav"} {
-		p := filepath.Join(dir, name)
-		if st, err := os.Stat(p); err == nil && st.Size() > 44 {
+	for _, src := range trackSources {
+		if p, ok := trackFile(dir, src); ok {
 			out = append(out, p)
 		}
 	}
@@ -66,23 +53,3 @@ func TrackPaths(dir string) []string {
 
 // FormatPlaybackTime formats a timeline offset like export timestamps.
 func FormatPlaybackTime(d time.Duration) string { return formatExportTime(d) }
-
-// MaxTrackDuration is the longest duration among track files in dir.
-func MaxTrackDuration(dir string) time.Duration {
-	var max time.Duration
-	for _, p := range TrackPaths(dir) {
-		raw, err := os.ReadFile(p)
-		if err != nil {
-			continue
-		}
-		pcm, rate, _, err := asr.ReadWAV(raw)
-		if err != nil {
-			continue
-		}
-		d := asr.Duration(pcm, rate)
-		if d > max {
-			max = d
-		}
-	}
-	return max
-}

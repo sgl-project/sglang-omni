@@ -119,10 +119,15 @@ github.com/sgl-project/sglang-omni/Voxt
 │   ├── appbundle/        the version of the app bundle on disk (Info.plist), to tell an update      (leaf)
 │   │                     installed while the app runs (updates.go, helper.Config.Stale)
 │   ├── updates/          the update backend of a build: its signed feed, GitHub, or none             (leaf)
+│   ├── pages/            the pages' logic without their views (docs/root-package-migration.md); a page
+│   │                     reaches another only through package main
+│   │   └── home/         the Home page's: the outfit the mascot wears on a day, the hat studio's strokes (leaf)
 │   ├── overlay/
 │   │   ├── layout/       the overlay's geometry as numbers: the pill's, the live text's, a notice's and
 │   │   │                 the answer card's sizes (Voxt's), the shadow's margin, the frame anchored to an
 │   │   │                 edge of the display, the waveform's bars, the loader's dots (mygo.Rectangle only)
+│   │   ├── reveal/       the pace of an answer streaming into the card: a steady number of runes a
+│   │   │                 second, a little behind the model, the rest within a second once it ends  (leaf)
 │   │   └── ink/          the overlay's ink check: the face and its strokes measured from a picture, against
 │   │                     the layout (Tester renders on Linux, the window's captures on the Mac)
 │   ├── uitext/           the words the UI shows from the domain's values (shortcuts, models' errors,
@@ -340,6 +345,7 @@ While a session is live (or the answer card shows) the bindings go to the helper
 | Local models | the model library `$HUB` (family spec §7.1, v1.0.9: the family's `models.root` when VoxtNew follows it (Settings → Storage → Change… sets it, after `models.Manager.MoveTo` brought the models there; with none set, the start sets it to `SGLang Omni/models` after `models.Manager.Gather` brought the other apps' models there, so that every app keeps its models in one place), else VoxtNew's own folder `SGLang Omni/models` beside the family directory (`models.HubIn`), i.e. `~/Library/Application Support/SGLang Omni/models`; the family's default library `$ACTNOW_FAMILY_DIR/models/hub`, VoxtNew's up to 2.0.0, and the Hugging Face caches `$HF_HUB_CACHE`, `$HF_HOME/hub` and `~/.cache/huggingface/hub` are only where models are imported from, at the start), the Hugging Face layout `models--<owner>--<name>/{blobs,snapshots/<commit>,refs}`, shared with the other ActNow apps when it is the family's `models.root`; the runtimes load `snapshots/<commit>` (`models.Manager.Dir`); locks in `$HUB/.locks/models--…/` |
 | The ActNow family | `~/Library/Application Support/ActNow/` (`$ACTNOW_FAMILY_DIR`): `family.json`, `apps/dev.hehehai.voxtnew.json` (the manifest: version, path, capabilities, shortcuts, links, `models.root`), `models/claims/dev.hehehai.voxtnew.json` (the models VoxtNew uses), `models/removed.json` (deleted for all apps), `runtime/dev.hehehai.voxtnew.json` (while it runs: loaded models, the paste flag), `settings.json` (shared settings; VoxtNew's follow flags are in its own `settings:app`, `family`) |
 | Recordings kept with history entries | `…/VoxtNew/audio/<id>.wav` (only with Settings → Privacy → Keep the recordings) |
+| Meeting recordings | `…/VoxtNew/meetings/<id>/mic.wav` and `system.wav` while recording; if kept, transcoded to `mic.m4a` and `system.m4a` (AAC) once the meeting is filed (`meeting/compress.go`) |
 | Data folder location | `…/VoxtNew/location.json` when the user moved it (Settings → Storage); `move.json`, `reset.json` while a move or an erase waits for the next start |
 | The output's mutes (crash recovery) | `~/Library/Caches/VoxtNew/output-mute/<helper pid>.json`: the devices a helper muted, written before each mute, removed when it gives them back; the next helper undoes a dead one's (`output.recover`). Empty while nothing records |
 | Apps' icons (App enhancement's lists) | `~/Library/Caches/VoxtNew/icons/<bundle id>-64.png`, drawn by the helper (`app.icons`), redrawn after a week (`internal/appicons`) |

@@ -7,7 +7,7 @@ import numbers
 import time
 from dataclasses import dataclass
 from threading import Lock
-from typing import Callable
+from typing import Callable, Literal
 
 import torch
 from sglang.srt.managers.schedule_batch import (
@@ -30,7 +30,7 @@ from sglang_omni.preprocessing.transcription import prepare_audio
 from sglang_omni.proto import StagePayload
 from sglang_omni.scheduling.exact_text_streaming import ExactTextStreamState
 from sglang_omni.scheduling.sglang_backend import SGLangARRequestData
-from sglang_omni.scheduling.types import BeamSearchSettings
+from sglang_omni.scheduling.types import BeamSearchSettings, DiversityMode
 
 _WHISPER_SAMPLE_RATE = 16000
 
@@ -170,6 +170,42 @@ def build_prev_context_tokens(
     return [sot_prev_id] + text_ids[-(max_prev_tokens - 1) :]
 
 
+DIVERSITY_MODES: tuple[DiversityMode, ...] = ("parent", "rank")
+
+
+def parse_beam_diversity_mode(raw: object) -> DiversityMode:
+    """beam_search_diversity_mode: "parent" (the default, TensorRT-LLM's beam kernel) or "rank" (the rule #4331 gave)."""
+    if raw is None:
+        return "parent"
+    elif isinstance(raw, str) and raw.strip().lower() in DIVERSITY_MODES:
+        return raw.strip().lower()  # type: ignore[return-value]
+    else:
+        raise ValueError(
+            f'beam_search_diversity_mode must be "parent" or "rank", got {raw!r}'
+        )
+
+
+EARLY_STOPPING_VALUES: dict[str, bool | Literal["never"]] = {
+    "true": True,
+    "false": False,
+    "never": "never",
+}
+
+
+def parse_beam_early_stopping(raw: object) -> bool | Literal["never"]:
+    """Hugging Face's early_stopping values, True, False or "never"; form fields send them as the strings "true", "false" and "never"."""
+    if raw is None:
+        return False
+    elif isinstance(raw, bool):
+        return raw
+    elif isinstance(raw, str) and raw.strip().lower() in EARLY_STOPPING_VALUES:
+        return EARLY_STOPPING_VALUES[raw.strip().lower()]
+    else:
+        raise ValueError(
+            'beam_search_early_stopping must be true, false or "never", ' f"got {raw!r}"
+        )
+
+
 def make_whisper_scheduler_adapters(
     *,
     processor: WhisperProcessor,
@@ -231,6 +267,22 @@ def make_whisper_scheduler_adapters(
     def request_builder(payload: StagePayload) -> WhisperASRRequestData:
         params = payload.request.params or {}
         temperature = float(params.get("temperature") or 0.0)
+        raw_repetition_penalty = params.get("repetition_penalty")
+        if raw_repetition_penalty is not None and (
+            isinstance(raw_repetition_penalty, bool)
+            or not isinstance(raw_repetition_penalty, numbers.Real)
+            or not 0.0 < raw_repetition_penalty <= 2.0
+        ):
+            # note (zhumengzhiren): SGLang's sampler takes (0, 2], as does the transcription form.
+            raise ValueError(
+                "repetition_penalty must be in (0, 2], "
+                f"got {raw_repetition_penalty!r}"
+            )
+        else:
+            pass
+        repetition_penalty = (
+            1.0 if raw_repetition_penalty is None else float(raw_repetition_penalty)
+        )
         segment_timestamps = bool(params.get("segment_timestamps"))
         prepared = prepare_audio(
             payload,
@@ -248,6 +300,7 @@ def make_whisper_scheduler_adapters(
         detect_language = bool(params.get("detect_language"))
         raw_beam_width = params.get("beam_width")
         raw_diversity_rate = params.get("beam_search_diversity_rate")
+        raw_length_penalty = params.get("beam_search_length_penalty")
         # note (zhumengzhiren): stage params are untyped, and int() would quietly turn a beam_width of 1.5 into a greedy request.
         if raw_beam_width is not None and (
             isinstance(raw_beam_width, bool)
@@ -262,11 +315,28 @@ def make_whisper_scheduler_adapters(
                 "beam_search_diversity_rate must be a number, "
                 f"got {raw_diversity_rate!r}"
             )
+        elif raw_length_penalty is not None and (
+            isinstance(raw_length_penalty, bool)
+            or not isinstance(raw_length_penalty, numbers.Real)
+        ):
+            raise ValueError(
+                "beam_search_length_penalty must be a number, "
+                f"got {raw_length_penalty!r}"
+            )
         else:
             pass
         beam_width = 1 if raw_beam_width is None else int(raw_beam_width)
         beam_search_diversity_rate = (
             0.0 if raw_diversity_rate is None else float(raw_diversity_rate)
+        )
+        beam_search_diversity_mode = parse_beam_diversity_mode(
+            params.get("beam_search_diversity_mode")
+        )
+        beam_search_length_penalty = (
+            1.0 if raw_length_penalty is None else float(raw_length_penalty)
+        )
+        beam_search_early_stopping = parse_beam_early_stopping(
+            params.get("beam_search_early_stopping")
         )
         if beam_width < 1:
             raise ValueError(f"beam_width must be at least 1, got {beam_width}")
@@ -358,6 +428,7 @@ def make_whisper_scheduler_adapters(
             max_new_tokens=request_max_new_tokens,
             temperature=temperature,
             top_p=1.0,
+            repetition_penalty=repetition_penalty,
             stop_token_ids=[eos_token_id],
             logit_bias=language_token_bias if detect_language else logit_bias,
             custom_params=(
@@ -392,7 +463,12 @@ def make_whisper_scheduler_adapters(
             if beam_width == 1
             else BeamSearchSettings(
                 beam_width=beam_width,
+                repetition_penalty=repetition_penalty,
+                prompt_token_ids=tuple(prompt_token_ids),
                 diversity_rate=beam_search_diversity_rate,
+                diversity_mode=beam_search_diversity_mode,
+                length_penalty=beam_search_length_penalty,
+                early_stopping=beam_search_early_stopping,
                 logit_rules=WhisperBeamLogitRules(
                     suppress_token_ids=suppress_token_ids,
                     begin_suppress_token_ids=begin_suppress_token_ids,

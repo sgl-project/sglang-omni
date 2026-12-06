@@ -223,11 +223,6 @@ func canSkip(snapshot session.Snapshot, mode overlayMode) bool {
 	return mode == ovWorking && snapshot.State == session.Composing && snapshot.CanSkip
 }
 
-// pillLine is the compatibility form used by unmigrated session callers.
-func pillLine(snapshot session.Snapshot) (text string, hint bool) {
-	return pillLineFor(i18n.CurrentTranslator(), snapshot, time.Now())
-}
-
 // pillLineFor is the line under the pill's row: the live text, else (hint)
 // "Starting the microphone…" while the microphone gives no audio (what
 // is said then is lost); "" for none. A speech model that is still
