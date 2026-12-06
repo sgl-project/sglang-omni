@@ -8,12 +8,9 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
-#include <list>
 #include <memory>
-#include <mutex>
 #include <optional>
 #include <string>
-#include <utility>
 #include <vector>
 
 #include "common/campplus.h"
@@ -21,6 +18,7 @@
 #include "common/kv_cache.h"
 #include "common/layers.h"
 #include "common/qwen3_decoder.h"
+#include "common/reference_cache.h"
 #include "common/text.h"
 #include "common/tokenizer.h"
 #include "cosyvoice3/cosyvoice3_audio.h"
@@ -136,6 +134,8 @@ public:
 private:
   // Ids of text with the checkpoint's special tokens split out.
   std::vector<int> Encode(const std::string &text) const;
+  // EncodeReference's work for a reference not cached.
+  Reference EncodeUncached(const ReferenceAudio &audio) const;
 
   omni_common::Checkpoint checkpoint_;
   omni_common::Qwen3Decoder decoder_;
@@ -147,9 +147,8 @@ private:
   // each reference not cached and freed after it, so a server that clones no
   // new voice does not hold them.
   std::filesystem::path speech_tokenizer_directory_;
-  // The latest references by their samples' SHA-256, most recent first.
-  mutable std::mutex references_mutex_;
-  mutable std::list<std::pair<std::string, Reference>> references_;
+  // The latest references, as Drama 3 keeps its voices.
+  mutable omni_common::ReferenceCache<Reference> references_{4};
 };
 
 // The reference recording in WAV bytes at both encoders' rates; throws

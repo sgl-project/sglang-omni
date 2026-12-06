@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "cosyvoice3/cosyvoice3_model.h"
 
-#include <CommonCrypto/CommonDigest.h>
-
 #include <algorithm>
 #include <array>
 #include <limits>
@@ -24,8 +22,6 @@ namespace mx = mlx::core;
 namespace {
 
 const std::string kSpeakerWeightPrefix = "campplus.";
-// The references EncodeReference keeps, as Drama 3 keeps its voices.
-constexpr size_t kReferenceCacheSize = 4;
 
 constexpr int kHiddenSize = 896;
 constexpr int kIntermediateSize = 4864;
@@ -644,27 +640,12 @@ CosyVoice3Model::EncodeText(const SpeechText &text) const {
 }
 
 Reference CosyVoice3Model::EncodeReference(const ReferenceAudio &audio) const {
-  CC_SHA256_CTX digest;
-  CC_SHA256_Init(&digest);
-  for (const std::vector<float> *samples :
-       {&audio.samples_16k, &audio.samples_24k}) {
-    const uint64_t sample_count = samples->size();
-    CC_SHA256_Update(&digest, &sample_count, sizeof(sample_count));
-    CC_SHA256_Update(&digest, samples->data(),
-                     static_cast<CC_LONG>(sample_count * sizeof(float)));
-  }
-  std::string reference_key(CC_SHA256_DIGEST_LENGTH, '\0');
-  CC_SHA256_Final(reinterpret_cast<unsigned char *>(reference_key.data()),
-                  &digest);
-  const std::lock_guard<std::mutex> lock(references_mutex_);
-  for (auto cached = references_.begin(); cached != references_.end();
-       ++cached) {
-    if (cached->first == reference_key) {
-      references_.splice(references_.begin(), references_, cached);
-      return references_.front().second;
-    } else {
-    }
-  }
+  return references_.Get(
+      omni_common::ReferenceKey({&audio.samples_16k, &audio.samples_24k}),
+      [&] { return EncodeUncached(audio); });
+}
+
+Reference CosyVoice3Model::EncodeUncached(const ReferenceAudio &audio) const {
   std::vector<int> speech_tokens;
   {
     const omni_common::Checkpoint speech_tokenizer_checkpoint(
@@ -696,10 +677,6 @@ Reference CosyVoice3Model::EncodeReference(const ReferenceAudio &audio) const {
                 {1, kMelFramesPerToken * flow_token_count, kMelBinCount}),
       speaker_encoder_.Embed(audio.samples_16k)};
   mx::async_eval({reference.prompt_mel, reference.speaker_embedding});
-  references_.emplace_front(reference_key, reference);
-  while (references_.size() > kReferenceCacheSize) {
-    references_.pop_back();
-  }
   return reference;
 }
 

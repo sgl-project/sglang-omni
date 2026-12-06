@@ -10,15 +10,13 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
-#include <list>
-#include <mutex>
 #include <string>
-#include <utility>
 #include <vector>
 
 #include "common/generation.h"
 #include "common/kv_cache.h"
 #include "common/layers.h"
+#include "common/reference_cache.h"
 #include "common/tokenizer.h"
 #include "fish_dac/fish_dac.h"
 #include "mlx/mlx.h"
@@ -139,10 +137,8 @@ private:
   int semantic_begin_id_;
   int semantic_end_id_;
   int im_end_id_;
-  // The latest references' codes by their samples' SHA-256, most recent
-  // first.
-  mutable std::mutex references_mutex_;
-  mutable std::list<std::pair<std::string, mlx::core::array>> references_;
+  // The latest references' codes, as Drama 3 keeps its voices.
+  mutable omni_common::ReferenceCache<mlx::core::array> references_{4};
 };
 
 } // namespace fish_s2_pro
