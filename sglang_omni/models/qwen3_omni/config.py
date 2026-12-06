@@ -18,6 +18,10 @@ from sglang_omni.config import (
     StageConfig,
 )
 from sglang_omni.config.session_audio import AudioSessionPipelineConfig, StageGroup
+from sglang_omni.config.topology import (
+    compile_logical_processes,
+    resolve_coordinator_max_in_flight,
+)
 from sglang_omni.models.qwen3_omni.session_node import SESSION_PORTS
 from sglang_omni.platforms import current_platform
 from sglang_omni.proto.session import GRAPH_INPUT
@@ -451,7 +455,7 @@ class Qwen3OmniSpeechPipelineConfig(Qwen3OmniBasePipelineConfig):
         )
     )
 
-    def stage_factory_kwargs(self, stage_name: str) -> dict[str, bool | int]:
+    def stage_factory_kwargs(self, stage_name: str) -> dict[str, bool | int | None]:
         process_by_stage = {stage.name: stage.process for stage in self.stages}
         code2wav_shares_talker_process = (
             process_by_stage["code2wav"] == process_by_stage["talker_ar"]
@@ -468,11 +472,16 @@ class Qwen3OmniSpeechPipelineConfig(Qwen3OmniBasePipelineConfig):
         if stage_name == "code2wav":
             talker = self.stage_named("talker_ar")
             talker_process = self.processes.get(talker.process, ProcessConfig())
+            logical_process_plan, _ = compile_logical_processes(self)
             return {
                 "enable_cuda_graph": current_platform.enable_code2wav_graph(),
                 "talker_in_process": code2wav_shares_talker_process,
-                "codec_state_slots": self.talker_max_running_requests()
+                "default_codec_state_slots": self.talker_max_running_requests()
                 * talker_process.num_replicas,
+                "coordinator_max_in_flight": resolve_coordinator_max_in_flight(
+                    self,
+                    logical_process_plan=logical_process_plan,
+                ),
             }
         else:
             pass
