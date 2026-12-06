@@ -22,6 +22,7 @@ from sglang_omni.proto.streams import (
     EARLY_TRANSCRIPT_WITHDRAWN,
     INTERRUPT,
     MESSAGES,
+    PAUSE_COMPLETE,
     PCM16,
     PCM_F32,
     PREFETCH,
@@ -184,6 +185,22 @@ def early_transcript_withdrawn_chunk() -> TimedChunk:
         0,
         0,
         {"type": EARLY_TRANSCRIPT_WITHDRAWN},
+        format=SESSION_CONTROL_INTERNAL,
+    )
+
+
+def pause_complete_chunk(pause_ms: float, silence_duration_ms: int) -> TimedChunk:
+    """The mark for the speech.paused whose t_ms is pause_ms, which a control edge takes to the VAD."""
+    return TimedChunk(
+        CONTROL,
+        pause_ms,
+        0,
+        0,
+        {
+            "type": PAUSE_COMPLETE,
+            "t_ms": pause_ms,
+            "silence_duration_ms": silence_duration_ms,
+        },
         format=SESSION_CONTROL_INTERNAL,
     )
 

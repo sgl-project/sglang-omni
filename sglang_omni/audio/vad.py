@@ -32,6 +32,15 @@ class VADConfig:
     pause_duration_ms: int | None = None
 
 
+@dataclass
+class ReportedPause:
+    """The speech.paused of the current silence run; the next speech frame or the stop discards it, and its mark with it."""
+
+    last_speech_offset: int
+    # Silence that ends the utterance at this pause once a mark called it complete; None waits silence_duration_ms
+    complete_silence_ms: int | None = None
+
+
 class VADEvent:
     SPEECH_STARTED = "speech_started"
     SPEECH_STOPPED = "speech_stopped"
@@ -212,7 +221,7 @@ class StreamingVAD:
         self.leftover_pcm = bytearray()
         self.samples_consumed = 0
         self.is_speech = False
-        self.is_paused = False
+        self.pause: ReportedPause | None = None
         self.silence_run_samples = 0
         self.last_speech_offset = 0
         self.run_start_offset: int | None = None
@@ -249,8 +258,8 @@ class StreamingVAD:
             if speech:
                 self.silence_run_samples = 0
                 self.last_speech_offset = self.samples_consumed
-                if self.is_paused:
-                    self.is_paused = False
+                if self.pause is not None:
+                    self.pause = None
                     emits.append(
                         Emit(
                             event_type=VADEvent.SPEECH_RESUMED,
@@ -291,13 +300,19 @@ class StreamingVAD:
                 self.run_start_offset = None
                 self.silence_run_samples += VAD_FRAME_SAMPLES
                 if self.is_speech:
-                    silence_threshold = (
-                        self.config.silence_duration_ms * VAD_SAMPLE_RATE // 1000
-                    )
+                    silence_ms = self.config.silence_duration_ms
+                    if (
+                        self.pause is not None
+                        and self.pause.complete_silence_ms is not None
+                    ):
+                        silence_ms = min(silence_ms, self.pause.complete_silence_ms)
+                    else:
+                        pass
+                    silence_threshold = silence_ms * VAD_SAMPLE_RATE // 1000
                     pause_ms = self.config.pause_duration_ms
                     if self.silence_run_samples >= silence_threshold:
                         self.is_speech = False
-                        self.is_paused = False
+                        self.pause = None
                         self.reference_db = power_db(
                             self.utterance_power / self.utterance_frames
                         )
@@ -309,11 +324,11 @@ class StreamingVAD:
                         )
                     elif (
                         pause_ms is not None
-                        and not self.is_paused
+                        and self.pause is None
                         and self.silence_run_samples
                         >= pause_ms * VAD_SAMPLE_RATE // 1000
                     ):
-                        self.is_paused = True
+                        self.pause = ReportedPause(self.last_speech_offset)
                         emits.append(
                             Emit(
                                 event_type=VADEvent.SPEECH_PAUSED,
@@ -327,6 +342,18 @@ class StreamingVAD:
 
         return emits
 
+    def mark_pause_complete(
+        self, last_speech_offset: int, silence_duration_ms: int
+    ) -> None:
+        """Let the reported pause whose silence began at this offset end the utterance after silence_duration_ms of silence, never later than the config's; a mark for any other silence run changes nothing."""
+        if (
+            self.pause is not None
+            and self.pause.last_speech_offset == last_speech_offset
+        ):
+            self.pause.complete_silence_ms = silence_duration_ms
+        else:
+            pass
+
     def infer(self, frame: np.ndarray) -> float:
         with torch.inference_mode():
             tensor = torch.from_numpy(frame).unsqueeze(0)
@@ -338,7 +365,7 @@ class StreamingVAD:
         self.leftover_pcm.clear()
         self.samples_consumed = 0
         self.is_speech = False
-        self.is_paused = False
+        self.pause = None
         self.silence_run_samples = 0
         self.last_speech_offset = 0
         self.run_start_offset = None

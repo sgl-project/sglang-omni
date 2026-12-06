@@ -58,6 +58,8 @@ SPEECH_STOPPED = "speech.stopped"  # {"t_ms": float}
 SPEECH_PAUSED = "speech.paused"
 # {"t_ms": float}, internal: the speech went on after a speech.paused
 SPEECH_RESUMED = "speech.resumed"
+# {"t_ms": float, "silence_duration_ms": int}, internal: the utterance up to the speech.paused with this t_ms reads as the user's whole turn, so that pause may end it after silence_duration_ms of silence
+PAUSE_COMPLETE = "speech.pause.complete"
 # {"text": str, "language"?: str}, internal: the transcript of the utterance up to its speech.paused
 EARLY_TRANSCRIPT = "transcript.early"
 # internal: the speech went on after the speech.paused whose transcript.early went out, so that text is not the utterance's
