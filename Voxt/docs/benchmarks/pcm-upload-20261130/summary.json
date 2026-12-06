@@ -1,0 +1,1460 @@
+{
+  "BenchmarkFinalMultipart/audio_1s": {
+    "samples": {
+      "baseline": [
+        {
+          "nanoseconds_per_operation": 10405.0,
+          "allocated_bytes_per_operation": 82741.0,
+          "allocations_per_operation": 165.0
+        },
+        {
+          "nanoseconds_per_operation": 10092.0,
+          "allocated_bytes_per_operation": 82740.0,
+          "allocations_per_operation": 165.0
+        },
+        {
+          "nanoseconds_per_operation": 9931.0,
+          "allocated_bytes_per_operation": 82741.0,
+          "allocations_per_operation": 165.0
+        },
+        {
+          "nanoseconds_per_operation": 9795.0,
+          "allocated_bytes_per_operation": 82741.0,
+          "allocations_per_operation": 165.0
+        },
+        {
+          "nanoseconds_per_operation": 9837.0,
+          "allocated_bytes_per_operation": 82741.0,
+          "allocations_per_operation": 165.0
+        },
+        {
+          "nanoseconds_per_operation": 9893.0,
+          "allocated_bytes_per_operation": 82741.0,
+          "allocations_per_operation": 165.0
+        }
+      ],
+      "candidate": [
+        {
+          "nanoseconds_per_operation": 7250.0,
+          "allocated_bytes_per_operation": 50047.0,
+          "allocations_per_operation": 156.0
+        },
+        {
+          "nanoseconds_per_operation": 7456.0,
+          "allocated_bytes_per_operation": 50047.0,
+          "allocations_per_operation": 156.0
+        },
+        {
+          "nanoseconds_per_operation": 7326.0,
+          "allocated_bytes_per_operation": 50047.0,
+          "allocations_per_operation": 156.0
+        },
+        {
+          "nanoseconds_per_operation": 7133.0,
+          "allocated_bytes_per_operation": 50047.0,
+          "allocations_per_operation": 156.0
+        },
+        {
+          "nanoseconds_per_operation": 7268.0,
+          "allocated_bytes_per_operation": 50047.0,
+          "allocations_per_operation": 156.0
+        },
+        {
+          "nanoseconds_per_operation": 7541.0,
+          "allocated_bytes_per_operation": 50047.0,
+          "allocations_per_operation": 156.0
+        }
+      ]
+    },
+    "median": {
+      "baseline": {
+        "nanoseconds_per_operation": 9912.0,
+        "allocated_bytes_per_operation": 82741.0,
+        "allocations_per_operation": 165.0
+      },
+      "candidate": {
+        "nanoseconds_per_operation": 7297.0,
+        "allocated_bytes_per_operation": 50047.0,
+        "allocations_per_operation": 156.0
+      }
+    },
+    "latency_reduction_percent": 26.382163034705407
+  },
+  "BenchmarkFinalMultipart/audio_2s": {
+    "samples": {
+      "baseline": [
+        {
+          "nanoseconds_per_operation": 14327.0,
+          "allocated_bytes_per_operation": 140091.0,
+          "allocations_per_operation": 165.0
+        },
+        {
+          "nanoseconds_per_operation": 14156.0,
+          "allocated_bytes_per_operation": 140091.0,
+          "allocations_per_operation": 165.0
+        },
+        {
+          "nanoseconds_per_operation": 13925.0,
+          "allocated_bytes_per_operation": 140091.0,
+          "allocations_per_operation": 165.0
+        },
+        {
+          "nanoseconds_per_operation": 13801.0,
+          "allocated_bytes_per_operation": 140092.0,
+          "allocations_per_operation": 165.0
+        },
+        {
+          "nanoseconds_per_operation": 13751.0,
+          "allocated_bytes_per_operation": 140091.0,
+          "allocations_per_operation": 165.0
+        },
+        {
+          "nanoseconds_per_operation": 13839.0,
+          "allocated_bytes_per_operation": 140091.0,
+          "allocations_per_operation": 165.0
+        }
+      ],
+      "candidate": [
+        {
+          "nanoseconds_per_operation": 9095.0,
+          "allocated_bytes_per_operation": 74626.0,
+          "allocations_per_operation": 156.0
+        },
+        {
+          "nanoseconds_per_operation": 9172.0,
+          "allocated_bytes_per_operation": 74627.0,
+          "allocations_per_operation": 156.0
+        },
+        {
+          "nanoseconds_per_operation": 9126.0,
+          "allocated_bytes_per_operation": 74626.0,
+          "allocations_per_operation": 156.0
+        },
+        {
+          "nanoseconds_per_operation": 8947.0,
+          "allocated_bytes_per_operation": 74626.0,
+          "allocations_per_operation": 156.0
+        },
+        {
+          "nanoseconds_per_operation": 9112.0,
+          "allocated_bytes_per_operation": 74627.0,
+          "allocations_per_operation": 156.0
+        },
+        {
+          "nanoseconds_per_operation": 9705.0,
+          "allocated_bytes_per_operation": 74627.0,
+          "allocations_per_operation": 156.0
+        }
+      ]
+    },
+    "median": {
+      "baseline": {
+        "nanoseconds_per_operation": 13882.0,
+        "allocated_bytes_per_operation": 140091.0,
+        "allocations_per_operation": 165.0
+      },
+      "candidate": {
+        "nanoseconds_per_operation": 9119.0,
+        "allocated_bytes_per_operation": 74626.5,
+        "allocations_per_operation": 156.0
+      }
+    },
+    "latency_reduction_percent": 34.31061806656102
+  },
+  "BenchmarkFinalMultipart/audio_5s": {
+    "samples": {
+      "baseline": [
+        {
+          "nanoseconds_per_operation": 29109.0,
+          "allocated_bytes_per_operation": 336729.0,
+          "allocations_per_operation": 165.0
+        },
+        {
+          "nanoseconds_per_operation": 29082.0,
+          "allocated_bytes_per_operation": 336730.0,
+          "allocations_per_operation": 165.0
+        },
+        {
+          "nanoseconds_per_operation": 28109.0,
+          "allocated_bytes_per_operation": 336727.0,
+          "allocations_per_operation": 165.0
+        },
+        {
+          "nanoseconds_per_operation": 27840.0,
+          "allocated_bytes_per_operation": 336730.0,
+          "allocations_per_operation": 165.0
+        },
+        {
+          "nanoseconds_per_operation": 27905.0,
+          "allocated_bytes_per_operation": 336730.0,
+          "allocations_per_operation": 165.0
+        },
+        {
+          "nanoseconds_per_operation": 28623.0,
+          "allocated_bytes_per_operation": 336728.0,
+          "allocations_per_operation": 165.0
+        }
+      ],
+      "candidate": [
+        {
+          "nanoseconds_per_operation": 15779.0,
+          "allocated_bytes_per_operation": 172940.0,
+          "allocations_per_operation": 156.0
+        },
+        {
+          "nanoseconds_per_operation": 16606.0,
+          "allocated_bytes_per_operation": 172941.0,
+          "allocations_per_operation": 156.0
+        },
+        {
+          "nanoseconds_per_operation": 16058.0,
+          "allocated_bytes_per_operation": 172938.0,
+          "allocations_per_operation": 156.0
+        },
+        {
+          "nanoseconds_per_operation": 16021.0,
+          "allocated_bytes_per_operation": 172940.0,
+          "allocations_per_operation": 156.0
+        },
+        {
+          "nanoseconds_per_operation": 16310.0,
+          "allocated_bytes_per_operation": 172940.0,
+          "allocations_per_operation": 156.0
+        },
+        {
+          "nanoseconds_per_operation": 16452.0,
+          "allocated_bytes_per_operation": 172939.0,
+          "allocations_per_operation": 156.0
+        }
+      ]
+    },
+    "median": {
+      "baseline": {
+        "nanoseconds_per_operation": 28366.0,
+        "allocated_bytes_per_operation": 336729.5,
+        "allocations_per_operation": 165.0
+      },
+      "candidate": {
+        "nanoseconds_per_operation": 16184.0,
+        "allocated_bytes_per_operation": 172940.0,
+        "allocations_per_operation": 156.0
+      }
+    },
+    "latency_reduction_percent": 42.945780159345695
+  },
+  "BenchmarkFinalMultipart/audio_10s": {
+    "samples": {
+      "baseline": [
+        {
+          "nanoseconds_per_operation": 56078.0,
+          "allocated_bytes_per_operation": 664456.0,
+          "allocations_per_operation": 165.0
+        },
+        {
+          "nanoseconds_per_operation": 55715.0,
+          "allocated_bytes_per_operation": 664458.0,
+          "allocations_per_operation": 165.0
+        },
+        {
+          "nanoseconds_per_operation": 55081.0,
+          "allocated_bytes_per_operation": 664468.0,
+          "allocations_per_operation": 165.0
+        },
+        {
+          "nanoseconds_per_operation": 53816.0,
+          "allocated_bytes_per_operation": 664471.0,
+          "allocations_per_operation": 165.0
+        },
+        {
+          "nanoseconds_per_operation": 55462.0,
+          "allocated_bytes_per_operation": 664476.0,
+          "allocations_per_operation": 165.0
+        },
+        {
+          "nanoseconds_per_operation": 55535.0,
+          "allocated_bytes_per_operation": 664474.0,
+          "allocations_per_operation": 165.0
+        }
+      ],
+      "candidate": [
+        {
+          "nanoseconds_per_operation": 29252.0,
+          "allocated_bytes_per_operation": 336810.0,
+          "allocations_per_operation": 156.0
+        },
+        {
+          "nanoseconds_per_operation": 30336.0,
+          "allocated_bytes_per_operation": 336811.0,
+          "allocations_per_operation": 156.0
+        },
+        {
+          "nanoseconds_per_operation": 29211.0,
+          "allocated_bytes_per_operation": 336807.0,
+          "allocations_per_operation": 156.0
+        },
+        {
+          "nanoseconds_per_operation": 29496.0,
+          "allocated_bytes_per_operation": 336806.0,
+          "allocations_per_operation": 156.0
+        },
+        {
+          "nanoseconds_per_operation": 30467.0,
+          "allocated_bytes_per_operation": 336812.0,
+          "allocations_per_operation": 156.0
+        },
+        {
+          "nanoseconds_per_operation": 30664.0,
+          "allocated_bytes_per_operation": 336816.0,
+          "allocations_per_operation": 156.0
+        }
+      ]
+    },
+    "median": {
+      "baseline": {
+        "nanoseconds_per_operation": 55498.5,
+        "allocated_bytes_per_operation": 664469.5,
+        "allocations_per_operation": 165.0
+      },
+      "candidate": {
+        "nanoseconds_per_operation": 29916.0,
+        "allocated_bytes_per_operation": 336810.5,
+        "allocations_per_operation": 156.0
+      }
+    },
+    "latency_reduction_percent": 46.095840428119686
+  },
+  "BenchmarkFinalMultipart/audio_16s": {
+    "samples": {
+      "baseline": [
+        {
+          "nanoseconds_per_operation": 90570.0,
+          "allocated_bytes_per_operation": 1041365.0,
+          "allocations_per_operation": 166.0
+        },
+        {
+          "nanoseconds_per_operation": 91837.0,
+          "allocated_bytes_per_operation": 1041368.0,
+          "allocations_per_operation": 166.0
+        },
+        {
+          "nanoseconds_per_operation": 87984.0,
+          "allocated_bytes_per_operation": 1041362.0,
+          "allocations_per_operation": 166.0
+        },
+        {
+          "nanoseconds_per_operation": 82527.0,
+          "allocated_bytes_per_operation": 1041362.0,
+          "allocations_per_operation": 166.0
+        },
+        {
+          "nanoseconds_per_operation": 88682.0,
+          "allocated_bytes_per_operation": 1041362.0,
+          "allocations_per_operation": 166.0
+        },
+        {
+          "nanoseconds_per_operation": 88022.0,
+          "allocated_bytes_per_operation": 1041365.0,
+          "allocations_per_operation": 166.0
+        }
+      ],
+      "candidate": [
+        {
+          "nanoseconds_per_operation": 44482.0,
+          "allocated_bytes_per_operation": 525249.0,
+          "allocations_per_operation": 156.0
+        },
+        {
+          "nanoseconds_per_operation": 43587.0,
+          "allocated_bytes_per_operation": 525247.0,
+          "allocations_per_operation": 156.0
+        },
+        {
+          "nanoseconds_per_operation": 43925.0,
+          "allocated_bytes_per_operation": 525249.0,
+          "allocations_per_operation": 156.0
+        },
+        {
+          "nanoseconds_per_operation": 40066.0,
+          "allocated_bytes_per_operation": 525246.0,
+          "allocations_per_operation": 156.0
+        },
+        {
+          "nanoseconds_per_operation": 43361.0,
+          "allocated_bytes_per_operation": 525248.0,
+          "allocations_per_operation": 156.0
+        },
+        {
+          "nanoseconds_per_operation": 44299.0,
+          "allocated_bytes_per_operation": 525249.0,
+          "allocations_per_operation": 156.0
+        }
+      ]
+    },
+    "median": {
+      "baseline": {
+        "nanoseconds_per_operation": 88352.0,
+        "allocated_bytes_per_operation": 1041363.5,
+        "allocations_per_operation": 166.0
+      },
+      "candidate": {
+        "nanoseconds_per_operation": 43756.0,
+        "allocated_bytes_per_operation": 525248.5,
+        "allocations_per_operation": 156.0
+      }
+    },
+    "latency_reduction_percent": 50.47537124230351
+  },
+  "BenchmarkFinalMultipart/audio_17s": {
+    "samples": {
+      "baseline": [
+        {
+          "nanoseconds_per_operation": 100698.0,
+          "allocated_bytes_per_operation": 1106873.0,
+          "allocations_per_operation": 166.0
+        },
+        {
+          "nanoseconds_per_operation": 88483.0,
+          "allocated_bytes_per_operation": 1106883.0,
+          "allocations_per_operation": 166.0
+        },
+        {
+          "nanoseconds_per_operation": 88195.0,
+          "allocated_bytes_per_operation": 1106895.0,
+          "allocations_per_operation": 166.0
+        },
+        {
+          "nanoseconds_per_operation": 82703.0,
+          "allocated_bytes_per_operation": 1106891.0,
+          "allocations_per_operation": 166.0
+        },
+        {
+          "nanoseconds_per_operation": 85164.0,
+          "allocated_bytes_per_operation": 1106877.0,
+          "allocations_per_operation": 166.0
+        },
+        {
+          "nanoseconds_per_operation": 86956.0,
+          "allocated_bytes_per_operation": 1106887.0,
+          "allocations_per_operation": 166.0
+        }
+      ],
+      "candidate": [
+        {
+          "nanoseconds_per_operation": 4129.0,
+          "allocated_bytes_per_operation": 9081.0,
+          "allocations_per_operation": 155.0
+        },
+        {
+          "nanoseconds_per_operation": 4131.0,
+          "allocated_bytes_per_operation": 9081.0,
+          "allocations_per_operation": 155.0
+        },
+        {
+          "nanoseconds_per_operation": 4154.0,
+          "allocated_bytes_per_operation": 9081.0,
+          "allocations_per_operation": 155.0
+        },
+        {
+          "nanoseconds_per_operation": 4119.0,
+          "allocated_bytes_per_operation": 9081.0,
+          "allocations_per_operation": 155.0
+        },
+        {
+          "nanoseconds_per_operation": 4195.0,
+          "allocated_bytes_per_operation": 9081.0,
+          "allocations_per_operation": 155.0
+        },
+        {
+          "nanoseconds_per_operation": 4130.0,
+          "allocated_bytes_per_operation": 9081.0,
+          "allocations_per_operation": 155.0
+        }
+      ]
+    },
+    "median": {
+      "baseline": {
+        "nanoseconds_per_operation": 87575.5,
+        "allocated_bytes_per_operation": 1106885.0,
+        "allocations_per_operation": 166.0
+      },
+      "candidate": {
+        "nanoseconds_per_operation": 4130.5,
+        "allocated_bytes_per_operation": 9081.0,
+        "allocations_per_operation": 155.0
+      }
+    },
+    "latency_reduction_percent": 95.28349823866265
+  },
+  "BenchmarkFinalMultipart/audio_30s": {
+    "samples": {
+      "baseline": [
+        {
+          "nanoseconds_per_operation": 139188.0,
+          "allocated_bytes_per_operation": 1942601.0,
+          "allocations_per_operation": 167.0
+        },
+        {
+          "nanoseconds_per_operation": 114493.0,
+          "allocated_bytes_per_operation": 1942498.0,
+          "allocations_per_operation": 166.0
+        },
+        {
+          "nanoseconds_per_operation": 117051.0,
+          "allocated_bytes_per_operation": 1942481.0,
+          "allocations_per_operation": 166.0
+        },
+        {
+          "nanoseconds_per_operation": 145965.0,
+          "allocated_bytes_per_operation": 1942613.0,
+          "allocations_per_operation": 167.0
+        },
+        {
+          "nanoseconds_per_operation": 111014.0,
+          "allocated_bytes_per_operation": 1942491.0,
+          "allocations_per_operation": 166.0
+        },
+        {
+          "nanoseconds_per_operation": 114262.0,
+          "allocated_bytes_per_operation": 1942487.0,
+          "allocations_per_operation": 166.0
+        }
+      ],
+      "candidate": [
+        {
+          "nanoseconds_per_operation": 4189.0,
+          "allocated_bytes_per_operation": 9081.0,
+          "allocations_per_operation": 155.0
+        },
+        {
+          "nanoseconds_per_operation": 4249.0,
+          "allocated_bytes_per_operation": 9081.0,
+          "allocations_per_operation": 155.0
+        },
+        {
+          "nanoseconds_per_operation": 4204.0,
+          "allocated_bytes_per_operation": 9081.0,
+          "allocations_per_operation": 155.0
+        },
+        {
+          "nanoseconds_per_operation": 4220.0,
+          "allocated_bytes_per_operation": 9081.0,
+          "allocations_per_operation": 155.0
+        },
+        {
+          "nanoseconds_per_operation": 4257.0,
+          "allocated_bytes_per_operation": 9081.0,
+          "allocations_per_operation": 155.0
+        },
+        {
+          "nanoseconds_per_operation": 4210.0,
+          "allocated_bytes_per_operation": 9081.0,
+          "allocations_per_operation": 155.0
+        }
+      ]
+    },
+    "median": {
+      "baseline": {
+        "nanoseconds_per_operation": 115772.0,
+        "allocated_bytes_per_operation": 1942494.5,
+        "allocations_per_operation": 166.0
+      },
+      "candidate": {
+        "nanoseconds_per_operation": 4215.0,
+        "allocated_bytes_per_operation": 9081.0,
+        "allocations_per_operation": 155.0
+      }
+    },
+    "latency_reduction_percent": 96.35922330097088
+  },
+  "BenchmarkFinalMultipart/audio_120s": {
+    "samples": {
+      "baseline": [
+        {
+          "nanoseconds_per_operation": 284210.0,
+          "allocated_bytes_per_operation": 7693429.0,
+          "allocations_per_operation": 167.0
+        },
+        {
+          "nanoseconds_per_operation": 276844.0,
+          "allocated_bytes_per_operation": 7693466.0,
+          "allocations_per_operation": 168.0
+        },
+        {
+          "nanoseconds_per_operation": 287155.0,
+          "allocated_bytes_per_operation": 7693498.0,
+          "allocations_per_operation": 168.0
+        },
+        {
+          "nanoseconds_per_operation": 288165.0,
+          "allocated_bytes_per_operation": 7693438.0,
+          "allocations_per_operation": 168.0
+        },
+        {
+          "nanoseconds_per_operation": 283440.0,
+          "allocated_bytes_per_operation": 7693490.0,
+          "allocations_per_operation": 168.0
+        },
+        {
+          "nanoseconds_per_operation": 281075.0,
+          "allocated_bytes_per_operation": 7693535.0,
+          "allocations_per_operation": 168.0
+        }
+      ],
+      "candidate": [
+        {
+          "nanoseconds_per_operation": 3919.0,
+          "allocated_bytes_per_operation": 9080.0,
+          "allocations_per_operation": 155.0
+        },
+        {
+          "nanoseconds_per_operation": 3950.0,
+          "allocated_bytes_per_operation": 9080.0,
+          "allocations_per_operation": 155.0
+        },
+        {
+          "nanoseconds_per_operation": 3939.0,
+          "allocated_bytes_per_operation": 9080.0,
+          "allocations_per_operation": 155.0
+        },
+        {
+          "nanoseconds_per_operation": 3954.0,
+          "allocated_bytes_per_operation": 9080.0,
+          "allocations_per_operation": 155.0
+        },
+        {
+          "nanoseconds_per_operation": 3941.0,
+          "allocated_bytes_per_operation": 9080.0,
+          "allocations_per_operation": 155.0
+        },
+        {
+          "nanoseconds_per_operation": 3951.0,
+          "allocated_bytes_per_operation": 9080.0,
+          "allocations_per_operation": 155.0
+        }
+      ]
+    },
+    "median": {
+      "baseline": {
+        "nanoseconds_per_operation": 283825.0,
+        "allocated_bytes_per_operation": 7693478.0,
+        "allocations_per_operation": 168.0
+      },
+      "candidate": {
+        "nanoseconds_per_operation": 3945.5,
+        "allocated_bytes_per_operation": 9080.0,
+        "allocations_per_operation": 155.0
+      }
+    },
+    "latency_reduction_percent": 98.60988285034793
+  },
+  "BenchmarkFinalMultipart/audio_600s": {
+    "samples": {
+      "baseline": [
+        {
+          "nanoseconds_per_operation": 1405837.0,
+          "allocated_bytes_per_operation": 38413521.0,
+          "allocations_per_operation": 168.0
+        },
+        {
+          "nanoseconds_per_operation": 1323244.0,
+          "allocated_bytes_per_operation": 38413543.0,
+          "allocations_per_operation": 168.0
+        },
+        {
+          "nanoseconds_per_operation": 1344619.0,
+          "allocated_bytes_per_operation": 38413548.0,
+          "allocations_per_operation": 168.0
+        },
+        {
+          "nanoseconds_per_operation": 1376909.0,
+          "allocated_bytes_per_operation": 38413539.0,
+          "allocations_per_operation": 168.0
+        },
+        {
+          "nanoseconds_per_operation": 1323359.0,
+          "allocated_bytes_per_operation": 38413539.0,
+          "allocations_per_operation": 168.0
+        },
+        {
+          "nanoseconds_per_operation": 1367419.0,
+          "allocated_bytes_per_operation": 38413533.0,
+          "allocations_per_operation": 168.0
+        }
+      ],
+      "candidate": [
+        {
+          "nanoseconds_per_operation": 3840.0,
+          "allocated_bytes_per_operation": 9080.0,
+          "allocations_per_operation": 155.0
+        },
+        {
+          "nanoseconds_per_operation": 3849.0,
+          "allocated_bytes_per_operation": 9080.0,
+          "allocations_per_operation": 155.0
+        },
+        {
+          "nanoseconds_per_operation": 3814.0,
+          "allocated_bytes_per_operation": 9080.0,
+          "allocations_per_operation": 155.0
+        },
+        {
+          "nanoseconds_per_operation": 3849.0,
+          "allocated_bytes_per_operation": 9080.0,
+          "allocations_per_operation": 155.0
+        },
+        {
+          "nanoseconds_per_operation": 3816.0,
+          "allocated_bytes_per_operation": 9080.0,
+          "allocations_per_operation": 155.0
+        },
+        {
+          "nanoseconds_per_operation": 3830.0,
+          "allocated_bytes_per_operation": 9080.0,
+          "allocations_per_operation": 155.0
+        }
+      ]
+    },
+    "median": {
+      "baseline": {
+        "nanoseconds_per_operation": 1356019.0,
+        "allocated_bytes_per_operation": 38413539.0,
+        "allocations_per_operation": 168.0
+      },
+      "candidate": {
+        "nanoseconds_per_operation": 3835.0,
+        "allocated_bytes_per_operation": 9080.0,
+        "allocations_per_operation": 155.0
+      }
+    },
+    "latency_reduction_percent": 99.71718685357654
+  },
+  "BenchmarkFinalMultipartHTTP/audio_1s": {
+    "samples": {
+      "baseline": [
+        {
+          "nanoseconds_per_operation": 113740.0,
+          "allocated_bytes_per_operation": 190676.0,
+          "allocations_per_operation": 278.0
+        },
+        {
+          "nanoseconds_per_operation": 115648.0,
+          "allocated_bytes_per_operation": 190490.0,
+          "allocations_per_operation": 278.0
+        },
+        {
+          "nanoseconds_per_operation": 112601.0,
+          "allocated_bytes_per_operation": 190550.0,
+          "allocations_per_operation": 278.0
+        },
+        {
+          "nanoseconds_per_operation": 117848.0,
+          "allocated_bytes_per_operation": 190420.0,
+          "allocations_per_operation": 278.0
+        },
+        {
+          "nanoseconds_per_operation": 115432.0,
+          "allocated_bytes_per_operation": 190452.0,
+          "allocations_per_operation": 278.0
+        },
+        {
+          "nanoseconds_per_operation": 110797.0,
+          "allocated_bytes_per_operation": 190505.0,
+          "allocations_per_operation": 278.0
+        }
+      ],
+      "candidate": [
+        {
+          "nanoseconds_per_operation": 112737.0,
+          "allocated_bytes_per_operation": 157707.0,
+          "allocations_per_operation": 271.0
+        },
+        {
+          "nanoseconds_per_operation": 111828.0,
+          "allocated_bytes_per_operation": 157614.0,
+          "allocations_per_operation": 271.0
+        },
+        {
+          "nanoseconds_per_operation": 112051.0,
+          "allocated_bytes_per_operation": 157764.0,
+          "allocations_per_operation": 271.0
+        },
+        {
+          "nanoseconds_per_operation": 111021.0,
+          "allocated_bytes_per_operation": 157527.0,
+          "allocations_per_operation": 271.0
+        },
+        {
+          "nanoseconds_per_operation": 111621.0,
+          "allocated_bytes_per_operation": 157596.0,
+          "allocations_per_operation": 271.0
+        },
+        {
+          "nanoseconds_per_operation": 108294.0,
+          "allocated_bytes_per_operation": 157699.0,
+          "allocations_per_operation": 271.0
+        }
+      ]
+    },
+    "median": {
+      "baseline": {
+        "nanoseconds_per_operation": 114586.0,
+        "allocated_bytes_per_operation": 190497.5,
+        "allocations_per_operation": 278.0
+      },
+      "candidate": {
+        "nanoseconds_per_operation": 111724.5,
+        "allocated_bytes_per_operation": 157656.5,
+        "allocations_per_operation": 271.0
+      }
+    },
+    "latency_reduction_percent": 2.4972509730682657
+  },
+  "BenchmarkFinalMultipartHTTP/audio_2s": {
+    "samples": {
+      "baseline": [
+        {
+          "nanoseconds_per_operation": 138667.0,
+          "allocated_bytes_per_operation": 248438.0,
+          "allocations_per_operation": 278.0
+        },
+        {
+          "nanoseconds_per_operation": 138268.0,
+          "allocated_bytes_per_operation": 248345.0,
+          "allocations_per_operation": 278.0
+        },
+        {
+          "nanoseconds_per_operation": 139422.0,
+          "allocated_bytes_per_operation": 248220.0,
+          "allocations_per_operation": 278.0
+        },
+        {
+          "nanoseconds_per_operation": 136540.0,
+          "allocated_bytes_per_operation": 248216.0,
+          "allocations_per_operation": 278.0
+        },
+        {
+          "nanoseconds_per_operation": 133407.0,
+          "allocated_bytes_per_operation": 248721.0,
+          "allocations_per_operation": 278.0
+        },
+        {
+          "nanoseconds_per_operation": 139965.0,
+          "allocated_bytes_per_operation": 248067.0,
+          "allocations_per_operation": 278.0
+        }
+      ],
+      "candidate": [
+        {
+          "nanoseconds_per_operation": 133294.0,
+          "allocated_bytes_per_operation": 182287.0,
+          "allocations_per_operation": 271.0
+        },
+        {
+          "nanoseconds_per_operation": 131531.0,
+          "allocated_bytes_per_operation": 182387.0,
+          "allocations_per_operation": 271.0
+        },
+        {
+          "nanoseconds_per_operation": 133287.0,
+          "allocated_bytes_per_operation": 182422.0,
+          "allocations_per_operation": 271.0
+        },
+        {
+          "nanoseconds_per_operation": 128856.0,
+          "allocated_bytes_per_operation": 182421.0,
+          "allocations_per_operation": 271.0
+        },
+        {
+          "nanoseconds_per_operation": 133641.0,
+          "allocated_bytes_per_operation": 182384.0,
+          "allocations_per_operation": 271.0
+        },
+        {
+          "nanoseconds_per_operation": 133306.0,
+          "allocated_bytes_per_operation": 182401.0,
+          "allocations_per_operation": 271.0
+        }
+      ]
+    },
+    "median": {
+      "baseline": {
+        "nanoseconds_per_operation": 138467.5,
+        "allocated_bytes_per_operation": 248282.5,
+        "allocations_per_operation": 278.0
+      },
+      "candidate": {
+        "nanoseconds_per_operation": 133290.5,
+        "allocated_bytes_per_operation": 182394.0,
+        "allocations_per_operation": 271.0
+      }
+    },
+    "latency_reduction_percent": 3.7387834690450816
+  },
+  "BenchmarkFinalMultipartHTTP/audio_5s": {
+    "samples": {
+      "baseline": [
+        {
+          "nanoseconds_per_operation": 234023.0,
+          "allocated_bytes_per_operation": 448507.0,
+          "allocations_per_operation": 281.0
+        },
+        {
+          "nanoseconds_per_operation": 233756.0,
+          "allocated_bytes_per_operation": 448562.0,
+          "allocations_per_operation": 280.0
+        },
+        {
+          "nanoseconds_per_operation": 232180.0,
+          "allocated_bytes_per_operation": 448772.0,
+          "allocations_per_operation": 281.0
+        },
+        {
+          "nanoseconds_per_operation": 235959.0,
+          "allocated_bytes_per_operation": 448166.0,
+          "allocations_per_operation": 280.0
+        },
+        {
+          "nanoseconds_per_operation": 237882.0,
+          "allocated_bytes_per_operation": 448452.0,
+          "allocations_per_operation": 280.0
+        },
+        {
+          "nanoseconds_per_operation": 233233.0,
+          "allocated_bytes_per_operation": 448384.0,
+          "allocations_per_operation": 281.0
+        }
+      ],
+      "candidate": [
+        {
+          "nanoseconds_per_operation": 224928.0,
+          "allocated_bytes_per_operation": 282203.0,
+          "allocations_per_operation": 271.0
+        },
+        {
+          "nanoseconds_per_operation": 219458.0,
+          "allocated_bytes_per_operation": 282131.0,
+          "allocations_per_operation": 272.0
+        },
+        {
+          "nanoseconds_per_operation": 224957.0,
+          "allocated_bytes_per_operation": 282269.0,
+          "allocations_per_operation": 271.0
+        },
+        {
+          "nanoseconds_per_operation": 220906.0,
+          "allocated_bytes_per_operation": 282524.0,
+          "allocations_per_operation": 272.0
+        },
+        {
+          "nanoseconds_per_operation": 275166.0,
+          "allocated_bytes_per_operation": 282104.0,
+          "allocations_per_operation": 271.0
+        },
+        {
+          "nanoseconds_per_operation": 227225.0,
+          "allocated_bytes_per_operation": 282098.0,
+          "allocations_per_operation": 271.0
+        }
+      ]
+    },
+    "median": {
+      "baseline": {
+        "nanoseconds_per_operation": 233889.5,
+        "allocated_bytes_per_operation": 448479.5,
+        "allocations_per_operation": 280.5
+      },
+      "candidate": {
+        "nanoseconds_per_operation": 224942.5,
+        "allocated_bytes_per_operation": 282167.0,
+        "allocations_per_operation": 271.0
+      }
+    },
+    "latency_reduction_percent": 3.8253106702096473
+  },
+  "BenchmarkFinalMultipartHTTP/audio_10s": {
+    "samples": {
+      "baseline": [
+        {
+          "nanoseconds_per_operation": 402017.0,
+          "allocated_bytes_per_operation": 782940.0,
+          "allocations_per_operation": 285.0
+        },
+        {
+          "nanoseconds_per_operation": 401717.0,
+          "allocated_bytes_per_operation": 782508.0,
+          "allocations_per_operation": 285.0
+        },
+        {
+          "nanoseconds_per_operation": 404763.0,
+          "allocated_bytes_per_operation": 782071.0,
+          "allocations_per_operation": 284.0
+        },
+        {
+          "nanoseconds_per_operation": 402518.0,
+          "allocated_bytes_per_operation": 782949.0,
+          "allocations_per_operation": 285.0
+        },
+        {
+          "nanoseconds_per_operation": 405730.0,
+          "allocated_bytes_per_operation": 783699.0,
+          "allocations_per_operation": 285.0
+        },
+        {
+          "nanoseconds_per_operation": 405444.0,
+          "allocated_bytes_per_operation": 782717.0,
+          "allocations_per_operation": 285.0
+        }
+      ],
+      "candidate": [
+        {
+          "nanoseconds_per_operation": 379445.0,
+          "allocated_bytes_per_operation": 447940.0,
+          "allocations_per_operation": 273.0
+        },
+        {
+          "nanoseconds_per_operation": 373629.0,
+          "allocated_bytes_per_operation": 447851.0,
+          "allocations_per_operation": 273.0
+        },
+        {
+          "nanoseconds_per_operation": 365853.0,
+          "allocated_bytes_per_operation": 449190.0,
+          "allocations_per_operation": 273.0
+        },
+        {
+          "nanoseconds_per_operation": 367649.0,
+          "allocated_bytes_per_operation": 448578.0,
+          "allocations_per_operation": 273.0
+        },
+        {
+          "nanoseconds_per_operation": 383747.0,
+          "allocated_bytes_per_operation": 448529.0,
+          "allocations_per_operation": 273.0
+        },
+        {
+          "nanoseconds_per_operation": 376118.0,
+          "allocated_bytes_per_operation": 448243.0,
+          "allocations_per_operation": 273.0
+        }
+      ]
+    },
+    "median": {
+      "baseline": {
+        "nanoseconds_per_operation": 403640.5,
+        "allocated_bytes_per_operation": 782828.5,
+        "allocations_per_operation": 285.0
+      },
+      "candidate": {
+        "nanoseconds_per_operation": 374873.5,
+        "allocated_bytes_per_operation": 448386.0,
+        "allocations_per_operation": 273.0
+      }
+    },
+    "latency_reduction_percent": 7.12688642492515
+  },
+  "BenchmarkFinalMultipartHTTP/audio_16s": {
+    "samples": {
+      "baseline": [
+        {
+          "nanoseconds_per_operation": 609260.0,
+          "allocated_bytes_per_operation": 1160828.0,
+          "allocations_per_operation": 287.0
+        },
+        {
+          "nanoseconds_per_operation": 616045.0,
+          "allocated_bytes_per_operation": 1160727.0,
+          "allocations_per_operation": 286.0
+        },
+        {
+          "nanoseconds_per_operation": 619183.0,
+          "allocated_bytes_per_operation": 1160250.0,
+          "allocations_per_operation": 286.0
+        },
+        {
+          "nanoseconds_per_operation": 615103.0,
+          "allocated_bytes_per_operation": 1163229.0,
+          "allocations_per_operation": 288.0
+        },
+        {
+          "nanoseconds_per_operation": 604470.0,
+          "allocated_bytes_per_operation": 1161851.0,
+          "allocations_per_operation": 287.0
+        },
+        {
+          "nanoseconds_per_operation": 606994.0,
+          "allocated_bytes_per_operation": 1162792.0,
+          "allocations_per_operation": 287.0
+        }
+      ],
+      "candidate": [
+        {
+          "nanoseconds_per_operation": 549543.0,
+          "allocated_bytes_per_operation": 641303.0,
+          "allocations_per_operation": 275.0
+        },
+        {
+          "nanoseconds_per_operation": 539435.0,
+          "allocated_bytes_per_operation": 641043.0,
+          "allocations_per_operation": 276.0
+        },
+        {
+          "nanoseconds_per_operation": 547939.0,
+          "allocated_bytes_per_operation": 640316.0,
+          "allocations_per_operation": 275.0
+        },
+        {
+          "nanoseconds_per_operation": 547610.0,
+          "allocated_bytes_per_operation": 640369.0,
+          "allocations_per_operation": 275.0
+        },
+        {
+          "nanoseconds_per_operation": 547416.0,
+          "allocated_bytes_per_operation": 641980.0,
+          "allocations_per_operation": 276.0
+        },
+        {
+          "nanoseconds_per_operation": 552418.0,
+          "allocated_bytes_per_operation": 642082.0,
+          "allocations_per_operation": 276.0
+        }
+      ]
+    },
+    "median": {
+      "baseline": {
+        "nanoseconds_per_operation": 612181.5,
+        "allocated_bytes_per_operation": 1161339.5,
+        "allocations_per_operation": 287.0
+      },
+      "candidate": {
+        "nanoseconds_per_operation": 547774.5,
+        "allocated_bytes_per_operation": 641173.0,
+        "allocations_per_operation": 275.5
+      }
+    },
+    "latency_reduction_percent": 10.520899439136922
+  },
+  "BenchmarkFinalMultipartHTTP/audio_17s": {
+    "samples": {
+      "baseline": [
+        {
+          "nanoseconds_per_operation": 637415.0,
+          "allocated_bytes_per_operation": 1228207.0,
+          "allocations_per_operation": 288.0
+        },
+        {
+          "nanoseconds_per_operation": 633883.0,
+          "allocated_bytes_per_operation": 1230020.0,
+          "allocations_per_operation": 290.0
+        },
+        {
+          "nanoseconds_per_operation": 627347.0,
+          "allocated_bytes_per_operation": 1226555.0,
+          "allocations_per_operation": 288.0
+        },
+        {
+          "nanoseconds_per_operation": 636385.0,
+          "allocated_bytes_per_operation": 1231146.0,
+          "allocations_per_operation": 289.0
+        },
+        {
+          "nanoseconds_per_operation": 643714.0,
+          "allocated_bytes_per_operation": 1229767.0,
+          "allocations_per_operation": 290.0
+        },
+        {
+          "nanoseconds_per_operation": 640592.0,
+          "allocated_bytes_per_operation": 1230598.0,
+          "allocations_per_operation": 289.0
+        }
+      ],
+      "candidate": [
+        {
+          "nanoseconds_per_operation": 570930.0,
+          "allocated_bytes_per_operation": 150539.0,
+          "allocations_per_operation": 275.0
+        },
+        {
+          "nanoseconds_per_operation": 560310.0,
+          "allocated_bytes_per_operation": 150709.0,
+          "allocations_per_operation": 275.0
+        },
+        {
+          "nanoseconds_per_operation": 561661.0,
+          "allocated_bytes_per_operation": 150332.0,
+          "allocations_per_operation": 275.0
+        },
+        {
+          "nanoseconds_per_operation": 569925.0,
+          "allocated_bytes_per_operation": 150217.0,
+          "allocations_per_operation": 275.0
+        },
+        {
+          "nanoseconds_per_operation": 577399.0,
+          "allocated_bytes_per_operation": 150336.0,
+          "allocations_per_operation": 274.0
+        },
+        {
+          "nanoseconds_per_operation": 554311.0,
+          "allocated_bytes_per_operation": 150740.0,
+          "allocations_per_operation": 275.0
+        }
+      ]
+    },
+    "median": {
+      "baseline": {
+        "nanoseconds_per_operation": 636900.0,
+        "allocated_bytes_per_operation": 1229893.5,
+        "allocations_per_operation": 289.0
+      },
+      "candidate": {
+        "nanoseconds_per_operation": 565793.0,
+        "allocated_bytes_per_operation": 150437.5,
+        "allocations_per_operation": 275.0
+      }
+    },
+    "latency_reduction_percent": 11.16454702465065
+  },
+  "BenchmarkFinalMultipartHTTP/audio_30s": {
+    "samples": {
+      "baseline": [
+        {
+          "nanoseconds_per_operation": 1028183.0,
+          "allocated_bytes_per_operation": 2070497.0,
+          "allocations_per_operation": 293.0
+        },
+        {
+          "nanoseconds_per_operation": 1003927.0,
+          "allocated_bytes_per_operation": 2067313.0,
+          "allocations_per_operation": 291.0
+        },
+        {
+          "nanoseconds_per_operation": 1030450.0,
+          "allocated_bytes_per_operation": 2068964.0,
+          "allocations_per_operation": 292.0
+        },
+        {
+          "nanoseconds_per_operation": 1014657.0,
+          "allocated_bytes_per_operation": 2066923.0,
+          "allocations_per_operation": 292.0
+        },
+        {
+          "nanoseconds_per_operation": 1009224.0,
+          "allocated_bytes_per_operation": 2067287.0,
+          "allocations_per_operation": 291.0
+        },
+        {
+          "nanoseconds_per_operation": 1024795.0,
+          "allocated_bytes_per_operation": 2068166.0,
+          "allocations_per_operation": 291.0
+        }
+      ],
+      "candidate": [
+        {
+          "nanoseconds_per_operation": 902282.0,
+          "allocated_bytes_per_operation": 151259.0,
+          "allocations_per_operation": 275.0
+        },
+        {
+          "nanoseconds_per_operation": 934885.0,
+          "allocated_bytes_per_operation": 150311.0,
+          "allocations_per_operation": 275.0
+        },
+        {
+          "nanoseconds_per_operation": 898954.0,
+          "allocated_bytes_per_operation": 150710.0,
+          "allocations_per_operation": 275.0
+        },
+        {
+          "nanoseconds_per_operation": 887604.0,
+          "allocated_bytes_per_operation": 150612.0,
+          "allocations_per_operation": 275.0
+        },
+        {
+          "nanoseconds_per_operation": 906070.0,
+          "allocated_bytes_per_operation": 150992.0,
+          "allocations_per_operation": 275.0
+        },
+        {
+          "nanoseconds_per_operation": 911348.0,
+          "allocated_bytes_per_operation": 150876.0,
+          "allocations_per_operation": 275.0
+        }
+      ]
+    },
+    "median": {
+      "baseline": {
+        "nanoseconds_per_operation": 1019726.0,
+        "allocated_bytes_per_operation": 2067739.5,
+        "allocations_per_operation": 291.5
+      },
+      "candidate": {
+        "nanoseconds_per_operation": 904176.0,
+        "allocated_bytes_per_operation": 150793.0,
+        "allocations_per_operation": 275.0
+      }
+    },
+    "latency_reduction_percent": 11.331475317879514
+  },
+  "BenchmarkFinalMultipartHTTP/audio_120s": {
+    "samples": {
+      "baseline": [
+        {
+          "nanoseconds_per_operation": 3629146.0,
+          "allocated_bytes_per_operation": 7825086.0,
+          "allocations_per_operation": 297.0
+        },
+        {
+          "nanoseconds_per_operation": 3389247.0,
+          "allocated_bytes_per_operation": 7813056.0,
+          "allocations_per_operation": 291.0
+        },
+        {
+          "nanoseconds_per_operation": 3539648.0,
+          "allocated_bytes_per_operation": 7824184.0,
+          "allocations_per_operation": 296.0
+        },
+        {
+          "nanoseconds_per_operation": 3533423.0,
+          "allocated_bytes_per_operation": 7824729.0,
+          "allocations_per_operation": 295.0
+        },
+        {
+          "nanoseconds_per_operation": 3570093.0,
+          "allocated_bytes_per_operation": 7825162.0,
+          "allocations_per_operation": 296.0
+        },
+        {
+          "nanoseconds_per_operation": 3545841.0,
+          "allocated_bytes_per_operation": 7830509.0,
+          "allocations_per_operation": 301.0
+        }
+      ],
+      "candidate": [
+        {
+          "nanoseconds_per_operation": 3135155.0,
+          "allocated_bytes_per_operation": 150077.0,
+          "allocations_per_operation": 274.0
+        },
+        {
+          "nanoseconds_per_operation": 3254451.0,
+          "allocated_bytes_per_operation": 150180.0,
+          "allocations_per_operation": 274.0
+        },
+        {
+          "nanoseconds_per_operation": 3224013.0,
+          "allocated_bytes_per_operation": 149781.0,
+          "allocations_per_operation": 274.0
+        },
+        {
+          "nanoseconds_per_operation": 3307277.0,
+          "allocated_bytes_per_operation": 150711.0,
+          "allocations_per_operation": 274.0
+        },
+        {
+          "nanoseconds_per_operation": 3318642.0,
+          "allocated_bytes_per_operation": 150121.0,
+          "allocations_per_operation": 274.0
+        },
+        {
+          "nanoseconds_per_operation": 3259516.0,
+          "allocated_bytes_per_operation": 149895.0,
+          "allocations_per_operation": 274.0
+        }
+      ]
+    },
+    "median": {
+      "baseline": {
+        "nanoseconds_per_operation": 3542744.5,
+        "allocated_bytes_per_operation": 7824907.5,
+        "allocations_per_operation": 296.0
+      },
+      "candidate": {
+        "nanoseconds_per_operation": 3256983.5,
+        "allocated_bytes_per_operation": 150099.0,
+        "allocations_per_operation": 274.0
+      }
+    },
+    "latency_reduction_percent": 8.06609113358302
+  },
+  "BenchmarkFinalMultipartHTTP/audio_600s": {
+    "samples": {
+      "baseline": [
+        {
+          "nanoseconds_per_operation": 18556450.0,
+          "allocated_bytes_per_operation": 38546315.0,
+          "allocations_per_operation": 302.0
+        },
+        {
+          "nanoseconds_per_operation": 17566430.0,
+          "allocated_bytes_per_operation": 38543462.0,
+          "allocations_per_operation": 299.0
+        },
+        {
+          "nanoseconds_per_operation": 18287137.0,
+          "allocated_bytes_per_operation": 38548990.0,
+          "allocations_per_operation": 299.0
+        },
+        {
+          "nanoseconds_per_operation": 18194423.0,
+          "allocated_bytes_per_operation": 38534896.0,
+          "allocations_per_operation": 296.0
+        },
+        {
+          "nanoseconds_per_operation": 18444597.0,
+          "allocated_bytes_per_operation": 38534363.0,
+          "allocations_per_operation": 298.0
+        },
+        {
+          "nanoseconds_per_operation": 17352578.0,
+          "allocated_bytes_per_operation": 38539791.0,
+          "allocations_per_operation": 298.0
+        }
+      ],
+      "candidate": [
+        {
+          "nanoseconds_per_operation": 15078818.0,
+          "allocated_bytes_per_operation": 151757.0,
+          "allocations_per_operation": 275.0
+        },
+        {
+          "nanoseconds_per_operation": 15778000.0,
+          "allocated_bytes_per_operation": 151915.0,
+          "allocations_per_operation": 275.0
+        },
+        {
+          "nanoseconds_per_operation": 15377722.0,
+          "allocated_bytes_per_operation": 151911.0,
+          "allocations_per_operation": 275.0
+        },
+        {
+          "nanoseconds_per_operation": 16038752.0,
+          "allocated_bytes_per_operation": 151911.0,
+          "allocations_per_operation": 275.0
+        },
+        {
+          "nanoseconds_per_operation": 16894950.0,
+          "allocated_bytes_per_operation": 152287.0,
+          "allocations_per_operation": 276.0
+        },
+        {
+          "nanoseconds_per_operation": 15787484.0,
+          "allocated_bytes_per_operation": 151915.0,
+          "allocations_per_operation": 275.0
+        }
+      ]
+    },
+    "median": {
+      "baseline": {
+        "nanoseconds_per_operation": 18240780.0,
+        "allocated_bytes_per_operation": 38541626.5,
+        "allocations_per_operation": 298.5
+      },
+      "candidate": {
+        "nanoseconds_per_operation": 15782742.0,
+        "allocated_bytes_per_operation": 151913.0,
+        "allocations_per_operation": 275.0
+      }
+    },
+    "latency_reduction_percent": 13.47550927098512
+  }
+}
