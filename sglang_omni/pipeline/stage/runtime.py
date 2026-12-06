@@ -2603,6 +2603,7 @@ class Stage:
         key = (request_id, "coordinator")
         chunk_id = self.stream_chunk_counters.get(key, 0)
         self.stream_chunk_counters[key] = chunk_id + 1
+        input_seq = metadata.get("input_seq") if isinstance(metadata, dict) else None
         msg = StreamMessage(
             request_id=request_id,
             from_stage=self.name,
@@ -2610,6 +2611,7 @@ class Stage:
             stage_name=self.name,
             modality=modality,
             chunk_id=chunk_id,
+            input_seq=input_seq if isinstance(input_seq, int) else None,
         )
         if request_id not in self.first_stream_chunk_seen:
             self.first_stream_chunk_seen.add(request_id)
