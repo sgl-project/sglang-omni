@@ -54,7 +54,7 @@ EXPECTED_MODEL_CAPABILITIES = {
     "MiniMaxMusic3ForConditionalGeneration": ModelCapabilities(
         supports_reference_audio=False,
         supports_batch_vocoder=False,
-        supports_streaming_vocoder=False,
+        supports_streaming_vocoder=True,
         supports_cuda_graph=True,
         supports_torch_compile=True,
         supports_breakable_prefill_cuda_graph=False,
