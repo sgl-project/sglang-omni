@@ -8,7 +8,6 @@ import contextlib
 import hashlib
 import json
 import logging
-import queue
 import threading
 import time
 import traceback
@@ -344,40 +343,6 @@ class FunASRPreLMEncoderService(
                 self.hits += 1
         else:
             pass
-
-    def drain_batch(
-        self,
-    ) -> tuple[list[QueueEntry[MultimodalDataItem, torch.Tensor]], bool]:
-        first = self.queue.get()
-        if first is QueueSignal.SHUTDOWN:
-            return [], True
-        else:
-            pass
-        batch = [first]
-        deadline = time.monotonic() + self.max_batch_wait_s
-        shutdown = False
-        while len(batch) < self.max_batch_size:
-            try:
-                remaining = deadline - time.monotonic()
-                queued = (
-                    self.queue.get(timeout=remaining)
-                    if remaining > 0
-                    else self.queue.get_nowait()
-                )
-            except queue.Empty:
-                break
-            if queued is QueueSignal.SHUTDOWN:
-                shutdown = True
-                break
-            else:
-                pass
-            batch.append(queued)
-        return batch, shutdown
-
-    def next_batch(
-        self,
-    ) -> tuple[list[QueueEntry[MultimodalDataItem, torch.Tensor]], bool]:
-        return self.drain_batch()
 
     @contextlib.contextmanager
     def batch_context(self) -> Iterator[None]:
