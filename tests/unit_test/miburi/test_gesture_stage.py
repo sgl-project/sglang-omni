@@ -348,7 +348,7 @@ def test_ready_batches_preserve_seeded_motion_through_pause_and_slot_reuse(
             torch.from_numpy(rows(emitted[index])),
             torch.from_numpy(expected[index]),
             rtol=0,
-            atol=1e-3,
+            atol=1e-4,
         )
         assert [chunk.t_start_ms for chunk in emitted[index]] == [
             80.0 * frame for frame in range(len(emitted[index]))
