@@ -63,6 +63,7 @@ from sglang_omni.proto.streams import (
     IMAGE_FRAME,
     INTERRUPT,
     MESSAGES,
+    PAUSE_COMPLETE,
     PCM16,
     REPLY_DELIVERED,
     REPLY_PROGRESS,
@@ -750,7 +751,30 @@ class StreamingCascadePipelineConfig(AudioSessionPipelineConfig):
             pass
         graph = self.session_graph()
         validate_fused_endpoint_graph(graph)
+        self.check_pause_marks()
         return self
+
+    def check_pause_marks(self) -> None:
+        """A recognizer's turn_end_judge ends a turn early only when a control edge takes its speech.pause.complete to the vad node, and that edge carries nothing without the judge, so a profile with one of them fails at load instead of changing nothing."""
+        judges = {
+            name
+            for name, node in self.session_nodes.items()
+            if node.options.get("turn_end_judge") is not None
+        }
+        marked = {
+            entry.source
+            for node in self.session_nodes.values()
+            if node.stages == [VAD_STAGE]
+            for entry in node.inputs
+            if isinstance(entry, SessionControlEdgeConfig)
+            and entry.event == PAUSE_COMPLETE
+        }
+        if judges != marked:
+            raise ValueError(
+                f"nodes {sorted(judges)} set turn_end_judge, but the vad node takes {PAUSE_COMPLETE} on a control edge from {sorted(marked)}; each needs the other"
+            )
+        else:
+            pass
 
     def session_graph(self) -> SessionGraph:
         """Expand component shorthands without adding another router or host node."""

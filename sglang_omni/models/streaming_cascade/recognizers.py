@@ -12,7 +12,7 @@ from typing import ClassVar, Literal
 from urllib.parse import urlencode
 
 import httpx
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed
 
@@ -31,11 +31,13 @@ from sglang_omni.models.streaming_cascade.base import (
     early_transcript_chunk,
     early_transcript_withdrawn_chunk,
     iterate,
+    pause_complete_chunk,
     probe_models,
     stop_running,
     transcript_chunk,
     with_language,
 )
+from sglang_omni.models.streaming_cascade.generators import ChatEvent
 from sglang_omni.proto.session import TimedChunk
 from sglang_omni.proto.streams import (
     IMAGE_FRAME,
@@ -49,6 +51,39 @@ from sglang_omni.proto.streams import (
 from sglang_omni.scheduling.session import ChunkEmitter
 
 logger = logging.getLogger(__name__)
+
+# note (wenyao): The request Inkling-2-Mini answered in 35 ms p50 on an H100, in its first token, over 155 pauses of 29 zh and en clips; with the dialog's history it took 59 ms and said yes at fewer real turn ends.
+TURN_END_JUDGE_PROMPT = "You decide whether a speaker has finished their turn in a voice conversation. You are given the conversation so far and the live transcript of what the user has said up to a short pause. The recognizer always ends the transcript with a punctuation mark, so the final mark tells you nothing. Answer yes if the transcript is a complete request or statement that can be answered now. Answer no if the user will probably keep talking: the transcript stops mid-sentence, ends with a filler or a connecting word (um, uh, and, so, but, because, 嗯, 呃, 那个, 就是, 然后, 还有), or leaves a thought unfinished."
+TURN_END_QUESTION = (
+    'Live transcript of the user so far: "{text}"\nHas the user finished their turn?'
+)
+TURN_STATE_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "turn_state",
+        "description": "Report whether the user has finished their turn.",
+        "parameters": {
+            "type": "object",
+            "properties": {"finished": {"type": "string", "enum": ["yes", "no"]}},
+            "required": ["finished"],
+        },
+    },
+}
+TURN_VERDICT = re.compile(r"\b(yes|no)\b", re.IGNORECASE)
+LATIN_FILLERS = frozenset({"um", "uh", "and", "so", "but", "because"})
+CJK_FILLERS = ("嗯", "呃", "那个", "就是", "然后", "还有")
+CLOSING_MARKS = " \t\n。？！.?!，,、；;：:…—-\"'“”‘’"
+LAST_LATIN_WORD = re.compile(r"[A-Za-z']+$")
+
+
+def ends_in_filler(text: str) -> bool:
+    """Whether the transcript's last word, once its closing marks are stripped, is a filler or a conjunction."""
+    stripped = text.rstrip(CLOSING_MARKS)
+    last_word = LAST_LATIN_WORD.search(stripped)
+    if last_word is None:
+        return stripped.endswith(CJK_FILLERS)
+    else:
+        return last_word.group(0).lower() in LATIN_FILLERS
 
 
 class OpenUtterance:
@@ -199,11 +234,30 @@ class UtteranceRecognizer(StreamComponent):
             pass
 
 
+class TurnEndJudgeConfig(BaseModel):
+    """One short greedy chat completion that answers whether a transcript is the user's whole turn.
+
+    silence_duration_ms is the silence after which the VAD ends an utterance at a pause the judge calls finished, in place of its own longer silence_duration_ms. answer_opening is the assistant text the request continues, up to the yes or no: with Inkling a one-line thought and the start of a turn_state call, as required_call_opening does for the reply, so the model writes the answer as its first token. extra_body adds request fields; the ones the request sets itself keep their value.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    base_url: str = Field(pattern=r"^https?://[^/]+")
+    model: str
+    api_key_env: str = "OPENAI_API_KEY"
+    silence_duration_ms: int = Field(gt=0)
+    answer_opening: str = Field(min_length=1)
+    extra_body: dict[str, object] = Field(default_factory=dict)
+
+
 class OpenAITranscriptionRecognizerConfig(ComponentConfig):
     """Whole-utterance `/v1/audio/transcriptions`; one final transcript per utterance.
 
     With `verbose_json` the transcript carries the language the service
     reports for the utterance; `json` suits a service without it.
+    turn_end_judge asks a chat service at each speech.paused whether the
+    transcript so far is the user's whole turn and marks the pause for the
+    VAD when it is; None sends no mark.
     """
 
     kind: Literal["openai_transcription"] = "openai_transcription"
@@ -212,6 +266,7 @@ class OpenAITranscriptionRecognizerConfig(ComponentConfig):
     language: str = ""
     response_format: Literal["json", "verbose_json"] = "verbose_json"
     api_key_env: str = "OPENAI_API_KEY"
+    turn_end_judge: TurnEndJudgeConfig | None = None
 
 
 class TranscriptionResult(BaseModel):
@@ -219,12 +274,22 @@ class TranscriptionResult(BaseModel):
     language: str | None = None
 
 
-async def discard(task: asyncio.Task[TranscriptionResult | None] | None) -> None:
-    if task is not None:
-        task.cancel()
-        await asyncio.wait({task})
-    else:
+@dataclass(kw_only=True)
+class PauseWork:
+    """What one speech.paused started: the transcript of the utterance so far, and the mark sent to the VAD if it reads as the user's whole turn."""
+
+    transcript: asyncio.Task[TranscriptionResult | None]
+    verdict: asyncio.Task[None] | None
+
+
+async def discard(work: PauseWork | None) -> None:
+    if work is None:
         pass
+    else:
+        tasks = [task for task in (work.transcript, work.verdict) if task is not None]
+        for task in tasks:
+            task.cancel()
+        await asyncio.wait(tasks)
 
 
 async def request_transcription(
@@ -280,7 +345,7 @@ async def probe_realtime_service(
 
 
 class OpenAITranscriptionRecognizer(UtteranceRecognizer):
-    """Buffers each utterance and transcribes it at its end; one that the VAD's stop ends with no speech after its last pause keeps the transcript taken at that pause, and speech after a pause withdraws the transcript that pause sent."""
+    """Buffers each utterance and transcribes it at its end; one that the VAD's stop ends with no speech after its last pause keeps the transcript taken at that pause, and speech after a pause withdraws the transcript that pause sent. With a turn_end_judge, a pause whose transcript reads as the user's whole turn is marked for the VAD, which may then stop sooner."""
 
     hears_speech_events: ClassVar[bool] = True
 
@@ -289,6 +354,14 @@ class OpenAITranscriptionRecognizer(UtteranceRecognizer):
         self.config = config
         self.client = httpx.AsyncClient(
             timeout=config.timeout_s, headers=bearer_headers(config.api_key_env)
+        )
+        self.judge_client = (
+            None
+            if config.turn_end_judge is None
+            else httpx.AsyncClient(
+                timeout=config.timeout_s,
+                headers=bearer_headers(config.turn_end_judge.api_key_env),
+            )
         )
         self.emit: ChunkEmitter | None = None
 
@@ -302,20 +375,32 @@ class OpenAITranscriptionRecognizer(UtteranceRecognizer):
         self, audio: AsyncIterator[TimedChunk]
     ) -> AsyncIterator[TimedChunk]:
         pcm = bytearray()
-        early: asyncio.Task[TranscriptionResult | None] | None = None
+        early: PauseWork | None = None
         stopped_by_vad = False
         try:
             async for chunk in audio:
                 if control_type(chunk) == SPEECH_PAUSED and pcm:
                     await discard(early)
-                    early = asyncio.ensure_future(
+                    transcript = asyncio.ensure_future(
                         self.send_early_transcript(bytes(pcm))
+                    )
+                    early = PauseWork(
+                        transcript=transcript,
+                        verdict=(
+                            None
+                            if self.config.turn_end_judge is None
+                            else asyncio.ensure_future(
+                                self.send_pause_verdict(
+                                    transcript, float(chunk.payload["t_ms"])
+                                )
+                            )
+                        ),
                     )
                 elif control_type(chunk) in (SPEECH_PAUSED, SPEECH_RESUMED):
                     if (
                         early is not None
-                        and early.done()
-                        and early.result() is not None
+                        and early.transcript.done()
+                        and early.transcript.result() is not None
                     ):
                         assert self.emit is not None
                         self.emit(early_transcript_withdrawn_chunk())
@@ -332,7 +417,9 @@ class OpenAITranscriptionRecognizer(UtteranceRecognizer):
                 return
             else:
                 pass
-            result = await early if early is not None and stopped_by_vad else None
+            result = (
+                await early.transcript if early is not None and stopped_by_vad else None
+            )
             if result is None:
                 result = await self.transcribe(bytes(pcm))
             else:
@@ -367,8 +454,82 @@ class OpenAITranscriptionRecognizer(UtteranceRecognizer):
             )
             return result
 
+    async def send_pause_verdict(
+        self, transcript: asyncio.Task[TranscriptionResult | None], pause_ms: float
+    ) -> None:
+        """Mark the pause reported at pause_ms for the VAD when its transcript reads as the user's whole turn; a failed or empty transcript, an unfinished one and a judge that fails send nothing, which leaves the VAD's own silence."""
+        assert self.emit is not None and self.config.turn_end_judge is not None
+        result = await transcript
+        if (
+            result is not None
+            and result.text.strip()
+            and await self.is_finished_turn(result.text.strip())
+        ):
+            self.emit(
+                pause_complete_chunk(
+                    pause_ms, self.config.turn_end_judge.silence_duration_ms
+                )
+            )
+        else:
+            pass
+
+    async def is_finished_turn(self, text: str) -> bool:
+        """Whether the transcript so far is the user's whole turn: it does not end in a filler and the judge answers yes."""
+        judge = self.config.turn_end_judge
+        assert judge is not None and self.judge_client is not None
+        if ends_in_filler(text):
+            return False
+        else:
+            pass
+        body = {
+            **judge.extra_body,
+            "model": judge.model,
+            "messages": [
+                {"role": "system", "content": TURN_END_JUDGE_PROMPT},
+                {"role": "user", "content": TURN_END_QUESTION.format(text=text)},
+                {"role": "assistant", "content": judge.answer_opening},
+            ],
+            "tools": [TURN_STATE_TOOL],
+            "tool_choice": "auto",
+            "continue_final_message": True,
+            "max_tokens": 3,
+            "temperature": 0,
+            "stream": True,
+        }
+        content = ""
+        arguments = ""
+        try:
+            async with self.judge_client.stream(
+                "POST", f"{judge.base_url.rstrip('/')}/chat/completions", json=body
+            ) as response:
+                response.raise_for_status()
+                async for line in response.aiter_lines():
+                    if not line.startswith("data:") or line[5:].strip() == "[DONE]":
+                        continue
+                    else:
+                        pass
+                    for choice in ChatEvent.model_validate_json(line[5:]).choices:
+                        content += choice.delta.content or ""
+                        arguments += "".join(
+                            call.function.arguments or ""
+                            for call in choice.delta.tool_calls or ()
+                            if call.function is not None
+                        )
+                    verdict = TURN_VERDICT.search(arguments or content)
+                    if verdict is None:
+                        pass
+                    else:
+                        return verdict.group(1).lower() == "yes"
+        except (httpx.HTTPError, ValueError) as error:
+            logger.warning(f"turn end judge failed: {error!r}")
+        return False
+
     async def close(self) -> None:
         await self.client.aclose()
+        if self.judge_client is not None:
+            await self.judge_client.aclose()
+        else:
+            pass
 
 
 class RealtimeTextDelta(BaseModel):
