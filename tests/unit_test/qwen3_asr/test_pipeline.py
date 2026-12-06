@@ -632,7 +632,7 @@ def patch_engine_dependencies(
     monkeypatch.setattr(
         qwen3_asr_builder,
         "Qwen3ASRModelRunner",
-        lambda *args, **kwargs: object(),
+        lambda *args, **kwargs: SimpleNamespace(),
     )
     monkeypatch.setattr(
         omni_scheduler,
@@ -1164,6 +1164,28 @@ def test_qwen3_asr_cuda_runner_opts_into_speculative_overlap(
 
     assert isinstance(runner, qwen3_asr_builder.Qwen3ASRModelRunner)
     assert runner.supports_speculative_async_decode is True
+
+
+@pytest.mark.parametrize("platform", ["cpu", "cuda", "xpu"])
+def test_verify_applies_repetition_penalty_where_the_draft_runs(
+    monkeypatch: pytest.MonkeyPatch, platform: str
+) -> None:
+    """The verify penalty is validated on CUDA and XPU, so the draft refuses repetition_penalty only on the other platforms."""
+    monkeypatch.setattr(
+        qwen3_asr_builder.current_platform, "is_cuda", lambda: platform == "cuda"
+    )
+    monkeypatch.setattr(
+        qwen3_asr_builder.current_platform, "is_xpu", lambda: platform == "xpu"
+    )
+    monkeypatch.setattr(
+        qwen3_asr_builder.Qwen3ASRModelRunner, "__init__", lambda self, *args: None
+    )
+
+    runner = make_engine_builder().make_model_runner(object(), object())
+
+    assert runner.speculative_repetition_penalty_owner == (
+        "verify_logits" if platform in ("cuda", "xpu") else None
+    )
 
 
 @pytest.mark.parametrize("resolved_chunked_prefill_size", [2048, 8192])
