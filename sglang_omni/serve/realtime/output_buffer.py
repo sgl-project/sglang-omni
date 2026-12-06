@@ -1,6 +1,7 @@
 """Realtime output delivery and completion state."""
 
 import asyncio
+import json
 import math
 from collections import deque
 from dataclasses import dataclass, replace
@@ -9,9 +10,9 @@ from sglang_omni.serve.realtime.control import Closed, Failure
 from sglang_omni.serve.realtime.output import (
     AudioDelta,
     AudioFinished,
-    ContextLimitError,
     InputTranscription,
     OutputEvent,
+    PluginChunk,
     ResponseEvent,
     ResponseFinished,
     ResponseProgress,
@@ -22,7 +23,9 @@ from sglang_omni.serve.realtime.output import (
 )
 from sglang_omni.serve.realtime.types import (
     PCM16_BYTES_PER_SAMPLE,
+    ContextLimitError,
     Envelope,
+    OutputBudgetError,
     RuntimeLimits,
     Unit,
 )
@@ -40,6 +43,10 @@ def envelope_size_bytes(envelope: Envelope) -> int:
         event, (TextDelta, TextFinished, ResponseFinished, InputTranscription)
     ):
         return len(event.text.encode()) + ENVELOPE_BYTES
+    elif isinstance(event, PluginChunk) and isinstance(event.payload, bytes):
+        return math.ceil(len(event.payload) / 3) * 4 + ENVELOPE_BYTES
+    elif isinstance(event, PluginChunk):
+        return len(json.dumps(event.payload).encode()) + ENVELOPE_BYTES
     else:
         return ENVELOPE_BYTES
 
@@ -75,7 +82,7 @@ class OutputBuffer:
     def enqueue(self, envelope: Envelope) -> None:
         size_bytes = envelope_size_bytes(envelope)
         if self.queued_bytes + size_bytes > self.limits.max_output_bytes:
-            raise RuntimeError("outbound event budget exhausted")
+            raise OutputBudgetError()
         else:
             pass
         self.append_unbounded(envelope, size_bytes)
@@ -145,7 +152,7 @@ class OutputBuffer:
                     else event.text
                 )
                 if len(response_text) > self.limits.max_history_chars:
-                    raise ContextLimitError("response text context limit")
+                    raise ContextLimitError()
                 else:
                     pass
                 response_state.text = response_text
@@ -161,7 +168,7 @@ class OutputBuffer:
                         (envelope, size_bytes)
                         for envelope, size_bytes in self.queued_envelopes
                         if not (
-                            isinstance(envelope.event, AudioDelta)
+                            isinstance(envelope.event, (AudioDelta, PluginChunk))
                             and envelope.event.response_id == event.response_id
                         )
                     )

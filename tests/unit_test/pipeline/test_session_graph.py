@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import random
 from dataclasses import replace
 from multiprocessing.queues import Queue
 
@@ -15,6 +17,7 @@ from sglang_omni.pipeline.coordinator import Coordinator
 from sglang_omni.pipeline.session_delivery import DeliveryPacer
 from sglang_omni.pipeline.session_graph import SessionGraphRunner
 from sglang_omni.pipeline.sessions import NodeInbox, Session, SessionGraphRuntime
+from sglang_omni.pipeline.types import SessionOutputBudgetError
 from sglang_omni.proto import OmniRequest, StagePayload
 from sglang_omni.proto.session import (
     ControlEdge,
@@ -25,6 +28,7 @@ from sglang_omni.proto.session import (
     SessionLimits,
     SessionNode,
     TimedChunk,
+    join_fragments,
     wire_size,
 )
 from sglang_omni.proto.streams import (
@@ -35,6 +39,7 @@ from sglang_omni.proto.streams import (
     INTERRUPT,
     PCM16,
     REPLY_DELIVERED,
+    control_type,
 )
 from sglang_omni.scheduling.session import (
     ChunkEmitter,
@@ -257,7 +262,9 @@ def test_graph_outputs_count_against_max_output_bytes_until_the_client_takes_the
     sessions = SessionGraphRunner()
     assert sessions.reserve_graph_output(graph, "right", output) == size
     assert graph.output_bytes == size
-    with pytest.raises(RuntimeError, match="node 'right' exceeds max_output_bytes"):
+    with pytest.raises(
+        SessionOutputBudgetError, match="node 'right' exceeds max_output_bytes"
+    ):
         sessions.reserve_graph_output(graph, "right", output)
 
 
@@ -693,6 +700,136 @@ async def test_a_producer_held_on_a_full_edge_drops_a_turn_interrupted_meanwhile
     ] == [({"text": "first"}, 1), ({"text": "next"}, 2)]
 
 
+def timeline_runtime(
+    sessions: SessionGraphRunner,
+    publish: tuple[str, ...],
+    plugin_streams: frozenset[tuple[str, str]],
+) -> SessionGraphRuntime:
+    """The `reply` graph with a shared timeline, publishing `publish`, after 600 ms of input."""
+    graph = reply_runtime(sessions)
+    graph.graph = replace(
+        graph.graph,
+        publish={"reply": publish},
+        shared_timeline=True,
+        plugin_streams=plugin_streams,
+    )
+    graph.modality_end_ms[AUDIO] = 600.0
+    return graph
+
+
+def media_output(
+    modality: str, output_format: str, duration_ms: float, turn: int
+) -> OutputChunk:
+    return OutputChunk(
+        SessionIdentity("graph:reply"),
+        0,
+        0,
+        modality,
+        0,
+        duration_ms,
+        b"media",
+        output_format,
+        turn=turn,
+    )
+
+
+def published_timeline(graph: SessionGraphRuntime) -> list[tuple[str, float]]:
+    """(label, t_start_ms) of every output waiting for the client."""
+    timeline = []
+    while not graph.outputs.empty():
+        output = graph.outputs.get_nowait()[0]
+        timeline.append((control_type(output) or output.format, output.t_start_ms))
+    return timeline
+
+
+def stamped_motion(t_start_ms: float, turn: int | None) -> OutputChunk:
+    """An 800 ms block of a continuous motion stream its node stamps on the input timeline, with the reply turn it shows or none while it listens."""
+    return OutputChunk(
+        SessionIdentity("graph:reply"),
+        0,
+        0,
+        "motion",
+        t_start_ms,
+        800,
+        b"pose",
+        "stamped_motion",
+        turn=turn,
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_stream_on_the_input_timeline_keeps_its_stamps_and_moves_no_reply_clock():
+    """A plugin stream keeps its node's input-timeline stamps, so a reply's start neither shifts it nor waits for it, and turn.done never waits for it."""
+
+    def audio(turn: int) -> OutputChunk:
+        return media_output(AUDIO, PCM16, 100, turn)
+
+    sessions = NodeOutputsRunner(
+        [
+            stamped_motion(0.0, None),
+            stamped_motion(800.0, None),
+            reply_output("session", {"type": "turn.started"}, 1),
+            audio(1),
+            stamped_motion(1600.0, 1),
+            audio(1),
+            stamped_motion(2400.0, 1),
+            reply_output("session", {"type": "turn.done"}, 1),
+        ]
+    )
+    graph = timeline_runtime(
+        sessions,
+        (PCM16, "stamped_motion", "session"),
+        frozenset({("reply", "stamped_motion")}),
+    )
+    graph.modality_end_ms[AUDIO] = 1000.0
+    await sessions.route_graph_outputs(graph, "reply")
+    assert published_timeline(graph) == [
+        ("stamped_motion", 0.0),
+        ("stamped_motion", 800.0),
+        ("turn.started", 1000.0),
+        (PCM16, 1000.0),
+        ("stamped_motion", 1600.0),
+        (PCM16, 1100.0),
+        ("stamped_motion", 2400.0),
+        ("turn.done", 1200.0),
+    ]
+    graph.modality_end_ms[AUDIO] = 2000.0
+    sessions.node_outputs = [
+        reply_output("session", {"type": "turn.started"}, 2),
+        audio(2),
+        stamped_motion(3200.0, 2),
+    ]
+    await sessions.route_graph_outputs(graph, "reply")
+    assert published_timeline(graph) == [
+        ("turn.started", 2000.0),
+        (PCM16, 2000.0),
+        ("stamped_motion", 3200.0),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_an_interrupt_drops_the_interrupted_turn_of_a_stream_on_the_input_timeline():
+    sessions = NodeOutputsRunner(
+        [
+            stamped_motion(1600.0, 1),
+            reply_output("session", {"type": "turn.interrupted"}, 1),
+            stamped_motion(2400.0, None),
+        ]
+    )
+    graph = timeline_runtime(
+        sessions,
+        ("stamped_motion", "session"),
+        frozenset({("reply", "stamped_motion")}),
+    )
+    interrupt = TimedChunk("control", 0, 0, 0, {"type": "interrupt"}, "session", turn=1)
+    await sessions.control_graph(graph, interrupt, None, False)
+    await sessions.route_graph_outputs(graph, "reply")
+    assert published_timeline(graph) == [
+        ("turn.interrupted", 600.0),
+        ("stamped_motion", 2400.0),
+    ]
+
+
 def report_runtime(sessions: SessionGraphRunner) -> SessionGraphRuntime:
     """A `tts` node whose session output the `aligner` reads, and a `dialog` that takes the aligner's progress on a control edge; both publish `session`."""
     nodes = {
@@ -752,6 +889,26 @@ async def test_a_report_reaches_the_client_only_from_a_node_no_node_reads():
     assert graph.outputs.empty()
 
 
+@pytest.mark.asyncio
+async def test_the_synthesizer_language_of_a_sentence_reaches_its_readers_but_never_the_client():
+    """reply.sentence is only for the aligner; as an ordinary control the client would get it before every sentence as an event the realtime API does not define."""
+    sentence = {"type": "reply.sentence", "language": "English"}
+    sessions = NodeOutputsRunner(
+        [
+            reply_output("session", sentence, 1),
+            reply_output("session", {"type": "turn.started"}, 1),
+        ]
+    )
+    graph = report_runtime(sessions)
+    await sessions.route_graph_outputs(graph, "tts")
+    assert graph.outputs.get_nowait()[0].payload == {"type": "turn.started"}
+    assert graph.outputs.empty()
+    assert [chunk.payload for _, chunk, _ in graph.inboxes["aligner"].queued] == [
+        sentence,
+        {"type": "turn.started"},
+    ]
+
+
 def input_runtime(
     nodes: dict[str, SessionNode], limits: SessionLimits
 ) -> SessionGraphRuntime:
@@ -809,6 +966,18 @@ def test_a_drop_oldest_append_that_cannot_confirm_the_dropped_input_changes_noth
     confirmed = graph.outputs.get_nowait()[0]
     assert (confirmed.kind, confirmed.input_seq) == ("input_done", 0)
     assert graph.pending_input_done == {1: 2}
+
+
+def test_an_input_confirmation_that_finds_the_output_queue_full_exhausts_the_output_budget():
+    sessions = SessionGraphRunner()
+    graph = input_runtime(
+        {name: SessionNode((name,), ("input",)) for name in NODES},
+        SessionLimits(max_output_chunks=1),
+    )
+    graph.outputs.put_nowait(None)
+    with pytest.raises(SessionOutputBudgetError, match="confirmed input seq 0"):
+        sessions.emit_graph_input_done(graph, "left", chunk(0))
+    assert graph.next_output == 0
 
 
 def test_control_edge_does_not_address_internal_stages():
@@ -964,6 +1133,52 @@ async def test_an_interrupt_tells_the_paced_node_readers_the_audio_it_delivered(
     assert source == "speaker" and delivered.turn == 2
     assert delivered.payload == {"type": REPLY_DELIVERED, "audio_ms": 200}
     await outputs.aclose()
+
+
+@pytest.mark.asyncio
+async def test_an_interrupt_naming_a_turn_keeps_the_reply_delivered_its_target_has_not_taken():
+    """A dialog interrupted a reply, and a client interrupt of the same turn then dropped the reply.delivered still queued for the dialog with the turn's other chunks, so a dialog waiting for it never answered again."""
+    runner = NodeOutputsRunner([])
+    nodes = {
+        "speaker": SessionNode(
+            ("speaker",), ("input",), controls=(ControlEdge("dialog", INTERRUPT),)
+        ),
+        "dialog": SessionNode(
+            ("dialog",),
+            ("input", "speaker:session"),
+            controls=(ControlEdge("input", INTERRUPT),),
+        ),
+    }
+    identities = {name: SessionIdentity(f"graph:{name}", 1) for name in nodes}
+    for name, identity in identities.items():
+        runner.sessions[identity.id] = Session(
+            session_identity=identity,
+            request=OmniRequest(None),
+            stages=(name,),
+            bindings={},
+            limits=SessionLimits(),
+            is_node=True,
+        )
+    graph = SessionGraphRuntime(
+        session_identity=SessionIdentity("graph", 1),
+        graph=SessionGraph(nodes=nodes, publish={"speaker": ("pcm16", "session")}),
+        nodes=identities,
+        limits=SessionLimits(),
+        inboxes={name: NodeInbox() for name in nodes},
+        outputs=asyncio.Queue(),
+        pacers={"speaker": DeliveryPacer(250, asyncio.Event())},
+        client_sequences={name: {} for name in nodes},
+    )
+    interrupt = control_chunk(INTERRUPT, turn=1)
+    await runner.put_graph_inbox(
+        graph, "dialog", "speaker", control_chunk("turn.done", turn=1)
+    )
+    [(_, edge)] = graph.graph.control_targets("dialog", INTERRUPT)
+    await runner.control_edge(graph, "speaker", edge, interrupt)
+    await runner.control_graph(graph, interrupt, None, False)
+    assert [
+        (source, chunk.payload) for source, chunk, _ in graph.inboxes["dialog"].queued
+    ] == [("speaker", {"type": REPLY_DELIVERED, "audio_ms": 0.0})]
 
 
 def speaker_audio(turn: int, t_start_ms: float) -> OutputChunk:
@@ -1234,5 +1449,217 @@ async def test_a_preempting_interrupt_drops_its_turn_at_every_owner_of_the_targe
             {"turn": 2}
         ]
         assert has_appended("sink", 2) and not has_appended("sink", 1)
+        await outputs.aclose()
+        await wait_until(lambda: not coordinator.sessions and not coordinator.graphs)
+
+
+def fragment_runtime(
+    sessions: SessionGraphRunner, limits: SessionLimits
+) -> tuple[SessionGraphRuntime, Session]:
+    """A graph whose `reader` node takes `writer` units, with the reader's node session registered and not pumped."""
+    node = SessionIdentity("graph:reader")
+    session = Session(
+        session_identity=node,
+        request=OmniRequest(None),
+        stages=("first", "last"),
+        bindings={},
+        limits=limits,
+        is_node=True,
+    )
+    sessions.sessions[node.id] = session
+    graph = SessionGraphRuntime(
+        session_identity=SessionIdentity("graph"),
+        graph=SessionGraph(
+            nodes={
+                "writer": SessionNode(("writer",), ("input",)),
+                "reader": SessionNode(("first", "last"), ("writer:unit",)),
+            },
+            publish={},
+        ),
+        nodes={"writer": SessionIdentity("graph:writer"), "reader": node},
+        limits=limits,
+        inboxes={"writer": NodeInbox(), "reader": NodeInbox()},
+        outputs=asyncio.Queue(),
+        client_sequences={"writer": {}, "reader": {}},
+    )
+    return graph, session
+
+
+def blob_unit(turn: int, size: int) -> TimedChunk:
+    blob = random.Random(turn).randbytes(size)
+    return TimedChunk(CONTROL, 0, 0, 0, {"blob": blob}, format="unit", turn=turn)
+
+
+@pytest.mark.asyncio
+async def test_a_node_chunk_over_max_chunk_bytes_enters_its_reader_as_fragments():
+    sessions = SessionGraphRunner()
+    graph, reader = fragment_runtime(sessions, SessionLimits(max_chunk_bytes=1024))
+    unit = blob_unit(1, 5000)
+    next_seq = await sessions.append_fragments(graph, "reader", unit, 0)
+    pending = list(reader.pending)
+    assert next_seq == len(pending) > 1
+    assert [entry.chunk.seq for entry in pending] == list(range(next_seq))
+    assert [entry.continues for entry in pending] == [True] * (next_seq - 1) + [False]
+    assert all(entry.encoded_bytes <= 1024 for entry in pending)
+    restored = join_fragments([entry.chunk for entry in pending])
+    assert restored == replace(unit, seq=next_seq - 1)
+
+
+@pytest.mark.asyncio
+async def test_a_turn_interrupted_at_the_reader_takes_no_more_fragments():
+    sessions = SessionGraphRunner()
+    graph, reader = fragment_runtime(
+        sessions, SessionLimits(max_chunk_bytes=1024, max_pending_chunks=2)
+    )
+    delivery = asyncio.create_task(
+        sessions.append_fragments(graph, "reader", blob_unit(1, 5000), 0)
+    )
+    await wait_until(lambda: reader.pending_count == 2)
+    graph.interrupted_turns["reader"] = {1}
+    assert await asyncio.wait_for(delivery, OUTPUT_TIMEOUT_S) == 2
+    assert [entry.continues for entry in reader.pending] == [True, True]
+
+
+@pytest.mark.asyncio
+async def test_an_interrupt_drops_the_turns_unsent_fragments(monkeypatch):
+    sessions = SessionGraphRunner()
+    graph, reader = fragment_runtime(
+        sessions, SessionLimits(max_chunk_bytes=1024, max_pending_chunks=2)
+    )
+    controlled = []
+
+    async def control_session(*args, **kwargs) -> None:
+        controlled.append(args[0])
+
+    # note (luojiaxuan): the reader's node session has no running stages, so the control it forwards is recorded instead.
+    monkeypatch.setattr(sessions, "control_session", control_session)
+    delivery = asyncio.create_task(
+        sessions.append_fragments(graph, "reader", blob_unit(1, 5000), 0)
+    )
+    await wait_until(lambda: reader.pending_count == 2)
+    await sessions.control_edge(
+        graph,
+        "reader",
+        ControlEdge("writer", INTERRUPT),
+        replace(control_chunk(INTERRUPT, turn=1), format="session"),
+    )
+    assert await asyncio.wait_for(delivery, OUTPUT_TIMEOUT_S) == 2
+    assert (reader.pending_count, reader.pending_bytes, list(reader.pending)) == (
+        0,
+        0,
+        [],
+    )
+    assert controlled == [graph.nodes["reader"]]
+
+
+class BlobWriter(SessionHooks):
+    """Makes each client chunk the unit of a new turn, a blob of the size the chunk names."""
+
+    def __init__(self) -> None:
+        self.turns: dict[SessionIdentity, int] = {}
+        self.emitters: dict[SessionIdentity, ChunkEmitter] = {}
+
+    def open(self, session_identity: SessionIdentity, request: OmniRequest) -> None:
+        self.turns[session_identity] = 0
+
+    def attach_output_stream(
+        self, session_identity: SessionIdentity, emit: ChunkEmitter
+    ) -> None:
+        self.emitters[session_identity] = emit
+
+    def close(self, session_identity: SessionIdentity) -> None:
+        self.turns.pop(session_identity)
+        self.emitters.pop(session_identity)
+
+    def append(
+        self, chunk: TimedChunk, payload: StagePayload, context: SessionContext
+    ) -> StagePayload:
+        self.turns[context.session_identity] += 1
+        turn = self.turns[context.session_identity]
+        unit = replace(blob_unit(turn, chunk.payload["size"]), seq=chunk.seq)
+        self.emitters[context.session_identity](unit)
+        return payload
+
+
+class BlobReader(SessionHooks):
+    """Each owner records the turn of every append it runs; the last answers with the digest of the blob it sees."""
+
+    def __init__(self, name: str, events: Queue[StageEvent]) -> None:
+        self.name = name
+        self.events = events
+
+    def open(self, session_identity: SessionIdentity, request: OmniRequest) -> None:
+        pass
+
+    def close(self, session_identity: SessionIdentity) -> None:
+        pass
+
+    def append(
+        self, chunk: TimedChunk, payload: StagePayload, context: SessionContext
+    ) -> StagePayload:
+        self.events.put(("append", self.name, context.session_identity.id, chunk.turn))
+        if self.name == "sink":
+            digest = hashlib.sha256(chunk.payload["blob"]).hexdigest()
+            context.emit(
+                TimedChunk("text", 0, 0, chunk.seq, {"digest": digest}, format="text")
+            )
+        else:
+            pass
+        payload.data = {}
+        return payload
+
+
+def create_blob_stage(name: str, events: Queue[StageEvent]) -> SessionScheduler:
+    if name == "front":
+        return SessionScheduler(BlobWriter())
+    else:
+        return SessionScheduler(BlobReader(name, events))
+
+
+@pytest.mark.asyncio
+async def test_a_node_chunk_over_max_chunk_bytes_reaches_every_owner_of_its_reader_whole(
+    tmp_path,
+):
+    factory = f"{__name__}.create_blob_stage"
+    async with pipeline(
+        tmp_path,
+        other_terminals=("front",),
+        factories={"source": factory, "sink": factory, "front": factory},
+    ) as (coordinator, events, _):
+        coordinator.session_graph = SessionGraph(
+            nodes={
+                "front": SessionNode(("front",), ("input",)),
+                "relay": SessionNode(("source", "sink"), ("front:unit",)),
+            },
+            publish={"relay": ("text",)},
+        )
+        identity = await coordinator.open_session(
+            OmniRequest(None), limits=SessionLimits(max_chunk_bytes=65536)
+        )
+        outputs = coordinator.session_outputs(identity)
+        sizes = (300_000, 1000)
+        for seq, size in enumerate(sizes):
+            await coordinator.append_session(
+                identity, TimedChunk(CONTROL, 0, 0, seq, {"size": size}, format="size")
+            )
+        received = []
+        while len(received) < len(sizes):
+            output = await asyncio.wait_for(anext(outputs), OUTPUT_TIMEOUT_S)
+            if output.format == "text":
+                received.append(output.payload["digest"])
+            else:
+                pass
+        assert received == [
+            hashlib.sha256(blob_unit(turn, size).payload["blob"]).hexdigest()
+            for turn, size in enumerate(sizes, start=1)
+        ]
+        log: list[StageEvent] = []
+
+        def appended_turns(stage: str) -> list[int]:
+            log.extend(event_log(events))
+            return [event[3] for event in log if event[0:2] == ("append", stage)]
+
+        await wait_until(lambda: appended_turns("sink") == [1, 2])
+        assert appended_turns("source") == [1, 2]
         await outputs.aclose()
         await wait_until(lambda: not coordinator.sessions and not coordinator.graphs)

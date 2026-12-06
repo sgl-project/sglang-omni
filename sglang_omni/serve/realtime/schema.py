@@ -36,6 +36,12 @@ class AudioFormat(TypedDict):
     rate: int
 
 
+class PluginPortDict(TypedDict):
+    modality: str
+    format: str
+    params: dict[str, object]
+
+
 class ImageFormat(TypedDict):
     types: list[str]
     max_bytes: int
@@ -101,6 +107,10 @@ class SamplingConfig(TypedDict, total=False):
     audio_top_k: Annotated[int, Field(ge=-1)]
     max_new_tokens: Annotated[int, Field(ge=1)]
     seed: Annotated[int, Field(ge=0)]
+    guidance_scale: Annotated[float, Field(ge=1, le=2)]
+    speak_first: bool
+    eop_bias: float
+    dry: bool
 
 
 class AudioReference(BaseModel):
@@ -172,6 +182,7 @@ class GrantedCapabilities(TypedDict, total=False):
     tail_policy: TailPolicy
     supports_server_interrupt: bool
     supports_truncate: bool
+    supports_cancel: bool
     supports_resume: bool
     partial_style: PartialStyle
     pressure_policy: Literal["reject"]
@@ -180,7 +191,9 @@ class GrantedCapabilities(TypedDict, total=False):
     supports_reference_audio: bool
     supports_instruction_updates: bool
     supports_sampling_updates: bool
+    skips_screen_blocks: bool
     voices: list[str]
+    plugin_output_ports: list[PluginPortDict]
     limits: dict[str, int | float]
     rejections: list[Rejection]
 

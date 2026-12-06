@@ -15,6 +15,7 @@ from typing import TypedDict
 
 import torch
 import torch.nn.functional as F
+import torchaudio
 from torch import nn
 from torch.nn.utils.parametrize import is_parametrized, remove_parametrizations
 from typing_extensions import Unpack
@@ -38,6 +39,7 @@ from sglang_omni.models.moss_tts.attention import (
     unpack_packed_sequence_from_indices,
     unpack_unpadded_sequence,
     validate_attention_backend,
+    warmup_packed_attention,
 )
 from sglang_omni.models.moss_tts.vocoder_quantizer import (
     MossAudioTokenizerQuantizerDecoder,
@@ -47,6 +49,7 @@ from sglang_omni.models.weight_loader import (
     load_weights_by_prefix,
     resolve_model_path,
 )
+from sglang_omni.utils.audio import load_with_torchaudio
 from sglang_omni.utils.json import JsonValue
 
 logger = logging.getLogger(__name__)
@@ -1710,11 +1713,11 @@ class MossAudioEncoder:
         self,
         paths: Sequence[str | PathLike[str]],
     ) -> list[tuple[torch.Tensor, int]]:
-        import torchaudio
-
         waveforms = []
         for path in paths:
-            waveform, sample_rate = torchaudio.load(path)
+            waveform, sample_rate = load_with_torchaudio(
+                str(path), source_name="reference"
+            )
             if int(sample_rate) != self.sample_rate:
                 waveform = torchaudio.functional.resample(
                     waveform=waveform,
@@ -1808,8 +1811,6 @@ class MossAudioEncoder:
             else:
                 pass
         if int(sample_rate) != self.sample_rate:
-            import torchaudio
-
             waveform = torchaudio.functional.resample(
                 waveform=waveform,
                 orig_freq=int(sample_rate),
@@ -1971,6 +1972,7 @@ def load_moss_audio_encoder(
         device=device,
     )
     model.eval()
+    warmup_packed_attention(model.encoder)
     logger.info(
         "Loaded repository-local MOSS-Audio-Tokenizer encoder from %s on %s "
         "(channels=%d, attention_backend=%s, encoder_dtype=%s, "
@@ -2461,6 +2463,7 @@ def load_moss_audio_vocoder(
         v1_weights=model.uses_moss_audio_tokenizer_v1_weights,
     )
     model.eval()
+    warmup_packed_attention(model.decoder)
     logger.info(
         "Loaded repository-local MOSS-Audio-Tokenizer vocoder from %s on %s "
         "(attention_backend=%s, decoder_dtype=%s, compute_dtype=%s)",

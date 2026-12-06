@@ -17,6 +17,13 @@ import torch
 from torch.cuda import _POOL_HANDLE as CudaGraphPoolHandle
 
 try:
+    import torch_npu
+except ImportError:
+    # note (chaijiacheng888): only NPU stacks install torch_npu; the NPU backend
+    # reads its option API lazily, so a non-NPU build can still import this.
+    torch_npu = None
+
+try:
     from torch.xpu import _POOL_HANDLE as XpuGraphPoolHandle
 except ImportError:
     # note (cocoa): NPU stacks on PyTorch 2.10 do not expose XPU graph types.
@@ -58,20 +65,43 @@ class DeviceGraphBackend(Protocol):
         pool: DeviceGraphPool | None = None,
         stream: torch.Stream | None = None,
         thread_local_errors: bool = False,
+        reclaim_memory: bool = True,
     ) -> AbstractContextManager[ReplayableGraph]:
-        """Open a capture and yield the graph it records into."""
+        """Open a capture and yield the graph it records into.
+
+        reclaim_memory=False asks the backend to open the capture directly, for
+        a caller that cannot afford the capture context's device and pinned host
+        cache flush. A backend that cannot serve a capture overlapping its own
+        serving declines and reclaims anyway, so it is a request and not a
+        guarantee; supports_non_reclaiming_capture reports which. The pool and
+        stream such a capture used are not among the several a pool handle
+        shares: on CUDA a reclaiming capture that reuses them comes back
+        invalidated, so a non-reclaiming caller keeps its own.
+        """
         ...
 
     def graph_pool_handle(self) -> DeviceGraphPool:
         """A pool handle several captures of this backend can share."""
         ...
 
+    def supports_non_reclaiming_capture(self) -> bool:
+        """Whether this backend honours reclaim_memory=False."""
+        ...
+
 
 class CudaDeviceGraphBackend:
     """CUDA, and the backends that present through torch.cuda: HIP and MUSA."""
 
+    # One capture stream per device, reused: pool blocks are keyed by stream, so a
+    # fresh stream per capture stops captures that share a pool from sharing its
+    # memory, and a stream of another device records nothing of this one's work.
+    capture_streams: dict[int, torch.cuda.Stream] = {}
+
     def graph_pool_handle(self) -> CudaGraphPoolHandle:
         return torch.cuda.graph_pool_handle()
+
+    def supports_non_reclaiming_capture(self) -> bool:
+        return True
 
     @contextmanager
     def capture(
@@ -80,6 +110,7 @@ class CudaDeviceGraphBackend:
         pool: CudaGraphPoolHandle | None = None,
         stream: torch.cuda.Stream | None = None,
         thread_local_errors: bool = False,
+        reclaim_memory: bool = True,
     ) -> Iterator[torch.cuda.CUDAGraph]:
         graph = torch.cuda.CUDAGraph()
         kwargs: CudaCaptureKwargs = {}
@@ -95,8 +126,31 @@ class CudaDeviceGraphBackend:
             kwargs["capture_error_mode"] = "thread_local"
         else:
             pass
-        with torch.cuda.graph(cuda_graph=graph, **kwargs):
-            yield graph
+        if reclaim_memory:
+            with torch.cuda.graph(cuda_graph=graph, **kwargs):
+                yield graph
+        else:
+            begin_kwargs = {
+                key: value for key, value in kwargs.items() if key != "stream"
+            }
+            if stream is not None:
+                capture_stream = stream
+            else:
+                # CUDA declines to capture the legacy default stream, which is why
+                # the capture context runs on a side stream of its own.
+                device_index = torch.cuda.current_device()
+                if device_index not in self.capture_streams:
+                    self.capture_streams[device_index] = torch.cuda.Stream()
+                else:
+                    pass
+                capture_stream = self.capture_streams[device_index]
+                capture_stream.wait_stream(torch.cuda.current_stream())
+            with torch.cuda.stream(capture_stream):
+                graph.capture_begin(**begin_kwargs)
+                try:
+                    yield graph
+                finally:
+                    graph.capture_end()
 
 
 class NpuDeviceGraphBackend:
@@ -105,6 +159,9 @@ class NpuDeviceGraphBackend:
     def graph_pool_handle(self) -> tuple[int, int]:
         return torch.npu.graph_pool_handle()
 
+    def supports_non_reclaiming_capture(self) -> bool:
+        return False
+
     @contextmanager
     def capture(
         self,
@@ -112,7 +169,12 @@ class NpuDeviceGraphBackend:
         pool: tuple[int, int] | None = None,
         stream: torch.Stream | None = None,
         thread_local_errors: bool = False,
+        reclaim_memory: bool = True,
     ) -> Iterator[ReplayableGraph]:
+        # supports_non_reclaiming_capture is False: a capture that overlaps serving
+        # cannot check the host queue settings validate_npu_graph_environment
+        # requires, and a private graph stream stalls without them.
+        del reclaim_memory
         graph = torch.npu.NPUGraph()
         kwargs: NpuCaptureKwargs = {}
         if pool is not None:
@@ -127,19 +189,32 @@ class NpuDeviceGraphBackend:
             kwargs["capture_error_mode"] = "thread_local"
         else:
             pass
-        capture = torch.npu.graph(npu_graph=graph, **kwargs)
-        with ExitStack() as stack:
-            # note (cocoa): NPU capture caches tensors updated outside inference mode.
-            with torch.inference_mode(False):
-                stack.enter_context(capture)
-            yield graph
+        # note (chaijiacheng888): capture rejects aclop, which internal formats select.
+        previous_internal_format = torch_npu._C._npu_getOption(
+            "ALLOW_INTERNAL_FORMAT"
+        ).decode()  # noqa: leading-underscore  # torch-npu 2.10 has no public getter.
+        torch.npu.config.allow_internal_format = False
+        try:
+            capture = torch.npu.graph(npu_graph=graph, **kwargs)
+            with ExitStack() as stack:
+                # note (cocoa): NPU capture caches tensors updated outside inference mode.
+                with torch.inference_mode(False):
+                    stack.enter_context(capture)
+                yield graph
+        finally:
+            torch.npu.set_option({"ALLOW_INTERNAL_FORMAT": previous_internal_format})
 
 
 class XpuDeviceGraphBackend:
     """Intel XPU."""
 
+    capture_streams: dict[int, torch.xpu.Stream] = {}
+
     def graph_pool_handle(self) -> XpuGraphPoolHandle:
         return torch.xpu.graph_pool_handle()
+
+    def supports_non_reclaiming_capture(self) -> bool:
+        return True
 
     @contextmanager
     def capture(
@@ -148,6 +223,7 @@ class XpuDeviceGraphBackend:
         pool: XpuGraphPoolHandle | None = None,
         stream: torch.xpu.Stream | None = None,
         thread_local_errors: bool = False,
+        reclaim_memory: bool = True,
     ) -> Iterator[torch.xpu.XPUGraph]:
         # Note (siju): XPU's graph context declares no capture_error_mode and
         # rejects it as a TypeError, so the request is dropped, not translated.
@@ -162,13 +238,34 @@ class XpuDeviceGraphBackend:
             kwargs["stream"] = stream
         else:
             pass
-        capture = torch.xpu.graph(xpu_graph=graph, **kwargs)
-        with ExitStack() as stack:
-            # Note (siju): capture_begin registers the generator state in place, so
-            # open it outside inference mode or later captures are refused.
-            with torch.inference_mode(False):
-                stack.enter_context(capture)
-            yield graph
+        if reclaim_memory:
+            capture = torch.xpu.graph(xpu_graph=graph, **kwargs)
+            with ExitStack() as stack:
+                # Note (siju): capture_begin registers the generator state in place, so
+                # open it outside inference mode or later captures are refused.
+                with torch.inference_mode(False):
+                    stack.enter_context(capture)
+                yield graph
+        else:
+            if stream is not None:
+                capture_stream = stream
+            else:
+                device_index = torch.xpu.current_device()
+                if device_index not in self.capture_streams:
+                    self.capture_streams[device_index] = torch.xpu.Stream()
+                else:
+                    pass
+                capture_stream = self.capture_streams[device_index]
+                capture_stream.wait_stream(torch.xpu.current_stream())
+            with torch.xpu.stream(capture_stream):
+                # Note (siju): capture_begin registers the generator state in place, so
+                # open it outside inference mode or later captures are refused.
+                with torch.inference_mode(False):
+                    graph.capture_begin(*(() if pool is None else (pool,)))
+                try:
+                    yield graph
+                finally:
+                    graph.capture_end()
 
 
 __all__ = [

@@ -1,11 +1,19 @@
 # SPDX-License-Identifier: Apache-2.0
 
+import inspect
 import json
+import subprocess
+import sys
 from unittest.mock import Mock
 
 import pytest
 
+from sglang_omni.config.runtime import resolve_stage_factory_args
 from sglang_omni.config.schema import EngineArgs, FactoryArgs, ProcessConfig
+from sglang_omni.config.topology import (
+    compile_logical_processes,
+    resolve_coordinator_max_in_flight,
+)
 from sglang_omni.models.qwen3_tts import config as qwen3_tts_config
 from sglang_omni.models.qwen3_tts.config import Qwen3TTSPipelineConfig
 from sglang_omni.platforms.cuda import CUDAOmniPlatform
@@ -23,8 +31,113 @@ def test_vocoder_platform_default_keeps_npu_opt_in(
     config = Qwen3TTSPipelineConfig(model_path="model")
 
     expected = {"async_decode": False} if use_npu else {}
-    expected["running_stream_count"] = 64
+    expected["max_in_flight"] = 128
+    expected["codec_state_slots"] = 128
+    expected["shares_engine_speech_tokenizer"] = True
     assert config.stage_factory_kwargs("vocoder") == expected
+
+
+@pytest.mark.parametrize(
+    ("engine_args", "factory_overrides", "vocoder_process", "processes"),
+    [
+        (EngineArgs(), {}, "pipeline", {}),
+        (EngineArgs(max_running_requests=96), {}, "pipeline", {}),
+        (EngineArgs(max_queued_requests=32), {}, "pipeline", {}),
+        (EngineArgs(max_queued_requests=None), {}, "pipeline", {}),
+        (EngineArgs(), {"max_running_requests": 96}, "pipeline", {}),
+        (
+            EngineArgs(),
+            {},
+            "pipeline",
+            {"pipeline": ProcessConfig(num_replicas=2, replica_devices=[0, 1])},
+        ),
+        (
+            EngineArgs(),
+            {},
+            "vocoder",
+            {"pipeline": ProcessConfig(num_replicas=2, replica_devices=[0, 1])},
+        ),
+        (
+            EngineArgs(),
+            {},
+            "vocoder",
+            {"vocoder": ProcessConfig(num_replicas=3, replica_devices=[0, 1, 2])},
+        ),
+    ],
+    ids=[
+        "default",
+        "running_override",
+        "queued_override",
+        "unbounded_queue",
+        "factory_override",
+        "two_pipeline_replicas",
+        "two_engine_replicas",
+        "three_vocoder_replicas",
+    ],
+)
+def test_codec_arena_holds_every_request_the_coordinator_admits(
+    engine_args: EngineArgs,
+    factory_overrides: dict[str, int],
+    vocoder_process: str,
+    processes: dict[str, ProcessConfig],
+) -> None:
+    """The Codec arena held 64 streams while the coordinator admits 128, so past the engine's running bound the streams still decoding their tails took the costlier left-context decoder and the vocoder fell behind."""
+    config = Qwen3TTSPipelineConfig(model_path="org/model")
+    config.stage_named("tts_engine").engine = engine_args
+    if factory_overrides:
+        config.stage_named("tts_engine").factory = FactoryArgs(
+            dtype="bfloat16", server_args_overrides=factory_overrides
+        )
+    else:
+        pass
+    config.stage_named("vocoder").process = vocoder_process
+    config.processes = processes
+    logical_process_plan, _ = compile_logical_processes(config)
+    max_in_flight = resolve_coordinator_max_in_flight(
+        config, logical_process_plan=logical_process_plan
+    )
+
+    vocoder_stage = config.stage_named("vocoder")
+    factory_args = resolve_stage_factory_args(vocoder_stage, config, gpu_id=0)
+    factory_parameters = inspect.signature(
+        import_string(vocoder_stage.factory_path)
+    ).parameters
+
+    assert (
+        factory_args.get(
+            "codec_state_slots", factory_parameters["codec_state_slots"].default
+        )
+        == max_in_flight
+    )
+    assert factory_args["max_in_flight"] == max_in_flight
+
+
+def test_operator_codec_slots_replace_the_cap_but_not_the_check() -> None:
+    config = Qwen3TTSPipelineConfig(model_path="org/model")
+    config.stage_named("vocoder").factory = FactoryArgs(
+        dtype="bfloat16", codec_state_slots=96
+    )
+
+    logical_process_plan, _ = compile_logical_processes(config)
+
+    factory_args = resolve_stage_factory_args(
+        config.stage_named("vocoder"), config, gpu_id=0
+    )
+
+    assert factory_args["codec_state_slots"] == 96
+    assert factory_args["max_in_flight"] == resolve_coordinator_max_in_flight(
+        config, logical_process_plan=logical_process_plan
+    )
+
+
+def test_admission_defaults_load_without_the_engine() -> None:
+    script = (
+        "import sys\n"
+        "from sglang_omni.models.qwen3_tts.config import Qwen3TTSPipelineConfig\n"
+        "Qwen3TTSPipelineConfig.generation_admission_defaults()\n"
+        "assert 'sglang_omni.models.qwen3_tts.engine_builder' not in sys.modules\n"
+    )
+    subprocess.run([sys.executable, "-c", script], check=True, timeout=120)
 
 
 @pytest.mark.parametrize("size", ["0.6B"])
@@ -97,6 +210,26 @@ def test_custom_voice_config_rejects_missing_or_invalid_speakers(
 
     with pytest.raises(ValueError, match="spk_id"):
         config.resolve_custom_voice_config()
+
+
+@pytest.mark.parametrize(
+    ("checkpoint_config", "speaker_embedding_size"),
+    [
+        ({"tts_model_type": "base", "speaker_encoder_config": {"enc_dim": 2048}}, 2048),
+        (
+            {"tts_model_type": "custom_voice", "talker_config": {"spk_id": {"a": 1}}},
+            None,
+        ),
+        ({"tts_model_type": "voice_design"}, None),
+    ],
+)
+def test_speaker_embedding_size_is_the_base_speaker_encoder_width(
+    tmp_path, checkpoint_config, speaker_embedding_size
+) -> None:
+    (tmp_path / "config.json").write_text(json.dumps(checkpoint_config))
+    config = Qwen3TTSPipelineConfig(model_path=str(tmp_path))
+
+    assert config.resolve_speaker_embedding_size() == speaker_embedding_size
 
 
 @pytest.mark.parametrize(
@@ -189,69 +322,39 @@ def test_speech_route_accepts_the_warmup_stream_of_each_checkpoint(
 
 @pytest.mark.parametrize(
     (
-        "engine_args",
-        "factory_overrides",
+        "preprocessing_process",
         "vocoder_process",
-        "processes",
-        "running_stream_count",
+        "vocoder_attn_implementation",
+        "shares_engine_speech_tokenizer",
     ),
     [
-        (EngineArgs(), {}, "pipeline", {}, 64),
-        (EngineArgs(max_running_requests=96), {}, "pipeline", {}, 96),
-        (EngineArgs(), {"max_running_requests": 96}, "pipeline", {}, 96),
-        (
-            EngineArgs(max_running_requests=80),
-            {"max_running_requests": 96},
-            "pipeline",
-            {},
-            80,
-        ),
-        (
-            EngineArgs(),
-            {},
-            "pipeline",
-            {"pipeline": ProcessConfig(num_replicas=2)},
-            64,
-        ),
-        (
-            EngineArgs(),
-            {},
-            "vocoder",
-            {"pipeline": ProcessConfig(num_replicas=2)},
-            128,
-        ),
-        (
-            EngineArgs(),
-            {},
-            "vocoder",
-            {"vocoder": ProcessConfig(num_replicas=3)},
-            64,
-        ),
-    ],
-    ids=[
-        "default",
-        "engine_override",
-        "factory_override",
-        "engine_over_factory",
-        "two_pipeline_replicas",
-        "two_engine_replicas",
-        "three_vocoder_replicas",
+        ("pipeline", "pipeline", None, True),
+        ("pipeline", "vocoder", None, False),
+        ("pipeline", "pipeline", "eager", False),
+        ("tts_frontend", "pipeline", None, True),
+        ("tts_frontend", "tts_frontend", None, False),
     ],
 )
-def test_vocoder_receives_the_streams_one_replica_may_hold(
-    engine_args, factory_overrides, vocoder_process, processes, running_stream_count
+def test_vocoder_shares_the_engine_speech_tokenizer_only_on_its_cache_entry(
+    preprocessing_process: str,
+    vocoder_process: str,
+    vocoder_attn_implementation: str | None,
+    shares_engine_speech_tokenizer: bool,
 ) -> None:
     config = Qwen3TTSPipelineConfig(model_path="org/model")
-    config.stage_named("tts_engine").engine = engine_args
-    if factory_overrides:
-        config.stage_named("tts_engine").factory = FactoryArgs(
-            dtype="bfloat16", server_args_overrides=factory_overrides
-        )
-    else:
+    config.stage_named("preprocessing").process = preprocessing_process
+    vocoder_stage = config.stage_named("vocoder")
+    vocoder_stage.process = vocoder_process
+    if vocoder_attn_implementation is None:
         pass
-    config.stage_named("vocoder").process = vocoder_process
-    config.processes = processes
+    else:
+        vocoder_stage.factory = FactoryArgs(
+            dtype="bfloat16", attn_implementation=vocoder_attn_implementation
+        )
 
     factory_kwargs = config.stage_factory_kwargs("vocoder")
 
-    assert factory_kwargs["running_stream_count"] == running_stream_count
+    assert (
+        factory_kwargs["shares_engine_speech_tokenizer"]
+        is shares_engine_speech_tokenizer
+    )

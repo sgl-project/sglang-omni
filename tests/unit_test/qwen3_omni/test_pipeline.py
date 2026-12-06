@@ -6,9 +6,12 @@ import asyncio
 import base64
 import inspect
 import threading
+from collections.abc import Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from io import BytesIO
 from types import SimpleNamespace
+from typing import Protocol
 from unittest.mock import AsyncMock, Mock
 
 import numpy as np
@@ -22,6 +25,7 @@ from sglang.srt.layers.rotary_embedding.mrope_rope_index import (
 )
 from tokenizers.normalizers import NFC
 
+import sglang_omni.models.qwen3_omni.bootstrap as qwen_bootstrap
 import sglang_omni.models.qwen3_omni.stages as qwen_stages
 from sglang_omni.cli.serve import (
     apply_tensor_parallel_engine_overrides,
@@ -69,14 +73,17 @@ from sglang_omni.models.qwen3_omni.request_builders import (
     resolve_preprocessing_next_stages_speech,
 )
 from sglang_omni.preprocessing.audio import decode_audio_bytes
+from sglang_omni.preprocessing.resource_connector import MultiModalResourceConnector
 from sglang_omni.preprocessing.text import split_content_parts
 from sglang_omni.proto import OmniRequest, StagePayload
+from sglang_omni.scheduling.generation_batch_policy import CudaGraphBackend
 from sglang_omni.scheduling.message import IncomingMessage
 from sglang_omni.scheduling.sglang_backend.server_args_builder import (
     apply_encoder_mem_reserve,
     build_sglang_server_args,
 )
 from sglang_omni.serve.openai_errors import is_bad_request_error
+from sglang_omni.speculative.min_p_dflash import MinPDFlashWorker
 from sglang_omni.utils.imports import import_string
 from tests.unit_test.fixtures.qwen_fakes import (
     FakeQwenTokenizer,
@@ -242,7 +249,9 @@ def test_qwen_thinker_to_decode_projection_drops_multimodal_tensors() -> None:
         request_id="req-1",
         request=OmniRequest(inputs="hi"),
         data={
+            "raw_inputs": [{"role": "user", "content": "hi"}],
             "prompt": {"input_ids": torch.tensor([1, 2]), "prompt_text": "hi"},
+            "mm_inputs": {"audio": {"audio_feature_lengths": torch.tensor([2])}},
             "thinker_inputs": {
                 "model_inputs": {
                     "audio_embeds": audio_embeds,
@@ -267,6 +276,8 @@ def test_qwen_thinker_to_decode_projection_drops_multimodal_tensors() -> None:
     projected = project_thinker_to_decode(payload)
     state = Qwen3OmniPipelineState.from_dict(projected.data)
 
+    assert set(projected.data) == {"prompt", "thinker_out", "engine_outputs"}
+    assert torch.equal(state.prompt["input_ids"], torch.tensor([1, 2]))
     assert state.thinker_inputs == {}
     assert state.thinker_out["output_ids"] == [3]
     assert state.thinker_out["extra_model_outputs"] == {}
@@ -301,6 +312,7 @@ def test_qwen_apply_thinker_result_preserves_empty_logprob_list() -> None:
         extra_model_outputs={},
         finish_reason=None,
         weight_version=None,
+        spec_tokens_details=None,
         output_token_logprobs=[],
     )
 
@@ -314,12 +326,15 @@ def test_qwen_apply_thinker_result_preserves_empty_logprob_list() -> None:
 
 def test_qwen_apply_thinker_result_omits_missing_optional_fields() -> None:
     state = Qwen3OmniPipelineState()
-    result = SimpleNamespace(output_ids=[8], extra_model_outputs={})
+    result = SimpleNamespace(
+        output_ids=[8], extra_model_outputs={}, spec_tokens_details=None
+    )
 
     thinker_out = apply_thinker_result(state, stage_name="thinker", result=result)
 
     assert "finish_reason" not in thinker_out
     assert "weight_version" not in thinker_out
+    assert "spec_tokens_details" not in thinker_out
     assert "output_token_logprobs" not in thinker_out
     assert state.thinker_out is thinker_out
     assert state.engine_outputs["thinker"] is thinker_out
@@ -438,6 +453,7 @@ def test_qwen_preprocessor_two_videos_and_audio_with_real_processor(
     pre.default_video_min_pixels = 28 * 28
     pre.default_video_max_pixels = 28 * 28
     pre.default_video_total_pixels = total_pixels
+    pre.video_decode_threads = 16
     pre.processor = processor
     payload = StagePayload(
         request_id="two-videos-and-audio",
@@ -533,6 +549,7 @@ def test_qwen_preprocessor_passes_embedded_video_audio_to_processor(
     pre.default_video_min_pixels = None
     pre.default_video_max_pixels = None
     pre.default_video_total_pixels = None
+    pre.video_decode_threads = 16
     pre.processor = FakeProcessor()
     payload = StagePayload(
         request_id="embedded-audio",
@@ -668,10 +685,15 @@ def test_qwen_preprocessor_limit_is_the_checkpoint_thinker_context(
     )
     monkeypatch.setattr(preprocessor_mod, "ensure_chat_template", lambda *_, **__: None)
 
-    assert preprocessor_mod.Qwen3OmniPreprocessor(str(tmp_path)).max_seq_len == 65536
     assert (
         preprocessor_mod.Qwen3OmniPreprocessor(
-            str(tmp_path), max_seq_len=4096
+            str(tmp_path), video_decode_threads=16
+        ).max_seq_len
+        == 65536
+    )
+    assert (
+        preprocessor_mod.Qwen3OmniPreprocessor(
+            str(tmp_path), max_seq_len=4096, video_decode_threads=16
         ).max_seq_len
         == 4096
     )
@@ -709,7 +731,9 @@ def test_qwen_preprocessor_retries_without_special_token_compat(
     )
     monkeypatch.setattr(preprocessor_mod, "ensure_chat_template", lambda *_, **__: None)
 
-    preprocessor_mod.Qwen3OmniPreprocessor(str(tmp_path), max_seq_len=8192)
+    preprocessor_mod.Qwen3OmniPreprocessor(
+        str(tmp_path), max_seq_len=8192, video_decode_threads=16
+    )
 
     assert calls[0]["extra_special_tokens"] == {
         "image_token": "<|image_pad|>",
@@ -760,6 +784,7 @@ def test_qwen_preprocessor_rejects_text_too_long_to_fit_before_tokenizing(
     pre.normalizer = NFC()
     for name in ("fps", "max_frames", "min_pixels", "max_pixels", "total_pixels"):
         setattr(pre, "default_video_" + name, None)
+    pre.video_decode_threads = 16
     pre.processor = FakeProcessor()
     payload = StagePayload(
         request_id="long-text",
@@ -1204,12 +1229,21 @@ def test_qwen_encoder_mem_reserve_routes_as_scheduler_group_value() -> None:
     assert make_stage(merged, "talker_ar").factory.encoder_mem_reserve is None
 
 
-@pytest.mark.parametrize("speech_enabled", [False, True])
-@pytest.mark.parametrize("execution_mode", ["request", "session"])
+@pytest.mark.parametrize(
+    ("speech_enabled", "execution_mode", "has_draft"),
+    [
+        (False, "request", False),
+        (True, "request", False),
+        (False, "session", False),
+        (True, "session", False),
+        (True, "session", True),
+    ],
+)
 def test_qwen_thinker_cuda_graph_capture_lifecycle(
     monkeypatch: pytest.MonkeyPatch,
     speech_enabled: bool,
     execution_mode: str,
+    has_draft: bool,
 ) -> None:
     from sglang.srt.arg_groups import model_override_base
     from sglang.srt.utils import hf_transformers_utils
@@ -1227,6 +1261,7 @@ def test_qwen_thinker_cuda_graph_capture_lifecycle(
     server_args = SimpleNamespace(
         enable_streaming_session=True,
         disable_cuda_graph=False,
+        speculative_algorithm=None,
         enable_return_hidden_states=False,
         return_hidden_states_mode=None,
         cuda_graph_config=SimpleNamespace(
@@ -1268,7 +1303,7 @@ def test_qwen_thinker_cuda_graph_capture_lifecycle(
         hf_config=SimpleNamespace(thinker_config=object()),
     )
     model_worker = SimpleNamespace(
-        speculative_worker=None,
+        speculative_worker=object() if has_draft else None,
         model_runner=FakeModelRunner(),
         model_config=model_config,
         # Real ModelWorker always carries this; init_sglang_cuda_graphs reads
@@ -1356,7 +1391,7 @@ def test_qwen_thinker_cuda_graph_capture_lifecycle(
     monkeypatch.setattr(
         omni_scheduler,
         "OmniScheduler",
-        SimpleNamespace,
+        lambda **kwargs: SimpleNamespace(outbox=Mock(), **kwargs),
     )
 
     session_runner = Mock()
@@ -1366,11 +1401,18 @@ def test_qwen_thinker_cuda_graph_capture_lifecycle(
     )
     monkeypatch.setattr(bootstrap, "QwenThinkerSessionAdapter", session_adapter)
     scheduler = bootstrap.create_thinker_scheduler(
-        server_args, speech_enabled=speech_enabled, execution_mode=execution_mode
+        server_args,
+        speech_enabled=speech_enabled,
+        execution_mode=execution_mode,
+        enable_async_decode=False,
+        prefill_drain_below_batch_size=3,
     )
 
     is_capturing = speech_enabled and execution_mode == "request"
     assert infrastructure_saw_graph_disabled == [False]
+    assert infrastructure_kwargs[0]["enable_async_decode"] is False
+    assert scheduler.enable_async_decode is False
+    assert scheduler.prefill_drain_below_batch_size == 3
     assert infrastructure_kwargs[0]["defer_cuda_graph_capture"] is is_capturing
     assert infrastructure_saw_return_hidden == [is_capturing]
     assert graph_init_workers == (
@@ -1388,6 +1430,7 @@ def test_qwen_thinker_cuda_graph_capture_lifecycle(
     assert make_adapters.call_args.kwargs["capture_prompt_hidden_states"] is (
         speech_enabled and execution_mode == "request"
     )
+    assert make_adapters.call_args.kwargs["is_speculative"] is has_draft
     make_stream_builder.assert_called_once_with(
         speech_enabled=speech_enabled,
         prompt_hidden_store=scheduler.model_runner.prompt_hidden_store,
@@ -1404,7 +1447,6 @@ def test_qwen_thinker_cuda_graph_capture_lifecycle(
             [] if speech_enabled else [(model_worker, output_proc, False)]
         )
         assert getattr(scheduler, "session_adapter", None) is None
-        assert scheduler.enable_async_decode is True
     else:
         assert generic_runner_calls == qwen_runner_calls == []
         session_runner.assert_called_once_with(
@@ -1412,6 +1454,8 @@ def test_qwen_thinker_cuda_graph_capture_lifecycle(
         )
         assert scheduler.model_runner is session_runner.return_value
         assert scheduler.session_adapter is session_adapter.return_value
+        assert session_adapter.call_args.kwargs["is_speculative"] is has_draft
+        assert session_adapter.return_value.outbox is scheduler.outbox
 
 
 def test_qwen_thinker_enables_and_attests_breakable_prefill_graphs(
@@ -1432,6 +1476,7 @@ def test_qwen_thinker_enables_and_attests_breakable_prefill_graphs(
 
     server_args = SimpleNamespace(
         disable_cuda_graph=False,
+        speculative_algorithm=None,
         enable_return_hidden_states=False,
         return_hidden_states_mode=None,
         cuda_graph_config=SimpleNamespace(
@@ -1524,7 +1569,9 @@ def test_qwen_thinker_enables_and_attests_breakable_prefill_graphs(
     )
     monkeypatch.setattr(omni_scheduler, "OmniScheduler", SimpleNamespace)
 
-    scheduler = bootstrap.create_thinker_scheduler(server_args, speech_enabled=True)
+    scheduler = bootstrap.create_thinker_scheduler(
+        server_args, speech_enabled=True, enable_async_decode=False
+    )
 
     assert captured["enable_prefill_input_embeds"] is True
     assert captured["defer_cuda_graph_capture"] is True
@@ -1659,10 +1706,8 @@ def test_qwen_talker_enables_and_attests_breakable_prefill_graphs(
         execution_mode=execution_mode,
         operator_selected_prefill_backend=True,
         enable_partial_start=True,
-        enable_talker_start_topology=True,
     )
     assert scheduler.enable_partial_start is True
-    assert scheduler.enable_talker_start_topology is True
     if execution_mode == "request":
         assert getattr(scheduler, "session_adapter", None) is None
         assert scheduler.request_builder is ordinary_request_builder
@@ -2115,6 +2160,7 @@ def test_qwen_sglang_request_hashes_media_tokens_without_changing_mrope_ids(
             audio_token_id=audio_token_id,
         ),
         capture_prompt_hidden_states=False,
+        speaks=False,
     )
 
     pad_values = req_data.req.omni_model_inputs["pad_values"]
@@ -2171,6 +2217,7 @@ def test_qwen_sglang_request_records_mm_token_positions(
             audio_token_id=audio_token_id,
         ),
         capture_prompt_hidden_states=False,
+        speaks=False,
     )
 
     positions = (
@@ -2276,6 +2323,7 @@ def decoded_audio_preprocessor(monkeypatch):
     pre.processor = Processor()
     for name in ("fps", "max_frames", "min_pixels", "max_pixels", "total_pixels"):
         setattr(pre, "default_video_" + name, None)
+    pre.video_decode_threads = 16
     loaded = {"audio": [np.zeros(10000, dtype=np.float32)], "video": [], "loads": 0}
 
     async def audio_loader(raw, **kwargs):
@@ -2426,6 +2474,171 @@ def test_qwen_visual_cache_key_tracks_decoded_content(
     assert after != before
     # Identical content at another address shares the entry.
     assert run("other") == after
+
+
+class VideoProcessorProtocol(Protocol):
+    def __call__(
+        self,
+        *,
+        text: str,
+        images: list[Image.Image] | None,
+        videos: list[torch.Tensor] | None,
+        audio: list[np.ndarray] | None,
+        add_special_tokens: bool,
+        return_tensors: str,
+        videos_kwargs: preprocessor_mod.VideoProcessorKwargs,
+    ) -> dict[str, torch.Tensor]: ...
+
+
+class VideoCacheKeyProtocol(Protocol):
+    def __call__(self, videos: list[torch.Tensor]) -> str | None: ...
+
+
+def run_video_request(
+    pre: preprocessor_mod.Qwen3OmniPreprocessor,
+    monkeypatch: pytest.MonkeyPatch,
+    frames: torch.Tensor,
+    process: VideoProcessorProtocol,
+    video_cache_key: VideoCacheKeyProtocol,
+) -> StagePayload:
+    class Processor:
+        def apply_chat_template(
+            self,
+            messages: Sequence[Mapping[str, object]],
+            *,
+            add_generation_prompt: bool,
+            tokenize: bool,
+        ) -> str:
+            return "video prompt"
+
+        __call__ = staticmethod(process)
+
+    async def video_loader(
+        videos: list[str],
+        *,
+        fps: float | None,
+        max_frames: int | None,
+        min_pixels: int | None,
+        max_pixels: int | None,
+        total_pixels: int | None,
+        extract_audio: bool,
+        audio_target_sr: int,
+        resource_connector: MultiModalResourceConnector,
+        video_decode_threads: int,
+    ) -> tuple[list[torch.Tensor], list[float], None]:
+        return [frames], [2.0], None
+
+    pre.processor = Processor()
+    monkeypatch.setattr(preprocessor_mod, "ensure_video_list_async", video_loader)
+    monkeypatch.setattr(preprocessor_mod, "compute_video_cache_key", video_cache_key)
+    payload = StagePayload(
+        request_id="video-cache",
+        request=OmniRequest(
+            inputs={
+                "messages": [{"role": "user", "content": "hello"}],
+                "videos": ["https://media.invalid/clip.mp4"],
+            }
+        ),
+        data={},
+    )
+    return asyncio.run(pre.call_impl(payload))
+
+
+def test_qwen_video_cache_key_is_hashed_while_the_processor_runs(
+    decoded_audio_preprocessor, monkeypatch
+):
+    pre, _, _ = decoded_audio_preprocessor
+    frames = torch.zeros(4, 3, 2, 2)
+    processor_entered = threading.Event()
+    hash_finished = threading.Event()
+    hash_saw_processor: list[bool] = []
+    processor_saw_hash: list[bool] = []
+    compute_video_cache_key = preprocessor_mod.compute_video_cache_key
+
+    def video_cache_key(videos: list[torch.Tensor]) -> str | None:
+        hash_saw_processor.append(processor_entered.wait(timeout=5))
+        key = compute_video_cache_key(videos)
+        hash_finished.set()
+        return key
+
+    def process(
+        *,
+        text: str,
+        images: list[Image.Image] | None,
+        videos: list[torch.Tensor] | None,
+        audio: list[np.ndarray] | None,
+        add_special_tokens: bool,
+        return_tensors: str,
+        videos_kwargs: preprocessor_mod.VideoProcessorKwargs,
+    ) -> dict[str, torch.Tensor]:
+        processor_entered.set()
+        processor_saw_hash.append(hash_finished.wait(timeout=5))
+        return {
+            "input_ids": torch.tensor([[1, 2]]),
+            "pixel_values_videos": torch.ones(1, 3),
+        }
+
+    state = Qwen3OmniPipelineState.from_dict(
+        run_video_request(pre, monkeypatch, frames, process, video_cache_key).data
+    )
+
+    assert hash_saw_processor == [True]
+    assert processor_saw_hash == [True]
+    assert state.encoder_inputs["image_encoder"]["cache_key"].startswith(
+        compute_video_cache_key([frames])
+    )
+
+
+def test_qwen_video_cache_key_hash_ends_with_a_failed_request(
+    decoded_audio_preprocessor, monkeypatch
+):
+    """A request whose processor call failed surfaced its error while its video hash still read the frames."""
+    pre, _, _ = decoded_audio_preprocessor
+    trace: list[str] = []
+    hash_started = threading.Event()
+    request_cleanup = threading.Event()
+    compute_video_cache_key = preprocessor_mod.compute_video_cache_key
+
+    class RequestExecutor(ThreadPoolExecutor):
+        def shutdown(self, wait: bool = True, *, cancel_futures: bool = False) -> None:
+            request_cleanup.set()
+            super().shutdown(wait=wait, cancel_futures=cancel_futures)
+
+    def video_cache_key(videos: list[torch.Tensor]) -> str | None:
+        trace.append("hash started")
+        hash_started.set()
+        request_cleanup.wait(timeout=10)
+        key = compute_video_cache_key(videos)
+        trace.append("hash finished")
+        return key
+
+    def process(
+        *,
+        text: str,
+        images: list[Image.Image] | None,
+        videos: list[torch.Tensor] | None,
+        audio: list[np.ndarray] | None,
+        add_special_tokens: bool,
+        return_tensors: str,
+        videos_kwargs: preprocessor_mod.VideoProcessorKwargs,
+    ) -> dict[str, torch.Tensor]:
+        hash_started.wait(timeout=10)
+        trace.append("processor failed")
+        raise RuntimeError("processor failed")
+
+    monkeypatch.setattr(preprocessor_mod, "ThreadPoolExecutor", RequestExecutor)
+    with pytest.raises(RuntimeError, match="processor failed"):
+        run_video_request(
+            pre, monkeypatch, torch.zeros(4, 3, 2, 2), process, video_cache_key
+        )
+    trace.append("request failed")
+
+    assert trace == [
+        "hash started",
+        "processor failed",
+        "hash finished",
+        "request failed",
+    ]
 
 
 def test_preprocessing_executor_defaults_to_serial_dispatch(monkeypatch):
@@ -2705,6 +2918,7 @@ def test_threaded_preprocessing_loads_repeated_remote_images(monkeypatch):
     pre.processor = Processor()
     for name in ("fps", "max_frames", "min_pixels", "max_pixels", "total_pixels"):
         setattr(pre, "default_video_" + name, None)
+    pre.video_decode_threads = 16
     monkeypatch.setattr(qwen_stages, "Qwen3OmniPreprocessor", lambda **_: pre)
     # Isolate the old global client so this catches cross-request loop reuse.
     monkeypatch.setattr(
@@ -2857,6 +3071,7 @@ def bare_preprocessor(processor: Mock) -> preprocessor_mod.Qwen3OmniPreprocessor
         "default_video_total_pixels",
     ):
         setattr(pre, name, None)
+    pre.video_decode_threads = 16
     return pre
 
 
@@ -3171,3 +3386,115 @@ def test_server_warmup_request_carries_an_image_and_a_second_of_audio(
     )
     assert (len(media.images), len(media.audios), len(media.videos)) == (1, 1, 0)
     assert len(audio) == sample_rate
+
+
+@pytest.mark.parametrize(
+    (
+        "algorithm",
+        "eagle_topk",
+        "is_cuda",
+        "sampling_head",
+        "penalty_owner",
+        "applies_min_p",
+        "masks_min_p",
+    ),
+    [
+        ("DFLASH", 1, True, None, "verify_logits", True, False),
+        ("DFLASH", 1, True, "selector", "verify_logits", False, False),
+        ("DFLASH", 1, True, "lilicorr", "verify_logits", False, False),
+        ("EAGLE3", 1, True, None, "verify_logits", False, True),
+        ("EAGLE3", 4, True, None, None, False, True),
+        ("EAGLE3", 1, False, None, None, False, False),
+        ("DFLASH", 1, False, None, None, False, False),
+        (None, None, True, None, None, False, False),
+    ],
+    ids=[
+        "dflash",
+        "dflash-selector",
+        "dflash-lilicorr",
+        "eagle3-chain",
+        "eagle3-tree",
+        "eagle3-off-cuda",
+        "dflash-off-cuda",
+        "no-draft",
+    ],
+)
+def test_a_linear_block_thinker_applies_repetition_penalty_and_dflash_min_p_in_verify_on_cuda(
+    monkeypatch: pytest.MonkeyPatch,
+    algorithm: str | None,
+    eagle_topk: int | None,
+    is_cuda: bool,
+    sampling_head: str | None,
+    penalty_owner: str | None,
+    applies_min_p: bool,
+    masks_min_p: bool,
+) -> None:
+    """DFlash and a topk-1 EAGLE3 chain verify one linear block per request; a wider EAGLE3 tree does not.
+
+    Only the Omni DFlash worker filters a sampled verify by min_p, and it leaves a
+    selector or LiLiCorr draft's sampled candidates to SGLang's verify. EAGLE3 masks
+    min_p on CUDA.
+    """
+    server_args = SimpleNamespace(
+        disable_cuda_graph=True,
+        speculative_algorithm=algorithm,
+        speculative_eagle_topk=eagle_topk,
+    )
+    model_config = SimpleNamespace(
+        model_path="model", vocab_size=8, hf_config=SimpleNamespace(thinker_config=None)
+    )
+    worker = SimpleNamespace(
+        speculative_worker=SimpleNamespace(
+            selector=object() if sampling_head == "selector" else None,
+            lilicorr=object() if sampling_head == "lilicorr" else None,
+        )
+    )
+    create_infrastructure = Mock(return_value=(worker, None, None, None, model_config))
+    monkeypatch.setattr(
+        "sglang.srt.arg_groups.model_override_base.resolved_view", lambda value: value
+    )
+    monkeypatch.setattr(
+        "sglang_omni.scheduling.generation_batch_policy.get_prefill_cuda_graph_backend",
+        lambda server_args: CudaGraphBackend.DISABLED,
+    )
+    monkeypatch.setattr(
+        "sglang_omni.scheduling.bootstrap.create_sglang_infrastructure",
+        create_infrastructure,
+    )
+    monkeypatch.setattr("sglang.srt.utils.hf_transformers_utils.get_tokenizer", Mock())
+    monkeypatch.setattr(
+        "sglang_omni.models.qwen3_omni.thinker_model_runner.Qwen3OmniThinkerModelRunner",
+        lambda *args, **kwargs: SimpleNamespace(
+            speculative_repetition_penalty_owner=None,
+            speculative_verify_applies_min_p=False,
+            speculative_verify_masks_min_p=False,
+            prompt_hidden_store=None,
+        ),
+    )
+    monkeypatch.setattr(
+        "sglang_omni.models.qwen3_omni.request_builders.make_thinker_scheduler_adapters",
+        Mock(return_value=(None, None)),
+    )
+    monkeypatch.setattr(
+        "sglang_omni.models.qwen3_omni.request_builders.make_thinker_stream_output_builder",
+        Mock(),
+    )
+    monkeypatch.setattr(
+        "sglang_omni.scheduling.omni_scheduler.OmniScheduler",
+        lambda **kwargs: SimpleNamespace(model_runner=kwargs["model_runner"]),
+    )
+    monkeypatch.setattr(
+        "sglang_omni.platforms.current_platform",
+        SimpleNamespace(is_cuda=lambda: is_cuda),
+    )
+
+    scheduler = qwen_bootstrap.create_thinker_scheduler(
+        server_args, enable_async_decode=False
+    )
+    assert scheduler.model_runner.speculative_repetition_penalty_owner == penalty_owner
+    assert scheduler.model_runner.speculative_verify_applies_min_p is applies_min_p
+    assert scheduler.model_runner.speculative_verify_masks_min_p is masks_min_p
+    assert (
+        create_infrastructure.call_args.kwargs["speculative_worker_class"]
+        is MinPDFlashWorker
+    ) is (algorithm == "DFLASH" and is_cuda)

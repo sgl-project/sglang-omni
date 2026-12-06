@@ -6,14 +6,16 @@ import asyncio
 import contextlib
 import json
 import logging
+import multiprocessing
 import os
 import sys
 import threading
 import time
 import types
 from collections import deque
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Sequence
 from concurrent.futures import Future
+from multiprocessing.connection import Connection
 from pathlib import Path
 from queue import Empty, Queue
 from types import SimpleNamespace
@@ -42,20 +44,29 @@ from sglang.srt.model_executor.forward_context import ForwardContext, forward_co
 from sglang.srt.runtime_context import get_context, override_platform
 from sglang.srt.server_args import ServerArgs
 
-from sglang_omni.config.runtime import resolve_stage_factory_kwargs
+from sglang_omni.comm import stage_io
+from sglang_omni.config.manager import ConfigManager
+from sglang_omni.config.runtime import (
+    resolve_stage_factory_args,
+    resolve_stage_factory_kwargs,
+)
+from sglang_omni.config.schema import EngineArgs, FactoryArgs
 from sglang_omni.model_runner.prefill_inputs import get_omni_prefill_inputs
 from sglang_omni.models.qwen3_omni.components.thinker_model import (
     Qwen3OmniMoeThinkerTextAttention,
 )
 from sglang_omni.models.qwen3_tts import config as qwen3_tts_config
+from sglang_omni.models.qwen3_tts import engine_builder as qwen3_engine_builder
 from sglang_omni.models.qwen3_tts import request_builders as qwen3_request_builders
 from sglang_omni.models.qwen3_tts import stages as qwen3_stages
 from sglang_omni.models.qwen3_tts import streaming_vocoder as qwen3_streaming_vocoder
 from sglang_omni.models.qwen3_tts.config import Qwen3TTSPipelineConfig
 from sglang_omni.models.qwen3_tts.engine_builder import Qwen3TtsEngineBuilder
 from sglang_omni.models.qwen3_tts.incremental_codec import (
+    PointwiseConv,
     Qwen3TTSIncrementalCodecState,
     Qwen3TTSIncrementalCodecStateSpec,
+    Qwen3TTSIncrementalDecoder,
 )
 from sglang_omni.models.qwen3_tts.incremental_codec_cuda_graph import (
     Qwen3TTSIncrementalCodecCudaGraphRunner,
@@ -79,19 +90,23 @@ from sglang_omni.models.qwen3_tts.sglang_model import (
 )
 from sglang_omni.models.qwen3_tts.streaming_vocoder import (
     DEFAULT_QWEN3_TTS_STREAM_FOLLOWUP_STRIDE,
+    IncrementalDecodeBatch,
     IncrementalDecodePlan,
     PendingIncrementalGroup,
+    Qwen3TTSDecodeHandle,
     Qwen3TTSDecodePlan,
     Qwen3TTSInitialDecodeGraphs,
     Qwen3TTSInvalidCodeRows,
     Qwen3TTSStreamingVocoderScheduler,
     Qwen3TTSStreamState,
+    Qwen3TTSWholeRequest,
 )
 from sglang_omni.models.registry import PIPELINE_CONFIG_REGISTRY
 from sglang_omni.pipeline.stage.stream_queue import StreamItem
+from sglang_omni.platforms import current_platform
 from sglang_omni.preprocessing.cache_key import PromptRowCacheKeys
-from sglang_omni.profiler import event_recorder
 from sglang_omni.profiler.event_recorder import (
+    RequestEventBuffer,
     RequestEventSnapshot,
     get_recorder,
     reset_active_stage,
@@ -105,7 +120,7 @@ from sglang_omni.scheduling.generation_batch_policy import (
     build_generation_batch_overrides,
     validate_generation_batch_policy,
 )
-from sglang_omni.scheduling.message import IncomingMessage
+from sglang_omni.scheduling.message import IncomingMessage, OutgoingMessage
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
 from sglang_omni.scheduling.pending_text_queue import PendingTextTensorQueue
 from sglang_omni.scheduling.sglang_backend.server_args_builder import (
@@ -115,12 +130,14 @@ from sglang_omni.scheduling.speaker_cache import (
     SpeakerCacheKey,
     get_speaker_artifact_cache,
 )
+from sglang_omni.scheduling.streaming_simple_scheduler import StreamingSimpleScheduler
 from sglang_omni.scheduling.types import RequestOutput
 from sglang_omni.serve.openai_api import extract_model_info_stage_data
 from sglang_omni.serve.openai_errors import is_bad_request_error
 from sglang_omni.utils import cuda_staging
 from sglang_omni.vendor.sglang.layers import RMSNorm
 from tests.unit_test.fakes import FakeExecutionBridge
+from tests.unit_test.fixtures import qwen3_tts_codec
 from tests.unit_test.fixtures.mini_checkpoint import write_mini_llama_checkpoint
 from tests.unit_test.pipeline.helpers import make_stage
 
@@ -365,7 +382,10 @@ def test_qwen3_tts_config_and_registry_contracts() -> None:
         "create_sglang_tts_engine_executor"
     )
     assert config.terminal_stages == ["vocoder"]
-    assert config.gpu_placement == {"tts_engine": 0, "vocoder": 0}
+    expected_gpu_map = (
+        {} if current_platform.is_cpu() else {"tts_engine": 0, "vocoder": 0}
+    )
+    assert config.gpu_placement == expected_gpu_map
     assert stages["tts_engine"].factory.device is None
     assert stages["vocoder"].factory.device is None
     assert {stage.process for stage in config.stages} == {"pipeline"}
@@ -401,19 +421,39 @@ def test_qwen3_tts_speech_tokenizer_is_loaded_once_per_process_key(
     monkeypatch.setattr(qwen3_stages, "_SPEECH_TOKENIZERS", {})
 
     vocoder_copy = qwen3_stages.load_qwen3_tts_tokenizer(
-        "/ckpt", device="cuda:0", dtype="bfloat16", attn_implementation=None
+        "/ckpt",
+        device="cuda:0",
+        dtype="bfloat16",
+        attn_implementation=None,
+        float32_encoder=False,
     )
     engine_copy = qwen3_stages.load_qwen3_tts_tokenizer(
-        "/ckpt", device="cuda:0", dtype="bfloat16", attn_implementation=None
+        "/ckpt",
+        device="cuda:0",
+        dtype="bfloat16",
+        attn_implementation=None,
+        float32_encoder=False,
     )
     other_device = qwen3_stages.load_qwen3_tts_tokenizer(
-        "/ckpt", device="cuda:1", dtype="bfloat16", attn_implementation=None
+        "/ckpt",
+        device="cuda:1",
+        dtype="bfloat16",
+        attn_implementation=None,
+        float32_encoder=False,
     )
     other_attention = qwen3_stages.load_qwen3_tts_tokenizer(
-        "/ckpt", device="cuda:0", dtype="bfloat16", attn_implementation="sdpa"
+        "/ckpt",
+        device="cuda:0",
+        dtype="bfloat16",
+        attn_implementation="sdpa",
+        float32_encoder=False,
     )
     other_checkpoint = qwen3_stages.load_qwen3_tts_tokenizer(
-        "/other", device="cuda:0", dtype="bfloat16", attn_implementation=None
+        "/other",
+        device="cuda:0",
+        dtype="bfloat16",
+        attn_implementation=None,
+        float32_encoder=False,
     )
 
     assert engine_copy is vocoder_copy
@@ -434,9 +474,28 @@ def test_qwen3_tts_speech_tokenizer_is_loaded_once_per_process_key(
     ]
 
 
-@pytest.mark.parametrize("disable_cuda_graph", [False, True])
-def test_qwen3_tts_engine_attaches_the_vocoder_speech_tokenizer_before_the_pool(
-    monkeypatch: pytest.MonkeyPatch, disable_cuda_graph: bool
+@pytest.mark.parametrize(
+    (
+        "disable_cuda_graph",
+        "model_type",
+        "vocoder_attn_implementation",
+        "shares_engine_speech_tokenizer",
+    ),
+    [
+        (False, "base", None, True),
+        (True, "base", None, True),
+        (False, "custom_voice", None, True),
+        (False, "base", "eager", False),
+        (False, "custom_voice", "eager", False),
+        (False, "base", None, False),
+    ],
+)
+def test_qwen3_tts_engine_attaches_its_process_speech_tokenizer_before_the_pool(
+    monkeypatch: pytest.MonkeyPatch,
+    disable_cuda_graph: bool,
+    model_type: str,
+    vocoder_attn_implementation: str | None,
+    shares_engine_speech_tokenizer: bool,
 ) -> None:
     from transformers import AutoProcessor
 
@@ -444,10 +503,18 @@ def test_qwen3_tts_engine_attaches_the_vocoder_speech_tokenizer_before_the_pool(
 
     loads: list[str] = []
     predictor_captures: list[tuple] = []
+    float32_encoders: list[tuple[object, str]] = []
+
+    def record_float32_encoder(tokenizer, checkpoint_dir: str) -> None:
+        tokenizer.model.encoder.to(torch.float32)
+        float32_encoders.append((tokenizer, checkpoint_dir))
 
     class FakeQwen3TTSTokenizer:
         feature_extractor = SimpleNamespace(sampling_rate=24000)
-        model = fake_speech_tokenizer().model
+
+        def __init__(self) -> None:
+            self.model = fake_speech_tokenizer().model
+            self.model.encoder.to(torch.bfloat16)
 
         @classmethod
         def from_pretrained(cls, path, **kwargs):
@@ -473,7 +540,7 @@ def test_qwen3_tts_engine_attaches_the_vocoder_speech_tokenizer_before_the_pool(
         def warmup_now(self) -> None:
             pass
 
-        def log_cuda_graph_coverage(self, running_stream_count: int | None) -> None:
+        def log_cuda_graph_coverage(self, max_in_flight: int | None) -> None:
             pass
 
     class FakeTalker:
@@ -481,6 +548,7 @@ def test_qwen3_tts_engine_attaches_the_vocoder_speech_tokenizer_before_the_pool(
         model = SimpleNamespace(codec_embedding=torch.nn.Embedding(1, 4))
         speech_tokenizer = None
         speaker_encoder_graph_runner = None
+        tts_model_type = model_type
 
         def build_prompt_constants(self):
             return placeholder_prompt_constants()
@@ -507,9 +575,12 @@ def test_qwen3_tts_engine_attaches_the_vocoder_speech_tokenizer_before_the_pool(
     )
     monkeypatch.setattr(qwen3_stages, "_SPEECH_TOKENIZERS", {})
     monkeypatch.setattr(
+        qwen3_stages, "load_float32_encoder_weights", record_float32_encoder
+    )
+    monkeypatch.setattr(
         qwen3_stages,
         "load_qwen3_tts_checkpoint_config",
-        lambda model_path: {"tts_model_type": "base"},
+        lambda model_path: {"tts_model_type": model_type},
     )
     monkeypatch.setattr(
         qwen3_stages, "Qwen3TTSStreamingVocoderScheduler", FakeScheduler
@@ -521,7 +592,14 @@ def test_qwen3_tts_engine_attaches_the_vocoder_speech_tokenizer_before_the_pool(
     )
     qwen3_request_builders.clear_qwen3_tts_preprocessing_context()
 
-    vocoder = qwen3_stages.create_vocoder_executor("/ckpt", device="cpu")
+    vocoder = qwen3_stages.create_vocoder_executor(
+        "/ckpt",
+        device="cpu",
+        attn_implementation=vocoder_attn_implementation,
+        codec_state_slots=128,
+        max_in_flight=128,
+        shares_engine_speech_tokenizer=shares_engine_speech_tokenizer,
+    )
     talker = FakeTalker()
     builder = Qwen3TtsEngineBuilder(leading_silence_mask_frames=0)
     builder.dtype = "bfloat16"
@@ -536,8 +614,15 @@ def test_qwen3_tts_engine_attaches_the_vocoder_speech_tokenizer_before_the_pool(
     finally:
         qwen3_request_builders.clear_qwen3_tts_preprocessing_context()
 
-    assert talker.speech_tokenizer is vocoder.tokenizer
-    assert loads == ["/ckpt/speech_tokenizer"]
+    assert (talker.speech_tokenizer is vocoder.tokenizer) is (
+        vocoder_attn_implementation is None
+    )
+    assert loads == ["/ckpt/speech_tokenizer"] * (
+        1 if vocoder_attn_implementation is None else 2
+    )
+    assert float32_encoders == (
+        [(talker.speech_tokenizer, "/ckpt")] if model_type == "base" else []
+    )
     expected = qwen3_request_builders.resolve_subtalker_sampling({})
     assert predictor_captures == (
         []
@@ -614,6 +699,56 @@ def test_qwen3_tts_engine_probes_silence_ids_only_for_base(
     assert builder.silence_codec_ids.tolist() == expected_ids
     assert builder.leading_silence_mask_frames == expected_frames
     assert bool(encoded_batches) == (tts_model_type == "base")
+
+
+@pytest.mark.parametrize(
+    ("filename", "model_suffix", "mem_fraction_static"),
+    [
+        ("qwen3_tts_1_7b_npu.yaml", "1.7B-Base", 0.60),
+        ("qwen3_tts_0_6b_customvoice_npu.yaml", "0.6B-CustomVoice", 0.70),
+        ("qwen3_tts_1_7b_voicedesign_npu.yaml", "1.7B-VoiceDesign", 0.60),
+    ],
+)
+def test_qwen3_tts_npu_configs_use_graph_sdpa_baseline(
+    filename: str,
+    model_suffix: str,
+    mem_fraction_static: float,
+) -> None:
+    config_path = Path(__file__).parents[3] / "examples" / "configs" / filename
+    config = ConfigManager.from_file(str(config_path)).config
+    assert config is not None
+    stages = {stage.name: stage for stage in config.stages}
+
+    assert config.model_path.endswith(model_suffix)
+    assert stages["preprocessing"].factory.max_concurrency == 1
+    assert stages["tts_engine"].tp_size == 1
+    assert stages["tts_engine"].factory.attn_implementation == "sdpa"
+    assert stages["tts_engine"].engine.attention_backend == "ascend"
+    assert stages["tts_engine"].engine.disable_cuda_graph is False
+    assert stages["tts_engine"].engine.enable_torch_compile is False
+    assert stages["tts_engine"].engine.max_running_requests == 1
+    assert stages["tts_engine"].engine.max_queued_requests == 8
+    assert stages["tts_engine"].engine.mem_fraction_static == mem_fraction_static
+    assert stages["vocoder"].factory.attn_implementation == "sdpa"
+    assert stages["vocoder"].factory.async_decode is True
+    assert stages["vocoder"].factory.incremental_codec_cuda_graph is True
+
+
+def test_qwen3_tts_0_6b_base_npu_config_uses_conservative_vocoder_defaults() -> None:
+    config_path = Path(__file__).parents[3] / "examples/configs/qwen3_tts_0_6b_npu.yaml"
+    config = ConfigManager.from_file(str(config_path)).config
+    stages = {stage.name: stage for stage in config.stages}
+    engine = stages["tts_engine"].engine
+    vocoder = stages["vocoder"].factory
+
+    assert engine.disable_cuda_graph is False
+    assert engine.max_running_requests == 16
+    assert engine.max_queued_requests == 16
+    assert vocoder.max_batch_size == 8
+    assert vocoder.initial_max_batch_size == 1
+    assert vocoder.followup_max_batch_size == 1
+    assert vocoder.async_decode is True
+    assert vocoder.incremental_codec_cuda_graph is True
 
 
 @pytest.mark.parametrize(
@@ -697,7 +832,51 @@ def test_qwen3_tts_breakable_prefill_enabled_by_default() -> None:
     assert overrides["cuda_graph_backend_prefill"] is CudaGraphBackend.BREAKABLE
     assert "cuda_graph_bs_prefill" not in overrides
     assert "cuda_graph_max_bs_prefill" not in overrides
-    assert overrides["disable_cuda_graph"] is False
+    assert defaults["disable_cuda_graph"] is False
+    assert overrides["disable_cuda_graph"] is defaults["disable_cuda_graph"]
+
+
+@pytest.mark.parametrize("is_npu", [False, True])
+def test_allocator_preparation_uses_resolved_pool_and_request_limit(
+    monkeypatch: pytest.MonkeyPatch, is_npu: bool
+) -> None:
+    """Prepare allocator kernels before serving, only for the NPU runtime."""
+    allocator = SimpleNamespace(page_size=128)
+    prepared: list[tuple[SimpleNamespace, int, int]] = []
+
+    def prepare(
+        pool: SimpleNamespace, max_running_requests: int, vocab_size: int
+    ) -> None:
+        prepared.append((pool, max_running_requests, vocab_size))
+
+    monkeypatch.setattr(qwen3_engine_builder.current_platform, "is_npu", lambda: is_npu)
+    monkeypatch.setattr(
+        qwen3_engine_builder, "prepare_npu_kernels", prepare, raising=False
+    )
+    monkeypatch.setattr(
+        qwen3_engine_builder,
+        "get_schedule",
+        lambda: SimpleNamespace(max_running_requests=17, mem_fraction_static=0.6),
+    )
+    monkeypatch.setattr(
+        qwen3_engine_builder, "get_model", lambda: SimpleNamespace(context_length=8192)
+    )
+    scheduler = SimpleNamespace(
+        token_to_kv_pool_allocator=allocator,
+        max_total_num_tokens=8192,
+        tp_worker=SimpleNamespace(
+            model_runner=SimpleNamespace(
+                model=SimpleNamespace(vocab_size=3072),
+                token_to_kv_pool=SimpleNamespace(
+                    get_kv_size_bytes=lambda: (1024, 1024)
+                ),
+            )
+        ),
+    )
+
+    Qwen3TtsEngineBuilder().post_scheduler_setup(scheduler, None)
+
+    assert prepared == ([(allocator, 17, 3072)] if is_npu else [])
 
 
 def resolved_qwen3_tts_server_args(
@@ -711,6 +890,7 @@ def resolved_qwen3_tts_server_args(
     config["tts_model_type"] = "base"
     config_path.write_text(json.dumps(config))
     builder = Qwen3TtsEngineBuilder()
+    builder.device = "cuda:0"
     builder.checkpoint_dir = str(checkpoint)
     builder.server_args_overrides = {"attention_backend": "fa3", **overrides}
     stage_overrides = build_generation_batch_overrides(
@@ -815,10 +995,8 @@ def test_qwen3_tts_operator_prefill_cap_ladder_starts_at_one(
         {"cuda_graph_backend_prefill": backend, "cuda_graph_max_bs_prefill": 3000},
     )
 
-    assert resolved_view(server_args).cuda_graph_config.prefill.bs == [
-        1,
-        *build_default_prefill_cuda_graph_bs(3000),
-    ]
+    token_buckets = resolved_view(server_args).cuda_graph_config.prefill.bs
+    assert token_buckets == build_default_prefill_cuda_graph_bs(3000)
 
 
 @pytest.mark.parametrize("backend", ["breakable", "full"])
@@ -1116,7 +1294,25 @@ def test_qwen3_tts_maps_references_and_keeps_upstream_sampling_defaults() -> Non
     assert state.ref_text == "reference"
     assert state.x_vector_only_mode is False
     assert state.non_streaming_mode is False
-    assert state.generation_kwargs == {"max_new_tokens": 2048}
+    assert state.generation_kwargs == {}
+
+
+EMBEDDING_REFERENCE = {"speaker_embedding": [0.5, -0.25]}
+
+
+@pytest.mark.parametrize(
+    "reference",
+    [EMBEDDING_REFERENCE, {**EMBEDDING_REFERENCE, "text": "unused in x-vector mode"}],
+)
+def test_qwen3_tts_embedding_reference_infers_base_x_vector(reference: dict) -> None:
+    state = build_qwen3_tts_state(
+        make_payload(inputs={"text": "target", "references": [reference]})
+    )
+
+    assert state.task_type == "Base"
+    assert state.speaker_embedding == [0.5, -0.25]
+    assert state.ref_audio is None
+    assert state.x_vector_only_mode is True
 
 
 def test_qwen3_tts_preserves_explicit_default_like_sampling_values() -> None:
@@ -1132,7 +1328,6 @@ def test_qwen3_tts_preserves_explicit_default_like_sampling_values() -> None:
     state = build_qwen3_tts_state(payload)
 
     assert state.generation_kwargs == {
-        "max_new_tokens": 2048,
         "temperature": 0.8,
         "top_p": 1.0,
         "top_k": 30,
@@ -1164,16 +1359,12 @@ def test_qwen3_tts_forwards_tts_engine_stage_sampling_params() -> None:
     greedy_state = build_qwen3_tts_state(greedy_payload)
 
     assert sampled_state.generation_kwargs == {
-        "max_new_tokens": 2048,
         "subtalker_dosample": True,
         "subtalker_temperature": 0.7,
         "subtalker_top_p": 0.8,
         "subtalker_top_k": 40,
     }
-    assert greedy_state.generation_kwargs == {
-        "max_new_tokens": 2048,
-        "subtalker_dosample": False,
-    }
+    assert greedy_state.generation_kwargs == {"subtalker_dosample": False}
 
 
 def test_qwen3_tts_maps_ref_audio_form_and_explicit_sampling() -> None:
@@ -1274,7 +1465,7 @@ def test_qwen3_tts_preprocessing_does_not_mutate_global_rng(
             return [(np.zeros(32, dtype=np.float32), 24000)]
 
         def _tokenize_texts(self, texts):
-            return [[idx + 1 for idx, _ in enumerate(texts[0])]]
+            return [torch.arange(1, len(texts[0]) + 1, dtype=torch.long).unsqueeze(0)]
 
         def _build_assistant_text(self, text):
             return text
@@ -1327,6 +1518,236 @@ def test_qwen3_tts_preprocessing_does_not_mutate_global_rng(
     )
 
     assert prepared.state.seed is None
+
+
+@pytest.mark.parametrize(
+    ("params", "max_new_tokens"),
+    [
+        ({}, qwen3_request_builders.text_length_budget(len("target"))),
+        ({"max_new_tokens": 256}, 256),
+    ],
+    ids=["default", "explicit"],
+)
+def test_qwen3_tts_budgets_generation_by_the_target_text(
+    params: dict[str, object], max_new_tokens: int
+) -> None:
+    """Without max_new_tokens a request could run to 2048 codec frames, 163.84 s of audio for a one-word text; the default now counts the target text's tokens, not the reference's."""
+
+    class FakeWrapper:
+        def _normalize_audio_inputs(self, ref_audio):
+            return [(np.zeros(32, dtype=np.float32), 24000)]
+
+        def _tokenize_texts(self, texts):
+            return [torch.arange(len(texts[0]), dtype=torch.long).unsqueeze(0)]
+
+        def _build_assistant_text(self, text):
+            return text
+
+        def _build_ref_text(self, text):
+            return text
+
+        def _merge_generate_kwargs(self, **kwargs):
+            return kwargs
+
+    class FakeModel:
+        device = torch.device("cpu")
+        tts_model_type = "base"
+        root_config = SimpleNamespace(tts_pad_token_id=0)
+        model = SimpleNamespace(codec_embedding=torch.nn.Embedding(1, 4))
+        speech_tokenizer = fake_speech_tokenizer()
+        speaker_encoder_sample_rate = 24000
+
+        def extract_speaker_embedding(self, *, audio, sr):
+            return torch.ones(4)
+
+        def build_voice_clone_inputs(self, **kwargs):
+            return (
+                torch.ones((1, 2, 4)),
+                torch.ones((1, 2), dtype=torch.long),
+                torch.ones((1, 1, 4)),
+                None,
+            )
+
+        def get_text_embeddings(self):
+            return lambda ids: torch.ones((*ids.shape, 4), device=ids.device)
+
+        def text_projection(self, embeds):
+            return embeds
+
+    qwen3_request_builders.clear_qwen3_tts_preprocessing_context()
+    prepared = qwen3_request_builders.prepare_qwen3_tts_request(
+        make_payload(
+            inputs="target",
+            params=params,
+            tts_params={
+                "ref_audio": "voice.wav",
+                "ref_text": "a much longer reference",
+            },
+        ),
+        model=FakeModel(),
+        wrapper=FakeWrapper(),
+        prompt_constants=placeholder_prompt_constants(),
+        prompt_row_cache_keys=placeholder_prompt_row_cache_keys(),
+    )
+
+    assert prepared.gen_kwargs["max_new_tokens"] == max_new_tokens
+
+
+@pytest.mark.parametrize(
+    ("model_type", "tts_params"),
+    [
+        ("custom_voice", {"task_type": "CustomVoice", "voice": "Ryan"}),
+        (
+            "voice_design",
+            {"task_type": "VoiceDesign", "instructions": "A slow, calm voice."},
+        ),
+    ],
+)
+def test_qwen3_tts_custom_voice_and_voice_design_take_the_checkpoint_limit(
+    model_type: str, tts_params: dict[str, object]
+) -> None:
+    class FakeWrapper:
+        def _build_assistant_text(self, text):
+            return text
+
+        def _build_instruct_text(self, text):
+            return text
+
+        def _tokenize_texts(self, texts):
+            return [torch.arange(8, dtype=torch.long).unsqueeze(0) for _ in texts]
+
+        def _merge_generate_kwargs(self, **kwargs):
+            return {"max_new_tokens": 8192, **kwargs}
+
+    class FakeModel:
+        tts_model_type = model_type
+        model = SimpleNamespace(codec_embedding=torch.nn.Embedding(4, 4))
+
+        def build_custom_voice_inputs(self, **kwargs):
+            return (
+                torch.ones(1, 3, 4),
+                torch.ones(1, 3, dtype=torch.long),
+                torch.ones(1, 1, 4),
+                None,
+            )
+
+        def build_voice_design_inputs(self, **kwargs):
+            return self.build_custom_voice_inputs(**kwargs)
+
+    prepared = qwen3_request_builders.prepare_qwen3_tts_request(
+        make_payload(inputs="target", tts_params=tts_params),
+        model=FakeModel(),
+        wrapper=FakeWrapper(),
+        prompt_constants=placeholder_prompt_constants(),
+        prompt_row_cache_keys=placeholder_prompt_row_cache_keys(),
+    )
+
+    assert prepared.gen_kwargs["max_new_tokens"] == 8192
+
+
+@pytest.mark.parametrize(
+    ("text_tokens", "frames"),
+    [(1, 45), (3, 64), (30, 328), (200, 1985), (300, 2048)],
+)
+def test_the_text_length_budget_is_twice_the_slowest_natural_stop(
+    text_tokens: int, frames: int
+) -> None:
+    assert qwen3_request_builders.text_length_budget(text_tokens) == frames
+
+
+class EmbeddingPromptWrapper:
+    def _normalize_audio_inputs(  # noqa: leading-underscore  # production name
+        self, ref_audio
+    ):
+        raise AssertionError("reference audio must not load for an embedding")
+
+    def _tokenize_texts(self, texts):  # noqa: leading-underscore  # production name
+        return [torch.arange(len(texts[0]), dtype=torch.long).unsqueeze(0)]
+
+    def _build_assistant_text(  # noqa: leading-underscore  # production name
+        self, text
+    ):
+        return text
+
+    def _build_ref_text(self, text):  # noqa: leading-underscore  # production name
+        return text
+
+    def _merge_generate_kwargs(  # noqa: leading-underscore  # production name
+        self, **kwargs
+    ):
+        return kwargs
+
+
+class EmbeddingPromptModel:
+    device = torch.device("cpu")
+    dtype = torch.bfloat16
+    tts_model_type = "base"
+    root_config = SimpleNamespace(tts_pad_token_id=0)
+    model = SimpleNamespace(codec_embedding=torch.nn.Embedding(1, 4))
+    speaker_encoder_sample_rate = 24000
+
+    def __init__(self) -> None:
+        self.speech_tokenizer = fake_speech_tokenizer()
+        self.voice_clone_prompts = []
+
+    def extract_speaker_embedding(self, *, audio, sr):
+        raise AssertionError("speaker encoder must not run for a provided embedding")
+
+    def build_voice_clone_inputs(self, **kwargs):
+        self.voice_clone_prompts.append(kwargs["voice_clone_prompt"])
+        return (
+            torch.ones((1, 2, 4)),
+            torch.ones((1, 2), dtype=torch.long),
+            torch.ones((1, 1, 4)),
+            None,
+        )
+
+    def get_text_embeddings(self):
+        return lambda ids: torch.ones((*ids.shape, 4), device=ids.device)
+
+    def text_projection(self, embeds):
+        return embeds
+
+
+def test_qwen3_tts_preprocessing_provided_speaker_embedding() -> None:
+    model = EmbeddingPromptModel()
+    prepared = qwen3_request_builders.prepare_qwen3_tts_request(
+        make_payload(
+            inputs={
+                "text": "target",
+                "references": [{**EMBEDDING_REFERENCE, "text": "unused"}],
+            }
+        ),
+        model=model,
+        wrapper=EmbeddingPromptWrapper(),
+        prompt_constants=placeholder_prompt_constants(),
+        prompt_row_cache_keys=placeholder_prompt_row_cache_keys(),
+    )
+
+    (prompt,) = model.voice_clone_prompts
+    assert prompt["ref_spk_embedding"][0].tolist() == [0.5, -0.25]
+    assert prompt["ref_code"] == [None]
+    assert prompt["icl_mode"] == [False]
+    assert prepared.state.ref_audio is None
+    assert prepared.state.speaker_embedding == [0.5, -0.25]
+
+
+def test_qwen3_tts_refuses_an_embedding_infinite_in_the_talker_dtype() -> None:
+    """A value finite in float32 but past the talker's dtype passed the speech route and
+    produced babble to the length cap with a success status."""
+    with pytest.raises(ValueError, match="not finite in the talker's torch.bfloat16"):
+        qwen3_request_builders.prepare_qwen3_tts_request(
+            make_payload(
+                inputs={
+                    "text": "target",
+                    "references": [{"speaker_embedding": [3.4e38, 0.5]}],
+                }
+            ),
+            model=EmbeddingPromptModel(),
+            wrapper=EmbeddingPromptWrapper(),
+            prompt_constants=placeholder_prompt_constants(),
+            prompt_row_cache_keys=placeholder_prompt_row_cache_keys(),
+        )
 
 
 def test_qwen3_tts_uploaded_voice_clone_prompt_uses_shared_cache(
@@ -1401,7 +1822,7 @@ def test_qwen3_tts_uploaded_voice_clone_prompt_uses_shared_cache(
             },
         )
 
-    qwen3_request_builders.prepare_qwen3_tts_request(
+    first_prepared = qwen3_request_builders.prepare_qwen3_tts_request(
         make_uploaded_payload(7),
         model=model,
         wrapper=wrapper,
@@ -1418,13 +1839,15 @@ def test_qwen3_tts_uploaded_voice_clone_prompt_uses_shared_cache(
     assert cached["ref_code"][0].device.type == "cpu"
     assert cached["ref_code"][0].shape == (4, 2)
 
-    qwen3_request_builders.prepare_qwen3_tts_request(
+    cached_prepared = qwen3_request_builders.prepare_qwen3_tts_request(
         make_uploaded_payload(7),
         model=model,
         wrapper=wrapper,
         prompt_constants=placeholder_prompt_constants(),
         prompt_row_cache_keys=placeholder_prompt_row_cache_keys(),
     )
+    assert first_prepared.state.speech_input_tokens == 7
+    assert cached_prepared.state.speech_input_tokens == 7
     qwen3_request_builders.prepare_qwen3_tts_request(
         make_uploaded_payload(8),
         model=model,
@@ -1515,14 +1938,14 @@ def test_qwen3_tts_adhoc_voice_clone_prompt_uses_reference_service(
         params.update(tts_params)
         return make_payload(inputs="target", tts_params=params)
 
-    qwen3_request_builders.prepare_qwen3_tts_request(
+    first_prepared = qwen3_request_builders.prepare_qwen3_tts_request(
         make_adhoc_payload(),
         model=model,
         wrapper=wrapper,
         prompt_constants=placeholder_prompt_constants(),
         prompt_row_cache_keys=placeholder_prompt_row_cache_keys(),
     )
-    qwen3_request_builders.prepare_qwen3_tts_request(
+    cached_prepared = qwen3_request_builders.prepare_qwen3_tts_request(
         make_adhoc_payload(),
         model=model,
         wrapper=wrapper,
@@ -1531,6 +1954,8 @@ def test_qwen3_tts_adhoc_voice_clone_prompt_uses_reference_service(
     )
     assert calls == 1
     assert cache.stats()["entries"] == 0
+    assert first_prepared.state.speech_input_tokens == 7
+    assert cached_prepared.state.speech_input_tokens == 7
 
     qwen3_request_builders.prepare_qwen3_tts_request(
         make_adhoc_payload(ref_text="different"),
@@ -1540,7 +1965,7 @@ def test_qwen3_tts_adhoc_voice_clone_prompt_uses_reference_service(
         prompt_row_cache_keys=placeholder_prompt_row_cache_keys(),
     )
     assert calls == 2
-    qwen3_request_builders.prepare_qwen3_tts_request(
+    x_vector_prepared = qwen3_request_builders.prepare_qwen3_tts_request(
         make_adhoc_payload(x_vector_only_mode=True),
         model=model,
         wrapper=wrapper,
@@ -1548,6 +1973,7 @@ def test_qwen3_tts_adhoc_voice_clone_prompt_uses_reference_service(
         prompt_row_cache_keys=placeholder_prompt_row_cache_keys(),
     )
     assert calls == 2
+    assert x_vector_prepared.state.speech_input_tokens == 6
     qwen3_request_builders.clear_qwen3_tts_preprocessing_context()
 
 
@@ -1967,6 +2393,7 @@ def test_qwen3_tts_reference_code_batcher_encodes_on_dedicated_cuda_stream() -> 
 
 
 @pytest.mark.accelerator
+@pytest.mark.multi_gpu
 @pytest.mark.skipif(
     not torch.cuda.is_available() or torch.cuda.device_count() < 2,
     reason="requires two visible CUDA devices",
@@ -1978,6 +2405,7 @@ def test_qwen3_tts_preprocessing_pool_thread_stays_on_the_stream_card(
 
     class FakeModel:
         model = SimpleNamespace(codec_embedding=torch.nn.Embedding(1, 4))
+        tts_model_type = "base"
 
         def build_prompt_constants(self) -> Qwen3TTSPromptConstants:
             return placeholder_prompt_constants()
@@ -2009,6 +2437,7 @@ def test_qwen3_tts_preprocessing_pool_thread_stays_on_the_stream_card(
 
 
 @pytest.mark.accelerator
+@pytest.mark.multi_gpu
 @pytest.mark.skipif(
     not torch.cuda.is_available() or torch.cuda.device_count() < 2,
     reason="requires two visible CUDA devices",
@@ -2630,6 +3059,9 @@ def test_qwen3_tts_vocoder_batches_decode_requests(
         max_batch_size=2,
         max_batch_wait_ms=3,
         enable_stateful_codec_decoder=False,
+        codec_state_slots=128,
+        max_in_flight=128,
+        shares_engine_speech_tokenizer=False,
     )
     assert warmed_schedulers == [scheduler]
     assert scheduler.create_stream_state("request").initial_chunk_frames == 1
@@ -2679,8 +3111,8 @@ def test_qwen3_tts_vocoder_factory_forwards_incremental_graph_config(
         def warmup_now(self) -> None:
             captured["warmed"] = True
 
-        def log_cuda_graph_coverage(self, running_stream_count: int | None) -> None:
-            captured["running_stream_count"] = running_stream_count
+        def log_cuda_graph_coverage(self, max_in_flight: int | None) -> None:
+            captured["max_in_flight"] = max_in_flight
 
     monkeypatch.setattr(
         qwen3_stages,
@@ -2707,6 +3139,8 @@ def test_qwen3_tts_vocoder_factory_forwards_incremental_graph_config(
         incremental_codec_cuda_graph_cold_frames=(24, 32),
         incremental_codec_cuda_graph_window_frames=(8, 16),
         incremental_codec_cuda_graph_min_free_gb=1.5,
+        max_in_flight=128,
+        shares_engine_speech_tokenizer=False,
     )
 
     assert isinstance(scheduler, FakeScheduler)
@@ -2725,6 +3159,8 @@ def vocoder_factory_capture(
     tts_model_type: str = "base",
     tts_model_size: str | None = None,
     device: str = "cpu",
+    codec_state_slots: int | None = 128,
+    max_in_flight: int | None = 128,
     **factory_kwargs,
 ) -> dict[str, object]:
     """Build the vocoder stage against a stand-in scheduler and return its kwargs."""
@@ -2739,8 +3175,8 @@ def vocoder_factory_capture(
         def warmup_now(self) -> None:
             captured["warmed"] = True
 
-        def log_cuda_graph_coverage(self, running_stream_count: int | None) -> None:
-            captured["running_stream_count"] = running_stream_count
+        def log_cuda_graph_coverage(self, max_in_flight: int | None) -> None:
+            captured["max_in_flight"] = max_in_flight
 
     monkeypatch.setattr(
         qwen3_stages,
@@ -2758,7 +3194,14 @@ def vocoder_factory_capture(
             "tts_model_size": tts_model_size,
         },
     )
-    qwen3_stages.create_vocoder_executor("model", device=device, **factory_kwargs)
+    qwen3_stages.create_vocoder_executor(
+        "model",
+        device=device,
+        codec_state_slots=codec_state_slots,
+        max_in_flight=max_in_flight,
+        shares_engine_speech_tokenizer=False,
+        **factory_kwargs,
+    )
     return captured
 
 
@@ -2811,7 +3254,7 @@ def test_vocoder_factory_scopes_npu_internal_format_to_capture(
             else:
                 pass
 
-        def log_cuda_graph_coverage(self, running_stream_count: int | None) -> None:
+        def log_cuda_graph_coverage(self, max_in_flight: int | None) -> None:
             pass
 
     def set_option(options: dict[str, str]) -> None:
@@ -2862,6 +3305,9 @@ def test_vocoder_factory_scopes_npu_internal_format_to_capture(
             async_decode=async_decode,
             incremental_codec_cuda_graph=codec_graph,
             enable_deterministic_inference=deterministic,
+            codec_state_slots=128,
+            max_in_flight=128,
+            shares_engine_speech_tokenizer=False,
         )
 
     assert observed_internal_formats == [
@@ -2886,11 +3332,12 @@ def test_qwen3_tts_config_starts_a_declining_platform_decoding_synchronously(
         raising=False,
     )
 
+    max_in_flight = sum(config.generation_admission_defaults().values())
     assert config.stage_factory_kwargs("vocoder") == {
         "async_decode": False,
-        "running_stream_count": config.generation_admission_defaults()[
-            "max_running_requests"
-        ],
+        "max_in_flight": max_in_flight,
+        "codec_state_slots": max_in_flight,
+        "shares_engine_speech_tokenizer": True,
     }
     assert config.stage_factory_kwargs("tts_engine") == {}
 
@@ -2906,10 +3353,11 @@ def test_qwen3_tts_config_leaves_a_measured_platform_alone(
         raising=False,
     )
 
+    max_in_flight = sum(config.generation_admission_defaults().values())
     assert config.stage_factory_kwargs("vocoder") == {
-        "running_stream_count": config.generation_admission_defaults()[
-            "max_running_requests"
-        ]
+        "max_in_flight": max_in_flight,
+        "codec_state_slots": max_in_flight,
+        "shares_engine_speech_tokenizer": True,
     }
     assert config.stage_factory_kwargs("tts_engine") == {}
 
@@ -2990,9 +3438,17 @@ class FakeQwen3TTSSpeechTokenizer:
 
 
 class FakeIncrementalQwen3TTSDecoder:
-    def __init__(self, decoder, *, fail_on_call: int | None = None) -> None:
+    def __init__(
+        self,
+        decoder,
+        *,
+        fail_on_call: int | None = None,
+        pointwise_conv: PointwiseConv | None = None,
+    ) -> None:
         self.decoder = decoder
+        self.pointwise_conv = pointwise_conv
         self.channels_last_weights = None
+        self.fused_transformer = None
         self.fail_on_call = fail_on_call
         self.first_chunk_reach = 64
         self.decode_inputs: list[torch.Tensor] = []
@@ -3012,7 +3468,7 @@ class FakeIncrementalQwen3TTSDecoder:
         )
 
     def init_state(
-        self, batch_size: int, *, device, dtype
+        self, batch_size: int, *, device, dtype, has_key_value_buffers: bool = True
     ) -> Qwen3TTSIncrementalCodecState:
         spec = self.state_spec()
         state = Qwen3TTSIncrementalCodecState(
@@ -3023,9 +3479,12 @@ class FakeIncrementalQwen3TTSDecoder:
             state.conv_histories[key] = torch.zeros(
                 batch_size, channels, length, device=device, dtype=dtype
             )
-        shape = (batch_size, spec.num_key_value_heads, spec.retained_context, 1)
-        state.transformer_keys[0] = torch.zeros(shape, device=device, dtype=dtype)
-        state.transformer_values[0] = torch.zeros(shape, device=device, dtype=dtype)
+        if has_key_value_buffers:
+            shape = (batch_size, spec.num_key_value_heads, spec.retained_context, 1)
+            state.transformer_keys[0] = torch.zeros(shape, device=device, dtype=dtype)
+            state.transformer_values[0] = torch.zeros(shape, device=device, dtype=dtype)
+        else:
+            pass
         return state
 
     def decode(
@@ -3079,8 +3538,10 @@ def stateful_qwen3_tts_scheduler(
 ) -> tuple[Qwen3TTSStreamingVocoderScheduler, FakeIncrementalQwen3TTSDecoder]:
     created = []
 
-    def make_incremental(decoder):
-        incremental = FakeIncrementalQwen3TTSDecoder(decoder, fail_on_call=fail_on_call)
+    def make_incremental(decoder, *, pointwise_conv: PointwiseConv | None = None):
+        incremental = FakeIncrementalQwen3TTSDecoder(
+            decoder, fail_on_call=fail_on_call, pointwise_conv=pointwise_conv
+        )
         created.append(incremental)
         return incremental
 
@@ -3098,6 +3559,7 @@ def stateful_qwen3_tts_scheduler(
         stream_followup_stride=stream_followup_stride,
         stream_chunk_ramp=stream_chunk_ramp,
         enable_stateful_codec_decoder=True,
+        codec_state_slots=64,
     )
     return scheduler, created[0]
 
@@ -3142,6 +3604,7 @@ def test_qwen3_tts_window_frames_build_the_window_runner(
         device="cpu",
         async_decode=True,
         enable_stateful_codec_decoder=True,
+        codec_state_slots=64,
         incremental_codec_cuda_graph_window_frames=(12, 3),
     )
 
@@ -3162,14 +3625,17 @@ def test_qwen3_tts_window_frames_build_the_window_runner(
         device="cpu",
         async_decode=True,
         enable_stateful_codec_decoder=True,
+        codec_state_slots=64,
         incremental_codec_compile=True,
         incremental_codec_cuda_graph_window_frames=(1, 2, 4, 8, 16, 32),
     )
 
-    assert compiled.initial_window_decode_graphs.compile_fresh_frames == frozenset({8})
+    assert compiled.initial_window_decode_graphs.compile_fresh_frames == frozenset(
+        {1, 2, 4, 8}
+    )
     assert compiled.followup_incremental_graph_holders[
         0
-    ].compile_fresh_frames == frozenset({8})
+    ].compile_fresh_frames == frozenset(range(1, 9))
     assert compiled.initial_incremental_decode_graphs.compile_fresh_frames == (
         frozenset({1, 2})
     )
@@ -3191,6 +3657,7 @@ def test_qwen3_tts_empty_window_frames_disable_the_window_runner(
         device="cpu",
         async_decode=True,
         enable_stateful_codec_decoder=True,
+        codec_state_slots=64,
         incremental_codec_cuda_graph_window_frames=(),
     )
 
@@ -3211,6 +3678,7 @@ def test_qwen3_tts_initial_worker_graph_runners_share_one_pool(
         device="cpu",
         async_decode=True,
         enable_stateful_codec_decoder=True,
+        codec_state_slots=64,
         has_reference_prefixed_first_chunks=True,
     )
 
@@ -3238,6 +3706,7 @@ def test_qwen3_tts_tail_graphs_need_reference_prefixed_first_chunks(
         device="cpu",
         async_decode=True,
         enable_stateful_codec_decoder=True,
+        codec_state_slots=64,
         has_reference_prefixed_first_chunks=False,
     )
 
@@ -3265,22 +3734,27 @@ class FakeWindowRunner:
         widths: tuple[int, ...],
         bucket: int,
         miss_on_call: int | None = None,
+        fail_on_call: int | None = None,
     ) -> None:
         self.arena = scheduler.codec_arena
         self.decoder = decoder
-        self.widths = widths
+        self.mode = "window"
+        self.fresh_frames = widths
+        self.batch_sizes = (bucket,)
         self.bucket = bucket
         self.miss_on_call = miss_on_call
+        self.fail_on_call = fail_on_call
+        self.enabled = True
         self.calls: list[tuple[tuple[int, ...], list[int]]] = []
 
     def split_frames(self, total_frames: int) -> tuple[int, ...] | None:
-        return split_frames_by_width(total_frames, self.widths)
+        return split_frames_by_width(total_frames, self.fresh_frames)
 
     def largest_batch_bucket(self) -> int:
         return self.bucket
 
     def available_batch_sizes(self, fresh_frames: int) -> tuple[int, ...]:
-        return (self.bucket, 1) if fresh_frames in self.widths else ()
+        return (self.bucket, 1) if fresh_frames in self.fresh_frames else ()
 
     def stats(self) -> dict:
         return {
@@ -3289,9 +3763,17 @@ class FakeWindowRunner:
         }
 
     def decode_slots(self, codes: torch.Tensor, slots) -> torch.Tensor | None:
+        if not self.enabled:
+            return None
+        else:
+            pass
         self.calls.append((tuple(codes.shape), list(slots)))
         if len(self.calls) == self.miss_on_call:
             return None
+        elif len(self.calls) == self.fail_on_call:
+            raise RuntimeError("injected replay failure")
+        else:
+            pass
         state = self.arena.gather(list(slots))
         waveform = self.decoder.decode(codes, state)
         self.arena.scatter(list(slots), state)
@@ -3304,6 +3786,7 @@ def windowed_scheduler(
     widths: tuple[int, ...] = (1, 2),
     bucket: int = 4,
     miss_on_call: int | None = None,
+    fail_on_call: int | None = None,
     cold_widths: tuple[int, ...] | None = None,
 ) -> tuple[
     Qwen3TTSStreamingVocoderScheduler,
@@ -3317,6 +3800,7 @@ def windowed_scheduler(
         widths=widths,
         bucket=bucket,
         miss_on_call=miss_on_call,
+        fail_on_call=fail_on_call,
     )
     scheduler.initial_window_decode_graphs = runner
     if cold_widths is not None:
@@ -3349,8 +3833,656 @@ def admit_reference_stream(
     return state
 
 
+WHOLE_REQUEST_SLOTS = 8
+
+
 def chunk_samples(message) -> list[float]:
     return np.frombuffer(message.data["audio_waveform"], dtype=np.float32).tolist()
+
+
+def whole_request_scheduler(
+    monkeypatch: pytest.MonkeyPatch, *, fail_on_call: int | None = None
+) -> tuple[
+    Qwen3TTSStreamingVocoderScheduler,
+    FakeIncrementalQwen3TTSDecoder,
+    FakeWindowRunner,
+]:
+    scheduler, incremental, runner = windowed_scheduler(
+        monkeypatch, widths=(1, 2, 4), fail_on_call=fail_on_call
+    )
+    scheduler.decodes_whole_requests = True
+    scheduler.idle_whole_request_slots = [
+        scheduler.codec_arena.acquire() for _ in range(WHOLE_REQUEST_SLOTS)
+    ]
+    return scheduler, incremental, runner
+
+
+def whole_request_message(
+    request_id: str,
+    generated_frames: int,
+    *,
+    ref_code_len: int = 0,
+    codebook: int = 1,
+) -> IncomingMessage:
+    frames = ref_code_len + generated_frames
+    payload = make_payload(inputs=request_id)
+    payload.request_id = request_id
+    payload.data = Qwen3TTSState(
+        audio_codes=torch.stack(
+            (torch.arange(1, frames + 1), torch.full((frames,), codebook)), dim=1
+        ),
+        ref_code_len=ref_code_len,
+        prompt_tokens=ref_code_len,
+        completion_tokens=generated_frames,
+    ).to_dict()
+    return IncomingMessage(request_id, "new_request", payload)
+
+
+def expected_whole_samples(
+    scheduler: Qwen3TTSStreamingVocoderScheduler,
+    generated_frames: int,
+    ref_code_len: int = 0,
+) -> list[float]:
+    return [
+        float(frame)
+        for frame in range(ref_code_len + 1, ref_code_len + generated_frames + 1)
+        for _ in range(scheduler.samples_per_frame)
+    ]
+
+
+def run_whole_requests(
+    scheduler: Qwen3TTSStreamingVocoderScheduler,
+) -> dict[str, OutgoingMessage]:
+    while not scheduler.initial_queue.empty() or scheduler.whole_requests:
+        scheduler.run_initial_pass()
+    messages = {}
+    while not scheduler.outbox.empty():
+        message = scheduler.outbox.get_nowait()
+        messages[message.request_id] = message
+    assert len(scheduler.idle_whole_request_slots) == WHOLE_REQUEST_SLOTS
+    return messages
+
+
+@pytest.mark.parametrize(
+    "generated_frames,ref_code_len,replayed_widths",
+    [
+        (5, 3, [4, 4]),
+        (6, 3, [4, 4, 1]),
+        (1, 3, [4]),
+        (5, 0, [4, 1]),
+        (3, 0, [4]),
+        (2, 0, [2]),
+    ],
+)
+def test_qwen3_tts_whole_request_decodes_every_frame(
+    monkeypatch: pytest.MonkeyPatch,
+    generated_frames: int,
+    ref_code_len: int,
+    replayed_widths: list[int],
+) -> None:
+    scheduler, _, runner = whole_request_scheduler(monkeypatch)
+    message = whole_request_message(
+        "whole", generated_frames, ref_code_len=ref_code_len
+    )
+
+    scheduler.run_non_streaming_batch([message], asyncio.new_event_loop())
+    results = run_whole_requests(scheduler)
+
+    assert [call[0][2] for call in runner.calls] == replayed_widths
+    assert results["whole"].type == "result"
+    assert chunk_samples(results["whole"].data) == expected_whole_samples(
+        scheduler, generated_frames, ref_code_len
+    )
+    assert results["whole"].data.data["usage"] == {
+        "prompt_tokens": ref_code_len,
+        "completion_tokens": generated_frames,
+        "total_tokens": ref_code_len + generated_frames,
+    }
+    assert not scheduler.stream_states
+    assert not scheduler.stream_payloads
+
+
+def test_qwen3_tts_whole_requests_share_every_window_of_one_width(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    scheduler, _, runner = whole_request_scheduler(monkeypatch)
+    messages = [
+        whole_request_message("five", 5),
+        whole_request_message("eight", 8),
+        whole_request_message("six", 6),
+        whole_request_message("two", 2),
+    ]
+
+    scheduler.run_non_streaming_batch(messages, asyncio.new_event_loop())
+    results = run_whole_requests(scheduler)
+
+    assert [(call[0][0], call[0][2]) for call in runner.calls] == [
+        (3, 4),
+        (2, 2),
+        (1, 1),
+        (1, 4),
+    ]
+    for name, frames in (("five", 5), ("eight", 8), ("six", 6), ("two", 2)):
+        assert chunk_samples(results[name].data) == expected_whole_samples(
+            scheduler, frames
+        )
+
+
+def test_qwen3_tts_long_whole_request_replays_one_window_between_first_chunks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    scheduler, _, runner = whole_request_scheduler(monkeypatch)
+    message = whole_request_message("whole", 10)
+
+    scheduler.run_non_streaming_batch([message], asyncio.new_event_loop())
+    scheduler.run_initial_pass()
+
+    assert [call[0][2] for call in runner.calls] == [4]
+    assert scheduler.outbox.empty()
+    first_chunks = []
+    monkeypatch.setattr(scheduler, "run_initial_batch", first_chunks.append)
+    stream = ("stream", scheduler.create_stream_state("stream"))
+    scheduler.initial_queue.put(stream)
+    scheduler.run_initial_pass()
+
+    assert first_chunks == [[stream]]
+    assert [call[0][2] for call in runner.calls] == [4, 4]
+    results = run_whole_requests(scheduler)
+    assert [call[0][2] for call in runner.calls] == [4, 4, 2]
+    assert chunk_samples(results["whole"].data) == expected_whole_samples(scheduler, 10)
+
+
+def test_qwen3_tts_first_chunk_behind_more_whole_requests_than_a_batch_runs_first(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    scheduler, _, runner = whole_request_scheduler(monkeypatch)
+    scheduler.run_non_streaming_batch(
+        [
+            whole_request_message(f"whole-{index}", 4)
+            for index in range(2 * scheduler.initial_max_batch_size)
+        ],
+        asyncio.new_event_loop(),
+    )
+    stream = ("stream", scheduler.create_stream_state("stream"))
+    scheduler.initial_queue.put(stream)
+    replays_before_first_chunks = []
+    monkeypatch.setattr(
+        scheduler,
+        "run_initial_batch",
+        lambda batch: replays_before_first_chunks.append((batch, len(runner.calls))),
+    )
+
+    scheduler.run_initial_pass()
+
+    assert replays_before_first_chunks == [([stream], 0)]
+    assert len(runner.calls) == 1
+
+
+def test_qwen3_tts_first_chunks_queued_when_a_replay_is_due_run_before_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    scheduler, _, runner = whole_request_scheduler(monkeypatch)
+    scheduler.initial_max_batch_size = 2
+    streams = [
+        (name, scheduler.create_stream_state(name))
+        for name in ("first", "second", "third", "fourth", "fifth")
+    ]
+    scheduler.initial_queue.put(streams[0])
+    scheduler.run_non_streaming_batch(
+        [whole_request_message("whole", 4)], asyncio.new_event_loop()
+    )
+    for stream in streams[1:]:
+        scheduler.initial_queue.put(stream)
+    dispatched = []
+    monkeypatch.setattr(
+        scheduler,
+        "run_initial_batch",
+        lambda batch: dispatched.append((batch, len(runner.calls))),
+    )
+
+    scheduler.run_initial_pass()
+
+    assert dispatched == [(streams[:1], 0), (streams[1:3], 0), (streams[3:], 0)]
+    assert len(runner.calls) == 1
+
+
+def test_qwen3_tts_whole_request_window_of_only_reference_frames_keeps_no_samples(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    scheduler, _, runner = whole_request_scheduler(monkeypatch)
+    message = whole_request_message("whole", 2, ref_code_len=6)
+
+    scheduler.run_non_streaming_batch([message], asyncio.new_event_loop())
+    results = run_whole_requests(scheduler)
+
+    assert [call[0][2] for call in runner.calls] == [4, 4]
+    assert chunk_samples(results["whole"].data) == expected_whole_samples(
+        scheduler, 2, 6
+    )
+
+
+def test_qwen3_tts_whole_requests_past_their_slots_wait_for_one_to_finish(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    scheduler, incremental, runner = whole_request_scheduler(monkeypatch)
+    held_slots = scheduler.idle_whole_request_slots[1:]
+    scheduler.idle_whole_request_slots = scheduler.idle_whole_request_slots[:1]
+    messages = [whole_request_message("long", 8), whole_request_message("next", 8)]
+
+    scheduler.run_non_streaming_batch(messages, asyncio.new_event_loop())
+    scheduler.run_initial_pass()
+
+    assert [call[0][0] for call in runner.calls] == [1]
+    assert not scheduler.idle_whole_request_slots
+    while scheduler.whole_requests:
+        scheduler.run_initial_pass()
+    scheduler.idle_whole_request_slots.extend(held_slots)
+    results = run_whole_requests(scheduler)
+    assert [call[0][0] for call in runner.calls] == [1, 1, 1, 1]
+    assert incremental.decode_positions == [[0], [4], [0], [4]]
+    assert chunk_samples(results["next"].data) == expected_whole_samples(scheduler, 8)
+
+
+def test_qwen3_tts_streams_and_whole_requests_keep_to_their_own_rows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With one set of rows for both, a stream that started while a whole request waited for a row decoded on the left-context path, and the whole request waited for rows streams held."""
+    scheduler, _, _ = whole_request_scheduler(monkeypatch)
+    scheduler.followup_worker = scheduler.initial_worker
+    arena = scheduler.codec_arena
+    for _ in range(arena.num_slots - WHOLE_REQUEST_SLOTS - 1):
+        arena.acquire()
+    held_whole_slots = scheduler.idle_whole_request_slots[1:]
+    scheduler.idle_whole_request_slots = scheduler.idle_whole_request_slots[:1]
+    scheduler.run_non_streaming_batch(
+        [whole_request_message("first", 8), whole_request_message("waiting", 4)],
+        asyncio.new_event_loop(),
+    )
+    scheduler.run_initial_pass()
+    codes = torch.arange(1, 65).view(-1, 1).repeat(1, 2)
+    stream = admit_reference_stream(scheduler, "stream", codes, ref_code_len=0)
+    scheduler.initial_queue.put(("stream", stream))
+
+    scheduler.run_initial_pass()
+
+    assert stream.codec_slot is not None
+    assert stream.incremental_codec_fallback is False
+    assert [request.request_id for request in scheduler.whole_requests] == ["waiting"]
+    scheduler.idle_whole_request_slots.extend(held_whole_slots)
+    results = run_whole_requests(scheduler)
+    assert chunk_samples(results["first"].data) == expected_whole_samples(scheduler, 8)
+    assert chunk_samples(results["waiting"].data) == expected_whole_samples(
+        scheduler, 4
+    )
+
+
+@pytest.mark.parametrize("codec_state_slots", [128, 2])
+def test_qwen3_tts_whole_requests_keep_as_many_rows_as_streams(
+    monkeypatch: pytest.MonkeyPatch, codec_state_slots: int
+) -> None:
+    """Whole requests kept only one replay's batch of rows, so long requests holding them all made shorter ones wait behind every long window."""
+    scheduler, _ = stateful_qwen3_tts_scheduler(monkeypatch)
+    scheduler.decodes_whole_requests = True
+
+    arena = scheduler.build_codec_arena(
+        codec_state_slots, dtype=torch.float32, in_place_frames=0
+    )
+
+    assert arena.num_slots == codec_state_slots
+    assert len(arena.reserved_slots) == codec_state_slots
+
+
+def test_qwen3_tts_whole_request_after_a_failed_capture_keeps_the_batch_path(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    scheduler, _, runner = whole_request_scheduler(monkeypatch)
+    runner.enabled = False
+    message = whole_request_message("whole", 4)
+    batched = []
+    monkeypatch.setattr(
+        StreamingSimpleScheduler,
+        "run_non_streaming_batch",
+        lambda _, batch, loop: batched.extend(batch),
+    )
+
+    scheduler.run_non_streaming_batch([message], asyncio.new_event_loop())
+
+    assert batched == [message]
+    assert scheduler.initial_queue.empty()
+
+
+def test_qwen3_tts_whole_request_first_decode_takes_the_tail_graphs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    scheduler, incremental, window = whole_request_scheduler(monkeypatch)
+    tail = FakeTailRunner(scheduler, incremental, widths=(4, 6), bucket=2)
+    scheduler.initial_tail_decode_graphs = tail
+    incremental.first_chunk_reach = 2
+    messages = [
+        whole_request_message("long", 5, ref_code_len=5),
+        whole_request_message("short", 1, ref_code_len=1),
+    ]
+
+    scheduler.run_non_streaming_batch(messages, asyncio.new_event_loop())
+    results = run_whole_requests(scheduler)
+
+    assert [call[2] for call in tail.calls] == [[3, 2]]
+    assert [call[0][2] for call in window.calls] == [4]
+    assert incremental.decode_positions == [[3, 0], [6]]
+    assert chunk_samples(results["long"].data) == expected_whole_samples(
+        scheduler, 5, 5
+    )
+    assert chunk_samples(results["short"].data) == expected_whole_samples(
+        scheduler, 1, 1
+    )
+
+
+def test_qwen3_tts_whole_request_reference_under_the_tail_uses_the_windows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    scheduler, incremental, window = whole_request_scheduler(monkeypatch)
+    tail = FakeTailRunner(scheduler, incremental, widths=(4, 6), bucket=2)
+    tail.tail_frames = 4
+    scheduler.initial_tail_decode_graphs = tail
+    message = whole_request_message("whole", 2, ref_code_len=2)
+
+    scheduler.run_non_streaming_batch([message], asyncio.new_event_loop())
+    results = run_whole_requests(scheduler)
+
+    assert tail.calls == []
+    assert [call[0][2] for call in window.calls] == [4]
+    assert chunk_samples(results["whole"].data) == expected_whole_samples(
+        scheduler, 2, 2
+    )
+
+
+def test_qwen3_tts_whole_request_planned_on_lost_tail_graphs_fails_only_itself(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    scheduler, incremental, _ = whole_request_scheduler(monkeypatch)
+    scheduler.initial_tail_decode_graphs = FakeTailRunner(
+        scheduler, incremental, widths=(4, 6), bucket=2, miss=True
+    )
+    incremental.first_chunk_reach = 2
+    messages = [
+        whole_request_message("tail", 5, ref_code_len=5),
+        whole_request_message("windows", 4),
+    ]
+
+    scheduler.run_non_streaming_batch(messages, asyncio.new_event_loop())
+    results = run_whole_requests(scheduler)
+
+    assert results["tail"].type == "error"
+    assert chunk_samples(results["windows"].data) == expected_whole_samples(
+        scheduler, 4
+    )
+
+
+def test_qwen3_tts_whole_request_failed_replay_fails_only_its_requests(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    scheduler, _, runner = whole_request_scheduler(monkeypatch, fail_on_call=3)
+    messages = [
+        whole_request_message("first", 8),
+        whole_request_message("second", 8),
+        whole_request_message("short", 2),
+    ]
+
+    scheduler.run_non_streaming_batch(messages, asyncio.new_event_loop())
+    results = run_whole_requests(scheduler)
+
+    assert results["first"].type == "error"
+    assert results["second"].type == "error"
+    assert chunk_samples(results["short"].data) == expected_whole_samples(scheduler, 2)
+    assert [call[0][2] for call in runner.calls] == [4, 2, 4]
+
+
+def test_qwen3_tts_whole_request_device_fault_on_its_slot_fails_only_itself(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    scheduler, _, runner = whole_request_scheduler(monkeypatch)
+    zero_slot = scheduler.codec_arena.zero_slot
+    faulted = []
+
+    def fail_first_zero_slot(slot: int) -> None:
+        if faulted:
+            zero_slot(slot)
+        else:
+            faulted.append(slot)
+            raise RuntimeError("device fault")
+
+    monkeypatch.setattr(scheduler.codec_arena, "zero_slot", fail_first_zero_slot)
+    messages = [whole_request_message("faulted", 4), whole_request_message("next", 4)]
+
+    scheduler.run_non_streaming_batch(messages, asyncio.new_event_loop())
+    results = run_whole_requests(scheduler)
+
+    assert results["faulted"].type == "error"
+    assert chunk_samples(results["next"].data) == expected_whole_samples(scheduler, 4)
+    assert len(runner.calls) == 1
+
+
+def test_qwen3_tts_whole_request_never_reuses_a_retired_slot(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    scheduler, _, _ = whole_request_scheduler(monkeypatch)
+
+    def retire_and_fail(
+        plans: Sequence[IncrementalDecodePlan],
+        *,
+        stream: torch.Stream | None,
+        incremental: IncrementalDecodeBatch | None = None,
+    ) -> Qwen3TTSDecodeHandle:
+        for slot in incremental.slots:
+            scheduler.codec_arena.retire(slot)
+        raise RuntimeError("decode completion not proven")
+
+    monkeypatch.setattr(scheduler, "launch_decode_plans", retire_and_fail)
+
+    scheduler.run_non_streaming_batch(
+        [whole_request_message("whole", 4)], asyncio.new_event_loop()
+    )
+    scheduler.run_initial_pass()
+
+    assert scheduler.outbox.get_nowait().type == "error"
+    assert len(scheduler.idle_whole_request_slots) == WHOLE_REQUEST_SLOTS - 1
+    assert not scheduler.codec_arena.retired & set(scheduler.idle_whole_request_slots)
+
+
+def test_qwen3_tts_whole_requests_waiting_for_a_slot_fail_once_cuda_decode_is_disabled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A replay that disabled CUDA decode and retired every whole-request slot left the requests waiting for a slot unanswered."""
+    scheduler, _, runner = whole_request_scheduler(monkeypatch)
+    scheduler.idle_whole_request_slots = scheduler.idle_whole_request_slots[
+        : runner.bucket
+    ]
+
+    def disable_and_retire(
+        plans: Sequence[IncrementalDecodePlan],
+        *,
+        stream: torch.Stream | None,
+        incremental: IncrementalDecodeBatch | None = None,
+    ) -> Qwen3TTSDecodeHandle:
+        scheduler.cuda_decode_failed = True
+        for slot in incremental.slots:
+            scheduler.codec_arena.retire(slot)
+        raise RuntimeError("decode completion not proven")
+
+    monkeypatch.setattr(scheduler, "launch_decode_plans", disable_and_retire)
+    request_ids = [f"whole-{index}" for index in range(runner.bucket + 2)]
+
+    scheduler.run_non_streaming_batch(
+        [whole_request_message(request_id, 4) for request_id in request_ids],
+        asyncio.new_event_loop(),
+    )
+    scheduler.run_initial_pass()
+    scheduler.run_initial_pass()
+
+    results = {}
+    while not scheduler.outbox.empty():
+        message = scheduler.outbox.get_nowait()
+        results[message.request_id] = message.type
+    assert results == {request_id: "error" for request_id in request_ids}
+    assert not scheduler.whole_requests
+
+
+def test_qwen3_tts_whole_requests_finish_on_the_stateful_decoder_without_window_graphs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    scheduler, _, runner = whole_request_scheduler(monkeypatch)
+    message = whole_request_message("whole", 8)
+
+    scheduler.run_non_streaming_batch([message], asyncio.new_event_loop())
+    scheduler.run_initial_pass()
+    runner.enabled = False
+    results = run_whole_requests(scheduler)
+
+    assert len(runner.calls) == 1
+    assert chunk_samples(results["whole"].data) == expected_whole_samples(scheduler, 8)
+
+
+def test_qwen3_tts_whole_request_that_cannot_start_fails_only_itself(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    scheduler, _, _ = whole_request_scheduler(monkeypatch)
+    build_whole_request = scheduler.build_whole_request
+
+    def fail_one(
+        request_id: str, payload: StagePayload, state: Qwen3TTSState
+    ) -> Qwen3TTSWholeRequest:
+        if request_id == "faulted":
+            raise RuntimeError("device fault")
+        else:
+            return build_whole_request(request_id, payload, state)
+
+    monkeypatch.setattr(scheduler, "build_whole_request", fail_one)
+    messages = [whole_request_message("faulted", 4), whole_request_message("next", 4)]
+
+    scheduler.run_non_streaming_batch(messages, asyncio.new_event_loop())
+    results = run_whole_requests(scheduler)
+
+    assert results["faulted"].type == "error"
+    assert chunk_samples(results["next"].data) == expected_whole_samples(scheduler, 4)
+
+
+def test_qwen3_tts_whole_request_invalid_codes_fail_only_their_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    scheduler, _, _ = whole_request_scheduler(monkeypatch)
+    samples = 4 * scheduler.samples_per_frame
+    monkeypatch.setattr(
+        scheduler,
+        "launch_decode_plans",
+        lambda plans, **_: Qwen3TTSDecodeHandle(
+            [torch.ones(samples), torch.ones(samples)],
+            bad_rows=torch.tensor([False, True]),
+        ),
+    )
+    messages = [whole_request_message("good", 4), whole_request_message("bad", 4)]
+
+    scheduler.run_non_streaming_batch(messages, asyncio.new_event_loop())
+    results = run_whole_requests(scheduler)
+
+    assert results["bad"].type == "error"
+    assert chunk_samples(results["good"].data) == [1.0] * samples
+
+
+def test_qwen3_tts_whole_request_aborted_while_queued_publishes_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    scheduler, _, runner = whole_request_scheduler(monkeypatch)
+    message = whole_request_message("whole", 4)
+
+    scheduler.run_non_streaming_batch([message], asyncio.new_event_loop())
+    scheduler.abort("whole")
+
+    assert run_whole_requests(scheduler) == {}
+    assert runner.calls == []
+
+
+def test_qwen3_tts_whole_request_aborted_in_flight_publishes_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    scheduler, _, runner = whole_request_scheduler(monkeypatch)
+    message = whole_request_message("whole", 8)
+    launch_decode_plans = scheduler.launch_decode_plans
+
+    def launch_then_abort(
+        plans: Sequence[IncrementalDecodePlan],
+        *,
+        stream: torch.Stream | None,
+        incremental: IncrementalDecodeBatch | None = None,
+    ) -> Qwen3TTSDecodeHandle:
+        handle = launch_decode_plans(plans, stream=stream, incremental=incremental)
+        scheduler.abort("whole")
+        return handle
+
+    monkeypatch.setattr(scheduler, "launch_decode_plans", launch_then_abort)
+
+    scheduler.run_non_streaming_batch([message], asyncio.new_event_loop())
+
+    assert run_whole_requests(scheduler) == {}
+    assert len(runner.calls) == 1
+
+
+def test_qwen3_tts_whole_request_aborted_between_replays_frees_its_slot(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    scheduler, _, runner = whole_request_scheduler(monkeypatch)
+    message = whole_request_message("whole", 8)
+
+    scheduler.run_non_streaming_batch([message], asyncio.new_event_loop())
+    scheduler.run_initial_pass()
+    assert len(scheduler.idle_whole_request_slots) == WHOLE_REQUEST_SLOTS - 1
+    scheduler.abort("whole")
+
+    assert run_whole_requests(scheduler) == {}
+    assert len(runner.calls) == 1
+
+
+def test_qwen3_tts_whole_request_aborted_before_it_starts_queues_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    scheduler, _, _ = whole_request_scheduler(monkeypatch)
+    message = whole_request_message("whole", 4)
+
+    scheduler.abort("whole")
+    scheduler.run_non_streaming_batch([message], asyncio.new_event_loop())
+
+    assert scheduler.initial_queue.empty()
+
+
+def test_qwen3_tts_whole_request_ignores_stream_done_in_any_order(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    scheduler, _, _ = whole_request_scheduler(monkeypatch)
+    message = whole_request_message("whole", 4)
+
+    scheduler.handle_stream_done("whole")
+    scheduler.run_non_streaming_batch([message], asyncio.new_event_loop())
+    assert not scheduler.pending_done
+    scheduler.handle_stream_done("whole")
+    assert "whole" in run_whole_requests(scheduler)
+    scheduler.handle_stream_done("whole")
+
+    assert not scheduler.pending_done
+    assert scheduler.outbox.empty()
+    assert scheduler.followup_queue.empty()
+
+
+def test_qwen3_tts_whole_request_without_generated_frames_keeps_the_batch_path(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    scheduler, _, runner = whole_request_scheduler(monkeypatch)
+    message = whole_request_message("whole", 0, ref_code_len=3)
+
+    scheduler.run_non_streaming_batch([message], asyncio.new_event_loop())
+
+    assert runner.calls == []
+    assert scheduler.initial_queue.empty()
+    result = scheduler.outbox.get_nowait()
+    assert (result.type, chunk_samples(result.data)) == ("result", [])
 
 
 def test_qwen3_tts_reference_bootstraps_replay_windows_across_requests(
@@ -3632,7 +4764,7 @@ def test_qwen3_tts_windowed_cohorts_split_at_the_window_runner_bucket(
     assert [[entry[0] for entry in group] for group in split] == [["a", "b"], ["c"]]
 
     uncovered = [(name, None, plan(7, slot)) for slot, name in enumerate("abc")]
-    runner.widths = (2, 4)
+    runner.fresh_frames = (2, 4)
     assert scheduler.split_incremental_group_for_graph(
         uncovered, runner=cold, window_runner=runner
     ) == [uncovered]
@@ -3653,8 +4785,10 @@ class FakeTailRunner:
     ) -> None:
         self.arena = scheduler.codec_arena
         self.decoder = decoder
+        self.mode = "tail"
         self.enabled = True
         self.fresh_frames = widths
+        self.batch_sizes = (bucket,)
         self.bucket = bucket
         self.emit_frames = 1
         self.tail_frames = decoder.tail_frames(1)
@@ -4134,6 +5268,41 @@ def test_qwen3_tts_vocoder_warms_graphs_before_serving_start(
         scheduler.stop()
 
 
+def test_qwen3_tts_vocoder_workers_have_distinct_native_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    expected_names = {"tts-voc-init", "tts-voc-fup-0", "tts-voc-fup-1"}
+    worker_names: Queue[tuple[str, str]] = Queue()
+    scheduler = Qwen3TTSStreamingVocoderScheduler(
+        FakeQwen3TTSSpeechTokenizer(), device="cpu", async_decode=True
+    )
+    activate_worker = scheduler.activate_decode_worker
+
+    def record_worker_name(stream: torch.Stream | None) -> None:
+        activate_worker(stream)
+        worker = threading.current_thread()
+        if sys.platform == "linux":
+            native_name = (
+                Path(f"/proc/self/task/{worker.native_id}/comm").read_text().strip()
+            )
+        else:
+            native_name = worker.name
+        worker_names.put((worker.name, native_name))
+
+    monkeypatch.setattr(scheduler, "activate_decode_worker", record_worker_name)
+
+    scheduler.on_serving_start()
+    try:
+        observed_names = [
+            worker_names.get(timeout=5.0) for _ in range(len(expected_names))
+        ]
+    finally:
+        scheduler.stop()
+
+    assert {name for name, _ in observed_names} == expected_names
+    assert {native_name for _, native_name in observed_names} == expected_names
+
+
 def test_qwen3_tts_deterministic_streaming_vocoder_decodes_each_plan_at_b1() -> None:
     """Match each streaming row to its independent batch-one decode."""
     tokenizer = FakeQwen3TTSSpeechTokenizer()
@@ -4424,6 +5593,7 @@ def qwen3_tts_stream_item(
     *,
     chunk_id: int,
     ref_code_len: int | None = None,
+    initial_codec_chunk_frames: int | None = None,
 ) -> StreamItem:
     metadata: dict[str, object] = {
         "modality": "audio_codes",
@@ -4432,6 +5602,10 @@ def qwen3_tts_stream_item(
     }
     if ref_code_len is not None:
         metadata["ref_code_len"] = ref_code_len
+    if initial_codec_chunk_frames is not None:
+        metadata["initial_codec_chunk_frames"] = initial_codec_chunk_frames
+    else:
+        pass
     return StreamItem(
         chunk_id=chunk_id,
         data=codes,
@@ -4452,18 +5626,41 @@ def test_qwen3_tts_initial_chunk_override_is_message_order_independent() -> None
     )
     payload.request_id = "payload-first"
     scheduler.handle_streaming_new_request(payload.request_id, payload)
-
-    chunk = qwen3_tts_stream_item(
-        torch.ones((1, 2), dtype=torch.long),
-        chunk_id=0,
-        ref_code_len=0,
-    )
-    assert chunk.metadata is not None
-    chunk.metadata["initial_codec_chunk_frames"] = 32
-    scheduler.handle_stream_chunk("chunk-first", chunk)
+    for request_id in ("payload-first", "chunk-first"):
+        scheduler.handle_stream_chunk(
+            request_id,
+            qwen3_tts_stream_item(
+                torch.ones((1, 2), dtype=torch.long),
+                chunk_id=0,
+                ref_code_len=0,
+                initial_codec_chunk_frames=32,
+            ),
+        )
 
     assert scheduler.stream_states["payload-first"].initial_chunk_frames == 16
     assert scheduler.stream_states["chunk-first"].initial_chunk_frames == 16
+
+
+def test_qwen3_tts_configured_initial_chunk_is_message_order_independent() -> None:
+    """A payload landing before the first chunk clamped the configured first chunk width to the stride, while a stream whose chunk landed first kept the configured width, so the first chunk size depended on message order."""
+    scheduler = Qwen3TTSStreamingVocoderScheduler(
+        FakeQwen3TTSSpeechTokenizer(),
+        device="cpu",
+        initial_chunk_frames=6,
+        stream_stride=4,
+    )
+    payload = make_payload(inputs="target", params={"stream": True})
+    payload.request_id = "payload-first"
+    scheduler.handle_streaming_new_request(payload.request_id, payload)
+    scheduler.handle_stream_chunk(
+        "chunk-first",
+        qwen3_tts_stream_item(
+            torch.ones((1, 2), dtype=torch.long), chunk_id=0, ref_code_len=0
+        ),
+    )
+
+    assert scheduler.stream_states["payload-first"].initial_chunk_frames == 6
+    assert scheduler.stream_states["chunk-first"].initial_chunk_frames == 6
 
 
 def test_qwen3_tts_streaming_vocoder_keeps_codec_chunks_on_source_device() -> None:
@@ -5648,6 +6845,7 @@ def test_qwen3_tts_streaming_vocoder_request_override_resizes_only_first_chunk()
                 torch.ones((frames, 2), dtype=torch.long),
                 chunk_id=chunk_id,
                 ref_code_len=0 if chunk_id == 0 else None,
+                initial_codec_chunk_frames=1 if chunk_id == 0 else None,
             ),
         )
         while not scheduler.outbox.empty():
@@ -5678,6 +6876,7 @@ def test_qwen3_tts_streaming_vocoder_zero_override_with_ramp() -> None:
                 torch.ones((frames, 2), dtype=torch.long),
                 chunk_id=chunk_id,
                 ref_code_len=0 if chunk_id == 0 else None,
+                initial_codec_chunk_frames=0 if chunk_id == 0 else None,
             ),
         )
         while not scheduler.outbox.empty():
@@ -5734,6 +6933,9 @@ def test_qwen3_tts_vocoder_factory_forwards_chunk_ramp(
         device="cpu",
         stream_chunk_ramp=[2, 4, 8],
         enable_stateful_codec_decoder=False,
+        codec_state_slots=128,
+        max_in_flight=128,
+        shares_engine_speech_tokenizer=False,
     )
     payload = make_payload(inputs="target", params={"stream": True})
     scheduler.handle_streaming_new_request(payload.request_id, payload)
@@ -5811,6 +7013,7 @@ def test_qwen3_tts_streaming_vocoder_zero_initial_chunk_uses_steady_stride() -> 
             torch.ones((15, 2), dtype=torch.long),
             chunk_id=0,
             ref_code_len=0,
+            initial_codec_chunk_frames=0,
         ),
     )
     assert scheduler.outbox.qsize() == 0
@@ -6157,6 +7360,50 @@ def test_qwen3_tts_bootstrap_suppression_skips_at_high_concurrency() -> None:
     )
 
 
+def test_qwen3_tts_bootstrap_suppression_keeps_the_extra_frame_when_the_payload_lands_before_the_first_decode(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A payload landing after the first chunk and before the first decode reset the first chunk to the requested width, which dropped the trim's extra frame, so the first message came out one frame short."""
+    scheduler, _ = stateful_qwen3_tts_scheduler(monkeypatch)
+    scheduler.initial_worker = object()
+    scheduler.followup_worker = object()
+    payload = make_payload(
+        inputs="target", params={"stream": True, "initial_codec_chunk_frames": 4}
+    )
+    payload.request_id = "request"
+    _, _, stream_output_builder = (
+        qwen3_request_builders.make_qwen3_tts_scheduler_adapters(
+            model=None,
+            wrapper=None,
+        )
+    )
+    data = Qwen3TTSSGLangRequestData(
+        stream_codec_output=True,
+        suppress_bootstrap_silence=True,
+        stage_payload=payload,
+    )
+    for chunk_id, code in enumerate((0, 10, 11, 12, 13)):
+        data.latest_stream_code_chunk = torch.tensor([code, 1])
+        (message,) = stream_output_builder("request", data, None)
+        scheduler.handle_stream_chunk(
+            "request",
+            StreamItem(
+                chunk_id=chunk_id,
+                data=message.data,
+                from_stage="tts_engine",
+                metadata=message.metadata,
+            ),
+        )
+    scheduler.handle_stream_done("request")
+    scheduler.handle_streaming_new_request("request", payload)
+
+    scheduler.run_initial_batch([scheduler.initial_queue.get_nowait()])
+
+    first = scheduler.outbox.get_nowait()
+    assert first.type == "stream"
+    assert chunk_samples(first) == [10.0] * 4 + [11.0] * 4 + [12.0] * 4 + [13.0] * 4
+
+
 def test_qwen3_tts_bootstrap_suppression_trims_one_silent_frame_once() -> None:
     scheduler = Qwen3TTSStreamingVocoderScheduler(
         FakeQwen3TTSSpeechTokenizer(),
@@ -6426,9 +7673,9 @@ def test_qwen3_tts_async_decode_records_request_events(
     recording: bool,
 ) -> None:
     state_lock = TrackedStateLock()
-    written_under_state_lock: list[bool] = []
+    flush_under_state_lock: list[bool] = []
     recorder = get_recorder()
-    original_emit = event_recorder.emit
+    original_flush = RequestEventBuffer.flush
     original_snapshots = qwen3_streaming_vocoder.decode_event_snapshots
     snapshot_calls: list[bool] = []
 
@@ -6442,24 +7689,11 @@ def test_qwen3_tts_async_decode_records_request_events(
         qwen3_streaming_vocoder, "decode_event_snapshots", capture_snapshots
     )
 
-    def record_event(
-        *,
-        request_id: str,
-        stage: str | None,
-        event_name: str,
-        metadata: dict[str, int | float | str],
-        timestamp_ns: int | None,
-    ) -> None:
-        written_under_state_lock.append(state_lock.is_held_by_current_thread())
-        original_emit(
-            request_id=request_id,
-            stage=stage,
-            event_name=event_name,
-            metadata=metadata,
-            timestamp_ns=timestamp_ns,
-        )
+    def flush_events(event_buffer: RequestEventBuffer, *, stage: str | None) -> None:
+        flush_under_state_lock.append(state_lock.is_held_by_current_thread())
+        original_flush(event_buffer, stage=stage)
 
-    monkeypatch.setattr(event_recorder, "emit", record_event)
+    monkeypatch.setattr(RequestEventBuffer, "flush", flush_events)
     monkeypatch.setattr(
         qwen3_streaming_vocoder,
         "Qwen3TTSIncrementalDecoder",
@@ -6474,6 +7708,7 @@ def test_qwen3_tts_async_decode_records_request_events(
         stream_left_context_frames=2,
         async_decode=True,
         enable_stateful_codec_decoder=stateful,
+        codec_state_slots=64,
     )
     scheduler.state_lock = state_lock
     all_codes = torch.tensor([[1, 2], [3, 4], [5, 6]], dtype=torch.long)
@@ -6483,7 +7718,7 @@ def test_qwen3_tts_async_decode_records_request_events(
 
     path = recorder.start(run_id="decode", event_dir=str(tmp_path), stage="thinker")
     if not recording:
-        recorder.stop()
+        recorder.stop(wait=True)
     else:
         pass
     loop = asyncio.new_event_loop()
@@ -6523,7 +7758,7 @@ def test_qwen3_tts_async_decode_records_request_events(
         assert scheduler.outbox.get(timeout=1).type == "result"
     finally:
         scheduler.stop()
-        recorder.stop()
+        recorder.stop(wait=True)
         loop.close()
 
     events = [json.loads(line) for line in Path(path).read_text().splitlines()]
@@ -6550,10 +7785,10 @@ def test_qwen3_tts_async_decode_records_request_events(
     )
     assert {event["request_id"] for event in events} == {request_id}
     assert {event["stage"] for event in events} == {"vocoder"}
-    assert not any(written_under_state_lock)
+    assert not any(flush_under_state_lock)
     assert all(event["timestamp_ns"] > 0 for event in events)
-    # note (Haoling Pu): events are written after state_lock is released, so write
-    # order can trail step order; sort by the captured timestamp.
+    # The post-stop writer emits producer buffers, so file order is not global
+    # chronology; sort by the captured timestamp.
     ordered = sorted(events, key=lambda event: event["timestamp_ns"])
     assert [event["event_name"] for event in ordered] == [
         *decode_steps,
@@ -6760,6 +7995,68 @@ def test_qwen3_tts_async_followup_batches_ready_requests() -> None:
     assert batch_sizes == [1, 1, 2]
 
 
+def test_qwen3_tts_async_worker_binds_accelerator_device(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    scheduler = Qwen3TTSStreamingVocoderScheduler(
+        FakeQwen3TTSSpeechTokenizer(),
+        device="cpu",
+        async_decode=True,
+    )
+    device = SimpleNamespace(type="npu", index=3)
+    scheduler.device = device
+    calls: list[tuple[str, object]] = []
+    monkeypatch.setattr(
+        "sglang_omni.models.qwen3_tts.streaming_vocoder.current_platform.set_device",
+        lambda device: calls.append(("device", device)),
+    )
+
+    scheduler.activate_decode_worker(None)
+
+    assert calls == [("device", device)]
+
+
+def test_qwen3_tts_async_worker_keeps_cuda_stream(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    scheduler = Qwen3TTSStreamingVocoderScheduler(
+        FakeQwen3TTSSpeechTokenizer(),
+        device="cpu",
+        async_decode=True,
+    )
+    scheduler.device = SimpleNamespace(type="cuda", index=0)
+    stream = object()
+    calls: list[object] = []
+    scheduler.device_module = SimpleNamespace(set_stream=calls.append)
+
+    scheduler.activate_decode_worker(stream)
+
+    assert calls == [stream]
+
+
+@pytest.mark.parametrize("worker", ["initial", "followup"])
+def test_qwen3_tts_async_worker_entry_activates_device(
+    monkeypatch: pytest.MonkeyPatch,
+    worker: str,
+) -> None:
+    scheduler = Qwen3TTSStreamingVocoderScheduler(
+        FakeQwen3TTSSpeechTokenizer(),
+        device="cpu",
+        async_decode=True,
+    )
+    calls: list[object] = []
+    monkeypatch.setattr(scheduler, "activate_decode_worker", calls.append)
+
+    if worker == "initial":
+        scheduler.initial_queue.put(None)
+        scheduler.run_initial_worker()
+    else:
+        scheduler.followup_queue.put((float("inf"), 0, "", None))
+        scheduler.run_followup_worker()
+
+    assert calls == [None]
+
+
 def test_qwen3_tts_followup_queue_prioritizes_playback_deadline() -> None:
     scheduler = Qwen3TTSStreamingVocoderScheduler(
         FakeQwen3TTSSpeechTokenizer(),
@@ -6794,7 +8091,7 @@ def admit_followup_stream(
 
 
 def record_decode_steps(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
-    """Enable profiling and collect (request_id, decode step) in emit order."""
+    """Enable event capture and collect decode steps in capture order."""
 
     class ActiveRecorder:
         def is_active(self) -> bool:
@@ -6802,21 +8099,22 @@ def record_decode_steps(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]
 
     decode_steps: list[tuple[str, str]] = []
 
-    def record_event(
-        *,
-        request_id: str,
-        stage: str | None,
+    def record_capture(
+        self: RequestEventBuffer,
         event_name: str,
-        metadata: dict[str, int | float | str],
-        timestamp_ns: int | None,
+        snapshots: Iterable[RequestEventSnapshot],
+        metadata: dict[str, object],
     ) -> None:
-        decode_steps.append(
-            (request_id, event_name.removeprefix("qwen3_tts_vocoder_decode_"))
-        )
+        for snapshot in snapshots:
+            decode_steps.append(
+                (
+                    snapshot.request_id,
+                    event_name.removeprefix("qwen3_tts_vocoder_decode_"),
+                )
+            )
 
     monkeypatch.setattr(qwen3_streaming_vocoder, "get_recorder", ActiveRecorder)
-    monkeypatch.setattr(event_recorder, "get_recorder", ActiveRecorder)
-    monkeypatch.setattr(event_recorder, "emit", record_event)
+    monkeypatch.setattr(RequestEventBuffer, "capture", record_capture)
     return decode_steps
 
 
@@ -7263,6 +8561,8 @@ def test_qwen3_tts_result_adapter_keeps_code_handoff_tensor_native() -> None:
         output_codes=[torch.tensor([1, 2]), torch.tensor([3, 4])],
         ref_code=torch.tensor([[9, 9]]),
         ref_code_len=1,
+        speech_input_tokens=9,
+        speech_output_tokens=3,
         stage_payload=payload,
     )
 
@@ -7271,6 +8571,9 @@ def test_qwen3_tts_result_adapter_keeps_code_handoff_tensor_native() -> None:
     assert isinstance(result.data["audio_codes"], torch.Tensor)
     assert result.data["audio_codes"].tolist() == [[9, 9], [1, 2], [3, 4]]
     assert result.data["completion_tokens"] == 2
+    assert result.data["prompt_tokens"] == 1
+    assert result.data["speech_input_tokens"] == 9
+    assert result.data["speech_output_tokens"] == 3
     assert result.data["finish_reason"] == "stop"
 
 
@@ -7296,19 +8599,170 @@ def test_qwen3_tts_result_adapter_leaves_device_codes_on_the_device() -> None:
     assert result.data["audio_codes"].tolist() == [[9, 9], [1, 2], [3, 4]]
 
 
-def test_qwen3_tts_result_adapter_preserves_length_finish_reason() -> None:
-    """A length-capped generation must be distinguishable from natural EOS."""
+@pytest.mark.accelerator
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+def test_qwen3_tts_vocoder_reads_final_codes_finished_on_the_talker_stream() -> None:
+    device = torch.device("cuda", torch.cuda.current_device())
+
+    class Tokenizer(FakeQwen3TTSSpeechTokenizer):
+        def decode(self, encoded):
+            return super().decode(
+                [{"audio_codes": item["audio_codes"].cpu()} for item in encoded]
+            )
+
+    scheduler = Qwen3TTSStreamingVocoderScheduler(Tokenizer(), device=device)
+    talker_stream = torch.cuda.Stream(device)
     payload = make_payload(inputs="target")
-    data = Qwen3TTSSGLangRequestData(
+    talker_stream.wait_stream(torch.cuda.current_stream(device))
+    with torch.cuda.stream(talker_stream):
+        warm_codes = [torch.ones(2, dtype=torch.long, device=device) for _ in range(3)]
+        torch.cat([torch.stack(warm_codes, dim=0)], dim=0)
+        torch.cuda.synchronize(device)
+        torch.cuda._sleep(1_000_000_000)  # noqa: leading-underscore  # upstream name
+        talker_result = apply_sglang_qwen3_tts_result(
+            payload,
+            Qwen3TTSSGLangRequestData(
+                req=SimpleNamespace(output_ids=[]),
+                output_codes=[
+                    torch.full((2,), 7, dtype=torch.long, device=device)
+                    for _ in range(3)
+                ],
+                stage_payload=payload,
+            ),
+        )
+
+    (vocoder_result,) = asyncio.run(scheduler.vocode_payloads([talker_result]))
+
+    waveform = np.frombuffer(vocoder_result.data["audio_waveform"], dtype=np.float32)
+    assert waveform.size > 0
+    assert set(waveform.tolist()) == {7.0}
+
+
+@pytest.mark.accelerator
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+def test_qwen3_tts_default_stream_reads_complete_stream_codes() -> None:
+    device = torch.device("cuda", torch.cuda.current_device())
+    payload = make_payload(inputs="target", params={"stream": True})
+    _, _, stream_output_builder = (
+        qwen3_request_builders.make_qwen3_tts_scheduler_adapters(
+            model=None,
+            wrapper=None,
+        )
+    )
+    talker_stream = torch.cuda.Stream(device)
+    talker_stream.wait_stream(torch.cuda.current_stream(device))
+    with torch.cuda.stream(talker_stream):
+        torch.ones((2, 2), dtype=torch.long, device=device)
+        torch.cuda.synchronize(device)
+        torch.cuda._sleep(1_000_000_000)  # noqa: leading-underscore  # upstream name
+        step_codes = torch.full((2, 2), 7, dtype=torch.long, device=device)
+        codes_ready = torch.cuda.Event()
+        codes_ready.record()
+        messages = [
+            stream_output_builder(
+                payload.request_id,
+                Qwen3TTSSGLangRequestData(
+                    latest_stream_code_chunk=step_codes[row],
+                    codes_ready_event=codes_ready,
+                    stream_codec_output=True,
+                    stream_ref_sent=True,
+                    stage_payload=payload,
+                ),
+                None,
+            )[0]
+            for row in range(2)
+        ]
+
+    assert [message.data.cpu().tolist() for message in messages] == [
+        [[7, 7]],
+        [[7, 7]],
+    ]
+
+
+def read_final_codes_in_another_process(
+    connection: Connection, device_index: int
+) -> None:
+    torch.cuda.set_device(device_index)
+    torch.ones(1, device="cuda").cpu()
+    connection.send(None)
+    payload = stage_io.deserialize_direct_cuda_ipc_payload(connection.recv())
+    connection.send(payload.data["audio_codes"].cpu().tolist())
+    connection.close()
+
+
+@pytest.mark.accelerator
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+def test_qwen3_tts_another_process_reads_complete_final_codes() -> None:
+    device = torch.device("cuda", torch.cuda.current_device())
+    context = multiprocessing.get_context("spawn")
+    connection, reader_connection = context.Pipe()
+    reader = context.Process(
+        target=read_final_codes_in_another_process,
+        args=(reader_connection, device.index),
+    )
+    reader.start()
+    reader_connection.close()
+    payload = make_payload(inputs="target")
+    talker_stream = torch.cuda.Stream(device)
+    talker_stream.wait_stream(torch.cuda.current_stream(device))
+    try:
+        assert connection.poll(120)
+        connection.recv()
+        with torch.cuda.stream(talker_stream):
+            warm_codes = [
+                torch.ones(2, dtype=torch.long, device=device) for _ in range(3)
+            ]
+            torch.cat([torch.stack(warm_codes, dim=0)], dim=0)
+            torch.cuda.synchronize(device)
+            torch.cuda._sleep(10**9)  # noqa: leading-underscore  # upstream name
+            result = apply_sglang_qwen3_tts_result(
+                payload,
+                Qwen3TTSSGLangRequestData(
+                    req=SimpleNamespace(output_ids=[]),
+                    output_codes=[
+                        torch.full((2,), 7, dtype=torch.long, device=device)
+                        for _ in range(3)
+                    ],
+                    stage_payload=payload,
+                ),
+            )
+        connection.send(stage_io.serialize_direct_cuda_ipc_payload(result))
+        assert connection.poll(120)
+        codes = connection.recv()
+        reader.join(120)
+    finally:
+        if reader.is_alive():
+            reader.kill()
+            reader.join()
+        else:
+            pass
+        connection.close()
+
+    assert codes == [[7, 7]] * 3
+    assert reader.exitcode == 0
+
+
+def test_qwen3_tts_result_adapter_preserves_length_finish_reason(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A capped request must return codec frames and report the budget stop to operators."""
+    payload = make_payload(inputs="target")
+    request_data = Qwen3TTSSGLangRequestData(
         req=SimpleNamespace(output_ids=[]),
         output_codes=[torch.tensor([1, 2])],
         stage_payload=payload,
         finish_reason="length",
     )
 
-    result = apply_sglang_qwen3_tts_result(payload, data)
+    with caplog.at_level(logging.INFO, logger=qwen3_request_builders.__name__):
+        result = apply_sglang_qwen3_tts_result(payload, request_data)
 
     assert result.data["finish_reason"] == "length"
+    torch.testing.assert_close(result.data["audio_codes"], torch.tensor([[1, 2]]))
+    assert caplog.messages == [
+        f"qwen3_tts_codec_budget_exhausted request_id={payload.request_id} "
+        "finish_reason=length completion_frames=1"
+    ]
 
 
 def test_qwen3_tts_result_adapter_normalizes_scheduler_stop_reason() -> None:
@@ -7616,6 +9070,7 @@ def test_qwen3_tts_prompt_key_and_tail_guard_order(
         process_result,  # noqa: leading-underscore  # production name
     )
     scheduler = object.__new__(OmniScheduler)
+    scheduler.enable_overlap = False
     plain = SimpleNamespace(output_ids=[])
     batch = SimpleNamespace(reqs=[first.req, second.req, plain])
     scheduler.process_batch_result(batch, None)
@@ -7659,8 +9114,18 @@ def test_qwen3_tts_prepared_payload_missing_state_fails_without_rebuild(
         )
 
 
+@pytest.mark.parametrize(
+    ("instructions", "speech_input_tokens"),
+    [
+        ("  calm  ", 14),
+        ("   ", 6),
+        (None, 6),
+    ],
+)
 def test_qwen3_tts_prepare_custom_voice_uses_speaker_path(
     monkeypatch: pytest.MonkeyPatch,
+    instructions: str | None,
+    speech_input_tokens: int,
 ) -> None:
     calls: list[tuple[str, object]] = []
 
@@ -7672,7 +9137,9 @@ def test_qwen3_tts_prepare_custom_voice_uses_speaker_path(
             return f"instruct:{text}"
 
         def _tokenize_texts(self, texts):
-            return [torch.arange(8, dtype=torch.long).unsqueeze(0) for _ in texts]
+            return [
+                torch.arange(len(text), dtype=torch.long).unsqueeze(0) for text in texts
+            ]
 
         def _merge_generate_kwargs(self, **kwargs):
             return kwargs
@@ -7694,15 +9161,17 @@ def test_qwen3_tts_prepare_custom_voice_uses_speaker_path(
                 None,
             )
 
+    payload = make_payload(
+        inputs="target",
+        params={"max_new_tokens": 64},
+        tts_params={
+            "task_type": "CustomVoice",
+            "voice": "Ryan",
+            "instructions": instructions,
+        },
+    )
     prepared = qwen3_request_builders.prepare_qwen3_tts_request(
-        make_payload(
-            inputs="target",
-            tts_params={
-                "task_type": "CustomVoice",
-                "voice": "Ryan",
-                "instructions": "calm",
-            },
-        ),
+        payload,
         model=FakeModel(),
         wrapper=FakeWrapper(),
         prompt_constants=placeholder_prompt_constants(),
@@ -7711,10 +9180,13 @@ def test_qwen3_tts_prepare_custom_voice_uses_speaker_path(
 
     assert prepared.state.task_type == "CustomVoice"
     assert prepared.state.voice == "Ryan"
+    assert prepared.state.speech_input_tokens == speech_input_tokens
     assert [name for name, _ in calls] == ["custom"]
     kwargs = calls[0][1]
     assert kwargs["voice"] == "Ryan"
-    assert kwargs["instruct_id"] is not None
+    assert (kwargs["instruct_id"] is not None) == bool(
+        instructions and instructions.strip()
+    )
 
 
 def test_qwen3_tts_prepare_voice_design_uses_instruction_path(
@@ -7771,7 +9243,7 @@ def test_qwen3_tts_prepare_voice_design_uses_instruction_path(
 @pytest.mark.parametrize(
     ("model_type", "tts_params", "message"),
     [
-        ("base", {}, "Base requires ref_audio or speaker_embedding"),
+        ("base", {}, "Base requires ref_audio or references"),
         ("base", {"task_type": "Base"}, "Base requires reference audio"),
         (
             "base",
@@ -7922,6 +9394,8 @@ def test_qwen3_tts_ar_scheduler_abort_cleans_prepared_state() -> None:
             )  # noqa: leading-underscore  # production name
 
         scheduler = object.__new__(OmniScheduler)
+        scheduler.enable_overlap = False
+        scheduler.result_queue = deque()
         scheduler.abort_callback = (
             qwen3_request_builders.cleanup_prepared_qwen3_tts_request
         )
@@ -8286,6 +9760,7 @@ def test_qwen3_tts_steady_decode_reports_cuda_graph_ready(
         pending_text_queue=[torch.zeros(4)],
         decode_input_embeds=[],
         generation_steps=0,
+        speech_output_tokens=0,
         extra_model_outputs={},
     )
     request = SimpleNamespace(request_id="req", data=data)
@@ -8299,6 +9774,7 @@ def test_qwen3_tts_steady_decode_reports_cuda_graph_ready(
     )
 
     assert output.can_run_cuda_graph is True
+    assert data.speech_output_tokens == 1
     assert runner.model.prepare_calls == 1
     assert fake_forward_batch.input_ids.tolist() == [0]
     assert torch.equal(runner.model.decode_feedback_embedding.weight[0], torch.ones(4))
@@ -8331,6 +9807,7 @@ def layerless_qwen3_tts_text_model(decode_rows: int) -> torch.nn.Module:
     torch.nn.Module.__init__(model)
     model.codec_embedding = torch.nn.Embedding(8, 4)
     model.layers = torch.nn.ModuleList([])
+    model.cutedsl_layers = None
     model.start_layer = 0
     model.end_layer = 0
     model.norm = IdentityNorm()
@@ -8615,6 +10092,119 @@ def test_qwen3_tts_subtalker_sampling_batches_sampled_path_without_global_rng(
     assert sampler_calls[1]["positions"].tolist() == [11, 11]
 
 
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+def test_qwen3_tts_predictor_overwrites_reused_outputs(
+    monkeypatch: pytest.MonkeyPatch, dtype: torch.dtype
+) -> None:
+    install_fake_sglang(monkeypatch)
+    from sglang_omni.models.qwen3_tts.sglang_model import Qwen3TTSTalker
+
+    talker = Qwen3TTSTalker.__new__(Qwen3TTSTalker)
+    talker.config = SimpleNamespace(num_code_groups=4)
+    talker.predictor_k_cache = torch.empty(0, dtype=dtype)
+    talker.output_codes = torch.full((5, 4), -1, dtype=torch.long)
+    talker.output_embeds = torch.full((5, 8), float("nan"), dtype=dtype)
+    talker.predictor_projected_embeddings = None
+    talker.sub_has_sampled_rows = False
+    talker.sub_batch_size = 5
+    embeddings = [
+        torch.nn.Embedding.from_pretrained(
+            (torch.arange(64).reshape(8, 8) / 16 + group).to(dtype)
+        )
+        for group in range(4)
+    ]
+    projection_inputs = []
+
+    def project_input(hidden_states):
+        projection_inputs.append(hidden_states.clone())
+        return hidden_states * 2
+
+    def predictor_forward_tokens(*, token_embeds, batch_size, cache_len):
+        assert token_embeds.shape[0] == batch_size
+        assert cache_len in (0, 2, 3)
+        return token_embeds.clone()
+
+    class FixedHead:
+        def __init__(self, token: int) -> None:
+            self.token = token
+
+        def __call__(self, hidden_states):
+            logits = torch.zeros((*hidden_states.shape[:2], 8), dtype=dtype)
+            logits[..., self.token] = 1
+            return logits, None
+
+    talker.get_input_embeddings = lambda: embeddings[0]
+    talker.predictor_forward_tokens = predictor_forward_tokens
+    talker.code_predictor = SimpleNamespace(
+        model=SimpleNamespace(
+            codec_embedding=SimpleNamespace(
+                weight=torch.stack([embedding.weight for embedding in embeddings[1:]])
+            )
+        ),
+        lm_head=[FixedHead(token) for token in (1, 2, 3)],
+        project_input=project_input,
+    )
+    for step, batch_size in enumerate((3, 1, 4)):
+        layer0 = (torch.arange(batch_size) + step).remainder(8).unsqueeze(1)
+        expected_codes = torch.cat(
+            (layer0, torch.tensor([[1, 2, 3]]).expand(batch_size, -1)), dim=1
+        )
+        expected_embeds = embeddings[0](layer0[:, 0]).clone()
+        for group in range(1, 4):
+            expected_embeds.add_(embeddings[group](expected_codes[:, group]))
+        inactive_codes = talker.output_codes[batch_size:].clone()
+        inactive_embeds = talker.output_embeds[batch_size:].clone()
+        projection_inputs.clear()
+        actual_codes, actual_embeds = talker.code_predictor_forward_incremental(
+            layer0, torch.zeros((batch_size, 1, 8), dtype=dtype)
+        )
+        torch.testing.assert_close(actual_codes[..., 0], expected_codes, rtol=0, atol=0)
+        torch.testing.assert_close(actual_embeds[:, 0], expected_embeds, rtol=0, atol=0)
+        torch.testing.assert_close(talker.output_codes[batch_size:], inactive_codes)
+        torch.testing.assert_close(
+            talker.output_embeds[batch_size:], inactive_embeds, equal_nan=True
+        )
+        assert len(projection_inputs) == 3
+
+
+def test_qwen3_tts_npu_topp_sampling_stays_device_side(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    install_fake_sglang(monkeypatch)
+    from sglang_omni.models.qwen3_tts import sampling_kernels
+    from sglang_omni.models.qwen3_tts.sglang_model import Qwen3TTSTalker
+    from sglang_omni.platforms import current_platform
+
+    if not current_platform.is_npu():
+        pytest.skip("requires Ascend NPU")
+    else:
+        pass
+
+    talker = Qwen3TTSTalker.__new__(Qwen3TTSTalker)
+    talker.sub_temperature_tensor = torch.tensor([1.0], device="npu")
+    talker.sub_top_p_tensor = torch.tensor([0.8], device="npu")
+    talker.sub_top_k_tensor = torch.tensor([-1], device="npu")
+    talker.sub_sampling_seed_tensor = torch.tensor([17], device="npu")
+    talker.sub_sampled_has_top_p = True
+    talker.sub_sampled_max_top_k = 0
+    talker.sub_sampled_has_unbounded_top_k = True
+
+    def fail_cpu_hash(*args, **kwargs):
+        del args, kwargs
+        raise AssertionError("NPU Top-P sampling must not call the CPU hash path")
+
+    monkeypatch.setattr(sampling_kernels, "murmur_hash32_pytorch_impl", fail_cpu_hash)
+    token = Qwen3TTSTalker.sample_subtalker_token_seeded(
+        talker,
+        torch.tensor([[2.0, 1.0, 0.0, -1.0]], device="npu"),
+        sub_positions=torch.tensor([10], device="npu"),
+    )
+    torch.npu.synchronize()
+
+    assert token.device.type == "npu"
+    assert 0 <= int(token.cpu()[0]) < 4
+
+
 def test_qwen3_tts_subtalker_top_p_keeps_threshold_crossing_token(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -8653,6 +10243,62 @@ def test_qwen3_tts_subtalker_top_p_keeps_threshold_crossing_token(
     assert token.item() == 1
 
 
+@pytest.mark.parametrize(
+    ("is_xpu", "device", "overrides", "expected"),
+    [
+        (True, "xpu:0", {}, {"attention_backend": "intel_xpu"}),
+        (
+            True,
+            "xpu:1",
+            {
+                "attention_backend": None,
+                "prefill_attention_backend": None,
+                "decode_attention_backend": None,
+            },
+            {
+                "attention_backend": "intel_xpu",
+                "prefill_attention_backend": None,
+                "decode_attention_backend": None,
+            },
+        ),
+        (True, "cpu", {}, {}),
+        (False, "xpu:0", {}, {}),
+        (
+            True,
+            "xpu:0",
+            {"attention_backend": "triton"},
+            {"attention_backend": "triton"},
+        ),
+        (
+            True,
+            "xpu:0",
+            {"prefill_attention_backend": "triton"},
+            {"prefill_attention_backend": "triton"},
+        ),
+        (
+            True,
+            "xpu:0",
+            {"decode_attention_backend": "triton"},
+            {"decode_attention_backend": "triton"},
+        ),
+    ],
+)
+def test_qwen3_tts_engine_selects_xpu_attention_only_without_an_override(
+    monkeypatch: pytest.MonkeyPatch,
+    is_xpu: bool,
+    device: str,
+    overrides: dict[str, str | None],
+    expected: dict[str, str | None],
+) -> None:
+    monkeypatch.setattr(qwen3_stages.current_platform, "is_xpu", lambda: is_xpu)
+    builder = Qwen3TtsEngineBuilder()
+    builder.device = device
+
+    builder.adjust_overrides(overrides)
+
+    assert overrides == expected
+
+
 @pytest.mark.parametrize("value", [True, 1, "1", "true", " yes ", "on"])
 def test_qwen3_tts_engine_rejects_torch_compile(value) -> None:
     from sglang_omni.models.qwen3_tts.engine_builder import Qwen3TtsEngineBuilder
@@ -8665,13 +10311,16 @@ def test_qwen3_tts_engine_rejects_torch_compile(value) -> None:
 def test_qwen3_tts_engine_accepts_disabled_torch_compile(value) -> None:
     from sglang_omni.models.qwen3_tts.engine_builder import Qwen3TtsEngineBuilder
 
-    Qwen3TtsEngineBuilder().adjust_overrides({"enable_torch_compile": value})
+    builder = Qwen3TtsEngineBuilder()
+    builder.device = "cpu"
+    builder.adjust_overrides({"enable_torch_compile": value})
 
 
 def test_qwen3_tts_engine_accepts_64_batch_policy_and_enables_cuda_graph(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     install_fake_sglang(monkeypatch)
+    monkeypatch.setattr("sglang_omni.platforms.current_platform.is_cpu", lambda: False)
     from transformers import AutoProcessor
     from transformers.modeling_rope_utils import ROPE_INIT_FUNCTIONS
     from transformers.utils import generic
@@ -8719,8 +10368,10 @@ def test_qwen3_tts_engine_accepts_64_batch_policy_and_enables_cuda_graph(
     events: list[str] = []
 
     class FakeModel:
+        vocab_size = 3072
         model = SimpleNamespace(codec_embedding=torch.nn.Embedding(1, 4))
         speaker_encoder_graph_runner = None
+        tts_model_type = "base"
 
         def build_prompt_constants(self):
             return placeholder_prompt_constants()
@@ -9400,28 +11051,19 @@ def test_qwen3_tts_incremental_failure_requeues_instead_of_aborting(
     scheduler, _ = stateful_qwen3_tts_scheduler(monkeypatch)
     state_lock = TrackedStateLock()
     scheduler.state_lock = state_lock
-    written_under_state_lock: list[bool] = []
+    flush_under_state_lock: list[bool] = []
     recorder = get_recorder()
-    original_emit = event_recorder.emit
+    original_flush = RequestEventBuffer.flush
 
-    def record_event(
+    def flush_events(
+        event_buffer: RequestEventBuffer,
         *,
-        request_id: str,
         stage: str | None,
-        event_name: str,
-        metadata: dict[str, int | float | str],
-        timestamp_ns: int | None,
     ) -> None:
-        written_under_state_lock.append(state_lock.is_held_by_current_thread())
-        original_emit(
-            request_id=request_id,
-            stage=stage,
-            event_name=event_name,
-            metadata=metadata,
-            timestamp_ns=timestamp_ns,
-        )
+        flush_under_state_lock.append(state_lock.is_held_by_current_thread())
+        original_flush(event_buffer, stage=stage)
 
-    monkeypatch.setattr(event_recorder, "emit", record_event)
+    monkeypatch.setattr(RequestEventBuffer, "flush", flush_events)
     arena = scheduler.codec_arena
     assert arena is not None
     state = scheduler.create_stream_state("request")
@@ -9437,7 +11079,7 @@ def test_qwen3_tts_incremental_failure_requeues_instead_of_aborting(
             "request", state, RuntimeError("injected decode failure")
         )
     finally:
-        recorder.stop()
+        recorder.stop(wait=True)
 
     assert state.incremental_codec_fallback is True
     assert state.codec_slot is None
@@ -9446,7 +11088,7 @@ def test_qwen3_tts_incremental_failure_requeues_instead_of_aborting(
     assert state.followup_pending is True
     assert scheduler.followup_queue.qsize() == 1
     assert scheduler.codec_state_stats()["left_context_fallbacks"] == 1
-    assert written_under_state_lock == [False]
+    assert flush_under_state_lock == [False]
     events = [json.loads(line) for line in Path(path).read_text().splitlines()]
     assert [event["event_name"] for event in events] == [
         "qwen3_tts_vocoder_decode_enqueued"
@@ -9656,9 +11298,13 @@ def test_qwen3_tts_config_loads_frontend_only_outside_engine_process(
     # A split frontend declares its own gpu, the way the documented recipe does.
     fractions = {"preprocessing": 0.05, "tts_engine": 0.75, "vocoder": 0.12}
     for index, stage in enumerate(split.stages):
-        update = {"gpu_memory_fraction": fractions[stage.name]}
+        update = {}
+        if not current_platform.is_cpu():
+            update["gpu_memory_fraction"] = fractions[stage.name]
         if stage.name == "preprocessing":
-            update.update({"process": "tts_frontend", "gpu": 0})
+            update["process"] = "tts_frontend"
+            if not current_platform.is_cpu():
+                update["gpu"] = 0
         split.stages[index] = stage.model_copy(update=update)
     assert split.preprocessing_in_own_process() is True
     assert split.stage_factory_kwargs("preprocessing") == {"load_frontend": True}
@@ -9672,9 +11318,11 @@ def test_qwen3_tts_config_loads_frontend_only_outside_engine_process(
         "vocoder": "pipeline",
     }
     placement = build_stage_placement_plan(split)
-    assert placement.gpus[0].total_gpu_memory_fraction == pytest.approx(0.92)
-    assert placement.gpus[0].missing_fraction_stage_names == ()
-
+    if current_platform.is_cpu():
+        assert placement.gpus == {}
+    else:
+        assert placement.gpus[0].total_gpu_memory_fraction == pytest.approx(0.92)
+        assert placement.gpus[0].missing_fraction_stage_names == ()
     split.enable_deterministic_inference = True
     assert split.stage_factory_kwargs("preprocessing") == {
         "load_frontend": True,
@@ -9682,8 +11330,9 @@ def test_qwen3_tts_config_loads_frontend_only_outside_engine_process(
     }
 
 
+@pytest.mark.parametrize("model_type", ["base", "custom_voice"])
 def test_qwen3_tts_split_preprocessing_loads_the_frontend_on_the_placed_gpu(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, model_type: str
 ) -> None:
     """The split recipe's `load_frontend=True` path is the only caller of the
     standalone frontend loader; the default topology never reaches it."""
@@ -9696,6 +11345,7 @@ def test_qwen3_tts_split_preprocessing_loads_the_frontend_on_the_placed_gpu(
 
     class FakeFrontend:
         speaker_encoder_graph_runner = None
+        tts_model_type = model_type
 
         def load_speech_tokenizer(self, tokenizer) -> None:
             seen["tokenizer"] = tokenizer
@@ -9712,7 +11362,9 @@ def test_qwen3_tts_split_preprocessing_loads_the_frontend_on_the_placed_gpu(
     monkeypatch.setattr(
         qwen3_stages,
         "load_qwen3_tts_tokenizer",
-        lambda checkpoint_dir, *, device, dtype, attn_implementation: ("tok", device),
+        lambda checkpoint_dir, *, device, dtype, attn_implementation, float32_encoder: (
+            seen.update(float32_encoder=float32_encoder) or ("tok", device)
+        ),
     )
     monkeypatch.setattr(
         qwen3_stages, "load_qwen3_tts_generate_defaults", lambda ckpt: {}
@@ -9737,8 +11389,10 @@ def test_qwen3_tts_split_preprocessing_loads_the_frontend_on_the_placed_gpu(
     assert seen["dtype"] is torch.bfloat16
     assert seen["tokenizer"] == ("tok", "cuda:1")
     assert seen["context"]["standalone"] is True
+    assert seen["float32_encoder"] is (model_type == "base")
 
 
+@pytest.mark.skipif(current_platform.is_cpu(), reason="GPU placement test")
 def test_qwen3_tts_shared_gpu_layout_demands_no_preprocessing_fraction() -> None:
     """Sharing the engine's process, preprocessing has no GPU budget to declare.
 
@@ -10060,6 +11714,7 @@ def test_qwen3_tts_scheduler_adopts_prepared_tensors_after_the_preprocessing_eve
     monkeypatch.setattr(
         torch.Tensor, "device", property(lambda tensor: torch.device("cuda"))
     )
+    monkeypatch.setattr(torch, "get_device_module", lambda device: torch.cuda)
 
     ready = object()
     embeds = torch.zeros((3, 4))
@@ -10083,19 +11738,25 @@ def test_qwen3_tts_scheduler_adopts_prepared_tensors_after_the_preprocessing_eve
 
 
 @pytest.mark.parametrize(
-    ("running_stream_count", "warning_count"), [(None, 0), (64, 0), (65, 1)]
+    ("max_in_flight", "warning_parts"),
+    [
+        (None, ("no in-flight cap", "64 Codec slots")),
+        (64, ()),
+        (65, ("64 Codec slots", "65 requests", "codec_state_slots to at least 65")),
+    ],
 )
 def test_qwen3_tts_vocoder_warns_when_streams_can_outnumber_codec_slots(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
-    running_stream_count: int | None,
-    warning_count: int,
+    max_in_flight: int | None,
+    warning_parts: tuple[str, ...],
 ) -> None:
+    """A server with no in-flight cap got 64 slots and no warning, so past 64 live streams the left-context decoder took over unannounced."""
     scheduler, _ = stateful_qwen3_tts_scheduler(monkeypatch)
 
     caplog.clear()
     with caplog.at_level(logging.INFO, logger=qwen3_streaming_vocoder.logger.name):
-        scheduler.log_cuda_graph_coverage(running_stream_count)
+        scheduler.log_cuda_graph_coverage(max_in_flight)
 
     info_messages = [
         record.getMessage()
@@ -10112,11 +11773,8 @@ def test_qwen3_tts_vocoder_warns_when_streams_can_outnumber_codec_slots(
         and message.endswith("; Codec slots 64")
         for message in info_messages
     )
-    assert len(warning_messages) == warning_count
-    assert all(
-        message.endswith(f"to at least {running_stream_count}.")
-        for message in warning_messages
-    )
+    assert len(warning_messages) == (1 if warning_parts else 0)
+    assert all(part in warning_messages[0] for part in warning_parts)
 
 
 def test_qwen3_tts_vocoder_lists_every_decode_graph_runner(
@@ -10165,35 +11823,172 @@ def test_qwen3_tts_vocoder_lists_every_decode_graph_runner(
     ]
 
 
-def test_qwen3_tts_vocoder_without_stateful_decoder_logs_the_left_context_path(
+@pytest.mark.parametrize(
+    ("is_stateful", "message"),
+    [
+        (
+            False,
+            "Qwen3-TTS vocoder: stateful Codec decoder off, so every stream decodes on "
+            "the left-context path",
+        ),
+        (
+            True,
+            "Qwen3-TTS vocoder decodes synchronously, each stream on its own Codec "
+            "state, so it holds no Codec slots",
+        ),
+    ],
+)
+def test_qwen3_tts_vocoder_without_an_arena_names_its_decode_path(
+    monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
+    is_stateful: bool,
+    message: str,
 ) -> None:
+    monkeypatch.setattr(
+        qwen3_streaming_vocoder,
+        "Qwen3TTSIncrementalDecoder",
+        FakeIncrementalQwen3TTSDecoder,
+    )
     scheduler = Qwen3TTSStreamingVocoderScheduler(
         FakeQwen3TTSSpeechTokenizer(),
         device="cpu",
-        enable_stateful_codec_decoder=False,
+        enable_stateful_codec_decoder=is_stateful,
     )
 
     caplog.clear()
     with caplog.at_level(logging.INFO, logger=qwen3_streaming_vocoder.logger.name):
-        scheduler.log_cuda_graph_coverage(128)
+        scheduler.log_cuda_graph_coverage(None)
 
-    assert [record.getMessage() for record in caplog.records] == [
-        "Qwen3-TTS vocoder: stateful Codec decoder off, so every stream decodes on "
-        "the left-context path"
-    ]
+    assert [record.getMessage() for record in caplog.records] == [message]
 
 
-def test_qwen3_tts_vocoder_factory_checks_coverage_against_the_running_stream_count(
+def test_qwen3_tts_vocoder_factory_checks_coverage_against_the_in_flight_cap(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    assert vocoder_factory_capture(monkeypatch, max_in_flight=96)["max_in_flight"] == 96
     assert (
-        vocoder_factory_capture(monkeypatch, running_stream_count=96)[
-            "running_stream_count"
-        ]
-        == 96
+        vocoder_factory_capture(monkeypatch, max_in_flight=None)["max_in_flight"]
+        is None
     )
-    assert vocoder_factory_capture(monkeypatch)["running_stream_count"] is None
+
+
+def configured_vocoder(
+    monkeypatch: pytest.MonkeyPatch,
+    vocoder_overrides: dict[str, bool | int | float | None],
+    is_deterministic: bool,
+    max_queued_requests: int | None,
+    has_checkpoint: bool = True,
+) -> Qwen3TTSStreamingVocoderScheduler:
+    """Build the vocoder through the config, factory and real scheduler; None queued requests leaves admission without a cap, and without a checkpoint its load fails."""
+
+    def load_checkpoint_config(model_path: str) -> dict[str, str]:
+        if has_checkpoint:
+            return {"tts_model_type": "custom_voice"}
+        else:
+            raise FileNotFoundError(model_path)
+
+    config = Qwen3TTSPipelineConfig(model_path="model")
+    config.enable_deterministic_inference = is_deterministic
+    config.stage_named("tts_engine").engine = EngineArgs(
+        max_queued_requests=max_queued_requests
+    )
+    config.stage_named("vocoder").factory = FactoryArgs(
+        dtype="bfloat16", **vocoder_overrides
+    )
+    factory_args = resolve_stage_factory_args(
+        config.stage_named("vocoder"), config, gpu_id=0
+    )
+    monkeypatch.setattr(
+        qwen3_stages,
+        "load_qwen3_tts_tokenizer",
+        lambda *args, **kwargs: FakeQwen3TTSSpeechTokenizer(),
+    )
+    monkeypatch.setattr(
+        qwen3_stages, "load_qwen3_tts_checkpoint_config", load_checkpoint_config
+    )
+    monkeypatch.setattr(
+        qwen3_streaming_vocoder,
+        "Qwen3TTSIncrementalDecoder",
+        FakeIncrementalQwen3TTSDecoder,
+    )
+    monkeypatch.setattr(
+        Qwen3TTSStreamingVocoderScheduler, "warmup_now", lambda scheduler: None
+    )
+    return qwen3_stages.create_vocoder_executor(**{**factory_args, "device": "cpu"})
+
+
+@pytest.mark.parametrize(
+    ("vocoder_overrides", "is_deterministic", "slots"),
+    [
+        ({"enable_stateful_codec_decoder": False, "async_decode": True}, False, None),
+        ({"async_decode": False}, False, None),
+        ({"async_decode": True}, True, None),
+        ({"async_decode": True, "codec_state_slots": 8}, False, 8),
+    ],
+    ids=["stateful_decoder_off", "synchronous", "deterministic", "explicit_slots"],
+)
+def test_qwen3_tts_uncapped_server_builds_rows_only_for_the_async_workers(
+    monkeypatch: pytest.MonkeyPatch,
+    vocoder_overrides: dict[str, bool | int | float | None],
+    is_deterministic: bool,
+    slots: int | None,
+) -> None:
+    scheduler = configured_vocoder(
+        monkeypatch, vocoder_overrides, is_deterministic, max_queued_requests=None
+    )
+
+    assert (
+        scheduler.codec_arena.num_slots if scheduler.codec_arena is not None else None
+    ) == slots
+
+
+@pytest.mark.parametrize(
+    ("vocoder_overrides", "max_queued_requests"),
+    [
+        ({"async_decode": True}, None),
+        ({"async_decode": True, "codec_state_slots": None}, 64),
+    ],
+    ids=["uncapped", "slots_set_to_none"],
+)
+def test_qwen3_tts_async_vocoder_needs_a_slot_count(
+    monkeypatch: pytest.MonkeyPatch,
+    vocoder_overrides: dict[str, bool | int | float | None],
+    max_queued_requests: int | None,
+) -> None:
+    """An asynchronous vocoder with no slot count fails before its checkpoint loads."""
+    with pytest.raises(ValueError, match="no Codec state slot count"):
+        configured_vocoder(
+            monkeypatch,
+            vocoder_overrides,
+            is_deterministic=False,
+            max_queued_requests=max_queued_requests,
+            has_checkpoint=False,
+        )
+
+
+@pytest.mark.parametrize(
+    "vocoder_overrides",
+    [
+        {"async_decode": True, "codec_state_slots": 0.5},
+        {"async_decode": True, "codec_state_slots": 0},
+        {"async_decode": True, "codec_state_slots": True},
+        {"async_decode": False, "codec_state_slots": -5},
+    ],
+    ids=["fraction", "zero", "boolean", "negative_synchronous"],
+)
+def test_qwen3_tts_vocoder_refuses_a_slot_count_that_is_not_a_positive_integer(
+    monkeypatch: pytest.MonkeyPatch,
+    vocoder_overrides: dict[str, bool | int | float | None],
+) -> None:
+    """A slot count that is not a positive integer fails before the checkpoint loads."""
+    with pytest.raises(ValueError, match="must be a positive integer"):
+        configured_vocoder(
+            monkeypatch,
+            vocoder_overrides,
+            is_deterministic=False,
+            max_queued_requests=64,
+            has_checkpoint=False,
+        )
 
 
 def test_qwen3_tts_vocoder_codec_state_reaches_model_info(
@@ -10246,7 +12041,11 @@ def test_real_small_base_chunked_vocoder_matches_tokenizer_decode(
     assert checkpoint_config["tts_model_size"] == "0b6"
     assert checkpoint_config["tts_model_type"] == "base"
     tokenizer = qwen3_stages.load_qwen3_tts_tokenizer(
-        checkpoint, device="cuda:0", dtype="bfloat16", attn_implementation="sdpa"
+        checkpoint,
+        device="cuda:0",
+        dtype="bfloat16",
+        attn_implementation="sdpa",
+        float32_encoder=False,
     )
     scheduler = Qwen3TTSStreamingVocoderScheduler(
         tokenizer, device="cuda:0", tts_model_size="0b6"
@@ -10317,7 +12116,11 @@ def test_real_base_padded_decoder_graph_matches_padded_eager(
     else:
         pass
     tokenizer = qwen3_stages.load_qwen3_tts_tokenizer(
-        checkpoint, device="cuda:0", dtype="bfloat16", attn_implementation="sdpa"
+        checkpoint,
+        device="cuda:0",
+        dtype="bfloat16",
+        attn_implementation="sdpa",
+        float32_encoder=False,
     )
     scheduler = Qwen3TTSStreamingVocoderScheduler(
         tokenizer, device="cuda:0", tts_model_size=model_size
@@ -10348,6 +12151,154 @@ def test_real_base_padded_decoder_graph_matches_padded_eager(
         actual = graph.decode(codes)
     assert actual is not None
     assert torch.equal(actual, expected)
+
+
+def assert_whole_requests_decode_on_reserved_rows_beside_a_stream(
+    scheduler: Qwen3TTSStreamingVocoderScheduler,
+) -> None:
+    """Three whole requests share the two reserved rows of a two-slot vocoder while a live stream keeps a stream row, and each matches one stateful decode."""
+    assert scheduler.decodes_whole_requests
+    assert scheduler.max_batch_wait_s == 0.0
+    assert not scheduler.full_decode_graphs.graphs
+    assert sorted(scheduler.idle_whole_request_slots) == [2, 3]
+    generator = torch.Generator().manual_seed(42)
+    lengths = {"tail": (700, 150), "padded": (0, 37), "reused": (30, 100)}
+    codes = {
+        name: torch.randint(
+            scheduler.decoder.config.codebook_size,
+            (reference + generated, scheduler.decoder.config.num_quantizers),
+            generator=generator,
+        )
+        for name, (reference, generated) in lengths.items()
+    }
+
+    def message(name: str) -> IncomingMessage:
+        payload = make_payload(inputs=name)
+        payload.request_id = name
+        payload.data = Qwen3TTSState(
+            audio_codes=codes[name], ref_code_len=lengths[name][0]
+        ).to_dict()
+        return IncomingMessage(name, "new_request", payload)
+
+    scheduler.initial_worker = threading.current_thread()
+    scheduler.followup_worker = scheduler.initial_worker
+    stream_codes = torch.randint(
+        scheduler.decoder.config.codebook_size,
+        (64, scheduler.decoder.config.num_quantizers),
+        generator=generator,
+    )
+    stream_slots: set[int | None] = set()
+    with torch.cuda.stream(scheduler.decode_stream):
+        stream = admit_reference_stream(
+            scheduler, "stream", stream_codes, ref_code_len=0
+        )
+        scheduler.initial_queue.put(("stream", stream))
+        scheduler.run_non_streaming_batch(
+            [message(name) for name in lengths], asyncio.new_event_loop()
+        )
+        while not scheduler.initial_queue.empty() or scheduler.whole_requests:
+            scheduler.run_initial_pass()
+            stream_slots.add(stream.codec_slot)
+            whole_slots = {request.slot for request in scheduler.whole_requests}
+            assert whole_slots <= {None, *scheduler.codec_arena.reserved_slots}
+        scheduler.abort("stream")
+    results: dict[str, OutgoingMessage] = {}
+    while not scheduler.outbox.empty():
+        result = scheduler.outbox.get_nowait()
+        results[result.request_id] = result
+
+    assert len(stream_slots) == 1
+    assert stream_slots <= set(range(scheduler.codec_arena.num_slots))
+    assert stream.incremental_codec_fallback is False
+    assert scheduler.codec_arena.active_slots() == 0
+    graph_stats = scheduler.codec_state_stats()["cuda_graphs"]
+    assert graph_stats["tail"]["runtime"]["replays"] > 0
+    assert graph_stats["window"]["runtime"]["replays"] > 0
+    assert sorted(scheduler.idle_whole_request_slots) == [2, 3]
+    for name, (reference, generated) in lengths.items():
+        assert results[name].type == "result"
+        data = results[name].data.data
+        assert data["sample_rate"] == scheduler.sample_rate
+        assert data["audio_waveform_shape"] == [generated * scheduler.samples_per_frame]
+        with torch.inference_mode():
+            expected = Qwen3TTSIncrementalDecoder(scheduler.decoder).decode(
+                codes[name].T.unsqueeze(0).to(scheduler.device),
+                Qwen3TTSIncrementalCodecState(),
+            )
+        expected = expected.flatten()[reference * scheduler.samples_per_frame :].cpu()
+        actual = torch.from_numpy(
+            np.frombuffer(data["audio_waveform"], dtype=np.float32).copy()
+        )
+        assert actual.shape == expected.shape
+        assert torch.linalg.vector_norm(
+            actual - expected
+        ) < 1e-4 * torch.linalg.vector_norm(expected)
+
+
+@pytest.mark.accelerator
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+def test_qwen3_tts_whole_requests_decode_on_reserved_rows_beside_a_stream(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(torch.backends.cudnn, "allow_tf32", False)
+    torch.manual_seed(31)
+    decoder = qwen3_tts_codec.Decoder().to("cuda:0").eval()
+    decoder.config = SimpleNamespace(codebook_size=16, num_quantizers=2)
+    tokenizer = SimpleNamespace(
+        model=SimpleNamespace(
+            decoder=decoder, config=SimpleNamespace(decoder_config=decoder.config)
+        ),
+        get_output_sample_rate=lambda: 24000,
+    )
+    monkeypatch.setattr(
+        qwen3_stages, "load_qwen3_tts_tokenizer", lambda *args, **kwargs: tokenizer
+    )
+    monkeypatch.setattr(
+        qwen3_stages,
+        "load_qwen3_tts_checkpoint_config",
+        lambda model_path: {"tts_model_type": "base"},
+    )
+    scheduler = qwen3_stages.create_vocoder_executor(
+        "model",
+        device="cuda",
+        gpu_id=0,
+        dtype="float32",
+        fused_snake_activation=False,
+        codec_state_slots=2,
+        followup_worker_count=1,
+        incremental_codec_compile=False,
+        max_in_flight=2,
+        shares_engine_speech_tokenizer=False,
+    )
+
+    assert_whole_requests_decode_on_reserved_rows_beside_a_stream(scheduler)
+
+
+@pytest.mark.benchmark
+@pytest.mark.accelerator
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+def test_real_base_whole_requests_on_reserved_slots_match_one_stateful_decode(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    checkpoint = os.environ.get("QWEN3_TTS_BASE_1_7B_PATH")
+    if checkpoint is None:
+        pytest.skip("Set QWEN3_TTS_BASE_1_7B_PATH to run the real checkpoint gate")
+    else:
+        pass
+    monkeypatch.setattr(torch.backends.cudnn, "allow_tf32", False)
+    scheduler = qwen3_stages.create_vocoder_executor(
+        checkpoint,
+        device="cuda",
+        gpu_id=0,
+        dtype="float32",
+        codec_state_slots=2,
+        followup_worker_count=1,
+        incremental_codec_compile=False,
+        max_in_flight=2,
+        shares_engine_speech_tokenizer=False,
+    )
+
+    assert_whole_requests_decode_on_reserved_rows_beside_a_stream(scheduler)
 
 
 @pytest.mark.parametrize("frame_lengths", [(1,), (3, 7), (8, 6), (4, 8, 5)])
@@ -10532,6 +12483,45 @@ def test_qwen3_tts_reference_encoder_stats_read_the_encoders_preprocessing_uses(
         assert qwen3_request_builders.qwen3_tts_reference_encoder_stats() is None
     finally:
         qwen3_request_builders.clear_qwen3_tts_preprocessing_context()
+
+
+@pytest.mark.parametrize(
+    ("tts_model_type", "graph_bucket_frames"),
+    [("base", (32, 64)), ("custom_voice", ())],
+)
+def test_qwen3_tts_only_base_captures_reference_encoder_graphs(
+    monkeypatch: pytest.MonkeyPatch,
+    tts_model_type: str,
+    graph_bucket_frames: tuple[int, ...],
+) -> None:
+    requested_bucket_frames: list[tuple[int, ...]] = []
+
+    class FakeModel:
+        model = SimpleNamespace(codec_embedding=torch.nn.Embedding(1, 4))
+
+        def build_prompt_constants(self) -> Qwen3TTSPromptConstants:
+            return placeholder_prompt_constants()
+
+    model = FakeModel()
+    model.tts_model_type = tts_model_type
+    monkeypatch.setattr(
+        qwen3_request_builders,
+        "get_qwen3_tts_adhoc_reference_service_locked",
+        lambda model, wrapper, *, graph_bucket_frames: requested_bucket_frames.append(
+            tuple(graph_bucket_frames)
+        ),
+    )
+    qwen3_request_builders.clear_qwen3_tts_preprocessing_context()
+    try:
+        qwen3_request_builders.set_qwen3_tts_preprocessing_context(
+            model=model,
+            wrapper=SimpleNamespace(),
+            reference_encoder_graph_bucket_frames=(32, 64),
+        )
+    finally:
+        qwen3_request_builders.clear_qwen3_tts_preprocessing_context()
+
+    assert requested_bucket_frames == [graph_bucket_frames]
 
 
 @pytest.mark.parametrize(

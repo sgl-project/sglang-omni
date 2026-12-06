@@ -1,86 +1,131 @@
 # MiniCPM-o
 
-[MiniCPM-o 4.5](https://huggingface.co/openbmb/MiniCPM-o-4_5) is a Gemini 2.5 Flash level model for vision, speech, and full-duplex live streaming. SGLang-Omni serves it in two ways:
+[MiniCPM-o 4.5](https://huggingface.co/openbmb/MiniCPM-o-4_5) accepts text, images, audio, and video, and can respond with text or speech. It also supports live full-duplex conversations:
 
 | Mode | Endpoint | Use it for |
 |---|---|---|
 | Chat | `/v1/chat/completions` | One request, one reply, in text or speech |
+| Text to speech | `/v1/audio/speech` | Generate speech from text |
 | Full duplex | `/v1/realtime` (WebSocket) | A live voice or video call where the model listens and speaks at the same time |
 
-## Prerequisites
+## Quick start
 
-Follow [Installation](../get_started/installation.md), then run from the repository root.
+### Installation requirements
 
-Chat with speech output:
+Follow [Installation](../get_started/installation.md) and install the `minicpm-o` extra before starting the default speech-enabled server (for a source install, run `uv pip install --prerelease=allow -e '.[minicpm-o]'`), with the host's FFmpeg libraries available. Then run the commands on this page from the repository root. For Intel GPUs, follow the [MiniCPM-o XPU recipe](../other_platforms/installation_xpu.md#minicpm-o-45-omni-chat-and-speech-single-xpu). For Ascend NPU, see [Installation — NPU](../other_platforms/installation_npu.md#minicpm-o) for the launch command, configuration, and validated versions.
 
-```bash
-python -m sglang_omni.cli serve --model-path openbmb/MiniCPM-o-4_5 --port 8000
-```
-
-Chat with text output only:
+### Start the server and check readiness
 
 ```bash
-python -m sglang_omni.cli serve --model-path openbmb/MiniCPM-o-4_5 --text-only --port 8000
+sgl-omni serve --model-path openbmb/MiniCPM-o-4_5 --port 8000
 ```
 
-## Normal Usage
+This serves chat with speech output. Add `--text-only` to serve text output only.
 
+In another terminal, check readiness:
 
-```python
-import base64
-from pathlib import Path
-
-from openai import OpenAI
-
-client = OpenAI(base_url="http://localhost:8000/v1", api_key="unused")
-reference = base64.b64encode(Path("docs/_static/audio/male-voice.wav").read_bytes()).decode("ascii")
-response = client.chat.completions.create(
-    model="MiniCPM-o-4_5",
-    messages=[{"role": "user", "content": "Please say hello."}],
-    modalities=["text", "audio"],
-    audio={
-        "format": "wav",
-        "ref_audio": f"data:audio/wav;base64,{reference}",
-    },
-)
-message = response.choices[0].message
-Path("reply.wav").write_bytes(base64.b64decode(message.audio.data))
-print(message.audio.transcript or message.content)
+```bash
+curl -fS http://localhost:8000/health
 ```
 
-## Video Chat Inputs
+The server is ready when this returns HTTP 200 with `"status": "healthy"`. During startup, the endpoint may return HTTP 503 or refuse the connection.
 
-Chat accepts inline video_url content and top-level video or videos fields.
-Top-level requests without use_audio_in_video retain the existing shared video
-sampling and resizing policy. They place explicit images, video frames, and
-independent audio before the final user message's text, in that order.
-Predecoded video tensors remain supported, including mixed file/tensor inputs.
+### Send a chat request
 
-Inline videos and top-level requests with use_audio_in_video use MiniCPM timed
-video sampling. Set use_audio on an inline video, or use_audio_in_video on a
-top-level request, to include interleaved audio from file or URL sources.
-Top-level interleaved videos follow explicit images and independent audio.
+```bash
+curl -fS http://localhost:8000/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -d '{
+    "messages": [{"role": "user", "content": "Please say hello."}],
+    "modalities": ["text"]
+  }'
+```
 
-Timed video frames retain native resolution by default; the MiniCPM image processor
-performs the final resize. video_max_frames limits the sampled frame count,
-while video_max_pixels and video_total_pixels resize frames after decoding.
-Those pixel options do not bound the initial native-resolution allocation.
+The answer is in `choices[0].message.content`.
 
-## Native Full-Duplex Ability
+For a spoken reply, set `modalities` and `audio` in the same request:
 
-MiniCPM-o 4.5 also serves live full-duplex voice and video calls on `/v1/realtime`. Launching, settings, the browser demo and the protocol are in [Full Duplex Interactive Model](../developer_reference/full_duplex_interactive_model.md#native-full-duplex-minicpm-o).
+```json
+{
+  "messages": [{"role": "user", "content": "Please say hello."}],
+  "modalities": ["text", "audio"],
+  "audio": {"format": "wav"}
+}
+```
+
+The reply contains base64-encoded WAV audio in `message.audio.data` and a transcript in `message.audio.transcript`. To clone a voice, add `audio.ref_audio` as a base64 audio data URI, using a clip such as `docs/_static/audio/male-voice.wav`.
+
+For video input, use inline `video_url` content parts or the top-level `videos` field. To include the video's audio, set `use_audio` (inline) or `use_audio_in_video` (top-level). See [Video and Audio Input](../basic_usage/omni.md#video-and-audio-input) for an example and `video_max_frames` for frame limits.
 
 ## Text to speech
 
-`/v1/audio/speech` reads the given text aloud. MiniCPM-o prefills the text in one Thinker pass and conditions the Talker on each of its tokens, instead of generating the same words one token at a time. Set `language` to `Chinese` for Chinese text, and pass a base64 audio data URI as `ref_audio` to clone a voice.
+Use `/v1/audio/speech` to generate speech from text. In the shared [cURL example](../basic_usage/tts.md#use-curl), omit the Qwen3-TTS-specific `model` and `voice` fields; MiniCPM-o uses the served model and default voice. Set `language` to `Chinese` for Chinese text, or provide a base64 audio data URI as `ref_audio` for voice cloning. Output is non-streaming, and sampling fields such as `temperature`, `top_p`, and `max_new_tokens` apply to the Talker.
 
-```python
-audio = client.audio.speech.create(
-    model="MiniCPM-o-4_5",
-    voice="default",
-    input="Hello!",
-    extra_body={"language": "English"},
-)
+## Full duplex
+
+MiniCPM-o 4.5 serves live voice and video calls on `/v1/realtime` with its `session` variant:
+
+```bash
+sgl-omni serve --model-path openbmb/MiniCPM-o-4_5 --variant session --enable-realtime --port 8000
 ```
 
-The speech output is non-streaming. The sampling fields you set, such as `temperature`, `top_p` and `max_new_tokens`, apply to the Talker, which generates the speech; the rest keep the Talker's defaults.
+The server is ready when `curl --fail http://localhost:8000/v1/realtime/capabilities` returns JSON containing `"native_full_duplex":true`. Then start the browser demo:
+
+```bash
+python playground/realtime/app.py --api-base http://127.0.0.1:8000 --port 8080
+```
+
+Once the terminal prints `Running on`, open <http://localhost:8080> and click **Start talking**; the camera can be turned on during the call. Open the page through `localhost`, or the browser will not grant microphone access. Settings, the protocol, and benchmarking are in the [Full-Duplex Guide](../developer_reference/full_duplex_guide.md#native-full-duplex-minicpm-o).
+
+### Realtime-Venus checkpoints
+
+[Realtime-Venus](https://huggingface.co/inclusionAI/Realtime-Venus) provides two MiniCPM-o 4.5 fine-tuned checkpoints: Realtime-Venus-Omni for audio-video calls and Realtime-Venus-Audio for audio-only conversations. Both keep the MiniCPM-o weight layout and serve with the commands on this page.
+
+Download them with the repository's script, which keeps the shared `config.yaml` beside the model directories. `--model audio` downloads Realtime-Venus-Audio instead.
+
+```bash
+hf download inclusionAI/Realtime-Venus download_models.py --local-dir .
+python download_models.py --model omni --local-dir Realtime-Venus
+```
+
+Pass the model directory, not the repository id:
+
+```bash
+sgl-omni serve --model-path Realtime-Venus/Realtime-Venus-Omni --variant session --enable-realtime --port 8000
+```
+
+## Speculative decoding
+
+On one CUDA GPU, the Thinker serves with its multimodal [DSpark draft](https://huggingface.co/Qun1023/MiniCPM-o-4_5-thinker-DSpark-mm) by default, at the revision `sglang_omni/speculative/draft_registry.py` pins, in the text and speech variants launched from `openbmb/MiniCPM-o-4_5`. The full-duplex session variant serves no draft. To serve without it:
+
+```bash
+sgl-omni serve --model-path openbmb/MiniCPM-o-4_5 --port 8000 \
+  --thinker.engine.disable_speculative_decoding true
+```
+
+On one H100, the draft raised speech throughput 1.26–1.46x at 1 to 32 concurrent requests on Seed-TTS English voice cloning, and text throughput 1.13–1.21x at 1 to 4 concurrent requests on MMSU.
+
+Add `"return_spec_tokens_details": true` to a chat request to get the acceptance statistics in `sglext.spec_tokens_details`.
+
+## Talker speculative decoding
+
+Use a DSpark draft to propose several codec tokens per Talker step:
+
+```bash
+sgl-omni serve --model-path openbmb/MiniCPM-o-4_5 --variant speech \
+  --talker.engine.speculative_algorithm DSPARK \
+  --talker.engine.speculative_draft_model_path Qun1023/MiniCPM-o-4_5-talker-DSpark
+```
+
+Talker DSpark requires the PyTorch sampling backend and static verification. The verifier preserves the Talker's codec mask, sliding repetition penalty, minimum output length, temperature, top-k and top-p. Drafts use a filtered proposal distribution, and rejection sampling corrects them against the target distribution. The block size comes from the draft checkpoint. Async decode is enabled by default; set `--talker.factory.enable_async_decode false` to run the Talker synchronously. Sampled verification does not support a request seed. This path supports non-streaming speech requests, not native full-duplex sessions.
+
+## Known limitations
+
+- `/v1/audio/speech` output is non-streaming.
+- With a draft, requests with `frequency_penalty` or `presence_penalty` are rejected, and so are logprobs except under DFlash. With speculative decoding enabled, sampled requests can use `seed` and `min_p` only with DSpark at TP=1 with static verification; other drafts reject a sampled `min_p`. On CUDA, DSpark and DFlash support `repetition_penalty`. Single-token requests (`max_tokens=1`) are exempt.
+- DSpark uses static verification by default; `SGLANG_RAGGED_VERIFY_MODE=compact` (with `--thinker.engine.speculative_dspark_sps_table_path`) also rejects `length_penalty` and `repetition_penalty`.
+- The limits shared by all omni models are in [Known Limitations](../basic_usage/omni.md#known-limitations).
+
+## Next steps
+
+For more request examples, see [Omni Model Usage](../basic_usage/omni.md). Its examples use `qwen3-omni` on port 8008; use port 8000 for MiniCPM-o. You can omit `model` in raw HTTP requests, while the OpenAI Python SDK requires the served model ID from `/v1/models`.

@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import io
 import logging
 import os
 import threading
@@ -17,6 +16,9 @@ import torch
 import torch.nn as nn
 from torch.nn.utils.rnn import pad_sequence
 
+from sglang_omni.models.minicpm_o.components.token2wav.hift_cuda_graph import (
+    HiftBodyCudaGraphRunner,
+)
 from sglang_omni.models.minicpm_o.components.token2wav.vocoder import (
     SpeakerPrompt,
     Token2Wav,
@@ -58,11 +60,14 @@ class MiniCPMOCode2Wav(nn.Module):
         enable_flow_cuda_graph: bool,
         flow_cuda_graph_capture_shapes: tuple[tuple[int, int], ...],
         packed_dit_cuda_graph_capture_shapes: tuple[tuple[int, int], ...],
+        hift_cuda_graph_capture_shapes: tuple[tuple[int, int], ...] = (),
     ) -> None:
         super().__init__()
         resolved_device = torch.device(device)
-        if resolved_device.type not in {"cuda", "xpu"}:
-            raise ValueError(f"Token2wav requires a CUDA or XPU device, got {device}")
+        if resolved_device.type not in {"cuda", "xpu", "npu"}:
+            raise ValueError(
+                f"Token2wav requires a CUDA, XPU, or NPU device, got {device}"
+            )
         elif reference_workers < 1 or prompt_cache_capacity < 1:
             raise ValueError(
                 "reference_workers and prompt_cache_capacity must be positive, got "
@@ -193,7 +198,10 @@ class MiniCPMOCode2Wav(nn.Module):
             hift = self.token2wav.hift
             # note (0xtoward): STFT and iSTFT stay eager; the real-valued body compiles.
             hift.decode_body = torch.compile(
-                hift.decode_body, dynamic=True, fullgraph=True
+                hift.decode_body,
+                dynamic=True,
+                fullgraph=True,
+                options={"triton.cudagraphs": False},
             )
             mel_bins = self.token2wav.flow.output_size
             mel_frames = FLOW_WARMUP_TOKENS * self.token2wav.flow.up_rate
@@ -220,6 +228,26 @@ class MiniCPMOCode2Wav(nn.Module):
                                 device=resolved_device,
                             ),
                         )
+        else:
+            pass
+
+        if hift_cuda_graph_capture_shapes and resolved_device.type == "cuda":
+            hift = self.token2wav.hift
+            runner = HiftBodyCudaGraphRunner(hift.decode_body)
+            with self.device_context:
+                self.decode_stream.wait_stream(
+                    torch.cuda.current_stream(resolved_device)
+                )
+            with self.device_context, torch.cuda.stream(self.decode_stream):
+                runner.capture(
+                    hift_cuda_graph_capture_shapes,
+                    device=self.token2wav.device,
+                    mel_channels=self.token2wav.flow.output_size,
+                    samples_per_frame=int(hift.f0_upsamp.scale_factor),
+                    fft_samples=hift.istft_params["n_fft"],
+                    hop_samples=hift.istft_params["hop_len"],
+                )
+            hift.body_graph_runner = runner
         else:
             pass
 
@@ -272,13 +300,12 @@ class MiniCPMOCode2Wav(nn.Module):
         self, reference_key: str, reference: str | bytes
     ) -> Future[SpeakerPrompt]:
         """Start preparing one reference; the caller holds reference_lock."""
-        source = io.BytesIO(reference) if isinstance(reference, bytes) else reference
 
         def prepare_reference() -> SpeakerPrompt:
             device_module = torch.get_device_module(self.token2wav.device)
             # note (zhaochenyang20): cached prompts must share the decoder's stream.
             with device_module.stream(self.decode_stream):
-                return self.token2wav.prepare_prompt(source)
+                return self.token2wav.prepare_prompt(reference)
 
         future = self.reference_executor.submit(prepare_reference)
         self.pending_references[reference_key] = future
