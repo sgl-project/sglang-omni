@@ -12,6 +12,7 @@ from sglang.srt.mem_cache.allocation_sizing import get_alloc_reserve_per_decode
 from sglang.srt.server_args import ServerArgs
 from sglang.srt.speculative.base_spec_worker import BaseSpecWorker
 from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
+from sglang.srt.utils import get_hip_version, is_gfx95_supported
 from transformers import PreTrainedTokenizerBase, ProcessorMixin
 
 from sglang_omni.model_runner.base import ModelRunner
@@ -40,7 +41,6 @@ from sglang_omni.scheduling.generation_batch_policy import (
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
 
 if TYPE_CHECKING:
-
     from sglang_omni.models.moss_transcribe_diarize.sglang_model import (
         MossTranscribeDiarizeForConditionalGeneration,
     )
@@ -188,6 +188,18 @@ class MossTranscribeDiarizeEngineBuilder(
             },
             "dtype": dtype,
         }
+        # ROCm 7.2's AITER batch-prefill specialization is inaccurate for the
+        # Qwen3 BF16 causal attention shape (q_heads=16, kv_heads=8,
+        # head_dim=128) on gfx950. Keep decode on the selected backend, but
+        # default prefill to Triton until the affected stack is fixed.
+        if (
+            current_platform.is_rocm()
+            and is_gfx95_supported()
+            and get_hip_version()[:2] == (7, 2)
+        ):
+            defaults["prefill_attention_backend"] = "triton"
+        else:
+            pass
         self.apply_platform_attention_defaults(defaults)
         return defaults
 
@@ -243,6 +255,22 @@ class MossTranscribeDiarizeEngineBuilder(
             # whole decoder; decode graph replay and the fused NPU QKV path stay
             # enabled.
             overrides["enable_torch_compile"] = False
+        else:
+            pass
+
+        if current_platform.is_rocm() and not self.uses_cpu():
+            decode_attention_backend = overrides.get(
+                "decode_attention_backend",
+                overrides.get("attention_backend"),
+            )
+            if decode_attention_backend in (None, "auto", "aiter"):
+                # Dynamo tracing into AITER's paged_attention_ragged fails on
+                # torch.Stream / ctypes pointer casts during decode HIP graph
+                # capture. Disable torch.compile when AITER handles decode while
+                # keeping HIP graph replay and Triton+compile enabled.
+                overrides["enable_torch_compile"] = False
+            else:
+                pass
         else:
             pass
 
@@ -363,7 +391,9 @@ class MossTranscribeDiarizeEngineBuilder(
             max_batch_size=self.encoder_max_batch_size,
         )
 
-    def make_adapters(self, model: object) -> tuple[
+    def make_adapters(
+        self, model: object
+    ) -> tuple[
         Callable[[StagePayload], MossTranscribeDiarizeRequestData],
         Callable[[MossTranscribeDiarizeRequestData], StagePayload],
     ]:
