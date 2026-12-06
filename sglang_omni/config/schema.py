@@ -141,6 +141,7 @@ class CommConfig(BaseModel):
     mooncake_protocol: str = "rdma"
     mooncake_hostname: str | None = None
     mooncake_device_name: str = ""
+    prealloc_timeout_seconds: float = Field(default=30.0, gt=0, allow_inf_nan=False)
 
 
 class EndpointsConfig(BaseModel):

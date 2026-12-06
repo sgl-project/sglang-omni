@@ -9,11 +9,12 @@ import inspect
 import logging
 import queue
 import threading
+import types
 from array import array
-from collections.abc import Callable, Generator
+from collections.abc import Generator
 from contextlib import contextmanager
 from functools import wraps
-from typing import Literal, ParamSpec, TypeVar
+from typing import Literal, Protocol
 
 import msgspec
 import torch
@@ -22,51 +23,195 @@ from sglang.srt.mem_cache.allocator.base import BaseTokenToKVPoolAllocator
 from sglang.srt.mem_cache.memory_pool import KVCache, ReqToTokenPool
 from sglang.srt.sampling.sampling_params import SamplingParams
 
-from sglang_omni.comm import KVBufferRegion, KVPageDestination, KVPool
-from sglang_omni.proto import KVTransferPrepareMessage, StagePayload
+from sglang_omni.comm.kv_transfer import KVBufferRegion, KVPool
+from sglang_omni.proto import StagePayload
 from sglang_omni.proto.session import find_session_operation
 from sglang_omni.scheduling.sglang_backend.request_data import SGLangARRequestData
 
 logger = logging.getLogger(__name__)
 
 CONTINUATION_VERSION = 1
-_TRANSFER_TOMBSTONE_LIMIT = 10000
-Params = ParamSpec("Params")
-ResultT = TypeVar("ResultT")
+HOST_ONLY_ALLOCATOR_METHODS = frozenset(
+    {"available_size", "get_kvcache", "debug_print"}
+)
+
+
+class ReleaseCallback(Protocol):
+    """Callback invoked when a PD reservation or lease releases ownership."""
+
+    def __call__(self) -> None: ...
+
+
+class StateBuilder(Protocol):
+    """Build serializable continuation payloads from a prefilled request."""
+
+    def __call__(
+        self, req: Req
+    ) -> tuple[dict[str, object], dict[str, object] | None, list[int]]: ...
+
+
+class StateRestorer(Protocol):
+    """Restore model-specific request state on the decode scheduler."""
+
+    def __call__(
+        self,
+        req: Req,
+        request_data: SGLangARRequestData,
+        multimodal_resume: dict[str, object] | None,
+    ) -> None: ...
+
+
+def resolve_allocator_device(
+    allocator: BaseTokenToKVPoolAllocator,
+    explicit_device: torch.device | str | None,
+) -> torch.device | None:
+    """Resolve a concrete device (with CUDA index) for an SGLang KV allocator."""
+    fallback_device: torch.device | None = None
+    if explicit_device is not None:
+        candidate = torch.device(explicit_device)
+        if candidate.type != "cuda" or candidate.index is not None:
+            return candidate
+        else:
+            fallback_device = candidate
+    else:
+        pass
+
+    for tensor_attr in ("free_pages", "release_pages"):
+        tensor = getattr(allocator, tensor_attr, None)
+        if isinstance(tensor, torch.Tensor):
+            if tensor.device.type != "cuda" or tensor.device.index is not None:
+                return tensor.device
+            else:
+                fallback_device = fallback_device or tensor.device
+        else:
+            pass
+
+    allocator_device = getattr(allocator, "device", None)
+    if allocator_device is not None:
+        candidate = torch.device(allocator_device)
+        if candidate.type != "cuda" or candidate.index is not None:
+            return candidate
+        else:
+            fallback_device = fallback_device or candidate
+    else:
+        pass
+
+    if (
+        fallback_device is not None
+        and fallback_device.type == "cuda"
+        and fallback_device.index is None
+        and torch.cuda.is_available()
+    ):
+        return torch.device("cuda", torch.cuda.current_device())
+    else:
+        return fallback_device
 
 
 def serialize_kv_allocator(
     allocator: BaseTokenToKVPoolAllocator,
     *,
     lock: _thread.RLock | None = None,
+    sync_cuda_streams: bool = False,
+    device: torch.device | str | None = None,
 ) -> _thread.RLock:
-    """Synchronize the existing allocator, including calls through other holders.
+    """Synchronize the existing allocator across threads and CUDA streams.
 
     Wrap bound methods in place so concrete types and existing aliases survive.
     An RLock covers nested calls such as free_group_end -> free and alloc ->
-    merge_and_sort_free, which a proxy around only alloc/free would miss.
-    A caller-provided RLock can cover the surrounding lifecycle transition too.
-    Install once, before the Decode scheduler or comm threads start.
+    merge_and_sort_free, while free_group_owner_tid prevents off-thread frees
+    from entering another thread's open free_group. When sync_cuda_streams is
+    enabled on a CUDA device, GPU-touching methods execute on the concrete GPU
+    device and order cross-stream free_pages mutations via one shared event.
     """
     if lock is None:
         lock = threading.RLock()
     else:
         pass
 
-    def synchronized(
-        method: Callable[Params, ResultT],
-    ) -> Callable[Params, ResultT | None]:
-        @wraps(method)
-        def call(*args: Params.args, **kwargs: Params.kwargs) -> ResultT | None:
+    concrete_device = (
+        resolve_allocator_device(allocator, device) if sync_cuda_streams else None
+    )
+    use_cuda_sync = (
+        sync_cuda_streams
+        and concrete_device is not None
+        and concrete_device.type == "cuda"
+    )
+    sync_event: torch.cuda.Event | None = None
+    if use_cuda_sync:
+        assert concrete_device is not None
+        with torch.cuda.device(concrete_device):
+            sync_event = torch.cuda.Event()
+            sync_event.record(torch.cuda.current_stream(concrete_device))
+    else:
+        pass
+
+    event_sync_depth = 0
+    free_group_owner_tid: int | None = None
+
+    def wrap_method(
+        method_name: str,
+        bound_method: types.MethodType,
+    ) -> types.FunctionType:
+        is_host_only = method_name in HOST_ONLY_ALLOCATOR_METHODS
+
+        def invoke_isolated(*args, **kwargs):
+            nonlocal free_group_owner_tid
+            if method_name == "free_group_begin":
+                result = bound_method(*args, **kwargs)
+                free_group_owner_tid = threading.get_ident()
+                return result
+            elif method_name in ("free_group_end", "clear"):
+                try:
+                    return bound_method(*args, **kwargs)
+                finally:
+                    free_group_owner_tid = None
+            elif (
+                method_name == "free"
+                and free_group_owner_tid is not None
+                and free_group_owner_tid != threading.get_ident()
+                and allocator.free_group is not None
+            ):
+                saved_free_group = allocator.free_group
+                allocator.free_group = None
+                try:
+                    return bound_method(*args, **kwargs)
+                finally:
+                    allocator.free_group = saved_free_group
+            else:
+                return bound_method(*args, **kwargs)
+
+        @wraps(bound_method)
+        def call(*args, **kwargs):
+            nonlocal event_sync_depth
             with lock:
-                return method(*args, **kwargs)
+                if use_cuda_sync and not is_host_only:
+                    assert concrete_device is not None
+                    assert sync_event is not None
+                    with torch.cuda.device(concrete_device):
+                        stream = torch.cuda.current_stream(concrete_device)
+                        is_outermost = event_sync_depth == 0
+                        if is_outermost:
+                            stream.wait_event(sync_event)
+                        else:
+                            pass
+                        event_sync_depth += 1
+                        try:
+                            return invoke_isolated(*args, **kwargs)
+                        finally:
+                            event_sync_depth -= 1
+                            if is_outermost:
+                                sync_event.record(stream)
+                            else:
+                                pass
+                else:
+                    return invoke_isolated(*args, **kwargs)
 
         return call
 
     for name in dir(allocator):
         method = getattr(allocator, name)
         if not name.startswith("_") and inspect.ismethod(method):
-            setattr(allocator, name, synchronized(method))
+            setattr(allocator, name, wrap_method(name, method))
         else:
             pass
     return lock
@@ -178,6 +323,15 @@ class ReservedKV:
     slots: torch.Tensor
     page_indices: tuple[int, ...]
     seq_len: int
+    row_credit_releaser: ReleaseCallback | None = dataclasses.field(
+        default=None, repr=False, compare=False
+    )
+
+    def release_row_credit(self) -> None:
+        if self.row_credit_releaser is not None:
+            self.row_credit_releaser()
+        else:
+            pass
 
 
 @dataclasses.dataclass(frozen=True)
@@ -185,12 +339,6 @@ class DecodeAdmission:
     continuation: DecodeContinuation
     allocation: ReservedKV
     replica_bindings: dict[str, int] = dataclasses.field(default_factory=dict)
-
-
-StateBuilder = Callable[
-    [Req], tuple[dict[str, object], dict[str, object] | None, list[int]]
-]
-StateRestorer = Callable[[Req, SGLangARRequestData, dict[str, object] | None], None]
 
 
 def continuation_from_req(
@@ -276,10 +424,6 @@ def continuation_from_req(
     )
 
 
-class DecodeRequestPoolExhausted(RuntimeError):
-    """The KV is committed, but no request-table row is currently available."""
-
-
 def req_from_continuation(
     continuation: DecodeContinuation,
     allocation: ReservedKV,
@@ -288,9 +432,6 @@ def req_from_continuation(
     state_restorer: StateRestorer,
 ) -> Req:
     """Install a transferred request as SGLang's existing PREBUILT input."""
-
-    from sglang.srt.managers.schedule_batch import Req
-    from sglang.srt.sampling.sampling_params import SamplingParams
 
     sampling_values = dict(continuation.sampling_params)
     if isinstance(sampling_values.get("stop_token_ids"), list):
@@ -359,7 +500,7 @@ def req_from_continuation(
         pass
 
     if req_to_token_pool.alloc([req]) is None:
-        raise DecodeRequestPoolExhausted("decode request pool is exhausted")
+        raise RuntimeError("decode request pool is exhausted")
     else:
         pass
     try:
@@ -480,184 +621,18 @@ def request_page_indices(
     )
 
 
-class DecodeKVReceiver:
-    """Reserve destination pages, then queue one admission when copy commits."""
-
-    def __init__(
-        self,
-        *,
-        pool_id: str,
-        allocator: BaseTokenToKVPoolAllocator,
-        admissions: queue.SimpleQueue[DecodeAdmission],
-        resume_schema: str,
-        lifecycle_lock: _thread.RLock | None = None,
-    ) -> None:
-        self.pool_id = pool_id
-        self.allocator = allocator
-        self.admissions = admissions
-        self.resume_schema = resume_schema
-        self.lock = lifecycle_lock or threading.RLock()
-        self.reservations: dict[str, DecodeAdmission] = {}
-        self.transfer_tombstones: dict[str, None] = {}
-        self.accepting_reservations = True
-        self.closed = False
-
-    def remember_finished_transfer(self, transfer_id: str) -> None:
-        self.transfer_tombstones[transfer_id] = None
-        if len(self.transfer_tombstones) > _TRANSFER_TOMBSTONE_LIMIT:
-            del self.transfer_tombstones[next(iter(self.transfer_tombstones))]
-        else:
-            pass
-
-    def reserve(self, request: KVTransferPrepareMessage) -> KVPageDestination:
-        if request.target_pool_id != self.pool_id:
-            raise ValueError(f"KV receiver for {self.pool_id!r} got another pool")
-        else:
-            pass
-        raw = request.metadata.get("decode_continuation")
-        if not isinstance(raw, (bytes, bytearray)):
-            raise TypeError("KV transfer is missing decode continuation bytes")
-        else:
-            pass
-        continuation = DecodeContinuation.decode(bytes(raw))
-        if (
-            continuation.request_id != request.request_id
-            or continuation.transfer_id != request.transfer_id
-        ):
-            raise ValueError("KV transfer and decode continuation ids differ")
-        else:
-            pass
-        resume = continuation.multimodal_resume
-        if resume is not None and resume.get("schema") != self.resume_schema:
-            raise ValueError(
-                f"unsupported multimodal resume schema {resume.get('schema')!r}"
-            )
-        else:
-            pass
-
-        count = len(request.source_page_indices)
-        if count <= 0:
-            raise ValueError("KV transfer contains no pages")
-        else:
-            pass
-        seq_len = len(continuation.origin_input_ids)
-        if seq_len != count:
-            raise ValueError("PD requires one transferred page per prompt token")
-        else:
-            pass
-        bindings = dict(request.metadata.get("replica_bindings") or {})
-        with self.lock:
-            if self.closed:
-                raise RuntimeError("decode KV receiver is closed")
-            else:
-                pass
-            if not self.accepting_reservations:
-                raise RuntimeError("decode KV receiver is not accepting reservations")
-            else:
-                pass
-            if (
-                request.transfer_id in self.reservations
-                or request.transfer_id in self.transfer_tombstones
-            ):
-                raise RuntimeError(f"duplicate KV transfer {request.transfer_id!r}")
-            else:
-                pass
-            if int(self.allocator.available_size()) < count:
-                raise RuntimeError(
-                    f"decode KV pool exhausted: need {count}, "
-                    f"have {self.allocator.available_size()}"
-                )
-            else:
-                pass
-            slots = self.allocator.alloc(count)
-            if slots is None:
-                raise RuntimeError(f"decode KV allocator failed to allocate {count}")
-            else:
-                pass
-            allocation = ReservedKV(
-                slots=slots,
-                page_indices=tuple(int(slot) for slot in slots.tolist()),
-                seq_len=seq_len,
-            )
-            self.reservations[request.transfer_id] = DecodeAdmission(
-                continuation, allocation, bindings
-            )
-        return KVPageDestination(self.pool_id, allocation.page_indices)
-
-    def commit(
-        self,
-        request: KVTransferPrepareMessage,
-        destination: KVPageDestination,
-    ) -> None:
-        with self.lock:
-            reservation = self.reservations.pop(request.transfer_id, None)
-            if reservation is None:
-                raise RuntimeError(
-                    f"commit for unknown KV transfer {request.transfer_id!r}"
-                )
-            else:
-                pass
-            self.remember_finished_transfer(request.transfer_id)
-            if (
-                self.closed
-                or request.request_id != reservation.continuation.request_id
-                or request.target_pool_id != self.pool_id
-                or destination.pool_id != self.pool_id
-                or reservation.allocation.page_indices != destination.page_indices
-            ):
-                self.allocator.free(reservation.allocation.slots)
-                raise RuntimeError("KV commit does not match a live reservation")
-            else:
-                pass
-            self.admissions.put(reservation)
-
-    def abort(
-        self,
-        request: KVTransferPrepareMessage,
-        destination: KVPageDestination | None,
-        error: BaseException,
-    ) -> None:
-        del destination
-        with self.lock:
-            reservation = self.reservations.pop(request.transfer_id, None)
-            if reservation is not None:
-                self.remember_finished_transfer(request.transfer_id)
-                self.allocator.free(reservation.allocation.slots)
-            else:
-                pass
-        logger.warning("KV receive aborted for %s: %s", request.request_id, error)
-
-    def has_reservations(self) -> bool:
-        with self.lock:
-            return bool(self.reservations)
-
-    @contextmanager
-    def suspend_reservations(self) -> Generator[None, None, None]:
-        """Reject new reservations while a destructive scheduler operation runs."""
-
-        with self.lock:
-            was_accepting = self.accepting_reservations
-            self.accepting_reservations = False
-        try:
-            yield
-        finally:
-            with self.lock:
-                self.accepting_reservations = was_accepting and not self.closed
-
-    def close(self) -> None:
-        # CommEngine must finish/abort an in-flight copy before its pages can
-        # be freed. Closing only gates new reservations and admissions.
-        with self.lock:
-            self.accepting_reservations = False
-            self.closed = True
-
-
 class SGLangKVLease:
     """Keep source pages owned until the receiver ACKs the copy."""
 
-    def __init__(self, req: Req | None, due_releases: queue.SimpleQueue[Req]) -> None:
+    def __init__(
+        self,
+        req: Req | None,
+        due_releases: queue.SimpleQueue[Req],
+        on_release: ReleaseCallback | None = None,
+    ) -> None:
         self.req: Req | None = req
         self.due_releases = due_releases
+        self.on_release = on_release
         self.lock = threading.Lock()
 
     def release(self) -> None:
@@ -671,3 +646,7 @@ class SGLangKVLease:
         # The comm thread acknowledges ownership; only the scheduler thread
         # may mutate its request table and prefix cache.
         self.due_releases.put(req)
+        if self.on_release is not None:
+            self.on_release()
+        else:
+            pass

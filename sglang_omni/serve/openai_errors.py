@@ -19,6 +19,8 @@ _BAD_REQUEST_MARKERS = (
     "Requested token count exceeds the model's maximum context length",
     "Request has no prompt tokens",
     "Request requires more tokens than the thinker KV cache can hold",
+    "exceeding decode KV pool capacity",
+    "decode request pool has zero capacity",
     "CFG request group requires ",
     "speculative decoding reserve",
     "Speculative decoding does not support",

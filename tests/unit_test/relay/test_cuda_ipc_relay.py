@@ -11,10 +11,12 @@ from __future__ import annotations
 import asyncio
 import multiprocessing as mp
 import queue
+import sys
 import threading
 import traceback
+import types
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from multiprocessing.connection import Connection
 
 import pytest
@@ -906,3 +908,290 @@ def test_cuda_ipc_paged_multi_buffer_round_trip_with_storage_offsets() -> None:
 )
 def test_cuda_ipc_cross_gpu_round_trip() -> None:
     run_case(0, 1)
+
+
+def test_register_kv_pool_is_idempotent_and_invalidates_stale_handles_on_replacement(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Re-registering the same KVPool is a no-op; replacing it rotates registration_id and clears handles."""
+    relay = CudaIpcRelay(engine_id="test-kv-reg", device="cuda:0", pool_size_mb=1)
+    try:
+        pool_a = KVPool(
+            pool_id="stage:kv",
+            layout_id="test-layout",
+            page_size=1,
+            buffers=(
+                KVBufferRegion("layer.0", torch.zeros((4, 8), dtype=torch.uint8), 8),
+            ),
+        )
+        pool_b = KVPool(
+            pool_id="stage:kv",
+            layout_id="test-layout",
+            page_size=1,
+            buffers=(
+                KVBufferRegion("layer.0", torch.zeros((4, 8), dtype=torch.uint8), 8),
+            ),
+        )
+        # Allow CPU test tensors to match relay.device for pool registration metadata checks.
+        monkeypatch.setattr(relay, "device", "cpu")
+
+        relay.register_kv_pool(pool_a)
+        reg_id_a = relay.kv_pool_registration_ids["stage:kv"]
+        relay.kv_pool_storage_handles[("stage:kv", "peer-1")] = ()
+
+        # Same object: idempotent, preserves registration_id and cached handles.
+        relay.register_kv_pool(pool_a)
+        assert relay.kv_pool_registration_ids["stage:kv"] == reg_id_a
+        assert ("stage:kv", "peer-1") in relay.kv_pool_storage_handles
+
+        # Replaced object: rotates registration_id and drops stale storage handles.
+        relay.register_kv_pool(pool_b)
+        assert relay.kv_pool_registration_ids["stage:kv"] != reg_id_a
+        assert ("stage:kv", "peer-1") not in relay.kv_pool_storage_handles
+    finally:
+        relay.close()
+
+
+def test_get_kv_pages_uses_dedicated_copy_stream_and_retains_pinned_indices(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """get_kv_pages lazily allocates kv_copy_stream inside destination device, pins indices, and syncs on error."""
+    created_streams: list[FakeStream] = []
+    stream_events: list[str] = []
+    device_depth = 0
+    pinned_device_depths: list[int] = []
+
+    class FakeStream:
+        def __init__(self, device=None) -> None:
+            self.device = device
+            created_streams.append(self)
+
+        def wait_event(self, event) -> None:
+            stream_events.append("wait_event")
+
+        def synchronize(self) -> None:
+            stream_events.append("synchronize")
+
+    class FakeEvent:
+        def __init__(self, interprocess: bool = False) -> None:
+            self.interprocess = interprocess
+
+        @classmethod
+        def from_ipc_handle(cls, device, handle):
+            return cls()
+
+        def record(self, stream=None) -> None:
+            stream_events.append("record_done")
+
+        def query(self) -> bool:
+            return True
+
+    @contextmanager
+    def fake_device_ctx(device):
+        nonlocal device_depth
+        device_depth += 1
+        try:
+            yield
+        finally:
+            device_depth -= 1
+
+    @contextmanager
+    def fake_stream_ctx(stream):
+        yield
+
+    orig_tensor = torch.tensor
+
+    def fake_tensor(data, *args, **kwargs):
+        if kwargs.pop("pin_memory", False):
+            pinned_device_depths.append(device_depth)
+        return orig_tensor(data, *args, **kwargs)
+
+    fail_kernel = False
+    kernel_calls: list[int] = []
+
+    def fake_transfer_kv_per_layer_mla(
+        *, src, dst, src_indices, dst_indices, item_size
+    ):
+        if fail_kernel:
+            raise RuntimeError("simulated kernel failure")
+        kernel_calls.append(item_size)
+
+    monkeypatch.setattr(torch.cuda, "Stream", FakeStream)
+    monkeypatch.setattr(torch.cuda, "Event", FakeEvent)
+    monkeypatch.setattr(torch.cuda, "device", fake_device_ctx)
+    monkeypatch.setattr(torch.cuda, "stream", fake_stream_ctx)
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 0)
+    monkeypatch.setattr(torch, "tensor", fake_tensor)
+    monkeypatch.setattr(
+        "sglang_omni.relay.cuda_ipc.load_cuda_storage_handle",
+        lambda storage, *, device: torch.zeros((32,), dtype=torch.uint8),
+    )
+    fake_sgl_kernel = types.ModuleType("sgl_kernel")
+    fake_sgl_kernel.transfer_kv_per_layer_mla = fake_transfer_kv_per_layer_mla
+    monkeypatch.setitem(sys.modules, "sgl_kernel", fake_sgl_kernel)
+
+    async def run() -> None:
+        nonlocal fail_kernel
+        relay = CudaIpcRelay(
+            engine_id="test-copy-stream", device="cuda:0", pool_size_mb=1
+        )
+        try:
+            monkeypatch.setattr(relay, "device", "cpu")
+            pool = KVPool(
+                pool_id="decode:kv",
+                layout_id="test-layout",
+                page_size=1,
+                buffers=(
+                    KVBufferRegion(
+                        "layer.0", torch.zeros((4, 8), dtype=torch.uint8), 8
+                    ),
+                ),
+            )
+            relay.register_kv_pool(pool)
+            metadata = {
+                "engine_id": "prefill",
+                "cuda_ipc_kv": {
+                    "registration_id": "reg-1",
+                    "device_id": 0,
+                    "storages": [{}],
+                    "ready_event": b"fake-event",
+                },
+            }
+            op = await relay.get_kv_pages(
+                metadata,
+                destination_pool_id="decode:kv",
+                source_page_indices=(0, 1),
+                destination_page_indices=(2, 3),
+                request_id="req-1",
+            )
+            assert len(created_streams) == 1
+            assert relay.kv_copy_stream is created_streams[0]
+            assert pinned_device_depths == [1, 1]
+            assert kernel_calls == [8]
+            # held_references keeps ready_event, source_buffers, host indices (2), device indices (2).
+            assert len(op.held_references) == 6
+            await op.wait_for_completion(timeout=5.0)
+            assert op.held_references == ()
+
+            # Second call reuses the same kv_copy_stream and synchronizes on kernel error.
+            fail_kernel = True
+            stream_events.clear()
+            with pytest.raises(RuntimeError, match="simulated kernel failure"):
+                await relay.get_kv_pages(
+                    metadata,
+                    destination_pool_id="decode:kv",
+                    source_page_indices=(0,),
+                    destination_page_indices=(1,),
+                    request_id="req-2",
+                )
+            assert len(created_streams) == 1
+            assert "synchronize" in stream_events
+        finally:
+            relay.close()
+            assert relay.kv_copy_stream is None
+
+    asyncio.run(run())
+
+
+def paged_sender_with_ready_event(
+    gpu: int, connection: Connection, result_q: mp.Queue
+) -> None:
+    relay = None
+    source_shared = False
+    error: str | None = None
+    try:
+        torch.cuda.set_device(gpu)
+        device = torch.device(f"cuda:{gpu}")
+        relay = CudaIpcRelay(
+            engine_id="paged-sender-event",
+            device=str(device),
+            pool_size_mb=1,
+        )
+        pool, backings = make_paged_pool(
+            "source-pool",
+            device=device,
+            source=True,
+        )
+        relay.register_kv_pool(pool)
+        destination_ref = recv_paged_message(connection, "destination")
+
+        compute_stream = torch.cuda.Stream(device=device)
+        ready_event = torch.cuda.Event(interprocess=True)
+        with torch.cuda.device(device), torch.cuda.stream(compute_stream):
+            ready_event.record(compute_stream)
+
+        async def run() -> None:
+            nonlocal source_shared
+            op = await relay.put_kv_pages(
+                source_pool_id=pool.pool_id,
+                source_page_indices=PAGED_SOURCE_INDICES,
+                destination_ref=destination_ref,
+                ready_event=ready_event,
+            )
+            connection.send(("metadata", op.metadata))
+            source_shared = True
+            recv_paged_message(connection, "ack")
+            op.mark_receiver_done()
+            await op.wait_for_completion(timeout=PAGED_MESSAGE_TIMEOUT_S)
+
+        asyncio.run(run())
+        assert_source_pool_unchanged(pool, backings)
+        connection.send(("sender_done", None))
+    except Exception:
+        error = traceback.format_exc()
+        with suppress(Exception):
+            connection.send(("error", error))
+    finally:
+        if source_shared:
+            with suppress(Exception):
+                wait_for_receiver_close(connection)
+        if relay is not None:
+            with suppress(Exception):
+                relay.close()
+        connection.close()
+        result_q.put(
+            ("sender", "ok", True) if error is None else ("sender", "err", error)
+        )
+
+
+@pytest.mark.accelerator
+@pytest.mark.skipif(
+    torch.cuda.device_count() < 2, reason="requires >= 2 GPUs for cross-GPU transfer"
+)
+def test_cuda_ipc_paged_cross_gpu_with_explicit_compute_stream_ready_event() -> None:
+    ctx = mp.get_context("spawn")
+    sender_connection, receiver_connection = ctx.Pipe(duplex=True)
+    result_q = ctx.Queue()
+    sender = ctx.Process(
+        target=paged_sender_with_ready_event,
+        args=(0, sender_connection, result_q),
+    )
+    receiver = ctx.Process(
+        target=paged_receiver,
+        args=(1, receiver_connection, result_q),
+    )
+    sender.start()
+    receiver.start()
+    sender_connection.close()
+    receiver_connection.close()
+    results: dict[str, tuple[str, object]] = {}
+    try:
+        for _ in range(2):
+            process, status, value = result_q.get(timeout=PAGED_RESULT_TIMEOUT_S)
+            results[process] = (status, value)
+    finally:
+        sender.join(timeout=30)
+        receiver.join(timeout=30)
+        for process in (sender, receiver):
+            if process.is_alive():
+                process.terminate()
+                process.join(timeout=30)
+        result_q.close()
+        result_q.join_thread()
+
+    assert sender.exitcode == 0
+    assert receiver.exitcode == 0
+    for process in ("sender", "receiver"):
+        status, value = results[process]
+        assert status == "ok", value
+        assert value is True

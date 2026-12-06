@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Awaitable, Mapping
 from dataclasses import dataclass, field
 from typing import Protocol
 
@@ -118,11 +118,16 @@ class KVPageDestination:
 class KVReceiver(Protocol):
     """Request-scoped allocation lifecycle owned by the receiving stage.
 
-    A successful ``commit`` transfers responsibility for releasing the pages
-    from the transfer engine to the receiver's normal request lifecycle.
+    A successful commit transfers responsibility for releasing the pages from
+    the transfer engine to the receiver's normal request lifecycle.
     """
 
-    def reserve(self, request: KVTransferPrepareMessage) -> KVPageDestination: ...
+    def reserve(
+        self,
+        request: KVTransferPrepareMessage,
+        *,
+        timeout_seconds: float | None = None,
+    ) -> KVPageDestination | Awaitable[KVPageDestination]: ...
 
     def commit(
         self,
@@ -156,3 +161,4 @@ class KVPageTransfer:
     to_stage: str
     metadata: Mapping[str, object] = field(default_factory=dict)
     lease: KVPageLease | None = None
+    ready_event: torch.cuda.Event | None = None
