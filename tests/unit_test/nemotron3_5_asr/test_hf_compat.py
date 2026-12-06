@@ -53,6 +53,7 @@ from sglang_omni.vendor.nemotron3_5_asr.modeling_nemotron3_5_asr import (
     Nemotron3_5AsrForRNNT,
 )
 from sglang_omni.vendor.nemotron3_5_asr.modeling_nemotron_asr_streaming import (
+    NemotronAsrStreamingEncoderAttention,
     NemotronAsrStreamingEncoderCausalConvPaddingCache,
     NemotronAsrStreamingEncoderModelOutput,
 )
@@ -546,3 +547,49 @@ def test_parakeet_compat_forwards_cache_aware_encoder_kwargs(
     ]
     assert prepared["encoder_valid_lengths"].tolist() == [3, 3]
     assert prepared["encoder_frame_idxs"].tolist() == [0, 0]
+
+
+@pytest.mark.parametrize("npu_available", [False, True])
+def test_sdpa_keeps_position_bias_with_and_without_torch_npu(
+    monkeypatch: pytest.MonkeyPatch,
+    npu_available: bool,
+) -> None:
+    """A float relative-position bias must not become an all-masked bool mask.
+
+    Transformers inverts any non-bool attention mask when torch_npu is
+    importable, so the previous implementation returned an all-zero attention
+    output on every host with torch_npu installed.
+    """
+    sdpa_attention = pytest.importorskip("transformers.integrations.sdpa_attention")
+    monkeypatch.setattr(sdpa_attention, "_is_torch_npu_available", npu_available)
+    monkeypatch.setattr(
+        "sglang_omni.vendor.nemotron3_5_asr.modeling_nemotron_asr_streaming.is_torch_npu_available",
+        lambda: npu_available,
+    )
+    bias_mask = Mock(wraps=sdpa_attention.create_position_bias_mask)
+    monkeypatch.setattr(sdpa_attention, "create_position_bias_mask", bias_mask)
+    torch.manual_seed(0)
+    config = NemotronAsrStreamingEncoderConfig(
+        hidden_size=16,
+        num_attention_heads=2,
+        num_key_value_heads=2,
+        attention_bias=False,
+        attention_dropout=0.0,
+    )
+    # Transformers selects the attention kernel through a private attribute.
+    config._attn_implementation = "sdpa"  # noqa: leading-underscore
+    attention = NemotronAsrStreamingEncoderAttention(config, layer_idx=0).eval()
+
+    hidden_states = torch.randn(1, 6, 16)
+    position_embeddings = torch.randn(1, 11, 16)
+    attention_mask = torch.ones(1, 1, 6, 6, dtype=torch.bool)
+    attention_mask[..., 1::2, 0] = False
+    with torch.no_grad():
+        output, _ = attention(hidden_states, position_embeddings, attention_mask)
+        config._attn_implementation = "eager"  # noqa: leading-underscore
+        expected, _ = attention(hidden_states, position_embeddings, attention_mask)
+
+    assert torch.isfinite(output).all()
+    assert output.abs().max() > 0
+    assert bias_mask.called == npu_available
+    torch.testing.assert_close(output, expected)
