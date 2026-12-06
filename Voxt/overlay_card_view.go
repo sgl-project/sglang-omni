@@ -307,19 +307,30 @@ func cardBody(context *ui.Context, sessionID string, card *sessionCardViewState,
 	}
 	blocks := func() {
 		// The scroller's room is in the card's padding, right of the text.
-		ui.Column(context).Padding(0, layout.CardInset, 0, 0).Children(func() {
+		column := ui.Column(context).Padding(0, layout.CardInset, 0, 0).Shrink(0)
+		if onMeasured != nil {
+			// The card grows to its text as drawn: a block's measured
+			// height fell short of a translation with emoji and the card
+			// cut its last line off (wall 176).
+			content := cardContentKey(card, width, !ovLight(context))
+			column.Draw(func(_ *ui.Painter, rect ui.Rect) {
+				onMeasured([]sessionOverlayMeasurement{{Key: content, Width: rect.W, Height: rect.H}})
+			})
+		}
+		column.Children(func() {
 			for index := 0; index < sessionCardBlockCount(card); index++ {
 				cardBlockView(context.Key(index), sessionID, card, sessionCardBlockAt(card, index), index, width, actions, local, onMeasured)
 			}
 		})
 	}
-	if !scrolls {
-		// The card grows to its text until the screen's room runs out
-		// (overlay_size.go): text past a body with room is a frame the
-		// card has not grown to yet. The body clips it there instead of
-		// scrolling, which flashed the scroll bar under the pointer and,
-		// following the end, moved the text a line up and back each time
-		// the card grew (#3836 feedback).
+	if !scrolls && sessionCardGrowing(card) {
+		// While an answer is written the card grows to it until the
+		// screen's room runs out (overlay_size.go): text past a body with
+		// room is a frame the card has not grown to yet. The body clips it
+		// there instead of scrolling, which flashed the scroll bar under
+		// the pointer and, following the end, moved the text a line up and
+		// back each time the card grew (#3836 feedback). A finished answer
+		// scrolls: clipped, its last line was out of reach (wall 176).
 		scroll.X, scroll.Y, scroll.MaxX, scroll.MaxY = 0, 0, 0, 0
 		ui.Column(context.Key("ov-card-clip")).Height(bodyHeight).Shrink(0).Margin(layout.CardRuleGap, -layout.CardInset, 0, 0).ClipY().Children(blocks)
 		return
