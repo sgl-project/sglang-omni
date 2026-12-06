@@ -116,8 +116,12 @@ class Nemotron3_5ASRModelRunner:
             # Keep graph capture on the v3/capture-safe SDPA path. The eager
             # mask creates a device scalar inside capture, which is an
             # unsupported synchronous host->device copy on Ascend.
-            config._attn_implementation = "sdpa"
-            config.encoder_config._attn_implementation = "sdpa"
+            config._attn_implementation = "sdpa"  # noqa: leading-underscore
+            config.encoder_config._attn_implementation = (
+                "sdpa"  # noqa: leading-underscore
+            )
+        else:
+            pass
         self.model = Nemotron3_5AsrForRNNT.from_pretrained(
             checkpoint,
             config=config,
