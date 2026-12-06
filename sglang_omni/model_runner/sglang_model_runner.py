@@ -190,7 +190,19 @@ class OmniKVCacheConfigurator(KVCacheConfigurator):
                 f"kv_cache_bytes={format_bytes_gib(self.kv_cache_bytes)} "
                 f"free={format_bytes_gib(free_bytes)}"
             )
-            return self.kv_cache_bytes
+            # note (ratish): a draft's KV ring is a fixed allocation of this stage, so it comes out of the declared bytes.
+            draft_ring_bytes = (
+                self._dflash_draft_kv_ring_bytes()
+            )  # noqa: leading-underscore  # upstream name
+            if self.kv_cache_bytes <= draft_ring_bytes:
+                raise ValueError(
+                    "engine.kv_cache_bytes leaves no KV pool after the draft KV "
+                    f"ring: kv_cache_bytes={self.kv_cache_bytes} bytes, "
+                    f"ring={draft_ring_bytes} bytes. Raise engine.kv_cache_bytes."
+                )
+            else:
+                pass
+            return self.kv_cache_bytes - draft_ring_bytes
         else:
             pass
 
@@ -225,8 +237,11 @@ class OmniKVCacheConfigurator(KVCacheConfigurator):
                 process_memory,
             )
 
+        draft_ring_bytes = (
+            self._dflash_draft_kv_ring_bytes()
+        )  # noqa: leading-underscore  # upstream name
         if self.mambaish_config is None:
-            return available_bytes
+            return available_bytes - draft_ring_bytes
         else:
             pass
         kv_bytes = int(
@@ -236,6 +251,7 @@ class OmniKVCacheConfigurator(KVCacheConfigurator):
             * (1 << 30)
         )
         state_bytes = available_bytes - kv_bytes
+        kv_bytes -= draft_ring_bytes
         if kv_bytes <= 0:
             raise RuntimeError(
                 "Colocated GPU memory budget leaves no KV-cache headroom after the "

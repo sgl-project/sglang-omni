@@ -42,6 +42,12 @@ def schedule_bag(monkeypatch):
     )
 
 
+@pytest.fixture(autouse=True)
+def default_settings() -> Iterator[None]:
+    with get_context().override_server_args():
+        yield
+
+
 PUBLISHED: list = []
 
 
@@ -78,6 +84,7 @@ def make_configurator(
     configurator.total_gpu_memory_fraction = total_gpu_memory_fraction
     configurator.kv_cache_bytes = kv_cache_bytes
     configurator.mambaish_config = None
+    configurator.is_draft_worker = False
     return configurator
 
 
@@ -92,6 +99,43 @@ def test_kv_cache_bytes_budget_wins_over_stage_fraction(monkeypatch) -> None:
     assert (
         configurator._profile_available_bytes(0) == 2 * 1024**3
     )  # noqa: leading-underscore  # production name
+
+
+def test_a_draft_kv_ring_comes_out_of_the_stage_kv_budget(monkeypatch) -> None:
+    """A stage with a draft KV ring sizes its target pool to the whole budget and allocates the ring on top of it."""
+    monkeypatch.setattr(
+        runner_mod, "free_gpu_memory_bytes", lambda device, gpu_id: 50 * 1024**3
+    )
+    monkeypatch.setattr(
+        runner_mod, "get_process_gpu_memory_bytes", lambda gpu_id: 30 * 1024**3
+    )
+    monkeypatch.setattr(
+        runner_mod,
+        "get_gpu_device_info",
+        lambda gpu_id: SimpleNamespace(total_memory_bytes=100 * 1024**3),
+    )
+    monkeypatch.setattr(
+        KVCacheConfigurator,
+        "_dflash_draft_kv_ring_bytes",
+        lambda self: 1024**3,
+    )
+    declared = make_configurator(
+        total_gpu_memory_fraction=None, kv_cache_bytes=2 * 1024**3
+    )
+    fraction = make_configurator(total_gpu_memory_fraction=0.4)
+
+    assert (
+        declared._profile_available_bytes(0) == 1024**3
+    )  # noqa: leading-underscore  # production name
+    assert (
+        fraction._profile_available_bytes(0) == 9 * 1024**3
+    )  # noqa: leading-underscore  # production name
+
+    declared.kv_cache_bytes = 1024**3
+    with pytest.raises(ValueError, match="draft KV ring"):
+        declared._profile_available_bytes(
+            0
+        )  # noqa: leading-underscore  # production name
 
 
 def test_kv_cache_bytes_rejects_mambaish_models() -> None:
