@@ -6,6 +6,8 @@
 {"to":"app","msg":{"id":"c29","result":{"pid":901,"app":{"pid":901,"bundleId":"com.google.Chrome","name":"Google Chrome"},"role":"AXTextField","subrole":"AXSecureTextField","editable":true,"selection":{"location":0,"length":0},"valueLength":0}}}
 {"to":"helper","msg":{"id":"c30","method":"textio.focus"}}
 {"to":"app","msg":{"id":"c30","result":{"pid":530,"role":"AXTextArea","editable":true,"valueLength":12}}}
+{"to":"helper","msg":{"id":"c40","method":"textio.focus"}}
+{"to":"app","msg":{"id":"c40","result":{"pid":744,"app":{"pid":744,"bundleId":"com.meta.endo","name":"Muse"},"role":"AXTextArea","editable":true,"selection":{"location":0,"length":0},"valueLength":0,"container":"AXButton"}}}
 {"to":"helper","msg":{"id":"c22","method":"textio.selection"}}
 {"to":"app","msg":{"id":"c22","result":{"text":"Hello world","via":"ax","ms":2.4,"steps":["focus=AXTextArea"]}}}
 {"to":"helper","msg":{"id":"c23","method":"textio.selection","params":{"allowCopy":true,"caretSettleMs":600,"caretPollMs":60,"modifierWaitMs":800}}}
