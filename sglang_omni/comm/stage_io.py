@@ -510,7 +510,7 @@ async def write_payload(
         data=data_without_tensors,
     )
     # note (ratish): the SHM relay concatenates the chunks straight into its block, so the payload is copied once instead of packed and then copied again.
-    if isinstance(relay, ShmRelay):
+    if hasattr(relay, "put_chunks_async"):
         op = await relay.put_chunks_async(chunks, request_id=request_id)
     else:
         op = await relay.put_async(
