@@ -4,12 +4,14 @@
 from __future__ import annotations
 
 import json
+import logging
 from contextlib import ExitStack
 from pathlib import Path
 from typing import ClassVar
 
 import torch
 from pydantic import JsonValue
+from sglang.srt.arg_groups.model_override_base import resolved_view
 from sglang.srt.managers.schedule_batch import Req
 from sglang.srt.models.registry import ModelRegistry
 from sglang.srt.sampling.sampling_params import SamplingParams
@@ -38,8 +40,11 @@ from sglang_omni.modules.ming_audio.thinker import (
     Ming3AudioMTP,
     Ming3AudioThinker,
 )
+from sglang_omni.platforms import current_platform
+from sglang_omni.platforms.npu import validate_npu_graph_environment
 from sglang_omni.proto.request import StagePayload
 from sglang_omni.scheduling.bootstrap import create_sglang_infrastructure
+from sglang_omni.scheduling.generation_batch_policy import CudaGraphBackend
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
 from sglang_omni.scheduling.sglang_backend.server_args_builder import (
@@ -48,6 +53,8 @@ from sglang_omni.scheduling.sglang_backend.server_args_builder import (
 from sglang_omni.scheduling.simple_scheduler import SimpleScheduler
 from sglang_omni.speculative.dspark_checkpoint import materialize_draft_checkpoint
 from sglang_omni.utils.device import resolve_concrete_device
+
+logger = logging.getLogger(__name__)
 
 
 class Ming3ASRConfig(Ming3AudioConfig):
@@ -118,6 +125,17 @@ def create_thinker_executor(
     else:
         pass
     overrides = dict(server_args_overrides or {})
+    if current_platform.is_npu():
+        if overrides.get("enable_torch_compile") is True:
+            logger.warning(
+                "Ming 3 ASR: torch.compile is disabled on NPU because the fused "
+                "QKV path aborts decode graph capture"
+            )
+        else:
+            pass
+        overrides["enable_torch_compile"] = False
+    else:
+        pass
     speculative_algorithm = SpeculativeAlgorithm.from_string(
         overrides.get("speculative_algorithm")
     )
@@ -220,6 +238,17 @@ def create_thinker_executor(
         server_args = build_sglang_server_args(
             model_path, context_length=max_seq_len, **overrides
         )
+        if current_platform.is_npu():
+            graph_config = resolved_view(server_args).cuda_graph_config
+            if (
+                graph_config.decode.backend != CudaGraphBackend.DISABLED
+                or graph_config.prefill.backend != CudaGraphBackend.DISABLED
+            ):
+                validate_npu_graph_environment("Ming 3 ASR")
+            else:
+                pass
+        else:
+            pass
         worker, tree_cache, request_pool, token_pool, model_config = (
             create_sglang_infrastructure(
                 server_args,
