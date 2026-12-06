@@ -55,31 +55,25 @@ def rotation_matrices(rotations_6d: torch.Tensor) -> torch.Tensor:
 
 
 def matrix_axis_angles(matrices: torch.Tensor) -> torch.Tensor:
-    m00, m11, m22 = matrices[..., 0, 0], matrices[..., 1, 1], matrices[..., 2, 2]
-
-    def half_root(x: torch.Tensor) -> torch.Tensor:
-        return 0.5 * torch.where(x > 0, torch.sqrt(x), torch.zeros_like(x))
-
-    signs = (
-        matrices[..., 2, 1] - matrices[..., 1, 2],
-        matrices[..., 0, 2] - matrices[..., 2, 0],
-        matrices[..., 1, 0] - matrices[..., 0, 1],
-    )
-    magnitudes = (
-        half_root(1 + m00 - m11 - m22),
-        half_root(1 - m00 + m11 - m22),
-        half_root(1 - m00 - m11 + m22),
-    )
-    quaternions = torch.stack(
+    m00, m01, m02 = matrices[..., 0, 0], matrices[..., 0, 1], matrices[..., 0, 2]
+    m10, m11, m12 = matrices[..., 1, 0], matrices[..., 1, 1], matrices[..., 1, 2]
+    m20, m21, m22 = matrices[..., 2, 0], matrices[..., 2, 1], matrices[..., 2, 2]
+    # note (ratish): Row i is 4 q_i (w, x, y, z). The row of the largest q_i keeps float32 accuracy; the root of each diagonal entry alone leaves a component near zero as the root of rounding noise, 4e-4 off.
+    scaled_quaternions = torch.stack(
         [
-            half_root(1 + m00 + m11 + m22),
-            *(
-                torch.where(sign < 0, -magnitude, magnitude)
-                for magnitude, sign in zip(magnitudes, signs, strict=True)
-            ),
+            torch.stack([1 + m00 + m11 + m22, m21 - m12, m02 - m20, m10 - m01], dim=-1),
+            torch.stack([m21 - m12, 1 + m00 - m11 - m22, m10 + m01, m02 + m20], dim=-1),
+            torch.stack([m02 - m20, m10 + m01, 1 - m00 + m11 - m22, m12 + m21], dim=-1),
+            torch.stack([m10 - m01, m02 + m20, m12 + m21, 1 - m00 - m11 + m22], dim=-1),
         ],
-        dim=-1,
+        dim=-2,
     )
+    squares = scaled_quaternions.diagonal(dim1=-2, dim2=-1)
+    largest = squares.argmax(dim=-1, keepdim=True)
+    quaternions = scaled_quaternions.gather(
+        -2, largest[..., None].expand(*largest.shape, 4)
+    ).squeeze(-2) / (2 * torch.sqrt(squares.gather(-1, largest)))
+    quaternions = torch.where(quaternions[..., :1] < 0, -quaternions, quaternions)
     half_angles = torch.atan2(
         torch.linalg.vector_norm(quaternions[..., 1:], dim=-1, keepdim=True),
         quaternions[..., :1],

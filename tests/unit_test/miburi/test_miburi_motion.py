@@ -36,12 +36,15 @@ def test_the_three_codecs_drive_every_smplx_joint_but_the_eyes_once():
 
 
 def test_rotations_survive_6d_and_come_back_as_axis_angles():
+    """A component near zero comes back as the root of rounding noise, 4e-4 off."""
     generator = torch.Generator().manual_seed(0)
     directions = torch.nn.functional.normalize(
         torch.randn(64, 3, generator=generator), dim=-1
     )
     rotations = directions * torch.rand(64, 1, generator=generator) * (0.95 * math.pi)
     rotations[0] = 0.0
+    rotations[1] = torch.tensor([1e-4, -0.79, 0.76])
+    rotations[2] = torch.tensor([1e-3, 0.0, 0.0])
     skew = torch.zeros(64, 3, 3)
     skew[:, 0, 1], skew[:, 0, 2], skew[:, 1, 2] = (
         -rotations[:, 2],
@@ -52,7 +55,7 @@ def test_rotations_survive_6d_and_come_back_as_axis_angles():
 
     recovered = axis_angles(matrices[:, :2].reshape(1, 1, 64 * 6), 64)
 
-    torch.testing.assert_close(recovered.view(64, 3), rotations, atol=1e-4, rtol=0)
+    torch.testing.assert_close(recovered.view(64, 3), rotations, atol=5e-6, rtol=0)
 
 
 def test_each_frames_root_is_the_previous_one_moved_by_its_velocity():
