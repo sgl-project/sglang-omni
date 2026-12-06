@@ -5,7 +5,7 @@ from unittest.mock import Mock
 
 import pytest
 import torch
-from sglang.srt.model_executor.forward_batch_info import ForwardBatch
+from sglang.srt.model_executor.forward_batch_info import ForwardBatch, ForwardMode
 from transformers import PreTrainedTokenizerBase
 
 from sglang_omni.admission import ContextExhaustedError
@@ -356,9 +356,20 @@ def test_talker_continuation_fuses_previous_codes_with_current_text() -> None:
         StagePayload("first", OmniRequest(None), {"text_token": 3}),
     )
     assert first_request.input_ids.tolist() == [0, 0, 0]
+    runner.model.audio_prompt_latent = torch.zeros(2, 4)
+    first_request.req.extend_end = 3
+    adapter.bind_request(session_identity, first_request, Mock())
+    assert first_request.req.skip_radix_cache_insert
+    assert first_request.prompt_cache_key == "voicechat-duplex-talker-prompt"
+    batch = Mock()
     DuplexTalkerRunner.post_prefill(
-        runner, Mock(), Mock(), Mock(), [SchedulerRequest("first", data=first_request)]
+        runner,
+        Mock(),
+        Mock(forward_mode=ForwardMode.EXTEND),
+        batch,
+        [SchedulerRequest("first", data=first_request)],
     )
+    batch.tree_cache.checkpoint.assert_called_once_with(first_request.req, up_to=2)
     first_output = adapter.result(session_identity, first_request)
     torch.testing.assert_close(first_output.data["codes"], torch.tensor([[5, 6, 7, 8]]))
     next_request = adapter.build(
