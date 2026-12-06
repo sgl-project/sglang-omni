@@ -86,7 +86,7 @@ class CodecEncoderHooks(CodecStreamHooks):
         super().__init__(codec_streams)
         self.config = config
 
-    @torch.inference_mode()
+    @torch.no_grad()
     def append_batch(self, appends: list[SessionAppend]) -> list[StagePayload]:
         for append in appends:
             if append.chunk.payload:
@@ -120,7 +120,7 @@ class VocoderHooks(CodecStreamHooks):
         super().close(session_identity)
         del self.frame_indices[session_identity]
 
-    @torch.inference_mode()
+    @torch.no_grad()
     def append_batch(self, appends: list[SessionAppend]) -> list[StagePayload]:
         audio = torch.cat(
             [
@@ -171,7 +171,7 @@ def create_codec_encoder(
     ]
     # Note (Junnan Li): A Triton codec stream captures its CUDA graphs on its first frame, so every stream runs one here, before the stage takes conversations.
     silence = torch.zeros((1, config.frame_samples))
-    with torch.inference_mode():
+    with torch.no_grad():
         for codec_stream in codec_streams:
             codec_stream.encode(silence)
             codec_stream.reset()
@@ -193,7 +193,7 @@ def create_vocoder(
         open_stream(codec, backend=codec_backend) for _ in range(max_sessions)
     ]
     silence = torch.zeros((1, 1, config.latent_dim))
-    with torch.inference_mode():
+    with torch.no_grad():
         for codec_stream in codec_streams:
             codec_stream.decode(silence)
             codec_stream.reset()

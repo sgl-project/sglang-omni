@@ -5,6 +5,8 @@ import threading
 from types import SimpleNamespace
 
 import torch
+from haru.config import CodecConfig
+from haru.models.vibevoice_codec import VibeVoiceCodec, open_stream
 
 from sglang_omni.models.haru.codec_stages import CodecEncoderHooks, VocoderHooks
 from sglang_omni.models.haru.config import (
@@ -122,3 +124,30 @@ def test_only_the_split_layout_takes_the_codec_streams_off_the_backbone() -> Non
     assert "streams_codec" not in HaruPipelineConfig(
         model_path="Haru-4B"
     ).stage_factory_kwargs(HARU_STAGE)
+
+
+def test_torch_codec_streams_in_the_codec_stages_reset_after_stepping() -> None:
+    codec = VibeVoiceCodec(
+        CodecConfig(
+            base_channels=2,
+            encoder_depths=[1, 1, 1, 1, 1, 1, 1],
+            decoder_depths=[1, 1, 1, 1, 1, 1, 1],
+        )
+    )
+    config = SimpleNamespace(
+        frame_samples=codec.config.frame_samples, sample_rate=24_000
+    )
+    session = SessionIdentity("torch-codec-session")
+    pcm = bytes(2 * codec.config.frame_samples)
+    latent = torch.zeros(codec.config.latent_dim).numpy().tobytes()
+    encoder = CodecEncoderHooks(config, [open_stream(codec, backend="torch")])
+    vocoder = VocoderHooks(config, [open_stream(codec, backend="torch")])
+    for hooks, append in (
+        (encoder, session_append(session, pcm, None, [])),
+        (vocoder, session_append(session, b"", {"latent": latent, "text": ""}, [])),
+    ):
+        hooks.open(session, REQUEST)
+        hooks.append_batch([append])
+        hooks.close(session)
+
+        assert len(hooks.codec_streams) == 1
