@@ -105,6 +105,7 @@ func TestBackgroundLiveAfterTranscribeBlocksOtherFeatures(t *testing.T) {
 	a := newSessionApp(t, ev, func(s *settings.Settings) {
 		set(s)
 		s.Features.Rewrite.ShowCard = true
+		s.Features.Translate.ShowCard = true // a Translate with its card waits
 		s.Features.Transcribe.Enhance = false
 	}, keys)
 	a.pump("the answer streaming", func() bool { return a.sess.CanStop() })
@@ -369,6 +370,7 @@ func TestReviewTranscribeCardSurvivesInitialBackgroundAnswer(t *testing.T) {
 	a := newSessionApp(t, ev, func(s *settings.Settings) {
 		set(s)
 		s.Features.Rewrite.ShowCard = true
+		s.Features.Translate.ShowCard = true // a Translate with its card waits
 		s.Features.Transcribe.ShowCard = true
 		s.Features.Transcribe.Enhance = false
 	}, keys)
