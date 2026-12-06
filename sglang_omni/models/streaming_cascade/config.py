@@ -56,6 +56,7 @@ from sglang_omni.proto.session import (
     SessionGraph,
     SessionNode,
     TentativeBargeInSources,
+    TentativeBargeInSourcesResolver,
     parse_input,
 )
 from sglang_omni.proto.streams import (
@@ -898,6 +899,31 @@ class StreamingCascadePipelineConfig(AudioSessionPipelineConfig):
             return None
         else:
             return TentativeBargeInSources(boundary_source, transcript_source)
+
+    def tentative_barge_in_sources_resolver(
+        self,
+    ) -> TentativeBargeInSourcesResolver:
+        return self.resolve_tentative_barge_in_sources
+
+    def resolve_tentative_barge_in_sources(
+        self, graph: SessionGraph, params: Mapping[str, object]
+    ) -> TentativeBargeInSources | None:
+        """Keep recovery enabled only while its effective ASR and reply owner are supported."""
+        sources = graph.tentative_barge_in_sources
+        reply_owner = graph.reply_owner
+        if sources is None or reply_owner is None:
+            return None
+        else:
+            pass
+        settings = self.component_graph().apply(params)
+        if (
+            settings.node(sources.transcript_source).component.kind
+            != "openai_transcription"
+            or settings.node(reply_owner).component.kind != "dialog"
+        ):
+            return None
+        else:
+            return sources
 
     def component_graph(self) -> ComponentGraphConfig:
         """Validate component options, formats and publication at configuration time."""

@@ -35,6 +35,8 @@ from sglang_omni.proto.session import (
     SessionLimits,
     SessionOperation,
     SessionOperationKind,
+    TentativeBargeInSources,
+    TentativeBargeInSourcesResolver,
     TimedChunk,
     wire_size,
 )
@@ -219,6 +221,7 @@ class SessionGraphRuntime:
     interrupted_output: dict[int, dict[str, float]] = field(default_factory=dict)
     output_control_sink: OutputControlSink | None = None
     tentative_barge_in_policy: TentativeBargeInPolicy | None = None
+    tentative_barge_in_sources: TentativeBargeInSources | None = None
     client_sequences: dict[str, dict[int, int]] = field(default_factory=dict)
     pending_input_done: dict[int, int] = field(default_factory=dict)
     output_end_ms: float = 0.0
@@ -244,8 +247,15 @@ class SessionGraphRuntime:
 class CoordinatorSessions:
     """Coordinator-owned sessions over fixed stage routes and graphs of them."""
 
-    def __init__(self, max_output_lead_ms: float = DEFAULT_MAX_OUTPUT_LEAD_MS) -> None:
+    def __init__(
+        self,
+        max_output_lead_ms: float = DEFAULT_MAX_OUTPUT_LEAD_MS,
+        tentative_barge_in_sources_resolver: (
+            TentativeBargeInSourcesResolver | None
+        ) = None,
+    ) -> None:
         self.max_output_lead_ms = max_output_lead_ms
+        self.tentative_barge_in_sources_resolver = tentative_barge_in_sources_resolver
         self.is_sessions_stopping = False
         self.next_open_index = 1
         self.session_unavailable_stages: set[str] = set()

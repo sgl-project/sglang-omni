@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from typing import Literal, TypedDict
+from typing import Literal, Protocol, TypedDict
 
 import msgpack
 import msgspec
@@ -93,6 +93,14 @@ class TentativeBargeInSources:
 
     speech_boundary_source: str
     transcript_source: str
+
+
+class TentativeBargeInSourcesResolver(Protocol):
+    """Resolve per-open recovery sources against effective request settings."""
+
+    def __call__(
+        self, graph: SessionGraph, params: Mapping[str, object]
+    ) -> TentativeBargeInSources | None: ...
 
 
 @dataclass(frozen=True)

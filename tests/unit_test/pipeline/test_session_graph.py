@@ -9,8 +9,10 @@ import random
 from collections.abc import AsyncGenerator
 from dataclasses import replace
 from multiprocessing.queues import Queue
+from pathlib import Path
 
 import pytest
+import yaml
 
 from sglang_omni.admission import QueueFullError
 from sglang_omni.client import Client
@@ -20,6 +22,7 @@ from sglang_omni.models.streaming_cascade.base import (
     text_chunk,
     transcript_chunk,
 )
+from sglang_omni.models.streaming_cascade.config import StreamingCascadePipelineConfig
 from sglang_omni.pipeline.coordinator import Coordinator
 from sglang_omni.pipeline.session_delivery import DeliveryPacer
 from sglang_omni.pipeline.session_graph import SessionGraphRunner
@@ -44,6 +47,7 @@ from sglang_omni.proto.session import (
     SessionLimits,
     SessionNode,
     TentativeBargeInSources,
+    TentativeBargeInSourcesResolver,
     TimedChunk,
     join_fragments,
     wire_size,
@@ -65,8 +69,7 @@ from sglang_omni.proto.streams import (
     SPEECH_STARTED,
     SPEECH_STOPPED,
     TENTATIVE_BARGE_IN_GROUP_COMPLETE,
-    TENTATIVE_BARGE_IN_GROUP_ID,
-    TENTATIVE_BARGE_IN_REPLY_TURN,
+    TENTATIVE_BARGE_IN_INTERNAL_FIELDS,
     TEXT_DELTA,
     TRANSCRIPT_FORMAT,
     TURN_DONE,
@@ -582,8 +585,16 @@ async def test_a_node_control_reaches_its_readers_but_never_the_client(tmp_path)
 class NodeOutputsRunner(SessionGraphRunner):
     """Graph routing over one node whose outputs are given; node controls are recorded."""
 
-    def __init__(self, node_outputs: list[OutputChunk]) -> None:
-        super().__init__()
+    def __init__(
+        self,
+        node_outputs: list[OutputChunk],
+        tentative_barge_in_sources_resolver: (
+            TentativeBargeInSourcesResolver | None
+        ) = None,
+    ) -> None:
+        super().__init__(
+            tentative_barge_in_sources_resolver=tentative_barge_in_sources_resolver
+        )
         self.node_outputs = node_outputs
         self.controls: list[TimedChunk] = []
         self.control_calls: list[
@@ -1327,6 +1338,7 @@ def attach_tentative_barge_in_sources(
             speech_boundary_source="vad", transcript_source="asr"
         ),
     )
+    graph.tentative_barge_in_sources = graph.graph.tentative_barge_in_sources
     graph.tentative_barge_in_policy = TentativeBargeInPolicy()
     sources = []
     for name in ("vad", "asr"):
@@ -1349,14 +1361,15 @@ def attach_tentative_barge_in_sources(
 async def test_session_open_resolves_opt_in_and_rejects_unsupported_modes(
     monkeypatch: pytest.MonkeyPatch,
 ):
-    runner = NodeOutputsRunner([])
-    graph, _ = output_control_runtime(runner)
-    eligible_graph = replace(
-        graph.graph,
-        tentative_barge_in_sources=TentativeBargeInSources(
-            speech_boundary_source="vad", transcript_source="asr"
-        ),
+    profile = (
+        Path(__file__).resolve().parents[3]
+        / "examples/streaming_cascade/profiles/qwen3-asr-qwen3-tts-vivian/launch.yaml"
     )
+    config = StreamingCascadePipelineConfig.model_validate(
+        yaml.safe_load(profile.read_text())
+    )
+    runner = NodeOutputsRunner([], config.tentative_barge_in_sources_resolver())
+    eligible_graph = config.session_graph()
     opened_requests: dict[str, OmniRequest] = {}
 
     async def open_nodes(request, graph, limits, session_id):
@@ -1382,7 +1395,39 @@ async def test_session_open_resolves_opt_in_and_rejects_unsupported_modes(
             True,
             False,
         ),
+        (
+            "unsupported-reply-owner",
+            replace(eligible_graph, reply_owner="llm"),
+            OmniRequest(None),
+            True,
+            False,
+        ),
         ("enabled", eligible_graph, OmniRequest(None), True, True),
+        (
+            "supported-override",
+            eligible_graph,
+            OmniRequest(None, {"nodes": {"asr": {"language": "en"}}}),
+            True,
+            True,
+        ),
+        (
+            "replacement-recognizer",
+            eligible_graph,
+            OmniRequest(
+                None,
+                {
+                    "nodes": {
+                        "asr": {
+                            "kind": "streaming_transcription",
+                            "base_url": "wss://127.0.0.1:8002",
+                            "model": "test-model",
+                        }
+                    }
+                },
+            ),
+            True,
+            False,
+        ),
     )
     for session_id, session_graph, request, opted_in, expected in cases:
         identity = await runner.open_graph(
@@ -1397,6 +1442,16 @@ async def test_session_open_resolves_opt_in_and_rejects_unsupported_modes(
             runtime.tentative_barge_in_policy is not None,
             opened_requests[session_id].metadata[TENTATIVE_BARGE_IN_METADATA_KEY],
         ) == (expected, expected)
+        assert (runtime.tentative_barge_in_sources is not None) is expected
+
+    with pytest.raises(ValueError, match="unknown cascade settings"):
+        await runner.open_graph(
+            OmniRequest(None, {"unsupported_setting": True}),
+            graph=eligible_graph,
+            limits=None,
+            session_id="invalid-settings",
+            tentative_barge_in=True,
+        )
 
 
 def automatic_final(speech_id: int, text: str) -> TimedChunk:
@@ -1509,13 +1564,23 @@ async def test_automatic_speech_is_observed_at_ingress_with_exact_pending_member
     assert graph.active_reply_turn is None and graph.held_turn is None
     assert len(dialog.outputs) == dialog_outputs
 
-    published = transcript.outputs[-1][0]
-    await runner.publish_graph_output(graph, "asr", published, 1)
-    public_output, _, _ = await graph.outputs.get()
-    assert public_output.payload[SPEECH_ID] == 4
-    assert TENTATIVE_BARGE_IN_GROUP_ID not in public_output.payload
-    assert TENTATIVE_BARGE_IN_GROUP_COMPLETE not in public_output.payload
-    assert TENTATIVE_BARGE_IN_REPLY_TURN not in public_output.payload
+    for source_name, source_output in (
+        ("vad", boundary.outputs[0][0]),
+        ("asr", transcript.outputs[-1][0]),
+    ):
+        await runner.publish_graph_output(graph, source_name, source_output, 1)
+        public_output, _, _ = await graph.outputs.get()
+        assert isinstance(source_output.payload, dict)
+        assert isinstance(public_output.payload, dict)
+        assert not (
+            {SPEECH_ID, *TENTATIVE_BARGE_IN_INTERNAL_FIELDS}
+            & public_output.payload.keys()
+        )
+        assert public_output.payload == {
+            key: value
+            for key, value in source_output.payload.items()
+            if key not in {SPEECH_ID, *TENTATIVE_BARGE_IN_INTERNAL_FIELDS}
+        }
 
 
 @pytest.mark.asyncio

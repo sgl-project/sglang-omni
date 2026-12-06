@@ -20,6 +20,7 @@ from sglang_omni.proto.session import (
     DataEdge,
     SessionGraph,
     SessionNode,
+    TentativeBargeInSourcesResolver,
 )
 from sglang_omni.speculative.draft_registry import DRAFT_REGISTRY
 
@@ -1004,6 +1005,12 @@ class PipelineConfig(BaseModel):
                 name: tuple(formats) for name, formats in self.session_publish.items()
             },
         )
+
+    def tentative_barge_in_sources_resolver(
+        self,
+    ) -> TentativeBargeInSourcesResolver | None:
+        """Return the per-open resolver for an opt-in graph capability."""
+        return None
 
     @classmethod
     def process_local_edges(cls) -> frozenset[tuple[str, str]]:

@@ -61,6 +61,7 @@ TENTATIVE_BARGE_IN_REPLY_TURN = "_omni_tentative_barge_in_reply_turn"
 TENTATIVE_BARGE_IN_ORIGIN_GROUP_ID = "_omni_tentative_barge_in_origin_group_id"
 TENTATIVE_BARGE_IN_INTERNAL_FIELDS = frozenset(
     {
+        SPEECH_ID,
         TENTATIVE_BARGE_IN_GROUP_ID,
         TENTATIVE_BARGE_IN_GROUP_COMPLETE,
         TENTATIVE_BARGE_IN_REPLY_TURN,

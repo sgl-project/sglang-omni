@@ -176,7 +176,7 @@ class SessionGraphRunner(CoordinatorSessions):
         self, graph: SessionGraphRuntime, node_name: str, output: OutputChunk
     ) -> OutputChunk | None:
         policy = graph.tentative_barge_in_policy
-        sources = graph.graph.tentative_barge_in_sources
+        sources = graph.tentative_barge_in_sources
         if policy is None or sources is None:
             return output
         elif (
@@ -626,6 +626,19 @@ class SessionGraphRunner(CoordinatorSessions):
             and graph.tentative_barge_in_sources is not None
             and request.params.get("turn_detection", True) is not None
         )
+        tentative_barge_in_sources = (
+            graph.tentative_barge_in_sources if recovery_enabled else None
+        )
+        if (
+            tentative_barge_in_sources is not None
+            and self.tentative_barge_in_sources_resolver is not None
+        ):
+            tentative_barge_in_sources = self.tentative_barge_in_sources_resolver(
+                graph, request.params
+            )
+        else:
+            pass
+        recovery_enabled = tentative_barge_in_sources is not None
         node_request = replace(
             request,
             metadata={
@@ -650,6 +663,7 @@ class SessionGraphRunner(CoordinatorSessions):
             tentative_barge_in_policy=(
                 TentativeBargeInPolicy() if recovery_enabled else None
             ),
+            tentative_barge_in_sources=tentative_barge_in_sources,
         )
         self.next_open_index += 1
         self.graphs[session_id] = runtime
