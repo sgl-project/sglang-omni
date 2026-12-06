@@ -4734,6 +4734,49 @@ async def test_reply_admission_does_not_cross_session_open_index():
         hooks.thread.join(5)
 
 
+@pytest.mark.asyncio
+async def test_reply_admission_times_out_and_cancels_component_work(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    settings = profile_config("qwen3-asr-qwen3-tts-vivian").component_graph()
+    hooks = ComponentHooks("tts", settings, timeout_s=0.2)
+    identity = SessionIdentity("blocked-admission")
+    request = OmniRequest(
+        None,
+        metadata={
+            TENTATIVE_BARGE_IN_METADATA_KEY: True,
+            REPLY_ADMISSION_TARGET_METADATA_KEY: "tts",
+        },
+    )
+    started = threading.Event()
+    cancelled = threading.Event()
+
+    async def wait_until_cancelled(event: TimedChunk) -> None:
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+
+    try:
+        hooks.open(identity, request)
+        monkeypatch.setattr(
+            hooks.sessions[identity], "reply_admission", wait_until_cancelled
+        )
+        operation = asyncio.create_task(
+            hooks.reply_admission(identity, control_chunk(YIELD_OUTPUT, turn=1))
+        )
+        assert await asyncio.to_thread(started.wait, 1)
+        with pytest.raises(TimeoutError):
+            await operation
+        assert await asyncio.to_thread(cancelled.wait, 1)
+    finally:
+        hooks.close(identity)
+        hooks.loop.call_soon_threadsafe(hooks.loop.stop)
+        hooks.thread.join(5)
+
+
 @pytest.mark.parametrize("profile", PROFILE_NAMES)
 def test_profiles_speak_the_user_language(profile):
     config = profile_config(profile)

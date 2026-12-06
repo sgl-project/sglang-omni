@@ -8,7 +8,7 @@ import logging
 import math
 import uuid
 from collections import Counter, deque
-from collections.abc import AsyncIterator, Callable, Coroutine, Mapping
+from collections.abc import AsyncIterator, Callable, Coroutine
 from dataclasses import dataclass, field, replace
 from typing import Literal, Protocol
 
@@ -220,7 +220,7 @@ class SessionGraphRuntime:
     interrupted_output: dict[int, dict[str, float]] = field(default_factory=dict)
     output_control_sink: OutputControlSink | None = None
     reply_admission_target: str | None = None
-    reply_admission_queue: asyncio.Queue[TimedChunk | None] | None = None
+    reply_admission_queue: asyncio.Queue[TimedChunk] | None = None
     reply_admission_task: asyncio.Task[None] | None = None
     tentative_barge_in_policy: TentativeBargeInPolicy | None = None
     tentative_barge_in_sources: TentativeBargeInSources | None = None
@@ -999,9 +999,14 @@ class CoordinatorSessions:
         return request_id
 
     async def finish_session_operation(
-        self, session: Session, operation: SessionOperationKind, request_id: str
+        self,
+        session: Session,
+        operation: SessionOperationKind,
+        request_id: str,
+        *,
+        deadline: float | None = None,
     ) -> None:
-        """Await the operation's completion within the operation timeout; a close and a read have none."""
+        """Await completion within the operation timeout or its shared deadline."""
 
         async def run() -> None:
             await self.completion_futures[request_id]
@@ -1010,7 +1015,12 @@ class CoordinatorSessions:
             if operation in ("close", "read"):
                 await run()
             else:
-                await asyncio.wait_for(run(), session.limits.operation_timeout_s)
+                timeout_s = session.limits.operation_timeout_s
+                if deadline is not None:
+                    timeout_s = max(0, deadline - asyncio.get_running_loop().time())
+                else:
+                    pass
+                await asyncio.wait_for(run(), timeout_s)
         except asyncio.TimeoutError as exc:
             error = TimeoutError(f"session {operation} timed out")
             self.fail_session(session, error)

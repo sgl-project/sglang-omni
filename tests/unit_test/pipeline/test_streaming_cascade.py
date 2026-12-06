@@ -280,6 +280,7 @@ async def test_tentative_ingress_holds_then_resumes_or_cancels_in_dialog(
     confirmed: bool,
     tentative_tts_events,
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     config, _, received_words, messages = backends
     append_started_path = tmp_path / "append-started"
@@ -349,10 +350,12 @@ async def test_tentative_ingress_holds_then_resumes_or_cancels_in_dialog(
         sentence_events: asyncio.Queue[TimedChunk] = asyncio.Queue()
         first_sentence_finished = asyncio.Event()
         original_finish_operation = coordinator.finish_session_operation
-        original_observe_output = coordinator.observe_graph_output
+        original_emit_output = coordinator.emit_session_output
 
-        async def finish_operation(session_owner, operation, request_id):
-            await original_finish_operation(session_owner, operation, request_id)
+        async def finish_operation(session_owner, operation, request_id, **kwargs):
+            await original_finish_operation(
+                session_owner, operation, request_id, **kwargs
+            )
             if (
                 session_owner.session_identity == target_identity
                 and operation == "reply_admission"
@@ -361,29 +364,30 @@ async def test_tentative_ingress_holds_then_resumes_or_cancels_in_dialog(
             else:
                 pass
 
-        def observe_output(graph_runtime, node_name, output):
-            result = original_observe_output(graph_runtime, node_name, output)
+        def emit_output(session_owner, request_id, input_seq, chunk, *, kind="data"):
+            output_count = len(session_owner.outputs)
+            original_emit_output(session_owner, request_id, input_seq, chunk, kind=kind)
             if (
-                graph_runtime.session_identity == session.identity
-                and node_name == target
-                and result is not None
+                session_owner.session_identity == target_identity
+                and kind == "data"
+                and len(session_owner.outputs) > output_count
             ):
-                if control_type(result) == REPLY_SENTENCE and result.turn == 1:
-                    sentence_events.put_nowait(result)
+                emitted = session_owner.outputs[-1][0]
+                if control_type(emitted) == REPLY_SENTENCE and emitted.turn == 1:
+                    sentence_events.put_nowait(chunk)
                 elif (
-                    control_type(result) == REPLY_PROGRESS
-                    and result.turn == 1
-                    and result.payload["text_end"] >= len("First.")
+                    control_type(emitted) == REPLY_PROGRESS
+                    and emitted.turn == 1
+                    and emitted.payload["text_end"] >= len("First.")
                 ):
                     first_sentence_finished.set()
                 else:
                     pass
             else:
                 pass
-            return result
 
-        coordinator.finish_session_operation = finish_operation
-        coordinator.observe_graph_output = observe_output
+        monkeypatch.setattr(coordinator, "finish_session_operation", finish_operation)
+        monkeypatch.setattr(coordinator, "emit_session_output", emit_output)
 
         async def wait_for_output(kind: str, turn: int) -> None:
             await session.until(
@@ -424,9 +428,11 @@ async def test_tentative_ingress_holds_then_resumes_or_cancels_in_dialog(
             await asyncio.wait_for(admission_acknowledgements.get(), 10)
             released.set()
             await wait_for_output(TURN_INTERRUPTED, 1)
-            assert all(
-                1 in graph.interrupted_turns.get(node, set())
-                for node in ("llm", target)
+            await session.until(
+                lambda: all(
+                    1 in graph.interrupted_turns.get(node, set())
+                    for node in ("llm", target)
+                )
             )
             await wait_for_output(TURN_DONE, 2)
             assert len(messages) == 2

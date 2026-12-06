@@ -1754,6 +1754,76 @@ async def close_output_stream(
     await outputs.aclose()
 
 
+@pytest.mark.asyncio
+async def test_reply_admission_shutdown_cancellation_is_not_a_graph_error(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    runner = NodeOutputsRunner([])
+    graph, _ = output_control_runtime(runner)
+    graph.reply_admission_target = "speaker"
+    graph.reply_admission_queue = asyncio.Queue()
+    graph.reply_admission_queue.put_nowait(control_chunk(YIELD_OUTPUT, turn=1))
+    graph.reply_admission_queue.put_nowait(control_chunk(RESUME_OUTPUT, turn=1))
+    started = asyncio.Event()
+    cancelled = asyncio.Event()
+
+    async def stalled_submission(session, operation, *, owner=None, chunk=None):
+        started.set()
+        try:
+            await asyncio.Future()
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+
+    async def close_session(session_identity: SessionIdentity) -> None:
+        return None
+
+    monkeypatch.setattr(runner, "close_session", close_session)
+    monkeypatch.setattr(runner, "submit_session_operation", stalled_submission)
+    admission_task = runner.graph_task(
+        graph, "reply admission sender", runner.reply_admission_sender(graph)
+    )
+    graph.reply_admission_task = admission_task
+    graph.tasks.append(admission_task)
+    await asyncio.wait_for(started.wait(), 1)
+
+    runner.begin_graph_close(graph)
+    assert graph.close_task is not None
+    await graph.close_task
+
+    assert admission_task.cancelled()
+    assert cancelled.is_set()
+    assert graph.reply_admission_queue.empty()
+    assert graph.error is None
+
+    timed_graph, _ = output_control_runtime(runner, open_index=2)
+    timed_graph.reply_admission_target = "speaker"
+    timed_graph.reply_admission_queue = asyncio.Queue()
+    timed_graph.reply_admission_queue.put_nowait(control_chunk(YIELD_OUTPUT, turn=1))
+    session = runner.sessions[timed_graph.nodes["speaker"].id]
+    session.limits = SessionLimits(operation_timeout_s=0.01)
+    submit_started = asyncio.Event()
+    submit_cancelled = asyncio.Event()
+
+    async def stalled_submission(session, operation, *, owner=None, chunk=None):
+        submit_started.set()
+        try:
+            await asyncio.Future()
+        except asyncio.CancelledError:
+            submit_cancelled.set()
+            raise
+
+    monkeypatch.setattr(runner, "submit_session_operation", stalled_submission)
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(runner.reply_admission_sender(timed_graph), timeout=1)
+
+    assert submit_started.is_set()
+    assert submit_cancelled.is_set()
+    runner.begin_graph_close(timed_graph)
+    assert timed_graph.close_task is not None
+    await timed_graph.close_task
+
+
 def test_transcript_input_confirmation_does_not_read_its_empty_payload():
     """A transcript input receipt has no payload and must skip transcript inspection."""
     runner = SessionGraphRunner()

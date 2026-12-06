@@ -315,7 +315,8 @@ class ComponentHooks(SessionHooks):
             else:
                 await session.reply_admission(event)
 
-        await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(apply(), self.loop))
+        future = asyncio.run_coroutine_threadsafe(apply(), self.loop)
+        await asyncio.wait_for(asyncio.wrap_future(future), timeout=self.timeout_s)
 
     def close(self, session_identity: SessionIdentity) -> None:
         session = self.sessions.pop(session_identity, None)

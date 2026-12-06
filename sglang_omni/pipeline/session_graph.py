@@ -778,6 +778,7 @@ class SessionGraphRunner(CoordinatorSessions):
                 "reply admission sender",
                 self.reply_admission_sender(graph),
             )
+            graph.tasks.append(graph.reply_admission_task)
         else:
             pass
 
@@ -797,37 +798,20 @@ class SessionGraphRunner(CoordinatorSessions):
         owner = session.stages[0]
         while True:
             event = await queue.get()
-            if event is None:
-                return
-            else:
-                request_id = await self.submit_session_operation(
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + session.limits.operation_timeout_s
+            request_id = await asyncio.wait_for(
+                self.submit_session_operation(
                     session,
                     "reply_admission",
                     owner=owner,
                     chunk=event,
-                )
-                await self.finish_session_operation(
-                    session, "reply_admission", request_id
-                )
-
-    async def stop_reply_admission_sender(self, graph: SessionGraphRuntime) -> None:
-        queue = graph.reply_admission_queue
-        task = graph.reply_admission_task
-        if queue is None or task is None or task.done():
-            return
-        else:
-            pass
-        while not queue.empty():
-            queue.get_nowait()
-        else:
-            pass
-        queue.put_nowait(None)
-        try:
-            await task
-        except Exception as error:
-            graph.error = graph.error or error
-        else:
-            pass
+                ),
+                timeout=max(0, deadline - loop.time()),
+            )
+            await self.finish_session_operation(
+                session, "reply_admission", request_id, deadline=deadline
+            )
 
     def graph_task(
         self,
@@ -1661,7 +1645,17 @@ class SessionGraphRunner(CoordinatorSessions):
         """Stop input, close the nodes downstream first (`nodes` holds them upstream first), then stop routing."""
         graph.is_closing = True
         graph.output_wake.set()
-        await self.stop_reply_admission_sender(graph)
+        if graph.reply_admission_task is not None:
+            await self.stop_graph_tasks(graph, [graph.reply_admission_task])
+        else:
+            pass
+        if graph.reply_admission_queue is not None:
+            while not graph.reply_admission_queue.empty():
+                graph.reply_admission_queue.get_nowait()
+            else:
+                pass
+        else:
+            pass
         for name, (turn, _) in tuple(graph.pending_terminals.items()):
             self.resolve_terminal_handoff(graph, name, turn, False)
         await self.stop_graph_tasks(graph, graph.forwarders)
