@@ -625,3 +625,105 @@ async def test_qwen3_omni_node_outputs_project_without_a_model_adapter():
         ResponseFinished("resp_1", "item_1", "Well", False, "cancelled", "interrupted"),
     ]
     await h.bridge.close()
+
+
+@pytest.mark.asyncio
+async def test_close_preempts_when_interrupt_is_supported() -> None:
+    """A departed client must not hold the slot until generation ends (#4629)."""
+    ports = replace(PORTS, controls=frozenset({INTERRUPT}))
+    h = Harness(ports)
+    await h.open()
+    await h.bridge.process(unit(0))
+    assert h.client.controlled == []
+
+    await h.bridge.close()
+
+    assert h.client.closed.is_set()
+    assert len(h.client.controlled) == 1
+    event, stages, should_preempt = h.client.controlled[0]
+    assert event.format == SESSION_CONTROL and event.payload == {"type": INTERRUPT}
+    assert stages is None and should_preempt is True
+
+
+@pytest.mark.asyncio
+async def test_close_skips_preempt_when_interrupt_is_unsupported() -> None:
+    h = Harness()
+    await h.open()
+    assert INTERRUPT not in h.bridge.ports.controls
+
+    await h.bridge.close()
+
+    assert h.client.closed.is_set()
+    assert h.client.controlled == []
+
+
+@pytest.mark.asyncio
+async def test_close_still_releases_when_preempt_fails() -> None:
+    ports = replace(PORTS, controls=frozenset({INTERRUPT}))
+    h = Harness(ports)
+
+    async def boom(*args, **kwargs):
+        raise RuntimeError("control path down")
+
+    h.client.control_session = boom  # type: ignore[method-assign]
+    await h.open()
+
+    await h.bridge.close()
+
+    assert h.client.closed.is_set()
+
+
+@pytest.mark.asyncio
+async def test_close_preempt_avoids_waiting_for_inflight_generation() -> None:
+    """Model-free stand-in for the pipeline timing in #4629."""
+    ports = replace(PORTS, controls=frozenset({INTERRUPT}))
+
+    class InflightAwareClient(FakeSessionClient):
+        def __init__(self) -> None:
+            super().__init__()
+            self.preempted = False
+            self.close_waited_s = 0.0
+
+        async def control_session(
+            self,
+            session_identity,
+            event,
+            *,
+            stages=None,
+            should_preempt: bool = False,
+            is_ordered: bool = True,
+        ) -> None:
+            del is_ordered
+            if should_preempt and event.payload.get("type") == INTERRUPT:
+                self.preempted = True
+            else:
+                pass
+            await FakeSessionClient.control_session(
+                self,
+                session_identity,
+                event,
+                stages=stages,
+                should_preempt=should_preempt,
+            )
+
+        async def close_session(self, session_identity) -> None:
+            started = asyncio.get_running_loop().time()
+            if not self.preempted:
+                await asyncio.sleep(0.4)
+            else:
+                pass
+            self.close_waited_s = asyncio.get_running_loop().time() - started
+            await FakeSessionClient.close_session(self, session_identity)
+
+    client = InflightAwareClient()
+    bridge = SessionBridge(client, ports)
+    await bridge.open("rt", CONFIG, lambda event, unit=None: None)
+
+    started = asyncio.get_running_loop().time()
+    await bridge.close()
+    elapsed_s = asyncio.get_running_loop().time() - started
+
+    assert client.preempted is True
+    assert client.closed.is_set()
+    assert client.close_waited_s < 0.1
+    assert elapsed_s < 0.2
