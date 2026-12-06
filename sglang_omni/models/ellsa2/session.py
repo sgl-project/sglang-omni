@@ -92,6 +92,7 @@ class MotionHooks(SessionHooks):
         self.lock = threading.Lock()
         self.wake = threading.Condition(self.lock)
         self.warmed_up = threading.Event()
+        self.warm_up_error: Exception | None = None
         self.worker: threading.Thread | None = None
 
     def warm_up_serving_thread(self) -> None:
@@ -99,6 +100,10 @@ class MotionHooks(SessionHooks):
         with self.lock:
             self.start_worker(warm_up=True)
         self.warmed_up.wait()
+        if self.warm_up_error is not None:
+            raise self.warm_up_error
+        else:
+            pass
 
     def start_worker(self, *, warm_up: bool) -> None:
         # Note (Junnan Li): Callers hold the lock.
@@ -360,7 +365,13 @@ class MotionHooks(SessionHooks):
 
     def generate_blocks(self, warm_up: bool) -> None:
         if warm_up:
-            self.warm_up()
+            try:
+                self.warm_up()
+            # note (ratish): The stage's start waits for this thread, so a failed warm-up is raised there and the thread ends.
+            except Exception as error:
+                self.warm_up_error = error
+                self.warmed_up.set()
+                return
         else:
             pass
         self.warmed_up.set()

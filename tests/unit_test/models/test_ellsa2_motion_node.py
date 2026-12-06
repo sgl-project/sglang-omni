@@ -207,6 +207,40 @@ def test_the_motion_profile_publishes_the_motion_port_from_its_gpu_stage():
     assert graph.plugin_streams == frozenset({("motion", SMPLH_FLAME_MOTION)})
 
 
+class NoMemory:
+    def generate_block(
+        self,
+        prompt: None,
+        target: torch.Tensor,
+        partner: torch.Tensor,
+        known_codes: torch.Tensor,
+        style_steps: int,
+        num_blocks: int,
+    ) -> torch.Tensor:
+        raise RuntimeError("out of memory")
+
+
+def test_a_failed_warm_up_is_raised_where_the_stage_waits_for_it():
+    """A warm-up that raises leaves the stage's start waiting for good."""
+    models = Models()
+    models.generator = NoMemory()
+    hooks = MotionHooks(models, SPEECH_RATE_HZ)
+    raised: list[RuntimeError] = []
+
+    def start_stage() -> None:
+        try:
+            hooks.warm_up_serving_thread()
+        except RuntimeError as error:
+            raised.append(error)
+
+    stage_start = threading.Thread(target=start_stage, daemon=True)
+    stage_start.start()
+    stage_start.join(WAIT_S)
+
+    assert not stage_start.is_alive()
+    assert [str(error) for error in raised] == ["out of memory"]
+
+
 def test_the_warm_up_runs_every_history_length_on_the_worker_before_returning():
     models = Models()
     hooks = MotionHooks(models, SPEECH_RATE_HZ)
