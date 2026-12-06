@@ -4,6 +4,7 @@
 import asyncio
 import logging
 import os
+import threading
 import time
 import uuid
 from collections.abc import Callable, Sequence
@@ -38,8 +39,15 @@ from sglang_omni.proto import (
     SubmitMessage,
     is_update_action,
 )
-from sglang_omni.proto.admin import AdminResponse
+from sglang_omni.proto.admin import (
+    ADMIN_CACHE_STATS,
+    ADMIN_CHECK_FLUSH_CACHE,
+    ADMIN_FLUSH_CACHE,
+    AdminResponse,
+    AdminTimeoutError,
+)
 from sglang_omni.proto.session import DEFAULT_MAX_OUTPUT_LEAD_MS, SessionGraph
+from sglang_omni.scheduling.stage_cache import PROCESS_STAGE_CACHES
 
 logger = logging.getLogger(__name__)
 
@@ -297,6 +305,295 @@ class Coordinator(SessionGraphRunner):
             except Exception as e:
                 logger.warning("Failed to send shutdown to stage %s: %s", name, e)
 
+    def busy_flush_reasons(self) -> list[str]:
+        reasons: list[str] = []
+        if self.requests:
+            reasons.append(f"requests={len(self.requests)}")
+        else:
+            pass
+        pending_completions = sum(
+            1 for fut in self.completion_futures.values() if not fut.done()
+        )
+        if pending_completions:
+            reasons.append(f"pending_completions={pending_completions}")
+        else:
+            pass
+        if self.abort_tasks:
+            reasons.append(f"abort_tasks={len(self.abort_tasks)}")
+        else:
+            pass
+        if self.sessions:
+            reasons.append(f"sessions={len(self.sessions)}")
+        else:
+            pass
+        if self.graphs:
+            reasons.append(f"graphs={len(self.graphs)}")
+        else:
+            pass
+        if self.pending_api_preparations:
+            reasons.append(f"api_preparations={self.pending_api_preparations}")
+        else:
+            pass
+        if (
+            self.active_flush_clear_future is not None
+            and not self.active_flush_clear_future.done()
+        ):
+            reasons.append("api_cache_clear_in_progress")
+        else:
+            pass
+        if (
+            self.active_flush_commit_future is not None
+            and not self.active_flush_commit_future.done()
+        ):
+            reasons.append("worker_flush_commit_in_progress")
+        else:
+            pass
+        return reasons
+
+    @staticmethod
+    def admin_result_timed_out_or_expired(item: AdminResult) -> bool:
+        return bool(
+            item.data.get("timed_out") is True
+            or item.data.get("expired") is True
+            or item.data.get("prefix_cache") == "expired"
+        )
+
+    @staticmethod
+    def build_api_skipped_result(
+        *,
+        op_id: str,
+        action: str,
+        message: str,
+        error: str,
+        phase: str | None = None,
+        timed_out: bool = False,
+        busy_process_caches: list[str] | None = None,
+    ) -> AdminResult:
+        data: dict[str, object] = {
+            "prefix_cache": "not_applicable",
+            "skipped": True,
+            "process_cache_owner": "api_server",
+        }
+        if phase is not None:
+            data["phase"] = phase
+        else:
+            pass
+        if timed_out:
+            data["timed_out"] = True
+        else:
+            pass
+        if busy_process_caches is not None:
+            data["busy_stage_caches"] = []
+            data["busy_process_caches"] = list(busy_process_caches)
+        else:
+            pass
+        return AdminResult(
+            op_id=op_id,
+            stage="api_server",
+            action=action,
+            success=False,
+            message=message,
+            data=data,
+            error=error,
+            role="api_server",
+        )
+
+    async def dispatch_admin_round(
+        self,
+        *,
+        op_id: str,
+        dispatch_action: str,
+        response_action: str,
+        payload: dict[str, object],
+        target_stages: list[str],
+        deadline: float,
+        phase: str | None = None,
+        append_skipped_api_on_timeout: bool = False,
+        sent_stages_out: list[str] | None = None,
+        received_stages_out: set[str] | None = None,
+        preflight_fallback_op_id: str | None = None,
+        preflight_fallback_results: list[AdminResult] | None = None,
+    ) -> list[AdminResult]:
+        """Send one admin operation and collect results within one absolute deadline."""
+        loop = asyncio.get_running_loop()
+        pending = AdminPendingOperation(
+            expected_stages=set(target_stages),
+            action=dispatch_action,
+            future=loop.create_future(),
+        )
+        initial_remaining = max(0.0, deadline - time.monotonic())
+        operation = AdminOperation(
+            op_id=op_id,
+            action=dispatch_action,
+            payload=dict(payload),
+            target_stages=list(target_stages),
+            timeout_s=initial_remaining,
+        )
+        self.admin_ops[op_id] = pending
+        sent_stages: list[str] = []
+
+        async def send_and_wait() -> dict[str, AdminResult]:
+            for stage_name in target_stages:
+                if time.monotonic() > deadline:
+                    raise TimeoutError()
+                else:
+                    pass
+                info = self.stages[stage_name]
+                sent_stages.append(stage_name)
+                if sent_stages_out is not None:
+                    sent_stages_out.append(stage_name)
+                else:
+                    pass
+                await self.control_plane.send_admin(
+                    stage_name,
+                    info.control_endpoint,
+                    AdminMessage(operation=operation),
+                )
+            assert pending.future is not None
+            return await pending.future
+
+        try:
+            remaining = max(0.0, deadline - time.monotonic())
+            if remaining <= 0.0:
+                raise TimeoutError()
+            else:
+                pass
+            raw_results = await asyncio.wait_for(send_and_wait(), timeout=remaining)
+            if time.monotonic() > deadline:
+                raise TimeoutError()
+            else:
+                pass
+        except TimeoutError as exc:
+            if not sent_stages and preflight_fallback_results is not None:
+                fallback_op_id = preflight_fallback_op_id or op_id
+                expired_results = list(preflight_fallback_results)
+                if append_skipped_api_on_timeout:
+                    expired_results.append(
+                        self.build_api_skipped_result(
+                            op_id=fallback_op_id,
+                            action=response_action,
+                            message="skipped API process cache clear after preflight deadline expired",
+                            error="flush cache timed out before commit dispatch",
+                            phase="preflight",
+                            timed_out=True,
+                        )
+                    )
+                else:
+                    pass
+                fallback_response = self.aggregate_admin_results(
+                    op_id=fallback_op_id,
+                    action=response_action,
+                    results=expired_results,
+                )
+                fallback_response["success"] = False
+                fallback_response["message"] = (
+                    "flush cache timed out before commit dispatch"
+                )
+                raise AdminTimeoutError(fallback_response) from exc
+            else:
+                pass
+
+            completed = dict(pending.results)
+            partial: list[AdminResult] = []
+            for stage_name in target_stages:
+                existing = completed.get(stage_name)
+                if existing is not None:
+                    existing_data = dict(existing.data)
+                    if phase is not None:
+                        existing_data.setdefault("phase", phase)
+                    else:
+                        pass
+                    partial.append(
+                        AdminResult(
+                            op_id=existing.op_id,
+                            stage=existing.stage,
+                            action=response_action,
+                            success=existing.success,
+                            message=existing.message,
+                            data=existing_data,
+                            error=existing.error,
+                            rank=existing.rank,
+                            role=existing.role,
+                        )
+                    )
+                else:
+                    timeout_msg = (
+                        f"stage {stage_name} timed out after {initial_remaining:.1f}s"
+                    )
+                    timeout_data: dict[str, object] = {"timed_out": True}
+                    if phase is not None:
+                        timeout_data["phase"] = phase
+                    else:
+                        pass
+                    partial.append(
+                        AdminResult(
+                            op_id=op_id,
+                            stage=stage_name,
+                            action=response_action,
+                            success=False,
+                            message=timeout_msg,
+                            data=timeout_data,
+                            error=timeout_msg,
+                        )
+                    )
+            if append_skipped_api_on_timeout:
+                partial.append(
+                    self.build_api_skipped_result(
+                        op_id=op_id,
+                        action=response_action,
+                        message="skipped API process cache clear after stage timeout",
+                        error="stage operation timed out",
+                        phase=phase,
+                        timed_out=True,
+                    )
+                )
+            else:
+                pass
+            response = self.aggregate_admin_results(
+                op_id=op_id,
+                action=response_action,
+                results=partial,
+            )
+            if response["success"]:
+                response["success"] = False
+                response["message"] = f"{response_action} timed out after deadline"
+            else:
+                pass
+            raise AdminTimeoutError(response) from exc
+        finally:
+            if received_stages_out is not None:
+                for stage_name, stage_res in pending.results.items():
+                    if not self.admin_result_timed_out_or_expired(stage_res):
+                        received_stages_out.add(stage_name)
+                    else:
+                        pass
+            else:
+                pass
+            self.admin_ops.pop(op_id, None)
+
+        ordered: list[AdminResult] = []
+        for stage_name in target_stages:
+            item = raw_results[stage_name]
+            item_data = dict(item.data)
+            if phase is not None:
+                item_data.setdefault("phase", phase)
+            else:
+                pass
+            ordered.append(
+                AdminResult(
+                    op_id=item.op_id,
+                    stage=item.stage,
+                    action=response_action,
+                    success=item.success,
+                    message=item.message,
+                    data=item_data,
+                    error=item.error,
+                    rank=item.rank,
+                    role=item.role,
+                )
+            )
+        return ordered
+
     async def admin(
         self,
         action: str,
@@ -304,55 +601,733 @@ class Coordinator(SessionGraphRunner):
         *,
         stages: Sequence[str] | None = None,
         timeout_s: float = 60.0,
+        include_api_process_caches: bool = False,
     ) -> AdminResponse:
         """Run an administrative operation against one or more stages."""
         if not self.running:
             raise RuntimeError("Coordinator is not running")
         else:
             pass
-
         target_stages = self.resolve_admin_stages(stages)
         if not target_stages:
             raise ValueError("No stages registered for admin operation")
         else:
             pass
 
+        cache_deadline = (
+            time.monotonic() + float(timeout_s)
+            if action in (ADMIN_FLUSH_CACHE, ADMIN_CACHE_STATS)
+            else None
+        )
+        lock_timeout_seconds = (
+            max(0.0, cache_deadline - time.monotonic())
+            if cache_deadline is not None
+            else None
+        )
+        try:
+            async with asyncio.timeout(lock_timeout_seconds):
+                await self.admin_lock.acquire()
+        except TimeoutError as exc:
+            raise self.cache_admin_lock_timeout(
+                action, include_api_process_caches
+            ) from exc
+
+        try:
+            if cache_deadline is not None and time.monotonic() >= cache_deadline:
+                raise self.cache_admin_lock_timeout(action, include_api_process_caches)
+            else:
+                pass
+            if action == ADMIN_FLUSH_CACHE:
+                assert cache_deadline is not None
+                return await self.run_flush_cache_admin(
+                    payload=dict(payload or {}),
+                    target_stages=target_stages,
+                    deadline=cache_deadline,
+                    include_api_process_caches=include_api_process_caches,
+                )
+            elif action == ADMIN_CACHE_STATS:
+                assert cache_deadline is not None
+                return await self.run_cache_stats_admin(
+                    payload=dict(payload or {}),
+                    target_stages=target_stages,
+                    deadline=cache_deadline,
+                    include_api_process_caches=include_api_process_caches,
+                )
+            else:
+                op_id = str(uuid.uuid4())
+                deadline = time.monotonic() + float(timeout_s)
+                results = await self.dispatch_admin_round(
+                    op_id=op_id,
+                    dispatch_action=action,
+                    response_action=action,
+                    payload=dict(payload or {}),
+                    target_stages=target_stages,
+                    deadline=deadline,
+                )
+                return self.aggregate_admin_results(
+                    op_id=op_id,
+                    action=action,
+                    results=results,
+                )
+        finally:
+            self.admin_lock.release()
+
+    def cache_admin_lock_timeout(
+        self, action: str, include_api_process_caches: bool
+    ) -> AdminTimeoutError:
         op_id = str(uuid.uuid4())
-        loop = asyncio.get_running_loop()
-        pending = AdminPendingOperation(
-            expected_stages=set(target_stages),
-            action=action,
-            future=loop.create_future(),
+        phase = "preflight" if action == ADMIN_FLUSH_CACHE else None
+        message = "cache operation expired before acquiring the coordinator admin lock"
+        data: dict[str, object] = {"timed_out": True}
+        if phase is not None:
+            data["phase"] = phase
+        else:
+            pass
+        results = [
+            AdminResult(
+                op_id=op_id,
+                stage="coordinator",
+                action=action,
+                success=False,
+                message=message,
+                error=message,
+                data=data,
+                role="coordinator",
+            )
+        ]
+        if include_api_process_caches:
+            results.append(
+                self.build_api_skipped_result(
+                    op_id=op_id,
+                    action=action,
+                    message=message,
+                    error=message,
+                    phase=phase,
+                    timed_out=True,
+                )
+            )
+        else:
+            pass
+        return AdminTimeoutError(
+            self.aggregate_admin_results(op_id=op_id, action=action, results=results)
         )
-        operation = AdminOperation(
+
+    async def run_cache_stats_admin(
+        self,
+        *,
+        payload: dict[str, object],
+        target_stages: list[str],
+        deadline: float,
+        include_api_process_caches: bool,
+    ) -> AdminResponse:
+        op_id = str(uuid.uuid4())
+        dispatch_payload = dict(payload)
+        dispatch_payload["_deadline"] = deadline
+        if include_api_process_caches:
+            dispatch_payload["api_process_pid"] = os.getpid()
+        else:
+            pass
+        results = await self.dispatch_admin_round(
             op_id=op_id,
-            action=action,
-            payload=dict(payload or {}),
-            target_stages=list(target_stages),
-            timeout_s=timeout_s,
+            dispatch_action=ADMIN_CACHE_STATS,
+            response_action=ADMIN_CACHE_STATS,
+            payload=dispatch_payload,
+            target_stages=target_stages,
+            deadline=deadline,
+            append_skipped_api_on_timeout=include_api_process_caches,
         )
-
-        async with self.admin_lock:
-            self.admin_ops[op_id] = pending
-            try:
-                for stage_name in target_stages:
-                    info = self.stages[stage_name]
-                    await self.control_plane.send_admin(
-                        stage_name,
-                        info.control_endpoint,
-                        AdminMessage(operation=operation),
+        if any(self.admin_result_timed_out_or_expired(item) for item in results):
+            if include_api_process_caches:
+                results.append(
+                    self.build_api_skipped_result(
+                        op_id=op_id,
+                        action=ADMIN_CACHE_STATS,
+                        message="skipped API cache stats after stage timeout or expiration",
+                        error="stage operation expired or timed out",
+                        timed_out=True,
                     )
+                )
+            else:
+                pass
+            raise AdminTimeoutError(
+                self.aggregate_admin_results(
+                    op_id=op_id,
+                    action=ADMIN_CACHE_STATS,
+                    results=results,
+                )
+            )
+        else:
+            pass
 
-                assert pending.future is not None
-                results = await asyncio.wait_for(pending.future, timeout=timeout_s)
-            finally:
-                self.admin_ops.pop(op_id, None)
-
+        if include_api_process_caches:
+            remaining = max(0.0, deadline - time.monotonic())
+            try:
+                if remaining <= 0.0:
+                    raise TimeoutError()
+                else:
+                    pass
+                api_stats = await asyncio.wait_for(
+                    asyncio.to_thread(PROCESS_STAGE_CACHES.cache_stats),
+                    timeout=remaining,
+                )
+                if time.monotonic() > deadline:
+                    raise TimeoutError()
+                else:
+                    pass
+            except TimeoutError as exc:
+                results.append(
+                    AdminResult(
+                        op_id=op_id,
+                        stage="api_server",
+                        action=ADMIN_CACHE_STATS,
+                        success=False,
+                        message="API process cache stats timed out",
+                        data={
+                            "prefix_cache": None,
+                            "timed_out": True,
+                            "process_cache_owner": "api_server",
+                        },
+                        error="API process cache stats timed out",
+                        role="api_server",
+                    )
+                )
+                raise AdminTimeoutError(
+                    self.aggregate_admin_results(
+                        op_id=op_id,
+                        action=ADMIN_CACHE_STATS,
+                        results=results,
+                    )
+                ) from exc
+            results.append(
+                AdminResult(
+                    op_id=op_id,
+                    stage="api_server",
+                    action=ADMIN_CACHE_STATS,
+                    success=True,
+                    message="ok",
+                    data={
+                        "prefix_cache": None,
+                        "stage_caches": {},
+                        "process_caches": api_stats,
+                        "process_cache_owner": "api_server",
+                    },
+                    role="api_server",
+                )
+            )
+        else:
+            pass
         return self.aggregate_admin_results(
             op_id=op_id,
-            action=action,
-            results=list(results.values()),
+            action=ADMIN_CACHE_STATS,
+            results=results,
         )
+
+    async def check_api_process_caches_busy_before_deadline(
+        self,
+        *,
+        op_id: str,
+        deadline: float,
+        existing_results: list[AdminResult],
+    ) -> list[str]:
+        remaining = max(0.0, deadline - time.monotonic())
+        try:
+            if remaining <= 0.0:
+                raise TimeoutError()
+            else:
+                pass
+            api_busy = await asyncio.wait_for(
+                asyncio.to_thread(PROCESS_STAGE_CACHES.busy_cache_ids),
+                timeout=remaining,
+            )
+            if time.monotonic() > deadline:
+                raise TimeoutError()
+            else:
+                pass
+            return api_busy
+        except TimeoutError as exc:
+            timeout_results = list(existing_results)
+            timeout_results.append(
+                self.build_api_skipped_result(
+                    op_id=op_id,
+                    action=ADMIN_FLUSH_CACHE,
+                    message="skipped API process cache clear after preflight timeout",
+                    error="preflight timed out checking API process caches",
+                    phase="preflight",
+                    timed_out=True,
+                )
+            )
+            timeout_response = self.aggregate_admin_results(
+                op_id=op_id,
+                action=ADMIN_FLUSH_CACHE,
+                results=timeout_results,
+            )
+            timeout_response["success"] = False
+            raise AdminTimeoutError(timeout_response) from exc
+
+    async def run_flush_cache_admin(
+        self,
+        *,
+        payload: dict[str, object],
+        target_stages: list[str],
+        deadline: float,
+        include_api_process_caches: bool,
+    ) -> AdminResponse:
+        busy_reasons = self.busy_flush_reasons()
+        if busy_reasons:
+            op_id = str(uuid.uuid4())
+            message = f"coordinator busy ({', '.join(busy_reasons)})"
+            upfront_results = [
+                AdminResult(
+                    op_id=op_id,
+                    stage="coordinator",
+                    action=ADMIN_FLUSH_CACHE,
+                    success=False,
+                    message=message,
+                    data={"phase": "preflight", "busy_reasons": busy_reasons},
+                    error=message,
+                    role="coordinator",
+                )
+            ]
+            if include_api_process_caches:
+                api_err = "coordinator busy; API process caches preserved"
+                upfront_results.append(
+                    self.build_api_skipped_result(
+                        op_id=op_id,
+                        action=ADMIN_FLUSH_CACHE,
+                        message=api_err,
+                        error=api_err,
+                        phase="preflight",
+                    )
+                )
+            else:
+                pass
+            return self.aggregate_admin_results(
+                op_id=op_id,
+                action=ADMIN_FLUSH_CACHE,
+                results=upfront_results,
+            )
+        else:
+            pass
+
+        # Close admission in the same event-loop turn before the first await.
+        self.flush_gate_generation += 1
+        gate_gen = self.flush_gate_generation
+        self.flush_admission_open.clear()
+        clear_cancel = threading.Event()
+        clear_fut: asyncio.Future[tuple[list[str], bool]] | None = None
+        commit_op_id = str(uuid.uuid4())
+        commit_sent_stages: list[str] = []
+        commit_received_stages: set[str] = set()
+        commit_settled = False
+        try:
+            dispatch_payload = dict(payload)
+            dispatch_payload["_deadline"] = deadline
+            if include_api_process_caches:
+                dispatch_payload["api_process_pid"] = os.getpid()
+            else:
+                pass
+
+            # Phase 0b: deadline-bounded API registry readiness check before IPC.
+            preflight_op_id = str(uuid.uuid4())
+            if include_api_process_caches:
+                early_api_busy = (
+                    await self.check_api_process_caches_busy_before_deadline(
+                        op_id=preflight_op_id,
+                        deadline=deadline,
+                        existing_results=[],
+                    )
+                )
+                if early_api_busy:
+                    reason = f"api_process_caches={','.join(early_api_busy)}"
+                    message = f"coordinator busy ({reason})"
+                    api_err = f"cached values still in use: {', '.join(early_api_busy)}"
+                    return self.aggregate_admin_results(
+                        op_id=preflight_op_id,
+                        action=ADMIN_FLUSH_CACHE,
+                        results=[
+                            AdminResult(
+                                op_id=preflight_op_id,
+                                stage="coordinator",
+                                action=ADMIN_FLUSH_CACHE,
+                                success=False,
+                                message=message,
+                                data={
+                                    "phase": "preflight",
+                                    "busy_reasons": [reason],
+                                },
+                                error=message,
+                                role="coordinator",
+                            ),
+                            self.build_api_skipped_result(
+                                op_id=preflight_op_id,
+                                action=ADMIN_FLUSH_CACHE,
+                                message=api_err,
+                                error=api_err,
+                                phase="preflight",
+                                busy_process_caches=early_api_busy,
+                            ),
+                        ],
+                    )
+                else:
+                    pass
+            else:
+                pass
+
+            # Phase 1: read-only preflight across every target stage and TP rank.
+            preflight_results = await self.dispatch_admin_round(
+                op_id=preflight_op_id,
+                dispatch_action=ADMIN_CHECK_FLUSH_CACHE,
+                response_action=ADMIN_FLUSH_CACHE,
+                payload=dispatch_payload,
+                target_stages=target_stages,
+                deadline=deadline,
+                phase="preflight",
+                append_skipped_api_on_timeout=include_api_process_caches,
+            )
+            if any(
+                self.admin_result_timed_out_or_expired(item)
+                for item in preflight_results
+            ):
+                if include_api_process_caches:
+                    preflight_results.append(
+                        self.build_api_skipped_result(
+                            op_id=preflight_op_id,
+                            action=ADMIN_FLUSH_CACHE,
+                            message="skipped API process cache clear after preflight expiration",
+                            error="preflight expired or timed out",
+                            phase="preflight",
+                            timed_out=True,
+                        )
+                    )
+                else:
+                    pass
+                raise AdminTimeoutError(
+                    self.aggregate_admin_results(
+                        op_id=preflight_op_id,
+                        action=ADMIN_FLUSH_CACHE,
+                        results=preflight_results,
+                    )
+                )
+            else:
+                pass
+
+            api_busy: list[str] = []
+            if include_api_process_caches:
+                api_busy = await self.check_api_process_caches_busy_before_deadline(
+                    op_id=preflight_op_id,
+                    deadline=deadline,
+                    existing_results=preflight_results,
+                )
+            else:
+                pass
+
+            if not all(item.success for item in preflight_results) or api_busy:
+                if include_api_process_caches:
+                    api_err = (
+                        f"cached values still in use: {', '.join(api_busy)}"
+                        if api_busy
+                        else "preflight refused; API process caches preserved"
+                    )
+                    preflight_results.append(
+                        self.build_api_skipped_result(
+                            op_id=preflight_op_id,
+                            action=ADMIN_FLUSH_CACHE,
+                            message=api_err,
+                            error=api_err,
+                            phase="preflight",
+                            busy_process_caches=api_busy if api_busy else None,
+                        )
+                    )
+                else:
+                    pass
+                return self.aggregate_admin_results(
+                    op_id=preflight_op_id,
+                    action=ADMIN_FLUSH_CACHE,
+                    results=preflight_results,
+                )
+            else:
+                pass
+
+            # Phase 2: commit flush across stages only after every preflight passed.
+            commit_results = await self.dispatch_admin_round(
+                op_id=commit_op_id,
+                dispatch_action=ADMIN_FLUSH_CACHE,
+                response_action=ADMIN_FLUSH_CACHE,
+                payload=dispatch_payload,
+                target_stages=target_stages,
+                deadline=deadline,
+                phase="commit",
+                append_skipped_api_on_timeout=include_api_process_caches,
+                sent_stages_out=commit_sent_stages,
+                received_stages_out=commit_received_stages,
+                preflight_fallback_op_id=preflight_op_id,
+                preflight_fallback_results=preflight_results,
+            )
+            has_commit_timeout = any(
+                self.admin_result_timed_out_or_expired(item) for item in commit_results
+            )
+            commit_settled = not has_commit_timeout
+            if has_commit_timeout:
+                if include_api_process_caches:
+                    commit_results.append(
+                        self.build_api_skipped_result(
+                            op_id=commit_op_id,
+                            action=ADMIN_FLUSH_CACHE,
+                            message="skipped API process cache clear after stage commit expiration",
+                            error="stage commit expired or timed out",
+                            phase="commit",
+                            timed_out=True,
+                        )
+                    )
+                else:
+                    pass
+                raise AdminTimeoutError(
+                    self.aggregate_admin_results(
+                        op_id=commit_op_id,
+                        action=ADMIN_FLUSH_CACHE,
+                        results=commit_results,
+                    )
+                )
+            else:
+                pass
+
+            if include_api_process_caches:
+                workers_ok = all(item.success for item in commit_results)
+                if workers_ok:
+                    remaining = max(0.0, deadline - time.monotonic())
+                    if remaining <= 0.0:
+                        commit_results.append(
+                            self.build_api_skipped_result(
+                                op_id=commit_op_id,
+                                action=ADMIN_FLUSH_CACHE,
+                                message="skipped API process cache clear because commit deadline expired",
+                                error="commit deadline expired before API cache clear",
+                                phase="commit",
+                                timed_out=True,
+                            )
+                        )
+                        raise AdminTimeoutError(
+                            self.aggregate_admin_results(
+                                op_id=commit_op_id,
+                                action=ADMIN_FLUSH_CACHE,
+                                results=commit_results,
+                            )
+                        )
+                    else:
+                        pass
+                    loop = asyncio.get_running_loop()
+                    try:
+                        clear_fut = loop.run_in_executor(
+                            None,
+                            lambda: PROCESS_STAGE_CACHES.clear_before_deadline(
+                                deadline, cancel_event=clear_cancel
+                            ),
+                        )
+                        busy_process_caches, stopped_early = await asyncio.wait_for(
+                            asyncio.shield(clear_fut),
+                            timeout=remaining,
+                        )
+                    except TimeoutError as exc:
+                        clear_cancel.set()
+                        commit_results.append(
+                            AdminResult(
+                                op_id=commit_op_id,
+                                stage="api_server",
+                                action=ADMIN_FLUSH_CACHE,
+                                success=False,
+                                message="API process cache clear timed out",
+                                data={
+                                    "prefix_cache": "not_applicable",
+                                    "process_cache_owner": "api_server",
+                                    "phase": "commit",
+                                    "timed_out": True,
+                                    "expired": True,
+                                },
+                                error="API process cache clear timed out",
+                                role="api_server",
+                            )
+                        )
+                        raise AdminTimeoutError(
+                            self.aggregate_admin_results(
+                                op_id=commit_op_id,
+                                action=ADMIN_FLUSH_CACHE,
+                                results=commit_results,
+                            )
+                        ) from exc
+                    except Exception as exc:
+                        err_msg = f"API process cache clear failed: {exc}"
+                        commit_results.append(
+                            AdminResult(
+                                op_id=commit_op_id,
+                                stage="api_server",
+                                action=ADMIN_FLUSH_CACHE,
+                                success=False,
+                                message=err_msg,
+                                data={
+                                    "prefix_cache": "not_applicable",
+                                    "process_cache_owner": "api_server",
+                                    "phase": "commit",
+                                },
+                                error=err_msg,
+                                role="api_server",
+                            )
+                        )
+                        return self.aggregate_admin_results(
+                            op_id=commit_op_id,
+                            action=ADMIN_FLUSH_CACHE,
+                            results=commit_results,
+                        )
+
+                    if stopped_early or time.monotonic() > deadline:
+                        timeout_data: dict[str, object] = {
+                            "prefix_cache": "not_applicable",
+                            "process_cache_owner": "api_server",
+                            "phase": "commit",
+                            "timed_out": True,
+                            "expired": True,
+                        }
+                        if busy_process_caches:
+                            timeout_data["busy_stage_caches"] = []
+                            timeout_data["busy_process_caches"] = list(
+                                busy_process_caches
+                            )
+                        else:
+                            pass
+                        commit_results.append(
+                            AdminResult(
+                                op_id=commit_op_id,
+                                stage="api_server",
+                                action=ADMIN_FLUSH_CACHE,
+                                success=False,
+                                message="API process cache clear expired before completing",
+                                data=timeout_data,
+                                error="API process cache clear expired",
+                                role="api_server",
+                            )
+                        )
+                        raise AdminTimeoutError(
+                            self.aggregate_admin_results(
+                                op_id=commit_op_id,
+                                action=ADMIN_FLUSH_CACHE,
+                                results=commit_results,
+                            )
+                        )
+                    elif busy_process_caches:
+                        api_error = f"cached values still in use: {', '.join(busy_process_caches)}"
+                        commit_results.append(
+                            AdminResult(
+                                op_id=commit_op_id,
+                                stage="api_server",
+                                action=ADMIN_FLUSH_CACHE,
+                                success=False,
+                                message=api_error,
+                                data={
+                                    "prefix_cache": "not_applicable",
+                                    "busy_stage_caches": [],
+                                    "busy_process_caches": busy_process_caches,
+                                    "process_cache_owner": "api_server",
+                                    "phase": "commit",
+                                },
+                                error=api_error,
+                                role="api_server",
+                            )
+                        )
+                    else:
+                        commit_results.append(
+                            AdminResult(
+                                op_id=commit_op_id,
+                                stage="api_server",
+                                action=ADMIN_FLUSH_CACHE,
+                                success=True,
+                                message="ok",
+                                data={
+                                    "prefix_cache": "not_applicable",
+                                    "busy_stage_caches": [],
+                                    "busy_process_caches": [],
+                                    "process_cache_owner": "api_server",
+                                    "phase": "commit",
+                                },
+                                role="api_server",
+                            )
+                        )
+                else:
+                    skip_reason = (
+                        "skipped API process cache clear because a stage flush failed"
+                    )
+                    commit_results.append(
+                        self.build_api_skipped_result(
+                            op_id=commit_op_id,
+                            action=ADMIN_FLUSH_CACHE,
+                            message=skip_reason,
+                            error=skip_reason,
+                            phase="commit",
+                        )
+                    )
+            else:
+                pass
+            return self.aggregate_admin_results(
+                op_id=commit_op_id,
+                action=ADMIN_FLUSH_CACHE,
+                results=commit_results,
+            )
+        finally:
+            if clear_fut is not None and not clear_fut.done():
+                clear_cancel.set()
+                self.active_flush_clear_future = clear_fut
+
+                def reopen_gate_after_clear(done_fut: asyncio.Future[object]) -> None:
+                    if self.active_flush_clear_future is done_fut:
+                        self.active_flush_clear_future = None
+                    else:
+                        pass
+                    if self.flush_gate_generation == gate_gen:
+                        self.flush_admission_open.set()
+                    else:
+                        pass
+
+                clear_fut.add_done_callback(reopen_gate_after_clear)
+            elif (
+                commit_sent_stages
+                and not commit_settled
+                and (set(commit_sent_stages) - commit_received_stages)
+                and time.monotonic() < deadline
+            ):
+                loop = asyncio.get_running_loop()
+                commit_wait_fut: asyncio.Future[object] = loop.create_future()
+                self.active_flush_commit_future = commit_wait_fut
+                self.draining_commit_ops[commit_op_id] = (
+                    set(commit_sent_stages),
+                    set(commit_received_stages),
+                    commit_wait_fut,
+                )
+                remaining_commit = max(0.0, deadline - time.monotonic())
+
+                def expire_commit_drain() -> None:
+                    self.draining_commit_ops.pop(commit_op_id, None)
+                    if not commit_wait_fut.done():
+                        commit_wait_fut.set_result(False)
+                    else:
+                        pass
+
+                timer_handle = loop.call_later(remaining_commit, expire_commit_drain)
+
+                def reopen_gate_after_commit(done_fut: asyncio.Future[object]) -> None:
+                    timer_handle.cancel()
+                    self.draining_commit_ops.pop(commit_op_id, None)
+                    if self.active_flush_commit_future is done_fut:
+                        self.active_flush_commit_future = None
+                    else:
+                        pass
+                    if self.flush_gate_generation == gate_gen:
+                        self.flush_admission_open.set()
+                    else:
+                        pass
+
+                commit_wait_fut.add_done_callback(reopen_gate_after_commit)
+            elif self.flush_gate_generation == gate_gen:
+                self.flush_admission_open.set()
+            else:
+                pass
 
     async def model_info(
         self,
@@ -569,6 +1544,7 @@ class Coordinator(SessionGraphRunner):
         should_bypass_admission: bool = False,
     ) -> None:
         """Submit a request without waiting for completion."""
+        await self.wait_for_flush_admission()
         if self.fatal_error is not None:
             raise RuntimeError(self.fatal_error)
         else:
@@ -1146,6 +2122,25 @@ class Coordinator(SessionGraphRunner):
     def handle_admin_result(self, result: AdminResult) -> None:
         pending = self.admin_ops.get(result.op_id)
         if pending is None:
+            draining = self.draining_commit_ops.get(result.op_id)
+            if draining is not None:
+                if self.admin_result_timed_out_or_expired(result):
+                    return
+                else:
+                    pass
+                expected_stages, received_stages, done_fut = draining
+                received_stages.add(result.stage)
+                if received_stages >= expected_stages:
+                    self.draining_commit_ops.pop(result.op_id, None)
+                    if not done_fut.done():
+                        done_fut.set_result(True)
+                    else:
+                        pass
+                else:
+                    pass
+                return
+            else:
+                pass
             logger.warning(
                 "Coordinator received admin result for unknown op=%s stage=%s",
                 result.op_id,

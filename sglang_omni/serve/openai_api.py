@@ -29,7 +29,7 @@ import uuid
 from contextlib import aclosing, suppress
 from dataclasses import asdict, replace
 from enum import Enum
-from typing import AsyncGenerator, AsyncIterator, Literal
+from typing import AsyncGenerator, AsyncIterator, Callable, Literal
 from urllib.parse import quote
 
 import anyio
@@ -80,7 +80,13 @@ from sglang_omni.http.admin_auth import (
     resolve_admin_api_key,
 )
 from sglang_omni.http.favicon import register_favicon
-from sglang_omni.proto.admin import AdminResponse
+from sglang_omni.proto.admin import (
+    ADMIN_CACHE_STATS,
+    ADMIN_FLUSH_CACHE,
+    AdminErrorResponse,
+    AdminResponse,
+    AdminTimeoutError,
+)
 from sglang_omni.proto.session import SessionLimits
 from sglang_omni.scheduling.types import SpecTokensDetailsDict
 from sglang_omni.serve.diarizations import register_diarizations
@@ -806,12 +812,59 @@ def register_models(app: FastAPI) -> None:
 def register_admin(app: FastAPI, admin_api_key: str | None = None) -> None:
     _auth = make_admin_auth_dependency(admin_api_key)
 
-    @app.get("/model_info", dependencies=[Depends(_auth)])
+    @app.exception_handler(AdminTimeoutError)
+    async def handle_admin_timeout(
+        request: Request, exc: AdminTimeoutError
+    ) -> JSONResponse:
+        del request
+        return JSONResponse(status_code=504, content={"detail": exc.response})
+
+    @app.post(
+        "/flush_cache",
+        dependencies=[Depends(_auth)],
+        response_model=AdminResponse,
+        responses={
+            400: {"model": AdminErrorResponse},
+            504: {"model": AdminErrorResponse},
+        },
+    )
+    async def flush_cache() -> JSONResponse:
+        """Flush the reusable caches of every stage and the API server process."""
+        client: Client = app.state.client
+        return admin_response(
+            await client.admin(ADMIN_FLUSH_CACHE, include_api_process_caches=True)
+        )
+
+    @app.get(
+        "/cache_stats",
+        dependencies=[Depends(_auth)],
+        response_model=AdminResponse,
+        responses={
+            400: {"model": AdminErrorResponse},
+            504: {"model": AdminErrorResponse},
+        },
+    )
+    async def cache_stats() -> JSONResponse:
+        """Snapshot cache counters and sizes. Stages without a prefix cache report null."""
+        client: Client = app.state.client
+        return admin_response(
+            await client.admin(ADMIN_CACHE_STATS, include_api_process_caches=True)
+        )
+
+    @app.get(
+        "/model_info",
+        dependencies=[Depends(_auth)],
+        responses={504: {"model": AdminErrorResponse}},
+    )
     async def model_info_get() -> JSONResponse:
         client: Client = app.state.client
         return model_info_response(await client.model_info())
 
-    @app.post("/model_info", dependencies=[Depends(_auth)])
+    @app.post(
+        "/model_info",
+        dependencies=[Depends(_auth)],
+        responses={504: {"model": AdminErrorResponse}},
+    )
     async def model_info_post(req: AdminRequestBase) -> JSONResponse:
         client: Client = app.state.client
         return model_info_response(
@@ -821,7 +874,11 @@ def register_admin(app: FastAPI, admin_api_key: str | None = None) -> None:
             )
         )
 
-    @app.post("/pause_generation", dependencies=[Depends(_auth)])
+    @app.post(
+        "/pause_generation",
+        dependencies=[Depends(_auth)],
+        responses={504: {"model": AdminErrorResponse}},
+    )
     async def pause_generation(req: PauseGenerationRequest) -> JSONResponse:
         client: Client = app.state.client
         payload = request_payload(req)
@@ -833,7 +890,11 @@ def register_admin(app: FastAPI, admin_api_key: str | None = None) -> None:
             )
         )
 
-    @app.post("/continue_generation", dependencies=[Depends(_auth)])
+    @app.post(
+        "/continue_generation",
+        dependencies=[Depends(_auth)],
+        responses={504: {"model": AdminErrorResponse}},
+    )
     async def continue_generation(req: ContinueGenerationRequest) -> JSONResponse:
         client: Client = app.state.client
         payload = request_payload(req)
@@ -845,7 +906,11 @@ def register_admin(app: FastAPI, admin_api_key: str | None = None) -> None:
             )
         )
 
-    @app.post("/update_weights_from_disk", dependencies=[Depends(_auth)])
+    @app.post(
+        "/update_weights_from_disk",
+        dependencies=[Depends(_auth)],
+        responses={504: {"model": AdminErrorResponse}},
+    )
     async def update_weights_from_disk(
         req: UpdateWeightFromDiskRequest,
     ) -> JSONResponse:
@@ -876,7 +941,11 @@ def register_admin(app: FastAPI, admin_api_key: str | None = None) -> None:
             },
         )
 
-    @app.post("/init_weights_update_group", dependencies=[Depends(_auth)])
+    @app.post(
+        "/init_weights_update_group",
+        dependencies=[Depends(_auth)],
+        responses={504: {"model": AdminErrorResponse}},
+    )
     async def init_weights_update_group(
         req: InitWeightsUpdateGroupRequest,
     ) -> JSONResponse:
@@ -890,7 +959,11 @@ def register_admin(app: FastAPI, admin_api_key: str | None = None) -> None:
             )
         )
 
-    @app.post("/destroy_weights_update_group", dependencies=[Depends(_auth)])
+    @app.post(
+        "/destroy_weights_update_group",
+        dependencies=[Depends(_auth)],
+        responses={504: {"model": AdminErrorResponse}},
+    )
     async def destroy_weights_update_group(
         req: DestroyWeightsUpdateGroupRequest,
     ) -> JSONResponse:
@@ -904,7 +977,11 @@ def register_admin(app: FastAPI, admin_api_key: str | None = None) -> None:
             )
         )
 
-    @app.post("/update_weights_from_distributed", dependencies=[Depends(_auth)])
+    @app.post(
+        "/update_weights_from_distributed",
+        dependencies=[Depends(_auth)],
+        responses={504: {"model": AdminErrorResponse}},
+    )
     async def update_weights_from_distributed(
         req: UpdateWeightsFromDistributedRequest,
     ) -> JSONResponse:
@@ -918,12 +995,20 @@ def register_admin(app: FastAPI, admin_api_key: str | None = None) -> None:
             )
         )
 
-    @app.get("/weights_checker", dependencies=[Depends(_auth)])
+    @app.get(
+        "/weights_checker",
+        dependencies=[Depends(_auth)],
+        responses={504: {"model": AdminErrorResponse}},
+    )
     async def weights_checker_get(action: str = "checksum") -> JSONResponse:
         client: Client = app.state.client
         return admin_response(await client.weights_checker({"action": action}))
 
-    @app.post("/weights_checker", dependencies=[Depends(_auth)])
+    @app.post(
+        "/weights_checker",
+        dependencies=[Depends(_auth)],
+        responses={504: {"model": AdminErrorResponse}},
+    )
     async def weights_checker_post(req: WeightsCheckerRequest) -> JSONResponse:
         client: Client = app.state.client
         payload = request_payload(req)
@@ -1921,6 +2006,17 @@ def speech_generation_failure_response(
     return speech_error_response(mapped)
 
 
+async def run_client_api_preparation(
+    client: object, func: Callable[..., Any], *args: object
+) -> Any:
+    coordinator = getattr(client, "coordinator", None)
+    runner = getattr(coordinator, "run_api_preparation", None)
+    if callable(runner):
+        return await runner(func, *args)
+    else:
+        return await asyncio.to_thread(func, *args)
+
+
 def register_speech(app: FastAPI) -> None:
     @app.post("/v1/audio/speech")
     async def create_speech(request: Request) -> Response:
@@ -1930,8 +2026,8 @@ def register_speech(app: FastAPI) -> None:
         request_id = f"speech-{uuid.uuid4()}"
         try:
             payload = await request.json()
-            prepared = await asyncio.to_thread(
-                speech_service.parse_generation_request, payload
+            prepared = await run_client_api_preparation(
+                client, speech_service.parse_generation_request, payload
             )
             req = prepared.request
             gen_req = speech_service.build_generate_request(
@@ -2084,7 +2180,9 @@ def register_speech_batch(app: FastAPI) -> None:
         request_id = f"speech-batch-{uuid.uuid4()}"
         try:
             payload = await request.json()
-            batch = await asyncio.to_thread(speech_service.parse_batch_request, payload)
+            batch = await run_client_api_preparation(
+                client, speech_service.parse_batch_request, payload
+            )
             response = await create_speech_batch_with_disconnect_watch(
                 request,
                 client=client,

@@ -47,6 +47,7 @@ from sglang_omni.models.minicpm_o.stages import vocode_code2wav_payloads
 from sglang_omni.proto import OmniRequest, StagePayload
 from sglang_omni.scheduling.message import IncomingMessage
 from sglang_omni.scheduling.simple_scheduler import SimpleScheduler
+from sglang_omni.scheduling.stage_cache import StageCacheRegistry, stage_cache_scope
 from sglang_omni.serve.openai_api import (
     ChatCompletionRequest,
     build_chat_generate_request,
@@ -1172,6 +1173,39 @@ def test_prefetched_reference_serves_its_batch_without_second_preparation(
     prompts = model.prepare_references([b"a"])
     assert prompts[0].prompt_tokens[0, 0].item() == ord("a")
     fake_token2wav.prepare_prompt.assert_called_once()
+
+
+def test_flush_refuses_reserved_speaker_prompts_then_clears_them_after_release(
+    build_code2wav_model: Code2WavBuilder, fake_token2wav: MagicMock
+) -> None:
+    registry = StageCacheRegistry()
+    with stage_cache_scope(registry):
+        model = build_code2wav_model(reference_workers=1)
+    model.prefetch_reference("req-a", b"a")
+    drain_reference_worker(model)
+
+    (counters,) = registry.cache_stats().values()
+    assert counters == {
+        "hits": None,
+        "misses": None,
+        "merged": None,
+        "evictions": None,
+        "entries": 1,
+        "bytes": None,
+    }
+    expected_ids = list(registry.cache_stats())
+    assert expected_ids == ["prompt_cache:1"]
+    assert registry.busy_cache_ids() == expected_ids
+    assert registry.clear() == expected_ids
+    model.prepare_references([b"a"])
+    fake_token2wav.prepare_prompt.assert_called_once()
+
+    model.release_reference("req-a")
+    assert registry.busy_cache_ids() == []
+    assert registry.clear() == []
+    assert tuple(registry.cache_stats().values()) == ({**counters, "entries": 0},)
+    model.prepare_references([b"a"])
+    assert fake_token2wav.prepare_prompt.call_count == 2
 
 
 def test_queued_references_survive_cache_overflow(

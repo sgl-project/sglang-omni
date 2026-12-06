@@ -16,6 +16,7 @@ import logging
 import os
 import queue as _queue_mod
 import threading
+import time
 from collections.abc import Iterable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
@@ -69,6 +70,11 @@ from sglang_omni.proto import (
     StreamMessage,
     SubmitMessage,
 )
+from sglang_omni.proto.admin import (
+    ADMIN_CACHE_STATS,
+    ADMIN_CHECK_FLUSH_CACHE,
+    ADMIN_FLUSH_CACHE,
+)
 from sglang_omni.proto.messages import StreamChunkBatchMessage
 from sglang_omni.proto.request import RoutedPayloads
 from sglang_omni.proto.session import SessionOperation, find_session_operation
@@ -78,6 +84,11 @@ from sglang_omni.scheduling.message import (
     OutgoingMessage,
     ResultOwningScheduler,
     StageScheduler,
+)
+from sglang_omni.scheduling.stage_cache import (
+    PROCESS_STAGE_CACHES,
+    StageCacheRegistry,
+    stage_cache_scope,
 )
 from sglang_omni.serve.stage_routes import StageHttpServer, StageRoutesError
 from sglang_omni.utils.process import name_native_thread
@@ -191,6 +202,8 @@ class Stage:
         process_failure_callback: ProcessFailureCallback | None = None,
         torch_profiler_owner: bool = False,
         torch_profiler_process_has_owner: bool = False,
+        stage_caches: StageCacheRegistry | None = None,
+        process_cache_owner: str | None = None,
     ) -> None:
         self.process_failure_callback: ProcessFailureCallback | None = (
             process_failure_callback
@@ -206,6 +219,8 @@ class Stage:
         self.control_plane = control_plane
         self.input_handler = input_handler or DirectInput()
         self.scheduler = scheduler
+        self.stage_caches: StageCacheRegistry = stage_caches or StageCacheRegistry()
+        self.process_cache_owner: str = process_cache_owner or name
         # Resolved once, so stages whose scheduler owns nothing route as before.
         self.result_owner = (
             scheduler if isinstance(scheduler, ResultOwningScheduler) else None
@@ -283,6 +298,11 @@ class Stage:
         self.loop: asyncio.AbstractEventLoop | None = None
         self.scheduler_crash_error: BaseException | None = None
         self.background_task_error: BaseException | None = None
+        set_stage_busy_check = getattr(scheduler, "set_stage_busy_check", None)
+        if callable(set_stage_busy_check):
+            set_stage_busy_check(self.is_stage_busy_for_flush)
+        else:
+            pass
 
     def record_replica_bindings(
         self, request_id: str, bindings: dict[str, int] | None
@@ -385,8 +405,12 @@ class Stage:
                     else:
                         pass
 
+            def run_scheduler_with_cache_scope() -> None:
+                with stage_cache_scope(self.stage_caches):
+                    _run_scheduler()
+
             self.scheduler_thread = threading.Thread(
-                target=_run_scheduler,
+                target=run_scheduler_with_cache_scope,
                 name=f"scheduler-{self.name}",
                 daemon=True,
             )
@@ -1382,26 +1406,111 @@ class Stage:
     async def on_admin(self, msg: AdminMessage) -> None:
         operation = msg.operation
         if self.role == "leader" and self.tp_fanout is not None:
-            local = await self.run_admin_operation(operation)
-            try:
-                follower_msgs = await self.tp_fanout.collect_admin_results(
-                    operation.op_id,
-                    timeout_s=float(
-                        60.0 if operation.timeout_s is None else operation.timeout_s
-                    ),
+            leader_payload = self.build_admin_scheduler_payload(operation)
+            defer_flush = operation.action == ADMIN_FLUSH_CACHE
+            local = await self.run_admin_operation(
+                operation,
+                defer_stage_cache_flush=defer_flush,
+                prepared_payload=leader_payload,
+            )
+            deadline = leader_payload.get("_deadline")
+            if isinstance(deadline, (int, float)):
+                remaining_leader = max(0.0, float(deadline) - time.monotonic())
+                margin = (
+                    min(0.05, remaining_leader * 0.1)
+                    if remaining_leader > 0.02
+                    else 0.0
                 )
-            except Exception as exc:
-                local.success = False
-                local.error = str(exc)
-                local.message = "failed to collect TP follower admin results"
-                follower_msgs = []
+                follower_timeout = max(0.0, remaining_leader - margin)
+            else:
+                follower_timeout = float(
+                    60.0 if operation.timeout_s is None else operation.timeout_s
+                )
+            follower_outcomes = await self.tp_fanout.collect_admin_results_with_errors(
+                operation.op_id,
+                timeout_s=follower_timeout,
+            )
+            follower_results: list[AdminResult] = []
+            for idx, outcome in enumerate(follower_outcomes, start=1):
+                if isinstance(outcome, AdminResultMessage):
+                    follower_results.append(outcome.result)
+                else:
+                    is_timeout = isinstance(outcome, (_queue_mod.Empty, TimeoutError))
+                    err_msg = (
+                        f"TP follower rank {idx} timed out collecting admin result"
+                        if is_timeout
+                        else f"TP follower rank {idx} failed: {outcome}"
+                    )
+                    err_data: dict[str, object] = {}
+                    if is_timeout:
+                        err_data["timed_out"] = True
+                    else:
+                        pass
+                    if operation.action == ADMIN_CHECK_FLUSH_CACHE:
+                        err_data["phase"] = "preflight"
+                    elif operation.action == ADMIN_FLUSH_CACHE:
+                        err_data["phase"] = "commit"
+                    else:
+                        pass
+                    follower_results.append(
+                        AdminResult(
+                            op_id=operation.op_id,
+                            stage=self.name,
+                            action=operation.action,
+                            success=False,
+                            message=err_msg,
+                            data=err_data,
+                            error=err_msg,
+                            rank=idx,
+                            role="follower",
+                        )
+                    )
 
-            rank_results = [local] + [item.result for item in follower_msgs]
+            if defer_flush:
+                if local.success and all(item.success for item in follower_results):
+                    try:
+                        busy_reasons = self.stage_busy_reasons()
+                        local = await asyncio.to_thread(
+                            self.flush_stage_caches,
+                            local,
+                            leader_payload,
+                            busy_reasons,
+                        )
+                    except Exception as exc:
+                        local.success = False
+                        local.error = str(exc)
+                        local.message = str(exc)
+                        local.data.setdefault("phase", "commit")
+                        local.data["process_cache_owner"] = (
+                            self.effective_process_cache_owner(leader_payload)
+                        )
+                else:
+                    local.data.setdefault("phase", "commit")
+                    local.data["process_cache_owner"] = (
+                        self.effective_process_cache_owner(leader_payload)
+                    )
+                    local.data["skipped_stage_caches"] = True
+            else:
+                pass
+
+            rank_results = [local] + follower_results
             success = all(item.success for item in rank_results)
             errors = [item.error for item in rank_results if item.error]
             data = dict(local.data)
             data["tp_size"] = len(rank_results)
             data["rank_results"] = [item.to_dict() for item in rank_results]
+            if any(item.data.get("timed_out") is True for item in rank_results):
+                data["timed_out"] = True
+            else:
+                pass
+            if any(
+                item.data.get("expired") is True
+                or item.data.get("prefix_cache") == "expired"
+                for item in rank_results
+            ):
+                data["expired"] = True
+            else:
+                pass
             result = AdminResult(
                 op_id=operation.op_id,
                 stage=self.name,
@@ -1423,27 +1532,246 @@ class Stage:
         result = await self.run_admin_operation(operation)
         await self.control_plane.send_admin_result(AdminResultMessage(result))
 
-    async def run_admin_operation(self, operation: AdminOperation) -> AdminResult:
+    def owns_process_caches(self, payload: Mapping[str, object]) -> bool:
+        api_pid = payload.get("api_process_pid")
+        if isinstance(api_pid, int) and api_pid == os.getpid():
+            return False
+        else:
+            return self.name == self.process_cache_owner
+
+    def effective_process_cache_owner(self, payload: Mapping[str, object]) -> str:
+        api_pid = payload.get("api_process_pid")
+        if isinstance(api_pid, int) and api_pid == os.getpid():
+            return "api_server"
+        else:
+            return self.process_cache_owner
+
+    def stage_busy_reasons(self) -> list[str]:
+        reasons: list[str] = []
+        if self.active_requests:
+            reasons.append(f"active_requests={len(self.active_requests)}")
+        else:
+            pass
+        if self.receive_tasks:
+            reasons.append(f"receive_tasks={len(self.receive_tasks)}")
+        else:
+            pass
+        has_pending_cache_writes = getattr(
+            self.scheduler, "has_pending_cache_writes", None
+        )
+        if callable(has_pending_cache_writes) and has_pending_cache_writes():
+            reasons.append("scheduler work is still running")
+        else:
+            pass
+        return reasons
+
+    def is_stage_busy_for_flush(
+        self, payload: Mapping[str, object] | None = None
+    ) -> bool:
+        if self.stage_busy_reasons():
+            return True
+        elif self.stage_caches.busy_cache_ids():
+            return True
+        elif (
+            self.owns_process_caches(payload or {})
+            and PROCESS_STAGE_CACHES.busy_cache_ids()
+        ):
+            return True
+        else:
+            return False
+
+    def build_admin_scheduler_payload(
+        self, operation: AdminOperation
+    ) -> dict[str, object]:
+        scheduler_payload = dict(operation.payload)
+        scheduler_tp_size = int(getattr(self.scheduler, "tp_size", 1) or 1)
+        if scheduler_tp_size > 1 or operation.action in (
+            ADMIN_CHECK_FLUSH_CACHE,
+            ADMIN_FLUSH_CACHE,
+            ADMIN_CACHE_STATS,
+        ):
+            scheduler_payload.setdefault("_admin_op_id", operation.op_id)
+        else:
+            pass
+        if operation.action in (
+            ADMIN_CHECK_FLUSH_CACHE,
+            ADMIN_FLUSH_CACHE,
+            ADMIN_CACHE_STATS,
+        ):
+            if operation.timeout_s is not None and "_deadline" not in scheduler_payload:
+                scheduler_payload["_deadline"] = time.monotonic() + float(
+                    operation.timeout_s
+                )
+            else:
+                pass
+            deadline = scheduler_payload.get("_deadline")
+            if (
+                isinstance(deadline, (int, float))
+                and "_admin_timeout_s" not in scheduler_payload
+            ):
+                scheduler_payload["_admin_timeout_s"] = max(
+                    0.0, float(deadline) - time.monotonic()
+                )
+            else:
+                pass
+        else:
+            pass
+        return scheduler_payload
+
+    async def run_admin_operation(
+        self,
+        operation: AdminOperation,
+        *,
+        defer_stage_cache_flush: bool = False,
+        prepared_payload: dict[str, object] | None = None,
+    ) -> AdminResult:
         try:
+            scheduler_payload = (
+                dict(prepared_payload)
+                if prepared_payload is not None
+                else self.build_admin_scheduler_payload(operation)
+            )
             handler = getattr(self.scheduler, "admin", None)
+            scheduler_tp_size = int(getattr(self.scheduler, "tp_size", 1) or 1)
+
+            # Check stage activity and deadline BEFORE invoking a TP1 scheduler
+            # so a busy or expired stage never mutates its prefix cache first.
+            if operation.action == ADMIN_FLUSH_CACHE and (
+                handler is None or scheduler_tp_size == 1
+            ):
+                deadline = scheduler_payload.get("_deadline")
+                if isinstance(deadline, (int, float)) and time.monotonic() > float(
+                    deadline
+                ):
+                    expired_error = (
+                        "flush cache request expired before reaching stage scheduler"
+                    )
+                    return self.admin_result(
+                        operation,
+                        success=False,
+                        message=expired_error,
+                        error=expired_error,
+                        data={
+                            "prefix_cache": (
+                                "not_applicable" if handler is None else "expired"
+                            ),
+                            "phase": "commit",
+                            "expired": True,
+                            "skipped_stage_caches": True,
+                            "process_cache_owner": self.effective_process_cache_owner(
+                                scheduler_payload
+                            ),
+                        },
+                    )
+                else:
+                    pass
+                pre_busy = self.stage_busy_reasons()
+                pre_busy_stage_caches = await asyncio.to_thread(
+                    self.stage_caches.busy_cache_ids
+                )
+                pre_busy_proc_caches: list[str] = []
+                if self.owns_process_caches(scheduler_payload):
+                    pre_busy_proc_caches = await asyncio.to_thread(
+                        PROCESS_STAGE_CACHES.busy_cache_ids
+                    )
+                else:
+                    pass
+                pre_errors: list[str] = []
+                if pre_busy:
+                    pre_errors.append(f"stage {self.name} busy ({', '.join(pre_busy)})")
+                else:
+                    pass
+                pre_busy_caches = pre_busy_stage_caches + pre_busy_proc_caches
+                if pre_busy_caches:
+                    pre_errors.append(
+                        f"cached values still in use: {', '.join(pre_busy_caches)}"
+                    )
+                else:
+                    pass
+                if pre_errors:
+                    busy_error = "; ".join(pre_errors)
+                    busy_data: dict[str, object] = {
+                        "prefix_cache": (
+                            "not_applicable" if handler is None else "skipped"
+                        ),
+                        "phase": "commit",
+                        "busy_stage_caches": pre_busy_stage_caches,
+                        "skipped_stage_caches": True,
+                        "process_cache_owner": self.effective_process_cache_owner(
+                            scheduler_payload
+                        ),
+                    }
+                    if self.owns_process_caches(scheduler_payload):
+                        busy_data["busy_process_caches"] = pre_busy_proc_caches
+                    else:
+                        pass
+                    return self.admin_result(
+                        operation,
+                        success=False,
+                        message=busy_error,
+                        error=busy_error,
+                        data=busy_data,
+                    )
+                else:
+                    pass
+            else:
+                pass
+
             if handler is None:
-                return self.admin_result(
+                result = self.admin_result(
                     operation,
                     success=True,
                     message="stage does not support admin operations",
                     data={"skipped": True, "unsupported": True},
                 )
             else:
-                pass
-            action = operation.action
-            payload = dict(operation.payload)
-            loop = asyncio.get_running_loop()
-            outcome = await loop.run_in_executor(None, lambda: handler(action, payload))
-            if inspect.isawaitable(outcome):
-                outcome = await outcome
+                outcome = await asyncio.get_running_loop().run_in_executor(
+                    None, handler, operation.action, scheduler_payload
+                )
+                if inspect.isawaitable(outcome):
+                    outcome = await outcome
+                else:
+                    pass
+                result = self.admin_result_from_outcome(operation, outcome)
+
+            if operation.action == ADMIN_CHECK_FLUSH_CACHE:
+                busy_reasons = self.stage_busy_reasons()
+                return await asyncio.to_thread(
+                    self.check_stage_flush_caches,
+                    result,
+                    scheduler_payload,
+                    busy_reasons,
+                )
+            elif operation.action == ADMIN_FLUSH_CACHE:
+                if defer_stage_cache_flush:
+                    if result.success and result.data.pop("unsupported", False):
+                        result.data.pop("skipped", None)
+                        result.data["prefix_cache"] = "not_applicable"
+                        result.message = "ok"
+                    else:
+                        result.data.setdefault(
+                            "prefix_cache",
+                            "flushed" if result.success else "failed",
+                        )
+                    result.data["phase"] = "commit"
+                    result.data["process_cache_owner"] = (
+                        self.effective_process_cache_owner(scheduler_payload)
+                    )
+                    return result
+                else:
+                    busy_reasons = self.stage_busy_reasons()
+                    return await asyncio.to_thread(
+                        self.flush_stage_caches,
+                        result,
+                        scheduler_payload,
+                        busy_reasons,
+                    )
+            elif operation.action == ADMIN_CACHE_STATS:
+                return await asyncio.to_thread(
+                    self.snapshot_stage_caches, result, scheduler_payload
+                )
             else:
-                pass
-            return self.admin_result_from_outcome(operation, outcome)
+                return result
         except Exception as exc:
             logger.exception(
                 "Stage %s admin operation failed: action=%s",
@@ -1456,6 +1784,183 @@ class Stage:
                 message=str(exc),
                 error=str(exc),
             )
+
+    def check_stage_flush_caches(
+        self,
+        result: AdminResult,
+        payload: Mapping[str, object],
+        stage_busy_reasons: list[str],
+    ) -> AdminResult:
+        """Read-only preflight across stage activity and cache registries."""
+        if result.success and result.data.pop("unsupported", False):
+            result.data.pop("skipped", None)
+            result.data["prefix_cache"] = "not_applicable"
+            result.message = "ok"
+        else:
+            result.data.setdefault(
+                "prefix_cache", "idle" if result.success else "failed"
+            )
+
+        result.data["phase"] = "preflight"
+        result.data["process_cache_owner"] = self.effective_process_cache_owner(payload)
+
+        deadline = payload.get("_deadline")
+        if isinstance(deadline, (int, float)) and time.monotonic() > float(deadline):
+            expired_error = "flush cache preflight expired before completing"
+            result.error = (
+                f"{result.error}; {expired_error}" if result.error else expired_error
+            )
+            result.message = result.error
+            result.success = False
+            result.data["expired"] = True
+            return result
+        else:
+            pass
+
+        busy_stage_caches = self.stage_caches.busy_cache_ids()
+        result.data["busy_stage_caches"] = busy_stage_caches
+        busy_process_caches: list[str] = []
+        if self.owns_process_caches(payload):
+            busy_process_caches = PROCESS_STAGE_CACHES.busy_cache_ids()
+            result.data["busy_process_caches"] = busy_process_caches
+        else:
+            pass
+
+        errors: list[str] = []
+        if stage_busy_reasons:
+            errors.append(f"stage {self.name} busy ({', '.join(stage_busy_reasons)})")
+        else:
+            pass
+        busy_caches = busy_stage_caches + busy_process_caches
+        if busy_caches:
+            errors.append(f"cached values still in use: {', '.join(busy_caches)}")
+        else:
+            pass
+        if errors:
+            combined = "; ".join(errors)
+            result.error = f"{result.error}; {combined}" if result.error else combined
+            result.message = result.error
+            result.success = False
+        else:
+            pass
+        return result
+
+    def flush_stage_caches(
+        self,
+        result: AdminResult,
+        payload: Mapping[str, object] | None = None,
+        stage_busy_reasons: list[str] | None = None,
+    ) -> AdminResult:
+        """Clear stage caches only after scheduler flush succeeds within deadline."""
+        payload = payload or {}
+        stage_busy_reasons = list(stage_busy_reasons or [])
+        if result.success and result.data.pop("unsupported", False):
+            result.data.pop("skipped", None)
+            result.data["prefix_cache"] = "not_applicable"
+            result.message = "ok"
+        else:
+            result.data.setdefault(
+                "prefix_cache", "flushed" if result.success else "failed"
+            )
+
+        result.data["phase"] = "commit"
+        result.data["process_cache_owner"] = self.effective_process_cache_owner(payload)
+        if not result.success:
+            result.data["skipped_stage_caches"] = True
+            return result
+        else:
+            pass
+
+        deadline = payload.get("_deadline")
+        if isinstance(deadline, (int, float)) and time.monotonic() > float(deadline):
+            expired_error = "flush cache request expired before clearing stage caches"
+            result.error = expired_error
+            result.message = expired_error
+            result.success = False
+            result.data["expired"] = True
+            result.data["skipped_stage_caches"] = True
+            return result
+        else:
+            pass
+
+        if stage_busy_reasons:
+            busy_error = f"stage {self.name} busy ({', '.join(stage_busy_reasons)})"
+            result.error = busy_error
+            result.message = busy_error
+            result.success = False
+            result.data["skipped_stage_caches"] = True
+            return result
+        else:
+            pass
+
+        effective_deadline = (
+            float(deadline) if isinstance(deadline, (int, float)) else None
+        )
+        busy_stage_caches, stage_expired = self.stage_caches.clear_before_deadline(
+            effective_deadline
+        )
+        result.data["busy_stage_caches"] = busy_stage_caches
+        if stage_expired:
+            expired_error = "flush cache request expired while clearing stage caches"
+            result.error = expired_error
+            result.message = expired_error
+            result.success = False
+            result.data["expired"] = True
+            return result
+        else:
+            pass
+
+        busy_process_caches: list[str] = []
+        if self.owns_process_caches(payload):
+            busy_process_caches, proc_expired = (
+                PROCESS_STAGE_CACHES.clear_before_deadline(effective_deadline)
+            )
+            result.data["busy_process_caches"] = busy_process_caches
+            if proc_expired:
+                expired_error = (
+                    "flush cache request expired before completing process cache clear"
+                )
+                result.error = expired_error
+                result.message = expired_error
+                result.success = False
+                result.data["expired"] = True
+                return result
+            else:
+                pass
+        else:
+            pass
+        busy_caches = busy_stage_caches + busy_process_caches
+        if busy_caches:
+            cache_error = f"cached values still in use: {', '.join(busy_caches)}"
+            result.error = (
+                f"{result.error}; {cache_error}" if result.error else cache_error
+            )
+            result.message = result.error
+            result.success = False
+        else:
+            pass
+        return result
+
+    def snapshot_stage_caches(
+        self,
+        result: AdminResult,
+        payload: Mapping[str, object] | None = None,
+    ) -> AdminResult:
+        """Add stage caches and report process caches once, under their owner."""
+        payload = payload or {}
+        if result.success and result.data.pop("unsupported", False):
+            result.data.pop("skipped", None)
+            result.message = "ok"
+        else:
+            pass
+        result.data.setdefault("prefix_cache", None)
+        result.data["stage_caches"] = self.stage_caches.cache_stats()
+        result.data["process_cache_owner"] = self.effective_process_cache_owner(payload)
+        if self.owns_process_caches(payload):
+            result.data["process_caches"] = PROCESS_STAGE_CACHES.cache_stats()
+        else:
+            pass
+        return result
 
     def admin_result_from_outcome(
         self, operation: AdminOperation, outcome: object

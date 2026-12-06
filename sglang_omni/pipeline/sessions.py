@@ -225,6 +225,40 @@ class CoordinatorSessions:
         self.session_stream_handlers: dict[str, SessionStreamHandler] = {}
         self.session_cleanup_tasks: set[asyncio.Task[None]] = set()
         self.session_close_wake: asyncio.Event = asyncio.Event()
+        self.flush_admission_open: asyncio.Event = asyncio.Event()
+        self.flush_admission_open.set()
+        self.flush_gate_generation: int = 0
+        self.pending_api_preparations: int = 0
+        self.active_flush_clear_future: asyncio.Future[object] | None = None
+        self.active_flush_commit_future: asyncio.Future[object] | None = None
+        self.draining_commit_ops: dict[
+            str, tuple[set[str], set[str], asyncio.Future[object]]
+        ] = {}
+
+    async def wait_for_flush_admission(self) -> None:
+        """Wait while a cache flush holds the coordinator admission gate."""
+        while not self.flush_admission_open.is_set():
+            await self.flush_admission_open.wait()
+
+    async def run_api_preparation(
+        self, func: Callable[..., PrepResultT], *args: object, **kwargs: object
+    ) -> PrepResultT:
+        """Run blocking API preparation inside the flush boundary until the worker thread exits."""
+        await self.wait_for_flush_admission()
+        self.pending_api_preparations += 1
+        try:
+            loop = asyncio.get_running_loop()
+            fut = loop.run_in_executor(None, lambda: func(*args, **kwargs))
+        except BaseException:
+            self.pending_api_preparations -= 1
+            raise
+
+        def finish_preparation(done_fut: asyncio.Future[object]) -> None:
+            del done_fut
+            self.pending_api_preparations -= 1
+
+        fut.add_done_callback(finish_preparation)
+        return await asyncio.shield(fut)
 
     def owned_session_task(
         self, coroutine: Coroutine[None, None, None]
@@ -335,6 +369,10 @@ class CoordinatorSessions:
         is_node: bool = False,
     ) -> SessionIdentity:
         """Open fixed owners in upstream order before accepting input; a client route begins at entry_stage."""
+        if not is_node:
+            await self.wait_for_flush_admission()
+        else:
+            pass
         if (
             self.is_sessions_stopping
             or not self.running
