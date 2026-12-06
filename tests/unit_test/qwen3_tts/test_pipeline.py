@@ -44,6 +44,7 @@ from sglang.srt.model_executor.forward_context import ForwardContext, forward_co
 from sglang.srt.runtime_context import get_context, override_platform
 from sglang.srt.server_args import ServerArgs
 
+from sglang_omni import platforms
 from sglang_omni.comm import stage_io
 from sglang_omni.config.manager import ConfigManager
 from sglang_omni.config.runtime import (
@@ -104,6 +105,7 @@ from sglang_omni.models.qwen3_tts.streaming_vocoder import (
 from sglang_omni.models.registry import PIPELINE_CONFIG_REGISTRY
 from sglang_omni.pipeline.stage.stream_queue import StreamItem
 from sglang_omni.platforms import current_platform
+from sglang_omni.platforms.rocm import ROCMOmniPlatform
 from sglang_omni.preprocessing.cache_key import PromptRowCacheKeys
 from sglang_omni.profiler.event_recorder import (
     RequestEventBuffer,
@@ -138,6 +140,7 @@ from sglang_omni.utils import cuda_staging
 from sglang_omni.vendor.sglang.layers import RMSNorm
 from tests.unit_test.fakes import FakeExecutionBridge
 from tests.unit_test.fixtures import qwen3_tts_codec
+from tests.unit_test.fixtures.accelerator import fake_gcn_arch_name
 from tests.unit_test.fixtures.mini_checkpoint import write_mini_llama_checkpoint
 from tests.unit_test.pipeline.helpers import make_stage
 
@@ -12630,3 +12633,22 @@ def test_qwen3_tts_preprocessing_reference_encoders_reach_model_info(
         }
     ]
     assert pause["data"] == {"skipped": True, "unsupported": True}
+
+
+def test_qwen3_tts_generation_defaults_apply_platform_attention_defaults(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Qwen3-TTS Talker generation defaults delegate consumer RDNA attention policy to the active platform."""
+    rocm_platform = ROCMOmniPlatform()
+    monkeypatch.setattr(platforms, "current_platform", rocm_platform)
+    monkeypatch.setattr(qwen3_engine_builder, "current_platform", rocm_platform)
+    queried_gpu_ids = fake_gcn_arch_name(monkeypatch, "gfx1100")
+
+    builder = Qwen3TtsEngineBuilder()
+    builder.gpu_id = 1
+    defaults = builder.generation_defaults(dtype="bfloat16")
+
+    assert defaults["attention_backend"] == "triton"
+    assert defaults["enable_lean_attention"] is False
+    assert defaults["sampling_backend"] == "pytorch"
+    assert queried_gpu_ids == [1]
