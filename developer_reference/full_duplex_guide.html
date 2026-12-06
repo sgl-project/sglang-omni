@@ -630,6 +630,7 @@
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#connect-a-client">Connect a Client</a><ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#browser-demo">Browser Demo</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#full-duplex-protocol">Native Full-Duplex Protocol</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#let-minicpm-o-finish-a-reply">Let MiniCPM-o finish a reply</a></li>
 </ul>
 </li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#full-duplex-bench-runbook">Full-Duplex-Bench runbook</a><ul class="pst-show_toc_level nav section-nav flex-column">
@@ -1491,7 +1492,7 @@ hf<span class="w"> </span>download<span class="w"> </span>thinkingmachines/Inkli
 <ol class="arabic simple">
 <li><p>After <code class="docutils literal notranslate"><span class="pre">session.created</span></code>, send <code class="docutils literal notranslate"><span class="pre">session.update</span></code> and wait for <code class="docutils literal notranslate"><span class="pre">session.updated</span></code>.</p></li>
 <li><p>Send audio with <code class="docutils literal notranslate"><span class="pre">input_audio_buffer.append</span></code> at the pace it is captured; replies arrive while you send.</p></li>
-<li><p>When the audio ends, send <code class="docutils literal notranslate"><span class="pre">sglang.input_audio.end</span></code>, wait for <code class="docutils literal notranslate"><span class="pre">sglang.input_audio.drained</span></code>, then send <code class="docutils literal notranslate"><span class="pre">session.close</span></code>.</p></li>
+<li><p>When the audio ends, send <code class="docutils literal notranslate"><span class="pre">sglang.input_audio.end</span></code>, wait for <code class="docutils literal notranslate"><span class="pre">sglang.input_audio.drained</span></code>, then send <code class="docutils literal notranslate"><span class="pre">session.close</span></code>. With MiniCPM-o natural finish, follow <a class="reference internal" href="#let-minicpm-o-finish-a-reply"><span class="std std-ref">Let MiniCPM-o finish a reply</span></a> before closing.</p></li>
 </ol>
 <p>When the session ends, the server closes the WebSocket with one of these codes:</p>
 <div class="pst-scrollable-table-container"><table class="table">
@@ -1545,11 +1546,40 @@ hf<span class="w"> </span>download<span class="w"> </span>thinkingmachines/Inkli
 <td><p><code class="docutils literal notranslate"><span class="pre">max_slice_nums</span></code></p></td>
 <td><p>Higher is sharper but accepts fewer frames per second</p></td>
 </tr>
+<tr class="row-odd"><td><p>Reply finish</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">finish_mode</span></code></p></td>
+<td><p>MiniCPM-o accepts <code class="docutils literal notranslate"><span class="pre">input_end</span></code> (default) or <code class="docutils literal notranslate"><span class="pre">natural</span></code>. Natural finish feeds silence on the server after input ends until the reply completes. A reply cut by the default mode reports <code class="docutils literal notranslate"><span class="pre">incomplete/input_end</span></code>.</p></td>
+</tr>
+<tr class="row-even"><td><p>Reply tail cap</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">max_tail_units</span></code></p></td>
+<td><p>With natural finish, at most this many one-second silence units run after input ends; default 60, maximum 120. A reply stopped by the cap reports <code class="docutils literal notranslate"><span class="pre">incomplete/max_output_tokens</span></code>.</p></td>
+</tr>
 </tbody>
 </table>
 </div>
 <p>Send camera frames with <code class="docutils literal notranslate"><span class="pre">sglang.input_image.append</span></code>: a base64 JPEG or PNG in <code class="docutils literal notranslate"><span class="pre">image</span></code>, and its position on the audio timeline in <code class="docutils literal notranslate"><span class="pre">sglang.t_ms</span></code>. By default up to 4 frames per second are accepted; <code class="docutils literal notranslate"><span class="pre">session.updated</span></code> reports the actual limit.</p>
 <p><code class="docutils literal notranslate"><span class="pre">response.cancel</span></code> ends the reply in progress: the turn ends, the server drops the audio of that reply it has not sent yet, and <code class="docutils literal notranslate"><span class="pre">response.done</span></code> arrives with status <code class="docutils literal notranslate"><span class="pre">cancelled</span></code> and reason <code class="docutils literal notranslate"><span class="pre">interrupted</span></code> about one second later, once the unit that was running completes. The unit the client did not receive is dropped from the session history, and the thinker then listens on every unit until the user speaks again, so the model does not resume the stopped answer. A cancel with no reply in progress, or a second cancel of the same reply, does nothing. <code class="docutils literal notranslate"><span class="pre">conversation.item.truncate</span></code> with <code class="docutils literal notranslate"><span class="pre">audio_end_ms</span></code> cuts a reply the client stopped, or one the model ended, at the last unit whose audio fully played, never past what the client received.</p>
+</section>
+<section id="let-minicpm-o-finish-a-reply">
+<h3>Let MiniCPM-o finish a reply<a class="headerlink" href="#let-minicpm-o-finish-a-reply" title="Link to this heading">#</a></h3>
+<p>MiniCPM-o ends a turn when the model signals <code class="docutils literal notranslate"><span class="pre">end_of_turn</span></code> or receives an input unit marked <code class="docutils literal notranslate"><span class="pre">eos</span></code>. In the default mode, ending the client’s audio sends that final unit, which can cut off a reply mid-sentence. Simply withholding <code class="docutils literal notranslate"><span class="pre">eos</span></code> would leave the pipeline waiting for its next input unit. In <code class="docutils literal notranslate"><span class="pre">natural</span></code> mode, the server feeds one second of silence at a time. Each unit represents a quiet caller and lets the reply advance. The server can see which unit closes the reply and stop there, while a client padding its recording would have to guess how much silence to send. If the reply stays open for <code class="docutils literal notranslate"><span class="pre">max_tail_units</span></code>, the server ends it and reports <code class="docutils literal notranslate"><span class="pre">incomplete/max_output_tokens</span></code>.</p>
+<p>Suppose a client streams a recording that asks “Name three planets.” The recording ends while MiniCPM-o is still listing them. With the default <code class="docutils literal notranslate"><span class="pre">input_end</span></code> mode, ending input can cut the list short. Choose <code class="docutils literal notranslate"><span class="pre">natural</span></code> when the caller should hear the rest of the answer. Deployments that support this option advertise <code class="docutils literal notranslate"><span class="pre">supports_natural_finish:</span> <span class="pre">true</span></code>.</p>
+<ol class="arabic">
+<li><p>After <code class="docutils literal notranslate"><span class="pre">session.created</span></code>, send this first WebSocket message. Wait for <code class="docutils literal notranslate"><span class="pre">session.updated</span></code> and check that <code class="docutils literal notranslate"><span class="pre">session.sglang.finish_mode</span></code> is <code class="docutils literal notranslate"><span class="pre">natural</span></code> before streaming audio.</p>
+<div class="highlight-json notranslate"><div class="highlight"><pre><span></span><span class="p">{</span>
+<span class="w">  </span><span class="nt">"type"</span><span class="p">:</span><span class="w"> </span><span class="s2">"session.update"</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"event_id"</span><span class="p">:</span><span class="w"> </span><span class="s2">"cfg-1"</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"session"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="nt">"sglang"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"finish_mode"</span><span class="p">:</span><span class="w"> </span><span class="s2">"natural"</span><span class="p">,</span><span class="w"> </span><span class="nt">"max_tail_units"</span><span class="p">:</span><span class="w"> </span><span class="mi">12</span><span class="p">}</span>
+<span class="w">  </span><span class="p">}</span>
+<span class="p">}</span>
+</pre></div>
+</div>
+</li>
+<li><p>Stream the recording as usual. Immediately after the last audio packet, send <code class="docutils literal notranslate"><span class="pre">sglang.input_audio.end</span></code>. The server acknowledges consumed input with <code class="docutils literal notranslate"><span class="pre">sglang.input_audio.drained</span></code>. Keep the WebSocket open and continue playing incoming audio.</p></li>
+<li><p>The server supplies silence one unit at a time so the model can finish speaking. In this example it processes up to 12 one-second units and stops early if the reply finishes. The client can omit padding entirely.</p></li>
+<li><p>For an active reply, read <code class="docutils literal notranslate"><span class="pre">response.status</span></code> and <code class="docutils literal notranslate"><span class="pre">response.status_details.reason</span></code> in its <code class="docutils literal notranslate"><span class="pre">response.done</span></code> event. A natural stop reports <code class="docutils literal notranslate"><span class="pre">completed</span></code> / <code class="docutils literal notranslate"><span class="pre">stop</span></code>. Reaching the tail cap or output token budget reports <code class="docutils literal notranslate"><span class="pre">incomplete</span></code> / <code class="docutils literal notranslate"><span class="pre">max_output_tokens</span></code>. Once input has drained and the reply has ended, send <code class="docutils literal notranslate"><span class="pre">session.close</span></code>.</p></li>
+</ol>
 </section>
 </section>
 <section id="full-duplex-bench-runbook">
@@ -4046,6 +4076,7 @@ interruption or reply-boundary detection to VoiceChat.</p>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#connect-a-client">Connect a Client</a><ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#browser-demo">Browser Demo</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#full-duplex-protocol">Native Full-Duplex Protocol</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#let-minicpm-o-finish-a-reply">Let MiniCPM-o finish a reply</a></li>
 </ul>
 </li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#full-duplex-bench-runbook">Full-Duplex-Bench runbook</a><ul class="pst-show_toc_level nav section-nav flex-column">
