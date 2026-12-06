@@ -503,7 +503,7 @@ jobs:
           uv venv --python 3.12
           python3 -c 'import tomllib; print("\n".join(tomllib.load(open("pyproject.toml", "rb"))["tool"]["uv"]["override-dependencies"]))' > "$RUNNER_TEMP/omni-overrides.txt"
           uv pip install --overrides "$RUNNER_TEMP/omni-overrides.txt" --find-links https://abetlen.github.io/llama-cpp-python/whl/cpu/llama-cpp-python/ \
-            -e '.[audar-tts,fishaudio,fun-cosyvoice3,minicpm-o]'
+            -e '.[audar-tts,fishaudio,fun-cosyvoice3,minicpm-o,haru]'
           uv pip install --no-deps qwen-tts==0.1.1
           bash .github/scripts/install_ci_cosyvoice.sh .venv
 
