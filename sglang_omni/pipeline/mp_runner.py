@@ -1009,79 +1009,51 @@ class MultiProcessPipelineRunner:
         return False
 
     def spawn_waves(self) -> list[list[StageGroup]]:
-        """Order startup waves by the groups each group must wait for.
-
-        A free-memory KV engine starts before the stages that share its GPU,
-        a group starts after every group hosting a stage that one of its
-        stages names in start_after, and weight-share followers start after
-        every other group.
-
-        # Note (Jiaxin Deng): a follower waits for the leader's export inside
-        # the per-GPU startup lock, so a follower that wins that lock first
-        # would block the leader that has to release it.
-        """
-        stages_by_name = {stage.name: stage for stage in self.config.stages}
-        hosts: dict[str, list[StageGroup]] = {}
-        group_stages: dict[int, set[str]] = {}
-        for group in self.groups:
-            for process_spec in group.process_specs:
-                for stage_spec in process_spec.stage_specs:
-                    logical_name = parse_replica_instance_name(stage_spec.stage_name)[0]
-                    hosts.setdefault(logical_name, []).append(group)
-                    group_stages.setdefault(id(group), set()).add(logical_name)
-        start_after = {
-            stage.name: stage.start_after or [] for stage in self.config.stages
-        }
+        """Order startup waves so free-memory KV engines precede colocated stages and weight-share followers run last."""
         followers = [
             group for group in self.groups if self.is_weight_share_follower(group)
         ]
         non_followers = [
             group for group in self.groups if not self.is_weight_share_follower(group)
         ]
+        stages_by_name = {stage.name: stage for stage in self.config.stages}
         free_memory_engines = [
             group
             for group in non_followers
             if self.sizes_kv_from_free_memory(group, stages_by_name)
         ]
-        engine_gpus = set().union(
-            *(group_gpu_ids(group) for group in free_memory_engines)
-        )
-        prerequisites = {
-            id(group): {
-                id(prerequisite_group)
-                for logical_name in group_stages.get(id(group), set())
-                for prerequisite in start_after.get(logical_name, [])
-                for prerequisite_group in hosts.get(prerequisite, [])
-            }
-            for group in self.groups
-        }
-        for group in non_followers:
-            if group not in free_memory_engines and not group_gpu_ids(group).isdisjoint(
-                engine_gpus
-            ):
-                prerequisites[id(group)] |= {
-                    id(engine) for engine in free_memory_engines
-                }
+        if not free_memory_engines:
+            waves = [non_followers] if non_followers else []
+        else:
+            engine_gpus = set().union(
+                *(group_gpu_ids(group) for group in free_memory_engines)
+            )
+            other_groups = [
+                group
+                for group in non_followers
+                if not self.sizes_kv_from_free_memory(group, stages_by_name)
+            ]
+            waves = [
+                free_memory_engines
+                + [
+                    group
+                    for group in other_groups
+                    if group_gpu_ids(group).isdisjoint(engine_gpus)
+                ]
+            ]
+            colocated_others = [
+                group
+                for group in other_groups
+                if not group_gpu_ids(group).isdisjoint(engine_gpus)
+            ]
+            if colocated_others:
+                waves.append(colocated_others)
             else:
                 pass
-        for follower in followers:
-            prerequisites[id(follower)] |= {id(group) for group in non_followers}
-        waves: list[list[StageGroup]] = []
-        started: set[int] = set()
-        remaining = list(self.groups)
-        while remaining:
-            wave = [g for g in remaining if prerequisites[id(g)] <= started]
-            if not wave:
-                raise RuntimeError(
-                    "start_after conflicts with the startup order of free-memory "
-                    "KV engines or weight-share followers, so groups "
-                    f"{sorted(g.group_name for g in remaining)} can never start"
-                )
-            else:
-                pass
-            waves.append(wave)
-            started.update(id(g) for g in wave)
-            remaining = [g for g in remaining if id(g) not in started]
+        if followers:
+            waves.append(followers)
+        else:
+            pass
         return waves
 
     def shutdown_waves(self) -> list[list[StageGroup]]:

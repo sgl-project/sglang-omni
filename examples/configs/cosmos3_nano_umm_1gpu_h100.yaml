@@ -8,7 +8,6 @@ stages:
   reasoner:
     gpu: 0
     gpu_memory_fraction: 0.35
-    start_after: [generation]
     engine:
       mem_fraction_static: 0.72
       max_total_tokens: 32768
