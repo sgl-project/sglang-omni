@@ -249,6 +249,7 @@
               "value": "ahead",
               "custom": false,
               "note": "The result is ready as soon as you stop. Sends the whole text at every pause, so it makes the most requests.",
+              "short": "Fastest",
               "effects": [
                 "After you stop: well under a second, however long you spoke.",
                 "Up to 20 requests a recording.",
@@ -260,6 +261,7 @@
               "value": "turns",
               "custom": false,
               "note": "Sends each sentence once you finish it. Fewer requests; the result comes a little later.",
+              "short": "Balanced",
               "effects": [
                 "After you stop: about a second, however long you spoke.",
                 "Clean-up within 2 points of Fewest requests in the evaluation.",
@@ -271,6 +273,7 @@
               "value": "stop",
               "custom": false,
               "note": "Sends one request after you stop. The fewest requests and the longest wait, with the best clean-up.",
+              "short": "Fewest requests",
               "effects": [
                 "One request: the fewest tokens.",
                 "The wait grows with the recording: about 7 s for 5 minutes, 50 s for 40 minutes, on a fast remote model.",

@@ -104,5 +104,7 @@
   "Past 45 s: about 12 times the input tokens, and some models leave more fillers in.": "超过 45 秒：输入 Token 约 12 倍，有些模型会多留口头语。",
   "Up to 20 requests a recording.": "一次录音最多 20 次请求。",
   "The model reads the whole text at once and catches every correction: the best clean-up in the evaluation.": "模型一次读完全文，每处改口都能接住：评测里整理效果最好。",
-  "The wait grows with the recording: about 7 s for 5 minutes, 50 s for 40 minutes, on a fast remote model.": "录音越长等得越久：用较快的远程模型，5 分钟约 7 秒，40 分钟约 50 秒。"
+  "The wait grows with the recording: about 7 s for 5 minutes, 50 s for 40 minutes, on a fast remote model.": "录音越长等得越久：用较快的远程模型，5 分钟约 7 秒，40 分钟约 50 秒。",
+  "Balanced": "均衡",
+  "Fewest requests": "最省"
 }

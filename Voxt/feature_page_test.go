@@ -679,3 +679,16 @@ func TestFeaturePageColumns(t *testing.T) {
 		}
 	}
 }
+
+// TestCleanWhenShortNames: the Transcribe page's picture names each
+// clean-up timing by its short name, which fits the picture's label
+// column where the full choice ("Balanced: clean up finished sentences")
+// was cut off.
+func TestCleanWhenShortNames(t *testing.T) {
+	want := map[string]string{settings.CleanAhead: "Fastest", settings.CleanTurns: "Balanced", settings.CleanAtStop: "Fewest requests"}
+	for _, o := range featureCleanWhen(i18n.CurrentTranslator(), settings.CleanAhead).Options {
+		if o.Short != want[o.Value] || !strings.HasPrefix(o.Label, o.Short+": ") {
+			t.Errorf("%s: short %q, label %q", o.Value, o.Short, o.Label)
+		}
+	}
+}

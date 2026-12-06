@@ -468,5 +468,6 @@
   "Move %s down": "下移 %s",
   "Move %s up": "上移 %s",
   "Summary": "摘要",
-  "%s: %s": "%s：%s"
+  "%s: %s": "%s：%s",
+  "Fastest": "最快"
 }

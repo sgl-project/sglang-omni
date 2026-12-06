@@ -19,6 +19,8 @@ type featureOptionViewState struct {
 	// Note is a line on what the option costs and gives, shown under the
 	// row while it is chosen.
 	Note string `json:"note,omitempty"`
+	// Short names it in the Transcribe page's picture: "Fastest".
+	Short string `json:"short,omitempty"`
 	// Effects: what choosing it does, from the clean-up evaluation (the
 	// Transcribe page's picture lists them under it).
 	Effects []string `json:"effects,omitempty"`
@@ -273,21 +275,21 @@ func normalizeFeatureEndWord(word string) string {
 // runs (settings.Transcribe.CleanWhen), fastest and costliest first.
 func featureCleanWhen(translator *i18n.Translator, when string) featureSelectViewState {
 	state := featureSelectViewState{Options: []featureOptionViewState{
-		{Label: translator.T("Fastest: clean up at each pause"), Value: settings.CleanAhead,
+		{Label: translator.T("Fastest: clean up at each pause"), Short: translator.T("Fastest"), Value: settings.CleanAhead,
 			Note: translator.T("The result is ready as soon as you stop. Sends the whole text at every pause, so it makes the most requests."),
 			Effects: []string{
 				translator.T("After you stop: well under a second, however long you spoke."),
 				translator.T("Up to 20 requests a recording."),
 				translator.T("Past 45 s: about 12 times the input tokens, and some models leave more fillers in."),
 			}},
-		{Label: translator.T("Balanced: clean up finished sentences"), Value: settings.CleanTurns,
+		{Label: translator.T("Balanced: clean up finished sentences"), Short: translator.T("Balanced"), Value: settings.CleanTurns,
 			Note: translator.T("Sends each sentence once you finish it. Fewer requests; the result comes a little later."),
 			Effects: []string{
 				translator.T("After you stop: about a second, however long you spoke."),
 				translator.T("Clean-up within 2 points of Fewest requests in the evaluation."),
 				translator.T("One request per block of sentences."),
 			}},
-		{Label: translator.T("Fewest requests: clean up once you stop"), Value: settings.CleanAtStop,
+		{Label: translator.T("Fewest requests: clean up once you stop"), Short: translator.T("Fewest requests"), Value: settings.CleanAtStop,
 			Note: translator.T("Sends one request after you stop. The fewest requests and the longest wait, with the best clean-up."),
 			Effects: []string{
 				translator.T("One request: the fewest tokens."),

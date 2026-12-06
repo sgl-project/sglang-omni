@@ -36,7 +36,7 @@ var strategyBlocks = map[string][]strategyBlock{
 func cleanStrategyPicture(c *ui.Context, when featureSelectViewState) {
 	t := c.Theme()
 	k := tok(t)
-	label := px(t, 190)
+	label := px(t, 130)
 	ui.Column(c.Key("tr-clean-picture")).Gap(px(t, 4)).Children(func() {
 		ui.Row(c).Children(func() {
 			ui.Box(c).Width(label).Shrink(0)
@@ -54,7 +54,7 @@ func cleanStrategyPicture(c *ui.Context, when featureSelectViewState) {
 				if chosen {
 					name = k.Text
 				}
-				p.Text(r.X, r.Y+(r.H-px(t, fsCaption))/2-1, option.Label, px(t, fsCaption), name)
+				p.Text(r.X, r.Y+(r.H-px(t, fsCaption))/2-1, option.Short, px(t, fsCaption), name)
 				drawStrategy(p, ui.Rect{X: r.X + label, Y: r.Y, W: r.W - label, H: r.H}, strategyBlocks[option.Value], option.Value == "ahead", chosen, k)
 			})
 		}
