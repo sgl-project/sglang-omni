@@ -45,10 +45,12 @@ class RunOptions:
     warmup: int | None = None
 
     concurrency: list[int] | None = None
+    request_rate: float | None = None
     repeats: int | None = None
 
     stream: bool = False
     timeout_s: int | None = None
+    max_tokens: int | None = None
 
     asr: AsrOptions = field(default_factory=AsrOptions)
 
@@ -85,6 +87,17 @@ def positive_int_list(value: str) -> list[int]:
         raise argparse.ArgumentTypeError("expected a non-empty comma-separated list")
     else:
         return [positive_int(token) for token in tokens]
+
+
+def positive_float(value: str) -> float:
+    try:
+        parsed = float(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"expected a number, got {value!r}") from exc
+    if parsed <= 0:
+        raise argparse.ArgumentTypeError("value must be greater than zero")
+    else:
+        return parsed
 
 
 def non_negative_int(value: str) -> int:
@@ -185,11 +198,23 @@ def add_run_arguments(parser: argparse.ArgumentParser) -> None:
     load.add_argument(
         "--concurrency", type=positive_int_list, default=None, metavar="N[,N...]"
     )
+    load.add_argument(
+        "--request-rate",
+        type=positive_float,
+        default=None,
+        help="Open loop: Poisson arrivals at this many requests per second, with --concurrency as the cap on requests in flight. Transcribe-diarize benchmarks only, for now.",
+    )
     load.add_argument("--repeats", type=positive_int, default=None)
 
     request = parser.add_argument_group("request")
     request.add_argument("--stream", action="store_true")
     request.add_argument("--timeout", dest="timeout_s", type=positive_int, default=None)
+    request.add_argument(
+        "--max-tokens",
+        type=positive_int,
+        default=None,
+        help="Token budget sent with each request. Unset, the benchmark's own default applies; transcribe-diarize benchmarks only, for now.",
+    )
 
     output = parser.add_argument_group("output")
     output.add_argument(
