@@ -4962,6 +4962,10 @@ def construct_omni_scheduler(
         ),
     )
     monkeypatch.setattr(
+        "sglang_omni.scheduling.omni_scheduler.get_observability",
+        lambda: SimpleNamespace(log_schedule_decisions=False),
+    )
+    monkeypatch.setattr(
         "sglang_omni.scheduling.omni_scheduler.get_device",
         lambda: SimpleNamespace(gc_freeze_on_idle_secs=0.0),
     )
@@ -5262,6 +5266,10 @@ def test_omni_scheduler_binds_one_execution_bridge_to_any_runner(
             load_publish_endpoint=None,
             load_snapshot_publish_interval=1,
         ),
+    )
+    monkeypatch.setattr(
+        "sglang_omni.scheduling.omni_scheduler.get_observability",
+        lambda: SimpleNamespace(log_schedule_decisions=False),
     )
     monkeypatch.setattr(
         "sglang_omni.scheduling.omni_scheduler.get_device",

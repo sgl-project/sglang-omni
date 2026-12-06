@@ -87,6 +87,7 @@ from sglang.srt.mem_cache.memory_pool import (
 from sglang.srt.runtime_context import (
     get_device,
     get_model,
+    get_observability,
     get_parallel,
     get_serving,
     get_spec,
@@ -670,6 +671,7 @@ class OmniScheduler(Generic[RequestDataT]):
             ListKind.WAITING,
             abort=self._abort_waiting,  # noqa: leading-underscore  # upstream scheduler contract
         )
+        self.log_schedule_decisions = get_observability().log_schedule_decisions
         self.running_batch = ScheduleBatch(reqs=[], batch_is_full=False)
         self.running_reqs = KeyedReqList(ListKind.DECODING)
         self.prefill_launched_reqs = KeyedReqList(ListKind.PREFILL_LAUNCHED)
