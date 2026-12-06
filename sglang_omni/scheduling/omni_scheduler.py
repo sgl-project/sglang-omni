@@ -840,10 +840,6 @@ class OmniScheduler(Generic[RequestDataT]):
                 raise ValueError(
                     "Speculative async decode requires PP=1 and disabled DP attention"
                 )
-            elif get_memory().enable_unified_memory:
-                raise ValueError(
-                    "Speculative async decode does not support unified memory"
-                )
             elif get_schedule().disable_overlap_schedule:
                 raise ValueError(
                     "Speculative async decode must be enabled before worker construction"
