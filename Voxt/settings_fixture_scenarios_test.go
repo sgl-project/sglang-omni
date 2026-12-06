@@ -144,7 +144,7 @@ func settingsFixtureScenarios() []meetingFixtureScenario {
 	scale110.settings.preferences.Appearance.Scale = 1.1
 	scenarios = append(scenarios, scale110)
 
-	overlay := newSettingsFixtureScenario("settings-overlay-top-live-lines", "overlay")
+	overlay := newSettingsFixtureScenario("settings-appearance-overlay-top-live-lines", "appearance")
 	overlay.settings.preferences.Overlay.Position = "top"
 	overlay.settings.preferences.Overlay.LiveLines = true
 	scenarios = append(scenarios, overlay)

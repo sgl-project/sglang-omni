@@ -27,16 +27,8 @@ env:
 
 jobs:
   unit-test-accelerator:
-    name: ${{ matrix.name }}
+    name: unit-test-accelerator
     runs-on: [self-hosted, h100]
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: unit-test-accelerator-a
-            partition: 0
-          - name: unit-test-accelerator-b
-            partition: 1
     container:
       image: hongccc/sglang-omni@sha256:d2fbd80ec42c8a6d9dff4b8a4fdbee35d50c5a1b41aa8dc872925da6e0c82f6a
       options: >-
@@ -67,18 +59,40 @@ jobs:
           venv-name: omni
 
       - name: Run accelerator test
-        timeout-minutes: 30
+        timeout-minutes: 45
         shell: bash
         env:
-          OMNI_CI_STAGE_LABEL: ${{ matrix.name }}
+          OMNI_CI_STAGE_LABEL: unit-test-accelerator
           # note (wilsonzheng0327): SGLANG_CACHE_DIR/inductor holds conv graphs compiled while a test leaked cuDNN off, and the cache key does not record cuDNN.
           TORCHINDUCTOR_CACHE_DIR: /data/omni-ci/sglang-cache/inductor-unit-test-accelerator
         run: |
           source omni/bin/activate
           export PYTHONPATH=$PWD
-          bash .github/scripts/run_flaky_pytest.sh \
-            python -m scripts.ci.utils.run_parallel_accelerator_pytest \
-            --partition-id "${{ matrix.partition }}" \
-            --partition-size 2 \
-            --partition-model-file .github/unit_test_accelerator_durations.json \
-            --marker-expression "accelerator and not benchmark"
+          if [ -f scripts/ci/utils/run_accelerator_unit_tests.py ] && [ -f scripts/ci/utils/run_parallel_accelerator_pytest.py ]; then
+            bash .github/scripts/run_flaky_pytest.sh \
+              "${OMNI_CI_PYTHON}" -m scripts.ci.utils.run_accelerator_unit_tests \
+              --runner-module scripts.ci.utils.run_parallel_accelerator_pytest \
+              --partition-model-file .github/unit_test_accelerator_durations.json
+          elif [ -f scripts/ci/utils/run_accelerator_unit_tests.py ]; then
+            # note (0xtoward): PRs branched before the xdist runner lack run_parallel_accelerator_pytest.py and serial tags.
+            bash .github/scripts/run_flaky_pytest.sh \
+              "${OMNI_CI_PYTHON}" -m scripts.ci.utils.run_accelerator_unit_tests \
+              --partition-model-file .github/unit_test_accelerator_durations.json
+          else
+            # note (0xtoward): un-rebased PRs under pull_request_target lack the dual-GPU runner and multi_gpu tags.
+            OMNI_CI_STAGE_LABEL=unit-test-accelerator-a \
+              bash .github/scripts/run_flaky_pytest.sh \
+              pytest tests/ -v -m "accelerator and not benchmark" -x \
+              -p scripts.ci.utils.pytest_partition \
+              --auto-partition-id 0 \
+              --auto-partition-size 2 \
+              --partition-model-file .github/unit_test_accelerator_durations.json
+            bash .github/scripts/delete_gpu_process.sh --kill-orphans
+            OMNI_CI_STAGE_LABEL=unit-test-accelerator-b \
+              bash .github/scripts/run_flaky_pytest.sh \
+              pytest tests/ -v -m "accelerator and not benchmark" -x \
+              -p scripts.ci.utils.pytest_partition \
+              --auto-partition-id 1 \
+              --auto-partition-size 2 \
+              --partition-model-file .github/unit_test_accelerator_durations.json
+          fi
