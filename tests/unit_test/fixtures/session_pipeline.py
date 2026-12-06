@@ -307,7 +307,7 @@ class LoudnessDetector:
         self.last_speech_offset = 0
         self.samples_consumed = 0
 
-    def boundaries(self, pcm: bytes) -> list[tuple[bool, int]]:
+    def boundaries(self, pcm: bytes, *, is_turn_open: bool) -> list[tuple[bool, int]]:
         loud = any(pcm)
         found = [] if loud == self.is_speech else [(loud, self.samples_consumed)]
         self.is_speech = loud

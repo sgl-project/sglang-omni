@@ -235,6 +235,10 @@
         <select id="setTurnType" aria-label="Turn detection"></select>
         <label id="silenceRow" class="field inline"><span>Silence that ends a turn (ms)</span><input id="setSilence" type="number" step="10" min="0" placeholder="default"></label>
         <label id="eagernessRow" class="field inline"><span>Eagerness</span><select id="setEagerness"><option value="">Deployment default</option><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select></label>
+        <label class="field inline"><span>Speech threshold (0 to 1)</span><input id="setThreshold" type="number" step="0.05" min="0" max="1" placeholder="default" aria-describedby="thresholdHint"></label>
+        <span id="thresholdHint" class="hint">Higher ignores more background sound.</span>
+        <label class="field inline"><span>Minimum speech (ms)</span><input id="setMinSpeech" type="number" step="32" min="0" max="1000" placeholder="default" aria-describedby="minSpeechHint"></label>
+        <span id="minSpeechHint" class="hint">Longer ignores short sounds and makes interrupting a reply slower.</span>
       </div>
       <details id="advanced">
         <summary>Advanced</summary>

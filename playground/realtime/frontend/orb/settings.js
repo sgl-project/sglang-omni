@@ -41,6 +41,8 @@ const EAGERNESS_LEVELS = ["low", "medium", "high"];
 // Note (ruoyu): the VAD node's own default in sglang_omni/models/vad/node.py. A profile that runs its vad stage with a shorter
 // pause for an end-of-turn model (base-clone: 160 ms) would otherwise cut a bare server_vad pick at every short pause.
 const SERVER_VAD_SILENCE_MS = 800;
+// Note (wenyao): interrupting a reply waits this long, and the recognizer's 2000 ms of audio before speech.started must still reach where the speech began.
+const MAX_MIN_SPEECH_MS = 1000;
 
 // Float32 mono samples at 16 kHz -> the {media_type, data} WAV the server accepts.
 function referenceWav(samples) {
@@ -109,7 +111,7 @@ export class Settings {
   }
 
   defaults() {
-    return { presetId: "", prompt: this.defaultInstructions, voice: { source: "default" }, voiceName: "", output: "audio", mic: "", sampling: {}, sliceNums: "", turn: { type: "", silenceMs: "", eagerness: "" } };
+    return { presetId: "", prompt: this.defaultInstructions, voice: { source: "default" }, voiceName: "", output: "audio", mic: "", sampling: {}, sliceNums: "", turn: { type: "", silenceMs: "", eagerness: "", threshold: "", minSpeechMs: "" } };
   }
 
   save() {
@@ -216,13 +218,17 @@ export class Settings {
   }
 
   turnDetection() {
-    const { type, silenceMs, eagerness } = this.state.turn;
-    if (!this.turnTypes.includes(type)) return null;
-    const detection = { type };
+    const { type, silenceMs, eagerness, threshold, minSpeechMs } = this.state.turn;
+    if (!this.turnTypes.length) return null;
+    const detection = this.turnTypes.includes(type) ? { type } : {};
     const silenceDurationMs = parseInt(silenceMs, 10);
-    if (type === "server_vad" && Number.isFinite(silenceDurationMs)) detection.silence_duration_ms = silenceDurationMs;
-    if (type === "semantic_vad" && EAGERNESS_LEVELS.includes(eagerness)) detection.eagerness = eagerness;
-    return detection;
+    if (detection.type === "server_vad" && Number.isFinite(silenceDurationMs)) detection.silence_duration_ms = silenceDurationMs;
+    if (detection.type === "semantic_vad" && EAGERNESS_LEVELS.includes(eagerness)) detection.eagerness = eagerness;
+    const speechThreshold = parseFloat(threshold);
+    if (Number.isFinite(speechThreshold)) detection.threshold = speechThreshold;
+    const minSpeechDurationMs = parseInt(minSpeechMs, 10);
+    if (Number.isFinite(minSpeechDurationMs)) detection.min_speech_duration_ms = minSpeechDurationMs;
+    return Object.keys(detection).length ? detection : null;
   }
 
   // What the next session sends: instructions, output modalities, turn detection and session.sglang.
@@ -304,6 +310,8 @@ export class Settings {
     ui.setSilence.value = this.state.turn.silenceMs;
     ui.eagernessRow.hidden = turnType !== "semantic_vad";
     ui.setEagerness.value = this.state.turn.eagerness;
+    ui.setThreshold.value = this.state.turn.threshold ?? "";
+    ui.setMinSpeech.value = this.state.turn.minSpeechMs ?? "";
     const image = this.capabilities && this.capabilities.input_image_format;
     ui.sliceRow.hidden = !image || !(image.max_slice_nums > 1);
     if (image) {
@@ -382,6 +390,18 @@ export class Settings {
     });
     ui.setSilence.addEventListener("input", () => { this.state.turn.silenceMs = ui.setSilence.value; this.save(); });
     ui.setEagerness.addEventListener("change", () => { this.state.turn.eagerness = ui.setEagerness.value; this.save(); });
+    ui.setThreshold.addEventListener("input", () => {
+      const threshold = parseFloat(ui.setThreshold.value);
+      this.state.turn.threshold = Number.isFinite(threshold) ? String(Math.min(Math.max(threshold, 0), 1)) : "";
+      this.save();
+    });
+    ui.setThreshold.addEventListener("change", () => { ui.setThreshold.value = this.state.turn.threshold; });
+    ui.setMinSpeech.addEventListener("input", () => {
+      const minSpeechMs = parseInt(ui.setMinSpeech.value, 10);
+      this.state.turn.minSpeechMs = Number.isFinite(minSpeechMs) ? String(Math.min(Math.max(minSpeechMs, 0), MAX_MIN_SPEECH_MS)) : "";
+      this.save();
+    });
+    ui.setMinSpeech.addEventListener("change", () => { ui.setMinSpeech.value = this.state.turn.minSpeechMs; });
     ui.setSlices.addEventListener("change", () => { this.state.sliceNums = ui.setSlices.value; this.save(); });
     ui.setGreedy.addEventListener("change", () => { this.state.sampling.greedy = ui.setGreedy.checked; this.save(); });
     ui.samplingFields.addEventListener("input", (event) => {
