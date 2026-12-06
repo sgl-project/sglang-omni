@@ -14,6 +14,7 @@ import torch
 from huggingface_hub.errors import RepositoryNotFoundError
 from sglang.srt.speculative.dflash_worker_v2 import DFlashWorkerV2
 
+from sglang_omni import platforms
 from sglang_omni.models.moss_transcribe_diarize import (
     engine_builder,
     sglang_model,
@@ -52,7 +53,7 @@ def isolate_platform_attention_defaults_by_default(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
-        engine_factory.current_platform, "get_attention_defaults", lambda gpu_id: {}
+        platforms.current_platform, "get_attention_defaults", lambda gpu_id: {}
     )
 
 
@@ -128,7 +129,7 @@ def test_moss_transcribe_diarize_applies_platform_attention_defaults_on_consumer
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """MOSS-Transcribe-Diarize delegates consumer RDNA attention defaults to the shared platform hook while preserving explicit overrides and CPU stages."""
-    monkeypatch.setattr(engine_factory, "current_platform", ROCMOmniPlatform())
+    monkeypatch.setattr(platforms, "current_platform", ROCMOmniPlatform())
     queried_gpu_ids = fake_gcn_arch_name(monkeypatch, "gfx1100")
     builder = make_moss_engine_builder()
     builder.gpu_id = 1

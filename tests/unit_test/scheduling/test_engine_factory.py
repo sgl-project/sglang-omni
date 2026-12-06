@@ -796,7 +796,7 @@ def test_apply_platform_attention_defaults_by_platform_and_arch(
     expected_lean: bool | None,
 ) -> None:
     """Shared engine builder delegates GPU attention defaults to the active platform and lets explicit overrides win."""
-    monkeypatch.setattr(engine_factory, "current_platform", platform_type())
+    monkeypatch.setattr(platforms, "current_platform", platform_type())
     queried_gpu_ids = fake_gcn_arch_name(monkeypatch, gcn_arch_name)
     builder = AttentionDefaultsTestBuilder()
     builder.gpu_id = 1
@@ -823,7 +823,7 @@ def test_apply_platform_attention_defaults_skips_cpu_stage_without_probing_gpu(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A stage placed on cpu on a consumer RDNA host must keep the CPU attention default without querying GPU properties."""
-    monkeypatch.setattr(engine_factory, "current_platform", ROCMOmniPlatform())
+    monkeypatch.setattr(platforms, "current_platform", ROCMOmniPlatform())
     queried_gpu_ids = fake_gcn_arch_name(monkeypatch, "gfx1100")
     builder = AttentionDefaultsTestBuilder()
     builder.device = "cpu"

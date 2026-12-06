@@ -18,8 +18,8 @@ from sglang.srt.arg_groups.cuda_graph_hook import (
 
 import sglang_omni.models.qwen3_asr.engine_builder as qwen3_asr_builder
 import sglang_omni.models.qwen3_asr.stages as qwen3_asr_stages
+import sglang_omni.platforms as platforms
 import sglang_omni.scheduling.bootstrap as bootstrap
-import sglang_omni.scheduling.engine_factory as engine_factory
 import sglang_omni.scheduling.omni_scheduler as omni_scheduler
 import sglang_omni.scheduling.sglang_backend as sglang_backend
 import sglang_omni.utils.cuda_graph_batch_validator as cuda_graph_batch_validator
@@ -49,7 +49,7 @@ def select_cpu_platform_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(qwen3_asr_builder.current_platform, "is_cuda", lambda: False)
     monkeypatch.setattr(qwen3_asr_builder.current_platform, "is_rocm", lambda: False)
     monkeypatch.setattr(
-        engine_factory.current_platform, "get_attention_defaults", lambda gpu_id: {}
+        platforms.current_platform, "get_attention_defaults", lambda gpu_id: {}
     )
 
 
@@ -400,7 +400,7 @@ def test_qwen3_asr_applies_platform_attention_defaults_on_consumer_rdna(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Qwen3-ASR delegates consumer RDNA attention defaults to the shared platform hook while preserving explicit overrides and CPU stages."""
-    monkeypatch.setattr(engine_factory, "current_platform", ROCMOmniPlatform())
+    monkeypatch.setattr(platforms, "current_platform", ROCMOmniPlatform())
     monkeypatch.setattr(qwen3_asr_builder, "is_gfx95_supported", lambda: False)
     queried_gpu_ids = fake_gcn_arch_name(monkeypatch, "gfx1201")
     builder = make_engine_builder(mm_attention_backend="triton_attn")
