@@ -612,7 +612,10 @@
             <nav aria-label="Page">
                 <ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#prerequisites">Prerequisites</a></li>
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#server-configuration">Server Configuration</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#server-configuration">Server Configuration</a><ul class="pst-show_toc_level nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#ascend-npu">Ascend NPU</a></li>
+</ul>
+</li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#transcribe-audio">Transcribe Audio</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#request-parameters">Request Parameters</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#native-streaming">Native Streaming</a><ul class="pst-show_toc_level nav section-nav flex-column">
@@ -725,6 +728,26 @@ the Nemotron compatibility implementation is included.</p>
 <p>Within each scheduler batch, complete-file requests with the same
 <code class="docutils literal notranslate"><span class="pre">max_new_tokens</span></code> value share one model <code class="docutils literal notranslate"><span class="pre">generate()</span></code> call. Different token limits
 are processed in separate batches to preserve each request’s output limit.</p>
+<section id="ascend-npu">
+<h3>Ascend NPU<a class="headerlink" href="#ascend-npu" title="Link to this heading">#</a></h3>
+<p>Follow the <a class="reference internal" href="../other_platforms/installation_npu.html"><span class="std std-doc">NPU installation guide</span></a>,
+then start the single-stage pipeline with the BF16 example:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--config<span class="w"> </span>examples/configs/nemotron3_5_asr_npu.yaml<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+<p>The example keeps <code class="docutils literal notranslate"><span class="pre">enable_encoder_cuda_graph:</span> <span class="pre">false</span></code> because NPU is not yet in
+the streaming encoder’s graph-capture device set, so the encoder runs eager.
+The first request compiles CANN kernels and can take tens of seconds; later
+windows reuse them for the lifetime of the process. On hosts with a small
+system-memory cgroup, serialize TBE compilation with <code class="docutils literal notranslate"><span class="pre">TBE_PARALLEL_COMPILER=0</span></code>
+and <code class="docutils literal notranslate"><span class="pre">MAX_COMPILE_CORE_NUMBER=1</span></code> to avoid compile-process OOM.</p>
+<p>Offline transcription and native <code class="docutils literal notranslate"><span class="pre">/v1/realtime</span></code> use the same eager model path;
+add <code class="docutils literal notranslate"><span class="pre">--enable-realtime</span></code> to mount the WebSocket endpoint. Results recorded for
+this model used a single Ascend 910B4 (A2, 32 GB HBM), and every performance
+claim should name the tested SKU.</p>
+</section>
 </section>
 <section id="transcribe-audio">
 <h2>Transcribe Audio<a class="headerlink" href="#transcribe-audio" title="Link to this heading">#</a></h2>
@@ -963,7 +986,10 @@ complete uploaded file. It does not select native PCM input.</p>
   <nav id="pst-page-toc-nav" class="page-toc" aria-labelledby="pst-page-navigation-heading-2">
     <ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#prerequisites">Prerequisites</a></li>
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#server-configuration">Server Configuration</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#server-configuration">Server Configuration</a><ul class="pst-show_toc_level nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#ascend-npu">Ascend NPU</a></li>
+</ul>
+</li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#transcribe-audio">Transcribe Audio</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#request-parameters">Request Parameters</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#native-streaming">Native Streaming</a><ul class="pst-show_toc_level nav section-nav flex-column">
