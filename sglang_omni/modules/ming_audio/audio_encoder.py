@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+import math
+
 import torch
 import torch.nn.functional as functional
 from pydantic import BaseModel
@@ -11,6 +13,22 @@ from torch import nn
 from whisper.model import ResidualAttentionBlock
 
 from sglang_omni.models.weight_loader import load_weights_by_prefix
+from sglang_omni.platforms import current_platform
+
+
+def exact_gelu(hidden: torch.Tensor) -> torch.Tensor:
+    """Erf-based GELU; Ascend maps GELU(approximate="none") to the tanh variant."""
+    if not current_platform.is_npu():
+        return functional.gelu(hidden)
+    else:
+        pass
+    upcast = hidden.float()
+    return (0.5 * upcast * (1.0 + torch.erf(upcast * math.sqrt(0.5)))).to(hidden.dtype)
+
+
+class ExactGelu(nn.Module):
+    def forward(self, hidden: torch.Tensor) -> torch.Tensor:
+        return exact_gelu(hidden)
 
 
 class AudioEncoderConfig(BaseModel):
@@ -75,6 +93,7 @@ class WhisperEncoder(nn.Module):
         for block in self.blocks:
             block.attn_ln = layer_norm_type(config.n_audio_state)
             block.mlp_ln = layer_norm_type(config.n_audio_state)
+            block.mlp[1] = ExactGelu()
         self.ln_post: nn.LayerNorm = layer_norm_type(config.n_audio_state)
 
     def forward(self, mel: torch.Tensor) -> torch.Tensor:
@@ -85,8 +104,8 @@ class WhisperEncoder(nn.Module):
         return self.ln_post(hidden)
 
     def convolve(self, mel: torch.Tensor) -> torch.Tensor:
-        hidden = functional.gelu(self.conv1(mel.transpose(1, 2)))
-        return functional.gelu(self.conv2(hidden)).transpose(1, 2)
+        hidden = exact_gelu(self.conv1(mel.transpose(1, 2)))
+        return exact_gelu(self.conv2(hidden)).transpose(1, 2)
 
     def attend(
         self,
@@ -158,7 +177,7 @@ class Ming3AudioEncoder(nn.Module):
             projection_layers.extend(
                 [
                     nn.Conv1d(channels, hidden_size, kernel, stride, kernel // 2),
-                    nn.GELU(),
+                    ExactGelu(),
                 ]
             )
             channels = hidden_size
