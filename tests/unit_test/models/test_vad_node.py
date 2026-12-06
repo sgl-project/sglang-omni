@@ -10,6 +10,7 @@ import pytest
 
 from sglang_omni.audio.vad import StreamingVAD, VADConfig
 from sglang_omni.config.runtime import resolve_stage_typed_kwargs
+from sglang_omni.models.streaming_cascade.base import pause_complete_chunk
 from sglang_omni.models.vad.node import (
     SESSION_PORTS,
     VAD_STAGE,
@@ -329,6 +330,65 @@ def test_a_short_silence_pauses_the_speech_inside_the_graph_and_the_stop_ends_at
         (SPEECH_PAUSED, 1216, SESSION_CONTROL_INTERNAL),
         (SPEECH_STOPPED, 1216, SESSION_CONTROL),
     ]
+
+
+SPEECH, SILENCE = 5000, 0
+# The mark for the pause of an utterance whose speech ends at 512 ms: it may end after 600 ms of silence.
+MARK = pause_complete_chunk(512, 600)
+
+
+@pytest.mark.parametrize(
+    "silence_duration_ms, steps, stopped_in_unit",
+    [
+        (800, [SPEECH] * 5 + [SILENCE] * 12, 13),
+        (800, [SPEECH] * 5 + [SILENCE] * 4 + [MARK] + [SILENCE] * 8, 11),
+        (800, [SPEECH] * 5 + [SILENCE] * 7 + [MARK] + [SILENCE] * 5, 12),
+        (500, [SPEECH] * 5 + [SILENCE] * 4 + [MARK] + [SILENCE] * 8, 10),
+        (
+            800,
+            [SPEECH] * 5
+            + [SILENCE] * 4
+            + [SPEECH] * 3
+            + [SILENCE] * 4
+            + [MARK]
+            + [SILENCE] * 8,
+            20,
+        ),
+        (
+            800,
+            [SPEECH] * 5
+            + [SILENCE] * 4
+            + [COMMIT, MARK]
+            + [SPEECH] * 5
+            + [SILENCE] * 14,
+            22,
+        ),
+    ],
+)
+def test_a_pause_marked_complete_ends_the_utterance_sooner_and_a_mark_for_another_pause_changes_nothing(
+    silence_duration_ms, steps, stopped_in_unit
+):
+    """The 100 ms unit whose audio brought the speech.stopped. Unmarked, the pause at 512 ms waits 800 ms; marked in time it waits 600 ms (19 frames); marked late it ends on the next frame; a client's shorter silence still wins; and a mark that arrives during the next pause, after the speech resumed, or after a commit leaves the next pause at 800 ms."""
+    config = VADConfig(silence_duration_ms=silence_duration_ms, pause_duration_ms=300)
+    node = Node(VADHooks(config, AnySoundIsSpeech), "a")
+    unit = 0
+    stopped_in_units = []
+    for step in steps:
+        if step is MARK:
+            node.hooks.control(node.identity, MARK)
+        elif step == COMMIT:
+            node.control(COMMIT)
+        else:
+            node.append(
+                TimedChunk(AUDIO, unit * 100, 100, unit, tone(step), format=PCM16)
+            )
+            if node.outputs and node.outputs[-1].payload["type"] == SPEECH_STOPPED:
+                stopped_in_units.append(unit)
+                node.outputs.clear()
+            else:
+                pass
+            unit += 1
+    assert stopped_in_units == [stopped_in_unit]
 
 
 def test_the_vad_stage_ignores_background_voices_unless_its_factory_sets_null():

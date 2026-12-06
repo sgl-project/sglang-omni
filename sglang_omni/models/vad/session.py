@@ -16,6 +16,7 @@ from sglang_omni.proto.streams import (
     COMMIT,
     CONFIGURE,
     CONTROL,
+    PAUSE_COMPLETE,
     PCM16,
     SEMANTIC_VAD,
     SESSION_CONTROL,
@@ -52,6 +53,10 @@ class SpeechDetector(Protocol):
     samples_consumed: int
 
     def boundaries(self, pcm: bytes) -> list[tuple[str, int]]: ...
+
+    def mark_pause_complete(
+        self, last_speech_offset: int, silence_duration_ms: int
+    ) -> None: ...
 
     def reset(self) -> None: ...
 
@@ -202,6 +207,18 @@ class DetectorSession:
                 for event, sample_offset in self.detector.boundaries(pcm)
             ]
 
+    def mark_pause_complete(self, pause_ms: float, silence_duration_ms: int) -> None:
+        """Pass on the mark for the speech.paused reported at pause_ms; one from before a commit or for a disabled detector names no pause of this detector."""
+        if self.origin_ms is None or not self.is_enabled:
+            pass
+        else:
+            self.detector.mark_pause_complete(
+                round(
+                    (pause_ms - self.origin_ms) * SESSION_INPUT_SAMPLE_RATE_HZ / 1000
+                ),
+                silence_duration_ms,
+            )
+
     def reset(self) -> None:
         self.detector.reset()
         self.origin_ms = None
@@ -225,6 +242,15 @@ class VADHooks(SessionHooks):
 
     def close(self, session_identity: SessionIdentity) -> None:
         del self.sessions[session_identity]
+
+    def control(self, session_identity: SessionIdentity, event: TimedChunk) -> None:
+        """Take a pause mark from the graph; one for a pause that is gone changes nothing, since a control that raises fails the whole graph."""
+        if control_type(event) == PAUSE_COMPLETE:
+            self.sessions[session_identity].mark_pause_complete(
+                float(event.payload["t_ms"]), int(event.payload["silence_duration_ms"])
+            )
+        else:
+            pass
 
     def append(
         self, chunk: TimedChunk, payload: StagePayload, context: SessionContext
