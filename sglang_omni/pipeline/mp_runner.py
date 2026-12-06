@@ -1056,10 +1056,12 @@ class MultiProcessPipelineRunner:
             for group in self.groups
         }
         for group in non_followers:
-            if group not in free_memory_engines and not group_gpu_ids(
-                group
-            ).isdisjoint(engine_gpus):
-                prerequisites[id(group)] |= {id(engine) for engine in free_memory_engines}
+            if group not in free_memory_engines and not group_gpu_ids(group).isdisjoint(
+                engine_gpus
+            ):
+                prerequisites[id(group)] |= {
+                    id(engine) for engine in free_memory_engines
+                }
             else:
                 pass
         for follower in followers:
