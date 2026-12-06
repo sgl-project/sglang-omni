@@ -428,6 +428,12 @@ type SummaryChat interface {
 
 // GenerateSummary runs a hierarchical summary over transcriptRecord (Voxt 1.x flow).
 func GenerateSummary(ctx context.Context, chat SummaryChat, template, mainLanguage, transcriptRecord string) (Summary, error) {
+	return generateSummary(ctx, chat, template, mainLanguage, transcriptRecord, summaryWindowMax)
+}
+
+// generateSummary is GenerateSummary with windows of at most window runes
+// (settings.MeetingTuning.SummaryWindowRunes).
+func generateSummary(ctx context.Context, chat SummaryChat, template, mainLanguage, transcriptRecord string, window int) (Summary, error) {
 	if chat == nil {
 		return Summary{}, fmt.Errorf("meeting: no language model")
 	}
@@ -435,12 +441,12 @@ func GenerateSummary(ctx context.Context, chat SummaryChat, template, mainLangua
 	if transcriptRecord == "" {
 		return Summary{}, fmt.Errorf("meeting: empty transcript")
 	}
-	units := SummaryWindows(transcriptRecord, summaryWindowMax)
+	units := SummaryWindows(transcriptRecord, window)
 	if len(units) == 0 {
 		return Summary{}, fmt.Errorf("meeting: empty transcript")
 	}
 	for {
-		outputs, err := summarizeWindowGroup(ctx, chat, template, mainLanguage, units)
+		outputs, err := summarizeWindowGroup(ctx, chat, template, mainLanguage, units, window)
 		if err != nil {
 			return Summary{}, err
 		}
@@ -458,8 +464,8 @@ func GenerateSummary(ctx context.Context, chat SummaryChat, template, mainLangua
 	}
 }
 
-func summarizeWindowGroup(ctx context.Context, chat SummaryChat, template, mainLanguage string, units []string) ([]string, error) {
-	groups := groupSummaryUnits(units, summaryWindowMax)
+func summarizeWindowGroup(ctx context.Context, chat SummaryChat, template, mainLanguage string, units []string, window int) ([]string, error) {
+	groups := groupSummaryUnits(units, window)
 	out := make([]string, 0, len(groups))
 	for _, group := range groups {
 		chunk := strings.Join(group, "\n\n")

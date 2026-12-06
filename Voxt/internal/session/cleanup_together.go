@@ -54,7 +54,7 @@ func (r *run) cleanPartsTogether(text string, parts []compose.Part, answered []s
 			return false
 		})
 	}
-	slots := make(chan struct{}, partsTogether)
+	slots := make(chan struct{}, r.clean().partsTogether)
 	var wg sync.WaitGroup
 	for i := len(answered); i < len(parts); i++ {
 		wg.Go(func() {

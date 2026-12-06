@@ -35,7 +35,7 @@ func (m *Manager) startCorrectOverlap(id string) *correctionOverlap {
 	if m.cfg.LLM == nil {
 		return nil
 	}
-	if m.cfg.LLMIsLocal != nil && m.cfg.LLMIsLocal(m.cfg.Settings().LLM) {
+	if m.cfg.LLMIsLocal != nil && m.cfg.LLMIsLocal(m.cfg.Settings().LLM) && !m.cfg.tuning().OverlapOnLocalLLM {
 		return nil
 	}
 	return &correctionOverlap{meeting: id, fixed: map[string]string{}}
@@ -57,12 +57,12 @@ func (o *correctionOverlap) speculate(ctx context.Context, cfg Config, segs []Se
 	for i, s := range segs {
 		rows = append(rows, store.MeetingSegment{Idx: i, Text: s.Text})
 	}
-	style := cfg.Settings().CorrectionStyle
+	c := &corrector{chat: chat, tc: tc, style: cfg.Settings().CorrectionStyle, tuning: cfg.tuning(), log: cfg.Log, now: cfg.clock()}
 	o.wg.Add(1)
 	go func() {
 		defer o.wg.Done()
-		for _, batch := range correctionBatches(rows) {
-			got, err := o.correctBatch(ctx, chat, tc, style, batch)
+		for _, batch := range c.batches(rows) {
+			got, err := o.correctBatch(ctx, c, batch)
 			if err != nil {
 				continue
 			}
@@ -88,11 +88,11 @@ func (o *correctionOverlap) take() map[string]string {
 
 // correctBatch runs one batch under the single-flight lock; a nil
 // overlap means no other correction can be running.
-func (o *correctionOverlap) correctBatch(ctx context.Context, chat SummaryChat, tc TranscriptContext, style string, batch []store.MeetingSegment) (map[int]string, error) {
+func (o *correctionOverlap) correctBatch(ctx context.Context, c *corrector, batch []store.MeetingSegment) (map[int]string, error) {
 	if o == nil {
-		return correctBatch(ctx, chat, tc, style, batch)
+		return c.batch(ctx, batch)
 	}
 	o.reqMu.Lock()
 	defer o.reqMu.Unlock()
-	return correctBatch(ctx, chat, tc, style, batch)
+	return c.batch(ctx, batch)
 }

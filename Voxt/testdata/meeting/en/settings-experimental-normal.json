@@ -86,6 +86,290 @@
           },
           "problems": null
         }
+      ],
+      "tuning": [
+        {
+          "title": "Speech pieces",
+          "note": "A long recording is recognised in pieces while you speak, so that less is left after you stop. Applies to the speech models on this Mac.",
+          "rows": [
+            {
+              "key": "asr.after",
+              "title": "Pieces from",
+              "help": "A recording shorter than this is recognised whole after you stop. Lower: less to wait for after a long recording; a piece knows less of what comes after it.",
+              "kind": "number",
+              "value": 60,
+              "lo": 10,
+              "hi": 600,
+              "step": 5,
+              "unit": "s",
+              "default": "Default: 60 s"
+            },
+            {
+              "key": "asr.min",
+              "title": "Shortest piece",
+              "help": "Where a pause is looked for starts here. Short pieces recognise with less context.",
+              "kind": "number",
+              "value": 20,
+              "lo": 5,
+              "hi": 300,
+              "step": 5,
+              "unit": "s",
+              "default": "Default: 20 s"
+            },
+            {
+              "key": "asr.max",
+              "title": "Longest piece",
+              "help": "With no pause before this, the piece is cut at its quietest moment. Must be longer than the shortest piece.",
+              "kind": "number",
+              "value": 45,
+              "lo": 10,
+              "hi": 600,
+              "step": 5,
+              "unit": "s",
+              "default": "Default: 45 s"
+            },
+            {
+              "key": "asr.pause",
+              "title": "Shortest pause to cut at",
+              "help": "Longer: cuts fall between sentences more often, and more pieces are cut at the longest length.",
+              "kind": "number",
+              "value": 300,
+              "lo": 100,
+              "hi": 3000,
+              "step": 50,
+              "unit": "ms",
+              "default": "Default: 300 ms"
+            },
+            {
+              "key": "asr.earlyAfter",
+              "title": "Pieces from, with clean-up as you speak",
+              "help": "The same, when the language model cleans up the pieces while you speak (As you speak, ahead of time).",
+              "kind": "number",
+              "value": 20,
+              "lo": 5,
+              "hi": 600,
+              "step": 5,
+              "unit": "s",
+              "default": "Default: 20 s"
+            },
+            {
+              "key": "asr.earlyMin",
+              "title": "Shortest piece, with clean-up as you speak",
+              "help": "In the evaluation, 6 s pieces lost more than 10 points of clean-up quality; 30 s pieces lost about 2.",
+              "kind": "number",
+              "value": 10,
+              "lo": 5,
+              "hi": 300,
+              "step": 5,
+              "unit": "s",
+              "default": "Default: 10 s"
+            },
+            {
+              "key": "asr.earlyMax",
+              "title": "Longest piece, with clean-up as you speak",
+              "help": "Must be longer than the shortest piece.",
+              "kind": "number",
+              "value": 25,
+              "lo": 10,
+              "hi": 600,
+              "step": 5,
+              "unit": "s",
+              "default": "Default: 25 s"
+            }
+          ]
+        },
+        {
+          "title": "Dictation clean-up",
+          "note": "How Transcribe's clean-up splits the text and when it asks the language model. When to clean up is on the Transcribe page.",
+          "rows": [
+            {
+              "key": "clean.partWords",
+              "title": "Part size",
+              "help": "A longer text is cleaned up in parts of at most this size. Larger: fewer seams between parts; a slower model takes longer for each.",
+              "kind": "number",
+              "value": 300,
+              "lo": 50,
+              "hi": 5000,
+              "step": 50,
+              "unit": "words",
+              "default": "Default: 300 words"
+            },
+            {
+              "key": "clean.together",
+              "title": "Parts asked at once",
+              "help": "For a remote language model. More: a long text is done sooner; a service with a rate limit refuses more requests.",
+              "kind": "number",
+              "value": 4,
+              "lo": 1,
+              "hi": 16,
+              "step": 1,
+              "default": "Default: 4 "
+            },
+            {
+              "key": "clean.earlyAfter",
+              "title": "Clean up in turns from",
+              "help": "With As you speak, ahead of time: a recording longer than this is cleaned up piece by piece while you speak.",
+              "kind": "number",
+              "value": 45,
+              "lo": 10,
+              "hi": 600,
+              "step": 5,
+              "unit": "s",
+              "default": "Default: 45 s"
+            },
+            {
+              "key": "clean.separate",
+              "title": "Clean up each piece on its own",
+              "help": "Off: the pieces go as turns of one conversation, and the model reads the pieces before each one; the input is about 12 times as long. On: fewer tokens; a correction that refers to an earlier piece is missed.",
+              "kind": "switch",
+              "default": "Default: off"
+            },
+            {
+              "key": "clean.block",
+              "title": "Block size while you speak",
+              "help": "With As you speak, by sentence: finished sentences go in blocks of at most this size. Smaller: less left after you stop; in the evaluation, very small pieces lost quality and some models wrote nonsense.",
+              "kind": "number",
+              "value": 300,
+              "lo": 50,
+              "hi": 3000,
+              "step": 50,
+              "unit": "characters",
+              "default": "Default: 300 characters"
+            },
+            {
+              "key": "clean.context",
+              "title": "Text before a block",
+              "help": "The cleaned text before a block that goes with it, so that sentences join up. Longer: more input for each request.",
+              "kind": "number",
+              "value": 300,
+              "hi": 3000,
+              "step": 50,
+              "unit": "characters",
+              "default": "Default: 300 characters"
+            },
+            {
+              "key": "clean.headPause",
+              "title": "Pause before asking ahead",
+              "help": "With As you speak, ahead of time: after this much silence, the whole text so far is sent. Shorter: more requests.",
+              "kind": "number",
+              "value": 500,
+              "lo": 100,
+              "hi": 5000,
+              "step": 100,
+              "unit": "ms",
+              "default": "Default: 500 ms"
+            },
+            {
+              "key": "clean.headAsks",
+              "title": "Asks ahead per recording",
+              "help": "The most whole-text requests one recording sends before you stop.",
+              "kind": "number",
+              "value": 20,
+              "lo": 1,
+              "hi": 200,
+              "step": 1,
+              "default": "Default: 20 "
+            },
+            {
+              "key": "clean.headKeep",
+              "title": "Answers kept ahead",
+              "help": "How many texts asked ahead keep their requests running. More: more requests at the same time.",
+              "kind": "number",
+              "value": 3,
+              "lo": 1,
+              "hi": 10,
+              "step": 1,
+              "default": "Default: 3 "
+            },
+            {
+              "key": "clean.terms",
+              "title": "Dictionary terms for clean-up as you speak",
+              "help": "With more terms than this in the dictionary, the clean-up waits until you stop: each block would carry the whole dictionary.",
+              "kind": "number",
+              "value": 30,
+              "hi": 1000,
+              "step": 10,
+              "default": "Default: 30 "
+            },
+            {
+              "key": "clean.local",
+              "title": "Clean up as you speak with a model on this Mac",
+              "help": "On: the language model shares the GPU with the speech model while you speak, which can slow both down.",
+              "kind": "switch",
+              "default": "Default: off"
+            }
+          ]
+        },
+        {
+          "title": "Meetings",
+          "note": "The correction of a meeting's transcript and its summary.",
+          "rows": [
+            {
+              "key": "meeting.lines",
+              "title": "Lines per correction request",
+              "help": "Fewer: more requests, each answered sooner; a line sees less of the meeting around it.",
+              "kind": "number",
+              "value": 250,
+              "lo": 10,
+              "hi": 2000,
+              "step": 10,
+              "unit": "lines",
+              "default": "Default: 250 lines"
+            },
+            {
+              "key": "meeting.chars",
+              "title": "Characters per correction request",
+              "help": "A request ends at whichever comes first, the lines or the characters.",
+              "kind": "number",
+              "value": 20000,
+              "lo": 1000,
+              "hi": 200000,
+              "step": 1000,
+              "unit": "characters",
+              "default": "Default: 20000 characters"
+            },
+            {
+              "key": "meeting.thinking",
+              "title": "Thinking for the correction",
+              "help": "More thinking: slower and costlier corrections. Where the model has no thinking, nothing changes.",
+              "kind": "select",
+              "choice": "Low",
+              "options": [
+                "Low",
+                "None",
+                "Medium",
+                "High"
+              ],
+              "default": "Default: Low"
+            },
+            {
+              "key": "meeting.turns",
+              "title": "Correct with the earlier requests",
+              "help": "On: each request carries the requests before it and their answers, so names stay the same throughout; the input grows with the meeting.",
+              "kind": "switch",
+              "default": "Default: off"
+            },
+            {
+              "key": "meeting.window",
+              "title": "Summary window",
+              "help": "A longer transcript is summarised in windows of this size, then the summaries together.",
+              "kind": "number",
+              "value": 12000,
+              "lo": 2000,
+              "hi": 200000,
+              "step": 1000,
+              "unit": "characters",
+              "default": "Default: 12000 characters"
+            },
+            {
+              "key": "meeting.local",
+              "title": "Correct during the last pass with a model on this Mac",
+              "help": "On: the correction starts before recognition ends, sharing the GPU with it.",
+              "kind": "switch",
+              "default": "Default: off"
+            }
+          ]
+        }
       ]
     }
   }

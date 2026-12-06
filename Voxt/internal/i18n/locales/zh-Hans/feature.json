@@ -64,9 +64,7 @@
   "Variables (click to copy):": "变量（点击复制）：",
   "With an answer in the card, the shortcut asks a follow-up and adds the text you select first.": "卡片里有回答时，再按快捷键可以追问，并带上先选中的文字。",
   "Your rules": "你的规则",
-  "Fallback model": "备用模型",
   "Used when the language model fails.": "语言模型出错时改用这个模型。",
-  "Fallback language model for Translate": "翻译的备用语言模型",
   "Not set": "未设置",
   "%d character": "%d 字",
   "%d characters": "%d 字",
@@ -95,5 +93,16 @@
   "um so the meeting moves to Thursday at three, no, at four": "嗯那个会议改到周四三点，不对，四点",
   "Clean-up is off, so nothing is sent to a language model.": "整理已关闭，不会把任何内容发给语言模型。",
   "hey, the release slips to thursday because the tests are still running, sorry!": "大家好，测试还没跑完，发布推迟到周四，抱歉！",
-  "Add a prompt to translate or reformat what you said.": "添加提示词，就能翻译或重新整理你说的内容。"
+  "Add a prompt to translate or reformat what you said.": "添加提示词，就能翻译或重新整理你说的内容。",
+  "While you speak": "你说话时",
+  "After you stop: you wait": "停止后：你在等",
+  "After you stop, about a second, however long you spoke.": "停止后约 1 秒，与说了多久无关。",
+  "After you stop, only the last piece is left: well under a second, however long you spoke.": "停止后只剩最后一段：远不到 1 秒，与说了多久无关。",
+  "In the evaluation, within 2 points of a clean-up after you stop.": "评测里与停止后整理相差不到 2 分。",
+  "One request for each block of finished sentences.": "每一块说完的句子发一次请求。",
+  "One request: the fewest tokens.": "只发一次请求，Token 最少。",
+  "Past 45 s, the pieces go as turns of one conversation: about 12 times the input tokens of a clean-up after you stop, and some models then leave more fillers in.": "超过 45 秒后，各段作为同一段对话的多轮发送：输入 Token 约为停止后整理的 12 倍，有些模型这时会留下更多口头语。",
+  "Sends the whole text at each pause, up to 20 times a recording.": "每次停顿都发送全文，一次录音最多 20 次。",
+  "The model reads the whole text at once, so a correction anywhere is caught: the best clean-up in the evaluation.": "模型一次读完全文，任何位置的改口都能接住：评测里整理效果最好。",
+  "The wait grows with the recording: about 7 s after 5 minutes, 50 s after 40 minutes, on a fast remote model.": "等待随录音变长：用较快的远程模型，5 分钟录音约等 7 秒，40 分钟约等 50 秒。"
 }

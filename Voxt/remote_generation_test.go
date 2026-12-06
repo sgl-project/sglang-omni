@@ -215,6 +215,27 @@ func TestRemoteAPIFormat(t *testing.T) {
 	if p := d.setup(); has(tt, "Prompt caching") || p.APIFormat != "" || p.Generation.PromptCache {
 		t.Errorf("back to Chat Completions: %+v", p)
 	}
+	// Chat Completions warms its prompt cache up instead, and any API can
+	// cap the output at a ratio of the input; blank is no cap.
+	if !has(tt, "Warm up when recording starts") || !has(tt, "Output limit, times the input") {
+		t.Fatalf("Chat Completions: no warm-up or output limit: %q", tt.Texts())
+	}
+	d.gen.warmUp, d.gen.outputCap = true, "1.5"
+	if p := d.setup(); !p.Generation.WarmUp || p.Generation.OutputCapRatio != 1.5 {
+		t.Errorf("warm-up and cap: %+v", p.Generation)
+	}
+	if f := genFormOf(d.setup().Generation); !f.warmUp || f.outputCap != "1.5" {
+		t.Errorf("reopened: warm-up %v, cap %q", f.warmUp, f.outputCap)
+	}
+	d.gen.outputCap = "-2"
+	if p := d.setup(); p.Generation.OutputCapRatio != 0 {
+		t.Errorf("a cap below zero is saved: %v", p.Generation.OutputCapRatio)
+	}
+	d.gen.api = "Messages"
+	frames(tt)
+	if p := d.setup(); has(tt, "Warm up when recording starts") || p.Generation.WarmUp {
+		t.Errorf("Messages warms up: %+v", p.Generation)
+	}
 }
 
 // TestThinkingOffForShortInputs (#3951): a service set to think offers

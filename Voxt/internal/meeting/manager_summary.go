@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
 
@@ -46,7 +47,7 @@ func (m *Manager) GenerateMeetingSummary(ctx context.Context, meetingID string) 
 		m.mu.Unlock()
 		m.notify(s)
 	}
-	sum, err := GenerateSummary(ctx, chat, tpl, mainLang, record)
+	sum, err := generateSummary(ctx, chat, tpl, mainLang, record, settings.Or(m.cfg.tuning().SummaryWindowRunes, summaryWindowMax))
 	if err != nil {
 		if activeID == meetingID {
 			m.mu.Lock()

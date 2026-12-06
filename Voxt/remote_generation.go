@@ -86,7 +86,12 @@ func remoteGenerationFields(c *ui.Context, state *remoteGenerationViewState, for
 			fieldInfo(c, i18n.T("Prompt caching"), i18n.T("Anthropic keeps Voxt's instructions for a few minutes, so the requests after the first cost less. What you dictate is not cached."), func() {
 				ui.Switch(c.Key("gen-cache"), &form.promptCache).Label(i18n.T("Prompt caching"))
 			})
+		} else {
+			fieldInfo(c, i18n.T("Warm up when recording starts"), i18n.T("Sends the clean-up's instructions with a one-token answer as you start recording, so that the service has them in its prompt cache. One more request a recording; in the evaluation, the wait after you stop did not get shorter. Not with a screenshot."), func() {
+				ui.Switch(c.Key("gen-warm"), &form.warmUp).Label(i18n.T("Warm up when recording starts"))
+			})
 		}
+		num("gen-outcap", i18n.T("Output limit, times the input"), i18n.T("None"), &form.outputCap)
 		pair(func() {
 			if state.ShowTemperature {
 				half("gen-temp", i18n.T("Temperature"), state.ServiceDefault, &form.temperature)

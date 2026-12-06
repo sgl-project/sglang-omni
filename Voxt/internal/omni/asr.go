@@ -107,6 +107,23 @@ func (a *ASR) WithPieces(p Pieces) *ASR {
 	return &c
 }
 
+// tuned is a with the user's pieces policy (asr.PieceTuning's After, Min,
+// Max and PauseMin; zero keeps the model's, and a range upside down the
+// model's range).
+func (a *ASR) tuned(p asr.PieceTuning) *ASR {
+	if p == (asr.PieceTuning{}) {
+		return a
+	}
+	c := a.WithPieces(Pieces{After: p.After, Min: p.Min, Max: p.Max})
+	if t := c.spec.ASR; t.PieceMin >= t.PieceMax {
+		t.PieceMin, t.PieceMax = a.spec.ASR.PieceMin, a.spec.ASR.PieceMax
+	}
+	if p.PauseMin > 0 {
+		c.spec.ASR.PauseMin = p.PauseMin
+	}
+	return c
+}
+
 // VAD is the voice activity model that comes with it, nil for none.
 func (a *ASR) VAD() vad.Model {
 	if a.vad == nil {

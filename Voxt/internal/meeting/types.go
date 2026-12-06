@@ -116,9 +116,13 @@ type Config struct {
 	Store       store.Meetings
 	Dir         string // parent of per-meeting folders (<data>/meetings)
 	Settings    func() settings.Meeting
-	Privacy     func() settings.Privacy
-	Now         func() time.Time
-	FreeSpace   func(dir string) (int64, error)
+	// Tuning is Settings → Advanced's meeting rows; nil: Voxt's values.
+	Tuning func() settings.MeetingTuning
+	// Log writes a line of the correction's timing, without text; nil: none.
+	Log       func(msg string)
+	Privacy   func() settings.Privacy
+	Now       func() time.Time
+	FreeSpace func(dir string) (int64, error)
 	// SystemCaptureOK is false when the helper lacks capture.system (C1-5).
 	SystemCaptureOK func() bool
 	// ModelHold keeps local speech models loaded for the meeting (C1-2).
@@ -189,3 +193,19 @@ func (e *StartError) Error() string {
 }
 
 func (e *StartError) Unwrap() error { return e.Err }
+
+// clock is cfg.Now, time.Now without it.
+func (cfg Config) clock() func() time.Time {
+	if cfg.Now == nil {
+		return time.Now
+	}
+	return cfg.Now
+}
+
+// tuning is cfg.Tuning's value, zero without it.
+func (cfg Config) tuning() settings.MeetingTuning {
+	if cfg.Tuning == nil {
+		return settings.MeetingTuning{}
+	}
+	return cfg.Tuning()
+}

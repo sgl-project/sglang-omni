@@ -68,7 +68,7 @@ func (r *run) prepareWarmup() (llm.Prefiller, context.Context, llm.Request, bool
 	client, ctx := r.svc.LLM, r.llmCtx
 	r.m.mu.Unlock()
 	prefiller, ok := client.(llm.Prefiller)
-	if !ok || ctx == nil {
+	if !ok || ctx == nil || r.shot != nil || len(r.req.Images) > 0 { // a picture is not warmed up
 		return nil, nil, llm.Request{}, false
 	}
 	if capability, ok := client.(llm.PrefillCapability); ok && !capability.CanPrefill() {
@@ -101,7 +101,7 @@ func (r *run) transcribeInput(raw string) compose.Input {
 	feature := r.settings.Features.Transcribe
 	text, marked := snippet.Mark(raw, r.snippets)
 	return compose.Input{
-		Task: compose.Transcribe, Cleanup: feature.Cleanup, Structure: feature.Structure, TaskPrompt: feature.Prompt,
+		Task: compose.Transcribe, PieceWords: r.settings.Tuning.Clean.PartWords, Cleanup: feature.Cleanup, Structure: feature.Structure, TaskPrompt: feature.Prompt,
 		MainLanguage: MainLanguage(r.settings, r.m.cfg.Locale()), OtherLanguages: r.settings.General.OtherLanguages, Text: text, Snippets: len(marked) > 0,
 		Glossary: r.glossary(), Dictionary: PromptDictionary(r.settings), Scene: r.composeScene(),
 	}

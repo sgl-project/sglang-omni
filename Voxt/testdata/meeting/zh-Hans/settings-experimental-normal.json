@@ -86,6 +86,290 @@
           },
           "problems": null
         }
+      ],
+      "tuning": [
+        {
+          "title": "语音分段",
+          "note": "较长的录音会在你说话时分段识别，停止后剩下的就少。适用于这台 Mac 上的语音模型。",
+          "rows": [
+            {
+              "key": "asr.after",
+              "title": "从这个长度起分段",
+              "help": "短于这个长度的录音在停止后整段识别。调小：长录音停止后等得少；每段知道的后文更少。",
+              "kind": "number",
+              "value": 60,
+              "lo": 10,
+              "hi": 600,
+              "step": 5,
+              "unit": "秒",
+              "default": "默认：60 秒"
+            },
+            {
+              "key": "asr.min",
+              "title": "最短一段",
+              "help": "从这里开始找停顿。段越短，识别时的上下文越少。",
+              "kind": "number",
+              "value": 20,
+              "lo": 5,
+              "hi": 300,
+              "step": 5,
+              "unit": "秒",
+              "default": "默认：20 秒"
+            },
+            {
+              "key": "asr.max",
+              "title": "最长一段",
+              "help": "到这个长度还没有停顿，就在最安静处切开。必须比最短一段长。",
+              "kind": "number",
+              "value": 45,
+              "lo": 10,
+              "hi": 600,
+              "step": 5,
+              "unit": "秒",
+              "default": "默认：45 秒"
+            },
+            {
+              "key": "asr.pause",
+              "title": "可切分的最短停顿",
+              "help": "调长：切点更常落在句子之间，也有更多段落到最长长度才切。",
+              "kind": "number",
+              "value": 300,
+              "lo": 100,
+              "hi": 3000,
+              "step": 50,
+              "unit": "毫秒",
+              "default": "默认：300 毫秒"
+            },
+            {
+              "key": "asr.earlyAfter",
+              "title": "从这个长度起分段（边说边整理时）",
+              "help": "同上，用于语言模型在你说话时整理各段（边说边整理，抢先出结果）。",
+              "kind": "number",
+              "value": 20,
+              "lo": 5,
+              "hi": 600,
+              "step": 5,
+              "unit": "秒",
+              "default": "默认：20 秒"
+            },
+            {
+              "key": "asr.earlyMin",
+              "title": "最短一段（边说边整理时）",
+              "help": "评测里 6 秒一段的整理质量掉了 10 分以上；30 秒一段约掉 2 分。",
+              "kind": "number",
+              "value": 10,
+              "lo": 5,
+              "hi": 300,
+              "step": 5,
+              "unit": "秒",
+              "default": "默认：10 秒"
+            },
+            {
+              "key": "asr.earlyMax",
+              "title": "最长一段（边说边整理时）",
+              "help": "必须比最短一段长。",
+              "kind": "number",
+              "value": 25,
+              "lo": 10,
+              "hi": 600,
+              "step": 5,
+              "unit": "秒",
+              "default": "默认：25 秒"
+            }
+          ]
+        },
+        {
+          "title": "听写整理",
+          "note": "转写的整理如何切分文字、何时询问语言模型。整理时机在转写页面设置。",
+          "rows": [
+            {
+              "key": "clean.partWords",
+              "title": "分块大小",
+              "help": "较长的文字按不超过这个长度分块整理。调大：块之间的接缝少；较慢的模型每块用时更长。",
+              "kind": "number",
+              "value": 300,
+              "lo": 50,
+              "hi": 5000,
+              "step": 50,
+              "unit": "词",
+              "default": "默认：300 词"
+            },
+            {
+              "key": "clean.together",
+              "title": "同时请求的块数",
+              "help": "用于远程语言模型。调大：长文字更快整理完；有限流的服务会拒绝更多请求。",
+              "kind": "number",
+              "value": 4,
+              "lo": 1,
+              "hi": 16,
+              "step": 1,
+              "default": "默认：4 "
+            },
+            {
+              "key": "clean.earlyAfter",
+              "title": "从这个长度起分轮整理",
+              "help": "选“边说边整理，抢先出结果”时：长于这个长度的录音在你说话时逐段整理。",
+              "kind": "number",
+              "value": 45,
+              "lo": 10,
+              "hi": 600,
+              "step": 5,
+              "unit": "秒",
+              "default": "默认：45 秒"
+            },
+            {
+              "key": "clean.separate",
+              "title": "每段单独整理",
+              "help": "关：各段作为同一段对话的多轮发送，模型会读到之前的段落；输入约长 12 倍。开：Token 更少；指向前面段落的改口会漏掉。",
+              "kind": "switch",
+              "default": "默认：关"
+            },
+            {
+              "key": "clean.block",
+              "title": "边说边整理的块大小",
+              "help": "选“边说边整理，逐句”时：说完的句子按不超过这个长度成块发送。调小：停止后剩下的少；评测里块太小会掉质量，有些模型还会写出乱码。",
+              "kind": "number",
+              "value": 300,
+              "lo": 50,
+              "hi": 3000,
+              "step": 50,
+              "unit": "字",
+              "default": "默认：300 字"
+            },
+            {
+              "key": "clean.context",
+              "title": "块前附带的文字",
+              "help": "随块一起发送的、块之前已整理的文字，让句子接得上。调长：每次请求的输入更多。",
+              "kind": "number",
+              "value": 300,
+              "hi": 3000,
+              "step": 50,
+              "unit": "字",
+              "default": "默认：300 字"
+            },
+            {
+              "key": "clean.headPause",
+              "title": "抢先请求前的停顿",
+              "help": "选“边说边整理，抢先出结果”时：静音这么久后发送目前的全文。调短：请求更多。",
+              "kind": "number",
+              "value": 500,
+              "lo": 100,
+              "hi": 5000,
+              "step": 100,
+              "unit": "毫秒",
+              "default": "默认：500 毫秒"
+            },
+            {
+              "key": "clean.headAsks",
+              "title": "每次录音的抢先请求数",
+              "help": "一次录音在停止前最多发送几次全文请求。",
+              "kind": "number",
+              "value": 20,
+              "lo": 1,
+              "hi": 200,
+              "step": 1,
+              "default": "默认：20 "
+            },
+            {
+              "key": "clean.headKeep",
+              "title": "保留的抢先结果",
+              "help": "抢先发出的请求中保留几个继续运行。调大：同时进行的请求更多。",
+              "kind": "number",
+              "value": 3,
+              "lo": 1,
+              "hi": 10,
+              "step": 1,
+              "default": "默认：3 "
+            },
+            {
+              "key": "clean.terms",
+              "title": "边说边整理的词典词条上限",
+              "help": "词典词条超过这个数时，整理会等到停止后：否则每块都要带上整本词典。",
+              "kind": "number",
+              "value": 30,
+              "hi": 1000,
+              "step": 10,
+              "default": "默认：30 "
+            },
+            {
+              "key": "clean.local",
+              "title": "用这台 Mac 上的模型边说边整理",
+              "help": "开：说话时语言模型与语音模型共用 GPU，两者都可能变慢。",
+              "kind": "switch",
+              "default": "默认：关"
+            }
+          ]
+        },
+        {
+          "title": "会议",
+          "note": "会议转写的校对和总结。",
+          "rows": [
+            {
+              "key": "meeting.lines",
+              "title": "每次校对请求的行数",
+              "help": "调小：请求更多，每次回答更快；每行看到的会议上下文更少。",
+              "kind": "number",
+              "value": 250,
+              "lo": 10,
+              "hi": 2000,
+              "step": 10,
+              "unit": "行",
+              "default": "默认：250 行"
+            },
+            {
+              "key": "meeting.chars",
+              "title": "每次校对请求的字数",
+              "help": "行数和字数哪个先到，请求就在哪里结束。",
+              "kind": "number",
+              "value": 20000,
+              "lo": 1000,
+              "hi": 200000,
+              "step": 1000,
+              "unit": "字",
+              "default": "默认：20000 字"
+            },
+            {
+              "key": "meeting.thinking",
+              "title": "校对的思考程度",
+              "help": "思考越多，校对越慢、越贵。模型不支持思考时没有变化。",
+              "kind": "select",
+              "choice": "低",
+              "options": [
+                "低",
+                "无",
+                "中",
+                "高"
+              ],
+              "default": "默认：低"
+            },
+            {
+              "key": "meeting.turns",
+              "title": "校对时带上之前的请求",
+              "help": "开：每次请求带上之前的请求和回答，人名前后一致；输入随会议变长。",
+              "kind": "switch",
+              "default": "默认：关"
+            },
+            {
+              "key": "meeting.window",
+              "title": "总结窗口",
+              "help": "较长的转写按这个长度分窗口总结，再合并各窗口的总结。",
+              "kind": "number",
+              "value": 12000,
+              "lo": 2000,
+              "hi": 200000,
+              "step": 1000,
+              "unit": "字",
+              "default": "默认：12000 字"
+            },
+            {
+              "key": "meeting.local",
+              "title": "用这台 Mac 上的模型在最后一遍识别时同时校对",
+              "help": "开：识别结束前就开始校对，与识别共用 GPU。",
+              "kind": "switch",
+              "default": "默认：关"
+            }
+          ]
+        }
       ]
     }
   }

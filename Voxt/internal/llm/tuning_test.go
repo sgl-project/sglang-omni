@@ -1,0 +1,68 @@
+package llm
+
+import (
+	"context"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+// TestOutputPerInput: the output limit is the ratio times the last user
+// message's tokens, at least minOutputTokens; a smaller limit the request
+// or the settings already set wins; no ratio sets no limit.
+func TestOutputPerInput(t *testing.T) {
+	long := strings.Repeat("word ", 400) // 2000 bytes: 500 tokens
+	for _, c := range []struct {
+		name string
+		g    Generation
+		req  Request
+		want any
+	}{
+		{"off", Generation{}, Request{Messages: msgs(long)}, nil},
+		{"ratio", Generation{OutputPerInput: 1.5}, Request{Messages: msgs(long)}, 750.0},
+		{"short input", Generation{OutputPerInput: 1.5}, Request{Messages: msgs("hi")}, float64(minOutputTokens)},
+		{"smaller setting wins", Generation{OutputPerInput: 1.5, MaxOutputTokens: ptr(200)}, Request{Messages: msgs(long)}, 200.0},
+		{"larger setting loses", Generation{OutputPerInput: 1.5, MaxOutputTokens: ptr(4000)}, Request{Messages: msgs(long)}, 750.0},
+	} {
+		if got := bodyFor(t, Custom, "m", c.g, c.req)["max_tokens"]; got != c.want {
+			t.Errorf("%s: max_tokens %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// TestWarmUpPrefill: with the service's warm-up on, Prefill sends the
+// request's messages for one output token; off, it sends nothing and the
+// client says it cannot prefill, so a session does not build the request.
+func TestWarmUpPrefill(t *testing.T) {
+	req := Request{Model: "m", Messages: []Message{{Role: System, Content: "Clean up the text."}, {Role: User, Content: "<text></text>"}}}
+	for _, on := range []bool{true, false} {
+		f := newFakeServer(t, sse("data: {\"choices\":[{\"delta\":{\"content\":\"x\"}}]}\n\n", "data: [DONE]\n\n"))
+		p := presetAt(t, Custom, f.srv.URL)
+		p.Generation.WarmUp = on
+		c := &Client{Backend: NewOpenAI(p, "k", f.srv.Client())}
+		if c.CanPrefill() != on {
+			t.Fatalf("warm-up %t: CanPrefill %t", on, c.CanPrefill())
+		}
+		if err := c.Prefill(context.Background(), req); err != nil {
+			t.Fatalf("warm-up %t: %v", on, err)
+		}
+		got := f.requests()
+		if !on {
+			if len(got) != 0 {
+				t.Fatalf("warm-up off sent %d requests", len(got))
+			}
+			continue
+		}
+		if len(got) != 1 || got[0].Body["max_tokens"] != 1.0 {
+			t.Fatalf("warm-up requests %+v", got)
+		}
+		var sent []map[string]any
+		for _, m := range got[0].Body["messages"].([]any) {
+			sent = append(sent, m.(map[string]any))
+		}
+		want := []map[string]any{{"role": "system", "content": "Clean up the text."}, {"role": "user", "content": "<text></text>"}}
+		if !reflect.DeepEqual(sent, want) {
+			t.Fatalf("warm-up messages %v", sent)
+		}
+	}
+}

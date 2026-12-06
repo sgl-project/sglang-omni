@@ -5,6 +5,12 @@ Transcribe	M	TestMacHelperCaptureFile	none
 Transcript clean-up by the language model	L	TestStopAnswerEndToEnd	No check of a real model's answer format
 Transcript clean-up by the language model	L	TestSkipLLMEndToEnd	none
 Transcript clean-up while the user speaks	L	TestLivePolishLeavesNothingAfterStop	The wait after Stop with a real speech model and a remote language model is measured by hand on a Mac
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestTuningRows	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestCleanTuning	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestTunedPieces	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestCorrectionTuning	none
+Language model output limit and warm-up	L	TestOutputPerInput	none
+Language model output limit and warm-up	L	TestWarmUpPrefill	Whether a real service's prompt cache hits after the warm-up is not checked
 Transcribe: when to clean up (ahead, by sentence, after Stop)	L	TestFeatureCleanWhenChoices	none
 Transcribe: when to clean up (ahead, by sentence, after Stop)	L	TestHeadStartNothingEarly	none
 Spoken translation	L	TestTranslateSpeechCard	none

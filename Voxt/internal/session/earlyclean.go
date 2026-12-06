@@ -11,6 +11,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/compose"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/llm"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
 
@@ -139,7 +140,7 @@ func (r *run) hearPiece(stable string) {
 	}
 	r.head.hearFinal(stable)
 	e := r.earlyCleanup()
-	if r.head.enabled.Load() && asr.Duration(r.pcm.bytes(), asr.SampleRate) < earlyCleanAfter {
+	if r.head.enabled.Load() && asr.Duration(r.pcm.bytes(), asr.SampleRate) < r.clean().turnsAfter {
 		// Not yet long: the whole text goes in one request, which knows
 		// what is said later, unless the recording goes on long enough.
 		e.hold(stable)
@@ -308,7 +309,11 @@ func (e *earlyClean) clean(job segJob, thinkOffUnder int) {
 			e.mu.Unlock()
 		}
 		own := llmMessages(p.Output)
-		req := llm.Request{Messages: inConversation(own, p.Language, slices.Concat(turns, res.turns)), Skill: llm.SkillTranscribeEnhance, InputChars: chars}
+		msgs := own // settings.CleanTuning.SeparateParts: each stretch on its own
+		if !r.clean().separateParts {
+			msgs = inConversation(own, p.Language, slices.Concat(turns, res.turns))
+		}
+		req := llm.Request{Messages: msgs, Skill: llm.SkillTranscribeEnhance, InputChars: chars}
 		if !r.cleanupMayContinue() {
 			return
 		}
@@ -378,6 +383,9 @@ func (e *earlyClean) turns() []llm.Message {
 
 func (e *earlyClean) turnsLocked() []llm.Message {
 	var turns []llm.Message
+	if e.r.clean().separateParts {
+		return nil
+	}
 	for _, segment := range e.segs {
 		if !segment.done || len(segment.parts) == 0 {
 			break
@@ -493,4 +501,15 @@ func (e *earlyClean) drain(text string) (parts []compose.Part, answers []string,
 		return nil, nil, "", nil, time.Time{}, false
 	}
 	return parts, answers, text[len(covered):], e.failed, completedAt, true
+}
+
+// pieceTuning is the user's pieces policy (Settings → Advanced) as the
+// stream takes it; a value below zero keeps the model's.
+func pieceTuning(t settings.ASRTuning) asr.PieceTuning {
+	sec := func(v int) time.Duration { return time.Duration(max(v, 0)) * time.Second }
+	return asr.PieceTuning{
+		After: sec(t.PiecesAfterSec), Min: sec(t.PieceMinSec), Max: sec(t.PieceMaxSec),
+		EarlyAfter: sec(t.EarlyPiecesAfterSec), EarlyMin: sec(t.EarlyPieceMinSec), EarlyMax: sec(t.EarlyPieceMaxSec),
+		PauseMin: time.Duration(max(t.PauseMinMS, 0)) * time.Millisecond,
+	}
 }
