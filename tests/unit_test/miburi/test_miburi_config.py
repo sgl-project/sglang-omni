@@ -181,7 +181,8 @@ def test_session_lm_overrides_resolve_as_for_a_personaplex_session(config_cls):
             resolve_stage_factory_args(resolved.stage_named("lm"), resolved)
         )
     miburi_arguments, speech_arguments = resolved_arguments
-    del miburi_arguments["model_path"], speech_arguments["model_path"]
+    miburi_arguments.pop("model_path")
+    speech_arguments.pop("model_path")
     assert miburi_arguments == speech_arguments
     assert miburi_arguments["depformer_cuda_graph_batch_sizes"] == [1, 3]
 
