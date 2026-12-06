@@ -97,6 +97,7 @@ def scheduler(
         model_scheduler.completed_request_ids = {}
         model_scheduler.pending_request_builds = {}
         model_scheduler.pending_request_admissions = {}
+        model_scheduler.pending_session_admissions = {}
         model_scheduler.backlogged_request_build_payloads = deque()
         model_scheduler.deferred_request_payloads = {}
         model_scheduler.dirty_deferred_request_ids = set()
