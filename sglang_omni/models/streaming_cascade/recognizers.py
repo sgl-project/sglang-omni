@@ -5,6 +5,7 @@ import asyncio
 import base64
 import json
 import logging
+import math
 import re
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, replace
@@ -37,10 +38,7 @@ from sglang_omni.models.streaming_cascade.base import (
     transcript_chunk,
     with_language,
 )
-from sglang_omni.models.streaming_cascade.generators import (
-    CHAT_REQUEST_FIELDS,
-    ChatEvent,
-)
+from sglang_omni.models.streaming_cascade.generators import CHAT_REQUEST_FIELDS
 from sglang_omni.proto.session import TimedChunk
 from sglang_omni.proto.streams import (
     IMAGE_FRAME,
@@ -72,7 +70,9 @@ TURN_STATE_TOOL = {
         },
     },
 }
-TURN_VERDICT = re.compile(r"\b(yes|no)\b", re.IGNORECASE)
+JUDGE_REQUEST_FIELDS = CHAT_REQUEST_FIELDS | {"logprobs", "top_logprobs"}
+# note (wenyao): The verdict is the answer token's log probabilities, not the token the service sampled. At temperature 0 Inkling-2-Mini returned yes for a transcript whose yes it gave 1.4%, once in 6 requests alone and in 2 of 2 with a reply request beside it, while the log probabilities of 44 transcripts asked twice or more came back equal every time. Yes and no were both among the five likeliest alternatives at all 139 pauses asked.
+ANSWER_ALTERNATIVES = 5
 LATIN_FILLERS = frozenset({"um", "uh", "and", "so", "but", "because"})
 CJK_FILLERS = ("嗯", "呃", "那个", "就是", "然后", "还有")
 CLOSING_MARKS = re.compile(r"[\W_]+$")
@@ -237,10 +237,33 @@ class UtteranceRecognizer(StreamComponent):
             pass
 
 
-class TurnEndJudgeConfig(BaseModel):
-    """One short greedy chat completion that answers whether a transcript is the user's whole turn.
+class AnswerAlternative(BaseModel):
+    token: str
+    logprob: float
 
-    silence_duration_ms is the silence after which the VAD ends an utterance at a pause the judge calls finished, in place of its own longer silence_duration_ms. answer_opening is the assistant text the request continues, up to the yes or no: with Inkling a one-line thought and the start of a turn_state call, as required_call_opening does for the reply, so the model writes the answer as its first token. extra_body adds request fields other than the ones the request sets itself.
+
+class AnswerToken(BaseModel):
+    top_logprobs: list[AnswerAlternative] = Field(default_factory=list)
+
+
+class AnswerLogprobs(BaseModel):
+    content: list[AnswerToken] | None = None
+
+
+class JudgeChoice(BaseModel):
+    logprobs: AnswerLogprobs | None = None
+
+
+class JudgeEvent(BaseModel):
+    """One streamed piece of the judge's completion; only the log probabilities of its tokens are read."""
+
+    choices: list[JudgeChoice] = Field(default_factory=list)
+
+
+class TurnEndJudgeConfig(BaseModel):
+    """One short chat completion whose first token answers whether a transcript is the user's whole turn; the service must report that token's log probabilities.
+
+    silence_duration_ms is the silence after which the VAD ends an utterance at a pause the judge calls finished, in place of its own longer silence_duration_ms. answer_opening is the assistant text the request continues, up to the yes or no: with Inkling a one-line thought and the start of a turn_state call, as required_call_opening does for the reply, so the model's first token is `yes` or `no`. extra_body adds request fields other than the ones the request sets itself.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -255,9 +278,9 @@ class TurnEndJudgeConfig(BaseModel):
     @field_validator("extra_body")
     @classmethod
     def check_extra_body(cls, extra_body: dict[str, object]) -> dict[str, object]:
-        if CHAT_REQUEST_FIELDS & set(extra_body):
+        if JUDGE_REQUEST_FIELDS & set(extra_body):
             raise ValueError(
-                f"extra_body cannot set {sorted(CHAT_REQUEST_FIELDS & set(extra_body))}"
+                f"extra_body cannot set {sorted(JUDGE_REQUEST_FIELDS & set(extra_body))}"
             )
         else:
             return extra_body
@@ -487,7 +510,7 @@ class OpenAITranscriptionRecognizer(UtteranceRecognizer):
             pass
 
     async def is_finished_turn(self, text: str) -> bool:
-        """Whether the transcript so far is the user's whole turn: it does not end in a filler and the judge answers yes."""
+        """Whether the transcript so far is the user's whole turn: it does not end in a filler and the judge gives yes a higher probability than no as its answer token. A service that reports no log probabilities, and an answer token with neither word among its alternatives, read as unfinished."""
         judge = self.config.turn_end_judge
         assert judge is not None and self.judge_client is not None
         if ends_in_filler(text):
@@ -506,10 +529,11 @@ class OpenAITranscriptionRecognizer(UtteranceRecognizer):
             "continue_final_message": True,
             "max_tokens": 3,
             "temperature": 0,
+            "logprobs": True,
+            "top_logprobs": ANSWER_ALTERNATIVES,
             "stream": True,
             **judge.extra_body,
         }
-        arguments = ""
         try:
             async with self.judge_client.stream(
                 "POST", f"{judge.base_url.rstrip('/')}/chat/completions", json=body
@@ -520,17 +544,22 @@ class OpenAITranscriptionRecognizer(UtteranceRecognizer):
                         continue
                     else:
                         pass
-                    for choice in ChatEvent.model_validate_json(line[5:]).choices:
-                        arguments += "".join(
-                            call.function.arguments or ""
-                            for call in choice.delta.tool_calls or ()
-                            if call.function is not None
+                    for choice in JudgeEvent.model_validate_json(line[5:]).choices:
+                        tokens = (
+                            choice.logprobs.content or []
+                            if choice.logprobs is not None
+                            else []
                         )
-                    verdict = TURN_VERDICT.search(arguments)
-                    if verdict is None:
-                        pass
-                    else:
-                        return verdict.group(1).lower() == "yes"
+                        if tokens:
+                            answer = {
+                                alternative.token: alternative.logprob
+                                for alternative in tokens[0].top_logprobs
+                            }
+                            return answer.get("yes", -math.inf) > answer.get(
+                                "no", -math.inf
+                            )
+                        else:
+                            pass
         except (httpx.HTTPError, ValueError) as error:
             logger.warning(f"turn end judge failed: {error!r}")
         return False
