@@ -998,6 +998,7 @@ def test_closing_an_ar_session_removes_its_queued_request_before_adapter_close()
     scheduler.synchronize_launched_decode = Mock()
     scheduler.resolve_pending_async = Mock()
     scheduler.tree_cache = SimpleNamespace(session_records=lambda: {})
+    scheduler.session_controller = Mock()
     native_session = Mock()
     native_session_open = True
 

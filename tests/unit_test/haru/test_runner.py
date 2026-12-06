@@ -449,8 +449,8 @@ def test_before_prefill_batches_pending_frames_in_scheduler_order_and_samples_pe
     prompt_snapshot = prompt_embeddings.clone()
     prepared_generator_state = prepared_state.generator.get_state().clone()
     unselected_generator_state = unselected_state.generator.get_state().clone()
-    pending_first_waveform = torch.full((1, 8), 0.2)
-    pending_second_waveform = torch.full((1, 8), 0.7)
+    pending_first_waveform = torch.full((1, 8), 0.25)
+    pending_second_waveform = torch.full((1, 8), 0.75)
     unselected_waveform = torch.full((1, 8), 0.9)
     prepared_latent = torch.full((1, 1, 2), 4.0)
 
@@ -470,11 +470,11 @@ def test_before_prefill_batches_pending_frames_in_scheduler_order_and_samples_pe
     schedule_batch = SimpleNamespace(prefix_lens=[5, 0, 7, 3], extend_lens=[1, 2, 1, 1])
 
     expected_first_generator = torch.Generator().manual_seed(101)
-    expected_first = torch.full((1, 1, 2), 0.2) + torch.randn(
+    expected_first = torch.full((1, 1, 2), 0.25) + torch.randn(
         (1, 1, 2), generator=expected_first_generator
     )
     expected_second_generator = torch.Generator().manual_seed(202)
-    expected_second = torch.full((1, 1, 2), 0.7) + torch.randn(
+    expected_second = torch.full((1, 1, 2), 0.75) + torch.randn(
         (1, 1, 2), generator=expected_second_generator
     )
 
@@ -566,8 +566,8 @@ def test_before_prefill_writes_live_frames_into_decode_graph_rows() -> None:
 
     first_state = make_haru_state(1, 5, 101)
     second_state = make_haru_state(0, 3, 202)
-    first_waveform = torch.full((1, 8), 0.2)
-    second_waveform = torch.full((1, 8), 0.7)
+    first_waveform = torch.full((1, 8), 0.25)
+    second_waveform = torch.full((1, 8), 0.75)
     first_request = make_haru_request(
         first_state, 5, input_waveform=first_waveform.clone()
     )
@@ -580,11 +580,11 @@ def test_before_prefill_writes_live_frames_into_decode_graph_rows() -> None:
     ]
     schedule_batch = SimpleNamespace(prefix_lens=[5, 3], extend_lens=[1, 1])
     first_generator = torch.Generator().manual_seed(101)
-    expected_first = torch.full((1, 1, 2), 0.2) + torch.randn(
+    expected_first = torch.full((1, 1, 2), 0.25) + torch.randn(
         (1, 1, 2), generator=first_generator
     )
     second_generator = torch.Generator().manual_seed(202)
-    expected_second = torch.full((1, 1, 2), 0.7) + torch.randn(
+    expected_second = torch.full((1, 1, 2), 0.75) + torch.randn(
         (1, 1, 2), generator=second_generator
     )
     expected_embeddings = torch.cat(
