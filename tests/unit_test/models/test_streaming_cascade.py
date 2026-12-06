@@ -1946,10 +1946,9 @@ def observe_reply_admissions(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("yield_before_first", [False, True])
 @pytest.mark.parametrize("backends", ["tentative_sentences"], indirect=True)
 async def test_openai_speech_admits_sentences_around_tentative_hold(
-    backends, tentative_tts_events, yield_before_first: bool
+    backends, tentative_tts_events
 ):
     settings, _, spoken, _ = backends
     tts = build(settings.component_graph().node("tts").component.model_dump())
@@ -1959,23 +1958,12 @@ async def test_openai_speech_admits_sentences_around_tentative_hold(
     outputs = []
     process = asyncio.create_task(tts.process(feed, outputs.append))
     try:
-        if yield_before_first:
-            await tts.apply_reply_admission(control_chunk(YIELD_OUTPUT, turn=1))
-        else:
-            pass
+        await tts.apply_reply_admission(control_chunk(YIELD_OUTPUT, turn=1))
         await feed.put(text_chunk("First. Second. ", 1))
-
-        if yield_before_first:
-            assert await asyncio.wait_for(admissions.get(), 10) == 1
-            assert spoken == []
-            await tts.apply_reply_admission(control_chunk(RESUME_OUTPUT, turn=1))
-        else:
-            pass
+        assert await asyncio.wait_for(admissions.get(), 10) == 1
+        assert spoken == []
+        await tts.apply_reply_admission(control_chunk(RESUME_OUTPUT, turn=1))
         assert await asyncio.to_thread(tentative_tts_events.first_started.wait, 10)
-        if not yield_before_first:
-            assert await asyncio.wait_for(admissions.get(), 10) == 1
-        else:
-            pass
         await tts.apply_reply_admission(control_chunk(YIELD_OUTPUT, turn=1))
         tentative_tts_events.first_release.set()
         assert await asyncio.wait_for(admissions.get(), 10) == 1

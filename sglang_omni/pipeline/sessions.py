@@ -219,7 +219,6 @@ class SessionGraphRuntime:
     held_turn: int | None = None
     interrupted_output: dict[int, dict[str, float]] = field(default_factory=dict)
     output_control_sink: OutputControlSink | None = None
-    reply_admission_target: str | None = None
     reply_admission_queue: asyncio.Queue[TimedChunk] | None = None
     reply_admission_task: asyncio.Task[None] | None = None
     tentative_barge_in_policy: TentativeBargeInPolicy | None = None
@@ -244,6 +243,11 @@ class SessionGraphRuntime:
     is_closing: bool = False
     has_output_consumer: bool = False
     close_task: asyncio.Task[None] | None = None
+
+    @property
+    def reply_admission_target(self) -> str | None:
+        sources = self.tentative_barge_in_sources
+        return sources.reply_admission_target if sources is not None else None
 
 
 class CoordinatorSessions:

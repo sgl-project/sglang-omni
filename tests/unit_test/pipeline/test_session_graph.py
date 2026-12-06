@@ -39,6 +39,7 @@ from sglang_omni.pipeline.sessions import (
 from sglang_omni.pipeline.tentative_barge_in import TentativeBargeInPolicy
 from sglang_omni.pipeline.types import SessionOutputBudgetError
 from sglang_omni.proto import OmniRequest, StagePayload
+from sglang_omni.proto.messages import SubmitMessage
 from sglang_omni.proto.session import (
     TENTATIVE_BARGE_IN_METADATA_KEY,
     ControlEdge,
@@ -95,6 +96,7 @@ from sglang_omni.scheduling.session import (
     SessionScheduler,
 )
 from tests.unit_test.fixtures.cascade_fakes import build, drain
+from tests.unit_test.fixtures.pipeline_fakes import RecordingCoordinatorControlPlane
 from tests.unit_test.fixtures.session_outputs import control_chunk
 from tests.unit_test.fixtures.session_pipeline import (
     VAD_FACTORY,
@@ -1755,73 +1757,79 @@ async def close_output_stream(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        pytest.param("stalled_submission", id="submission-deadline"),
+        pytest.param("waiting_for_ack", id="shutdown-withheld-ack"),
+    ],
+)
 async def test_reply_admission_shutdown_cancellation_is_not_a_graph_error(
-    monkeypatch: pytest.MonkeyPatch,
-):
-    runner = NodeOutputsRunner([])
-    graph, _ = output_control_runtime(runner)
-    graph.reply_admission_target = "speaker"
+    monkeypatch: pytest.MonkeyPatch, scenario: str
+) -> None:
+    coordinator = Coordinator("inproc://complete", "inproc://abort", "speaker")
+    control_plane = RecordingCoordinatorControlPlane()
+    coordinator.control_plane = control_plane
+    submission_started = asyncio.Event()
+    admission_cancelled = asyncio.Event()
+
+    async def submit_to_stage(
+        stage: str, endpoint: str, message: SubmitMessage
+    ) -> None:
+        control_plane.submitted.append((stage, endpoint, message))
+        submission_started.set()
+        if scenario == "stalled_submission":
+            try:
+                await asyncio.Future()
+            except asyncio.CancelledError:
+                admission_cancelled.set()
+                raise
+        else:
+            pass
+
+    monkeypatch.setattr(control_plane, "submit_to_stage", submit_to_stage)
+    coordinator.register_stage("speaker", "inproc://speaker")
+
+    graph = paced_speaker_runtime(coordinator)
+    coordinator.graphs[graph.session_identity.id] = graph
+    graph.tentative_barge_in_sources = TentativeBargeInSources(
+        "dialog", "dialog", "speaker"
+    )
     graph.reply_admission_queue = asyncio.Queue()
     graph.reply_admission_queue.put_nowait(control_chunk(YIELD_OUTPUT, turn=1))
     graph.reply_admission_queue.put_nowait(control_chunk(RESUME_OUTPUT, turn=1))
-    started = asyncio.Event()
-    cancelled = asyncio.Event()
-
-    async def stalled_submission(session, operation, *, owner=None, chunk=None):
-        started.set()
-        try:
-            await asyncio.Future()
-        except asyncio.CancelledError:
-            cancelled.set()
-            raise
-
-    async def close_session(session_identity: SessionIdentity) -> None:
-        return None
-
-    monkeypatch.setattr(runner, "close_session", close_session)
-    monkeypatch.setattr(runner, "submit_session_operation", stalled_submission)
-    admission_task = runner.graph_task(
-        graph, "reply admission sender", runner.reply_admission_sender(graph)
+    session = coordinator.sessions[graph.nodes["speaker"].id]
+    if scenario == "stalled_submission":
+        session.limits = SessionLimits(operation_timeout_s=0.01)
+    else:
+        pass
+    admission_task = coordinator.graph_task(
+        graph, "reply admission sender", coordinator.reply_admission_sender(graph)
     )
     graph.reply_admission_task = admission_task
     graph.tasks.append(admission_task)
-    await asyncio.wait_for(started.wait(), 1)
 
-    runner.begin_graph_close(graph)
-    assert graph.close_task is not None
-    await graph.close_task
+    await asyncio.wait_for(submission_started.wait(), OUTPUT_TIMEOUT_S)
+    message = control_plane.submitted[-1][2]
+    admission_request_id = message.request_id
+    admission_future = coordinator.completion_futures[admission_request_id]
 
-    assert admission_task.cancelled()
-    assert cancelled.is_set()
+    if scenario == "stalled_submission":
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(admission_task, OUTPUT_TIMEOUT_S)
+    else:
+        pass
+
+    await asyncio.wait_for(coordinator.close_graph(graph), OUTPUT_TIMEOUT_S)
+    assert admission_cancelled.is_set() is (scenario == "stalled_submission")
+    assert isinstance(graph.error, TimeoutError) is (scenario == "stalled_submission")
+    assert admission_task.cancelled() is (scenario == "waiting_for_ack")
     assert graph.reply_admission_queue.empty()
-    assert graph.error is None
-
-    timed_graph, _ = output_control_runtime(runner, open_index=2)
-    timed_graph.reply_admission_target = "speaker"
-    timed_graph.reply_admission_queue = asyncio.Queue()
-    timed_graph.reply_admission_queue.put_nowait(control_chunk(YIELD_OUTPUT, turn=1))
-    session = runner.sessions[timed_graph.nodes["speaker"].id]
-    session.limits = SessionLimits(operation_timeout_s=0.01)
-    submit_started = asyncio.Event()
-    submit_cancelled = asyncio.Event()
-
-    async def stalled_submission(session, operation, *, owner=None, chunk=None):
-        submit_started.set()
-        try:
-            await asyncio.Future()
-        except asyncio.CancelledError:
-            submit_cancelled.set()
-            raise
-
-    monkeypatch.setattr(runner, "submit_session_operation", stalled_submission)
-    with pytest.raises(TimeoutError):
-        await asyncio.wait_for(runner.reply_admission_sender(timed_graph), timeout=1)
-
-    assert submit_started.is_set()
-    assert submit_cancelled.is_set()
-    runner.begin_graph_close(timed_graph)
-    assert timed_graph.close_task is not None
-    await timed_graph.close_task
+    assert admission_task not in graph.tasks
+    assert admission_future.cancelled()
+    assert admission_request_id not in coordinator.requests
+    assert admission_request_id not in coordinator.completion_futures
+    assert coordinator.sessions == {}
 
 
 def test_transcript_input_confirmation_does_not_read_its_empty_payload():

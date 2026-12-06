@@ -716,7 +716,6 @@ class SessionGraphRunner(CoordinatorSessions):
                 else None
             ),
             tentative_barge_in_sources=tentative_barge_in_sources,
-            reply_admission_target=reply_admission_target,
         )
         self.next_open_index += 1
         self.graphs[session_id] = runtime
@@ -783,21 +782,15 @@ class SessionGraphRunner(CoordinatorSessions):
             pass
 
     async def reply_admission_sender(self, graph: SessionGraphRuntime) -> None:
-        queue = graph.reply_admission_queue
+        admission_queue = graph.reply_admission_queue
+        assert admission_queue is not None
         target = graph.reply_admission_target
-        if queue is None or target is None:
-            return
-        else:
-            pass
+        assert target is not None
         identity = graph.nodes[target]
         session = self.get_session(identity)
-        if len(session.stages) != 1:
-            raise RuntimeError("reply admission target must have one stage owner")
-        else:
-            pass
-        owner = session.stages[0]
+        (owner,) = session.stages
         while True:
-            event = await queue.get()
+            event = await admission_queue.get()
             loop = asyncio.get_running_loop()
             deadline = loop.time() + session.limits.operation_timeout_s
             request_id = await asyncio.wait_for(
@@ -1645,8 +1638,10 @@ class SessionGraphRunner(CoordinatorSessions):
         """Stop input, close the nodes downstream first (`nodes` holds them upstream first), then stop routing."""
         graph.is_closing = True
         graph.output_wake.set()
-        if graph.reply_admission_task is not None:
-            await self.stop_graph_tasks(graph, [graph.reply_admission_task])
+        reply_admission_task = graph.reply_admission_task
+        if reply_admission_task is not None:
+            await self.stop_graph_tasks(graph, [reply_admission_task])
+            graph.tasks.remove(reply_admission_task)
         else:
             pass
         if graph.reply_admission_queue is not None:
