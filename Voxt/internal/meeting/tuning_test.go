@@ -48,6 +48,28 @@ func TestCorrectionTuning(t *testing.T) {
 	}
 }
 
+// TestCorrectionUntuned: Voxt's own values on the same three lines: one
+// request, the default thinking, no earlier turns (TestCorrectionTuning sets
+// each), and no correction during the last pass with a model on this Mac
+// (TestOverlapOnLocalLLM).
+func TestCorrectionUntuned(t *testing.T) {
+	m, _, chat := correctFixture(t,
+		store.MeetingSegment{Idx: 0, Source: store.SegmentMic, Text: "Box one"},
+		store.MeetingSegment{Idx: 1, Source: store.SegmentMic, Text: "Box two"},
+		store.MeetingSegment{Idx: 2, Source: store.SegmentMic, Text: "Box three"},
+	)
+	if err := m.CorrectTranscript(context.Background(), "m"); err != nil {
+		t.Fatal(err)
+	}
+	if len(chat.reqs) != 1 || chat.reqs[0].Thinking != correctionThinking || len(chat.reqs[0].Messages) != 2 {
+		t.Fatalf("requests %+v, want one with the default thinking and no turns", chat.reqs)
+	}
+	m.cfg.LLMIsLocal = func(string) bool { return true }
+	if o := m.startCorrectOverlap("m"); o != nil {
+		t.Fatal("the switch off armed the overlap with a local model")
+	}
+}
+
 // emptyOnceChat answers its first request with nothing, then as
 // fixingChat does.
 type emptyOnceChat struct {

@@ -1,6 +1,11 @@
 package main
 
 import (
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/compose"
@@ -86,5 +91,94 @@ func TestTuningPictures(t *testing.T) {
 	}
 	if s := g[2].Picture[1]; s.Note != "The summary is written in one request." {
 		t.Errorf("summary %q", s.Note)
+	}
+}
+
+// tuningEffectTests names, for each tuning row, the tests that set it and
+// show the change against Voxt's own value: on and off for a switch.
+var tuningEffectTests = map[string][]string{
+	"asr.after":        {"TestPieceTuningTakesEffect"},
+	"asr.min":          {"TestPieceTuningTakesEffect"},
+	"asr.max":          {"TestPieceTuningTakesEffect"},
+	"asr.pause":        {"TestPieceTuningTakesEffect"},
+	"asr.earlyAfter":   {"TestEarlyPieceTuningTakesEffect"},
+	"asr.earlyMin":     {"TestEarlyPieceTuningTakesEffect"},
+	"asr.earlyMax":     {"TestEarlyPieceTuningTakesEffect"},
+	"clean.partWords":  {"TestPartWordsTuned"},
+	"clean.together":   {"TestPartsTogetherTuned", "TestLongDictationTogetherLimit"},
+	"clean.earlyAfter": {"TestEarlyCleanAfterTuned", "TestEarlyCleanCatchesUpAt45Seconds"},
+	"clean.separate":   {"TestSeparateParts", "TestEarlyCleanCatchesUpAt45Seconds"},
+	"clean.carry":      {"TestCarrySentence", "TestCarrySentenceOff"},
+	"clean.block":      {"TestLiveBlockCharsTuned", "TestLivePolishBlocks"},
+	"clean.context":    {"TestLiveContextCharsTuned", "TestLivePolishBoundsTheContext"},
+	"clean.headPause":  {"TestHeadPauseTuned"},
+	"clean.headAsks":   {"TestHeadAsksTuned", "TestHeadStartAsks"},
+	"clean.headKeep":   {"TestHeadKeepTuned", "TestHeadStartKeeps"},
+	"clean.terms":      {"TestLiveMaxTermsTuned"},
+	"clean.local":      {"TestLiveOnLocalLLMTuned", "TestLivePolishOff"},
+	"meeting.lines":    {"TestCorrectionTuning", "TestCorrectionUntuned"},
+	"meeting.chars":    {"TestCorrectionBatchRunesTuned", "TestCorrectionUntuned"},
+	"meeting.thinking": {"TestCorrectionTuning", "TestCorrectionUntuned"},
+	"meeting.turns":    {"TestCorrectionTuning", "TestCorrectionUntuned"},
+	"meeting.window":   {"TestSummaryWindowTuned"},
+	"meeting.local":    {"TestOverlapOnLocalLLM", "TestCorrectionUntuned"},
+}
+
+// TestEveryTuningRowTested: a new tuning row needs a test that shows it
+// takes effect, named in tuningEffectTests, and the tests named exist.
+func TestEveryTuningRowTested(t *testing.T) {
+	defined := map[string]bool{}
+	decl := regexp.MustCompile(`(?m)^func (Test\w+)\(`)
+	err := filepath.WalkDir(".", func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !strings.HasSuffix(path, "_test.go") {
+			return err
+		}
+		b, err := os.ReadFile(path)
+		for _, m := range decl.FindAllSubmatch(b, -1) {
+			defined[string(m[1])] = true
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, g := range tuningGroups(i18n.CurrentTranslator()) {
+		for _, f := range g.fields {
+			names, ok := tuningEffectTests[f.key]
+			if !ok {
+				t.Errorf("row %s: no test shows that it takes effect (tuningEffectTests)", f.key)
+			}
+			for _, n := range names {
+				if !defined[n] {
+					t.Errorf("row %s: no test %s", f.key, n)
+				}
+			}
+		}
+	}
+}
+
+// TestTuningTextInTips: the tuning rows show their title, control and
+// default; what a row is and does is in its ⓘ, not on the page.
+func TestTuningTextInTips(t *testing.T) {
+	a, _, tt := newTestApp(t)
+	a.navigate("/settings/experimental")
+	scrollToText(tt, "Part size")
+	const effect = "Fewer seams between parts; a slower model takes longer for each."
+	if !has(tt, "Part size") || hasExact(tt, effect) || hasExact(tt, "Affects writing the answer (decode)") {
+		t.Errorf("the page shows a row's effects: %q", firstTexts(tt))
+	}
+	var row tuningRowViewState
+	for _, g := range buildTuningViewState(i18n.CurrentTranslator(), settings.Tuning{}) {
+		for _, r := range g.Rows {
+			if r.Key == "clean.partWords" {
+				row = r
+			}
+		}
+	}
+	tip := tuningTip(row)
+	for _, want := range []string{row.Help, "Higher: " + effect, "Lower: ", "Affects writing the answer (decode)"} {
+		if !strings.Contains(tip, want) {
+			t.Errorf("the tip %q has no %q", tip, want)
+		}
 	}
 }

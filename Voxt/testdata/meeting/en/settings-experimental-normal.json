@@ -469,6 +469,7 @@
               "help": "The cleaned text before a block that goes with it, so that sentences join up.",
               "kind": "number",
               "value": 300,
+              "lo": 50,
               "hi": 3000,
               "step": 50,
               "unit": "characters",

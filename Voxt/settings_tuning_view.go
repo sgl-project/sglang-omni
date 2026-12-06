@@ -3,6 +3,8 @@ package main
 // Settings → Experimental's tuning rows (settings_tuning_state.go).
 
 import (
+	"strings"
+
 	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 )
@@ -29,7 +31,7 @@ func tuningSettings(c *ui.Context, groups []tuningGroupViewState, actions tuning
 		})
 		tuningPictureView(c, "tuning-picture-"+string(rune('a'+gi)), g.Picture) // settings_tuning_picture_view.go
 		for _, row := range g.Rows {
-			settingRowNoteTip(c, "tuning-"+row.Key, row.Title, row.Help, row.Default, func() {
+			settingRowNoteTip(c, "tuning-"+row.Key, row.Title, tuningTip(row), row.Default, func() {
 				switch row.Kind {
 				case "number":
 					v := row.Value
@@ -51,26 +53,20 @@ func tuningSettings(c *ui.Context, groups []tuningGroupViewState, actions tuning
 					}
 				}
 			})
-			if settingsSearchShows(row.Title, row.Help, row.Default) {
-				tuningEffects(c, row)
-			}
 		}
 	}
 }
 
-// tuningEffects shows under a row what raising and lowering it do (a
-// switch: on and off).
-func tuningEffects(c *ui.Context, row tuningRowViewState) {
-	t := c.Theme()
-	ui.Column(c.Key("tuning-" + row.Key + "-effects")).Gap(px(t, 2)).Children(func() {
-		if row.Stage != "" {
-			caption(c, row.Stage)
-		}
-		for _, e := range row.Effects {
-			ui.Row(c).Gap(px(t, 6)).AlignItems(ui.Start).Children(func() {
-				caption(c, e.Label).Shrink(0).Width(px(t, 64))
-				caption(c, e.Text).Grow(1).MinWidth(0)
-			})
-		}
-	})
+// tuningTip is a row's ⓘ: what it is, what raising and lowering it do
+// (a switch: on and off), and the model work it changes, so the page
+// itself shows only the rows and the pictures.
+func tuningTip(row tuningRowViewState) string {
+	lines := []string{row.Help, ""}
+	for _, e := range row.Effects {
+		lines = append(lines, i18n.T("%s: %s", e.Label, e.Text))
+	}
+	if row.Stage != "" {
+		lines = append(lines, "", row.Stage)
+	}
+	return strings.Join(lines, "\n")
 }

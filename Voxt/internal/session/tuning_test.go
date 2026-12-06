@@ -89,6 +89,20 @@ func TestCarrySentence(t *testing.T) {
 	}
 }
 
+// TestCarrySentenceOff: with the switch off, a stretch that ends inside a
+// sentence is sent as it is.
+func TestCarrySentenceOff(t *testing.T) {
+	model := &fakeLLM{texts: []string{"<output>\nOne two. Three\n</output>"}}
+	r := newLongHeadRun(t, model)
+	r.settings.Tuning.Clean.SeparateParts = true
+	record(r, 50*time.Second)
+	r.hearPiece("one two. three")
+	waitEarly(t, model, 1)
+	if got := model.requests()[0].Messages; !slices.Equal(got, ownMessages(t, r, "one two. three")) {
+		t.Fatalf("the first stretch sent %+v, want it whole", got)
+	}
+}
+
 // TestPartWordsTuned: the clean-up splits a text into parts of the size
 // the user set (compose.PieceWords by default).
 func TestPartWordsTuned(t *testing.T) {

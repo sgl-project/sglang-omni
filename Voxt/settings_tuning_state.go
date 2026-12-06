@@ -126,7 +126,7 @@ func tuningGroups(translator *i18n.Translator) []tuningGroup {
 				help: translator.T("With As you speak, by sentence: finished sentences go in blocks of at most this size."),
 				up:   translator.T("Fewer requests with more context; more is left after you stop."),
 				down: translator.T("Less left after you stop; in the evaluation, very small blocks lost quality and some models wrote nonsense.")},
-			{key: "clean.context", stage: "prefill", title: translator.T("Text before a block"), unit: chars, def: compose.PieceChars, lo: 0, hi: 3000, step: 50, num: func(t *settings.Tuning) *int { return &t.Clean.LiveContextChars },
+			{key: "clean.context", stage: "prefill", title: translator.T("Text before a block"), unit: chars, def: compose.PieceChars, lo: 50, hi: 3000, step: 50, num: func(t *settings.Tuning) *int { return &t.Clean.LiveContextChars },
 				help: translator.T("The cleaned text before a block that goes with it, so that sentences join up."),
 				up:   translator.T("Sentences join up better; more input for each request."),
 				down: translator.T("Less input; a block may not join up with the text before it.")},
