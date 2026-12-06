@@ -25,7 +25,8 @@ from tests.unit_test.fishaudio_drama3.mtp_fixtures import (
 
 # Batch sizes 3, 5, 6 and 7 replay a graph padded to 4 or 8.
 CUDA_GRAPH_BATCH_SIZES = [1, 2, 4, 8]
-PREFILL_CUDA_GRAPH_TOKEN_COUNTS = [8, 32, 64, 128, 192]
+# Keep both 16 and 32 so short batches use the same GDN block size as eager.
+PREFILL_CUDA_GRAPH_TOKEN_COUNTS = [8, 16, 32, 64, 128, 192]
 PREFILL_CUDA_GRAPH_PADDING_FACTOR = 2
 # Enough for every wave to prefill in one batch.
 MAX_PREFILL_TOKENS = 4096

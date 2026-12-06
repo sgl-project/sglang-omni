@@ -5,6 +5,7 @@ CUDA graphs on OmniScheduler, driven in whole waves and recorded by the runner."
 from __future__ import annotations
 
 import argparse
+import functools
 import logging
 import queue
 import threading
@@ -14,13 +15,13 @@ from pathlib import Path
 
 import torch
 from sglang.kernels.ops.attention import decode_attention
-from sglang.srt.layers import radix_attention
 from sglang.srt.layers.attention.hybrid_linear_attn_backend import (
     HybridLinearAttnBackend,
 )
 from sglang.srt.layers.attention.triton_backend import TritonAttnBackend
 from sglang.srt.layers.moe.fused_moe_triton import FusedMoE
 from sglang.srt.layers.quantization.fp8 import Fp8MoEMethod
+from sglang.srt.layers.radix_attention import RadixAttention
 from sglang.srt.mem_cache.memory_pool import HybridLinearKVPool, HybridReqToTokenPool
 from sglang.srt.model_executor.runner.prefill_cuda_graph_runner import (
     PrefillCudaGraphRunner,
@@ -60,7 +61,6 @@ from tests.unit_test.fishaudio_drama3.graph_fixtures import (
     GraphScenarioOutcome,
 )
 from tests.unit_test.fishaudio_drama3.graph_recording_model import (
-    CaptureBreakRecorder,
     CountingFirstFrameGraphs,
     CountingFusedTowerLayers,
     CountingTowerPrefill,
@@ -98,9 +98,7 @@ class GraphRecordingEngineBuilder(Drama3EngineBuilder):
             async_decode_min_batch_size=spec.async_decode_min_batch_size,
         )
         self.spec = spec
-        self.capture_break_recorder = CaptureBreakRecorder(
-            radix_attention.breakable_unified_attention_with_output
-        )
+        self.layer_ids_by_token_count: dict[int, list[int]] = {}
         self.lean_choice_recorder = LeanChoiceRecorder(
             decode_attention.lean_capture_policy,
             decode_attention.lean_decode_seqlen_gate,
@@ -151,9 +149,21 @@ class GraphRecordingEngineBuilder(Drama3EngineBuilder):
             model_worker.model_runner.req_to_token_pool.size, torch.device(device)
         )
         sampling.sample_top_k_top_p = DrawRecorder(model, sampling.sample_top_k_top_p)
-        radix_attention.breakable_unified_attention_with_output = (
-            self.capture_break_recorder
-        )
+        # SGLang 0.5.23 runs prefill attention through a decorated instance
+        # method. Record before it breaks capture, then call the original wrapper.
+        eager_attention = RadixAttention._eager_attention  # noqa: leading-underscore
+
+        @functools.wraps(eager_attention)
+        def record_break(
+            layer: RadixAttention, q: torch.Tensor, *args, **kwargs
+        ) -> None:
+            if torch.cuda.is_current_stream_capturing():
+                self.layer_ids_by_token_count.setdefault(q.shape[0], []).append(
+                    layer.layer_id
+                )
+            return eager_attention(layer, q, *args, **kwargs)
+
+        RadixAttention._eager_attention = record_break  # noqa: leading-underscore
         tower_prefill = model.model.tower_prefill
         assert tower_prefill is not None
         model.model.tower_prefill = CountingTowerPrefill(
@@ -482,9 +492,7 @@ def engine_facts(
         tower_prefill_runs_before_serving=model.tower_prefill_runs.extend_mode,
         tower_prefill_runs_outside_extend=model.tower_prefill_runs.other_modes,
         tower_prefill_rows=tower_prefill.input_frames.shape[0],
-        prefill_capture_break_layer_ids=(
-            builder.capture_break_recorder.layer_ids_by_token_count
-        ),
+        prefill_capture_break_layer_ids=builder.layer_ids_by_token_count,
         gdn_prefill_graph_status=builder.gdn_prefill_graph_status(),
         first_frame_request_counts=(
             None if first_frame_graphs is None else sorted(first_frame_graphs.graphs)
