@@ -77,6 +77,9 @@ public struct PermissionsResult: Codable, Sendable {
     public var speechRecognition: String?
     /// Screen Recording (screen.window); nil while not allowed (Go's omitempty).
     public var screenRecording: Bool?
+    /// System Audio Recording as its self-test found it, granted or denied:
+    /// in permissions.request {systemAudio}'s answer only, as no call reads it.
+    public var systemAudio: String?
 
     public init(microphone: String, accessibility: Bool, speechRecognition: String, screenRecording: Bool = false) {
         self.microphone = microphone
