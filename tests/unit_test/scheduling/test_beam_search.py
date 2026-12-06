@@ -29,6 +29,7 @@ from sglang_omni.scheduling.beam_search import (
     OmniBeamCoordinator,
     OmniBeamGroup,
     append_encoder_beam_tail,
+    beam_hypotheses,
     select_beam_candidates,
     select_final_beam_candidates,
     strip_encoder_beam_tail,
@@ -127,7 +128,9 @@ def run_beam_search(
         else:
             pass
         tick += 1
-    return group, group.finalize()
+    results = group.finalize()
+    group.final_results = results
+    return group, results
 
 
 def hugging_face_n_best(
@@ -169,8 +172,36 @@ def hugging_face_n_best(
     return hypotheses
 
 
+def sequence_token_logprobs(
+    model: GPT2LMHeadModel,
+    generated_tokens: list[int],
+    *,
+    repetition_penalty: float = 1.0,
+) -> list[float]:
+    sequence = list(PROMPT) + generated_tokens
+    with torch.no_grad():
+        logits = model(torch.tensor([sequence[:-1]])).logits[0]
+        logprobs = torch.log_softmax(logits.float(), dim=-1)
+    first_generated_position = len(PROMPT) - 1
+    seen = set(PROMPT)
+    expected: list[float] = []
+    for step_index, token_id in enumerate(generated_tokens):
+        step_logprob = float(logprobs[first_generated_position + step_index, token_id])
+        if repetition_penalty != 1.0 and token_id in seen:
+            step_logprob = (
+                step_logprob * repetition_penalty
+                if step_logprob < 0.0
+                else step_logprob / repetition_penalty
+            )
+        else:
+            pass
+        expected.append(step_logprob)
+        seen.add(token_id)
+    return expected
+
+
 def test_beam_search_matches_hugging_face_generate() -> None:
-    """The N-best, its order and its length-normalized scores equal Hugging Face generate(num_beams=k, num_return_sequences=k)."""
+    """The N-best, its order, its per-token log-probs and its length-normalized scores equal Hugging Face generate(num_beams=k, num_return_sequences=k)."""
     stopped_early = 0
     hit_length_limit = 0
     for seed, beam_width, max_new_tokens in itertools.product(range(6), (2, 4), (5, 9)):
@@ -178,6 +209,7 @@ def test_beam_search_matches_hugging_face_generate() -> None:
         group, results = run_beam_search(
             model, beam_width=beam_width, max_new_tokens=max_new_tokens
         )
+        hypotheses = beam_hypotheses(group)
         expected = hugging_face_n_best(
             model, beam_width=beam_width, max_new_tokens=max_new_tokens
         )
@@ -188,6 +220,18 @@ def test_beam_search_matches_hugging_face_generate() -> None:
         assert [result.beam_score for result in results] == pytest.approx(
             [score for _, score in expected], abs=1e-5
         ), case
+        assert len(hypotheses) == len(results), case
+        for hypothesis in hypotheses:
+            expected_token_logprobs = sequence_token_logprobs(
+                model, hypothesis.token_ids
+            )
+            assert len(hypothesis.token_logprobs) == len(hypothesis.token_ids), case
+            assert hypothesis.token_logprobs == pytest.approx(
+                expected_token_logprobs, abs=1e-5
+            ), case
+            assert sum(hypothesis.token_logprobs) == pytest.approx(
+                hypothesis.cumulative_logprob, abs=1e-5
+            ), case
         if group.num_committed < max_new_tokens:
             stopped_early += 1
         else:
@@ -255,12 +299,13 @@ def test_repetition_penalty_matches_hugging_face_generate(
     changed = 0
     for seed, beam_width, max_new_tokens in itertools.product(range(6), (2, 4), (5, 9)):
         model = make_model(seed)
-        _, results = run_beam_search(
+        group, results = run_beam_search(
             model,
             beam_width=beam_width,
             max_new_tokens=max_new_tokens,
             repetition_penalty=repetition_penalty,
         )
+        hypotheses = beam_hypotheses(group)
         expected = hugging_face_n_best(
             model,
             beam_width=beam_width,
@@ -274,6 +319,19 @@ def test_repetition_penalty_matches_hugging_face_generate(
         assert [result.beam_score for result in results] == pytest.approx(
             [score for _, score in expected], abs=1e-5
         ), case
+        assert len(hypotheses) == len(results), case
+        for hypothesis in hypotheses:
+            assert hypothesis.token_logprobs == pytest.approx(
+                sequence_token_logprobs(
+                    model,
+                    hypothesis.token_ids,
+                    repetition_penalty=repetition_penalty,
+                ),
+                abs=1e-5,
+            ), case
+            assert sum(hypothesis.token_logprobs) == pytest.approx(
+                hypothesis.cumulative_logprob, abs=1e-5
+            ), case
         _, unpenalized = run_beam_search(
             model, beam_width=beam_width, max_new_tokens=max_new_tokens
         )
@@ -309,9 +367,10 @@ def test_masked_candidates_never_become_hypotheses(max_new_tokens: int) -> None:
                 "__req__": SimpleNamespace(output_ids=[]),
             },
         )
-        _, results = run_beam_search(
+        group, results = run_beam_search(
             model, beam_width=5, max_new_tokens=max_new_tokens, logit_rules=rules
         )
+        hypotheses = beam_hypotheses(group)
         expected = [
             (tokens, score)
             for tokens, score in hugging_face_n_best(
@@ -338,6 +397,10 @@ def test_masked_candidates_never_become_hypotheses(max_new_tokens: int) -> None:
         assert [result.beam_score for result in results] == pytest.approx(
             [score for _, score in expected], abs=1e-5
         ), seed
+        for hypothesis in hypotheses:
+            assert hypothesis.token_logprobs == pytest.approx(
+                sequence_token_logprobs(model, hypothesis.token_ids), abs=1e-5
+            ), seed
 
 
 @pytest.mark.parametrize("repetition_penalty", [1.3, 2.0])
@@ -400,7 +463,7 @@ def test_timestamp_rules_see_the_penalized_scores(repetition_penalty: float) -> 
 
 
 def test_diversity_rate_ranks_by_parent_beam_index_and_returns_raw_logprobs() -> None:
-    """Diversity ranks a candidate by its parent beam's index; a bonus by rank within the parent picked other survivors. The cumulative log-probs stay raw."""
+    """Diversity ranks a candidate by its parent beam's index; a bonus by rank within the parent picked other survivors. Step and cumulative log-probs stay raw."""
     candidate_logprobs = torch.tensor(
         [[-0.10, -0.20, -3.0, -4.0], [-0.15, -0.25, -3.0, -4.0]]
     )
@@ -437,10 +500,12 @@ def test_diversity_rate_ranks_by_parent_beam_index_and_returns_raw_logprobs() ->
     assert with_bonus.next_tokens.tolist() == [20, 21]
     assert with_bonus.parent_idx.tolist() == [1, 1]
     assert with_bonus.new_cum_logprobs.tolist() == pytest.approx([-0.15, -0.25])
+    assert with_bonus.next_token_logprobs.tolist() == pytest.approx([-0.15, -0.25])
     # diversity_mode "rank" keeps the rule #4331 gave, rate * (rank within parent % beam_width).
     assert by_rank.next_tokens.tolist() == [11, 21]
     assert by_rank.parent_idx.tolist() == [0, 1]
     assert by_rank.new_cum_logprobs.tolist() == pytest.approx([-0.20, -0.25])
+    assert by_rank.next_token_logprobs.tolist() == pytest.approx([-0.20, -0.25])
 
 
 def test_final_step_ranks_by_the_requested_diversity_mode() -> None:
@@ -462,6 +527,53 @@ def test_final_step_ranks_by_the_requested_diversity_mode() -> None:
 
     assert final("parent") == [20, 21]
     assert final("rank") == [11, 21]
+
+
+def test_step_token_logprobs_preserve_confident_tokens_at_deep_cumulative_logprob() -> (
+    None
+):
+    """Confident tokens at large negative cumulative log-probs keep full float32 precision instead of cancelling to zero."""
+    group = OmniBeamGroup(
+        beam_width=2,
+        stop_token_ids=[EOS_TOKEN_ID],
+        max_new_tokens=2,
+        diversity_rate=0.0,
+        logit_rules=None,
+        device=torch.device("cpu"),
+    )
+    step_one = select_beam_candidates(
+        torch.tensor([0.0], dtype=torch.float32),
+        torch.tensor([[-180.0, -185.0, -190.0, -195.0]], dtype=torch.float32),
+        torch.tensor([[10, 11, 12, 13]]),
+        group.stop_token_ids,
+        beam_width=2,
+        diversity_rate=0.0,
+    )
+    group.advance_frontier(step_one, tick=0)
+    group.commit_pending()
+
+    confident_logprob = -4e-6
+    step_two = beam_search.select_final_beam_candidates(
+        group.frontier_cum_logprobs,
+        torch.tensor(
+            [[confident_logprob, -1.0, -2.0, -3.0], [-0.5, -1.5, -2.5, -3.5]],
+            dtype=torch.float32,
+        ),
+        torch.tensor([[EOS_TOKEN_ID, 12, 13, 14], [EOS_TOKEN_ID, 12, 13, 14]]),
+        beam_width=2,
+        diversity_rate=0.0,
+    )
+    group.advance_final_frontier(step_two, tick=1)
+    group.commit_pending()
+    group.final_results = group.finalize()
+
+    hypotheses = beam_hypotheses(group)
+    assert hypotheses[0].token_ids == [10, EOS_TOKEN_ID]
+    assert hypotheses[0].token_logprobs[1] == pytest.approx(confident_logprob, rel=1e-6)
+
+    # Aborted groups set final_results to an empty list without clearing completed.
+    group.final_results = []
+    assert beam_hypotheses(group) == []
 
 
 def test_only_stops_in_the_top_beam_width_ranks_finish() -> None:

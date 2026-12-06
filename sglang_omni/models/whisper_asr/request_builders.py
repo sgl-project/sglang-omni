@@ -529,6 +529,8 @@ def make_whisper_scheduler_adapters(
                     "cum_logprob": hypothesis.cumulative_logprob,
                     "score": hypothesis.score,
                     "finish_reason": hypothesis.finish_reason,
+                    "token_ids": list(hypothesis.token_ids),
+                    "token_logprobs": list(hypothesis.token_logprobs),
                 }
                 for hypothesis in data.beam_hypotheses
             ]
