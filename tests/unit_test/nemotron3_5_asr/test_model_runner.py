@@ -260,6 +260,31 @@ def test_streaming_encoder_routes_graph_and_eager_batches(
     pool.close()
 
 
+def test_failed_graph_bucket_stays_eager(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    runner = object.__new__(NemotronStreamingEncoderGraphRunner)
+    runner.max_batch_size = 3
+    runner.captured_batches = {}
+    runner.failed_batches = set()
+    captured: list[int] = []
+
+    def capture_batch(batch_size: int) -> Mock:
+        if batch_size == 2:
+            raise RuntimeError("capture failed")
+        captured.append(batch_size)
+        return Mock()
+
+    monkeypatch.setattr(runner, "capture_batch", capture_batch)
+    with caplog.at_level("WARNING"):
+        runner.capture_all()
+
+    assert captured == [3, 1]
+    assert set(runner.captured_batches) == {1, 3}
+    assert runner.failed_batches == {2}
+    assert "batch=2" in caplog.text
+
+
 @pytest.mark.parametrize(
     "device_type,enable_encoder_cuda_graph,expects_graph",
     [
@@ -317,8 +342,10 @@ def test_runner_selects_graph_execution_from_the_device_platform(
     assert (runner.graph_backend is not None) is expects_graph
     if device_type == "npu" and enable_encoder_cuda_graph:
         config = model_runner.Nemotron3_5AsrConfig.from_pretrained.return_value
-        assert config._attn_implementation == "sdpa"
-        assert config.encoder_config._attn_implementation == "sdpa"
+        assert config._attn_implementation == "sdpa"  # noqa: leading-underscore
+        assert (
+            config.encoder_config._attn_implementation == "sdpa"
+        )  # noqa: leading-underscore
 
     runner.configure_encoder_state_pool(2)
     if expects_graph:
