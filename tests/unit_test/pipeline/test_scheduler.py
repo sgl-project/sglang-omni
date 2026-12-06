@@ -420,6 +420,7 @@ def launchable_batch(**fields) -> SimpleNamespace:
     """A batch double that takes a step launch's in-flight count."""
     batch = SimpleNamespace(**fields)
     batch.add_inflight_step = partial(ScheduleBatch.add_inflight_step, batch)
+    batch.drop_inflight_step = partial(ScheduleBatch.drop_inflight_step, batch)
     return batch
 
 
@@ -794,6 +795,7 @@ def test_omni_scheduler_run_batch_failure_emits_error_and_aborts(monkeypatch) ->
     assert batch.reqs == failed_reqs
     assert all(req.finished() for req in failed_reqs)
     assert all(req.omni_data is None for req in failed_reqs)
+    assert all(req.inflight_steps == 0 for req in failed_reqs)
     assert release_calls == [("req-1", tree_cache, True), ("req-2", tree_cache, True)]
     assert scheduler.chunked_req is None
     assert scheduler.pending_stream_ingress == {}
@@ -1635,6 +1637,50 @@ def test_omni_scheduler_custom_runner_stamps_upstream_launch_metadata() -> None:
     assert async_batch.after_idle_gap is False
     assert scheduler.processed_tokens_counter == 7
     assert async_batch.reqs[0].inflight_steps == 1
+
+
+def test_a_failed_lookahead_step_leaves_no_step_in_flight() -> None:
+    """A lookahead step that fails at its launch or at its resolve leaves its requests counted with a step in flight."""
+
+    class FailingModelRunner:
+        def execute_launch(self, sched_output):
+            raise RuntimeError("launch failed")
+
+        def execute_resolve(self, pending_step):
+            raise RuntimeError("resolve failed")
+
+    scheduler = object.__new__(OmniScheduler)
+    scheduler.model_runner = FailingModelRunner()
+    scheduler.session_bridge = None
+    scheduler.prefill_start_done = set()
+    scheduler.forward_ct = 0
+    scheduler._sched_idled = True  # noqa: leading-underscore  # production name
+    scheduler.processed_tokens_counter = 0
+    bind_step_launch(scheduler)
+    request = SimpleNamespace(
+        rid="r",
+        omni_data=SimpleNamespace(),
+        inflight_steps=0,
+        finished=lambda: False,
+        is_retracted=False,
+    )
+    batch = launchable_batch(
+        reqs=[request],
+        is_prefill_only=False,
+        is_extend_in_batch=False,
+        extend_num_tokens=None,
+        spec_algorithm=SpeculativeAlgorithm.NONE,
+        forward_mode=ForwardMode.DECODE,
+    )
+
+    with pytest.raises(RuntimeError, match="launch failed"):
+        scheduler.run_batch_launch(batch)
+    assert request.inflight_steps == 0
+
+    batch.add_inflight_step()
+    with pytest.raises(RuntimeError, match="resolve failed"):
+        scheduler.resolve_and_process(batch, object(), object())
+    assert request.inflight_steps == 0
 
 
 def test_omni_scheduler_fast_path_drops_retracted_req() -> None:

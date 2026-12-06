@@ -3226,18 +3226,23 @@ class OmniScheduler(Generic[RequestDataT]):
         launch = self._on_step_launch(
             batch
         )  # noqa: leading-underscore  # upstream scheduler contract
-        if not batch.spec_algorithm.is_none():
-            result = self.run_speculative_batch(batch)
-            if not self.enable_overlap:
-                self.emit_prefill_end_for_batch(batch)
+        try:
+            if not batch.spec_algorithm.is_none():
+                result = self.run_speculative_batch(batch)
+                if not self.enable_overlap:
+                    self.emit_prefill_end_for_batch(batch)
+                else:
+                    pass
             else:
-                pass
-        else:
-            sched_output = self.build_sched_output(batch)
-            mr_output = self.model_runner.execute(sched_output)
-            self.emit_prefill_end_for_batch(batch)
-            self.emit_stream_output(sched_output, mr_output)
-            result = self.make_batch_result(mr_output)
+                sched_output = self.build_sched_output(batch)
+                mr_output = self.model_runner.execute(sched_output)
+                self.emit_prefill_end_for_batch(batch)
+                self.emit_stream_output(sched_output, mr_output)
+                result = self.make_batch_result(mr_output)
+        except Exception:
+            # note (ratish): a failed step never reaches result processing, where its launch is counted off.
+            batch.drop_inflight_step()
+            raise
         result.forward_launch = launch
         return result
 
@@ -3548,8 +3553,12 @@ class OmniScheduler(Generic[RequestDataT]):
         self._on_step_launch(
             batch
         )  # noqa: leading-underscore  # upstream scheduler contract
-        sched_output = self.build_sched_output(batch)
-        pending_step = self.model_runner.execute_launch(sched_output)
+        try:
+            sched_output = self.build_sched_output(batch)
+            pending_step = self.model_runner.execute_launch(sched_output)
+        except Exception:
+            batch.drop_inflight_step()
+            raise
         return sched_output, pending_step
 
     def run_batch_resolve(self, batch, sched_output, pending_step, skip_rids=()):
@@ -5286,9 +5295,13 @@ class OmniScheduler(Generic[RequestDataT]):
             for request in batch.reqs
             if request.finished() or request.is_retracted
         }
-        result = self.run_batch_resolve(
-            batch, sched_output, pending_step, skip_rids=skip_rids
-        )
+        try:
+            result = self.run_batch_resolve(
+                batch, sched_output, pending_step, skip_rids=skip_rids
+            )
+        except Exception:
+            batch.drop_inflight_step()
+            raise
         if result is _FAILED_BATCH_RESULT:
             return
         elif self.async_prefill and batch.forward_mode.is_extend():
