@@ -173,7 +173,7 @@ Paths are JSON paths in the document; "Default" is a fresh install's value. Type
 | `audio.clean.noiseCeilDB` | number | `-50` | -120 to under 0 | dBFS the noise floor is never raised above |
 | `audio.clean.ceilingDB` | number | `-1` | -120 to under 0 | dBFS no sample exceeds |
 
-### Overlay (Settings → Overlay style)
+### Overlay (Settings → Appearance → Overlay style; its own section until wall 181)
 
 | Path | Type | Default | Allowed values | On the page |
 |---|---|---|---|---|
@@ -184,7 +184,9 @@ Paths are JSON paths in the document; "Default" is a fresh install's value. Type
 | `overlay.showTime` | bool | `false` | | Show recording time |
 | `overlay.hideLiveText` | bool | `false` | | Show live text (inverted) |
 | `overlay.liveLines` | bool | `true` | `false` = one line that scrolls | Live text layout |
-| `overlay.dark` | bool | `false` | `false` = the light face: white, Voxt's blue for the icon, the waveforms and what you said; `true` = the dark face | Colours |
+| `overlay.face` | string | `""` | `""` = as Appearance: the dark face with a dark theme, or with a system or transparent theme while the system is dark, else the light face; `"light"` = the light face: white, Voxt's blue for the icon, the waveforms and what you said; `"dark"` = the dark face. An earlier `overlay.dark: true` loads as `"dark"` | Colours |
+| `overlay.dark` | bool | absent | read only: an earlier Voxt's dark face; `true` loads as `overlay.face: "dark"`, and Voxt no longer writes it | — |
+| `overlay.align` | string | `""` | `""` = the pill's top row centred; `"left"` = it starts at the left, with the live text. The live text always starts at the left. Any other value loads as `""` | Alignment |
 
 ### Shortcuts (each feature's page)
 
@@ -227,7 +229,8 @@ And their own fields:
 | `features.transcribe.enhance` | bool | `true` | | Clean up with a language model |
 | `features.transcribe.cleanup` | bool | `true` | | Basic clean-up |
 | `features.transcribe.structure` | bool | `false` | | Structure |
-| `features.transcribe.cleanAfterStop` | bool | `false` | | Clean up while you speak, inverted: `true` sends nothing to the language model until Stop. With it `false`, a dictation costs more requests and input tokens (a block goes again each time it gains a sentence); a language model on this Mac, or a clean-up that sends a picture, waits for Stop all the same |
+| `features.transcribe.cleanAfterStop` | bool | `false` | | When to clean up → After you stop: `true` sends nothing to the language model until Stop. With it `false`, a dictation costs more requests and input tokens (a block goes again each time it gains a sentence); a language model on this Mac, or a clean-up that sends a picture, waits for Stop all the same |
+| `features.transcribe.cleanByTurn` | bool | `false` | | When to clean up → As you speak, by sentence: with `cleanAfterStop` off, `true` sends no head start request for the whole text at pauses, only the sentences one by one; `false` sends both (the default, As you speak, ahead of time). `cleanAfterStop` wins over it |
 | `features.transcribe.recleanSentences` | integer | `2` | `0` or more: how many sentences of the text cleaned while you speak go back to the language model with the text left at Stop | none (settings file only) |
 | `features.endWord` | string | `""` | a word that ends the recording; `""` = off (streaming speech models only) | Transcribe → End with a word |
 | `features.translate.target` | string | `""` | a language code; `""` = English, or Chinese when the main language is English | Target language |
@@ -235,7 +238,7 @@ And their own fields:
 | `features.translate.fallback` | string | `""` | a language model id; `""` = none | Fallback model |
 | `features.rewrite.cleanup` | bool | `true` | | Clean up the instruction |
 | `features.rewrite.polishInstruction` | bool | `true` | | Polish the instruction like Transcribe |
-| `features.cardSizes` | object, string → integer | `{}` | `transcribe`/`translate`/`rewrite` → `0` small, `1` medium, `2` large, `3` fill (the available work-area width) | The feature page's card size; the Rewrite box's size button |
+| `features.cardSizes` | object, string → integer | `{}` | `transcribe`/`translate`/`rewrite` → `0` small, `1` medium, `2` large, `3` fill (the available work-area width) | The feature page's card size |
 | `features.cardFrames` | object, string → `{w, h}` | `{}` | `transcribe`/`translate`/`rewrite` → the answer card's width and height in points, as its edges were dragged; picking a size on the feature's page clears it | Dragging the answer card's edges or corners |
 
 ### Meetings (Meetings → settings)

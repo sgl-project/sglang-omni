@@ -16,6 +16,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/core"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
@@ -168,7 +169,7 @@ func TestReleaseCheck(t *testing.T) {
 	srv.set(func(s *ghServer) {
 		s.status, s.header = http.StatusForbidden, http.Header{"X-Ratelimit-Remaining": {"0"}}
 	})
-	if _, _, err = check(); err != errRateLimited || !strings.Contains(releaseErrText(err), "Try again in an hour") {
+	if _, _, err = check(); err != errRateLimited || !strings.Contains(releaseErrTextFor(i18n.CurrentTranslator(), err), "Try again in an hour") {
 		t.Errorf("rate limit: %v", err)
 	}
 	srv.set(func(s *ghServer) { s.header = nil })
@@ -176,13 +177,13 @@ func TestReleaseCheck(t *testing.T) {
 		t.Errorf("403: %v", err)
 	}
 	srv.set(func(s *ghServer) { s.status, s.list, s.etag = 0, `[{"tag_name":`, "" })
-	if _, _, err = check(); err == nil || !strings.Contains(releaseErrText(err), "could not read") {
+	if _, _, err = check(); err == nil || !strings.Contains(releaseErrTextFor(i18n.CurrentTranslator(), err), "could not read") {
 		t.Errorf("malformed: %v", err)
 	}
 	srv.set(func(s *ghServer) { s.hang = true })
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
-	if _, _, err = r.check(ctx, client); err == nil || !strings.Contains(releaseErrText(err), "did not answer in time") {
+	if _, _, err = r.check(ctx, client); err == nil || !strings.Contains(releaseErrTextFor(i18n.CurrentTranslator(), err), "did not answer in time") {
 		t.Errorf("timeout: %v", err)
 	}
 	srv.set(func(s *ghServer) { s.hang, s.list = false, `[]` })

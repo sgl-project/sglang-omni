@@ -30,6 +30,8 @@ class PinnedDraft:
     max_default_on_tp_size: int = 1
     # Largest stage max_running_requests that gets the draft by default; None leaves it unbounded.
     max_default_on_running_requests: int | None = None
+    # Smallest total memory of every GPU the stage runs on that gets the draft by default; None leaves it unbounded.
+    min_default_on_gpu_memory_gib: int | None = None
 
     def engine_overrides(self) -> dict[str, str | int]:
         if self.draft_model_path == self.model_path:
@@ -217,5 +219,8 @@ DRAFT_REGISTRY: tuple[PinnedDraft, ...] = (
         draft_model_path="nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B",
         draft_model_revision="c17667641642c4265ff2b7037dd101b7d4567634",
         license="openmdw-1.1",
+        is_default_on=True,
+        # note (wilsonzheng0327): verify keeps an fp32 SSM state per draft token for every slot, 11.7 GB at the default 64 slots, which leaves an 80 GB GPU no room to start; measured on H200 (141 GB).
+        min_default_on_gpu_memory_gib=128,
     ),
 )

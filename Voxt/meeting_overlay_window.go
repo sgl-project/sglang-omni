@@ -23,6 +23,7 @@ type meetingOverlayState struct {
 	// meetOvEndOpen: the window has End's bubble in it (meetingOverlayEndFrame).
 	meetOvEndOpen bool
 	meetOvResize  cardResize
+	meetOvDrag    cardDrag
 }
 
 // meetingContentProtectionHook is set in tests to observe SetContentProtection.
@@ -77,6 +78,7 @@ func (a *app) syncMeetingOverlay() {
 			a.meetOvWin.Hide()
 			a.meetOvShown = false
 		}
+		a.meetOvDrag = cardDrag{}
 		a.meetOvResize = cardResize{} // a resize the card's end cut short
 		return
 	}
@@ -101,16 +103,23 @@ func (a *app) syncMeetingOverlay() {
 		a.meetOvWin = mygo.NewWindow(opts)
 		a.meetOvWin.SetMovable(true)
 	}
-	at := mygo.Rectangle{}
-	if a.meetOvShown {
-		at = a.meetOvWin.ContentBounds()
-	}
 	area := a.meetingOverlayArea()
 	// End's bubble opens above the face, over End, the face where it was.
-	frame, below := meetingOverlayEndFrame(at, area, width, height, model.EndAsk, a.meetOvEndOpen, a.meetOvUI.endBelow)
+	below := a.meetOvUI.endBelow
+	place := func(at mygo.Rectangle) (frame mygo.Rectangle) {
+		frame, below = meetingOverlayEndFrame(at, area, width, height, model.EndAsk, a.meetOvEndOpen, a.meetOvUI.endBelow)
+		return frame
+	}
+	at, frame := mygo.Rectangle{}, place(mygo.Rectangle{})
+	if a.meetOvShown {
+		frame, at = a.meetOvDrag.place(a.meetOvWin, area, place)
+	} else {
+		a.meetOvDrag = cardDrag{frame: frame}
+	}
 	a.meetOvUI.endBelow, a.meetOvEndOpen = below, model.EndAsk
 	if a.meetOvResize.edges != 0 {
 		frame = a.meetOvResize.resizedFrame(frame) // on the screen once let go
+		a.meetOvDrag.frame = frame                 // a resize moves the window, no drag
 	}
 	x, y := frame.X, frame.Y
 	mode, faceHeight := meetingOverlayFace(model)
