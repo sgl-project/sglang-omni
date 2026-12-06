@@ -122,7 +122,7 @@ Talker DSpark requires the PyTorch sampling backend and static verification. The
 ## Known limitations
 
 - `/v1/audio/speech` output is non-streaming.
-- With a draft, requests with `frequency_penalty` or `presence_penalty` are rejected, and so are logprobs except under DFlash. With speculative decoding enabled, sampled requests can use `seed` and `min_p` only with DSpark at TP=1 with static verification; other drafts reject a sampled `min_p`. On CUDA, DSpark and DFlash support `repetition_penalty`. Single-token requests (`max_tokens=1`) are exempt.
+- With a draft, requests with `frequency_penalty` are rejected, and so are logprobs except under DFlash. `presence_penalty` is applied exactly to every verified position, over the output so far and the drafted tokens before it, and over the retained output when a prefill follows a retraction, except under a compact verification. With speculative decoding enabled, sampled requests can use `seed` and `min_p` only with DSpark at TP=1 with static verification; other drafts reject a sampled `min_p`. On CUDA, DSpark and DFlash support `repetition_penalty`. Single-token requests (`max_tokens=1`) are exempt.
 - DSpark uses static verification by default; `SGLANG_RAGGED_VERIFY_MODE=compact` (with `--thinker.engine.speculative_dspark_sps_table_path`) also rejects `length_penalty` and `repetition_penalty`.
 - The limits shared by all omni models are in [Known Limitations](../basic_usage/omni.md#known-limitations).
 

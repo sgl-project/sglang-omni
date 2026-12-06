@@ -2531,6 +2531,19 @@ class OmniScheduler(Generic[RequestDataT]):
         else:
             return fallback_reason
         request_data.fallback_reason = fallback_reason
+        # note (zheyuan-lin): SGLang's presence penalizer would subtract a relaxed presence from the verify rows on top of the exact one apply_speculative_output_penalties subtracts, and its spec-path history records one token a step at most, so the spec path takes the value over instead of correcting it afterwards. Taking over only a penalty that is still set keeps a second call from overwriting it with zero.
+        if (
+            request_data.decode_path == "spec"
+            and request.sampling_params.presence_penalty != 0.0
+            and self.model_runner.speculative_repetition_penalty_owner
+            == "verify_logits"
+        ):
+            request.speculative_presence_penalty = (
+                request.sampling_params.presence_penalty
+            )
+            request.sampling_params.presence_penalty = 0.0
+        else:
+            pass
         if self.enable_plain_fallback:
             request.cache_salt = (
                 f"omni:{request_data.decode_path}:{request.cache_salt!r}"
@@ -2598,7 +2611,12 @@ class OmniScheduler(Generic[RequestDataT]):
                     and self.model_runner.speculative_ignores_request_seed,
                 ),
                 ("frequency_penalty", sampling_params.frequency_penalty != 0.0),
-                ("presence_penalty", sampling_params.presence_penalty != 0.0),
+                (
+                    "presence_penalty",
+                    sampling_params.presence_penalty != 0.0
+                    and self.model_runner.speculative_repetition_penalty_owner
+                    != "verify_logits",
+                ),
                 (
                     "repetition_penalty",
                     sampling_params.repetition_penalty != 1.0
@@ -2617,6 +2635,7 @@ class OmniScheduler(Generic[RequestDataT]):
             and ragged_verify_compact_enabled()
             and (
                 sampling_params.repetition_penalty != 1.0
+                or sampling_params.presence_penalty != 0.0
                 or self.model_runner.verify_rows_take_logits_hooks(
                     [SchedulerRequest(request_id=request.rid, data=request_data)]
                 )
@@ -2626,8 +2645,9 @@ class OmniScheduler(Generic[RequestDataT]):
             # before the shared verify hooks would scale them.
             return (
                 "Speculative decoding does not support repetition_penalty, "
-                "length_penalty or codec suppression under a compact verify. Unset "
-                "them for this request, or serve with SGLANG_RAGGED_VERIFY_MODE=static."
+                "presence_penalty, length_penalty or codec suppression under a compact "
+                "verify. Unset them for this request, or serve with "
+                "SGLANG_RAGGED_VERIFY_MODE=static."
             )
         else:
             return None

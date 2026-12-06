@@ -102,7 +102,7 @@ class SpeculativeTargetWorker:
                     self.omni_runner.speculative_repetition_penalty_owner
                     == "verify_logits"
                 ):
-                    self.omni_runner.apply_speculative_repetition_penalty(
+                    self.omni_runner.apply_speculative_output_penalties(
                         logits.view(len(requests), rows_per_request, -1),
                         forward_batch,
                         requests,

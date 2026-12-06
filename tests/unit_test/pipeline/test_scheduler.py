@@ -79,6 +79,7 @@ from sglang_omni.scheduling.types import (
     ModelRunnerOutput,
     RequestOutput,
     SchedulerRequest,
+    speculative_presence_penalty_of,
 )
 from sglang_omni.serve.openai_errors import is_bad_request_error
 from tests.unit_test.pipeline.helpers import run_scheduler
@@ -2705,7 +2706,17 @@ def test_speculative_step_lengths_survive_the_next_verify_replay() -> None:
         ({"min_p": 0.05}, False, False, None, "min_p"),
         ({"min_p": 0.05, "top_k": 1}, False, False, None, None),
         ({"frequency_penalty": 0.5}, False, False, None, "frequency_penalty"),
+        (
+            {"frequency_penalty": 0.5},
+            False,
+            False,
+            "verify_logits",
+            "frequency_penalty",
+        ),
         ({"presence_penalty": 0.5}, False, False, None, "presence_penalty"),
+        ({"presence_penalty": 0.5}, False, False, "verify_logits", None),
+        ({"presence_penalty": 0.5}, True, False, "verify_logits", "logprobs"),
+        ({"presence_penalty": 0.5}, False, False, "draft_worker", "presence_penalty"),
         ({"repetition_penalty": 1.2}, False, False, None, "repetition_penalty"),
         ({"repetition_penalty": 1.2}, False, False, "draft_worker", None),
         ({"repetition_penalty": 1.2}, False, False, "verify_logits", None),
@@ -2985,6 +2996,74 @@ def test_plain_fallback_admission_preserves_sampling_contract(
         assert expected_fallback_reason in request_data.fallback_reason
     assert request.sampling_params.repetition_penalty == repetition_penalty
     assert request.sampling_params.temperature == normalized_temperature
+
+
+@pytest.mark.parametrize(
+    (
+        "repetition_penalty_owner",
+        "draft_algorithm",
+        "verify_mode",
+        "expected_path",
+        "expected_presence_penalty",
+        "expected_speculative_presence_penalty",
+    ),
+    [
+        ("verify_logits", SpeculativeAlgorithm.DFLASH, "static", "spec", 0.0, 0.5),
+        (None, SpeculativeAlgorithm.DFLASH, "static", "plain", 0.5, 0.0),
+        ("verify_logits", SpeculativeAlgorithm.DSPARK, "compact", "plain", 0.5, 0.0),
+    ],
+)
+def test_spec_admission_takes_presence_penalty_over_from_sglang(
+    monkeypatch: pytest.MonkeyPatch,
+    repetition_penalty_owner: Literal["draft_worker", "verify_logits"] | None,
+    draft_algorithm: SpeculativeAlgorithm,
+    verify_mode: str,
+    expected_path: Literal["plain", "spec"],
+    expected_presence_penalty: float,
+    expected_speculative_presence_penalty: float,
+) -> None:
+    """A request the verify rows penalize hides presence_penalty from SGLang's penalizers, and one that falls back to plain keeps it, so neither path penalizes the same token twice or not at all."""
+    scheduler = object.__new__(OmniScheduler)
+    scheduler.enable_plain_fallback = True
+    scheduler.max_req_len = 100
+    monkeypatch.setattr(
+        omni_scheduler_module, "get_alloc_reserve_per_decode", lambda: 16
+    )
+    scheduler.draft_worker = SimpleNamespace()
+    scheduler.draft_algorithm = draft_algorithm
+    scheduler.model_runner = SimpleNamespace(
+        speculative_repetition_penalty_owner=repetition_penalty_owner,
+        speculative_ignores_request_seed=False,
+        verify_rows_take_logits_hooks=lambda requests: False,
+    )
+    request = Req(
+        rid="presence",
+        origin_input_text="",
+        origin_input_ids=[1, 2],
+        sampling_params=SamplingParams(
+            presence_penalty=0.5, min_new_tokens=4, max_new_tokens=8
+        ),
+    )
+    request_data = SGLangARRequestData(req=request)
+
+    with envs.SGLANG_RAGGED_VERIFY_MODE.override(verify_mode):
+        assert scheduler.select_decode_path(request, request_data) is None
+
+    assert request_data.decode_path == expected_path
+    assert request.sampling_params.presence_penalty == expected_presence_penalty
+    assert (
+        speculative_presence_penalty_of(request)
+        == expected_speculative_presence_penalty
+    )
+    # SGLang's additive table still carries min_new_tokens for the whole batch.
+    assert request.sampling_params.min_new_tokens == 4
+
+    with envs.SGLANG_RAGGED_VERIFY_MODE.override(verify_mode):
+        assert scheduler.select_decode_path(request, request_data) is None
+    assert (
+        speculative_presence_penalty_of(request)
+        == expected_speculative_presence_penalty
+    ), "a second pass read the zeroed field and dropped the penalty"
 
 
 @pytest.mark.parametrize(

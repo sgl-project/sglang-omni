@@ -126,6 +126,7 @@ class SamplingParams:
     min_p: float | None = None
     epsilon_cutoff: float | None = None
     repetition_penalty: float | None = None
+    presence_penalty: float | None = None
     stop: list[str] = field(default_factory=list)
     stop_token_ids: list[int] = field(default_factory=list)
     seed: int | None = None
@@ -141,6 +142,7 @@ class SamplingParams:
             "min_p": self.min_p,
             "epsilon_cutoff": self.epsilon_cutoff,
             "repetition_penalty": self.repetition_penalty,
+            "presence_penalty": self.presence_penalty,
             "seed": self.seed,
             "max_new_tokens": self.max_new_tokens,
         }
