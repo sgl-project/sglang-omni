@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/ink"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
@@ -259,4 +260,30 @@ func TestClosingTheCardEndsItsResize(t *testing.T) {
 	if a.ov.w != w || len(a.settings.Get().Features.CardFrames) != 0 {
 		t.Errorf("after a resize cut short: the card %d wide, want %d; saved %v", a.ov.w, w, a.settings.Get().Features.CardFrames)
 	}
+}
+
+// TestCardPlainTextReportsItsDrawnHeight: an answer in plain text sizes the
+// card by its height as drawn, as a Markdown one does. MeasureText's height
+// came out a few points short of a translation with emoji, and the card,
+// sized to it, clipped the last line with no scroll bar (wall 176).
+func TestCardPlainTextReportsItsDrawnHeight(t *testing.T) {
+	text := "要是你认识人，我给你带一只考拉 🐨 或者袋鼠 🦘。[双手合十][送你小红花]"
+	block := sessionCardBlock{Key: "answer", Kind: sessionCardBody, Text: text, Selectable: true}
+	card := &sessionCardViewState{Blocks: []sessionCardBlock{block}}
+	width := layout.CardSizes[0].W
+	key, _, _ := sessionCardBlockText(block, width, false)
+	var reported []sessionOverlayMeasurement
+	local := sessionOverlayLocal{Overlay: &sessionOverlayLocalUI{}, Card: &answerCardUI{}}
+	tt := ui.NewTester(func(c *ui.Context) {
+		ui.Column(c).Width(float32(width - 2*layout.CardPadX)).Children(func() {
+			cardBlockView(c, "s", card, block, 0, width, nil, local, func(m []sessionOverlayMeasurement) { reported = append(reported, m...) })
+		})
+	}, width, 400)
+	tt.Frame()
+	for _, m := range reported {
+		if m.Key == key && m.Height > 0 {
+			return
+		}
+	}
+	t.Fatalf("the plain answer reported no drawn height: %+v", reported)
 }

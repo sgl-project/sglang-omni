@@ -382,6 +382,14 @@ func cardBlockView(context *ui.Context, sessionID string, card *sessionCardViewS
 		if block.Selectable {
 			textView.Selectable()
 		}
+		// The card's height comes from MeasureText, which came out a few
+		// points short of this text as drawn, so the body clipped its last
+		// line (wall 176): report the drawn height, as cardMarkdown does.
+		if onMeasured != nil {
+			textView.Shrink(0).Draw(func(_ *ui.Painter, rect ui.Rect) {
+				onMeasured([]sessionOverlayMeasurement{{Key: text, Width: rect.W, Height: rect.H}})
+			})
+		}
 	}
 }
 
