@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
+from typing import Literal
 
 import torch
 from sglang.srt.beam_search import batch_tail
@@ -19,12 +21,15 @@ from sglang.srt.managers.schedule_batch import Req, ScheduleBatch
 from sglang.srt.managers.schedule_policy import AddReqResult, PrefillAdder
 from sglang.srt.runtime_context import get_memory, get_parallel, get_schedule
 from sglang.srt.sampling.sampling_params import SamplingParams
+from sglang.srt.utils.common import async_h2d
 
 from sglang_omni.scheduling.types import (
+    MAX_BEAM_LENGTH_PENALTY,
     MAX_BEAM_WIDTH,
     BeamHypothesis,
     BeamLogitRules,
     BeamSearchSettings,
+    DiversityMode,
 )
 
 
@@ -43,20 +48,27 @@ def rank_beam_candidates(
     candidate_token_ids: torch.Tensor,
     beam_width: int,
     diversity_rate: float,
+    diversity_mode: DiversityMode = "parent",
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Rank the frontier's candidates and keep the best 2 * beam_width.
 
-    candidate_logprobs and candidate_token_ids hold each frontier row's top 2 * beam_width tokens, best first. The ranking adds diversity_rate * (rank within parent % beam_width); the returned cumulative log-probs do not.
+    candidate_logprobs and candidate_token_ids hold each frontier row's top 2 * beam_width tokens, best first. The ranking adds a diversity bonus; the returned cumulative log-probs do not. With diversity_mode "parent" the bonus is diversity_rate * the index of the candidate's parent row, which is the parent beam's rank since frontier rows follow the previous step's ranking. With "rank" it is diversity_rate * (rank within parent % beam_width).
 
     Returns:
         Token ids, parent rows, and raw cumulative log-probs, in ranking order.
     """
     candidates_per_row = candidate_logprobs.shape[1]
-    rank_within_parent = torch.arange(
-        candidates_per_row, device=candidate_logprobs.device
-    )
+    if diversity_mode == "parent":
+        bonus_index = torch.arange(
+            cumulative_logprobs.shape[0], device=candidate_logprobs.device
+        )[:, None]
+    else:
+        bonus_index = (
+            torch.arange(candidates_per_row, device=candidate_logprobs.device)
+            % beam_width
+        )
     cumulative = cumulative_logprobs[:, None] + candidate_logprobs
-    ranking_scores = cumulative + diversity_rate * (rank_within_parent % beam_width)
+    ranking_scores = cumulative + diversity_rate * bonus_index
     order = ranking_scores.reshape(-1).topk(candidates_per_row).indices
     return (
         candidate_token_ids.reshape(-1)[order],
@@ -72,6 +84,7 @@ def select_beam_candidates(
     stop_token_ids: torch.Tensor,
     beam_width: int,
     diversity_rate: float,
+    diversity_mode: DiversityMode = "parent",
 ) -> SelectResult:
     """One beam step with Hugging Face generate's rules: the first beam_width non-stop candidates survive, and a stop candidate finishes only within the top beam_width ranks.
 
@@ -83,6 +96,7 @@ def select_beam_candidates(
         candidate_token_ids,
         beam_width,
         diversity_rate,
+        diversity_mode,
     )
     is_allowed = cumulative > -math.inf
     # note (zhumengzhiren): if the rules masked every candidate, all of them count, so the group still ends with a hypothesis.
@@ -123,6 +137,7 @@ def select_final_beam_candidates(
     candidate_token_ids: torch.Tensor,
     beam_width: int,
     diversity_rate: float,
+    diversity_mode: DiversityMode = "parent",
 ) -> FinalSelect:
     """The step that reaches max_new_tokens: the top beam_width candidates finish, and the group's commit drops the masked ones."""
     token_ids, parent_rows, cumulative = rank_beam_candidates(
@@ -131,12 +146,59 @@ def select_final_beam_candidates(
         candidate_token_ids,
         beam_width,
         diversity_rate,
+        diversity_mode,
     )
     return FinalSelect(
         tokens=token_ids[:beam_width],
         parent_idx=parent_rows[:beam_width],
         cum_logprobs=cumulative[:beam_width],
     )
+
+
+class BeamRepetitionPenalty:
+    """The repetition penalty of TensorRT-LLM's beam search and of Hugging Face generate's: applied to log-probs, a token already in a row's sequence, decoder prompt included, has its log-prob multiplied by the penalty, and the row is not renormalized."""
+
+    def __init__(
+        self, penalty: float, prompt_token_ids: Sequence[int], device: torch.device
+    ) -> None:
+        self.penalty = penalty
+        # note (zhumengzhiren): kept on the host, so the first step drops ids past the vocabulary without a boolean mask on the device, which waits for the stream.
+        self.prompt_token_ids = [int(token_id) for token_id in prompt_token_ids]
+        self.device = device
+        # [rows, vocab]: the tokens each row's sequence holds, made at the first step, when the vocabulary size is known.
+        self.seen: torch.Tensor | None = None
+
+    def apply(self, logprobs: torch.Tensor) -> None:
+        """Penalize log-probs [rows, vocab] in place; with the kernels' rule a negative value is multiplied and a positive one divided."""
+        if self.seen is None:
+            vocab_size = logprobs.shape[-1]
+            in_vocabulary_token_ids = [
+                token_id for token_id in self.prompt_token_ids if token_id < vocab_size
+            ]
+            self.seen = torch.zeros(
+                logprobs.shape, dtype=torch.bool, device=self.device
+            )
+            self.seen.index_fill_(
+                1,
+                async_h2d(
+                    in_vocabulary_token_ids, dtype=torch.int64, device=self.device
+                ),
+                True,
+            )
+        else:
+            pass
+        penalized = torch.where(
+            logprobs < 0, logprobs * self.penalty, logprobs / self.penalty
+        )
+        logprobs.copy_(torch.where(self.seen, penalized, logprobs))
+
+    def advance(
+        self, parent_indices: torch.Tensor, next_token_ids: torch.Tensor
+    ) -> None:
+        """Follow the survivors: row i continues row parent_indices[i] with next_token_ids[i]."""
+        self.seen = self.seen[parent_indices]
+        # note (zhumengzhiren): scatter_ passes True to the kernel, where an indexed assignment of True copies it to the device and waits for the stream.
+        self.seen.scatter_(1, next_token_ids.unsqueeze(1), True)
 
 
 class OmniBeamGroup(BeamGroup):
@@ -151,15 +213,23 @@ class OmniBeamGroup(BeamGroup):
         diversity_rate: float,
         logit_rules: BeamLogitRules | None,
         device: torch.device,
+        diversity_mode: DiversityMode = "parent",
+        length_penalty: float = 1.0,
+        early_stopping: bool | Literal["never"] = False,
+        repetition_penalty: BeamRepetitionPenalty | None = None,
     ) -> None:
         super().__init__(
             beam_width=beam_width,
+            length_penalty=length_penalty,
             stop_token_ids=stop_token_ids,
             max_new_tokens=max_new_tokens,
             device=device,
         )
         self.diversity_rate = diversity_rate
+        self.diversity_mode = diversity_mode
+        self.early_stopping = early_stopping
         self.logit_rules = logit_rules
+        self.repetition_penalty = repetition_penalty
         self.stop_token_id_set = frozenset(stop_token_ids)
 
     def keep_best_completed(self) -> None:
@@ -168,6 +238,28 @@ class OmniBeamGroup(BeamGroup):
             key=lambda beam: self.beam_score(beam.cum_logprob, beam.num_tokens),
             reverse=True,
         )[: self.beam_width]
+
+    def stops_early(
+        self, best_running_cumulative_logprob: float, generated_length: int
+    ) -> bool:
+        """Hugging Face's early stop, which needs beam_width finished hypotheses.
+
+        early_stopping=True stops then. False scores the best running beam at its current length, and "never" at max_new_tokens when length_penalty > 0; both stop when that score is not above the worst kept hypothesis's.
+        """
+        if len(self.completed) < self.beam_width:
+            return False
+        elif self.early_stopping is True:
+            return True
+        else:
+            worst = self.completed[-1]
+            length = (
+                self.max_new_tokens
+                if self.early_stopping == "never" and self.length_penalty > 0.0
+                else generated_length
+            )
+            return self.beam_score(best_running_cumulative_logprob, length) <= (
+                self.beam_score(worst.cum_logprob, worst.num_tokens)
+            )
 
     def _commit_step(  # noqa: leading-underscore  # SGLang BeamGroup commit hook
         self, sel: SelectResult
@@ -202,12 +294,7 @@ class OmniBeamGroup(BeamGroup):
             self.leaves = []
             self.state = BeamGroupState.FINISHED
             return True
-        elif len(self.completed) == self.beam_width and self.beam_score(
-            max(survivor_cumulative_logprobs), generated_length
-        ) <= self.beam_score(
-            self.completed[-1].cum_logprob, self.completed[-1].num_tokens
-        ):
-            # note (zhumengzhiren): Hugging Face's early_stopping=False stops once the best running beam, scored at its current length, cannot beat the worst kept hypothesis.
+        elif self.stops_early(max(survivor_cumulative_logprobs), generated_length):
             self.leaves = []
             self.state = BeamGroupState.FINISHED
             return True
@@ -406,6 +493,16 @@ class OmniBeamCoordinator(BeamCoordinator):
                 "beam_width > 1 needs a finite beam_search_diversity_rate, "
                 f"got {settings.diversity_rate}."
             )
+        elif not (
+            -MAX_BEAM_LENGTH_PENALTY
+            <= settings.length_penalty
+            <= MAX_BEAM_LENGTH_PENALTY
+        ):
+            return (
+                "beam_width > 1 needs a beam_search_length_penalty from "
+                f"{-MAX_BEAM_LENGTH_PENALTY:g} to {MAX_BEAM_LENGTH_PENALTY:g}, "
+                f"got {settings.length_penalty}."
+            )
         elif conflicts:
             return f"beam_width > 1 does not support {', '.join(conflicts)}."
         elif get_schedule().page_size > 1:
@@ -447,6 +544,18 @@ class OmniBeamCoordinator(BeamCoordinator):
             diversity_rate=settings.diversity_rate,
             logit_rules=settings.logit_rules,
             device=self.req_to_token_pool.device,
+            diversity_mode=settings.diversity_mode,
+            length_penalty=settings.length_penalty,
+            early_stopping=settings.early_stopping,
+            repetition_penalty=(
+                BeamRepetitionPenalty(
+                    settings.repetition_penalty,
+                    settings.prompt_token_ids,
+                    self.req_to_token_pool.device,
+                )
+                if settings.repetition_penalty != 1.0
+                else None
+            ),
         )
         group.leader = req
         group.prompt_len = len(req.origin_input_ids)
@@ -473,9 +582,16 @@ class OmniBeamCoordinator(BeamCoordinator):
     def candidate_logprobs(
         group: OmniBeamGroup, logits: torch.Tensor
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Each frontier row's top 2 * beam_width tokens by log_softmax(logits), after the group's masks; like Hugging Face, masking does not renormalize."""
+        """Each frontier row's top 2 * beam_width tokens by log_softmax(logits), after the group's repetition penalty and masks; like Hugging Face and TensorRT-LLM's beam search, neither renormalizes."""
         scores = logits.to(torch.float32, copy=True)
         log_normalizers = torch.logsumexp(scores, dim=-1, keepdim=True)
+        if group.repetition_penalty is not None:
+            # note (zhumengzhiren): Hugging Face penalizes the log-probs before the suppress and timestamp rules, so the rule that forces a timestamp compares penalized scores.
+            scores -= log_normalizers
+            log_normalizers.zero_()
+            group.repetition_penalty.apply(scores)
+        else:
+            pass
         if group.logit_rules is not None:
             group.logit_rules.mask_scores(scores, group.num_generated)
         else:
@@ -499,6 +615,7 @@ class OmniBeamCoordinator(BeamCoordinator):
                 candidate_token_ids,
                 group.beam_width,
                 group.diversity_rate,
+                group.diversity_mode,
             )
             group.advance_final_frontier(final_selection, tick)
             return final_selection.tokens, None
@@ -510,10 +627,17 @@ class OmniBeamCoordinator(BeamCoordinator):
                 group.stop_token_ids,
                 group.beam_width,
                 group.diversity_rate,
+                group.diversity_mode,
             )
             group.advance_frontier(selection, tick)
             if group.logit_rules is not None:
                 group.logit_rules.advance(selection.parent_idx, selection.next_tokens)
+            else:
+                pass
+            if group.repetition_penalty is not None:
+                group.repetition_penalty.advance(
+                    selection.parent_idx, selection.next_tokens
+                )
             else:
                 pass
             return selection.next_tokens, selection.parent_idx

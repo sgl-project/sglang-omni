@@ -73,7 +73,7 @@ func checkSettingsDialogFixture(t *testing.T, locale, name string, state *settin
 	sectionStates := map[string]bool{
 		"general": state.General != nil, "permissions": state.Permissions != nil,
 		"models": state.Models != nil, "language-models": state.Remote != nil,
-		"audio": state.Audio != nil, "overlay": state.Overlay != nil,
+		"audio":     state.Audio != nil,
 		"shortcuts": state.Shortcuts != nil, "appearance": state.Appearance != nil,
 		"privacy": state.Privacy != nil, "storage": state.Storage != nil,
 		"experimental": state.Experimental != nil, "about": state.About != nil,
@@ -198,9 +198,13 @@ func checkSettingsAudioFixtures(t *testing.T, locale string, fixtures map[string
 func checkSettingsAppearanceFixtures(t *testing.T, locale string, fixtures map[string]meetingFixtureState) {
 	t.Helper()
 	themes, scales := map[string]bool{}, map[float64]bool{}
-	for _, fixture := range fixtures {
+	for name, fixture := range fixtures {
 		if fixture.Settings == nil || fixture.Settings.Appearance == nil {
 			continue
+		}
+		// Overlay style's segmented controls draw empty without their options.
+		if o := fixture.Settings.Overlay; o != nil && (len(o.ColorsOptions) != 3 || len(o.AlignOptions) != 2) {
+			t.Errorf("%s/%s: overlay style has %d colour and %d alignment options, want 3 and 2", locale, name, len(o.ColorsOptions), len(o.AlignOptions))
 		}
 		appearance := fixture.Settings.Appearance
 		if appearance.Theme >= 0 && appearance.Theme < len(appearance.ThemeValues) {
@@ -233,7 +237,7 @@ func checkSettingsAppearanceFixtures(t *testing.T, locale string, fixtures map[s
 	if variant.Opening {
 		t.Errorf("%s: the opening's switch shows on while Reduce motion is on", locale)
 	}
-	overlay := requireSettingsDialogFixture(t, locale, fixtures, "settings-overlay-top-live-lines").Overlay
+	overlay := requireSettingsDialogFixture(t, locale, fixtures, "settings-appearance-overlay-top-live-lines").Overlay
 	if overlay.Position != 1 || overlay.LiveLayout != 1 {
 		t.Errorf("%s: overlay variant has position=%d and live layout=%d", locale, overlay.Position, overlay.LiveLayout)
 	}

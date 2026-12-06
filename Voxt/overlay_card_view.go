@@ -39,7 +39,7 @@ func overlayCard(context *ui.Context, state *sessionOverlayViewState, layoutStat
 					icon, color = icons.DangerCircle, tok(context.Theme()).Danger
 				}
 				ui.Icon(context, icon.Linear).Size(12, 12).TextColor(color).Shrink(0)
-				ui.Text(context, card.Message).FontSize(12).TextColor(ovText2(context)).SingleLine().Ellipsis("…").MinWidth(0).Shrink(1).Tooltip(card.Message)
+				cardNote(context, card.Message).SingleLine().Ellipsis("…").MinWidth(0).Shrink(1).Tooltip(card.Message)
 			})
 		}
 		cardResizeEdges(context, actions.resizeCard, actions.endCardResize, &local.Overlay.cardResizing)
@@ -126,7 +126,7 @@ func cardAttachView(context *ui.Context, card *sessionCardViewState, local sessi
 	}
 	ui.Row(context).Height(layout.CardAttachThumb).Shrink(0).Margin(layout.CardAttachH-layout.CardAttachThumb, 0, 0, 0).Gap(6).AlignItems(ui.Center).Label(label).Children(func() {
 		ui.Icon(context, icon.Linear).Size(14, 14).TextColor(ovText2(context)).Shrink(0)
-		ui.Text(context, label).FontSize(12).TextColor(ovText2(context)).SingleLine().Shrink(0)
+		cardNote(context, label).SingleLine().Shrink(0)
 	})
 }
 
@@ -135,10 +135,7 @@ func cardHeader(context *ui.Context, card *sessionCardViewState, top bool, actio
 	if card.Conversation {
 		icon = icons.VoxtTranscribe
 	}
-	ui.Box(context).Size(layout.CardIcon, layout.CardIcon).Shrink(0).Center().Children(func() {
-		ovBadge(context, layout.CardIcon, layout.CardIcon, cardBadgeD)
-		ui.Icon(context, icon.Bold).Size(layout.CardIcon, layout.CardIcon).TextColor(tok(context.Theme()).OverlayMark).Opacity(ovCardIconA(card)).Shrink(0).Label(sessionCardKindLabel(card.Kind))
-	})
+	cardMark(context, icon, sessionCardKindLabel(card.Kind), ovCardIconA(card))
 	if card.Conversation {
 		cardWave(context, card.Levels[:], animation.Wave, card.Recording, card.Heard, animation.Motion, animation.Phase)
 		ui.Spacer(context)
@@ -148,7 +145,7 @@ func cardHeader(context *ui.Context, card *sessionCardViewState, top bool, actio
 		}
 	} else {
 		if !sessionCardLanguageCapsule(card) {
-			ui.Text(context, card.Title).FontSize(layout.CardTitleSize).FontWeight(600).TextColor(ovInk(context, 1)).SingleLine().Ellipsis("…").MinWidth(0).Shrink(1)
+			cardTitle(context, card.Title).SingleLine().Ellipsis("…").MinWidth(0).Shrink(1)
 		}
 		if card.Busy {
 			busy := i18n.T("Translating…")
@@ -168,23 +165,23 @@ func cardHeader(context *ui.Context, card *sessionCardViewState, top bool, actio
 	}
 	switch {
 	case card.CanStopAnswer:
-		if cardPrimary(context.Key("ov-card-stop-answer"), i18n.T("Stop"), i18n.T("Stop writing and keep the text so far")) {
+		if cardPrimary(context.Key("ov-card-stop-answer"), i18n.T("Stop"), i18n.T("Stop writing and keep the text so far"), true) {
 			actions.stopLLM()
 		}
 	case card.CanUseTranscript:
-		if cardPrimary(context.Key("ov-card-use-transcript"), i18n.T("Use transcript"), "") {
+		if cardPrimary(context.Key("ov-card-use-transcript"), i18n.T("Use transcript"), "", true) {
 			actions.skipLLM()
 		}
 	case card.CanStop:
-		if cardPrimary(context.Key("ov-card-stop"), i18n.T("Done"), i18n.T("Stop recording the follow-up")) {
+		if cardPrimary(context.Key("ov-card-stop"), i18n.T("Done"), i18n.T("Stop recording the follow-up"), true) {
 			actions.stopSession()
 		}
 	case card.CanFollowUp:
-		if cardPrimary(context.Key("ov-card-continue"), i18n.T("Continue"), card.FollowTooltip) {
+		if cardPrimary(context.Key("ov-card-continue"), i18n.T("Continue"), card.FollowTooltip, true) {
 			actions.followUpAnswer("")
 		}
 	case card.CanRetry:
-		if cardPrimary(context.Key("ov-card-retry"), i18n.T("Try again"), "") {
+		if cardPrimary(context.Key("ov-card-retry"), i18n.T("Try again"), "", true) {
 			actions.retryAnswer("")
 		}
 	}
@@ -524,7 +521,7 @@ func cardQuoteView(context *ui.Context, block sessionCardBlock, size, wrap float
 		label = i18n.T("Show less")
 	}
 	if ui.ButtonBase(context.Key("quote")).Height(quoteToggleH).Label(label).Children(func() {
-		ui.Text(context, label).FontSize(11).FontWeight(600).TextColor(ovInk(context, 0.78)).SingleLine()
+		cardLabel(context, label, ovInk(context, 0.78)).SingleLine()
 	}).Clicked() {
 		actions.toggleQuote(block.Turn)
 	}
