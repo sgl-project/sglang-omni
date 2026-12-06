@@ -183,9 +183,7 @@ class MooncakeConfig:
         ]
         if candidate_names:
             dev_dirs = [
-                ib_root / name
-                for name in candidate_names
-                if (ib_root / name).exists()
+                ib_root / name for name in candidate_names if (ib_root / name).exists()
             ]
         else:
             dev_dirs = sorted(ib_root.iterdir())
@@ -214,16 +212,11 @@ class MooncakeConfig:
                 try:
                     gid_val = gid_file.read_text(encoding="utf-8").strip()
                     type_val = (
-                        (types_dir / gid_file.name)
-                        .read_text(encoding="utf-8")
-                        .strip()
+                        (types_dir / gid_file.name).read_text(encoding="utf-8").strip()
                     )
                 except OSError:
                     continue
-                if (
-                    not gid_val
-                    or gid_val == "0000:0000:0000:0000:0000:0000:0000:0000"
-                ):
+                if not gid_val or gid_val == "0000:0000:0000:0000:0000:0000:0000:0000":
                     continue
                 else:
                     pass
@@ -389,9 +382,8 @@ class MooncakeOpGet(MooncakeOperation):
         loop = asyncio.get_running_loop()
 
         def do_read_and_notify() -> int:
-            if (
-                hasattr(self.relay.engine, "transfer_sync")
-                and hasattr(self.relay.engine, "TransferOpcode")
+            if hasattr(self.relay.engine, "transfer_sync") and hasattr(
+                self.relay.engine, "TransferOpcode"
             ):
                 try:
                     from mooncake.engine import TransferNotify
@@ -423,9 +415,7 @@ class MooncakeOpGet(MooncakeOperation):
                     return ret
                 else:
                     pass
-                send_notify = getattr(
-                    self.relay.engine, "send_notify_by_name", None
-                )
+                send_notify = getattr(self.relay.engine, "send_notify_by_name", None)
                 if callable(send_notify):
                     send_notify(src_session, self.transfer_id, "completed")
                 else:
@@ -501,9 +491,7 @@ class MooncakeRelay(Relay):
         self.slot_size = slot_size_mb * 1024 * 1024
         self.credits = credits
         self.device = (
-            f"cuda:{gpu_id}"
-            if gpu_id is not None and device == "cuda"
-            else device
+            f"cuda:{gpu_id}" if gpu_id is not None and device == "cuda" else device
         )
 
         base_config = config or MooncakeConfig.from_env()
@@ -517,11 +505,7 @@ class MooncakeRelay(Relay):
         resolved_device_name = (
             device_name
             if device_name is not None
-            else (
-                base_config.device_name
-                if resolved_protocol == "rdma"
-                else ""
-            )
+            else (base_config.device_name if resolved_protocol == "rdma" else "")
         )
         if resolved_protocol == "rdma" and not resolved_device_name:
             resolved_device_name = MooncakeConfig.detect_ib_devices()
@@ -659,9 +643,7 @@ class MooncakeRelay(Relay):
             }
         elif self.config.device_name:
             rdma_list = [
-                d.strip()
-                for d in self.config.device_name.split(",")
-                if d.strip()
+                d.strip() for d in self.config.device_name.split(",") if d.strip()
             ]
             if rdma_list:
                 tent_cfg["topology"] = {"rdma_whitelist": rdma_list}
@@ -739,25 +721,19 @@ class MooncakeRelay(Relay):
             self.config.device_name,
         )
         if ret != 0:
-            raise RuntimeError(
-                f"Mooncake engine initialization failed with code {ret}"
-            )
+            raise RuntimeError(f"Mooncake engine initialization failed with code {ret}")
         else:
             pass
 
         get_rpc_port = getattr(self.engine, "get_rpc_port", None)
         rpc_port = (
-            int(get_rpc_port())
-            if callable(get_rpc_port)
-            else find_available_port()
+            int(get_rpc_port()) if callable(get_rpc_port) else find_available_port()
         )
         self.session_id = f"{self.config.local_hostname}:{rpc_port}"
 
         allocate_managed = getattr(self.engine, "allocate_managed_buffer", None)
         for _ in range(self.credits):
-            buf_addr = (
-                int(allocate_managed(self.slot_size)) if allocate_managed else 0
-            )
+            buf_addr = int(allocate_managed(self.slot_size)) if allocate_managed else 0
             if not buf_addr:
                 raise RuntimeError("Failed to allocate Mooncake managed buffer")
             else:
@@ -888,7 +864,9 @@ class MooncakeRelay(Relay):
     ) -> bool:
         """Pull data into a pre-registered TENT slot or direct registered dest_tensor."""
         if not dest_tensor.is_contiguous():
-            raise ValueError("Destination tensor for Mooncake get_async must be contiguous")
+            raise ValueError(
+                "Destination tensor for Mooncake get_async must be contiguous"
+            )
         else:
             pass
 
@@ -934,17 +912,12 @@ class MooncakeRelay(Relay):
                 target_offset=src_addr,
                 length=size,
             )
-            self.engine.submit_transfer_notif(
-                batch_id, [req], transfer_id, "completed"
-            )
+            self.engine.submit_transfer_notif(batch_id, [req], transfer_id, "completed")
             statuses = self.engine.wait_transfer(batch_id, timeout_ms=30000)
         finally:
             self.engine.free_transfer_batch(batch_id)
 
-        if (
-            not statuses
-            or statuses[0].state != tent.TransferStatusEnum.COMPLETED
-        ):
+        if not statuses or statuses[0].state != tent.TransferStatusEnum.COMPLETED:
             state = statuses[0].state if statuses else "EMPTY"
             raise RuntimeError(
                 f"Mooncake TENT read failed for {transfer_id}: status={state}"
@@ -1001,9 +974,7 @@ class MooncakeRelay(Relay):
 
         size = int(tensor.numel() * tensor.element_size())
         if size > self.slot_size:
-            raise ValueError(
-                f"Tensor size {size} exceeds slot size {self.slot_size}"
-            )
+            raise ValueError(f"Tensor size {size} exceeds slot size {self.slot_size}")
         else:
             pass
 
@@ -1045,9 +1016,9 @@ class MooncakeRelay(Relay):
                 chunk_bytes = chunk.contiguous().view(torch.uint8).reshape(-1)
                 nbytes = int(chunk_bytes.numel())
                 if nbytes > 0:
-                    self.slot_pool_tensor[
-                        slot_index, offset : offset + nbytes
-                    ].copy_(chunk_bytes, non_blocking=False)
+                    self.slot_pool_tensor[slot_index, offset : offset + nbytes].copy_(
+                        chunk_bytes, non_blocking=False
+                    )
                     offset += nbytes
                 else:
                     pass
@@ -1068,9 +1039,7 @@ class MooncakeRelay(Relay):
                     pass
             return slot_addr, total_size
 
-    def copy_tensor_to_buffer(
-        self, tensor: torch.Tensor, buffer_addr: int
-    ) -> int:
+    def copy_tensor_to_buffer(self, tensor: torch.Tensor, buffer_addr: int) -> int:
         if not tensor.is_contiguous():
             tensor = tensor.contiguous()
         else:
@@ -1078,9 +1047,7 @@ class MooncakeRelay(Relay):
 
         size = int(tensor.numel() * tensor.element_size())
         if size > self.slot_size:
-            raise ValueError(
-                f"Tensor size {size} exceeds slot size {self.slot_size}"
-            )
+            raise ValueError(f"Tensor size {size} exceeds slot size {self.slot_size}")
         else:
             pass
 
@@ -1184,9 +1151,7 @@ class MooncakeRelay(Relay):
     ) -> MooncakeOpPut:
         transfer_future: asyncio.Future[Any] | None = None
         if dst_rank is not None:
-            peer_session, peer_buffer_addr = self.get_peer_buffer(
-                dst_rank, slot_index
-            )
+            peer_session, peer_buffer_addr = self.get_peer_buffer(dst_rank, slot_index)
             loop = asyncio.get_running_loop()
             if self.use_tent:
                 tent = self.tent_module
@@ -1205,13 +1170,10 @@ class MooncakeRelay(Relay):
                         self.engine.submit_transfer_notif(
                             batch_id, [req], transfer_id, "completed"
                         )
-                        statuses = self.engine.wait_transfer(
-                            batch_id, timeout_ms=30000
-                        )
+                        statuses = self.engine.wait_transfer(batch_id, timeout_ms=30000)
                         if (
                             not statuses
-                            or statuses[0].state
-                            != tent.TransferStatusEnum.COMPLETED
+                            or statuses[0].state != tent.TransferStatusEnum.COMPLETED
                         ):
                             raise RuntimeError(
                                 f"Mooncake TENT write failed for {transfer_id}"

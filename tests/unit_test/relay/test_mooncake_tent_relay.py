@@ -126,9 +126,9 @@ async def test_mooncake_relay_classic_backend_fallback() -> None:
 
     try:
         for idx in range(3):
-            src = torch.arange(
-                64 * 1024, dtype=torch.float32, device="cuda:0"
-            ) + float(idx)
+            src = torch.arange(64 * 1024, dtype=torch.float32, device="cuda:0") + float(
+                idx
+            )
             dst = torch.zeros_like(src, device="cuda:1")
 
             put_op = await sender.put_async(src, request_id=f"classic_{idx}")
@@ -255,4 +255,3 @@ async def test_comm_router_and_stage_io_over_mooncake_tent() -> None:
     finally:
         sender_router.close()
         receiver_router.close()
-

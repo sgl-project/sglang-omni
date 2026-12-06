@@ -31,7 +31,7 @@ def strip_codec_stack(
     stack: _Stack, device: torch.device | str, dtype: torch.dtype
 ) -> None:
     # Note (Dayuxiaoshui): Keep a 0-element head parameter on the target device and dtype so VibeVoiceCodec.device and VibeVoiceCodec.dtype remain valid while open_stream allocates zero layers and zero state for the unused direction.
-    stack._sequence = []
+    stack._sequence = []  # noqa: leading-underscore
     for name in ("stem", "down", "up", "stages"):
         if hasattr(stack, name):
             delattr(stack, name)
@@ -155,8 +155,7 @@ class VocoderHooks(CodecStreamHooks):
         frame_appends = [
             append
             for append in appends
-            if isinstance(append.payload.data, dict)
-            and "latent" in append.payload.data
+            if isinstance(append.payload.data, dict) and "latent" in append.payload.data
         ]
         if frame_appends:
             audio = torch.cat(

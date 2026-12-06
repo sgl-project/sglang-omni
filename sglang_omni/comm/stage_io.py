@@ -28,7 +28,6 @@ from sglang_omni.proto.messages import (
     StreamChunkBatchMessage,
 )
 from sglang_omni.relay.base import Relay, RelayOperation
-from sglang_omni.relay.shm import ShmRelay
 
 
 class StageMessageSender(Protocol):
