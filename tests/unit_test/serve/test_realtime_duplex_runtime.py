@@ -59,6 +59,7 @@ from sglang_omni.serve.realtime.output import (
     ResponseProgress,
     ResponseStarted,
     TextDelta,
+    TextFinished,
 )
 from sglang_omni.serve.realtime.output_buffer import (
     ENVELOPE_BYTES,
