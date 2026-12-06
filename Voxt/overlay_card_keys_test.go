@@ -347,7 +347,7 @@ func TestClosedCardForgetsTheHover(t *testing.T) {
 func TestCardUnderAStillPointerBindsItsKeys(t *testing.T) {
 	a, fs, copied, _ := newAnswerKeyTest(t)
 	timers := (&fakeTimers{}).install(a)
-	a.ov.cardHover, a.ov.native = false, true
+	a.ov.cardHover = false
 	stillPointer(t, func(*app, mygo.Point) bool { return true })
 	overlayCursor = func() mygo.Point { return mygo.Point{X: -10000, Y: -10000} }
 	openAnswerKeyCard(a, "still", "Answer still")
@@ -356,18 +356,18 @@ func TestCardUnderAStillPointerBindsItsKeys(t *testing.T) {
 	}
 	f := a.ov.frame
 	overlayCursor = func() mygo.Point { return mygo.Point{X: f.X + f.Width/2, Y: f.Y + f.Height/2} }
-	a.cardHovered(false) // a build of the view: MyGo saw no pointer on the face
+	asNative(a, func() { a.cardHovered(false) }) // a build of the view: MyGo saw no pointer on the face
 	copyID, _ := configuredCardKeys(fs)
 	fireAnswerKey(a, copyID)
 	if copyID == "" || len(*copied) != 1 {
 		t.Fatalf("a still pointer on the card: copy %q, copied %v", copyID, *copied)
 	}
-	timers.advance(cardPointerPoll)
+	asNative(a, func() { timers.advance(cardPointerPoll) })
 	if copyID, _ := configuredCardKeys(fs); copyID == "" {
 		t.Fatal("unbound with the pointer still on the card")
 	}
 	overlayCursor = func() mygo.Point { return mygo.Point{X: f.X - 50, Y: f.Y} }
-	timers.advance(cardPointerPoll)
+	asNative(a, func() { timers.advance(cardPointerPoll) })
 	if copyID, insertID := configuredCardKeys(fs); copyID != "" || insertID != "" {
 		t.Errorf("bound after the pointer left without an event: copy %q, insert %q", copyID, insertID)
 	}
@@ -381,25 +381,35 @@ func stillPointer(t *testing.T, onTop func(*app, mygo.Point) bool) {
 	cardOnTop = onTop
 }
 
+// asNative runs fn as in the app, where the card has a window and asks
+// where the pointer is (pointerOnCard). The card opens headless: a native
+// open makes a real window and asks the screen, which needs MyGo's main
+// loop, and the test hung until its timeout.
+func asNative(a *app, fn func()) {
+	a.ov.native = true
+	defer func() { a.ov.native = false }()
+	fn()
+}
+
 // Another app's window over the card takes the pointer: typing c there
 // must reach that app (wall 146), even with the pointer over where the
 // card is.
 func TestCoveredCardLeavesItsKeysUnbound(t *testing.T) {
 	a, fs, _, _ := newAnswerKeyTest(t)
 	(&fakeTimers{}).install(a)
-	a.ov.cardHover, a.ov.native = false, true
+	a.ov.cardHover = false
 	covered := true
 	stillPointer(t, func(*app, mygo.Point) bool { return !covered })
 	overlayCursor = func() mygo.Point { return mygo.Point{X: -10000, Y: -10000} }
 	openAnswerKeyCard(a, "covered", "Answer covered")
 	f := a.ov.frame
 	overlayCursor = func() mygo.Point { return mygo.Point{X: f.X + f.Width/2, Y: f.Y + f.Height/2} }
-	a.cardHovered(false)
+	asNative(a, func() { a.cardHovered(false) })
 	if copyID, insertID := configuredCardKeys(fs); copyID != "" || insertID != "" {
 		t.Fatalf("bound under another window: copy %q, insert %q", copyID, insertID)
 	}
 	covered = false
-	a.cardHovered(false)
+	asNative(a, func() { a.cardHovered(false) })
 	if copyID, _ := configuredCardKeys(fs); copyID == "" {
 		t.Error("unbound with the card on top under the pointer")
 	}
