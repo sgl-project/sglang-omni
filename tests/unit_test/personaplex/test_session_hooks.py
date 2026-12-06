@@ -11,6 +11,8 @@ from sglang_omni.models.personaplex.architecture import SAMPLES_PER_FRAME
 from sglang_omni.models.personaplex.mimi_decode_graph import MimiDecodeSlots
 from sglang_omni.models.personaplex.payload_types import PersonaPlexState
 from sglang_omni.models.personaplex.session_hooks import (
+    AGENT_FRAMES,
+    PERSONAPLEX_REPLY,
     Code2WavHooks,
     MimiEncodeHooks,
     PreprocessingHooks,
@@ -166,6 +168,43 @@ def test_code2wav_decodes_sessions_together_and_emits_each_unit_once(random_code
             widths[0],
             sum(widths[:2]),
         ]
+
+
+def test_relayed_agent_frames_carry_each_frames_tokens_and_audio_energy(random_codec):
+    hooks = open_hooks(
+        Code2WavHooks(decode_slots(random_codec, 1), relays_agent_frames=True)
+    )
+    codes = torch.randint(0, 2048, (3, 8))
+    emitted: list[TimedChunk] = []
+    for index, (start, end) in enumerate([(0, 2), (2, 3)]):
+        state = PersonaPlexState(
+            codes=codes[start:end], text_ids=list(range(start, end)), text="w"
+        )
+        hooks.append_batch(
+            [
+                SessionAppend(
+                    chunk=unit(index), payload=payload(state), context=context(emitted)
+                )
+            ]
+        )
+
+    relayed = [chunk for chunk in emitted if chunk.format == AGENT_FRAMES]
+    assert [chunk.format for chunk in emitted] == [
+        PERSONAPLEX_REPLY,
+        AGENT_FRAMES,
+    ] * 2
+    assert [(chunk.t_start_ms, chunk.duration_ms) for chunk in relayed] == [
+        (0.0, 160.0),
+        (160.0, 80.0),
+    ]
+    assert [chunk.payload["text_ids"] for chunk in relayed] == [[0, 1], [2]]
+    assert [chunk.payload["audio_codes"] for chunk in relayed] == [
+        codes[:2].tolist(),
+        codes[2:].tolist(),
+    ]
+    whole = random_codec.decode(codes.T[None])[0, 0].view(3, SAMPLES_PER_FRAME)
+    energies = [energy for chunk in relayed for energy in chunk.payload["audio_energy"]]
+    assert np.allclose(energies, (whole**2).sum(dim=1).tolist(), rtol=1e-3)
 
 
 def test_an_empty_end_of_input_emits_only_the_end(random_codec):

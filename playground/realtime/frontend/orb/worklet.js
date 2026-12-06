@@ -78,6 +78,7 @@ class PlaybackProcessor extends AudioWorkletProcessor {
     this.fadeRemaining = 0;
     this.fadeLength = Math.max(1, Math.round(sampleRate * 0.01));
     this.playedSamples = 0;
+    this.pushedSamples = 0;
     this.statusCountdown = 0;
     this.statusEnergy = 0;
     this.statusSamples = 0;
@@ -91,6 +92,7 @@ class PlaybackProcessor extends AudioWorkletProcessor {
         data.samples.responseId = data.responseId;
         this.queue.push(data.samples);
         this.queuedSamples += data.samples.length;
+        this.pushedSamples += data.samples.length;
         // A network stall lets audio pile up while the server keeps generating in
         // real time; without a cap the backlog never shrinks and playback drifts
         // behind the transcript. Skip ahead by dropping the oldest samples.
@@ -138,6 +140,7 @@ class PlaybackProcessor extends AudioWorkletProcessor {
         this.started = false;
         this.fadeRemaining = this.fadeLength;
         this.playedSamples = 0;
+        this.pushedSamples = 0;
         this.dropped = 0;
         this.statusEnergy = 0;
         this.statusSamples = 0;
@@ -365,6 +368,7 @@ class PlaybackProcessor extends AudioWorkletProcessor {
         queueMs: this.queuedSamples / sampleRate * 1000,
         targetMs: this.target / sampleRate * 1000,
         playedMs: this.playedSamples / sampleRate * 1000,
+        pushedMs: this.pushedSamples / sampleRate * 1000,
         buffering: !this.started,
         underruns: this.underruns,
         outputRms: this.statusSamples ? Math.sqrt(this.statusEnergy / this.statusSamples) : 0,
