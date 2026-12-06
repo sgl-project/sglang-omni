@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 from collections.abc import Mapping
 from contextlib import AbstractContextManager, nullcontext
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Protocol, TypedDict
 
 import torch
 from sglang.srt.arg_groups.model_override_base import resolved_view
@@ -23,6 +23,11 @@ if TYPE_CHECKING:
     from sglang_omni.profiler.torch_profiler import TorchProfiler
 else:
     pass
+
+
+class AttentionDefaults(TypedDict, total=False):
+    attention_backend: str
+    enable_lean_attention: bool
 
 
 # Note(yzxiao): Joint RoPE rotates all supplied Q/K heads in place. Same-dtype
@@ -281,6 +286,10 @@ class OmniPlatform(DeviceMixin):
 
     def get_decode_cuda_graph_backend(self) -> str | None:
         return None
+
+    def get_attention_defaults(self, gpu_id: int) -> AttentionDefaults:
+        """Default attention settings for a GPU stage, if needed."""
+        return {}
 
     def get_encoder_decoder_attention_backend(self) -> str | None:
         """Default backend for all attention in encoder-decoder models, if needed."""

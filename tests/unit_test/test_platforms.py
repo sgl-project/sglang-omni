@@ -34,6 +34,7 @@ from sglang_omni.platforms.musa import MUSAOmniPlatform
 from sglang_omni.platforms.npu import NPUOmniPlatform
 from sglang_omni.platforms.rocm import ROCMOmniPlatform
 from sglang_omni.platforms.xpu import XPUOmniPlatform
+from tests.unit_test.fixtures.accelerator import fake_gcn_arch_name
 
 
 class VendorDeviceMixin(DeviceMixin):
@@ -559,3 +560,49 @@ def test_npu_musa_and_apple_platforms_take_their_device_class_operations(
         platform.get_torch_distributed_backend_str()
         == device_class().get_torch_distributed_backend_str()
     )
+
+
+@pytest.mark.parametrize(
+    ("gcn_arch_name", "expected_defaults"),
+    [
+        ("gfx1100", {"attention_backend": "triton", "enable_lean_attention": False}),
+        ("gfx1201", {"attention_backend": "triton", "enable_lean_attention": False}),
+        ("gfx942", {}),
+        ("gfx950", {}),
+        ("gfx1250", {}),
+    ],
+)
+def test_rocm_platform_attention_defaults_by_gcn_arch(
+    monkeypatch: pytest.MonkeyPatch,
+    gcn_arch_name: str,
+    expected_defaults: dict[str, str | bool],
+) -> None:
+    """Consumer RDNA GPUs need Triton attention with Lean decode off on SGLang 0.5.23, while CDNA and gfx1250 keep SGLang's defaults."""
+    queried_gpu_ids = fake_gcn_arch_name(monkeypatch, gcn_arch_name)
+
+    defaults = ROCMOmniPlatform().get_attention_defaults(1)
+
+    assert defaults == expected_defaults
+    assert queried_gpu_ids == [1]
+
+
+@pytest.mark.parametrize(
+    "platform_type",
+    [
+        OmniPlatform,
+        CUDAOmniPlatform,
+        CPUOmniPlatform,
+        XPUOmniPlatform,
+        NPUOmniPlatform,
+    ],
+)
+def test_non_rocm_platforms_return_empty_attention_defaults_without_probing_gpu(
+    monkeypatch: pytest.MonkeyPatch,
+    platform_type: type[OmniPlatform],
+) -> None:
+    queried_gpu_ids = fake_gcn_arch_name(monkeypatch, "gfx1100")
+
+    defaults = platform_type().get_attention_defaults(0)
+
+    assert defaults == {}
+    assert queried_gpu_ids == []
