@@ -97,6 +97,9 @@ class CudaDeviceGraphBackend:
     # memory, and a stream of another device records nothing of this one's work.
     capture_streams: dict[int, torch.cuda.Stream] = {}
 
+    def __init__(self, *, opens_outside_inference_mode: bool = False) -> None:
+        self.opens_outside_inference_mode = opens_outside_inference_mode
+
     def graph_pool_handle(self) -> CudaGraphPoolHandle:
         return torch.cuda.graph_pool_handle()
 
@@ -127,8 +130,16 @@ class CudaDeviceGraphBackend:
         else:
             pass
         if reclaim_memory:
-            with torch.cuda.graph(cuda_graph=graph, **kwargs):
-                yield graph
+            if self.opens_outside_inference_mode:
+                capture = torch.cuda.graph(cuda_graph=graph, **kwargs)
+                with ExitStack() as stack:
+                    # note (shawnka1zhang): ROCm capture_begin registers generator state in place; open outside inference mode.
+                    with torch.inference_mode(False):
+                        stack.enter_context(capture)
+                    yield graph
+            else:
+                with torch.cuda.graph(cuda_graph=graph, **kwargs):
+                    yield graph
         else:
             begin_kwargs = {
                 key: value for key, value in kwargs.items() if key != "stream"
@@ -146,7 +157,12 @@ class CudaDeviceGraphBackend:
                 capture_stream = self.capture_streams[device_index]
                 capture_stream.wait_stream(torch.cuda.current_stream())
             with torch.cuda.stream(capture_stream):
-                graph.capture_begin(**begin_kwargs)
+                if self.opens_outside_inference_mode:
+                    # note (shawnka1zhang): ROCm capture_begin registers generator state in place; open outside inference mode.
+                    with torch.inference_mode(False):
+                        graph.capture_begin(**begin_kwargs)
+                else:
+                    graph.capture_begin(**begin_kwargs)
                 try:
                     yield graph
                 finally:
