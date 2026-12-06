@@ -284,7 +284,7 @@ function renderTranscript() {
   ui.transcript.scrollTop = ui.transcript.scrollHeight;
   // The caption follows the answer being spoken, or the last one once it ends.
   ui.caption.textContent = paragraphs.at(-1);
-  // note (ratish): A native session sends its words as it speaks them and can make a whole call one paragraph, so its caption shows the paragraph's end. A turn-based reply arrives ahead of its voice and keeps its opening lines.
+  // note (ratish): A native call can be one paragraph, so its caption follows the end; turn-based text arrives ahead of its voice.
   ui.caption.dataset.follow = String(!session.turnBased);
   ui.caption.scrollTop = session.turnBased ? 0 : ui.caption.scrollHeight;
 }

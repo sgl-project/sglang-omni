@@ -182,7 +182,7 @@ def store_linear_weights_transposed(network: nn.Module) -> None:
             and layer.bias is None
             and layer.in_features >= layer.out_features
         ):
-            # note (ratish): nn.Linear multiplies by its weight's transpose. Stored so that the transpose is contiguous, the product takes 9 microseconds at any row count on an H100; stored as loaded, cuBLAS took 31 from seven rows on, in hundreds of products a step. Widening and biased layers showed no such jump.
+            # note (ratish): With the transpose contiguous, cuBLAS runs the product in 9 us at any row count on an H100; as loaded it took 31 us from seven rows. Widening and biased layers show no such jump.
             layer.weight.data = layer.weight.data.t().contiguous().t()
         else:
             pass
@@ -203,7 +203,6 @@ def load_gesture_runtime(
     experiment_dir = f"experiments/{experiment}"
     root = fetch(checkpoint, [f"{experiment_dir}/*"])
     config = yaml.safe_load((root / experiment_dir / "config.yaml").read_text())
-    # note (ratish): The port and the page that draws it carry one frame rate, so an experiment trained at another would be stamped at its own and drawn at theirs.
     motion_fps = float(config["motion_fps"])
     if motion_fps != MOTION_FPS:
         raise ValueError(
@@ -246,7 +245,7 @@ def load_gesture_runtime(
             return torch.from_numpy(slices["0"]).to(device=device, dtype=torch.long)
 
     model = model.to(device)
-    # note (ratish): Only the gesture model. With it the sampled codes, and so the motion's bytes, came out the same at one to eight Sessions. The codecs run one row a Session; stored this way their features changed in the last bits at one, seven and eight Sessions, to save half a millisecond a step from seven.
+    # note (ratish): The codecs keep their layout; stored this way their features change in the last bits.
     store_linear_weights_transposed(model)
 
     return GestureRuntime(

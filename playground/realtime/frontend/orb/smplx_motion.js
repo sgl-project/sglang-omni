@@ -98,7 +98,7 @@ export class SkeletonView {
     decodeFrames(event.payload_b64).forEach((frame, index) => {
       this.queue.push({ mediaMs: event.t_start_ms + (index * 1000) / MOTION_FPS, frame });
     });
-    // note (ratish): A hidden page draws nothing and still receives every frame, so the frames the voice has passed leave the queue here and only the newest of them is kept.
+    // note (ratish): A hidden page draws nothing, so frames the voice has passed leave the queue here.
     this.takePassed();
   }
 

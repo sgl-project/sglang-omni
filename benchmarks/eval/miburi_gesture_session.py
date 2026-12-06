@@ -75,7 +75,7 @@ async def send_units(
             {"op": "append", "chunk": chunk}, use_bin_type=True
         )
         await socket.send(append_frame)
-        # note (ratish): A unit the server rejects, its queue full behind a slow unit, is sent again; the next seq in its place ends the Session.
+        # note (ratish): A rejected unit is sent again; the next seq in its place ends the Session.
         while not await append_acceptances.get():
             rejected_appends += 1
             await asyncio.sleep(REJECTED_APPEND_RETRY_SECONDS)
@@ -112,7 +112,7 @@ async def run(
         )
         await asyncio.wait({sender, receiver}, return_when=asyncio.FIRST_COMPLETED)
         if receiver.done():
-            # note (ratish): The server's error is raised, not the sender's, which only saw the socket close.
+            # note (ratish): The server's error is raised, not the sender's closed socket.
             sender.cancel()
             receiver.result()
             raise RuntimeError("session ended before the client closed it")
