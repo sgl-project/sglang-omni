@@ -124,7 +124,8 @@ class Ellsa2Generator(nn.Module):
             )
 
     def encode_audio(self, features: torch.Tensor) -> torch.Tensor:
-        with self.autocast():
+        # note (ratish): The encoder's attention takes the backbone's kernel list; with cuDNN left in, the same audio gave other embeddings in the next process.
+        with self.autocast(), self.attention_backends():
             hidden = self.ln_audio(self.audio_encoder(features))
             hidden = F.pad(hidden, (0, 0, 0, -hidden.shape[1] % CONNECTOR_FRAMES))
             return self.connector(
