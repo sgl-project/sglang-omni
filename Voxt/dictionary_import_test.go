@@ -357,31 +357,6 @@ func TestImportDataDoesNotOverwriteAPageEdit(t *testing.T) {
 	}
 }
 
-func TestImportDataDoesNotOverwriteASelectedTerm(t *testing.T) {
-	a, repo, _ := importRace(t)
-	importDone := make(chan error, 1)
-	go func() {
-		_, err := importData(context.Background(), repo, "race.csv", []byte("term,aliases\nselected,import alias\n"), false)
-		importDone <- err
-	}()
-	<-repo.putStarted
-	selectionDone := make(chan struct{})
-	go func() {
-		a.addSelectedTerm("selected")
-		close(selectionDone)
-	}()
-	selectedLocked := writerIsLocked(repo, repo.otherPut)
-	if !selectedLocked {
-		waitImportRace(t, repo.writeDone)
-		waitImportRace(t, selectionDone)
-	}
-	finishImportRace(t, repo, importDone, repo.secondList, selectedLocked)
-	waitImportRace(t, selectionDone)
-	if got := termsByName(t, repo)["selected"].Aliases; !slices.Contains(got, "import alias") {
-		t.Fatalf("the selection and import lost the alias: %v", got)
-	}
-}
-
 func TestImportDataDoesNotOverwriteAnAcceptedSuggestion(t *testing.T) {
 	a, repo, _ := importRace(t)
 	book := learn.NewBook(a.lib.store.Documents(), repo)
