@@ -1141,6 +1141,42 @@ def test_enqueue_built_request_rejects_a_prompt_without_tokens(monkeypatch) -> N
     assert "scheduler_queue_enter" not in events
 
 
+@pytest.mark.usefixtures("published_config")
+@pytest.mark.parametrize("stage", ["thinker", "talker"])
+def test_kv_capacity_error_names_its_stage_and_stays_a_bad_request(
+    stage: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(omni_scheduler_module, "_get_active_stage", lambda: stage)
+    monkeypatch.setattr(
+        "sglang.srt.runtime_context.get_schedule",
+        lambda: SimpleNamespace(max_total_tokens=None, mem_fraction_static=0.813),
+    )
+    scheduler = object.__new__(OmniScheduler)
+    scheduler.draft_worker = None
+    scheduler.model_config = SimpleNamespace(context_len=8192)
+    scheduler.max_total_num_tokens = 4096
+    scheduler.max_req_len = 4095
+    scheduler.page_size = 1
+    scheduler.token_to_kv_pool_allocator = Mock()
+    scheduler.tp_worker = SimpleNamespace(kv_cache_bytes=None)
+    request = admission_req("req-long", [1] * 4080)
+    request.sampling_params = SimpleNamespace(max_new_tokens=26)
+
+    message = OmniScheduler.request_kv_capacity_error(scheduler, request)
+
+    assert message.startswith(
+        f"Request requires more tokens than the {stage} KV cache can hold "
+        "(input_tokens=4080, max_new_tokens=26, required_tokens=4106, "
+        "kv_capacity=4095)."
+    ), "the message names the stage whose KV ran out"
+    assert (
+        f"{stage}.engine." in message
+    ), "the recovery hint qualifies the engine setting with the stage"
+    assert is_bad_request_error(
+        RuntimeError(message)
+    ), "the rejection stays a bad request"
+
+
 def test_enqueue_built_request_admits_an_empty_session_append_with_history(
     monkeypatch,
 ) -> None:
@@ -2526,9 +2562,27 @@ def test_speculative_reserve_rejection_names_the_reserve(monkeypatch) -> None:
 @pytest.mark.parametrize(
     ("context_len", "pool_tokens", "max_total_tokens", "has_draft", "expected_hint"),
     [
-        (8192, 4096, 4096, False, "engine.max_total_tokens=4096 caps the KV pool"),
-        (8192, 4096, 1_000_000, False, "Current engine.mem_fraction_static is 0.813"),
-        (8192, 4096, None, False, "Current engine.mem_fraction_static is 0.813"),
+        (
+            8192,
+            4096,
+            4096,
+            False,
+            "thinker.engine.max_total_tokens=4096 caps the KV pool",
+        ),
+        (
+            8192,
+            4096,
+            1_000_000,
+            False,
+            "Current thinker.engine.mem_fraction_static is 0.813",
+        ),
+        (
+            8192,
+            4096,
+            None,
+            False,
+            "Current thinker.engine.mem_fraction_static is 0.813",
+        ),
         (8192, 151_718, None, False, "The 8192-token model context sets this limit"),
         (8192, 151_718, None, True, "a speculative draft keeps it within the draft's"),
     ],
@@ -2542,6 +2596,7 @@ def test_kv_capacity_rejection_names_the_setting_that_sets_the_limit(
     expected_hint: str,
 ) -> None:
     """A KV-capacity refusal told users to raise --thinker-mem-fraction-static, which sgl-omni serve rejects, whether engine.max_total_tokens, the model context or a speculative draft's context set the limit."""
+    monkeypatch.setattr(omni_scheduler_module, "_get_active_stage", lambda: "thinker")
     scheduler = object.__new__(OmniScheduler)
     scheduler.draft_worker = SimpleNamespace() if has_draft else None
     monkeypatch.setattr(
@@ -2579,6 +2634,7 @@ def test_streaming_pure_swa_uses_context_instead_of_physical_kv_limit(
     scheduler.model_config = SimpleNamespace(context_len=8192)
     scheduler.tp_worker = SimpleNamespace(kv_cache_bytes=1)
     scheduler.token_to_kv_pool_allocator = object.__new__(PureSWATokenToKVPoolAllocator)
+    monkeypatch.setattr(omni_scheduler_module, "_get_active_stage", lambda: "thinker")
     monkeypatch.setattr(
         "sglang.srt.runtime_context.get_schedule",
         lambda: SimpleNamespace(mem_fraction_static=0.76),
