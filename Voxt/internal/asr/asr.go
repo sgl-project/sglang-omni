@@ -140,6 +140,19 @@ type PieceTuning struct {
 	After, Min, Max, EarlyAfter, EarlyMin, EarlyMax, PauseMin time.Duration
 }
 
+// Pieces is how a model cuts a long recording for recognition, with the
+// user's PieceTuning applied: pieces of Min to Max, each ending in the
+// middle of the longest pause of at least PauseMin, else at Max.
+type Pieces struct {
+	Min, Max, PauseMin time.Duration
+}
+
+// PieceCutter is a model that recognises a long recording in pieces;
+// false for one that never cuts.
+type PieceCutter interface {
+	Pieces(PieceTuning) (Pieces, bool)
+}
+
 // Streamer opens recognition streams.
 type Streamer interface {
 	Provider

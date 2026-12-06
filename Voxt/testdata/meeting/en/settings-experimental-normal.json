@@ -90,7 +90,7 @@
       "tuning": [
         {
           "title": "Speech pieces",
-          "note": "While you speak, a long recording is recognised piece by piece, so less is left after you stop. Speech models on this Mac only.",
+          "note": "While you speak, a long recording is recognised piece by piece, so less is left after you stop. A meeting's last pass is cut into the same pieces. Speech models on this Mac only.",
           "rows": [
             {
               "key": "asr.after",
@@ -659,7 +659,7 @@
         },
         {
           "title": "Meetings",
-          "note": "How a meeting's transcript is corrected and summarised.",
+          "note": "How a meeting's transcript is corrected and summarised. Parts sent at once (Dictation clean-up) applies here too.",
           "rows": [
             {
               "key": "meeting.lines",

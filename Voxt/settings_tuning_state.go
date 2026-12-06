@@ -71,7 +71,7 @@ type tuningGroup struct {
 func tuningGroups(translator *i18n.Translator) []tuningGroup {
 	sec, ms, words, chars, lines := translator.T("s"), translator.T("ms"), translator.T("words"), translator.T("characters"), translator.T("lines")
 	return []tuningGroup{
-		{title: translator.T("Speech pieces"), note: translator.T("While you speak, a long recording is recognised piece by piece, so less is left after you stop. Speech models on this Mac only."), fields: []tuningField{
+		{title: translator.T("Speech pieces"), note: translator.T("While you speak, a long recording is recognised piece by piece, so less is left after you stop. A meeting's last pass is cut into the same pieces. Speech models on this Mac only."), fields: []tuningField{
 			{key: "asr.after", title: translator.T("Split recordings longer than"), unit: sec, def: 60, lo: 10, hi: 600, step: 5, num: func(t *settings.Tuning) *int { return &t.ASR.PiecesAfterSec },
 				help: translator.T("Shorter recordings are recognised in one go after you stop."),
 				up:   translator.T("More recordings are recognised whole, with full context; after a long one you wait longer."),
@@ -151,7 +151,7 @@ func tuningGroups(translator *i18n.Translator) []tuningGroup {
 				up:   translator.T("Less left after you stop; the language model shares the GPU with the speech model, which can slow both down."),
 				down: translator.T("With a model on this Mac, the clean-up waits until you stop.")},
 		}},
-		{title: translator.T("Meetings"), note: translator.T("How a meeting's transcript is corrected and summarised."), fields: []tuningField{
+		{title: translator.T("Meetings"), note: translator.T("How a meeting's transcript is corrected and summarised. Parts sent at once (Dictation clean-up) applies here too."), fields: []tuningField{
 			{key: "meeting.lines", stage: "both", title: translator.T("Lines per correction request"), unit: lines, def: 250, lo: 10, hi: 2000, step: 10, num: func(t *settings.Tuning) *int { return &t.Meeting.CorrectBatchLines },
 				help: translator.T("A correction request carries at most this many lines."),
 				up:   translator.T("Fewer requests; each line sees more of the meeting, and each answer takes longer."),

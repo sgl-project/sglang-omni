@@ -120,7 +120,7 @@ func TestPartWordsTuned(t *testing.T) {
 // TestPieceTuning: the pieces the user set go to the stream as durations;
 // below zero is the model's own (zero).
 func TestPieceTuning(t *testing.T) {
-	got := pieceTuning(settings.ASRTuning{PiecesAfterSec: 30, PieceMinSec: 10, PieceMaxSec: -5, EarlyPiecesAfterSec: 12, EarlyPieceMinSec: 6, EarlyPieceMaxSec: 14, PauseMinMS: 450})
+	got := PieceTuning(settings.ASRTuning{PiecesAfterSec: 30, PieceMinSec: 10, PieceMaxSec: -5, EarlyPiecesAfterSec: 12, EarlyPieceMinSec: 6, EarlyPieceMaxSec: 14, PauseMinMS: 450})
 	want := asr.PieceTuning{After: 30 * time.Second, Min: 10 * time.Second, EarlyAfter: 12 * time.Second, EarlyMin: 6 * time.Second, EarlyMax: 14 * time.Second, PauseMin: 450 * time.Millisecond}
 	if got != want {
 		t.Fatalf("%+v, want %+v", got, want)

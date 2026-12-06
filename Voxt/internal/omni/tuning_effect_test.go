@@ -105,3 +105,19 @@ func TestEarlyPieceTuningTakesEffect(t *testing.T) {
 		})
 	}
 }
+
+// TestPiecesForMeetings: the policy a meeting's final pass cuts with is the
+// model's, with the user's Speech pieces rows applied as a stream's are.
+func TestPiecesForMeetings(t *testing.T) {
+	f := newFake(t, omnitest.Opts{Text: "p{n}"}, nil)
+	a := piecesASR(t, f)
+	spec := a.Spec().ASR
+	got, ok := a.Pieces(asr.PieceTuning{})
+	if want := (asr.Pieces{Min: spec.PieceMin, Max: spec.PieceMax, PauseMin: spec.PauseMin}); !ok || got != want {
+		t.Fatalf("model's own: %+v %t, want %+v", got, ok, want)
+	}
+	got, _ = a.Pieces(asr.PieceTuning{Min: 1500 * time.Millisecond, Max: 2500 * time.Millisecond, PauseMin: 400 * time.Millisecond})
+	if want := (asr.Pieces{Min: 1500 * time.Millisecond, Max: 2500 * time.Millisecond, PauseMin: 400 * time.Millisecond}); got != want {
+		t.Errorf("tuned: %+v, want %+v", got, want)
+	}
+}

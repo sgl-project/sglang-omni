@@ -124,6 +124,13 @@ func (a *ASR) tuned(p asr.PieceTuning) *ASR {
 	return c
 }
 
+// Pieces is the policy a live session longer than PiecesAfter is cut
+// with, p applied as a stream's PieceTuning is (asr.PieceCutter).
+func (a *ASR) Pieces(p asr.PieceTuning) (asr.Pieces, bool) {
+	t := a.tuned(p).spec.ASR
+	return asr.Pieces{Min: t.PieceMin, Max: t.PieceMax, PauseMin: t.PauseMin}, t.PiecesAfter > 0
+}
+
 // VAD is the voice activity model that comes with it, nil for none.
 func (a *ASR) VAD() vad.Model {
 	if a.vad == nil {

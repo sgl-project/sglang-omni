@@ -121,7 +121,7 @@ func (r *run) listen() (string, bool) {
 			EarlyPieces:  r.earlyPieces(),
 			LatePartials: latePartials,
 			KeepSilence:  r.settings.Audio.VAD.Off,
-			PieceTuning:  pieceTuning(r.settings.Tuning.ASR),
+			PieceTuning:  PieceTuning(r.settings.Tuning.ASR),
 		}
 		go func() {
 			s, err := st.Open(r.ctx, request)
