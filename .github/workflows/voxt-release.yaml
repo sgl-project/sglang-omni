@@ -16,7 +16,7 @@ name: Voxt Release
 # without the ZIP, which only a release's update uses. A beta from main is
 # also a prerelease voxt-vX.Y.Z-beta.YYYYMMDD.N with them, the last five
 # kept, which the app's Beta updates offers. A beta takes the Omni runtime from the cache when
-# one was built from the same sources. Any other run (a pull request that
+# one was built from the same sources, and else builds it on a cached MLX build and compiler cache. Any other run (a pull request that
 # changes the release, or this workflow by hand) builds the same app ad
 # hoc, unsigned, and keeps its disk image the same way.
 
@@ -202,14 +202,74 @@ jobs:
       - name: Restore the Omni runtime
         id: omni-cache
         if: env.IS_BETA == 'true'
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: Voxt/build/runtimes/omni
           key: voxt-omni-${{ steps.runtimes.outputs.xcode }}-${{ hashFiles('sglang_omni_mlx/native/**', 'Voxt/scripts/build-omni.sh') }}
 
+      # MLX (its pinned commit and patches) rarely changes with the runtime's sources, and its build is about 10 of the
+      # 15 minutes a cold runtime takes on this runner. Restored on every beta, so that the repository's other caches do not evict it.
+      - name: Restore the MLX build
+        id: mlx-cache
+        if: env.IS_BETA == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: Voxt/build/omni/work/mlx
+          key: voxt-omni-mlx-${{ steps.runtimes.outputs.xcode }}-${{ hashFiles('sglang_omni_mlx/native/scripts/build_runtime.sh', 'sglang_omni_mlx/native/scripts/mlx-patches/**') }}
+
+      - name: Install ccache
+        if: env.IS_BETA == 'true' && steps.omni-cache.outputs.cache-hit != 'true'
+        run: command -v ccache > /dev/null || HOMEBREW_NO_AUTO_UPDATE=1 brew install ccache
+
+      # The objects of the runtime's own C++ and of its FetchContent dependencies; ccache does not keep MLX's Metal kernels.
+      - name: Restore the compiler cache
+        id: ccache
+        if: env.IS_BETA == 'true' && steps.omni-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: voxt-omni-ccache-${{ steps.runtimes.outputs.xcode }}-${{ github.run_id }}
+          restore-keys: voxt-omni-ccache-${{ steps.runtimes.outputs.xcode }}-
+
       - name: Build the Omni runtime
         if: env.IS_BETA == 'true' && steps.omni-cache.outputs.cache-hit != 'true'
-        run: scripts/build-omni.sh --out "$RUNTIMES/omni" --clean
+        env:
+          CCACHE_DIR: ${{ runner.temp }}/ccache
+          CMAKE_C_COMPILER_LAUNCHER: ccache
+          CMAKE_CXX_COMPILER_LAUNCHER: ccache
+        run: |
+          set -euo pipefail
+          ccache --zero-stats > /dev/null
+          scripts/build-omni.sh --out "$RUNTIMES/omni"
+          # The saved compiler cache keeps only what recent builds used.
+          ccache --evict-older-than 14d > /dev/null
+          ccache --show-stats
+
+      # Saved as soon as they are built: a later step's failure must not throw a 15-minute build away.
+      - name: Save the Omni runtime
+        if: env.IS_BETA == 'true' && steps.omni-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: Voxt/build/runtimes/omni
+          key: ${{ steps.omni-cache.outputs.cache-primary-key }}
+
+      - name: Save the MLX build
+        if: env.IS_BETA == 'true' && steps.omni-cache.outputs.cache-hit != 'true' && steps.mlx-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: Voxt/build/omni/work/mlx
+          key: ${{ steps.mlx-cache.outputs.cache-primary-key }}
+
+      - name: Save the compiler cache
+        if: env.IS_BETA == 'true' && steps.omni-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: ${{ steps.ccache.outputs.cache-primary-key }}
+
+      - name: Delete the Omni build tree
+        if: env.IS_BETA == 'true' && steps.omni-cache.outputs.cache-hit != 'true'
+        run: rm -rf build/omni
 
       - name: Build, sign, notarize and check
         env:
