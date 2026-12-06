@@ -167,6 +167,17 @@ SGLang selects the NPU graph backend on Ascend, so decode, breakable prefill, an
 
 Supported software versions are listed in [Ascend NPU installation](../other_platforms/installation_npu.md).
 
+**AMD GPU (ROCm)**
+
+```bash
+sgl-omni serve \
+  --model-path OpenMOSS-Team/MOSS-Transcribe-Diarize \
+  --port 8000 \
+  --mem-fraction-static 0.80
+```
+
+The graph configuration names retain `cuda_graph` for compatibility while SGLang captures HIP graphs (decode, breakable prefill, and all eight Whisper encoder buckets) on ROCm. When AITER handles decode attention, the engine turns `torch.compile` off so Dynamo does not trace into AITER's `paged_attention_ragged` during decode HIP graph capture; eager decode keeps HIP graph replay. Passing `--asr.engine.attention_backend triton` keeps `torch.compile` enabled. On `gfx950` with ROCm 7.2, prefill defaults to Triton while decode stays on AITER. Explicit `--asr.engine.*` flags override these defaults.
+
 Before it reports ready, the server transcribes one second of audio, at most 8
 tokens. `/health` returns 503 with status `starting` until that request has
 finished, so the one-time kernel builds of the transcription path happen before

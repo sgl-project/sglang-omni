@@ -7,11 +7,13 @@ import sys
 from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Callable
 
+import torch
 from sglang.srt.managers.mm_utils import init_mm_embedding_cache
 from sglang.srt.mem_cache.allocation_sizing import get_alloc_reserve_per_decode
 from sglang.srt.server_args import ServerArgs
 from sglang.srt.speculative.base_spec_worker import BaseSpecWorker
 from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
+from sglang.srt.utils import get_hip_version, is_gfx95_supported
 from transformers import PreTrainedTokenizerBase, ProcessorMixin
 
 from sglang_omni.model_runner.base import ModelRunner
@@ -40,7 +42,6 @@ from sglang_omni.scheduling.generation_batch_policy import (
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
 
 if TYPE_CHECKING:
-
     from sglang_omni.models.moss_transcribe_diarize.sglang_model import (
         MossTranscribeDiarizeForConditionalGeneration,
     )
@@ -137,6 +138,10 @@ class MossTranscribeDiarizeEngineBuilder(
         self.max_new_tokens = 0
         self.context_length = 0
         self.full_prefill_enabled = False
+        self.device: str | None = None
+
+    def uses_cpu(self) -> bool:
+        return self.device is not None and torch.device(self.device).type == "cpu"
 
     def pre_infra_setup(self, checkpoint_dir: str) -> None:
         from transformers import AutoProcessor
@@ -164,7 +169,7 @@ class MossTranscribeDiarizeEngineBuilder(
         prefill_cuda_graph_bs = build_default_prefill_cuda_graph_bs(
             4096, extra_token_buckets=(2,)
         )
-        return {
+        defaults: GenerationDefaults = {
             "max_running_requests": self.max_running_requests,
             "disable_cuda_graph": False,
             "disable_overlap_schedule": True,
@@ -188,6 +193,19 @@ class MossTranscribeDiarizeEngineBuilder(
             },
             "dtype": dtype,
         }
+        # ROCm 7.2's AITER batch-prefill specialization is inaccurate for the
+        # Qwen3 BF16 causal attention shape (q_heads=16, kv_heads=8,
+        # head_dim=128) on gfx950. Keep decode on the selected backend, but
+        # default prefill to Triton until the affected stack is fixed.
+        if (
+            current_platform.is_rocm()
+            and is_gfx95_supported()
+            and get_hip_version()[:2] == (7, 2)
+        ):
+            defaults["prefill_attention_backend"] = "triton"
+        else:
+            pass
+        return defaults
 
     def validate_before_infrastructure(self, server_args: ServerArgs) -> None:
         """Reject runtime settings that deadlock the scheduler after the first batch."""
@@ -241,6 +259,22 @@ class MossTranscribeDiarizeEngineBuilder(
             # whole decoder; decode graph replay and the fused NPU QKV path stay
             # enabled.
             overrides["enable_torch_compile"] = False
+        else:
+            pass
+
+        if current_platform.is_rocm() and not self.uses_cpu():
+            decode_attention_backend = overrides.get(
+                "decode_attention_backend",
+                overrides.get("attention_backend"),
+            )
+            if decode_attention_backend in (None, "auto", "aiter"):
+                # Dynamo tracing into AITER's paged_attention_ragged fails on
+                # torch.Stream / ctypes pointer casts during decode HIP graph
+                # capture. Disable torch.compile when AITER handles decode while
+                # keeping HIP graph replay and Triton+compile enabled.
+                overrides["enable_torch_compile"] = False
+            else:
+                pass
         else:
             pass
 
@@ -361,7 +395,9 @@ class MossTranscribeDiarizeEngineBuilder(
             max_batch_size=self.encoder_max_batch_size,
         )
 
-    def make_adapters(self, model: object) -> tuple[
+    def make_adapters(
+        self, model: object
+    ) -> tuple[
         Callable[[StagePayload], MossTranscribeDiarizeRequestData],
         Callable[[MossTranscribeDiarizeRequestData], StagePayload],
     ]:
