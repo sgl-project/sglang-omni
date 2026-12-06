@@ -9,7 +9,7 @@ from typing import Literal
 
 import torch
 from haru.config import HaruConfig
-from haru.models.vibevoice_codec import VibeVoiceCodec, open_stream
+from haru.models.vibevoice_codec import VibeVoiceCodec, _Stack, open_stream
 from safetensors import safe_open
 
 from sglang_omni.models.haru.runner import PCM16_SCALE, CodecStream, pcm16_waveform
@@ -27,11 +27,37 @@ from sglang_omni.utils.device import resolve_concrete_device
 CODEC_WEIGHT_PREFIX = "codec."
 
 
+def strip_codec_stack(
+    stack: _Stack, device: torch.device | str, dtype: torch.dtype
+) -> None:
+    # Note (Dayuxiaoshui): Keep a 0-element head parameter on the target device and dtype so VibeVoiceCodec.device and VibeVoiceCodec.dtype remain valid while open_stream allocates zero layers and zero state for the unused direction.
+    stack._sequence = []
+    for name in ("stem", "down", "up", "stages"):
+        if hasattr(stack, name):
+            delattr(stack, name)
+        else:
+            pass
+    stack.head.weight = torch.nn.Parameter(
+        torch.empty(0, device=device, dtype=dtype), requires_grad=False
+    )
+    stack.head.bias = torch.nn.Parameter(
+        torch.empty(0, device=device, dtype=dtype), requires_grad=False
+    )
+
+
 def load_codec(
-    model_path: str, device: str | None, gpu_id: int | None
+    model_path: str,
+    device: str | None,
+    gpu_id: int | None,
+    direction: Literal["encoder", "decoder"] | None = None,
 ) -> tuple[HaruConfig, VibeVoiceCodec]:
     directory = Path(resolve_model_path(model_path))
     config = HaruConfig.from_file(directory / "config.json")
+    weight_prefix = (
+        CODEC_WEIGHT_PREFIX
+        if direction is None
+        else f"{CODEC_WEIGHT_PREFIX}{direction}."
+    )
     index_file = directory / "model.safetensors.index.json"
     if index_file.is_file():
         # Note (Junnan Li): The index names the shard of every tensor, so only the shards that hold the codec are opened.
@@ -40,26 +66,30 @@ def load_codec(
             for name, filename in json.loads(index_file.read_text())[
                 "weight_map"
             ].items()
-            if name.startswith(CODEC_WEIGHT_PREFIX)
+            if name.startswith(weight_prefix)
         }
     else:
         weight_files = {"model.safetensors"}
+    concrete_device = resolve_concrete_device(device, gpu_id)
+    dtype = getattr(torch, config.dtype)
+    with torch.device("meta"):
+        codec = VibeVoiceCodec(config.codec)
     weights: dict[str, torch.Tensor] = {}
     for filename in sorted(weight_files):
         with safe_open(str(directory / filename), framework="pt") as shard:
             for name in shard.keys():
-                if name.startswith(CODEC_WEIGHT_PREFIX):
-                    weights[name.removeprefix(CODEC_WEIGHT_PREFIX)] = shard.get_tensor(
+                if name.startswith(weight_prefix):
+                    weights[name.removeprefix(weight_prefix)] = shard.get_tensor(
                         name
-                    )
+                    ).to(device=concrete_device, dtype=dtype)
                 else:
                     pass
-    codec = VibeVoiceCodec(config.codec)
-    codec.load_state_dict(weights)
-    codec.to(
-        device=resolve_concrete_device(device, gpu_id),
-        dtype=getattr(torch, config.dtype),
-    )
+    if direction is None:
+        codec.load_state_dict(weights, strict=True, assign=True)
+    else:
+        unused_stack = codec.decoder if direction == "encoder" else codec.encoder
+        strip_codec_stack(unused_stack, concrete_device, dtype)
+        getattr(codec, direction).load_state_dict(weights, strict=True, assign=True)
     return config, codec.eval().requires_grad_(False)
 
 
@@ -122,38 +152,51 @@ class VocoderHooks(CodecStreamHooks):
 
     @torch.no_grad()
     def append_batch(self, appends: list[SessionAppend]) -> list[StagePayload]:
-        audio = torch.cat(
-            [
-                self.streams[append.context.session_identity].decode(
-                    torch.frombuffer(
-                        bytearray(append.payload.data["latent"]), dtype=torch.float32
-                    ).view(1, 1, -1)
-                )
-                for append in appends
-            ]
-        )
-        pcm_rows = (
-            (audio.float().clamp(-1.0, 1.0) * (PCM16_SCALE - 1))
-            .round()
-            .to(torch.int16)
-            .cpu()
-            .numpy()
-            .astype("<i2", copy=False)
-        )
-        for append, pcm in zip(appends, pcm_rows, strict=True):
-            session_identity = append.context.session_identity
-            frame_index = self.frame_indices[session_identity]
-            append.context.emit(
-                TimedChunk(
-                    modality="audio",
-                    t_start_ms=frame_index * self.frame_duration_ms,
-                    duration_ms=self.frame_duration_ms,
-                    seq=frame_index,
-                    payload={"text": append.payload.data["text"], "pcm": pcm.tobytes()},
-                )
+        frame_appends = [
+            append
+            for append in appends
+            if isinstance(append.payload.data, dict)
+            and "latent" in append.payload.data
+        ]
+        if frame_appends:
+            audio = torch.cat(
+                [
+                    self.streams[append.context.session_identity].decode(
+                        torch.frombuffer(
+                            bytearray(append.payload.data["latent"]),
+                            dtype=torch.float32,
+                        ).view(1, 1, -1)
+                    )
+                    for append in frame_appends
+                ]
             )
-            self.frame_indices[session_identity] = frame_index + 1
-            append.payload.data = {}
+            pcm_rows = (
+                (audio.float().clamp(-1.0, 1.0) * (PCM16_SCALE - 1))
+                .round()
+                .to(torch.int16)
+                .cpu()
+                .numpy()
+                .astype("<i2", copy=False)
+            )
+            for append, pcm in zip(frame_appends, pcm_rows, strict=True):
+                session_identity = append.context.session_identity
+                frame_index = self.frame_indices[session_identity]
+                append.context.emit(
+                    TimedChunk(
+                        modality="audio",
+                        t_start_ms=frame_index * self.frame_duration_ms,
+                        duration_ms=self.frame_duration_ms,
+                        seq=frame_index,
+                        payload={
+                            "text": append.payload.data["text"],
+                            "pcm": pcm.tobytes(),
+                        },
+                    )
+                )
+                self.frame_indices[session_identity] = frame_index + 1
+                append.payload.data = {}
+        else:
+            pass
         return [append.payload for append in appends]
 
 
@@ -165,7 +208,7 @@ def create_codec_encoder(
     device: str | None = None,
     gpu_id: int | None = None,
 ) -> SessionScheduler:
-    config, codec = load_codec(model_path, device, gpu_id)
+    config, codec = load_codec(model_path, device, gpu_id, direction="encoder")
     codec_streams = [
         open_stream(codec, backend=codec_backend) for _ in range(max_sessions)
     ]
@@ -188,7 +231,7 @@ def create_vocoder(
     device: str | None = None,
     gpu_id: int | None = None,
 ) -> SessionScheduler:
-    config, codec = load_codec(model_path, device, gpu_id)
+    config, codec = load_codec(model_path, device, gpu_id, direction="decoder")
     codec_streams = [
         open_stream(codec, backend=codec_backend) for _ in range(max_sessions)
     ]

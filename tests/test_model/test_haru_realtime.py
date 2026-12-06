@@ -17,15 +17,19 @@ from tests.utils import REPO_ROOT, server_log_file, start_server_from_cmd, stop_
 
 FRAME_BYTES = 3200 * 2
 REFERENCE_WAV = REPO_ROOT / "examples/streaming_cascade/voices/vivian.wav"
+VARIANTS = ("session", "session_split_codec")
 
 
-@pytest.fixture(scope="module")
-def haru_server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
+@pytest.fixture(scope="module", params=VARIANTS)
+def haru_server(
+    request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory
+) -> Iterator[str]:
     model_path = os.environ.get("HARU_MODEL_PATH")
     if model_path is None:
         pytest.skip("set HARU_MODEL_PATH to a local Haru-4B checkpoint")
     pytest.importorskip("haru")
     assert Path(model_path).is_dir()
+    variant = request.param
     port = find_available_port()
     process = start_server_from_cmd(
         [
@@ -35,13 +39,15 @@ def haru_server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
             "serve",
             "--model-path",
             model_path,
+            "--variant",
+            variant,
             "--enable-realtime",
             "--host",
             "127.0.0.1",
             "--port",
             str(port),
         ],
-        server_log_file(tmp_path_factory, "haru_realtime"),
+        server_log_file(tmp_path_factory, f"haru_realtime_{variant}"),
         port,
     )
     try:

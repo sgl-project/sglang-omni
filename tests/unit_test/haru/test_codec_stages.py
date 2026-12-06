@@ -1,14 +1,22 @@
 # SPDX-License-Identifier: Apache-2.0
 """Test the codec stages that encode and decode Haru frames beside the backbone."""
 
+import json
 import threading
+from pathlib import Path
 from types import SimpleNamespace
 
 import torch
-from haru.config import CodecConfig
+from haru.config import CodecConfig, HaruConfig
 from haru.models.vibevoice_codec import VibeVoiceCodec, open_stream
+from safetensors.torch import save_file
 
-from sglang_omni.models.haru.codec_stages import CodecEncoderHooks, VocoderHooks
+from sglang_omni.models.haru.codec_stages import (
+    CODEC_WEIGHT_PREFIX,
+    CodecEncoderHooks,
+    VocoderHooks,
+    load_codec,
+)
 from sglang_omni.models.haru.config import (
     CODEC_ENCODER_STAGE,
     HARU_STAGE,
@@ -42,10 +50,15 @@ class FakeCodecStream:
 
 
 def session_append(
-    session: SessionIdentity, pcm: bytes, data: object, emitted: list[TimedChunk]
+    session: SessionIdentity,
+    pcm: bytes,
+    data: object,
+    emitted: list[TimedChunk],
+    *,
+    eos: bool = False,
 ) -> SessionAppend:
     return SessionAppend(
-        chunk=TimedChunk("audio", 0, 0, 0, pcm, format="pcm16"),
+        chunk=TimedChunk("audio", 0, 0, 0, pcm, format="pcm16", eos=eos),
         payload=StagePayload(request_id="frame", request=REQUEST, data=data),
         context=SessionContext(
             session_identity=session, cancelled=threading.Event(), emit=emitted.append
@@ -115,6 +128,41 @@ def test_the_vocoder_emits_each_conversation_frames_in_order_on_a_reset_stream()
     assert codec_streams[0].frames == 0
 
 
+def test_the_vocoder_bypasses_empty_eos_without_failing_concurrent_frame_decodes() -> (
+    None
+):
+    hooks = VocoderHooks(CONFIG, [FakeCodecStream(), FakeCodecStream()])
+    eos_session = SessionIdentity("eos")
+    frame_session = SessionIdentity("frame")
+    for session in (eos_session, frame_session):
+        hooks.open(session, REQUEST)
+    eos_emitted: list[TimedChunk] = []
+    frame_emitted: list[TimedChunk] = []
+    latent = torch.tensor([1.0, -1.0]).numpy().tobytes()
+
+    eos_payload, frame_payload = hooks.append_batch(
+        [
+            session_append(eos_session, b"", {}, eos_emitted, eos=True),
+            session_append(
+                frame_session,
+                b"",
+                {"latent": latent, "text": "Hi"},
+                frame_emitted,
+            ),
+        ]
+    )
+    (standalone_eos,) = hooks.append_batch(
+        [session_append(eos_session, b"", {}, eos_emitted, eos=True)]
+    )
+
+    assert eos_emitted == []
+    assert eos_payload.data == {}
+    assert standalone_eos.data == {}
+    assert [chunk.seq for chunk in frame_emitted] == [0]
+    assert frame_emitted[0].payload["text"] == "Hi"
+    assert frame_payload.data == {}
+
+
 def test_only_the_split_layout_takes_the_codec_streams_off_the_backbone() -> None:
     split = HaruSplitCodecPipelineConfig(model_path="Haru-4B", max_sessions=3)
 
@@ -151,3 +199,50 @@ def test_torch_codec_streams_in_the_codec_stages_reset_after_stepping() -> None:
         hooks.close(session)
 
         assert len(hooks.codec_streams) == 1
+
+
+def test_load_codec_strips_the_unused_direction_weights_and_stream_state(
+    tmp_path: Path,
+) -> None:
+    codec_config = CodecConfig(
+        base_channels=2,
+        encoder_depths=[1, 1, 1, 1, 1, 1, 1],
+        decoder_depths=[1, 1, 1, 1, 1, 1, 1],
+    )
+    haru_config = HaruConfig(codec=codec_config, dtype="float32")
+    (tmp_path / "config.json").write_text(
+        json.dumps(
+            {
+                "dtype": haru_config.dtype,
+                "codec": {
+                    "base_channels": codec_config.base_channels,
+                    "encoder_depths": list(codec_config.encoder_depths),
+                    "decoder_depths": list(codec_config.decoder_depths),
+                },
+            }
+        )
+    )
+    reference_codec = VibeVoiceCodec(codec_config)
+    save_file(
+        {
+            f"{CODEC_WEIGHT_PREFIX}{name}": tensor
+            for name, tensor in reference_codec.state_dict().items()
+        },
+        str(tmp_path / "model.safetensors"),
+    )
+
+    _, encoder_codec = load_codec(str(tmp_path), "cpu", None, direction="encoder")
+    _, decoder_codec = load_codec(str(tmp_path), "cpu", None, direction="decoder")
+    encoder_stream = open_stream(encoder_codec, backend="torch")
+    decoder_stream = open_stream(decoder_codec, backend="torch")
+
+    assert sum(p.numel() for p in encoder_codec.decoder.parameters()) == 0
+    assert sum(p.numel() for p in decoder_codec.encoder.parameters()) == 0
+    assert encoder_stream.decoder_state == []
+    assert decoder_stream.encoder_state == []
+    assert encoder_stream.encode(
+        torch.zeros((1, codec_config.frame_samples))
+    ).shape == (1, 1, codec_config.latent_dim)
+    assert decoder_stream.decode(
+        torch.zeros((1, 1, codec_config.latent_dim))
+    ).shape == (1, codec_config.frame_samples)

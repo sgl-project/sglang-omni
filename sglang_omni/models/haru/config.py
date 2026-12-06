@@ -10,6 +10,7 @@ from sglang_omni.config.schema import (
     EngineStageConfig,
     FactoryArgs,
     PipelineConfig,
+    PlacementConfig,
     StageConfig,
 )
 
@@ -105,6 +106,11 @@ class HaruPipelineConfig(PipelineConfig):
 class HaruSplitCodecPipelineConfig(HaruPipelineConfig):
     """The codec on a GPU of its own: the backbone's GPUs step conversations without encoding or decoding their frames."""
 
+    placement: PlacementConfig = Field(
+        default_factory=lambda: PlacementConfig(
+            require_memory_fraction_for_colocation=False
+        )
+    )
     stages: list[StageConfig] = Field(default_factory=split_codec_stages)
 
     def stage_factory_kwargs(
