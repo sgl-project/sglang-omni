@@ -45,7 +45,7 @@ from sglang_omni.serve.realtime.types import (
     Unit,
 )
 
-# The widest seed HaruSampling accepts.
+# Note (Junnan Li): The widest seed HaruSampling accepts.
 SEED_BITS = 63
 
 

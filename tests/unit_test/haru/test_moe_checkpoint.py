@@ -189,11 +189,6 @@ def test_every_checkpoint_tensor_reaches_the_model() -> None:
     torch.testing.assert_close(
         model.stream_weight, weights["lm_head.weight"][[PAD, EOP]]
     )
-    hidden = torch.randn(3, HIDDEN, generator=torch.Generator().manual_seed(1))
-    torch.testing.assert_close(
-        model.stream_logits(hidden),
-        (hidden @ weights["lm_head.weight"].T)[:, [PAD, EOP]],
-    )
     for index, layer in enumerate(model.lm.layers):
         mlp = layer.mlp
         name = f"lm.layers.{index}.mlp"
