@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from sglang.srt.hf_transformers import get_tokenizer
 from sglang.srt.runtime_context import max_speculative_num_draft_tokens
 from sglang.srt.speculative.ragged_verify import (
     RaggedVerifyMode,
@@ -46,7 +47,6 @@ def create_talker_scheduler(
 ) -> OmniScheduler[SGLangARRequestData]:
     """Create a codec scheduler with per-request condition embeddings."""
     from sglang.srt.arg_groups.model_override_base import resolved_view
-    from sglang.srt.utils.hf_transformers_utils import get_tokenizer
 
     from sglang_omni.models.minicpm_o.talker_model_runner import (
         MiniCPMOTalkerModelRunner,
@@ -175,7 +175,6 @@ def create_thinker_scheduler(
 ) -> OmniScheduler[SGLangARRequestData]:
     """Create a thinker scheduler with optional hidden-state capture for speech."""
     from sglang.srt.arg_groups.model_override_base import resolved_view
-    from sglang.srt.utils.hf_transformers_utils import get_tokenizer
 
     from sglang_omni.models.minicpm_o.request_builders import (
         build_thinker_stream_output,

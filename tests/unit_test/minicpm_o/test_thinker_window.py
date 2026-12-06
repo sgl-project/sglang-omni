@@ -10,6 +10,7 @@ import pytest
 import torch
 from pydantic import ValidationError
 from sglang.srt.managers.io_struct import SessionParams, TokenizedGenerateReqInput
+from sglang.srt.managers.schedule_batch import ReqKvInfo
 from sglang.srt.mem_cache.memory_pool import (
     MHATokenToKVPool,
     NoOpMHATokenToKVPool,
@@ -273,7 +274,7 @@ def test_cut_moves_the_kept_kv_down_the_session_row(
         )
         for layer in range(2)
     ]
-    kv = SimpleNamespace(
+    kv = ReqKvInfo(
         req_pool_idx=0,
         cache_protected_len=0,
         kv_committed_len=100,

@@ -8,6 +8,7 @@ import time
 from dataclasses import dataclass, field
 
 import torch
+from sglang.srt.hf_transformers import attach_additional_stop_token_ids
 from transformers import PreTrainedTokenizerFast
 
 from sglang_omni.models.fishaudio_s2_pro.payload_types import S2ProState
@@ -113,10 +114,6 @@ def build_sglang_tts_request(
     # Imports stay in the fallback branch: the cached-invariant path is the
     # per-request hot path and must not pay for them.
     if im_end_token_id is None or vocab_size is None:
-        from sglang.srt.utils.hf_transformers_utils import (
-            attach_additional_stop_token_ids,
-        )
-
         if not hasattr(tokenizer, "additional_stop_token_ids"):
             attach_additional_stop_token_ids(tokenizer)
         else:
@@ -214,8 +211,6 @@ def make_tts_scheduler_adapters(
     Pass ``im_end_token_id`` when the caller already holds an
     ``S2ProTokenizerAdapter`` so we do not build a second one here.
     """
-
-    from sglang.srt.utils.hf_transformers_utils import attach_additional_stop_token_ids
 
     if not hasattr(tokenizer, "additional_stop_token_ids"):
         attach_additional_stop_token_ids(tokenizer)

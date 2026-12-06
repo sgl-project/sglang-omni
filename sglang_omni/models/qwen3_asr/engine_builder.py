@@ -9,8 +9,8 @@ from typing import TYPE_CHECKING, Callable
 
 import torch
 from sglang.srt.environ import envs
-from sglang.srt.managers.mm_utils import init_mm_embedding_cache
-from sglang.srt.mem_cache.allocation_sizing import get_alloc_reserve_per_decode
+from sglang.srt.managers.mm_schedule import init_mm_embedding_cache
+from sglang.srt.mem_cache.allocation_sizing import get_decode_reserve
 from sglang.srt.server_args import ServerArgs
 from sglang.srt.utils import get_hip_version, is_gfx95_supported
 from transformers import (
@@ -410,10 +410,10 @@ class Qwen3ASREngineBuilder(AsrEngineBuilder[Qwen3ASRRequestData]):
         # note (wilsonzheng0327): the reserve was sized before the server args resolved.
         if self.draft_checkpoint is None:
             pass
-        elif get_alloc_reserve_per_decode() != self.speculative_reserve_tokens:
+        elif get_decode_reserve() != self.speculative_reserve_tokens:
             raise RuntimeError(
                 f"Qwen3-ASR sized its context for a {self.speculative_reserve_tokens}-token "
-                f"speculative reserve, but the scheduler reserves {get_alloc_reserve_per_decode()}"
+                f"speculative reserve, but the scheduler reserves {get_decode_reserve()}"
             )
         else:
             pass

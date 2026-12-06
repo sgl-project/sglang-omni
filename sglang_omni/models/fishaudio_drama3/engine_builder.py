@@ -9,6 +9,7 @@ from contextlib import nullcontext
 import torch
 from sglang.srt.arg_groups.model_override_base import resolved_view
 from sglang.srt.distributed.parallel_state import graph_capture
+from sglang.srt.environ import envs
 from sglang.srt.layers.attention.hybrid_linear_attn_backend import (
     HybridLinearAttnBackend,
 )
@@ -44,10 +45,6 @@ from sglang_omni.models.fishaudio_drama3.config import (
 )
 from sglang_omni.models.fishaudio_drama3.first_frame_graphs import (
     Drama3FirstFrameGraphs,
-)
-from sglang_omni.models.fishaudio_drama3.gdn_prefill_graph import (
-    GDNPrefillGraphAttnBackend,
-    install_gdn_prefill_graph,
 )
 from sglang_omni.models.fishaudio_drama3.hf_config import FishOmniConfig
 from sglang_omni.models.fishaudio_drama3.model_inputs import (
@@ -170,12 +167,9 @@ class Drama3EngineBuilder(SGLangGenerationEngineBuilder[Drama3RequestData]):
         QUANTIZATION_METHODS[QUANTIZATION_METHOD] = ExpertFp8Config
         QUANTIZATION_METHODS[INT4_QUANTIZATION_METHOD] = ExpertDenseInt4Config
         install_tuned_moe_configs()
-        install_gdn_prefill_graph(
-            FISH_OMNI_ARCHITECTURE,
-            max_sequences=(
-                self.max_running_requests if self.gdn_prefill_cuda_graphs else 0
-            ),
-        )
+        # note (ratish): the linear backend reads both when the stage builds it; the flag is written even when off because its default follows another flag.
+        envs.SGLANG_ENABLE_GDN_PREFILL_GRAPH_EXTEND.set(self.gdn_prefill_cuda_graphs)
+        envs.SGLANG_GDN_PREFILL_GRAPH_MAX_SEQS.set(self.max_running_requests)
 
     def generation_defaults(self, *, dtype: str) -> GenerationDefaults:
         return {
@@ -379,22 +373,20 @@ class Drama3EngineBuilder(SGLangGenerationEngineBuilder[Drama3RequestData]):
             pass
 
     def gdn_prefill_graph_status(self) -> str:
-        """Whether the breakable prefill graphs capture the GDN extend, and why not."""
+        """Whether the breakable prefill graphs capture the GDN extend."""
         sglang_runner = self.sglang_runner
         assert sglang_runner is not None
         attention_backend = sglang_runner.attn_backend
         assert isinstance(attention_backend, HybridLinearAttnBackend)
-        linear_backend = attention_backend.linear_attn_backend
-        if not self.gdn_prefill_cuda_graphs:
+        if not envs.SGLANG_ENABLE_GDN_PREFILL_GRAPH_EXTEND.get():
             return "off, tts_engine.factory.gdn_prefill_cuda_graphs is false"
-        elif not isinstance(linear_backend, GDNPrefillGraphAttnBackend):
-            return f"off, the linear backend is {type(linear_backend).__name__}"
-        elif (reason := linear_backend.prefill_graph_unsupported_reason()) is not None:
-            return f"off, {reason}"
         elif (
             not attention_backend.use_captured_forward_metadata_for_breakable_cuda_graph
         ):
-            return "off, the prefill runs eager or without the breakable graph"
+            return (
+                "off, the prefill runs eager, without the breakable graph, or the "
+                "linear backend cannot capture its extend"
+            )
         else:
             return (
                 f"on, each prefill graph captures the linear-attention extend of up "

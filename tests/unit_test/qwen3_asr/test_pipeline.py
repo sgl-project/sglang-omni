@@ -612,7 +612,7 @@ def patch_engine_dependencies(
         lambda device, gpu_id: f"cuda:{gpu_id or 0}",
     )
     # The scheduler SGLang would build reserves two verify widths of the block-8 test draft.
-    monkeypatch.setattr(qwen3_asr_builder, "get_alloc_reserve_per_decode", lambda: 16)
+    monkeypatch.setattr(qwen3_asr_builder, "get_decode_reserve", lambda: 16)
 
     monkeypatch.setattr(
         qwen3_asr_builder.AutoTokenizer,
@@ -1037,9 +1037,7 @@ def test_a_request_that_fits_the_context_without_a_draft_fits_with_its_reserve(
     builder.adjust_overrides(overrides)
 
     reserve_tokens = 16 if with_draft else 0
-    monkeypatch.setattr(
-        omni_scheduler, "get_alloc_reserve_per_decode", lambda: reserve_tokens
-    )
+    monkeypatch.setattr(omni_scheduler, "get_decode_reserve", lambda: reserve_tokens)
     # The scheduler sets max_req_len to one token below the model context.
     scheduler = SimpleNamespace(
         draft_worker=object() if with_draft else None,
@@ -1091,9 +1089,9 @@ def test_the_qwen3_asr_context_reserve_must_match_the_scheduler(
     )
     builder.draft_checkpoint.cleanup()
 
-    monkeypatch.setattr(qwen3_asr_builder, "get_alloc_reserve_per_decode", lambda: 16)
+    monkeypatch.setattr(qwen3_asr_builder, "get_decode_reserve", lambda: 16)
     builder.validate_after_model_setup(object(), object())
-    monkeypatch.setattr(qwen3_asr_builder, "get_alloc_reserve_per_decode", lambda: 24)
+    monkeypatch.setattr(qwen3_asr_builder, "get_decode_reserve", lambda: 24)
     with pytest.raises(RuntimeError, match="16-token speculative reserve"):
         builder.validate_after_model_setup(object(), object())
 
@@ -1373,6 +1371,31 @@ def test_qwen3_asr_glue_graph_stage_override_is_preserved() -> None:
     config.stage_named("asr").env["SGLANG_ENABLE_METADATA_GLUE_GRAPH"] = "0"
     assert (
         config.resolved_stage_env_defaults("asr")["SGLANG_ENABLE_METADATA_GLUE_GRAPH"]
+        == "0"
+    )
+
+
+def test_qwen3_asr_graph_fill_fast_path_default_is_cuda_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config = Qwen3ASRPipelineConfig(model_path="Qwen/Qwen3-ASR-1.7B")
+    assert "SGLANG_OPT_CUDA_GRAPH_FILL_FAST_PATH" not in (
+        config.resolved_stage_env_defaults("asr")
+    )
+
+    monkeypatch.setattr(qwen3_asr_builder.current_platform, "is_cuda", lambda: True)
+    assert (
+        config.resolved_stage_env_defaults("asr")[
+            "SGLANG_OPT_CUDA_GRAPH_FILL_FAST_PATH"
+        ]
+        == "1"
+    )
+
+    config.stage_named("asr").env["SGLANG_OPT_CUDA_GRAPH_FILL_FAST_PATH"] = "0"
+    assert (
+        config.resolved_stage_env_defaults("asr")[
+            "SGLANG_OPT_CUDA_GRAPH_FILL_FAST_PATH"
+        ]
         == "0"
     )
 

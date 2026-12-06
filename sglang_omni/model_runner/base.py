@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Generic, Literal, Protocol, TypeAlias
 import torch
 from sglang.srt.beam_search.logits_capture import capture_pre_sample_logits
 from sglang.srt.speculative.ragged_verify import RaggedVerifyLayout
-from sglang.srt.utils.common import async_h2d, is_pin_memory_available
+from sglang.srt.utils import async_h2d, is_pin_memory_available
 
 from sglang_omni.model_runner.model_worker import ModelWorker
 from sglang_omni.model_runner.prefill_inputs import (
@@ -54,7 +54,6 @@ if TYPE_CHECKING:
         CaptureHiddenMode,
         ForwardBatch,
     )
-    from sglang.srt.sampling.sampling_batch_info import SamplingBatchInfo
 
     from sglang_omni.models.dots_tts.model_runner import DotsFlowLaunchBuf
     from sglang_omni.models.personaplex.model_runner import PersonaPlexFrameBatch
@@ -604,7 +603,7 @@ class ModelRunner(Generic[RequestDataInput]):
             pending.event.synchronize()
             self.async_query_miss += 1
         # Skip reqs finished or retracted in a prior (lagged) step so _finalize
-        # neither re-emits nor re-frees their KV (mirrors _resolve_and_process).
+        # neither re-emits nor re-frees their KV.
         skip_rids = {
             req.request_id
             for req in pending.scheduler_output.requests
@@ -1409,8 +1408,11 @@ class ModelRunner(Generic[RequestDataInput]):
         seed; this keeps TP ranks in sync without mutating the public request seed.
         """
         sampling_info = forward_batch.sampling_info
-        if sampling_info.sampling_seed is not None:
-            self.validate_seeded_batch(sampling_info)
+        if sampling_info.rows_with_seed is not None:
+            # note (ratish): these seeds are per process and leave user seeds unmasked;
+            # replaced so draws match across TP ranks.
+            sampling_info.sampling_seed = None
+        elif sampling_info.sampling_seed is not None:
             return
         else:
             pass
@@ -1419,7 +1421,6 @@ class ModelRunner(Generic[RequestDataInput]):
             return
         else:
             pass
-        self.validate_seeded_batch(sampling_info)
         for sp in sampling_params:
             if sp.sampling_seed is not None and not (
                 0 <= sp.sampling_seed <= SAMPLING_SEED_MASK
@@ -1455,32 +1456,6 @@ class ModelRunner(Generic[RequestDataInput]):
         ).to(sampling_info.device, non_blocking=True)
         self.sampling_seed_batch_key = batch_key
         self.sampling_seed_batch_tensor = sampling_info.sampling_seed
-
-    def validate_seeded_batch(self, sampling_info: SamplingBatchInfo) -> None:
-        """Refuse a seeded min_p batch unless this runner's sampler applies min_p to it."""
-        if sampling_info.need_min_p_sampling:
-            # note (wilsonzheng0327): imported here, as model_worker does, so that runners
-            # without an SGLang model runner, such as the Torch-MPS ones, never load it.
-            from sglang_omni.model_runner.sglang_model_runner import (
-                PyTorchSeededSampler,
-            )
-
-            if isinstance(self.tp_worker.model_runner.sampler, PyTorchSeededSampler):
-                pass
-            else:
-                self.validate_seeded_sampling_supported(sampling_info)
-        else:
-            pass
-
-    @staticmethod
-    def validate_seeded_sampling_supported(sampling_info: SamplingBatchInfo) -> None:
-        if sampling_info.need_min_p_sampling:
-            raise ValueError(
-                "SGLang seeded sampling does not support min_p yet; set min_p=0 "
-                "or omit request seed"
-            )
-        else:
-            pass
 
     @staticmethod
     def enable_sampler_logprobs(forward_batch: ForwardBatch, batch_size: int) -> None:
@@ -1531,29 +1506,14 @@ class ModelRunner(Generic[RequestDataInput]):
             data = sched_req.data
             # note (wilsonzheng0327): a middle prefill chunk samples a token the scheduler
             # never commits, so its logprob would leave one more logprob than tokens.
-            if data.return_logprob and not self.is_chunked_request(sched_req):
+            if data.return_logprob and data.req.extend_end >= len(
+                data.req.full_untruncated_fill_ids
+            ):
                 data.output_token_logprobs.append(
                     [logprobs[row_idx], token_ids[row_idx]]
                 )
             else:
                 pass
-
-    @staticmethod
-    def is_chunked_request(sched_req: SchedulerRequest) -> bool:
-        """Whether this row is a prefill chunk before the request's last one."""
-        try:
-            req = sched_req.data.req
-        except AttributeError:
-            return False
-        if req is None:
-            return False
-        else:
-            pass
-        try:
-            middle_chunks = req.inflight_middle_chunks
-        except AttributeError:
-            return False
-        return int(middle_chunks) > 0
 
     @staticmethod
     def req_is_retracted(req: Req) -> bool:
