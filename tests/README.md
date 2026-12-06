@@ -602,6 +602,12 @@ that happened to contain an older version of the test.
     prefill budget refuses for KV while nothing is running or admitted is marked
     for a `session_capacity_exhausted` end; a unit held behind other work, or
     held back for another reason, keeps waiting.
+  - session unit KV refusal through the real scheduler, bridge, streaming
+    session and a four-page CPU KV pool (`test_session_kv_refusal.py`): the
+    refused unit leaves the waiting queue and the bridge with a
+    `session_capacity_exhausted` error, its session keeps its KV until it
+    closes, the unit queued behind it is admitted on the next pass, and the
+    session's next unit is admitted once capacity returns.
 - `unit_test/qwen3_asr/`: Qwen3-ASR unit tests:
   - pipeline config and stage factory `max_running_requests=64` default,
     async-decode default,
