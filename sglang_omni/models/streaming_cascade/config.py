@@ -54,6 +54,7 @@ from sglang_omni.proto.streams import (
     AUDIO_FORMATS,
     COMMIT,
     CONFIGURE,
+    IMAGE_FRAME,
     INTERRUPT,
     MESSAGES,
     PCM16,
@@ -66,6 +67,7 @@ from sglang_omni.proto.streams import (
     TOOL_CALL,
     TRUNCATE,
     AudioPort,
+    ImagePort,
     SessionPorts,
     published_audio_port,
 )
@@ -73,7 +75,7 @@ from sglang_omni.scheduling.session import NODE_STAGE_MAX_OPEN_SESSIONS
 
 NAME_PATTERN = r"^[a-z][a-z0-9_]*$"
 NODE_FIELDS = frozenset({"name", "inputs"})
-INPUT_FORMATS = frozenset({PCM16, SESSION_CONTROL})
+INPUT_FORMATS = frozenset({PCM16, IMAGE_FRAME, SESSION_CONTROL})
 INSTRUCTIONS_FIELD = "system_prompt"
 SAMPLING_FIELDS = {
     "temperature": "temperature",
@@ -81,6 +83,12 @@ SAMPLING_FIELDS = {
 }
 # `turn_detection` belongs to the VAD node of the Session; the cascade takes the key and changes nothing.
 UPDATE_KEYS = frozenset({"nodes", "instructions", "sampling", "turn_detection"})
+
+
+def component_input_formats(source: str, consumes: frozenset[str]) -> frozenset[str]:
+    """The formats a component node takes from `source` when its input names none."""
+    # note (wenyao): A bare input is the client's audio and controls; a node takes camera frames only by naming input:image_frame, so only a profile that uses them asks the client for them and routes them to it.
+    return consumes - {IMAGE_FRAME} if source == GRAPH_INPUT else consumes
 
 
 class CascadeSessionNodeConfig(SessionNodeConfig):
@@ -176,7 +184,11 @@ class NodeSettings(BaseModel):
         edges: dict[str, frozenset[str]] = {}
         for entry in self.data_inputs:
             source, format = parse_input(entry)
-            formats = self.consumes if format is None else frozenset({format})
+            formats = (
+                component_input_formats(source, self.consumes)
+                if format is None
+                else frozenset({format})
+            )
             edges[source] = edges.get(source, frozenset()) | (formats & self.consumes)
         return edges
 
@@ -615,8 +627,16 @@ class ComponentGraphConfig(BaseModel):
             if isinstance(node.component, OpenAISpeechSynthesizerConfig)
             and AUDIO_FORMATS & set(self.publish.get(node.name, ()))
         ]
+        audio_input = AudioPort(PCM16, SESSION_INPUT_SAMPLE_RATE_HZ)
+        if any(
+            IMAGE_FRAME in node.edges().get(GRAPH_INPUT, frozenset())
+            for node in self.nodes
+        ):
+            inputs = (audio_input, ImagePort(IMAGE_FRAME))
+        else:
+            inputs = (audio_input,)
         return SessionPorts(
-            input=(AudioPort(PCM16, SESSION_INPUT_SAMPLE_RATE_HZ),),
+            input=inputs,
             output=published_audio_port(self.published_audio_ports()),
             unit_ms=unit_ms,
             controls=controls,
@@ -743,7 +763,13 @@ class StreamingCascadePipelineConfig(AudioSessionPipelineConfig):
                         entry if isinstance(entry, str) else entry.source
                     )
                 formats = (
-                    (format,) if format else (sorted(consumes) if consumes else (None,))
+                    (format,)
+                    if format
+                    else (
+                        sorted(component_input_formats(source, consumes))
+                        if consumes
+                        else (None,)
+                    )
                 )
                 for accepted in formats:
                     selected = source if accepted is None else f"{source}:{accepted}"
