@@ -212,7 +212,7 @@ Settings → Shortcuts → presets set the four main shortcuts at once; no field
 | `features.sessions` | array of 4 shortcuts: Go to session 1, 2, 3 (go to that session when it exists; set only in the settings file, the page lists Next session alone), then Next session (the next one in the list, around) | `[{"keys": ""}, {"keys": ""}, {"keys": ""}, {"keys": "Option+Tab", "trigger": "tap"}]` (tap only; `"keys": ""` = that shortcut off) | Settings → Experimental → Sessions |
 | `tuning.asr`: `piecesAfterSec`, `pieceMinSec`, `pieceMaxSec`, `earlyPiecesAfterSec`, `earlyPieceMinSec`, `earlyPieceMaxSec`, `pauseMinMS` | integers | absent or `0`: the speech model's own (60, 20, 45 s; early 20, 10, 25 s; 300 ms). Below zero is `0`; a shortest piece not below the longest keeps the model's range | Settings → Experimental → Speech pieces |
 | `tuning.clean`: `partWords`, `partsTogether`, `earlyCleanAfterSec`, `liveBlockChars`, `liveContextChars`, `headPauseMS`, `headAsks`, `headKeep`, `liveMaxTerms` | integers | absent or `0`: Voxt's own (300 words, 4, 45 s, 300, 300, 500 ms, 20, 3, 30 terms) | Settings → Experimental → Dictation clean-up |
-| `tuning.clean`: `separateParts`, `liveOnLocalLLM` | bools | `false` | Clean up each piece on its own; Clean up as you speak with a model on this Mac |
+| `tuning.clean`: `separateParts`, `carrySentence`, `liveOnLocalLLM` | bools | `false` | Clean up each piece on its own; Carry an unfinished sentence to the next piece; Clean up as you speak with a model on this Mac |
 | `tuning.meeting`: `correctBatchLines`, `correctBatchRunes`, `summaryWindowRunes` | integers | absent or `0`: 250 lines, 20,000 and 12,000 characters | Settings → Experimental → Meetings |
 | `tuning.meeting.correctThinking` | string | `""`: `low`; `none`, `medium`, `high` | Thinking for the correction |
 | `tuning.meeting`: `correctTurns`, `overlapOnLocalLLM` | bools | `false` | Correct with the earlier requests; Correct during the last pass with a model on this Mac |
@@ -335,8 +335,8 @@ In `generation`, an absent field leaves Voxt's or the service's default. A field
 | `keepAlive` | string | Ollama only: how long it keeps the model loaded, such as `5m` |
 | `includeUsage` | bool or absent | oMLX only: usage in stream events; absent = on |
 | `promptCache` | bool | Anthropic's Messages API only: the system prompt goes to its prompt cache; absent = off |
-| `warmUp` | bool | The other APIs: at record start, Transcribe's clean-up or Translate's prompt is sent for one output token (16 on the Responses API) so that it is in the service's prompt cache; not with a picture; absent = off |
-| `outputCapRatio` | number | Output limit, times the input: the most output tokens are this times the last user message's estimated tokens, at least 16; a smaller `maxOutputTokens` wins; absent, `0` or below zero = no cap |
+| `warmUp` | bool | The other APIs: at record start, Transcribe's clean-up or Translate's prompt is sent for one output token (16 on the Responses API) so that it is in the service's prompt cache; absent = off |
+| `outputCapRatio` | number | Output limit, times the input: the most output tokens are this times the last user message's estimated tokens, at least 16; a smaller `maxOutputTokens` wins; Transcribe's clean-up and Translate only, and not while the model thinks; absent, `0` or below zero = no cap |
 | `extraBodyJSON` | string | Request parameters: a JSON object **as a string**, merged into the request last (JSON merge patch: its keys win, `null` removes a field) |
 
 ### Updates and network (Settings → About, Speech models → Network)

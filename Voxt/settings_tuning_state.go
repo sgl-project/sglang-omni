@@ -29,18 +29,30 @@ type tuningRowViewState struct {
 	Options []string `json:"options,omitempty"`
 	Default string   `json:"default"` // "Default: 60 s"
 	Changed bool     `json:"changed,omitempty"`
+	// Effects are what raising and lowering it do (a switch: on, off).
+	Effects []tuningEffectViewState `json:"effects,omitempty"`
+	Stage   string                  `json:"stage,omitempty"` // "Affects writing the answer (decode)"
+}
+
+type tuningEffectViewState struct {
+	Label string `json:"label"` // "Higher", "Turned on"
+	Text  string `json:"text"`
 }
 
 type tuningGroupViewState struct {
 	Title string               `json:"title"`
 	Note  string               `json:"note"`
 	Rows  []tuningRowViewState `json:"rows"`
+	// Picture draws an example with the rows' values (settings_tuning_picture.go).
+	Picture []tuningBarViewState `json:"picture,omitempty"`
 }
 
 // tuningField is one row: a number (num), a switch (flag) or a choice
 // (text, among values shown as labels).
 type tuningField struct {
 	key, title, help, unit string
+	up, down               string
+	stage                  string // the language model work it changes: "prefill", "decode", "both"; "" none
 	def, lo, hi, step      float64
 	num                    func(*settings.Tuning) *int
 	flag                   func(*settings.Tuning) *bool
@@ -53,64 +65,118 @@ type tuningGroup struct {
 	fields      []tuningField
 }
 
-// tuningGroups lists the rows (the defaults are the code's constants).
+// tuningGroups lists the rows (the defaults are the code's constants):
+// help says what a row is, up and down what raising or lowering it (for
+// a switch: turning it on or off) does.
 func tuningGroups(translator *i18n.Translator) []tuningGroup {
 	sec, ms, words, chars, lines := translator.T("s"), translator.T("ms"), translator.T("words"), translator.T("characters"), translator.T("lines")
 	return []tuningGroup{
 		{title: translator.T("Speech pieces"), note: translator.T("A long recording is recognised in pieces while you speak, so that less is left after you stop. Applies to the speech models on this Mac."), fields: []tuningField{
 			{key: "asr.after", title: translator.T("Pieces from"), unit: sec, def: 60, lo: 10, hi: 600, step: 5, num: func(t *settings.Tuning) *int { return &t.ASR.PiecesAfterSec },
-				help: translator.T("A recording shorter than this is recognised whole after you stop. Lower: less to wait for after a long recording; a piece knows less of what comes after it.")},
+				help: translator.T("A recording shorter than this is recognised whole after you stop."),
+				up:   translator.T("More recordings are recognised whole, with all their context; after a long one you wait longer."),
+				down: translator.T("Less to wait for after a long recording; each piece knows less of what comes after it.")},
 			{key: "asr.min", title: translator.T("Shortest piece"), unit: sec, def: 20, lo: 5, hi: 300, step: 5, num: func(t *settings.Tuning) *int { return &t.ASR.PieceMinSec },
-				help: translator.T("Where a pause is looked for starts here. Short pieces recognise with less context.")},
+				help: translator.T("Where a pause is looked for starts here."),
+				up:   translator.T("Longer pieces, recognised with more context."),
+				down: translator.T("Shorter pieces are possible; they recognise with less context.")},
 			{key: "asr.max", title: translator.T("Longest piece"), unit: sec, def: 45, lo: 10, hi: 600, step: 5, num: func(t *settings.Tuning) *int { return &t.ASR.PieceMaxSec },
-				help: translator.T("With no pause before this, the piece is cut at its quietest moment. Must be longer than the shortest piece.")},
+				help: translator.T("With no pause before this, the piece is cut at its quietest moment. Must be longer than the shortest piece."),
+				up:   translator.T("Longer pieces with more context; up to this much is left to recognise after you stop."),
+				down: translator.T("Less left after you stop; more cuts fall inside a sentence.")},
 			{key: "asr.pause", title: translator.T("Shortest pause to cut at"), unit: ms, def: 300, lo: 100, hi: 3000, step: 50, num: func(t *settings.Tuning) *int { return &t.ASR.PauseMinMS },
-				help: translator.T("Longer: cuts fall between sentences more often, and more pieces are cut at the longest length.")},
-			{key: "asr.earlyAfter", title: translator.T("Pieces from, with clean-up as you speak"), unit: sec, def: 20, lo: 5, hi: 600, step: 5, num: func(t *settings.Tuning) *int { return &t.ASR.EarlyPiecesAfterSec },
-				help: translator.T("The same, when the language model cleans up the pieces while you speak (As you speak, ahead of time).")},
-			{key: "asr.earlyMin", title: translator.T("Shortest piece, with clean-up as you speak"), unit: sec, def: 10, lo: 5, hi: 300, step: 5, num: func(t *settings.Tuning) *int { return &t.ASR.EarlyPieceMinSec },
-				help: translator.T("In the evaluation, 6 s pieces lost more than 10 points of clean-up quality; 30 s pieces lost about 2.")},
-			{key: "asr.earlyMax", title: translator.T("Longest piece, with clean-up as you speak"), unit: sec, def: 25, lo: 10, hi: 600, step: 5, num: func(t *settings.Tuning) *int { return &t.ASR.EarlyPieceMaxSec },
-				help: translator.T("Must be longer than the shortest piece.")},
+				help: translator.T("The shortest silence a piece may end at."),
+				up:   translator.T("Cuts fall between sentences more often, and more pieces are cut at the longest length."),
+				down: translator.T("A short breath can end a piece, so a cut may fall inside a sentence.")},
+			{key: "asr.earlyAfter", stage: "decode", title: translator.T("Pieces from, with clean-up as you speak"), unit: sec, def: 20, lo: 5, hi: 600, step: 5, num: func(t *settings.Tuning) *int { return &t.ASR.EarlyPiecesAfterSec },
+				help: translator.T("The same, when the language model cleans up the pieces while you speak (As you speak, ahead of time)."),
+				up:   translator.T("Fewer recordings are cleaned up while you speak; more is left after you stop."),
+				down: translator.T("Shorter recordings are cleaned up while you speak too.")},
+			{key: "asr.earlyMin", stage: "decode", title: translator.T("Shortest piece, with clean-up as you speak"), unit: sec, def: 10, lo: 5, hi: 300, step: 5, num: func(t *settings.Tuning) *int { return &t.ASR.EarlyPieceMinSec },
+				help: translator.T("The shortest piece when the language model cleans up while you speak."),
+				up:   translator.T("Better clean-up: in the evaluation, 30 s pieces lost about 2 points of quality."),
+				down: translator.T("Pieces reach the language model sooner; in the evaluation, 6 s pieces lost more than 10 points of quality.")},
+			{key: "asr.earlyMax", stage: "decode", title: translator.T("Longest piece, with clean-up as you speak"), unit: sec, def: 25, lo: 10, hi: 600, step: 5, num: func(t *settings.Tuning) *int { return &t.ASR.EarlyPieceMaxSec },
+				help: translator.T("Must be longer than the shortest piece."),
+				up:   translator.T("Longer pieces; more is left after you stop."),
+				down: translator.T("Less left after you stop; more cuts fall inside a sentence.")},
 		}},
-		{title: translator.T("Dictation clean-up"), note: translator.T("How Transcribe's clean-up splits the text and when it asks the language model. When to clean up is on the Transcribe page."), fields: []tuningField{
-			{key: "clean.partWords", title: translator.T("Part size"), unit: words, def: compose.PieceWords, lo: 50, hi: 5000, step: 50, num: func(t *settings.Tuning) *int { return &t.Clean.PartWords },
-				help: translator.T("A longer text is cleaned up in parts of at most this size. Larger: fewer seams between parts; a slower model takes longer for each.")},
-			{key: "clean.together", title: translator.T("Parts asked at once"), def: 4, lo: 1, hi: 16, step: 1, num: func(t *settings.Tuning) *int { return &t.Clean.PartsTogether },
-				help: translator.T("For a remote language model. More: a long text is done sooner; a service with a rate limit refuses more requests.")},
-			{key: "clean.earlyAfter", title: translator.T("Clean up in turns from"), unit: sec, def: 45, lo: 10, hi: 600, step: 5, num: func(t *settings.Tuning) *int { return &t.Clean.EarlyCleanAfterSec },
-				help: translator.T("With As you speak, ahead of time: a recording longer than this is cleaned up piece by piece while you speak.")},
-			{key: "clean.separate", title: translator.T("Clean up each piece on its own"), flag: func(t *settings.Tuning) *bool { return &t.Clean.SeparateParts },
-				help: translator.T("Off: the pieces go as turns of one conversation, and the model reads the pieces before each one; the input is about 12 times as long. On: fewer tokens; a correction that refers to an earlier piece is missed.")},
-			{key: "clean.block", title: translator.T("Block size while you speak"), unit: chars, def: compose.PieceChars, lo: 50, hi: 3000, step: 50, num: func(t *settings.Tuning) *int { return &t.Clean.LiveBlockChars },
-				help: translator.T("With As you speak, by sentence: finished sentences go in blocks of at most this size. Smaller: less left after you stop; in the evaluation, very small pieces lost quality and some models wrote nonsense.")},
-			{key: "clean.context", title: translator.T("Text before a block"), unit: chars, def: compose.PieceChars, lo: 0, hi: 3000, step: 50, num: func(t *settings.Tuning) *int { return &t.Clean.LiveContextChars },
-				help: translator.T("The cleaned text before a block that goes with it, so that sentences join up. Longer: more input for each request.")},
-			{key: "clean.headPause", title: translator.T("Pause before asking ahead"), unit: ms, def: 500, lo: 100, hi: 5000, step: 100, num: func(t *settings.Tuning) *int { return &t.Clean.HeadPauseMS },
-				help: translator.T("With As you speak, ahead of time: after this much silence, the whole text so far is sent. Shorter: more requests.")},
-			{key: "clean.headAsks", title: translator.T("Asks ahead per recording"), def: 20, lo: 1, hi: 200, step: 1, num: func(t *settings.Tuning) *int { return &t.Clean.HeadAsks },
-				help: translator.T("The most whole-text requests one recording sends before you stop.")},
-			{key: "clean.headKeep", title: translator.T("Answers kept ahead"), def: 3, lo: 1, hi: 10, step: 1, num: func(t *settings.Tuning) *int { return &t.Clean.HeadKeep },
-				help: translator.T("How many texts asked ahead keep their requests running. More: more requests at the same time.")},
-			{key: "clean.terms", title: translator.T("Dictionary terms for clean-up as you speak"), def: compose.GlossaryAllUpTo, lo: 0, hi: 1000, step: 10, num: func(t *settings.Tuning) *int { return &t.Clean.LiveMaxTerms },
-				help: translator.T("With more terms than this in the dictionary, the clean-up waits until you stop: each block would carry the whole dictionary.")},
-			{key: "clean.local", title: translator.T("Clean up as you speak with a model on this Mac"), flag: func(t *settings.Tuning) *bool { return &t.Clean.LiveOnLocalLLM },
-				help: translator.T("On: the language model shares the GPU with the speech model while you speak, which can slow both down.")},
+		{title: translator.T("Dictation clean-up"), note: translator.T("How Transcribe's clean-up splits the text and when it asks the language model. When to clean up is on the Transcribe page. What you wait for after you stop is mostly the answer the model still has to write (decode); reading the input (prefill) takes a few percent of it."), fields: []tuningField{
+			{key: "clean.partWords", stage: "decode", title: translator.T("Part size"), unit: words, def: compose.PieceWords, lo: 50, hi: 5000, step: 50, num: func(t *settings.Tuning) *int { return &t.Clean.PartWords },
+				help: translator.T("A longer text is cleaned up in parts of at most this size."),
+				up:   translator.T("Fewer seams between parts; a slower model takes longer for each."),
+				down: translator.T("More parts, each done sooner; more seams where sentences may not join up.")},
+			{key: "clean.together", stage: "decode", title: translator.T("Parts asked at once"), def: 4, lo: 1, hi: 16, step: 1, num: func(t *settings.Tuning) *int { return &t.Clean.PartsTogether },
+				help: translator.T("For a remote language model: how many parts go out at the same time."),
+				up:   translator.T("A long text is done sooner; a service with a rate limit refuses more requests."),
+				down: translator.T("Fewer refused requests; a long text takes longer.")},
+			{key: "clean.earlyAfter", stage: "decode", title: translator.T("Clean up in turns from"), unit: sec, def: 45, lo: 10, hi: 600, step: 5, num: func(t *settings.Tuning) *int { return &t.Clean.EarlyCleanAfterSec },
+				help: translator.T("With As you speak, ahead of time: a recording longer than this is cleaned up piece by piece while you speak."),
+				up:   translator.T("Fewer recordings are cleaned up in pieces; more is left after you stop."),
+				down: translator.T("Shorter recordings are cleaned up in pieces too: less to wait for, more requests.")},
+			{key: "clean.separate", stage: "prefill", title: translator.T("Clean up each piece on its own"), flag: func(t *settings.Tuning) *bool { return &t.Clean.SeparateParts },
+				help: translator.T("How the pieces cleaned up while you speak go to the language model."),
+				up:   translator.T("Each request is its piece alone: fewer tokens; a correction that refers to an earlier piece is missed."),
+				down: translator.T("The pieces go as turns of one conversation, and the model reads the pieces before each one; the input is about 12 times as long.")},
+			{key: "clean.carry", title: translator.T("Carry an unfinished sentence to the next piece"), flag: func(t *settings.Tuning) *bool { return &t.Clean.CarrySentence },
+				help: translator.T("When pieces are cleaned up while you speak: a piece that ends inside a sentence leaves that sentence to the next piece."),
+				up:   translator.T("In the evaluation, 5-minute recordings scored about 5 points higher; the last sentence waits for the next piece."),
+				down: translator.T("A sentence cut between two pieces is cleaned up in two halves.")},
+			{key: "clean.block", stage: "decode", title: translator.T("Block size while you speak"), unit: chars, def: compose.PieceChars, lo: 50, hi: 3000, step: 50, num: func(t *settings.Tuning) *int { return &t.Clean.LiveBlockChars },
+				help: translator.T("With As you speak, by sentence: finished sentences go in blocks of at most this size."),
+				up:   translator.T("Fewer requests with more context; more is left after you stop."),
+				down: translator.T("Less left after you stop; in the evaluation, very small blocks lost quality and some models wrote nonsense.")},
+			{key: "clean.context", stage: "prefill", title: translator.T("Text before a block"), unit: chars, def: compose.PieceChars, lo: 0, hi: 3000, step: 50, num: func(t *settings.Tuning) *int { return &t.Clean.LiveContextChars },
+				help: translator.T("The cleaned text before a block that goes with it, so that sentences join up."),
+				up:   translator.T("Sentences join up better; more input for each request."),
+				down: translator.T("Less input; a block may not join up with the text before it.")},
+			{key: "clean.headPause", stage: "decode", title: translator.T("Pause before asking ahead"), unit: ms, def: 500, lo: 100, hi: 5000, step: 100, num: func(t *settings.Tuning) *int { return &t.Clean.HeadPauseMS },
+				help: translator.T("With As you speak, ahead of time: after this much silence, the whole text so far is sent."),
+				up:   translator.T("Fewer requests; an answer is ready when you stop less often."),
+				down: translator.T("More requests; an answer is ready when you stop more often.")},
+			{key: "clean.headAsks", stage: "decode", title: translator.T("Asks ahead per recording"), def: 20, lo: 1, hi: 200, step: 1, num: func(t *settings.Tuning) *int { return &t.Clean.HeadAsks },
+				help: translator.T("The most whole-text requests one recording sends before you stop."),
+				up:   translator.T("A long recording keeps asking ahead: more requests and tokens."),
+				down: translator.T("Fewer requests; late in a long recording, nothing is asked ahead.")},
+			{key: "clean.headKeep", stage: "decode", title: translator.T("Answers kept ahead"), def: 3, lo: 1, hi: 10, step: 1, num: func(t *settings.Tuning) *int { return &t.Clean.HeadKeep },
+				help: translator.T("How many texts asked ahead keep their requests running."),
+				up:   translator.T("More requests at the same time."),
+				down: translator.T("Fewer requests at the same time; an earlier request is stopped sooner.")},
+			{key: "clean.terms", stage: "prefill", title: translator.T("Dictionary terms for clean-up as you speak"), def: compose.GlossaryAllUpTo, lo: 0, hi: 1000, step: 10, num: func(t *settings.Tuning) *int { return &t.Clean.LiveMaxTerms },
+				help: translator.T("With more terms than this in the dictionary, the clean-up waits until you stop."),
+				up:   translator.T("A larger dictionary still cleans up while you speak; each block carries the whole dictionary."),
+				down: translator.T("With a large dictionary, the clean-up waits until you stop, and you wait longer.")},
+			{key: "clean.local", stage: "both", title: translator.T("Clean up as you speak with a model on this Mac"), flag: func(t *settings.Tuning) *bool { return &t.Clean.LiveOnLocalLLM },
+				help: translator.T("Whether a language model on this Mac cleans up while you speak."),
+				up:   translator.T("Less left after you stop; the language model shares the GPU with the speech model, which can slow both down."),
+				down: translator.T("With a model on this Mac, the clean-up waits until you stop.")},
 		}},
 		{title: translator.T("Meetings"), note: translator.T("The correction of a meeting's transcript and its summary."), fields: []tuningField{
-			{key: "meeting.lines", title: translator.T("Lines per correction request"), unit: lines, def: 250, lo: 10, hi: 2000, step: 10, num: func(t *settings.Tuning) *int { return &t.Meeting.CorrectBatchLines },
-				help: translator.T("Fewer: more requests, each answered sooner; a line sees less of the meeting around it.")},
-			{key: "meeting.chars", title: translator.T("Characters per correction request"), unit: chars, def: 20000, lo: 1000, hi: 200000, step: 1000, num: func(t *settings.Tuning) *int { return &t.Meeting.CorrectBatchRunes },
-				help: translator.T("A request ends at whichever comes first, the lines or the characters.")},
-			{key: "meeting.thinking", title: translator.T("Thinking for the correction"), text: func(t *settings.Tuning) *string { return &t.Meeting.CorrectThinking },
+			{key: "meeting.lines", stage: "both", title: translator.T("Lines per correction request"), unit: lines, def: 250, lo: 10, hi: 2000, step: 10, num: func(t *settings.Tuning) *int { return &t.Meeting.CorrectBatchLines },
+				help: translator.T("A correction request carries at most this many lines."),
+				up:   translator.T("Fewer requests; a line sees more of the meeting, and each answer takes longer."),
+				down: translator.T("More requests, each answered sooner; a line sees less of the meeting around it.")},
+			{key: "meeting.chars", stage: "both", title: translator.T("Characters per correction request"), unit: chars, def: 20000, lo: 1000, hi: 200000, step: 1000, num: func(t *settings.Tuning) *int { return &t.Meeting.CorrectBatchRunes },
+				help: translator.T("A request ends at whichever comes first, the lines or the characters."),
+				up:   translator.T("Fewer, longer requests; the model needs a larger context."),
+				down: translator.T("More, shorter requests, which fit a model with a smaller context.")},
+			{key: "meeting.thinking", stage: "decode", title: translator.T("Thinking for the correction"), text: func(t *settings.Tuning) *string { return &t.Meeting.CorrectThinking },
 				values: []string{"", "none", "medium", "high"}, labels: []string{translator.T("Low"), translator.T("None"), translator.T("Medium"), translator.T("High")},
-				help: translator.T("More thinking: slower and costlier corrections. Where the model has no thinking, nothing changes.")},
-			{key: "meeting.turns", title: translator.T("Correct with the earlier requests"), flag: func(t *settings.Tuning) *bool { return &t.Meeting.CorrectTurns },
-				help: translator.T("On: each request carries the requests before it and their answers, so names stay the same throughout; the input grows with the meeting.")},
-			{key: "meeting.window", title: translator.T("Summary window"), unit: chars, def: 12000, lo: 2000, hi: 200000, step: 1000, num: func(t *settings.Tuning) *int { return &t.Meeting.SummaryWindowRunes },
-				help: translator.T("A longer transcript is summarised in windows of this size, then the summaries together.")},
-			{key: "meeting.local", title: translator.T("Correct during the last pass with a model on this Mac"), flag: func(t *settings.Tuning) *bool { return &t.Meeting.OverlapOnLocalLLM },
-				help: translator.T("On: the correction starts before recognition ends, sharing the GPU with it.")},
+				help: translator.T("How much the model thinks before it corrects. Where the model has no thinking, nothing changes."),
+				up:   translator.T("More careful corrections, slower and costlier."),
+				down: translator.T("Faster and cheaper corrections.")},
+			{key: "meeting.turns", stage: "prefill", title: translator.T("Correct with the earlier requests"), flag: func(t *settings.Tuning) *bool { return &t.Meeting.CorrectTurns },
+				help: translator.T("Each request carries the two requests before it and their answers."),
+				up:   translator.T("Names stay the same from request to request; more input for each request."),
+				down: translator.T("Each request stands alone: less input; a name may be written differently in different parts.")},
+			{key: "meeting.window", stage: "prefill", title: translator.T("Summary window"), unit: chars, def: 12000, lo: 2000, hi: 200000, step: 1000, num: func(t *settings.Tuning) *int { return &t.Meeting.SummaryWindowRunes },
+				help: translator.T("A longer transcript is summarised in windows of this size, then the summaries together."),
+				up:   translator.T("Fewer windows: the summary sees more at once, which needs a model with a larger context."),
+				down: translator.T("More windows and requests; points far apart meet only in the last step.")},
+			{key: "meeting.local", stage: "both", title: translator.T("Correct during the last pass with a model on this Mac"), flag: func(t *settings.Tuning) *bool { return &t.Meeting.OverlapOnLocalLLM },
+				help: translator.T("Whether a language model on this Mac corrects while recognition finishes."),
+				up:   translator.T("The meeting is done sooner; the correction shares the GPU with recognition."),
+				down: translator.T("The correction waits until recognition ends.")},
 		}},
 	}
 }
@@ -122,6 +188,13 @@ func buildTuningViewState(translator *i18n.Translator, t settings.Tuning) []tuni
 		group := tuningGroupViewState{Title: g.title, Note: g.note}
 		for _, f := range g.fields {
 			row := tuningRowViewState{Key: f.key, Title: f.title, Help: f.help}
+			up, down := translator.T("Higher"), translator.T("Lower")
+			if f.flag != nil {
+				up, down = translator.T("Turned on"), translator.T("Turned off")
+			}
+			row.Effects = []tuningEffectViewState{{up, f.up}, {down, f.down}}
+			row.Stage = map[string]string{"prefill": translator.T("Affects reading the input (prefill)"), "decode": translator.T("Affects writing the answer (decode)"),
+				"both": translator.T("Affects reading and writing (prefill and decode)")}[f.stage]
 			switch {
 			case f.num != nil:
 				v := *f.num(&t)
@@ -145,6 +218,7 @@ func buildTuningViewState(translator *i18n.Translator, t settings.Tuning) []tuni
 			}
 			group.Rows = append(group.Rows, row)
 		}
+		group.Picture = tuningPicture(translator, len(out), group.Rows)
 		out = append(out, group)
 	}
 	return out

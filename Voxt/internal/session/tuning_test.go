@@ -31,8 +31,8 @@ func TestCleanTuning(t *testing.T) {
 	}
 	var set settings.Settings
 	set.Tuning.Clean = settings.CleanTuning{PartWords: 120, PartsTogether: 2, EarlyCleanAfterSec: 30, SeparateParts: true, LiveBlockChars: 150,
-		LiveContextChars: 80, HeadPauseMS: 900, HeadAsks: 5, HeadKeep: 1, LiveMaxTerms: 60, LiveOnLocalLLM: true}
-	want := cleanTuning{partWords: 120, partsTogether: 2, turnsAfter: 30 * time.Second, separateParts: true, liveBlockChars: 150,
+		LiveContextChars: 80, HeadPauseMS: 900, HeadAsks: 5, HeadKeep: 1, LiveMaxTerms: 60, LiveOnLocalLLM: true, CarrySentence: true}
+	want := cleanTuning{partWords: 120, partsTogether: 2, turnsAfter: 30 * time.Second, separateParts: true, carrySentence: true, liveBlockChars: 150,
 		contextChars: 80, headPauseMS: 900, headAsks: 5, headKeep: 1, liveMaxTerms: 60, liveOnLocalLLM: true}
 	if got := (&run{settings: set}).clean(); got != want {
 		t.Errorf("set: %+v, want %+v", got, want)
@@ -63,6 +63,29 @@ func TestSeparateParts(t *testing.T) {
 	waitEarly(t, model, 2)
 	if got := model.requests()[1].Messages; !slices.Equal(got, ownMessages(t, r, "three four.")) {
 		t.Fatalf("the second stretch sent %+v, want its own request alone", got)
+	}
+}
+
+// TestCarrySentence: with the switch on, a stretch that ends inside a
+// sentence leaves it to the next stretch, and a stretch that is all one
+// unfinished sentence waits whole.
+func TestCarrySentence(t *testing.T) {
+	model := &fakeLLM{texts: []string{"<output>\nOne two.\n</output>", "<output>\nThree four.\n</output>"}}
+	r := newLongHeadRun(t, model)
+	r.settings.Tuning.Clean.SeparateParts = true
+	r.settings.Tuning.Clean.CarrySentence = true
+	record(r, 50*time.Second)
+	r.hearPiece("one two. three")
+	waitEarly(t, model, 1)
+	r.hearPiece("one two. three four and")
+	r.hearPiece("one two. three four and five.")
+	waitEarly(t, model, 2)
+	got := model.requests()
+	if !slices.Equal(got[0].Messages, ownMessages(t, r, "one two.")) {
+		t.Fatalf("the first stretch sent %+v, want its finished sentence", got[0].Messages)
+	}
+	if !slices.Equal(got[1].Messages, ownMessages(t, r, "three four and five.")) {
+		t.Fatalf("the second stretch sent %+v, want the carried sentence with it", got[1].Messages)
 	}
 }
 

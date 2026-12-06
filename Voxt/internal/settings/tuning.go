@@ -32,6 +32,7 @@ type CleanTuning struct {
 	PartsTogether      int  `json:"partsTogether,omitempty"`      // parts asked at once (4)
 	EarlyCleanAfterSec int  `json:"earlyCleanAfterSec,omitempty"` // turns from this length (45)
 	SeparateParts      bool `json:"separateParts,omitempty"`      // each part alone, not as turns
+	CarrySentence      bool `json:"carrySentence,omitempty"`      // a piece's unfinished sentence goes with the next
 	LiveBlockChars     int  `json:"liveBlockChars,omitempty"`     // a live block's most characters (300)
 	LiveContextChars   int  `json:"liveContextChars,omitempty"`   // the text before it that goes along (300)
 	HeadPauseMS        int  `json:"headPauseMS,omitempty"`        // silence before a head start ask (500)

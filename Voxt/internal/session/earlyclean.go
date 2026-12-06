@@ -35,6 +35,8 @@ type earlyClean struct {
 	mu        sync.Mutex
 	held      []string // the EventPiece texts before the recording was long enough (hold)
 	stable    string   // the last EventPiece's text queued
+	carrySep  string   // what joins the carried sentence to the stretch before it
+	carry     string   // a stretch's unfinished sentence, which goes with the next (settings.CleanTuning.CarrySentence)
 	jobs      []segJob
 	covered   string // the stretches joined as recognised, aliases replaced
 	chars     int    // covered's length in characters
@@ -229,6 +231,11 @@ func (e *earlyClean) addLocked(stable string) {
 	if text == "" {
 		return
 	}
+	if e.r.clean().carrySentence {
+		if sep, text = e.carried(sep, text); text == "" {
+			return
+		}
+	}
 	replaced := e.r.spoken(text)
 	e.jobs = append(e.jobs, segJob{sep: sep, replaced: replaced})
 	e.covered += sep + replaced
@@ -237,6 +244,38 @@ func (e *earlyClean) addLocked(stable string) {
 		go e.work()
 	}
 	e.cond.Broadcast()
+}
+
+// carryMaxChars is the longest unfinished sentence a stretch carries to
+// the next: past it, a text with no sentence marks goes as it is.
+const carryMaxChars = 400
+
+// carried puts the unfinished sentence carried before in front of the
+// stretch, and keeps this stretch's own for the next (an unfinished
+// sentence cleaned alone loses the words that finish it): the text and
+// its separator to clean now, "" when it is all one unfinished sentence.
+// What is carried at Stop is not covered, so Stop cleans it with the tail.
+func (e *earlyClean) carried(sep, text string) (string, string) {
+	if e.carry != "" {
+		sep, text = e.carrySep, e.carry+sep+text
+		e.carrySep, e.carry = "", ""
+	}
+	ends := compose.SentenceEnds(text)
+	end := 0
+	if len(ends) > 0 {
+		end = ends[len(ends)-1]
+	}
+	rest := text[end:]
+	if strings.TrimSpace(rest) == "" || utf8.RuneCountInString(rest) > carryMaxChars {
+		return sep, text
+	}
+	if end == 0 {
+		e.carrySep, e.carry = sep, text
+		return sep, ""
+	}
+	e.carry = strings.TrimLeft(rest, " \t\r\n")
+	e.carrySep = rest[:len(rest)-len(e.carry)]
+	return sep, text[:end]
 }
 
 // work cleans the queued stretches in order, one request at a time,

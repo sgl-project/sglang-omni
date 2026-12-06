@@ -41,7 +41,7 @@ func (r *run) timedChat(ctx context.Context, client LLM, req llm.Request) (llm.R
 type cleanTuning struct {
 	partWords, partsTogether        int
 	turnsAfter                      time.Duration
-	separateParts                   bool
+	separateParts, carrySentence    bool
 	liveBlockChars, contextChars    int
 	headPauseMS, headAsks, headKeep int
 	liveMaxTerms                    int
@@ -53,6 +53,7 @@ func (r *run) clean() cleanTuning {
 	return cleanTuning{
 		partWords: or(t.PartWords, compose.PieceWords), partsTogether: or(t.PartsTogether, partsTogether),
 		turnsAfter: time.Duration(or(t.EarlyCleanAfterSec, int(earlyCleanAfter/time.Second))) * time.Second, separateParts: t.SeparateParts,
+		carrySentence:  t.CarrySentence,
 		liveBlockChars: or(t.LiveBlockChars, compose.PieceChars), contextChars: or(t.LiveContextChars, compose.PieceChars),
 		headPauseMS: or(t.HeadPauseMS, headHangover), headAsks: or(t.HeadAsks, headAsks), headKeep: or(t.HeadKeep, headKeep),
 		liveMaxTerms: or(t.LiveMaxTerms, compose.GlossaryAllUpTo), liveOnLocalLLM: t.LiveOnLocalLLM,
@@ -66,6 +67,6 @@ func (r *run) contextChars() int { return r.clean().contextChars }
 // starts (Settings → Experimental).
 func (r *run) logTuning() {
 	c := r.clean()
-	r.logf("info", "clean-up tuning: part %d words, %d together, turns after %v (separate %t), live block %d, context %d, head pause %dms, %d asks, keep %d, live up to %d terms, live on a local model %t",
-		c.partWords, c.partsTogether, c.turnsAfter, c.separateParts, c.liveBlockChars, c.contextChars, c.headPauseMS, c.headAsks, c.headKeep, c.liveMaxTerms, c.liveOnLocalLLM)
+	r.logf("info", "clean-up tuning: part %d words, %d together, turns after %v (separate %t, carry %t), live block %d, context %d, head pause %dms, %d asks, keep %d, live up to %d terms, live on a local model %t",
+		c.partWords, c.partsTogether, c.turnsAfter, c.separateParts, c.carrySentence, c.liveBlockChars, c.contextChars, c.headPauseMS, c.headAsks, c.headKeep, c.liveMaxTerms, c.liveOnLocalLLM)
 }

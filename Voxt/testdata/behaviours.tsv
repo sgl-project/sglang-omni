@@ -9,6 +9,9 @@ Tuning the speech pieces, the clean-up and the meeting correction	L	TestTuningRo
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestCleanTuning	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestTunedPieces	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestCorrectionTuning	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestTuningPictures	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestCarrySentence	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestCorrectionTurnsBounded	none
 Language model output limit and warm-up	L	TestOutputPerInput	none
 Language model output limit and warm-up	L	TestWarmUpPrefill	Whether a real service's prompt cache hits after the warm-up is not checked
 Transcribe: when to clean up (ahead, by sentence, after Stop)	L	TestFeatureCleanWhenChoices	none
