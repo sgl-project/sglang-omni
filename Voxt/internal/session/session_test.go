@@ -550,6 +550,11 @@ func TestBusyTryShortAndMore(t *testing.T) {
 		if len(p) != 1 || p[0].MaxSeconds != 0 {
 			t.Errorf("params %+v", p)
 		}
+		// A dictation asks the helper to keep a Bluetooth headset's input
+		// running for 20 s after it, so that the next one starts with sound.
+		if len(p) == 1 && p[0].HoldSeconds != 20 {
+			t.Errorf("holdSeconds %v, want 20", p[0].HoldSeconds)
+		}
 	})
 	t.Run("a stop that does not stop", func(t *testing.T) {
 		h := newHarness(t, &fakeFile{text: "x"}, nil, nil)
