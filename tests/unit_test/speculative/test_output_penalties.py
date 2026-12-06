@@ -12,7 +12,7 @@ import torch
 from sglang_omni.model_runner import base as model_runner_base
 from sglang_omni.model_runner.base import ModelRunner
 from sglang_omni.scheduling.types import SchedulerRequest
-from sglang_omni.speculative.repetition_penalty import (
+from sglang_omni.speculative.output_penalties import (
     apply_verify_repetition_penalty,
     record_committed_tokens,
     verify_penalty_temporary_bytes,

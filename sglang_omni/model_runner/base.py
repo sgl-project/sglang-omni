@@ -40,7 +40,7 @@ from sglang_omni.scheduling.types import (
     SchedulerRequest,
     sampled_logprobs_to_list,
 )
-from sglang_omni.speculative.repetition_penalty import (
+from sglang_omni.speculative.output_penalties import (
     apply_verify_repetition_penalty,
     record_committed_tokens,
     verify_penalty_temporary_bytes,
