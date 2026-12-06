@@ -3,9 +3,9 @@
 
 from __future__ import annotations
 
-from types import SimpleNamespace
-
 import pytest
+from sglang.srt.arg_groups.model_override_base import resolved_view
+from sglang.srt.server_args import ServerArgs
 
 import sglang_omni.models.nemotron_voicechat.engine_builder as engine_builder
 from sglang_omni.models.nemotron_voicechat.duplex_stages import (
@@ -129,19 +129,10 @@ def test_duplex_stages_capture_decode_graphs_only_on_cuda(
     "builder_class",
     [engine_builder.NemotronVoiceChatTalkerEngineBuilder, TalkerBuilder],
 )
-def test_talker_keeps_one_full_kv_pool(
-    monkeypatch: pytest.MonkeyPatch, builder_class: type
-) -> None:
-    raw_server_args = SimpleNamespace()
-    declarations: list[tuple[str, bool]] = []
+def test_talker_keeps_one_full_kv_pool(builder_class: type) -> None:
+    server_args = ServerArgs(model_path="dummy")
+    assert resolved_view(server_args).disable_hybrid_swa_memory is False
 
-    def record_override(
-        server_args: SimpleNamespace, source: str, *, disable_hybrid_swa_memory: bool
-    ) -> None:
-        assert server_args is raw_server_args
-        declarations.append((source, disable_hybrid_swa_memory))
+    builder_class().customize_server_args(server_args)
 
-    monkeypatch.setattr(engine_builder, "override_server_args", record_override)
-    builder_class().customize_server_args(raw_server_args)
-
-    assert declarations == [("sglang_omni.nemotron_voicechat.talker_kv", True)]
+    assert resolved_view(server_args).disable_hybrid_swa_memory is True
