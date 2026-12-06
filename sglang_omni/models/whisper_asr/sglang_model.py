@@ -220,7 +220,10 @@ class WhisperEncoder(nn.Module):
         )
         hidden_states = F.gelu(self.conv1(hidden_states))
         hidden_states = F.gelu(self.conv2(hidden_states))
-        hidden_states = hidden_states.permute(0, 2, 1)
+        # note (ericligit05): elementwise ops keep their first input's strides, so a
+        # permuted view here would leave every residual add and LayerNorm input of all
+        # encoder layers in the conv's [B, C, T] layout.
+        hidden_states = hidden_states.permute(0, 2, 1).contiguous()
 
         embed_pos = self.embed_positions.weight[: hidden_states.shape[1]]
         hidden_states = hidden_states + embed_pos.to(hidden_states.device)
