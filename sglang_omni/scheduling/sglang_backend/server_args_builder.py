@@ -171,7 +171,7 @@ def build_sglang_server_args(
         )
     else:
         pass
-    # note (ratish): the stage scheduler keeps no record of a launched step's freed pages, and its budget, cache choice and startup are written for the static pools.
+    # note (ratish): a stage prepares its next batch before the previous step's result is processed, which a pool that moves pages does not allow; its prefix cache choice, startup and budget are written for the static pools.
     if resolved.enable_unified_memory:
         raise ValueError("sglang-omni does not support enable_unified_memory")
     else:

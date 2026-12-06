@@ -77,7 +77,7 @@ def test_ipc_weight_cache_modes_are_rejected(monkeypatch) -> None:
 
 
 def test_the_unified_memory_pool_is_rejected(monkeypatch) -> None:
-    """A stage on the unified pool runs its lookahead steps without their freed-page records and fails the first prefill of a windowed model."""
+    """A stage on the unified pool fails the first prefill of a windowed model that keeps a prefix cache."""
     with pytest.raises(ValueError, match="enable_unified_memory"):
         build(monkeypatch, enable_unified_memory=True)
 
