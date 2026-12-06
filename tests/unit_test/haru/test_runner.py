@@ -83,11 +83,13 @@ def test_a_step_with_a_prompt_is_built_as_an_extend(overrides: dict) -> None:
     assert is_prefill
 
 
-class FakeCodecStream:
-    def __init__(self) -> None:
+class FakeCodecStreamBehavior:
+    def __init__(self, audio_value: float = 0.0) -> None:
         self.frames = 0
         self.encode_calls = 0
         self.decode_calls = 0
+        self.audio_value = audio_value
+        self.decoded_latents: list[torch.Tensor] = []
 
     def encode(self, waveform: torch.Tensor) -> torch.Tensor:
         self.frames += 1
@@ -96,37 +98,49 @@ class FakeCodecStream:
 
     def decode(self, latents: torch.Tensor) -> torch.Tensor:
         self.decode_calls += 1
-        return latents
+        self.decoded_latents.append(latents.clone())
+        return torch.full((latents.shape[0], 1), self.audio_value)
 
     def reset(self) -> None:
         self.frames = 0
 
 
+class FakeCodecStream(FakeCodecStreamBehavior, haru_runner.TorchCodecStream):
+    pass
+
+
+class FakeTritonCodecStream(FakeCodecStreamBehavior):
+    pass
+
+
 class FakeDynamicDecoder:
-    def __init__(self, codec: Mock, slot_capacity: int) -> None:
-        self.codec = codec
+    def __init__(
+        self,
+        slot_capacity: int,
+        *,
+        audio_values: list[float] | None = None,
+    ) -> None:
         self.state = torch.zeros(slot_capacity)
+        self.audio_values = audio_values
+        self.calls: list[tuple[list[int], torch.Tensor]] = []
         self.reset_slots: list[int] = []
 
     def decode(self, decoder_slots: list[int], latents: torch.Tensor) -> torch.Tensor:
-        return self.state[decoder_slots].to(latents.device).view(-1, 1)
+        self.calls.append((decoder_slots.copy(), latents.clone()))
+        if self.audio_values is None:
+            return latents[:, 0, :1]
+        else:
+            return torch.tensor(self.audio_values, device=latents.device).view(-1, 1)
 
     def reset(self, decoder_slot: int) -> None:
         self.reset_slots.append(decoder_slot)
         self.state[decoder_slot].zero_()
 
 
-class FakeTritonCodecStream(FakeCodecStream):
-    pass
-
-
-FakeTritonCodecStream.__module__ = "haru.codec_triton.stream"
-
-
 def make_session_adapter(
     monkeypatch: pytest.MonkeyPatch,
     codec_backend: Literal["torch", "triton", "auto"],
-    stream_class: type[FakeCodecStream] = FakeCodecStream,
+    stream_class: type[FakeCodecStreamBehavior] = FakeCodecStream,
 ) -> HaruSessionAdapter:
     monkeypatch.setattr(haru_runner, "build_prompt", Mock())
     monkeypatch.setattr(haru_runner, "load_tokenizer", lambda model_path: Mock())
@@ -218,17 +232,23 @@ def test_a_prompt_that_fails_to_build_fails_the_first_step_of_its_conversation(
 def test_close_resets_the_decoder_slot_before_reuse(
     adapter: HaruSessionAdapter,
 ) -> None:
-    decoder = FakeDynamicDecoder(adapter.model.codec, MAX_SESSIONS)
+    decoder = FakeDynamicDecoder(MAX_SESSIONS)
     adapter.runner.dynamic_decoder = decoder
     first_session = SessionIdentity("first-session")
+    other_session = SessionIdentity("other-session")
     adapter.open(first_session, OmniRequest(inputs=None, params={}))
+    adapter.open(other_session, OmniRequest(inputs=None, params={}))
     decoder_slot = adapter.states[first_session].decoder_slot
+    other_slot = adapter.states[other_session].decoder_slot
+    assert decoder_slot != other_slot
     decoder.state[decoder_slot] = 17
+    decoder.state[other_slot] = 23
 
     adapter.close(first_session)
 
     assert decoder.reset_slots == [decoder_slot]
     assert decoder.state[decoder_slot] == 0
+    assert decoder.state[other_slot] == 23
     assert adapter.codec_slots[-1][1] == decoder_slot
 
     next_session = SessionIdentity("next-session")
@@ -236,70 +256,65 @@ def test_close_resets_the_decoder_slot_before_reuse(
     assert adapter.states[next_session].decoder_slot == decoder_slot
     assert decoder.state[decoder_slot] == 0
     adapter.close(next_session)
+    assert decoder.state[other_slot] == 23
+    adapter.close(other_session)
 
 
-def test_auto_keeps_the_torch_path_when_the_factory_selects_torch(
+@pytest.mark.parametrize(
+    ("requested_backend", "stream_class", "uses_dynamic_decoder"),
+    [
+        ("torch", FakeCodecStream, False),
+        ("triton", FakeTritonCodecStream, True),
+        ("auto", FakeCodecStream, False),
+        ("auto", FakeTritonCodecStream, True),
+    ],
+    ids=("explicit-torch", "explicit-triton", "auto-torch", "auto-triton"),
+)
+def test_adapter_uses_the_factory_selected_backend(
     monkeypatch: pytest.MonkeyPatch,
+    requested_backend: Literal["torch", "triton", "auto"],
+    stream_class: type[FakeCodecStreamBehavior],
+    uses_dynamic_decoder: bool,
 ) -> None:
-    session_adapter = make_session_adapter(monkeypatch, "auto", FakeCodecStream)
-    try:
-        assert session_adapter.runner.dynamic_decoder is None
-        assert all(
-            codec_stream.decode_calls == 1
-            for codec_stream, _ in session_adapter.codec_slots
+    if uses_dynamic_decoder:
+        dynamic_module = ModuleType("sglang_omni.models.haru.dynamic_decoder")
+        dynamic_module.DynamicDecoder = lambda codec, slot_capacity: FakeDynamicDecoder(
+            slot_capacity
         )
+        monkeypatch.setitem(
+            sys.modules, "sglang_omni.models.haru.dynamic_decoder", dynamic_module
+        )
+    else:
+        monkeypatch.delitem(
+            sys.modules,
+            "sglang_omni.models.haru.dynamic_decoder",
+            raising=False,
+        )
+    session_adapter = make_session_adapter(monkeypatch, requested_backend, stream_class)
+    try:
+        if uses_dynamic_decoder:
+            assert isinstance(
+                session_adapter.runner.dynamic_decoder, FakeDynamicDecoder
+            )
+            assert all(
+                stream.encode_calls == 1 and stream.decode_calls == 0
+                for stream, _ in session_adapter.codec_slots
+            )
+        else:
+            assert session_adapter.runner.dynamic_decoder is None
+            assert all(
+                stream.encode_calls == 1 and stream.decode_calls == 1
+                for stream, _ in session_adapter.codec_slots
+            )
+            assert "sglang_omni.models.haru.dynamic_decoder" not in sys.modules
     finally:
         session_adapter.prompt_builder.shutdown()
-
-
-def test_auto_uses_the_batched_path_when_the_factory_selects_triton(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    dynamic_module = ModuleType("sglang_omni.models.haru.dynamic_decoder")
-    dynamic_module.DynamicDecoder = FakeDynamicDecoder
-    monkeypatch.setitem(
-        sys.modules, "sglang_omni.models.haru.dynamic_decoder", dynamic_module
-    )
-    session_adapter = make_session_adapter(monkeypatch, "auto", FakeTritonCodecStream)
-    try:
-        assert isinstance(session_adapter.runner.dynamic_decoder, FakeDynamicDecoder)
-        assert all(
-            codec_stream.encode_calls == 1 and codec_stream.decode_calls == 0
-            for codec_stream, _ in session_adapter.codec_slots
-        )
-    finally:
-        session_adapter.prompt_builder.shutdown()
-
-
-class RecordingCodecStream(FakeCodecStream):
-    def __init__(self, audio_value: float) -> None:
-        super().__init__()
-        self.audio_value = audio_value
-        self.decoded_latents: list[torch.Tensor] = []
-
-    def decode(self, latents: torch.Tensor) -> torch.Tensor:
-        self.decoded_latents.append(latents.clone())
-        return torch.full((latents.shape[0], 1), self.audio_value)
-
-
-class RecordingDynamicDecoder:
-    def __init__(self, audio_values: list[float]) -> None:
-        self.audio_values = audio_values
-        self.calls: list[tuple[list[int], torch.Tensor]] = []
-        self.reset_slots: list[int] = []
-
-    def decode(self, decoder_slots: list[int], latents: torch.Tensor) -> torch.Tensor:
-        self.calls.append((decoder_slots, latents.clone()))
-        return torch.tensor(self.audio_values).view(-1, 1)
-
-    def reset(self, decoder_slot: int) -> None:
-        self.reset_slots.append(decoder_slot)
 
 
 def run_post_prefill(
-    codec_streams: list[RecordingCodecStream],
+    codec_streams: list[FakeCodecStreamBehavior],
     decoder_slots: list[int],
-    dynamic_decoder: RecordingDynamicDecoder | None,
+    dynamic_decoder: FakeDynamicDecoder | None,
 ) -> tuple[SimpleNamespace, list[SimpleNamespace]]:
     batch_size = len(codec_streams)
     model = SimpleNamespace(
@@ -360,35 +375,27 @@ def run_post_prefill(
     return result, requests
 
 
-def test_triton_path_decodes_once_in_scheduler_order() -> None:
-    codec_streams = [RecordingCodecStream(0.0), RecordingCodecStream(0.0)]
-    dynamic_decoder = RecordingDynamicDecoder([0.25, 0.5])
+@pytest.mark.parametrize("use_dynamic_decoder", [False, True], ids=("torch", "triton"))
+def test_post_prefill_routes_audio_in_scheduler_order(
+    use_dynamic_decoder: bool,
+) -> None:
+    codec_streams = [FakeCodecStream(0.25), FakeCodecStream(0.5)]
+    dynamic_decoder = (
+        FakeDynamicDecoder(0, audio_values=[0.25, 0.5]) if use_dynamic_decoder else None
+    )
 
     result, requests = run_post_prefill(codec_streams, [3, 1], dynamic_decoder)
 
-    assert len(dynamic_decoder.calls) == 1
-    assert dynamic_decoder.calls[0][0] == [3, 1]
-    assert dynamic_decoder.calls[0][1].flatten().tolist() == [0.0, 1.0]
-    assert all(not codec_stream.decoded_latents for codec_stream in codec_streams)
-    assert [request.data.frame.payload["pcm"] for request in requests] == [
-        pack("<h", 8192),
-        pack("<h", 16384),
-    ]
-    assert result.next_token_ids.tolist() == [2, 2]
-
-
-def test_torch_path_keeps_serial_codec_decode_order() -> None:
-    codec_streams = [RecordingCodecStream(0.25), RecordingCodecStream(0.5)]
-
-    result, requests = run_post_prefill(codec_streams, [3, 1], None)
-
-    assert [
-        codec_stream.decoded_latents[0].flatten().tolist()
-        for codec_stream in codec_streams
-    ] == [
-        [0.0],
-        [1.0],
-    ]
+    if use_dynamic_decoder:
+        assert dynamic_decoder is not None
+        assert len(dynamic_decoder.calls) == 1
+        assert dynamic_decoder.calls[0][0] == [3, 1]
+        assert dynamic_decoder.calls[0][1].flatten().tolist() == [0.0, 1.0]
+        assert all(not stream.decoded_latents for stream in codec_streams)
+    else:
+        assert [
+            stream.decoded_latents[0].flatten().tolist() for stream in codec_streams
+        ] == [[0.0], [1.0]]
     assert [request.data.frame.payload["pcm"] for request in requests] == [
         pack("<h", 8192),
         pack("<h", 16384),

@@ -49,30 +49,25 @@ def move_decoder_state(
 
 class DynamicDecoder:
     def __init__(self, codec: VibeVoiceCodec, slot_capacity: int) -> None:
-        assert slot_capacity > 0
         self.codec = codec
-        self.slot_capacity = slot_capacity
         self.state_layout: list[tuple[int, int, tuple[int, ...]]] = []
         self.total_state_size = 0
         self.max_layer_size = 0
         self.canonical_state: torch.Tensor
         self.layer_offsets: torch.Tensor
         self.layer_sizes: torch.Tensor
-        self.buckets: dict[
-            int, tuple[_FrameGraph, tuple[torch.Tensor, torch.Tensor]]
-        ] = {}
+        self.buckets: dict[int, tuple[_FrameGraph, torch.Tensor]] = {}
 
-        largest_graph_batch_size = min(slot_capacity, MAX_DECODER_GRAPH_BATCH_SIZE)
+        max_batch_size = min(slot_capacity, MAX_DECODER_GRAPH_BATCH_SIZE)
+        max_graph_batch_size = next(
+            bucket_size
+            for bucket_size in DECODER_BATCH_BUCKETS
+            if bucket_size >= max_batch_size
+        )
         graph_batch_sizes = tuple(
             bucket_size
             for bucket_size in DECODER_BATCH_BUCKETS
-            if bucket_size < largest_graph_batch_size
-        ) + (
-            next(
-                bucket_size
-                for bucket_size in DECODER_BATCH_BUCKETS
-                if bucket_size >= largest_graph_batch_size
-            ),
+            if bucket_size <= max_graph_batch_size
         )
 
         for graph_batch_size in graph_batch_sizes:
@@ -135,13 +130,11 @@ class DynamicDecoder:
             else:
                 pass
 
-            first_state_bank = torch.zeros(
-                graph_batch_size * self.total_state_size,
+            packed_state_banks = torch.zeros(
+                (2, graph_batch_size * self.total_state_size),
                 device=codec.device,
                 dtype=torch.bfloat16,
             )
-            second_state_bank = torch.zeros_like(first_state_bank)
-            packed_state_banks = (first_state_bank, second_state_bank)
             decoder_graph.states = [
                 [
                     state_bank[
@@ -202,7 +195,6 @@ class DynamicDecoder:
                 pass
 
             self.move_state(
-                decoder_graph,
                 packed_state_banks[decoder_graph.current],
                 chunk_slots,
                 live_row_count,
@@ -211,7 +203,6 @@ class DynamicDecoder:
             )
             decoded_audio = decoder_graph.step(chunk_latents, self.codec.dtype)
             self.move_state(
-                decoder_graph,
                 packed_state_banks[decoder_graph.current],
                 chunk_slots,
                 live_row_count,
@@ -231,7 +222,6 @@ class DynamicDecoder:
 
     def move_state(
         self,
-        decoder_graph: _FrameGraph,
         packed_state: torch.Tensor,
         decoder_slots: torch.Tensor,
         live_row_count: int,

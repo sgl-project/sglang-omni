@@ -6,11 +6,12 @@ from __future__ import annotations
 from collections.abc import Iterable
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
-from typing import Literal, Protocol
+from typing import TYPE_CHECKING, Literal, Protocol
 
 import torch
 from haru.audio import decode_audio, prepare_reference
 from haru.models.loaders import load_tokenizer
+from haru.models.vibevoice_codec import CodecStream as TorchCodecStream
 from haru.models.vibevoice_codec import open_stream
 from haru.prompt import Prompt, build_prompt
 from haru.sampling import DryConfig, DryState, StreamDetokenizer, sample_token
@@ -38,6 +39,11 @@ from sglang_omni.scheduling.sglang_backend.request_data import SGLangARRequestDa
 from sglang_omni.scheduling.types import SchedulerOutput, SchedulerRequest
 from sglang_omni.serve.realtime.types import MS_PER_SECOND
 
+if TYPE_CHECKING:
+    from sglang_omni.models.haru.dynamic_decoder import DynamicDecoder
+else:
+    pass
+
 PCM16_SCALE = 32768.0
 
 
@@ -49,14 +55,6 @@ class CodecStream(Protocol):
         pass
 
     def reset(self) -> None:
-        pass
-
-
-class HaruBatchedDecoder(Protocol):
-    def decode(self, decoder_slots: list[int], latents: torch.Tensor) -> torch.Tensor:
-        pass
-
-    def reset(self, decoder_slot: int) -> None:
         pass
 
 
@@ -86,7 +84,7 @@ class HaruRequestData(SGLangARRequestData):
 
 class HaruModelRunner(ModelRunner):
     model: HaruSGLangModel
-    dynamic_decoder: HaruBatchedDecoder | None = None
+    dynamic_decoder: DynamicDecoder | None = None
 
     def requested_capture_hidden_mode_prefill(
         self, schedule_batch: ScheduleBatch, requests: list[SchedulerRequest]
@@ -307,20 +305,18 @@ class HaruSessionAdapter(ARSessionAdapter):
             (open_stream(self.model.codec, backend=codec_backend), decoder_slot)
             for decoder_slot in range(max_sessions)
         ]
-        is_triton_backend = (
-            type(self.codec_slots[0][0]).__module__ == "haru.codec_triton.stream"
-        )
+        is_torch_backend = isinstance(self.codec_slots[0][0], TorchCodecStream)
         runner.dynamic_decoder = None
         silence = torch.zeros((1, self.model.config.frame_samples))
         # Note (Dayuxiaoshui): The scheduler event loop steps and resets codec streams under DynamicGradMode (torch.no_grad), so codec state tensors must not be allocated as inference tensors under torch.inference_mode.
         with torch.no_grad():
             for codec_stream, _ in self.codec_slots:
-                if is_triton_backend:
-                    codec_stream.encode(silence)
-                else:
+                if is_torch_backend:
                     codec_stream.decode(codec_stream.encode(silence))
+                else:
+                    codec_stream.encode(silence)
                 codec_stream.reset()
-            if is_triton_backend:
+            if not is_torch_backend:
                 from sglang_omni.models.haru.dynamic_decoder import DynamicDecoder
 
                 runner.dynamic_decoder = DynamicDecoder(self.model.codec, max_sessions)
