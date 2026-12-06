@@ -37,6 +37,7 @@ type overlayState struct {
 		cardDragged    struct{ x, y int }
 		cardDraggedSet bool
 		cardHover      bool // the pointer is over the answer card: its letter keys bind
+		pointerWatch   bool // cardHovered looks again where a still pointer is (watchCardPointer)
 		resize         cardResize
 		style          mygo.VibrancyStyle
 		passThrough    bool
