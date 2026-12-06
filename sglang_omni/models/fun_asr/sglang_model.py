@@ -228,7 +228,6 @@ class EncoderLayerSANM(nn.Module):
         # note (guozhihao): attn returns v so FSMN does not recompute v_proj.
         attn_out, value_states = self.self_attn(x, mask, key_pad_bias)
         x = self.dropout(attn_out + self.self_attn.fsmn(value_states, mask))
-        x = apply_time_mask(x, mask)
         if self.in_size == self.size:
             x = residual + x
         else:
@@ -237,13 +236,13 @@ class EncoderLayerSANM(nn.Module):
         x = self.post_attention_layernorm(x)
         x = self.activation_dropout(self.activation(self.mlp.fc1(x)))
         x = residual + self.dropout(self.mlp.fc2(x))
-        x = apply_time_mask(x, mask)
         if x.dtype == torch.float16:
             clamp_value = torch.finfo(x.dtype).max - 1000
             x = torch.clamp(x, min=-clamp_value, max=clamp_value)
         else:
             pass
-        return apply_time_mask(self.final_layernorm(x), mask)
+        # note (jagdish): pad frames reach valid ones only through the FSMN input, which it masks, and the attention keys, which key_pad_bias masks; the encoder zeroes them once after its last layer.
+        return self.final_layernorm(x)
 
 
 class FunAsrNanoAudioEncoder(nn.Module):
@@ -308,7 +307,7 @@ class FunAsrNanoAudioEncoder(nn.Module):
         key_pad_bias = None if mask is None else additive_key_pad_mask(mask, xs.dtype)
         for layer in self.layers:
             xs = layer(xs, mask, key_pad_bias)
-        return xs
+        return apply_time_mask(xs, mask)
 
 
 class MultiHeadedAttention(nn.Module):
