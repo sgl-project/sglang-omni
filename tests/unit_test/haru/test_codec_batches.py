@@ -256,66 +256,42 @@ def test_dynamic_codec_cuda_graphs_match_independent_serial_streams(
             )
             serial_streams = [open_stream(codec, backend="triton") for _ in range(3)]
             if direction == "encode":
-                silence = torch.zeros(
-                    (1, codec.config.frame_samples), device="cuda", dtype=codec.dtype
-                )
+                frame_shape = (codec.config.frame_samples,)
+                input_scale = 0.1
+                serial_steps = [stream.encode for stream in serial_streams]
             elif direction == "decode":
-                silence = torch.zeros(
-                    (1, 1, codec.config.latent_dim), device="cuda", dtype=codec.dtype
-                )
+                frame_shape = (1, codec.config.latent_dim)
+                input_scale = 1.0
+                serial_steps = [stream.decode for stream in serial_streams]
             else:
                 raise ValueError(f"unsupported test codec direction: {direction}")
-            for stream in serial_streams:
-                if direction == "encode":
-                    stream.encode(silence)
-                elif direction == "decode":
-                    stream.decode(silence)
-                else:
-                    raise ValueError(f"unsupported test codec direction: {direction}")
+            silence = torch.zeros((1, *frame_shape), device="cuda", dtype=codec.dtype)
+            for serial_step, stream in zip(serial_steps, serial_streams, strict=True):
+                serial_step(silence)
                 stream.reset()
 
             generator = torch.Generator(device="cuda").manual_seed(71)
 
             def make_frames(row_count: int) -> torch.Tensor:
-                if direction == "encode":
-                    return (
-                        torch.randn(
-                            (row_count, codec.config.frame_samples),
-                            device="cuda",
-                            dtype=codec.dtype,
-                            generator=generator,
-                        )
-                        * 0.1
-                    )
-                elif direction == "decode":
-                    return torch.randn(
-                        (row_count, 1, codec.config.latent_dim),
+                return (
+                    torch.randn(
+                        (row_count, *frame_shape),
                         device="cuda",
                         dtype=codec.dtype,
                         generator=generator,
                     )
-                else:
-                    raise ValueError(f"unsupported test codec direction: {direction}")
+                    * input_scale
+                )
 
             def compare_batch(
                 slots: list[int], frames: torch.Tensor, *, require_exact: bool = False
             ) -> torch.Tensor:
-                if direction == "encode":
-                    expected = torch.cat(
-                        [
-                            serial_streams[slot].encode(frames[row : row + 1])
-                            for row, slot in enumerate(slots)
-                        ]
-                    )
-                elif direction == "decode":
-                    expected = torch.cat(
-                        [
-                            serial_streams[slot].decode(frames[row : row + 1])
-                            for row, slot in enumerate(slots)
-                        ]
-                    )
-                else:
-                    raise ValueError(f"unsupported test codec direction: {direction}")
+                expected = torch.cat(
+                    [
+                        serial_steps[slot](frames[row : row + 1])
+                        for row, slot in enumerate(slots)
+                    ]
+                )
                 actual = codec_direction.step(slots, frames)
                 actual_rows = actual.float().flatten(1)
                 expected_rows = expected.float().flatten(1)

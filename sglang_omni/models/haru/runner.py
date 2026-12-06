@@ -157,26 +157,16 @@ class HaruModelRunner(ModelRunner):
         if pending_requests:
             assert self.dynamic_encoder is not None
             waveforms = torch.cat(
-                [
-                    haru_request.input_waveform
-                    for haru_request in haru_requests
-                    if haru_request.input_waveform is not None
-                ]
+                [haru_request.input_waveform for haru_request in pending_requests]
             ).to(self.model.codec.device)
             means = self.dynamic_encoder.step(
                 [haru_request.state.codec_slot for haru_request in pending_requests],
                 waveforms,
             )
-            sampled_latents = [
-                self.model.codec.sample(
+            for haru_request, mean in zip(pending_requests, means, strict=True):
+                haru_request.user_latent = self.model.codec.sample(
                     mean.unsqueeze(0), haru_request.state.generator
                 ).float()
-                for haru_request, mean in zip(pending_requests, means, strict=True)
-            ]
-            for haru_request, user_latent in zip(
-                pending_requests, sampled_latents, strict=True
-            ):
-                haru_request.user_latent = user_latent
         else:
             pass
         frame_requests = [
@@ -454,16 +444,13 @@ class HaruSessionAdapter(ARSessionAdapter):
     def close(self, session_identity: SessionIdentity) -> None:
         state = self.states.pop(session_identity, None)
         if state is not None:
-            if state.codec is not None:
-                state.codec.reset()
-            else:
-                pass
-            if self.runner.dynamic_encoder is not None:
+            if state.codec is None:
+                assert self.runner.dynamic_encoder is not None
                 assert self.runner.dynamic_decoder is not None
                 self.runner.dynamic_encoder.reset(state.codec_slot)
                 self.runner.dynamic_decoder.reset(state.codec_slot)
             else:
-                pass
+                state.codec.reset()
             self.codec_slots.append((state.codec, state.codec_slot))
         else:
             pass

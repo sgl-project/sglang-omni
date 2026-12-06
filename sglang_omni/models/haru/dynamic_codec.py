@@ -58,7 +58,14 @@ class DynamicCodecDirection:
         direction: Literal["encode", "decode"],
     ) -> None:
         self.codec = codec
-        self.direction = direction
+        if direction == "encode":
+            frame_graph_attribute = "_encoder"
+            single_frame_shape = (codec.config.frame_samples,)
+        elif direction == "decode":
+            frame_graph_attribute = "_decoder"
+            single_frame_shape = (1, codec.config.latent_dim)
+        else:
+            raise ValueError(f"unsupported Haru codec direction: {direction}")
         self.state_layout: list[tuple[int, int, tuple[int, ...]]] = []
         self.total_state_size = 0
         self.max_layer_size = 0
@@ -83,16 +90,9 @@ class DynamicCodecDirection:
             codec_stream: TritonCodecStream = open_stream(
                 codec, batch=graph_batch_size, backend="triton"
             )
-            if direction == "encode":
-                frame_graph = (
-                    codec_stream._encoder
-                )  # noqa: leading-underscore -- Haru 0.1.1 has no public graph handle.
-            elif direction == "decode":
-                frame_graph = (
-                    codec_stream._decoder
-                )  # noqa: leading-underscore -- Haru 0.1.1 has no public graph handle.
-            else:
-                raise ValueError(f"unsupported Haru codec direction: {direction}")
+            frame_graph: _FrameGraph = getattr(
+                codec_stream, frame_graph_attribute
+            )  # noqa: leading-underscore -- Haru 0.1.1 has no public graph handle.
             if (
                 frame_graph.graphs
                 or frame_graph.current != 0
@@ -169,23 +169,11 @@ class DynamicCodecDirection:
             for live_row_count in range(
                 1, min(slot_capacity, MAX_CODEC_GRAPH_BATCH_SIZE) + 1
             ):
-                if direction == "encode":
-                    frames = torch.zeros(
-                        live_row_count,
-                        codec.config.frame_samples,
-                        device=codec.device,
-                        dtype=codec.dtype,
-                    )
-                elif direction == "decode":
-                    frames = torch.zeros(
-                        live_row_count,
-                        1,
-                        codec.config.latent_dim,
-                        device=codec.device,
-                        dtype=codec.dtype,
-                    )
-                else:
-                    raise ValueError(f"unsupported Haru codec direction: {direction}")
+                frames = torch.zeros(
+                    (live_row_count, *single_frame_shape),
+                    device=codec.device,
+                    dtype=codec.dtype,
+                )
                 self.step(list(range(live_row_count)), frames)
             self.canonical_state.zero_()
             torch.cuda.synchronize(codec.device)
