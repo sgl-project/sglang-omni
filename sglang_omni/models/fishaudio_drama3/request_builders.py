@@ -69,6 +69,13 @@ class Drama3RequestData(SGLangARRequestData):
     prompt_row_count: int = 0
     streamed_frame_count: int = 0
     epsilon_cutoff: float = 0.0
+    has_invalid_sampling_logits: bool = False
+
+    def check_sampling_result(self) -> None:
+        if self.has_invalid_sampling_logits:
+            raise FloatingPointError("Drama 3 could not sample valid logits")
+        else:
+            pass
 
 
 class Drama3RequestBuilder:
@@ -241,9 +248,9 @@ class Drama3RequestBuilder:
             input_ids=prompt_rows[:, 0].clone(),
             stage_payload=payload,
             max_new_tokens=max_new_tokens,
-            temperature=generation_input.temperature,
-            top_k=generation_input.top_k,
-            top_p=generation_input.top_p,
+            temperature=sampling_params.temperature,
+            top_k=sampling_params.top_k,
+            top_p=sampling_params.top_p,
             frame_rows=frame_rows,
             prompt_frames=prompt_rows.to(
                 device="cpu", memory_format=torch.contiguous_format, copy=True
@@ -260,6 +267,7 @@ class Drama3ResultAdapter:
         self.eos_token_id = eos_token_id
 
     def __call__(self, request_data: Drama3RequestData) -> StagePayload:
+        request_data.check_sampling_result()
         payload = request_data.stage_payload
         assert payload is not None
         sampled_rows = request_data.frame_rows[request_data.prompt_row_count :]
@@ -301,6 +309,7 @@ class Drama3FrameStreamer:
     ) -> list[OutgoingMessage]:
         """The scheduler hands over request_output by contract; frames come from
         the request's history."""
+        request_data.check_sampling_result()
         payload = request_data.stage_payload
         assert payload is not None
         if not payload.request.params.get("stream"):
