@@ -34,9 +34,9 @@ from sglang_omni.vendor.sglang.server_args import override_server_args
 logger = logging.getLogger(__name__)
 
 
-def resolve_speculative_async_decode(enable_async_decode: bool) -> bool:
-    """Whether a draft stage that asks for async decode gets speculative overlap on this platform."""
-    return enable_async_decode and not current_platform.decodes_draft_synchronously()
+def resolve_speculative_async_decode(asks_for_overlap: bool) -> bool:
+    """Whether a draft stage that asks for async decode or speculative overlap gets speculative overlap on this platform."""
+    return asks_for_overlap and not current_platform.decodes_draft_synchronously()
 
 
 class SGLangServerArgsForDiagnostics(Protocol):

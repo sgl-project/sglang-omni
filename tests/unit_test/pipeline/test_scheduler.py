@@ -4883,9 +4883,9 @@ def test_omni_scheduler_initializes_window_memory(
 
 
 def construct_omni_scheduler_with_a_draft_on(
-    monkeypatch: pytest.MonkeyPatch, platform: OmniPlatform
+    monkeypatch: pytest.MonkeyPatch, platform: OmniPlatform, requested_flag: str
 ) -> OmniScheduler:
-    """Build a DFlash draft stage's scheduler on platform, asking for async decode."""
+    """Build a DFlash draft stage's scheduler on platform, setting requested_flag to ask for overlap."""
     monkeypatch.setattr(scheduling_bootstrap, "current_platform", platform)
     monkeypatch.setattr(omni_scheduler_module, "current_platform", platform)
     monkeypatch.setattr(
@@ -4894,29 +4894,33 @@ def construct_omni_scheduler_with_a_draft_on(
         lambda: SimpleNamespace(speculative_algorithm="DFLASH"),
     )
     return construct_omni_scheduler(
-        monkeypatch, speculative_worker=object(), enable_async_decode=True
+        monkeypatch, speculative_worker=object(), **{requested_flag: True}
     )
 
 
+@pytest.mark.parametrize("requested_flag", ["enable_async_decode", "enable_overlap"])
 def test_an_xpu_draft_scheduler_asked_to_overlap_decodes_synchronously(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, requested_flag: str
 ) -> None:
-    """XPU has no speculative overlap, so the scheduler drops the async decode a draft stage asks for instead of refusing the stage."""
-    scheduler = construct_omni_scheduler_with_a_draft_on(monkeypatch, XPUOmniPlatform())
+    """XPU has no speculative overlap, so the scheduler drops the async decode or overlap a draft stage asks for instead of refusing the stage."""
+    scheduler = construct_omni_scheduler_with_a_draft_on(
+        monkeypatch, XPUOmniPlatform(), requested_flag
+    )
 
     assert scheduler.enable_overlap is False
     assert scheduler.enable_async_decode is False
 
 
+@pytest.mark.parametrize("requested_flag", ["enable_async_decode", "enable_overlap"])
 @pytest.mark.parametrize(
     "platform", [NPUOmniPlatform(), ROCMOmniPlatform(), CPUOmniPlatform()]
 )
 def test_a_draft_scheduler_asked_to_overlap_off_cuda_and_xpu_is_refused(
-    monkeypatch: pytest.MonkeyPatch, platform: OmniPlatform
+    monkeypatch: pytest.MonkeyPatch, platform: OmniPlatform, requested_flag: str
 ) -> None:
-    """Only XPU turns a draft stage's async decode into synchronous decoding; the other platforms without CUDA still refuse the stage."""
+    """Only XPU turns a draft stage's async decode or overlap into synchronous decoding; the other platforms without CUDA still refuse the stage."""
     with pytest.raises(ValueError, match="Speculative async decode requires CUDA"):
-        construct_omni_scheduler_with_a_draft_on(monkeypatch, platform)
+        construct_omni_scheduler_with_a_draft_on(monkeypatch, platform, requested_flag)
 
 
 def test_omni_scheduler_initializes_upstream_queue_limit(monkeypatch) -> None:

@@ -532,6 +532,7 @@ class OmniScheduler(Generic[RequestDataT]):
         self.page_size = get_schedule().page_size
         if tp_worker.speculative_worker is not None:
             enable_async_decode = resolve_speculative_async_decode(enable_async_decode)
+            enable_overlap = resolve_speculative_async_decode(enable_overlap)
         else:
             pass
         self.enable_overlap = enable_overlap or (
