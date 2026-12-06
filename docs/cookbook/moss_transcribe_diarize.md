@@ -176,7 +176,7 @@ sgl-omni serve \
   --mem-fraction-static 0.80
 ```
 
-The graph configuration names retain `cuda_graph` for compatibility while SGLang captures HIP graphs (decode, breakable prefill, and all eight Whisper encoder buckets) on ROCm. When AITER handles decode attention, the engine turns `torch.compile` off so Dynamo does not trace into AITER's `paged_attention_ragged` during decode HIP graph capture; eager decode keeps HIP graph replay. Passing `--asr.engine.attention_backend triton` keeps `torch.compile` enabled. On `gfx950` with ROCm 7.2, prefill defaults to Triton while decode stays on AITER; on consumer RDNA (`gfx11`/`gfx120`), attention defaults to Triton with Lean attention disabled. Explicit `--asr.engine.*` flags override these defaults.
+The graph configuration names retain `cuda_graph` for compatibility while SGLang captures HIP graphs (decode, breakable prefill, and all eight Whisper encoder buckets) on ROCm. When AITER handles decode attention, the engine turns `torch.compile` off so Dynamo does not trace into AITER's `paged_attention_ragged` during decode HIP graph capture; eager decode keeps HIP graph replay. Passing `--asr.engine.attention_backend triton` keeps `torch.compile` enabled. On `gfx950` with ROCm 7.2, prefill defaults to Triton while decode stays on AITER. Explicit `--asr.engine.*` flags override these defaults.
 
 Before it reports ready, the server transcribes one second of audio, at most 8
 tokens. `/health` returns 503 with status `starting` until that request has
