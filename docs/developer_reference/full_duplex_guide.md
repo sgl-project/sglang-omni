@@ -1567,7 +1567,7 @@ The formats each kind consumes and produces:
 
 | Kind | Consumes | Produces |
 | --- | --- | --- |
-| `realtime_transcription`, `openai_transcription` | `pcm16`, `session` | `transcript` |
+| `realtime_transcription`, `openai_transcription`, `speaker_transcription` | `pcm16`, `session` | `transcript` |
 | `running_transcript` | `pcm16`, `session`, `text` | `transcript` |
 | `dialog` | `transcript`, `text_delta`, `session` | `messages`, `session` |
 | `openai_chat` | `messages` | `text_delta`, `session` |
@@ -1682,6 +1682,34 @@ Sends each finished utterance as a 16 kHz WAV to `<base_url>/audio/transcription
 | `response_format` | `verbose_json` or `json` | `verbose_json` | `verbose_json` reports the language heard in each utterance; `json` suits a service without it and reports none. |
 | `api_key_env` | string | `OPENAI_API_KEY` | As above. |
 | `timeout_s` | number > 0 | `120` | The request timeout. |
+
+(speaker_transcription)=
+
+**`speaker_transcription`**
+
+
+Sends each finished utterance as a 16 kHz WAV to `<base_url>/audio/transcriptions` of a MOSS-Transcribe-Diarize service and reports one final transcript whose text is one `[S01] words` line per run of one speaker and whose `segments` list each segment's `speaker`, `start_ms`, `end_ms` on the session clock and `text`. The model numbers the speakers of every request from `S01`, so the node turns each speaker's speech in the utterance into a voice embedding with a 3D-Speaker CAM++ model and gives the speaker the label of the session speaker whose voice is most similar, at a cosine similarity of `speaker_similarity` or above; any other speaker gets a new label. Labels hold for the whole session. Its transcripts carry no language, and it sends no partial transcripts.
+
+| Option | Type | Default | Effect |
+| --- | --- | --- | --- |
+| `base_url` | string, `http://` or `https://` | required | The service, including `/v1`. |
+| `model` | string | required | The `model` form field. |
+| `speaker_model_path` | string | `csukuangfj/speaker-embedding-models` | The speaker model: a Hugging Face repository, a directory, or the ONNX file itself, whose SHA-256 must match the pinned model. The node downloads and checks it when it starts. |
+| `speaker_similarity` | number from -1 to 1 | `0.3` | Lower merges different speakers into one label; higher splits one speaker into several. |
+| `api_key_env` | string | `OPENAI_API_KEY` | As above. |
+| `timeout_s` | number > 0 | `120` | The timeout of each request. |
+
+To use it, replace the `asr` node of a profile and tell the language model what the labels mean in the `dialog` node's `system_prompt`. With `method: forced`, leave the aligner's `heard_asr_url` unset or point it at a recognizer without labels, since the words of this service's transcripts come after a label.
+
+```yaml
+  asr:
+    kind: speaker_transcription
+    inputs: [input, "vad:session"]
+    base_url: "http://127.0.0.1:8002/v1"
+    model: OpenMOSS-Team/MOSS-Transcribe-Diarize
+  dialog:
+    system_prompt: You are a helpful voice assistant talking with one or more people. Each line of a user message starts with the label of the person who said it, such as [S01], and a label names the same person for the whole conversation. Do not say the labels.
+```
 
 (running_transcript)=
 
