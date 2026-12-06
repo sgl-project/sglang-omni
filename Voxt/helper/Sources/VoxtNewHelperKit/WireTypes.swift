@@ -125,8 +125,9 @@ public struct CaptureParams: Codable, Sendable {
     public var levelHz: Int?
     public var maxSeconds: Double?
     /// How long a Bluetooth input that runs at 44.1 kHz or more stays
-    /// running after a stop. With nil or 0, release any existing hold
-    /// before recording and leave none on stop.
+    /// running after a stop. With nil or 0, leave no hold on stop. Either
+    /// way, a recording on a held input claims the hold and reads that input
+    /// directly; one on any other input lets the hold go.
     public var holdSeconds: Double?
 
     public init(devices: [String]? = nil, sampleRate: Int? = nil, frameMs: Int? = nil, levelHz: Int? = nil, maxSeconds: Double? = nil,
