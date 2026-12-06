@@ -204,6 +204,14 @@ class StreamOutputBuilder(Protocol[RequestDataInput]):
     ) -> Iterable[OutgoingMessage]: ...
 
 
+def speculative_presence_penalty_of(request: Req) -> float:
+    """The presence_penalty select_decode_path took over from SGLang for this request, or zero.
+
+    SamplingParams is a slotted msgspec struct, so the value cannot live beside presence_penalty, and a request SGLang builds without passing through admission carries no attribute at all.
+    """
+    return getattr(request, "speculative_presence_penalty", 0.0)
+
+
 def sampled_logprobs_to_list(
     next_token_logprobs: torch.Tensor | None,
 ) -> list[float] | None:

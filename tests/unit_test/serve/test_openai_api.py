@@ -1784,6 +1784,7 @@ def test_chat_request_leaves_unset_sampling_fields_out_of_params(
         "top_k",
         "min_p",
         "repetition_penalty",
+        "presence_penalty",
         "seed",
     } & set(params)
 
@@ -1826,6 +1827,7 @@ def test_chat_request_keeps_every_set_sampling_value() -> None:
         top_k=-1,
         min_p=0.0,
         repetition_penalty=1.0,
+        presence_penalty=0.5,
         seed=7,
     )
 
@@ -1839,6 +1841,7 @@ def test_chat_request_keeps_every_set_sampling_value() -> None:
             "top_k",
             "min_p",
             "repetition_penalty",
+            "presence_penalty",
             "seed",
         )
     } == {
@@ -1847,6 +1850,7 @@ def test_chat_request_keeps_every_set_sampling_value() -> None:
         "top_k": -1,
         "min_p": 0.0,
         "repetition_penalty": 1.0,
+        "presence_penalty": 0.5,
         "seed": 7,
     }
 
