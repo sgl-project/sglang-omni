@@ -52,7 +52,7 @@ func tuningPicture(translator *i18n.Translator, group int, rows []tuningRowViewS
 	case 0:
 		return []tuningBarViewState{
 			piecesBar(translator, translator.T("Usual"), num["asr.after"], num["asr.min"], num["asr.max"]),
-			piecesBar(translator, translator.T("With clean-up as you speak"), num["asr.earlyAfter"], num["asr.earlyMin"], num["asr.earlyMax"]),
+			piecesBar(translator, translator.T("Fastest"), num["asr.earlyAfter"], num["asr.earlyMin"], num["asr.earlyMax"]),
 		}
 	case 1:
 		return []tuningBarViewState{partsBar(translator, num["clean.partWords"], num["clean.together"]), turnsBar(translator, on["clean.separate"])}

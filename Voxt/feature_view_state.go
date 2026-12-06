@@ -273,26 +273,26 @@ func normalizeFeatureEndWord(word string) string {
 // runs (settings.Transcribe.CleanWhen), fastest and costliest first.
 func featureCleanWhen(translator *i18n.Translator, when string) featureSelectViewState {
 	state := featureSelectViewState{Options: []featureOptionViewState{
-		{Label: translator.T("As you speak, ahead of time"), Value: settings.CleanAhead,
-			Note: translator.T("The fastest result after you stop. Also sends the whole text at each pause: the most language model requests."),
+		{Label: translator.T("Fastest: clean up at each pause"), Value: settings.CleanAhead,
+			Note: translator.T("The result is ready as soon as you stop. Sends the whole text at every pause, so it makes the most requests."),
 			Effects: []string{
-				translator.T("After you stop, only the last piece is left: well under a second, however long you spoke."),
-				translator.T("Sends the whole text at each pause, up to 20 times a recording."),
-				translator.T("Past 45 s, the pieces go as turns of one conversation: about 12 times the input tokens of a clean-up after you stop, and some models then leave more fillers in."),
+				translator.T("After you stop: well under a second, however long you spoke."),
+				translator.T("Up to 20 requests a recording."),
+				translator.T("Past 45 s: about 12 times the input tokens, and some models leave more fillers in."),
 			}},
-		{Label: translator.T("As you speak, by sentence"), Value: settings.CleanTurns,
-			Note: translator.T("Sends each finished sentence as you speak: fewer requests, a little slower after you stop."),
+		{Label: translator.T("Balanced: clean up finished sentences"), Value: settings.CleanTurns,
+			Note: translator.T("Sends each sentence once you finish it. Fewer requests; the result comes a little later."),
 			Effects: []string{
-				translator.T("After you stop, about a second, however long you spoke."),
-				translator.T("In the evaluation, within 2 points of a clean-up after you stop."),
-				translator.T("One request for each block of finished sentences."),
+				translator.T("After you stop: about a second, however long you spoke."),
+				translator.T("Clean-up within 2 points of Fewest requests in the evaluation."),
+				translator.T("One request per block of sentences."),
 			}},
-		{Label: translator.T("After you stop"), Value: settings.CleanAtStop,
-			Note: translator.T("Sends nothing until you stop, then one request: the fewest requests and the slowest result."),
+		{Label: translator.T("Fewest requests: clean up once you stop"), Value: settings.CleanAtStop,
+			Note: translator.T("Sends one request after you stop. The fewest requests and the longest wait, with the best clean-up."),
 			Effects: []string{
 				translator.T("One request: the fewest tokens."),
-				translator.T("The wait grows with the recording: about 7 s after 5 minutes, 50 s after 40 minutes, on a fast remote model."),
-				translator.T("The model reads the whole text at once, so a correction anywhere is caught: the best clean-up in the evaluation."),
+				translator.T("The wait grows with the recording: about 7 s for 5 minutes, 50 s for 40 minutes, on a fast remote model."),
+				translator.T("The model reads the whole text at once and catches every correction: the best clean-up in the evaluation."),
 			}},
 	}}
 	for _, option := range state.Options {

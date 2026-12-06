@@ -138,39 +138,39 @@
         "cleanup": true,
         "structure": false,
         "when": {
-          "value": "As you speak, ahead of time",
+          "value": "Fastest: clean up at each pause",
           "options": [
             {
-              "label": "As you speak, ahead of time",
+              "label": "Fastest: clean up at each pause",
               "value": "ahead",
               "custom": false,
-              "note": "The fastest result after you stop. Also sends the whole text at each pause: the most language model requests.",
+              "note": "The result is ready as soon as you stop. Sends the whole text at every pause, so it makes the most requests.",
               "effects": [
-                "After you stop, only the last piece is left: well under a second, however long you spoke.",
-                "Sends the whole text at each pause, up to 20 times a recording.",
-                "Past 45 s, the pieces go as turns of one conversation: about 12 times the input tokens of a clean-up after you stop, and some models then leave more fillers in."
+                "After you stop: well under a second, however long you spoke.",
+                "Up to 20 requests a recording.",
+                "Past 45 s: about 12 times the input tokens, and some models leave more fillers in."
               ]
             },
             {
-              "label": "As you speak, by sentence",
+              "label": "Balanced: clean up finished sentences",
               "value": "turns",
               "custom": false,
-              "note": "Sends each finished sentence as you speak: fewer requests, a little slower after you stop.",
+              "note": "Sends each sentence once you finish it. Fewer requests; the result comes a little later.",
               "effects": [
-                "After you stop, about a second, however long you spoke.",
-                "In the evaluation, within 2 points of a clean-up after you stop.",
-                "One request for each block of finished sentences."
+                "After you stop: about a second, however long you spoke.",
+                "Clean-up within 2 points of Fewest requests in the evaluation.",
+                "One request per block of sentences."
               ]
             },
             {
-              "label": "After you stop",
+              "label": "Fewest requests: clean up once you stop",
               "value": "stop",
               "custom": false,
-              "note": "Sends nothing until you stop, then one request: the fewest requests and the slowest result.",
+              "note": "Sends one request after you stop. The fewest requests and the longest wait, with the best clean-up.",
               "effects": [
                 "One request: the fewest tokens.",
-                "The wait grows with the recording: about 7 s after 5 minutes, 50 s after 40 minutes, on a fast remote model.",
-                "The model reads the whole text at once, so a correction anywhere is caught: the best clean-up in the evaluation."
+                "The wait grows with the recording: about 7 s for 5 minutes, 50 s for 40 minutes, on a fast remote model.",
+                "The model reads the whole text at once and catches every correction: the best clean-up in the evaluation."
               ]
             }
           ],

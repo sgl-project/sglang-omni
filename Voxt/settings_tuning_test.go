@@ -162,9 +162,9 @@ func TestEveryTuningRowTested(t *testing.T) {
 func TestTuningTextInTips(t *testing.T) {
 	a, _, tt := newTestApp(t)
 	a.navigate("/settings/experimental")
-	scrollToText(tt, "Part size")
-	const effect = "Fewer seams between parts; a slower model takes longer for each."
-	if !has(tt, "Part size") || hasExact(tt, effect) || hasExact(tt, "Affects writing the answer (decode)") {
+	scrollToText(tt, "Part size for a long text")
+	const effect = "Fewer seams between parts; each part takes longer on a slow model."
+	if !has(tt, "Part size for a long text") || hasExact(tt, effect) || hasExact(tt, "Affects writing the answer (decode)") {
 		t.Errorf("the page shows a row's effects: %q", firstTexts(tt))
 	}
 	var row tuningRowViewState

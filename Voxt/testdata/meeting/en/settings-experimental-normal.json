@@ -90,12 +90,12 @@
       "tuning": [
         {
           "title": "Speech pieces",
-          "note": "A long recording is recognised in pieces while you speak, so that less is left after you stop. Applies to the speech models on this Mac.",
+          "note": "While you speak, a long recording is recognised piece by piece, so less is left after you stop. Speech models on this Mac only.",
           "rows": [
             {
               "key": "asr.after",
-              "title": "Pieces from",
-              "help": "A recording shorter than this is recognised whole after you stop.",
+              "title": "Split recordings longer than",
+              "help": "Shorter recordings are recognised in one go after you stop.",
               "kind": "number",
               "value": 60,
               "lo": 10,
@@ -106,18 +106,18 @@
               "effects": [
                 {
                   "label": "Higher",
-                  "text": "More recordings are recognised whole, with all their context; after a long one you wait longer."
+                  "text": "More recordings are recognised whole, with full context; after a long one you wait longer."
                 },
                 {
                   "label": "Lower",
-                  "text": "Less to wait for after a long recording; each piece knows less of what comes after it."
+                  "text": "Less wait after a long recording; each piece sees less of what follows."
                 }
               ]
             },
             {
               "key": "asr.min",
               "title": "Shortest piece",
-              "help": "Where a pause is looked for starts here.",
+              "help": "Voxt looks for a pause to cut at only after this.",
               "kind": "number",
               "value": 20,
               "lo": 5,
@@ -128,18 +128,18 @@
               "effects": [
                 {
                   "label": "Higher",
-                  "text": "Longer pieces, recognised with more context."
+                  "text": "Longer pieces, with more context."
                 },
                 {
                   "label": "Lower",
-                  "text": "Shorter pieces are possible; they recognise with less context."
+                  "text": "Shorter pieces, with less context."
                 }
               ]
             },
             {
               "key": "asr.max",
               "title": "Longest piece",
-              "help": "With no pause before this, the piece is cut at its quietest moment. Must be longer than the shortest piece.",
+              "help": "With no pause by then, the piece is cut at its quietest moment. Must be longer than the shortest piece.",
               "kind": "number",
               "value": 45,
               "lo": 10,
@@ -150,18 +150,18 @@
               "effects": [
                 {
                   "label": "Higher",
-                  "text": "Longer pieces with more context; up to this much is left to recognise after you stop."
+                  "text": "Longer pieces; up to this much is left to recognise after you stop."
                 },
                 {
                   "label": "Lower",
-                  "text": "Less left after you stop; more cuts fall inside a sentence."
+                  "text": "Less left after you stop; more cuts land mid-sentence."
                 }
               ]
             },
             {
               "key": "asr.pause",
               "title": "Shortest pause to cut at",
-              "help": "The shortest silence a piece may end at.",
+              "help": "A piece ends only at a silence at least this long.",
               "kind": "number",
               "value": 300,
               "lo": 100,
@@ -172,18 +172,18 @@
               "effects": [
                 {
                   "label": "Higher",
-                  "text": "Cuts fall between sentences more often, and more pieces are cut at the longest length."
+                  "text": "Cuts land between sentences more often; more pieces run to the longest length."
                 },
                 {
                   "label": "Lower",
-                  "text": "A short breath can end a piece, so a cut may fall inside a sentence."
+                  "text": "A short breath can end a piece, so a cut may land mid-sentence."
                 }
               ]
             },
             {
               "key": "asr.earlyAfter",
-              "title": "Pieces from, with clean-up as you speak",
-              "help": "The same, when the language model cleans up the pieces while you speak (As you speak, ahead of time).",
+              "title": "Split recordings longer than (Fastest)",
+              "help": "The same, when Transcribe uses Fastest and cleans up pieces while you speak.",
               "kind": "number",
               "value": 20,
               "lo": 5,
@@ -205,8 +205,8 @@
             },
             {
               "key": "asr.earlyMin",
-              "title": "Shortest piece, with clean-up as you speak",
-              "help": "The shortest piece when the language model cleans up while you speak.",
+              "title": "Shortest piece (Fastest)",
+              "help": "The shortest piece when pieces are cleaned up while you speak.",
               "kind": "number",
               "value": 10,
               "lo": 5,
@@ -217,18 +217,18 @@
               "effects": [
                 {
                   "label": "Higher",
-                  "text": "Better clean-up: in the evaluation, 30 s pieces lost about 2 points of quality."
+                  "text": "Better clean-up: in the evaluation, 30 s pieces lost about 2 points."
                 },
                 {
                   "label": "Lower",
-                  "text": "Pieces reach the language model sooner; in the evaluation, 6 s pieces lost more than 10 points of quality."
+                  "text": "Pieces reach the language model sooner; in the evaluation, 6 s pieces lost over 10 points."
                 }
               ],
               "stage": "Affects writing the answer (decode)"
             },
             {
               "key": "asr.earlyMax",
-              "title": "Longest piece, with clean-up as you speak",
+              "title": "Longest piece (Fastest)",
               "help": "Must be longer than the shortest piece.",
               "kind": "number",
               "value": 25,
@@ -244,7 +244,7 @@
                 },
                 {
                   "label": "Lower",
-                  "text": "Less left after you stop; more cuts fall inside a sentence."
+                  "text": "Less left after you stop; more cuts land mid-sentence."
                 }
               ],
               "stage": "Affects writing the answer (decode)"
@@ -284,7 +284,7 @@
               "note": "A 3-minute recording: 5 pieces while you speak, 18 s left after you stop."
             },
             {
-              "label": "With clean-up as you speak",
+              "label": "Fastest",
               "blocks": [
                 {
                   "from": 0,
@@ -335,12 +335,12 @@
         },
         {
           "title": "Dictation clean-up",
-          "note": "How Transcribe's clean-up splits the text and when it asks the language model. When to clean up is on the Transcribe page. What you wait for after you stop is mostly the answer the model still has to write (decode); reading the input (prefill) takes a few percent of it.",
+          "note": "How Transcribe splits a text for the language model, and when it asks. Pick when to clean up on the Transcribe page. After you stop, you mostly wait for the model to write its answer (decode); reading the input (prefill) takes a few percent of that.",
           "rows": [
             {
               "key": "clean.partWords",
-              "title": "Part size",
-              "help": "A longer text is cleaned up in parts of at most this size.",
+              "title": "Part size for a long text",
+              "help": "A long text is cleaned up in parts of at most this size.",
               "kind": "number",
               "value": 300,
               "lo": 50,
@@ -351,19 +351,19 @@
               "effects": [
                 {
                   "label": "Higher",
-                  "text": "Fewer seams between parts; a slower model takes longer for each."
+                  "text": "Fewer seams between parts; each part takes longer on a slow model."
                 },
                 {
                   "label": "Lower",
-                  "text": "More parts, each done sooner; more seams where sentences may not join up."
+                  "text": "More parts, each done sooner; sentences may not join up at the seams."
                 }
               ],
               "stage": "Affects writing the answer (decode)"
             },
             {
               "key": "clean.together",
-              "title": "Parts asked at once",
-              "help": "For a remote language model: how many parts go out at the same time.",
+              "title": "Parts sent at once",
+              "help": "For a remote language model: how many parts go out together.",
               "kind": "number",
               "value": 4,
               "lo": 1,
@@ -373,7 +373,7 @@
               "effects": [
                 {
                   "label": "Higher",
-                  "text": "A long text is done sooner; a service with a rate limit refuses more requests."
+                  "text": "A long text finishes sooner; a service with a rate limit refuses more requests."
                 },
                 {
                   "label": "Lower",
@@ -384,8 +384,8 @@
             },
             {
               "key": "clean.earlyAfter",
-              "title": "Clean up in turns from",
-              "help": "With As you speak, ahead of time: a recording longer than this is cleaned up piece by piece while you speak.",
+              "title": "Clean up piece by piece past (Fastest)",
+              "help": "With Fastest, a recording longer than this is cleaned up piece by piece while you speak.",
               "kind": "number",
               "value": 45,
               "lo": 10,
@@ -396,11 +396,11 @@
               "effects": [
                 {
                   "label": "Higher",
-                  "text": "Fewer recordings are cleaned up in pieces; more is left after you stop."
+                  "text": "Fewer recordings are cleaned up piece by piece; more is left after you stop."
                 },
                 {
                   "label": "Lower",
-                  "text": "Shorter recordings are cleaned up in pieces too: less to wait for, more requests."
+                  "text": "Shorter recordings are cleaned up piece by piece too: less wait, more requests."
                 }
               ],
               "stage": "Affects writing the answer (decode)"
@@ -414,19 +414,19 @@
               "effects": [
                 {
                   "label": "Turned on",
-                  "text": "Each request is its piece alone: fewer tokens; a correction that refers to an earlier piece is missed."
+                  "text": "Each request carries its own piece only: fewer tokens, but a correction that refers to an earlier piece is missed."
                 },
                 {
                   "label": "Turned off",
-                  "text": "The pieces go as turns of one conversation, and the model reads the pieces before each one; the input is about 12 times as long."
+                  "text": "The pieces go as turns of one conversation, so the model reads every earlier piece: about 12 times the input."
                 }
               ],
               "stage": "Affects reading the input (prefill)"
             },
             {
               "key": "clean.carry",
-              "title": "Carry an unfinished sentence to the next piece",
-              "help": "When pieces are cleaned up while you speak: a piece that ends inside a sentence leaves that sentence to the next piece.",
+              "title": "Move a cut sentence to the next piece",
+              "help": "When a piece ends mid-sentence, that sentence waits and is cleaned up with the next piece.",
               "kind": "switch",
               "default": "Default: off",
               "effects": [
@@ -442,8 +442,8 @@
             },
             {
               "key": "clean.block",
-              "title": "Block size while you speak",
-              "help": "With As you speak, by sentence: finished sentences go in blocks of at most this size.",
+              "title": "Block size (Balanced)",
+              "help": "With Balanced, finished sentences go out in blocks of at most this size.",
               "kind": "number",
               "value": 300,
               "lo": 50,
@@ -465,8 +465,8 @@
             },
             {
               "key": "clean.context",
-              "title": "Text before a block",
-              "help": "The cleaned text before a block that goes with it, so that sentences join up.",
+              "title": "Earlier text sent with a block (Balanced)",
+              "help": "The cleaned text just before a block goes with it, so that sentences join up.",
               "kind": "number",
               "value": 300,
               "lo": 50,
@@ -477,19 +477,19 @@
               "effects": [
                 {
                   "label": "Higher",
-                  "text": "Sentences join up better; more input for each request."
+                  "text": "Sentences join up better; each request reads more."
                 },
                 {
                   "label": "Lower",
-                  "text": "Less input; a block may not join up with the text before it."
+                  "text": "Less to read; a block may not join up with the text before it."
                 }
               ],
               "stage": "Affects reading the input (prefill)"
             },
             {
               "key": "clean.headPause",
-              "title": "Pause before asking ahead",
-              "help": "With As you speak, ahead of time: after this much silence, the whole text so far is sent.",
+              "title": "Pause before sending (Fastest)",
+              "help": "With Fastest, after this much silence the whole text so far is sent.",
               "kind": "number",
               "value": 500,
               "lo": 100,
@@ -500,18 +500,18 @@
               "effects": [
                 {
                   "label": "Higher",
-                  "text": "Fewer requests; an answer is ready when you stop less often."
+                  "text": "Fewer requests; the result is less often ready the moment you stop."
                 },
                 {
                   "label": "Lower",
-                  "text": "More requests; an answer is ready when you stop more often."
+                  "text": "More requests; the result is more often ready the moment you stop."
                 }
               ],
               "stage": "Affects writing the answer (decode)"
             },
             {
               "key": "clean.headAsks",
-              "title": "Asks ahead per recording",
+              "title": "Most sends per recording (Fastest)",
               "help": "The most whole-text requests one recording sends before you stop.",
               "kind": "number",
               "value": 20,
@@ -522,19 +522,19 @@
               "effects": [
                 {
                   "label": "Higher",
-                  "text": "A long recording keeps asking ahead: more requests and tokens."
+                  "text": "A long recording keeps sending: more requests and tokens."
                 },
                 {
                   "label": "Lower",
-                  "text": "Fewer requests; late in a long recording, nothing is asked ahead."
+                  "text": "Fewer requests; late in a long recording, nothing is sent ahead."
                 }
               ],
               "stage": "Affects writing the answer (decode)"
             },
             {
               "key": "clean.headKeep",
-              "title": "Answers kept ahead",
-              "help": "How many texts asked ahead keep their requests running.",
+              "title": "Requests kept running (Fastest)",
+              "help": "How many of the latest whole-text requests keep running; older ones are stopped.",
               "kind": "number",
               "value": 3,
               "lo": 1,
@@ -544,18 +544,18 @@
               "effects": [
                 {
                   "label": "Higher",
-                  "text": "More requests at the same time."
+                  "text": "More requests run at the same time."
                 },
                 {
                   "label": "Lower",
-                  "text": "Fewer requests at the same time; an earlier request is stopped sooner."
+                  "text": "Fewer requests at the same time; an older request is stopped sooner."
                 }
               ],
               "stage": "Affects writing the answer (decode)"
             },
             {
               "key": "clean.terms",
-              "title": "Dictionary terms for clean-up as you speak",
+              "title": "Largest dictionary for cleaning up while you speak",
               "help": "With more terms than this in the dictionary, the clean-up waits until you stop.",
               "kind": "number",
               "value": 30,
@@ -565,18 +565,18 @@
               "effects": [
                 {
                   "label": "Higher",
-                  "text": "A larger dictionary still cleans up while you speak; each block carries the whole dictionary."
+                  "text": "A larger dictionary still cleans up while you speak; each request carries the whole dictionary."
                 },
                 {
                   "label": "Lower",
-                  "text": "With a large dictionary, the clean-up waits until you stop, and you wait longer."
+                  "text": "With a large dictionary, the clean-up waits until you stop, so you wait longer."
                 }
               ],
               "stage": "Affects reading the input (prefill)"
             },
             {
               "key": "clean.local",
-              "title": "Clean up as you speak with a model on this Mac",
+              "title": "Clean up while you speak with a model on this Mac",
               "help": "Whether a language model on this Mac cleans up while you speak.",
               "kind": "switch",
               "default": "Default: off",
@@ -659,7 +659,7 @@
         },
         {
           "title": "Meetings",
-          "note": "The correction of a meeting's transcript and its summary.",
+          "note": "How a meeting's transcript is corrected and summarised.",
           "rows": [
             {
               "key": "meeting.lines",
@@ -675,11 +675,11 @@
               "effects": [
                 {
                   "label": "Higher",
-                  "text": "Fewer requests; a line sees more of the meeting, and each answer takes longer."
+                  "text": "Fewer requests; each line sees more of the meeting, and each answer takes longer."
                 },
                 {
                   "label": "Lower",
-                  "text": "More requests, each answered sooner; a line sees less of the meeting around it."
+                  "text": "More requests, each answered sooner; each line sees less of the meeting."
                 }
               ],
               "stage": "Affects reading and writing (prefill and decode)"
@@ -687,7 +687,7 @@
             {
               "key": "meeting.chars",
               "title": "Characters per correction request",
-              "help": "A request ends at whichever comes first, the lines or the characters.",
+              "help": "A request ends at whichever comes first: the lines or the characters.",
               "kind": "number",
               "value": 20000,
               "lo": 1000,
@@ -710,7 +710,7 @@
             {
               "key": "meeting.thinking",
               "title": "Thinking for the correction",
-              "help": "How much the model thinks before it corrects. Where the model has no thinking, nothing changes.",
+              "help": "How much the model thinks before it corrects. A model without thinking ignores this.",
               "kind": "select",
               "choice": "Low",
               "options": [
@@ -734,26 +734,26 @@
             },
             {
               "key": "meeting.turns",
-              "title": "Correct with the earlier requests",
-              "help": "Each request carries the two requests before it and their answers.",
+              "title": "Include the previous two corrections",
+              "help": "Each request also carries the two requests before it and their answers.",
               "kind": "switch",
               "default": "Default: off",
               "effects": [
                 {
                   "label": "Turned on",
-                  "text": "Names stay the same from request to request; more input for each request."
+                  "text": "Names stay the same from request to request; each request reads more."
                 },
                 {
                   "label": "Turned off",
-                  "text": "Each request stands alone: less input; a name may be written differently in different parts."
+                  "text": "Each request stands alone: less to read, but a name may be spelled differently in different parts."
                 }
               ],
               "stage": "Affects reading the input (prefill)"
             },
             {
               "key": "meeting.window",
-              "title": "Summary window",
-              "help": "A longer transcript is summarised in windows of this size, then the summaries together.",
+              "title": "Summary chunk size",
+              "help": "A longer transcript is summarised in chunks of this size, then the summaries are joined.",
               "kind": "number",
               "value": 12000,
               "lo": 2000,
@@ -764,18 +764,18 @@
               "effects": [
                 {
                   "label": "Higher",
-                  "text": "Fewer windows: the summary sees more at once, which needs a model with a larger context."
+                  "text": "Fewer chunks: the summary sees more at once, which needs a model with a larger context."
                 },
                 {
                   "label": "Lower",
-                  "text": "More windows and requests; points far apart meet only in the last step."
+                  "text": "More chunks and requests; points far apart meet only in the last step."
                 }
               ],
               "stage": "Affects reading the input (prefill)"
             },
             {
               "key": "meeting.local",
-              "title": "Correct during the last pass with a model on this Mac",
+              "title": "Correct during the final pass with a model on this Mac",
               "help": "Whether a language model on this Mac corrects while recognition finishes.",
               "kind": "switch",
               "default": "Default: off",
