@@ -170,8 +170,6 @@ The protocol follows the {ref}`MiniCPM-o steps <full-duplex-protocol>`, with the
 
 The whole session is one response, and every unit brings 80 ms of agent audio, silent while the model listens. The session variant only accepts `/v1/realtime` requests; use the default pipeline for offline recordings.
 
-<a id="native-full-duplex-haru-4b"></a>
-
 ### Native Full Duplex: Haru
 
 [Haru-4B](https://huggingface.co/higurashi-ai/Haru-4B) and [Haru-122B-A10B-Preview](https://huggingface.co/higurashi-ai/Haru-122B-A10B-Preview) serve full-duplex conversations on `/v1/realtime`; [Haru](../cookbook/haru.md) covers installation, options, and benchmarks. On Linux with CUDA, install the Haru extra and start the realtime server (`--model-path` also accepts a local checkpoint directory):
