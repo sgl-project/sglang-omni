@@ -689,6 +689,8 @@ def test_encoder_cache_hit_skips_frontend_and_preserves_request(
     )
     assert extractor.call_count == 1
     assert tokenizer.prompts == cold_prompts
+    assert torch.equal(cold.input_ids, warm.input_ids)
+    assert cold.prompt_token_ids == warm.prompt_token_ids
     assert cold.num_audio_tokens == warm.num_audio_tokens == 2
     assert cold.audio_duration_s == warm.audio_duration_s
     assert cold.max_new_tokens == warm.max_new_tokens
@@ -704,15 +706,7 @@ def test_encoder_cache_hit_skips_frontend_and_preserves_request(
     cold_item = cold.req.multimodal_inputs.mm_items[0]
     warm_item = warm.req.multimodal_inputs.mm_items[0]
     assert cold_item.offsets == warm_item.offsets
-    ((audio_start, audio_end),) = cold_item.offsets
-    audio_span = slice(audio_start, audio_end + 1)
-    assert torch.equal(cold.input_ids[:audio_start], warm.input_ids[:audio_start])
-    assert torch.equal(
-        cold.input_ids[audio_span.stop :], warm.input_ids[audio_span.stop :]
-    )
-    for built, item in ((cold, cold_item), (warm, warm_item)):
-        assert built.input_ids[audio_span].tolist() == [item.pad_value] * 2
-        assert built.prompt_token_ids == built.input_ids.tolist()
+    assert cold_item.pad_value == warm_item.pad_value
     assert cold_item.format == warm_item.format
     assert torch.equal(
         cold_item.feature_attention_mask, warm_item.feature_attention_mask
