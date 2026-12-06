@@ -1,0 +1,162 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Build the DuplexJev thinker stage of Sophon-Realtime."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+
+import torch
+from sglang.srt.managers.mm_utils import init_mm_embedding_cache
+from sglang.srt.server_args import ServerArgs
+from transformers import AutoConfig, AutoTokenizer, WhisperFeatureExtractor
+
+from sglang_omni.model_runner.model_worker import ModelWorker
+from sglang_omni.models.sophon_realtime.hf_config import (
+    register_sophon_realtime_hf_config,
+)
+from sglang_omni.models.sophon_realtime.model_runner import SophonThinkerModelRunner
+from sglang_omni.models.sophon_realtime.processing import DuplexJevAudioProcessor
+from sglang_omni.models.sophon_realtime.request_builders import (
+    SophonThinkerRequestBuilder,
+    SophonThinkerRequestData,
+    SophonThinkerResultAdapter,
+    build_decode_result,
+)
+from sglang_omni.scheduling.bootstrap import InfrastructureOptions
+from sglang_omni.scheduling.engine_factory import (
+    AsrEngineBuilder,
+    GenerationDefaults,
+    SchedulerExtras,
+)
+from sglang_omni.scheduling.omni_scheduler import OmniScheduler
+from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
+from sglang_omni.scheduling.streaming_detokenizer import StreamingDetokenizeScheduler
+
+IM_END = 151645
+MAX_PREFILL_TOKENS = 8192
+
+
+class SophonThinkerEngineBuilder(AsrEngineBuilder[SophonThinkerRequestData]):
+    model_name = "Sophon-Realtime thinker"
+    model_arch_override = "DuplexJevForConditionalGeneration"
+    supports_context_length_override = True
+
+    def __init__(
+        self,
+        max_running_requests: int,
+        max_new_tokens: int,
+        mem_fraction_static: float | None,
+        mm_embedding_cache_size_bytes: int,
+        tp_rank: int,
+        nccl_port: int | None,
+        context_length: int,
+        speech_pipeline: bool,
+    ) -> None:
+        self.speech_pipeline = speech_pipeline
+        self.max_running_requests = max_running_requests
+        self.max_new_tokens = max_new_tokens
+        self.mem_fraction_static = mem_fraction_static
+        self.mm_embedding_cache_size_bytes = mm_embedding_cache_size_bytes
+        self.tp_rank = tp_rank
+        self.nccl_port = nccl_port
+        self.context_length = context_length
+
+    def infra_kwargs(self) -> InfrastructureOptions:
+        return {"tp_rank": self.tp_rank, "nccl_port": self.nccl_port}
+
+    def pre_infra_setup(self, checkpoint_dir: str) -> None:
+        register_sophon_realtime_hf_config()
+        tokenizer = AutoTokenizer.from_pretrained(checkpoint_dir)
+        config = AutoConfig.from_pretrained(checkpoint_dir)
+        self.request_builder = SophonThinkerRequestBuilder(
+            tokenizer=tokenizer,
+            audio_processor=DuplexJevAudioProcessor(
+                WhisperFeatureExtractor.from_pretrained(checkpoint_dir),
+                stack_factor=config.stack_factor,
+                full_length=config.audio_full_length,
+            ),
+            audio_token_id=config.audio_token_index,
+            max_new_tokens=self.max_new_tokens,
+            context_length=self.context_length,
+            stop_token_ids=[IM_END],
+        )
+        self.result_adapter = SophonThinkerResultAdapter(
+            tokenizer=tokenizer, speech_pipeline=self.speech_pipeline
+        )
+
+    def generation_defaults(self, *, dtype: str) -> GenerationDefaults:
+        return {
+            "max_running_requests": self.max_running_requests,
+            "disable_cuda_graph": False,
+            "disable_overlap_schedule": True,
+            "enable_torch_compile": False,
+            "mem_fraction_static": self.mem_fraction_static,
+            "max_prefill_tokens": MAX_PREFILL_TOKENS,
+            "chunked_prefill_size": MAX_PREFILL_TOKENS,
+            "sampling_backend": "pytorch",
+            "dtype": dtype,
+        }
+
+    def customize_server_args(self, server_args: ServerArgs) -> None:
+        self.request_builder.context_length = int(server_args.context_length)
+
+    def make_model_runner(
+        self, model_worker: ModelWorker, output_proc: SGLangOutputProcessor
+    ) -> SophonThinkerModelRunner:
+        return SophonThinkerModelRunner(model_worker, output_proc)
+
+    def make_adapters(
+        self, model: torch.nn.Module
+    ) -> tuple[SophonThinkerRequestBuilder, SophonThinkerResultAdapter]:
+        init_mm_embedding_cache(self.mm_embedding_cache_size_bytes)
+        return self.request_builder, self.result_adapter
+
+    def extra_scheduler_kwargs(self) -> SchedulerExtras[SophonThinkerRequestData]:
+        return {"stream_output_builder": self.result_adapter.stream_builder()}
+
+
+def create_sophon_thinker_executor(
+    model_path: str,
+    *,
+    device: str | None = None,
+    gpu_id: int | None = None,
+    dtype: str = "bfloat16",
+    max_running_requests: int = 16,
+    max_new_tokens: int = 240,
+    mem_fraction_static: float | None = None,
+    mm_embedding_cache_size_bytes: int = 0,
+    context_length: int = 16384,
+    tp_rank: int = 0,
+    tp_size: int = 1,
+    nccl_port: int | None = None,
+    server_args_overrides: Mapping[str, object] | None = None,
+    speech_pipeline: bool = False,
+) -> OmniScheduler[SophonThinkerRequestData]:
+    register_sophon_realtime_hf_config()
+    return SophonThinkerEngineBuilder(
+        max_running_requests=max_running_requests,
+        max_new_tokens=max_new_tokens,
+        mem_fraction_static=mem_fraction_static,
+        mm_embedding_cache_size_bytes=mm_embedding_cache_size_bytes,
+        tp_rank=tp_rank,
+        nccl_port=nccl_port,
+        context_length=context_length,
+        speech_pipeline=speech_pipeline,
+    ).build(
+        model_path,
+        device=device,
+        gpu_id=gpu_id,
+        dtype=dtype,
+        server_args_overrides={**(server_args_overrides or {}), "tp_size": tp_size},
+    )
+
+
+def create_sophon_decode_executor(model_path: str) -> StreamingDetokenizeScheduler:
+    """Decode stage of the speech pipeline: the reply text for the client, streamed when asked."""
+    tokenizer = AutoTokenizer.from_pretrained(model_path)
+    return StreamingDetokenizeScheduler(
+        tokenizer,
+        IM_END,
+        stage_name="decode",
+        build_result=build_decode_result,
+    )

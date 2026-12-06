@@ -4,6 +4,12 @@
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
+from sglang_omni.models.sophon_realtime.policy import SophonPolicy
+from sglang_omni.models.sophon_realtime.policy_config import (
+    SophonPolicyConfig,
+    probe_sophon_policy,
+)
+from sglang_omni.models.sophon_realtime.speaker import SophonReply, SophonReplyConfig
 from sglang_omni.models.streaming_cascade.alignment import (
     Alignment,
     AlignmentConfig,
@@ -214,4 +220,24 @@ COMPONENTS.register(
     produces=frozenset({SESSION_CONTROL}),
     probe=probe_alignment_worker,
     reads_events=frozenset({REPLY_PROGRESS, REPLY_DELIVERED, REPLY_SENTENCE, TRUNCATE}),
+)
+
+COMPONENTS.register(
+    SophonPolicyConfig,
+    SophonPolicy,
+    consumes=frozenset({PCM16, TEXT_DELTA, SESSION_CONTROL}),
+    produces=frozenset({MESSAGES, SESSION_CONTROL}),
+    opens_turns=True,
+    optional=frozenset({TEXT_DELTA}),
+    probe=probe_sophon_policy,
+    reads_events=frozenset({REPLY_DELIVERED, TRUNCATE}),
+)
+COMPONENTS.register(
+    SophonReplyConfig,
+    SophonReply,
+    consumes=frozenset({MESSAGES, SESSION_CONTROL}),
+    produces=frozenset({PCM_F32, TEXT_DELTA, SESSION_CONTROL}),
+    sample_rate_hz=SPEECH_SAMPLE_RATE_HZ,
+    ends_turns=True,
+    probe=probe_openai_service,
 )
