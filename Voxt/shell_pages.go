@@ -153,6 +153,8 @@ var movedPaths = map[string]string{
 	"/settings/transcribe": "/transcribe",
 	"/settings/translate":  "/translate",
 	"/settings/rewrite":    "/rewrite",
+	// Overlay style, a settings section until wall 181, is part of Appearance.
+	"/settings/overlay": "/settings/appearance",
 }
 
 // The pages' and shell's icons: the brand microphone and Solar icons.

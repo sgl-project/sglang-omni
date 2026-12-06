@@ -762,8 +762,29 @@ def test_the_thinker_stage_checks_the_algorithm_draft_and_mixed_chunk_together(
         )
 
 
-def test_the_thinker_stage_keeps_max_seq_len_within_the_draft_context(
+class ServerArgsBuilt(Exception):
+    pass
+
+
+@pytest.mark.parametrize(
+    ("max_seq_len", "engine_overrides", "context_length", "max_total_tokens"),
+    [
+        # The context grows by the draft's 16-token reserve.
+        (2048, {}, 2064, None),
+        # A pool capped at the context grows by the reserve too.
+        (2048, {"max_total_tokens": 2048}, 2064, 2064),
+        # At the draft's positional limit the context stops there and the stage still starts.
+        (4096, {}, 4096, None),
+        (4097, {}, None, None),
+    ],
+    ids=["context", "kv-pool-cap", "at-draft-limit", "past-draft-limit"],
+)
+def test_the_thinker_stage_sizes_its_context_and_pool_for_the_draft_reserve(
     monkeypatch: pytest.MonkeyPatch,
+    max_seq_len: int,
+    engine_overrides: dict[str, int],
+    context_length: int | None,
+    max_total_tokens: int | None,
 ) -> None:
     monkeypatch.setattr(
         stages_module,
@@ -774,16 +795,43 @@ def test_the_thinker_stage_keeps_max_seq_len_within_the_draft_context(
             )
         ),
     )
+    monkeypatch.setattr(
+        stages_module, "speculative_reserve_tokens", lambda server_args: 16
+    )
+    built: list[dict[str, Any]] = []
 
-    with pytest.raises(ValueError, match="exceeds the draft's"):
+    def record_server_args(model_path: str, **kwargs: Any) -> dict[str, Any]:
+        built.append(kwargs)
+        return kwargs
+
+    def stop_after_build(**kwargs: Any) -> None:
+        raise ServerArgsBuilt
+
+    monkeypatch.setattr(stages_module, "build_sglang_server_args", record_server_args)
+    monkeypatch.setattr(
+        stages_module, "validate_generation_batch_policy", stop_after_build
+    )
+    server_args_overrides = {
+        "speculative_algorithm": "DSPARK",
+        "speculative_draft_model_path": "draft",
+        **engine_overrides,
+    }
+    expected_error = (
+        pytest.raises(ValueError, match="exceeds the draft's 4096-token context")
+        if context_length is None
+        else pytest.raises(ServerArgsBuilt)
+    )
+    with expected_error:
         stages_module.create_sglang_thinker_executor_from_config(
             "dummy",
-            max_seq_len=8192,
-            server_args_overrides={
-                "speculative_algorithm": "DSPARK",
-                "speculative_draft_model_path": "draft",
-            },
+            max_seq_len=max_seq_len,
+            server_args_overrides=server_args_overrides,
         )
+    if context_length is not None:
+        assert built[-1]["context_length"] == context_length
+        assert built[-1].get("max_total_tokens") == max_total_tokens
+    else:
+        pass
 
 
 @pytest.mark.parametrize(
@@ -2036,3 +2084,18 @@ def test_mixed_decode_tail_prefill_rows_follow_the_batch_span() -> None:
     assert torch.equal(rows[:3], runner.embed_tokens(torch.tensor([5, 6, 9])))
     assert torch.equal(rows[3], span_rows[2])
     assert (tail_request.prefix_len, tail_request.extend_end) == (100, 104)
+
+
+def test_a_speculative_target_forward_leaves_minicpm_o_hidden_states_to_its_draft() -> (
+    None
+):
+    """MiniCPM-o skips the Qwen thinker initializer, yet the target worker calls this hook on every speculative prefill and verify."""
+    runner = speculative_runner(torch.zeros(4, 2), None)
+    hidden_states = torch.arange(8, dtype=torch.float32).reshape(4, 2)
+    result = SimpleNamespace(logits_output=SimpleNamespace(hidden_states=hidden_states))
+    schedule_batch = SimpleNamespace(reqs=[], prefix_lens=[], extend_lens=[])
+
+    for batch in (schedule_batch, None):
+        runner.post_speculative_target_forward(result, SimpleNamespace(), batch, [])
+
+    assert result.logits_output.hidden_states is hidden_states

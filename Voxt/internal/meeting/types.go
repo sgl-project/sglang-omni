@@ -87,6 +87,11 @@ type Snapshot struct {
 	Progress float64
 	Started  time.Time
 	Elapsed  time.Duration
+	// Quiet is how long the meeting has recorded since a track last heard
+	// someone speak, pauses not counted: 0 while someone speaks. Silero
+	// decides when the live recognition has it; else the level against
+	// the room's floor (quiet.go).
+	Quiet time.Duration
 	// Levels are each track's last session.Bars input levels as bar
 	// heights (session.Level), oldest first: its waveform.
 	Levels    map[Source][]float64
@@ -94,6 +99,9 @@ type Snapshot struct {
 	Segments  []Segment
 	Translate string
 	Problem   *Problem
+	// Mistake: it asks (StateAsking) because it ended with hardly anything
+	// heard, not because history is off (mistake.go).
+	Mistake bool
 }
 
 // StartRequest names a new meeting.
@@ -122,6 +130,12 @@ type Config struct {
 	Diarizer func(ctx context.Context) (asr.Diarizer, error)
 	// VAD finds speech regions for the final pass; nil uses energy analysis.
 	VAD vad.Model
+	// Compress writes a kept recording's WAV as AAC at out once the meeting
+	// is filed (compress.go); nil keeps the WAVs.
+	Compress func(ctx context.Context, wav, out string) error
+	// Decode decodes a compressed track to PCM16 mono and its rate, for
+	// reprocessing; nil leaves compressed tracks unread.
+	Decode func(path string) ([]byte, int, error)
 	// Context is what the language model corrects a transcript with;
 	// nil for none.
 	Context func(ctx context.Context) TranscriptContext

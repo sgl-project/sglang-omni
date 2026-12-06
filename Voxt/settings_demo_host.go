@@ -52,7 +52,7 @@ func (host *meetingDemoHost) resetSettingsDemo(fixture meetingDemoFixture) {
 		if overlay := state.Overlay; overlay != nil {
 			host.settingsForm.ovStyle = overlayForm{
 				position: overlay.Position, opacity: overlay.Opacity, radius: overlay.Radius, margin: overlay.Margin,
-				showTime: overlay.ShowTime, liveText: overlay.LiveText, liveLayout: overlay.LiveLayout,
+				showTime: overlay.ShowTime, liveText: overlay.LiveText, liveLayout: overlay.LiveLayout, colors: overlay.Colors,
 			}
 		}
 		if storage := state.Storage; storage != nil {
@@ -66,7 +66,7 @@ func (host *meetingDemoHost) resetSettingsDemo(fixture meetingDemoFixture) {
 	if state := fixture.state.MeetingSettings; state != nil {
 		host.pageUI.setOpen = true
 		host.settingsMeetingUI = meetingSettingsUI{
-			mode: settingsLanguageCode(state.CaptureModeSelected, state.CaptureModeOptions), hide: state.HideFromSharing,
+			mode: settingsLanguageCode(state.CaptureModeSelected, state.CaptureModeOptions), hide: state.HideFromSharing, detect: state.DetectMeetings, auto: state.AutoStart,
 			correction: speechContextState{text: state.CorrectionStyle},
 		}
 	}
@@ -222,6 +222,14 @@ func (host *meetingDemoHost) navigate(path string)      { host.record("navigate 
 func (host *meetingDemoHost) setMeetingCaptureMode(captureMode string) {
 	host.record("setMeetingCaptureMode %s", captureMode)
 }
+func (host *meetingDemoHost) setMeetingAutoStart(auto bool) {
+	host.record("setMeetingAutoStart %t", auto)
+}
+
+func (host *meetingDemoHost) setMeetingDetect(detect bool) {
+	host.record("setMeetingDetect %t", detect)
+}
+
 func (host *meetingDemoHost) setMeetingHideFromSharing(hideFromSharing bool) {
 	host.record("setMeetingHideFromSharing %t", hideFromSharing)
 }
@@ -233,6 +241,9 @@ func (host *meetingDemoHost) setMeetingLanguage(languageCode string) {
 }
 func (host *meetingDemoHost) setMeetingLLM(languageModelID string) {
 	host.record("setMeetingLLM %s", languageModelID)
+}
+func (host *meetingDemoHost) setMeetingTranslateTarget(languageCode string) {
+	host.record("setMeetingTranslateTarget %s", languageCode)
 }
 func (host *meetingDemoHost) autosaveMeetingCorrectionStyle(changed, focused bool) {
 	correction := &host.settingsMeetingUI.correction

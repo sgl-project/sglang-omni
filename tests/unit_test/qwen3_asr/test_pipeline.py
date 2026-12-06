@@ -12,6 +12,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+import torch
 from sglang.srt.arg_groups.cuda_graph_hook import (
     generate_prefill_cuda_graph_batch_sizes,
 )
@@ -44,6 +45,7 @@ from sglang_omni.scheduling.generation_batch_policy import (
 @pytest.fixture(autouse=True)
 def select_cpu_platform_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(qwen3_asr_builder.current_platform, "is_cuda", lambda: False)
+    monkeypatch.setattr(qwen3_asr_builder.current_platform, "is_rocm", lambda: False)
 
 
 def sglang_prefill_ladder(max_bs: int) -> list[int]:
@@ -143,6 +145,20 @@ def make_engine_builder(
     )
     builder.context_length = context_length
     return builder
+
+
+def fake_gcn_arch_name(
+    monkeypatch: pytest.MonkeyPatch, gcn_arch_name: str
+) -> list[int]:
+    """Report gcn_arch_name for every GPU; return the GPU ids that were queried."""
+    queried_gpu_ids: list[int] = []
+    monkeypatch.setattr(
+        torch.cuda,
+        "get_device_properties",
+        lambda gpu_id: queried_gpu_ids.append(gpu_id)
+        or SimpleNamespace(gcnArchName=gcn_arch_name),
+    )
+    return queried_gpu_ids
 
 
 @pytest.mark.parametrize(
@@ -359,10 +375,11 @@ def test_qwen3_asr_defaults_prefill_to_triton_only_on_rocm_72_gfx95(
         "get_hip_version",
         lambda: hip_version,
     )
+    fake_gcn_arch_name(monkeypatch, "gfx950" if gfx95_supported else "gfx942")
+    builder = make_engine_builder(mm_attention_backend="fa3")
+    builder.gpu_id = 0
 
-    defaults = make_engine_builder(mm_attention_backend="fa3").generation_defaults(
-        dtype="bfloat16"
-    )
+    defaults = builder.generation_defaults(dtype="bfloat16")
 
     if expected_backend is None:
         assert "prefill_attention_backend" not in defaults
@@ -376,7 +393,9 @@ def test_qwen3_asr_explicit_prefill_backend_overrides_rocm_default(
     monkeypatch.setattr(qwen3_asr_builder.current_platform, "is_rocm", lambda: True)
     monkeypatch.setattr(qwen3_asr_builder, "is_gfx95_supported", lambda: True)
     monkeypatch.setattr(qwen3_asr_builder, "get_hip_version", lambda: (7, 2, 0))
+    fake_gcn_arch_name(monkeypatch, "gfx950")
     builder = make_engine_builder(mm_attention_backend="fa3")
+    builder.gpu_id = 0
 
     overrides = build_generation_batch_overrides(
         **builder.generation_defaults(dtype="bfloat16"),
@@ -384,6 +403,70 @@ def test_qwen3_asr_explicit_prefill_backend_overrides_rocm_default(
     )
 
     assert overrides["prefill_attention_backend"] == "aiter"
+
+
+@pytest.mark.parametrize(
+    ("is_rocm", "gcn_arch_name", "expected_backend", "expected_lean"),
+    [
+        (True, "gfx1201", "triton", False),
+        (True, "gfx1100", "triton", False),
+        (True, "gfx1250", None, None),
+        (False, "gfx1201", None, None),
+    ],
+)
+def test_qwen3_asr_defaults_attention_to_triton_on_consumer_rdna(
+    monkeypatch: pytest.MonkeyPatch,
+    is_rocm: bool,
+    gcn_arch_name: str,
+    expected_backend: str | None,
+    expected_lean: bool | None,
+) -> None:
+    """Qwen3-ASR on consumer RDNA crashed at startup: the default AITER attention kernels fail to compile, and Triton's Lean decode kernel overflows the LDS when decode graphs for batch 16 and above are captured."""
+    monkeypatch.setattr(
+        qwen3_asr_builder.current_platform,
+        "is_rocm",
+        lambda: is_rocm,
+    )
+    monkeypatch.setattr(qwen3_asr_builder, "is_gfx95_supported", lambda: False)
+    queried_gpu_ids = fake_gcn_arch_name(monkeypatch, gcn_arch_name)
+    builder = make_engine_builder(mm_attention_backend="triton_attn")
+    builder.gpu_id = 1
+
+    overrides = build_generation_batch_overrides(
+        **builder.generation_defaults(dtype="bfloat16")
+    )
+    explicit_overrides = build_generation_batch_overrides(
+        **builder.generation_defaults(dtype="bfloat16"),
+        server_args_overrides={
+            "attention_backend": "aiter",
+            "enable_lean_attention": True,
+        },
+    )
+
+    assert overrides.get("attention_backend") == expected_backend
+    assert overrides.get("enable_lean_attention") == expected_lean
+    assert explicit_overrides["attention_backend"] == "aiter"
+    assert explicit_overrides["enable_lean_attention"] is True
+    assert queried_gpu_ids == ([1, 1] if is_rocm else [])
+
+
+def test_qwen3_asr_cpu_stage_keeps_cpu_attention_default_on_consumer_rdna(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A Qwen3-ASR stage placed on cpu on a consumer RDNA host was given the GPU-only Triton attention backend."""
+    monkeypatch.setattr(qwen3_asr_builder.current_platform, "is_rocm", lambda: True)
+    monkeypatch.setattr(qwen3_asr_builder, "is_gfx95_supported", lambda: False)
+    fake_gcn_arch_name(monkeypatch, "gfx1201")
+    builder = make_engine_builder(mm_attention_backend="triton_attn")
+    builder.device = "cpu"
+    builder.gpu_id = 0
+
+    overrides = build_generation_batch_overrides(
+        **builder.generation_defaults(dtype="bfloat16")
+    )
+
+    assert overrides.get("attention_backend") is None
+    assert overrides.get("enable_lean_attention") is None
 
 
 def test_qwen3_asr_torch_mps_uses_eager_native_profile() -> None:
@@ -528,6 +611,8 @@ def patch_engine_dependencies(
         "resolve_device_spec",
         lambda device, gpu_id: f"cuda:{gpu_id or 0}",
     )
+    # The scheduler SGLang would build reserves two verify widths of the block-8 test draft.
+    monkeypatch.setattr(qwen3_asr_builder, "get_alloc_reserve_per_decode", lambda: 16)
 
     monkeypatch.setattr(
         qwen3_asr_builder.AutoTokenizer,
@@ -916,6 +1001,101 @@ def test_qwen3_asr_async_decode_false_turns_speculative_overlap_off(
         builder.draft_checkpoint.cleanup()
     else:
         assert builder.infra_kwargs() == {}
+
+
+@pytest.mark.parametrize("with_draft", [False, True])
+@pytest.mark.parametrize(
+    "context_override",
+    [{}, {"context_length": 1000}, {"max_total_tokens": 1000}],
+    ids=["model-context", "context-override", "kv-pool-cap"],
+)
+def test_a_request_that_fits_the_context_without_a_draft_fits_with_its_reserve(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    with_draft: bool,
+    context_override: dict[str, int],
+) -> None:
+    """Under a draft, a transcription whose prompt and max_new_tokens filled the context was refused for the draft's reserve, while the same request served without one."""
+    monkeypatch.setattr(qwen3_asr_builder.current_platform, "is_cuda", lambda: True)
+    monkeypatch.setattr(
+        request_builders, "make_qwen3_asr_scheduler_adapters", lambda **kwargs: kwargs
+    )
+    write_dflash_checkpoint(tmp_path, non_causal=False)
+    builder = make_engine_builder()
+    # note: a KV pool cap below the context limits a request to one token below the cap.
+    request_context_length = min(
+        context_override.get("context_length", 1636),
+        context_override.get("max_total_tokens", 1636),
+    )
+    overrides: dict[str, object] = {"disable_cuda_graph": True, **context_override}
+    if with_draft:
+        overrides["speculative_algorithm"] = "DFLASH"
+        overrides["speculative_draft_model_path"] = str(tmp_path)
+    else:
+        pass
+
+    builder.adjust_overrides(overrides)
+
+    reserve_tokens = 16 if with_draft else 0
+    monkeypatch.setattr(
+        omni_scheduler, "get_alloc_reserve_per_decode", lambda: reserve_tokens
+    )
+    # The scheduler sets max_req_len to one token below the model context.
+    scheduler = SimpleNamespace(
+        draft_worker=object() if with_draft else None,
+        enable_plain_fallback=False,
+        max_req_len=min(
+            builder.context_length,
+            overrides.get("max_total_tokens", builder.context_length),
+        )
+        - 1,
+    )
+    # The request builder admits a prompt plus max_new_tokens up to one token below its context.
+    full_context_request = SimpleNamespace(
+        origin_input_ids=[0] * 600,
+        sampling_params=SimpleNamespace(max_new_tokens=request_context_length - 601),
+    )
+    assert (
+        omni_scheduler.OmniScheduler.request_kv_capacity_error(
+            scheduler, full_context_request
+        )
+        is None
+    )
+    if "max_total_tokens" in context_override:
+        assert overrides["max_total_tokens"] == request_context_length + reserve_tokens
+    else:
+        assert (
+            builder.make_adapters(object())["context_length"] == request_context_length
+        )
+        assert builder.context_length == request_context_length + reserve_tokens
+    if with_draft:
+        builder.draft_checkpoint.cleanup()
+    else:
+        pass
+
+
+def test_the_qwen3_asr_context_reserve_must_match_the_scheduler(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The reserve is sized before the server args resolve; a mismatch with what the scheduler later reserves would refuse full-context requests at runtime instead."""
+    monkeypatch.setattr(qwen3_asr_builder.current_platform, "is_cuda", lambda: True)
+    write_dflash_checkpoint(tmp_path, non_causal=False)
+    builder = make_engine_builder()
+    monkeypatch.setattr(builder, "log_memory_checkpoint", lambda checkpoint: None)
+    builder.adjust_overrides(
+        {
+            "disable_cuda_graph": True,
+            "speculative_algorithm": "DFLASH",
+            "speculative_draft_model_path": str(tmp_path),
+        }
+    )
+    builder.draft_checkpoint.cleanup()
+
+    monkeypatch.setattr(qwen3_asr_builder, "get_alloc_reserve_per_decode", lambda: 16)
+    builder.validate_after_model_setup(object(), object())
+    monkeypatch.setattr(qwen3_asr_builder, "get_alloc_reserve_per_decode", lambda: 24)
+    with pytest.raises(RuntimeError, match="16-token speculative reserve"):
+        builder.validate_after_model_setup(object(), object())
 
 
 @pytest.mark.parametrize("with_draft", [False, True])

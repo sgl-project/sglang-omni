@@ -46,6 +46,7 @@ from sglang.srt.sampling.sampling_params import SamplingParams
 from sglang.srt.session.session_controller import SessionController
 from sglang.srt.session.streaming_session import SessionSlot
 from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
+from sglang.srt.utils.common import ceil_align
 
 from sglang_omni.admission import SessionCapacityExhaustedError
 from sglang_omni.model_runner.base import PendingStep
@@ -62,6 +63,7 @@ from sglang_omni.scheduling.sglang_backend.ar_session import (
     ARSessionAdapter,
     ARSessionBridge,
     BridgeSession,
+    SessionUnit,
 )
 from sglang_omni.scheduling.sglang_backend.request_data import SGLangARRequestData
 from sglang_omni.scheduling.types import ModelRunnerOutput, SchedulerOutput
@@ -69,12 +71,15 @@ from sglang_omni.scheduling.types import ModelRunnerOutput, SchedulerOutput
 CONTEXT_LENGTH = 64
 RETAINED_TOKEN_COUNT = 8
 UNIT_TOKEN_IDS = list(range(1, RETAINED_TOKEN_COUNT + 4))
+PAGE_SIZE = 16
 
 
 class KVAllocator:
     device = "cpu"
-    page_size = 1
     available_tokens = 1 << 20
+
+    def __init__(self, page_size: int) -> None:
+        self.page_size = page_size
 
     def free(self, free_index: torch.Tensor) -> None:
         pass
@@ -108,7 +113,7 @@ class AdmissionScheduler:
             enable_memory_saver=False,
         )
         if kv_pool_tokens is None:
-            self.token_to_kv_pool_allocator = KVAllocator()
+            self.token_to_kv_pool_allocator = KVAllocator(page_size)
         else:
             kv_cache = MHATokenToKVPool(
                 size=kv_pool_tokens,
@@ -157,7 +162,13 @@ class AdmissionScheduler:
         self.waiting_queue: list[Req] = []
         self.session_bridge = ARSessionBridge(self, adapter=None)
 
-    def open_session(self, session_id: str, *, holds_row: bool) -> None:
+    def open_session(
+        self,
+        session_id: str,
+        *,
+        holds_row: bool,
+        retained_tokens: int = RETAINED_TOKEN_COUNT,
+    ) -> None:
         assert self.session_bridge.open_streaming_session(session_id)
         self.session_bridge.sessions[session_id] = BridgeSession(
             session_identity=SessionIdentity(session_id)
@@ -169,29 +180,37 @@ class AdmissionScheduler:
                 (TokenToKVPoolAllocator, PagedTokenToKVPoolAllocator),
             ):
                 retained_positions = self.token_to_kv_pool_allocator.alloc(
-                    RETAINED_TOKEN_COUNT
+                    ceil_align(
+                        retained_tokens, self.token_to_kv_pool_allocator.page_size
+                    )
                 )
                 assert retained_positions is not None
                 self.req_to_token_pool.write(
-                    (row, slice(0, RETAINED_TOKEN_COUNT)), retained_positions
+                    (row, slice(0, retained_tokens)),
+                    retained_positions[:retained_tokens],
                 )
             else:
                 pass
             self.tree_cache.session.slots[session_id] = SessionSlot(
                 kv=ReqKvInfo(
                     req_pool_idx=row,
-                    kv_committed_len=RETAINED_TOKEN_COUNT,
-                    kv_allocated_len=RETAINED_TOKEN_COUNT,
+                    kv_committed_len=retained_tokens,
+                    kv_allocated_len=retained_tokens,
                 )
             )
         else:
             pass
 
-    def queue_request(self, request_id: str, session_id: str | None = None) -> Req:
+    def queue_request(
+        self,
+        request_id: str,
+        session_id: str | None = None,
+        token_ids: list[int] | None = None,
+    ) -> Req:
         request = Req(
             rid=request_id,
             origin_input_text="",
-            origin_input_ids=UNIT_TOKEN_IDS,
+            origin_input_ids=UNIT_TOKEN_IDS if token_ids is None else token_ids,
             sampling_params=SamplingParams(max_new_tokens=1),
         )
         if session_id is not None:
@@ -1250,10 +1269,12 @@ def test_retry_prefill_discards_rejected_ignore_eos_budget(
     assert rejected_ids == [rejected.rid]
 
 
+@pytest.mark.parametrize("coalesce_enabled", [False, True])
 @pytest.mark.parametrize("raise_on_retry", [False, True])
 def test_native_prefill_retry_restores_queued_and_requeued_requests(
     native_runtime_context: None,
     monkeypatch: pytest.MonkeyPatch,
+    coalesce_enabled: bool,
     raise_on_retry: bool,
 ) -> None:
     """Native requeues survive the retry once, including when selection raises."""
@@ -1264,16 +1285,25 @@ def test_native_prefill_retry_restores_queued_and_requeued_requests(
     requeued = Req("requeued", "", [3], SamplingParams(max_new_tokens=1))
     scheduler.waiting_queue = [first, continuation]
     scheduler.session_bridge = SimpleNamespace()
+    scheduler.enable_plain_fallback = False
     scheduler.continuation_aware_admission = True
     scheduler.enable_priority_preemption = False
     scheduler.is_retrying_session_prefill = False
     scheduler.session_prefill_row_cache = None
+    scheduler.prefill_coalesce_requests = 4 if coalesce_enabled else 0
+    scheduler.prefill_coalesce_when_idle = True
+    scheduler.prefill_coalesce_requires_pending_builds = False
+    scheduler.prefill_coalesce_wait_s = 10.0
+    scheduler.chunked_req = None
+    scheduler.last_batch = None
+    scheduler.async_prefill = False
     scheduler.req_to_token_pool = SimpleNamespace(available_size=lambda: 1)
     scheduler.beam_coordinator = SimpleNamespace(
         has_live_groups=False, pending_member_rows=lambda batch: 0
     )
-    running_batch = SimpleNamespace(batch_is_full=False, reqs=[])
+    running_batch = SimpleNamespace(batch_is_full=False, reqs=[], is_empty=lambda: True)
     calls = []
+    clock = [100.0]
 
     def native_prefill(scheduler: OmniScheduler, batch: ScheduleBatch) -> NextBatchPlan:
         calls.append(list(scheduler.waiting_queue))
@@ -1293,11 +1323,18 @@ def test_native_prefill_retry_restores_queued_and_requeued_requests(
     monkeypatch.setattr(
         upstream_scheduler.Scheduler, "get_new_batch_prefill", native_prefill
     )
+    monkeypatch.setattr(omni_scheduler.time, "perf_counter", lambda: clock[0])
+    if coalesce_enabled:
+        assert scheduler.get_new_batch_prefill(running_batch).batch_to_run is None
+        assert calls == []
+        clock[0] = 111.0
+    else:
+        pass
     if raise_on_retry:
         with pytest.raises(RuntimeError, match="native prefill failed"):
-            scheduler.get_native_batch_prefill(running_batch)
+            scheduler.get_new_batch_prefill(running_batch)
     else:
-        assert scheduler.get_native_batch_prefill(running_batch).batch_to_run is None
+        assert scheduler.get_new_batch_prefill(running_batch).batch_to_run is None
     assert calls == [[first, continuation], [first, continuation]]
     assert scheduler.waiting_queue == [first, continuation, requeued]
     assert not scheduler.is_retrying_session_prefill
@@ -2135,3 +2172,97 @@ def test_pending_decode_completion_frees_capacity_before_another_session_is_fail
     result = scheduler.outbox.get_nowait()
     assert result.request_id == completing.rid and result.type == "result"
     assert scheduler.outbox.empty()
+
+
+def open_pending_units(
+    scheduler: AdmissionScheduler, *, retained_tokens: int, token_ids: list[int]
+) -> ARSessionBridge:
+    """Create two pending units with retained session KV."""
+    bridge = scheduler.session_bridge
+    for session_id in ("session-a", "session-b"):
+        scheduler.open_session(
+            session_id, holds_row=True, retained_tokens=retained_tokens
+        )
+        bridge.units_by_request_id[f"unit-{session_id}"] = SessionUnit(
+            request_id=f"unit-{session_id}",
+            session_identity=SessionIdentity(session_id),
+            stages=("thinker",),
+            chunk=TimedChunk("audio", 0, 20, 0, b"x"),
+            is_enqueued=True,
+            session_request=scheduler.queue_request(
+                f"unit-{session_id}", session_id, token_ids
+            ),
+        )
+    return bridge
+
+
+@pytest.mark.parametrize(
+    "restore_other_unit", [False, True], ids=["pending", "restored"]
+)
+@pytest.mark.parametrize(
+    ("spare_tokens", "capacity_message"),
+    [(0, None), (-1, "session KV capacity exhausted")],
+    ids=["fits", "one-token-short"],
+)
+def test_kv_check_counts_retained_history_once_before_and_after_restore(
+    spare_tokens: int, capacity_message: str | None, restore_other_unit: bool
+) -> None:
+    scheduler = AdmissionScheduler(request_rows=4)
+    bridge = open_pending_units(
+        scheduler, retained_tokens=RETAINED_TOKEN_COUNT, token_ids=UNIT_TOKEN_IDS
+    )
+    tokens_past_history = len(UNIT_TOKEN_IDS) + 1 - RETAINED_TOKEN_COUNT
+    scheduler.token_to_kv_pool_allocator.available_tokens = (
+        2 * tokens_past_history + spare_tokens
+    )
+    if restore_other_unit:
+        other_request = bridge.units_by_request_id["unit-session-b"].session_request
+        assert other_request is not None
+        scheduler.tree_cache.match_prefix(
+            MatchPrefixParams(
+                key=RadixKey(array("q", other_request.origin_input_ids[:-1])),
+                req=other_request,
+            )
+        )
+    else:
+        pass
+
+    message = bridge.check_session_capacity("unit-session-a")
+
+    assert message == capacity_message, "the other unit's retained history counts once"
+
+
+@pytest.mark.parametrize(
+    ("retained_tokens", "unit_token_count", "free_pages", "capacity_message"),
+    [
+        (PAGE_SIZE, PAGE_SIZE + 1, 1, "session KV capacity exhausted"),
+        (PAGE_SIZE - 4, PAGE_SIZE - 3, 0, None),
+    ],
+    ids=["each-unit-needs-a-new-page", "units-stay-in-their-pages"],
+)
+def test_kv_check_reserves_whole_pages_past_the_pages_a_unit_holds(
+    retained_tokens: int,
+    unit_token_count: int,
+    free_pages: int,
+    capacity_message: str | None,
+) -> None:
+    with get_context().override_server_args(page_size=PAGE_SIZE):
+        scheduler = AdmissionScheduler(
+            request_rows=4,
+            page_size=PAGE_SIZE,
+            kv_pool_tokens=(2 + free_pages) * PAGE_SIZE,
+        )
+        bridge = open_pending_units(
+            scheduler,
+            retained_tokens=retained_tokens,
+            token_ids=list(range(1, unit_token_count + 1)),
+        )
+        assert (
+            scheduler.token_to_kv_pool_allocator.available_size()
+            == free_pages * PAGE_SIZE
+        )
+        message = bridge.check_session_capacity("unit-session-a")
+
+    assert (
+        message == capacity_message
+    ), "each unit reserves the pages past those it holds"

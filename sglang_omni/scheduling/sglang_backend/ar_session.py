@@ -124,6 +124,17 @@ class BridgeScheduler(Protocol):
         pass
 
 
+def additional_kv_slots(
+    final_token_count: int, allocated_token_count: int, page_size: int
+) -> int:
+    """Return additional token slots needed in whole KV pages."""
+    return max(
+        0,
+        ceil_align(final_token_count, page_size)
+        - ceil_align(allocated_token_count, page_size),
+    )
+
+
 def is_close_request(payload: StagePayload) -> bool:
     """Return whether the payload carries a session close."""
     operation_metadata = find_session_operation(payload.request.metadata)
@@ -711,13 +722,15 @@ class ARSessionBridge:
                 "(one slot kept for a session that already holds KV)"
             )
         else:
-            page_size = self.bridge_scheduler.token_to_kv_pool_allocator.page_size
-            required_kv_tokens = (
+            allocator = self.bridge_scheduler.token_to_kv_pool_allocator
+            required_kv_slots = additional_kv_slots(
                 len(session_request.origin_input_ids)
                 + int(session_request.sampling_params.max_new_tokens or 0)
-                + self.speculative_reserve_tokens
+                + self.speculative_reserve_tokens,
+                retained_kv_tokens,
+                allocator.page_size,
             )
-            reserved_kv_tokens = 0
+            reserved_kv_slots = 0
             for active_append_unit in self.units_by_request_id.values():
                 if (
                     active_append_unit is unit
@@ -728,13 +741,12 @@ class ARSessionBridge:
                 else:
                     active_session_request = active_append_unit.session_request
                     active_record = records.get(active_append_unit.session_identity.id)
-                    allocated_kv_tokens = max(
-                        active_session_request.kv.kv_allocated_len,
-                        (
-                            active_record.kv_allocated_len
-                            if active_record is not None
-                            else 0
-                        ),
+                    # note (0xtoward): Pending units have not taken their slot's KV yet.
+                    allocated_kv_tokens = active_session_request.kv.kv_allocated_len + (
+                        active_record.kv_allocated_len
+                        if active_record is not None
+                        and not active_session_request.kv.holds_kv
+                        else 0
                     )
                     output_token_count = int(
                         active_session_request.sampling_params.max_new_tokens or 0
@@ -755,29 +767,15 @@ class ARSessionBridge:
                         )
                     else:
                         pass
-                    reserved_kv_tokens += max(
-                        0,
-                        ceil_align(
-                            len(active_session_request.origin_input_ids)
-                            + output_token_count
-                            + self.speculative_reserve_tokens,
-                            page_size,
-                        )
-                        - ceil_align(allocated_kv_tokens, page_size),
+                    reserved_kv_slots += additional_kv_slots(
+                        len(active_session_request.origin_input_ids)
+                        + output_token_count
+                        + self.speculative_reserve_tokens,
+                        allocated_kv_tokens,
+                        allocator.page_size,
                     )
-            available_kv_tokens = (
-                self.bridge_scheduler.token_to_kv_pool_allocator.available_size()
-                + cache.evictable_size()
-            )
-            if (
-                max(
-                    0,
-                    ceil_align(required_kv_tokens, page_size)
-                    - ceil_align(retained_kv_tokens, page_size),
-                )
-                + reserved_kv_tokens
-                > available_kv_tokens
-            ):
+            available_kv_slots = allocator.available_size() + cache.evictable_size()
+            if required_kv_slots + reserved_kv_slots > available_kv_slots:
                 capacity_message = "session KV capacity exhausted"
             else:
                 capacity_message = None

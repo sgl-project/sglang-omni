@@ -26,6 +26,12 @@ class PinnedDraft:
     # note (Haoling Pu): None means the model card states no license, so the draft stays off by default.
     license: str | None
     is_default_on: bool = False
+    # Largest stage tp_size that gets the draft by default; a draft measured only on one GPU stays at 1.
+    max_default_on_tp_size: int = 1
+    # Largest stage max_running_requests that gets the draft by default; None leaves it unbounded.
+    max_default_on_running_requests: int | None = None
+    # Smallest total memory of every GPU the stage runs on that gets the draft by default; None leaves it unbounded.
+    min_default_on_gpu_memory_gib: int | None = None
 
     def engine_overrides(self) -> dict[str, str | int]:
         if self.draft_model_path == self.model_path:
@@ -69,6 +75,7 @@ DRAFT_REGISTRY: tuple[PinnedDraft, ...] = (
         draft_model_revision="fbf0ce97e3b76d8cd9f3da1791a8872c3d4c3a45",
         engine_settings={"speculative_num_draft_tokens": 8},
         license="apache-2.0",
+        is_default_on=True,
     ),
     PinnedDraft(
         model_path="Qwen/Qwen3-ASR-1.7B",
@@ -171,7 +178,16 @@ DRAFT_REGISTRY: tuple[PinnedDraft, ...] = (
         stage="thinker",
         algorithm="DSPARK",
         draft_model_path="Qun1023/MiniCPM-o-4_5-thinker-DSpark-mm",
-        draft_model_revision="c4c310aca2c768343165261cb22c21b90c1f79e0",
+        draft_model_revision="1ff708cd91a2b4e13168fbec85ef2602f60849ed",
+        license="mit",
+        is_default_on=True,
+    ),
+    PinnedDraft(
+        model_path="openbmb/MiniCPM-o-4_5",
+        stage="talker",
+        algorithm="DSPARK",
+        draft_model_path="Qun1023/MiniCPM-o-4_5-talker-DSpark",
+        draft_model_revision="0457ffd6980c2d1f19ebd3f1775f49764fa821af",
         license=None,
     ),
     PinnedDraft(
@@ -181,6 +197,11 @@ DRAFT_REGISTRY: tuple[PinnedDraft, ...] = (
         draft_model_path="inclusionAI/Ming-3.0-audio-flash",
         draft_model_revision="db94e0de19f6d05adc0413c255a28eb480cd1fae",
         license="mit",
+        is_default_on=True,
+        # note (wilsonzheng0327): the thinker needs two GPUs; MTP was measured at TP 2 on H200 and TP 4 on H20.
+        max_default_on_tp_size=4,
+        # note (wilsonzheng0327): MTP's Kimi delta attention state grows with running requests; at TP 2 on H200, 32 starts and 64 leaves no KV cache.
+        max_default_on_running_requests=32,
     ),
     PinnedDraft(
         model_path="inclusionAI/Ming-3.0-audio-flash",
@@ -198,5 +219,8 @@ DRAFT_REGISTRY: tuple[PinnedDraft, ...] = (
         draft_model_path="nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B",
         draft_model_revision="c17667641642c4265ff2b7037dd101b7d4567634",
         license="openmdw-1.1",
+        is_default_on=True,
+        # note (wilsonzheng0327): verify keeps an fp32 SSM state per draft token for every slot, 11.7 GB at the default 64 slots, which leaves an 80 GB GPU no room to start; measured on H200 (141 GB).
+        min_default_on_gpu_memory_gib=128,
     ),
 )

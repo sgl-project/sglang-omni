@@ -28,10 +28,11 @@ type featureActions interface {
 	setFeatureEnhance(on bool)
 	setFeatureCleanup(on bool)
 	setFeatureStructure(on bool)
-	setFeatureCleanWhileSpeaking(on bool)
+	setFeatureCleanWhen(when string) // a settings.Clean* value
 	selectFeatureTarget(code string)
 	setFeatureTranslateCleanup(on bool)
 	setFeatureRewriteCleanup(on bool)
+	setFeatureRewritePolish(on bool)
 	setFeatureShowCard(feature string, on bool)
 	setCardSize(feature string, size int)
 	addFeatureTargetVariable()

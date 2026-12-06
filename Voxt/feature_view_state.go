@@ -16,6 +16,9 @@ type featureOptionViewState struct {
 	Label  string `json:"label"`
 	Value  string `json:"value"`
 	Custom bool   `json:"custom"`
+	// Note is a line on what the option costs and gives, shown under the
+	// row while it is chosen.
+	Note string `json:"note,omitempty"`
 }
 
 type featureSelectViewState struct {
@@ -33,10 +36,11 @@ type featureModelNoticeViewState struct {
 }
 
 type featureCleanupViewState struct {
-	Enhance       bool `json:"enhance"`
-	Cleanup       bool `json:"cleanup"`
-	Structure     bool `json:"structure"`
-	WhileSpeaking bool `json:"while_speaking"`
+	Enhance   bool `json:"enhance"`
+	Cleanup   bool `json:"cleanup"`
+	Structure bool `json:"structure"`
+	// When is when the clean-up runs: Value is the chosen option's label.
+	When featureSelectViewState `json:"when"`
 }
 
 type featureModelsViewState struct {
@@ -114,8 +118,8 @@ func buildFeatureModelsViewState(translator *i18n.Translator, input featureModel
 		LLM:    featureModelSelect(optionsL, input.ReadyLLM, modelLabel(input.ReadyLLM, f.LLM, automaticL), len(input.ReadyLLM) == 0 || !enhance),
 		Cleanup: featureCleanupViewState{
 			Enhance: input.Settings.Features.Transcribe.Enhance, Cleanup: input.Settings.Features.Transcribe.Cleanup,
-			Structure:     input.Settings.Features.Transcribe.Structure,
-			WhileSpeaking: !input.Settings.Features.Transcribe.CleanAfterStop,
+			Structure: input.Settings.Features.Transcribe.Structure,
+			When:      featureCleanWhen(translator, input.Settings.Features.Transcribe.CleanWhen()),
 		},
 	}
 	state.ASRStatus = buildFeatureModelStatus(translator, state.Prefix+"-asr", input.ASRStatus, input.ModelDeciding)
@@ -267,4 +271,23 @@ func buildFeatureEndWordViewState(translator *i18n.Translator, input featureEndW
 
 func normalizeFeatureEndWord(word string) string {
 	return strings.Join(strings.Fields(word), " ")
+}
+
+// featureCleanWhen is the Transcribe page's choice of when the clean-up
+// runs (settings.Transcribe.CleanWhen), fastest and costliest first.
+func featureCleanWhen(translator *i18n.Translator, when string) featureSelectViewState {
+	state := featureSelectViewState{Options: []featureOptionViewState{
+		{Label: translator.T("As you speak, ahead of time"), Value: settings.CleanAhead,
+			Note: translator.T("The fastest result after you stop. Also sends the whole text at each pause: the most language model requests.")},
+		{Label: translator.T("As you speak, by sentence"), Value: settings.CleanTurns,
+			Note: translator.T("Sends each finished sentence as you speak: fewer requests, a little slower after you stop.")},
+		{Label: translator.T("After you stop"), Value: settings.CleanAtStop,
+			Note: translator.T("Sends nothing until you stop, then one request: the fewest requests and the slowest result.")},
+	}}
+	for _, option := range state.Options {
+		if option.Value == when {
+			state.Value = option.Label
+		}
+	}
+	return state
 }

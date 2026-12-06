@@ -24,7 +24,7 @@ const (
 // ErrFinalizeRetry means the final pass stopped mid-track; live segments stay.
 var ErrFinalizeRetry = errors.New("meeting: final pass incomplete")
 
-// FinalizePass reruns file-mode ASR on archived WAVs and replaces live segments (C1-3a).
+// FinalizePass reruns file-mode ASR on the archived tracks and replaces live segments (C1-3a).
 func FinalizePass(ctx context.Context, cfg Config, mt store.Meeting, onProgress func(float64)) error {
 	if cfg.Settings().NoFinalPass {
 		return nil
@@ -45,18 +45,48 @@ func FinalizePass(ctx context.Context, cfg Config, mt store.Meeting, onProgress 
 		}()
 	}
 	var first error
-	trackN := len(sources)
+	// Every track's speech first: the progress is the share of all of it
+	// recognised, so a long track does not stand still at half and a
+	// short one jump.
+	found := map[Source]*trackSpeech{}
+	speechTotal := 0
+	for _, src := range sources {
+		ts, err := findTrackSpeech(ctx, cfg, audioDir, src)
+		if err != nil {
+			if first == nil {
+				first = err
+			}
+			continue
+		}
+		found[src] = ts
+		if ts != nil {
+			speechTotal += ts.samples
+		}
+	}
 	done := map[Source][]Segment{}
+	base := 0.0
 	for i, src := range sources {
+		ts, ok := found[src]
+		if !ok {
+			continue // its error is first's
+		}
 		if src == SourceSystem && mode.Diarize() && holdRelease != nil {
 			// MTD cannot start until the selected speech model's hold lets its server stop.
 			holdRelease()
 			holdRelease = nil
 		}
-		base := float64(i) / float64(trackN)
-		segs, err := finalizeTrack(ctx, cfg, audioDir, src, mode.Diarize(), func(p float64) {
+		share := 1 / float64(len(sources))
+		if speechTotal > 0 {
+			share = 0
+			if ts != nil {
+				share = float64(ts.samples) / float64(speechTotal)
+			}
+		}
+		from := base
+		base += share
+		segs, err := finalizeTrack(ctx, cfg, audioDir, src, ts, mode.Diarize(), func(p float64) {
 			if onProgress != nil {
-				onProgress(base + p/float64(trackN))
+				onProgress(from + p*share)
 			}
 		})
 		if err != nil {
@@ -100,29 +130,65 @@ func FinalizePass(ctx context.Context, cfg Config, mt store.Meeting, onProgress 
 	if err := applyAudioRetention(ctx, cfg, mt, mode, true); err != nil {
 		return err
 	}
+	// A recording kept after a successful pass no longer expires, whatever
+	// a failed pass set.
+	mt.AudioUntil = time.Time{}
 	if !cfg.Privacy().KeepAudio && !mode.KeepsAudio() {
 		mt.Audio = ""
-		mt.AudioUntil = time.Time{}
 	}
 	mt.Status = store.MeetingDone
 	return cfg.Store.UpdateMeeting(ctx, mt)
 }
 
-// finalizeTrack transcribes one track's WAV again; nil segments mean the
-// track has nothing to replace (no file, or no audio).
-func finalizeTrack(ctx context.Context, cfg Config, dir string, src Source, diarize bool, onProgress func(float64)) ([]Segment, error) {
-	path := filepath.Join(dir, string(src)+".wav")
-	pcm, rate, err := readTrackPCM(path)
+// trackSpeech is where a track speaks, found before any of it is
+// recognised; nil for a track with no file or no audio.
+type trackSpeech struct {
+	speech  []vad.Segment
+	samples int // of speech: the track's weight in the progress
+}
+
+func findTrackSpeech(ctx context.Context, cfg Config, dir string, src Source) (*trackSpeech, error) {
+	pcm, rate, err := readTrackPCM(cfg, trackPath(dir, src))
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, nil
 		}
 		return nil, err
 	}
-	speech, err := speechRegions(ctx, pcm, rate, cfg.VAD)
+	if len(pcm) < 2 {
+		return nil, nil
+	}
+	vadModel := cfg.VAD
+	if vadModel == nil && cfg.ASR != nil {
+		ta, err := cfg.ASR(ctx, src)
+		if err != nil {
+			return nil, err
+		}
+		vadModel = ta.VADModel
+	}
+	speech, err := speechRegions(ctx, pcm, rate, vadModel)
 	if err != nil {
 		return nil, err
 	}
+	ts := &trackSpeech{speech: speech}
+	for _, s := range speech {
+		ts.samples += s.End - s.Start
+	}
+	return ts, nil
+}
+
+// finalizeTrack transcribes one track's recording again where ts found speech;
+// nil segments mean the track has nothing to replace (no file, or no
+// audio).
+func finalizeTrack(ctx context.Context, cfg Config, dir string, src Source, ts *trackSpeech, diarize bool, onProgress func(float64)) ([]Segment, error) {
+	if ts == nil {
+		return nil, nil
+	}
+	pcm, rate, err := readTrackPCM(cfg, trackPath(dir, src))
+	if err != nil {
+		return nil, err
+	}
+	speech := ts.speech
 	total := len(pcm) / 2
 	if total == 0 {
 		return nil, nil
@@ -140,6 +206,7 @@ func finalizeTrack(ctx context.Context, cfg Config, dir string, src Source, diar
 		if ta.File == nil {
 			return nil, fmt.Errorf("meeting: no file ASR for %s", src)
 		}
+		file := asr.FileTranscriber(scriptedFile{ta.File, ta.Script})
 		chunks := PlanChunks(speech, total, chunkP)
 		req := asr.FileRequest{
 			SampleRate: rate, Lang: ta.Lang, Prompt: ta.Prompt, Hints: ta.Hints, Format: "pcm",
@@ -150,7 +217,7 @@ func finalizeTrack(ctx context.Context, cfg Config, dir string, src Source, diar
 				return nil, err
 			}
 			if d != nil {
-				segs, err := diarizeTrack(ctx, src, d, req, rate, pcm, speech, onProgress)
+				segs, err := diarizeTrack(ctx, src, scriptedDiarizer{d, ta.Script}, req, rate, pcm, speech, onProgress)
 				if err != nil {
 					return nil, err
 				}
@@ -160,7 +227,7 @@ func finalizeTrack(ctx context.Context, cfg Config, dir string, src Source, diar
 				return segs, nil
 			}
 		}
-		segs, err := transcribeChunks(ctx, src, ta.File, req, rate, pcm, chunks, onProgress)
+		segs, err := transcribeChunks(ctx, src, file, req, rate, pcm, chunks, onProgress)
 		if err != nil {
 			return nil, err
 		}
@@ -358,9 +425,14 @@ func sameWords(a, b []string) bool {
 func transcribeChunks(ctx context.Context, src Source, ft asr.FileTranscriber, req asr.FileRequest, rate int, pcm []byte, chunks []Chunk, onProgress func(float64)) ([]Segment, error) {
 	var out []Segment
 	var prevText string
+	// By audio, not by chunk: a short chunk is quick, a long one is not.
+	all, recognised := 0, 0
+	for _, ch := range chunks {
+		all += ch.End - ch.Start
+	}
 	for i, ch := range chunks {
-		if onProgress != nil && len(chunks) > 0 {
-			onProgress(float64(i) / float64(len(chunks)))
+		if onProgress != nil && all > 0 {
+			onProgress(float64(recognised) / float64(all))
 		}
 		req.Audio = pcm[ch.Start*2 : ch.End*2]
 		if req.SampleRate == 0 {
@@ -370,6 +442,7 @@ func transcribeChunks(ctx context.Context, src Source, ft asr.FileTranscriber, r
 		if err != nil {
 			return out, fmt.Errorf("chunk %d: %w", i, err)
 		}
+		recognised += ch.End - ch.Start
 		text := sanitizeSegmentText(res.Text, req, true)
 		if i > 0 {
 			text = DedupeOverlapText(prevText, text)
@@ -409,9 +482,11 @@ func speechRegions(ctx context.Context, pcm []byte, rate int, model vad.Model) (
 	if rate <= 0 {
 		rate = asr.SampleRate
 	}
-	if model != nil {
+	samples := len(pcm) / 2
+	win := int(vadWindowBatch.Seconds() * float64(rate))
+	if model != nil && samples <= win {
 		segs, err := model.Speech(ctx, pcm, rate)
-		if err == nil && len(segs) > 0 {
+		if err == nil {
 			return segs, nil
 		}
 	}
@@ -427,13 +502,17 @@ func batchedSpeechRegions(ctx context.Context, pcm []byte, rate int, model vad.M
 		end := min(start+win, samples)
 		chunk := pcm[start*2 : end*2]
 		var part vad.Analysis
+		usedModel := false
 		if model != nil {
-			if segs, err := model.Speech(ctx, chunk, rate); err == nil && len(segs) > 0 {
-				energy := vad.Analyze(chunk, rate, vad.Defaults())
-				part = vad.FromSegments(segs, end-start, energy)
+			if segs, err := model.Speech(ctx, chunk, rate); err == nil {
+				usedModel = true
+				if len(segs) > 0 {
+					energy := vad.Analyze(chunk, rate, vad.Defaults())
+					part = vad.FromSegments(segs, end-start, energy)
+				}
 			}
 		}
-		if len(part.Segments) == 0 {
+		if !usedModel {
 			part = vad.Analyze(chunk, rate, vad.Defaults())
 		}
 		for i := range part.Segments {
@@ -449,7 +528,13 @@ func batchedSpeechRegions(ctx context.Context, pcm []byte, rate int, model vad.M
 	return merged.Segments
 }
 
-func readTrackPCM(path string) ([]byte, int, error) {
+func readTrackPCM(cfg Config, path string) ([]byte, int, error) {
+	if filepath.Ext(path) == ".m4a" {
+		if cfg.Decode == nil {
+			return nil, 0, fmt.Errorf("meeting: cannot read %s", filepath.Base(path))
+		}
+		return cfg.Decode(path)
+	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, 0, err
@@ -481,11 +566,13 @@ func applyAudioRetention(ctx context.Context, cfg Config, mt store.Meeting, mode
 	keep := cfg.Privacy().KeepAudio || mode.KeepsAudio()
 	// A meeting whose recording is gone has no folder of its own: joined
 	// with "", cfg.Dir is the folder of every meeting's recordings.
-	if !success || keep || mt.Audio == "" {
+	if !success || mt.Audio == "" {
 		return nil
 	}
-	dir := filepath.Join(cfg.Dir, mt.Audio)
-	_ = os.RemoveAll(dir)
+	if keep {
+		return nil // compressed once the meeting is done (compressKept)
+	}
+	_ = os.RemoveAll(filepath.Join(cfg.Dir, mt.Audio))
 	mt.Audio = ""
 	mt.AudioUntil = time.Time{}
 	return cfg.Store.UpdateMeeting(ctx, mt)
