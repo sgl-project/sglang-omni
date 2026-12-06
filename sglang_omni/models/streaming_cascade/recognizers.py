@@ -12,7 +12,7 @@ from typing import ClassVar, Literal
 from urllib.parse import urlencode
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed
 
@@ -37,10 +37,7 @@ from sglang_omni.models.streaming_cascade.base import (
     transcript_chunk,
     with_language,
 )
-from sglang_omni.models.streaming_cascade.generators import (
-    CHAT_REQUEST_FIELDS,
-    ChatEvent,
-)
+from sglang_omni.models.streaming_cascade.generators import ChatEvent, ChatExtraBody
 from sglang_omni.proto.session import TimedChunk
 from sglang_omni.proto.streams import (
     IMAGE_FRAME,
@@ -251,17 +248,7 @@ class TurnEndJudgeConfig(BaseModel):
     api_key_env: str = "OPENAI_API_KEY"
     silence_duration_ms: int = Field(gt=0)
     answer_opening: str = Field(min_length=1)
-    extra_body: dict[str, object] = Field(default_factory=dict)
-
-    @field_validator("extra_body")
-    @classmethod
-    def check_extra_body(cls, extra_body: dict[str, object]) -> dict[str, object]:
-        if CHAT_REQUEST_FIELDS & set(extra_body):
-            raise ValueError(
-                f"extra_body cannot set {sorted(CHAT_REQUEST_FIELDS & set(extra_body))}"
-            )
-        else:
-            return extra_body
+    extra_body: ChatExtraBody = Field(default_factory=dict)
 
 
 class OpenAITranscriptionRecognizerConfig(ComponentConfig):

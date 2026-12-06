@@ -6,10 +6,17 @@ import json
 import logging
 import re
 from collections.abc import AsyncIterator
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Annotated, Literal
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    field_validator,
+    model_validator,
+)
 
 from sglang_omni.models.streaming_cascade.base import (
     ChatMessage,
@@ -59,6 +66,19 @@ CHAT_REQUEST_FIELDS = frozenset(
         "continue_final_message",
     }
 )
+
+
+def check_extra_body(extra_body: dict[str, object]) -> dict[str, object]:
+    if CHAT_REQUEST_FIELDS & set(extra_body):
+        raise ValueError(
+            f"extra_body cannot set {sorted(CHAT_REQUEST_FIELDS & set(extra_body))}"
+        )
+    else:
+        return extra_body
+
+
+# The fields a profile adds to a chat request, none of them one the request sets itself.
+ChatExtraBody = Annotated[dict[str, object], AfterValidator(check_extra_body)]
 WARM_UP_MESSAGES = [ChatMessage(role="user", content="Hi")]
 
 logger = logging.getLogger(__name__)
@@ -86,7 +106,7 @@ class OpenAIChatGeneratorConfig(ComponentConfig):
     max_tokens: int = Field(default=512, gt=0)
     temperature: float | None = Field(default=None, ge=0, le=2)
     api_key_env: str = "OPENAI_API_KEY"
-    extra_body: dict[str, object] = Field(default_factory=dict)
+    extra_body: ChatExtraBody = Field(default_factory=dict)
     constrain_style_tags: bool = False
     tools: list[ToolFunction] = Field(default_factory=list)
     required_call_opening: str = ""
@@ -99,16 +119,6 @@ class OpenAIChatGeneratorConfig(ComponentConfig):
             raise ValueError(f"tools must have distinct names, got {names}")
         else:
             return tools
-
-    @field_validator("extra_body")
-    @classmethod
-    def check_extra_body(cls, extra_body: dict[str, object]) -> dict[str, object]:
-        if CHAT_REQUEST_FIELDS & set(extra_body):
-            raise ValueError(
-                f"extra_body cannot set {sorted(CHAT_REQUEST_FIELDS & set(extra_body))}"
-            )
-        else:
-            return extra_body
 
     @model_validator(mode="after")
     def check_style_tag_regex(self) -> "OpenAIChatGeneratorConfig":
