@@ -13,12 +13,12 @@ The ELLSA 2 code and the `tsinghua-ee/ELLSA2` checkpoint are released under the 
 
 Install SGLang-Omni by following [Installation](../get_started/installation.md).
 
-The bundled profile `qwen3-asr-qwen3-tts-base-clone-motion` runs every model on one H100 80GB. Measured with the services and the cascade on two H100s:
+The bundled profile `qwen3-asr-qwen3-tts-base-clone-motion` runs every model on one H100 80GB. Measured there:
 
 | Runs | Measured memory |
 |---|---|
-| Qwen3-4B-Instruct-2507 (`chat`, port 8000), Qwen3-ASR-1.7B (`asr`, port 8002), Qwen3-TTS-12Hz-1.7B-Base (`tts`, port 8005) and the forced-alignment worker (port 8010), with ASR and TTS at 0.15 of the GPU each | 52.3 GB |
-| The cascade with the `ellsa2_motion` stage | 5.0 GB, of which 4.2 GB is the stage |
+| Qwen3-4B-Instruct-2507 (`chat`, port 8000), Qwen3-ASR-1.7B (`asr`, port 8002), Qwen3-TTS-12Hz-1.7B-Base (`tts`, port 8005) and the forced-alignment worker (port 8010), with `--mem-fraction-static 0.15` for ASR and TTS | 51.9 GB |
+| The cascade with the `ellsa2_motion` stage | 4.8 GB, of which 4.2 GB is the stage |
 
 Download the checkpoints:
 
@@ -92,21 +92,22 @@ Set these under `stages.ellsa2_motion` in `launch.yaml`, or on the command line 
 | `data_path` | `tsinghua-ee/ELLSA2_data` | default | The dataset the style clip is read from, the Hub dataset or a local copy with `testset/style/` and `testset/style_flame/`. |
 | `style` | `r2d_00073` | default | The style clip whose first 612 frames every Session moves like. |
 | `speech_sample_rate_hz` | required | `24000` | Sample rate of the `tts` node's `pcm_f32le` audio; 24000 for `openai_speech`. |
-| `max_open_sessions` | `1` | `8` | Sessions the stage holds; its one worker generates their blocks in turn. |
+| `max_open_sessions` | `1` | `6` | Sessions the stage holds; its one worker generates their blocks in turn. |
 | `gpu` | `0` | `0` | GPU of the stage process. |
 
 The port advertises `reply_media_wait_ms = 1000`, the latest a reply's first motion frame is due; the playground holds a reply's audio at most that long.
 
 ## Performance
 
-Measured on H100s with the profile, a 5.9 s question over `/v1/realtime` and `/v1/session`:
+Measured on one H100 with the profile, a spoken question over `/v1/realtime` and `/v1/session`:
 
 | Metric | Value |
 |---|---|
-| Latency per 0.8 s block, one Session, stage alone | 101–105 ms |
+| Latency per 0.8 s block, one Session, stage alone | 90 ms, p95 93 ms |
 | Sessions within the 0.8 s block, stage alone | 8 |
-| Extra wait before a reply's audio for its first motion frame | 139–828 ms |
-| The interrupted reply's last motion after a barge-in / the closing motion | 0.10 s / 0.90 s |
+| Sessions with the profile's services replying on the same GPU | 6, each block at most 0.31 s after it is due; with 7 the motion falls over 1 s behind |
+| Extra wait before a reply's audio for its first motion frame, one Session | 544 to 599 ms |
+| The interrupted reply's last motion before a barge-in / the closing motion after it | 0.11 s / 0.69 s |
 | Posed vertices against the reference's SMPL-X rendering | max 6.7e-7 m over 1800 recorded frames |
 
 ## Troubleshooting
@@ -114,4 +115,4 @@ Measured on H100s with the profile, a 5.9 s question over `/v1/realtime` and `/v
 - **The page draws a stick figure, not a body.** The playground found no SMPL-X model in its Hugging Face cache, and the browser console names the `hf download` command. Download the model on the machine that runs `playground/cascade/app.py`, with the same `HF_HOME`, and reload the page.
 - **The stage fails to start offline.** The stage downloads the checkpoint and the style clip from the Hub on first use; with `HF_HUB_OFFLINE=1`, download them first or pass local copies with `model_path` and `data_path`.
 - **A Session ends with an error.** An error while generating a block fails that block's Session; the stage keeps serving its other Sessions. Check the server log for the exception.
-- **A ninth conversation is refused.** The bundled profile holds 8 Sessions (`max_open_sessions: 8`), so a ninth Session is rejected with `admission_rejected` while eight are open.
+- **A seventh conversation is refused.** The bundled profile holds 6 Sessions (`max_open_sessions: 6`), so a seventh Session is rejected with `admission_rejected` while six are open.
