@@ -1,4 +1,5 @@
 import SwiftUI
+import VoxtBridge
 import VoxtKit
 
 /// The app's three tabs: Voice, History and Settings.
@@ -28,6 +29,12 @@ public struct RootView: View {
             }
         }
         .environment(\.locale, model.uiLocale)
+        .onOpenURL { url in
+            if DictationChannel.isHistory(url) {
+                model.reloadHistory()
+                tab = 1
+            }
+        }
         .task { await model.loadCatalogues() }
     }
 }

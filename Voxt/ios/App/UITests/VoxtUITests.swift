@@ -131,6 +131,82 @@ final class VoxtUITests: XCTestCase {
         snap("write-result")
     }
 
+    func test6CancelledRecordingIsKeptAndRetried() {
+        let record = transcribeButton()
+        startRecording(record)
+        sleep(2)
+        snap("before-cancel")
+        app.navigationBars.buttons[t("Cancel", "取消")].tap()
+
+        tab(1)
+        let cancelled = app.staticTexts.matching(identifier: t("Cancelled", "已取消")).firstMatch
+        XCTAssertTrue(cancelled.waitForExistence(timeout: 10), "History shows the cancelled take")
+        XCTAssertTrue(retryButtons.firstMatch.waitForExistence(timeout: 10), "the cancelled take offers Retry")
+        snap("cancelled-take")
+        retryFirstTake()
+        snap("cancelled-take-delivered")
+    }
+
+    func test7FailedTakeIsKeptAndRetried() {
+        addTeardownBlock {
+            self.app.launch()
+            self.setSpeechKey("test")
+        }
+        setSpeechKey("wrong")
+        let record = transcribeButton()
+        startRecording(record)
+        sleep(2)
+        record.tap()
+
+        let status = app.staticTexts["voice.status"]
+        let failed = NSPredicate { _, _ in record.isEnabled && status.exists }
+        let failure = XCTNSPredicateExpectation(predicate: failed, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [failure], timeout: 30), .completed, "recognition ended with a problem")
+        XCTAssertFalse(app.staticTexts["voice.result"].exists, "a rejected key cannot deliver text")
+        snap("failed-take-status")
+
+        tab(1)
+        XCTAssertTrue(retryButtons.firstMatch.waitForExistence(timeout: 10), "the failed take offers Retry")
+        snap("failed-take")
+        setSpeechKey("test")
+        tab(1)
+        retryFirstTake()
+        snap("failed-take-delivered")
+    }
+
+    private func t(_ en: String, _ zh: String) -> String { language == "en" ? en : zh }
+
+    private func transcribeButton() -> XCUIElement {
+        tab(0)
+        app.segmentedControls["voice.feature"].buttons.element(boundBy: 0).tap()
+        return app.buttons["voice.record"]
+    }
+
+    private var retryButtons: XCUIElementQuery { app.buttons.matching(identifier: t("Retry", "重试")) }
+
+    private func retryFirstTake() {
+        let buttons = retryButtons
+        XCTAssertTrue(buttons.firstMatch.waitForExistence(timeout: 10), "History has a take to retry")
+        let before = buttons.allElementsBoundByIndex.count
+        let answer = app.staticTexts.matching(identifier: Self.answer).firstMatch
+        buttons.firstMatch.tap()
+        let delivered = NSPredicate { _, _ in
+            buttons.count == before - 1 && !self.app.activityIndicators.firstMatch.exists && answer.exists
+        }
+        let delivery = XCTNSPredicateExpectation(predicate: delivered, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [delivery], timeout: 60), .completed, "retry delivers the answer and removes one take")
+    }
+
+    private func setSpeechKey(_ key: String) {
+        tab(2)
+        let models = app.buttons["settings.speechModels"]
+        if models.exists { models.tap() }
+        let remote = app.buttons["speech.remote"]
+        XCTAssertTrue(remote.waitForExistence(timeout: 5), "Settings shows the remote speech option")
+        remote.tap()
+        replace(app.secureTextFields["speech.key"], with: key)
+    }
+
     private func rewrite(source text: String?) {
         app.segmentedControls["voice.feature"].buttons.element(boundBy: 2).tap()
         let source = app.textViews["voice.source"]

@@ -4,6 +4,8 @@ import VoxtBridge
 
 final class FakeRecorder: AudioRecorder, MicrophoneHolder, @unchecked Sendable {
     var seconds: Double = 2
+    var recordedSoFar: [Float]?
+    var stopSamples: [Float]?
     var startError: Error?
     private(set) var started = 0
     private(set) var cancelled = 0
@@ -50,9 +52,17 @@ final class FakeRecorder: AudioRecorder, MicrophoneHolder, @unchecked Sendable {
         }
     }
 
+    private var samples: [Float] {
+        recordedSoFar ?? [Float](repeating: 0.1, count: Int(seconds * Double(Recording.sampleRate)))
+    }
+
+    func samples(from index: Int) -> [Float] {
+        lock.withLock { running ? Array(samples.dropFirst(index)) : [] }
+    }
+
     func stop() -> Recording {
         lock.withLock { running = false }
-        return Recording(samples: [Float](repeating: 0.1, count: Int(seconds * Double(Recording.sampleRate))))
+        return Recording(samples: stopSamples ?? samples)
     }
 
     func cancel() {
@@ -152,19 +162,24 @@ struct Harness {
     let speech: FakeSpeech
     let core = FakeCore()
     let keys = MemoryKeyStore([KeyAccount.languageModel("openai"): "sk-test"])
-    let history = HistoryStore(directory: scratchDirectory())
+    let history: HistoryStore
+    let takes: TakeStore?
     var allowed = true
 
-    init(speech: String = "hello there") {
+    init(speech: String = "hello there", takes: TakeStore? = nil, history: HistoryStore = HistoryStore(directory: scratchDirectory())) {
         self.speech = FakeSpeech(speech)
+        self.takes = takes
+        self.history = history
     }
 
     @MainActor
     func session(_ feature: Feature, settings: AppSettings = AppSettings()) -> VoiceSession {
         let speech = self.speech
         let allowed = self.allowed
-        let env = SessionEnvironment(core: core, recorder: recorder, keys: keys, history: history,
+        var env = SessionEnvironment(core: core, recorder: recorder, keys: keys, history: history,
                                      speech: { _, _ in speech }, microphoneAllowed: { allowed })
+        env.takes = takes
+        env.flushInterval = .milliseconds(20)
         return VoiceSession(environment: env, feature: feature, settings: { settings })
     }
 }

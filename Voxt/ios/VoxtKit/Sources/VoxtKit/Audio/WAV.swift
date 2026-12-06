@@ -44,10 +44,12 @@ public enum WAV {
         out.append(le16(16))                       // bits per sample
         out.append(contentsOf: Array("data".utf8))
         out.append(le32(UInt32(dataBytes)))
-        let pcm = samples.map { Int16((max(-1, min(1, $0)) * Float(Int16.max)).rounded()).littleEndian }
+        let pcm = samples.map(pcm16)
         pcm.withUnsafeBytes { out.append(contentsOf: $0) }
         return out
     }
+
+    static func pcm16(_ sample: Float) -> Int16 { Int16((max(-1, min(1, sample)) * Float(Int16.max)).rounded()).littleEndian }
 
     private static func le16(_ v: UInt16) -> Data { withUnsafeBytes(of: v.littleEndian) { Data($0) } }
     private static func le32(_ v: UInt32) -> Data { withUnsafeBytes(of: v.littleEndian) { Data($0) } }

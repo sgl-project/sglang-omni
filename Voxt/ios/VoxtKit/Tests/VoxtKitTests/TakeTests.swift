@@ -1,0 +1,277 @@
+import Foundation
+import Testing
+@testable import VoxtKit
+
+@MainActor
+@Suite struct TakeTests {
+    @Test func speechFailureKeepsTheFlushedPrefixAndTheFinalSamplesOnce() async throws {
+        let dir = scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = TakeStore(directory: dir)
+        let h = Harness(takes: store)
+        h.speech.error = CoreError(code: CoreError.speech, message: "offline")
+        h.recorder.recordedSoFar = [-1.5, 0.25]
+        let session = h.session(.rewrite)
+        session.source = "  a draft  "
+        await session.start()
+        let files = try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)
+        let pcm = try #require(files.first { $0.pathExtension == "pcm" })
+        await waitUntil(seconds: 2) { (try? Data(contentsOf: pcm).count) == 4 }
+        #expect(try Data(contentsOf: pcm) == Data([1, 128, 0, 32]))
+        #expect(store.takes().isEmpty)
+
+        h.recorder.recordedSoFar! += Array(repeating: -0.4, count: 4_799)
+        session.stop()
+        await session.settled()
+        let take = try #require(store.takes().first)
+        #expect(session.kept == take.id && take.status == .failed && take.problem == .speech("offline"))
+        #expect(take.feature == .rewrite && take.source == "a draft")
+        let samples = try store.recording(take.id).samples
+        try #require(samples.count == 4_801)
+        #expect(samples.first == -1)
+        #expect(abs(samples[1] - 0.25) < 1 / Float(Int16.max))
+        #expect(samples.dropFirst(2).allSatisfy { abs($0 + 0.4) < 1 / Float(Int16.max) })
+
+        h.speech.error = nil
+        h.core.error = CoreError(code: CoreError.languageModel, message: "timeout")
+        session.source = "other text"
+        await session.retry(take.id)
+        #expect(store.takes().map(\.id) == [take.id] && session.kept == take.id)
+        #expect(store.takes().first?.problem == .languageModel("timeout"))
+        #expect(h.core.requests.last?.text == "a draft" && h.recorder.started == 1)
+    }
+
+    @Test func cancellingDuringRecordingOrRecognitionKeepsTheAudio() async throws {
+        let store = TakeStore(directory: scratchDirectory())
+        let h = Harness(takes: store)
+        let session = h.session(.transcribe)
+        for recognizing in [false, true] {
+            await session.start()
+            if recognizing {
+                session.stop()
+                #expect(session.state == .recognizing)
+            }
+            session.cancel()
+            let id = try #require(session.kept)
+            #expect(store.takes().first(where: { $0.id == id })?.status == .cancelled)
+            #expect(try store.recording(id).duration == 2)
+        }
+        #expect(h.recorder.cancelled == 0 && h.history.entries().isEmpty)
+    }
+
+    @Test func cancelKeepsSamplesThatArriveAsRecordingStops() async throws {
+        let store = TakeStore(directory: scratchDirectory())
+        let h = Harness(takes: store)
+        h.recorder.recordedSoFar = Array(repeating: 1, count: 4_800)
+        h.recorder.stopSamples = h.recorder.recordedSoFar! + [-1]
+        let session = h.session(.transcribe)
+        await session.start()
+        session.cancel()
+        let id = try #require(session.kept)
+        #expect(try store.recording(id).samples == h.recorder.stopSamples)
+    }
+
+    @Test func aRetryKeepsItsAudioWhenHistoryCannotBeWritten() async throws {
+        let dir = scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("file")
+        try Data().write(to: file)
+        let store = TakeStore(directory: dir.appendingPathComponent("Takes"))
+        let h = Harness(takes: store, history: HistoryStore(directory: file))
+        let session = h.session(.transcribe)
+        await session.start()
+        session.cancel()
+        let id = try #require(session.kept)
+        await session.retry(id)
+        let take = try #require(store.takes().first)
+        #expect(session.result == "done" && h.history.entries().isEmpty)
+        #expect(take.status == .failed && take.id == id && session.kept == id)
+        guard case .other(let message) = take.problem else { Issue.record("Missing History write error"); return }
+        #expect(!message.isEmpty)
+        #expect(try store.recording(id).duration == 2)
+    }
+
+    @Test func aCompleteNewTakeSurvivesHistoryAndMetadataWriteFailures() async throws {
+        let dir = scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("file")
+        try Data().write(to: file)
+        let directory = dir.appendingPathComponent("Takes")
+        let store = TakeStore(directory: directory)
+        let h = Harness(takes: store, history: HistoryStore(directory: file))
+        let samples = Array(repeating: Float(1), count: 4_799) + [-1]
+        h.recorder.stopSamples = samples
+        h.recorder.recordedSoFar = []
+        let session = h.session(.transcribe)
+        await session.start()
+        session.feature = .rewrite
+        session.source = "draft"
+        session.stop()
+        let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+        let json = try #require(files.first { $0.pathExtension == "json" })
+        try FileManager.default.setAttributes([.immutable: true], ofItemAtPath: json.path)
+        defer { try? FileManager.default.setAttributes([.immutable: false], ofItemAtPath: json.path) }
+        await session.settled()
+        #expect(session.result == "done" && h.history.entries().isEmpty && session.kept == nil)
+        #expect(try JSONDecoder().decode(Take.self, from: Data(contentsOf: json)).status == .recording)
+        try FileManager.default.setAttributes([.immutable: false], ofItemAtPath: json.path)
+        let reopened = TakeStore(directory: directory)
+        reopened.recover()
+        let recovered = try #require(reopened.takes().first)
+        #expect(recovered.status == .interrupted && recovered.feature == .rewrite && recovered.source == "draft")
+        #expect(try reopened.recording(recovered.id).samples == samples)
+    }
+
+    @Test func aFailedMetadataUpdateDoesNotDeleteARetriedTake() async throws {
+        let dir = scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = TakeStore(directory: dir)
+        let h = Harness(takes: store)
+        let session = h.session(.transcribe)
+        await session.start()
+        session.cancel()
+        let id = try #require(session.kept)
+        h.core.hang = true
+        let retry = Task { await session.retry(id) }
+        await waitUntil { !h.core.requests.isEmpty }
+        let json = dir.appendingPathComponent("\(id).json")
+        try FileManager.default.setAttributes([.immutable: true], ofItemAtPath: json.path)
+        defer { try? FileManager.default.setAttributes([.immutable: false], ofItemAtPath: json.path) }
+        session.cancel()
+        await retry.value
+        #expect(session.kept == nil && store.takes().first?.id == id)
+        #expect(try store.recording(id).duration == 2)
+    }
+
+    @Test func deletionKeepsMetadataUntilTheAudioIsGone() throws {
+        let dir = scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = TakeStore(directory: dir)
+        let id = try store.begin(feature: .transcribe, source: "").id
+        try store.mark(id, .cancelled, feature: .transcribe, source: "", turns: [])
+        let pcm = dir.appendingPathComponent("\(id).pcm")
+        try FileManager.default.setAttributes([.immutable: true], ofItemAtPath: pcm.path)
+        defer { try? FileManager.default.setAttributes([.immutable: false], ofItemAtPath: pcm.path) }
+        #expect(!store.delete(id))
+        #expect(store.takes().map(\.id) == [id])
+        try FileManager.default.setAttributes([.immutable: false], ofItemAtPath: pcm.path)
+        try FileManager.default.removeItem(at: pcm)
+        #expect(store.delete(id))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path).isEmpty)
+    }
+
+    @Test func appendReportsACloseErrorAfterWriting() throws {
+        let store = TakeStore(directory: scratchDirectory())
+        let id = try store.begin(feature: .transcribe, source: "").id
+        let failure = CocoaError(.fileWriteUnknown)
+        #expect(throws: failure) {
+            try store.append([1], to: id) { handle in
+                try handle.close()
+                throw failure
+            }
+        }
+        #expect(try store.recording(id).samples == [1])
+    }
+
+    @Test func aRetriedRewriteUsesTheTurnsBeforeTheFailure() async throws {
+        let store = TakeStore(directory: scratchDirectory())
+        let h = Harness(takes: store)
+        let session = h.session(.rewrite)
+        session.source = "draft"
+        await session.start()
+        session.stop()
+        await session.settled()
+        let first = try #require(session.turns.first)
+        h.speech.text = "make it shorter"
+        h.core.error = CoreError(code: CoreError.languageModel, message: "timeout")
+        await session.start()
+        session.stop()
+        await session.settled()
+        let id = try #require(session.kept)
+        h.core.error = nil
+        await h.session(.transcribe).retry(id)
+        #expect(h.core.requests.count == 3)
+        #expect(h.core.requests.last?.previous == [first])
+        #expect(h.core.requests.last?.instruction == "make it shorter")
+    }
+
+    @Test func olderTakesHaveNoPreviousTurns() throws {
+        let json = """
+        {"id":"\(UUID())","date":0,"feature":"rewrite","source":"draft","status":"failed","seconds":1}
+        """
+        let take = try JSONDecoder().decode(Take.self, from: Data(json.utf8))
+        #expect(take.turns.isEmpty)
+    }
+
+    @Test func concurrentRetriesRunOnlyOneCoreRequest() async throws {
+        let store = TakeStore(directory: scratchDirectory())
+        let h = Harness(takes: store)
+        let session = h.session(.transcribe)
+        await session.start()
+        session.cancel()
+        let id = try #require(session.kept)
+        h.core.hang = true
+        let first = Task { await session.retry(id) }
+        await waitUntil { !h.core.requests.isEmpty }
+        let other = Harness(takes: store)
+        let second = other.session(.transcribe)
+        await second.retry(id)
+        #expect(second.state == .idle && other.core.requests.isEmpty && h.core.requests.count == 1)
+        session.cancel()
+        await first.value
+        await second.retry(id)
+        #expect(second.state == .done && other.core.requests.count == 1)
+    }
+
+    @Test func successAndTooShortTakesLeaveNoFiles() async throws {
+        let dir = scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let h = Harness(takes: TakeStore(directory: dir))
+        let session = h.session(.transcribe)
+        h.recorder.seconds = 0.3
+        await session.start()
+        session.stop()
+        await session.settled()
+        #expect(session.state == .done && h.history.entries().first?.result == "done")
+        #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path).isEmpty)
+
+        h.recorder.recordedSoFar = Array(repeating: 1, count: 4_799)
+        await session.start()
+        session.stop()
+        #expect(session.state == .failed(.noSpeech) && session.kept == nil)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path).isEmpty)
+        await session.start()
+        session.cancel()
+        #expect(session.kept == nil)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path).isEmpty)
+    }
+
+    @Test func aWriteFailureAfterBeginDoesNotClaimTheTakeWasKept() async throws {
+        let dir = scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let h = Harness(takes: TakeStore(directory: dir))
+        h.speech.error = SpeechError.noSpeech
+        let session = h.session(.transcribe)
+        await session.start()
+        try FileManager.default.removeItem(at: dir)
+        try Data().write(to: dir)
+        session.stop()
+        await session.settled()
+        #expect(session.state == .failed(.noSpeech) && session.kept == nil)
+    }
+
+    @Test func launchRecoversOnlyTheNonemptyRecordingWithItsActualDuration() throws {
+        let dir = scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = TakeStore(directory: dir)
+        let full = try store.begin(feature: .transcribe, source: "")
+        _ = try store.begin(feature: .translate, source: "")
+        try store.append(Array(repeating: 0.5, count: 8_000)[...], to: full.id)
+        let reopened = TakeStore(directory: dir)
+        reopened.recover()
+        let recovered = try #require(reopened.takes().first)
+        #expect(recovered.id == full.id && recovered.status == .interrupted && recovered.seconds == 0.5)
+        #expect(recovered.feature == .transcribe && recovered.date == full.date)
+        #expect(try Set(FileManager.default.contentsOfDirectory(atPath: dir.path)) == ["\(full.id).json", "\(full.id).pcm"])
+    }
+}
