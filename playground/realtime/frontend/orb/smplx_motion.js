@@ -76,6 +76,7 @@ export class SkeletonView {
 
   reset() {
     this.queue = [];
+    this.passedFrame = null;
     this.voiceMs = null;
     this.voiceAtMs = 0;
     this.voicePlaying = false;
@@ -97,6 +98,14 @@ export class SkeletonView {
     decodeFrames(event.payload_b64).forEach((frame, index) => {
       this.queue.push({ mediaMs: event.t_start_ms + (index * 1000) / MOTION_FPS, frame });
     });
+    // note (ratish): A hidden page draws nothing and still receives every frame, so the frames the voice has passed leave the queue here and only the newest of them is kept.
+    this.takePassed();
+  }
+
+  takePassed() {
+    if (this.voiceMs === null) return;
+    const mediaMs = this.voiceMs + (this.voicePlaying ? this.now() - this.voiceAtMs : 0);
+    while (this.queue.length && this.queue[0].mediaMs <= mediaMs) this.passedFrame = this.queue.shift().frame;
   }
 
   // Note (Junnan Li): Motion shares the voice's timeline, so it follows where playback is rather than when chunks arrive, which runs ahead of the jitter buffer and through its stalls.
@@ -107,10 +116,9 @@ export class SkeletonView {
   }
 
   due() {
-    if (this.voiceMs === null) return null;
-    const mediaMs = this.voiceMs + (this.voicePlaying ? this.now() - this.voiceAtMs : 0);
-    let frame = null;
-    while (this.queue.length && this.queue[0].mediaMs <= mediaMs) frame = this.queue.shift().frame;
+    this.takePassed();
+    const frame = this.passedFrame;
+    this.passedFrame = null;
     return frame;
   }
 

@@ -82,6 +82,28 @@ test("while the voice stalls the motion holds, and frames that arrive late show 
   assert.equal(view.due()[266], 6);
 });
 
+test("a page that draws nothing keeps the newest frame the voice has passed, not every frame", () => {
+  let nowMs = 0;
+  const view = new SkeletonView(null, { now: () => nowMs, fetchBody: missingBody });
+  view.voiceAt(0, true);
+  for (let index = 0; index < 50; index += 1) {
+    nowMs = index * 80 + 100;
+    view.push(chunk(index * 80, [2 * index, 2 * index + 1]));
+  }
+  assert.equal(view.queue.length, 0);
+  assert.equal(view.due()[266], 99);
+  assert.equal(view.due(), null);
+});
+
+test("a frame the voice passed and no draw showed does not carry into the next session", () => {
+  const view = new SkeletonView(null, { now: () => 100, fetchBody: missingBody });
+  view.voiceAt(0, true);
+  view.push(chunk(0, [1, 2]));
+  view.reset();
+  view.voiceAt(0, true);
+  assert.equal(view.due(), null);
+});
+
 test("a new session's frames wait for its own voice, not the last session's clock", () => {
   let nowMs = 1000;
   const view = new SkeletonView(null, { now: () => nowMs, fetchBody: missingBody });
