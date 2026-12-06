@@ -105,6 +105,7 @@ func TestBackgroundLiveAfterTranscribeBlocksOtherFeatures(t *testing.T) {
 	a := newSessionApp(t, ev, func(s *settings.Settings) {
 		set(s)
 		s.Features.Rewrite.ShowCard = true
+		s.Features.Translate.ShowCard = true // a Translate with its card waits
 		s.Features.Transcribe.Enhance = false
 	}, keys)
 	a.pump("the answer streaming", func() bool { return a.sess.CanStop() })
@@ -369,6 +370,7 @@ func TestReviewTranscribeCardSurvivesInitialBackgroundAnswer(t *testing.T) {
 	a := newSessionApp(t, ev, func(s *settings.Settings) {
 		set(s)
 		s.Features.Rewrite.ShowCard = true
+		s.Features.Translate.ShowCard = true // a Translate with its card waits
 		s.Features.Transcribe.ShowCard = true
 		s.Features.Transcribe.Enhance = false
 	}, keys)
@@ -540,6 +542,80 @@ func TestTranscribeLeavesAnIdleRewriteCardOpen(t *testing.T) {
 	}
 	if !a.box.open || !a.box.shown {
 		t.Fatalf("the Rewrite card after the transcription: open %v shown %v", a.box.open, a.box.shown)
+	}
+}
+
+// TestTranslateWithoutCardLeavesTheRewriteCard: with Translate's card
+// off, a translation spoken while a Rewrite card is open types into the
+// app in front; the Rewrite card stays open as it was (wall 177). It
+// used to close the card, as any session but Transcribe did.
+func TestTranslateWithoutCardLeavesTheRewriteCard(t *testing.T) {
+	set, keys, _ := fileSetup(t, "good morning", &fakeChat{text: "早上好。"})
+	a := newSessionApp(t, script(t), func(s *settings.Settings) {
+		set(s)
+		s.Features.Translate.ShowCard = false
+	}, keys)
+	a.boxIn(textEditApp)
+	if !a.box.open {
+		t.Fatal("no Rewrite card")
+	}
+	tap(a, "translate/0", textEditApp)
+	a.pump("recording", func() bool { return a.sess.Kind == store.KindTranslate && a.sess.State == session.Recording })
+	if !a.box.open || !a.box.shown {
+		t.Fatalf("the Rewrite card while translating: open %v shown %v", a.box.open, a.box.shown)
+	}
+	tap(a, "translate/0", textEditApp)
+	a.pump("the translation's end", func() bool { return a.sess.State.Ended() })
+	if p := a.pasted(); len(p) != 1 || p[0].Text != "早上好。" {
+		t.Fatalf("pasted %+v", p)
+	}
+	if !a.box.open || !a.box.shown {
+		t.Fatalf("the Rewrite card after the translation: open %v shown %v", a.box.open, a.box.shown)
+	}
+}
+
+// TestTranslateWithoutCardWhileRewriteStreams (wall 177): with Translate's
+// card off, its shortcut works while a Rewrite answer streams, as
+// Transcribe's does (wall 116). The shortcut used to be refused there:
+// nothing was recorded or pasted.
+func TestTranslateWithoutCardWhileRewriteStreams(t *testing.T) {
+	full := "先订会议室 then email Ann。"
+	chat := &fakeChat{texts: []string{`{"title":"Plan","content":"` + full + `"}`, "早上好。"}, stall: true, chunkDelay: 50 * time.Millisecond}
+	set, keys, tr := fileSetup(t, "plan the offsite", chat)
+	ev := script(t, hotkeyLine(0, "rewrite/0", proto.PhaseTrigger), hotkeyLine(500, "rewrite/0", proto.PhaseTrigger))
+	a := newSessionApp(t, ev, func(s *settings.Settings) {
+		set(s)
+		s.Features.Rewrite.ShowCard = true
+		s.Features.Translate.ShowCard = false
+	}, keys)
+	a.pump("the whole answer in the card", func() bool {
+		return a.sess.CanStop() && a.ov.mode == ovAnswer && a.sess.Draft == full
+	})
+	frame := a.ov.frame
+	chat.mu.Lock()
+	chat.stall = false // the translation answers; the Rewrite stream stays open
+	chat.mu.Unlock()
+
+	tr.setText("good morning")
+	tap(a, "translate/0", textEditApp)
+	a.pump("recording beside the card", func() bool {
+		return a.sess.Kind == store.KindTranslate && a.sess.State == session.Recording
+	})
+	if a.bgID == "" || !a.bgSess.State.Live() || a.ov.mode != ovAnswer || a.ov.frame != frame {
+		t.Fatalf("recording: bg=%q mode=%s frame=%v (was %v)", a.bgID, a.ov.mode, a.ov.frame, frame)
+	}
+	tap(a, "translate/0", textEditApp)
+	a.pump("the translation's end", func() bool { return a.sess.State.Ended() })
+	if p := a.pasted(); len(p) != 1 || p[0].Text != "早上好。" {
+		t.Fatalf("pasted %+v", p)
+	}
+	if a.bgID == "" || a.ov.mode != ovAnswer || a.ov.frame != frame {
+		t.Fatalf("after the translation: bg=%q mode=%s frame=%v (was %v)", a.bgID, a.ov.mode, a.ov.frame, frame)
+	}
+	a.hotkeyFired(proto.HotkeyEventParams{Binding: proto.HotkeyCancel, Phase: proto.PhaseTrigger})
+	a.pump("the answer's end", func() bool { return a.bgID == "" })
+	if !a.answer.open || a.answer.text != full || a.ov.mode != ovAnswer {
+		t.Fatalf("the finished card %+v, mode=%s", a.answer, a.ov.mode)
 	}
 }
 

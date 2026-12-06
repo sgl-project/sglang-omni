@@ -176,8 +176,8 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 			}
 			return
 		}
-		if phase == hotkey.Composing && d.Feature != hotkey.Transcribe {
-			return // only Transcribe starts beside a streaming answer (wall 116)
+		if phase == hotkey.Composing && d.Feature != hotkey.Transcribe && (d.Feature != hotkey.Translate || !a.leavesCard(store.KindTranslate, false)) {
+			return // only a run without a card starts beside a streaming answer (wall 116, wall 177)
 		}
 		hold := ""
 		if d.Hold {
@@ -235,6 +235,19 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 			undo := a.freshSession() // session_slots.go
 			if !a.openBox(target, req) && undo != nil {
 				undo() // the card stays where it was
+			}
+			return
+		}
+		if !a.leavesCard(kind, false) {
+			// A Translate that answers on its card is a new session too,
+			// as Rewrite is (wall 144): it never takes the place of the
+			// session's own card, nor its title (VX-177).
+			undo := a.freshSession()
+			if id, n := a.startSessionID(req); id == "" && undo != nil {
+				undo() // switching back clears the overlay's notice
+				if n != nil {
+					a.showNotice(*n)
+				}
 			}
 			return
 		}
