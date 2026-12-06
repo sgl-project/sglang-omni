@@ -238,6 +238,16 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 			}
 			return
 		}
+		if !a.besideCard(kind) {
+			// A Translate that answers on its card is a new session too,
+			// as Rewrite is (wall 144): it never takes the place of the
+			// session's own card, nor its title (VX-177).
+			undo := a.freshSession()
+			if id, _ := a.startSessionID(req); id == "" && undo != nil {
+				undo()
+			}
+			return
+		}
 		a.startSession(req)
 	case hotkey.Stop:
 		if a.box.open && a.box.session != "" && a.box.session == a.sess.ID {
