@@ -18,7 +18,10 @@ name: Voxt Release
 # kept, which the app's Beta updates offers. A beta takes the Omni runtime from the cache when
 # one was built from the same sources. Any other run (a pull request that
 # changes the release, or this workflow by hand) builds the same app ad
-# hoc, unsigned, and keeps its disk image the same way.
+# hoc, unsigned, and keeps its disk image the same way. A nightly and a beta
+# run on mlx-pr, a fresh VM per job on a donated M5 Pro Mac mini, which
+# builds a cold Omni runtime in a few minutes where macos-26 takes about 15;
+# a release and this workflow's own runs stay on macos-26.
 
 on:
   push:
@@ -51,7 +54,8 @@ permissions:
 jobs:
   release:
     name: Voxt release package
-    runs-on: macos-26
+    # mlx-pr's host can read what the job holds: the Developer ID, the notary key, the update key and the write token.
+    runs-on: ${{ (inputs.nightly == true || inputs.beta == true) && 'mlx-pr' || 'macos-26' }}
     timeout-minutes: 150
     outputs:
       version: ${{ steps.resolve.outputs.version }}
@@ -79,6 +83,15 @@ jobs:
           fetch-depth: ${{ startsWith(github.ref, 'refs/tags/voxt-v') && '0' || '1' }}
           # The build runs third-party code, and only the draft release needs the write token.
           persist-credentials: false
+
+      # mlx-pr's image keeps Xcode at /Applications/Xcode.app, as Mac CI's native runtime job sets it, and may lack the gh that a beta publishes with.
+      - name: Set up mlx-pr
+        if: runner.environment == 'self-hosted'
+        run: |
+          set -euo pipefail
+          echo "DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer" >> "$GITHUB_ENV"
+          command -v gh > /dev/null || HOMEBREW_NO_AUTO_UPDATE=1 brew install gh
+          gh --version | head -1
 
       - uses: actions/setup-go@v5
         with:
