@@ -320,34 +320,24 @@ def check_shared_encoder(
         pass
 
 
-def install_verify_graph_input(
-    target_runner: ModelRunner, draft_token_num: int
-) -> None:
+class WhisperVerifyGraphRunner(DecodeCudaGraphRunner):
     """Capture the target's verify graphs with the verify input its replays carry.
 
     SGLang captures a STANDALONE target with EAGLE's tree-mask verify input, and this worker verifies an unmasked causal chain.
     """
-    upstream_get_spec_info = DecodeCudaGraphRunner.get_spec_info
 
     def get_spec_info(
-        runner: DecodeCudaGraphRunner,
+        self,
         num_tokens: int,
         ragged_verify_layout: RaggedVerifyLayout | None = None,
     ) -> SpecInput:
-        if runner.model_runner is target_runner:
-            return WhisperVerifyInput(
-                draft_token=None,
-                positions=None,
-                draft_token_num=draft_token_num,
-                custom_mask=None,
-                capture_hidden_mode=CaptureHiddenMode.NULL,
-            )
-        else:
-            return upstream_get_spec_info(
-                runner, num_tokens, ragged_verify_layout=ragged_verify_layout
-            )
-
-    DecodeCudaGraphRunner.get_spec_info = get_spec_info
+        return WhisperVerifyInput(
+            draft_token=None,
+            positions=None,
+            draft_token_num=self.speculative_num_draft_tokens,
+            custom_mask=None,
+            capture_hidden_mode=CaptureHiddenMode.NULL,
+        )
 
 
 class WhisperDraftWorker(EagleDraftWorkerBase):
@@ -600,8 +590,9 @@ class WhisperSpeculativeWorker(BaseSpecWorker):
         # note (wilsonzheng0327): the draft decodes plainly, so it captures plain
         # decode graphs rather than EAGLE draft graphs.
         self.draft_runner.spec_algorithm = SpeculativeAlgorithm.NONE
-        install_verify_graph_input(
-            target_worker.model_runner, self.speculative_num_draft_tokens
+        # note (ratish): set on this target's runner alone, so no other runner of the process captures with it and nothing outlives the runner.
+        target_worker.model_runner._decode_cuda_graph_runner_cls = (  # noqa: leading-underscore  # upstream name
+            lambda: WhisperVerifyGraphRunner
         )
         target_model = target_worker.model_runner.model
         draft_model = self.draft_runner.model
