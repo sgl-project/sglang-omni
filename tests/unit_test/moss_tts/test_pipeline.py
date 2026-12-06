@@ -760,8 +760,13 @@ def test_moss_tts_preprocessing_loads_separate_codec(
     assert loaded == [("codec-from-model-config", "cpu", torch.bfloat16)]
 
 
+@pytest.mark.parametrize(
+    ("platform_device_type", "expected_device"), [("cuda", "cuda:2"), ("cpu", "cpu")]
+)
 def test_moss_tts_preprocessing_uses_placement_gpu_id(
     monkeypatch: pytest.MonkeyPatch,
+    platform_device_type: str,
+    expected_device: str,
 ) -> None:
     from sglang_omni.models.moss_tts import request_builders as rb
     from sglang_omni.models.moss_tts import stages
@@ -795,7 +800,7 @@ def test_moss_tts_preprocessing_uses_placement_gpu_id(
 
     monkeypatch.setattr(stages, "load_moss_processor", lambda model_path: processor)
     monkeypatch.setattr(stages, "load_moss_audio_encoder", load_encoder)
-    monkeypatch.setattr(current_platform, "device_type", "cuda", raising=False)
+    monkeypatch.setattr(current_platform, "device_type", platform_device_type)
 
     try:
         stages.create_preprocessing_executor(
@@ -811,7 +816,7 @@ def test_moss_tts_preprocessing_uses_placement_gpu_id(
     finally:
         rb.clear_moss_tts_preprocessing_context()
 
-    assert loaded == [("codec", "cuda:2", torch.bfloat16)]
+    assert loaded == [("codec", expected_device, torch.bfloat16)]
 
 
 def test_moss_tts_pathlike_reference_uses_separate_codec() -> None:
