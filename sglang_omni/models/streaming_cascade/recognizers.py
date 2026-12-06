@@ -12,7 +12,7 @@ from typing import ClassVar, Literal
 from urllib.parse import urlencode
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed
 
@@ -37,7 +37,10 @@ from sglang_omni.models.streaming_cascade.base import (
     transcript_chunk,
     with_language,
 )
-from sglang_omni.models.streaming_cascade.generators import ChatEvent
+from sglang_omni.models.streaming_cascade.generators import (
+    CHAT_REQUEST_FIELDS,
+    ChatEvent,
+)
 from sglang_omni.proto.session import TimedChunk
 from sglang_omni.proto.streams import (
     SESSION_INPUT_SAMPLE_RATE_HZ,
@@ -193,7 +196,7 @@ class UtteranceRecognizer(StreamComponent):
 class TurnEndJudgeConfig(BaseModel):
     """One short greedy chat completion that answers whether a transcript is the user's whole turn.
 
-    silence_duration_ms is the silence after which the VAD ends an utterance at a pause the judge calls finished, in place of its own longer silence_duration_ms. answer_opening is the assistant text the request continues, up to the yes or no: with Inkling a one-line thought and the start of a turn_state call, as required_call_opening does for the reply, so the model writes the answer as its first token. extra_body adds request fields; the ones the request sets itself keep their value.
+    silence_duration_ms is the silence after which the VAD ends an utterance at a pause the judge calls finished, in place of its own longer silence_duration_ms. answer_opening is the assistant text the request continues, up to the yes or no: with Inkling a one-line thought and the start of a turn_state call, as required_call_opening does for the reply, so the model writes the answer as its first token. extra_body adds request fields other than the ones the request sets itself.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -204,6 +207,16 @@ class TurnEndJudgeConfig(BaseModel):
     silence_duration_ms: int = Field(gt=0)
     answer_opening: str = Field(min_length=1)
     extra_body: dict[str, object] = Field(default_factory=dict)
+
+    @field_validator("extra_body")
+    @classmethod
+    def check_extra_body(cls, extra_body: dict[str, object]) -> dict[str, object]:
+        if CHAT_REQUEST_FIELDS & set(extra_body):
+            raise ValueError(
+                f"extra_body cannot set {sorted(CHAT_REQUEST_FIELDS & set(extra_body))}"
+            )
+        else:
+            return extra_body
 
 
 class OpenAITranscriptionRecognizerConfig(ComponentConfig):
@@ -438,7 +451,6 @@ class OpenAITranscriptionRecognizer(UtteranceRecognizer):
         else:
             pass
         body = {
-            **judge.extra_body,
             "model": judge.model,
             "messages": [
                 {"role": "system", "content": TURN_END_JUDGE_PROMPT},
@@ -451,8 +463,8 @@ class OpenAITranscriptionRecognizer(UtteranceRecognizer):
             "max_tokens": 3,
             "temperature": 0,
             "stream": True,
+            **judge.extra_body,
         }
-        content = ""
         arguments = ""
         try:
             async with self.judge_client.stream(
@@ -465,13 +477,12 @@ class OpenAITranscriptionRecognizer(UtteranceRecognizer):
                     else:
                         pass
                     for choice in ChatEvent.model_validate_json(line[5:]).choices:
-                        content += choice.delta.content or ""
                         arguments += "".join(
                             call.function.arguments or ""
                             for call in choice.delta.tool_calls or ()
                             if call.function is not None
                         )
-                    verdict = TURN_VERDICT.search(arguments or content)
+                    verdict = TURN_VERDICT.search(arguments)
                     if verdict is None:
                         pass
                     else:
