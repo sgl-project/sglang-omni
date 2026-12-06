@@ -11,6 +11,7 @@ from sglang_omni.models.miburi.loading import (
     load_gesture_runtime,
     motion_codec_state,
     read_checkpoint,
+    store_linear_weights_transposed,
 )
 
 LM_SPEC = GestureLMSpec(
@@ -147,6 +148,31 @@ def test_a_tensor_the_loader_does_not_know_is_refused(tmp_path):
                 read_checkpoint(save_release(tmp_path, checkpoint)), LM_SPEC
             )
         )
+
+
+def test_only_bias_free_linear_weights_that_do_not_widen_are_stored_transposed():
+    torch.manual_seed(0)
+    network = torch.nn.Sequential(
+        torch.nn.Linear(8, 4, bias=False),
+        torch.nn.Linear(4, 8, bias=False),
+        torch.nn.Linear(8, 8),
+        torch.nn.Linear(8, 8, bias=False),
+    )
+    rows = torch.randn(9, 1, 8)
+    expected = network(rows)
+    state = {key: tensor.clone() for key, tensor in network.state_dict().items()}
+
+    store_linear_weights_transposed(network)
+
+    assert [layer.weight.t().is_contiguous() for layer in network] == [
+        True,
+        False,
+        False,
+        True,
+    ]
+    torch.testing.assert_close(network(rows), expected)
+    for key, tensor in network.state_dict().items():
+        assert torch.equal(tensor, state[key])
 
 
 def test_an_experiment_at_another_frame_rate_than_the_ports_is_refused(tmp_path):

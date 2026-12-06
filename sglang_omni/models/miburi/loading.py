@@ -11,6 +11,7 @@ import torch
 import yaml
 from huggingface_hub import snapshot_download
 from safetensors import safe_open
+from torch import nn
 
 from sglang_omni.models.miburi.architecture import GestureLMSpec, MotionCodecSpec
 from sglang_omni.models.miburi.components.gesture_model import GestureModel
@@ -174,6 +175,19 @@ def load_motion_codecs(
     return tuple(codecs)
 
 
+def store_linear_weights_transposed(network: nn.Module) -> None:
+    for layer in network.modules():
+        if (
+            isinstance(layer, nn.Linear)
+            and layer.bias is None
+            and layer.in_features >= layer.out_features
+        ):
+            # note (ratish): nn.Linear multiplies by its weight's transpose. Stored so that the transpose is contiguous, the product takes 9 microseconds at any row count on an H100; stored as loaded, cuBLAS took 31 from seven rows on, in hundreds of products a step. Widening and biased layers showed no such jump.
+            layer.weight.data = layer.weight.data.t().contiguous().t()
+        else:
+            pass
+
+
 def load_gesture_runtime(
     *,
     checkpoint: str,
@@ -231,8 +245,12 @@ def load_gesture_runtime(
         ) as slices:
             return torch.from_numpy(slices["0"]).to(device=device, dtype=torch.long)
 
+    model = model.to(device)
+    # note (ratish): Only the gesture model. With it the sampled codes, and so the motion's bytes, came out the same at one to eight Sessions. The codecs run one row a Session; stored this way their features changed in the last bits at one, seven and eight Sessions, to save half a millisecond a step from seven.
+    store_linear_weights_transposed(model)
+
     return GestureRuntime(
-        model=model.to(device),
+        model=model,
         codecs=load_motion_codecs(root, config, codec_paths, spec, device),
         sampling=GestureSampling(
             cfg_coef=cfg_coef,
