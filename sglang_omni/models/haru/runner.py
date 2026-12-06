@@ -14,7 +14,7 @@ from haru.config import HaruConfig
 from haru.models.loaders import load_tokenizer
 from haru.models.vibevoice_codec import open_stream
 from haru.prompt import Prompt, build_prompt
-from haru.sampling import DryConfig, DryState, StreamDetokenizer, sample_token
+from haru.sampling import DryConfig, DryState, StreamDetokenizer
 from sglang.srt.managers.schedule_batch import Req, ScheduleBatch
 from sglang.srt.managers.utils import GenerationBatchResult
 from sglang.srt.model_executor.forward_batch_info import (
@@ -82,7 +82,7 @@ class HaruSessionState:
 class HaruRequestData(SGLangARRequestData):
     state: HaruSessionState
     input_embeddings: torch.Tensor | None
-    user_latent: torch.Tensor | None
+    user_latent_mean: torch.Tensor | None
     retained_positions: int
     frame: TimedChunk | None = None
 
@@ -130,9 +130,35 @@ class HaruModelRunner(ModelRunner):
         frame_requests = [
             haru_request
             for haru_request in haru_requests
-            if haru_request.user_latent is not None
+            if haru_request.user_latent_mean is not None
         ]
         if frame_requests:
+            # Note (Junnan Li): The codec's sample(), over the step: the latent means go to the GPU in one copy, and each conversation's generator still gives its own noise scale and noise.
+            codec = self.model.codec
+            latent_means = torch.cat(
+                [haru_request.user_latent_mean for haru_request in frame_requests]
+            ).to(self.model.device, codec.dtype)
+            noise_scales = []
+            noise = []
+            for haru_request in frame_requests:
+                for draws, width in (
+                    (noise_scales, 1),
+                    (noise, latent_means.shape[-1]),
+                ):
+                    draws.append(
+                        torch.randn(
+                            (1, 1, width),
+                            device=latent_means.device,
+                            dtype=latent_means.dtype,
+                            generator=haru_request.state.generator,
+                        )
+                    )
+            user_latents = (
+                latent_means
+                + torch.cat(noise_scales)
+                * (codec.config.latent_std / 0.8)
+                * torch.cat(noise)
+            ).float()
             frame_embeddings = self.model.embed(
                 torch.stack(
                     [
@@ -146,9 +172,7 @@ class HaruModelRunner(ModelRunner):
                         for haru_request in frame_requests
                     ]
                 ),
-                torch.cat(
-                    [haru_request.user_latent for haru_request in frame_requests]
-                ),
+                user_latents,
             )
             for haru_request, embeddings in zip(
                 frame_requests, frame_embeddings, strict=True
@@ -200,40 +224,88 @@ class HaruModelRunner(ModelRunner):
         stream_ids = [config.pad_token_id, config.eop_token_id]
         banned_token_ids = sorted(set(stream_ids) | ({config.eos_token_id} - {None}))
         states = [request.data.state for request in requests]
+        # Note (Junnan Li): One step samples every conversation's text token from one top-k over the batch; only the draws stay per conversation, each from its own generator in the order token, then noise.
+        device = hidden_rows.device
         logits_rows = logits_rows.float()
-        tokens = []
-        noise = []
-        for state, logits, stream_logits in zip(
-            states, logits_rows, model.stream_logits(hidden_rows), strict=True
-        ):
-            sampling = state.sampling
-            if state.dry_state is not None:
-                state.dry_state.apply(logits)
-            else:
-                pass
-            logits[stream_ids] = stream_logits
-            logits[config.eop_token_id] += sampling.eop_bias
-            if state.previous_token is None and sampling.speak_first:
+        penalty_rows = [
+            (row, token_id, penalty)
+            for row, state in enumerate(states)
+            if state.dry_state is not None
+            for token_id, penalty in state.dry_state.penalties.items()
+        ]
+        if penalty_rows:
+            rows, token_ids, penalties = zip(*penalty_rows, strict=True)
+            logits_rows[list(rows), list(token_ids)] -= torch.tensor(
+                penalties, device=device, dtype=logits_rows.dtype
+            )
+        else:
+            pass
+        logits_rows[:, stream_ids] = hidden_rows.float() @ model.stream_weight.T
+        logits_rows[:, config.eop_token_id] += torch.tensor(
+            [state.sampling.eop_bias for state in states],
+            device=device,
+            dtype=logits_rows.dtype,
+        )
+        for state, logits in zip(states, logits_rows, strict=True):
+            if state.previous_token is None and state.sampling.speak_first:
                 logits[banned_token_ids] = -torch.inf
             else:
                 pass
-            tokens.append(
-                sample_token(
-                    logits.unsqueeze(0),
-                    sampling.temperature,
-                    sampling.top_k,
-                    sampling.top_p,
-                    state.generator,
-                )
+
+        def sampling_column(name: str) -> torch.Tensor:
+            return torch.tensor(
+                [[getattr(state.sampling, name)] for state in states], device=device
             )
+
+        temperatures = sampling_column("temperature").to(logits_rows.dtype)
+        top_ks = sampling_column("top_k")
+        top_ps = sampling_column("top_p").to(logits_rows.dtype)
+        values, candidates = torch.topk(
+            logits_rows / temperatures,
+            min(max(state.sampling.top_k for state in states), logits_rows.shape[-1]),
+            dim=-1,
+        )
+        probabilities = torch.softmax(
+            values.masked_fill(
+                torch.arange(values.shape[-1], device=device) >= top_ks, -torch.inf
+            ),
+            dim=-1,
+        )
+        probabilities = torch.where(
+            (top_ps < 1) & (probabilities.cumsum(dim=-1) - probabilities >= top_ps),
+            0,
+            probabilities,
+        )
+        # Note (Junnan Li): torch.multinomial validates its input with a synchronization per call. Each conversation's generator gives one uniform number instead, and the step picks every token by inverse CDF in one pass, with no synchronization.
+        uniforms = []
+        noise = []
+        for state in states:
+            if state.sampling.temperature > 0:
+                uniforms.append(
+                    torch.rand((1, 1), device=device, generator=state.generator)
+                )
+            else:
+                uniforms.append(torch.zeros((1, 1), device=device))
             noise.append(
                 torch.randn(
                     (1, config.latent_dim),
-                    device=hidden_rows.device,
+                    device=device,
                     dtype=model.dtype,
                     generator=state.generator,
                 )
             )
+        cumulative = probabilities.cumsum(dim=-1)
+        choices = (
+            (cumulative < torch.cat(uniforms) * cumulative[:, -1:])
+            .sum(dim=-1, keepdim=True)
+            .clamp(max=cumulative.shape[-1] - 1)
+        )
+        next_token_ids = torch.where(
+            temperatures[:, 0] > 0,
+            candidates.gather(-1, choices)[:, 0],
+            logits_rows.argmax(dim=-1),
+        )
+        tokens = next_token_ids.split(1)
         latents = model.unscale_latents(
             model.head.sample(
                 hidden_rows,
@@ -264,12 +336,18 @@ class HaruModelRunner(ModelRunner):
                 .astype("<i2", copy=False)
             )
             latent_rows = [None] * len(states)
-        for request, state, token, latent, pcm, latent_row in zip(
-            requests, states, tokens, latents, pcm_rows, latent_rows, strict=True
+        for request, state, token, token_id, latent, pcm, latent_row in zip(
+            requests,
+            states,
+            tokens,
+            next_token_ids.tolist(),
+            latents,
+            pcm_rows,
+            latent_rows,
+            strict=True,
         ):
             state.previous_token = token
             state.previous_latent = latent[None]
-            token_id = int(token)
             if state.dry_state is not None:
                 state.dry_state.update(token_id)
             else:
@@ -289,7 +367,7 @@ class HaruModelRunner(ModelRunner):
                     payload={"text": text, "pcm": pcm.tobytes()},
                 )
             state.frame_index += 1
-        result.next_token_ids = torch.cat(tokens)
+        result.next_token_ids = next_token_ids
 
 
 class HaruSessionAdapter(ARSessionAdapter):
@@ -427,7 +505,7 @@ class HaruSessionAdapter(ARSessionAdapter):
                 prompt.model_mask.unsqueeze(0),
                 prompt.user_mask.unsqueeze(0),
             )[0]
-            user_latent = None
+            user_latent_mean = None
             new_positions = input_embeddings.shape[0]
         else:
             assert (
@@ -435,17 +513,11 @@ class HaruSessionAdapter(ARSessionAdapter):
             )
             if state.codec is None:
                 # Note (Junnan Li): The codec encoder stage encoded the frame; the noise around its mean is still drawn here, from the conversation's generator on every rank.
-                latent_mean = (
-                    torch.frombuffer(
-                        bytearray(payload.data["user_latent_mean"]),
-                        dtype=torch.float32,
-                    )
-                    .to(model.device, model.codec.dtype)
-                    .view(1, 1, -1)
-                )
+                user_latent_mean = torch.frombuffer(
+                    bytearray(payload.data["user_latent_mean"]), dtype=torch.float32
+                ).view(1, 1, -1)
             else:
-                latent_mean = state.codec.encode(pcm16_waveform(chunk, config))
-            user_latent = model.codec.sample(latent_mean, state.generator).float()
+                user_latent_mean = state.codec.encode(pcm16_waveform(chunk, config))
             input_ids = []
             input_embeddings = None
             new_positions = 1
@@ -477,7 +549,7 @@ class HaruSessionAdapter(ARSessionAdapter):
             temperature=0.0,
             state=state,
             input_embeddings=input_embeddings,
-            user_latent=user_latent,
+            user_latent_mean=user_latent_mean,
             retained_positions=retained_positions,
         )
 
