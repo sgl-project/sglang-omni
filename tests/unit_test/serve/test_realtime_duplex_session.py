@@ -4,10 +4,11 @@
 from __future__ import annotations
 
 import base64
+import json
 import logging
 from dataclasses import dataclass, field
 from typing import Literal
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from fastapi.testclient import TestClient
@@ -16,7 +17,7 @@ from starlette.websockets import WebSocketDisconnect
 
 from sglang_omni.admission import QueueFullError
 from sglang_omni.client.client import Client
-from sglang_omni.serve.openai_api import create_app
+from sglang_omni.serve.openai_api import ServerStatus, create_app
 from sglang_omni.serve.realtime.manager import RealtimeDeployment
 from sglang_omni.serve.realtime.output import (
     AudioDelta,
@@ -798,12 +799,70 @@ def test_capabilities_endpoint_reports_deployment_grant() -> None:
     assert "max_output_events" not in body["limits"]
 
 
-def test_capabilities_endpoint_is_unavailable_until_running() -> None:
-    response = build_test_client(ScriptedAdapter(), is_running=False).get(
-        "/v1/realtime/capabilities"
-    )
+def test_realtime_admission_waits_until_server_is_up(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = build_test_client(ScriptedAdapter(), is_running=True)
+    client.app.state.server_status = ServerStatus.STARTING
+    manager = client.app.state.realtime_manager
+    manager_open = Mock(wraps=manager.open)
+    monkeypatch.setattr(manager, "open", manager_open)
 
+    with pytest.raises(WebSocketDenialResponse) as exc_info:
+        with client.websocket_connect("/v1/realtime"):
+            pytest.fail("unready realtime connections must be denied before upgrade")
+
+    assert exc_info.value.status_code == 503
+    assert json.loads(exc_info.value.content) == {
+        "error": {"code": "unavailable", "message": "instance is not ready"}
+    }
+    manager_open.assert_not_called()
+    assert not manager.sessions
+
+    response = client.get("/v1/realtime/capabilities")
     assert response.status_code == 503
+    assert response.json() == {
+        "error": {"code": "unavailable", "message": "instance is not ready"}
+    }
+
+    client.app.state.server_status = ServerStatus.UP
+    response = client.get("/v1/realtime/capabilities")
+    assert response.status_code == 200
+
+    with client.websocket_connect("/v1/realtime") as websocket:
+        updated = open_session(websocket)
+        assert updated["type"] == "session.updated"
+        send_event(websocket, "session.close")
+        closed = receive_until(websocket, "session.closed")[-1]
+        assert receive_close_frame(websocket) == (1000, "client_closed")
+
+    assert closed["reason"] == "client_closed"
+    manager_open.assert_called_once()
+    assert not manager.sessions
+
+
+def test_capabilities_endpoint_is_unavailable_when_backend_is_not_running(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = build_test_client(ScriptedAdapter(), is_running=False)
+    manager = client.app.state.realtime_manager
+    manager_open = Mock(wraps=manager.open)
+    monkeypatch.setattr(manager, "open", manager_open)
+
+    response = client.get("/v1/realtime/capabilities")
+
+    assert client.app.state.server_status is ServerStatus.UP
+    assert response.status_code == 503
+    with pytest.raises(WebSocketDenialResponse) as exc_info:
+        with client.websocket_connect("/v1/realtime"):
+            pytest.fail("unhealthy realtime backends must be denied before upgrade")
+
+    assert exc_info.value.status_code == 503
+    assert json.loads(exc_info.value.content) == {
+        "error": {"code": "unavailable", "message": "instance is not ready"}
+    }
+    manager_open.assert_not_called()
+    assert not manager.sessions
 
 
 @pytest.mark.parametrize("query", ["?model=other-model", "?session_id=sess_1"])

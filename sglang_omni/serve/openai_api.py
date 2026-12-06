@@ -1839,11 +1839,17 @@ def register_realtime(app: FastAPI) -> None:
     )
     app.state.realtime_manager = manager
 
+    def realtime_ready() -> bool:
+        return (
+            app.state.server_status is ServerStatus.UP
+            and bool(client.health().get("running", False))
+        )
+
     if deployment is not None:
 
         @app.get("/v1/realtime/capabilities", response_model=None)
         async def realtime_capabilities() -> CapabilityResponse | JSONResponse:
-            if not client.health().get("running", False):
+            if not realtime_ready():
                 return realtime_unavailable_response("instance is not ready")
             else:
                 return {
@@ -1857,7 +1863,11 @@ def register_realtime(app: FastAPI) -> None:
 
     @app.websocket("/v1/realtime")
     async def realtime(websocket: WebSocket) -> None:
-        if deployment is not None and len(manager.sessions) >= (
+        if not realtime_ready():
+            await websocket.send_denial_response(
+                realtime_unavailable_response("instance is not ready")
+            )
+        elif deployment is not None and len(manager.sessions) >= (
             deployment.max_connections
         ):
             await websocket.send_denial_response(
