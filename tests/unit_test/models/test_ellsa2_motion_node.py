@@ -111,7 +111,7 @@ class Session:
             )
             self.t_ms += UNIT_MS
 
-    def reply(self, turn: int, seconds: float, value: float = 0.5) -> None:
+    def reply(self, turn: int | None, seconds: float, value: float = 0.5) -> None:
         samples = np.full(int(seconds * SPEECH_RATE_HZ), value, dtype="<f4")
         self.append(
             TimedChunk(AUDIO, 0.0, 0.0, 0, samples.tobytes(), format=PCM_F32, turn=turn)
@@ -171,6 +171,24 @@ def test_an_interrupt_cuts_the_reply_at_the_next_block_and_drops_its_later_audio
     session.close()
     assert [c.turn for c in chunks] == [None, None]
     assert not np.concatenate(session.models.generator.target[2:]).any()
+
+
+def test_a_reply_without_a_turn_is_heard_after_an_interrupt_without_a_turn():
+    """An interrupt without a turn drops every later reply that has no turn."""
+    session = Session()
+    session.user(1000)
+    session.motion(1)
+    session.reply(turn=None, seconds=3.0)
+    session.user(1600)
+    session.motion(1)
+    session.hooks.control(session.identity, control_chunk(INTERRUPT))
+    session.reply(turn=None, seconds=1.0)
+    session.user(3200)
+    session.motion(2)
+    session.close()
+    heard = session.models.generator.target
+    assert np.allclose(heard[2][100:-100], 0.5, atol=1e-3)
+    assert not heard[3][3200 + 100 :].any()
 
 
 def test_after_the_input_ends_blocks_run_through_the_reply():

@@ -64,7 +64,7 @@ class MotionSession:
     is_input_ended: bool = False
     cursor: int | None = None
     speech: list[Speech] = field(default_factory=list)
-    interrupted_turns: set[int | None] = field(default_factory=set)
+    interrupted_turns: set[int] = field(default_factory=set)
     history: list[HistoryBlock] = field(default_factory=list)
     error: BaseException | None = None
 
@@ -218,16 +218,20 @@ class MotionHooks(SessionHooks):
             with self.lock:
                 session = self.sessions[session_identity]
                 cut = 0 if session.cursor is None else session.cursor
+                cut_turns = {event.turn}
                 for speech in session.speech:
                     if event.turn is None or speech.turn == event.turn:
                         shown = max(cut - speech.start, 0)
                         speech.audio = speech.audio[
                             : shown * self.resample_down // self.resample_up
                         ]
-                        session.interrupted_turns.add(speech.turn)
+                        cut_turns.add(speech.turn)
                     else:
                         pass
-                session.interrupted_turns.add(event.turn)
+                # note (ratish): Replies without a turn number cannot be told apart, so only numbered turns stay cut.
+                session.interrupted_turns |= {
+                    turn for turn in cut_turns if turn is not None
+                }
                 self.wake.notify_all()
         else:
             pass
