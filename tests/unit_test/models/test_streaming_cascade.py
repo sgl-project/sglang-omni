@@ -1154,7 +1154,7 @@ DECLARATION_ERRORS = r"""
 - [{nodes: {dialog: {kind: dialog, inputs: [asr, {source: "llm:text_delta", feedback: true, overflow: drop_oldest, capacity: 1024}, "vad:session", "input:session", {kind: control, source: input, event: interrupt}, {kind: control, source: aligner, event: reply.progress}]}}}, waits for reply.delivered]
 - [{nodes: {asr: {kind: openai_transcription, base_url: "http://127.0.0.1:8000/v1", model: test-model, inputs: [input, "vad:session"], turn_end_judge: {base_url: "http://127.0.0.1:8000/v1", model: test-model, silence_duration_ms: 600, answer_opening: "finished:"}}}}, each needs the other]
 - [{nodes: {vad: {stages: [vad], inputs: [input, {kind: control, source: asr, event: speech.pause.complete}]}}}, each needs the other]
-- [{nodes: {asr: {kind: openai_transcription, base_url: "http://127.0.0.1:8000/v1", model: test-model, inputs: [input, "vad:session"], turn_end_judge: {base_url: "http://127.0.0.1:8000/v1", model: test-model, silence_duration_ms: 600, answer_opening: "finished:", extra_body: {logprobs: false}}}, vad: {stages: [vad], inputs: [input, {kind: control, source: asr, event: speech.pause.complete}]}}}, extra_body cannot set]
+- [{nodes: {asr: {kind: openai_transcription, base_url: "http://127.0.0.1:8000/v1", model: test-model, inputs: [input, "vad:session"], turn_end_judge: {base_url: "http://127.0.0.1:8000/v1", model: test-model, silence_duration_ms: 600, answer_opening: "finished:", extra_body: {temperature: 1}}}, vad: {stages: [vad], inputs: [input, {kind: control, source: asr, event: speech.pause.complete}]}}}, extra_body cannot set]
 """
 
 
@@ -3766,41 +3766,20 @@ JUDGED_ASR = {
 }
 
 
-def judge_answer(sampled: str, **alternatives: float) -> httpx.Response:
-    """A chat service's stream of a turn_state call: the answer token it sampled, with the log probabilities of that token's likeliest alternatives."""
-    call = {"index": 0, "function": {"arguments": '{"finished":"' + sampled}}
-    answer_token = {
-        "token": sampled,
-        "top_logprobs": [
-            {"token": token, "logprob": logprob}
-            for token, logprob in alternatives.items()
-        ],
-    }
-    event = {
-        "choices": [
-            {"delta": {"tool_calls": [call]}, "logprobs": {"content": [answer_token]}}
-        ]
-    }
+def judge_answer(answer: str) -> httpx.Response:
+    """A chat service's stream of a turn_state call whose argument reached the answer."""
+    call = {"index": 0, "function": {"arguments": '{"finished":"' + answer}}
+    event = {"choices": [{"delta": {"tool_calls": [call]}}]}
     return httpx.Response(200, text=f"data: {json.dumps(event)}\n\ndata: [DONE]\n\n")
-
-
-# What Inkling reports for a turn it calls finished: yes far likelier than no.
-LIKELY_YES = {"yes": -0.01, "no": -4.6}
 
 
 @pytest.mark.parametrize(
     "transcript, judge_response, judge_requests, is_finished",
     [
-        ("Book a flight to Finland.", judge_answer("yes", **LIKELY_YES), 1, True),
-        (
-            "Book a flight to Hangzhou.",
-            judge_answer("yes", no=-0.01, yes=-4.3),
-            1,
-            False,
-        ),
-        ("Book a flight to Hangzhou.", judge_answer("yes", maybe=-0.01), 1, False),
-        ("Book a flight to, um.", judge_answer("yes", **LIKELY_YES), 0, False),
-        ("帮我订一张机票，然后～」", judge_answer("yes", **LIKELY_YES), 0, False),
+        ("Book a flight to Finland.", judge_answer("yes"), 1, True),
+        ("Book a flight to Hangzhou.", judge_answer("no"), 1, False),
+        ("Book a flight to, um.", judge_answer("yes"), 0, False),
+        ("帮我订一张机票，然后～」", judge_answer("yes"), 0, False),
         ("Book a flight to Hangzhou.", httpx.Response(503), 1, False),
     ],
 )
@@ -3808,7 +3787,7 @@ LIKELY_YES = {"yes": -0.01, "no": -4.6}
 async def test_a_turn_is_finished_when_its_transcript_ends_in_no_filler_and_the_judge_says_yes(
     transcript, judge_response, judge_requests, is_finished
 ):
-    """The judge gets the request it was measured with, the transcript alone and an answer that continues the opening, and the turn is finished only when yes is the likelier answer token, whatever token the service sampled; a transcript whose last word is a filler or a conjunction, whatever marks close it, costs no request, while a word that only ends in one's letters is asked; and a judge that fails or names neither word reads as unfinished."""
+    """The judge gets the request it was measured with, the transcript alone and a greedy answer that continues the opening; a transcript whose last word is a filler or a conjunction, whatever marks close it, costs no request, while a word that only ends in one's letters is asked; and a judge that fails reads as unfinished."""
     bodies = []
 
     def answer(request: httpx.Request) -> httpx.Response:
@@ -3837,8 +3816,6 @@ async def test_a_turn_is_finished_when_its_transcript_ends_in_no_filler_and_the_
             "continue_final_message": True,
             "max_tokens": 3,
             "temperature": 0,
-            "logprobs": True,
-            "top_logprobs": 5,
             "stream": True,
         }
     ]
@@ -3853,7 +3830,7 @@ async def test_a_pause_the_judge_calls_finished_is_marked_for_the_vad_after_its_
         )
     )
     asr.judge_client = httpx.AsyncClient(
-        transport=httpx.MockTransport(lambda request: judge_answer("yes", **LIKELY_YES))
+        transport=httpx.MockTransport(lambda request: judge_answer("yes"))
     )
     outputs: list[TimedChunk] = []
     marked = asyncio.Event()
