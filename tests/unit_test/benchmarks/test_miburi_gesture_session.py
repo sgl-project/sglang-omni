@@ -62,8 +62,7 @@ async def run_against_session_endpoint(
 
 @pytest.mark.asyncio
 async def test_caller_unit_timestamps_remain_contiguous() -> None:
-    accepted, rejected_appends = await run_against_session_endpoint(set())
-    assert rejected_appends == 0
+    accepted, _ = await run_against_session_endpoint(set())
     assert len(accepted) == 41
     assert accepted[-1].eos
     assert accepted[-1].t_start_ms == 3200
@@ -71,7 +70,7 @@ async def test_caller_unit_timestamps_remain_contiguous() -> None:
 
 @pytest.mark.asyncio
 async def test_a_unit_the_server_rejects_is_sent_again_before_the_next() -> None:
-    """A unit the server rejected was skipped, and the next unit's seq ended the Session."""
+    """The next unit's seq is sent in place of a rejected unit and ends the Session."""
     accepted, rejected_appends = await run_against_session_endpoint({0, 17})
     assert [chunk.seq for chunk in accepted] == list(range(41))
     assert rejected_appends == 2

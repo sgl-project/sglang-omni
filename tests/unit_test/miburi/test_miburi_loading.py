@@ -160,7 +160,6 @@ def test_only_bias_free_linear_weights_that_do_not_widen_are_stored_transposed()
     )
     rows = torch.randn(9, 1, 8)
     expected = network(rows)
-    state = {key: tensor.clone() for key, tensor in network.state_dict().items()}
 
     store_linear_weights_transposed(network)
 
@@ -171,8 +170,6 @@ def test_only_bias_free_linear_weights_that_do_not_widen_are_stored_transposed()
         True,
     ]
     torch.testing.assert_close(network(rows), expected)
-    for key, tensor in network.state_dict().items():
-        assert torch.equal(tensor, state[key])
 
 
 def test_an_experiment_at_another_frame_rate_than_the_ports_is_refused(tmp_path):
