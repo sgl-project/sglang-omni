@@ -1409,8 +1409,7 @@ class ModelRunner(Generic[RequestDataInput]):
         """
         sampling_info = forward_batch.sampling_info
         if sampling_info.rows_with_seed is not None:
-            # note (ratish): these seeds are per process and leave user seeds unmasked;
-            # replaced so draws match across TP ranks.
+            # note (ratish): these fill an unseeded row by the order rows were filled in this process and leave user seeds unmasked; replaced with seeds that depend on the request alone.
             sampling_info.sampling_seed = None
         elif sampling_info.sampling_seed is not None:
             return
