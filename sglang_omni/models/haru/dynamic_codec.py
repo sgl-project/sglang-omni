@@ -59,10 +59,8 @@ class DynamicCodecDirection:
     ) -> None:
         self.codec = codec
         if direction == "encode":
-            frame_graph_attribute = "_encoder"
             single_frame_shape = (codec.config.frame_samples,)
         elif direction == "decode":
-            frame_graph_attribute = "_decoder"
             single_frame_shape = (1, codec.config.latent_dim)
         else:
             raise ValueError(f"unsupported Haru codec direction: {direction}")
@@ -87,12 +85,22 @@ class DynamicCodecDirection:
         )
 
         for graph_batch_size in graph_batch_sizes:
-            codec_stream: TritonCodecStream = open_stream(
-                codec, batch=graph_batch_size, backend="triton"
+            codec_stream = open_stream(codec, batch=graph_batch_size, backend="triton")
+            if not isinstance(codec_stream, TritonCodecStream):
+                raise TypeError("Expected a Haru TritonCodecStream")
+            else:
+                pass
+
+            # note(chenye): Haru 0.1.1 has no public frame-graph handle.
+            frame_graph = (
+                codec_stream._encoder  # noqa: leading-underscore
+                if direction == "encode"
+                else codec_stream._decoder  # noqa: leading-underscore
             )
-            frame_graph: _FrameGraph = getattr(
-                codec_stream, frame_graph_attribute
-            )  # noqa: leading-underscore -- Haru 0.1.1 has no public graph handle.
+            if not isinstance(frame_graph, _FrameGraph):
+                raise TypeError("Expected a Haru _FrameGraph")
+            else:
+                pass
             if (
                 frame_graph.graphs
                 or frame_graph.current != 0
