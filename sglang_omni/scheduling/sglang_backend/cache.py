@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import dataclasses
-
 from sglang.srt.mem_cache.allocator import BaseTokenToKVPoolAllocator
 from sglang.srt.mem_cache.allocator.swa import (
     PureSWATokenToKVPoolAllocator,
@@ -47,24 +45,16 @@ def create_tree_cache(
     kv_storage_of(req_to_token_pool, token_to_kv_pool_allocator).bind_window_retention(
         sliding_window_size, None
     )
-    cache_init_arguments = {
-        "disable": get_memory().disable_radix_cache,
-        "req_to_token_pool": req_to_token_pool,
-        "token_to_kv_pool_allocator": token_to_kv_pool_allocator,
-        "page_size": page_size,
-        "sliding_window_size": sliding_window_size,
-        "chunked_prefill_size": get_schedule().chunked_prefill_size,
-        "eviction_policy": get_memory().radix_eviction_policy,
-    }
-    if "eviction_policy_config" in {
-        field.name for field in dataclasses.fields(CacheInitParams)
-    }:
-        cache_init_arguments["eviction_policy_config"] = (
-            get_memory().radix_eviction_policy_config
-        )
-    else:
-        pass
-    params = CacheInitParams(**cache_init_arguments)
+    params = CacheInitParams(
+        disable=get_memory().disable_radix_cache,
+        req_to_token_pool=req_to_token_pool,
+        token_to_kv_pool_allocator=token_to_kv_pool_allocator,
+        page_size=page_size,
+        sliding_window_size=sliding_window_size,
+        chunked_prefill_size=get_schedule().chunked_prefill_size,
+        eviction_policy=get_memory().radix_eviction_policy,
+        eviction_policy_config=get_memory().radix_eviction_policy_config,
+    )
 
     if (
         get_memory().disable_radix_cache

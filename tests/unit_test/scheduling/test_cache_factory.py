@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import dataclasses
 from array import array
 from collections.abc import Iterator
 from unittest.mock import Mock
@@ -13,7 +12,6 @@ from sglang.srt.managers.schedule_batch import Req, ScheduleBatch
 from sglang.srt.mem_cache.allocator import BaseTokenToKVPoolAllocator
 from sglang.srt.mem_cache.allocator.swa import PureSWATokenToKVPoolAllocator
 from sglang.srt.mem_cache.base_prefix_cache import BasePrefixCache
-from sglang.srt.mem_cache.cache_init_params import CacheInitParams
 from sglang.srt.mem_cache.common import release_kv_cache
 from sglang.srt.mem_cache.memory_pool import HybridReqToTokenPool, ReqToTokenPool
 from sglang.srt.mem_cache.radix_cache import RadixCache
@@ -55,13 +53,6 @@ def test_factory_selects_evict_heap_only_for_lru() -> None:
 
 
 def test_factory_passes_the_eviction_policy_config_to_the_strategy() -> None:
-    if "eviction_policy_config" not in {
-        field.name for field in dataclasses.fields(CacheInitParams)
-    }:
-        pytest.skip("CacheInitParams has no eviction_policy_config")
-    else:
-        pass
-
     with get_context().override_server_args(
         disable_radix_cache=False,
         chunked_prefill_size=None,
