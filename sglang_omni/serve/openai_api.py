@@ -1811,9 +1811,8 @@ def realtime_unavailable_response(message: str) -> JSONResponse:
 
 
 def session_readiness_denial(app: FastAPI) -> JSONResponse | None:
-    if (
-        app.state.server_status is ServerStatus.UP
-        and app.state.client.health().get("running", False)
+    if app.state.server_status is ServerStatus.UP and app.state.client.health().get(
+        "running", False
     ):
         return None
     else:
