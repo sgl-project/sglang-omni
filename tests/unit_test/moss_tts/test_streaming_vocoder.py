@@ -5,8 +5,11 @@ from __future__ import annotations
 import asyncio
 import queue
 from types import SimpleNamespace
+from typing import Literal
+from unittest.mock import Mock
 
 import numpy as np
+import pytest
 import torch
 from torch import nn
 
@@ -24,6 +27,7 @@ from sglang_omni.models.moss_tts.streaming_vocoder import MossStreamingVocoderSc
 from sglang_omni.models.moss_tts.vocoder import MossTTSVocoder
 from sglang_omni.pipeline.stage.stream_queue import StreamItem
 from sglang_omni.proto import OmniRequest, StagePayload
+from sglang_omni.scheduling.omni_scheduler import OmniScheduler
 from sglang_omni.scheduling.types import RequestOutput
 from tests.unit_test.moss_tts.test_encoder import tiny_moss_audio_tokenizer_v1_config
 
@@ -176,7 +180,10 @@ def streamed_audio(messages: list, request_id: str = "req") -> np.ndarray:
     )
 
 
-def test_stream_builder_emits_prefix_and_only_new_audio_rows() -> None:
+@pytest.mark.parametrize("scenario", ["full", "burst", "length", "stop"])
+def test_stream_builder_batches_only_initial_delay_rows(
+    scenario: Literal["full", "burst", "length", "stop"],
+) -> None:
     config = SimpleNamespace(
         audio_start_token_id=10,
         audio_end_token_id=11,
@@ -196,27 +203,56 @@ def test_stream_builder_emits_prefix_and_only_new_audio_rows() -> None:
         state=MossTTSState(),
         model_config=config,
         assistant_prefix_rows=torch.tensor(
-            [[1, 99, 99], [10, 99, 99], [12, 1, 99]], dtype=torch.long
+            [[1, 99, 99, 99], [10, 99, 99, 99], [12, 1, 99, 99]],
+            dtype=torch.long,
         ),
-        output_rows=[torch.tensor([12, 2, 3])],
+        output_rows=[torch.tensor([12, 2, 3, 99])],
     )
     builder = make_moss_tts_stream_output_builder()
 
-    messages = builder("req", data, RequestOutput("req", data=12))
+    assert builder("req", data, RequestOutput("req", data=12)) == []
+    assert builder("req", data, RequestOutput("req", data=12)) == []
 
+    if scenario in ("length", "stop"):
+        if scenario == "stop":
+            data.output_rows.append(torch.tensor([11, 99, 99, 99]))
+            assert builder("req", data, RequestOutput("req", data=11)) == []
+        scheduler = Mock(spec=OmniScheduler)
+        scheduler.active_session_unit.return_value = None
+        scheduler.stream_output_builder = builder
+        OmniScheduler.flush_stream_output(scheduler, "req", data)
+
+        scheduler.put_stream_messages.assert_called_once()
+        request_id, messages = scheduler.put_stream_messages.call_args.args
+        assert request_id == "req"
+        assert len(messages) == 1
+        assert messages[0].target == "vocoder"
+        assert messages[0].data.tolist() == [[1, 99, 99], [2, 3, 99]]
+        assert messages[0].metadata["row_index"] == 0
+        assert builder.flush("req", data) == []
+        return
+
+    data.output_rows.append(torch.tensor([12, 4, 5, 6]))
+    expected_first_chunk = [[1, 99, 99], [2, 3, 99], [4, 5, 6]]
+    if scenario == "burst":
+        data.output_rows.append(torch.tensor([12, 7, 8, 9]))
+        expected_first_chunk.append([7, 8, 9])
+
+    messages = builder("req", data, RequestOutput("req", data=12))
     assert len(messages) == 1
-    assert messages[0].data.tolist() == [[1, 99], [2, 3]]
+    assert messages[0].data.tolist() == expected_first_chunk
     assert messages[0].metadata["row_index"] == 0
     assert messages[0].metadata["modality"] == "audio_codes"
 
-    assert builder("req", data, RequestOutput("req", data=12)) == []
-    data.output_rows.append(torch.tensor([12, 4, 5]))
+    data.output_rows.append(torch.tensor([12, 10, 11, 12]))
     messages = builder("req", data, RequestOutput("req", data=12))
-    assert messages[0].data.tolist() == [4, 5]
-    assert messages[0].metadata["row_index"] == 2
+    assert len(messages) == 1
+    assert messages[0].data.tolist() == [10, 11, 12]
+    assert messages[0].metadata["row_index"] == len(expected_first_chunk)
 
-    data.output_rows.append(torch.tensor([11, 99, 99]))
+    data.output_rows.append(torch.tensor([11, 99, 99, 99]))
     assert builder("req", data, RequestOutput("req", data=11)) == []
+    assert builder.flush("req", data) == []
 
 
 def test_streaming_matches_per_segment_offline_decode() -> None:
