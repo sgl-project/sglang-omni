@@ -72,7 +72,7 @@ TURN_STATE_TOOL = {
         },
     },
 }
-# note (wenyao): The verdict is the word the service sampled at temperature 0, not the answer token's log probabilities: the sampled word was the likelier of yes and no in all 419 requests that returned both, and with log probabilities requested the first judged turn after a service start did not end early in 2 of 2 starts, where it did in 2 of 2 with this request. Inkling-2-Mini's answer still changed between requests for 1 of 140 transcripts, with what else the service was running.
+# note (wenyao): The verdict is the word the service sampled at temperature 0, not the answer token's log probabilities: the sampled word was the likelier of yes and no in all 699 requests that returned both, and with log probabilities requested the first judged turn after a service start did not end early in 2 of 2 starts, where it did in 3 of 3 with this request. Inkling-2-Mini's answer still changed between requests for 1 of 140 transcripts, with what else the service was running.
 TURN_VERDICT = re.compile(r"\b(yes|no)\b", re.IGNORECASE)
 LATIN_FILLERS = frozenset({"um", "uh", "and", "so", "but", "because"})
 CJK_FILLERS = ("嗯", "呃", "那个", "就是", "然后", "还有")
