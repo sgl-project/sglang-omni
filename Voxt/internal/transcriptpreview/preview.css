@@ -1,20 +1,31 @@
 html, body { margin: 0; background: var(--background); }
-html.streaming { scrollbar-width: none; }
-html.streaming::-webkit-scrollbar { display: none; }
-body { font: 1rem/1.55 -apple-system, BlinkMacSystemFont, sans-serif; overflow-wrap: anywhere; }
-main { display: flow-root; box-sizing: border-box; padding-right: var(--padding-right); }
+/* The card's thumb, always shown, as cardScrollThumb draws it on the native
+   body (wall 176): WebKit's overlay scroller showed only while scrolling.
+   The bar takes the page's right padding, so the text keeps its width. */
+html { overflow-y: scroll; }
+::-webkit-scrollbar { width: var(--padding-right); background: transparent; }
+::-webkit-scrollbar-track { background: transparent; margin: 2px 0; }
+::-webkit-scrollbar-thumb { min-height: 24px; border-radius: 6px; border: solid transparent; border-width: 0 3px 0 max(0px, calc(var(--padding-right) - 9px)); background: color-mix(in srgb, currentColor 22%, transparent) padding-box; }
+body { font: 1rem/1.5 -apple-system, BlinkMacSystemFont, sans-serif; overflow-wrap: anywhere; }
+main { display: flow-root; box-sizing: border-box; }
 main > :first-child { margin-top: 0; }
 main > :last-child { margin-bottom: 0; }
-p, ul, ol, blockquote, pre, .table-viewport, .math.display { margin: .8em 0; }
+p, ul, ol, blockquote, pre, .table-viewport, .math.display { margin: .75rem 0; }
 p { white-space: pre-line; }
-h1, h2, h3, h4, h5, h6 { margin: 1em 0 .42em; line-height: 1.25; font-weight: 650; }
-h1 { font-size: 1.6em; }
-h2 { font-size: 1.35em; }
-h3 { font-size: 1.16em; }
-h4, h5, h6 { font-size: 1em; }
-ul, ol { padding-inline-start: 1.55em; }
-li + li { margin-top: .23em; }
-li > ul, li > ol { margin: .23em 0; }
+/* The spacing and headings of the native Markdown (markdown.DefaultTheme) the
+   Rewrite card shows its answers in, so an answer reads the same on both
+   cards. rem is the body's size, as the theme's ems are. */
+h1, h2, h3, h4, h5, h6 { margin: 1.4rem 0 .55rem; font-weight: 600; }
+:is(h1, h2, h3, h4, h5, h6) + * { margin-top: 0; }
+h1 { font-size: 1.6em; font-weight: 700; }
+h2 { font-size: 1.35em; font-weight: 650; }
+h3 { font-size: 1.15em; }
+h4 { font-size: 1em; }
+h5 { font-size: .95em; }
+h6 { font-size: .9em; }
+ul, ol { padding-inline-start: 1.6em; }
+li + li { margin-top: .25em; }
+li > ul, li > ol { margin: .25em 0; }
 li.task { list-style: none; }
 input[type=checkbox] { accent-color: var(--link); margin: 0 .3em 0 -1.23em; }
 a[href] { color: var(--link); text-underline-offset: .15em; }

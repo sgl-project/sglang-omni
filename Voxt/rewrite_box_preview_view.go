@@ -33,7 +33,7 @@ func boxBlockView(context *ui.Context, key string, segment boxTextSegment, local
 	collapsible := selection || segment.Lines > boxTextCollapseLines || segment.Chars > boxTextCollapseChars
 	if !selection && (!segment.Pasted || !collapsible && !segment.File) {
 		ui.Row(context.Key(key)).Shrink(0).Gap(6).AlignItems(ui.Center).Children(func() {
-			ui.Text(context, boxClipText(segment.Text, boxTextCollapseChars)).FontSize(12).TextColor(ovText2(context)).MaxLines(3).Grow(1).MinWidth(0)
+			cardNote(context, boxClipText(segment.Text, boxTextCollapseChars)).MaxLines(3).Grow(1).MinWidth(0)
 			if remove != nil {
 				if cardIconButton(context.Key("remove-text"), i18n.T("Remove pasted text"), "", icons.Close, true) {
 					remove()
@@ -51,7 +51,7 @@ func boxBlockView(context *ui.Context, key string, segment boxTextSegment, local
 	expanded := local.expandedText[key]
 	ui.Column(context.Key(key)).Shrink(0).Padding(6, 8, 6, 8).Gap(5).Radius(6).Background(ovInk(context, 0.06)).Children(func() {
 		ui.Row(context).Shrink(0).Gap(6).AlignItems(ui.Center).Children(func() {
-			ui.Text(context, header).FontSize(11).FontWeight(600).TextColor(ovText2(context)).Grow(1).MinWidth(0).SingleLine().Ellipsis("…")
+			cardLabel(context, header, ovText2(context)).Grow(1).MinWidth(0).SingleLine().Ellipsis("…")
 			if remove != nil {
 				if cardIconButton(context.Key("remove-text"), removeLabel, "", icons.Close, true) {
 					remove()
@@ -66,7 +66,7 @@ func boxBlockView(context *ui.Context, key string, segment boxTextSegment, local
 			})
 		} else {
 			lines := strings.SplitN(boxClipText(segment.Text, boxTextCollapseChars), "\n", previewLines+1)
-			ui.Text(context, strings.Join(lines[:min(len(lines), previewLines)], "\n")).FontSize(12).TextColor(ovText2(context)).MaxLines(previewLines).Shrink(0)
+			cardNote(context, strings.Join(lines[:min(len(lines), previewLines)], "\n")).MaxLines(previewLines).Shrink(0)
 		}
 		if collapsible {
 			label := i18n.T("Show all")
@@ -74,7 +74,7 @@ func boxBlockView(context *ui.Context, key string, segment boxTextSegment, local
 				label = i18n.T("Show less")
 			}
 			if ui.ButtonBase(context.Key("toggle-text")).Height(18).Label(label).Children(func() {
-				ui.Text(context, label).FontSize(11).FontWeight(600).TextColor(ovInk(context, 0.78)).SingleLine()
+				cardLabel(context, label, ovInk(context, 0.78)).SingleLine()
 			}).Clicked() {
 				if local.expandedText == nil {
 					local.expandedText = map[string]bool{}
@@ -101,11 +101,11 @@ func boxFullImagePreview(context *ui.Context, state rewriteBoxViewState, local *
 	}
 	ui.Column(context).Grow(1).Gap(6).Children(func() {
 		ui.Row(context).Shrink(0).Gap(8).AlignItems(ui.Center).Children(func() {
-			if cardCapsule(context.Key("close-image-preview"), i18n.T("Back to input"), "") {
+			if cardCapsule(context.Key("close-image-preview"), i18n.T("Back to input"), "", true) {
 				local.previewImage = 0
 			}
-			ui.Text(context, info.Source).FontSize(12).TextColor(ovText2(context)).SingleLine().Ellipsis("…")
-			ui.Text(context, i18n.T("%d × %d", info.Width, info.Height)).FontSize(11).TextColor(ovText2(context)).SingleLine()
+			cardNote(context, info.Source).SingleLine().Ellipsis("…")
+			cardHint(context, i18n.T("%d × %d", info.Width, info.Height)).SingleLine()
 		})
 		ui.ScrollBoth(context.Key("box-original-image")).Grow(1).TrackScroll(&local.previewScroll).Children(func() {
 			ui.Image(context, bitmap).Width(float32(info.Width)).Height(float32(info.Height)).Fit(ui.Contain)
