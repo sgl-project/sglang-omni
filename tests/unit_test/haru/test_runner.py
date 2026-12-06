@@ -1,8 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
 """Test how the Haru runner steps conversations and keeps their state."""
 
+import sys
 from collections.abc import Iterator
-from types import SimpleNamespace
+from concurrent.futures import Future
+from struct import pack
+from types import ModuleType, SimpleNamespace
+from typing import Literal
 from unittest.mock import Mock
 
 import pytest
@@ -13,7 +17,11 @@ from sglang.srt.model_executor.forward_batch_info import ForwardMode
 
 from sglang_omni.model_runner.base import ModelRunner
 from sglang_omni.models.haru import runner as haru_runner
-from sglang_omni.models.haru.runner import HaruModelRunner, HaruSessionAdapter
+from sglang_omni.models.haru.runner import (
+    HaruModelRunner,
+    HaruSessionAdapter,
+    HaruSessionState,
+)
 from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.proto.session import SessionIdentity, TimedChunk
 
@@ -78,24 +86,52 @@ def test_a_step_with_a_prompt_is_built_as_an_extend(overrides: dict) -> None:
 class FakeCodecStream:
     def __init__(self) -> None:
         self.frames = 0
+        self.encode_calls = 0
+        self.decode_calls = 0
 
     def encode(self, waveform: torch.Tensor) -> torch.Tensor:
         self.frames += 1
+        self.encode_calls += 1
         return waveform
 
     def decode(self, latents: torch.Tensor) -> torch.Tensor:
+        self.decode_calls += 1
         return latents
 
     def reset(self) -> None:
         self.frames = 0
 
 
-@pytest.fixture
-def adapter(monkeypatch: pytest.MonkeyPatch) -> Iterator[HaruSessionAdapter]:
+class FakeDynamicDecoder:
+    def __init__(self, codec: Mock, slot_capacity: int) -> None:
+        self.codec = codec
+        self.state = torch.zeros(slot_capacity)
+        self.reset_slots: list[int] = []
+
+    def decode(self, decoder_slots: list[int], latents: torch.Tensor) -> torch.Tensor:
+        return self.state[decoder_slots].to(latents.device).view(-1, 1)
+
+    def reset(self, decoder_slot: int) -> None:
+        self.reset_slots.append(decoder_slot)
+        self.state[decoder_slot].zero_()
+
+
+class FakeTritonCodecStream(FakeCodecStream):
+    pass
+
+
+FakeTritonCodecStream.__module__ = "haru.codec_triton.stream"
+
+
+def make_session_adapter(
+    monkeypatch: pytest.MonkeyPatch,
+    codec_backend: Literal["torch", "triton", "auto"],
+    stream_class: type[FakeCodecStream] = FakeCodecStream,
+) -> HaruSessionAdapter:
     monkeypatch.setattr(haru_runner, "build_prompt", Mock())
     monkeypatch.setattr(haru_runner, "load_tokenizer", lambda model_path: Mock())
     monkeypatch.setattr(
-        haru_runner, "open_stream", lambda codec, backend: FakeCodecStream()
+        haru_runner, "open_stream", lambda codec, backend: stream_class()
     )
     model = SimpleNamespace(
         config=SimpleNamespace(
@@ -104,13 +140,19 @@ def adapter(monkeypatch: pytest.MonkeyPatch) -> Iterator[HaruSessionAdapter]:
         codec=Mock(),
         device=torch.device("cpu"),
     )
-    session_adapter = HaruSessionAdapter(
-        Mock(model=model),
+    runner = SimpleNamespace(model=model, dynamic_decoder=None)
+    return HaruSessionAdapter(
+        runner,
         model_path="Haru-4B",
         context_length=64,
-        codec_backend="torch",
+        codec_backend=codec_backend,
         max_sessions=MAX_SESSIONS,
     )
+
+
+@pytest.fixture
+def adapter(monkeypatch: pytest.MonkeyPatch) -> Iterator[HaruSessionAdapter]:
+    session_adapter = make_session_adapter(monkeypatch, "torch")
     yield session_adapter
     session_adapter.prompt_builder.shutdown()
 
@@ -126,13 +168,15 @@ def test_every_conversation_opens_on_a_reset_codec_stream(
         for session in sessions:
             adapter.open(session, OmniRequest(inputs=None, params={}))
         codecs = [adapter.states[session].codec for session in sessions]
+        decoder_slots = [adapter.states[session].decoder_slot for session in sessions]
         assert len({id(codec) for codec in codecs}) == MAX_SESSIONS
-        assert not adapter.codec_streams
+        assert len(set(decoder_slots)) == MAX_SESSIONS
+        assert not adapter.codec_slots
         for session, codec in zip(sessions, codecs, strict=True):
             assert codec.frames == 0
             codec.encode(torch.zeros(1, 8))
             adapter.close(session)
-        assert len(adapter.codec_streams) == MAX_SESSIONS
+        assert len(adapter.codec_slots) == MAX_SESSIONS
 
 
 def test_a_codec_stream_returns_once_however_its_conversation_ends(
@@ -142,13 +186,13 @@ def test_a_codec_stream_returns_once_however_its_conversation_ends(
     with pytest.raises(ValueError, match="instructions"):
         adapter.open(refused, OmniRequest(inputs=None, params={"instructions": 7}))
     adapter.close(refused)
-    assert len(adapter.codec_streams) == MAX_SESSIONS
+    assert len(adapter.codec_slots) == MAX_SESSIONS
 
     closed_twice = SessionIdentity("closed-twice")
     adapter.open(closed_twice, OmniRequest(inputs=None, params={}))
     adapter.close(closed_twice)
     adapter.close(closed_twice)
-    assert len(adapter.codec_streams) == MAX_SESSIONS
+    assert len(adapter.codec_slots) == MAX_SESSIONS
 
 
 def test_a_prompt_that_fails_to_build_fails_the_first_step_of_its_conversation(
@@ -168,7 +212,188 @@ def test_a_prompt_that_fails_to_build_fails_the_first_step_of_its_conversation(
             StagePayload(request_id="frame-0", request=request, data=None),
         )
     adapter.close(session)
-    assert len(adapter.codec_streams) == MAX_SESSIONS
+    assert len(adapter.codec_slots) == MAX_SESSIONS
+
+
+def test_close_resets_the_decoder_slot_before_reuse(
+    adapter: HaruSessionAdapter,
+) -> None:
+    decoder = FakeDynamicDecoder(adapter.model.codec, MAX_SESSIONS)
+    adapter.runner.dynamic_decoder = decoder
+    first_session = SessionIdentity("first-session")
+    adapter.open(first_session, OmniRequest(inputs=None, params={}))
+    decoder_slot = adapter.states[first_session].decoder_slot
+    decoder.state[decoder_slot] = 17
+
+    adapter.close(first_session)
+
+    assert decoder.reset_slots == [decoder_slot]
+    assert decoder.state[decoder_slot] == 0
+    assert adapter.codec_slots[-1][1] == decoder_slot
+
+    next_session = SessionIdentity("next-session")
+    adapter.open(next_session, OmniRequest(inputs=None, params={}))
+    assert adapter.states[next_session].decoder_slot == decoder_slot
+    assert decoder.state[decoder_slot] == 0
+    adapter.close(next_session)
+
+
+def test_auto_keeps_the_torch_path_when_the_factory_selects_torch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session_adapter = make_session_adapter(monkeypatch, "auto", FakeCodecStream)
+    try:
+        assert session_adapter.runner.dynamic_decoder is None
+        assert all(
+            codec_stream.decode_calls == 1
+            for codec_stream, _ in session_adapter.codec_slots
+        )
+    finally:
+        session_adapter.prompt_builder.shutdown()
+
+
+def test_auto_uses_the_batched_path_when_the_factory_selects_triton(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    dynamic_module = ModuleType("sglang_omni.models.haru.dynamic_decoder")
+    dynamic_module.DynamicDecoder = FakeDynamicDecoder
+    monkeypatch.setitem(
+        sys.modules, "sglang_omni.models.haru.dynamic_decoder", dynamic_module
+    )
+    session_adapter = make_session_adapter(monkeypatch, "auto", FakeTritonCodecStream)
+    try:
+        assert isinstance(session_adapter.runner.dynamic_decoder, FakeDynamicDecoder)
+        assert all(
+            codec_stream.encode_calls == 1 and codec_stream.decode_calls == 0
+            for codec_stream, _ in session_adapter.codec_slots
+        )
+    finally:
+        session_adapter.prompt_builder.shutdown()
+
+
+class RecordingCodecStream(FakeCodecStream):
+    def __init__(self, audio_value: float) -> None:
+        super().__init__()
+        self.audio_value = audio_value
+        self.decoded_latents: list[torch.Tensor] = []
+
+    def decode(self, latents: torch.Tensor) -> torch.Tensor:
+        self.decoded_latents.append(latents.clone())
+        return torch.full((latents.shape[0], 1), self.audio_value)
+
+
+class RecordingDynamicDecoder:
+    def __init__(self, audio_values: list[float]) -> None:
+        self.audio_values = audio_values
+        self.calls: list[tuple[list[int], torch.Tensor]] = []
+        self.reset_slots: list[int] = []
+
+    def decode(self, decoder_slots: list[int], latents: torch.Tensor) -> torch.Tensor:
+        self.calls.append((decoder_slots, latents.clone()))
+        return torch.tensor(self.audio_values).view(-1, 1)
+
+    def reset(self, decoder_slot: int) -> None:
+        self.reset_slots.append(decoder_slot)
+
+
+def run_post_prefill(
+    codec_streams: list[RecordingCodecStream],
+    decoder_slots: list[int],
+    dynamic_decoder: RecordingDynamicDecoder | None,
+) -> tuple[SimpleNamespace, list[SimpleNamespace]]:
+    batch_size = len(codec_streams)
+    model = SimpleNamespace(
+        config=SimpleNamespace(
+            frame_samples=1,
+            sample_rate=24_000,
+            pad_token_id=0,
+            eop_token_id=1,
+            eos_token_id=None,
+            latent_dim=1,
+        ),
+        dtype=torch.float32,
+        stream_logits=lambda hidden_rows: torch.zeros(
+            (len(hidden_rows), 2), device=hidden_rows.device
+        ),
+        head=SimpleNamespace(
+            sample=lambda hidden_rows, noise, guidance_scale: torch.arange(
+                batch_size, device=hidden_rows.device, dtype=torch.float32
+            ).view(-1, 1)
+        ),
+        unscale_latents=lambda latents: latents,
+    )
+    runner = object.__new__(HaruModelRunner)
+    runner.model = model
+    runner.dynamic_decoder = dynamic_decoder
+    states = [
+        HaruSessionState(
+            sampling=SimpleNamespace(
+                temperature=0.0,
+                top_k=1,
+                top_p=1.0,
+                eop_bias=0.0,
+                speak_first=False,
+                guidance_scale=1.0,
+            ),
+            prompt=Future(),
+            codec=codec_stream,
+            decoder_slot=decoder_slot,
+            generator=torch.Generator(),
+            detokenizer=Mock(push=Mock(return_value="")),
+            dry_state=None,
+        )
+        for codec_stream, decoder_slot in zip(codec_streams, decoder_slots, strict=True)
+    ]
+    requests = [
+        SimpleNamespace(data=SimpleNamespace(state=state, frame=None))
+        for state in states
+    ]
+    logits = torch.zeros((batch_size, 4))
+    logits[:, 2] = 1
+    result = SimpleNamespace(
+        logits_output=SimpleNamespace(
+            next_token_logits=logits, hidden_states=torch.zeros((batch_size, 1))
+        ),
+        next_token_ids=None,
+    )
+    runner.post_prefill(result, None, None, requests)
+    return result, requests
+
+
+def test_triton_path_decodes_once_in_scheduler_order() -> None:
+    codec_streams = [RecordingCodecStream(0.0), RecordingCodecStream(0.0)]
+    dynamic_decoder = RecordingDynamicDecoder([0.25, 0.5])
+
+    result, requests = run_post_prefill(codec_streams, [3, 1], dynamic_decoder)
+
+    assert len(dynamic_decoder.calls) == 1
+    assert dynamic_decoder.calls[0][0] == [3, 1]
+    assert dynamic_decoder.calls[0][1].flatten().tolist() == [0.0, 1.0]
+    assert all(not codec_stream.decoded_latents for codec_stream in codec_streams)
+    assert [request.data.frame.payload["pcm"] for request in requests] == [
+        pack("<h", 8192),
+        pack("<h", 16384),
+    ]
+    assert result.next_token_ids.tolist() == [2, 2]
+
+
+def test_torch_path_keeps_serial_codec_decode_order() -> None:
+    codec_streams = [RecordingCodecStream(0.25), RecordingCodecStream(0.5)]
+
+    result, requests = run_post_prefill(codec_streams, [3, 1], None)
+
+    assert [
+        codec_stream.decoded_latents[0].flatten().tolist()
+        for codec_stream in codec_streams
+    ] == [
+        [0.0],
+        [1.0],
+    ]
+    assert [request.data.frame.payload["pcm"] for request in requests] == [
+        pack("<h", 8192),
+        pack("<h", 16384),
+    ]
+    assert result.next_token_ids.tolist() == [2, 2]
 
 
 def test_a_torch_codec_stream_resets_outside_inference_mode_after_stepping(
@@ -218,6 +443,6 @@ def test_a_torch_codec_stream_resets_outside_inference_mode_after_stepping(
                 StagePayload(request_id="frame-1", request=request, data=None),
             )
             session_adapter.close(session)
-        assert len(session_adapter.codec_streams) == 1
+        assert len(session_adapter.codec_slots) == 1
     finally:
         session_adapter.prompt_builder.shutdown()

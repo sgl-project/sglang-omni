@@ -52,11 +52,20 @@ class CodecStream(Protocol):
         pass
 
 
+class HaruBatchedDecoder(Protocol):
+    def decode(self, decoder_slots: list[int], latents: torch.Tensor) -> torch.Tensor:
+        pass
+
+    def reset(self, decoder_slot: int) -> None:
+        pass
+
+
 @dataclass(kw_only=True)
 class HaruSessionState:
     sampling: HaruSampling
     prompt: Future[tuple[Prompt, torch.cuda.Event | None]]
     codec: CodecStream
+    decoder_slot: int
     generator: torch.Generator
     detokenizer: StreamDetokenizer
     dry_state: DryState | None
@@ -77,6 +86,7 @@ class HaruRequestData(SGLangARRequestData):
 
 class HaruModelRunner(ModelRunner):
     model: HaruSGLangModel
+    dynamic_decoder: HaruBatchedDecoder | None = None
 
     def requested_capture_hidden_mode_prefill(
         self, schedule_batch: ScheduleBatch, requests: list[SchedulerRequest]
@@ -235,12 +245,17 @@ class HaruModelRunner(ModelRunner):
                 ),
             )
         )
-        audio = torch.cat(
-            [
-                state.codec.decode(latent[None, None])
-                for state, latent in zip(states, latents, strict=True)
-            ]
-        )
+        if self.dynamic_decoder is None:
+            audio = torch.cat(
+                [
+                    state.codec.decode(latent[None, None])
+                    for state, latent in zip(states, latents, strict=True)
+                ]
+            )
+        else:
+            audio = self.dynamic_decoder.decode(
+                [state.decoder_slot for state in states], latents.unsqueeze(1)
+            )
         pcm_rows = (
             (audio.float().clamp(-1.0, 1.0) * (PCM16_SCALE - 1))
             .round()
@@ -283,21 +298,34 @@ class HaruSessionAdapter(ARSessionAdapter):
         codec_backend: Literal["torch", "triton", "auto"],
         max_sessions: int,
     ) -> None:
+        self.runner: HaruModelRunner = runner
         self.model = runner.model
         self.tokenizer = load_tokenizer(model_path)
         self.context_length = context_length
         self.states: dict[SessionIdentity, HaruSessionState] = {}
-        # Note (Junnan Li): A Triton codec stream captures its CUDA graphs on its first frame, and a capture on the scheduler thread holds back the frames of every open conversation.
-        self.codec_streams: list[CodecStream] = [
-            open_stream(self.model.codec, backend=codec_backend)
-            for _ in range(max_sessions)
+        self.codec_slots: list[tuple[CodecStream, int]] = [
+            (open_stream(self.model.codec, backend=codec_backend), decoder_slot)
+            for decoder_slot in range(max_sessions)
         ]
+        is_triton_backend = (
+            type(self.codec_slots[0][0]).__module__ == "haru.codec_triton.stream"
+        )
+        runner.dynamic_decoder = None
         silence = torch.zeros((1, self.model.config.frame_samples))
         # Note (Dayuxiaoshui): The scheduler event loop steps and resets codec streams under DynamicGradMode (torch.no_grad), so codec state tensors must not be allocated as inference tensors under torch.inference_mode.
         with torch.no_grad():
-            for codec_stream in self.codec_streams:
-                codec_stream.decode(codec_stream.encode(silence))
+            for codec_stream, _ in self.codec_slots:
+                if is_triton_backend:
+                    codec_stream.encode(silence)
+                else:
+                    codec_stream.decode(codec_stream.encode(silence))
                 codec_stream.reset()
+            if is_triton_backend:
+                from sglang_omni.models.haru.dynamic_decoder import DynamicDecoder
+
+                runner.dynamic_decoder = DynamicDecoder(self.model.codec, max_sessions)
+            else:
+                pass
         # Note (Junnan Li): A conversation's prompt is built on this thread from the moment it opens, so the scheduler thread keeps stepping the open conversations meanwhile.
         self.prompt_builder = ThreadPoolExecutor(
             max_workers=1, thread_name_prefix="haru-prompt"
@@ -356,11 +384,13 @@ class HaruSessionAdapter(ARSessionAdapter):
                 device_module.current_stream(self.model.device).record_event(),
             )
 
+        codec_stream, decoder_slot = self.codec_slots.pop()
         self.states[session_identity] = HaruSessionState(
             sampling=sampling,
             prompt=self.prompt_builder.submit(prepare_prompt),
             # Note (Junnan Li): The realtime route admits max_sessions connections and holds a connection's place until this stage has closed its session, so a stream is free for every session that opens.
-            codec=self.codec_streams.pop(),
+            codec=codec_stream,
+            decoder_slot=decoder_slot,
             generator=generator,
             detokenizer=StreamDetokenizer(self.tokenizer, silent_ids),
             dry_state=DryState(DryConfig(), banned_token_ids) if sampling.dry else None,
@@ -370,7 +400,11 @@ class HaruSessionAdapter(ARSessionAdapter):
         state = self.states.pop(session_identity, None)
         if state is not None:
             state.codec.reset()
-            self.codec_streams.append(state.codec)
+            if self.runner.dynamic_decoder is not None:
+                self.runner.dynamic_decoder.reset(state.decoder_slot)
+            else:
+                pass
+            self.codec_slots.append((state.codec, state.decoder_slot))
         else:
             pass
 
