@@ -59,6 +59,7 @@ from sglang_omni.proto.streams import (
     SEMANTIC_VAD,
     SERVER_VAD,
     SESSION_CONTROL_INTERNAL,
+    SPEECH_ID,
     SPEECH_STARTED,
     SPEECH_STOPPED,
     TURN_INTERRUPTED,
@@ -258,6 +259,11 @@ def test_resumption_before_or_in_the_deadline_frame_keeps_the_turn_open(
     else:
         node.frames(1184, [True])
     assert node.boundaries() == [(SPEECH_STARTED, 0)]
+    assert [
+        chunk.payload[SPEECH_ID]
+        for chunk in node.outputs
+        if control_type(chunk) == SPEECH_STARTED
+    ] == [1]
     assert node.session.is_open
 
 

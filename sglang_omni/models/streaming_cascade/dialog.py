@@ -29,11 +29,17 @@ from sglang_omni.proto.streams import (
     REPLY_DELIVERED,
     REPLY_HEARD,
     REPLY_PROGRESS,
+    REPLY_RETIRED,
     REPLY_TRUNCATED,
     SPEECH_ERROR,
+    SPEECH_ID,
     SPEECH_STARTED,
     SPEECH_STOPPED,
     SPOKEN_TEXT_END,
+    TENTATIVE_BARGE_IN_GROUP_COMPLETE,
+    TENTATIVE_BARGE_IN_GROUP_ID,
+    TENTATIVE_BARGE_IN_ORIGIN_GROUP_ID,
+    TENTATIVE_BARGE_IN_REPLY_TURN,
     TEXT_DELTA,
     TOOL_CALL,
     TRANSCRIPT_FORMAT,
@@ -330,8 +336,15 @@ class Dialog(StreamComponent):
         self.config = config
         self.emit: ChunkEmitter | None = None
         self.messages = [ChatMessage(role="system", content=config.system_prompt)]
-        # Waiting utterances as (turn, transcript, language the recognizer heard).
-        self.waiting: deque[tuple[int, str, str | None]] = deque()
+        # Waiting utterances as (turn, transcript, language, automatic group).
+        self.waiting: deque[tuple[int, str, str | None, int | None]] = deque()
+        self.tentative_barge_in = False
+        self.reply_origin_group_id: int | None = None
+        self.automatic_group_id: int | None = None
+        self.automatic_transcript_parts: list[str] = []
+        self.automatic_language: str | None = None
+        self.unresolved_automatic_groups: set[int] = set()
+        self.last_consumed_automatic_final_id = 0
         self.reply: list[str] | None = None
         # note (Haoling Pu): the open reply's style changes, each as (characters of the reply before it, style).
         self.reply_style_starts: list[tuple[int, str]] = []
@@ -377,6 +390,15 @@ class Dialog(StreamComponent):
             self.reply = previous.reply
             self.reply_style_starts = previous.reply_style_starts
             self.reply_turn = previous.reply_turn
+            self.reply_origin_group_id = previous.reply_origin_group_id
+            self.tentative_barge_in = previous.tentative_barge_in
+            self.automatic_group_id = previous.automatic_group_id
+            self.automatic_transcript_parts = previous.automatic_transcript_parts
+            self.automatic_language = previous.automatic_language
+            self.unresolved_automatic_groups = previous.unresolved_automatic_groups
+            self.last_consumed_automatic_final_id = (
+                previous.last_consumed_automatic_final_id
+            )
             self.turns = previous.turns
             self.speech = previous.speech
             self.announced_turn = previous.announced_turn
@@ -402,7 +424,8 @@ class Dialog(StreamComponent):
 
     def state_bytes(self) -> int:
         chars = sum(message_chars(message) for message in self.messages)
-        chars += sum(len(text) for _, text, _ in self.waiting)
+        chars += sum(len(text) for _, text, _, _ in self.waiting)
+        chars += sum(len(text) for text in self.automatic_transcript_parts)
         chars += sum(len(part) for part in self.reply or ())
         return chars * 4
 
@@ -418,7 +441,11 @@ class Dialog(StreamComponent):
             self.respond_to_waiting()
 
     async def control(self, event: TimedChunk) -> None:
-        if control_type(event) == INTERRUPT and self.reply is not None:
+        if (
+            control_type(event) == INTERRUPT
+            and self.reply is not None
+            and (event.turn is None or event.turn == self.reply_turn)
+        ):
             self.interrupt_reply()
             self.respond_to_waiting()
         elif control_type(event) == REPLY_PROGRESS:
@@ -439,15 +466,12 @@ class Dialog(StreamComponent):
     def handle(self, chunk: TimedChunk) -> None:
         assert self.emit is not None
         if chunk.format == TRANSCRIPT_FORMAT and chunk.payload["is_final"]:
-            self.turns += 1
-            self.waiting.append(
-                (
-                    self.turns,
-                    str(chunk.payload["text"]).strip(),
-                    chunk_language(chunk),
+            if self.tentative_barge_in and SPEECH_ID in chunk.payload:
+                self.handle_automatic_final(chunk)
+            else:
+                self.queue_input(
+                    str(chunk.payload["text"]).strip(), chunk_language(chunk), None
                 )
-            )
-            self.emit(control_chunk(TURN_QUEUED, turn=self.turns))
         elif chunk.format == TEXT_DELTA and self.is_reply(chunk):
             style = chunk_style(chunk)
             if style is not None and (
@@ -486,12 +510,22 @@ class Dialog(StreamComponent):
                 )
                 self.end_reply(len(self.messages) - 1, reply, self.reply_style_starts)
         elif control_type(chunk) == SPEECH_STARTED:
-            self.is_user_speaking = True
-            if self.reply is not None:
-                self.interrupt_reply()
+            if self.tentative_barge_in and SPEECH_ID in chunk.payload:
+                if chunk.payload[SPEECH_ID] > self.last_consumed_automatic_final_id:
+                    self.unresolved_automatic_groups.add(
+                        chunk.payload[TENTATIVE_BARGE_IN_GROUP_ID]
+                    )
+                else:
+                    pass
             else:
-                pass
-        elif control_type(chunk) in (SPEECH_STOPPED, COMMIT):
+                self.is_user_speaking = True
+                if self.reply is not None:
+                    self.interrupt_reply()
+                else:
+                    pass
+        elif control_type(chunk) == SPEECH_STOPPED:
+            self.is_user_speaking = False
+        elif control_type(chunk) == COMMIT:
             self.is_user_speaking = False
         elif (
             control_type(chunk) == REPLY_DELIVERED
@@ -514,6 +548,70 @@ class Dialog(StreamComponent):
                 )
         else:
             pass
+
+    def handle_automatic_final(self, chunk: TimedChunk) -> None:
+        assert self.emit is not None
+        payload = chunk.payload
+        speech_id = payload[SPEECH_ID]
+        group_id = payload[TENTATIVE_BARGE_IN_GROUP_ID]
+        self.last_consumed_automatic_final_id = speech_id
+        if self.automatic_group_id is None:
+            self.automatic_group_id = group_id
+        else:
+            assert self.automatic_group_id == group_id
+        text = payload["text"].strip()
+        language = chunk_language(chunk)
+        if text:
+            self.automatic_transcript_parts.append(text)
+        else:
+            pass
+        if language is not None:
+            self.automatic_language = language
+        else:
+            pass
+        combined = " ".join(self.automatic_transcript_parts)
+        if len(combined) > self.config.max_text_chars:
+            raise ValueError("transcript exceeds max_text_chars")
+        else:
+            pass
+        target_reply_turn = payload.get(TENTATIVE_BARGE_IN_REPLY_TURN)
+        is_later_input = (
+            self.reply_origin_group_id is None or group_id > self.reply_origin_group_id
+        )
+        if combined and self.reply is not None and is_later_input:
+            if target_reply_turn is None or self.reply_turn >= target_reply_turn:
+                self.interrupt_reply()
+            else:
+                pass
+        else:
+            pass
+        if not payload[TENTATIVE_BARGE_IN_GROUP_COMPLETE]:
+            self.unresolved_automatic_groups.add(group_id)
+            return
+        else:
+            pass
+        combined_language = self.automatic_language
+        self.automatic_group_id = None
+        self.automatic_transcript_parts = []
+        self.automatic_language = None
+        self.unresolved_automatic_groups.discard(group_id)
+        if combined:
+            self.queue_input(combined, combined_language, group_id)
+        else:
+            pass
+
+    def queue_input(
+        self, text: str, language: str | None, origin_group_id: int | None
+    ) -> None:
+        assert self.emit is not None
+        self.turns += 1
+        self.waiting.append((self.turns, text, language, origin_group_id))
+        fields = (
+            {}
+            if origin_group_id is None
+            else {TENTATIVE_BARGE_IN_ORIGIN_GROUP_ID: origin_group_id}
+        )
+        self.emit(control_chunk(TURN_QUEUED, turn=self.turns, **fields))
 
     def end_reply(
         self, entry_index: int, text: str, style_starts: list[tuple[int, str]]
@@ -586,8 +684,13 @@ class Dialog(StreamComponent):
         assert self.emit is not None
         if self.announced_turn != self.reply_turn:
             self.announced_turn = self.reply_turn
-            self.emit(control_chunk(TURN_QUEUED, turn=self.reply_turn))
-            self.emit(control_chunk(TURN_STARTED, turn=self.reply_turn))
+            fields = (
+                {}
+                if self.reply_origin_group_id is None
+                else {TENTATIVE_BARGE_IN_ORIGIN_GROUP_ID: self.reply_origin_group_id}
+            )
+            self.emit(control_chunk(TURN_QUEUED, turn=self.reply_turn, **fields))
+            self.emit(control_chunk(TURN_STARTED, turn=self.reply_turn, **fields))
         else:
             pass
 
@@ -762,7 +865,7 @@ class Dialog(StreamComponent):
         if self.announced_turn == self.reply_turn:
             self.emit(control_chunk(TURN_EMPTY, turn=self.reply_turn))
         else:
-            pass
+            self.emit(control_chunk(REPLY_RETIRED, turn=self.reply_turn))
 
     def follow_up(self) -> None:
         """Prompt the model again after a call was refused or its speech failed, with no turn announced, since the utterance has no spoken answer yet."""
@@ -785,6 +888,7 @@ class Dialog(StreamComponent):
                     self.reply_turn,
                     self.language,
                     SPEECH_TOOL_CHOICE,
+                    self.reply_origin_group_id,
                 )
             )
 
@@ -839,9 +943,14 @@ class Dialog(StreamComponent):
                 or self.heard_ms is not None
             )
         ):
-            for output in self.respond(*self.waiting.popleft()):
+            turn, text, language, origin_group_id = self.waiting.popleft()
+            for output in self.respond(turn, text, language, origin_group_id):
                 self.emit(output)
-            if self.reply is not None and self.is_user_speaking:
+            if self.reply is not None and self.has_confirmed_automatic_input_after(
+                origin_group_id
+            ):
+                self.interrupt_reply()
+            elif self.reply is not None and self.is_user_speaking:
                 self.interrupt_reply()
             else:
                 pass
@@ -849,11 +958,25 @@ class Dialog(StreamComponent):
             self.should_follow_up
             and self.reply is None
             and not self.waiting
-            and not self.is_user_speaking
+            and (not self.is_user_speaking)
+            and not self.unresolved_automatic_groups
         ):
             self.follow_up()
         else:
             pass
+
+    def has_confirmed_automatic_input_after(self, origin_group_id: int | None) -> bool:
+        has_queued_input = any(
+            queued_group_id is not None
+            and (origin_group_id is None or queued_group_id > origin_group_id)
+            for _, _, _, queued_group_id in self.waiting
+        )
+        has_confirmed_incomplete_group = (
+            self.automatic_group_id is not None
+            and bool(self.automatic_transcript_parts)
+            and (origin_group_id is None or self.automatic_group_id > origin_group_id)
+        )
+        return has_queued_input or has_confirmed_incomplete_group
 
     def truncate(self) -> None:
         """Cut the ended reply in the history after the last sentence whose audio ended by the heard position: the client's truncate, never past the audio the graph delivered, and nothing when neither is known. Once the client's truncate arrived, every cut is reported as reply.heard so the client's caption matches the history."""
@@ -921,7 +1044,13 @@ class Dialog(StreamComponent):
         else:
             pass
 
-    def respond(self, turn: int, text: str, language: str | None) -> list[TimedChunk]:
+    def respond(
+        self,
+        turn: int,
+        text: str,
+        language: str | None,
+        origin_group_id: int | None = None,
+    ) -> list[TimedChunk]:
         history_chars = sum(message_chars(message) for message in self.messages)
         if not text:
             return [control_chunk(TURN_EMPTY, turn=turn)]
@@ -975,17 +1104,24 @@ class Dialog(StreamComponent):
             self.reply = []
             self.reply_style_starts = []
             self.reply_turn = turn
+            self.reply_origin_group_id = origin_group_id
             self.announced_turn = turn
             self.progress = []
             self.should_follow_up = False
             self.inference_count = 1
             self.text_reader = None
+            fields = (
+                {}
+                if origin_group_id is None
+                else {TENTATIVE_BARGE_IN_ORIGIN_GROUP_ID: origin_group_id}
+            )
             return [
-                control_chunk(TURN_STARTED, turn=turn),
+                control_chunk(TURN_STARTED, turn=turn, **fields),
                 messages_chunk(
                     prompt,
                     turn,
                     reply_language,
                     (None if self.config.speech_tool is None else SPEECH_TOOL_CHOICE),
+                    origin_group_id,
                 ),
             ]

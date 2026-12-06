@@ -6,7 +6,7 @@ import base64
 import json
 import re
 from collections.abc import AsyncIterator, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import ClassVar, Literal
 from urllib.parse import urlencode
 
@@ -34,7 +34,13 @@ from sglang_omni.models.streaming_cascade.base import (
     with_language,
 )
 from sglang_omni.proto.session import TimedChunk
-from sglang_omni.proto.streams import SESSION_INPUT_SAMPLE_RATE_HZ
+from sglang_omni.proto.streams import (
+    SESSION_INPUT_SAMPLE_RATE_HZ,
+    SPEECH_ID,
+    SPEECH_STARTED,
+    TRANSCRIPT_FORMAT,
+    control_type,
+)
 from sglang_omni.scheduling.session import ChunkEmitter
 
 
@@ -47,6 +53,7 @@ class OpenUtterance:
         emit: ChunkEmitter,
     ) -> None:
         self.audio: asyncio.Queue[TimedChunk | None] = asyncio.Queue()
+        self.speech_id: int | None = None
         self.task = asyncio.ensure_future(self.pump(transcribe, emit))
 
     async def pump(
@@ -54,8 +61,27 @@ class OpenUtterance:
         transcribe: Callable[[AsyncIterator[TimedChunk]], AsyncIterator[TimedChunk]],
         emit: ChunkEmitter,
     ) -> None:
+        received_final = False
         async for transcript in transcribe(iterate(self.audio)):
-            emit(transcript)
+            if (
+                transcript.format == TRANSCRIPT_FORMAT
+                and transcript.payload["is_final"]
+            ):
+                received_final = True
+                if self.speech_id is not None:
+                    transcript = replace(
+                        transcript,
+                        payload={**transcript.payload, SPEECH_ID: self.speech_id},
+                    )
+                else:
+                    pass
+                emit(transcript)
+            else:
+                emit(transcript)
+        if received_final:
+            pass
+        else:
+            raise RuntimeError("recognizer ended before the final transcript")
 
     def feed(self, chunk: TimedChunk) -> None:
         if self.task.done():
@@ -93,8 +119,17 @@ class UtteranceRecognizer(StreamComponent):
         current: OpenUtterance | None = None
         try:
             async for chunk in inputs:
+                event_type = control_type(chunk)
                 for action in self.segmenter.step(chunk):
                     current = await self.act(action, current, emit)
+                if (
+                    event_type == SPEECH_STARTED
+                    and current is not None
+                    and SPEECH_ID in chunk.payload
+                ):
+                    current.speech_id = chunk.payload[SPEECH_ID]
+                else:
+                    pass
             for action in self.segmenter.finish():
                 current = await self.act(action, current, emit)
         finally:

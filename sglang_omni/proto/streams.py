@@ -47,10 +47,26 @@ SEMANTIC_VAD = "semantic_vad"
 COMMIT = "commit"  # the utterance ends here
 CONFIGURE = "configure"  # settings change; answered with CONFIGURED
 INTERRUPT = "interrupt"  # stop the reply of the chunk's turn, or the open reply
+YIELD_OUTPUT = "yield_output"
+RESUME_OUTPUT = "resume_output"
+REPLY_RETIRED = "reply.retired"
 # {"t_ms": float}; the listener heard the interrupted reply up to here
 TRUNCATE = "truncate"
 SPEECH_STARTED = "speech.started"  # {"t_ms": float}
 SPEECH_STOPPED = "speech.stopped"  # {"t_ms": float}
+SPEECH_ID = "speech_id"
+TENTATIVE_BARGE_IN_GROUP_ID = "_omni_tentative_barge_in_group_id"
+TENTATIVE_BARGE_IN_GROUP_COMPLETE = "_omni_tentative_barge_in_group_complete"
+TENTATIVE_BARGE_IN_REPLY_TURN = "_omni_tentative_barge_in_reply_turn"
+TENTATIVE_BARGE_IN_ORIGIN_GROUP_ID = "_omni_tentative_barge_in_origin_group_id"
+TENTATIVE_BARGE_IN_INTERNAL_FIELDS = frozenset(
+    {
+        TENTATIVE_BARGE_IN_GROUP_ID,
+        TENTATIVE_BARGE_IN_GROUP_COMPLETE,
+        TENTATIVE_BARGE_IN_REPLY_TURN,
+        TENTATIVE_BARGE_IN_ORIGIN_GROUP_ID,
+    }
+)
 TURN_QUEUED = "turn.queued"  # an utterance waits for its reply
 TURN_STARTED = "turn.started"  # a reply begins
 TURN_DONE = "turn.done"  # the reply and its audio are complete

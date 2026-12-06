@@ -425,7 +425,7 @@ class TurnDetectionHooks(SessionHooks):
                 session.is_open = True
                 session.turn_start_ms = t_ms
                 session.clear_pause()
-                return boundary_chunk(True, t_ms)
+                return session.detector_session.speech_started_chunk(t_ms)
             else:
                 session.clear_pause()
                 return None

@@ -12,6 +12,7 @@ import msgspec
 from typing_extensions import NotRequired
 
 SESSION_METADATA_KEY: Literal["omni_session"] = "omni_session"
+TENTATIVE_BARGE_IN_METADATA_KEY: Literal["tentative_barge_in"] = "tentative_barge_in"
 GRAPH_INPUT = "input"
 # Note (Junnan Li): msgspec encodes bytes as base64 text by default; keep them native on both sides.
 BUILTIN_TYPES = (bytes,)
@@ -84,6 +85,14 @@ class SessionIdentity:
 
     def to_dict(self) -> SessionIdentityDict:
         return {"id": self.id, "open_index": self.open_index}
+
+
+@dataclass(frozen=True)
+class TentativeBargeInSources:
+    """The boundary and transcript nodes for one supported cascade graph."""
+
+    speech_boundary_source: str
+    transcript_source: str
 
 
 @dataclass(frozen=True)
@@ -276,12 +285,18 @@ class SessionGraph:
     shared_timeline: bool = False
     # Note (Junnan Li): (node, format) of the published plugin streams, which their node stamps on the input timeline; a shared timeline keeps their stamps and moves no clock by them.
     plugin_streams: frozenset[tuple[str, str]] = frozenset()
+    reply_owner: str | None = None
+    tentative_barge_in_sources: TentativeBargeInSources | None = None
 
     def __post_init__(self) -> None:
         if not self.nodes or GRAPH_INPUT in self.nodes:
             raise ValueError(
                 f"a graph names at least one node, none called {GRAPH_INPUT!r}"
             )
+        else:
+            pass
+        if self.reply_owner is not None and self.reply_owner not in self.nodes:
+            raise ValueError(f"reply owner {self.reply_owner!r} is not a graph node")
         else:
             pass
         for name, node in self.nodes.items():

@@ -22,6 +22,8 @@ from sglang_omni.proto.streams import (
     PCM16,
     PCM_F32,
     SESSION_CONTROL,
+    SPEECH_ID,
+    TENTATIVE_BARGE_IN_ORIGIN_GROUP_ID,
     TEXT,
     TEXT_DELTA,
     TRANSCRIPT,
@@ -130,14 +132,23 @@ def with_language(
 
 
 def transcript_chunk(
-    text: str, is_final: bool, language: str | None = None
+    text: str,
+    is_final: bool,
+    language: str | None = None,
+    *,
+    speech_id: int | None = None,
 ) -> TimedChunk:
+    payload = with_language({"text": text, "is_final": is_final}, language)
+    if speech_id is not None:
+        payload[SPEECH_ID] = speech_id
+    else:
+        pass
     return TimedChunk(
         TRANSCRIPT,
         0,
         0,
         0,
-        with_language({"text": text, "is_final": is_final}, language),
+        payload,
         format=TRANSCRIPT_FORMAT,
     )
 
@@ -162,12 +173,17 @@ def messages_chunk(
     turn: int,
     language: str | None = None,
     tool_choice: str | None = None,
+    origin_group_id: int | None = None,
 ) -> TimedChunk:
     payload = with_language(
         {"messages": [message_dict(message) for message in messages]}, language
     )
     if tool_choice is not None:
         payload["tool_choice"] = tool_choice
+    else:
+        pass
+    if origin_group_id is not None:
+        payload[TENTATIVE_BARGE_IN_ORIGIN_GROUP_ID] = origin_group_id
     else:
         pass
     return TimedChunk(
