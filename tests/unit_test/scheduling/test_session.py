@@ -948,6 +948,89 @@ def test_ar_bridge_binds_the_native_request_and_hands_an_aborted_unit_to_the_ada
     assert bridge.sessions[identity.id].unit is None
 
 
+def test_closing_an_ar_session_removes_its_queued_request_before_adapter_close() -> (
+    None
+):
+    request_id = "queued-frame"
+    identity = SessionIdentity("native")
+    session_request = SimpleNamespace(
+        rid=request_id,
+        beam_group=None,
+        omni_data=object(),
+        session=object(),
+        detach_kv=Mock(),
+    )
+    unit = SessionUnit(
+        request_id=request_id,
+        session_identity=identity,
+        stages=("thinker",),
+        chunk=TimedChunk("audio", 0, 1000, 0, b""),
+        session_request=session_request,
+        is_enqueued=True,
+    )
+    adapter = Mock(spec=ARSessionAdapter)
+    scheduler = Mock(spec=OmniScheduler)
+    scheduler.enable_overlap = False
+    scheduler.scheduler_thread_id = threading.get_ident()
+    scheduler.request_admission_lock = threading.RLock()
+    scheduler.aborted_request_ids = set()
+    scheduler.aborted_request_id_order = deque()
+    scheduler.pending_request_builds = {}
+    scheduler.pending_request_admissions = {}
+    scheduler.backlogged_request_build_payloads = deque()
+    scheduler.early_request_builds = False
+    scheduler.pending_stream_ingress = {}
+    scheduler.deferred_request_payloads = {}
+    scheduler.dirty_deferred_request_ids = set()
+    scheduler.first_emit_done = set()
+    scheduler.prefill_start_done = set()
+    scheduler.prefill_end_done = set()
+    scheduler.waiting_queue = [session_request]
+    scheduler.mark_running_request_aborted.return_value = False
+    scheduler.mark_request_finished_immediately.return_value = []
+    scheduler.active_session_unit = MethodType(
+        OmniScheduler.active_session_unit, scheduler
+    )
+    scheduler.abort = MethodType(OmniScheduler.abort, scheduler)
+    scheduler.run_abort_callback = Mock()
+    scheduler.emit_model_path_end_once = Mock()
+    scheduler.drain_inbox_for_request = Mock()
+    scheduler.synchronize_launched_decode = Mock()
+    scheduler.resolve_pending_async = Mock()
+    scheduler.tree_cache = SimpleNamespace(session_records=lambda: {})
+    scheduler.session_controller = Mock()
+    native_session = Mock()
+    native_session_open = True
+
+    def get_native_session(session_id: str) -> Mock | None:
+        return native_session if native_session_open else None
+
+    def close_native_session(close_request: object) -> None:
+        nonlocal native_session_open
+        native_session_open = False
+
+    scheduler.session_controller.get.side_effect = get_native_session
+    scheduler.session_controller.close.side_effect = close_native_session
+    bridge = ARSessionBridge(scheduler, adapter)
+    bridge.sessions[identity.id] = BridgeSession(session_identity=identity, unit=unit)
+    bridge.units_by_request_id[request_id] = unit
+    scheduler.session_bridge = bridge
+
+    def close_adapter(session_identity: SessionIdentity) -> None:
+        assert scheduler.waiting_queue == []
+
+    adapter.close.side_effect = close_adapter
+    bridge.close_session(bridge.sessions[identity.id])
+
+    assert scheduler.waiting_queue == []
+    assert session_request.omni_data is None
+    assert not bridge.units_by_request_id and not bridge.sessions
+    assert session_request.detach_kv.call_count == 1
+    assert native_session.abort_req.call_count == 1
+    adapter.on_abort.assert_called_once_with(identity, unit)
+    adapter.close.assert_called_once_with(identity)
+
+
 NATIVE_SESSION_ID = "native"
 NATIVE_VOCAB_SIZE = 1000
 FIRST_UNIT_IDS = [1, 2, 3]
