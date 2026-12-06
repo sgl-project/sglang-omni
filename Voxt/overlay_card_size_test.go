@@ -262,28 +262,47 @@ func TestClosingTheCardEndsItsResize(t *testing.T) {
 	}
 }
 
-// TestCardPlainTextReportsItsDrawnHeight: an answer in plain text sizes the
-// card by its height as drawn, as a Markdown one does. MeasureText's height
-// came out a few points short of a translation with emoji, and the card,
-// sized to it, clipped the last line with no scroll bar (wall 176).
-func TestCardPlainTextReportsItsDrawnHeight(t *testing.T) {
-	text := "要是你认识人，我给你带一只考拉 🐨 或者袋鼠 🦘。[双手合十][送你小红花]"
-	block := sessionCardBlock{Key: "answer", Kind: sessionCardBody, Text: text, Selectable: true}
-	card := &sessionCardViewState{Blocks: []sessionCardBlock{block}}
-	width := layout.CardSizes[0].W
-	key, _, _ := sessionCardBlockText(block, width, false)
-	var reported []sessionOverlayMeasurement
-	local := sessionOverlayLocal{Overlay: &sessionOverlayLocalUI{}, Card: &answerCardUI{}}
-	tt := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Width(float32(width - 2*layout.CardPadX)).Children(func() {
-			cardBlockView(c, "s", card, block, 0, width, nil, local, func(m []sessionOverlayMeasurement) { reported = append(reported, m...) })
-		})
-	}, width, 400)
-	tt.Frame()
-	for _, m := range reported {
-		if m.Key == key && m.Height > 0 {
-			return
+// TestCardNeverCutsItsText: in every state of the card, a finished
+// answer's text fits a card with room, however short the estimate of its
+// height: the card grows to its text as drawn. The estimate came out short
+// of a translation with emoji, and the card cut its last line in half
+// with no scroll bar (wall 176).
+func TestCardNeverCutsItsText(t *testing.T) {
+	a, _, _ := newTestApp(t)
+	tt := cardTester(t, a)
+	a.measureHook = func(key ovSized) (float32, float32) {
+		w, h := guessText(key)
+		return w, h * 0.7
+	}
+	for _, st := range cardSteps() {
+		st.apply(a)
+		for range 3 {
+			a.overlaySync()
+			tt.SetSize(a.ov.w+2*layout.Pad, a.ov.h+2*layout.Pad)
+			frames(tt)
+		}
+		v := a.cachedCard()
+		if a.ov.mode != ovAnswer || sessionCardGrowing(&v) {
+			continue
+		}
+		if a.ov.ui.cardScroll.MaxY > 1 && !a.ov.layout.CardScrolls {
+			t.Errorf("%s: %g of the text is past a card %d high with room to grow", st.name, a.ov.ui.cardScroll.MaxY, a.ov.h)
 		}
 	}
-	t.Fatalf("the plain answer reported no drawn height: %+v", reported)
+}
+
+// TestFinishedCardScrollsPastItsBody: a finished answer taller than its
+// body scrolls, so its last line can be reached; clipped, it could not be
+// (wall 176). Only an answer being written clips (#3836 feedback).
+func TestFinishedCardScrollsPastItsBody(t *testing.T) {
+	a, _, _ := newTestApp(t)
+	local := sessionOverlayLocal{Overlay: &sessionOverlayLocalUI{}, Card: &answerCardUI{}}
+	card := &sessionCardViewState{ID: "c", Blocks: []sessionCardBlock{{Kind: sessionCardBody, Text: cardLong}}}
+	tt := ui.NewTester(func(c *ui.Context) {
+		cardBody(c, "s", card, 60, layout.AnswerW, false, 1, a, local, nil)
+	}, 400, 300)
+	frames(tt)
+	if local.Overlay.cardScroll.MaxY <= 0 {
+		t.Fatal("a finished answer past its body does not scroll")
+	}
 }
