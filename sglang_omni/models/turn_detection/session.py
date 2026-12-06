@@ -252,7 +252,9 @@ class TurnDetectionHooks(SessionHooks):
                 end_byte = start_byte + slice_sample_count * 2
                 pcm_slice = chunk.payload[start_byte:end_byte]
                 consumed_before = session.detector_session.detector.samples_consumed
-                boundaries = session.detector_session.process_pcm(pcm_slice)
+                boundaries = session.detector_session.process_pcm(
+                    pcm_slice, is_turn_open=session.is_open
+                )
                 session.audio_received_sample_count += slice_sample_count
                 assert session.detector_session.origin_ms is not None
                 audio_slice = TimedChunk(
@@ -516,6 +518,7 @@ def create_scheduler(
     prefix_padding_ms: int = VADConfig.prefix_padding_ms,
     silence_duration_ms: int = VADConfig.silence_duration_ms,
     background_margin_db: float | None = VADConfig.background_margin_db,
+    min_speech_duration_ms: int = VADConfig.min_speech_duration_ms,
     max_open_sessions: int = NODE_STAGE_MAX_OPEN_SESSIONS,
     max_concurrency: int = DEFAULT_MAX_CONCURRENCY,
 ) -> SessionScheduler:
@@ -524,6 +527,7 @@ def create_scheduler(
         prefix_padding_ms=prefix_padding_ms,
         silence_duration_ms=silence_duration_ms,
         background_margin_db=background_margin_db,
+        min_speech_duration_ms=min_speech_duration_ms,
     )
     return SessionScheduler(
         TurnDetectionHooks(SmartTurnEOU.load(model_path), eagerness, vad_config),

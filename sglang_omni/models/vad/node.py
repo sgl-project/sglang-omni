@@ -18,7 +18,12 @@ from sglang_omni.proto.streams import (
 )
 
 VAD_STAGE = "vad"
-TURN_DETECTION_FIELDS = ("threshold", "prefix_padding_ms", "silence_duration_ms")
+TURN_DETECTION_FIELDS = (
+    "threshold",
+    "prefix_padding_ms",
+    "silence_duration_ms",
+    "min_speech_duration_ms",
+)
 SESSION_PORTS = SessionPorts(
     input=(AudioPort(PCM16, SESSION_INPUT_SAMPLE_RATE_HZ),),
     output=None,
@@ -38,6 +43,7 @@ class VADFactoryArgs(FactoryArgs):
     silence_duration_ms: int | None = Field(default=800, ge=0)
     # note (wenyao): On the Full-Duplex-Bench v1.5 dev split, 6 dB still heard every interruption, backchannel and side remark, and ignored 71 of 75 background voices.
     background_margin_db: float | None = Field(default=6.0, ge=0)
+    min_speech_duration_ms: int | None = Field(default=None, ge=0)
     max_open_sessions: int | None = Field(default=None, ge=1)
     max_concurrency: int | None = Field(default=None, ge=1)
 

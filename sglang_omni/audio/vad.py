@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import logging
+import math
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Protocol
@@ -29,6 +30,8 @@ class VADConfig:
     silence_duration_ms: int = 500
     # Voices this many dB below the last utterance start no speech; None turns this off
     background_margin_db: float | None = None
+    # Speech starts once it has lasted this long without a pause; 0 starts it at its first frame
+    min_speech_duration_ms: int = 0
 
 
 class VADEvent:
@@ -212,6 +215,7 @@ class StreamingVAD:
         self.silence_run_samples = 0
         self.last_speech_offset = 0
         self.run_start_offset: int | None = None
+        self.run_frame_powers: list[float] = []
         self.utterance_power = 0.0
         self.utterance_frames = 0
         self.reference_db: float | None = None
@@ -223,8 +227,11 @@ class StreamingVAD:
         else:
             return power_db(power) < self.reference_db - margin
 
-    def process(self, pcm_bytes: bytes) -> list[Emit]:
-        """Feed PCM16 LE mono @ 16 kHz; return any state transitions."""
+    def process(self, pcm_bytes: bytes, *, is_turn_open: bool = False) -> list[Emit]:
+        """Feed PCM16 LE mono @ 16 kHz; return any state transitions.
+
+        is_turn_open: the caller keeps a turn open across this detector's pauses, so speech that resumes it starts at once.
+        """
         if not pcm_bytes:
             return []
         else:
@@ -250,31 +257,46 @@ class StreamingVAD:
                 else:
                     pass
                 if self.is_speech:
-                    pass
-                elif self.is_background(power):
-                    pass
-                else:
-                    self.is_speech = True
-                    self.utterance_power = 0.0
-                    self.utterance_frames = 0
-                    # OpenAI's contract: speech_started reports the start
-                    # offset *minus* prefix_padding so the caller includes
-                    # a leading prefix in the committed audio.
-                    pad = self.config.prefix_padding_ms * VAD_SAMPLE_RATE // 1000
-                    # note (wenyao): An interruption can begin below the margin, so speech starts at the run's first frame, not at the frame that crossed it.
-                    started_at = max(0, self.run_start_offset - pad)
-                    emits.append(
-                        Emit(
-                            event_type=VADEvent.SPEECH_STARTED, sample_offset=started_at
-                        )
-                    )
-                if self.is_speech:
                     self.utterance_power += power
                     self.utterance_frames += 1
                 else:
-                    pass
+                    minimum_speech_samples = (
+                        self.config.min_speech_duration_ms * VAD_SAMPLE_RATE // 1000
+                    )
+                    window_frames = (
+                        1
+                        if is_turn_open
+                        else max(
+                            1, math.ceil(minimum_speech_samples / VAD_FRAME_SAMPLES)
+                        )
+                    )
+                    self.run_frame_powers.append(power)
+                    del self.run_frame_powers[:-window_frames]
+                    if len(self.run_frame_powers) < window_frames:
+                        pass
+                    # note (wenyao): The margin judges the whole window, so one loud frame of a far voice does not start speech.
+                    elif self.is_background(sum(self.run_frame_powers) / window_frames):
+                        pass
+                    else:
+                        self.is_speech = True
+                        self.utterance_power = sum(self.run_frame_powers)
+                        self.utterance_frames = window_frames
+                        self.run_frame_powers.clear()
+                        # OpenAI's contract: speech_started reports the start
+                        # offset *minus* prefix_padding so the caller includes
+                        # a leading prefix in the committed audio.
+                        pad = self.config.prefix_padding_ms * VAD_SAMPLE_RATE // 1000
+                        # note (wenyao): An interruption can begin below the margin, so speech starts at the run's first frame, not at the frame that crossed it.
+                        started_at = max(0, self.run_start_offset - pad)
+                        emits.append(
+                            Emit(
+                                event_type=VADEvent.SPEECH_STARTED,
+                                sample_offset=started_at,
+                            )
+                        )
             else:
                 self.run_start_offset = None
+                self.run_frame_powers.clear()
                 self.silence_run_samples += VAD_FRAME_SAMPLES
                 if self.is_speech:
                     silence_threshold = (
@@ -312,6 +334,7 @@ class StreamingVAD:
         self.silence_run_samples = 0
         self.last_speech_offset = 0
         self.run_start_offset = None
+        self.run_frame_powers.clear()
         if hasattr(self.vad_model, "reset_states"):
             self.vad_model.reset_states()  # type: ignore[union-attr]
         else:
