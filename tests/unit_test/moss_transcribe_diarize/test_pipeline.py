@@ -556,10 +556,14 @@ def write_speculators_config(
         ),
     ],
 )
-@pytest.mark.parametrize("enable_plain_fallback", [False, True])
+@pytest.mark.parametrize(
+    ("platform", "enable_plain_fallback"),
+    [("cuda", False), ("cuda", True), ("xpu", False)],
+)
 def test_factory_overlaps_a_draft_unless_plain_fallback_is_on(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
+    platform: str,
     enable_plain_fallback: bool,
     draft_fields: dict[str, str | int] | None,
     draft_architecture: str,
@@ -570,7 +574,12 @@ def test_factory_overlaps_a_draft_unless_plain_fallback_is_on(
     SGLang cannot read the speculators config, so the worker class and the flat copy must both reach the build, and the copy must not outlive it.
     """
     calls = stub_factory_env(monkeypatch, want_cuda_graph=False)
-    monkeypatch.setattr(engine_builder.current_platform, "is_cuda", lambda: True)
+    monkeypatch.setattr(
+        engine_builder.current_platform, "is_cuda", lambda: platform == "cuda"
+    )
+    monkeypatch.setattr(
+        engine_builder.current_platform, "is_xpu", lambda: platform == "xpu"
+    )
     monkeypatch.setattr(engine_builder, "get_alloc_reserve_per_decode", lambda: 16)
     monkeypatch.setattr(
         engine_factory,
@@ -717,6 +726,7 @@ def test_unservable_speculative_settings_are_refused_before_the_engine_starts(
 ) -> None:
     """Each of these otherwise fails deep in startup or silently serves no draft."""
     monkeypatch.setattr(engine_builder.current_platform, "is_cuda", lambda: is_cuda)
+    monkeypatch.setattr(engine_builder.current_platform, "is_xpu", lambda: False)
 
     with pytest.raises(ValueError, match=message):
         make_moss_engine_builder().adjust_overrides(dict(overrides))
