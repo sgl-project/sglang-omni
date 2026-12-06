@@ -14,7 +14,8 @@ tests/
 │   ├── test_tts_latency_ci.py
 │   ├── test_asr_ci_multi_speaker.py
 │   ├── test_asr_ci_seedtts.py
-│   └── test_fun_asr_realtime.py
+│   ├── test_fun_asr_realtime.py
+│   └── test_haru_realtime.py
 └── unit_test/
     ├── benchmarks/
     │   ├── test_duplex_*.py
@@ -370,6 +371,12 @@ Relevant model CI ownership:
   and drives `/v1/realtime?intent=transcription` over a real WebSocket:
   manual commit across several rollback refreshes, server-VAD finalization
   without a commit, and recovery after a mid-decode disconnect.
+- `test_haru_realtime.py`: starts Haru-4B from `HARU_MODEL_PATH` with
+  `--enable-realtime`, so startup warmup runs, then drives `/v1/realtime` over
+  a real WebSocket twice with the same seed and reference voice: frames arrive
+  before the 400 ms unit completes, the tail pads to one unit, and the second
+  session replays the first byte for byte. Marked `accelerator`; skipped
+  without the checkpoint or `haru-speech`.
 - `utils.py`: shared fixture/helpers for talker/TTS WER CI —
   stops the upstream model server, runs `delete_gpu_process.sh --kill-orphans`, then launches
   a Qwen3-ASR router. It also owns the WER ASR concurrency constant
