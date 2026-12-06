@@ -89,6 +89,10 @@ echo "code inside: ${#code[@]} (app, executables, libraries, frameworks)"
 if ((want_runtimes)); then
   server="$res/omni/bin/qwen3_asr_server"
   check "the Omni runtime is inside" test -x "$server" -a -x "$res/omni/bin/silero_vad_server" -a -f "$res/omni/bin/mlx.metallib"
+  # Voxt 1.x's other speech models' servers (internal/omni Spec.Binary).
+  for s in whisper_server parakeet_server sensevoice_server cohere_transcribe_server nemotron_asr_server moss_transcribe_diarize_server; do
+    check "the Omni runtime has $s" test -x "$res/omni/bin/$s"
+  done
   check "the Omni server starts from the app (its libraries load)" bash -c "'$server' --model-kind none 2>&1 | grep -q -- '--model-kind must be'"
   # Voxt runs no language model of its own any more: a voxtnew-llm left
   # staged by an older checkout (resources/darwin-arm64/llm) must not ship.
@@ -125,6 +129,14 @@ if [[ "$mode" == developer-id ]]; then
     manifest="$dir/update-darwin-arm64.json"
     check "the update archive" bash -c "compgen -G '$dir/*-$version-darwin-arm64.tar.gz'"
     check "the update manifest says $version" bash -c "jq -e --arg v '$version' '.version == \$v and (.signature | length > 0)' '$manifest'"
+    # What the app itself will ask for once it is installed (MyGo links
+    # both feeds and the key in): a build with another feed or key cannot
+    # be given an update later.
+    release="$(dirname "$0")/../release/mygo.release.json"
+    feed="$(jq -r .updates.url "$release")"
+    check "the app reads its updates from $feed" grep -aqF "$feed/update-darwin-arm64.json" "$app/Contents/MacOS/Voxt"
+    check "the app has the beta feed" grep -aqF "$feed/beta/update-darwin-arm64.json" "$app/Contents/MacOS/Voxt"
+    check "the app checks updates against the release's public key" grep -aqF "$(jq -r .updates.publicKey "$release")" "$app/Contents/MacOS/Voxt"
   else
     check "no update files (the release has no feed)" bash -c "! compgen -G '$dir/update-*.json'"
   fi

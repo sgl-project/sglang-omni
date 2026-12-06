@@ -2,21 +2,29 @@ package llm
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 )
 
 // OpenAI is a remote language model over the OpenAI-compatible chat
 // completions API (POST {base}/chat/completions), Auralink's transport:
-// the services of presets.json and any server the user names.
+// the services of presets.json and any server the user names. Preset.API
+// switches it to OpenAI's Responses API (responses.go) or Anthropic's
+// Messages API (messages.go).
 type OpenAI struct {
 	preset Preset
 	key    string
 	client *http.Client
+	tokens TokenSource
+
+	mu   sync.Mutex
+	seen []string // the tokens used so far, to blank them out of errors
 }
 
 // NewOpenAI returns a backend for p (a resolved preset) with its API key
@@ -32,13 +40,20 @@ func (o *OpenAI) Info() BackendInfo { return BackendInfo{ID: o.preset.ID} }
 
 type oaMessage struct {
 	Role    string `json:"role"`
-	Content string `json:"content"`
+	Content any    `json:"content"` // a string, or parts with an image
 }
 
 type oaUsage struct {
-	PromptTokens     int `json:"prompt_tokens"`
-	CompletionTokens int `json:"completion_tokens"`
-	TotalTokens      int `json:"total_tokens"`
+	PromptTokens     int           `json:"prompt_tokens"`
+	CompletionTokens int           `json:"completion_tokens"`
+	TotalTokens      int           `json:"total_tokens"`
+	PromptDetails    *tokenDetails `json:"prompt_tokens_details"`
+}
+
+// note (luojiaxuan): tokenDetails is a usage's breakdown of the prompt: the part read from
+// the service's prompt cache.
+type tokenDetails struct {
+	CachedTokens int `json:"cached_tokens"`
 }
 
 func (u *oaUsage) usage() Usage {
@@ -49,7 +64,11 @@ func (u *oaUsage) usage() Usage {
 	if t == 0 {
 		t = u.PromptTokens + u.CompletionTokens
 	}
-	return Usage{PromptTokens: u.PromptTokens, CompletionTokens: u.CompletionTokens, TotalTokens: t}
+	cached := 0
+	if u.PromptDetails != nil {
+		cached = u.PromptDetails.CachedTokens
+	}
+	return Usage{PromptTokens: u.PromptTokens, CompletionTokens: u.CompletionTokens, TotalTokens: t, CachedTokens: cached}
 }
 
 func (o *OpenAI) body(req Request, model string, stream, streamUsage, extra bool) map[string]any {
@@ -58,13 +77,28 @@ func (o *OpenAI) body(req Request, model string, stream, streamUsage, extra bool
 		msgs = withJSONInstruction(msgs, req.Schema, o.preset.JSONMode != JSONSchemaMode || req.Schema == nil)
 	}
 	oms := make([]oaMessage, len(msgs))
+	last := -1
 	for i, m := range msgs {
 		oms[i] = oaMessage{Role: string(m.Role), Content: m.Content}
+		if m.Role == User {
+			last = i
+		}
+	}
+	if len(req.Images) > 0 && last >= 0 {
+		oms[last].Content = o.withImages(msgs[last].Content, req.Images, req.ImagesRequired)
+	}
+	p := o.preset
+	switch t := req.Thinking; {
+	case t != nil && t.Cap && thinksOff(p): // the preset's settings already think less
+	case t != nil:
+		p.Generation.Thinking.Mode, p.Generation.Thinking.Effort, p.Generation.Thinking.Budget = t.Mode, t.Effort, t.Budget
+	case req.InputChars > 0 && req.InputChars < p.Generation.ThinkOffUnder:
+		p.Generation.Thinking.Mode = ThinkDefault
 	}
 	b := map[string]any{}
 	// A thinking mode the user chose replaces the preset's (ExtraBody).
-	if extra && o.preset.Generation.Thinking.Mode == ThinkDefault {
-		for k, v := range o.preset.ExtraBody {
+	if extra && p.Generation.Thinking.Mode == ThinkDefault {
+		for k, v := range p.ExtraBody {
 			b[k] = v
 		}
 	}
@@ -109,7 +143,16 @@ func (o *OpenAI) body(req Request, model string, stream, streamUsage, extra bool
 			b["stream_options"] = map[string]any{"include_usage": true}
 		}
 	}
-	applyGeneration(b, o.preset, model, stream)
+	applyGeneration(b, p, model, stream)
+	switch {
+	case o.responsesAPI():
+		b = responsesBody(b, o.preset.Generation.ExtraBody)
+	case o.messagesAPI():
+		b = messagesBody(b, o.preset.Generation.ExtraBody, o.preset.Generation.PromptCache)
+	}
+	if o.preset.SignIn {
+		return bareBody(b)
+	}
 	return b
 }
 
@@ -124,11 +167,14 @@ func (o *OpenAI) Chat(ctx context.Context, req Request) (Response, error) {
 // error message, and session errors are kept in the history.
 func (o *OpenAI) scrub(err error) error {
 	var e *Error
-	if len(o.key) < 4 || !errors.As(err, &e) {
+	if !errors.As(err, &e) {
 		return err
 	}
 	for k, v := range e.Params {
-		e.Params[k] = strings.ReplaceAll(v, o.key, "[key]")
+		for _, secret := range o.secrets() {
+			v = strings.ReplaceAll(v, secret, "[key]")
+		}
+		e.Params[k] = v
 	}
 	return err
 }
@@ -141,7 +187,10 @@ func (o *OpenAI) chat(ctx context.Context, req Request) (Response, error) {
 	if model == "" {
 		return Response{}, newErr(CodeConfig, "provider", o.preset.ID, "field", "model")
 	}
-	if o.key == "" && !o.preset.KeyOptional {
+	switch {
+	case o.preset.SignIn && o.tokens == nil:
+		return Response{}, newErr(CodeSignIn, "provider", o.preset.ID)
+	case !o.preset.SignIn && o.key == "" && !o.preset.KeyOptional:
 		return Response{}, newErr(CodeNoKey, "provider", o.preset.ID)
 	}
 	if ctx.Err() != nil {
@@ -149,9 +198,25 @@ func (o *OpenAI) chat(ctx context.Context, req Request) (Response, error) {
 	}
 	start := time.Now()
 	stream := req.OnDelta != nil
-	streamUsage, extra := true, len(o.preset.ExtraBody) > 0
-	url := o.preset.BaseURL + "/chat/completions"
-	resp, err := o.send(ctx, url, o.body(req, model, stream, streamUsage, extra), model, req.Timeout)
+	if o.preset.SignIn && !stream { // that service only streams
+		stream, req.OnDelta = true, func(string) {}
+	}
+	streamUsage, extra, sampling, effort := true, len(o.preset.ExtraBody) > 0, true, true
+	url := o.preset.BaseURL + o.path()
+	build := func() map[string]any {
+		b := o.body(req, model, stream, streamUsage, extra)
+		if !sampling { // after applyGeneration: its values and Extra Body win over the request's
+			delete(b, "temperature")
+			delete(b, "top_p")
+		}
+		if !effort { // a server without the reasoning_effort field
+			delete(b, "reasoning_effort")
+		}
+		return b
+	}
+	sent := build()
+	imagesDropped := false
+	resp, err := o.send(ctx, url, sent, model, req.Timeout)
 	// Relax parameters a server rejects, once each: stream_options (older
 	// compatible servers; usage then gets estimated), temperature / top_p
 	// (reasoning models that only allow the default) and the preset's
@@ -166,14 +231,19 @@ relax:
 		switch {
 		case stream && streamUsage && strings.Contains(detail, "stream_options"):
 			streamUsage = false
-		case (req.Temperature != nil || req.TopP != nil) && (strings.Contains(detail, "temperature") || strings.Contains(detail, "top_p")):
-			req.Temperature, req.TopP = nil, nil
+		case (sent["temperature"] != nil || sent["top_p"] != nil) && (strings.Contains(detail, "temperature") || strings.Contains(detail, "top_p")):
+			sampling = false
+		case effort && strings.Contains(detail, "reasoning_effort"):
+			effort = false
 		case extra && o.mentionsExtra(detail):
 			extra = false
+		case req.Images != nil && !req.ImagesRequired: // a model that takes no images
+			req.Images, imagesDropped = nil, true
 		default:
 			break relax
 		}
-		resp, err = o.send(ctx, url, o.body(req, model, stream, streamUsage, extra), model, req.Timeout)
+		sent = build()
+		resp, err = o.send(ctx, url, sent, model, req.Timeout)
 	}
 	if err != nil {
 		return Response{}, err
@@ -193,10 +263,72 @@ relax:
 	}
 	out.Provider = o.preset.ID
 	out.Latency = time.Since(start)
+	out.ImagesDropped = imagesDropped
 	if out.FinishReason == FinishFilter && out.Text == "" {
 		return out, newErr(CodeFiltered, "provider", o.preset.ID)
 	}
 	return out, nil
+}
+
+// instructionOffset finds the spoken instruction after Rewrite's source
+// wrappers, whose contents may themselves mention <instruction>.
+func instructionOffset(text string) int {
+	offset := 0
+	for _, tag := range []string{"glossary", "selected_text", "typed_text"} {
+		prefix := "<" + tag + ">\n"
+		if !strings.HasPrefix(text[offset:], prefix) {
+			continue
+		}
+		closing := "\n</" + tag + ">"
+		end := strings.Index(text[offset+len(prefix):], closing)
+		if end < 0 {
+			return -1
+		}
+		offset += len(prefix) + end + len(closing)
+		if strings.HasPrefix(text[offset:], "\n\n") {
+			offset += 2
+		}
+	}
+	if strings.HasPrefix(text[offset:], "<instruction>\n") {
+		return offset
+	}
+	return -1
+}
+
+// withImages is text and JPEGs as one message's content parts, in the
+// API's format. The box's own images go before the spoken instruction.
+func (o *OpenAI) withImages(text string, jpegs [][]byte, beforeInstruction bool) []map[string]any {
+	before, after := text, ""
+	if beforeInstruction {
+		if offset := instructionOffset(text); offset >= 0 {
+			before, after = strings.TrimSuffix(text[:offset], "\n\n"), text[offset:]
+		}
+	}
+	textType, imageType := "text", "image_url"
+	if o.responsesAPI() {
+		textType, imageType = "input_text", "input_image"
+	}
+	parts := make([]map[string]any, 0, len(jpegs)+2)
+	if before != "" {
+		parts = append(parts, map[string]any{"type": textType, "text": before})
+	}
+	for _, jpeg := range jpegs {
+		if o.messagesAPI() {
+			parts = append(parts, messagesImage(jpeg))
+			continue
+		}
+		image := map[string]any{"type": imageType}
+		if o.responsesAPI() {
+			image["image_url"] = "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(jpeg)
+		} else {
+			image["image_url"] = map[string]any{"url": "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(jpeg)}
+		}
+		parts = append(parts, image)
+	}
+	if after != "" {
+		parts = append(parts, map[string]any{"type": textType, "text": after})
+	}
+	return parts
 }
 
 // mentionsExtra reports whether a rejection names one of ExtraBody's keys
@@ -232,6 +364,12 @@ type oaResponse struct {
 }
 
 func (o *OpenAI) readOne(ctx context.Context, body io.Reader, timeout time.Duration) (Response, error) {
+	switch {
+	case o.responsesAPI():
+		return o.readResponse(ctx, body, timeout)
+	case o.messagesAPI():
+		return o.readMessage(ctx, body, timeout)
+	}
 	raw, err := io.ReadAll(io.LimitReader(body, maxBody))
 	if err != nil {
 		return Response{}, ctxErr(ctx, o.preset.ID, err, timeout)
@@ -264,6 +402,12 @@ func (o *OpenAI) readOne(ctx context.Context, body io.Reader, timeout time.Durat
 }
 
 func (o *OpenAI) readStream(ctx context.Context, body io.Reader, onDelta func(string), timeout time.Duration) (Response, error) {
+	switch {
+	case o.responsesAPI():
+		return o.readResponseStream(ctx, body, onDelta, timeout)
+	case o.messagesAPI():
+		return o.readMessagesStream(ctx, body, onDelta, timeout)
+	}
 	var out Response
 	var text strings.Builder
 	var perr error

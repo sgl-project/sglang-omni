@@ -8,7 +8,7 @@ from collections.abc import Iterable
 from dataclasses import replace
 from typing import Protocol
 
-from sglang_omni.admission import ContextExhaustedError
+from sglang_omni.admission import ContextExhaustedError, SessionCapacityExhaustedError
 from sglang_omni.client.client import Client
 from sglang_omni.proto.request import OmniRequest
 from sglang_omni.proto.session import (
@@ -127,7 +127,7 @@ class CoordinatorAdapter(InteractionAdapter):
             async for output in self.client.session_outputs(self.session_identity):
                 if (
                     self.active_unit is None
-                    or output.input_seq != self.active_unit.index
+                    or output.input_seq != self.active_unit.pipeline_sequence
                 ):
                     continue
                 elif output.kind == "input_done":
@@ -164,6 +164,8 @@ class CoordinatorAdapter(InteractionAdapter):
         except Exception as exc:
             if ContextExhaustedError.matches(exc):
                 code = ContextExhaustedError.CODE
+            elif SessionCapacityExhaustedError.matches(exc):
+                code = SessionCapacityExhaustedError.CODE
             else:
                 code = failure_code(exc)
             if code == CLOSE_REASON_INTERNAL:
@@ -186,11 +188,15 @@ class CoordinatorAdapter(InteractionAdapter):
             pass
         self.active_unit = unit
         self.unit_completion = asyncio.get_running_loop().create_future()
+        start_ms = samples_to_ms(unit.start_sample, self.input_sample_rate_hz)
+        end_ms = samples_to_ms(
+            unit.start_sample + unit.real_samples, self.input_sample_rate_hz
+        )
         timed_chunk = TimedChunk(
             "audio",
-            samples_to_ms(unit.start_sample, self.input_sample_rate_hz),
-            samples_to_ms(unit.real_samples, self.input_sample_rate_hz),
-            unit.index,
+            start_ms,
+            end_ms - start_ms,
+            unit.pipeline_sequence,
             (
                 unit.pcm
                 if not unit.images

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"fmt"
 	"net/url"
 	"slices"
 	"strconv"
@@ -34,8 +33,13 @@ type live struct {
 	req    asr.StreamRequest
 	ctx    context.Context // Open's: it bounds the whole stream
 	cancel context.CancelFunc
-	conn   *websocket.Conn
-	out    chan []byte // messages for the socket's writer
+	conn   *websocket.Conn // nil: a model without a realtime API (the batch preview)
+	// session is the realtime session's id ("" from an older server): the
+	// Final reuses the audio its server has encoded.
+	session string
+	out     chan socketMsg // messages for the socket's writer
+
+	cancelBatchPreview context.CancelFunc
 
 	// language and bias are the Final's: the model's language hint ("":
 	// it detects) and the context bias.
@@ -43,69 +47,124 @@ type live struct {
 	bias     bias
 
 	mu        sync.Mutex
-	audio     []byte  // everything sent, for the Final
-	queued    int     // bytes of audio in out
-	previewed int     // bytes of audio written to the socket
-	preview   bool    // the socket still takes audio
-	pc        *pieces // a long recording's pieces (pieces.go), nil when the model has none
+	audio     []byte        // everything sent, for the Final
+	queued    int           // bytes of audio in out
+	previewed int           // bytes of audio the preview covers: written to the socket, or dropped by the cut (the batch preview: in its last text)
+	preview   bool          // the socket still takes audio
+	cut       *pauseCut     // the socket's pauses (SpeechOnly with Silero on), else nil
+	writeDone chan struct{} // closed when write returns (the queue is drained)
+	// idle, cap 1, gets a token whenever the writer empties the queue
+	// (a test waits on it and re-checks queued under s.mu).
+	idle chan struct{}
+	// lastRecv is when the server last said anything (s.mu): the
+	// wrap-up calls a quiet server unresponsive.
+	lastRecv time.Time
+	// finalOnly: finalPass owns s.out, including after a LiveResult
+	// fallback. Only then may the wrap-up close s.out.
+	finalOnly bool
+	// writeGate, set by a test only, holds the writer before each write.
+	writeGate <-chan struct{}
+	tick      chan struct{} // new audio for the batch preview (cap 1), nil with a socket
+	pc        *pieces       // a long recording's pieces (pieces.go), nil when the model has none
 	finished  bool
-	ended     bool // the last event was sent (or Close): events is closed
-	events    chan asr.Event
-	asm       assembler
-	once      sync.Once // release
+	// note (chenye): lateCandidates is on only while an opted-in Qwen3-ASR Final runs.
+	lateCandidates bool
+	ended          bool // the last event was sent (or Close): events is closed
+	events         chan asr.Event
+	asm            assembler
+	once           sync.Once // release
+	// wrapUpOnce runs the preview's wrap-up once (live_wrapup.go): a
+	// failed Final and a Salvage asked while the Final runs share it.
+	wrapUpOnce sync.Once
 	// completed takes the server's whole text at transcription.completed
 	// (LiveResult, live_result.go); readDone closes when read returns.
 	completed chan string
 	readDone  chan struct{}
 }
 
-// openLive connects the realtime socket and starts the session; it
-// returns once the server accepted it.
+// openLive starts the session: it connects the realtime socket and
+// returns once the server accepted it, or, for a model without one, starts
+// the batch preview (preview.go).
 func openLive(ctx context.Context, a *ASR, l *lease, req asr.StreamRequest) (*live, error) {
-	ep := l.endpoint()
-	u := url.URL{Scheme: "ws", Host: ep.host + ":" + strconv.Itoa(ep.port), Path: "/v1/realtime",
-		RawQuery: url.Values{"intent": {"transcription"}, "model": {ep.model}}.Encode()}
-	dctx, dcancel := context.WithTimeout(ctx, asr.ConnectTimeout)
-	defer dcancel()
-	conn, _, err := websocket.Dial(dctx, u.String(), &websocket.DialOptions{HTTPClient: loopback})
-	if err != nil {
-		return nil, asr.NetError(dctx, Provider, err)
-	}
-	conn.SetReadLimit(1 << 20)
-	session := map[string]any{"input_audio_format": "pcm16", "turn_detection": nil}
 	hint := a.spec.languageHint(req.Lang)
-	a.rt.logf("info", "%s: live session with language hint %q", a.spec.ID, hint)
-	if hint != "" {
-		session["language"] = hint
-	}
-	if err := writeJSON(dctx, conn, map[string]any{"type": "session.update", "session": session}); err != nil {
-		conn.CloseNow()
-		return nil, asr.NetError(dctx, Provider, err)
-	}
-	for {
-		ev, err := readEvent(dctx, conn)
+	bias := a.spec.ASR.contextBias(req.Hints, req.Prompt)
+	sessionID := ""
+	var conn *websocket.Conn
+	if a.spec.ASR.Realtime {
+		ep := l.endpoint()
+		u := url.URL{Scheme: "ws", Host: ep.host + ":" + strconv.Itoa(ep.port), Path: "/v1/realtime",
+			RawQuery: url.Values{"intent": {"transcription"}, "model": {ep.model}}.Encode()}
+		dctx, dcancel := context.WithTimeout(ctx, asr.ConnectTimeout)
+		defer dcancel()
+		c, _, err := websocket.Dial(dctx, u.String(), &websocket.DialOptions{HTTPClient: loopback})
 		if err != nil {
+			return nil, asr.NetError(dctx, Provider, err)
+		}
+		conn = c
+		conn.SetReadLimit(1 << 20)
+		session := map[string]any{"input_audio_format": "pcm16", "turn_detection": nil}
+		a.rt.logf("info", "%s: live session with language hint %q", a.spec.ID, hint)
+		if hint != "" {
+			session["language"] = hint
+		}
+		if p := a.spec.ASR.Instruction; p != "" {
+			session["prompt"] = p
+		}
+		if a.spec.Kind == kindQwen3ASR && !req.LiveResult {
+			// The server prefills the Final's prompt (empty without a
+			// dictionary) while the user speaks. With LiveResult the socket's
+			// text is the result: no Final to prefill.
+			session["final_prompt"] = bias.context
+		}
+		if err := writeJSON(dctx, conn, map[string]any{"type": "session.update", "session": session}); err != nil {
 			conn.CloseNow()
 			return nil, asr.NetError(dctx, Provider, err)
 		}
-		if ev.Type == "transcription_session.updated" {
-			break
+		for {
+			ev, err := readEvent(dctx, conn)
+			if err != nil {
+				conn.CloseNow()
+				return nil, asr.NetError(dctx, Provider, err)
+			}
+			if ev.Type == "transcription_session.updated" {
+				sessionID = ev.SessionID
+				break
+			}
+			if ev.Type == "error" {
+				conn.CloseNow()
+				return nil, &asr.Error{Kind: asr.KindProtocol, Provider: Provider, Code: ev.code(), Detail: "the live session was refused"}
+			}
 		}
-		if ev.Type == "error" {
-			conn.CloseNow()
-			return nil, &asr.Error{Kind: asr.KindProtocol, Provider: Provider, Code: ev.code(), Detail: "the live session was refused"}
-		}
+	} else {
+		a.rt.logf("info", "%s: live session with language hint %q, previewed by Final requests", a.spec.ID, hint)
+	}
+	if req.EarlyPieces && a.spec.Kind == kindQwen3ASR && a.spec.ASR.PiecesAfter > earlyPieces.After {
+		a = a.WithPieces(earlyPieces)
 	}
 	sctx, cancel := context.WithCancel(ctx)
-	s := &live{a: a, l: l, req: req, ctx: sctx, cancel: cancel, conn: conn,
-		language: hint, bias: a.spec.ASR.contextBias(req.Hints, req.Prompt),
-		out: make(chan []byte, 1024), preview: true, events: make(chan asr.Event, eventBuffer),
-		completed: make(chan string, 1), readDone: make(chan struct{})}
-	go s.write()
-	go s.read()
-	if a.spec.ASR.PiecesAfter > 0 && !req.LiveResult { // the live text is the result: no Final to shorten
-		s.pc = &pieces{wake: make(chan struct{}, 1), exited: make(chan struct{})}
-		go s.recognisePieces(s.language, s.bias)
+	s := &live{a: a, l: l, req: req, ctx: sctx, cancel: cancel, conn: conn, session: sessionID,
+		language: hint, bias: bias,
+		out: make(chan socketMsg, 1024), preview: conn != nil, events: make(chan asr.Event, eventBuffer),
+		completed: make(chan string, 1), readDone: make(chan struct{}), writeDone: make(chan struct{}),
+		idle: make(chan struct{}, 1), lastRecv: time.Now()}
+	if conn != nil {
+		if a.spec.ASR.SpeechOnly && a.vad != nil {
+			s.cut = newPauseCut()
+		}
+		go s.write()
+		go s.read()
+	} else {
+		s.tick = make(chan struct{}, 1)
+		previewContext, cancelPreview := context.WithCancel(sctx)
+		s.cancelBatchPreview = cancelPreview
+		go s.previewBatch(previewContext)
+	}
+	// With LiveResult the socket's text is the result: no Final to shorten.
+	if a.spec.ASR.PiecesAfter > 0 && !(req.LiveResult && conn != nil) {
+		planningContext, cancelPlanning := context.WithCancel(sctx)
+		s.pc = &pieces{wake: make(chan struct{}, 1), exited: make(chan struct{}),
+			cancelPlanning: cancelPlanning, tuning: *a.spec.ASR}
+		go s.recognisePieces(planningContext, s.language, s.bias)
 	}
 	go func() {
 		<-sctx.Done()
@@ -116,7 +175,9 @@ func openLive(ctx context.Context, a *ASR, l *lease, req asr.StreamRequest) (*li
 			// Open's context ended the stream before Finish.
 			s.end(asr.Event{Kind: asr.EventError, Err: asr.NetError(ctx, Provider, ctx.Err())})
 		}
-		conn.CloseNow()
+		if conn != nil {
+			conn.CloseNow()
+		}
 	}()
 	return s, nil
 }
@@ -128,7 +189,9 @@ type realtimeEvent struct {
 	Segment int    `json:"segment_id"`
 	Text    string `json:"text"`
 	Final   bool   `json:"is_final"`
-	Error   *struct {
+	// SessionID names the session to the HTTP API (the Final's).
+	SessionID string `json:"session_id"`
+	Error     *struct {
 		Type string `json:"type"`
 		Code string `json:"code"`
 	} `json:"error"`
@@ -171,9 +234,13 @@ func (s *live) Send(pcm []byte) error {
 		return &asr.Error{Kind: asr.KindProtocol, Provider: Provider, Detail: "the stream has ended"}
 	}
 	s.audio = append(s.audio, pcm...)
+	var pieceWake chan struct{} // nil channels are never ready: skipped
 	if s.pc != nil {
+		pieceWake = s.pc.wake
+	}
+	for _, wake := range []chan struct{}{s.tick, pieceWake} {
 		select {
-		case s.pc.wake <- struct{}{}:
+		case wake <- struct{}{}:
 		default:
 		}
 	}
@@ -184,9 +251,15 @@ func (s *live) Send(pcm []byte) error {
 		s.stopPreview("the preview fell behind the microphone")
 		return nil
 	}
-	msg, _ := json.Marshal(map[string]string{"type": "input_audio_buffer.append", "audio": base64.StdEncoding.EncodeToString(pcm)})
+	var item socketMsg
+	if s.cut != nil {
+		item = socketMsg{pcm: slices.Clone(pcm)}
+	} else {
+		raw, _ := json.Marshal(map[string]string{"type": "input_audio_buffer.append", "audio": base64.StdEncoding.EncodeToString(pcm)})
+		item = socketMsg{raw: raw}
+	}
 	select {
-	case s.out <- msg:
+	case s.out <- item:
 		s.queued += len(pcm)
 	default:
 		s.stopPreview("the preview's queue is full")
@@ -202,23 +275,68 @@ func (s *live) stopPreview(why string) {
 	}
 }
 
-// write sends the queued messages in order.
+// write sends the queued messages in order. A closed out is drained
+// first: a failed Final delivers the recording's tail before Salvage.
 func (s *live) write() {
+	defer func() {
+		if s.cut != nil {
+			s.cut.close()
+		}
+		close(s.writeDone)
+	}()
+	vadOpened := false
 	for {
 		select {
-		case msg := <-s.out:
-			n := audioBytes(msg)
-			if err := s.conn.Write(s.ctx, websocket.MessageText, msg); err != nil {
-				s.mu.Lock()
-				if !s.finished {
-					s.stopPreview("writing: " + err.Error())
-				}
-				s.mu.Unlock()
+		case msg, ok := <-s.out:
+			if !ok {
 				return
+			}
+			if s.writeGate != nil {
+				<-s.writeGate
+			}
+			var raw []byte
+			var n, previewed int
+			if msg.raw != nil {
+				raw = msg.raw
+				n = audioBytes(raw)
+				previewed = n
+			} else {
+				if !vadOpened && s.a.vad != nil {
+					vadOpened = true
+					if ms, err := s.a.vad.Open(s.ctx); err != nil {
+						if s.ctx.Err() == nil {
+							s.a.rt.logf("warning", "%s: opening voice activity stream for live preview: %v", s.a.spec.ID, err)
+						}
+					} else {
+						s.cut.setModel(ms)
+					}
+				}
+				n = len(msg.pcm)
+				out, dropped := s.cut.push(msg.pcm)
+				previewed = dropped + len(out)
+				if len(out) > 0 {
+					raw, _ = json.Marshal(map[string]string{"type": "input_audio_buffer.append", "audio": base64.StdEncoding.EncodeToString(out)})
+				}
+			}
+			if len(raw) > 0 {
+				if err := s.conn.Write(s.ctx, websocket.MessageText, raw); err != nil {
+					s.mu.Lock()
+					if !s.finished {
+						s.stopPreview("writing: " + err.Error())
+					}
+					s.mu.Unlock()
+					return
+				}
 			}
 			s.mu.Lock()
 			s.queued -= n
-			s.previewed += n
+			s.previewed += previewed
+			if s.queued == 0 {
+				select {
+				case s.idle <- struct{}{}:
+				default:
+				}
+			}
 			s.mu.Unlock()
 		case <-s.ctx.Done():
 			return
@@ -226,7 +344,8 @@ func (s *live) write() {
 	}
 }
 
-// audioBytes is the PCM an append message carries.
+// audioBytes is the PCM an append message carries. DecodedLen counts
+// the base64 padding as data, so it goes.
 func audioBytes(msg []byte) int {
 	var m struct {
 		Audio string `json:"audio"`
@@ -234,7 +353,11 @@ func audioBytes(msg []byte) int {
 	if json.Unmarshal(msg, &m) != nil {
 		return 0
 	}
-	return base64.StdEncoding.DecodedLen(len(m.Audio))
+	pad := 0
+	for i := len(m.Audio) - 1; i >= 0 && m.Audio[i] == '='; i-- {
+		pad++
+	}
+	return base64.StdEncoding.DecodedLen(len(m.Audio)) - pad
 }
 
 // read turns the socket's segments into partials, and passes the whole
@@ -251,17 +374,15 @@ func (s *live) read() {
 			s.mu.Unlock()
 			return
 		}
+		s.mu.Lock()
+		s.lastRecv = time.Now()
+		s.mu.Unlock()
 		switch ev.Type {
 		case "transcription.completed":
-			s.completed <- ev.Text
+			s.completed <- s.a.plainText(ev.Text)
 			return
 		case "transcription.segment":
-			s.mu.Lock()
-			text, ok := s.asm.apply(ev.Index, ev.Segment, ev.Text, ev.Final)
-			if ok && !s.finished {
-				s.emit(asr.Event{Kind: asr.EventPartial, Text: text})
-			}
-			s.mu.Unlock()
+			s.handleSegment(ev)
 		case "error":
 			s.mu.Lock()
 			s.stopPreview("the server said " + ev.code())
@@ -269,6 +390,17 @@ func (s *live) read() {
 			s.conn.CloseNow()
 			return
 		}
+	}
+}
+
+func (s *live) handleSegment(ev realtimeEvent) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	text, ok := s.asm.apply(ev.Index, ev.Segment, s.a.plainText(ev.Text), ev.Final)
+	if ok && !s.finished {
+		s.emit(asr.Event{Kind: asr.EventPartial, Text: text})
+	} else if ok && text != "" && s.lateCandidates && s.ctx.Err() == nil {
+		s.emit(asr.Event{Kind: asr.EventCandidate, Text: text})
 	}
 }
 
@@ -285,89 +417,45 @@ func (s *live) Finish() error {
 	}
 	s.finished = true
 	pcm := s.audio
+	if s.pc != nil && s.pc.cancelPlanning != nil {
+		s.pc.cancelPlanning()
+	}
+	if s.cancelBatchPreview != nil {
+		s.cancelBatchPreview()
+	}
 	if s.req.LiveResult && s.preview {
 		s.mu.Unlock()
 		go s.finishLive(pcm)
 		return nil
 	}
 	s.preview = false
+	s.finalOnly = true
+	s.lateCandidates = wantsLateCandidates(s.req, s.conn != nil, s.a.spec.Kind)
 	s.mu.Unlock()
 	go s.finalPass(pcm)
 	return nil
 }
 
-// finalPass recognises pcm, the whole recording, once more (what the
-// pieces left of it) and ends the stream with the result.
-func (s *live) finalPass(pcm []byte) {
-	s.conn.CloseNow()
-	start := time.Now()
-	language := s.language
-	var texts []string
-	done, busy := 0, time.Duration(0)
-	if pc := s.pc; pc != nil {
-		select {
-		case pc.wake <- struct{}{}:
-		default:
-		}
-		<-pc.exited
-		s.mu.Lock()
-		done, texts, busy = pc.done, slices.Clone(pc.texts), pc.busy
-		if pc.language != "" {
-			language = pc.language
-		}
-		s.mu.Unlock()
-	}
-	text := ""
-	var err error
-	if tail := pcm[done:]; len(tail) > 0 {
-		text, language, err = s.a.final(s.ctx, s.l, tail, language, s.bias)
-	}
-	took := time.Since(start)
-	s.logFinal(pcm, done, len(texts), busy, took, err)
-	if err != nil {
-		if s.ctx.Err() != nil {
-			err = asr.NetError(s.ctx, Provider, s.ctx.Err())
-		}
-		s.end(asr.Event{Kind: asr.EventError, Err: err})
-		return
-	}
-	text = joinParts(append(texts, text))
-	res := asr.Result{Text: text, Lang: language, Duration: asr.Duration(pcm, sampleRate), Model: s.a.spec.ID, Latency: took}
-	s.end(asr.Event{Kind: asr.EventFinal, Text: text, Result: res})
-}
-
-// slowFinal: a Final after Stop this long gets the Mac's memory in its
-// log line (a model swapped out recognises several times slower).
-const slowFinal = 5 * time.Second
-
-// logFinal logs the Final after Stop: the audio, the pieces recognised
-// while it recorded, the rest, and the Mac's memory when it was slow or
-// failed.
-func (s *live) logFinal(pcm []byte, done, pieces int, busy, took time.Duration, err error) {
-	d := func(b []byte) time.Duration { return asr.Duration(b, sampleRate).Round(100 * time.Millisecond) }
-	line := fmt.Sprintf("%s: Final of %v of audio", s.a.spec.ID, d(pcm))
-	if pieces > 0 {
-		line += fmt.Sprintf(": %d pieces while it recorded (%v of audio in %v), the rest (%v)", pieces, d(pcm[:done]), busy.Round(100*time.Millisecond), d(pcm[done:]))
-	}
-	level := "info"
-	switch {
-	case err != nil && s.ctx.Err() != nil:
-		level, line = "warning", line+fmt.Sprintf(" stopped after %v", took.Round(time.Millisecond))
-	case err != nil:
-		level, line = "warning", line+fmt.Sprintf(" failed after %v: %v", took.Round(time.Millisecond), err)
-	default:
-		line += fmt.Sprintf(" in %v", took.Round(time.Millisecond))
-	}
-	if err != nil || took > slowFinal {
-		line += "; " + memoryNote()
-	}
-	s.a.rt.logf(level, "%s", line)
+func wantsLateCandidates(req asr.StreamRequest, realtime bool, kind string) bool {
+	return req.LatePartials && realtime && kind == kindQwen3ASR && !req.LiveResult
 }
 
 // Salvage is the best text the stream has when its Final failed or took
 // too long (asr.Salvager): the pieces' when they cover at least what the
-// preview heard, else the preview's; "" for none.
+// preview heard, else the preview's; "" for none. Asked after Finish, it
+// first wraps the preview up (once, outside s.mu, as a failed Final
+// does), so a Final still running when its time ran out does not lose
+// the tail either.
 func (s *live) Salvage() string {
+	s.mu.Lock()
+	finished := s.finished
+	if finished {
+		s.lateCandidates = false
+	}
+	s.mu.Unlock()
+	if finished {
+		s.wrapUpPreview()
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	preview := s.asm.text()
@@ -381,6 +469,9 @@ func (s *live) Salvage() string {
 func (s *live) Close() {
 	s.mu.Lock()
 	s.finished = true
+	if s.pc != nil && s.pc.cancelPlanning != nil {
+		s.pc.cancelPlanning()
+	}
 	s.mu.Unlock()
 	s.cancel()
 	s.end(asr.Event{})
@@ -410,6 +501,9 @@ func (s *live) end(ev asr.Event) {
 	s.mu.Unlock()
 	s.once.Do(func() {
 		s.cancel()
+		if s.cut != nil {
+			s.cut.close()
+		}
 		s.l.release()
 	})
 }

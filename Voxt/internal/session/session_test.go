@@ -21,39 +21,63 @@ import (
 var slack = proto.App{PID: 812, BundleID: "com.tinyspeck.slackmacgap", Name: "Slack"}
 
 type harness struct {
-	t     *testing.T
+	t     testing.TB
 	m     *Manager
 	audio *fakeAudio
 	text  *fakeText
 	hist  *memHistory
 	rec   *recorder
 
-	mu         sync.Mutex
-	asr        asr.Provider
-	llm        LLM
-	fallback   LLM // Translate's fallback model (nil: none)
-	resolveErr error
-	logs       []string
+	mu          sync.Mutex
+	asr         asr.Provider
+	llm         LLM
+	resolveGate <-chan struct{}
+	fallback    LLM // Translate's fallback model (nil: none)
+	resolveErr  error
+	// speech is Resolve's speech argument, call by call.
+	speech []bool
+	logs   []string
 	// vadModel is the voice activity model the services have (nil: none).
 	vadModel vad.Model
+	// remote: the language model's requests run side by side (Model.Remote).
+	remote bool
 }
 
-func newHarness(t *testing.T, prov asr.Provider, model LLM, cfgFn func(*Config, *settings.Settings)) *harness {
+func newHarness(t testing.TB, prov asr.Provider, model LLM, cfgFn func(*Config, *settings.Settings)) *harness {
 	h := &harness{t: t, audio: newFakeAudio(), text: &fakeText{focus: proto.FocusResult{PID: 812, Role: "AXTextArea", Editable: true}},
 		hist: &memHistory{dir: t.TempDir()}, rec: newRecorder(), asr: prov, llm: model}
+	if streamer, ok := prov.(*fakeStreamer); ok {
+		streamer.ensureSignals()
+	}
+	if llm, ok := model.(*fakeLLM); ok {
+		llm.ensureSignals()
+	}
 	s := settings.Defaults()
 	s.Dictionary.Enabled = true
+	// One request per Rewrite in most tests; the polish pass's own tests turn it on.
+	s.Features.Rewrite.PolishInstruction = false
 	cfg := Config{
 		Audio: h.audio, Text: h.text, History: h.hist,
-		Resolve: func(ctx context.Context, kind Kind, _ settings.Settings) (Services, error) {
+		Resolve: func(ctx context.Context, kind Kind, _ settings.Settings, speech bool) (Services, error) {
+			if h.resolveGate != nil {
+				select {
+				case <-h.resolveGate:
+				case <-ctx.Done():
+					return Services{}, ctx.Err()
+				}
+			}
 			h.mu.Lock()
 			defer h.mu.Unlock()
+			h.speech = append(h.speech, speech)
 			if h.resolveErr != nil {
 				return Services{}, h.resolveErr
 			}
-			svc := Services{ASR: h.asr, ASRInfo: Model{ID: "doubao", Name: "Doubao", Model: "seed"}, VAD: h.vadModel}
+			var svc Services
+			if speech {
+				svc = Services{ASR: h.asr, ASRInfo: Model{ID: "doubao", Name: "Doubao", Model: "seed"}, VAD: h.vadModel}
+			}
 			if h.llm != nil {
-				svc.LLM, svc.LLMInfo = h.llm, Model{ID: "deepseek", Name: "DeepSeek", Model: "deepseek-chat"}
+				svc.LLM, svc.LLMInfo = h.llm, Model{ID: "deepseek", Name: "DeepSeek", Model: "deepseek-chat", Remote: h.remote}
 			}
 			if h.fallback != nil {
 				svc.Fallback, svc.FallbackInfo = h.fallback, Model{ID: "ollama", Name: "Ollama", Model: "qwen3"}
@@ -69,7 +93,7 @@ func newHarness(t *testing.T, prov asr.Provider, model LLM, cfgFn func(*Config, 
 			h.logs = append(h.logs, level+" "+msg)
 			h.mu.Unlock()
 		},
-		LLMFirstToken: time.Second, LLMStall: 500 * time.Millisecond, LLMPerChar: time.Millisecond, LLMTimeout: 2 * time.Second,
+		LLMBase: time.Second, LLMStall: 500 * time.Millisecond, LLMPerChar: time.Millisecond, LLMTimeout: 2 * time.Second,
 		ASRTimeout: 2 * time.Second, StopGrace: 200 * time.Millisecond,
 	}
 	if cfgFn != nil {
@@ -77,6 +101,7 @@ func newHarness(t *testing.T, prov asr.Provider, model LLM, cfgFn func(*Config, 
 	}
 	cfg.Settings = func() settings.Settings { return s }
 	h.m = New(cfg)
+	t.Cleanup(h.m.Close)
 	return h
 }
 
@@ -186,7 +211,7 @@ func TestPipeline(t *testing.T) {
 				s.Features.Transcribe.Prompt = "Be brief."
 				s.Dictionary.SpeechContext = " Leo works on LLM serving. "
 				s.Audio.LiveResult = true
-				c.LLMFirstToken, c.LLMTimeout = 50*time.Millisecond, 100*time.Millisecond
+				c.LLMBase, c.LLMTimeout = 50*time.Millisecond, 100*time.Millisecond
 			})
 			if !tc.writable {
 				h.text.focus = proto.FocusResult{PID: 812, Role: "AXButton"}
@@ -213,7 +238,7 @@ func TestPipeline(t *testing.T) {
 					t.Errorf("pasted %q, %+v", pastes, end)
 				}
 			case tc.card:
-				if len(pastes) != 0 || !end.Card || end.Inserted || end.Delivery != deliver.ReasonNotEditable {
+				if len(pastes) != 0 || end.Card || end.Inserted || end.Delivery != deliver.ReasonNotEditable {
 					t.Errorf("card: pasted %q, %+v", pastes, end)
 				}
 			default:
@@ -238,14 +263,14 @@ func TestPipeline(t *testing.T) {
 				if len(reqs) != 1 {
 					t.Fatalf("%d llm requests", len(reqs))
 				}
-				// The system prompt, the clean-up's example turn, the input.
+				// The system prompt and the input, with no example turn.
 				msgs := reqs[0].Messages
 				sys, user := msgs[0].Content, msgs[len(msgs)-1].Content
-				if len(msgs) != 4 || msgs[1].Role != llm.User || msgs[2].Role != llm.Assistant || !strings.Contains(sys, "Be brief.") || !strings.Contains(sys, "- VoxtNew") || strings.Contains(sys, "Off") ||
+				if len(msgs) != 2 || !strings.Contains(sys, "Be brief.") || !strings.Contains(sys, "- VoxtNew") || strings.Contains(sys, "Off") ||
 					strings.Contains(sys, "hello") || user != "<input>\nhello VoxtNew\n</input>" || reqs[0].Skill != llm.SkillTranscribeEnhance {
 					t.Errorf("request %+v", reqs[0])
 				}
-				if end.Profile != "custom:glossary" {
+				if end.Profile != "custom:cleanup+glossary" {
 					t.Errorf("profile %q", end.Profile)
 				}
 			}
@@ -262,7 +287,7 @@ func TestPipeline(t *testing.T) {
 			e := entries[0]
 			wantDelivery := "insert"
 			if tc.card {
-				wantDelivery = "card"
+				wantDelivery = "" // card off: not inserted, the app copies it
 			}
 			if e.ID != id || e.Kind != store.KindTranscribe || e.Status != store.StatusDone || e.RawText != "hello aura link" || e.Result != tc.result ||
 				e.AppBundle != slack.BundleID || e.AppName != "Slack" || e.ASRProvider != "doubao" || e.Delivery != wantDelivery || e.Audio != "" {
@@ -517,6 +542,19 @@ func TestBusyTryShortAndMore(t *testing.T) {
 		if end.State != Done || end.Result != "long" || end.StoppedAt.IsZero() {
 			t.Errorf("end %+v", end)
 		}
+		// A podcast is dictated whole: no maxSeconds goes to capture.start,
+		// the recording runs until Stop (Voxt stopped one at 10:00).
+		h.audio.mu.Lock()
+		p := h.audio.params
+		h.audio.mu.Unlock()
+		if len(p) != 1 || p[0].MaxSeconds != 0 {
+			t.Errorf("params %+v", p)
+		}
+		// A dictation asks the helper to keep a Bluetooth headset's input
+		// running for 20 s after it, so that the next one starts with sound.
+		if len(p) == 1 && p[0].HoldSeconds != 20 {
+			t.Errorf("holdSeconds %v, want 20", p[0].HoldSeconds)
+		}
 	})
 	t.Run("a stop that does not stop", func(t *testing.T) {
 		h := newHarness(t, &fakeFile{text: "x"}, nil, nil)
@@ -550,10 +588,15 @@ func TestBusyTryShortAndMore(t *testing.T) {
 		h := newHarness(t, &fakeFile{text: "x"}, nil, nil)
 		id := h.start()
 		h.speak(id, 30)
-		h.rec.wait(t)
+		end := h.rec.wait(t)
 		s := h.rec.waitFor(t, "levels", func(s Snapshot) bool { return len(s.Levels) == Bars })
 		if s.Levels[0] < 0.6 || s.Levels[0] > 0.7 || s.Device != "MacBook Air Microphone" {
 			t.Errorf("levels %v device %q", s.Levels, s.Device)
+		}
+		// Every level counts, past the Bars kept: the waveform tells the
+		// new ones by it (layout.WavePlay).
+		if sent := h.audio.recorded(); end.LevelCount != sent || len(end.Levels) != Bars {
+			t.Errorf("%d levels counted, %d kept; sent %d", end.LevelCount, len(end.Levels), sent)
 		}
 	})
 }

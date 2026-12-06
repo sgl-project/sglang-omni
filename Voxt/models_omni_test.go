@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"github.com/hehehai/actnowkit/conformance"
 	fammodels "github.com/hehehai/actnowkit/models"
 	"os"
 	"path/filepath"
@@ -11,9 +12,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/models"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/models/modelstest"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/omni"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/omni/omnitest"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/resident"
@@ -161,6 +164,152 @@ func TestOmniOpener(t *testing.T) {
 	}
 }
 
+// TestOmniDraft: an installed draft goes with its speech model (the
+// provider changes with it), and deleting the draft unloads the model.
+func TestOmniDraft(t *testing.T) {
+	fakeOmni(t, omnitest.Opts{})
+	a := newSessionApp(t, "", func(*settings.Settings) {}, realLocal{installed: []string{models.ASRFast, models.ASRFastDraft}})
+	draft := a.models.Dir(models.ASRFastDraft)
+	if draft == "" || a.omniDraft(models.ASRFast) != draft {
+		t.Fatalf("draft %q, omniDraft %q", draft, a.omniDraft(models.ASRFast))
+	}
+	if a.omniDraft(models.ASRAccurate) != "" || a.omniDraft(models.ASRFastDraft) != "" || a.omniDraft(models.VADSilero) != "" {
+		t.Error("a draft for a model without one installed")
+	}
+	dir := a.models.Dir(models.ASRFast)
+	p1, err := a.openOmniASR(context.Background(), models.ASRFast, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p2, _ := a.openOmniASR(context.Background(), models.ASRFast, dir); p2 != p1 {
+		t.Error("a second open made another provider")
+	}
+	// Faster transcription off (#3873): the draft stays installed, unused,
+	// and the provider changes; on again, the draft is back.
+	faster := func(on bool) {
+		if err := a.settings.Update(context.Background(), func(s *settings.Settings) {
+			s.Models.Faster = map[string]bool{models.ASRFast: on}
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	faster(false)
+	if a.omniDraft(models.ASRFast) != "" || !a.models.Installed(models.ASRFastDraft) {
+		t.Fatalf("switched off: omniDraft %q", a.omniDraft(models.ASRFast))
+	}
+	if p3, _ := a.openOmniASR(context.Background(), models.ASRFast, dir); p3 == p1 {
+		t.Error("switched off, the provider with the draft")
+	}
+	faster(true)
+	if a.omniDraft(models.ASRFast) != draft {
+		t.Errorf("switched on again: omniDraft %q", a.omniDraft(models.ASRFast))
+	}
+	a.unloadOmni(models.ASRFastDraft)
+	if len(a.omniASR) != 0 {
+		t.Errorf("%d providers after the draft's unload", len(a.omniASR))
+	}
+}
+
+func TestOmniSharedDraftOldProviderDoesNotUseDeletedDraft(t *testing.T) {
+	log := fakeOmni(t, omnitest.Opts{})
+	a := newSessionApp(t, "", func(*settings.Settings) {}, realLocal{installed: []string{models.ASRAccurate, models.ASRAccurateDraft, models.VADSilero}})
+	provider, err := a.openOmniASR(context.Background(), models.ASRAccurate, a.models.Dir(models.ASRAccurate))
+	if err != nil {
+		t.Fatal(err)
+	}
+	draft := a.models.Dir(models.ASRAccurateDraft)
+	if _, err := a.localLib.Delete(context.Background(), models.ASRAccurateDraft, fammodels.ThisApp); err != nil {
+		t.Fatal(err)
+	}
+	transcriber, ok := provider.(asr.FileTranscriber)
+	if !ok {
+		t.Fatal("provider does not transcribe files")
+	}
+	result, err := transcriber.Transcribe(context.Background(), asr.FileRequest{Audio: make([]byte, asr.SampleRate), Format: "pcm", SampleRate: asr.SampleRate})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Text == "" {
+		t.Fatal("no transcript after the draft was deleted")
+	}
+	for _, record := range omnitest.Of(omnitest.Records(log), "launch") {
+		if slices.Contains(record.Args, draft) {
+			t.Errorf("a later launch used the deleted draft: %v", record.Args)
+		}
+	}
+}
+
+// TestOmniSharedDraftUnload: the 1.7B draft serves both 1.7B quants,
+// the 6bit's only once its switch is on (the download said yes for the
+// 8bit, not for it); deleting the draft unloads both speech models,
+// which then start and run without it.
+func TestOmniSharedDraftUnload(t *testing.T) {
+	log := fakeOmni(t, omnitest.Opts{})
+	events := omniEvents(t)
+	a := newSessionApp(t, "", func(*settings.Settings) {}, realLocal{installed: []string{models.ASRAccurate, models.ASRQwen6bit, models.ASRAccurateDraft, models.VADSilero}})
+	draft := a.models.Dir(models.ASRAccurateDraft)
+	if draft == "" {
+		t.Fatal("no shared draft")
+	}
+	if a.omniDraft(models.ASRAccurate) != draft {
+		t.Errorf("the 8bit keeps the old default: omniDraft %q", a.omniDraft(models.ASRAccurate))
+	}
+	if a.omniDraft(models.ASRQwen6bit) != "" {
+		t.Errorf("the shared draft turned the 6bit on without its switch: omniDraft %q", a.omniDraft(models.ASRQwen6bit))
+	}
+	if err := a.settings.Update(context.Background(), func(s *settings.Settings) {
+		s.Models.Faster = map[string]bool{models.ASRQwen6bit: true}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if a.omniDraft(models.ASRQwen6bit) != draft {
+		t.Fatalf("switched on: omniDraft %q", a.omniDraft(models.ASRQwen6bit))
+	}
+	launches := func() []omnitest.Record { return omnitest.Of(omnitest.Records(log), "launch") }
+	// One speech server at a time (the runtime retires a sibling's): open
+	// one, wait for its launch, then the other.
+	for i, id := range []string{models.ASRAccurate, models.ASRQwen6bit} {
+		if _, err := a.openOmniASR(context.Background(), id, a.models.Dir(id)); err != nil {
+			t.Fatal(err)
+		}
+		a.pump("the server", func() bool { return len(launches()) == i+2 }) // the VAD's is the first
+	}
+	for _, l := range launches()[1:] {
+		if !slices.Contains(l.Args, "--draft-model-path") {
+			t.Fatalf("the shared draft not in the launch: %v", l.Args)
+		}
+	}
+	if _, err := a.localLib.Delete(context.Background(), models.ASRAccurateDraft, fammodels.ThisApp); err != nil {
+		t.Fatal(err)
+	}
+	waitUnloaded(t, events, models.ASRQwen6bit) // the server current at the delete
+	// Both servers' processes exited (the 8bit's when the 6bit's launch
+	// retired it).
+	a.pump("both servers stopped", func() bool { return len(omnitest.Of(omnitest.Records(log), "shutdown")) == 2 })
+	if len(a.omniASR) != 0 {
+		t.Fatalf("%d providers after the draft's delete", len(a.omniASR))
+	}
+	// Without the draft both models start and run as before: no draft in
+	// the launch.
+	before := len(launches())
+	for i, id := range []string{models.ASRAccurate, models.ASRQwen6bit} {
+		if _, err := a.openOmniASR(context.Background(), id, a.models.Dir(id)); err != nil {
+			t.Fatalf("reopen %s: %v", id, err)
+		}
+		a.pump("the server again", func() bool { return len(launches()) == before+i+1 })
+	}
+	for _, l := range launches()[before:] {
+		if slices.Contains(l.Args, "--draft-model-path") {
+			t.Errorf("a relaunch with the deleted draft: %v", l.Args)
+		}
+	}
+	for _, id := range []string{models.ASRAccurate, models.ASRQwen6bit} {
+		if a.omniDraft(id) != "" {
+			t.Errorf("%s: a draft without its files", id)
+		}
+	}
+}
+
 // eventually waits for cond, at most 10 s.
 func eventually(t *testing.T, what string, cond func() bool) {
 	t.Helper()
@@ -170,4 +319,105 @@ func eventually(t *testing.T, what string, cond func() bool) {
 		}
 	}
 	t.Fatalf("timed out: %s", what)
+}
+
+// TestOmniSpecsAreTheCatalogue: every omni model of the catalogue (but the
+// tokenizers, files of another) has a spec of the same repo and commit, and
+// every spec a catalogue entry.
+func TestOmniSpecsAreTheCatalogue(t *testing.T) {
+	n := 0
+	for _, m := range models.Catalog() {
+		if m.Runtime != models.Omni || m.Kind == models.Aux || m.Kind == models.Draft { // a draft rides on its model's server
+			continue
+		}
+		n++
+		s, ok := omni.Lookup(m.ID)
+		if !ok || s.Repo != m.Repo || s.Revision != m.Revision || (s.ASR != nil) != (m.Kind == models.ASR) {
+			t.Errorf("%s: spec %+v, catalogue %s@%s", m.ID, s, m.Repo, m.Revision)
+		}
+	}
+	if len(omni.Models()) != n {
+		t.Errorf("%d specs, %d omni models in the catalogue", len(omni.Models()), n)
+	}
+}
+
+// TestOmniFolderLinksTheTokenizer: a Whisper model's server gets a folder
+// with its own files and its tokenizer's; a model without one, its own.
+func TestOmniFolderLinksTheTokenizer(t *testing.T) {
+	m, hub := openTestModels(t, models.ASRWhisperSmall, models.AuxWhisperSmall, models.ASRFast)
+	a := &app{models: m}
+	a.omniCache = t.TempDir()
+	own := m.Dir(models.ASRFast)
+	if got, err := a.omniFolder(models.ASRFast, own); err != nil || got != own {
+		t.Errorf("qwen: %q, %v", got, err)
+	}
+	dir, err := a.omniFolder(models.ASRWhisperSmall, m.Dir(models.ASRWhisperSmall))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{"config.json", "weights.npz", "vocab.json", "tokenizer_config.json"} {
+		if _, err := os.Stat(filepath.Join(dir, f)); err != nil {
+			t.Errorf("%s: %v", f, err)
+		}
+	}
+	if !strings.HasPrefix(dir, a.omniCache) || strings.HasPrefix(dir, hub) {
+		t.Errorf("folder %s", dir)
+	}
+	// Opened again, the links stay as they are: a server may be loading.
+	before, _ := os.Lstat(filepath.Join(dir, "vocab.json"))
+	if again, err := a.omniFolder(models.ASRWhisperSmall, m.Dir(models.ASRWhisperSmall)); err != nil || again != dir {
+		t.Fatalf("again: %q, %v", again, err)
+	}
+	if after, err := os.Lstat(filepath.Join(dir, "vocab.json")); err != nil || !os.SameFile(before, after) {
+		t.Errorf("the links were made again: %v", err)
+	}
+	b, _ := openTestModels(t, models.ASRWhisperSmall)
+	if _, err := (&app{models: b}).omniFolder(models.ASRWhisperSmall, b.Dir(models.ASRWhisperSmall)); !errors.Is(err, local.ErrNotInstalled) {
+		t.Errorf("without the tokenizer: %v", err)
+	}
+}
+
+// openTestModels is a Manager over a temporary model library with the
+// models ids installed (sparse files), and its $HUB.
+func openTestModels(t *testing.T, ids ...string) (*models.Manager, string) {
+	t.Helper()
+	fx := conformance.New(t)
+	if err := modelstest.Seed(fx.Hub, ids...); err != nil {
+		t.Fatal(err)
+	}
+	m := models.Open(models.Options{Store: fx.Peer("dev.hehehai.voxtnew")})
+	t.Cleanup(m.Close)
+	return m, fx.Hub
+}
+
+// TestWarmSpeech: Transcribe's speech model starts loading once the app
+// is ready, and the model chosen instead as soon as it is chosen, both
+// before any session; a helper that starts again loads nothing.
+func TestWarmSpeech(t *testing.T) {
+	log := fakeOmni(t, omnitest.Opts{})
+	a := newSessionApp(t, "", func(s *settings.Settings) { s.Features.Transcribe.ASR = models.ASRFast },
+		realLocal{installed: []string{models.ASRFast, models.ASRAccurate}})
+	launched := func(id string) int {
+		n, dir := 0, a.models.Dir(id)
+		for _, r := range omnitest.Of(omnitest.Records(log), "launch") {
+			if slices.Contains(r.Args, dir) {
+				n++
+			}
+		}
+		return n
+	}
+	a.pump("the helper", a.helperReady)
+	eventually(t, "the model loading at the start", func() bool { return launched(models.ASRFast) == 1 })
+	if launched(models.ASRAccurate) != 0 {
+		t.Error("the other model loaded too")
+	}
+	a.updateSettings(func(s *settings.Settings) { setFeatureModel(s, local.ASR, "transcribe", models.ASRAccurate) })
+	a.pump("the chosen model loading", func() bool { return launched(models.ASRAccurate) == 1 })
+
+	a.restartHelper()
+	a.pump("the helper stopping", func() bool { return !a.helperReady() })
+	a.pump("the helper again", a.helperReady)
+	if launched(models.ASRFast) != 1 || launched(models.ASRAccurate) != 1 {
+		t.Errorf("after the helper started again: %d and %d launches", launched(models.ASRFast), launched(models.ASRAccurate))
+	}
 }

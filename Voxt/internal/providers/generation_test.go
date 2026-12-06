@@ -22,7 +22,7 @@ func TestCapabilities(t *testing.T) {
 		{"custom", "", []string{"", "effort"}, effortsCustom, func(c GenCaps) bool { return c.Verbosity && slices.Contains(c.Efforts, "max") }},
 		{"anthropic", "", []string{"", "budget"}, nil, func(c GenCaps) bool { return c.TopK && !c.ResponseFormat }},
 		{"ollama", "", []string{"", "off", "on", "effort"}, []string{"low", "medium", "high"}, func(c GenCaps) bool {
-			return c.KeepAlive && c.Options && c.JSONSchema && c.MinP && c.Seed && c.Penalties
+			return c.KeepAlive && c.JSONSchema && c.MinP && c.Seed && c.Penalties
 		}},
 		{"omlx", "", nil, nil, func(c GenCaps) bool { return c.IncludeUsage && c.JSONSchema && c.TopK }},
 		{"lmstudio", "", nil, nil, func(c GenCaps) bool { return !c.IncludeUsage && !c.JSONSchema && c.TopK }},
@@ -47,20 +47,20 @@ func ptr[T any](v T) *T { return &v }
 // on save; unset settings stay out of settings.json.
 func TestGenerationSettings(t *testing.T) {
 	g := settings.Generation{MaxOutputTokens: ptr(131072), Temperature: ptr(0.0), TopP: ptr(0.9),
-		Thinking: llm.ThinkEffort, ThinkingEffort: "none", ExtraBodyJSON: `{"user":"me"}`, OptionsJSON: " "}
+		Thinking: llm.ThinkEffort, ThinkingEffort: "none", ThinkingOffUnder: 200, ExtraBodyJSON: `{"user":"me"}`}
 	p, err := Config(settings.Provider{ID: llm.Custom, Endpoint: "https://example.com/v1", Model: "m", Generation: g}).Resolve()
 	if err != nil {
 		t.Fatal(err)
 	}
 	pg := p.Generation
 	if *pg.MaxOutputTokens != 131072 || *pg.Temperature != 0 || *pg.TopP != 0.9 || pg.Thinking.Mode != llm.ThinkEffort ||
-		pg.Thinking.Effort != "none" || pg.ExtraBody["user"] != "me" || pg.Options != nil {
+		pg.Thinking.Effort != "none" || pg.ThinkOffUnder != 200 || pg.ExtraBody["user"] != "me" {
 		t.Errorf("generation %+v", pg)
 	}
 	if err := CheckGeneration(g); err != nil {
 		t.Error(err)
 	}
-	for _, bad := range []settings.Generation{{ExtraBodyJSON: "[1]"}, {OptionsJSON: "{"}, {JSONSchema: "null"}} {
+	for _, bad := range []settings.Generation{{ExtraBodyJSON: "[1]"}, {JSONSchema: "null"}} {
 		if CheckGeneration(bad) == nil {
 			t.Errorf("accepted %+v", bad)
 		}
@@ -68,5 +68,42 @@ func TestGenerationSettings(t *testing.T) {
 	raw, _ := json.Marshal(settings.Provider{ID: "openai"})
 	if strings.Contains(string(raw), "generation") {
 		t.Errorf("unset settings saved: %s", raw)
+	}
+}
+
+// TestAPIFormat: only OpenAI and custom services offer the Responses API
+// and only Anthropic the Messages API, Chat Completions first; a setup
+// passes its choice and its prompt caching on, and one saved before the
+// option existed stays on chat completions.
+func TestAPIFormat(t *testing.T) {
+	for _, pr := range llm.Presets() {
+		var want []string
+		switch pr.ID {
+		case "openai", llm.Custom:
+			want = []string{"", llm.APIResponses}
+		case "anthropic":
+			want = []string{"", llm.APIMessages}
+		}
+		if got := Capabilities(pr.ID, "").APIFormats; !slices.Equal(got, want) {
+			t.Errorf("%s: APIFormats %q", pr.ID, got)
+		}
+	}
+	cfg := Config(settings.Provider{ID: "anthropic", APIFormat: llm.APIMessages, Generation: settings.Generation{PromptCache: true}})
+	if cfg.API != llm.APIMessages || !cfg.Generation.PromptCache {
+		t.Errorf("Anthropic: API %q, prompt cache %v", cfg.API, cfg.Generation.PromptCache)
+	}
+	if api := Config(settings.Provider{ID: "openai", APIFormat: llm.APIResponses}).API; api != llm.APIResponses {
+		t.Errorf("API %q", api)
+	}
+	var old settings.Provider
+	if err := json.Unmarshal([]byte(`{"id":"openai","model":"gpt-4.1-mini"}`), &old); err != nil {
+		t.Fatal(err)
+	}
+	if api := Config(old).API; api != "" {
+		t.Errorf("an old setup: API %q", api)
+	}
+	raw, _ := json.Marshal(old)
+	if strings.Contains(string(raw), "apiFormat") {
+		t.Errorf("the default is written: %s", raw)
 	}
 }
