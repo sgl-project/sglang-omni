@@ -11,6 +11,14 @@ from unittest.mock import patch
 import pytest
 
 import sglang_omni.platforms as platforms
+import sglang_omni.scheduling.engine_factory as engine_factory
+from sglang_omni.platforms.cuda import CUDAOmniPlatform
+from sglang_omni.platforms.interface import OmniPlatform
+from sglang_omni.platforms.rocm import ROCMOmniPlatform
+from sglang_omni.scheduling.generation_batch_policy import (
+    build_generation_batch_overrides,
+)
+from tests.unit_test.fixtures.accelerator import fake_gcn_arch_name
 
 TEST_MAX_TOTAL_TOKENS = 82000
 
@@ -755,3 +763,76 @@ def test_builder_forwards_placement_fraction_to_bootstrap(
         )
 
     assert create_infrastructure.call_args.kwargs["total_gpu_memory_fraction"] == 0.52
+
+
+class AttentionDefaultsTestBuilder(engine_factory.AsrEngineBuilder[object]):
+    model_name = "Test ASR"
+    context_length = 4096
+
+    def generation_defaults(self, *, dtype: str) -> engine_factory.GenerationDefaults:
+        defaults: engine_factory.GenerationDefaults = {
+            "max_running_requests": 16,
+            "dtype": dtype,
+        }
+        self.apply_platform_attention_defaults(defaults)
+        return defaults
+
+    def make_adapters(self, model: object) -> tuple[None, None]:
+        return None, None
+
+
+@pytest.mark.parametrize(
+    ("platform_type", "gcn_arch_name", "expected_backend", "expected_lean"),
+    [
+        (ROCMOmniPlatform, "gfx1100", "triton", False),
+        (CUDAOmniPlatform, "gfx1100", None, None),
+    ],
+)
+def test_apply_platform_attention_defaults_by_platform_and_arch(
+    monkeypatch: pytest.MonkeyPatch,
+    platform_type: type[OmniPlatform],
+    gcn_arch_name: str,
+    expected_backend: str | None,
+    expected_lean: bool | None,
+) -> None:
+    """Shared engine builder delegates GPU attention defaults to the active platform and lets explicit overrides win."""
+    monkeypatch.setattr(platforms, "current_platform", platform_type())
+    queried_gpu_ids = fake_gcn_arch_name(monkeypatch, gcn_arch_name)
+    builder = AttentionDefaultsTestBuilder()
+    builder.gpu_id = 1
+
+    overrides = build_generation_batch_overrides(
+        **builder.generation_defaults(dtype="bfloat16")
+    )
+    explicit_overrides = build_generation_batch_overrides(
+        **builder.generation_defaults(dtype="bfloat16"),
+        server_args_overrides={
+            "attention_backend": "aiter",
+            "enable_lean_attention": True,
+        },
+    )
+
+    assert overrides.get("attention_backend") == expected_backend
+    assert overrides.get("enable_lean_attention") == expected_lean
+    assert explicit_overrides["attention_backend"] == "aiter"
+    assert explicit_overrides["enable_lean_attention"] is True
+    assert queried_gpu_ids == ([1, 1] if platform_type is ROCMOmniPlatform else [])
+
+
+def test_apply_platform_attention_defaults_skips_cpu_stage_without_probing_gpu(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A stage placed on cpu on a consumer RDNA host must keep the CPU attention default without querying GPU properties."""
+    monkeypatch.setattr(platforms, "current_platform", ROCMOmniPlatform())
+    queried_gpu_ids = fake_gcn_arch_name(monkeypatch, "gfx1100")
+    builder = AttentionDefaultsTestBuilder()
+    builder.device = "cpu"
+    builder.gpu_id = 0
+
+    overrides = build_generation_batch_overrides(
+        **builder.generation_defaults(dtype="bfloat16")
+    )
+
+    assert overrides.get("attention_backend") is None
+    assert overrides.get("enable_lean_attention") is None
+    assert queried_gpu_ids == []

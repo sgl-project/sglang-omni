@@ -12,13 +12,13 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
-import torch
 from sglang.srt.arg_groups.cuda_graph_hook import (
     generate_prefill_cuda_graph_batch_sizes,
 )
 
 import sglang_omni.models.qwen3_asr.engine_builder as qwen3_asr_builder
 import sglang_omni.models.qwen3_asr.stages as qwen3_asr_stages
+import sglang_omni.platforms as platforms
 import sglang_omni.scheduling.bootstrap as bootstrap
 import sglang_omni.scheduling.omni_scheduler as omni_scheduler
 import sglang_omni.scheduling.sglang_backend as sglang_backend
@@ -32,6 +32,7 @@ from sglang_omni.models.registry import PIPELINE_CONFIG_REGISTRY
 from sglang_omni.platforms.cpu import CPUOmniPlatform
 from sglang_omni.platforms.cuda import CUDAOmniPlatform
 from sglang_omni.platforms.interface import OmniPlatform
+from sglang_omni.platforms.rocm import ROCMOmniPlatform
 from sglang_omni.platforms.xpu import XPUOmniPlatform
 from sglang_omni.scheduling.bootstrap import InfrastructureOptions
 from sglang_omni.scheduling.generation_batch_policy import (
@@ -40,12 +41,16 @@ from sglang_omni.scheduling.generation_batch_policy import (
     build_generation_batch_overrides,
     validate_generation_batch_policy,
 )
+from tests.unit_test.fixtures.accelerator import fake_gcn_arch_name
 
 
 @pytest.fixture(autouse=True)
 def select_cpu_platform_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(qwen3_asr_builder.current_platform, "is_cuda", lambda: False)
     monkeypatch.setattr(qwen3_asr_builder.current_platform, "is_rocm", lambda: False)
+    monkeypatch.setattr(
+        platforms.current_platform, "get_attention_defaults", lambda gpu_id: {}
+    )
 
 
 def sglang_prefill_ladder(max_bs: int) -> list[int]:
@@ -145,20 +150,6 @@ def make_engine_builder(
     )
     builder.context_length = context_length
     return builder
-
-
-def fake_gcn_arch_name(
-    monkeypatch: pytest.MonkeyPatch, gcn_arch_name: str
-) -> list[int]:
-    """Report gcn_arch_name for every GPU; return the GPU ids that were queried."""
-    queried_gpu_ids: list[int] = []
-    monkeypatch.setattr(
-        torch.cuda,
-        "get_device_properties",
-        lambda gpu_id: queried_gpu_ids.append(gpu_id)
-        or SimpleNamespace(gcnArchName=gcn_arch_name),
-    )
-    return queried_gpu_ids
 
 
 @pytest.mark.parametrize(
@@ -405,30 +396,13 @@ def test_qwen3_asr_explicit_prefill_backend_overrides_rocm_default(
     assert overrides["prefill_attention_backend"] == "aiter"
 
 
-@pytest.mark.parametrize(
-    ("is_rocm", "gcn_arch_name", "expected_backend", "expected_lean"),
-    [
-        (True, "gfx1201", "triton", False),
-        (True, "gfx1100", "triton", False),
-        (True, "gfx1250", None, None),
-        (False, "gfx1201", None, None),
-    ],
-)
-def test_qwen3_asr_defaults_attention_to_triton_on_consumer_rdna(
+def test_qwen3_asr_applies_platform_attention_defaults_on_consumer_rdna(
     monkeypatch: pytest.MonkeyPatch,
-    is_rocm: bool,
-    gcn_arch_name: str,
-    expected_backend: str | None,
-    expected_lean: bool | None,
 ) -> None:
-    """Qwen3-ASR on consumer RDNA crashed at startup: the default AITER attention kernels fail to compile, and Triton's Lean decode kernel overflows the LDS when decode graphs for batch 16 and above are captured."""
-    monkeypatch.setattr(
-        qwen3_asr_builder.current_platform,
-        "is_rocm",
-        lambda: is_rocm,
-    )
+    """Qwen3-ASR delegates consumer RDNA attention defaults to the shared platform hook while preserving explicit overrides and CPU stages."""
+    monkeypatch.setattr(platforms, "current_platform", ROCMOmniPlatform())
     monkeypatch.setattr(qwen3_asr_builder, "is_gfx95_supported", lambda: False)
-    queried_gpu_ids = fake_gcn_arch_name(monkeypatch, gcn_arch_name)
+    queried_gpu_ids = fake_gcn_arch_name(monkeypatch, "gfx1201")
     builder = make_engine_builder(mm_attention_backend="triton_attn")
     builder.gpu_id = 1
 
@@ -443,30 +417,19 @@ def test_qwen3_asr_defaults_attention_to_triton_on_consumer_rdna(
         },
     )
 
-    assert overrides.get("attention_backend") == expected_backend
-    assert overrides.get("enable_lean_attention") == expected_lean
+    assert overrides["attention_backend"] == "triton"
+    assert overrides["enable_lean_attention"] is False
     assert explicit_overrides["attention_backend"] == "aiter"
     assert explicit_overrides["enable_lean_attention"] is True
-    assert queried_gpu_ids == ([1, 1] if is_rocm else [])
+    assert queried_gpu_ids == [1, 1]
 
-
-def test_qwen3_asr_cpu_stage_keeps_cpu_attention_default_on_consumer_rdna(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A Qwen3-ASR stage placed on cpu on a consumer RDNA host was given the GPU-only Triton attention backend."""
-    monkeypatch.setattr(qwen3_asr_builder.current_platform, "is_rocm", lambda: True)
-    monkeypatch.setattr(qwen3_asr_builder, "is_gfx95_supported", lambda: False)
-    fake_gcn_arch_name(monkeypatch, "gfx1201")
-    builder = make_engine_builder(mm_attention_backend="triton_attn")
     builder.device = "cpu"
-    builder.gpu_id = 0
-
-    overrides = build_generation_batch_overrides(
+    cpu_overrides = build_generation_batch_overrides(
         **builder.generation_defaults(dtype="bfloat16")
     )
-
-    assert overrides.get("attention_backend") is None
-    assert overrides.get("enable_lean_attention") is None
+    assert cpu_overrides.get("attention_backend") is None
+    assert cpu_overrides.get("enable_lean_attention") is None
+    assert queried_gpu_ids == [1, 1]
 
 
 def test_qwen3_asr_torch_mps_uses_eager_native_profile() -> None:

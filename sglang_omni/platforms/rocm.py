@@ -8,6 +8,7 @@ from sglang.srt.arg_groups.model_override_base import resolved_view
 from sglang.srt.platforms.rocm import RocmDeviceMixin
 
 from sglang_omni.platforms.interface import (
+    AttentionDefaults,
     OmniPlatform,
     RMSNormKernel,
     build_cuda_compatible_stage_process_env,
@@ -21,6 +22,9 @@ if TYPE_CHECKING:
     from sglang_omni.platforms.device_graph import DeviceGraphBackend
 else:
     pass
+
+
+CONSUMER_RDNA_GCN_ARCH_PREFIXES = ("gfx11", "gfx120")
 
 
 class ROCMOmniPlatform(RocmDeviceMixin, OmniPlatform):
@@ -93,3 +97,15 @@ class ROCMOmniPlatform(RocmDeviceMixin, OmniPlatform):
 
     def enable_code2wav_graph(self) -> bool:
         return False
+
+    def get_attention_defaults(self, gpu_id: int) -> AttentionDefaults:
+        # note (shawnka1zhang): SGLang 0.5.23 AITER fails on consumer RDNA and Lean decode overflows 64 KB LDS.
+        if torch.cuda.get_device_properties(gpu_id).gcnArchName.startswith(
+            CONSUMER_RDNA_GCN_ARCH_PREFIXES
+        ):
+            return {
+                "attention_backend": "triton",
+                "enable_lean_attention": False,
+            }
+        else:
+            return {}
