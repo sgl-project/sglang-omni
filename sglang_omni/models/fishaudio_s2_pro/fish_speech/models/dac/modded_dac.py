@@ -398,16 +398,14 @@ class WindowLimitedTransformer(Transformer):
         Make mask to form window limited attention.
         """
         if self.causal:
-            mask = torch.tril(torch.ones(max_length, max_length, device=device))
             row_indices = torch.arange(max_length, device=device).view(-1, 1)
             window_size = self.window_size or max_length
             valid_range = (row_indices - window_size + 1).clamp(min=0)
             column_indices = torch.arange(max_length, device=device)
-            mask = (column_indices >= valid_range) & mask.bool()
+            mask = (column_indices <= row_indices) & (column_indices >= valid_range)
         else:
             raise NotImplementedError
-        mask = mask.bool()[None, None]
-        return mask
+        return mask[None, None]
 
     def make_mask(
         self,
@@ -419,14 +417,14 @@ class WindowLimitedTransformer(Transformer):
         Make ordinary mask if window size is not specified.
         """
         if self.causal:
-            mask = torch.tril(torch.ones(max_length, max_length, device=device))
+            row_indices = torch.arange(max_length, device=device).view(-1, 1)
+            column_indices = torch.arange(max_length, device=device)
+            mask = column_indices <= row_indices
         else:
-            mask = torch.ones(max_length, max_length, device=device)
-            mask = mask.bool()[None, None]
+            mask = torch.ones((max_length, max_length), dtype=torch.bool, device=device)
             for i, x_len in enumerate(x_lens):
-                mask[:x_len, i] = 0
-        mask = mask.bool()[None, None]
-        return mask
+                mask[:x_len, i] = False
+        return mask[None, None]
 
     def forward(
         self,

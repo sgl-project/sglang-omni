@@ -65,6 +65,9 @@ from sglang_omni.models.fishaudio_drama3.vocoder import (
     Drama3VocoderScheduler,
 )
 from sglang_omni.models.fishaudio_drama3.window_graphs import WindowGraphDecoder
+from sglang_omni.models.fishaudio_s2_pro.fish_speech.models.dac.modded_dac import (
+    WindowLimitedTransformer,
+)
 from sglang_omni.models.fishaudio_s2_pro.stages import load_codec
 from sglang_omni.scheduling.audio_stream import WindowDecoder
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
@@ -77,8 +80,10 @@ logger = logging.getLogger(__name__)
 
 CODEC_FILE_NAME = "codec.pth"
 REFERENCE_ENCODE_WARMUP_SECONDS = 1.0
-MEMORY_PROBE_ROW_COUNT = 2
-MEMORY_PROBE_FRAME_COUNT = 128
+# note: >128 frames exercises CodecTransformer's masked path (window_size=128).
+MEMORY_PROBE_ROW_COUNT = 1
+MEMORY_PROBE_FRAME_COUNT = 192
+MEMORY_PROBE_LONG_FRAME_COUNT = 384
 # note (Wenyao Gao): spacing of the non-streaming graph lengths, so a request
 # pads at most 7 frames.
 UTTERANCE_GRAPH_FRAME_STEP = 8
@@ -300,6 +305,17 @@ def create_tts_engine_executor(
     )
 
 
+def mask_floor_per_frame_sq(decode: WindowDecoder) -> int:
+    """Shared (1, 1, L, L) bool mask bytes per frame^2 in quantizer.post_module."""
+    target = getattr(decode, "decode", decode)
+    codec = getattr(target, "codec", None) or getattr(target, "__self__", None)
+    post_module = getattr(getattr(codec, "quantizer", None), "post_module", None)
+    if not isinstance(post_module, WindowLimitedTransformer):
+        return 0
+    else:
+        return 3 if post_module.window_size is not None else 1
+
+
 def measure_max_padded_frames_per_decode(
     decode: WindowDecoder,
     *,
@@ -311,26 +327,54 @@ def measure_max_padded_frames_per_decode(
     device_module = torch.get_device_module(device)
     device_module.empty_cache()
     held_bytes = device_module.memory_reserved(device)
-    probe_codes = torch.zeros(
-        (MEMORY_PROBE_ROW_COUNT, num_codebooks, MEMORY_PROBE_FRAME_COUNT),
-        dtype=torch.long,
-        device=device,
-    )
-    allocated_bytes = device_module.memory_allocated(device)
-    device_module.reset_peak_memory_stats(device)
-    with torch.no_grad():
-        decode(probe_codes)
-    probe_peak_bytes = device_module.max_memory_allocated(device) - allocated_bytes
-    device_module.empty_cache()
-    bytes_per_padded_frame = math.ceil(
-        probe_peak_bytes / (MEMORY_PROBE_ROW_COUNT * MEMORY_PROBE_FRAME_COUNT)
+
+    def probe_peak(frame_count: int) -> int:
+        probe_codes = torch.zeros(
+            (MEMORY_PROBE_ROW_COUNT, num_codebooks, frame_count),
+            dtype=torch.long,
+            device=device,
+        )
+        allocated_bytes = device_module.memory_allocated(device)
+        device_module.reset_peak_memory_stats(device)
+        with torch.no_grad():
+            decode(probe_codes)
+        peak_bytes = device_module.max_memory_allocated(device) - allocated_bytes
+        del probe_codes
+        device_module.empty_cache()
+        return peak_bytes
+
+    long_frames = min(MEMORY_PROBE_LONG_FRAME_COUNT, max(1, max_new_tokens))
+    long_peak = probe_peak(long_frames)
+    if long_frames <= 1:
+        quad_per_frame_sq = 0.0
+        linear_per_frame = max(0.0, long_peak / (MEMORY_PROBE_ROW_COUNT * long_frames))
+    else:
+        short_frames = min(MEMORY_PROBE_FRAME_COUNT, long_frames // 2)
+        short_peak = probe_peak(short_frames)
+        scale = long_frames / short_frames
+        quad_denom = MEMORY_PROBE_ROW_COUNT * long_frames * (long_frames - short_frames)
+        quad_per_frame_sq = max(0.0, (long_peak - scale * short_peak) / quad_denom)
+        linear_per_frame = max(
+            0.0,
+            short_peak / (MEMORY_PROBE_ROW_COUNT * short_frames)
+            - quad_per_frame_sq * short_frames,
+        )
+    bytes_per_padded_frame = max(
+        1, math.ceil(linear_per_frame + quad_per_frame_sq * max_new_tokens)
     )
     device_bytes = device_module.get_device_properties(device).total_memory
     if total_gpu_memory_fraction is None:
         share_bytes = device_bytes
     else:
         share_bytes = int(total_gpu_memory_fraction * device_bytes)
-    max_padded_frames_per_decode = (share_bytes - held_bytes) // bytes_per_padded_frame
+    shared_mask_bytes = math.ceil(
+        max(0.0, mask_floor_per_frame_sq(decode) - quad_per_frame_sq)
+        * max_new_tokens
+        * max_new_tokens
+    )
+    max_padded_frames_per_decode = (
+        max(0, share_bytes - held_bytes - shared_mask_bytes) // bytes_per_padded_frame
+    )
     if max_padded_frames_per_decode < max_new_tokens:
         raise ValueError(
             f"the vocoder process's GPU memory share of {share_bytes / 2**30:.2f} GiB "
@@ -346,8 +390,9 @@ def measure_max_padded_frames_per_decode(
     logger.info(
         f"Drama 3 vocoder: a non-streaming decode takes up to "
         f"{max_padded_frames_per_decode} padded frames of {bytes_per_padded_frame} "
-        f"bytes each; share {share_bytes / 2**30:.2f} GiB, held "
-        f"{held_bytes / 2**30:.2f} GiB"
+        f"bytes each (mask reserve {shared_mask_bytes / 2**20:.1f} MiB for "
+        f"max_new_tokens={max_new_tokens}); share {share_bytes / 2**30:.2f} GiB, "
+        f"held {held_bytes / 2**30:.2f} GiB"
     )
     return max_padded_frames_per_decode
 
