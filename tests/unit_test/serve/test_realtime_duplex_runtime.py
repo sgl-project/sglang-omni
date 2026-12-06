@@ -26,6 +26,7 @@ from sglang_omni.serve.realtime.control import (
     Closed,
     Drained,
     Failure,
+    Listening,
     UnitCompleted,
     Updated,
 )
@@ -56,6 +57,7 @@ from sglang_omni.serve.realtime.types import (
     ContextLimitError,
     Envelope,
     InteractionAdapter,
+    MS_PER_SECOND,
     OutputBudgetError,
     OutputSink,
     ProtocolError,
@@ -80,6 +82,13 @@ TEST_WAIT_TIMEOUT_SECONDS = 5.0
 ACTIVITY_LIMITS = RuntimeLimits(
     session_update_timeout_s=ACTIVITY_TIMEOUT_SECONDS,
     idle_timeout_s=ACTIVITY_TIMEOUT_SECONDS,
+)
+LISTENING_GRACE_SECONDS = 1.0
+LISTENING_IDLE_TIMEOUT_SECONDS = 3.0
+LISTENING_LIMITS = RuntimeLimits(
+    idle_timeout_s=LISTENING_IDLE_TIMEOUT_SECONDS,
+    is_listening_event_enabled=True,
+    listening_event_grace_s=LISTENING_GRACE_SECONDS,
 )
 
 
@@ -286,7 +295,8 @@ async def open_runtime(
 
 
 async def receive_until(
-    runtime: SessionRuntime, event_type: type[Drained | UnitCompleted | Closed]
+    runtime: SessionRuntime,
+    event_type: type[Drained | UnitCompleted | Closed | Listening | ResponseStarted],
 ) -> list[Envelope]:
     envelopes: list[Envelope] = []
     loop = asyncio.get_running_loop()
@@ -1752,3 +1762,133 @@ async def test_cancellation_during_connection_cleanup_preserves_its_origin(
             await session.run()
     assert runtime.state == "CLOSED"
     assert adapter.close_call_count == 1
+
+
+async def end_and_drain(
+    runtime: SessionRuntime, adapter: GatedAdapter
+) -> list[Envelope]:
+    """End input after one unit and collect envelopes up to the drain."""
+    await runtime.append(b"\1" * UNIT_BYTES, 0, None, "client_append_0")
+    await asyncio.wait_for(adapter.has_started.wait(), TEST_WAIT_TIMEOUT_SECONDS)
+    await runtime.end("client_end")
+    adapter.release.set()
+    return await receive_until(runtime, Drained)
+
+
+def listening_events(envelopes: list[Envelope]) -> list[Listening]:
+    return [entry.event for entry in envelopes if isinstance(entry.event, Listening)]
+
+
+@pytest.mark.asyncio
+async def test_listening_event_fires_once_after_grace_and_keeps_idle_deadline(
+    fake_clock: FakeClock,
+) -> None:
+    """Ended input with no response emits one listening event that does not defer the idle close."""
+    adapter = GatedAdapter([])
+    async with open_runtime(adapter, LISTENING_LIMITS) as runtime:
+        await end_and_drain(runtime, adapter)
+        await fake_clock.advance(0)
+        await fake_clock.advance(LISTENING_GRACE_SECONDS)
+        listening_envelopes = await receive_until(runtime, Listening)
+        assert len(listening_events(listening_envelopes)) == 1
+        assert listening_envelopes[-1].event == Listening(
+            float(NATIVE_UNIT_MS),
+            float(NATIVE_UNIT_MS),
+            LISTENING_GRACE_SECONDS * MS_PER_SECOND,
+            "client_end",
+        )
+
+        # The idle deadline stays at drain plus the idle timeout; the event must not restart it.
+        await fake_clock.advance(
+            LISTENING_IDLE_TIMEOUT_SECONDS
+            - LISTENING_GRACE_SECONDS
+            + 2 * DEADLINE_EPSILON_SECONDS
+        )
+        envelopes = await receive_until(runtime, Closed)
+        assert listening_events(envelopes) == []
+        assert closing_failure(envelopes) == ("idle_timeout", "idle_timeout")
+
+
+@pytest.mark.asyncio
+async def test_listening_event_is_suppressed_when_a_response_started(
+    fake_clock: FakeClock,
+) -> None:
+    """A model that already started replying does not report a listening turn."""
+    adapter = GatedAdapter([])
+    async with open_runtime(adapter, LISTENING_LIMITS) as runtime:
+        await runtime.append(b"\1" * UNIT_BYTES, 0, None, "client_append_0")
+        await asyncio.wait_for(adapter.has_started.wait(), TEST_WAIT_TIMEOUT_SECONDS)
+        assert adapter.output_sink is not None
+        await adapter.output_sink(ResponseStarted("response_0"))
+        await runtime.end("client_end")
+        adapter.release.set()
+        drained_envelopes = await receive_until(runtime, Drained)
+        assert [
+            entry.event
+            for entry in drained_envelopes
+            if isinstance(entry.event, ResponseStarted)
+        ] == [ResponseStarted("response_0")]
+
+        await fake_clock.advance(0)
+        await fake_clock.advance(LISTENING_GRACE_SECONDS * 2)
+        await runtime.close("client_closed")
+        envelopes = await receive_until(runtime, Closed)
+        assert listening_events(envelopes) == []
+
+
+@pytest.mark.asyncio
+async def test_listening_event_is_not_emitted_after_close(
+    fake_clock: FakeClock,
+) -> None:
+    """Closing before the grace expires cancels the pending listening signal."""
+    adapter = GatedAdapter([])
+    async with open_runtime(adapter, LISTENING_LIMITS) as runtime:
+        await end_and_drain(runtime, adapter)
+        await fake_clock.advance(0)
+        await runtime.close("client_closed")
+        envelopes = await receive_until(runtime, Closed)
+        assert listening_events(envelopes) == []
+
+
+@pytest.mark.asyncio
+async def test_listening_event_is_off_by_default(
+    fake_clock: FakeClock,
+) -> None:
+    """Default limits keep the wire identical to a session without the signal."""
+    adapter = GatedAdapter([])
+    async with open_runtime(adapter) as runtime:
+        await end_and_drain(runtime, adapter)
+        await fake_clock.advance(0)
+        await fake_clock.advance(LISTENING_GRACE_SECONDS * 3)
+        await runtime.close("client_closed")
+        envelopes = await receive_until(runtime, Closed)
+        assert listening_events(envelopes) == []
+
+
+@pytest.mark.asyncio
+async def test_listening_event_reaches_the_wire(
+    fake_clock: FakeClock,
+) -> None:
+    """The projected event keeps the contract fields plus a transport event id."""
+    adapter = GatedAdapter([])
+    async with open_runtime(adapter, LISTENING_LIMITS) as runtime:
+        await end_and_drain(runtime, adapter)
+        async with sending_session(runtime, set()) as (transport, sender):
+            await fake_clock.advance(0)
+            await fake_clock.advance(LISTENING_GRACE_SECONDS)
+            wire_events = [
+                event
+                for event in transport.sent_events
+                if event["type"] == "sglang.turn.listening"
+            ]
+            assert len(wire_events) == 1
+            assert wire_events[0]["event_id"].startswith("evt_")
+            assert {
+                key: value for key, value in wire_events[0].items() if key != "event_id"
+            } == {
+                "type": "sglang.turn.listening",
+                "accepted_end_ms": float(NATIVE_UNIT_MS),
+                "consumed_ms": float(NATIVE_UNIT_MS),
+                "since_end_ms": LISTENING_GRACE_SECONDS * MS_PER_SECOND,
+                "client_event_id": "client_end",
+            }

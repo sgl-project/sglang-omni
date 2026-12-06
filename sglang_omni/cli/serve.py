@@ -628,6 +628,30 @@ def serve(
             ),
         ),
     ] = None,
+    realtime_listening_event_enabled: Annotated[
+        bool | None,
+        typer.Option(
+            "--realtime-listening-event-enabled",
+            help=(
+                "Emit sglang.turn.listening after input ends without a response. "
+                "Use --enable-realtime with this option. "
+                "If you do not set this option, the server uses the pipeline configuration."
+            ),
+        ),
+    ] = None,
+    realtime_listening_event_grace_s: Annotated[
+        float | None,
+        typer.Option(
+            "--realtime-listening-event-grace-s",
+            callback=validate_realtime_timeout,
+            help=(
+                "Seconds after drain without a started response before the "
+                "listening event. "
+                "Use --enable-realtime with this option. "
+                "If you do not set this option, the server uses the pipeline configuration."
+            ),
+        ),
+    ] = None,
 ) -> None:
     """Serve the pipeline.
 
@@ -768,6 +792,8 @@ def serve(
         enable_realtime=enable_realtime,
         realtime_session_update_timeout_s=realtime_session_update_timeout_s,
         realtime_idle_timeout_s=realtime_idle_timeout_s,
+        realtime_listening_event_enabled=realtime_listening_event_enabled,
+        realtime_listening_event_grace_s=realtime_listening_event_grace_s,
         allowed_local_media_path=validate_allowed_local_media_path(
             allowed_local_media_path
         ),
