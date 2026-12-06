@@ -72,12 +72,13 @@ func TestAppearancePalette(t *testing.T) {
 		t.Fatalf("saved dark appearance = %+v", ap)
 	}
 	// note (luojiaxuan): The dark face takes the custom color; the light one stays white.
+	// The overlays follow the Dark theme (wall 181).
 	layout := a.currentSessionOverlayLayout()
-	if got := tok(overlayTheme(layout.Palette, true)).OverlayFace; got != paletteTokens("#b25280", true).OverlayFace {
-		t.Fatalf("dark overlay face = %v", got)
+	if got := tok(overlayTheme(layout.Palette, layout.DarkFace)).OverlayFace; !layout.DarkFace || got != paletteTokens("#b25280", true).OverlayFace {
+		t.Fatalf("dark overlay face = %v (dark %v)", got, layout.DarkFace)
 	}
-	if got := tok(overlayTheme(layout.Palette, layout.DarkFace)).OverlayFace; layout.DarkFace || got != ui.RGB(250, 250, 252) {
-		t.Fatalf("light overlay face = %v (dark %v)", got, layout.DarkFace)
+	if got := tok(overlayTheme(layout.Palette, false)).OverlayFace; got != ui.RGB(250, 250, 252) {
+		t.Fatalf("light overlay face = %v", got)
 	}
 	tt.SetSize(windowMinWidth, windowMinHeight)
 	a.updateSettings(func(s *settings.Settings) { s.Appearance.Scale = 1.25 })

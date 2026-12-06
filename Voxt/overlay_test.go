@@ -670,7 +670,7 @@ func renderOverlay(t *testing.T, a *app) *image.RGBA {
 // Mac's overlay check measures its captures (internal/overlay/ink): Voxt's
 // pill, 148×48, its row's ink as far from both edges, the icon's and the
 // waveform's middles one; with live text the face as wide as the text
-// (centred under the row) or as the row, at most 300 with the text
+// (starting at its padding) or as the row, at most 300 with the text
 // scrolled to its end; the anchor where the pill's is.
 func TestOverlayInk(t *testing.T) {
 	now := time.Now()
@@ -706,11 +706,14 @@ func TestOverlayInk(t *testing.T) {
 		{"notice", session.Snapshot{State: session.Failed, Problem: &session.Problem{Code: session.ProblemASR, Err: &asr.Error{Kind: asr.KindAuth}}}, false, ink.Want{H: 48}, 0},
 	} {
 		// note (luojiaxuan): each state on the light face, the default, and
-		// on the dark one (Colours → Dark).
-		for _, dark := range []bool{false, true} {
-			name := c.name
+		// on the dark one (Colours → Dark); centred, the default, and left.
+		for _, look := range []struct{ dark, left bool }{{false, false}, {true, false}, {false, true}, {true, true}} {
+			dark, name := look.dark, c.name
 			if dark {
 				name += "-dark"
+			}
+			if look.left {
+				name += "-left"
 			}
 			t.Run(name, func(t *testing.T) {
 				if strings.HasSuffix(c.name, "-zh") {
@@ -718,6 +721,9 @@ func TestOverlayInk(t *testing.T) {
 				}
 				a, _, _ := newTestApp(t)
 				a.prefs.Overlay.Dark = dark
+				if look.left {
+					a.prefs.Overlay.Align = settings.AlignLeft
+				}
 				a.measureHook = nil // the view measures
 				// The one-line pill's rules (ink.Want's row and line); Lines
 				// is the default, its sizes are TestLiveLines'.
@@ -734,6 +740,7 @@ func TestOverlayInk(t *testing.T) {
 				}
 				want := c.want
 				want.W = a.ov.w
+				want.Left = look.left
 				anchored(t, c.name, a.prefs.Overlay, a.ov.frame)
 				k, bad := ink.Check(img, 2, want)
 				for _, b := range bad {

@@ -14,7 +14,8 @@ tests/
 │   ├── test_tts_latency_ci.py
 │   ├── test_asr_ci_multi_speaker.py
 │   ├── test_asr_ci_seedtts.py
-│   └── test_fun_asr_realtime.py
+│   ├── test_fun_asr_realtime.py
+│   └── test_haru_realtime.py
 └── unit_test/
     ├── benchmarks/
     │   ├── test_duplex_*.py
@@ -26,7 +27,8 @@ tests/
     │   ├── test_ensure_hf_models.py
     │   ├── test_pr_ci_approval.py
     │   ├── test_pr_description.py
-    │   └── test_pr_labeler.py
+    │   ├── test_pr_labeler.py
+    │   └── test_run_accelerator_unit_tests.py
     ├── cli/
     │   └── test_sglang_backend.py
     ├── client/
@@ -158,6 +160,10 @@ tests/
     │   ├── test_paged_rollback.py
     │   ├── test_request_builders.py
     │   └── test_streaming_codec.py
+    ├── haru/
+    │   ├── test_moe_checkpoint.py
+    │   ├── test_realtime.py
+    │   └── test_runner.py
     ├── personaplex/
     │   ├── test_code2wav_stream.py
     │   ├── test_depformer.py
@@ -365,6 +371,12 @@ Relevant model CI ownership:
   and drives `/v1/realtime?intent=transcription` over a real WebSocket:
   manual commit across several rollback refreshes, server-VAD finalization
   without a commit, and recovery after a mid-decode disconnect.
+- `test_haru_realtime.py`: starts Haru-4B from `HARU_MODEL_PATH` with
+  `--enable-realtime`, so startup warmup runs, then drives `/v1/realtime` over
+  a real WebSocket twice with the same seed and reference voice: frames arrive
+  before the 400 ms unit completes, the tail pads to one unit, and the second
+  session replays the first byte for byte. Marked `accelerator`; skipped
+  without the checkpoint or `haru-speech`.
 - `utils.py`: shared fixture/helpers for talker/TTS WER CI —
   stops the upstream model server, runs `delete_gpu_process.sh --kill-orphans`, then launches
   a Qwen3-ASR router. It also owns the WER ASR concurrency constant
@@ -927,6 +939,13 @@ that happened to contain an older version of the test.
   lowering, reference encoding, model-runner lifecycle, flow matching, bounded
   acoustic state, vocoder batching, and streaming cleanup. CUDA Graph parity in
   `test_tail.py` is marked `accelerator`; the remaining tests run on CPU.
+
+- `unit_test/haru/`: Haru realtime admission and first-frame output over a
+  fake session client, and loading a mixture-of-experts checkpoint into a small
+  model with bias-selected experts. Runner tests cover which steps replay the
+  decode CUDA graph and how conversations borrow codec streams and prompts.
+  Tests run on CPU without model weights and require SGLang and `haru-speech`,
+  but do not start an engine.
 
 - `unit_test/nemotron_voicechat/`: NemotronLabs VoiceChat request frame-count
   contract (thinker tokens vs talker steps), streaming code2wav equivalence

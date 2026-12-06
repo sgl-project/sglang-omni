@@ -6,6 +6,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
 
@@ -37,6 +38,7 @@ type overlayState struct {
 		cardDragged    struct{ x, y int }
 		cardDraggedSet bool
 		cardHover      bool // the pointer is over the answer card: its letter keys bind
+		pointerWatch   bool // cardHovered looks again where a still pointer is (watchCardPointer)
 		resize         cardResize
 		style          mygo.VibrancyStyle
 		passThrough    bool
@@ -348,6 +350,7 @@ func (a *app) currentSessionOverlayLayout() sessionOverlayLayout {
 	model.Palette = a.prefs.Appearance.Palette
 	model.DarkFace = a.prefs.Overlay.Dark
 	model.ShowTime, model.LiveLines = a.prefs.Overlay.ShowTime, a.prefs.Overlay.LiveLines
+	model.AlignLeft = a.prefs.Overlay.Align == settings.AlignLeft
 	model.Top = a.prefs.Overlay.Position == "top"
 	model.Reveal, model.Measured = a.ov.reveal, a.ov.textW
 	return model
