@@ -333,8 +333,10 @@ def test_a_short_silence_pauses_the_speech_inside_the_graph_and_the_stop_ends_at
 
 
 SPEECH, SILENCE = 5000, 0
-# The mark for the pause of an utterance whose speech ends at 512 ms: it may end after 600 ms of silence.
-MARK = pause_complete_chunk(512, 600)
+# A session whose audio starts off the sample grid, as a Session's input timeline may.
+ORIGIN_MS = 1000.1
+# The mark for the pause of an utterance whose speech ends 512 ms in: it may end after 600 ms of silence.
+MARK = pause_complete_chunk(ORIGIN_MS + 512, 600)
 
 
 @pytest.mark.parametrize(
@@ -380,7 +382,14 @@ def test_a_pause_marked_complete_ends_the_utterance_sooner_and_a_mark_for_anothe
             node.control(COMMIT)
         else:
             node.append(
-                TimedChunk(AUDIO, unit * 100, 100, unit, tone(step), format=PCM16)
+                TimedChunk(
+                    AUDIO,
+                    ORIGIN_MS + unit * 100,
+                    100,
+                    unit,
+                    tone(step),
+                    format=PCM16,
+                )
             )
             if node.outputs and node.outputs[-1].payload["type"] == SPEECH_STOPPED:
                 stopped_in_units.append(unit)

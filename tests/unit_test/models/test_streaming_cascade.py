@@ -51,6 +51,9 @@ from sglang_omni.models.streaming_cascade.dialog import (
 from sglang_omni.models.streaming_cascade.generators import ChatChoice, ChatDelta
 from sglang_omni.models.streaming_cascade.numerals import spoken_text
 from sglang_omni.models.streaming_cascade.recognizers import (
+    TURN_END_JUDGE_PROMPT,
+    TURN_END_QUESTION,
+    TURN_STATE_TOOL,
     UtteranceRecognizer,
     probe_realtime_service,
 )
@@ -3301,7 +3304,7 @@ def judge_answer(answer: str) -> httpx.Response:
 @pytest.mark.parametrize(
     "transcript, judge_response, judge_requests, is_finished",
     [
-        ("Book a flight to Hangzhou.", judge_answer("yes"), 1, True),
+        ("Book a flight to Finland.", judge_answer("yes"), 1, True),
         ("Book a flight to Hangzhou.", judge_answer("no"), 1, False),
         ("Book a flight to, um.", judge_answer("yes"), 0, False),
         ("帮我订一张机票，然后～」", judge_answer("yes"), 0, False),
@@ -3312,7 +3315,7 @@ def judge_answer(answer: str) -> httpx.Response:
 async def test_a_turn_is_finished_when_its_transcript_ends_in_no_filler_and_the_judge_says_yes(
     transcript, judge_response, judge_requests, is_finished
 ):
-    """The judge sees the transcript alone and answers greedily, a transcript that ends in a filler or a conjunction costs no request, and a judge that fails reads as unfinished."""
+    """The judge gets the request it was measured with, the transcript alone and a greedy answer that continues the opening; a transcript whose last word is a filler or a conjunction, whatever marks close it, costs no request, while a word that only ends in one's letters is asked; and a judge that fails reads as unfinished."""
     bodies = []
 
     def answer(request: httpx.Request) -> httpx.Response:
@@ -3325,15 +3328,25 @@ async def test_a_turn_is_finished_when_its_transcript_ends_in_no_filler_and_the_
         assert await asr.is_finished_turn(transcript) is is_finished
     finally:
         await asr.close()
-    assert len(bodies) == judge_requests
-    for body in bodies:
-        assert body["temperature"] == 0
-        assert [message["role"] for message in body["messages"]] == [
-            "system",
-            "user",
-            "assistant",
-        ]
-        assert transcript in body["messages"][1]["content"]
+    assert bodies == judge_requests * [
+        {
+            "model": HTTP_SERVICE["model"],
+            "messages": [
+                {"role": "system", "content": TURN_END_JUDGE_PROMPT},
+                {
+                    "role": "user",
+                    "content": TURN_END_QUESTION.format(text=transcript),
+                },
+                {"role": "assistant", "content": '{"finished":"'},
+            ],
+            "tools": [TURN_STATE_TOOL],
+            "tool_choice": "auto",
+            "continue_final_message": True,
+            "max_tokens": 3,
+            "temperature": 0,
+            "stream": True,
+        }
+    ]
 
 
 @pytest.mark.asyncio
