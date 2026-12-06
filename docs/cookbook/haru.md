@@ -5,7 +5,7 @@
 | Checkpoint | Backbone | Hardware |
 |---|---|---|
 | [`higurashi-ai/Haru-4B`](https://huggingface.co/higurashi-ai/Haru-4B) | Qwen3.5-4B (dense) | 1 CUDA GPU |
-| [`higurashi-ai/Haru-122B-A10B-Preview`](https://huggingface.co/higurashi-ai/Haru-122B-A10B-Preview) | Continually pretrained from `Qwen/Qwen3.5-122B-A10B` (122B total, 10B active) | 4 × 80 GB CUDA GPUs (`tp_size: 4`; ~247 GB bf16 checkpoint) |
+| [`higurashi-ai/Haru-122B-A10B-Preview`](https://huggingface.co/higurashi-ai/Haru-122B-A10B-Preview) | Continually pretrained from `Qwen/Qwen3.5-122B-A10B` (122B total, 10B active) | 4 × 80 GB CUDA GPUs (`tp_size: 4`) or 2 × 141 GB H200 (`tp_size: 2`); ~247 GB bf16 checkpoint |
 
 The model weights are released under the Apache-2.0 license, and the audio codec parameters come from [microsoft/VibeVoice](https://github.com/microsoft/VibeVoice) (MIT).
 
@@ -33,6 +33,18 @@ Haru-122B-A10B-Preview on four 80 GB CUDA GPUs with tensor parallelism (`example
 
 ```bash
 sgl-omni serve --config examples/haru/session_122b_h100.yaml --model-path higurashi-ai/Haru-122B-A10B-Preview --enable-realtime --port 8000
+```
+
+Haru-122B-A10B-Preview on two 141 GB H200s (`examples/haru/session_122b_h200.yaml` sets `gpu: [0, 1]`, `tp_size: 2`, and `mem_fraction_static: 0.92`):
+
+```bash
+sgl-omni serve --config examples/haru/session_122b_h200.yaml --model-path higurashi-ai/Haru-122B-A10B-Preview --enable-realtime --port 8000
+```
+
+An 8 × H200 node runs several of these instances side by side, each on its own pair of GPUs and its own port. Pick the pair with the `gpu` field in a copy of the YAML, or keep `gpu: [0, 1]` and set `CUDA_VISIBLE_DEVICES`:
+
+```bash
+CUDA_VISIBLE_DEVICES=2,3 sgl-omni serve --config examples/haru/session_122b_h200.yaml --model-path higurashi-ai/Haru-122B-A10B-Preview --enable-realtime --port 8001
 ```
 
 `--enable-realtime` is required because Haru serves only `/v1/realtime`. `--model-path` also accepts a local checkpoint directory containing `config.json`, `tokenizer.json`, and `model.safetensors` (or `model.safetensors.index.json` with its weight shards). On four 80 GB H100s, each rank holds about 59 GB of weights alongside the codec, MeanFlow head, and audio projectors; `mem_fraction_static: 0.85` leaves about 6 GB per rank for session caches and 12 GB to run.
@@ -124,11 +136,12 @@ Protocol details, close codes, and the browser playground are documented in the 
 
 ## Benchmark results
 
-Measured on an 8×H100 80 GB node (Haru-122B-A10B-Preview with `tp_size: 4` and `mem_fraction_static: 0.85`; Haru-4B on one H100 80 GB), against the **133 ms** (7.5 Hz) frame budget:
+Measured on 8×H100 80 GB and 8×H200 141 GB nodes (Haru-122B-A10B-Preview with `session_122b_h100.yaml` on H100 and `session_122b_h200.yaml` on H200; Haru-4B on one H100 80 GB), against the **133 ms** (7.5 Hz) frame budget:
 
 | Model | GPUs | Per-frame latency p50 | Max concurrent (0 frames > 133 ms) | Steady-state p99 at max |
 |---|---|---:|---:|---:|
 | Haru-4B | 1 × H100 80 GB | 9.8 ms | - | - |
 | Haru-122B-A10B-Preview | 4 × H100 80 GB (TP=4) | 13.5 ms | 24 | 55 ms |
+| Haru-122B-A10B-Preview | 2 × H200 141 GB (TP=2) | 14.9 ms | 28 | 91 ms |
 
-Concurrency for Haru-122B-A10B-Preview was measured with 40 s conversations joining 1 s apart: up to 24 concurrent conversations completed with zero frames over 133 ms including while new sessions joined, with steady-state p99 per-frame latency of 55 ms at 24.
+Concurrency for Haru-122B-A10B-Preview was measured with 40 s conversations joining 1 s apart: up to 24 concurrent conversations completed with zero frames over 133 ms including while new sessions joined, with steady-state p99 per-frame latency of 55 ms at 24. On H200, three TP=2 instances ran side by side on six GPUs with 28 conversations each (84 in total); that node's CPU cores reach at most 2.9 GHz, and the scheduler thread limits its capacity.
