@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { DuplexSession, heardTextEnd, playingTextEnd, registerPluginRenderer } from "./session.js";
+import { DuplexSession, heardTextEnd, playingTextEnd, registerPluginRenderer, sharedPrefixEnd } from "./session.js";
 
 const PROGRESS = [
   { textEnd: 2, audioMs: 400 },
@@ -320,4 +320,162 @@ test("a local interrupt cancels the open reply of a turn-based server only", () 
   native.session.handle({ type: "response.created", response: { id: "resp_0" } });
   native.session.cancelReply();
   assert.equal(native.cancels(), 0);
+});
+
+const PARTIAL = "conversation.item.input_audio_transcription.delta";
+const FINAL = "conversation.item.input_audio_transcription.completed";
+
+// A granted turn-based session with a clock the test moves, and the user's turns as the server reports them.
+function openConversation() {
+  const clock = { ms: 0 };
+  const heard = [];
+  const session = new DuplexSession({ transport: () => {}, now: () => clock.ms, listeners: { userText: (itemId) => heard.push(itemId) } });
+  session.handle({ type: "session.created", session: { id: "s" } });
+  session.handle({ type: "session.updated", session: { sglang: { granted: { input_audio_format: { rate: 16000 }, interaction: "turn_based" } } } });
+  const partial = (itemId, delta) => session.handle({ type: PARTIAL, item_id: itemId, content_index: 0, delta });
+  const final = (itemId, transcript) => session.handle({ type: FINAL, item_id: itemId, content_index: 0, transcript });
+  const reply = (id, ...deltas) => {
+    session.handle({ type: "response.created", response: { id } });
+    for (const delta of deltas) session.handle({ type: "response.output_audio_transcript.delta", response_id: id, delta });
+  };
+  const lines = () => session.lines.map((line) => `${line.role}: ${line.text}`);
+  return { session, clock, heard, partial, final, reply, lines };
+}
+
+test("two hypotheses share their start in whole code points", () => {
+  assert.equal(sharedPrefixEnd("", "hello"), 0);
+  assert.equal(sharedPrefixEnd("hello wor", "hello world"), 9);
+  assert.equal(sharedPrefixEnd("今天天汽", "今天天气很好"), 3);
+  assert.equal(sharedPrefixEnd("so 😀", "so 😁"), 3);
+  assert.equal(sharedPrefixEnd("same", "same"), 4);
+});
+
+test("a partial transcript replaces the one before it and the final one replaces them all", () => {
+  const { session, heard, partial, final, lines } = openConversation();
+  session.handle({ type: "input_audio_buffer.speech_started", item_id: "item_user_0", audio_start_ms: 0 });
+  assert.equal(session.userCaption, null);
+  partial("item_user_0", "What's the");
+  assert.deepEqual(session.userCaption, { id: "item_user_0", stable: "", tail: "What's the", final: false });
+  partial("item_user_0", "What's the whether");
+  assert.deepEqual(session.userCaption, { id: "item_user_0", stable: "What's the", tail: " whether", final: false });
+  partial("item_user_0", "What's the weather in");
+  assert.deepEqual(session.userCaption, { id: "item_user_0", stable: "What's the w", tail: "eather in", final: false });
+  assert.deepEqual(lines(), ["user: What's the weather in"]);
+  final("item_user_0", "What's the weather in Paris?");
+  assert.deepEqual(session.userCaption, { id: "item_user_0", stable: "What's the weather in Paris?", tail: "", final: true });
+  partial("item_user_0", "late");
+  assert.deepEqual(lines(), ["user: What's the weather in Paris?"]);
+  assert.deepEqual(heard, ["item_user_0", "item_user_0", "item_user_0", "item_user_0"]);
+});
+
+test("a partial is shown without the punctuation its hypothesis ends with", () => {
+  const { session, partial, final, lines } = openConversation();
+  partial("item_user_0", "帮我把名。");
+  assert.deepEqual(session.userCaption, { id: "item_user_0", stable: "", tail: "帮我把名", final: false });
+  partial("item_user_0", "帮我把明天的meeting改。");
+  assert.deepEqual(session.userCaption, { id: "item_user_0", stable: "帮我把", tail: "明天的meeting改", final: false });
+  partial("item_user_0", "今天怎么样？适合。");
+  assert.deepEqual(lines(), ["user: 今天怎么样？适合"]);
+  partial("item_user_0", "Well, ");
+  assert.equal(session.userCaption.tail, "Well");
+  partial("item_user_1", "。");
+  assert.deepEqual(lines(), ["user: Well"]);
+  final("item_user_0", "帮我把明天的 meeting 改到 Friday。");
+  assert.deepEqual(lines(), ["user: 帮我把明天的 meeting 改到 Friday。"]);
+});
+
+test("an utterance without words leaves no line, also when a partial had some", () => {
+  const { session, partial, final, reply, lines } = openConversation();
+  reply("resp_0", "Hello.");
+  partial("item_user_0", "");
+  assert.deepEqual(lines(), ["assistant: Hello."]);
+  partial("item_user_0", "uh");
+  assert.equal(session.userCaption.tail, "uh");
+  final("item_user_0", "");
+  assert.deepEqual(lines(), ["assistant: Hello."]);
+  assert.equal(session.userCaption, null);
+  final("item_user_1", "  ");
+  assert.deepEqual(lines(), ["assistant: Hello."]);
+});
+
+test("a recognizer without partial transcripts shows each utterance once it is final", () => {
+  const { session, final, reply, lines } = openConversation();
+  final("item_user_0", "Hi there.");
+  assert.deepEqual(session.userCaption, { id: "item_user_0", stable: "Hi there.", tail: "", final: true });
+  reply("resp_0", "Hello!");
+  assert.deepEqual(lines(), ["user: Hi there.", "assistant: Hello!"]);
+});
+
+test("the caption shows the user's words until a reply's text follows them, turn after turn", () => {
+  const { session, partial, final, reply, lines } = openConversation();
+  partial("item_user_0", "Tell me a");
+  final("item_user_0", "Tell me a joke.");
+  session.handle({ type: "response.created", response: { id: "resp_0" } });
+  assert.equal(session.userCaption.stable, "Tell me a joke.");
+  session.handle({ type: "response.output_audio_transcript.delta", response_id: "resp_0", delta: "Why did " });
+  assert.equal(session.userCaption, null);
+  session.handle({ type: "response.output_audio_transcript.delta", response_id: "resp_0", delta: "the chicken" });
+  session.handle({ type: "response.done", response: { id: "resp_0", status: "completed" } });
+  partial("item_user_1", "Another");
+  assert.equal(session.userCaption.id, "item_user_1");
+  final("item_user_1", "Another one.");
+  reply("resp_1", "Sure.");
+  assert.deepEqual(lines(), ["user: Tell me a joke.", "assistant: Why did the chicken", "user: Another one.", "assistant: Sure."]);
+  assert.equal(session.userCaption, null);
+});
+
+test("words spoken over a reply follow it and its remaining text stays on its own line", () => {
+  const { session, partial, final, reply, lines } = openConversation();
+  final("item_user_0", "Count to ten.");
+  reply("resp_0", "One, two, ");
+  session.handle({ type: "input_audio_buffer.speech_started", item_id: "item_user_1", audio_start_ms: 4000 });
+  partial("item_user_1", "Stop");
+  session.handle({ type: "response.output_audio_transcript.delta", response_id: "resp_0", delta: "three" });
+  assert.equal(session.userCaption.tail, "Stop");
+  session.handle({ type: "response.done", response: { id: "resp_0", status: "cancelled" } });
+  final("item_user_1", "Stop, please.");
+  reply("resp_1", "Okay.");
+  assert.deepEqual(lines(), ["user: Count to ten.", "assistant: One, two, three", "user: Stop, please.", "assistant: Okay."]);
+});
+
+test("an utterance that starts before the previous one is final keeps the two apart", () => {
+  const { session, partial, final, lines } = openConversation();
+  session.handle({ type: "input_audio_buffer.speech_started", item_id: "item_user_0", audio_start_ms: 0 });
+  partial("item_user_0", "I was thinking");
+  session.handle({ type: "input_audio_buffer.speech_stopped", item_id: "item_user_0", audio_end_ms: 900 });
+  session.handle({ type: "input_audio_buffer.speech_started", item_id: "item_user_1", audio_start_ms: 1500 });
+  final("item_user_0", "I was thinking.");
+  partial("item_user_1", "maybe");
+  assert.deepEqual(lines(), ["user: I was thinking.", "user: maybe"]);
+  assert.deepEqual(session.userCaption, { id: "item_user_1", stable: "", tail: "maybe", final: false });
+  final("item_user_1", "Maybe tomorrow.");
+  assert.deepEqual(lines(), ["user: I was thinking.", "user: Maybe tomorrow."]);
+  assert.equal(session.userItems.get("item_user_0").final, true);
+});
+
+test("the wait for an utterance's first words runs from the send of its first audio and lands in the trace", () => {
+  const { session, clock, partial, final } = openConversation();
+  // 80 ms packets sent at their own pace: the packet that starts at 160 ms leaves at 1160 ms.
+  for (let index = 0; index < 5; index += 1) {
+    clock.ms = 1000 + index * 80;
+    session.pushInput(new Int16Array(1280));
+  }
+  clock.ms = 1500;
+  session.handle({ type: "input_audio_buffer.speech_started", item_id: "item_user_0", audio_start_ms: 200 });
+  clock.ms = 1900;
+  partial("item_user_0", "");
+  assert.equal(session.lastFirstTextMs, null);
+  clock.ms = 2100;
+  partial("item_user_0", "Hello");
+  clock.ms = 2600;
+  partial("item_user_0", "Hello there");
+  final("item_user_0", "Hello there.");
+  assert.equal(session.userItems.get("item_user_0").firstTextMs, 940);
+  assert.equal(session.lastFirstTextMs, 940);
+  const rows = JSON.parse(session.exportTrace()).trace.filter((row) => row.first_text_ms !== undefined);
+  assert.deepEqual(rows.map((row) => [row.event.delta, row.first_text_ms]), [["Hello", 940]]);
+  // A transcript whose utterance start the server never placed has no wait to report.
+  final("item_user_1", "Bye.");
+  assert.equal(session.userItems.get("item_user_1").firstTextMs, null);
+  assert.equal(session.lastFirstTextMs, 940);
 });

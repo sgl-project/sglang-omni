@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections import deque
 from collections.abc import Callable
 from functools import partial
 
@@ -216,7 +217,8 @@ class SessionBridge(InteractionAdapter):
         self.is_closing = False
         self.user_count = 0
         self.user_item_id: str | None = None
-        self.is_user_item_open = False
+        # Note (Ruilin Gao): User items whose final transcript has not arrived, oldest first. The recognizer transcribes utterances in order, and the next utterance's speech.started can overtake the previous one's final transcript.
+        self.untranscribed_user_item_ids: deque[str] = deque()
         self.turn_count = 0
         self.response_id: str | None = None
         self.response_item_id = ""
@@ -433,7 +435,7 @@ class SessionBridge(InteractionAdapter):
     def new_user_item(self) -> str:
         self.user_item_id = f"item_user_{self.user_count}"
         self.user_count += 1
-        self.is_user_item_open = True
+        self.untranscribed_user_item_ids.append(self.user_item_id)
         return self.user_item_id
 
     def start_response(self, turn: int | None) -> list[OutputEvent]:
@@ -452,12 +454,15 @@ class SessionBridge(InteractionAdapter):
 
     def on_transcript(self, output: OutputChunk) -> list[OutputEvent]:
         payload = output.payload
-        item_id = (
-            self.user_item_id
-            if self.user_item_id is not None and self.is_user_item_open
-            else self.new_user_item()
-        )
-        self.is_user_item_open = not payload["is_final"]
+        if not self.untranscribed_user_item_ids:
+            self.new_user_item()
+        else:
+            pass
+        item_id = self.untranscribed_user_item_ids[0]
+        if payload["is_final"]:
+            self.untranscribed_user_item_ids.popleft()
+        else:
+            pass
         return [InputTranscription(item_id, payload["text"], payload["is_final"])]
 
     def on_text_delta(self, output: OutputChunk) -> list[OutputEvent]:

@@ -78,6 +78,7 @@ let awaitingAudio = false;
 let lastSpokeAt = 0;
 let lastModelLoudAt = -Infinity;
 let lastMicLoudAt = -Infinity;
+let lastUserTextAt = -Infinity;
 let warnTimer = null;
 const orb = new Orb(ui.orbCanvas);
 const capabilitiesUrl = window.DEMO_CAPABILITIES_URL || (window.DEMO_WS_URL || "").replace(/^ws/, "http").replace(/\/v1\/realtime.*$/, "/v1/realtime/capabilities");
@@ -188,7 +189,7 @@ function render(now) {
   videoView.draw();
   if (!ui.avatarView.hidden && !ui.orb.hidden) ui.orb.hidden = true;
   if (ui.statusLine.textContent !== state.line) ui.statusLine.textContent = state.line;
-  ui.caption.dataset.fade = String(!(session && session.responseOpen) && now - lastSpokeAt > CAPTION_FADE_MS);
+  ui.caption.dataset.fade = String(!(session && session.responseOpen) && now - Math.max(lastSpokeAt, lastUserTextAt) > CAPTION_FADE_MS);
   requestAnimationFrame(render);
 }
 
@@ -243,27 +244,52 @@ async function pollStatus() {
 }
 
 function renderTranscript() {
-  let text = session ? session.transcript : "";
-  // The transcript keeps the text of screen blocks, without the tags around them, when the reply audio skips them.
-  if (session && session.skipsScreenBlocks) text = text.replace(/<\/?screen>/gi, "");
-  const paragraphs = text.split("\n").filter((line) => line.trim());
+  const lines = session ? session.lines.filter((line) => line.text.trim()) : [];
   // Audio-only models never send text; the transcript control appears with the first words.
-  ui.transcriptBtn.hidden = !paragraphs.length;
-  if (!paragraphs.length) {
-    ui.transcript.innerHTML = '<p class="empty">What the model says will appear here.</p>';
+  ui.transcriptBtn.hidden = !lines.length;
+  if (!lines.length) {
+    ui.transcript.innerHTML = '<p class="empty">The conversation will appear here.</p>';
     ui.caption.textContent = "";
     delete ui.caption.dataset.key;
+    delete ui.caption.dataset.speaker;
     ui.screen.hidden = true;
     ui.screen.textContent = "";
     return;
   }
-  ui.transcript.replaceChildren(...paragraphs.map((line) => {
+  ui.transcript.replaceChildren(...lines.map((line) => {
     const paragraph = document.createElement("p");
-    paragraph.textContent = line;
+    paragraph.dataset.role = line.role;
+    if (line.role === "user") {
+      // An utterance still being recognized reads as provisional until its final transcript replaces it.
+      paragraph.dataset.final = String(Boolean(session.userItems.get(line.id)?.final));
+      paragraph.textContent = line.text;
+    } else {
+      // The transcript keeps the text of screen blocks, without the tags around them, when the reply audio skips them.
+      paragraph.textContent = session.skipsScreenBlocks ? line.text.replace(/<\/?screen>/gi, "") : line.text;
+    }
     return paragraph;
   }));
   ui.transcript.scrollTop = ui.transcript.scrollHeight;
   renderHeard();
+}
+
+// The caption shows the user's words while they are the latest line, the part the recognizer may still rewrite set apart,
+// and kept at its end, where the new words arrive.
+function renderUserCaption(user) {
+  const key = `user:${user.id}:${user.final}:${user.stable.length}:${user.stable}${user.tail}`;
+  if (ui.caption.dataset.key === key) return;
+  ui.caption.dataset.key = key;
+  ui.caption.dataset.speaker = "user";
+  const stable = document.createElement("span");
+  stable.textContent = user.stable;
+  const tail = document.createElement("span");
+  tail.className = "pending";
+  tail.textContent = user.tail;
+  ui.caption.replaceChildren(stable, tail);
+  const top = Math.max(0, ui.caption.scrollHeight - ui.caption.clientHeight);
+  ui.caption.scrollTo({ top, behavior: "auto" });
+  ui.caption.dataset.above = String(top > 0);
+  ui.caption.dataset.below = "false";
 }
 
 // The caption shows the latest reply, the part already heard set apart from the rest; a cut reply keeps only the heard part.
@@ -272,6 +298,11 @@ function renderHeard() {
   const screen = session ? session.screen : "";
   ui.screen.hidden = !screen;
   if (ui.screen.textContent !== screen) ui.screen.textContent = screen;
+  const user = session && session.userCaption;
+  if (user) {
+    renderUserCaption(user);
+    return;
+  }
   const id = session && session.lastReplyId;
   const reply = id && session.reply(id);
   if (!reply || !reply.text) return;
@@ -280,6 +311,7 @@ function renderHeard() {
   if (ui.caption.dataset.key === key) return;
   const sameReply = (ui.caption.dataset.key || "").startsWith(`${id}:`);
   ui.caption.dataset.key = key;
+  delete ui.caption.dataset.speaker;
   const heard = document.createElement("span");
   heard.className = "heard";
   heard.textContent = parts.heard;
@@ -398,6 +430,10 @@ function sessionListeners() {
       renderTranscript();
     },
     text: renderTranscript,
+    userText: () => {
+      lastUserTextAt = performance.now();
+      renderTranscript();
+    },
     progress: renderHeard,
     played: renderHeard,
     drained: () => {},

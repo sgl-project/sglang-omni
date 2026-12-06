@@ -1336,7 +1336,7 @@ Send 16 kHz mono PCM16 audio at real-time pace as `{"type": "input_audio_buffer.
 | Event | Meaning |
 | --- | --- |
 | `input_audio_buffer.speech_started`, `input_audio_buffer.speech_stopped` | The start and the end of your utterance. |
-| `conversation.item.input_audio_transcription.delta`, `.completed` | Partial and final transcript of what you said. |
+| `conversation.item.input_audio_transcription.delta`, `.completed` | Partial and final transcript of what you said, under the `item_id` of its utterance's `speech_started`. Each `delta` carries the whole transcript so far, not an addition: the recognizer may rewrite its tail, so replace the text shown instead of appending. Only a profile with a `streaming_transcription` or `realtime_transcription` recognizer or a `running_transcript` node sends partials; `completed` replaces them, and may arrive after the next utterance's `speech_started`. |
 | `response.created` | A reply begins. |
 | `response.output_text.delta`, `response.output_audio.delta` | Reply text and reply audio, base64 PCM16 at 24 kHz mono. In a profile whose `openai_speech` nodes that publish audio set `skip_screen_blocks`, which `/v1/realtime/capabilities` and `session.updated` report as `skips_screen_blocks`, text between `<screen>` and `</screen>` is for the screen: the reply audio never says it, also when the text arrives as `response.output_audio_transcript.delta` for a session with audio output only. |
 | `sglang.response.progress` | In a profile that publishes its aligner's `session`: `text_end`, the length of the reply text whose audio has been produced, and `audio_ms`, where that audio ends in the reply's audio, so a client can mark the text as it plays. |
