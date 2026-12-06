@@ -12,6 +12,7 @@ from types import FunctionType
 from sglang.srt.managers.scheduler import Scheduler
 
 import sglang_omni
+from sglang_omni.model_runner.sglang_model_runner import is_serving_stack_import_error
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
 
 KNOWN_GAPS = {
@@ -96,12 +97,18 @@ def parameters_omni_cannot_take(ours: FunctionType, theirs: FunctionType) -> lis
     )
     missing = []
     for name, parameter in inspect.signature(theirs).parameters.items():
+        own_parameter = our_parameters.get(name)
         if parameter.kind in (parameter.VAR_POSITIONAL, parameter.VAR_KEYWORD):
             continue
-        elif name in our_parameters or takes_any_keyword:
-            continue
-        elif takes_any_positional and parameter.kind is not parameter.KEYWORD_ONLY:
-            continue
+        elif parameter.kind is parameter.POSITIONAL_ONLY:
+            is_taken = own_parameter is not None or takes_any_positional
+        else:
+            is_taken = takes_any_keyword or (
+                own_parameter is not None
+                and own_parameter.kind is not own_parameter.POSITIONAL_ONLY
+            )
+        if is_taken:
+            pass
         else:
             missing.append(name)
     return missing
@@ -111,8 +118,11 @@ def omni_classes() -> list[type]:
     for module_info in pkgutil.walk_packages(sglang_omni.__path__, "sglang_omni."):
         try:
             importlib.import_module(module_info.name)
-        except Exception:
-            continue
+        except ImportError as error:
+            if is_serving_stack_import_error(error):
+                raise
+            else:
+                pass
     classes = []
     for module_name, module in sorted(sys.modules.items()):
         if module_name.startswith("sglang_omni.") and module is not None:
