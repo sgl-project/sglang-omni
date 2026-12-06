@@ -21,6 +21,7 @@ import soundfile
 import torch
 from sglang.srt.arg_groups.overrides import resolution_result
 from sglang.srt.runtime_context import get_context, get_exec, publish
+from sglang.srt.sampling.sampling_params import SamplingParams
 
 from sglang_omni.models.fishaudio_s2_pro import stages as s2pro_stages
 from sglang_omni.models.fishaudio_s2_pro.config import S2ProPipelineConfig
@@ -54,6 +55,8 @@ from tests.unit_test.fixtures.fish_fakes import (
 from tests.unit_test.fixtures.mini_checkpoint import write_mini_llama_checkpoint
 from tests.unit_test.pipeline.helpers import build_compiled_process_topology
 from tests.unit_test.scheduling.test_reference_encoder import wait_for_merged
+
+REAL_SAMPLING_VERIFY = SamplingParams.verify
 
 
 @pytest.fixture(autouse=True)
@@ -646,7 +649,10 @@ def test_fish_direct_builder_normalizes_explicit_tokenizer_invariants() -> None:
 
 
 @pytest.mark.parametrize("top_k", [-2, 0, 31])
-def test_fish_tts_rejects_top_k_outside_graph_width(top_k: int) -> None:
+def test_fish_tts_rejects_top_k_outside_graph_width(
+    top_k: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(SamplingParams, "verify", REAL_SAMPLING_VERIFY)
     tokenizer = FakeFishTokenizer()
     state = make_s2pro_state(top_k=top_k)
 
@@ -655,7 +661,6 @@ def test_fish_tts_rejects_top_k_outside_graph_width(top_k: int) -> None:
     ) as refusal:
         build_sglang_tts_request(state, tokenizer, request_id="bad-top-k")
 
-    # The refusal crosses the stage boundary as text.
     assert is_bad_request_error(RuntimeError(str(refusal.value)))
 
     with pytest.raises(ValueError, match="S2-Pro top_k must be -1 or between 1 and 30"):

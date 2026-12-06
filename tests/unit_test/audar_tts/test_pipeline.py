@@ -428,7 +428,6 @@ def test_out_of_range_sampling_is_a_caller_error(params: dict[str, float]) -> No
     with pytest.raises(ValueError) as refusal:
         build_audar_state(payload)
 
-    # The refusal crosses the stage boundary as text.
     assert is_bad_request_error(RuntimeError(str(refusal.value)))
 
 
