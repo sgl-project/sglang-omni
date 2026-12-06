@@ -503,7 +503,7 @@ func (e *earlyClean) drain(text string) (parts []compose.Part, answers []string,
 	return parts, answers, text[len(covered):], e.failed, completedAt, true
 }
 
-// pieceTuning is the user's pieces policy (Settings → Advanced) as the
+// pieceTuning is the user's pieces policy (Settings → Experimental) as the
 // stream takes it; a value below zero keeps the model's.
 func pieceTuning(t settings.ASRTuning) asr.PieceTuning {
 	sec := func(v int) time.Duration { return time.Duration(max(v, 0)) * time.Second }

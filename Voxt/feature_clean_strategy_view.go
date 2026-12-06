@@ -36,9 +36,9 @@ var strategyBlocks = map[string][]strategyBlock{
 func cleanStrategyPicture(c *ui.Context, when featureSelectViewState) {
 	t := c.Theme()
 	k := tok(t)
-	label := px(t, 150)
+	label := px(t, 190)
 	ui.Column(c.Key("tr-clean-picture")).Gap(px(t, 4)).Children(func() {
-		ui.Row(c).Gap(px(t, sp2)).Children(func() {
+		ui.Row(c).Children(func() {
 			ui.Box(c).Width(label).Shrink(0)
 			ui.Row(c).Grow(1).MinWidth(0).Children(func() {
 				caption(c, i18n.T("While you speak")).Grow(strategySpeakShare).Basis(0).MinWidth(0)
@@ -47,14 +47,15 @@ func cleanStrategyPicture(c *ui.Context, when featureSelectViewState) {
 		})
 		for _, option := range when.Options {
 			chosen := option.Label == when.Value
-			ui.Row(c.Key("tr-clean-row-" + option.Value)).Gap(px(t, sp2)).AlignItems(ui.Center).Children(func() {
-				name := caption(c, option.Label).Width(label).Shrink(0)
+			// The row's name is painted, not a text of its own: the choice's
+			// label is the select's option, which a click by its text finds.
+			ui.Box(c.Key("tr-clean-row-" + option.Value)).Height(px(t, 26)).Draw(func(p *ui.Painter, r ui.Rect) {
+				name := k.Text3
 				if chosen {
-					name.TextColor(k.Text)
+					name = k.Text
 				}
-				ui.Box(c).Grow(1).MinWidth(0).Height(px(t, 26)).Label(option.Label).Draw(func(p *ui.Painter, r ui.Rect) {
-					drawStrategy(p, r, strategyBlocks[option.Value], option.Value == "ahead", chosen, k)
-				})
+				p.Text(r.X, r.Y+(r.H-px(t, fsCaption))/2-1, option.Label, px(t, fsCaption), name)
+				drawStrategy(p, ui.Rect{X: r.X + label, Y: r.Y, W: r.W - label, H: r.H}, strategyBlocks[option.Value], option.Value == "ahead", chosen, k)
 			})
 		}
 		if chosen := chosenOption(when); chosen != nil {

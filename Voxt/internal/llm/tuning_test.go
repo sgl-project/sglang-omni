@@ -7,22 +7,29 @@ import (
 	"testing"
 )
 
-// TestOutputPerInput: the output limit is the ratio times the last user
-// message's tokens, at least minOutputTokens; a smaller limit the request
-// or the settings already set wins; no ratio sets no limit.
+// TestOutputPerInput: a clean-up's or a translation's output limit is the
+// ratio times the last user message's tokens, at least minOutputTokens; a
+// smaller limit the request or the settings already set wins; no ratio
+// sets no limit. A rewrite, whose answer outgrows its instruction, and a
+// model that thinks, whose thinking counts in the output, get none.
 func TestOutputPerInput(t *testing.T) {
 	long := strings.Repeat("word ", 400) // 2000 bytes: 500 tokens
+	clean := func(text string) Request { return Request{Messages: msgs(text), Skill: SkillTranscribeEnhance} }
 	for _, c := range []struct {
 		name string
 		g    Generation
 		req  Request
 		want any
 	}{
-		{"off", Generation{}, Request{Messages: msgs(long)}, nil},
-		{"ratio", Generation{OutputPerInput: 1.5}, Request{Messages: msgs(long)}, 750.0},
-		{"short input", Generation{OutputPerInput: 1.5}, Request{Messages: msgs("hi")}, float64(minOutputTokens)},
-		{"smaller setting wins", Generation{OutputPerInput: 1.5, MaxOutputTokens: ptr(200)}, Request{Messages: msgs(long)}, 200.0},
-		{"larger setting loses", Generation{OutputPerInput: 1.5, MaxOutputTokens: ptr(4000)}, Request{Messages: msgs(long)}, 750.0},
+		{"off", Generation{}, clean(long), nil},
+		{"ratio", Generation{OutputPerInput: 1.5}, clean(long), 750.0},
+		{"translation", Generation{OutputPerInput: 1.5}, Request{Messages: msgs(long), Skill: SkillTranslateText}, 750.0},
+		{"short input", Generation{OutputPerInput: 1.5}, clean("hi"), float64(minOutputTokens)},
+		{"smaller setting wins", Generation{OutputPerInput: 1.5, MaxOutputTokens: ptr(200)}, clean(long), 200.0},
+		{"larger setting loses", Generation{OutputPerInput: 1.5, MaxOutputTokens: ptr(4000)}, clean(long), 750.0},
+		{"rewrite", Generation{OutputPerInput: 1.5}, Request{Messages: msgs("write a long email"), Skill: SkillRewrite}, nil},
+		{"thinking service", Generation{OutputPerInput: 1.5, Thinking: Thinking{Mode: ThinkOn}}, clean(long), nil},
+		{"thinking request", Generation{OutputPerInput: 1.5}, Request{Messages: msgs(long), Skill: SkillTranscribeEnhance, Thinking: &Thinking{Mode: ThinkEffort, Effort: "high"}}, nil},
 	} {
 		if got := bodyFor(t, Custom, "m", c.g, c.req)["max_tokens"]; got != c.want {
 			t.Errorf("%s: max_tokens %v, want %v", c.name, got, c.want)
@@ -36,7 +43,7 @@ func TestOutputPerInput(t *testing.T) {
 func TestWarmUpPrefill(t *testing.T) {
 	req := Request{Model: "m", Messages: []Message{{Role: System, Content: "Clean up the text."}, {Role: User, Content: "<text></text>"}}}
 	for _, on := range []bool{true, false} {
-		f := newFakeServer(t, sse("data: {\"choices\":[{\"delta\":{\"content\":\"x\"}}]}\n\n", "data: [DONE]\n\n"))
+		f := newFakeServer(t, jsonReply(200, oaText("x")))
 		p := presetAt(t, Custom, f.srv.URL)
 		p.Generation.WarmUp = on
 		c := &Client{Backend: NewOpenAI(p, "k", f.srv.Client())}

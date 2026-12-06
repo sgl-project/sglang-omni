@@ -68,7 +68,7 @@ func (r *run) prepareWarmup() (llm.Prefiller, context.Context, llm.Request, bool
 	client, ctx := r.svc.LLM, r.llmCtx
 	r.m.mu.Unlock()
 	prefiller, ok := client.(llm.Prefiller)
-	if !ok || ctx == nil || r.shot != nil || len(r.req.Images) > 0 { // a picture is not warmed up
+	if !ok || ctx == nil {
 		return nil, nil, llm.Request{}, false
 	}
 	if capability, ok := client.(llm.PrefillCapability); ok && !capability.CanPrefill() {

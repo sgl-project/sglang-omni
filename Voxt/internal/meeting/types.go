@@ -116,7 +116,7 @@ type Config struct {
 	Store       store.Meetings
 	Dir         string // parent of per-meeting folders (<data>/meetings)
 	Settings    func() settings.Meeting
-	// Tuning is Settings → Advanced's meeting rows; nil: Voxt's values.
+	// Tuning is Settings → Experimental's meeting rows; nil: Voxt's values.
 	Tuning func() settings.MeetingTuning
 	// Log writes a line of the correction's timing, without text; nil: none.
 	Log       func(msg string)

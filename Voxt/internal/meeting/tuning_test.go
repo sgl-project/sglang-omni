@@ -2,6 +2,7 @@ package meeting
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 
@@ -44,6 +45,55 @@ func TestCorrectionTuning(t *testing.T) {
 	}
 	if len(logs) != 3 || !strings.Contains(logs[0], "correction batch of 1 lines") || strings.Contains(strings.Join(logs, ""), "Box") {
 		t.Errorf("logs %q", logs)
+	}
+}
+
+// emptyOnceChat answers its first request with nothing, then as
+// fixingChat does.
+type emptyOnceChat struct {
+	fixingChat
+	asked bool
+}
+
+func (e *emptyOnceChat) Chat(ctx context.Context, req llm.Request) (llm.Response, error) {
+	if !e.asked {
+		e.asked = true
+		e.mu.Lock()
+		e.reqs = append(e.reqs, req)
+		e.mu.Unlock()
+		return llm.Response{}, nil
+	}
+	return e.fixingChat.Chat(ctx, req)
+}
+
+// TestCorrectionTurnsBounded: with turns on, an empty answer is no turn
+// (the Messages API refuses an empty assistant message), and a request
+// carries only the last correctTurnsKept batches.
+func TestCorrectionTurnsBounded(t *testing.T) {
+	var segs []store.MeetingSegment
+	for i := range 5 {
+		segs = append(segs, store.MeetingSegment{Idx: i, Source: store.SegmentMic, Text: "Box line"})
+	}
+	m, _, _ := correctFixture(t, segs...)
+	chat := &emptyOnceChat{}
+	m.cfg.LLM = func(context.Context, string) (SummaryChat, error) { return chat, nil }
+	m.cfg.Tuning = func() settings.MeetingTuning { return settings.MeetingTuning{CorrectBatchLines: 1, CorrectTurns: true} }
+	if err := m.CorrectTranscript(context.Background(), "m"); err != nil {
+		t.Fatal(err)
+	}
+	var got []int
+	for _, req := range chat.reqs {
+		got = append(got, len(req.Messages))
+		for _, msg := range req.Messages {
+			if msg.Role == llm.Assistant && msg.Content == "" {
+				t.Errorf("an empty answer went along as a turn")
+			}
+		}
+	}
+	// The first answer is empty: the second request has no turn. Then one,
+	// then two batches, and never more than two.
+	if want := []int{2, 2, 4, 6, 6}; !slices.Equal(got, want) {
+		t.Fatalf("messages per request %v, want %v", got, want)
 	}
 }
 

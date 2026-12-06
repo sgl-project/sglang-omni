@@ -87,11 +87,13 @@ func remoteGenerationFields(c *ui.Context, state *remoteGenerationViewState, for
 				ui.Switch(c.Key("gen-cache"), &form.promptCache).Label(i18n.T("Prompt caching"))
 			})
 		} else {
-			fieldInfo(c, i18n.T("Warm up when recording starts"), i18n.T("Sends the clean-up's instructions with a one-token answer as you start recording, so that the service has them in its prompt cache. One more request a recording; in the evaluation, the wait after you stop did not get shorter. Not with a screenshot."), func() {
+			fieldInfo(c, i18n.T("Warm up when recording starts"), i18n.T("Sends the clean-up's instructions with a one-token answer as you start recording, so that the service has them in its prompt cache. One more request a recording; in the evaluation, the wait after you stop did not get shorter."), func() {
 				ui.Switch(c.Key("gen-warm"), &form.warmUp).Label(i18n.T("Warm up when recording starts"))
 			})
 		}
-		num("gen-outcap", i18n.T("Output limit, times the input"), i18n.T("None"), &form.outputCap)
+		fieldInfo(c, i18n.T("Output limit, times the input"), i18n.T("Transcribe's clean-up and Translate only: an answer stops at this many times its input, so a runaway answer ends. Not while the model thinks, whose thinking counts in the output. In the evaluation, an answer without a limit was sometimes 2 to 3 times the text."), func() {
+			ui.TextInput(c.Key("gen-outcap"), &form.outputCap).Placeholder(i18n.T("None")).Label(i18n.T("Output limit, times the input"))
+		})
 		pair(func() {
 			if state.ShowTemperature {
 				half("gen-temp", i18n.T("Temperature"), state.ServiceDefault, &form.temperature)

@@ -53,6 +53,10 @@ const correctPrompt = correctionRequest + "\n\n" + DefaultCorrectionStyle + "\n\
 // the field gets the request retried without it (OpenAI.chat's relax).
 // It is a cap: a preset whose settings turn thinking off (DeepSeek's)
 // keeps it off rather than reasoning at low effort.
+// correctTurnsKept is how many earlier batches a correction with turns
+// carries (settings.MeetingTuning.CorrectTurns).
+const correctTurnsKept = 2
+
 var correctionThinking = &llm.Thinking{Mode: llm.ThinkEffort, Effort: "low", Cap: true}
 
 // CorrectTranscript has the language model correct a stored meeting's
@@ -214,10 +218,14 @@ func (c *corrector) batch(ctx context.Context, batch []store.MeetingSegment) (ma
 	if err != nil {
 		return nil, err
 	}
-	if c.tuning.CorrectTurns {
+	got := parseCorrection(resp.Text, batch)
+	// An empty answer is no turn (the Messages API refuses one), and only the
+	// last correctTurnsKept batches go along, so the input stays bounded.
+	if c.tuning.CorrectTurns && strings.TrimSpace(resp.Text) != "" && len(got) > 0 {
 		c.turns = append(c.turns, ask, llm.Message{Role: llm.Assistant, Content: resp.Text})
+		c.turns = c.turns[max(0, len(c.turns)-2*correctTurnsKept):]
 	}
-	return parseCorrection(resp.Text, batch), nil
+	return got, nil
 }
 
 // correctSystem is the system prompt: the rules, then the user's context.

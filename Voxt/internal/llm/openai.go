@@ -479,13 +479,29 @@ func capOutput(b map[string]any, p Preset, req Request, msgs []Message, last int
 		return
 	}
 	r := p.Generation.OutputPerInput
-	if r <= 0 || last < 0 {
-		return
+	if r <= 0 || last < 0 || req.Skill != SkillTranscribeEnhance && req.Skill != SkillTranslateText || thinks(p, req) {
+		return // a rewrite's answer outgrows its instruction; thinking counts in the output
 	}
 	limit := max(minOutputTokens, int(math.Ceil(r*float64(EstimateTokens(msgs[last].Content)))))
 	if cur, ok := b[f].(int); !ok || limit < cur {
 		b[f] = limit
 	}
+}
+
+// thinks says whether req's model thinks before it answers: the request's
+// Thinking where it applies, else the service's.
+func thinks(p Preset, req Request) bool {
+	t := p.Generation.Thinking
+	if req.Thinking != nil && !(req.Thinking.Cap && thinksOff(p)) {
+		t = *req.Thinking
+	}
+	switch t.Mode {
+	case ThinkOn, ThinkBudget:
+		return true
+	case ThinkEffort:
+		return t.Effort != "none" && t.Effort != "minimal"
+	}
+	return false
 }
 
 // Prefill sends req for one output token when the service's warm-up is
