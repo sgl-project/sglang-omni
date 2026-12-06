@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from typing import ClassVar
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from sglang_omni.config import (
     EngineStageConfig,
@@ -24,6 +24,10 @@ PKG = "sglang_omni.models.minicpm_o"
 THINKER_STAGE = "thinker"
 # PyTorch gives a smaller value higher priority, so this runs ahead of the default stream.
 CODE2WAV_DECODE_STREAM_PRIORITY = -1
+# note (ericligit05): the speech thinker and talker load in two processes on one GPU. Without a budget each
+# sizes its KV pool from the memory free when it wins the GPU startup lock, so the start order decides the split.
+SPEECH_THINKER_GPU_MEMORY_FRACTION = 0.68
+SPEECH_TALKER_GPU_MEMORY_FRACTION = 0.15
 
 
 def preprocessing_stage(*, gpu: int, process: str) -> StageConfig:
@@ -71,11 +75,16 @@ def audio_encoder_stage(*, gpu: int, process: str) -> StageConfig:
 
 
 def thinker_stage(
-    *, gpu: int, process: str, speech_enabled: bool = False
+    *,
+    gpu: int,
+    process: str,
+    speech_enabled: bool = False,
+    gpu_memory_fraction: float | None = None,
 ) -> StageConfig:
     return EngineStageConfig(
         name="thinker",
         process=process,
+        gpu_memory_fraction=gpu_memory_fraction,
         factory_path=f"{PKG}.stages.create_sglang_thinker_executor_from_config",
         factory=FactoryArgs(max_seq_len=8192, enable_async_decode=True),
         gpu=gpu,
@@ -108,10 +117,13 @@ def decode_stage(*, process: str) -> StageConfig:
     )
 
 
-def talker_stage(*, gpu: int, process: str) -> StageConfig:
+def talker_stage(
+    *, gpu: int, process: str, gpu_memory_fraction: float | None = None
+) -> StageConfig:
     return EngineStageConfig(
         name="talker",
         process=process,
+        gpu_memory_fraction=gpu_memory_fraction,
         factory_path=f"{PKG}.stages.create_sglang_talker_executor_from_config",
         factory=FactoryArgs(max_seq_len=4096),
         gpu=gpu,
@@ -191,12 +203,21 @@ def speech_stages() -> list[StageConfig]:
     return [
         preprocessing_stage(gpu=0, process="pipeline"),
         # note (MayDomine): the thinker initializes the TP group reused by encoders.
-        thinker_stage(gpu=0, process="pipeline", speech_enabled=True),
+        thinker_stage(
+            gpu=0,
+            process="pipeline",
+            speech_enabled=True,
+            gpu_memory_fraction=SPEECH_THINKER_GPU_MEMORY_FRACTION,
+        ),
         image_encoder_stage(process="pipeline", gpu=0),
         audio_encoder_stage(process="pipeline", gpu=0),
         decode_stage(process="pipeline"),
         # note (MayDomine): each engine requires a separate process-global TP group.
-        talker_stage(gpu=0, process="talker"),
+        talker_stage(
+            gpu=0,
+            process="talker",
+            gpu_memory_fraction=SPEECH_TALKER_GPU_MEMORY_FRACTION,
+        ),
         # note (zhaochenyang20): sharing a CUDA context lets the stage streams overlap.
         code2wav_stage(gpu=0, process="talker"),
     ]
@@ -235,6 +256,30 @@ class MiniCPMOSpeechPipelineConfig(MiniCPMOPipelineConfig):
 
     terminal_stages_fn: str | None = f"{PKG}.routing.resolve_terminal_stages"
     stages: list[StageConfig] = Field(default_factory=speech_stages)
+
+    @model_validator(mode="after")
+    def keep_written_engine_memory(self) -> MiniCPMOSpeechPipelineConfig:
+        # note (ericligit05): as in the duplex config, a memory size the deployment writes for an engine wins over
+        # the default budget, so its mem_fraction_static, max_total_tokens or kv_cache_bytes keeps its old meaning.
+        defaults = {
+            THINKER_STAGE: SPEECH_THINKER_GPU_MEMORY_FRACTION,
+            "talker": SPEECH_TALKER_GPU_MEMORY_FRACTION,
+        }
+        for stage in self.stages:
+            if (
+                stage.name in defaults
+                and stage.gpu_memory_fraction == defaults[stage.name]
+                and stage.engine is not None
+                and (
+                    stage.engine.mem_fraction_static is not None
+                    or stage.engine.max_total_tokens is not None
+                    or stage.engine.kv_cache_bytes is not None
+                )
+            ):
+                stage.gpu_memory_fraction = None
+            else:
+                pass
+        return self
 
     def stage_factory_kwargs(self, stage_name: str) -> dict[str, bool]:
         if stage_name in (THINKER_STAGE, "preprocessing"):
