@@ -182,7 +182,7 @@ test("with the ELLSA 2 motion port, the page queues a reply's motion frames and 
 });
 
 test("with the ELLSA 2 motion port, a reply's audio waits for its first motion frame, and the motion after it is timed from the voice", async () => {
-  const motion = { modality: "motion", format: "smplh_flame_motion", params: { fps: 30, timeline: "input", follows_replies: true, reply_media_wait_ms: 1000 } };
+  const motion = { modality: "motion", format: "smplh_flame_motion", params: { fps: 30, follows_replies: true, reply_media_wait_ms: 1000 } };
   const app = createApp({ instructions: "", outputModalities: ["audio"], extension: {}, turnDetection: null });
   const { socket } = await firstSessionUpdate(app);
   socket.receive({ type: "session.updated", session: { sglang: { granted: { input_audio_format: { rate: 16000 }, output_audio_format: { rate: 24000 }, plugin_output_ports: [motion] } } } });
