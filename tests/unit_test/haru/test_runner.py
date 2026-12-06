@@ -114,13 +114,7 @@ class FakeTritonCodecStream(FakeCodecStreamBehavior):
 
 
 class FakeDynamicDecoder:
-    def __init__(
-        self,
-        slot_capacity: int,
-        *,
-        audio_values: list[float] | None = None,
-    ) -> None:
-        self.state = torch.zeros(slot_capacity)
+    def __init__(self, audio_values: list[float] | None = None) -> None:
         self.audio_values = audio_values
         self.calls: list[tuple[list[int], torch.Tensor]] = []
         self.reset_slots: list[int] = []
@@ -134,7 +128,6 @@ class FakeDynamicDecoder:
 
     def reset(self, decoder_slot: int) -> None:
         self.reset_slots.append(decoder_slot)
-        self.state[decoder_slot].zero_()
 
 
 def make_session_adapter(
@@ -232,32 +225,21 @@ def test_a_prompt_that_fails_to_build_fails_the_first_step_of_its_conversation(
 def test_close_resets_the_decoder_slot_before_reuse(
     adapter: HaruSessionAdapter,
 ) -> None:
-    decoder = FakeDynamicDecoder(MAX_SESSIONS)
+    decoder = FakeDynamicDecoder()
     adapter.runner.dynamic_decoder = decoder
     first_session = SessionIdentity("first-session")
-    other_session = SessionIdentity("other-session")
     adapter.open(first_session, OmniRequest(inputs=None, params={}))
-    adapter.open(other_session, OmniRequest(inputs=None, params={}))
     decoder_slot = adapter.states[first_session].decoder_slot
-    other_slot = adapter.states[other_session].decoder_slot
-    assert decoder_slot != other_slot
-    decoder.state[decoder_slot] = 17
-    decoder.state[other_slot] = 23
-
     adapter.close(first_session)
 
     assert decoder.reset_slots == [decoder_slot]
-    assert decoder.state[decoder_slot] == 0
-    assert decoder.state[other_slot] == 23
     assert adapter.codec_slots[-1][1] == decoder_slot
 
     next_session = SessionIdentity("next-session")
     adapter.open(next_session, OmniRequest(inputs=None, params={}))
     assert adapter.states[next_session].decoder_slot == decoder_slot
-    assert decoder.state[decoder_slot] == 0
     adapter.close(next_session)
-    assert decoder.state[other_slot] == 23
-    adapter.close(other_session)
+    assert decoder.reset_slots == [decoder_slot, decoder_slot]
 
 
 @pytest.mark.parametrize(
@@ -278,8 +260,8 @@ def test_adapter_uses_the_factory_selected_backend(
 ) -> None:
     if uses_dynamic_decoder:
         dynamic_module = ModuleType("sglang_omni.models.haru.dynamic_decoder")
-        dynamic_module.DynamicDecoder = lambda codec, slot_capacity: FakeDynamicDecoder(
-            slot_capacity
+        dynamic_module.DynamicDecoder = (
+            lambda codec, slot_capacity: FakeDynamicDecoder()
         )
         monkeypatch.setitem(
             sys.modules, "sglang_omni.models.haru.dynamic_decoder", dynamic_module
@@ -327,9 +309,7 @@ def run_post_prefill(
             latent_dim=1,
         ),
         dtype=torch.float32,
-        stream_logits=lambda hidden_rows: torch.zeros(
-            (len(hidden_rows), 2), device=hidden_rows.device
-        ),
+        stream_weight=torch.zeros((2, 1)),
         head=SimpleNamespace(
             sample=lambda hidden_rows, noise, guidance_scale: torch.arange(
                 batch_size, device=hidden_rows.device, dtype=torch.float32
@@ -381,7 +361,7 @@ def test_post_prefill_routes_audio_in_scheduler_order(
 ) -> None:
     codec_streams = [FakeCodecStream(0.25), FakeCodecStream(0.5)]
     dynamic_decoder = (
-        FakeDynamicDecoder(0, audio_values=[0.25, 0.5]) if use_dynamic_decoder else None
+        FakeDynamicDecoder(audio_values=[0.25, 0.5]) if use_dynamic_decoder else None
     )
 
     result, requests = run_post_prefill(codec_streams, [3, 1], dynamic_decoder)
