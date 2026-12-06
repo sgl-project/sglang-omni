@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import multiprocessing
+import os
 from collections.abc import Mapping
 from typing import TypedDict
 
@@ -31,7 +32,10 @@ from sglang_omni.config.schema import (
     StageConfig,
     parse_replica_instance_name,
 )
-from sglang_omni.config.topology import LogicalProcessPlan, ProcessTopologyPlan
+from sglang_omni.config.topology import (
+    ProcessTopologyPlan,
+    resolve_coordinator_max_in_flight,
+)
 from sglang_omni.mps.runtime import MpsPipelineRuntime, create_for_pipeline
 from sglang_omni.pipeline import Coordinator
 from sglang_omni.pipeline.replicas import ReplicaTopology
@@ -41,6 +45,7 @@ from sglang_omni.pipeline.runtime_config import (
     build_comm_config,
     prepare_pipeline_runtime,
 )
+from sglang_omni.pipeline.stage.runtime import SCHEDULER_THREAD_PROFILER_ENV
 from sglang_omni.pipeline.stage_workers import (
     StageGroup,
     StageLaunchConfig,
@@ -65,64 +70,13 @@ class StageByteBudgets(TypedDict):
     enforce_total_reserve: bool
 
 
-def engine_stage_capacity(
-    config: PipelineConfig,
-    stage: StageConfig,
-    logical_process_plan: LogicalProcessPlan,
-) -> int | None:
-    """Return one engine stage's running+queued capacity summed across replicas."""
-    values = {
-        **type(config).generation_admission_defaults(),
-        **(stage.engine.overrides() if stage.engine is not None else {}),
+def group_gpu_ids(group: StageGroup) -> set[int]:
+    return {
+        gpu_id
+        for process_spec in group.process_specs
+        for stage_spec in process_spec.stage_specs
+        for gpu_id in stage_spec.owned_gpu_ids
     }
-    try:
-        running = int(values["max_running_requests"])
-        queued = int(values["max_queued_requests"])
-    except (KeyError, TypeError, ValueError):
-        return None
-    if running < 1 or queued < 0:
-        return None
-    else:
-        pass
-    num_replicas = logical_process_plan.process_of(stage.name).num_replicas
-    return (running + queued) * num_replicas
-
-
-def resolve_coordinator_max_in_flight(
-    config: PipelineConfig,
-    *,
-    logical_process_plan: LogicalProcessPlan,
-) -> int | None:
-    """Return the in-flight cap: the generation stage capacity, or an entry
-    stage limit no larger than any engine stage capacity, across replicas."""
-    config_cls = type(config)
-    engine_stages = [
-        stage
-        for stage in config.stages
-        if config_cls.stage_config_cls(stage.name).engine_stage
-    ]
-    entry_limit = config.entry_stage_admission_limit()
-    if entry_limit is None:
-        return (
-            engine_stage_capacity(config, engine_stages[0], logical_process_plan)
-            if engine_stages
-            else None
-        )
-    else:
-        pass
-    # note (Richard Wang): an entry stage that admits requests may send each of
-    # them to any engine stage, so no engine stage may hold fewer.
-    entry_process = logical_process_plan.process_of(config.resolved_entry_stage)
-    capacities = [
-        engine_stage_capacity(config, stage, logical_process_plan)
-        for stage in engine_stages
-    ]
-    return min(
-        [
-            entry_limit * entry_process.num_replicas,
-            *(capacity for capacity in capacities if capacity is not None),
-        ]
-    )
 
 
 class StageLaunchKwargs(TypedDict):
@@ -151,6 +105,7 @@ class StageLaunchKwargs(TypedDict):
     is_stream_receiver: bool
     can_accept_stream_before_payload: bool
     disable_direct_cuda_ipc_payload: bool
+    torch_profiler_owner: bool
     replica_topology: dict[str, list[str]]
 
 
@@ -260,6 +215,7 @@ def build_stage_groups(
             is_stream_receiver=stage_cfg.name in stream_receivers,
             can_accept_stream_before_payload=stage_cfg.can_accept_stream_before_payload,
             disable_direct_cuda_ipc_payload=stage_cfg.disable_direct_cuda_ipc_payload,
+            torch_profiler_owner=stage_cfg.torch_profiler_owner,
             replica_topology=replica_topology.to_dict(),
         )
         if tp_size == 1:
@@ -316,6 +272,7 @@ def build_stage_groups(
             )
         )
     groups.extend(tp_groups)
+    resolve_torch_profiler_ownership(groups)
     attach_process_memory_fraction_defaults(groups)
 
     return groups
@@ -369,6 +326,58 @@ def apply_cpu_thread_plan(groups: list[StageGroup]) -> dict[str, int]:
         f"allocations={allocations}"
     )
     return plan
+
+
+def resolve_torch_profiler_ownership(groups: list[StageGroup]) -> None:
+    """Stamp each stage with whether its OS process has a torch profiler owner.
+
+    The profiler is a per-process singleton shared by colocated stages, so at most one owner per process; an ownerless process keeps direct start and stop.
+    """
+
+    owners: list[str] = []
+    for group in groups:
+        for process_spec in group.process_specs:
+            process_owners = [
+                stage.stage_name
+                for stage in process_spec.stage_specs
+                if stage.torch_profiler_owner
+            ]
+            if len(process_owners) > 1:
+                raise ValueError(
+                    f"Process {process_spec.process_name!r} has multiple Torch "
+                    f"profiler owners: {process_owners}"
+                )
+            else:
+                pass
+            for stage_spec in process_spec.stage_specs:
+                stage_spec.torch_profiler_process_has_owner = bool(process_owners)
+            owners.extend(process_owners)
+
+    if scheduler_thread_profiling_requested(groups) and not owners:
+        raise ValueError(
+            f"{SCHEDULER_THREAD_PROFILER_ENV}=1 requires at least one "
+            "stage with torch_profiler_owner=true"
+        )
+    else:
+        pass
+
+
+def scheduler_thread_profiling_requested(groups: list[StageGroup]) -> bool:
+    """Whether workers will see the flag, counting stage env config that is only injected at spawn time."""
+
+    launcher_value = os.environ.get(SCHEDULER_THREAD_PROFILER_ENV)
+    if launcher_value is not None:
+        # Spawn defaults only apply to keys absent from the launcher env, so
+        # this value is what every worker ends up seeing.
+        return launcher_value == "1"
+    else:
+        pass
+    return any(
+        stage_spec.env_defaults.get(SCHEDULER_THREAD_PROFILER_ENV) == "1"
+        for group in groups
+        for process_spec in group.process_specs
+        for stage_spec in process_spec.stage_specs
+    )
 
 
 def attach_process_memory_fraction_defaults(groups: list[StageGroup]) -> None:
@@ -972,17 +981,46 @@ class MultiProcessPipelineRunner:
                 task.cancel()
             await asyncio.gather(*waits, return_exceptions=True)
 
-    def spawn_waves(self) -> list[list[StageGroup]]:
-        """Partition groups into waves that start one after another.
+    def sizes_kv_from_free_memory(
+        self,
+        group: StageGroup,
+        stages_by_name: Mapping[str, StageConfig],
+    ) -> bool:
+        config_cls = type(self.config)
+        for process_spec in group.process_specs:
+            for stage_spec in process_spec.stage_specs:
+                if (
+                    not stage_spec.owned_gpu_ids
+                    or stage_spec.kv_cache_bytes is not None
+                ):
+                    continue
+                else:
+                    pass
+                logical_name, _ = parse_replica_instance_name(stage_spec.stage_name)
+                stage_config = stages_by_name.get(logical_name)
+                if (
+                    stage_config is not None
+                    and config_cls.stage_config_cls(logical_name).engine_stage
+                    and stage_config.gpu_memory_fraction is None
+                ):
+                    return True
+                else:
+                    pass
+        return False
 
-        A group starts after every group hosting a stage that one of its
-        stages names in start_after, and every weight-share follower starts
-        after all other groups.
+    def spawn_waves(self) -> list[list[StageGroup]]:
+        """Order startup waves by the groups each group must wait for.
+
+        A free-memory KV engine starts before the stages that share its GPU,
+        a group starts after every group hosting a stage that one of its
+        stages names in start_after, and weight-share followers start after
+        every other group.
 
         # Note (Jiaxin Deng): a follower waits for the leader's export inside
         # the per-GPU startup lock, so a follower that wins that lock first
         # would block the leader that has to release it.
         """
+        stages_by_name = {stage.name: stage for stage in self.config.stages}
         hosts: dict[str, list[StageGroup]] = {}
         group_stages: dict[int, set[str]] = {}
         for group in self.groups:
@@ -994,10 +1032,20 @@ class MultiProcessPipelineRunner:
         start_after = {
             stage.name: stage.start_after or [] for stage in self.config.stages
         }
-        followers = [g for g in self.groups if self.is_weight_share_follower(g)]
-        leaders_and_rest = [
-            g for g in self.groups if not self.is_weight_share_follower(g)
+        followers = [
+            group for group in self.groups if self.is_weight_share_follower(group)
         ]
+        non_followers = [
+            group for group in self.groups if not self.is_weight_share_follower(group)
+        ]
+        free_memory_engines = [
+            group
+            for group in non_followers
+            if self.sizes_kv_from_free_memory(group, stages_by_name)
+        ]
+        engine_gpus = set().union(
+            *(group_gpu_ids(group) for group in free_memory_engines)
+        )
         prerequisites = {
             id(group): {
                 id(prerequisite_group)
@@ -1007,8 +1055,15 @@ class MultiProcessPipelineRunner:
             }
             for group in self.groups
         }
+        for group in non_followers:
+            if group not in free_memory_engines and not group_gpu_ids(
+                group
+            ).isdisjoint(engine_gpus):
+                prerequisites[id(group)] |= {id(engine) for engine in free_memory_engines}
+            else:
+                pass
         for follower in followers:
-            prerequisites[id(follower)] |= {id(g) for g in leaders_and_rest}
+            prerequisites[id(follower)] |= {id(group) for group in non_followers}
         waves: list[list[StageGroup]] = []
         started: set[int] = set()
         remaining = list(self.groups)
@@ -1016,9 +1071,9 @@ class MultiProcessPipelineRunner:
             wave = [g for g in remaining if prerequisites[id(g)] <= started]
             if not wave:
                 raise RuntimeError(
-                    "start_after makes groups "
-                    f"{sorted(g.group_name for g in remaining)} wait for a "
-                    "weight-share follower that starts after them"
+                    "start_after conflicts with the startup order of free-memory "
+                    "KV engines or weight-share followers, so groups "
+                    f"{sorted(g.group_name for g in remaining)} can never start"
                 )
             else:
                 pass
@@ -1038,7 +1093,13 @@ class MultiProcessPipelineRunner:
             return [list(self.groups)]
         else:
             pass
-        return list(reversed(self.spawn_waves()))
+        followers = [
+            group for group in self.groups if self.is_weight_share_follower(group)
+        ]
+        leaders_and_rest = [
+            group for group in self.groups if not self.is_weight_share_follower(group)
+        ]
+        return [followers, leaders_and_rest]
 
     async def monitor_children(self) -> None:
         while self.started:

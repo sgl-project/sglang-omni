@@ -1,12 +1,14 @@
 # SPDX-License-Identifier: Apache-2.0
 """The VAD node of a Session graph: one detector per session, boundaries on the input timeline."""
 
+import sys
 import threading
+import types
 
 import numpy as np
 import pytest
 
-from sglang_omni.audio.vad import VADConfig
+from sglang_omni.audio.vad import StreamingVAD, VADConfig
 from sglang_omni.config.runtime import resolve_stage_typed_kwargs
 from sglang_omni.models.vad.node import (
     SESSION_PORTS,
@@ -35,6 +37,22 @@ from tests.unit_test.fixtures.session_outputs import control_chunk
 QUIET = bytes(100 * 32)
 
 
+@pytest.fixture(autouse=True)
+def deterministic_silero(monkeypatch: pytest.MonkeyPatch) -> None:
+    silero_module = types.ModuleType("silero_vad")
+
+    def load_silero_vad(*, onnx: bool) -> object:
+        assert onnx
+        return object()
+
+    def infer(self: StreamingVAD, frame: np.ndarray) -> float:
+        return 0.0
+
+    silero_module.load_silero_vad = load_silero_vad
+    monkeypatch.setitem(sys.modules, "silero_vad", silero_module)
+    monkeypatch.setattr(StreamingVAD, "infer", infer)
+
+
 class ScriptedDetector:
     """Boundaries read from a script, one entry per audio chunk."""
 
@@ -44,17 +62,20 @@ class ScriptedDetector:
         self.is_speech = False
         self.last_speech_offset = 0
         self.resets = 0
+        self.samples_consumed = 0
 
-    def boundaries(self, pcm):
+    def boundaries(self, pcm: bytes) -> list[tuple[bool, int]]:
         found = self.script.pop(0)
         for started, offset in found:
             self.is_speech = started
             self.last_speech_offset = offset
+        self.samples_consumed += len(pcm) // 2
         return found
 
-    def reset(self):
+    def reset(self) -> None:
         self.resets += 1
         self.is_speech = False
+        self.samples_consumed = 0
 
 
 class Node:
@@ -131,15 +152,28 @@ def test_boundaries_follow_the_input_timeline_and_commit_resets_the_detector():
 
 def test_configure_changes_the_turn_detection_of_one_session_only():
     hooks, _ = scripted([])
+    hooks.config = VADConfig(silence_duration_ms=160)
     a = Node(hooks, "a")
     b = Node(hooks, "b", params={"turn_detection": {"threshold": 0.9}})
-    assert (a.detector.config, b.detector.config.threshold) == (VADConfig(), 0.9)
+    assert (a.detector.config, b.detector.config.threshold) == (
+        VADConfig(silence_duration_ms=160),
+        0.9,
+    )
     turn_detection = {"type": "server_vad", "silence_duration_ms": 800}
     a.control(CONFIGURE, instructions="Be brief.", turn_detection=turn_detection)
     assert a.detector.config == VADConfig(silence_duration_ms=800)
-    assert b.detector.config == VADConfig(threshold=0.9)
+    assert b.detector.config == VADConfig(threshold=0.9, silence_duration_ms=160)
     a.control(CONFIGURE, instructions="Be terse.")
     assert a.detector.config == VADConfig(silence_duration_ms=800)
+    a.control(
+        CONFIGURE,
+        turn_detection={
+            "type": "semantic_vad",
+            "eagerness": "high",
+            "silence_duration_ms": 800,
+        },
+    )
+    assert a.detector.config == VADConfig(silence_duration_ms=160)
     with pytest.raises(ValueError, match="turn_detection must be an object"):
         a.control(CONFIGURE, turn_detection=3)
 

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"slices"
 	"strings"
@@ -21,6 +22,61 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/uitext"
 )
 
+func TestBackgroundToastDoesNotRearm(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		life time.Duration
+		add  func(c *ui.Context)
+	}{
+		{name: "plain", life: 4 * time.Second, add: func(c *ui.Context) { c.Toast("Copied") }},
+		{name: "action", life: 8 * time.Second, add: func(c *ui.Context) {
+			c.ToastAction("Deleted", "Undo", func() {})
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			local := &shellLocalUI{nav: &navLocalUI{sideW: sidebarWidth}}
+			state := &shellViewState{}
+			frames, added := 0, false
+			tt := ui.NewTester(func(c *ui.Context) {
+				frames++
+				if !added {
+					tc.add(c)
+					added = true
+				}
+				toastsView(c, state, local)
+			}, windowWidth, windowHeight)
+
+			tt.SetFocused(false)
+			before := frames
+			tt.Advance(30 * time.Second)
+			if frames != before {
+				t.Fatalf("a background toast armed another frame: %d frames in 30 seconds", frames-before)
+			}
+			if !tt.HasText("Copied") && !tt.HasText("Deleted") {
+				t.Fatal("the background toast expired while its timer was paused")
+			}
+
+			tt.SetFocused(true)
+			tt.Advance(tc.life + 500*time.Millisecond)
+			if tt.HasText("Copied") || tt.HasText("Deleted") {
+				t.Fatal("the toast did not expire after the window regained focus")
+			}
+		})
+	}
+}
+
+func TestAnnouncementModelChangesWithTimeZone(t *testing.T) {
+	a, _, _ := newTestApp(t)
+	instant := time.Date(2026, time.January, 2, 15, 4, 0, 0, time.UTC)
+	a.announceShown = core.Notification{ID: "zone", Time: instant.Add(-time.Hour)}
+	a.announceShownOpen = true
+	firstAnnouncement := a.announcementModel(instant)
+	secondAnnouncement := a.announcementModel(instant.In(time.FixedZone("UTC+8", 8*60*60)))
+	if firstAnnouncement == nil || secondAnnouncement == nil || firstAnnouncement.Sub == secondAnnouncement.Sub {
+		t.Fatalf("announcement cache kept stale timezone %q and %q", firstAnnouncement.Sub, secondAnnouncement.Sub)
+	}
+}
+
 func TestSidebarAndShortcuts(t *testing.T) {
 	a, _, tt := newTestApp(t)
 	if got := a.router.Path(); got != "/home" {
@@ -31,6 +87,13 @@ func TestSidebarAndShortcuts(t *testing.T) {
 	frames(tt)
 	a.clearNotices()
 	for _, p := range pages {
+		// The last rows can sit under the fade at the list's foot: scroll
+		// the list to them, as a person would.
+		if r, ok := tt.Find(pageTitle(p.path)); ok && r.H < 10 {
+			home, _ := tt.Find(pageTitle("/home"))
+			tt.Scroll(home.X+home.W/2, float32(windowHeight)/2, 0, 200)
+			frames(tt)
+		}
 		click(t, tt, pageTitle(p.path))
 		if a.router.Path() != p.path {
 			t.Fatalf("clicking %s went to %s", p.title, a.router.Path())
@@ -47,13 +110,17 @@ func TestSidebarAndShortcuts(t *testing.T) {
 	if len(shortcutPages) != 6 {
 		t.Errorf("%d shortcut pages", len(shortcutPages))
 	}
-	// Settings, at the foot of the sidebar, opens the dialog over the page.
+	// Settings, the System section's last item, opens the dialog over the
+	// page, and is the chosen item while it shows.
 	click(t, tt, "Settings")
-	if !a.settingsOpen || a.shownPath() != "/settings/general" || a.router.Path() != "/app-enhancement" {
-		t.Fatalf("settings: %v %s over %s", a.settingsOpen, a.shownPath(), a.router.Path())
+	if !a.settingsOpen || a.shownPath() != "/settings/general" || a.router.Path() != "/app-enhancement" || a.nav != settingsPath {
+		t.Fatalf("settings: %v %s over %s, chosen %s", a.settingsOpen, a.shownPath(), a.router.Path(), a.nav)
 	}
 	tt.Key(0, ui.KeyEscape)
 	frames(tt)
+	if a.nav != "/app-enhancement" {
+		t.Errorf("the sidebar chose %s once the settings closed", a.nav)
+	}
 	if a.settingsOpen {
 		t.Error("Escape left the settings open")
 	}
@@ -66,7 +133,7 @@ func TestSidebarAndShortcuts(t *testing.T) {
 	if a.router.Path() != "/history" {
 		t.Errorf("rail: %s", a.router.Path())
 	}
-	click(t, tt, "Show the sidebar")
+	click(t, tt, "Show sidebar")
 	if a.prefs.Appearance.Rail {
 		t.Error("rail still on")
 	}
@@ -87,6 +154,32 @@ func TestPaletteFitsTheWindow(t *testing.T) {
 	}
 	if red, _, _, _ := tt.Image().At(3, int(r.Y+r.H/2)).RGBA(); red>>8 > 240 {
 		t.Errorf("the palette reaches the window's left edge (red %d at x=3 beside its search field)", red>>8)
+	}
+}
+
+func TestPalettePopulatesItsFirstFrame(t *testing.T) {
+	for _, name := range []string{"keyboard", "sidebar"} {
+		t.Run(name, func(t *testing.T) {
+			a, _, _ := newTestApp(t)
+			var counts []int
+			var opens []bool
+			tt := ui.NewTester(func(c *ui.Context) {
+				a.view(c)
+				counts = append(counts, len(a.paletteView.Items))
+				opens = append(opens, a.paletteOpen)
+			}, windowWidth, windowHeight)
+			before := len(counts)
+			if name == "keyboard" {
+				tt.Key(ui.Cmd, ui.KeyK)
+			} else if err := tt.Click("Command palette"); err != nil {
+				t.Fatal(err)
+			}
+			for i, open := range opens[before:] {
+				if open && counts[before+i] == 0 {
+					t.Fatalf("the palette's first open frame has no commands: counts %v, opens %v", counts, opens)
+				}
+			}
+		})
 	}
 }
 
@@ -206,10 +299,18 @@ func TestProblemCards(t *testing.T) {
 	if !hasExact(tt, "No models") || !has(tt, "To start, install a speech model, then set up a language model.") {
 		t.Fatalf("no models card: %q", firstTexts(tt))
 	}
-	click(t, tt, "Open Speech models")
-	if a.router.Path() != modelsPath {
-		t.Errorf("its action: %s", a.router.Path())
+	cardTitle, _ := tt.Find("No models")
+	tt.Move(cardTitle.X+cardTitle.W/2, cardTitle.Y+cardTitle.H/2)
+	tt.Advance(time.Second)
+	if hasExact(tt, i18n.DateTime(a.notices[0].Time)) {
+		t.Fatal("hovering the problem card shows its timestamp over the sidebar navigation")
 	}
+	click(t, tt, "Open Speech models")
+	if a.shownPath() != modelsPath {
+		t.Errorf("its action: %s", a.shownPath())
+	}
+	tt.Key(0, ui.KeyEscape)
+	frames(tt)
 	// The helper: a card while it does not run, the newest on top.
 	fs.set(helper.Status{State: helper.Failed, Reason: helper.FailMissing, Err: "voxtnew-helper was not found"})
 	if !has(tt, "Helper missing") || !has(tt, "2 notifications") || a.notices[0].ID != problemHelper {
@@ -225,7 +326,7 @@ func TestProblemCards(t *testing.T) {
 	if !has(tt, "Helper missing") {
 		t.Fatalf("missing helper again: %q", firstTexts(tt))
 	}
-	click(t, tt, "Restart the helper")
+	click(t, tt, "Restart helper")
 	if a.helperStatus().State != helper.Ready || has(tt, "Helper missing") {
 		t.Errorf("after restart: %+v %q", a.helperStatus(), firstTexts(tt))
 	}
@@ -243,6 +344,15 @@ func TestProblemCards(t *testing.T) {
 	a.checkModels() // as installing a model does
 	if !hasExact(tt, "No language model") || !has(tt, "Open Language models") {
 		t.Errorf("language model card: %+v", a.notices)
+	}
+	// The card follows the language.
+	a.updateSettings(func(s *settings.Settings) { s.General.Language = "zh-Hans" })
+	frames(tt)
+	zh := hasExact(tt, "没有语言模型")
+	a.updateSettings(func(s *settings.Settings) { s.General.Language = "en" })
+	frames(tt)
+	if !zh || !hasExact(tt, "No language model") {
+		t.Errorf("the card did not follow the language: zh %v, %q", zh, firstTexts(tt))
 	}
 	// The rail: a dot on Settings, which opens the cards.
 	a.setRail(true)
@@ -282,6 +392,34 @@ func TestPermissionsSettings(t *testing.T) {
 	// asked yet there.
 	if !slices.Contains(fs.methods(), proto.MethodPermissionsStatus) || a.perms.mic != permission.NotDetermined || a.perms.access || a.perms.speech != permission.NotDetermined {
 		t.Errorf("permissions %+v after %v", a.perms, fs.methods())
+	}
+	// A recheck keeps what is shown until the helper answers: this
+	// process's read (the microphone allowed) never shows in between
+	// (#4365).
+	fs.handlers[proto.MethodPermissionsStatus] = func(json.RawMessage) (any, error) {
+		return proto.PermissionsResult{Microphone: proto.PermDenied, SpeechRecognition: proto.PermNotDetermined}, nil
+	}
+	var held []func()
+	a.postQueue = func(fn func()) { held = append(held, fn) }
+	a.recheckPermissions()
+	if a.perms.mic != permission.NotDetermined || a.perms.speech != permission.NotDetermined {
+		t.Errorf("before the helper answered: %+v", a.perms)
+	}
+	a.postQueue = nil
+	for _, fn := range held {
+		fn()
+	}
+	if len(held) == 0 || a.perms.mic != permission.Denied {
+		t.Errorf("after the helper answered (%d posts): %+v", len(held), a.perms)
+	}
+	// An older helper does not read Speech Recognition: this process does.
+	fs.handlers[proto.MethodPermissionsStatus] = func(json.RawMessage) (any, error) {
+		return proto.PermissionsResult{Microphone: proto.PermNotDetermined}, nil
+	}
+	a.permSys.(*permission.Fake).Speech = permission.Granted
+	a.recheckPermissions()
+	if a.perms.speech != permission.Granted {
+		t.Errorf("speech with an older helper: %+v", a.perms)
 	}
 	if slices.ContainsFunc(fs.methods(), func(m string) bool { return strings.HasPrefix(m, "automation.") }) {
 		t.Errorf("asked for Automation: %v", fs.methods())
@@ -330,8 +468,8 @@ func TestPermissionsAskRequired(t *testing.T) {
 	}
 }
 
-// TestPermissionsMoved: the old page's path, its deep link and the Home
-// page's button open the settings section; the sidebar has no such page.
+// TestPermissionsMoved: the old page's path and deep links open the
+// settings section; the sidebar has no such page.
 func TestPermissionsMoved(t *testing.T) {
 	a, _, tt := newTestApp(t)
 	if slices.ContainsFunc(pages, func(p navPage) bool { return p.path == "/permissions" }) {
@@ -341,7 +479,6 @@ func TestPermissionsMoved(t *testing.T) {
 		func() { a.navigate("/permissions") },
 		func() { a.openURL("voxtnew://permissions") },
 		func() { a.openURL("voxtnew://settings/permissions") },
-		func() { a.navigate("/home"); frames(tt); click(t, tt, "Accessibility: Open Permissions") },
 	} {
 		a.settingsOpen = false
 		a.navigate("/home")
@@ -356,6 +493,57 @@ func TestPermissionsMoved(t *testing.T) {
 	}
 }
 
+// TestModelsMovedToSettings: both model resources have one home in Settings;
+// their old pages, deep links and palette commands open the same sections.
+func TestModelsMovedToSettings(t *testing.T) {
+	a, _, tt := newTestApp(t)
+	for _, path := range []string{"/models", "/language-models"} {
+		if slices.ContainsFunc(pages, func(p navPage) bool { return p.path == path }) {
+			t.Errorf("%s is still a page of the sidebar", path)
+		}
+	}
+	for _, tc := range []struct {
+		open func()
+		want string
+	}{
+		{func() { a.navigate("/models") }, "/settings/models"},
+		{func() { a.openURL("voxtnew://models") }, "/settings/models"},
+		{func() { a.navigate("/language-models") }, "/settings/language-models"},
+		{func() { a.openURL("voxtnew://language-models") }, "/settings/language-models"},
+	} {
+		a.settingsOpen = false
+		a.navigate("/home")
+		tc.open()
+		frames(tt)
+		if got := a.shownPath(); got != tc.want {
+			t.Errorf("shown %s, want %s", got, tc.want)
+		}
+		if a.router.Path() != "/home" {
+			t.Errorf("page under the dialog %s", a.router.Path())
+		}
+	}
+	for _, link := range []string{"voxtnew://models/network", "voxtnew://settings/models/network"} {
+		a.netOpen = false
+		a.openURL(link)
+		if a.shownPath() != "/settings/models" || !a.netOpen {
+			t.Errorf("%s → %s, Network open %v", link, a.shownPath(), a.netOpen)
+		}
+	}
+	for id, want := range map[string]string{"go/models": "/settings/models", "go/language-models": "/settings/language-models"} {
+		i := slices.IndexFunc(a.commands(), func(cmd command) bool { return cmd.id == id })
+		if i < 0 {
+			t.Errorf("palette command %s is gone", id)
+			continue
+		}
+		cmd := a.commands()[i]
+		a.runCommand(cmd)
+		frames(tt)
+		if a.shownPath() != want {
+			t.Errorf("%s → %s, want %s", id, a.shownPath(), want)
+		}
+	}
+}
+
 // TestPrivacyGoesOnline: Settings → Privacy says what Voxt goes online
 // for: downloading models, Voxt's announcements, and checking for updates
 // only in a build with an update feed (2.0.0 has none).
@@ -363,14 +551,14 @@ func TestPrivacyGoesOnline(t *testing.T) {
 	a, _, tt := newTestApp(t)
 	a.navigate("/settings/privacy")
 	frames(tt)
-	if !has(tt, "Otherwise Voxt goes online only to check for updates, to download models and to read Voxt's announcements, which sends nothing about you.") {
+	if !has(tt, "Otherwise, Voxt goes online only to check for updates, download models and read its announcements. Reading them sends nothing about you.") {
 		t.Errorf("with an update feed: %q", firstTexts(tt))
 	}
 	a.upd = nil
 	a.navigate("/home")
 	a.navigate("/settings/privacy")
 	frames(tt)
-	if !has(tt, "Otherwise Voxt goes online only to download models and to read Voxt's announcements, which sends nothing about you.") || has(tt, "check for updates") {
+	if !has(tt, "Otherwise, Voxt goes online only to download models and read its announcements. Reading them sends nothing about you.") || has(tt, "check for updates") {
 		t.Errorf("without an update feed: %q", firstTexts(tt))
 	}
 }
@@ -410,11 +598,13 @@ func TestPrivacyClearsHistory(t *testing.T) {
 	// how far down Clear… is depends on the fonts (CI's wrap more lines).
 	tt.SetSize(windowWidth, 1000)
 	a.navigate("/settings/privacy")
+	frames(tt)
+	tt.Scroll(500, 500, 0, 400) // the settings dialog's height is capped: Clear… is further down
 	click(t, tt, "Clear…")
 	if !a.clearHistoryAsk {
 		t.Fatal("no confirmation")
 	}
-	click(t, tt, "Delete the history")
+	click(t, tt, "Delete history")
 	if list, _ := h.List(context.Background(), store.HistoryQuery{}); len(list) != 0 {
 		t.Errorf("%d entries left", len(list))
 	}
@@ -524,4 +714,18 @@ func TestHelperProcess(t *testing.T) {
 			return e.Message == "hotkey transcribe/0 trigger in com.tinyspeck.slackmacgap"
 		})
 	})
+}
+
+// A page that moved into Settings keeps its section's icon in the
+// command palette.
+func TestCommandIconsMovedPages(t *testing.T) {
+	if ic := commandIcon("go/models"); ic == nil || *ic != modelsIcon {
+		t.Error("go/models lost the Speech models icon")
+	}
+	if ic := commandIcon("go/language-models"); ic == nil || *ic != remoteIcon {
+		t.Error("go/language-models lost the Language models icon")
+	}
+	if ic := commandIcon("go/history"); ic == nil || *ic != historyIcon {
+		t.Error("go/history lost the page icon")
+	}
 }

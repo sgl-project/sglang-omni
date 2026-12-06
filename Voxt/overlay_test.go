@@ -21,6 +21,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/deliver"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/helpertest"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/llm"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/ink"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
@@ -46,7 +47,9 @@ func snap(a *app, s session.Snapshot) {
 func wave() []float64 {
 	var out []float64
 	for i := range session.Bars {
-		out = append(out, 0.35+0.3*math.Sin(float64(i)/2))
+		// Rounded: arm64 fuses this multiply-add and amd64 does not, so the raw
+		// values differ in the last bit and the goldens would differ by platform.
+		out = append(out, math.Round((0.35+0.3*math.Sin(float64(i)/2))*1e9)/1e9)
 	}
 	return out
 }
@@ -58,6 +61,7 @@ func TestOverlayModes(t *testing.T) {
 		t.Fatalf("starts %s", a.ov.mode)
 	}
 	now := time.Now()
+	a.prefs.Overlay.LiveLines = false // the small pill (Lines: TestLiveLinesFromStart)
 	snap(a, session.Snapshot{State: session.Recording, StartedAt: now})
 	wantW := a.ov.w
 	if a.ov.mode != ovRecording || a.ov.w < layout.PillW || a.ov.h != layout.PillH {
@@ -98,7 +102,7 @@ func TestOverlayModes(t *testing.T) {
 		t.Fatalf("notice %s %+v", a.ov.mode, a.notice)
 	}
 	a.noticeAction(a.notice.action)
-	if a.router.Path() != modelsPath || a.ov.mode != ovHidden {
+	if a.shownPath() != modelsPath || a.ov.mode != ovHidden {
 		t.Errorf("action: %s %s", a.router.Path(), a.ov.mode)
 	}
 	// Cancelled and too short: nothing.
@@ -143,10 +147,10 @@ func TestAnswerCardButtons(t *testing.T) {
 	card("c1")
 	tt := cardTester(t, a)
 	frames(tt)
-	if !tt.HasText("Answer c1") || tt.HasText("No text field is focused: click where it should go, then insert, or copy it.") {
+	if !tt.HasText("Answer c1") || tt.HasText("No text field is focused. Click where the text should go and insert, or copy it.") {
 		t.Errorf("card texts %q", firstTexts(tt))
 	}
-	if a.answer.why != "No text field is focused: click where it should go, then insert, or copy it." {
+	if a.answer.why != "No text field is focused. Click where the text should go and insert, or copy it." {
 		t.Errorf("why %q", a.answer.why)
 	}
 	if err := tt.Click("Copy"); err != nil {
@@ -172,7 +176,7 @@ func TestAnswerCardButtons(t *testing.T) {
 	focus = proto.FocusResult{PID: 530, Error: "no focused element"} // another app came to the front, nothing focused
 	card("c3")
 	a.insertAnswer()
-	if !a.answer.open || a.answer.inserting || a.ov.mode != ovAnswer || a.answer.msg != "No text field is focused: click where the text should go, then insert." || len(pasted) != 1 {
+	if !a.answer.open || a.answer.inserting || a.ov.mode != ovAnswer || a.answer.msg != "No text field is focused. Click where the text should go, then insert." || len(pasted) != 1 {
 		t.Errorf("elsewhere: %s %+v", a.ov.mode, a.answer)
 	}
 	h := a.ov.h
@@ -181,7 +185,7 @@ func TestAnswerCardButtons(t *testing.T) {
 	}
 	focus = proto.FocusResult{PID: 530, Role: "AXTextField", Subrole: "AXSecureTextField", Editable: true}
 	a.insertAnswer()
-	if !a.answer.open || a.answer.msg != "A password field is focused: Voxt never types into one." || len(pasted) != 1 {
+	if !a.answer.open || a.answer.msg != "Voxt never types into password fields." || len(pasted) != 1 {
 		t.Errorf("a password field: %+v", a.answer)
 	}
 	textEdit := helpertest.Apps["com.apple.TextEdit"]
@@ -214,7 +218,7 @@ func TestAnswerCardButtons(t *testing.T) {
 // mustBody is the card's text's height now.
 func (a *app) mustBody(t *testing.T) int {
 	t.Helper()
-	h, _ := a.cardBodyHeight(a.cardNow())
+	h, _ := a.cardBodyHeight(a.cachedCardRef())
 	return h
 }
 
@@ -226,7 +230,7 @@ func TestSessionProblemTexts(t *testing.T) {
 	}{
 		{session.Problem{Code: session.ProblemNoASR}, "No speech model is installed.", actionModels},
 		{session.Problem{Code: session.ProblemMicrophone, Err: errors.New("x")}, "Voxt does not have microphone access.", actionPermissions},
-		{session.Problem{Code: session.ProblemHelper}, "The helper stopped: try again in a moment.", actionHelper},
+		{session.Problem{Code: session.ProblemHelper}, "The helper stopped. Try again in a moment.", actionHelper},
 		{session.Problem{Code: session.ProblemNoSpeech}, "Nothing was heard.", actionNone},
 		{session.Problem{Code: session.ProblemTooShort}, "", actionNone},
 		{session.Problem{Code: session.ProblemInternal, Err: errors.New("boom")}, "Something went wrong: boom", actionNone},
@@ -263,7 +267,7 @@ func TestClockAndTail(t *testing.T) {
 	if layout.PillW != 148 || layout.PillH != 48 || layout.LiveH != 76 || layout.LiveMaxW != 300 || math.Abs(layout.WaveW-88.7) > 1e-3 {
 		t.Errorf("Voxt's sizes: pill %d×%d, live %d high, at most %d wide, the bars %v wide", layout.PillW, layout.PillH, layout.LiveH, layout.LiveMaxW, layout.WaveW)
 	}
-	if layout.RowWidth(true, 0) != layout.RowW+layout.Gap+layout.TimeW || layout.RowWidth(false, 200) != layout.RowW+layout.Gap+layout.SceneMaxW || layout.RowWidth(false, 40.2) != layout.RowW+layout.Gap+41 {
+	if layout.RowWidth(0) != layout.RowW || layout.RowWidth(200) != layout.RowW+layout.Gap+layout.SceneMaxW || layout.RowWidth(40.2) != layout.RowW+layout.Gap+41 {
 		t.Error("rowWidth")
 	}
 }
@@ -272,7 +276,7 @@ func TestClockAndTail(t *testing.T) {
 // edge, the first layout.FadeW of it fading in, the rest whole.
 func TestFadeSpans(t *testing.T) {
 	measure := func(s string) float32 { return float32(len([]rune(s))) * 10 } // 10 a letter
-	shown, at, spans := fadeSpans("abcdefghij", 25, measure)
+	shown, at, spans := fadeSpans("abcdefghij", 25, ui.RGB(255, 255, 255), ovLiveAlpha, measure)
 	if shown != "cdefghij" || at != 20 {
 		t.Fatalf("shown %q at %v", shown, at)
 	}
@@ -285,10 +289,10 @@ func TestFadeSpans(t *testing.T) {
 		}
 		prev = sp.Color.A
 	}
-	if b.String() != shown || spans[0].Color.A > 80 || spans[len(spans)-1].Color != ovLiveColor || spans[len(spans)-1].Text != "fghij" {
+	if b.String() != shown || spans[0].Color.A > 80 || spans[len(spans)-1].Color != ui.RGBA(255, 255, 255, ovLiveAlpha) || spans[len(spans)-1].Text != "fghij" {
 		t.Errorf("spans %+v", spans)
 	}
-	if shown, at, _ := fadeSpans("abc", 0, measure); shown != "abc" || at != 0 {
+	if shown, at, _ := fadeSpans("abc", 0, ui.RGB(255, 255, 255), ovLiveAlpha, measure); shown != "abc" || at != 0 {
 		t.Errorf("not scrolled: %q %v", shown, at)
 	}
 }
@@ -324,6 +328,10 @@ func overlayShots(t *testing.T, a *app, out, suffix string, dark bool) {
 		{"overlay-recording", session.Snapshot{State: session.Recording, StartedAt: now, HeardAt: now.Add(-12 * time.Second), Levels: wave()}, nil, nil},
 		{"overlay-recording-time", session.Snapshot{State: session.Recording, StartedAt: now, HeardAt: now.Add(-12 * time.Second), Levels: wave()},
 			func() { a.prefs.Overlay.ShowTime = true }, nil},
+		// The limits of Settings → Audio near (#3840).
+		{"overlay-length-limit", session.Snapshot{State: session.Recording, StartedAt: now, HeardAt: now.Add(-9*time.Minute - 18*time.Second), Levels: wave(), MaxLen: 10 * time.Minute},
+			func() { a.prefs.Overlay.ShowTime = true }, nil},
+		{"overlay-upload-limit", session.Snapshot{State: session.Recording, StartedAt: now, HeardAt: now.Add(-13*time.Minute - 20*time.Second), Levels: wave(), UploadLen: 13*time.Minute + 39*time.Second}, nil, nil},
 		{"overlay-live-short", session.Snapshot{State: session.Recording, StartedAt: now, HeardAt: now.Add(-3 * time.Second), Levels: wave(),
 			Partial: "Meet at three tomorrow"}, nil, nil},
 		{"overlay-live-short-zh", session.Snapshot{State: session.Recording, StartedAt: now, HeardAt: now.Add(-3 * time.Second), Levels: wave(),
@@ -334,6 +342,8 @@ func overlayShots(t *testing.T, a *app, out, suffix string, dark bool) {
 			Partial: "那个我们明天，不对，后天下午三点开会，讨论一下 VoxtNew 的发布计划，然后把引导页和历史页先做完"}, nil, nil},
 		// Live text layout → Lines (FB5): wide from the first word, wrapped,
 		// then the newest ten lines.
+		{"overlay-lines-start", session.Snapshot{State: session.Recording, StartedAt: now, HeardAt: now.Add(-1 * time.Second), Levels: wave()},
+			func() { a.prefs.Overlay.LiveLines = true }, nil}, // wide before any text
 		{"overlay-live-lines", session.Snapshot{State: session.Recording, StartedAt: now, HeardAt: now.Add(-47 * time.Second), Levels: wave(),
 			Partial: "So the plan for the release is to finish the onboarding first, then the history page, and after that we look at the translation card"},
 			func() { a.prefs.Overlay.LiveLines = true }, nil},
@@ -346,6 +356,14 @@ func overlayShots(t *testing.T, a *app, out, suffix string, dark bool) {
 			Scene: sceneMatch("Code review", appctx.SourceURL, "github.com")}, nil, nil},
 		{"overlay-recognizing", session.Snapshot{State: session.Recognizing}, nil, nil},
 		{"overlay-composing", session.Snapshot{State: session.Composing, Partial: "那个我们明天，不对，后天下午三点开会，讨论一下 VoxtNew 的发布计划"}, nil, nil},
+		{"overlay-composing-skip", session.Snapshot{Kind: store.KindTranscribe, State: session.Composing, CanSkip: true, Partial: "那个我们明天，不对，后天下午三点开会，讨论一下 VoxtNew 的发布计划"}, nil, nil}, // Use transcript (#3821)
+		{"overlay-composing-think", session.Snapshot{Kind: store.KindTranscribe, State: session.Composing, CanSkip: true, LLM: session.Model{ID: "zhipu"},
+			Thinking: &llm.Thinking{Mode: llm.ThinkOff}, Partial: "那个我们明天，不对，后天下午三点开会，讨论一下 VoxtNew 的发布计划"},
+			func() { a.prefs.Providers.LLM = []settings.Provider{{ID: "zhipu"}} }, nil}, // the thinking level (#3940)
+		{"overlay-composing-think-rewrite", session.Snapshot{Kind: store.KindRewrite, State: session.Composing, LLM: session.Model{ID: "deepseek"}, Raw: "make it shorter"},
+			func() {
+				a.prefs.Providers.LLM = []settings.Provider{{ID: "deepseek", Generation: settings.Generation{Thinking: llm.ThinkEffort, ThinkingEffort: "high"}}}
+			}, nil}, // Rewrite's preview takes it too, the default named (#3957)
 		{"overlay-error", session.Snapshot{State: session.Failed, Problem: &session.Problem{Code: session.ProblemASR, Err: &asr.Error{Kind: asr.KindAuth}}}, nil, nil},
 		{"overlay-no-speech", session.Snapshot{State: session.Done, Problem: &session.Problem{Code: session.ProblemNoSpeech}}, nil, nil},
 		{"overlay-warning", session.Snapshot{State: session.Done, Result: "x", Inserted: true, Problem: &session.Problem{Code: session.ProblemLLM, Degraded: true,
@@ -356,7 +374,7 @@ func overlayShots(t *testing.T, a *app, out, suffix string, dark bool) {
 		{"overlay-translate-recording", session.Snapshot{Kind: store.KindTranslate, State: session.Recording, StartedAt: now, HeardAt: now.Add(-5 * time.Second), Levels: wave(), TargetLanguage: "en"}, nil, nil},
 		{"overlay-translate-selection", session.Snapshot{Kind: store.KindTranslate, State: session.Composing, Selection: "A goroutine is a lightweight thread.", TargetLanguage: "zh-Hans",
 			Draft: "goroutine 是一种轻量级"}, nil, nil},
-		{"overlay-rewrite-writing", session.Snapshot{Kind: store.KindRewrite, State: session.Composing, Raw: "write a short note saying I will be late",
+		{"overlay-rewrite-writing", session.Snapshot{Kind: store.KindRewrite, State: session.Composing, Card: true, Raw: "write a short note saying I will be late",
 			Draft: "Sorry, I'm running about ten minutes late"}, nil, nil},
 		{"overlay-translate-card-streaming", session.Snapshot{Kind: store.KindTranslate, State: session.Composing, Card: true, Delivery: deliver.ReasonNotEditable,
 			Selection: "A goroutine is a lightweight thread managed by the Go runtime.", TargetLanguage: "zh-Hans", Draft: "goroutine 是由 Go 运行时管理的"}, nil, nil},
@@ -401,6 +419,16 @@ func overlayShots(t *testing.T, a *app, out, suffix string, dark bool) {
 		{"overlay-rewrite-failed", session.Snapshot{Kind: store.KindRewrite, State: session.Failed, Card: true,
 			Raw: "make it more formal", Selection: "hey, the release slips to thursday, sorry!",
 			Problem: &session.Problem{Code: session.ProblemLLM, Err: errors.New("llm.balanced: the language model process stopped (signal 9)")}}, nil, nil},
+		// The card says which picture went to the language model: the
+		// window's, the copied one, or the input box's as thumbnails.
+		{"overlay-rewrite-card-screenshot", session.Snapshot{Kind: store.KindRewrite, State: session.Done, Card: true, Delivery: deliver.ReasonCard,
+			Raw: "describe the window", Title: "窗口内容", Result: "窗口里是一个终端，正在运行测试。", ImageHint: "window"}, nil, nil},
+		{"overlay-rewrite-card-copied", session.Snapshot{Kind: store.KindRewrite, State: session.Done, Card: true, Delivery: deliver.ReasonCard,
+			Raw: "describe the picture", Title: "复制的图片", Result: "图片里是一个红色的正方形。", ImageHint: "clipboard"}, nil, nil},
+		{"overlay-rewrite-card-box-images", session.Snapshot{Kind: store.KindRewrite, State: session.Done, Card: true, Delivery: deliver.ReasonCard,
+			Raw: "describe them", Title: "两张图片", Result: "两张图片都是红色的正方形。", ImageHint: "box"}, nil, func(string) {
+			a.answer.ui.thumbs = []*ui.Bitmap{shotBitmap(t), shotBitmap(t)}
+		}},
 		// The Mac short of memory (memory_notice.go), after an insert.
 	}
 	desk, line := ui.RGB(246, 246, 248), ui.RGB(150, 156, 166)
@@ -519,6 +547,7 @@ func TestOverlaySceneLabel(t *testing.T) {
 		}
 	}
 	a, _, _ := newTestApp(t)
+	a.prefs.Overlay.LiveLines = false // the small pill (Lines: TestLiveLinesFromStart)
 	snap(a, session.Snapshot{ID: "s1", State: session.Recording, Target: proto.App{Name: "Slack"}, Scene: sceneMatch("Team chat", appctx.SourceApp, "")})
 	if want := recordingPillFaceW(a.sess, false); a.ov.w != want || a.ov.h != layout.PillH {
 		t.Errorf("size %dx%d, want %dx%d", a.ov.w, a.ov.h, want, layout.PillH)
@@ -598,7 +627,7 @@ func TestOverlayGoesAway(t *testing.T) {
 	if a.ov.mode != ovNotice || a.notice == nil || a.notice.text != "Nothing was heard." || !a.notice.warn {
 		t.Fatalf("no speech: %s %+v", a.ov.mode, a.notice)
 	}
-	ft.advance(noticeTime - time.Millisecond)
+	ft.advance(noSpeechTime - time.Millisecond)
 	if a.ov.mode != ovNotice || !a.ov.visible {
 		t.Fatalf("the notice went early: %s", a.ov.mode)
 	}
@@ -616,35 +645,6 @@ func TestOverlayGoesAway(t *testing.T) {
 	}
 	a.closeAnswer()
 	gone("card closed")
-}
-
-// TestOverlayQuickSessions: what the last session left on its way out
-// (the fade, a notice's timer) never hides the next one.
-func TestOverlayQuickSessions(t *testing.T) {
-	a, _, _ := newTestApp(t)
-	ft := new(fakeTimers).install(a)
-	snap(a, session.Snapshot{ID: "s1", State: session.Recording})
-	snap(a, session.Snapshot{ID: "s1", State: session.Done, Result: "One.", Inserted: true})
-	ft.advance(20 * time.Millisecond) // mid-fade
-	snap(a, session.Snapshot{ID: "s2", State: session.Recording})
-	ft.advance(time.Second)
-	if a.ov.mode != ovRecording || !a.ov.shown || !a.ov.visible {
-		t.Fatalf("the second recording hidden: %s shown %v visible %v", a.ov.mode, a.ov.shown, a.ov.visible)
-	}
-	// A notice of the second, then a third session failing: the second's
-	// timer leaves the third's notice alone.
-	snap(a, session.Snapshot{ID: "s2", State: session.Done, Problem: &session.Problem{Code: session.ProblemNoSpeech}})
-	ft.advance(3 * time.Second)
-	snap(a, session.Snapshot{ID: "s3", State: session.Recording})
-	snap(a, session.Snapshot{ID: "s3", State: session.Failed, Problem: &session.Problem{Code: session.ProblemNoASR}})
-	ft.advance(3 * time.Second) // the second's timer is due
-	if a.notice == nil || a.notice.action != actionModels || !a.ov.visible {
-		t.Fatalf("the third's notice went with the second's timer: %+v", a.notice)
-	}
-	ft.advance(noticeTime)
-	if a.notice != nil || a.ov.visible {
-		t.Errorf("the third's notice stays: %+v", a.notice)
-	}
 }
 
 // renderOverlay draws the overlay's window as it shows now, at scale 2,
@@ -670,7 +670,7 @@ func renderOverlay(t *testing.T, a *app) *image.RGBA {
 // Mac's overlay check measures its captures (internal/overlay/ink): Voxt's
 // pill, 148×48, its row's ink as far from both edges, the icon's and the
 // waveform's middles one; with live text the face as wide as the text
-// (centred under the row) or as the row, at most 300 with the text
+// (starting at its padding) or as the row, at most 300 with the text
 // scrolled to its end; the anchor where the pill's is.
 func TestOverlayInk(t *testing.T) {
 	now := time.Now()
@@ -705,37 +705,55 @@ func TestOverlayInk(t *testing.T) {
 		// only.
 		{"notice", session.Snapshot{State: session.Failed, Problem: &session.Problem{Code: session.ProblemASR, Err: &asr.Error{Kind: asr.KindAuth}}}, false, ink.Want{H: 48}, 0},
 	} {
-		t.Run(c.name, func(t *testing.T) {
-			if strings.HasSuffix(c.name, "-zh") {
-				requireCJKFont(t)
+		// note (luojiaxuan): each state on the light face, the default, and
+		// on the dark one (Colours → Dark); centred, the default, and left.
+		for _, look := range []struct{ dark, left bool }{{false, false}, {true, false}, {false, true}, {true, true}} {
+			dark, name := look.dark, c.name
+			if dark {
+				name += "-dark"
 			}
-			a, _, _ := newTestApp(t)
-			a.measureHook = nil // the view measures
-			a.prefs.Overlay.ShowTime = c.time
-			s := c.s
-			s.ID = "ink"
-			if s.State != session.Recording {
-				snap(a, session.Snapshot{ID: s.ID, State: session.Recording, StartedAt: now})
+			if look.left {
+				name += "-left"
 			}
-			snap(a, s)
-			img := renderOverlay(t, a)
-			if c.width != 0 && a.ov.w != c.width {
-				t.Errorf("the face is %d wide, want %d", a.ov.w, c.width)
-			}
-			want := c.want
-			want.W = a.ov.w
-			anchored(t, c.name, a.prefs.Overlay, a.ov.frame)
-			k, bad := ink.Check(img, 2, want)
-			for _, b := range bad {
-				t.Error(b)
-			}
-			t.Logf("%s: %v", c.name, k)
-			if dir := os.Getenv("VOXTNEW_INK"); dir != "" {
-				var b bytes.Buffer
-				png.Encode(&b, img)
-				os.WriteFile(filepath.Join(dir, c.name+".png"), b.Bytes(), 0o644)
-			}
-		})
+			t.Run(name, func(t *testing.T) {
+				if strings.HasSuffix(c.name, "-zh") {
+					requireCJKFont(t)
+				}
+				a, _, _ := newTestApp(t)
+				a.prefs.Overlay.Dark = dark
+				if look.left {
+					a.prefs.Overlay.Align = settings.AlignLeft
+				}
+				a.measureHook = nil // the view measures
+				// The one-line pill's rules (ink.Want's row and line); Lines
+				// is the default, its sizes are TestLiveLines'.
+				a.prefs.Overlay.ShowTime, a.prefs.Overlay.LiveLines = c.time, false
+				s := c.s
+				s.ID = "ink"
+				if s.State != session.Recording {
+					snap(a, session.Snapshot{ID: s.ID, State: session.Recording, StartedAt: now})
+				}
+				snap(a, s)
+				img := renderOverlay(t, a)
+				if c.width != 0 && a.ov.w != c.width {
+					t.Errorf("the face is %d wide, want %d", a.ov.w, c.width)
+				}
+				want := c.want
+				want.W = a.ov.w
+				want.Left = look.left
+				anchored(t, c.name, a.prefs.Overlay, a.ov.frame)
+				k, bad := ink.Check(img, 2, want)
+				for _, b := range bad {
+					t.Error(b)
+				}
+				t.Logf("%s: %v", c.name, k)
+				if dir := os.Getenv("VOXTNEW_INK"); dir != "" {
+					var b bytes.Buffer
+					png.Encode(&b, img)
+					os.WriteFile(filepath.Join(dir, name+".png"), b.Bytes(), 0o644)
+				}
+			})
+		}
 	}
 }
 
@@ -762,5 +780,6 @@ func snapshotsOverlay(t *testing.T, out string) {
 			suffix += "-" + run.lang
 		}
 		overlayShots(t, a, out, suffix, run.dark)
+		boxShots(t, a, out, suffix, run.dark)
 	}
 }

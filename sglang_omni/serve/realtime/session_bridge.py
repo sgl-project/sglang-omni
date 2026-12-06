@@ -10,7 +10,7 @@ from functools import partial
 
 import numpy as np
 
-from sglang_omni.admission import ContextExhaustedError
+from sglang_omni.admission import ContextExhaustedError, SessionCapacityExhaustedError
 from sglang_omni.client.client import Client
 from sglang_omni.proto.request import OmniRequest
 from sglang_omni.proto.session import (
@@ -34,6 +34,7 @@ from sglang_omni.proto.streams import (
     REPLY_PROGRESS,
     REPLY_TRUNCATED,
     SESSION_CONTROL,
+    SPEECH_ERROR,
     SPEECH_STARTED,
     SPEECH_STOPPED,
     TEXT,
@@ -56,6 +57,7 @@ from sglang_omni.serve.realtime.output import (
     AudioFinished,
     InputTranscription,
     OutputEvent,
+    PluginChunk,
     ResponseFinished,
     ResponseHeard,
     ResponseProgress,
@@ -127,6 +129,8 @@ def capabilities_of(ports: SessionPorts) -> Capabilities:
         supports_truncate=TRUNCATE in ports.controls,
         supports_cancel=INTERRUPT in ports.controls,
         supports_client_commit=COMMIT in ports.controls,
+        skips_screen_blocks=ports.skips_screen_blocks,
+        plugin_output_ports=ports.plugin_output,
     )
 
 
@@ -185,6 +189,8 @@ class SessionBridge(InteractionAdapter):
             self.decode_output = OUTPUT_DECODERS[ports.output.format]
         else:
             pass
+        for port in ports.plugin_output:
+            self.projections[(port.modality, port.format)] = self.on_plugin_chunk
         self.controls: dict[str, Callable[[OutputChunk], list[OutputEvent]]] = {
             SPEECH_STARTED: self.on_speech_started,
             SPEECH_STOPPED: self.on_speech_stopped,
@@ -221,6 +227,9 @@ class SessionBridge(InteractionAdapter):
         self.item_turns: dict[str, int | None] = {}
         self.response_text = ""
         self.has_audio = False
+        # Note (Junnan Li): Each turn's response id, and the turns whose reply was cancelled, for plugin media that trails its reply's audio past the reply's end.
+        self.turn_responses: dict[int | None, str] = {}
+        self.cancelled_turns: set[int | None] = set()
 
     def set_limits(self, runtime_limits: RuntimeLimits) -> None:
         self.cleanup_timeout_s = runtime_limits.cleanup_timeout_s
@@ -368,6 +377,8 @@ class SessionBridge(InteractionAdapter):
         except Exception as exc:
             if ContextExhaustedError.matches(exc):
                 code = ContextExhaustedError.CODE
+            elif SessionCapacityExhaustedError.matches(exc):
+                code = SessionCapacityExhaustedError.CODE
             else:
                 code = failure_code(exc)
             if code == CLOSE_REASON_INTERNAL:
@@ -401,6 +412,17 @@ class SessionBridge(InteractionAdapter):
         else:
             return projection(output)
 
+    def on_plugin_chunk(self, output: OutputChunk) -> list[OutputEvent]:
+        """A chunk of a format the protocol does not interpret goes out as it is, with the response id of its turn's reply, or none; a cancelled reply's chunks are dropped."""
+        if output.turn is None:
+            return [PluginChunk.from_output(output, None)]
+        elif output.turn in self.cancelled_turns:
+            return []
+        else:
+            return [
+                PluginChunk.from_output(output, self.turn_responses.get(output.turn))
+            ]
+
     def on_control(self, output: OutputChunk) -> list[OutputEvent]:
         projection = self.controls.get(output.payload["type"])
         if projection is None:
@@ -422,6 +444,7 @@ class SessionBridge(InteractionAdapter):
             self.response_turn = turn
             self.response_item_id = f"item_{self.turn_count}"
             self.item_turns[self.response_item_id] = turn
+            self.turn_responses[turn] = self.response_id
             self.turn_count += 1
             self.response_text = ""
             self.has_audio = False
@@ -506,12 +529,18 @@ class SessionBridge(InteractionAdapter):
             ResponseFinished(*ids, self.response_text, self.has_audio, status, reason)
         )
         self.ended_response = (self.response_turn, *ids)
+        if status == "cancelled":
+            self.cancelled_turns.add(self.response_turn)
+        else:
+            pass
         self.response_id = None
         return events
 
     def on_turn_done(self, output: OutputChunk) -> list[OutputEvent]:
-        """A reply the talker stopped at its token budget is incomplete; any other reply completed."""
-        if output.payload.get(REPLY_TRUNCATED) is True:
+        """A speech whose speech service failed has failed and a reply the talker stopped at its token budget is incomplete; any other reply completed."""
+        if output.payload.get(SPEECH_ERROR) is not None:
+            return self.finish_response("failed", "speech_error", output)
+        elif output.payload.get(REPLY_TRUNCATED) is True:
             return self.finish_response("incomplete", "max_output_tokens", output)
         else:
             return self.finish_response("completed", "stop", output)

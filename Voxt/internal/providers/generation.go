@@ -29,6 +29,9 @@ type GenCaps struct {
 	// A service's own options: OpenAI's verbosity, Ollama's keep alive,
 	// oMLX's usage in stream events.
 	Verbosity, KeepAlive, IncludeUsage bool
+	// APIFormats are the API format menu's choices (llm.APIResponses,
+	// llm.APIMessages; "" Chat Completions first); none: no menu.
+	APIFormats []string
 }
 
 // The effort levels of Voxt 1.x's menus.
@@ -40,17 +43,25 @@ var (
 // Capabilities are the request settings language model service id takes,
 // for model (StepFun's effort depends on it).
 func Capabilities(id, model string) GenCaps {
+	if id == ChatGPT {
+		return GenCaps{} // the ChatGPT backend takes none of them (Voxt 1.x's)
+	}
 	c := GenCaps{MaxOutputTokens: true, Temperature: true, TopP: true, Stop: true, ExtraBody: true}
 	var toggle, effort, budget bool
+	if llm.IsCustom(id) {
+		id = llm.Custom // an added custom server's are Custom's
+	}
 	switch id {
 	case "openai", llm.Custom:
 		effort, c.Logprobs, c.ResponseFormat, c.Verbosity = true, true, true, true
+		c.APIFormats = []string{"", llm.APIResponses}
 		c.Efforts = effortsOpenAI
 		if id == llm.Custom {
 			c.Efforts = effortsCustom
 		}
 	case "anthropic":
 		budget, c.TopK = true, true
+		c.APIFormats = []string{"", llm.APIMessages}
 	case "gemini":
 		budget, c.TopK, c.ResponseFormat = true, true, true
 	case "ollama":
@@ -105,7 +116,8 @@ func Generation(g settings.Generation) llm.Generation {
 		Seed: g.Seed, Stop: g.Stop, PresencePenalty: g.PresencePenalty, FrequencyPenalty: g.FrequencyPenalty,
 		RepetitionPenalty: g.RepetitionPenalty, Logprobs: g.Logprobs, TopLogprobs: g.TopLogprobs,
 		ResponseFormat: g.ResponseFormat, Verbosity: g.Verbosity, KeepAlive: g.KeepAlive, IncludeUsage: g.IncludeUsage,
-		Thinking: llm.Thinking{Mode: g.Thinking, Effort: g.ThinkingEffort, Budget: g.ThinkingBudget},
+		Thinking: llm.Thinking{Mode: g.Thinking, Effort: g.ThinkingEffort, Budget: g.ThinkingBudget}, ThinkOffUnder: g.ThinkingOffUnder,
+		PromptCache: g.PromptCache,
 	}
 	out.JSONSchema, _ = jsonObject(g.JSONSchema)
 	out.ExtraBody, _ = jsonObject(g.ExtraBodyJSON)
