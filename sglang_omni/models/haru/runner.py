@@ -52,6 +52,39 @@ def pcm16_waveform(chunk: TimedChunk, config: HaruConfig) -> torch.Tensor:
         return waveform.unsqueeze(0) / PCM16_SCALE
 
 
+def sample_top_k(
+    logits: torch.Tensor,
+    samplings: list[HaruSampling],
+    top_k: int,
+    uniforms: torch.Tensor,
+) -> torch.Tensor:
+    def sampling_column(name: str) -> torch.Tensor:
+        return torch.tensor(
+            [[getattr(sampling, name)] for sampling in samplings],
+            device=logits.device,
+            dtype=logits.dtype,
+        )
+
+    top_ps = sampling_column("top_p")
+    values, candidates = torch.topk(
+        logits / sampling_column("temperature"), top_k, dim=-1
+    )
+    probabilities = torch.softmax(values, dim=-1)
+    probabilities = torch.where(
+        (top_ps < 1) & (probabilities.cumsum(dim=-1) - probabilities >= top_ps),
+        0,
+        probabilities,
+    )
+    # Note (Junnan Li): torch.multinomial validates its input with a synchronization per call. Each conversation's generator gives one uniform number instead, and the step picks every token by inverse CDF in one pass, with no synchronization.
+    cumulative = probabilities.cumsum(dim=-1)
+    choices = (
+        (cumulative < uniforms * cumulative[:, -1:])
+        .sum(dim=-1, keepdim=True)
+        .clamp(max=top_k - 1)
+    )
+    return candidates.gather(-1, choices)[:, 0]
+
+
 class CodecStream(Protocol):
     def encode(self, waveform: torch.Tensor) -> torch.Tensor:
         pass
@@ -224,7 +257,7 @@ class HaruModelRunner(ModelRunner):
         stream_ids = [config.pad_token_id, config.eop_token_id]
         banned_token_ids = sorted(set(stream_ids) | ({config.eos_token_id} - {None}))
         states = [request.data.state for request in requests]
-        # Note (Junnan Li): One step samples every conversation's text token from one top-k over the batch; only the draws stay per conversation, each from its own generator in the order token, then noise.
+        # Note (Junnan Li): Conversations that share a top_k take their text tokens from one top-k, and greedy conversations from one argmax; the draws stay per conversation, each from its own generator in the order token, then noise.
         device = hidden_rows.device
         logits_rows = logits_rows.float()
         penalty_rows = [
@@ -240,7 +273,7 @@ class HaruModelRunner(ModelRunner):
             )
         else:
             pass
-        logits_rows[:, stream_ids] = hidden_rows.float() @ model.stream_weight.T
+        logits_rows[:, stream_ids] = model.stream_logits(hidden_rows)
         logits_rows[:, config.eop_token_id] += torch.tensor(
             [state.sampling.eop_bias for state in states],
             device=device,
@@ -252,40 +285,18 @@ class HaruModelRunner(ModelRunner):
             else:
                 pass
 
-        def sampling_column(name: str) -> torch.Tensor:
-            return torch.tensor(
-                [[getattr(state.sampling, name)] for state in states], device=device
-            )
-
-        temperatures = sampling_column("temperature").to(logits_rows.dtype)
-        top_ks = sampling_column("top_k")
-        top_ps = sampling_column("top_p").to(logits_rows.dtype)
-        values, candidates = torch.topk(
-            logits_rows / temperatures,
-            min(max(state.sampling.top_k for state in states), logits_rows.shape[-1]),
-            dim=-1,
-        )
-        probabilities = torch.softmax(
-            values.masked_fill(
-                torch.arange(values.shape[-1], device=device) >= top_ks, -torch.inf
-            ),
-            dim=-1,
-        )
-        probabilities = torch.where(
-            (top_ps < 1) & (probabilities.cumsum(dim=-1) - probabilities >= top_ps),
-            0,
-            probabilities,
-        )
-        # Note (Junnan Li): torch.multinomial validates its input with a synchronization per call. Each conversation's generator gives one uniform number instead, and the step picks every token by inverse CDF in one pass, with no synchronization.
-        uniforms = []
+        uniforms = {}
         noise = []
-        for state in states:
+        top_k_rows: dict[int | None, list[int]] = {}
+        for row, state in enumerate(states):
             if state.sampling.temperature > 0:
-                uniforms.append(
-                    torch.rand((1, 1), device=device, generator=state.generator)
+                uniforms[row] = torch.rand(
+                    (1, 1), device=device, generator=state.generator
                 )
+                top_k = min(state.sampling.top_k, logits_rows.shape[-1])
             else:
-                uniforms.append(torch.zeros((1, 1), device=device))
+                top_k = None
+            top_k_rows.setdefault(top_k, []).append(row)
             noise.append(
                 torch.randn(
                     (1, config.latent_dim),
@@ -294,17 +305,18 @@ class HaruModelRunner(ModelRunner):
                     generator=state.generator,
                 )
             )
-        cumulative = probabilities.cumsum(dim=-1)
-        choices = (
-            (cumulative < torch.cat(uniforms) * cumulative[:, -1:])
-            .sum(dim=-1, keepdim=True)
-            .clamp(max=cumulative.shape[-1] - 1)
-        )
-        next_token_ids = torch.where(
-            temperatures[:, 0] > 0,
-            candidates.gather(-1, choices)[:, 0],
-            logits_rows.argmax(dim=-1),
-        )
+        next_token_ids = torch.empty(len(states), dtype=torch.long, device=device)
+        for top_k, rows in top_k_rows.items():
+            index = slice(None) if len(rows) == len(states) else rows
+            if top_k is None:
+                next_token_ids[index] = logits_rows[index].argmax(dim=-1)
+            else:
+                next_token_ids[index] = sample_top_k(
+                    logits_rows[index],
+                    [states[row].sampling for row in rows],
+                    top_k,
+                    torch.cat([uniforms[row] for row in rows]),
+                )
         tokens = next_token_ids.split(1)
         latents = model.unscale_latents(
             model.head.sample(
