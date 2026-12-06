@@ -3,6 +3,7 @@ package main
 import (
 	"unicode/utf8"
 
+	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/reveal"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 )
 
@@ -45,7 +46,7 @@ func (a *app) revealedAnswer() (text string, ok bool) {
 	return runePrefix(a.answer.text, r.shown), true
 }
 
-// paceDraft moves the shown draft on, a step every revealFrame, until it
+// paceDraft moves the shown draft on, a step every reveal.Frame, until it
 // caught up with the card's session's (the backgrounded answer's too),
 // and after the model ended with its answer. overlaySync calls it.
 func (a *app) paceDraft() {
@@ -63,13 +64,13 @@ func (a *app) paceDraft() {
 	}
 	r.ticking = true
 	id := r.id
-	a.later(revealFrame, func() {
+	a.later(reveal.Frame, func() {
 		if r.id != id {
 			return // another session's: its own steps run
 		}
 		r.ticking = false
 		total, live := a.revealTotal(a.cardSnapshot())
-		r.shown = revealRunes(r.shown, total, revealFrame, live)
+		r.shown = reveal.Runes(r.shown, total, reveal.Frame, live)
 		a.overlaySync()
 	})
 }

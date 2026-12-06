@@ -10,32 +10,6 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
 
-// TestRevealRunes: the shown text moves on at a steady pace, faster the
-// more is left but never past revealMax, and at once to a shorter draft.
-func TestRevealRunes(t *testing.T) {
-	for _, c := range []struct {
-		shown, total int
-		dt           time.Duration
-		want         int
-	}{
-		{0, 0, time.Second, 0},
-		{0, 5, 33 * time.Millisecond, 1},       // a few left: revealMin, at least one
-		{0, 10, time.Second, 10},               // never past the draft
-		{0, 100, time.Second, 100},             // what is left, over revealCatchUp
-		{0, 4000, time.Second, int(revealMax)}, // a burst: no faster than revealMax
-		{100, 4000, 100 * time.Millisecond, 116},
-		{50, 20, 33 * time.Millisecond, 20}, // the draft got shorter
-	} {
-		if got := revealRunes(c.shown, c.total, c.dt, true); got != c.want {
-			t.Errorf("revealRunes(%d, %d, %v) = %d, want %d", c.shown, c.total, c.dt, got, c.want)
-		}
-	}
-	// The model ended: no slower than revealMax, no cap on a long rest.
-	if few, many := revealRunes(0, 50, 100*time.Millisecond, false), revealRunes(0, 4000, 100*time.Millisecond, false); few != 16 || many != 800 {
-		t.Errorf("ended: %d of 50, %d of 4000 after 100 ms", few, many)
-	}
-}
-
 // TestStreamedAnswerCalm (#3836): a fast model streams a long Rewrite
 // answer, 8 runes every 20 ms as the fake model does. The card shows it
 // at a steady pace, the text a part of the draft, and its height changes

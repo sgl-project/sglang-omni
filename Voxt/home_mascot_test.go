@@ -2,38 +2,20 @@ package main
 
 import (
 	"testing"
-	"time"
+
+	"github.com/sgl-project/sglang-omni/Voxt/internal/pages/home"
 )
 
-func TestMascotOutfitOn(t *testing.T) {
-	for _, tc := range []struct {
-		day, want string
-	}{
-		{"2026-11-21", ""},
-		{"2026-12-14", ""},
-		{"2026-12-15", outfitChristmas},
-		{"2026-12-25", outfitChristmas},
-		{"2026-12-26", outfitChristmas},
-		{"2026-12-27", ""},
-		{"2026-12-31", outfitNewYear},
-		{"2027-01-02", outfitNewYear},
-		{"2027-01-03", ""},
-		{"2027-02-04", ""},
-		{"2027-02-05", outfitSpring}, // the eve
-		{"2027-02-12", outfitSpring},
-		{"2027-02-13", ""},
-		{"2028-01-25", outfitSpring},
-	} {
-		day, err := time.ParseInLocation("2006-01-02 15:04", tc.day+" 23:30", time.Local)
-		if err != nil {
-			t.Fatal(err)
+// TestMascotPieces: every outfit home.OutfitOn names puts something on
+// the microphone, and no outfit puts on nothing.
+func TestMascotPieces(t *testing.T) {
+	for _, outfit := range []string{home.OutfitChristmas, home.OutfitNewYear, home.OutfitSpring} {
+		if len(mascotPieces(outfit)) == 0 {
+			t.Errorf("no pieces for %q", outfit)
 		}
-		if got := mascotOutfitOn(day); got != tc.want {
-			t.Errorf("%s: %q, want %q", tc.day, got, tc.want)
-		}
-		if got := mascotPieces(mascotOutfitOn(day)); (len(got) > 0) != (tc.want != "") {
-			t.Errorf("%s: %d pieces for %q", tc.day, len(got), tc.want)
-		}
+	}
+	if got := mascotPieces(""); len(got) != 0 {
+		t.Errorf("%d pieces with no outfit", len(got))
 	}
 }
 

@@ -1,7 +1,7 @@
 package main
 
 // Home's mascot: the brand microphone and the logo's two stars, by the
-// page's title, in the day's outfit (mascotOutfitOn). A click plays the next of three
+// page's title, in the day's outfit (home.OutfitOn). A click plays the next of three
 // short moves: a sway with a blink, a double blink, and the stars
 // twinkling with a blink. When it puts on an outfit, it sways or blinks
 // twice, at random.

@@ -23,13 +23,14 @@ import (
 	"github.com/egoist/mygo/transfer"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/pages/home"
 )
 
 // shareCopiedFor is how long Copy shows its tick.
 const shareCopiedFor = 1400 * time.Millisecond
 
 // shareOutfits are the built-in hats the card and the wardrobe offer.
-var shareOutfits = []string{outfitSpring, outfitChristmas, outfitNewYear}
+var shareOutfits = []string{home.OutfitSpring, home.OutfitChristmas, home.OutfitNewYear}
 
 type shareState struct {
 	share shareKeep
@@ -76,7 +77,7 @@ func (a *app) openShare() {
 	s.background = rand.IntN(len(shareBackgrounds))
 	s.wardrobe = readWardrobe(a.hatsDir())
 	if s.outfit == "" && s.hat == "" {
-		s.outfit = mascotOutfitOn(a.now())
+		s.outfit = home.OutfitOn(a.now())
 		if s.outfit == "" {
 			s.outfit = shareOutfits[rand.IntN(len(shareOutfits))]
 		}

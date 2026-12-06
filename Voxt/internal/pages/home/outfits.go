@@ -1,15 +1,15 @@
-package main
+// Package home is the Home page's logic without its views. The mascot's
+// outfits change by themselves with the calendar: every outfit Voxt ships
+// has the days it is worn, so a holiday's clothes come on that day without
+// an update or the network.
+package home
 
 import "time"
 
-// The mascot's outfits change by themselves with the calendar: every
-// outfit Voxt ships has the days it is worn, so a holiday's clothes come
-// on that day without an update or the network.
-
 const (
-	outfitChristmas = "christmas"
-	outfitNewYear   = "new-year"
-	outfitSpring    = "spring-festival"
+	OutfitChristmas = "christmas"
+	OutfitNewYear   = "new-year"
+	OutfitSpring    = "spring-festival"
 )
 
 // mascotSeason is the days of the year an outfit is worn, from From to To
@@ -30,8 +30,8 @@ func (d monthDay) before(o monthDay) bool {
 
 // mascotSeasons are the outfits worn on the same days every year.
 var mascotSeasons = []mascotSeason{
-	{outfitChristmas, monthDay{time.December, 15}, monthDay{time.December, 26}},
-	{outfitNewYear, monthDay{time.December, 31}, monthDay{time.January, 2}},
+	{OutfitChristmas, monthDay{time.December, 15}, monthDay{time.December, 26}},
+	{OutfitNewYear, monthDay{time.December, 31}, monthDay{time.January, 2}},
 }
 
 // springFestival is the first day of the lunar year, which moves.
@@ -43,14 +43,14 @@ var springFestival = map[int]monthDay{
 	2031: {time.January, 23},
 }
 
-// mascotOutfitOn is the outfit the mascot wears on now's day, "" for none:
+// OutfitOn is the outfit the mascot wears on now's day, "" for none:
 // the Spring Festival from its eve for a week, else a season of the year.
-func mascotOutfitOn(now time.Time) string {
+func OutfitOn(now time.Time) string {
 	day := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
 	if first, ok := springFestival[now.Year()]; ok {
 		start := time.Date(now.Year(), first.month, first.day, 0, 0, 0, 0, time.UTC).AddDate(0, 0, -1)
 		if !day.Before(start) && day.Before(start.AddDate(0, 0, 8)) {
-			return outfitSpring
+			return OutfitSpring
 		}
 	}
 	today := monthDay{now.Month(), now.Day()}

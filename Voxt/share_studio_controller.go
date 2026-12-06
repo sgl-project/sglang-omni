@@ -14,11 +14,12 @@ import (
 	"path/filepath"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/pages/home"
 )
 
 type studioKeep struct {
 	base    string
-	strokes []shareStroke
+	strokes []home.Stroke
 	// undo holds the board before each change: its base and strokes.
 	undo    []shareBoard
 	color   string
@@ -30,7 +31,7 @@ type studioKeep struct {
 
 type shareBoard struct {
 	base    string
-	strokes []shareStroke
+	strokes []home.Stroke
 }
 
 func (s *shareKeep) studioView() *shareStudioViewState {
@@ -60,7 +61,7 @@ func (a *app) studioCancel() { a.share.studio = nil }
 
 // keep saves the board as an undo step before a change.
 func (st *studioKeep) keep() {
-	st.undo = append(st.undo, shareBoard{base: st.base, strokes: append([]shareStroke(nil), st.strokes...)})
+	st.undo = append(st.undo, shareBoard{base: st.base, strokes: append([]home.Stroke(nil), st.strokes...)})
 	if len(st.undo) > 50 {
 		st.undo = st.undo[1:]
 	}
@@ -77,13 +78,13 @@ func (a *app) studioPoint(x, y float32, begin bool) {
 		if begin {
 			st.keep()
 		}
-		st.strokes = shareErase(st.strokes, x, y, shareBrushes[st.brush]*1.2)
+		st.strokes = home.Erase(st.strokes, x, y, home.Brushes[st.brush]*1.2)
 		return
 	}
 	if begin {
 		st.keep()
 		// A point alone draws nothing: a click makes a dot.
-		st.strokes = append(st.strokes, shareStroke{Color: st.color, Width: shareBrushes[st.brush], Points: [][2]float32{{x, y}, {x + .01, y}}})
+		st.strokes = append(st.strokes, home.Stroke{Color: st.color, Width: home.Brushes[st.brush], Points: [][2]float32{{x, y}, {x + .01, y}}})
 		return
 	}
 	if len(st.strokes) == 0 {
@@ -104,7 +105,7 @@ func (a *app) studioEnd() {
 	if st == nil || !st.erasing || len(st.undo) == 0 {
 		return
 	}
-	if prev := st.undo[len(st.undo)-1]; prev.base == st.base && shareStrokesEqual(prev.strokes, st.strokes) {
+	if prev := st.undo[len(st.undo)-1]; prev.base == st.base && home.StrokesEqual(prev.strokes, st.strokes) {
 		st.undo = st.undo[:len(st.undo)-1]
 	}
 }
@@ -116,7 +117,7 @@ func (a *app) studioColor(color string) {
 }
 
 func (a *app) studioBrush(brush int) {
-	if st := a.share.studio; st != nil && brush >= 0 && brush < len(shareBrushes) {
+	if st := a.share.studio; st != nil && brush >= 0 && brush < len(home.Brushes) {
 		st.brush, st.erasing = brush, false
 	}
 }
@@ -198,8 +199,8 @@ func (a *app) studioWear() {
 
 // saveHat renders the board (its base and strokes, without the head's
 // guide) at 2× into a PNG in the hats folder, and drops the oldest hats
-// past shareWardrobeMax.
-func (a *app) saveHat(base string, strokes []shareStroke) (string, error) {
+// past home.WardrobeMax.
+func (a *app) saveHat(base string, strokes []home.Stroke) (string, error) {
 	dir := a.hatsDir()
 	if dir == "" {
 		return "", fmt.Errorf("no library")
@@ -216,8 +217,8 @@ func (a *app) saveHat(base string, strokes []shareStroke) (string, error) {
 	if err := os.WriteFile(filepath.Join(dir, name), buf.Bytes(), 0o644); err != nil {
 		return "", err
 	}
-	if names := readWardrobe(dir); len(names) > shareWardrobeMax {
-		for _, old := range names[shareWardrobeMax:] {
+	if names := readWardrobe(dir); len(names) > home.WardrobeMax {
+		for _, old := range names[home.WardrobeMax:] {
 			_ = os.Remove(filepath.Join(dir, old))
 		}
 	}
