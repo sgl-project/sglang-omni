@@ -5,6 +5,10 @@ import VoxtBridge
 /// extension's UITextDocumentProxy).
 @MainActor
 public protocol TextInput: AnyObject {
+    var documentIdentifier: UUID? { get }
+    var documentContextBeforeInput: String? { get }
+    var documentContextAfterInput: String? { get }
+    var selectedText: String? { get }
     func insertText(_ text: String)
     func deleteBackward()
 }
@@ -39,6 +43,30 @@ public final class KeyboardModel: ObservableObject {
         case listening
     }
 
+    private struct Field: Equatable {
+        let id: UUID?
+        let before: String?
+        let after: String?
+        let selected: String?
+
+        @MainActor init(_ input: TextInput) {
+            id = input.documentIdentifier
+            before = input.documentContextBeforeInput
+            after = input.documentContextAfterInput
+            selected = input.selectedText
+        }
+    }
+
+    private struct Insertion {
+        let text: String
+        let replaced: String?
+        let after: Field
+    }
+
+    private var insertion: Insertion? {
+        didSet { canUndo = insertion != nil }
+    }
+    @Published public private(set) var canUndo = false
     @Published public private(set) var status: Status = .off
     /// A warning beside the last answer typed (the app's words).
     @Published public private(set) var note = ""
@@ -119,6 +147,7 @@ public final class KeyboardModel: ObservableObject {
         observation = nil
         polling?.cancel()
         polling = nil
+        insertion = nil
         cancel()
     }
 
@@ -148,6 +177,7 @@ public final class KeyboardModel: ObservableObject {
             break // the app records for another keyboard
         default:
             guard let id = send(.start) else { return }
+            insertion = nil
             started = id
             stage = .choosing
             choice = preferredChoice
@@ -228,11 +258,42 @@ public final class KeyboardModel: ObservableObject {
     }
 
     public func type(_ text: String) {
+        insertion = nil
         input.insertText(text)
     }
 
     public func deleteBackward() {
+        insertion = nil
         input.deleteBackward()
+    }
+
+    /// The host can report our own insertion as a change.
+    public func fieldChanged() {
+        if let insertion, Field(input) != insertion.after {
+            self.insertion = nil
+        }
+    }
+
+    /// Rechecks the caret because the host may not report a change.
+    /// Restores replaced text, but the keyboard cannot reselect it.
+    public func undo() {
+        guard let insertion else { return }
+        self.insertion = nil
+        let field = Field(input)
+        guard field.id == insertion.after.id, field.before?.hasSuffix(insertion.text) == true,
+              field.selected?.isEmpty != false else { return }
+        for _ in 0..<insertion.text.count { input.deleteBackward() }
+        if let replaced = insertion.replaced { input.insertText(replaced) }
+    }
+
+    private func insert(_ text: String, at now: Field) {
+        input.insertText(text)
+        let post = Field(input)
+        if post.id == now.id, post.before?.hasSuffix(text) == true, post.selected?.isEmpty != false {
+            insertion = Insertion(text: text, replaced: now.selected?.isEmpty == false ? now.selected : nil, after: post)
+        } else {
+            insertion = nil
+        }
     }
 
     @discardableResult
@@ -277,7 +338,8 @@ public final class KeyboardModel: ObservableObject {
         if state.resultID > lastTyped {
             lastTyped = state.resultID
             if !state.result.isEmpty {
-                input.insertText(state.result)
+                let now = Field(input)
+                insert(state.result, at: now)
                 try? channel.acknowledge(state.resultID)
             }
             note = state.message
