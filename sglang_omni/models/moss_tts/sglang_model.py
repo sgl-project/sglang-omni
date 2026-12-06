@@ -554,6 +554,10 @@ class MossTTSDelaySGLangModel(torch.nn.Module):
                 return False
             else:
                 pass
+            if processor.use_fp32_lm_head_output:
+                return False
+            else:
+                pass
             if getattr(processor, "rl_on_policy_target", None) is not None:
                 return False
             else:

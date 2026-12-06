@@ -73,7 +73,11 @@ def plain_mode_stub(
         for _ in range(n_audio)
     )
     processors = [
-        SimpleNamespace(use_fp32_lm_head=False, rl_on_policy_target=None)
+        SimpleNamespace(
+            use_fp32_lm_head=False,
+            use_fp32_lm_head_output=False,
+            rl_on_policy_target=None,
+        )
         for _ in range(n_audio + 1)
     ]
     stub = SimpleNamespace(lm_heads=heads, logits_processors=processors)
@@ -92,9 +96,12 @@ def test_plain_mode_gate_accepts_default_configuration(
     )
 
 
-def test_plain_mode_gate_rejects_fp32_lm_head() -> None:
+@pytest.mark.parametrize(
+    "precision_mode", ["use_fp32_lm_head", "use_fp32_lm_head_output"]
+)
+def test_plain_mode_gate_rejects_fp32_lm_head(precision_mode: str) -> None:
     stub = plain_mode_stub()
-    stub.logits_processors[1].use_fp32_lm_head = True
+    setattr(stub.logits_processors[1], precision_mode, True)
     assert stub.audio_heads_use_plain_lm_head() is False
 
 
@@ -148,7 +155,11 @@ def share_stub(
         ),
         pp_group=SimpleNamespace(is_last_rank=True),
         logits_processors=[
-            SimpleNamespace(use_fp32_lm_head=False, rl_on_policy_target=None)
+            SimpleNamespace(
+                use_fp32_lm_head=False,
+                use_fp32_lm_head_output=False,
+                rl_on_policy_target=None,
+            )
             for _ in range(n_audio + 1)
         ],
         stacked_audio_head_weight=None,
