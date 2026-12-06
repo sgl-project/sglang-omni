@@ -348,8 +348,7 @@ func TestCardUnderAStillPointerBindsItsKeys(t *testing.T) {
 	a, fs, copied, _ := newAnswerKeyTest(t)
 	timers := (&fakeTimers{}).install(a)
 	a.ov.cardHover, a.ov.native = false, true
-	saved := overlayCursor
-	t.Cleanup(func() { overlayCursor = saved })
+	stillPointer(t, func(*app, mygo.Point) bool { return true })
 	overlayCursor = func() mygo.Point { return mygo.Point{X: -10000, Y: -10000} }
 	openAnswerKeyCard(a, "still", "Answer still")
 	if copyID, _ := configuredCardKeys(fs); copyID != "" {
@@ -371,5 +370,37 @@ func TestCardUnderAStillPointerBindsItsKeys(t *testing.T) {
 	timers.advance(cardPointerPoll)
 	if copyID, insertID := configuredCardKeys(fs); copyID != "" || insertID != "" {
 		t.Errorf("bound after the pointer left without an event: copy %q, insert %q", copyID, insertID)
+	}
+}
+
+// stillPointer lets a test move the pointer without pointer events, and
+// say whether the card is the window under it.
+func stillPointer(t *testing.T, onTop func(*app, mygo.Point) bool) {
+	savedCursor, savedTop := overlayCursor, cardOnTop
+	t.Cleanup(func() { overlayCursor, cardOnTop = savedCursor, savedTop })
+	cardOnTop = onTop
+}
+
+// Another app's window over the card takes the pointer: typing c there
+// must reach that app (wall 146), even with the pointer over where the
+// card is.
+func TestCoveredCardLeavesItsKeysUnbound(t *testing.T) {
+	a, fs, _, _ := newAnswerKeyTest(t)
+	(&fakeTimers{}).install(a)
+	a.ov.cardHover, a.ov.native = false, true
+	covered := true
+	stillPointer(t, func(*app, mygo.Point) bool { return !covered })
+	overlayCursor = func() mygo.Point { return mygo.Point{X: -10000, Y: -10000} }
+	openAnswerKeyCard(a, "covered", "Answer covered")
+	f := a.ov.frame
+	overlayCursor = func() mygo.Point { return mygo.Point{X: f.X + f.Width/2, Y: f.Y + f.Height/2} }
+	a.cardHovered(false)
+	if copyID, insertID := configuredCardKeys(fs); copyID != "" || insertID != "" {
+		t.Fatalf("bound under another window: copy %q, insert %q", copyID, insertID)
+	}
+	covered = false
+	a.cardHovered(false)
+	if copyID, _ := configuredCardKeys(fs); copyID == "" {
+		t.Error("unbound with the card on top under the pointer")
 	}
 }

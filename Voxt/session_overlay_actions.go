@@ -6,6 +6,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/transfer"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/macx"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
 )
 
@@ -84,14 +85,20 @@ func (a *app) watchCardPointer() {
 	})
 }
 
-// pointerOnCard says the pointer is on the shown card's face: the window
-// less its margin.
+// pointerOnCard says the pointer is on the shown card's face (the window
+// less its margin), and the card is the window there: another app's window
+// over the card takes the pointer, as it takes hover.
 func (a *app) pointerOnCard() bool {
 	if !a.overlayNative() || !a.ov.shown || a.ov.mode != ovAnswer {
 		return false
 	}
 	p, f := overlayCursor(), a.ov.frame
-	return p.X >= f.X+layout.Pad && p.X < f.X+f.Width-layout.Pad && p.Y >= f.Y+layout.Pad && p.Y < f.Y+f.Height-layout.Pad
+	return p.X >= f.X+layout.Pad && p.X < f.X+f.Width-layout.Pad && p.Y >= f.Y+layout.Pad && p.Y < f.Y+f.Height-layout.Pad && cardOnTop(a, p)
+}
+
+// cardOnTop says the card's window is the frontmost one at p.
+var cardOnTop = func(a *app, p mygo.Point) bool {
+	return a.ov.win != nil && macx.WindowAt(p.X, p.Y) == macx.WindowNumber(a.ov.win.NativeHandle())
 }
 
 // copyBubble copies the displayed block bytes, including their trimming and
