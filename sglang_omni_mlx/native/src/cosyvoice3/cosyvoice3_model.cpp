@@ -13,6 +13,7 @@
 #include "common/generation.h"
 #include "common/kv_cache.h"
 #include "common/reference_audio.h"
+#include "cosyvoice3/cosyvoice3_speech_tokenizer.h"
 
 namespace cosyvoice3 {
 
@@ -494,23 +495,21 @@ mx::array TokenIds(const std::vector<int> &token_ids, int vocabulary_size) {
                    mx::int32);
 }
 
-// The S3 speech tokenizer v3 checkpoint the model directory holds in
-// speech_tokenizer/.
-omni_common::Checkpoint
-LoadSpeechTokenizer(const std::filesystem::path &directory) {
+// Throws unless directory holds the S3 speech tokenizer v3's config and
+// weights.
+void CheckSpeechTokenizer(const std::filesystem::path &directory) {
   const nlohmann::json config =
       omni_common::ReadJson(directory / "config.json");
   if (config.value("model_type", std::string()) != "s3_tokenizer_v3" ||
       config.value("n_audio_layer", 0) != 12 ||
       config.value("n_audio_state", 0) != 1280 ||
       config.value("n_mels", 0) != 128 ||
-      config.value("n_codebook_size", 0) != kSpeechTokenSize) {
+      config.value("n_codebook_size", 0) != kSpeechTokenSize ||
+      !std::filesystem::is_regular_file(directory / "model.safetensors")) {
     throw std::invalid_argument(
         "speech_tokenizer/ must hold the S3 speech tokenizer v3");
   } else {
   }
-  return omni_common::Checkpoint(omni_common::LoadSafetensors(directory),
-                                 nlohmann::json::object());
 }
 
 // The checkpoint's campplus.* weights, as CamPlusEncoder names them.
@@ -582,9 +581,9 @@ CosyVoice3Model::CosyVoice3Model(const std::filesystem::path &model_directory)
       tokenizer_(std::make_unique<omni_common::Tokenizer>(model_directory)),
       flow_(checkpoint_), hift_(checkpoint_),
       speaker_encoder_(SpeakerWeights(checkpoint_)),
-      speech_tokenizer_checkpoint_(
-          LoadSpeechTokenizer(model_directory / "speech_tokenizer")),
-      speech_tokenizer_(speech_tokenizer_checkpoint_) {}
+      speech_tokenizer_directory_(model_directory / "speech_tokenizer") {
+  CheckSpeechTokenizer(speech_tokenizer_directory_);
+}
 
 std::vector<int> CosyVoice3Model::Encode(const std::string &text) const {
   // Note (Jiaxin Deng): as Hugging Face splits added tokens out first,
@@ -641,10 +640,26 @@ CosyVoice3Model::EncodeText(const SpeechText &text) const {
 }
 
 Reference CosyVoice3Model::EncodeReference(const ReferenceAudio &audio) const {
-  const mx::array tokens = speech_tokenizer_.Encode(audio.samples_16k);
-  mx::eval(tokens);
-  const int32_t *token_values = tokens.data<int32_t>();
-  std::vector<int> speech_tokens(token_values, token_values + tokens.size());
+  return references_.Get(
+      omni_common::ReferenceKey({&audio.samples_16k, &audio.samples_24k}),
+      [&] { return EncodeUncached(audio); });
+}
+
+Reference CosyVoice3Model::EncodeUncached(const ReferenceAudio &audio) const {
+  std::vector<int> speech_tokens;
+  {
+    const omni_common::Checkpoint speech_tokenizer_checkpoint(
+        omni_common::LoadSafetensors(speech_tokenizer_directory_),
+        nlohmann::json::object());
+    const mx::array tokens =
+        SpeechTokenizer(speech_tokenizer_checkpoint).Encode(audio.samples_16k);
+    mx::eval(tokens);
+    const int32_t *token_values = tokens.data<int32_t>();
+    speech_tokens.assign(token_values, token_values + tokens.size());
+  }
+  // Note (Minyi Tang): the freed tokenizer weights would otherwise stay in
+  // MLX's buffer cache.
+  mx::clear_cache();
   const mx::array mel = PromptMel(audio.samples_24k);
   // Note (Jiaxin Deng): the flow takes two mel frames per prompt token, so
   // the longer of the two is trimmed, as on CUDA.

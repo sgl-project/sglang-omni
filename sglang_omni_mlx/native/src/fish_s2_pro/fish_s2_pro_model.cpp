@@ -205,6 +205,12 @@ FishS2ProModel::FishS2ProModel(const std::filesystem::path &model_directory,
   mx::clear_cache();
 }
 
+mx::array
+FishS2ProModel::EncodeReference(const std::vector<float> &samples) const {
+  return references_.Get(omni_common::ReferenceKey({&samples}),
+                         [&] { return codec_.Encode(samples); });
+}
+
 SpeechPrompt FishS2ProModel::BuildPrompt(
     const std::string &text,
     const std::vector<VoiceReference> &references) const {

@@ -18,10 +18,10 @@
 #include "common/kv_cache.h"
 #include "common/layers.h"
 #include "common/qwen3_decoder.h"
+#include "common/reference_cache.h"
 #include "common/text.h"
 #include "common/tokenizer.h"
 #include "cosyvoice3/cosyvoice3_audio.h"
-#include "cosyvoice3/cosyvoice3_speech_tokenizer.h"
 #include "cosyvoice3/cosyvoice3_vocoder.h"
 #include "mlx/mlx.h"
 
@@ -90,8 +90,9 @@ public:
   std::pair<std::vector<int>, std::vector<int>>
   EncodeText(const SpeechText &text) const;
 
-  // Encodes a reference recording; throws std::invalid_argument for audio
-  // too short to give a speech token.
+  // Encodes a reference recording, or returns it from the latest few
+  // encoded; throws std::invalid_argument for audio too short to give a
+  // speech token.
   Reference EncodeReference(const ReferenceAudio &audio) const;
 
   // Samples speech tokens after the text ids and the prompt speech tokens;
@@ -133,6 +134,8 @@ public:
 private:
   // Ids of text with the checkpoint's special tokens split out.
   std::vector<int> Encode(const std::string &text) const;
+  // EncodeReference's work for a reference not cached.
+  Reference EncodeUncached(const ReferenceAudio &audio) const;
 
   omni_common::Checkpoint checkpoint_;
   omni_common::Qwen3Decoder decoder_;
@@ -140,8 +143,12 @@ private:
   Flow flow_;
   Hift hift_;
   omni_common::CamPlusEncoder speaker_encoder_;
-  omni_common::Checkpoint speech_tokenizer_checkpoint_;
-  SpeechTokenizer speech_tokenizer_;
+  // Note (Minyi Tang): the speech tokenizer's 1 GB of weights are loaded for
+  // each reference not cached and freed after it, so a server that clones no
+  // new voice does not hold them.
+  std::filesystem::path speech_tokenizer_directory_;
+  // The latest references, as Drama 3 keeps its voices.
+  mutable omni_common::ReferenceCache<Reference> references_{4};
 };
 
 // The reference recording in WAV bytes at both encoders' rates; throws

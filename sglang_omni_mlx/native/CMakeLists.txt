@@ -540,6 +540,14 @@ target_compile_options(audio_chunk_test PRIVATE -Wall -Wextra)
 set_target_properties(audio_chunk_test PROPERTIES
   BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path")
 
+# The reference cache CosyVoice3 and Fish S2-Pro share; no checkpoint, run by
+# mac-ci's native job.
+add_executable(reference_cache_test EXCLUDE_FROM_ALL tests/reference_cache_test.cpp)
+target_link_libraries(reference_cache_test PRIVATE common)
+target_compile_options(reference_cache_test PRIVATE -Wall -Wextra)
+set_target_properties(reference_cache_test PROPERTIES
+  BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path")
+
 add_executable(tokenizer_preference_test EXCLUDE_FROM_ALL tests/tokenizer_preference_test.cpp)
 target_link_libraries(tokenizer_preference_test PRIVATE common)
 target_compile_options(tokenizer_preference_test PRIVATE -Wall -Wextra)

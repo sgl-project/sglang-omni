@@ -16,6 +16,7 @@
 #include "common/generation.h"
 #include "common/kv_cache.h"
 #include "common/layers.h"
+#include "common/reference_cache.h"
 #include "common/tokenizer.h"
 #include "fish_dac/fish_dac.h"
 #include "mlx/mlx.h"
@@ -64,6 +65,9 @@ public:
   explicit FishS2ProModel(const std::filesystem::path &model_directory);
 
   const fish_dac::AudioCodec &codec() const { return codec_; }
+  // The codes [codebooks, frames] of reference samples at fish_dac's rate, or
+  // those of the latest few encoded.
+  mlx::core::array EncodeReference(const std::vector<float> &samples) const;
   int codebook_count() const { return codebook_count_; }
   // Codes per codebook the prompt's audio positions take.
   int codebook_size() const { return codebook_size_; }
@@ -133,6 +137,8 @@ private:
   int semantic_begin_id_;
   int semantic_end_id_;
   int im_end_id_;
+  // The latest references' codes, as Drama 3 keeps its voices.
+  mutable omni_common::ReferenceCache<mlx::core::array> references_{4};
 };
 
 } // namespace fish_s2_pro
