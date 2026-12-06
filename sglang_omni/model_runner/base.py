@@ -963,7 +963,16 @@ class ModelRunner(Generic[RequestDataInput]):
         request_slots = batch.req_pool_indices.index_select(0, row_index)
         if is_prefill:
             committed_token_presence[request_slots] = False
-            histories = [batch.reqs[row].output_ids for row in penalized_rows]
+            # Drop an id no column of the presence buffer holds, as the sampler pass does.
+            recorded_vocab_size = committed_token_presence.shape[1] - 1
+            histories = [
+                [
+                    token_id
+                    for token_id in batch.reqs[row].output_ids
+                    if 0 <= token_id < recorded_vocab_size
+                ]
+                for row in penalized_rows
+            ]
             if any(histories):
                 longest_history = max(len(history) for history in histories)
                 history_ids = torch.tensor(

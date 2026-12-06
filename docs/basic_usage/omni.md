@@ -367,6 +367,7 @@ Fields accepted by `/v1/chat/completions`. Model support and defaults vary; the 
 | `top_k` | int | model default | Top-k sampling |
 | `min_p` | float | model default | Minimum-token probability |
 | `repetition_penalty` | float | model default | Repetition penalty |
+| `presence_penalty` | float | `0` | Range `[-2, 2]`; subtracted once from every token the answer has already used. Served on Qwen3-Omni, MiniCPM-o and Ming-3.0-audio-flash, including under a draft; another model's chat stage ignores it |
 | `stop` | string or list | `null` | Stop sequences |
 | `seed` | int | `null` | Random seed for reproducibility |
 | `stream` | bool | `false` | Stream results as Server-Sent Events |
