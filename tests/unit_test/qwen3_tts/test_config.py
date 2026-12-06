@@ -18,6 +18,7 @@ from sglang_omni.models.qwen3_tts import config as qwen3_tts_config
 from sglang_omni.models.qwen3_tts.config import Qwen3TTSPipelineConfig
 from sglang_omni.platforms.cuda import CUDAOmniPlatform
 from sglang_omni.platforms.npu import NPUOmniPlatform
+from sglang_omni.platforms.rocm import ROCMOmniPlatform
 from sglang_omni.serve.speech_service import SpeechRequestValidator
 from sglang_omni.utils.imports import import_string
 
@@ -35,6 +36,30 @@ def test_vocoder_platform_default_keeps_npu_opt_in(
     expected["codec_state_slots"] = 128
     expected["shares_engine_speech_tokenizer"] = True
     assert config.stage_factory_kwargs("vocoder") == expected
+
+
+@pytest.mark.parametrize(
+    "platform", [ROCMOmniPlatform(), CUDAOmniPlatform(), NPUOmniPlatform()]
+)
+def test_rocm_stages_start_with_a_small_hipblaslt_workspace(
+    monkeypatch: pytest.MonkeyPatch, platform
+) -> None:
+    """On ROCm every stage process starts with a 1 KiB hipBLASLt workspace, so
+    hipBLASLt cannot pick the split-K kernels that hang on a shared handle; other
+    platforms get nothing, and a written value wins."""
+    monkeypatch.setattr(qwen3_tts_config, "current_platform", platform)
+    config = Qwen3TTSPipelineConfig(model_path="model")
+    expected = "1" if platform.is_rocm() else None
+    for stage in config.stages:
+        env = config.resolved_stage_env_defaults(stage.name)
+        assert env.get("HIPBLASLT_WORKSPACE_SIZE") == expected
+
+    written = Qwen3TTSPipelineConfig(
+        model_path="model", env_defaults={"HIPBLASLT_WORKSPACE_SIZE": "4096"}
+    )
+    for stage in written.stages:
+        env = written.resolved_stage_env_defaults(stage.name)
+        assert env["HIPBLASLT_WORKSPACE_SIZE"] == "4096"
 
 
 @pytest.mark.parametrize(

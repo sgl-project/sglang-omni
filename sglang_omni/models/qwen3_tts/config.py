@@ -41,6 +41,8 @@ _QWEN3_TTS_CUSTOM_VARIANT_MARKERS = (
 )
 QWEN3_TTS_MAX_RUNNING_REQUESTS = 64
 QWEN3_TTS_MAX_QUEUED_REQUESTS = 64
+# note (ericligit05): KiB, the unit torch reads HIPBLASLT_WORKSPACE_SIZE in.
+ROCM_HIPBLASLT_WORKSPACE_KIB = "1"
 
 
 class Qwen3TTSStageFactoryKwargs(TypedDict, total=False):
@@ -115,6 +117,24 @@ class Qwen3TTSPipelineConfig(PipelineConfig):
             stream_to=["vocoder"],
         ),
     ]
+
+    def resolved_env_defaults(self) -> dict[str, str]:
+        derived: dict[str, str] = {}
+        if current_platform.is_rocm():
+            # note (ericligit05): hipBLASLt's split-K GEMMs that finish in one
+            # kernel (GSUAMBSK) meet through a flag buffer owned by the handle,
+            # so kernels sharing a handle can consume each other's flag
+            # (ROCm/rocm-libraries#13316). With the talker decode and predictor
+            # graphs captured, the server hangs on MI300X within 50 requests at
+            # C8. Those kernels keep their partial tiles in the workspace, so a
+            # 1 KiB workspace leaves no room for them. Drop this default once
+            # the hipBLASLt or torch in the image fixes the shared flag. The env
+            # must be in place before the stage process imports Torch; a written
+            # env_defaults entry or the shell value still wins.
+            derived["HIPBLASLT_WORKSPACE_SIZE"] = ROCM_HIPBLASLT_WORKSPACE_KIB
+        else:
+            pass
+        return {**derived, **super().resolved_env_defaults()}
 
     def preprocessing_in_own_process(self) -> bool:
         stages = {stage.name: stage for stage in self.stages}
