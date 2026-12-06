@@ -39,12 +39,22 @@ services:
 session_nodes:
   vad:
     stages: [vad]
-    inputs: [input]
+    inputs:
+      - input
+      - {kind: control, source: asr, event: speech.pause.complete}
   asr:
     kind: openai_transcription
     inputs: [input, "vad:session", "vad:session_internal"]
     base_url: "http://127.0.0.1:8002/v1"
     model: Qwen/Qwen3-ASR-1.7B
+    turn_end_judge:
+      base_url: "http://127.0.0.1:8003/v1"
+      model: thinkingmachines/Inkling-2-Mini
+      silence_duration_ms: 600
+      # A one-line thought and the start of a turn_state call up to its answer, as Inkling writes them, so the model's first token is the yes or no.
+      answer_opening: '<|message_model|><|content_thinking|>I check whether the user''s words so far are a finished thought.<|end_message|><|message_model|>turn_state<|content_invoke_tool_json|>{"name":"turn_state","args":{"finished":"'
+      extra_body:
+        reasoning_effort: 0.1
   dialog:
     kind: dialog
     inputs:
