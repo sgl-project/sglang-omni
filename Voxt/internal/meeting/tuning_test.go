@@ -2,6 +2,7 @@ package meeting
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -169,5 +170,27 @@ func TestOverlapOnLocalLLM(t *testing.T) {
 	m.cfg.Tuning = func() settings.MeetingTuning { return settings.MeetingTuning{OverlapOnLocalLLM: true} }
 	if o := m.startCorrectOverlap("m"); o == nil {
 		t.Fatal("the switch on did not arm the overlap with a local model")
+	}
+}
+
+// wordyChat answers every summary request with 3000 characters, and fails
+// past 100 requests.
+type wordyChat struct{ n int }
+
+func (w *wordyChat) Chat(context.Context, llm.Request) (llm.Response, error) {
+	if w.n++; w.n > 100 {
+		return llm.Response{}, errors.New("the summary never ended")
+	}
+	return llm.Response{Text: strings.Repeat("Box ships. ", 300)}, nil
+}
+
+// TestSummarySmallWindowEnds: summaries longer than half the smallest
+// window the user can set still come down to one; each round sends two or
+// more of them together.
+func TestSummarySmallWindowEnds(t *testing.T) {
+	transcript := strings.TrimSpace(strings.Repeat("Box ships today and the team agrees on it.\n", 500)) // 21500 characters
+	chat := &wordyChat{}
+	if _, err := generateSummary(context.Background(), chat, "", "en", transcript, 2000); err != nil {
+		t.Fatalf("after %d requests: %v", chat.n, err)
 	}
 }

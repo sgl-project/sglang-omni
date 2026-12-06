@@ -453,11 +453,15 @@ func generateSummary(ctx context.Context, chat SummaryChat, template, mainLangua
 		if len(outputs) == 1 {
 			return ParseSummary(outputs[0])
 		}
+		// At most half a window each, so two summaries share a request and
+		// every round halves them: a long summary in a small window would
+		// otherwise stay alone in its request round after round.
+		most := min(4000, max((window-2)/2, 1))
 		units = make([]string, len(outputs))
 		for i, o := range outputs {
 			r := []rune(strings.TrimSpace(o))
-			if len(r) > 4000 {
-				r = r[:4000]
+			if len(r) > most {
+				r = r[:most]
 			}
 			units[i] = string(r)
 		}

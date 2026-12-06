@@ -25,6 +25,7 @@ Tuning the speech pieces, the clean-up and the meeting correction	L	TestLiveMaxT
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestLiveOnLocalLLMTuned	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestCarrySentenceOff	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestCorrectionUntuned	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestSummarySmallWindowEnds	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestTuningTextInTips	none
 Language model output limit and warm-up	L	TestOutputPerInput	none
 Language model output limit and warm-up	L	TestWarmUpPrefill	Whether a real service's prompt cache hits after the warm-up is not checked
