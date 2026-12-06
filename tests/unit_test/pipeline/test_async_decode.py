@@ -424,6 +424,7 @@ def test_finalize_unions_finalize_skip_rids_hook():
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="pinned memory requires CUDA")
 def test_host_staging_pingpong():
     r = StubRunner()
+    r.device = torch.device("cuda")
     b0 = r.next_host_staging((8, 18), torch.float32)
     b1 = r.next_host_staging((8, 18), torch.float32)
     b2 = r.next_host_staging((8, 18), torch.float32)
@@ -442,6 +443,7 @@ def test_default_launch_resolve_pinned_snapshot_pingpong():
     launch(N+2) may reuse it only after resolve(N) consumed it.
     """
     r = ModelRunner.__new__(ModelRunner)
+    r.device = torch.device("cuda")
     r.staging_slot = 0
     r.host_staging_buffers = []
     reqs = [object(), object()]
@@ -471,6 +473,7 @@ def test_default_launch_resolve_pinned_snapshot_pingpong():
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="pinned memory requires CUDA")
 def test_default_launch_staging_grows_then_slices_to_smaller_batch():
     r = ModelRunner.__new__(ModelRunner)
+    r.device = torch.device("cuda")
     r.staging_slot = 0
     r.host_staging_buffers = []
     big = types.SimpleNamespace(
