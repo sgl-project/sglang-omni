@@ -56,6 +56,7 @@ permissions:
   actions: read
   contents: read
   checks: read
+  issues: read
   pull-requests: read
   statuses: read
 
@@ -171,7 +172,7 @@ jobs:
         env:
           HEAD_SHA: ${{ steps.approval.outputs.head_sha }}
         run: |
-          echo "::error::Commit ${HEAD_SHA} requires maintainer approval. Comment '/approve-ci ${HEAD_SHA:0:12}' (or '/approve-ci' / '/tag-and-rerun-ci') before running CPU CI."
+          echo "::error::This PR requires maintainer CI approval (head ${HEAD_SHA}). Comment '/approve-ci ${HEAD_SHA:0:12}' (or '/approve-ci' / '/tag-and-rerun-ci') once to authorize this PR and future commits before running CPU CI."
           exit 1
 
       - name: Check PR lint and mergeability

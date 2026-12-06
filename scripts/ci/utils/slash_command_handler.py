@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Handle PR slash commands for CI labels, commit approval, and workflow reruns."""
+"""Handle PR slash commands for CI labels, PR approval, and workflow reruns."""
 
 from __future__ import annotations
 
@@ -8,17 +8,17 @@ import os
 import re
 import sys
 import time
-from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
 
 import github
 from github import Auth, Github
 from pr_ci_approval import (
-    APPROVAL_CONTEXT,
+    APPROVAL_LABEL,
     PULL_REQUEST_EVENTS,
     SKIP_UNAPPROVED_STEP_NAME,
-    user_can_approve,
+    check_login_can_approve,
+    has_authorized_approval_label,
 )
 from resolve_ci_labels import (
     GATED_WORKFLOWS,
@@ -99,27 +99,6 @@ def load_permissions(user_login: str) -> dict[str, bool | str] | None:
         sys.exit(1)
 
 
-def get_collaborator_permission(
-    repository: github.Repository.Repository, user_login: str
-) -> str | None:
-    try:
-        return repository.get_collaborator_permission(user_login)
-    except github.GithubException as error:
-        if error.status in (403, 404):
-            return None
-        else:
-            raise
-
-
-def can_user_approve_commit(
-    repository: github.Repository.Repository,
-    user_login: str,
-    user_permissions: Mapping[str, object] | None,
-) -> bool:
-    collaborator_permission = get_collaborator_permission(repository, user_login)
-    return user_can_approve(collaborator_permission, user_permissions)
-
-
 def run_matches_pull_request(
     workflow_run: github.WorkflowRun.WorkflowRun,
     pull_request: github.PullRequest.PullRequest,
@@ -193,78 +172,39 @@ def is_run_skipped_for_approval(
     return False
 
 
-def latest_force_push_time(
-    pull_request: github.PullRequest.PullRequest,
-) -> datetime | None:
-    force_push_times = [
-        issue_event.created_at
-        for issue_event in pull_request.get_issue_events()
-        if getattr(issue_event, "event", None) == "head_ref_force_pushed"
-        and getattr(issue_event, "created_at", None) is not None
-    ]
-    if force_push_times:
-        return max(force_push_times)
-    else:
-        return None
-
-
-def is_head_seen_before_comment(
-    repository: github.Repository.Repository,
-    pull_request: github.PullRequest.PullRequest,
-    head_sha: str,
-    comment_created_at: datetime,
-) -> bool:
-    # note (0xtoward): GitHub timestamps have one-second resolution, so require strict inequalities against both force-push and comment times.
-    last_force_push = latest_force_push_time(pull_request)
-    if last_force_push is not None and last_force_push >= comment_created_at:
-        return False
-    else:
-        pass
-
-    run_timestamps = [
-        workflow_run.created_at
-        for workflow_run in list_pull_request_runs(repository, pull_request, head_sha)
-    ]
-    return any(
-        timestamp < comment_created_at
-        and (last_force_push is None or timestamp > last_force_push)
-        for timestamp in run_timestamps
-    )
-
-
-def approve_pull_request_head(
+def approve_pull_request_ci(
     repository: github.Repository.Repository,
     pull_request: github.PullRequest.PullRequest,
     comment: github.IssueComment.IssueComment,
     user_login: str,
     actor_login: str,
     comment_action: str,
-    user_permissions: Mapping[str, object] | None,
     expected_sha: str | None = None,
-) -> tuple[bool, bool]:
-    """Verify comment provenance and permissions, then post ci/run-ci-approved on the PR head."""
+) -> bool:
+    """Verify the approving comment, then authorize this PR and its future commits."""
+    token = get_env_var("GITHUB_TOKEN")
     if comment_action != "created":
-        print("Refusing commit approval on an edited comment.")
+        print("Refusing PR approval on an edited comment.")
         pull_request.create_issue_comment(
-            "Commit approval requires a new comment, not an edited comment."
+            "PR approval requires a new comment, not an edited comment."
         )
         comment.create_reaction("confused")
-        return False, False
+        return False
     elif actor_login != user_login:
         print(
-            f"Refusing commit approval: actor '{actor_login}' does not match "
+            f"Refusing PR approval: actor '{actor_login}' does not match "
             f"comment author '{user_login}'."
         )
         comment.create_reaction("confused")
-        return False, False
-    elif not can_user_approve_commit(repository, user_login, user_permissions):
-        print(f"Permission denied: {user_login} cannot approve CI commits.")
+        return False
+    elif not check_login_can_approve(token, repository.full_name, user_login):
+        print(f"Permission denied: {user_login} cannot approve CI.")
         pull_request.create_issue_comment(
-            f"No commit was approved for CI: {user_login} lacks write access "
+            f"PR was not approved for CI: {user_login} lacks write access "
             f"and can_tag_run_ci_label in {PERMISSIONS_FILE_PATH}."
         )
         comment.create_reaction("confused")
-        return False, False
+        return False
     else:
         pass
 
@@ -273,69 +213,73 @@ def approve_pull_request_head(
         normalized_expected_sha = expected_sha.lower()
         if SHA_PREFIX_PATTERN.fullmatch(normalized_expected_sha) is None:
             pull_request.create_issue_comment(
-                f"No commit was approved for CI: expected a hex SHA prefix of at least "
+                f"PR was not approved for CI: expected a hex SHA prefix of at least "
                 f"{MIN_SHA_PREFIX_LENGTH} characters, got {expected_sha!r}."
             )
             comment.create_reaction("confused")
-            return False, False
+            return False
         elif not head_sha.lower().startswith(normalized_expected_sha):
             pull_request.create_issue_comment(
-                f"No commit was approved for CI: PR head is {head_sha[:12]}, which does "
+                f"PR was not approved for CI: PR head is {head_sha[:12]}, which does "
                 f"not match requested {expected_sha}. Review the current head and retry."
             )
             comment.create_reaction("confused")
-            return False, False
+            return False
         else:
             pass
     else:
         pass
 
     pull_head_repository = pull_request.head.repo
-    repository_full_name = getattr(repository, "full_name", None)
+    repository_full_name = repository.full_name
     head_repo_full_name = (
-        getattr(pull_head_repository, "full_name", None)
-        if pull_head_repository is not None
-        else None
+        pull_head_repository.full_name if pull_head_repository is not None else None
     )
     author_login = pull_request.user.login
-    author_permissions = load_permissions(author_login)
-    if (
-        repository_full_name is not None
-        and head_repo_full_name == repository_full_name
-        and can_user_approve_commit(repository, author_login, author_permissions)
+    if head_repo_full_name == repository_full_name and check_login_can_approve(
+        token, repository.full_name, author_login
     ):
         print(
             f"Same-repo PR by {author_login} already has approval permissions; "
-            "no commit status needed."
+            "no approval label needed."
         )
-        return True, False
+        return True
     else:
         pass
 
-    if expected_sha is None and not is_head_seen_before_comment(
-        repository, pull_request, head_sha, comment.created_at
-    ):
-        print(
-            f"Not approving {head_sha}: commit was pushed at or after the comment "
-            "or after a newer force-push, or has no PR workflow run yet."
-        )
-        pull_request.create_issue_comment(
-            f"No commit was approved for CI: {head_sha[:8]} was pushed at or after "
-            "this comment or has no CI run yet. Review the current head and "
-            "post the command again (or pass the SHA explicitly: /approve-ci <sha>)."
-        )
-        comment.create_reaction("confused")
-        return False, False
+    if APPROVAL_LABEL in {label.name for label in pull_request.get_labels()}:
+        if has_authorized_approval_label(
+            token, repository.full_name, pull_request.number, head_sha
+        ):
+            return True
+        else:
+            # note (fengxiaohu): replacing an unauthorized label records the trusted command actor.
+            pull_request.remove_from_labels(APPROVAL_LABEL)
     else:
         pass
-
-    repository.get_commit(head_sha).create_status(
-        state="success",
-        context=APPROVAL_CONTEXT,
-        description=f"CI approved by {user_login}"[:140],
+    try:
+        repository.get_label(APPROVAL_LABEL)
+    except github.GithubException as error:
+        if error.status != 404:
+            raise
+        else:
+            try:
+                repository.create_label(
+                    name=APPROVAL_LABEL,
+                    color="0e8a16",
+                    description="Maintainer CI approval for this PR and future commits",
+                )
+            except github.GithubException as create_error:
+                if create_error.status != 422:
+                    raise
+                else:
+                    # note (fengxiaohu): another approval command may have created the label.
+                    repository.get_label(APPROVAL_LABEL)
+    pull_request.add_to_labels(APPROVAL_LABEL)
+    print(
+        f"Approved PR #{pull_request.number} and future commits for CI by {user_login}."
     )
-    print(f"Recorded {APPROVAL_CONTEXT} on {head_sha} by {user_login}.")
-    return True, True
+    return True
 
 
 def plan_requested_labels(
@@ -450,9 +394,33 @@ def rerun_matching_workflows(
     only_approval_skipped: bool = False,
 ) -> RerunOutcome:
     head_sha = pr.head.sha
+    live_pull_request = gh_repo.get_pull(pr.number)
+    if live_pull_request.head.sha != head_sha:
+        print(f"PR #{pr.number} head changed; refusing to rerun stale workflows.")
+        return RerunOutcome(rerun_count=0, active_workflows=(), rejected_workflows=())
+    else:
+        pass
     print(f"Checking workflows for commit: {head_sha}")
-
     runs = list_pull_request_runs(gh_repo, pr, head_sha)
+    requires_approval = any(
+        normalize_workflow_path(run.path) in MANAGED_WORKFLOW_NAMES_BY_PATH
+        for run in runs
+    )
+    head_repository = live_pull_request.head.repo
+    same_repo_approved = (
+        head_repository is not None
+        and head_repository.full_name == gh_repo.full_name
+        and check_login_can_approve(
+            get_env_var("GITHUB_TOKEN"), gh_repo.full_name, live_pull_request.user.login
+        )
+    )
+    pr_approved = (
+        not requires_approval
+        or same_repo_approved
+        or has_authorized_approval_label(
+            get_env_var("GITHUB_TOKEN"), gh_repo.full_name, pr.number, head_sha
+        )
+    )
     latest_runs: dict[int, github.WorkflowRun.WorkflowRun] = {}
     for run in sorted(runs, key=run_selection_priority, reverse=True):
         latest_runs.setdefault(run.workflow_id, run)
@@ -462,6 +430,9 @@ def rerun_matching_workflows(
     rejected_workflows: list[str] = []
     for run in latest_runs.values():
         workflow_name = canonical_workflow_name(run)
+        requires_approval = (
+            normalize_workflow_path(run.path) in MANAGED_WORKFLOW_NAMES_BY_PATH
+        )
         if (
             full_rerun_workflows is not None
             and workflow_name not in full_rerun_workflows
@@ -479,7 +450,11 @@ def rerun_matching_workflows(
         elif run.conclusion == "action_required":
             print(f"GitHub workflow approval is required: {run.html_url}")
             continue
-        elif only_approval_skipped and not is_run_skipped_for_approval(run):
+        elif (
+            only_approval_skipped
+            and run.conclusion != "cancelled"
+            and not is_run_skipped_for_approval(run)
+        ):
             print(
                 f"Skipping latest workflow because it was not waiting for approval: "
                 f"{workflow_name} (ID: {run.id})"
@@ -498,10 +473,20 @@ def rerun_matching_workflows(
         else:
             pass
 
+        if requires_approval and not pr_approved:
+            print(
+                f"PR #{pr.number} lacks authorized {APPROVAL_LABEL}; refusing CI rerun."
+            )
+            rejected_workflows.append(workflow_name)
+            continue
+        else:
+            pass
+
         print(f"Processing {run.conclusion} workflow: {workflow_name} (ID: {run.id})")
         try:
             if (
-                full_rerun_workflows is not None
+                requires_approval
+                or full_rerun_workflows is not None
                 or only_approval_skipped
                 or run.conclusion == "skipped"
             ):
@@ -567,18 +552,16 @@ def handle_approve_ci(
     user_login: str,
     actor_login: str,
     comment_action: str,
-    user_permissions: dict[str, bool | str] | None,
     expected_sha: str | None = None,
 ) -> bool:
-    """Approve the PR head commit and rerun gated workflows waiting on approval."""
-    ok, _ = approve_pull_request_head(
+    """Approve this PR and future commits, then rerun workflows waiting on approval."""
+    ok = approve_pull_request_ci(
         repository=repository,
         pull_request=pull_request,
         comment=comment,
         user_login=user_login,
         actor_login=actor_login,
         comment_action=comment_action,
-        user_permissions=user_permissions,
         expected_sha=expected_sha,
     )
     if not ok:
@@ -607,9 +590,9 @@ def handle_approve_ci(
         else:
             pass
         pull_request.create_issue_comment(
-            f"Recorded {APPROVAL_CONTEXT} for {pull_request.head.sha[:8]}, "
+            f"Approved PR #{pull_request.number} and future commits for CI, "
             f"but could not rerun all workflows ({'; '.join(details)}). "
-            "Comment /approve-ci again once active runs finish if tests were skipped."
+            "PR approval is recorded; use /rerun-failed-ci once active runs finish if tests were skipped."
         )
         comment.create_reaction("confused")
     else:
@@ -654,7 +637,6 @@ def main() -> None:
             user_login=user_login,
             actor_login=actor_login,
             comment_action=comment_action,
-            user_permissions=user_perms,
             expected_sha=expected_sha,
         )
         return
@@ -712,14 +694,13 @@ def main() -> None:
             return
         else:
             pass
-        approval_ok, _ = approve_pull_request_head(
+        approval_ok = approve_pull_request_ci(
             repository=repo,
             pull_request=pr,
             comment=comment,
             user_login=user_login,
             actor_login=actor_login,
             comment_action=comment_action,
-            user_permissions=user_perms,
         )
         if not approval_ok:
             return
