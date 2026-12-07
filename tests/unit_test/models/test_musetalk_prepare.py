@@ -19,7 +19,12 @@ from sglang_omni.models.musetalk.image_ops import (
     warp_affine,
 )
 from sglang_omni.models.musetalk.pose import PoseEstimator
-from sglang_omni.models.musetalk.prepare import AvatarPreparer, face_box, read_frames
+from sglang_omni.models.musetalk.prepare import (
+    AvatarPreparer,
+    face_box,
+    prepare_avatar,
+    read_frames,
+)
 
 
 def digest(array: np.ndarray) -> str:
@@ -171,3 +176,44 @@ def test_prepare_refuses_a_non_empty_directory(tmp_path):
     (tmp_path / "avatar" / "coords.pkl").write_bytes(b"")
     with pytest.raises(FileExistsError):
         fake_preparer().prepare(tmp_path, tmp_path / "avatar")
+
+
+def prepared_on(
+    monkeypatch: pytest.MonkeyPatch,
+    platform_device_type: str,
+    device: torch.device | None = None,
+) -> torch.device:
+    monkeypatch.setattr(
+        "sglang_omni.platforms.current_platform",
+        SimpleNamespace(device_type=platform_device_type),
+    )
+    monkeypatch.setattr(
+        torch,
+        "get_device_module",
+        lambda spec: SimpleNamespace(current_device=lambda: 3),
+    )
+    devices: list[torch.device] = []
+    monkeypatch.setattr(
+        "sglang_omni.models.musetalk.prepare.AvatarPreparer",
+        lambda resolved: SimpleNamespace(
+            prepare=lambda source, output_dir: devices.append(resolved)
+        ),
+    )
+    prepare_avatar("portrait.png", "avatar", device)
+    return devices[0]
+
+
+def test_prepare_avatar_defaults_to_the_host_accelerator(monkeypatch):
+    assert prepared_on(monkeypatch, "xpu") == torch.device("xpu", 3)
+    assert prepared_on(monkeypatch, "cuda") == torch.device("cuda", 3)
+
+
+def test_prepare_avatar_falls_back_to_cpu_without_an_accelerator(monkeypatch):
+    assert prepared_on(monkeypatch, "cpu") == torch.device("cpu")
+
+
+def test_prepare_avatar_keeps_an_explicit_device(monkeypatch):
+    assert prepared_on(monkeypatch, "xpu", torch.device("cpu")) == torch.device("cpu")
+    assert prepared_on(monkeypatch, "cpu", torch.device("xpu", 1)) == torch.device(
+        "xpu", 1
+    )

@@ -57,7 +57,7 @@ Prepare the portrait once on a GPU. The source is a video, an image, or a direct
 python -m sglang_omni.models.musetalk.prepare /path/to/portrait.mp4 /path/to/prepared/avatar
 ```
 
-The MuseTalk, VAE, Whisper-tiny, face detector, landmark and face-parsing weights download from Hugging Face on first use. One portrait image took about 24 s on one H100. The directory holds `full_imgs/`, `mask/`, `coords.pkl`, `mask_coords.pkl` and `latents.pt`. Add `--device` to choose the torch device; it defaults to CUDA when available.
+The MuseTalk, VAE, Whisper-tiny, face detector, landmark and face-parsing weights download from Hugging Face on first use. One portrait image took about 24 s on one H100. The directory holds `full_imgs/`, `mask/`, `coords.pkl`, `mask_coords.pkl` and `latents.pt`. Add `--device` to choose the torch device; it defaults to the accelerator the host provides, CUDA or Intel XPU among them, and to CPU on a host without one.
 
 ## Launch
 
