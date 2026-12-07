@@ -250,23 +250,29 @@ def test_dflash_admission_refuses_a_seed_the_verify_would_ignore(
 
 @pytest.mark.parametrize(
     ("algorithm", "is_cuda", "penalty_owner"),
-    [("NEXTN", True, "verify_logits"), ("NEXTN", False, None), ("DFLASH", True, None)],
+    [
+        ("NEXTN", True, "verify_logits"),
+        ("NEXTN", False, None),
+        ("DFLASH", True, "verify_logits"),
+        ("DFLASH", False, None),
+        (None, True, None),
+    ],
 )
-def test_mtp_applies_repetition_penalty_in_verify_on_cuda(
+def test_speculative_thinker_applies_repetition_penalty_in_verify_on_cuda(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    algorithm: str,
+    algorithm: str | None,
     is_cuda: bool,
     penalty_owner: str | None,
 ) -> None:
-    """MTP verifies one topk-1 chain per request, so the shared verify rows apply the penalty exactly."""
+    """MTP verifies one topk-1 chain and DFlash verifies one linear block per request, so the shared verify rows apply the penalty exactly."""
     if algorithm == "DFLASH":
         write_dflash_checkpoint(tmp_path)
-        overrides = {
+        overrides: dict[str, JsonValue] = {
             "speculative_algorithm": "DFLASH",
             "speculative_draft_model_path": str(tmp_path),
         }
-    else:
+    elif algorithm == "NEXTN":
         monkeypatch.setattr(
             stages.Ming3AudioConfig,
             "from_pretrained",
@@ -275,6 +281,8 @@ def test_mtp_applies_repetition_penalty_in_verify_on_cuda(
             ),
         )
         overrides = {"speculative_algorithm": "NEXTN"}
+    else:
+        overrides = {}
     monkeypatch.setattr(
         platforms.current_platform, "get_device", lambda index: "cpu", raising=False
     )
@@ -305,8 +313,36 @@ def test_mtp_applies_repetition_penalty_in_verify_on_cuda(
         device="cpu",
         server_args_overrides=overrides,
     )
-    model_runner = scheduler_factory.call_args.kwargs["model_runner"]
+    scheduler_kwargs = scheduler_factory.call_args.kwargs
+    model_runner = scheduler_kwargs["model_runner"]
     assert model_runner.speculative_repetition_penalty_owner == penalty_owner
+
+    request_data = scheduler_kwargs["request_builder"](
+        StagePayload(
+            request_id="audio-chat",
+            request=OmniRequest(
+                inputs="",
+                params={"repetition_penalty": 1.2, "max_new_tokens": 32},
+            ),
+            data={
+                "input_ids": torch.tensor([3, 4, 5]),
+                "audio_positions": torch.tensor([1]),
+                "audio_embeddings": torch.zeros(1, 2560),
+            },
+        )
+    )
+    scheduler = object.__new__(OmniScheduler)
+    scheduler.draft_worker = None if algorithm is None else Mock()
+    scheduler.spec_algorithm = scheduler.draft_algorithm = (
+        SpeculativeAlgorithm.from_string(algorithm)
+    )
+    scheduler.model_runner = model_runner
+
+    error = scheduler.speculative_request_error(request_data.req, request_data)
+    if algorithm is None or penalty_owner == "verify_logits":
+        assert error is None
+    else:
+        assert error is not None and "repetition_penalty" in error
 
 
 def test_overlapped_draft_reaches_the_scheduler_with_its_synchronous_threshold(
