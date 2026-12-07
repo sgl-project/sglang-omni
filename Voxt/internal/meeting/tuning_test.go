@@ -51,7 +51,7 @@ func TestCorrectionTuning(t *testing.T) {
 			t.Errorf("request %d has %d messages, want 2", i, len(req.Messages))
 		}
 	}
-	if len(logs) != 3 || !strings.Contains(logs[0], "correction batch of 1 lines") || strings.Contains(strings.Join(logs, ""), "Box") {
+	if len(logs) != 3 || !strings.Contains(logs[0], "correction batch of 1 lines") || !strings.Contains(logs[0], "1 lines answered") || !strings.Contains(logs[0], " cached)") || strings.Contains(strings.Join(logs, ""), "Box") {
 		t.Errorf("logs %q", logs)
 	}
 }

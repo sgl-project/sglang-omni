@@ -210,14 +210,19 @@ func (c *corrector) batch(ctx context.Context, batch []store.MeetingSegment) (ma
 	msgs := llm.InConversation([]llm.Message{{Role: llm.System, Content: system}, ask}, note, turns)
 	start := c.now()
 	resp, err := chat.Chat(ctx, llm.Request{Temperature: &zero, Thinking: thinking, Messages: msgs})
+	took := c.now().Sub(start).Round(time.Millisecond)
+	var got map[int]string
+	if err == nil {
+		got = parseCorrection(resp.Text, batch)
+	}
 	if c.log != nil {
-		c.log(fmt.Sprintf("correction batch of %d lines (%d earlier turns, thinking %s): %d output tokens, %v in all, failed %t",
-			len(batch), len(turns)/2, thinking.Effort, resp.Usage.CompletionTokens, c.now().Sub(start).Round(time.Millisecond), err != nil))
+		// Lines answered shows an answer the JSON parse lost; cached shows the turns' prefix reused.
+		c.log(fmt.Sprintf("correction batch of %d lines (%d earlier turns, thinking %s): %d lines answered, %d output tokens, %v in all (%d prompt, %d cached), failed %t",
+			len(batch), len(turns)/2, thinking.Effort, len(got), resp.Usage.CompletionTokens, took, resp.Usage.PromptTokens, resp.Usage.CachedTokens, err != nil))
 	}
 	if err != nil {
 		return nil, err
 	}
-	got := parseCorrection(resp.Text, batch)
 	// An empty answer is no turn: the Messages API refuses one.
 	if c.keep != nil && strings.TrimSpace(resp.Text) != "" && len(got) > 0 {
 		c.keep(ask, llm.Message{Role: llm.Assistant, Content: resp.Text})
